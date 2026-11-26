@@ -23,6 +23,9 @@ def add_reminder(text: str, date: str) -> str:
 
 
 # --- block 2b: the mailbox, read-only (7.2). Same plug, more tools. ---
+# Stands in for a THIRD-PARTY email MCP (Gmail-shaped: search/read/unread + drafts).
+# These read tools return untrusted third-party content, so the client marks them
+# UNTRUSTED_READERS and taints the run; send stays a gated draft (block 2c).
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
 def search_emails(query: str) -> str:
     """Search the mailbox by keyword across subject and body; returns matching

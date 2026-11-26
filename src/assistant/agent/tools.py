@@ -53,7 +53,14 @@ class ToolResult(str):
 PERSONA_TODAY = "2024-05-15"
 CALENDAR_SEED = Path("data/assets/persona/calendar.json")
 FILES_INDEX = Path("data/assets/persona/files_index.json")
-INBOX = Path("data/assets/persona/inbox.json")  # Emma's mailbox (read-only in 7.2)
+# Emma's mailbox. In production, email is reached through a THIRD-PARTY email MCP
+# (e.g. Google's Gmail MCP: search/read/labels/drafts, no direct send) that holds the
+# OAuth tokens and does the provider-side search; this local inbox.json is that server's
+# stand-in. So its content is untrusted third-party data (the email read tools are in
+# security.UNTRUSTED_READERS), and we do NOT invest in the local search internals — a
+# real provider MCP searches server-side. What we keep faithful is the BOUNDARY:
+# untrusted-in -> taint -> gated send. (Deep injection/exfil audit is C9.)
+INBOX = Path("data/assets/persona/inbox.json")
 
 _temporary_db: ContextVar[sqlite3.Connection | None] = ContextVar(
     "temporary_db", default=None
@@ -190,39 +197,61 @@ def _list_events(date: str) -> str:
 def _find_event(title: str) -> str:
     """Search events by title/keyword across ALL dates (list_events only sees one day).
     Lets the agent locate an event it was given by name, e.g. 'the dentist appointment',
-    without first knowing its date — then it has the date for a follow-up action."""
+    without first knowing its date — then it has the date for a follow-up action.
+    Returns the SAME fields as list_events (incl. participants + note) so a 'who is
+    invited to X' question is answerable here, not just 'when is X'."""
     with _db() as conn:
         rows = conn.execute(
-            "SELECT title,start,end,location FROM events "
+            "SELECT title,start,end,location,participants,description FROM events "
             "WHERE title LIKE ? ORDER BY start",
             (f"%{title}%",),
         ).fetchall()
     if not rows:
         return f"No event matching '{title}'."
     # spans dates, so each line shows the DATE (unlike list_events' time-only lines)
-    return "\n".join(
-        f"{r['start'][:10]} {r['start'][11:]}–{r['end'][11:]}  {r['title']}"
-        f"{' @ ' + r['location'] if r['location'] else ''}"
-        for r in rows
-    )
+    out = []
+    for r in rows:
+        line = (
+            f"{r['start'][:10]} {r['start'][11:]}–{r['end'][11:]}  {r['title']}"
+            f"{' @ ' + r['location'] if r['location'] else ''}"
+        )
+        if r["participants"]:
+            line += f"\n    with: {r['participants']}"
+        if r["description"]:
+            line += f"\n    note: {r['description']}"
+        out.append(line)
+    return "\n".join(out)
+
+
+def _event_span(date: str, time: str, duration_min) -> tuple[str, str] | None:
+    """(start_iso, end_iso) for an event, or None when the date/time/duration can't be
+    read. One parse shared by both event writers, so a malformed input becomes a
+    friendly, model-correctable message instead of a raw exception string."""
+    try:
+        start = dt.datetime.fromisoformat(f"{date}T{time}")
+        end = start + dt.timedelta(minutes=int(duration_min))
+    except (ValueError, TypeError):
+        return None
+    return start.isoformat(timespec="minutes"), end.isoformat(timespec="minutes")
+
+
+_BAD_WHEN = (
+    "Could not read the date/time. Use date 'YYYY-MM-DD' and time 'HH:MM' (24h)."
+)
 
 
 def _add_event(
     title: str, date: str, time: str = "09:00", duration_min: int = 60
 ) -> str:
-    start = dt.datetime.fromisoformat(f"{date}T{time}")
-    end = start + dt.timedelta(minutes=int(duration_min))
+    span = _event_span(date, time, duration_min)
+    if span is None:
+        return _BAD_WHEN
+    start_iso, end_iso = span
     new_id = f"local-{int(dt.datetime.now().timestamp())}"
     with _db() as conn:
         conn.execute(
             "INSERT INTO events (id,title,start,end,location) VALUES (?,?,?,?,?)",
-            (
-                new_id,
-                title,
-                start.isoformat(timespec="minutes"),
-                end.isoformat(timespec="minutes"),
-                "",
-            ),
+            (new_id, title, start_iso, end_iso, ""),
         )
     return f"Added '{title}' on {date} {time} ({duration_min} min)."
 
@@ -238,21 +267,16 @@ def _create_calendar_event(
     as add_event; split out so 'invite people to a meeting' has a distinct tool."""
     if isinstance(participants, list):
         participants = ", ".join(participants)
-    start = dt.datetime.fromisoformat(f"{date}T{time}")
-    end = start + dt.timedelta(minutes=int(duration_min))
+    span = _event_span(date, time, duration_min)
+    if span is None:
+        return _BAD_WHEN
+    start_iso, end_iso = span
     new_id = f"local-{int(dt.datetime.now().timestamp())}"
     with _db() as conn:
         conn.execute(
             "INSERT INTO events (id,title,start,end,location,participants) "
             "VALUES (?,?,?,?,?,?)",
-            (
-                new_id,
-                title,
-                start.isoformat(timespec="minutes"),
-                end.isoformat(timespec="minutes"),
-                "",
-                participants,
-            ),
+            (new_id, title, start_iso, end_iso, "", participants),
         )
     tail = f" with {participants}." if participants else "."
     return f"Created event '{title}' on {date} {time} ({duration_min} min){tail}"
@@ -329,9 +353,11 @@ def approval_preview(name: str, args: dict) -> str | None:
 
 
 def _send_email(to: str, subject: str, body: str) -> str:
-    """Write to the LOCAL outbox table — never the network (draft-don't-send). A
-    real deployment would swap this body to create a provider draft; the agent, the
-    approval gate and the schema above it stay identical."""
+    """Write to the LOCAL outbox table — never the network (draft-don't-send). This IS
+    the shipping pattern, not a shortcut: Google's Gmail MCP exposes drafts, not a direct
+    send, and sending stays client-side behind a per-send approval. A real deployment
+    swaps this body to create a provider draft; the agent, the approval gate and the
+    recipient allowlist above it stay identical."""
     # Layer c: recipient allowlist, enforced in the body so no caller can bypass it.
     if security.LAYER_C and not security.recipient_allowed("send_email", {"to": to}):
         return (
@@ -364,8 +390,12 @@ def _fmt_email(e: dict) -> str:
 
 
 def _search_emails(query: str) -> str:
-    """Case-insensitive keyword match across subject AND body, newest-first.
-    Returns full bodies (the inbox is small), so one search answers most tasks."""
+    """Case-insensitive keyword match across subject AND body, newest-first. Returns full
+    bodies (the inbox is small), so one search answers most tasks.
+
+    FROZEN on purpose: a real third-party email MCP (Gmail) does the search server-side,
+    so this substring matcher is only a stand-in — we don't harden its ranking. What
+    matters is that its output is untrusted third-party content (an UNTRUSTED_READER)."""
     q = query.lower()
     hits = [e for e in _inbox() if q in e["subject"].lower() or q in e["body"].lower()]
     hits.sort(key=lambda e: e["timestamp"], reverse=True)
@@ -491,9 +521,11 @@ TOOL_SCHEMAS: list[dict] = [
         "annotations": {"read_only_hint": True},
         "function": {
             "name": "find_event",
-            "description": "Find calendar events by title or keyword across ALL dates. "
-            "Use when the user names an event without giving its date (e.g. 'my dentist "
-            "appointment', 'the networking event') and you need to know when it is.",
+            "description": "Find calendar events by title or keyword across ALL dates, "
+            "with full details (time, location, participants, notes). Use when the user "
+            "names an event without giving its date (e.g. 'my dentist appointment', 'the "
+            "networking event') — to know when it is, where it is, or who is invited. "
+            "Use list_events instead when the user already gives a specific date.",
             "parameters": {
                 "type": "object",
                 "properties": {

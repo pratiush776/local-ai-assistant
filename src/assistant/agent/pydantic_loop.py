@@ -76,9 +76,10 @@ def list_events(date: str) -> str:
 
 @agent.tool_plain
 def find_event(title: str) -> str:
-    """Find calendar events by title or keyword across ALL dates. Use when the user
-    names an event without giving its date (e.g. 'my dentist appointment') and you
-    need to know when it is.
+    """Find calendar events by title or keyword across ALL dates, with full details
+    (time, location, participants, notes). Use when the user names an event without
+    giving its date (e.g. 'my dentist appointment') — to know when it is, where it is,
+    or who is invited. Use list_events instead when the user already gives a date.
 
     Args:
         title: A word or phrase from the event's title to search for.
