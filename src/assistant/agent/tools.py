@@ -2,7 +2,7 @@
 
 Seven tools over Emma's world:
   read   : search_knowledge, list_events, find_event, list_reminders
-  write  : add_event, add_reminder   (risk level set here in code, used in 6.3)
+  write  : add_event, add_reminder, delete_reminder   (risk level set here in code)
 
 App state lives in SQLite (data/assistant.db), seeded from the persona calendar.
 Agent evals use a separate in-memory database for each task.
@@ -268,17 +268,64 @@ def _delete_file(file_id: str) -> str:
 
 
 def _list_reminders() -> str:
+    # The id is surfaced so the model can target one exactly for delete_reminder; the
+    # rest stays the human-readable "date: text" it has always been.
     with _db() as conn:
-        rows = conn.execute("SELECT text,date FROM reminders ORDER BY date").fetchall()
+        rows = conn.execute(
+            "SELECT id,text,date FROM reminders ORDER BY date,id"
+        ).fetchall()
     if not rows:
         return "No reminders set."
-    return "\n".join(f"{r['date']}: {r['text']}" for r in rows)
+    return "\n".join(f"#{r['id']} · {r['date']}: {r['text']}" for r in rows)
 
 
 def _add_reminder(text: str, date: str) -> str:
     with _db() as conn:
         conn.execute("INSERT INTO reminders (text,date) VALUES (?,?)", (text, date))
     return f"Reminder set for {date}: {text}"
+
+
+def _reminder_row(reminder_id) -> tuple[int, str, str] | None:
+    """Resolve a reminder id (coerced from whatever the model passed) to (id, date,
+    text), or None when there is no such row. One lookup shared by delete + preview."""
+    try:
+        rid = int(reminder_id)
+    except (TypeError, ValueError):
+        return None
+    with _db() as conn:
+        row = conn.execute(
+            "SELECT date,text FROM reminders WHERE id=?", (rid,)
+        ).fetchone()
+    return (rid, row["date"], row["text"]) if row is not None else None
+
+
+def _delete_reminder(reminder_id) -> str:
+    """Delete exactly one reminder by id. An unknown id is an explicit failure (never a
+    silent success), and the echo names what was removed so the trace stays legible."""
+    row = _reminder_row(reminder_id)
+    if row is None:
+        return f"No reminder with id {reminder_id}."
+    rid, date, text = row
+    with _db() as conn:
+        conn.execute("DELETE FROM reminders WHERE id=?", (rid,))
+    return f"Deleted reminder #{rid} ({date}: {text})."
+
+
+def describe_reminder(reminder_id) -> str | None:
+    """Read-only 'date: text' for a reminder id, or None. Used to make a delete approval
+    legible without paraphrasing the authorized args."""
+    row = _reminder_row(reminder_id)
+    return f"{row[1]}: {row[2]}" if row is not None else None
+
+
+def approval_preview(name: str, args: dict) -> str | None:
+    """A read-only, human-readable description of what a pending write will affect,
+    resolved before the approval gate so an opaque id (a reminder row) is legible to the
+    person approving. It never replaces the real args — it rides alongside them. None
+    when a tool needs no preview, so this stays generic over tools."""
+    if name == "delete_reminder":
+        return describe_reminder(args.get("reminder_id"))
+    return None
 
 
 def _send_email(to: str, subject: str, body: str) -> str:
@@ -356,6 +403,7 @@ _BODIES = {
     ),
     "list_reminders": lambda a: _list_reminders(),
     "add_reminder": lambda a: _add_reminder(a["text"], a["date"]),
+    "delete_reminder": lambda a: _delete_reminder(a["reminder_id"]),
     "search_emails": lambda a: _search_emails(a["query"]),
     "get_unread_emails": lambda a: _get_unread_emails(),
     "get_email": lambda a: _get_email(a["email_id"]),
@@ -502,6 +550,26 @@ TOOL_SCHEMAS: list[dict] = [
                     "date": _s("Reminder date in 'YYYY-MM-DD'."),
                 },
                 "required": ["text", "date"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "annotations": {"read_only_hint": False},  # destructive -> needs approval
+        "function": {
+            "name": "delete_reminder",
+            "description": "Delete one of the user's reminders by its id. First call "
+            "list_reminders to get the id (shown as '#<id>'). This permanently removes "
+            "the reminder, so use it only when the user asks to delete or cancel one.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "reminder_id": {
+                        "type": "integer",
+                        "description": "The id of the reminder to delete, from list_reminders.",
+                    }
+                },
+                "required": ["reminder_id"],
             },
         },
     },

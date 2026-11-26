@@ -405,6 +405,7 @@ def _ask_frame(ctx, pause, clean, turn_cites):
         args,
         mcp_client.describe(pause.text),
         warnings=pause.data.get("warnings"),
+        preview=pause.data.get("preview"),
     )
     ctx["flow"].append(f"**⏸ approve `{pause.text}`?**")
     # Signal the pause in the chat itself, not just the Flow tab: the bubble

@@ -193,6 +193,9 @@ def _loop(
                         "state": messages,
                         "tainted": tainted,  # carried so a resumed run stays tainted
                         "warnings": [warning] if warning else [],
+                        # read-only resolve so an opaque id is legible to the approver;
+                        # rides alongside the real args, never replacing them (WYSIWYS)
+                        "preview": tools.approval_preview(name, args),
                     },
                 )
                 return
@@ -233,6 +236,7 @@ def format_approval(
     args: dict,
     description: str | None = None,
     warnings: list[str] | None = None,
+    preview: str | None = None,
 ) -> str:
     """Render a pending write as the exact payload the user approves (WYSIWYS):
     the REAL argument values, never a paraphrase — this view is the authorization.
@@ -247,13 +251,19 @@ def format_approval(
     server), so it never replaces the args: the args remain what is authorized.
 
     `warnings` are host advisories (e.g. the contact-exfil taint banner). They ride
-    at the TOP, above the action, so the human sees the risk before the payload."""
+    at the TOP, above the action, so the human sees the risk before the payload.
+
+    `preview` is a read-only resolve of what the action affects (e.g. the 'date: text'
+    behind a reminder id) — it makes an opaque id legible but never replaces the args,
+    which remain exactly what is authorized."""
     lines: list[str] = list(warnings or [])
     if lines:
         lines.append("")  # blank line separating the banner from the payload
     lines.append(f"Action: {name}")
     if description:
         lines.append(f"  ({description.strip()})")
+    if preview:  # read-only resolve of what the action affects (e.g. which reminder)
+        lines.append(f"  target: {preview}")
     for key, value in args.items():
         value = str(value)
         if "\n" in value or len(value) > 60:

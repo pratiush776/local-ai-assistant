@@ -122,6 +122,18 @@ def add_reminder(text: str, date: str) -> str:
     return tools._add_reminder(text, date)
 
 
+@agent.tool_plain(requires_approval=True)
+def delete_reminder(reminder_id: int) -> str:
+    """Delete one of the user's reminders by its id. First call list_reminders to get
+    the id (shown as '#<id>'). This permanently removes the reminder, so use it only
+    when the user asks to delete or cancel one.
+
+    Args:
+        reminder_id: The id of the reminder to delete, from list_reminders.
+    """
+    return tools._delete_reminder(reminder_id)
+
+
 # --- translate the framework run into our Event stream -----------------------
 def _return_str(part: ToolReturnPart) -> str:
     content = getattr(part, "content", None)

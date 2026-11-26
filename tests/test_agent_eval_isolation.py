@@ -45,4 +45,4 @@ def test_agent_eval_seeds_and_scores_disposable_state(tmp_path, monkeypatch):
     assert agent_eval.run_task(task)["passed"]
     assert agent_eval.run_task(task)["passed"]
     assert app_db.read_bytes() == original
-    assert tools.run_tool("list_reminders", {}) == "2024-05-21: Keep me"
+    assert tools.run_tool("list_reminders", {}) == "#1 · 2024-05-21: Keep me"
