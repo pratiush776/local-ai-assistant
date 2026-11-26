@@ -7,14 +7,15 @@ a vague brief is a brief you turn off, so this prompt is where the quality lives
 
 from .runner import Job
 
-# Read-only surface (least privilege): calendar + email + reminders. No write tools,
-# so email taint has nothing to exfiltrate through.
+# Read-only surface (least privilege): exactly the three tools the prompt drives,
+# nothing more. No write tools, so email taint has nothing to exfiltrate through; and
+# no idle grants for a budget-capped unwatched run to wander into. (`get_unread_emails`
+# already returns full bodies, so `get_email` would add nothing; the brief lists the
+# day by date, so `find_event`'s title search is never needed.)
 BRIEF_TOOLS = [
     "list_events",
-    "find_event",
-    "get_unread_emails",
-    "get_email",
     "list_reminders",
+    "get_unread_emails",
 ]
 
 # --- KERNEL (learner-written, frontier-critiqued over iterations). ---

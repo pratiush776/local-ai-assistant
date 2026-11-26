@@ -6,7 +6,9 @@ real app DB. The store round-trip uses an isolated tmp_path DB.
 
 from assistant import agent
 from assistant.jobs import Job, run_job, runner
+from assistant.jobs.briefs import BRIEF_PROMPT, BRIEF_TOOLS
 from assistant.jobs.pending import (
+    claim_pending,
     get_pending,
     list_pending,
     queue_pending,
@@ -129,6 +131,61 @@ def test_pending_store_roundtrip(tmp_path):
     assert resolve_pending(row_id, True, path=db) is True
     assert list_pending(path=db) == []  # resolved items leave the queue
     assert resolve_pending(row_id, True, path=db) is False  # can't resolve twice
+
+
+def _queue_one(db):
+    """Queue a single pending write and return its row id."""
+    return queue_pending(
+        "brief",
+        "Morning brief",
+        "remind me",
+        "add_reminder",
+        {"text": "x", "date": "2024-05-16"},
+        [{"role": "user", "content": "hi"}],
+        False,
+        "trace-abc",
+        path=db,
+    )
+
+
+def test_claim_pending_wins_once_then_blocks(tmp_path):
+    # The claim is the execute gate: exactly one approve may run the write.
+    db = tmp_path / "assistant.db"
+    row_id = _queue_one(db)
+
+    assert claim_pending(row_id, path=db) is True  # first approve wins the claim
+    assert claim_pending(row_id, path=db) is False  # second sees 'executing' -> blocked
+    assert get_pending(row_id, path=db).status == "executing"
+    # A claimed-but-not-finalised row is NOT offered for approval again -> a crash
+    # after the write can't be re-approved into a second (double) write.
+    assert list_pending(path=db) == []
+
+
+def test_claimed_row_is_finalised_by_resolve(tmp_path):
+    # The normal path: claim (pending->executing), run the write, resolve->approved.
+    db = tmp_path / "assistant.db"
+    row_id = _queue_one(db)
+    assert claim_pending(row_id, path=db) is True
+    assert resolve_pending(row_id, True, path=db) is True  # executing -> approved
+    assert get_pending(row_id, path=db).status == "approved"
+    assert resolve_pending(row_id, True, path=db) is False  # can't finalise twice
+
+
+def test_deny_drops_a_pending_row_without_claiming(tmp_path):
+    # Deny finalises straight from 'pending' (nothing ran), no claim needed.
+    db = tmp_path / "assistant.db"
+    row_id = _queue_one(db)
+    assert resolve_pending(row_id, False, path=db) is True  # pending -> denied
+    assert get_pending(row_id, path=db).status == "denied"
+    assert list_pending(path=db) == []
+
+
+def test_brief_grants_exactly_the_tools_its_prompt_drives():
+    # Least-privilege honesty: every granted tool is actually named in the prompt,
+    # and no granted tool is idle (a budget-capped unwatched run must not wander).
+    for name in BRIEF_TOOLS:
+        assert name in BRIEF_PROMPT, f"{name} granted but never used in the prompt"
+    assert BRIEF_TOOLS == ["list_events", "list_reminders", "get_unread_emails"]
 
 
 def _spy_deliver(calls):

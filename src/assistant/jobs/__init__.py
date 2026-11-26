@@ -4,6 +4,7 @@ from .control import jobs_enabled, set_jobs_enabled
 from .deliveries import Delivery, deliver, list_deliveries
 from .pending import (
     PendingAction,
+    claim_pending,
     get_pending,
     list_pending,
     queue_pending,
@@ -17,6 +18,7 @@ __all__ = [
     "Job",
     "PendingAction",
     "Proposal",
+    "claim_pending",
     "deliver",
     "get_pending",
     "jobs_enabled",

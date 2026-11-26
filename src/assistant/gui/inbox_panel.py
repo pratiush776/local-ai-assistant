@@ -14,6 +14,7 @@ import gradio as gr
 from ..agent import format_approval, resume_agent
 from ..agent import tools as agent_tools
 from ..jobs import (
+    claim_pending,
     get_pending,
     list_deliveries,
     list_pending,
@@ -74,6 +75,12 @@ def approve(selected_id: int | None):
     p = get_pending(selected_id) if selected_id else None
     if p is None:
         return load_inbox(None, "Select a pending action first.")
+    # Claim the row BEFORE running the write (pending -> executing). Only a won
+    # claim runs the side effect, so a crash between the write and the final
+    # 'approved' leaves the row 'executing', never 'pending' — it won't be
+    # re-offered, and the un-undoable write is never silently run twice.
+    if not claim_pending(p.id):
+        return load_inbox(None, "That action was already taken.")
     if not p.state:
         # A suggestion (9.3): no paused agent behind it, so run the tool directly.
         result = agent_tools.run_tool(p.name, p.args)

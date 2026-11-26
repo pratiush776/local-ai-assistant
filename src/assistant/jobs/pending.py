@@ -131,18 +131,42 @@ def get_pending(pending_id: int, *, path: Path = APP_DB_PATH) -> PendingAction |
         return _row_to_action(row) if row else None
 
 
+def claim_pending(pending_id: int, *, path: Path = APP_DB_PATH) -> bool:
+    """Atomically claim a pending item for execution: 'pending' -> 'executing'.
+
+    Returns True only if THIS call won the claim (the row was still 'pending').
+    This closes the execute-before-resolve double-write window: the caller runs the
+    write ONLY after a won claim, so a crash between the write and the final
+    'approved' leaves the row 'executing' (never 'pending'). An 'executing' row is
+    not re-offered for approval, so the un-undoable write is never silently re-run
+    on restart. Clearing an orphaned 'executing' row is a recovery concern (deny
+    drops it), deliberately kept out of the normal approve path."""
+    with _connect(path) as db:
+        cur = db.execute(
+            """
+            UPDATE pending_actions
+               SET status = 'executing'
+             WHERE id = ? AND status = 'pending'
+            """,
+            (pending_id,),
+        )
+        return cur.rowcount > 0
+
+
 def resolve_pending(
     pending_id: int, approved: bool, *, path: Path = APP_DB_PATH
 ) -> bool:
-    """Mark an item approved/denied. Only acts on a still-pending row (so a double
-    click can't resolve twice). Returns True if this call changed it. Executing the
-    approved write itself is the Inbox's job via resume_agent, not this function."""
+    """Finalize an in-flight item as approved/denied. Acts on a row that is still
+    'pending' (deny drops it without running) or 'executing' (approve finalizes it
+    after the write ran), never one already resolved — so a double click can't
+    resolve twice. Returns True if this call changed it. Executing the approved
+    write itself is the Inbox's job via resume_agent, not this function."""
     with _connect(path) as db:
         cur = db.execute(
             """
             UPDATE pending_actions
                SET status = ?, resolved_at = ?
-             WHERE id = ? AND status = 'pending'
+             WHERE id = ? AND status IN ('pending', 'executing')
             """,
             (
                 "approved" if approved else "denied",
