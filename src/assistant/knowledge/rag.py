@@ -117,13 +117,18 @@ def ingest(
     path: str,
     source_label: str | None = None,
     on_progress: Callable[[str, int, int], None] | None = None,
+    on_prepared=None,
 ) -> dict:
     """Chunk + embed + upsert one file. `source_label` is the stable identity written
     as each chunk's `source` and mixed into its (doc-scoped) chunk id — the async
     worker passes the doc_id here; None falls back to `path` (the CLI/eval corpus).
-    `on_progress(stage, done, total)` is an optional lifecycle/progress hook."""
+    `on_progress(stage, done, total)` is an optional lifecycle/progress hook.
+    `on_prepared(prepared)` runs between embed and store (returning False holds)."""
     return get_backend().ingest(
-        path, source_label=source_label, on_progress=on_progress
+        path,
+        source_label=source_label,
+        on_progress=on_progress,
+        on_prepared=on_prepared,
     )
 
 

@@ -5,7 +5,7 @@ Blobs/documents hit tmp storage. The `ingest()` orchestration is checked with sp
 so it stays model-free and doesn't touch the real app DB.
 """
 
-from assistant.ingest import blobs, documents
+from assistant.ingest import blobs, documents, titling
 
 
 # ---- blob seam ----
@@ -67,6 +67,47 @@ def test_rename_and_status(tmp_path):
     assert documents.get(doc.doc_id, db_path=db).status == "superseded"
 
 
+# ---- title (KC verify signal) ----
+def test_set_title_roundtrips(tmp_path):
+    db = tmp_path / "app.db"
+    doc, _ = documents.get_or_create("sha-t", "scan.pdf", db_path=db)
+    assert doc.title == ""  # minted empty; the worker fills it at ingest
+    assert documents.set_title(
+        doc.doc_id, "Geico auto insurance policy 2024", db_path=db
+    )
+    assert (
+        documents.get(doc.doc_id, db_path=db).title
+        == "Geico auto insurance policy 2024"
+    )
+
+
+def test_make_title_cleans_the_model_output(monkeypatch):
+    monkeypatch.setattr(
+        "assistant.ingest.titling.ask_without_stream",
+        lambda *a, **k: '  "Resume — Jane Doe, engineer."\nextra line\n',
+    )
+    # strips quotes, trailing period, and keeps only the first line
+    assert titling.make_title("some document text") == "Resume — Jane Doe, engineer"
+
+
+def test_make_title_empty_text_skips_the_model(monkeypatch):
+    called = {"n": 0}
+    monkeypatch.setattr(
+        "assistant.ingest.titling.ask_without_stream",
+        lambda *a, **k: called.update(n=called["n"] + 1) or "x",
+    )
+    assert titling.make_title("   ") == ""
+    assert called["n"] == 0  # no model call on empty text
+
+
+def test_make_title_never_raises_on_model_error(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("ollama down")
+
+    monkeypatch.setattr("assistant.ingest.titling.ask_without_stream", boom)
+    assert titling.make_title("text") == ""  # titling must never fail an ingest
+
+
 # ---- the ingest() contract (orchestration, spied) ----
 class _FakeStore:
     def __init__(self):
@@ -91,7 +132,7 @@ def _wire(monkeypatch, *, existing_doc=None, inflight=None, done=None):
 
     def fake_get_or_create(blob_key, display_name):
         doc = existing_doc or documents.Document(
-            "doc-new", display_name, blob_key, "active", "t", "t"
+            "doc-new", display_name, blob_key, "active", "", "t", "t"
         )
         return doc, created_flag
 
@@ -132,7 +173,7 @@ def test_ingest_new_document_enqueues_work(tmp_path, monkeypatch):
 def test_ingest_already_done_is_a_noop(tmp_path, monkeypatch):
     import assistant.ingest as ingest_pkg
 
-    seen_doc = documents.Document("doc-old", "old.txt", "k", "active", "t", "t")
+    seen_doc = documents.Document("doc-old", "old.txt", "k", "active", "", "t", "t")
     done = object()
     calls = _wire(monkeypatch, existing_doc=seen_doc, done=done)
     f = tmp_path / "dup.txt"
@@ -146,7 +187,7 @@ def test_ingest_already_done_is_a_noop(tmp_path, monkeypatch):
 def test_ingest_in_flight_returns_existing_task(tmp_path, monkeypatch):
     import assistant.ingest as ingest_pkg
 
-    seen_doc = documents.Document("doc-wip", "wip.txt", "k", "active", "t", "t")
+    seen_doc = documents.Document("doc-wip", "wip.txt", "k", "active", "", "t", "t")
     inflight = type("T", (), {"id": 42})()
     calls = _wire(monkeypatch, existing_doc=seen_doc, inflight=inflight)
     f = tmp_path / "again.txt"

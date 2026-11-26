@@ -32,6 +32,7 @@ class Document:
     display_name: str
     blob_key: str
     status: str
+    title: str  # model-generated one-liner ("what is this doc") — KC's verify signal
     created_at: str
     updated_at: str
 
@@ -47,10 +48,17 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
                 display_name TEXT NOT NULL,
                 blob_key TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'active',
+                title TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
         """)
+        # additive migration for a pre-existing table (no backcompat, just no crash)
+        cols = {r[1] for r in db.execute("PRAGMA table_info(documents)")}
+        if "title" not in cols:
+            db.execute(
+                "ALTER TABLE documents ADD COLUMN title TEXT NOT NULL DEFAULT ''"
+            )
         yield db
 
 
@@ -60,6 +68,7 @@ def _doc(r: sqlite3.Row) -> Document:
         display_name=r["display_name"],
         blob_key=r["blob_key"],
         status=r["status"],
+        title=r["title"],
         created_at=r["created_at"],
         updated_at=r["updated_at"],
     )
@@ -86,12 +95,12 @@ def get_or_create(
         doc_id = uuid.uuid4().hex
         now = _now()
         db.execute(
-            "INSERT INTO documents (doc_id, display_name, blob_key, status, "
-            "created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?)",
+            "INSERT INTO documents (doc_id, display_name, blob_key, status, title, "
+            "created_at, updated_at) VALUES (?, ?, ?, 'active', '', ?, ?)",
             (doc_id, display_name, blob_key, now, now),
         )
         return (
-            Document(doc_id, display_name, blob_key, "active", now, now),
+            Document(doc_id, display_name, blob_key, "active", "", now, now),
             True,
         )
 
@@ -118,6 +127,16 @@ def rename(doc_id: str, new_name: str, *, db_path: Path = APP_DB_PATH) -> bool:
         cur = db.execute(
             "UPDATE documents SET display_name = ?, updated_at = ? WHERE doc_id = ?",
             (new_name, _now(), doc_id),
+        )
+        return cur.rowcount > 0
+
+
+def set_title(doc_id: str, title: str, *, db_path: Path = APP_DB_PATH) -> bool:
+    """Store the model-generated one-liner (KC's verify signal / review evidence)."""
+    with _connect(db_path) as db:
+        cur = db.execute(
+            "UPDATE documents SET title = ?, updated_at = ? WHERE doc_id = ?",
+            (title[:300], _now(), doc_id),
         )
         return cur.rowcount > 0
 

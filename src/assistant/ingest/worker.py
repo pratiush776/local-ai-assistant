@@ -14,7 +14,7 @@ import logging
 import threading
 
 from ..knowledge import rag
-from . import queue
+from . import documents, queue, titling
 
 log = logging.getLogger(__name__)
 
@@ -30,11 +30,20 @@ def process_one(task: queue.IngestionTask) -> None:
     def on_progress(stage: str, done: int, total: int) -> None:
         queue.update_progress(task.id, stage, done, total)
 
+    def on_prepared(prepared) -> bool:
+        # Between embed and store: title the document (KC verify signal / review
+        # evidence). Conflict detection + the hold decision slot in here next (KC.2).
+        documents.set_title(task.doc_id, titling.make_title(prepared.text))
+        return True
+
     try:
         # Read the bytes from the content-addressed blob; label chunks with the stable
         # doc_id (so chunk ids are doc-scoped and the display name stays renamable).
         result = rag.ingest(
-            task.blob_path, source_label=task.doc_id, on_progress=on_progress
+            task.blob_path,
+            source_label=task.doc_id,
+            on_progress=on_progress,
+            on_prepared=on_prepared,
         )
         queue.mark_done(task.id, result)
         log.info("ingested task %s (%s): %s", task.id, task.display_name, result)

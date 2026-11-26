@@ -11,7 +11,23 @@ SQLite (FTS5 bm25 + sqlite-vec brute-force) for a light local corpus.
 """
 
 from collections.abc import Callable
-from typing import Protocol, runtime_checkable
+from dataclasses import dataclass
+from typing import Any, Protocol, runtime_checkable
+
+
+@dataclass
+class PreparedDoc:
+    """A document chunked + embedded but NOT yet stored — the hand-off to the
+    `on_prepared` hook, which runs between embed and store so a caller (the ingestion
+    worker) can title it, detect conflicts, and decide whether to commit or hold."""
+
+    rows: list[tuple[str, str, str]]  # (chunk_id, source, text)
+    vecs: Any  # the chunk embeddings (np.ndarray), for centroid / conflict detection
+    text: str  # the document's chunk text joined, for titling + detection evidence
+
+
+# on_prepared(prepared) -> False HOLDS (store nothing); anything else commits.
+OnPrepared = Callable[[PreparedDoc], bool | None]
 
 
 @runtime_checkable
@@ -29,10 +45,13 @@ class RetrievalBackend(Protocol):
         path: str,
         source_label: str | None = None,
         on_progress: Callable[[str, int, int], None] | None = None,
+        on_prepared: OnPrepared | None = None,
     ) -> dict:
-        """Chunk + embed + upsert one file. Returns {inserted, deleted, total}.
+        """Chunk + embed + upsert one file. Returns {inserted, deleted, total, held}.
         `source_label` is each chunk's stable `source` + the salt for its doc-scoped
-        chunk id (None -> use `path`). `on_progress` is an optional progress hook."""
+        chunk id (None -> use `path`). `on_progress` is an optional progress hook.
+        `on_prepared` runs after embed, before store — returning False HOLDS (stores
+        nothing; `held=True`) so the worker can title + detect conflicts first."""
         ...
 
     def wipe(self) -> int:

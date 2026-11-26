@@ -14,6 +14,8 @@ from docling.chunking import HybridChunker  # type: ignore[reportPrivateImportUs
 from docling.document_converter import DocumentConverter
 from pgvector.psycopg import register_vector
 
+from .base import OnPrepared, PreparedDoc
+
 DSN = "postgresql://postgres:rag@localhost:5432/postgres"
 
 
@@ -48,6 +50,7 @@ ORDER BY rrf DESC LIMIT %(k)s;
         path: str,
         source_label: str | None = None,
         on_progress: Callable[[str, int, int], None] | None = None,
+        on_prepared: OnPrepared | None = None,
     ) -> dict:
         from assistant.knowledge import rag
 
@@ -82,6 +85,12 @@ ORDER BY rrf DESC LIMIT %(k)s;
                 )
         """)
             vecs = rag.embed([t for _, _, t in rows], "search_document")
+            if on_prepared is not None:
+                prepared = PreparedDoc(
+                    rows=rows, vecs=vecs, text="\n\n".join(t for _, _, t in rows)
+                )
+                if on_prepared(prepared) is False:
+                    return {"inserted": 0, "deleted": 0, "total": 0, "held": True}
             before = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]  # type: ignore[reportPrivateImportUsage]
             with conn.cursor() as cur:
                 cur.executemany(
@@ -107,6 +116,7 @@ ORDER BY rrf DESC LIMIT %(k)s;
                 "inserted": after - before,
                 "deleted": deleted,
                 "total": after - deleted,
+                "held": False,
             }
 
     def wipe(self) -> int:

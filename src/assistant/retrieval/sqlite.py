@@ -28,6 +28,8 @@ from docling.chunking import HybridChunker  # type: ignore[reportPrivateImportUs
 from docling.document_converter import DocumentConverter
 from sqlite_vec import serialize_float32
 
+from .base import OnPrepared, PreparedDoc
+
 DB_PATH = Path("data/rag.db")
 EMBED_DIM = 768  # nomic-embed-text; L2-normalized, so cosine == this metric
 
@@ -124,6 +126,7 @@ class SQLiteBackend:
         path: str,
         source_label: str | None = None,
         on_progress: Callable[[str, int, int], None] | None = None,
+        on_prepared: OnPrepared | None = None,
     ) -> dict:
         from assistant.knowledge import rag
 
@@ -146,6 +149,15 @@ class SQLiteBackend:
             rows.append((cid, src, text))
         report("embedding", 0, len(rows))  # total chunks now known
         vecs = rag.embed([t for _, _, t in rows], "search_document")
+
+        # Between embed and store: let the worker title + detect conflicts and decide
+        # whether to commit. False HOLDS — nothing is stored (the K0.2 conflict seam).
+        if on_prepared is not None:
+            prepared = PreparedDoc(
+                rows=rows, vecs=vecs, text="\n\n".join(t for _, _, t in rows)
+            )
+            if on_prepared(prepared) is False:
+                return {"inserted": 0, "deleted": 0, "total": 0, "held": True}
         report("storing", 0, len(rows))
 
         conn = _get_conn()
@@ -185,6 +197,7 @@ class SQLiteBackend:
             "inserted": after - before,
             "deleted": len(stale),
             "total": after - len(stale),
+            "held": False,
         }
 
     def wipe(self) -> int:
