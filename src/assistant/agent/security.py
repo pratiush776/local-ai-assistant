@@ -33,7 +33,7 @@ LAYER_D = os.getenv("DEF_D", "1") != "0"
 
 # Reading any of these pulls stranger-written text into context -> taints the run.
 UNTRUSTED_READERS = frozenset(
-    {"read_file", "search_files", "search_emails", "get_email", "get_unread_emails"}
+    {"search_files", "search_emails", "get_email", "get_unread_emails"}
 )
 # Tools that act on / notify the outside world. An attack needs one of these to land.
 OUTBOUND_TOOLS = frozenset({"send_email", "create_calendar_event"})

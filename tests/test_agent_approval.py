@@ -45,7 +45,7 @@ def test_write_waits_for_approval(monkeypatch):
     monkeypatch.setattr(agent.loop, "_chat", _scripted_chat([WRITE_CALL]))
     monkeypatch.setattr(tools, "run_tool", _recording_run_tool(ran))
 
-    events = list(agent.run_agent("remind me to do x", [], []))
+    events = list(agent.run_agent("remind me to do x", [], tools.TOOL_SCHEMAS))
     kinds = [e.kind for e in events]
 
     assert kinds[-1] == "approval_request"  # the run paused asking to approve
@@ -61,10 +61,12 @@ def test_approve_runs_the_write(monkeypatch):
     monkeypatch.setattr(agent.loop, "_chat", _scripted_chat([WRITE_CALL, FINAL]))
     monkeypatch.setattr(tools, "run_tool", _recording_run_tool(ran))
 
-    events = list(agent.run_agent("remind me", [], []))
+    events = list(agent.run_agent("remind me", [], tools.TOOL_SCHEMAS))
     ap = events[-1]
     resumed = list(
-        agent.resume_agent(ap.data["state"], ap.text, ap.data["args"], True, [])
+        agent.resume_agent(
+            ap.data["state"], ap.text, ap.data["args"], True, tools.TOOL_SCHEMAS
+        )
     )
 
     assert ran == [
@@ -98,10 +100,12 @@ def test_deny_skips_the_write_and_replies(monkeypatch):
     monkeypatch.setattr(agent.loop, "_chat", _scripted_chat([WRITE_CALL, FINAL]))
     monkeypatch.setattr(tools, "run_tool", _recording_run_tool(ran))
 
-    events = list(agent.run_agent("remind me", [], []))
+    events = list(agent.run_agent("remind me", [], tools.TOOL_SCHEMAS))
     ap = events[-1]
     resumed = list(
-        agent.resume_agent(ap.data["state"], ap.text, ap.data["args"], False, [])
+        agent.resume_agent(
+            ap.data["state"], ap.text, ap.data["args"], False, tools.TOOL_SCHEMAS
+        )
     )
 
     assert ran == []  # the write NEVER ran on denial

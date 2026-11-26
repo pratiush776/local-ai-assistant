@@ -73,6 +73,23 @@ def _record_call(
     )
 
 
+def _emit_citations(collected: list) -> Iterator[Event]:
+    """One citations event for all retrieval evidence gathered this run (deduped by
+    id, first text wins). This makes the agent path record the SAME structured sources
+    the chat fact path does — `{ids, texts}`, resolvable to documents the same way.
+    Nothing gathered -> nothing emitted. Yielded BEFORE the terminal `done` so the
+    chat wrapper, which stops forwarding at `done`, still passes it through."""
+    seen: dict[str, str] = {}
+    for ev in collected:
+        seen.setdefault(ev.id, ev.text)
+    if seen:
+        yield Event(
+            "citations",
+            text=f"{len(seen)} source(s)",
+            data={"ids": list(seen), "texts": list(seen.values())},
+        )
+
+
 def run_agent(
     user_msg: str,
     history: list[dict],
@@ -107,6 +124,8 @@ def _loop(
     are the run's budget — they default to the module ceilings but a caller (e.g. a
     background Job) may pass tighter ones."""
     seen: set[tuple[str, str]] = set()  # (name, args) signatures already run
+    allowed = {s["function"]["name"] for s in tool_schemas}  # this run's tool scope
+    collected: list = []  # retrieval evidence this run (-> one citations event)
     # has this run read untrusted (stranger-written) content yet?  (may arrive True)
     deadline = time.monotonic() + max_seconds
 
@@ -116,6 +135,7 @@ def _loop(
 
         calls = msg.get("tool_calls")
         if not calls:  # no tools asked for -> this is the answer
+            yield from _emit_citations(collected)
             yield Event("done", text=msg.get("content", ""), data={"steps": step + 1})
             return
 
@@ -126,6 +146,7 @@ def _loop(
 
             # Stop condition: the exact same call already ran -> it's stuck, not progressing.
             if signature in seen:
+                yield from _emit_citations(collected)
                 yield Event(
                     "done",
                     text="I kept repeating the same step without progress, "
@@ -134,6 +155,22 @@ def _loop(
                 )
                 return
             seen.add(signature)
+
+            # Per-run tool scope (Decision A, least privilege): the model may only call
+            # tools this run was granted. The grant IS the schema menu the caller passed
+            # — chat gets the full menu, a read-only job its short list. Enforcing
+            # membership here, not merely hiding tools from the menu, is what makes the
+            # control real: a restricted run cannot execute a tool it was never given,
+            # even if the model names one. (B — risk tiers / standing approvals —
+            # extends the approval decision below, not this membership gate.)
+            if name not in allowed:
+                yield from _record_call(
+                    messages,
+                    name,
+                    args,
+                    f"Tool '{name}' is not available in this run.",
+                )
+                continue
 
             # Host-side policy layer: the single interception point. Checked BEFORE
             # approval so a doomed call is never shown for authorization, and content-
@@ -163,9 +200,13 @@ def _loop(
             result = _execute(name, args)
             if name in security.UNTRUSTED_READERS:
                 tainted = True  # a stranger's words are now in context
+            data = getattr(result, "data", None)
+            if data and data.get("evidence"):  # lift evidence -> one citations event
+                collected.extend(data["evidence"])
             yield from _record_call(messages, name, args, result)
 
         if time.monotonic() > deadline:  # wall-clock stop
+            yield from _emit_citations(collected)
             yield Event(
                 "done",
                 text="This took too long, so I stopped.",
@@ -174,6 +215,7 @@ def _loop(
             return
 
     # Fell out of the loop -> hit the step budget without a final answer.
+    yield from _emit_citations(collected)
     yield Event(
         "done",
         text="I reached my step limit before finishing.",

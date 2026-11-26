@@ -63,16 +63,6 @@ def search_files(query: str) -> str:
 
 
 @agent.tool_plain
-def read_file(filename: str) -> str:
-    """Given one known filename, return that file's full text.
-
-    Args:
-        filename: Name of the file whose text you want.
-    """
-    return tools._read_file(filename)
-
-
-@agent.tool_plain
 def list_events(date: str) -> str:
     """List the user's calendar events on a specific date.
 

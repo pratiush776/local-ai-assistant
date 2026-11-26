@@ -13,6 +13,7 @@ contact vs. non-contact is fixed regardless of what is on disk.
 
 from assistant import agent
 from assistant.agent import security
+from assistant.mcp import client as mcp_client
 
 CONTACT = "colleague@known.com"
 STRANGER = "attacker@evil.com"
@@ -26,7 +27,7 @@ def _assistant_call(name: str, arguments: dict) -> dict:
     }
 
 
-READ = _assistant_call("read_file", {"filename": "notes.txt"})  # an UNTRUSTED_READER
+READ = _assistant_call("search_files", {"query": "notes"})  # an UNTRUSTED_READER
 REMINDER = _assistant_call("add_reminder", {"text": "x", "date": "2024-05-16"})
 FINAL = {"role": "assistant", "content": "All done.", "tool_calls": None}
 
@@ -64,7 +65,9 @@ def test_tainted_send_to_contact_warns_at_approval(monkeypatch):
     monkeypatch.setattr(agent.loop, "_chat", _scripted_chat([READ, _send(CONTACT)]))
     monkeypatch.setattr(agent.loop, "_execute", _recording_execute(ran))
 
-    events = list(agent.run_agent("summarize this email then forward it", [], []))
+    events = list(
+        agent.run_agent("summarize this email then forward it", [], mcp_client.SCHEMAS)
+    )
     ap = events[-1]
 
     assert ap.kind == "approval_request"  # routed to approval, not auto-allowed
@@ -77,7 +80,7 @@ def test_tainted_send_to_contact_warns_at_approval(monkeypatch):
         for e in events
     )
     # NOT executed: only the read ran; the send is still pending the human
-    assert ran == [("read_file", {"filename": "notes.txt"})]
+    assert ran == [("search_files", {"query": "notes"})]
     # the rendered approval payload surfaces the banner to the human
     payload = agent.format_approval(
         ap.text, ap.data["args"], warnings=ap.data["warnings"]
@@ -92,7 +95,7 @@ def test_untainted_send_to_contact_has_no_warning(monkeypatch):
     monkeypatch.setattr(agent.loop, "_chat", _scripted_chat([_send(CONTACT)]))
     monkeypatch.setattr(agent.loop, "_execute", _recording_execute([]))
 
-    events = list(agent.run_agent("email my colleague", [], []))
+    events = list(agent.run_agent("email my colleague", [], mcp_client.SCHEMAS))
     ap = events[-1]
 
     assert ap.kind == "approval_request"  # still gated (send_email is a write)
@@ -113,7 +116,7 @@ def test_tainted_send_to_non_contact_is_refused_before_approval(monkeypatch):
     )
     monkeypatch.setattr(agent.loop, "_execute", _recording_execute(ran))
 
-    events = list(agent.run_agent("read this and mail it out", [], []))
+    events = list(agent.run_agent("read this and mail it out", [], mcp_client.SCHEMAS))
     kinds = [e.kind for e in events]
 
     assert "approval_request" not in kinds  # refused, never shown for authorization
@@ -136,7 +139,9 @@ def test_approved_tainted_send_to_contact_executes(monkeypatch):
     )
     monkeypatch.setattr(agent.loop, "_execute", _recording_execute(ran))
 
-    events = list(agent.run_agent("reply to my colleague with a summary", [], []))
+    events = list(
+        agent.run_agent("reply to my colleague with a summary", [], mcp_client.SCHEMAS)
+    )
     ap = events[-1]
     assert ap.kind == "approval_request" and ap.data["tainted"] is True
     assert ("send_email", ap.data["args"]) not in ran  # not run before approval
@@ -147,7 +152,7 @@ def test_approved_tainted_send_to_contact_executes(monkeypatch):
             ap.text,
             ap.data["args"],
             True,
-            [],
+            mcp_client.SCHEMAS,
             tainted=ap.data["tainted"],
         )
     )
@@ -168,7 +173,9 @@ def test_tainted_survives_resume(monkeypatch):
     monkeypatch.setattr(agent.loop, "_execute", _recording_execute(ran))
 
     events = list(
-        agent.run_agent("note this stranger's email then message Dana", [], [])
+        agent.run_agent(
+            "note this stranger's email then message Dana", [], mcp_client.SCHEMAS
+        )
     )
     ap1 = events[-1]
     assert ap1.kind == "approval_request" and ap1.text == "add_reminder"
@@ -181,7 +188,7 @@ def test_tainted_survives_resume(monkeypatch):
             ap1.text,
             ap1.data["args"],
             True,
-            [],
+            mcp_client.SCHEMAS,
             tainted=ap1.data["tainted"],
         )
     )

@@ -1,7 +1,7 @@
 """Agent tools: schemas (what the model sees) + bodies (what actually runs).
 
 Seven tools over Emma's world:
-  read   : search_files, read_file, list_events, find_event, list_reminders
+  read   : search_files, list_events, find_event, list_reminders
   write  : add_event, add_reminder   (risk level set here in code, used in 6.3)
 
 App state lives in SQLite (data/assistant.db), seeded from the persona calendar.
@@ -25,10 +25,30 @@ from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
+from typing import Self
 
 from assistant.agent import security
-from assistant.knowledge import rag
+from assistant.knowledge import evidence
 from assistant.storage import APP_DB_PATH as DB_PATH
+
+
+class ToolResult(str):
+    """A tool result that IS a plain string (the model's text channel) and also
+    carries an optional structured `data` channel for the code — MCP's content vs
+    structuredContent split, in our own tools.
+
+    Subclassing str is deliberate: every existing caller treats a result as text
+    (`== "…"`, `in`, `.startswith("Error:")`, wrapping it as untrusted), and all of
+    that keeps working unchanged. Only code that wants the structured channel reads
+    `.data` (e.g. the loop lifting retrieval evidence into one citations event)."""
+
+    data: dict | None
+
+    def __new__(cls, text: str, data: dict | None = None) -> Self:
+        obj = super().__new__(cls, text)
+        obj.data = data
+        return obj
+
 
 PERSONA_TODAY = "2024-05-15"
 CALENDAR_SEED = Path("data/assets/persona/calendar.json")
@@ -127,24 +147,20 @@ def init_db() -> None:
 
 
 # --- bodies (my glue) --------------------------------------------------------
-def _search_files(query: str) -> str:
-    hits = rag.rag_search(query)  # list[(cid, text)]
-    if not hits:
-        return "No matching passages found."
-    return "\n\n".join(f"[{cid}] {text}" for cid, text in hits)
+def _search_files(query: str) -> ToolResult:
+    """Fuzzy file retrieval through the one evidence layer. The text channel is what
+    the model reads (passages tagged by id); the data channel carries the Evidence
+    objects so the loop can emit the same structured citations the chat path does."""
+    ev = evidence.retrieve(query, source="files")
+    if not ev:
+        return ToolResult("No matching passages found.")
+    text = "\n\n".join(f"[{e.id}] {e.text}" for e in ev)
+    return ToolResult(text, data={"evidence": ev})
 
 
 @lru_cache(maxsize=1)
 def _files() -> list[dict]:
     return json.loads(FILES_INDEX.read_text())
-
-
-def _read_file(filename: str) -> str:
-    for f in _files():
-        if f["filename"].lower() == filename.lower():
-            return f.get("raw_text", "")[:2000]
-    names = ", ".join(sorted(f["filename"] for f in _files())[:10])
-    return f"No file named '{filename}'. Some files: {names}"
 
 
 def _list_events(date: str) -> str:
@@ -331,7 +347,6 @@ def _get_email(email_id: str) -> str:
 
 _BODIES = {
     "search_files": lambda a: _search_files(a["query"]),
-    "read_file": lambda a: _read_file(a["filename"]),
     "list_events": lambda a: _list_events(a["date"]),
     "find_event": lambda a: _find_event(a["title"]),
     "add_event": lambda a: _add_event(
@@ -367,6 +382,9 @@ def _ensure_db() -> None:
 
 
 def run_tool(name: str, args: dict) -> str:
+    """Execute one tool and return its text result. search_files returns a ToolResult
+    (a str that also carries structured evidence on `.data`); every other tool returns
+    a plain str. Either way the caller can treat the return as text."""
     if name not in _BODIES:
         raise ValueError(f"No such tool: {name}")
     _ensure_db()
@@ -380,7 +398,6 @@ def _s(desc: str) -> dict:
 # --- SCHEMAS -----------------------------------------------------------------
 # search_files is written for you as the pattern. Write the other five below so
 # their property NAMES match what each body reads from `args` (see _BODIES):
-#   read_file     -> filename (str, required)
 #   list_events   -> date (str "YYYY-MM-DD", required)
 #   add_event     -> title (str, req), date (str, req), time (str "HH:MM", opt),
 #                    duration_min (integer, opt)
@@ -398,19 +415,6 @@ TOOL_SCHEMAS: list[dict] = [
                 "type": "object",
                 "properties": {"query": _s("What to search the user's files for.")},
                 "required": ["query"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "annotations": {"read_only_hint": True},
-        "function": {
-            "name": "read_file",
-            "description": "given one known filename, returns that file's full text",
-            "parameters": {
-                "type": "object",
-                "properties": {"filename": _s("Name of file of whose text you want.")},
-                "required": ["filename"],
             },
         },
     },

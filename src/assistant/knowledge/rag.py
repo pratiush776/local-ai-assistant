@@ -79,11 +79,23 @@ def rag_retrieve(question: str) -> list[tuple[str, str, float]]:
     return [(cid, text, float(score)) for (cid, text, _), score in reranked]
 
 
+def kept(rank: int, score: float) -> bool:
+    """The one kept-set policy: a fixed top-N by rank when KEEP_N is set, else the
+    score threshold. Every caller that turns ranked candidates into evidence — the
+    chat fact path, the agent's retrieval tool (via the evidence layer) and
+    rag_search — goes through this, so "what counts as evidence" is defined once."""
+    if KEEP_N is not None:
+        return rank < KEEP_N
+    return score >= RERANK_THRESHOLD
+
+
 def rag_search(question: str) -> list[tuple[str, str]]:
     chunks = rag_retrieve(question)  # best-first
-    if KEEP_N is not None:
-        return [(cid, text) for cid, text, _ in chunks[:KEEP_N]]
-    return [(cid, text) for cid, text, score in chunks if score >= RERANK_THRESHOLD]
+    return [
+        (cid, text)
+        for rank, (cid, text, score) in enumerate(chunks)
+        if kept(rank, score)
+    ]
 
 
 def format_context(hits: list[tuple[str, str]]) -> str:
