@@ -8,6 +8,7 @@ The six functions at the bottom just delegate to the active backend, so swapping
 ParadeDB <-> SQLite never touches the callers (respond, tools, gui, trace, evals).
 """
 
+from collections.abc import Callable
 from typing import Literal
 
 import httpx
@@ -112,8 +113,12 @@ def hybrid_retrieve(question: str, k: int = TOP_K) -> list[tuple[str, str, float
     return get_backend().hybrid_retrieve(question, k)
 
 
-def ingest(path: str) -> dict:
-    return get_backend().ingest(path)
+def ingest(
+    path: str, on_progress: Callable[[str, int, int], None] | None = None
+) -> dict:
+    """Chunk + embed + upsert one file. `on_progress(stage, done, total)` is an
+    optional hook the async ingestion worker uses to report lifecycle + progress."""
+    return get_backend().ingest(path, on_progress=on_progress)
 
 
 def wipe() -> int:

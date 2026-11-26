@@ -20,6 +20,7 @@ import hashlib
 import re
 import sqlite3
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import sqlite_vec
@@ -118,9 +119,16 @@ class SQLiteBackend:
         }
         return [(meta[rid][0], meta[rid][1], score) for rid, score in top]
 
-    def ingest(self, path: str) -> dict:
+    def ingest(
+        self, path: str, on_progress: Callable[[str, int, int], None] | None = None
+    ) -> dict:
         from assistant.knowledge import rag
 
+        def report(stage: str, done: int, total: int) -> None:
+            if on_progress is not None:
+                on_progress(stage, done, total)
+
+        report("parsing", 0, 0)  # Docling layout parse — the slow step for a PDF
         doc = DocumentConverter().convert(path).document
         chunker = HybridChunker()
         rows = []
@@ -128,7 +136,9 @@ class SQLiteBackend:
             text = chunker.contextualize(chunk=ch)
             cid = hashlib.sha256(text.encode()).hexdigest()[:16]
             rows.append((cid, path, text))
+        report("embedding", 0, len(rows))  # total chunks now known
         vecs = rag.embed([t for _, _, t in rows], "search_document")
+        report("storing", 0, len(rows))
 
         conn = _get_conn()
         before = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]

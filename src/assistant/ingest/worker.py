@@ -1,0 +1,84 @@
+"""The dedicated ingestion worker (K0.1).
+
+A background worker whose whole job is to drain the ingestion queue — decoupled from
+the C8 timed-job scheduler (APScheduler is for cron-like jobs, not work-queue
+draining). One in-process thread today, but it coordinates ONLY through the durable
+queue + the DBs, so it can later become a separate process or N replicas with no
+rewrite (the parallel-agents / cloud path).
+
+Because ingestion is off the critical path, the worker optimises for *accuracy, not
+latency*: the immediate chat answer absorbs the wait; the worker takes its time.
+"""
+
+import logging
+import threading
+
+from ..knowledge import rag
+from . import queue
+
+log = logging.getLogger(__name__)
+
+_POLL_SECONDS = 1.0  # idle sleep between queue checks
+
+
+def process_one(task: queue.IngestionTask) -> None:
+    """Ingest one claimed task, reporting progress and surfacing any failure.
+
+    A failure marks the task 'failed' (with the error) rather than raising — one bad
+    file must never kill the worker thread."""
+
+    def on_progress(stage: str, done: int, total: int) -> None:
+        queue.update_progress(task.id, stage, done, total)
+
+    try:
+        result = rag.ingest(task.source_ref, on_progress=on_progress)
+        queue.mark_done(task.id, result)
+        log.info("ingested task %s (%s): %s", task.id, task.display_name, result)
+    except Exception as e:
+        queue.mark_failed(task.id, f"{type(e).__name__}: {e}")
+        log.exception("ingestion task %s (%s) failed", task.id, task.display_name)
+
+
+class IngestionWorker:
+    """A single background thread that claims and processes queued tasks."""
+
+    def __init__(self, poll_seconds: float = _POLL_SECONDS) -> None:
+        self._poll = poll_seconds
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            task = queue.claim_next()
+            if task is None:
+                self._stop.wait(self._poll)  # idle: sleep, but wake early on stop
+                continue
+            process_one(task)
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._run, name="ingestion-worker", daemon=True
+        )
+        self._thread.start()
+        log.info("ingestion worker started")
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout)
+        log.info("ingestion worker stopped")
+
+
+# One process-wide worker the app starts in main() and stops at exit.
+_worker = IngestionWorker()
+
+
+def start_worker() -> None:
+    _worker.start()
+
+
+def stop_worker() -> None:
+    _worker.stop()

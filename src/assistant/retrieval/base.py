@@ -10,6 +10,7 @@ Today: ParadeDB (Postgres: pgvector + pg_search) for a hosted/large corpus,
 SQLite (FTS5 bm25 + sqlite-vec brute-force) for a light local corpus.
 """
 
+from collections.abc import Callable
 from typing import Protocol, runtime_checkable
 
 
@@ -23,8 +24,11 @@ class RetrievalBackend(Protocol):
         vector + keyword result. The one method on the hot path."""
         ...
 
-    def ingest(self, path: str) -> dict:
-        """Chunk + embed + upsert one file. Returns {inserted, deleted, total}."""
+    def ingest(
+        self, path: str, on_progress: Callable[[str, int, int], None] | None = None
+    ) -> dict:
+        """Chunk + embed + upsert one file. Returns {inserted, deleted, total}.
+        `on_progress(stage, done, total)` is an optional lifecycle/progress hook."""
         ...
 
     def wipe(self) -> int:

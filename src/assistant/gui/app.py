@@ -8,6 +8,7 @@ the last turn), and Settings (every live knob). Click an answer bubble to open
 its cited sources. Same `respond()` as the CLI; this is presentation only.
 """
 
+import atexit
 import logging
 import shutil
 import sys
@@ -20,6 +21,8 @@ import httpx
 
 from ..agent import format_approval
 from ..agent.tools import PERSONA_TODAY
+from ..ingest import ingest as enqueue_ingest
+from ..ingest import start_worker, stop_worker
 from ..jobs import Job
 from ..jobs.briefs import morning_brief_job
 from ..jobs.control import jobs_enabled, set_jobs_enabled
@@ -176,10 +179,10 @@ def _remember(files: list[str]) -> list[str]:
         dest = MEMORY_DIR / Path(f).name
         if Path(f).resolve() != dest.resolve():
             shutil.copy(f, dest)
-        counts = rag.ingest(str(dest))
-        notes.append(
-            f"📎 Added **{dest.name}** ({counts.get('inserted', 0)} new chunks)."
-        )
+        # Enqueue and return at once — the dedicated worker ingests in the background
+        # so the user can keep chatting (K0.1). Re-dropping the same file dedups.
+        task_id = enqueue_ingest(str(dest))
+        notes.append(f"📎 Queued **{dest.name}** for ingestion (task #{task_id}).")
     return notes
 
 
@@ -1013,6 +1016,8 @@ def main() -> None:
         _run_scan, "cron", hour=7, minute=5, id="suggest-scan", replace_existing=True
     )
     _scheduler.start()  # background jobs run while the app is up
+    start_worker()  # dedicated ingestion worker drains the queue (K0.1)
+    atexit.register(stop_worker)
     demo.launch(
         theme=gr.themes.Monochrome(),
         css=CSS + memory_panel.CSS + inbox_panel.CSS,

@@ -7,6 +7,7 @@ Needs the ParadeDB container on :5432. `pg_search` is AGPL (see memory).
 """
 
 import hashlib
+from collections.abc import Callable
 
 import psycopg
 from docling.chunking import HybridChunker  # type: ignore[reportPrivateImportUsage]
@@ -42,9 +43,16 @@ ORDER BY rrf DESC LIMIT %(k)s;
             ).fetchall()
         return [(cid, text, float(rrf)) for cid, text, rrf in rows]
 
-    def ingest(self, path: str) -> dict:
+    def ingest(
+        self, path: str, on_progress: Callable[[str, int, int], None] | None = None
+    ) -> dict:
         from assistant.knowledge import rag
 
+        def report(stage: str, done: int, total: int) -> None:
+            if on_progress is not None:
+                on_progress(stage, done, total)
+
+        report("parsing", 0, 0)
         doc = DocumentConverter().convert(path).document
         chunker = HybridChunker()
         chunks = list(chunker.chunk(doc))
@@ -54,6 +62,7 @@ ORDER BY rrf DESC LIMIT %(k)s;
             text = chunker.contextualize(chunk=ch)
             cid = hashlib.sha256(text.encode()).hexdigest()[:16]
             rows.append((cid, path, text))
+        report("embedding", 0, len(rows))
 
         with psycopg.connect(DSN, autocommit=True) as conn:
             register_vector(conn)
