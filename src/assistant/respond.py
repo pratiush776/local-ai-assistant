@@ -134,14 +134,18 @@ def _stream(messages, system, model) -> Iterator[tuple[str, object]]:
 
 
 # ---------------------------- agent driver ----------------------------
-def _drive_agent(gen: Iterator[Event]) -> Iterator[Event]:
+def _drive_agent(gen: Iterator[Event], meta: dict | None = None) -> Iterator[Event]:
     """Forward an agent event stream. Returns the final answer text, or None if
-    the run PAUSED for approval (the approval_request is forwarded, then we stop)."""
+    the run PAUSED for approval (the approval_request is forwarded, then we stop).
+    `meta`, if given, is filled from the agent's `done` data (model_ms/tools_ms/tokens/
+    steps) so the caller can fold the agent's cost into the one turn `timing` event."""
     for ev in gen:
         if ev.kind == "approval_request":
             yield ev
             return None  # paused; caller must not emit a terminal done
         if ev.kind == "done":
+            if meta is not None:
+                meta.update(ev.data)
             return ev.text  # the agent's answer; caller emits the terminal done
         yield ev  # tool_call / tool_result for Flow + trace
 
@@ -160,12 +164,19 @@ def respond_resume(
     from assistant import agent
     from assistant.mcp import client as mcp_client
 
+    t0 = time.perf_counter()
+    agent_meta: dict = {}
     answer = yield from _drive_agent(
         agent.resume_agent(
             state, name, args, approved, mcp_client.SCHEMAS, tainted=tainted
-        )
+        ),
+        agent_meta,
     )
     if answer is not None:  # None => another write needs approval
+        yield Event(
+            "timing",
+            data={**agent_meta, "total_ms": round((time.perf_counter() - t0) * 1000)},
+        )
         yield Event(
             "done", text=answer, data={"label": "action", "model": PRIMARY_LOCAL_MODEL}
         )
@@ -424,10 +435,12 @@ def respond(
         from assistant.mcp import client as mcp_client
 
         yield Event("status", "Working on it…")
+        agent_meta: dict = {}
         answer = yield from _drive_agent(
-            agent.run_agent(user_msg, history, mcp_client.SCHEMAS)
+            agent.run_agent(user_msg, history, mcp_client.SCHEMAS), agent_meta
         )
         if answer is not None:  # None => paused for approval; the surface will resume
+            timings.update(agent_meta)  # model_ms/tools_ms/tokens/steps from the agent
             timings["total_ms"] = round((time.perf_counter() - t0) * 1000)
             yield Event("timing", data=timings)
             yield Event(

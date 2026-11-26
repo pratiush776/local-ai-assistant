@@ -42,7 +42,16 @@ def _chat(messages: list[dict], tool_schemas: list[dict]) -> dict:
     }
     resp = httpx.post(OLLAMA_URL, json=payload, timeout=MAX_SECONDS)
     resp.raise_for_status()
-    return resp.json()["message"]
+    body = resp.json()
+    msg = body["message"]
+    # Token usage for observability (same keys the chat path reports). The loop pops
+    # this before the message re-enters the conversation, so it never reaches Ollama;
+    # a scripted (test) reply simply has no "usage" and the loop reads zeros.
+    msg["usage"] = {
+        "input_tokens": body.get("prompt_eval_count", 0),
+        "output_tokens": body.get("eval_count", 0),
+    }
+    return msg
 
 
 def _execute(name: str, args: dict) -> str:
@@ -57,12 +66,13 @@ def _execute(name: str, args: dict) -> str:
 
 
 def _record_call(
-    messages: list[dict], name: str, args: dict, result: str
+    messages: list[dict], name: str, args: dict, result: str, *, ms: int | None = None
 ) -> Iterator[Event]:
     """Emit the trace events for one tool call and append its result message.
-    Shared by the normal loop and the post-approval resume."""
+    Shared by the normal loop and the post-approval resume. `ms` is the tool's own
+    execution time for the trace (None for a call that was blocked/not run)."""
     yield Event("tool_call", text=name, data={"args": args})
-    yield Event("tool_result", text=name, data={"result": result})
+    yield Event("tool_result", text=name, data={"result": result, "ms": ms})
     # The trace keeps the RAW result; the model sees it wrapped as untrusted (layer b).
     messages.append(
         {
@@ -129,14 +139,36 @@ def _loop(
     # has this run read untrusted (stranger-written) content yet?  (may arrive True)
     deadline = time.monotonic() + max_seconds
 
+    # Observability (Gap 2): the agent reports the same latency/cost shape the chat path
+    # does, so A/B/C are equally measurable. model_ms = time in LLM calls, tools_ms =
+    # time executing tools, tokens summed across steps. respond folds these into the one
+    # turn `timing` event; every terminal exit (incl. an approval pause) carries them, so
+    # no segment's cost is ever invisible.
+    model_ms = tools_ms = in_tok = out_tok = 0
+
+    def _timing(steps: int) -> dict:
+        return {
+            "model_ms": model_ms,
+            "tools_ms": tools_ms,
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "steps": steps,
+        }
+
     for step in range(max_steps):
+        t_chat = time.perf_counter()
         msg = _chat(messages, tool_schemas)
+        model_ms += round((time.perf_counter() - t_chat) * 1000)
+        usage = msg.pop("usage", None)  # strip before it re-enters the conversation
+        if usage:
+            in_tok += usage["input_tokens"]
+            out_tok += usage["output_tokens"]
         messages.append(msg)  # keep the assistant turn WHOLE (incl. tool_calls)
 
         calls = msg.get("tool_calls")
         if not calls:  # no tools asked for -> this is the answer
             yield from _emit_citations(collected)
-            yield Event("done", text=msg.get("content", ""), data={"steps": step + 1})
+            yield Event("done", text=msg.get("content", ""), data=_timing(step + 1))
             return
 
         for call in calls:
@@ -151,7 +183,7 @@ def _loop(
                     "done",
                     text="I kept repeating the same step without progress, "
                     "so I stopped. I couldn't complete that.",
-                    data={"steps": step + 1, "stopped": "repeat"},
+                    data={**_timing(step + 1), "stopped": "repeat"},
                 )
                 return
             seen.add(signature)
@@ -196,24 +228,29 @@ def _loop(
                         # read-only resolve so an opaque id is legible to the approver;
                         # rides alongside the real args, never replacing them (WYSIWYS)
                         "preview": tools.approval_preview(name, args),
+                        # cost so far, so a run that pauses here isn't invisible
+                        "timing": _timing(step + 1),
                     },
                 )
                 return
 
+            t_tool = time.perf_counter()
             result = _execute(name, args)
+            tool_ms = round((time.perf_counter() - t_tool) * 1000)
+            tools_ms += tool_ms
             if name in security.UNTRUSTED_READERS:
                 tainted = True  # a stranger's words are now in context
             data = getattr(result, "data", None)
             if data and data.get("evidence"):  # lift evidence -> one citations event
                 collected.extend(data["evidence"])
-            yield from _record_call(messages, name, args, result)
+            yield from _record_call(messages, name, args, result, ms=tool_ms)
 
         if time.monotonic() > deadline:  # wall-clock stop
             yield from _emit_citations(collected)
             yield Event(
                 "done",
                 text="This took too long, so I stopped.",
-                data={"steps": step + 1, "stopped": "time"},
+                data={**_timing(step + 1), "stopped": "time"},
             )
             return
 
@@ -222,7 +259,7 @@ def _loop(
     yield Event(
         "done",
         text="I reached my step limit before finishing.",
-        data={"steps": max_steps, "stopped": "max_steps"},
+        data={**_timing(max_steps), "stopped": "max_steps"},
     )
 
 
