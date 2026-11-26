@@ -120,7 +120,10 @@ class SQLiteBackend:
         return [(meta[rid][0], meta[rid][1], score) for rid, score in top]
 
     def ingest(
-        self, path: str, on_progress: Callable[[str, int, int], None] | None = None
+        self,
+        path: str,
+        source_label: str | None = None,
+        on_progress: Callable[[str, int, int], None] | None = None,
     ) -> dict:
         from assistant.knowledge import rag
 
@@ -128,14 +131,19 @@ class SQLiteBackend:
             if on_progress is not None:
                 on_progress(stage, done, total)
 
+        # `src` is the chunk's stable identity (doc_id from the worker, else the path).
+        # chunk_id is DOC-SCOPED (salted with src) so two documents keep their own
+        # copy of a shared passage (K0.2 "keep both"), and re-ingest stays idempotent
+        # per document.
+        src = source_label if source_label is not None else path
         report("parsing", 0, 0)  # Docling layout parse — the slow step for a PDF
         doc = DocumentConverter().convert(path).document
         chunker = HybridChunker()
         rows = []
         for ch in chunker.chunk(doc):
             text = chunker.contextualize(chunk=ch)
-            cid = hashlib.sha256(text.encode()).hexdigest()[:16]
-            rows.append((cid, path, text))
+            cid = hashlib.sha256(f"{src}\x00{text}".encode()).hexdigest()[:16]
+            rows.append((cid, src, text))
         report("embedding", 0, len(rows))  # total chunks now known
         vecs = rag.embed([t for _, _, t in rows], "search_document")
         report("storing", 0, len(rows))
@@ -159,12 +167,12 @@ class SQLiteBackend:
                 )
         after = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
 
-        # stale sweep: drop this file's chunks that are no longer present
+        # stale sweep: drop this document's chunks that are no longer present
         current = {cid for cid, _, _ in rows}
         stale = [
             rid
             for rid, cid in conn.execute(
-                "SELECT rowid, chunk_id FROM chunks WHERE source=?", (path,)
+                "SELECT rowid, chunk_id FROM chunks WHERE source=?", (src,)
             )
             if cid not in current
         ]

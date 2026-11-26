@@ -1,42 +1,66 @@
-"""Ingestion subsystem (K0): one contract, async + crash-safe.
+"""Ingestion subsystem (K0): one contract, async + crash-safe, content-addressed.
 
-`ingest(source)` is the single door — it ENQUEUES and returns a handle (task id)
-immediately; a dedicated background worker does the chunk/embed/store. Every caller
-(the chat handler, a UI control, a scheduled job, optionally an agent tool) goes
-through this one contract.
+`ingest(source)` is the single door. It (1) stores the original bytes in the blob
+store, (2) resolves identical content to one document via the registry (whole-file
+dedup), and (3) enqueues the chunk/embed/store work for the dedicated worker — then
+returns the stable `doc_id` without blocking. Every caller (chat handler, a UI
+control, a scheduled job, optionally an agent tool) goes through this one contract.
 
-K0.1 covers the async spine (queue + worker + contract + observability). The blob
-seam (K0.2), the immediate answer-from-raw-file path (K0.3) and the swappable model
-seam (K0.4) bolt onto it.
+K0.1 built the async spine; K0.2 adds the blob seam + the documents registry +
+stable doc_ids + doc-scoped chunk ids. Still to come: the immediate answer-from-raw-
+file path (K0.3) and the swappable model seam (K0.4).
 """
 
+from dataclasses import dataclass
 from pathlib import Path
 
-from .queue import (
-    IngestionTask,
-    enqueue_file,
-    get_task,
-    list_tasks,
-    retry,
-)
+from . import blobs, documents, queue
+from .documents import Document
+from .queue import IngestionTask, get_task, list_tasks, retry
 from .worker import process_one, start_worker, stop_worker
 
 
-def ingest(source: str | Path) -> int:
-    """The one ingestion contract: enqueue `source` and return its task id (handle),
-    without blocking. The caller shows progress by polling `get_task(id)`.
+@dataclass
+class IngestHandle:
+    doc_id: str  # the stable document identity
+    task_id: int | None  # the ingestion task to poll for progress (None if deduped)
+    created: bool  # False => identical content was already known (no new work)
 
-    K0.1 handles files; inline text and images land in later slices."""
-    return enqueue_file(source)
+
+def ingest(source: str | Path) -> IngestHandle:
+    """The one ingestion contract: capture `source`, dedup, and enqueue — without
+    blocking. Returns a handle carrying the stable doc_id (+ the task to poll).
+
+    K0.2 handles files; inline text and images land in later slices."""
+    p = Path(source)
+    data = p.read_bytes()
+    blob_key = blobs.store.put(data, ext=p.suffix)
+    doc, created = documents.get_or_create(blob_key, display_name=p.name)
+
+    # Dedup: an in-flight or already-done task for this document means no new work.
+    inflight = queue.task_for_doc(doc.doc_id, statuses=("queued", "processing"))
+    if inflight is not None:
+        return IngestHandle(doc_id=doc.doc_id, task_id=inflight.id, created=created)
+    if queue.task_for_doc(doc.doc_id, statuses=("done",)) is not None:
+        return IngestHandle(doc_id=doc.doc_id, task_id=None, created=False)
+
+    # New document, or a prior attempt failed -> enqueue the work.
+    blob_path = str(blobs.store.path(blob_key))
+    task_id = queue.enqueue(doc.doc_id, blob_path, doc.display_name)
+    return IngestHandle(doc_id=doc.doc_id, task_id=task_id, created=created)
 
 
 __all__ = [
+    "Document",
+    "IngestHandle",
     "IngestionTask",
-    "enqueue_file",
+    "blobs",
+    "documents",
     "get_task",
     "ingest",
     "list_tasks",
     "process_one",
+    "queue",
     "retry",
     "start_worker",
     "stop_worker",

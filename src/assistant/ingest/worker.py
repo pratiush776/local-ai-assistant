@@ -31,7 +31,11 @@ def process_one(task: queue.IngestionTask) -> None:
         queue.update_progress(task.id, stage, done, total)
 
     try:
-        result = rag.ingest(task.source_ref, on_progress=on_progress)
+        # Read the bytes from the content-addressed blob; label chunks with the stable
+        # doc_id (so chunk ids are doc-scoped and the display name stays renamable).
+        result = rag.ingest(
+            task.blob_path, source_label=task.doc_id, on_progress=on_progress
+        )
         queue.mark_done(task.id, result)
         log.info("ingested task %s (%s): %s", task.id, task.display_name, result)
     except Exception as e:

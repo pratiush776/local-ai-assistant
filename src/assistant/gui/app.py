@@ -10,7 +10,6 @@ its cited sources. Same `respond()` as the CLI; this is presentation only.
 
 import atexit
 import logging
-import shutil
 import sys
 from datetime import UTC, datetime, timedelta
 from html import escape
@@ -21,6 +20,7 @@ import httpx
 
 from ..agent import format_approval
 from ..agent.tools import PERSONA_TODAY
+from ..ingest import documents as ingest_docs
 from ..ingest import ingest as enqueue_ingest
 from ..ingest import start_worker, stop_worker
 from ..jobs import Job
@@ -115,8 +115,6 @@ def _scan_now():
     )
 
 
-MEMORY_DIR = Path("data/docs")
-
 CSS = """
 footer { display: none !important; }
 .gradio-container { height: 100vh !important; background: #faf8f4 !important;
@@ -159,7 +157,11 @@ button.primary { background: #15130f !important; color: #faf8f4 !important; }
 # ---------------- memory data ----------------
 def _choices() -> list[tuple[str, str]]:
     try:
-        return [(f"{Path(s).name}  ·  {n}", s) for s, n in rag.list_sources()]
+        # a chunk's `source` is now a stable doc_id; resolve it to the (renamable)
+        # display name via the registry (falls back to a basename for CLI corpora).
+        return [
+            (f"{ingest_docs.display_name(s)}  ·  {n}", s) for s, n in rag.list_sources()
+        ]
     except Exception:  # noqa: BLE001 — panel fallback: any backend error -> empty list
         return []
 
@@ -173,16 +175,17 @@ def _ollama_models() -> list[str]:
 
 
 def _remember(files: list[str]) -> list[str]:
-    MEMORY_DIR.mkdir(parents=True, exist_ok=True)
+    # The blob store captures the original bytes (K0.2), so there's no ad-hoc copy and
+    # no MEMORY_DIR. Enqueue and return at once — the dedicated worker ingests in the
+    # background so the user keeps chatting; identical content dedups to one document.
     notes = []
     for f in files:
-        dest = MEMORY_DIR / Path(f).name
-        if Path(f).resolve() != dest.resolve():
-            shutil.copy(f, dest)
-        # Enqueue and return at once — the dedicated worker ingests in the background
-        # so the user can keep chatting (K0.1). Re-dropping the same file dedups.
-        task_id = enqueue_ingest(str(dest))
-        notes.append(f"📎 Queued **{dest.name}** for ingestion (task #{task_id}).")
+        handle = enqueue_ingest(f)
+        name = Path(f).name
+        if handle.task_id is None:
+            notes.append(f"📎 **{name}** — already in memory.")
+        else:
+            notes.append(f"📎 **{name}** — ingesting in the background.")
     return notes
 
 
@@ -210,7 +213,7 @@ def _render(nav: list, last_cite: dict):
         file_ids = [c for c in ids if not c.startswith("memory:")]
         srcmap = rag.sources_for_chunks(file_ids)
         srcs = list(dict.fromkeys(s for s in (srcmap.get(c) for c in file_ids) if s))
-        choices = [(f"Open: {Path(s).name}", s) for s in srcs]
+        choices = [(f"Open: {ingest_docs.display_name(s)}", s) for s in srcs]
         return (
             "### Cited sources",
             back,

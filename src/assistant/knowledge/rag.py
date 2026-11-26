@@ -114,11 +114,17 @@ def hybrid_retrieve(question: str, k: int = TOP_K) -> list[tuple[str, str, float
 
 
 def ingest(
-    path: str, on_progress: Callable[[str, int, int], None] | None = None
+    path: str,
+    source_label: str | None = None,
+    on_progress: Callable[[str, int, int], None] | None = None,
 ) -> dict:
-    """Chunk + embed + upsert one file. `on_progress(stage, done, total)` is an
-    optional hook the async ingestion worker uses to report lifecycle + progress."""
-    return get_backend().ingest(path, on_progress=on_progress)
+    """Chunk + embed + upsert one file. `source_label` is the stable identity written
+    as each chunk's `source` and mixed into its (doc-scoped) chunk id — the async
+    worker passes the doc_id here; None falls back to `path` (the CLI/eval corpus).
+    `on_progress(stage, done, total)` is an optional lifecycle/progress hook."""
+    return get_backend().ingest(
+        path, source_label=source_label, on_progress=on_progress
+    )
 
 
 def wipe() -> int:

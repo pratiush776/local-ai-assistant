@@ -1,4 +1,4 @@
-"""The durable ingestion queue (K0.1).
+"""The durable ingestion work queue (K0.1, re-homed for K0.2).
 
 A purpose-built work queue for background ingestion — NOT the C8 agent-job spine
 (that is prompt -> agent-loop -> approval, the wrong shape for a deterministic
@@ -7,14 +7,14 @@ row to 'processing' before touching it, guarded by `WHERE status='queued'`, so t
 workers can never grab the same task and a crash mid-ingest leaves the row
 'processing' (not silently re-run, not lost).
 
-The schema is shaped for the *final* UI (lifecycle stage, progress, surfaced errors +
-retry, dedup), even though today's prototype GUI shows only a sliver.
+A task is a unit of WORK ("ingest the bytes at `blob_path` under `doc_id`"). Document
+IDENTITY + whole-file dedup live one layer up (documents.py); the queue just carries
+the doc_id the work is for.
 
 Lifecycle:  queued -> processing -> done
             processing -> failed  (retry resets it to queued)
 """
 
-import hashlib
 import json
 import sqlite3
 from collections.abc import Iterator
@@ -25,20 +25,13 @@ from pathlib import Path
 
 from ..storage import APP_DB_PATH
 
-# the live statuses a dedup check must not collide with (a failed task may be retried
-# by re-uploading, so it does NOT block a fresh enqueue of the same content)
-_ACTIVE = ("queued", "processing", "done")
-
 
 @dataclass
 class IngestionTask:
     id: int
-    source_kind: str  # 'file' (K0.1) | 'text' (later)
-    source_ref: (
-        str  # the file path the worker reads (blob seam formalises this in K0.2)
-    )
+    doc_id: str  # the document this task ingests (identity lives in documents.py)
+    blob_path: str  # where the worker reads the bytes (the content-addressed blob)
     display_name: str  # for the UI list ('insurance.pdf')
-    dedup_key: str  # content hash: re-uploading identical bytes reuses the task
     status: str  # queued | processing | done | failed
     stage: str | None  # parsing | embedding | storing | ... (progress detail)
     progress_done: int
@@ -59,10 +52,9 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
         db.execute("""
             CREATE TABLE IF NOT EXISTS ingestion_tasks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                source_kind TEXT NOT NULL,
-                source_ref TEXT NOT NULL,
+                doc_id TEXT NOT NULL,
+                blob_path TEXT NOT NULL,
                 display_name TEXT NOT NULL,
-                dedup_key TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'queued',
                 stage TEXT,
                 progress_done INTEGER NOT NULL DEFAULT 0,
@@ -81,10 +73,9 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
 def _row(r: sqlite3.Row) -> IngestionTask:
     return IngestionTask(
         id=r["id"],
-        source_kind=r["source_kind"],
-        source_ref=r["source_ref"],
+        doc_id=r["doc_id"],
+        blob_path=r["blob_path"],
         display_name=r["display_name"],
-        dedup_key=r["dedup_key"],
         status=r["status"],
         stage=r["stage"],
         progress_done=r["progress_done"],
@@ -102,47 +93,42 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def file_dedup_key(path: str | Path) -> str:
-    """Content hash of a file's bytes: identical content -> same key -> one task."""
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    return h.hexdigest()
-
-
-def enqueue_file(path: str | Path, *, db_path: Path = APP_DB_PATH) -> int:
-    """Queue one file for background ingestion; return its task id.
-
-    Dedup: if an active (queued/processing/done) task already exists for identical
-    content, its id is returned instead of inserting a duplicate — re-dropping the
-    same file is a no-op, not a second ingest."""
-    p = Path(path)
-    key = file_dedup_key(p)
+def enqueue(
+    doc_id: str, blob_path: str, display_name: str, *, db_path: Path = APP_DB_PATH
+) -> int:
+    """Queue one ingestion job; return its task id. Dedup is the caller's job
+    (documents.get_or_create), so this just records the work."""
     with _connect(db_path) as db:
-        existing = db.execute(
-            f"SELECT * FROM ingestion_tasks WHERE dedup_key = ? "
-            f"AND status IN ({','.join('?' * len(_ACTIVE))}) ORDER BY id LIMIT 1",
-            (key, *_ACTIVE),
-        ).fetchone()
-        if existing is not None:
-            return int(existing["id"])
         cur = db.execute(
-            """
-            INSERT INTO ingestion_tasks
-                (source_kind, source_ref, display_name, dedup_key, status, created_at)
-            VALUES ('file', ?, ?, ?, 'queued', ?)
-            """,
-            (str(p), p.name, key, _now()),
+            "INSERT INTO ingestion_tasks (doc_id, blob_path, display_name, status, "
+            "created_at) VALUES (?, ?, ?, 'queued', ?)",
+            (doc_id, blob_path, display_name, _now()),
         )
         return int(cur.lastrowid)
 
 
-def claim_next(*, db_path: Path = APP_DB_PATH) -> IngestionTask | None:
-    """Claim the oldest queued task for this worker: queued -> processing, guarded.
+def task_for_doc(
+    doc_id: str,
+    *,
+    statuses: tuple[str, ...] = ("queued", "processing"),
+    db_path: Path = APP_DB_PATH,
+) -> IngestionTask | None:
+    """The latest task for this doc in any of `statuses`. Used for dedup: an in-flight
+    (queued/processing) or already-`done` task means no new work; a prior `failed`
+    attempt is NOT a match, so re-dropping the file retries it."""
+    with _connect(db_path) as db:
+        placeholders = ",".join("?" * len(statuses))
+        r = db.execute(
+            f"SELECT * FROM ingestion_tasks WHERE doc_id = ? AND status IN "
+            f"({placeholders}) ORDER BY id DESC LIMIT 1",
+            (doc_id, *statuses),
+        ).fetchone()
+        return _row(r) if r else None
 
-    Returns the claimed task, or None if the queue is empty. The guard means a second
-    worker (or a re-entrant call) never claims the same row."""
+
+def claim_next(*, db_path: Path = APP_DB_PATH) -> IngestionTask | None:
+    """Claim the oldest queued task: queued -> processing, guarded, so a second worker
+    (or a re-entrant call) never claims the same row."""
     with _connect(db_path) as db:
         row = db.execute(
             "SELECT id FROM ingestion_tasks WHERE status='queued' ORDER BY id LIMIT 1"
@@ -151,11 +137,8 @@ def claim_next(*, db_path: Path = APP_DB_PATH) -> IngestionTask | None:
             return None
         tid = int(row["id"])
         cur = db.execute(
-            """
-            UPDATE ingestion_tasks
-               SET status='processing', started_at=?, attempts=attempts+1, error=NULL
-             WHERE id=? AND status='queued'
-            """,
+            "UPDATE ingestion_tasks SET status='processing', started_at=?, "
+            "attempts=attempts+1, error=NULL WHERE id=? AND status='queued'",
             (_now(), tid),
         )
         if cur.rowcount == 0:  # lost the race to another claimer
@@ -218,11 +201,12 @@ def list_tasks(
     """Tasks newest-first, optionally filtered to given statuses (for the UI list)."""
     with _connect(db_path) as db:
         if statuses:
-            q = (
-                f"SELECT * FROM ingestion_tasks WHERE status IN "
-                f"({','.join('?' * len(statuses))}) ORDER BY id DESC"
-            )
-            rows = db.execute(q, statuses).fetchall()
+            placeholders = ",".join("?" * len(statuses))
+            rows = db.execute(
+                f"SELECT * FROM ingestion_tasks WHERE status IN ({placeholders}) "
+                "ORDER BY id DESC",
+                statuses,
+            ).fetchall()
         else:
             rows = db.execute(
                 "SELECT * FROM ingestion_tasks ORDER BY id DESC"

@@ -44,7 +44,10 @@ ORDER BY rrf DESC LIMIT %(k)s;
         return [(cid, text, float(rrf)) for cid, text, rrf in rows]
 
     def ingest(
-        self, path: str, on_progress: Callable[[str, int, int], None] | None = None
+        self,
+        path: str,
+        source_label: str | None = None,
+        on_progress: Callable[[str, int, int], None] | None = None,
     ) -> dict:
         from assistant.knowledge import rag
 
@@ -52,6 +55,8 @@ ORDER BY rrf DESC LIMIT %(k)s;
             if on_progress is not None:
                 on_progress(stage, done, total)
 
+        # doc-scoped chunk id (salted with the stable identity); see SQLiteBackend.
+        src = source_label if source_label is not None else path
         report("parsing", 0, 0)
         doc = DocumentConverter().convert(path).document
         chunker = HybridChunker()
@@ -60,8 +65,8 @@ ORDER BY rrf DESC LIMIT %(k)s;
         rows = []
         for ch in chunks:
             text = chunker.contextualize(chunk=ch)
-            cid = hashlib.sha256(text.encode()).hexdigest()[:16]
-            rows.append((cid, path, text))
+            cid = hashlib.sha256(f"{src}\x00{text}".encode()).hexdigest()[:16]
+            rows.append((cid, src, text))
         report("embedding", 0, len(rows))
 
         with psycopg.connect(DSN, autocommit=True) as conn:
@@ -96,7 +101,7 @@ ORDER BY rrf DESC LIMIT %(k)s;
             current_ids = [cid for cid, _, _ in rows]
             deleted = conn.execute(
                 "DELETE FROM chunks WHERE source = %s AND chunk_id <> ALL(%s)",
-                (path, current_ids),
+                (src, current_ids),
             ).rowcount
             return {
                 "inserted": after - before,

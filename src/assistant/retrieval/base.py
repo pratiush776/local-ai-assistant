@@ -25,10 +25,14 @@ class RetrievalBackend(Protocol):
         ...
 
     def ingest(
-        self, path: str, on_progress: Callable[[str, int, int], None] | None = None
+        self,
+        path: str,
+        source_label: str | None = None,
+        on_progress: Callable[[str, int, int], None] | None = None,
     ) -> dict:
         """Chunk + embed + upsert one file. Returns {inserted, deleted, total}.
-        `on_progress(stage, done, total)` is an optional lifecycle/progress hook."""
+        `source_label` is each chunk's stable `source` + the salt for its doc-scoped
+        chunk id (None -> use `path`). `on_progress` is an optional progress hook."""
         ...
 
     def wipe(self) -> int:
