@@ -34,7 +34,7 @@ from .knowledge import rag
 from .memory.store import recall
 from .models.claude import client as claude_client
 from .models.ollama import LOCAL_CONTEXT_WINDOW
-from .router import decide
+from .router import decide, direct_ops
 
 OLLAMA_CHAT_URL = "http://localhost:11434/api/chat"
 PRIMARY_LOCAL_MODEL = "qwen3.5:9b"
@@ -267,6 +267,28 @@ def respond(
             text="I’ll check that for saved memory. You can see the result in Flow.",
             data={"label": "action"},
         )
+        return
+
+    # ---- direct op: an explicit record read, answered deterministically (no model) ----
+    # Checked BEFORE the classifier so "do I have any reminders?" renders rows instead of
+    # being mislabelled into file search. Skipped on explicit escalation.
+    if not force_escalate and (op := direct_ops.match(user_msg)) is not None:
+        yield Event(
+            "route",
+            text=f"route=local label=direct_op op={op}",
+            data={
+                "route": "local",
+                "label": "direct_op",
+                "confidence": 1.0,
+                "candidates": [],
+            },
+        )
+        yield Event("tool_call", text=op, data={"args": {}})
+        result = direct_ops.run(op)
+        yield Event("tool_result", text=op, data={"result": result})
+        timings["total_ms"] = round((time.perf_counter() - t0) * 1000)
+        yield Event("timing", data=timings)
+        yield Event("done", text=result, data={"label": "direct_op", "model": None})
         return
 
     # ---- route ----
