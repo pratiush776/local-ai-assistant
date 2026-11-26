@@ -128,6 +128,16 @@ ORDER BY rrf DESC LIMIT %(k)s;
             except psycopg.errors.UndefinedTable:
                 return 0
 
+    def iter_vectors(self) -> list[tuple[str, str, object]]:
+        import numpy as np
+
+        with psycopg.connect(DSN) as conn:
+            register_vector(conn)
+            rows = conn.execute(
+                "SELECT source, chunk_id, embedding FROM chunks"
+            ).fetchall()
+        return [(src, cid, np.asarray(emb, dtype=np.float32)) for src, cid, emb in rows]
+
     def list_sources(self) -> list[tuple[str, int]]:
         with psycopg.connect(DSN) as conn:
             return conn.execute(

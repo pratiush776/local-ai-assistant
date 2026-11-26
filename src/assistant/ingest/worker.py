@@ -13,10 +13,22 @@ latency*: the immediate chat answer absorbs the wait; the worker takes its time.
 import logging
 import threading
 
+import numpy as np
+
 from ..knowledge import rag
-from . import documents, queue, titling
+from . import conflicts, documents, queue, titling
 
 log = logging.getLogger(__name__)
+
+
+def _title_similarity(a: str, b: str) -> float | None:
+    """Cosine between two document titles (the verify signal); None if either is blank."""
+    if not a or not b:
+        return None
+    va, vb = rag.embed([a, b], "search_document")
+    va, vb = va / np.linalg.norm(va), vb / np.linalg.norm(vb)
+    return float(va @ vb)
+
 
 _POLL_SECONDS = 1.0  # idle sleep between queue checks
 
@@ -31,10 +43,28 @@ def process_one(task: queue.IngestionTask) -> None:
         queue.update_progress(task.id, stage, done, total)
 
     def on_prepared(prepared) -> bool:
-        # Between embed and store: title the document (KC verify signal / review
-        # evidence). Conflict detection + the hold decision slot in here next (KC.2).
-        documents.set_title(task.doc_id, titling.make_title(prepared.text))
-        return True
+        # Between embed and store: title the doc, then detect conflicts. A flagged
+        # upload is HELD (return False -> nothing stored, doc -> pending_review), so a
+        # stale version can never go live behind the user's back.
+        title = titling.make_title(prepared.text)
+        documents.set_title(task.doc_id, title)
+        candidates = conflicts.detect(prepared.vecs, task.doc_id, rag.iter_vectors())
+        if not candidates:
+            return True  # clear -> commit (go live)
+        top = candidates[0]
+        matched = documents.get(top.matched_doc_id)
+        title_sim = _title_similarity(title, matched.title if matched else "")
+        conflicts.record(task.doc_id, top, title_sim)
+        documents.set_status(task.doc_id, "pending_review")
+        log.info(
+            "held %s for review: resembles %s (exact=%d near=%d centroid=%.3f)",
+            task.doc_id,
+            top.matched_doc_id,
+            top.exact,
+            top.near,
+            top.centroid_sim,
+        )
+        return False  # HOLD
 
     try:
         # Read the bytes from the content-addressed blob; label chunks with the stable

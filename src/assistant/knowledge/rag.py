@@ -136,6 +136,11 @@ def wipe() -> int:
     return get_backend().wipe()
 
 
+def iter_vectors() -> list[tuple[str, str, np.ndarray]]:
+    """Every stored chunk as (doc_id, chunk_id, vector) — for conflict detection."""
+    return get_backend().iter_vectors()
+
+
 def list_sources() -> list[tuple[str, int]]:
     return get_backend().list_sources()
 

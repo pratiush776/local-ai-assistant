@@ -23,6 +23,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
+import numpy as np
 import sqlite_vec
 from docling.chunking import HybridChunker  # type: ignore[reportPrivateImportUsage]
 from docling.document_converter import DocumentConverter
@@ -208,6 +209,16 @@ class SQLiteBackend:
         conn.execute("DELETE FROM vec_chunks")
         conn.commit()
         return n
+
+    def iter_vectors(self) -> list[tuple[str, str, np.ndarray]]:
+        conn = _get_conn()
+        rows = conn.execute(
+            "SELECT c.source, c.chunk_id, v.embedding FROM chunks c "
+            "JOIN vec_chunks v ON c.rowid = v.rowid"
+        ).fetchall()
+        return [
+            (src, cid, np.frombuffer(emb, dtype=np.float32)) for src, cid, emb in rows
+        ]
 
     def list_sources(self) -> list[tuple[str, int]]:
         conn = _get_conn()

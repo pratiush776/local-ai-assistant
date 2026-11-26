@@ -59,6 +59,11 @@ class RetrievalBackend(Protocol):
         Backs `ingest_folder --fresh` without reaching into a DSN."""
         ...
 
+    def iter_vectors(self) -> list[tuple[str, str, Any]]:
+        """Every stored chunk as (source/doc_id, chunk_id, embedding vector) — the raw
+        material for conflict detection (centroids + chunk-level similarity)."""
+        ...
+
     # ---- read-only views (GUI Memory panel + citation tracing) ----
     def list_sources(self) -> list[tuple[str, int]]:
         """Every ingested file and its chunk count."""
