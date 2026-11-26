@@ -20,7 +20,8 @@ import re
 # my reminders") — NOT a write ("remind me to…", which must go to the approval-gated
 # loop). The verb/intent words up front keep writes out.
 _REMINDER_READ = re.compile(
-    r"\b(do i have|what(?:'s| are| is)|list|show|any|check)\b.{0,24}\breminder", re.IGNORECASE
+    r"\b(do i have|what(?:'s| are| is)|list|show|any|check)\b.{0,24}\breminder",
+    re.IGNORECASE,
 )
 
 
