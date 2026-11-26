@@ -16,7 +16,7 @@ import threading
 import numpy as np
 
 from ..knowledge import rag
-from . import conflicts, documents, queue, titling
+from . import conflicts, dating, documents, queue, titling
 
 log = logging.getLogger(__name__)
 
@@ -43,11 +43,14 @@ def process_one(task: queue.IngestionTask) -> None:
         queue.update_progress(task.id, stage, done, total)
 
     def on_prepared(prepared) -> bool:
-        # Between embed and store: title the doc, then detect conflicts. A flagged
-        # upload is HELD (return False -> nothing stored, doc -> pending_review), so a
-        # stale version can never go live behind the user's back.
+        # Between embed and store: derive the doc-level facets (title + primary date),
+        # then detect conflicts. A flagged upload is HELD (return False -> nothing
+        # stored, doc -> pending_review), so a stale version can never go live behind
+        # the user's back. The facets are set for every task (incl. detect=False
+        # commits) so a re-versioned doc re-derives its title/date from the new content.
         title = titling.make_title(prepared.text)
         documents.set_title(task.doc_id, title)
+        documents.set_content_date(task.doc_id, dating.extract_date(prepared.text))
         if not task.detect:
             return True  # a human-resolved commit (Replace / Keep both): just store
         candidates = conflicts.detect(prepared.vecs, task.doc_id, rag.iter_vectors())

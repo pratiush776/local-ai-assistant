@@ -108,6 +108,30 @@ def test_make_title_never_raises_on_model_error(monkeypatch):
     assert titling.make_title("text") == ""  # titling must never fail an ingest
 
 
+# ---- K1 facets: content_date + user_label ----
+def test_content_date_and_user_label_roundtrip(tmp_path):
+    db = tmp_path / "app.db"
+    # a human-given label is carried in at create; it is authoritative, not guessed
+    doc, _ = documents.get_or_create(
+        "sha-k1", "scan.pdf", user_label="auto insurance", db_path=db
+    )
+    assert doc.user_label == "auto insurance"
+    assert doc.content_date == ""  # minted empty; the worker fills the date at ingest
+    assert documents.set_content_date(doc.doc_id, "2024-06-01", db_path=db)
+    got = documents.get(doc.doc_id, db_path=db)
+    assert got.content_date == "2024-06-01"
+    assert got.user_label == "auto insurance"
+    assert documents.set_user_label(doc.doc_id, "car policy", db_path=db)
+    assert documents.get(doc.doc_id, db_path=db).user_label == "car policy"
+
+
+def test_user_label_defaults_empty(tmp_path):
+    db = tmp_path / "app.db"
+    doc, _ = documents.get_or_create("sha-nolabel", "x.pdf", db_path=db)
+    assert doc.user_label == ""
+    assert doc.content_date == ""
+
+
 # ---- the ingest() contract (orchestration, spied) ----
 class _FakeStore:
     def __init__(self):
@@ -130,9 +154,9 @@ def _wire(monkeypatch, *, existing_doc=None, inflight=None, done=None):
     monkeypatch.setattr(ingest_pkg.blobs, "store", _FakeStore())
     created_flag = existing_doc is None
 
-    def fake_get_or_create(blob_key, display_name):
+    def fake_get_or_create(blob_key, display_name, *, user_label=""):
         doc = existing_doc or documents.Document(
-            "doc-new", display_name, blob_key, "active", "", "t", "t"
+            "doc-new", display_name, blob_key, "active", "", "", user_label, "t", "t"
         )
         return doc, created_flag
 
@@ -173,7 +197,9 @@ def test_ingest_new_document_enqueues_work(tmp_path, monkeypatch):
 def test_ingest_already_done_is_a_noop(tmp_path, monkeypatch):
     import assistant.ingest as ingest_pkg
 
-    seen_doc = documents.Document("doc-old", "old.txt", "k", "active", "", "t", "t")
+    seen_doc = documents.Document(
+        "doc-old", "old.txt", "k", "active", "", "", "", "t", "t"
+    )
     done = object()
     calls = _wire(monkeypatch, existing_doc=seen_doc, done=done)
     f = tmp_path / "dup.txt"
@@ -187,7 +213,9 @@ def test_ingest_already_done_is_a_noop(tmp_path, monkeypatch):
 def test_ingest_in_flight_returns_existing_task(tmp_path, monkeypatch):
     import assistant.ingest as ingest_pkg
 
-    seen_doc = documents.Document("doc-wip", "wip.txt", "k", "active", "", "t", "t")
+    seen_doc = documents.Document(
+        "doc-wip", "wip.txt", "k", "active", "", "", "", "t", "t"
+    )
     inflight = type("T", (), {"id": 42})()
     calls = _wire(monkeypatch, existing_doc=seen_doc, inflight=inflight)
     f = tmp_path / "again.txt"

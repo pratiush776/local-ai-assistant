@@ -12,7 +12,13 @@ conflict pass that lands right after K0.2: it quarantines a near-duplicate uploa
 `pending_review` before it goes live, and marks a replaced version `superseded`. K0.2
 only ever writes `active`.
 
-K1 extends this same table with doc_type / title / doc_date.
+K1 adds two more doc-level facets here:
+  - content_date  the single date the document is *about* (ISO YYYY-MM-DD), model-
+                  extracted at ingest — distinct from created_at (when we ingested it).
+                  Fuzzy, nullable ('' when none is shown); feeds "latest"/"newer".
+  - user_label    an optional, AUTHORITATIVE type the human gave at upload ("my auto
+                  policy"). Never model-guessed, often ''. The categorical/model-derived
+                  doc_type is deferred to K3, where a real query defines the facet.
 """
 
 import sqlite3
@@ -33,6 +39,8 @@ class Document:
     blob_key: str
     status: str
     title: str  # model-generated one-liner ("what is this doc") — KC's verify signal
+    content_date: str  # ISO date the doc is *about* (K1), '' if none; != created_at
+    user_label: str  # human-given type at upload (K1), '' if none; never model-guessed
     created_at: str
     updated_at: str
 
@@ -49,16 +57,19 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
                 blob_key TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'active',
                 title TEXT NOT NULL DEFAULT '',
+                content_date TEXT NOT NULL DEFAULT '',
+                user_label TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
         """)
-        # additive migration for a pre-existing table (no backcompat, just no crash)
+        # additive migrations for a pre-existing table (no backcompat, just no crash)
         cols = {r[1] for r in db.execute("PRAGMA table_info(documents)")}
-        if "title" not in cols:
-            db.execute(
-                "ALTER TABLE documents ADD COLUMN title TEXT NOT NULL DEFAULT ''"
-            )
+        for col in ("title", "content_date", "user_label"):
+            if col not in cols:
+                db.execute(
+                    f"ALTER TABLE documents ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"
+                )
         yield db
 
 
@@ -69,6 +80,8 @@ def _doc(r: sqlite3.Row) -> Document:
         blob_key=r["blob_key"],
         status=r["status"],
         title=r["title"],
+        content_date=r["content_date"],
+        user_label=r["user_label"],
         created_at=r["created_at"],
         updated_at=r["updated_at"],
     )
@@ -79,12 +92,17 @@ def _now() -> str:
 
 
 def get_or_create(
-    blob_key: str, display_name: str, *, db_path: Path = APP_DB_PATH
+    blob_key: str,
+    display_name: str,
+    *,
+    user_label: str = "",
+    db_path: Path = APP_DB_PATH,
 ) -> tuple[Document, bool]:
     """Resolve identical content to one document: if a document already has this
     `blob_key`, return it (created=False); otherwise mint a new stable doc_id
     (created=True). This is where whole-file dedup lives — two files with different
-    names but identical bytes map to the same document."""
+    names but identical bytes map to the same document. `user_label` is the optional,
+    human-given type carried in from an in-chat upload ('' when none)."""
     with _connect(db_path) as db:
         row = db.execute(
             "SELECT * FROM documents WHERE blob_key = ? ORDER BY created_at LIMIT 1",
@@ -96,11 +114,14 @@ def get_or_create(
         now = _now()
         db.execute(
             "INSERT INTO documents (doc_id, display_name, blob_key, status, title, "
-            "created_at, updated_at) VALUES (?, ?, ?, 'active', '', ?, ?)",
-            (doc_id, display_name, blob_key, now, now),
+            "content_date, user_label, created_at, updated_at) "
+            "VALUES (?, ?, ?, 'active', '', '', ?, ?, ?)",
+            (doc_id, display_name, blob_key, user_label, now, now),
         )
         return (
-            Document(doc_id, display_name, blob_key, "active", "", now, now),
+            Document(
+                doc_id, display_name, blob_key, "active", "", "", user_label, now, now
+            ),
             True,
         )
 
@@ -137,6 +158,28 @@ def set_title(doc_id: str, title: str, *, db_path: Path = APP_DB_PATH) -> bool:
         cur = db.execute(
             "UPDATE documents SET title = ?, updated_at = ? WHERE doc_id = ?",
             (title[:300], _now(), doc_id),
+        )
+        return cur.rowcount > 0
+
+
+def set_content_date(
+    doc_id: str, iso_date: str, *, db_path: Path = APP_DB_PATH
+) -> bool:
+    """Store the model-extracted primary date (ISO YYYY-MM-DD, or '' when none)."""
+    with _connect(db_path) as db:
+        cur = db.execute(
+            "UPDATE documents SET content_date = ?, updated_at = ? WHERE doc_id = ?",
+            (iso_date, _now(), doc_id),
+        )
+        return cur.rowcount > 0
+
+
+def set_user_label(doc_id: str, label: str, *, db_path: Path = APP_DB_PATH) -> bool:
+    """Store/clear the human-given type (authoritative; never model-guessed)."""
+    with _connect(db_path) as db:
+        cur = db.execute(
+            "UPDATE documents SET user_label = ?, updated_at = ? WHERE doc_id = ?",
+            (label[:100], _now(), doc_id),
         )
         return cur.rowcount > 0
 

@@ -25,6 +25,22 @@ def _choices() -> list[tuple[str, int]]:
     ]
 
 
+def _date(doc) -> str:
+    return doc.content_date if doc and doc.content_date else "—"
+
+
+def _recency(pend, matched) -> str:
+    """A one-glance newer/older cue — the strongest 'this is an update' evidence. ISO
+    dates compare as plain strings; only shown when both documents carry a date."""
+    pd = pend.content_date if pend else ""
+    md = matched.content_date if matched else ""
+    if not pd or not md or pd == md:
+        return ""
+    if pd > md:
+        return " — the new upload is <b>more recent</b>"
+    return " — the new upload is <b>older</b>"
+
+
 def _detail(conflict_id: int | None) -> gr.update:
     if not conflict_id:
         return gr.update(value="", visible=False)
@@ -42,6 +58,8 @@ def _detail(conflict_id: int | None) -> gr.update:
         f"<p>Overlap — identical: <b>{c.exact}</b> · near-duplicate: <b>{c.near}</b> · "
         f"new: <b>{c.novel}</b> · doc similarity: <b>{c.centroid_sim:.2f}</b> · "
         f"title match: <b>{title_sim}</b></p>"
+        f"<p>Dated — new: <b>{escape(_date(pend))}</b> · "
+        f"existing: <b>{escape(_date(matched))}</b>{_recency(pend, matched)}</p>"
         "<p style='color:#a60'>Held out of search until you decide.</p>"
         "</div>"
     )

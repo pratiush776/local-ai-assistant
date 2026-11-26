@@ -27,15 +27,19 @@ class IngestHandle:
     created: bool  # False => identical content was already known (no new work)
 
 
-def ingest(source: str | Path) -> IngestHandle:
+def ingest(source: str | Path, *, user_label: str = "") -> IngestHandle:
     """The one ingestion contract: capture `source`, dedup, and enqueue — without
     blocking. Returns a handle carrying the stable doc_id (+ the task to poll).
+    `user_label` is an optional, authoritative type the human gave at upload ("my auto
+    policy") — carried onto the document; the model never guesses it (K1).
 
     K0.2 handles files; inline text and images land in later slices."""
     p = Path(source)
     data = p.read_bytes()
     blob_key = blobs.store.put(data, ext=p.suffix)
-    doc, created = documents.get_or_create(blob_key, display_name=p.name)
+    doc, created = documents.get_or_create(
+        blob_key, display_name=p.name, user_label=user_label
+    )
 
     # Dedup: an in-flight or already-done task for this document means no new work.
     inflight = queue.task_for_doc(doc.doc_id, statuses=("queued", "processing"))
