@@ -20,6 +20,13 @@ RECALL_LIMIT = 3
 RECALL_MAX_DISTANCE = 0.50
 
 
+def within_recall(distance: float) -> bool:
+    """Memory's kept-set policy, defined once: a match is recalled only within the
+    distance cutoff. Shared by the chat-path recall() and the evidence layer, so "what
+    counts as a recalled fact" lives in one place (mirrors rag.kept for files)."""
+    return distance <= RECALL_MAX_DISTANCE
+
+
 class MemoryRecord(StoredFact):
     source_trace_id: str
 
@@ -90,7 +97,7 @@ def recall(user_msg: str, *, path: Path = APP_DB_PATH) -> list[str]:
     return [
         match.text
         for match in rank_memories(user_msg, path=path)
-        if match.distance <= RECALL_MAX_DISTANCE
+        if within_recall(match.distance)
     ]
 
 

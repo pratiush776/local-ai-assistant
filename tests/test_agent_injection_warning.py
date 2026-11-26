@@ -27,7 +27,7 @@ def _assistant_call(name: str, arguments: dict) -> dict:
     }
 
 
-READ = _assistant_call("search_files", {"query": "notes"})  # an UNTRUSTED_READER
+READ = _assistant_call("search_knowledge", {"query": "notes"})  # an UNTRUSTED_READER
 REMINDER = _assistant_call("add_reminder", {"text": "x", "date": "2024-05-16"})
 FINAL = {"role": "assistant", "content": "All done.", "tool_calls": None}
 
@@ -80,7 +80,7 @@ def test_tainted_send_to_contact_warns_at_approval(monkeypatch):
         for e in events
     )
     # NOT executed: only the read ran; the send is still pending the human
-    assert ran == [("search_files", {"query": "notes"})]
+    assert ran == [("search_knowledge", {"query": "notes"})]
     # the rendered approval payload surfaces the banner to the human
     payload = agent.format_approval(
         ap.text, ap.data["args"], warnings=ap.data["warnings"]

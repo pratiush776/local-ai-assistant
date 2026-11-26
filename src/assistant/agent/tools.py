@@ -1,7 +1,7 @@
 """Agent tools: schemas (what the model sees) + bodies (what actually runs).
 
 Seven tools over Emma's world:
-  read   : search_files, list_events, find_event, list_reminders
+  read   : search_knowledge, list_events, find_event, list_reminders
   write  : add_event, add_reminder   (risk level set here in code, used in 6.3)
 
 App state lives in SQLite (data/assistant.db), seeded from the persona calendar.
@@ -147,13 +147,15 @@ def init_db() -> None:
 
 
 # --- bodies (my glue) --------------------------------------------------------
-def _search_files(query: str) -> ToolResult:
-    """Fuzzy file retrieval through the one evidence layer. The text channel is what
-    the model reads (passages tagged by id); the data channel carries the Evidence
-    objects so the loop can emit the same structured citations the chat path does."""
-    ev = evidence.retrieve(query, source="files")
+def _search_knowledge(query: str) -> ToolResult:
+    """Fuzzy retrieval through the one evidence layer, fanned out over every live fuzzy
+    source (files + long-term memory) so the model asks once and never picks a source.
+    The text channel is what the model reads (passages tagged by id); the data channel
+    carries the Evidence objects so the loop can emit the same structured citations the
+    chat path does."""
+    ev = evidence.retrieve_all(query)
     if not ev:
-        return ToolResult("No matching passages found.")
+        return ToolResult("Nothing relevant found in your files or memory.")
     text = "\n\n".join(f"[{e.id}] {e.text}" for e in ev)
     return ToolResult(text, data={"evidence": ev})
 
@@ -346,7 +348,7 @@ def _get_email(email_id: str) -> str:
 
 
 _BODIES = {
-    "search_files": lambda a: _search_files(a["query"]),
+    "search_knowledge": lambda a: _search_knowledge(a["query"]),
     "list_events": lambda a: _list_events(a["date"]),
     "find_event": lambda a: _find_event(a["title"]),
     "add_event": lambda a: _add_event(
@@ -382,9 +384,9 @@ def _ensure_db() -> None:
 
 
 def run_tool(name: str, args: dict) -> str:
-    """Execute one tool and return its text result. search_files returns a ToolResult
-    (a str that also carries structured evidence on `.data`); every other tool returns
-    a plain str. Either way the caller can treat the return as text."""
+    """Execute one tool and return its text result. search_knowledge returns a
+    ToolResult (a str that also carries structured evidence on `.data`); every other
+    tool returns a plain str. Either way the caller can treat the return as text."""
     if name not in _BODIES:
         raise ValueError(f"No such tool: {name}")
     _ensure_db()
@@ -396,7 +398,7 @@ def _s(desc: str) -> dict:
 
 
 # --- SCHEMAS -----------------------------------------------------------------
-# search_files is written for you as the pattern. Write the other five below so
+# search_knowledge is written for you as the pattern. Write the other five below so
 # their property NAMES match what each body reads from `args` (see _BODIES):
 #   list_events   -> date (str "YYYY-MM-DD", required)
 #   add_event     -> title (str, req), date (str, req), time (str "HH:MM", opt),
@@ -408,12 +410,15 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "annotations": {"read_only_hint": True},
         "function": {
-            "name": "search_files",
-            "description": "Search the user's personal files and return matching passages. "
-            "Use this to answer questions about the user's documents.",
+            "name": "search_knowledge",
+            "description": "Search the user's personal files and remembered facts, and "
+            "return matching passages. Use this to answer questions about the user's "
+            "documents or anything the assistant has saved about them.",
             "parameters": {
                 "type": "object",
-                "properties": {"query": _s("What to search the user's files for.")},
+                "properties": {
+                    "query": _s("What to look up in the user's files and memory.")
+                },
                 "required": ["query"],
             },
         },

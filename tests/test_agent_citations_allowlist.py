@@ -34,25 +34,25 @@ def _schemas(*names: str) -> list[dict]:
 
 
 def test_agent_path_emits_unified_citations(monkeypatch):
-    # search_files returns dual-channel: text for the model + Evidence on `.data`.
+    # search_knowledge returns dual-channel: text for the model + Evidence on `.data`.
     ev = [
         Evidence(id="c1", text="$10 copay per prescription", score=0.8),
         Evidence(id="c2", text="$10 copay per test", score=0.6),
     ]
 
     def fake_execute(name, args):
-        if name == "search_files":
+        if name == "search_knowledge":
             return tools.ToolResult("[c1] …\n\n[c2] …", data={"evidence": ev})
         return tools.ToolResult(f"ran {name}")
 
     monkeypatch.setattr(
         agent.loop,
         "_chat",
-        _scripted_chat([_call("search_files", {"query": "copay"}), FINAL]),
+        _scripted_chat([_call("search_knowledge", {"query": "copay"}), FINAL]),
     )
     monkeypatch.setattr(agent.loop, "_execute", fake_execute)
 
-    events = list(agent.run_agent("what's my copay?", [], _schemas("search_files")))
+    events = list(agent.run_agent("what's my copay?", [], _schemas("search_knowledge")))
     kinds = [e.kind for e in events]
 
     cite = next(e for e in events if e.kind == "citations")
@@ -71,7 +71,7 @@ def test_citations_dedupe_across_two_searches(monkeypatch):
     batches = iter([ev1, ev2])
 
     def fake_execute(name, args):
-        if name == "search_files":
+        if name == "search_knowledge":
             return tools.ToolResult("…", data={"evidence": next(batches)})
         return tools.ToolResult("x")
 
@@ -80,15 +80,15 @@ def test_citations_dedupe_across_two_searches(monkeypatch):
         "_chat",
         _scripted_chat(
             [
-                _call("search_files", {"query": "a"}),
-                _call("search_files", {"query": "b"}),
+                _call("search_knowledge", {"query": "a"}),
+                _call("search_knowledge", {"query": "b"}),
                 FINAL,
             ]
         ),
     )
     monkeypatch.setattr(agent.loop, "_execute", fake_execute)
 
-    events = list(agent.run_agent("q", [], _schemas("search_files")))
+    events = list(agent.run_agent("q", [], _schemas("search_knowledge")))
     cite = next(e for e in events if e.kind == "citations")
     assert cite.data["ids"] == ["c1", "c3"]  # c1 deduped, first text wins
     assert cite.data["texts"] == ["first", "third"]
@@ -110,8 +110,8 @@ def test_tool_outside_allowlist_is_blocked_at_execution(monkeypatch):
     )
     monkeypatch.setattr(agent.loop, "_execute", fake_execute)
 
-    # This run was granted only search_files; the model naming add_reminder must not run it.
-    events = list(agent.run_agent("remind me", [], _schemas("search_files")))
+    # This run was granted only search_knowledge; the model naming add_reminder must not run it.
+    events = list(agent.run_agent("remind me", [], _schemas("search_knowledge")))
 
     assert "approval_request" not in [
         e.kind for e in events

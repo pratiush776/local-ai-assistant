@@ -342,18 +342,14 @@ def respond(
         chunks = rag.rag_retrieve(user_msg)
         timings["retrieve_rerank_ms"] = round((time.perf_counter() - ts) * 1000)
 
-        # -- kept or dropped: fixed top-N by rank when KEEP_N set, else the score threshold
-        def _kept(rank: int, score: float) -> bool:
-            if rag.KEEP_N is not None:
-                return rank < rag.KEEP_N
-            return score >= rag.RERANK_THRESHOLD
-
+        # kept or dropped goes through the one shared policy (rag.kept): fixed top-N by
+        # rank when KEEP_N is set, else the score threshold — same gate the evidence layer uses.
         rows = [
             {
                 "id": cid,
                 "score": round(float(score), 4),
                 "preview": text[:80],
-                "kept": _kept(i, score),
+                "kept": rag.kept(i, score),
             }
             for i, (cid, text, score) in enumerate(chunks)
         ]
@@ -364,7 +360,7 @@ def respond(
         hits = [
             (cid, text)
             for i, (cid, text, score) in enumerate(chunks)
-            if _kept(i, score)
+            if rag.kept(i, score)
         ]
         if not hits and not memory_context:
             yield Event("status", "Nothing relevant in your files.")

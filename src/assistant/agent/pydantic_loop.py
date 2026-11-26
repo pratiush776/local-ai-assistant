@@ -53,13 +53,15 @@ agent = Agent(
 # The docstring becomes the tool description; the `Args:` lines become the per-
 # parameter descriptions. That is the whole TOOL_SCHEMAS block, generated.
 @agent.tool_plain
-def search_files(query: str) -> str:
-    """Search the user's personal files and return matching passages.
+def search_knowledge(query: str) -> str:
+    """Search the user's personal files and remembered facts, and return matching
+    passages. Use this to answer questions about the user's documents or anything the
+    assistant has saved about them.
 
     Args:
-        query: What to search the user's files for.
+        query: What to look up in the user's files and memory.
     """
-    return tools._search_files(query)
+    return tools._search_knowledge(query)
 
 
 @agent.tool_plain

@@ -202,8 +202,11 @@ def _render(nav: list, last_cite: dict):
             or "*No sources.*"
         )
         ids = last_cite.get("ids", [])
-        srcmap = rag.sources_for_chunks(ids)
-        srcs = list(dict.fromkeys(s for s in (srcmap.get(c) for c in ids) if s))
+        # memory facts cite as "memory:<row>" and have no document to open; only file
+        # chunk ids resolve to a source document, so keep them out of the chunk lookup.
+        file_ids = [c for c in ids if not c.startswith("memory:")]
+        srcmap = rag.sources_for_chunks(file_ids)
+        srcs = list(dict.fromkeys(s for s in (srcmap.get(c) for c in file_ids) if s))
         choices = [(f"Open: {Path(s).name}", s) for s in srcs]
         return (
             "### Cited sources",
