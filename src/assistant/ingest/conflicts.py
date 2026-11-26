@@ -176,6 +176,43 @@ def get(conflict_id: int, *, db_path: Path = APP_DB_PATH) -> Conflict | None:
         return _row(r) if r else None
 
 
+def open_pending_ids(*, db_path: Path = APP_DB_PATH) -> list[str]:
+    """The held documents that still have an open conflict — one entry per pending doc,
+    most recent first — so the Review panel groups a doc's matches under one choice."""
+    with _connect(db_path) as db:
+        rows = db.execute(
+            "SELECT pending_doc_id FROM document_conflicts WHERE status='open' "
+            "GROUP BY pending_doc_id ORDER BY MAX(id) DESC"
+        ).fetchall()
+        return [r[0] for r in rows]
+
+
+def open_for_pending(
+    pending_doc_id: str, *, db_path: Path = APP_DB_PATH
+) -> list[Conflict]:
+    """Every existing doc a held upload resembles, strongest overlap first. A near-dup
+    can trip against several docs (prior versions / shared template); resolution acts on
+    the whole group so no stale copy is left live."""
+    with _connect(db_path) as db:
+        rows = db.execute(
+            "SELECT * FROM document_conflicts WHERE pending_doc_id=? AND status='open' "
+            "ORDER BY (exact + near) DESC, centroid_sim DESC",
+            (pending_doc_id,),
+        ).fetchall()
+        return [_row(r) for r in rows]
+
+
+def resolve_pending(pending_doc_id: str, *, db_path: Path = APP_DB_PATH) -> int:
+    """Close all of a held doc's open conflicts at once; returns how many were closed."""
+    with _connect(db_path) as db:
+        cur = db.execute(
+            "UPDATE document_conflicts SET status='resolved' "
+            "WHERE pending_doc_id=? AND status='open'",
+            (pending_doc_id,),
+        )
+        return cur.rowcount
+
+
 def resolve(conflict_id: int, *, db_path: Path = APP_DB_PATH) -> bool:
     """Mark a conflict resolved (only a still-open one, so a double-click is a no-op)."""
     with _connect(db_path) as db:

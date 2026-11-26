@@ -56,14 +56,20 @@ def process_one(task: queue.IngestionTask) -> None:
         candidates = conflicts.detect(prepared.vecs, task.doc_id, rag.iter_vectors())
         if not candidates:
             return True  # clear -> commit (go live)
-        top = candidates[0]
-        matched = documents.get(top.matched_doc_id)
-        title_sim = _title_similarity(title, matched.title if matched else "")
-        conflicts.record(task.doc_id, top, title_sim)
+        # Record EVERY doc it resembles, not just the strongest: a near-dup can trip
+        # against several prior copies, and surfacing only one lets a stale copy survive
+        # a Replace. The human resolves the whole group at once.
+        for cand in candidates:
+            matched = documents.get(cand.matched_doc_id)
+            title_sim = _title_similarity(title, matched.title if matched else "")
+            conflicts.record(task.doc_id, cand, title_sim)
         documents.set_status(task.doc_id, "pending_review")
+        top = candidates[0]
         log.info(
-            "held %s for review: resembles %s (exact=%d near=%d centroid=%.3f)",
+            "held %s for review: resembles %d doc(s); top %s "
+            "(exact=%d near=%d centroid=%.3f)",
             task.doc_id,
+            len(candidates),
             top.matched_doc_id,
             top.exact,
             top.near,

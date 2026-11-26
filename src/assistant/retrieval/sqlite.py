@@ -210,6 +210,21 @@ class SQLiteBackend:
         conn.commit()
         return n
 
+    def forget(self, source: str) -> int:
+        conn = _get_conn()
+        rids = [
+            rid
+            for (rid,) in conn.execute(
+                "SELECT rowid FROM chunks WHERE source=?", (source,)
+            )
+        ]
+        for rid in rids:
+            conn.execute("DELETE FROM chunks WHERE rowid=?", (rid,))
+            conn.execute("DELETE FROM chunks_fts WHERE rowid=?", (rid,))
+            conn.execute("DELETE FROM vec_chunks WHERE rowid=?", (rid,))
+        conn.commit()
+        return len(rids)
+
     def iter_vectors(self) -> list[tuple[str, str, np.ndarray]]:
         conn = _get_conn()
         rows = conn.execute(

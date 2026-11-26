@@ -59,6 +59,12 @@ class RetrievalBackend(Protocol):
         Backs `ingest_folder --fresh` without reaching into a DSN."""
         ...
 
+    def forget(self, source: str) -> int:
+        """Delete every chunk of one document (by source/doc_id); return how many were
+        removed. Backs 'Replace' superseding an older duplicate copy in the conflict
+        pass — unlike re-ingest's stale-sweep, it removes the document outright."""
+        ...
+
     def iter_vectors(self) -> list[tuple[str, str, Any]]:
         """Every stored chunk as (source/doc_id, chunk_id, embedding vector) — the raw
         material for conflict detection (centroids + chunk-level similarity)."""

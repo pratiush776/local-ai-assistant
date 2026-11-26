@@ -1,5 +1,7 @@
 """KC step 3: resolving a held conflict — keep_both (ADD) / replace (UPDATE) /
-cancel (NOOP). The store ops hit a tmp DB; the commit enqueue is spied so no model runs.
+cancel (NOOP), keyed on the held (pending) doc so a doc matching SEVERAL existing docs
+is resolved as one group (no stale copy left live). Store ops hit a tmp DB; the commit
+enqueue and the chunk-forget are spied so no model/retrieval backend runs.
 """
 
 import pytest
@@ -15,9 +17,10 @@ def scene(tmp_path, monkeypatch):
     pending, _ = documents.get_or_create("blob-new", "policy-feb.md", db_path=db)
     documents.set_status(pending.doc_id, "pending_review", db_path=db)
     cand = conflicts.ConflictCandidate(matched.doc_id, 0.99, exact=4, near=0, novel=0)
-    cid = conflicts.record(pending.doc_id, cand, 0.98, db_path=db)
+    conflicts.record(pending.doc_id, cand, 0.98, db_path=db)
 
-    enq = []
+    enq: list[tuple[str, bool]] = []
+    forgotten: list[str] = []
     monkeypatch.setattr(
         resolution.queue,
         "enqueue",
@@ -26,50 +29,79 @@ def scene(tmp_path, monkeypatch):
         ),
     )
     monkeypatch.setattr(resolution.blobs.store, "path", lambda key: f"/blobs/{key}")
+    monkeypatch.setattr(
+        resolution.rag, "forget", lambda source: forgotten.append(source) or 1
+    )
     # route resolution's default-path store calls to the tmp DB
-    for mod_fn in ("get", "resolve"):
-        orig = getattr(conflicts, mod_fn)
+    for fn in ("open_for_pending", "resolve_pending"):
+        orig = getattr(conflicts, fn)
         monkeypatch.setattr(
-            conflicts, mod_fn, lambda *a, _o=orig, **k: _o(*a, db_path=db, **k)
+            conflicts, fn, lambda *a, _o=orig, **k: _o(*a, db_path=db, **k)
         )
-    for mod_fn in ("get", "set_status", "set_blob_key", "delete"):
-        orig = getattr(documents, mod_fn)
+    for fn in ("get", "set_status", "set_blob_key", "delete"):
+        orig = getattr(documents, fn)
         monkeypatch.setattr(
-            documents, mod_fn, lambda *a, _o=orig, **k: _o(*a, db_path=db, **k)
+            documents, fn, lambda *a, _o=orig, **k: _o(*a, db_path=db, **k)
         )
-    return db, matched, pending, cid, enq
+    return db, matched, pending, enq, forgotten
 
 
-def test_keep_both_commits_pending_under_its_own_id(scene):
-    _db, matched, pending, cid, enq = scene
-    assert resolution.keep_both(cid) is True
+def _add_second_match(db, pending, *, exact):
+    """A second existing doc the same upload also resembles (weaker overlap)."""
+    other, _ = documents.get_or_create("blob-other", "policy-dec.md", db_path=db)
+    cand = conflicts.ConflictCandidate(other.doc_id, 0.95, exact=exact, near=0, novel=0)
+    conflicts.record(pending.doc_id, cand, 0.9, db_path=db)
+    return other
+
+
+def test_keep_both_commits_pending_and_leaves_matches(scene):
+    _db, matched, pending, enq, forgotten = scene
+    assert resolution.keep_both(pending.doc_id) is True
     assert documents.get(pending.doc_id).status == "active"
     assert enq == [(pending.doc_id, False)]  # commit the pending doc, no detection
-    assert conflicts.get(cid).status == "resolved"
+    assert forgotten == []  # keep-both never removes anything
     assert documents.get(matched.doc_id) is not None  # matched untouched
+    assert conflicts.open_for_pending(pending.doc_id) == []  # group resolved
 
 
 def test_replace_reversions_matched_and_drops_pending(scene):
-    _db, matched, pending, cid, enq = scene
-    assert resolution.replace(cid) is True
+    _db, matched, pending, enq, forgotten = scene
+    assert resolution.replace(pending.doc_id) is True
     # the matched doc adopts the new blob, under its OWN (stable) doc_id
     assert documents.get(matched.doc_id).blob_key == "blob-new"
     assert enq == [(matched.doc_id, False)]  # re-ingest under matched id, no detection
+    assert forgotten == []  # single match -> nothing extra to supersede
     assert documents.get(pending.doc_id) is None  # provisional pending removed
-    assert conflicts.get(cid).status == "resolved"
+    assert conflicts.open_for_pending(pending.doc_id) == []
+
+
+def test_replace_supersedes_every_other_matched_doc(scene):
+    # the dangerous case: the upload is a newer version of TWO prior copies
+    db, matched, pending, enq, forgotten = scene
+    other = _add_second_match(db, pending, exact=2)  # weaker overlap than `matched`
+    assert resolution.replace(pending.doc_id) is True
+    # primary (strongest overlap) is re-versioned in place under its stable id...
+    assert documents.get(matched.doc_id).blob_key == "blob-new"
+    assert enq == [(matched.doc_id, False)]
+    # ...and the weaker copy is superseded outright: chunks forgotten + row dropped
+    assert forgotten == [other.doc_id]
+    assert documents.get(other.doc_id) is None
+    assert documents.get(pending.doc_id) is None
+    assert conflicts.open_for_pending(pending.doc_id) == []  # whole group resolved
 
 
 def test_cancel_discards_pending_and_leaves_matched(scene):
-    _db, matched, pending, cid, enq = scene
-    assert resolution.cancel(cid) is True
+    _db, matched, pending, enq, forgotten = scene
+    assert resolution.cancel(pending.doc_id) is True
     assert documents.get(pending.doc_id) is None
     assert documents.get(matched.doc_id).blob_key == "blob-old"  # untouched
     assert enq == []  # nothing committed
-    assert conflicts.get(cid).status == "resolved"
+    assert forgotten == []
+    assert conflicts.open_for_pending(pending.doc_id) == []
 
 
-def test_actions_are_idempotent_on_a_resolved_conflict(scene):
-    _db, _matched, _pending, cid, _enq = scene
-    assert resolution.cancel(cid) is True
-    assert resolution.replace(cid) is False  # already resolved
-    assert resolution.keep_both(cid) is False
+def test_actions_are_idempotent_on_a_resolved_group(scene):
+    _db, _matched, pending, _enq, _forgotten = scene
+    assert resolution.cancel(pending.doc_id) is True
+    assert resolution.replace(pending.doc_id) is False  # already resolved
+    assert resolution.keep_both(pending.doc_id) is False

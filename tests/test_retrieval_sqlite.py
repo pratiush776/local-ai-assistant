@@ -74,6 +74,19 @@ def test_thread_local_gives_each_thread_its_own_connection(backend):
     assert id(sq._get_conn()) == id(sq._get_conn())
 
 
+def test_forget_removes_only_that_sources_chunks(backend):
+    # _seed writes 6 chunks split across file0.txt (c0,c2,c4) and file1.txt (c1,c3,c5)
+    assert backend.forget("file0.txt") == 3  # returns how many it removed
+    conn = sq._get_conn()
+    remaining = {s for (s,) in conn.execute("SELECT DISTINCT source FROM chunks")}
+    assert remaining == {"file1.txt"}  # the other document is untouched
+    # the parallel fts + vec rows went with them (no orphans left behind)
+    assert conn.execute("SELECT count(*) FROM chunks").fetchone()[0] == 3
+    assert conn.execute("SELECT count(*) FROM chunks_fts").fetchone()[0] == 3
+    assert conn.execute("SELECT count(*) FROM vec_chunks").fetchone()[0] == 3
+    assert backend.forget("nope.txt") == 0  # unknown source -> no-op
+
+
 def test_concurrent_retrieval_is_safe(backend):
     errors: list[str] = []
     counts: list[int] = []

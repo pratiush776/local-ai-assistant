@@ -64,3 +64,31 @@ def test_conflict_queue_roundtrip(tmp_path):
     assert conflicts.resolve(cid, db_path=db) is True
     assert conflicts.list_open(db_path=db) == []
     assert conflicts.resolve(cid, db_path=db) is False  # can't resolve twice
+
+
+def test_group_helpers_handle_a_doc_matching_several(tmp_path):
+    # one held upload trips against TWO existing docs (prior copies / shared template)
+    db = tmp_path / "app.db"
+    conflicts.record(
+        "docNEW",
+        conflicts.ConflictCandidate("docA", 0.9, exact=1, near=1, novel=0),
+        title_sim=0.8,
+        db_path=db,
+    )
+    conflicts.record(
+        "docNEW",
+        conflicts.ConflictCandidate("docB", 0.95, exact=4, near=0, novel=0),
+        title_sim=0.9,
+        db_path=db,
+    )
+    # the panel sees the held doc ONCE, not once per match
+    assert conflicts.open_pending_ids(db_path=db) == ["docNEW"]
+    group = conflicts.open_for_pending("docNEW", db_path=db)
+    assert [c.matched_doc_id for c in group] == [
+        "docB",
+        "docA",
+    ]  # strongest overlap first
+    # resolving the group closes both in one shot
+    assert conflicts.resolve_pending("docNEW", db_path=db) == 2
+    assert conflicts.open_for_pending("docNEW", db_path=db) == []
+    assert conflicts.open_pending_ids(db_path=db) == []

@@ -136,6 +136,11 @@ def wipe() -> int:
     return get_backend().wipe()
 
 
+def forget(source: str) -> int:
+    """Remove every chunk of a superseded document from the store (conflict 'Replace')."""
+    return get_backend().forget(source)
+
+
 def iter_vectors() -> list[tuple[str, str, np.ndarray]]:
     """Every stored chunk as (doc_id, chunk_id, vector) — for conflict detection."""
     return get_backend().iter_vectors()

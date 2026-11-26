@@ -128,6 +128,15 @@ ORDER BY rrf DESC LIMIT %(k)s;
             except psycopg.errors.UndefinedTable:
                 return 0
 
+    def forget(self, source: str) -> int:
+        with psycopg.connect(DSN, autocommit=True) as conn:
+            try:
+                return conn.execute(
+                    "DELETE FROM chunks WHERE source = %s", (source,)
+                ).rowcount
+            except psycopg.errors.UndefinedTable:
+                return 0
+
     def iter_vectors(self) -> list[tuple[str, str, object]]:
         import numpy as np
 
