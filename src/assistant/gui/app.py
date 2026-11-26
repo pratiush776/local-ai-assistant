@@ -33,7 +33,7 @@ from ..mcp import client as mcp_client
 from ..respond import respond, respond_resume
 from ..trace import capture
 from ..trace.recorder import read_memory_result
-from . import inbox_panel, memory_panel
+from . import inbox_panel, memory_panel, review_panel
 
 # The real modules for live config writes. We fetch them from sys.modules (not via
 # `import assistant.respond`) because the package __init__ rebinds `respond`/`decide`
@@ -789,6 +789,24 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
                         "⏱ Run morning brief in 1 min", size="sm", scale=0
                     )
                     inbox_timer = gr.Timer(3.0, active=True)
+                with gr.Tab("Review", id="review") as review_tab:
+                    gr.Markdown("#### Documents held for review")
+                    review_select = gr.Radio(
+                        [],
+                        value=None,
+                        label="Near-duplicate uploads",
+                        interactive=True,
+                        elem_id="review-list",
+                    )
+                    review_detail = gr.HTML("", visible=False)
+                    with gr.Row(visible=False) as review_actions:
+                        review_keep = gr.Button("Keep both", size="sm")
+                        review_replace = gr.Button(
+                            "Replace", variant="primary", size="sm"
+                        )
+                        review_cancel = gr.Button("Cancel", variant="stop", size="sm")
+                    review_status = gr.HTML("", visible=False)
+                    review_refresh = gr.Button("Refresh", size="sm", scale=0)
                 with gr.Tab("Settings", id="settings"):
                     ollama = _ollama_models()
                     with gr.Accordion("Models", open=True):
@@ -909,6 +927,14 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
     )
     inbox_approve.click(inbox_panel.approve, [inbox_select], inbox_out)
     inbox_deny.click(inbox_panel.deny, [inbox_select], inbox_out)
+
+    review_out = [review_select, review_detail, review_actions, review_status]
+    demo.load(review_panel.load_review, outputs=review_out)
+    for ev in (review_tab.select, review_select.input, review_refresh.click):
+        ev(review_panel.load_review, [review_select], review_out)
+    review_keep.click(review_panel.keep_both, [review_select], review_out)
+    review_replace.click(review_panel.replace, [review_select], review_out)
+    review_cancel.click(review_panel.cancel, [review_select], review_out)
     inbox_demo.click(_schedule_demo_job, None, inbox_status)
     inbox_scan.click(_scan_now, None, inbox_status)
     s_jobs_on.change(_toggle_jobs, [s_jobs_on], s_jobs_status)

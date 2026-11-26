@@ -141,6 +141,25 @@ def set_title(doc_id: str, title: str, *, db_path: Path = APP_DB_PATH) -> bool:
         return cur.rowcount > 0
 
 
+def set_blob_key(doc_id: str, blob_key: str, *, db_path: Path = APP_DB_PATH) -> bool:
+    """Re-version a document in place: point it at a new blob under the SAME doc_id
+    (the 'Replace' resolution — keeps the identity K1 memory pointers rely on)."""
+    with _connect(db_path) as db:
+        cur = db.execute(
+            "UPDATE documents SET blob_key = ?, updated_at = ? WHERE doc_id = ?",
+            (blob_key, _now(), doc_id),
+        )
+        return cur.rowcount > 0
+
+
+def delete(doc_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
+    """Remove a document row (the provisional pending doc after Replace, or a cancelled
+    upload). The content-addressed blob is left in place (cheap; GC is a later cleanup)."""
+    with _connect(db_path) as db:
+        cur = db.execute("DELETE FROM documents WHERE doc_id = ?", (doc_id,))
+        return cur.rowcount > 0
+
+
 def set_status(doc_id: str, status: str, *, db_path: Path = APP_DB_PATH) -> bool:
     """Forward-prep for the conflict pass (active | pending_review | superseded)."""
     with _connect(db_path) as db:

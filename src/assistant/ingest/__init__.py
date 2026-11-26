@@ -14,7 +14,7 @@ file path (K0.3) and the swappable model seam (K0.4).
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import blobs, documents, queue
+from . import blobs, conflicts, documents, queue, resolution
 from .documents import Document
 from .queue import IngestionTask, get_task, list_tasks, retry
 from .worker import process_one, start_worker, stop_worker
@@ -55,12 +55,14 @@ __all__ = [
     "IngestHandle",
     "IngestionTask",
     "blobs",
+    "conflicts",
     "documents",
     "get_task",
     "ingest",
     "list_tasks",
     "process_one",
     "queue",
+    "resolution",
     "retry",
     "start_worker",
     "stop_worker",

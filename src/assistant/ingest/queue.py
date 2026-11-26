@@ -42,6 +42,7 @@ class IngestionTask:
     created_at: str
     started_at: str | None
     finished_at: str | None
+    detect: bool = True  # run conflict detection? (False for a human-resolved commit)
 
 
 @contextmanager
@@ -62,11 +63,17 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
                 attempts INTEGER NOT NULL DEFAULT 0,
                 error TEXT,
                 result TEXT,
+                detect INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL,
                 started_at TEXT,
                 finished_at TEXT
             )
         """)
+        cols = {r[1] for r in db.execute("PRAGMA table_info(ingestion_tasks)")}
+        if "detect" not in cols:  # additive migration (no backcompat, just no crash)
+            db.execute(
+                "ALTER TABLE ingestion_tasks ADD COLUMN detect INTEGER NOT NULL DEFAULT 1"
+            )
         yield db
 
 
@@ -86,6 +93,7 @@ def _row(r: sqlite3.Row) -> IngestionTask:
         created_at=r["created_at"],
         started_at=r["started_at"],
         finished_at=r["finished_at"],
+        detect=bool(r["detect"]),
     )
 
 
@@ -94,15 +102,21 @@ def _now() -> str:
 
 
 def enqueue(
-    doc_id: str, blob_path: str, display_name: str, *, db_path: Path = APP_DB_PATH
+    doc_id: str,
+    blob_path: str,
+    display_name: str,
+    *,
+    detect: bool = True,
+    db_path: Path = APP_DB_PATH,
 ) -> int:
     """Queue one ingestion job; return its task id. Dedup is the caller's job
-    (documents.get_or_create), so this just records the work."""
+    (documents.get_or_create). `detect=False` commits without conflict detection —
+    used when a human has already resolved a conflict (Replace / Keep both)."""
     with _connect(db_path) as db:
         cur = db.execute(
             "INSERT INTO ingestion_tasks (doc_id, blob_path, display_name, status, "
-            "created_at) VALUES (?, ?, ?, 'queued', ?)",
-            (doc_id, blob_path, display_name, _now()),
+            "detect, created_at) VALUES (?, ?, ?, 'queued', ?, ?)",
+            (doc_id, blob_path, display_name, int(detect), _now()),
         )
         return int(cur.lastrowid)
 

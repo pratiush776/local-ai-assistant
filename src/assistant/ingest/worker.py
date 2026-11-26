@@ -48,6 +48,8 @@ def process_one(task: queue.IngestionTask) -> None:
         # stale version can never go live behind the user's back.
         title = titling.make_title(prepared.text)
         documents.set_title(task.doc_id, title)
+        if not task.detect:
+            return True  # a human-resolved commit (Replace / Keep both): just store
         candidates = conflicts.detect(prepared.vecs, task.doc_id, rag.iter_vectors())
         if not candidates:
             return True  # clear -> commit (go live)
