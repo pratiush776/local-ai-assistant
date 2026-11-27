@@ -99,6 +99,21 @@ def test_duplicate_essence_is_ignored(db):
     assert len(store.list_memories(path=db)) == 1
 
 
+def test_index_document_writes_a_pointer_to_it(db):
+    # the shared 'a document is filed -> memory indexes it' step (pointer-on-ingest)
+    rid = store.index_document(
+        "doc_abc", "Aetna Gold PPO policy", date="2026-11-01", path=db
+    )
+    (rec,) = store.list_memories(path=db)
+    assert rec.id == rid
+    assert rec.essence == "Aetna Gold PPO policy"  # the document's title is the essence
+    assert rec.points_to == ["doc_abc"]  # pointer at the stable document id
+    assert rec.date == "2026-11-01"
+    # a document with no derived title yet is simply not indexed
+    assert store.index_document("doc_blank", "   ", path=db) is None
+    assert len(store.list_memories(path=db)) == 1
+
+
 def test_evidence_carries_a_memory_pointers_scope(monkeypatch):
     monkeypatch.setattr(
         store,

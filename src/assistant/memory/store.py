@@ -242,6 +242,32 @@ def add_entry(
     )
 
 
+def index_document(
+    doc_id: str,
+    title: str,
+    *,
+    date: str | None = None,
+    source_trace_id: str | None = None,
+    path: Path = APP_DB_PATH,
+) -> int | None:
+    """Write an L2 pointer indexing a filed document: essence = its title, scope =
+    {doc_id}. The shared 'a document is filed -> memory indexes it' step — uploads
+    now, harvested conversation documents in Step 3.2. Smarter merging of pointers by
+    subject is the distiller's reconciliation (3.2); here one document gets one
+    pointer (a duplicate title no-ops on the unique-essence backstop)."""
+    title = (title or "").strip()
+    if not title:
+        return None  # nothing to index on yet (titling produced no one-liner)
+    return add_entry(
+        title,
+        points_to={doc_id},
+        date=date or None,
+        observed_at=datetime.now(UTC),
+        source_trace_id=source_trace_id or f"doc:{doc_id}",
+        path=path,
+    )
+
+
 def extend_points_to(memory_id: int, doc_ids, *, path: Path = APP_DB_PATH) -> bool:
     """Union `doc_ids` into an entry's pointer scope (makes a self-contained entry a
     pointer, or grows an existing one). Pointer scopes merge rather than replace, so a

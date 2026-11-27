@@ -44,6 +44,12 @@ class Document:
     content_date: str  # ISO date the doc is *about* (K1), '' if none; != created_at
     created_at: str
     updated_at: str
+    # Provenance for legible citations (Step 3): how this document came to exist.
+    #   upload       — a file/paste the user brought (origin_ref = '')
+    #   conversation — distilled from a chat thread (origin_ref = the thread id)
+    #   (web is a future *tool*, cited inline, not a stored document)
+    origin: str = "upload"
+    origin_ref: str = ""
 
 
 @contextmanager
@@ -59,17 +65,23 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
                 status TEXT NOT NULL DEFAULT 'active',
                 title TEXT NOT NULL DEFAULT '',
                 content_date TEXT NOT NULL DEFAULT '',
+                origin TEXT NOT NULL DEFAULT 'upload',
+                origin_ref TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
         """)
         # additive migrations for a pre-existing table (no backcompat, just no crash)
         cols = {r[1] for r in db.execute("PRAGMA table_info(documents)")}
-        for col in ("title", "content_date"):
+        for col in ("title", "content_date", "origin_ref"):
             if col not in cols:
                 db.execute(
                     f"ALTER TABLE documents ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"
                 )
+        if "origin" not in cols:  # existing rows are uploads
+            db.execute(
+                "ALTER TABLE documents ADD COLUMN origin TEXT NOT NULL DEFAULT 'upload'"
+            )
         yield db
 
 
@@ -83,6 +95,8 @@ def _doc(r: sqlite3.Row) -> Document:
         content_date=r["content_date"],
         created_at=r["created_at"],
         updated_at=r["updated_at"],
+        origin=r["origin"],
+        origin_ref=r["origin_ref"],
     )
 
 
@@ -91,12 +105,18 @@ def _now() -> str:
 
 
 def get_or_create(
-    blob_key: str, display_name: str, *, db_path: Path = APP_DB_PATH
+    blob_key: str,
+    display_name: str,
+    *,
+    origin: str = "upload",
+    origin_ref: str = "",
+    db_path: Path = APP_DB_PATH,
 ) -> tuple[Document, bool]:
     """Resolve identical content to one document: if a document already has this
     `blob_key`, return it (created=False); otherwise mint a new stable doc_id
     (created=True). This is where whole-file dedup lives — two files with different
-    names but identical bytes map to the same document."""
+    names but identical bytes map to the same document. `origin`/`origin_ref` record
+    provenance (upload by default; 'conversation' + a thread id for a harvested doc)."""
     with _connect(db_path) as db:
         row = db.execute(
             "SELECT * FROM documents WHERE blob_key = ? ORDER BY created_at LIMIT 1",
@@ -108,12 +128,23 @@ def get_or_create(
         now = _now()
         db.execute(
             "INSERT INTO documents (doc_id, display_name, blob_key, status, title, "
-            "content_date, created_at, updated_at) "
-            "VALUES (?, ?, ?, 'active', '', '', ?, ?)",
-            (doc_id, display_name, blob_key, now, now),
+            "content_date, origin, origin_ref, created_at, updated_at) "
+            "VALUES (?, ?, ?, 'active', '', '', ?, ?, ?, ?)",
+            (doc_id, display_name, blob_key, origin, origin_ref, now, now),
         )
         return (
-            Document(doc_id, display_name, blob_key, "active", "", "", now, now),
+            Document(
+                doc_id,
+                display_name,
+                blob_key,
+                "active",
+                "",
+                "",
+                now,
+                now,
+                origin,
+                origin_ref,
+            ),
             True,
         )
 

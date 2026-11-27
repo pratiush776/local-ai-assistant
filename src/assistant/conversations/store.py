@@ -193,10 +193,14 @@ def append_message(
             "VALUES (?, ?, ?, ?)",
             (thread_id, role, content, stamp),
         )
-        # Reactivate on return; set a title from the first user message if still blank.
+        # Reactivate on return, and clear the extraction mark so the now-longer thread
+        # is re-harvested after it next retires. Set a title from the first user
+        # message if still blank. (SQLite evaluates each SET against the row's prior
+        # values, so these CASEs all read the pre-update status.)
         db.execute(
             "UPDATE conversations SET last_message_at = ?, "
             "status = CASE WHEN status = 'compacted' THEN 'active' ELSE status END, "
+            "extracted_at = CASE WHEN status = 'compacted' THEN NULL ELSE extracted_at END, "
             "title = CASE WHEN title = '' AND ? = 'user' THEN ? ELSE title END "
             "WHERE thread_id = ?",
             (stamp, role, content[:_TITLE_CHARS].strip(), thread_id),
@@ -303,5 +307,93 @@ def recover_compacting(*, db_path: Path = APP_DB_PATH) -> int:
     with _connect(db_path) as db:
         cur = db.execute(
             "UPDATE conversations SET status = 'active' WHERE status = 'compacting'"
+        )
+        return cur.rowcount
+
+
+# ---------- harvest lifecycle (driven by harvest.py — Step 3) ----------
+# A retired thread that hasn't been harvested is `status='compacted'` with
+# `extracted_at IS NULL`. That queryable state IS the harvest queue — no separate
+# table. Claim/lease mirrors retirement: compacted -> extracting -> compacted (+ mark).
+
+
+def harvestable_thread_ids(*, db_path: Path = APP_DB_PATH) -> list[str]:
+    """Retired, not-yet-harvested threads (oldest first)."""
+    with _connect(db_path) as db:
+        rows = db.execute(
+            "SELECT thread_id FROM conversations "
+            "WHERE status = 'compacted' AND extracted_at IS NULL "
+            "ORDER BY compacted_at, thread_id"
+        ).fetchall()
+        return [r["thread_id"] for r in rows]
+
+
+def claim_for_extraction(thread_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
+    """Flip compacted -> extracting, guarded, so a thread is harvested exactly once."""
+    with _connect(db_path) as db:
+        cur = db.execute(
+            "UPDATE conversations SET status = 'extracting' "
+            "WHERE thread_id = ? AND status = 'compacted' AND extracted_at IS NULL",
+            (thread_id,),
+        )
+        return cur.rowcount > 0
+
+
+def mark_extracted(
+    thread_id: str, *, now: str | None = None, db_path: Path = APP_DB_PATH
+) -> None:
+    """Record that a thread's meaning has been harvested (extracting -> compacted,
+    extracted_at set). Only now may the long-TTL delete ever touch its raw messages."""
+    stamp = now or _now()
+    with _connect(db_path) as db:
+        db.execute(
+            "UPDATE conversations SET status = 'compacted', extracted_at = ? "
+            "WHERE thread_id = ?",
+            (stamp, thread_id),
+        )
+
+
+def recover_extracting(*, db_path: Path = APP_DB_PATH) -> int:
+    """Reset any thread stuck in 'extracting' (a crash mid-harvest) back to 'compacted'
+    so the next harvest sweep retries it. Returns how many were recovered."""
+    with _connect(db_path) as db:
+        cur = db.execute(
+            "UPDATE conversations SET status = 'compacted' WHERE status = 'extracting'"
+        )
+        return cur.rowcount
+
+
+# ---------- the long-TTL delete (D4 — harvested threads only) ----------
+
+
+def deletable_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[str]:
+    """Threads whose raw content may be dropped: already harvested (extracted_at set),
+    idle past the long TTL, and not pinned. A thread is NEVER deletable before its
+    meaning is in memory — that is the D4 safety gate."""
+    with _connect(db_path) as db:
+        rows = db.execute(
+            "SELECT thread_id FROM conversations "
+            "WHERE extracted_at IS NOT NULL AND pinned = 0 AND status != 'deleted' "
+            "AND last_message_at < ?",
+            (cutoff,),
+        ).fetchall()
+        return [r["thread_id"] for r in rows]
+
+
+def delete_thread_content(
+    thread_id: str, *, now: str | None = None, db_path: Path = APP_DB_PATH
+) -> int:
+    """Drop a harvested thread's raw messages and its resume summary, leaving a light
+    tombstone (status='deleted', title + dates kept) so citations that reference it
+    ('from your chat …') still resolve. Returns how many messages were removed."""
+    stamp = now or _now()
+    with _connect(db_path) as db:
+        cur = db.execute(
+            "DELETE FROM conversation_messages WHERE thread_id = ?", (thread_id,)
+        )
+        db.execute(
+            "UPDATE conversations SET status = 'deleted', resume_summary = NULL, "
+            "compacted_at = COALESCE(compacted_at, ?) WHERE thread_id = ?",
+            (stamp, thread_id),
         )
         return cur.rowcount

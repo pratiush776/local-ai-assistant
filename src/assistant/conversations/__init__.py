@@ -19,6 +19,6 @@ What Step 1 deliberately does NOT do (owned by Step 3 — the distiller):
     `extracted_at`.
 """
 
-from . import retirement, store
+from . import harvest, retirement, store
 
-__all__ = ["retirement", "store"]
+__all__ = ["harvest", "retirement", "store"]

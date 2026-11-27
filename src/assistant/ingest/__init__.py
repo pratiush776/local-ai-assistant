@@ -27,15 +27,21 @@ class IngestHandle:
     created: bool  # False => identical content was already known (no new work)
 
 
-def ingest(source: str | Path) -> IngestHandle:
+def ingest(
+    source: str | Path, *, origin: str = "upload", origin_ref: str = ""
+) -> IngestHandle:
     """The one ingestion contract: capture `source`, dedup, and enqueue — without
     blocking. Returns a handle carrying the stable doc_id (+ the task to poll).
+    `origin`/`origin_ref` record provenance (an upload by default; a harvested
+    conversation passes 'conversation' + its thread id in Step 3.2).
 
     K0.2 handles files; inline text and images land in later slices."""
     p = Path(source)
     data = p.read_bytes()
     blob_key = blobs.store.put(data, ext=p.suffix)
-    doc, created = documents.get_or_create(blob_key, display_name=p.name)
+    doc, created = documents.get_or_create(
+        blob_key, display_name=p.name, origin=origin, origin_ref=origin_ref
+    )
 
     # Dedup: an in-flight or already-done task for this document means no new work.
     inflight = queue.task_for_doc(doc.doc_id, statuses=("queued", "processing"))

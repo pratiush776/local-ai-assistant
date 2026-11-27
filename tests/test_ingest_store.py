@@ -39,6 +39,22 @@ def test_identical_content_is_one_document_regardless_of_name(tmp_path):
     assert len(documents.list_documents(db_path=db)) == 1
 
 
+def test_documents_record_provenance(tmp_path):
+    db = tmp_path / "app.db"
+    up, _ = documents.get_or_create("sha-up", "policy.pdf", db_path=db)
+    assert up.origin == "upload" and up.origin_ref == ""  # default provenance
+    conv, _ = documents.get_or_create(
+        "sha-conv",
+        "Chat: car diagnosis",
+        origin="conversation",
+        origin_ref="thread123",
+        db_path=db,
+    )
+    assert conv.origin == "conversation" and conv.origin_ref == "thread123"
+    # persisted + read back
+    assert documents.get(conv.doc_id, db_path=db).origin_ref == "thread123"
+
+
 def test_different_content_is_a_new_document(tmp_path):
     db = tmp_path / "app.db"
     a, _ = documents.get_or_create("sha-1", "a.pdf", db_path=db)
@@ -150,7 +166,7 @@ def _wire(monkeypatch, *, existing_doc=None, inflight=None, done=None):
     monkeypatch.setattr(ingest_pkg.blobs, "store", _FakeStore())
     created_flag = existing_doc is None
 
-    def fake_get_or_create(blob_key, display_name):
+    def fake_get_or_create(blob_key, display_name, *, origin="upload", origin_ref=""):
         doc = existing_doc or documents.Document(
             "doc-new", display_name, blob_key, "active", "", "", "t", "t"
         )

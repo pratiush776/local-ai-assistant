@@ -100,9 +100,25 @@ def process_one(task: queue.IngestionTask) -> None:
         )
         queue.mark_done(task.id, result)
         log.info("ingested task %s (%s): %s", task.id, task.display_name, result)
+        _index_in_memory(task.doc_id)  # a live document becomes an L2 pointer (3.1)
     except Exception as e:
         queue.mark_failed(task.id, f"{type(e).__name__}: {e}")
         log.exception("ingestion task %s (%s) failed", task.id, task.display_name)
+
+
+def _index_in_memory(doc_id: str) -> None:
+    """After a document goes live, index it in memory as an L2 pointer (essence=title,
+    scope={doc_id}). A held (pending_review) doc isn't live yet, so it gets no pointer.
+    Lazy import avoids an ingest<->memory cycle; a failure here never fails the ingest."""
+    try:
+        from ..memory import store as memory_store
+
+        doc = documents.get(doc_id)
+        if doc is None or doc.status == "pending_review":
+            return
+        memory_store.index_document(doc_id, doc.title, date=doc.content_date or None)
+    except Exception:
+        log.exception("indexing document %s in memory failed", doc_id)
 
 
 class IngestionWorker:
