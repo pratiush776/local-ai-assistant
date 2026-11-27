@@ -20,6 +20,8 @@ import httpx
 
 from ..agent import format_approval
 from ..agent.tools import PERSONA_TODAY
+from ..conversations import retirement as conv_retirement
+from ..conversations import store as conversations
 from ..ingest import documents as ingest_docs
 from ..ingest import ingest as enqueue_ingest
 from ..ingest import start_worker, stop_worker
@@ -33,7 +35,7 @@ from ..mcp import client as mcp_client
 from ..respond import respond, respond_resume
 from ..trace import capture
 from ..trace.recorder import read_memory_result
-from . import inbox_panel, memory_panel, review_panel
+from . import chats_panel, inbox_panel, memory_panel, review_panel
 
 # The real modules for live config writes. We fetch them from sys.modules (not via
 # `import assistant.respond`) because the package __init__ rebinds `respond`/`decide`
@@ -97,6 +99,20 @@ def _run_scan():
         logging.getLogger(__name__).info("suggestion scan queued %d proposal(s)", n)
     except Exception:
         logging.getLogger(__name__).exception("suggestion scan failed")
+
+
+def _run_retirement():
+    """Retire idle chat threads (whole-thread recap + compacted), honouring the kill
+    switch like the other background work."""
+    if not jobs_enabled():
+        logging.getLogger(__name__).info("retirement skipped — background jobs paused")
+        return
+    try:
+        retired = conv_retirement.run_sweep()
+        if retired:
+            logging.getLogger(__name__).info("retired %d idle thread(s)", len(retired))
+    except Exception:
+        logging.getLogger(__name__).exception("conversation retirement failed")
 
 
 def _scan_now():
@@ -441,6 +457,12 @@ def _finish(ctx, clean, turn_cites):
         memory_source_time=ctx["observed_at"],
         memory_model=_RESP.PRIMARY_LOCAL_MODEL,
     )
+    # Persist the completed turn to the current conversation thread (Step 1): durable
+    # history + the source the background distiller will later harvest.
+    try:
+        conversations.append_current_turn(ctx["text"], ctx["final"])
+    except Exception:
+        logging.getLogger(__name__).exception("could not persist conversation turn")
     display = ctx["display"]
     display[-1]["content"] = ctx["final"] + _meta(
         ctx["route_txt"], ctx["timings"], bool(ctx["cids"])
@@ -615,6 +637,35 @@ def clear_all():
         gr.update(active=False),
         *_render(nav, empty),
     )
+
+
+def new_chat():
+    """Open a fresh conversation thread and clear the chat view."""
+    conversations.start_new()
+    return clear_all()
+
+
+def resume_chat(thread_id):
+    """Load a past thread back into the chat and make it current. An active thread
+    reloads its messages verbatim; a retired (compacted) one continues from its stored
+    whole-thread recap (light context), its raw messages shown for reference."""
+    frame = list(clear_all())
+    if not thread_id or conversations.get_thread(thread_id) is None:
+        return tuple(frame)
+    conversations.set_current(thread_id)
+    thread = conversations.get_thread(thread_id)
+    msgs = conversations.messages_for(thread_id)
+    frame[1] = [{"role": m.role, "content": m.content} for m in msgs]  # chatbot
+    if thread.status == "compacted" and thread.resume_summary:
+        frame[2] = [  # clean_state: the model continues from the light recap
+            {
+                "role": "assistant",
+                "content": f"Earlier conversation summary:\n{thread.resume_summary}",
+            }
+        ]
+    else:
+        frame[2] = [{"role": m.role, "content": m.content} for m in msgs]
+    return tuple(frame)
 
 
 # ---------------- settings ----------------
@@ -807,6 +858,20 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
                         review_cancel = gr.Button("Cancel", variant="stop", size="sm")
                     review_status = gr.HTML("", visible=False)
                     review_refresh = gr.Button("Refresh", size="sm", scale=0)
+                with gr.Tab("Chats", id="chats") as chats_tab:
+                    gr.Markdown("#### Conversations")
+                    chats_new = gr.Button("＋ New chat", size="sm")
+                    chats_select = gr.Radio(
+                        [],
+                        value=None,
+                        label="Your chats",
+                        interactive=True,
+                        elem_id="chats-list",
+                    )
+                    with gr.Row(visible=False) as chats_actions:
+                        chats_resume = gr.Button("Resume", variant="primary", size="sm")
+                        chats_pin = gr.Button("Pin / Unpin", size="sm")
+                    chats_refresh = gr.Button("Refresh", size="sm", scale=0)
                 with gr.Tab("Settings", id="settings"):
                     ollama = _ollama_models()
                     with gr.Accordion("Models", open=True):
@@ -935,6 +1000,31 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
     review_keep.click(review_panel.keep_both, [review_select], review_out)
     review_replace.click(review_panel.replace, [review_select], review_out)
     review_cancel.click(review_panel.cancel, [review_select], review_out)
+
+    # --- Chats rail: list / pin / new / resume ---
+    chats_out = [chats_select, chats_actions]
+    chat_reset_out = [
+        msg,
+        chatbot,
+        clean_state,
+        cite_state,
+        nav_state,
+        flow_md,
+        turn_cites_state,
+        approve_btn,
+        deny_btn,
+        pending_state,
+        memory_trace_state,
+        memory_flow,
+        memory_timer,
+        *render_out,
+    ]
+    demo.load(chats_panel.load_chats, [chats_select], chats_out)
+    for ev in (chats_tab.select, chats_select.input, chats_refresh.click):
+        ev(chats_panel.load_chats, [chats_select], chats_out)
+    chats_pin.click(chats_panel.toggle_pin, [chats_select], chats_out)
+    chats_new.click(new_chat, None, chat_reset_out)
+    chats_resume.click(resume_chat, [chats_select], chat_reset_out)
     inbox_demo.click(_schedule_demo_job, None, inbox_status)
     inbox_scan.click(_scan_now, None, inbox_status)
     s_jobs_on.change(_toggle_jobs, [s_jobs_on], s_jobs_status)
@@ -1043,6 +1133,14 @@ def main() -> None:
     # Daily suggestion scan: read new mail, queue any dated commitments for approval.
     _scheduler.add_job(
         _run_scan, "cron", hour=7, minute=5, id="suggest-scan", replace_existing=True
+    )
+    # Retire idle chat threads: summarise the whole thread, flip it to compacted.
+    _scheduler.add_job(
+        _run_retirement,
+        "interval",
+        minutes=conv_retirement.SWEEP_INTERVAL_MINUTES,
+        id="conversation-retirement",
+        replace_existing=True,
     )
     _scheduler.start()  # background jobs run while the app is up
     start_worker()  # dedicated ingestion worker drains the queue (K0.1)
