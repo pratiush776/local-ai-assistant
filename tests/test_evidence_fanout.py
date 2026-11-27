@@ -55,7 +55,9 @@ def test_memory_keeps_only_within_recall_distance(monkeypatch):
 
 def test_retrieve_all_fans_out_files_then_memory(monkeypatch):
     # files source (real rag.kept gate; scores above RERANK_THRESHOLD are kept)
-    monkeypatch.setattr(rag, "rag_retrieve", lambda q: [("c1", "a file passage", 0.9)])
+    monkeypatch.setattr(
+        rag, "rag_retrieve", lambda q, scope=None: [("c1", "a file passage", 0.9)]
+    )
     monkeypatch.setattr(
         store, "rank_memories", lambda q, **_: [_match(7, "a remembered fact", 0.15)]
     )
@@ -66,6 +68,30 @@ def test_retrieve_all_fans_out_files_then_memory(monkeypatch):
         ("files", "c1"),  # files first…
         ("memory", "memory:7"),  # …then memory, each tagged by source
     ]
+
+
+def test_scope_reaches_the_files_source_but_not_memory(monkeypatch):
+    # K3: a scope narrows the files search; memory (the routing layer) ignores it.
+    seen: dict[str, object] = {}
+
+    def fake_rag_retrieve(q, scope=None):
+        seen["scope"] = scope
+        return [("c1", "a file passage", 0.9)]
+
+    monkeypatch.setattr(rag, "rag_retrieve", fake_rag_retrieve)
+    memory_calls: list[str] = []
+    monkeypatch.setattr(
+        store,
+        "rank_memories",
+        lambda q, **_: memory_calls.append(q) or [_match(7, "fact", 0.15)],
+    )
+
+    scope = {"docA", "docB"}
+    ev = evidence.retrieve_all("q", scope=scope)
+
+    assert seen["scope"] == scope  # the files search was handed the scope
+    assert memory_calls == ["q"]  # memory still ran, by query alone (no scope arg)
+    assert [e.source for e in ev] == ["files", "memory"]
 
 
 def test_unknown_source_is_an_explicit_error():

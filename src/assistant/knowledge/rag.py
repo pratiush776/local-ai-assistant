@@ -68,11 +68,14 @@ def warmup_reranker() -> None:
     _reranker()
 
 
-def rag_retrieve(question: str) -> list[tuple[str, str, float]]:
+def rag_retrieve(
+    question: str, scope: set[str] | None = None
+) -> list[tuple[str, str, float]]:
     """Every candidate as (chunk_id, text, score), best first.
     Reranker ON  -> score is the cross-encoder relevance score.
-    Reranker OFF -> score is the hybrid RRF score (order unchanged)."""
-    hits = hybrid_retrieve(question, TOP_K)  # (cid, text, rrf)
+    Reranker OFF -> score is the hybrid RRF score (order unchanged).
+    `scope` (K3) restricts the search to a set of document ids; None searches all."""
+    hits = hybrid_retrieve(question, TOP_K, scope)  # (cid, text, rrf)
     if not RERANK_ENABLED:
         return hits
     scores = _reranker().predict([[question, text] for _, text, _ in hits])
@@ -90,8 +93,8 @@ def kept(rank: int, score: float) -> bool:
     return score >= RERANK_THRESHOLD
 
 
-def rag_search(question: str) -> list[tuple[str, str]]:
-    chunks = rag_retrieve(question)  # best-first
+def rag_search(question: str, scope: set[str] | None = None) -> list[tuple[str, str]]:
+    chunks = rag_retrieve(question, scope)  # best-first
     return [
         (cid, text)
         for rank, (cid, text, score) in enumerate(chunks)
@@ -109,8 +112,10 @@ def format_context(hits: list[tuple[str, str]]) -> str:
 # These six + wipe are the only storage-specific calls; the active backend
 # (ParadeDB or SQLite) implements them. Kept as module-level names so tests can
 # still monkeypatch rag.hybrid_retrieve.
-def hybrid_retrieve(question: str, k: int = TOP_K) -> list[tuple[str, str, float]]:
-    return get_backend().hybrid_retrieve(question, k)
+def hybrid_retrieve(
+    question: str, k: int = TOP_K, scope: set[str] | None = None
+) -> list[tuple[str, str, float]]:
+    return get_backend().hybrid_retrieve(question, k, scope)
 
 
 def ingest(

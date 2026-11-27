@@ -20,16 +20,24 @@ DSN = "postgresql://postgres:rag@localhost:5432/postgres"
 
 
 class ParadeDBBackend:
-    def hybrid_retrieve(self, question: str, k: int) -> list[tuple[str, str, float]]:
+    def hybrid_retrieve(
+        self, question: str, k: int, scope: set[str] | None = None
+    ) -> list[tuple[str, str, float]]:
         from assistant.knowledge import rag  # lazy: avoids a circular import at load
 
-        SQL = """
+        # K3 scope (hard wall): restrict both lanes to passages whose document is in
+        # scope. An empty scope means nothing to search.
+        if scope is not None and not scope:
+            return []
+        vec_where = "WHERE source = ANY(%(scope)s)" if scope else ""
+        kw_and = "AND source = ANY(%(scope)s)" if scope else ""
+        SQL = f"""
 WITH vec AS (
     SELECT chunk_id, ROW_NUMBER() OVER (ORDER BY embedding <=> %(q)s) rank
-    FROM chunks ORDER BY embedding <=> %(q)s LIMIT %(k)s
+    FROM chunks {vec_where} ORDER BY embedding <=> %(q)s LIMIT %(k)s
 ),kw AS (
     SELECT chunk_id, ROW_NUMBER() OVER (ORDER BY paradedb.score(chunk_id) DESC) rank
-    FROM chunks WHERE chunk_id @@@ paradedb.match('search_text', %(t)s) LIMIT %(k)s
+    FROM chunks WHERE chunk_id @@@ paradedb.match('search_text', %(t)s) {kw_and} LIMIT %(k)s
 )
 SELECT c.chunk_id, c.text,
     COALESCE(1.0/(%(rrf_k)s+vec.rank),0) + COALESCE(1.0/(%(rrf_k)s+kw.rank),0) AS rrf
@@ -38,11 +46,12 @@ JOIN chunks c ON c.chunk_id = COALESCE(vec.chunk_id, kw.chunk_id)
 ORDER BY rrf DESC LIMIT %(k)s;
 """
         query_vector = rag.embed([question], "search_query")[0]
+        params = {"q": query_vector, "t": question, "rrf_k": rag.RRF_K, "k": k}
+        if scope:
+            params["scope"] = list(scope)
         with psycopg.connect(DSN) as conn:
             register_vector(conn)
-            rows = conn.execute(
-                SQL, {"q": query_vector, "t": question, "rrf_k": rag.RRF_K, "k": k}
-            ).fetchall()
+            rows = conn.execute(SQL, params).fetchall()
         return [(cid, text, float(rrf)) for cid, text, rrf in rows]
 
     def ingest(

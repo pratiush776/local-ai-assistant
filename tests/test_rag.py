@@ -21,7 +21,9 @@ def _stub(monkeypatch, hits, scores, *, rerank=True):
     `hits` are (cid, text); hybrid_retrieve now also carries an rrf score, stubbed here."""
     monkeypatch.setattr(rag, "RERANK_ENABLED", rerank)
     monkeypatch.setattr(
-        rag, "hybrid_retrieve", lambda q, k=rag.TOP_K: [(c, t, 0.02) for c, t in hits]
+        rag,
+        "hybrid_retrieve",
+        lambda q, k=rag.TOP_K, scope=None: [(c, t, 0.02) for c, t in hits],
     )
 
     class _FakeReranker:

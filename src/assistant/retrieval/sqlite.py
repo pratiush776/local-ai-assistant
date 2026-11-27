@@ -85,26 +85,57 @@ def _fts_query(question: str) -> str:
 
 
 class SQLiteBackend:
-    def hybrid_retrieve(self, question: str, k: int) -> list[tuple[str, str, float]]:
+    def hybrid_retrieve(
+        self, question: str, k: int, scope: set[str] | None = None
+    ) -> list[tuple[str, str, float]]:
         from assistant.knowledge import rag  # lazy: avoids a circular import at load
 
         rrf_k = rag.RRF_K
         qvec = serialize_float32(rag.embed([question], "search_query")[0])
         conn = _get_conn()
-        # vector lane: brute-force cosine KNN -> rowid ranked by distance
-        vec = conn.execute(
-            "SELECT rowid, distance FROM vec_chunks "
-            "WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
-            (qvec, k),
-        ).fetchall()
+
+        # K3 scope (hard wall): resolve the rowids of passages whose document is in
+        # scope, and constrain BOTH lanes to them. An empty or all-miss scope means
+        # there is nothing to search -> return nothing (never fall back to a full search).
+        rid_sql, rid_params = "", ()
+        if scope is not None:
+            if not scope:
+                return []
+            marks = ",".join("?" * len(scope))
+            scope_rowids = [
+                rid
+                for (rid,) in conn.execute(
+                    f"SELECT rowid FROM chunks WHERE source IN ({marks})", tuple(scope)
+                )
+            ]
+            if not scope_rowids:
+                return []
+            rid_sql = f" AND rowid IN ({','.join('?' * len(scope_rowids))})"
+            rid_params = tuple(scope_rowids)
+
+        # vector lane: brute-force cosine KNN -> rowid ranked by distance. A scoped KNN
+        # must use the `k = ?` constraint, not LIMIT: a single-id `rowid IN (?)` gets
+        # rewritten to `=`, which hides the LIMIT from vec0's knn planner.
+        if scope is None:
+            vec = conn.execute(
+                "SELECT rowid, distance FROM vec_chunks "
+                "WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
+                (qvec, k),
+            ).fetchall()
+        else:
+            vec = conn.execute(
+                f"SELECT rowid, distance FROM vec_chunks "
+                f"WHERE embedding MATCH ? AND k = ?{rid_sql} ORDER BY distance",
+                (qvec, k, *rid_params),
+            ).fetchall()
         # keyword lane: FTS5 real BM25 -> rowid ranked (bm25 is negative, asc = best)
         kw_rows = []
         match = _fts_query(question)
         if match:
             kw_rows = conn.execute(
-                "SELECT rowid, bm25(chunks_fts) AS s FROM chunks_fts "
-                "WHERE chunks_fts MATCH ? ORDER BY s LIMIT ?",
-                (match, k),
+                f"SELECT rowid, bm25(chunks_fts) AS s FROM chunks_fts "
+                f"WHERE chunks_fts MATCH ?{rid_sql} ORDER BY s LIMIT ?",
+                (match, *rid_params, k),
             ).fetchall()
 
         # --- app-side RRF: 1/(rrf_k + rank) summed across the lanes it appears in ---

@@ -35,13 +35,19 @@ class Evidence:
     source: str = "files"  # the fuzzy source this came from
 
 
-def retrieve(query: str, source: str = "files") -> list[Evidence]:
+def retrieve(
+    query: str, source: str = "files", scope: set[str] | None = None
+) -> list[Evidence]:
     """Ranked, kept evidence for `query` from one fuzzy source. Each source applies its
     own kept-policy — `rag.kept` for files, `store.within_recall` for memory — so "what
     counts as evidence" is defined once per source. An unknown source is an explicit
-    error, so a caller never silently gets nothing from a source that isn't wired in."""
+    error, so a caller never silently gets nothing from a source that isn't wired in.
+
+    `scope` (K3) is a set of document ids: when given, the files source searches only
+    those documents (the hard wall). It does not apply to memory, which is the routing
+    layer, not a document-scoped store."""
     if source == "files":
-        hits = rag.rag_retrieve(query)  # [(cid, text, score)] best-first
+        hits = rag.rag_retrieve(query, scope)  # [(cid, text, score)] best-first
         return [
             Evidence(id=cid, text=text, score=float(score), source="files")
             for rank, (cid, text, score) in enumerate(hits)
@@ -65,12 +71,15 @@ def retrieve(query: str, source: str = "files") -> list[Evidence]:
 
 
 def retrieve_all(
-    query: str, sources: tuple[str, ...] = FUZZY_SOURCES
+    query: str,
+    sources: tuple[str, ...] = FUZZY_SOURCES,
+    scope: set[str] | None = None,
 ) -> list[Evidence]:
     """Fan out across the live fuzzy sources and concatenate, each source keeping its own
     kept-policy and tagged by `source`. This is what the agent's fuzzy tool calls, so the
-    model asks once and the layer consults every source — it never chooses a source."""
+    model asks once and the layer consults every source — it never chooses a source.
+    `scope` (K3) narrows the files source to a set of documents; memory is unaffected."""
     out: list[Evidence] = []
     for src in sources:
-        out.extend(retrieve(query, src))
+        out.extend(retrieve(query, src, scope))
     return out

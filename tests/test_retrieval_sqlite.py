@@ -138,6 +138,55 @@ def test_context_label_rides_the_search_index_not_the_shown_text(backend, monkey
     assert hits == 2
 
 
+def test_scope_hard_wall_restricts_the_search_to_those_documents(backend):
+    # _seed splits 6 chunks across file0.txt (c0,c2,c4) and file1.txt (c1,c3,c5).
+    f0 = {f"c{i}" for i in range(6) if i % 2 == 0}
+    f1 = {f"c{i}" for i in range(6) if i % 2 == 1}
+
+    # no scope -> the search sees both documents
+    all_cids = {cid for cid, _, _ in backend.hybrid_retrieve("vacation dentist", 10)}
+    assert all_cids & f0 and all_cids & f1
+
+    # scope to one document -> only that document's passages can come back
+    scoped = {
+        cid
+        for cid, _, _ in backend.hybrid_retrieve("vacation dentist", 10, {"file0.txt"})
+    }
+    assert scoped and scoped <= f0
+
+    scoped1 = {
+        cid
+        for cid, _, _ in backend.hybrid_retrieve("vacation dentist", 10, {"file1.txt"})
+    }
+    assert scoped1 and scoped1 <= f1
+
+    # a scope with no matching documents, or an empty scope, searches nothing
+    assert backend.hybrid_retrieve("vacation dentist", 10, {"ghost.txt"}) == []
+    assert backend.hybrid_retrieve("vacation dentist", 10, set()) == []
+
+
+def test_scope_to_a_single_passage_document(backend):
+    # regression: a scope resolving to ONE passage (one rowid) must still work — a
+    # single-id rowid filter needs the vector lane's `k = ?` form, not LIMIT.
+    conn = sq._get_conn()
+    cur = conn.execute(
+        "INSERT INTO chunks(chunk_id, source, text) VALUES (?,?,?)",
+        ("solo", "solo.txt", "a lone passage about vacation"),
+    )
+    rid = cur.lastrowid
+    conn.execute(
+        "INSERT INTO chunks_fts(rowid, chunk_id, text) VALUES (?,?,?)",
+        (rid, "solo", "a lone passage about vacation"),
+    )
+    conn.execute(
+        "INSERT INTO vec_chunks(rowid, embedding) VALUES (?,?)",
+        (rid, serialize_float32(_unit_vec(2))),
+    )
+    conn.commit()
+    hits = backend.hybrid_retrieve("vacation", 10, {"solo.txt"})
+    assert {cid for cid, _, _ in hits} == {"solo"}
+
+
 def test_forget_removes_only_that_sources_chunks(backend):
     # _seed writes 6 chunks split across file0.txt (c0,c2,c4) and file1.txt (c1,c3,c5)
     assert backend.forget("file0.txt") == 3  # returns how many it removed

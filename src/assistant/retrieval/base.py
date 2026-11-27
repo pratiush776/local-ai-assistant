@@ -42,9 +42,14 @@ class RetrievalBackend(Protocol):
     """One storage engine behind the chunk store. All scores/ranks are the
     backend's own; rag.py reranks and thresholds on top, identically for both."""
 
-    def hybrid_retrieve(self, question: str, k: int) -> list[tuple[str, str, float]]:
+    def hybrid_retrieve(
+        self, question: str, k: int, scope: set[str] | None = None
+    ) -> list[tuple[str, str, float]]:
         """Top-k (chunk_id, text, rrf_score), best first — the fused
-        vector + keyword result. The one method on the hot path."""
+        vector + keyword result. The one method on the hot path.
+        `scope` is an optional set of document ids (sources): when given, only passages
+        from those documents are searched (K3's hard wall — an empty or all-miss scope
+        returns nothing); None searches everything, exactly as before."""
         ...
 
     def ingest(
