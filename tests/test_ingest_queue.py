@@ -107,7 +107,9 @@ def _task():
 def test_process_one_reads_blob_labels_with_doc_id_then_marks_done(monkeypatch):
     seen = {}
 
-    def fake_ingest(path, source_label=None, on_progress=None, on_prepared=None):
+    def fake_ingest(
+        path, source_label=None, on_progress=None, on_prepared=None, contextualize=None
+    ):
         seen["ingest_args"] = (path, source_label)
         if on_progress:
             on_progress("embedding", 0, 2)
@@ -137,7 +139,9 @@ def test_process_one_reads_blob_labels_with_doc_id_then_marks_done(monkeypatch):
 def test_process_one_isolates_a_failure(monkeypatch):
     seen = {}
 
-    def boom(path, source_label=None, on_progress=None, on_prepared=None):
+    def boom(
+        path, source_label=None, on_progress=None, on_prepared=None, contextualize=None
+    ):
         raise ValueError("corrupt pdf")
 
     monkeypatch.setattr("assistant.ingest.worker.rag.ingest", boom)

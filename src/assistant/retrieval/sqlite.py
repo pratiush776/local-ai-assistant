@@ -29,7 +29,7 @@ from docling.chunking import HybridChunker  # type: ignore[reportPrivateImportUs
 from docling.document_converter import DocumentConverter
 from sqlite_vec import serialize_float32
 
-from .base import OnPrepared, PreparedDoc
+from .base import Contextualize, OnPrepared, PreparedDoc
 
 DB_PATH = Path("data/rag.db")
 EMBED_DIM = 768  # nomic-embed-text; L2-normalized, so cosine == this metric
@@ -40,8 +40,14 @@ _local = threading.local()  # holds one connection per thread
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS chunks ("
-        "chunk_id TEXT UNIQUE NOT NULL, source TEXT NOT NULL, text TEXT NOT NULL)"
+        "chunk_id TEXT UNIQUE NOT NULL, source TEXT NOT NULL, text TEXT NOT NULL, "
+        "context TEXT NOT NULL DEFAULT '')"
     )
+    # additive migration: `context` holds the K2 label prepended to the SEARCHABLE text
+    # (embedding + keyword index); `text` stays the original passage that we show/cite.
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(chunks)")}
+    if "context" not in cols:
+        conn.execute("ALTER TABLE chunks ADD COLUMN context TEXT NOT NULL DEFAULT ''")
     conn.execute(
         "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5("
         "chunk_id UNINDEXED, text, tokenize='porter unicode61')"
@@ -128,6 +134,7 @@ class SQLiteBackend:
         source_label: str | None = None,
         on_progress: Callable[[str, int, int], None] | None = None,
         on_prepared: OnPrepared | None = None,
+        contextualize: Contextualize | None = None,
     ) -> dict:
         from assistant.knowledge import rag
 
@@ -148,8 +155,20 @@ class SQLiteBackend:
             text = chunker.contextualize(chunk=ch)
             cid = hashlib.sha256(f"{src}\x00{text}".encode()).hexdigest()[:16]
             rows.append((cid, src, text))
+
+        # K2 contextual label: a per-passage prefix (the doc's title) added to the text
+        # we EMBED + keyword-index, so a passage is findable by its document's identity.
+        # chunk_id stays keyed on the ORIGINAL passage, and `text` (shown/cited) is
+        # untouched. No hook (CLI/eval) or an empty label => indexed exactly as before.
+        passages = [t for _, _, t in rows]
+        labels = contextualize(passages) if contextualize is not None else []
+        if len(labels) != len(rows):
+            labels = [""] * len(rows)
+        search_texts = [
+            f"{lab}\n{txt}" if lab else txt for lab, txt in zip(labels, passages)
+        ]
         report("embedding", 0, len(rows))  # total chunks now known
-        vecs = rag.embed([t for _, _, t in rows], "search_document")
+        vecs = rag.embed(search_texts, "search_document")
 
         # Between embed and store: let the worker title + detect conflicts and decide
         # whether to commit. False HOLDS — nothing is stored (the K0.2 conflict seam).
@@ -163,16 +182,19 @@ class SQLiteBackend:
 
         conn = _get_conn()
         before = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
-        for (cid, src, text), v in zip(rows, vecs):
+        for (cid, src, text), lab, stext, v in zip(rows, labels, search_texts, vecs):
             cur = conn.execute(
-                "INSERT OR IGNORE INTO chunks(chunk_id, source, text) VALUES (?,?,?)",
-                (cid, src, text),
+                "INSERT OR IGNORE INTO chunks(chunk_id, source, text, context) "
+                "VALUES (?,?,?,?)",
+                (cid, src, text, lab),
             )
             if cur.rowcount == 1:  # a genuinely new chunk
                 rid = cur.lastrowid
+                # keyword index + embedding both get the label-prefixed text (stext);
+                # the plain `text` column keeps the original passage for display/citation
                 conn.execute(
                     "INSERT INTO chunks_fts(rowid, chunk_id, text) VALUES (?,?,?)",
-                    (rid, cid, text),
+                    (rid, cid, stext),
                 )
                 conn.execute(
                     "INSERT INTO vec_chunks(rowid, embedding) VALUES (?,?)",

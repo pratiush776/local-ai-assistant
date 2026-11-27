@@ -74,6 +74,70 @@ def test_thread_local_gives_each_thread_its_own_connection(backend):
     assert id(sq._get_conn()) == id(sq._get_conn())
 
 
+class _FakeChunk:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+class _FakeChunker:
+    def __init__(self, texts: list[str]) -> None:
+        self._texts = texts
+
+    def chunk(self, doc):
+        return [_FakeChunk(t) for t in doc]
+
+    def contextualize(self, chunk):
+        return chunk.text
+
+
+class _FakeConverter:
+    def __init__(self, texts: list[str]) -> None:
+        self._texts = texts
+
+    def convert(self, path):
+        return type("R", (), {"document": self._texts})()
+
+
+def test_context_label_rides_the_search_index_not_the_shown_text(backend, monkeypatch):
+    # fake the parser/splitter so no Docling runs; two passages whose bodies never say
+    # "Aetna" — only the context label does.
+    bodies = ["primary care visit copay thirty", "emergency room copay two fifty"]
+    monkeypatch.setattr(sq, "DocumentConverter", lambda: _FakeConverter(bodies))
+    monkeypatch.setattr(sq, "HybridChunker", lambda: _FakeChunker(bodies))
+    from assistant.knowledge import rag
+
+    qv = np.array(_unit_vec(0), dtype="float32")
+    embedded: dict[str, list[str]] = {}
+
+    def fake_embed(texts, prefix):
+        embedded["texts"] = list(texts)
+        return np.array([qv for _ in texts])
+
+    monkeypatch.setattr(rag, "embed", fake_embed)
+
+    backend.ingest(
+        "fake.pdf",
+        source_label="docAetna",
+        contextualize=lambda passages: ["Aetna Gold PPO policy"] * len(passages),
+    )
+
+    conn = sq._get_conn()
+    stored = conn.execute(
+        "SELECT text, context FROM chunks WHERE source='docAetna'"
+    ).fetchall()
+    assert len(stored) == 2
+    # the SHOWN/cited text is the untouched passage — the label is NOT in it
+    assert all("Aetna" not in text for text, _ in stored)
+    assert all(ctx == "Aetna Gold PPO policy" for _, ctx in stored)
+    # the EMBEDDED text carried the label (prefixed)
+    assert all(t.startswith("Aetna Gold PPO policy") for t in embedded["texts"])
+    # ...and so does the keyword index: a search for a label-only word finds both
+    hits = conn.execute(
+        "SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'Aetna'"
+    ).fetchone()[0]
+    assert hits == 2
+
+
 def test_forget_removes_only_that_sources_chunks(backend):
     # _seed writes 6 chunks split across file0.txt (c0,c2,c4) and file1.txt (c1,c3,c5)
     assert backend.forget("file0.txt") == 3  # returns how many it removed

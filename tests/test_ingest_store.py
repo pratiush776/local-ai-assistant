@@ -5,7 +5,7 @@ Blobs/documents hit tmp storage. The `ingest()` orchestration is checked with sp
 so it stays model-free and doesn't touch the real app DB.
 """
 
-from assistant.ingest import blobs, documents, titling
+from assistant.ingest import blobs, contextual, documents, titling
 
 
 # ---- blob seam ----
@@ -115,6 +115,17 @@ def test_content_date_roundtrip(tmp_path):
     assert doc.content_date == ""  # minted empty; the worker fills the date at ingest
     assert documents.set_content_date(doc.doc_id, "2024-06-01", db_path=db)
     assert documents.get(doc.doc_id, db_path=db).content_date == "2024-06-01"
+
+
+# ---- K2 contextual labels (option A: the doc title on every passage) ----
+def test_labels_broadcast_the_title_to_every_passage():
+    labels = contextual.labels_for(["p1", "p2", "p3"], title="Aetna 2026 policy")
+    assert labels == ["Aetna 2026 policy"] * 3
+
+
+def test_labels_are_empty_when_the_doc_has_no_title():
+    # an empty title -> empty label per passage -> the search index is unchanged
+    assert contextual.labels_for(["p1", "p2"], title="") == ["", ""]
 
 
 # ---- the ingest() contract (orchestration, spied) ----

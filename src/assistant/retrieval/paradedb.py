@@ -14,7 +14,7 @@ from docling.chunking import HybridChunker  # type: ignore[reportPrivateImportUs
 from docling.document_converter import DocumentConverter
 from pgvector.psycopg import register_vector
 
-from .base import OnPrepared, PreparedDoc
+from .base import Contextualize, OnPrepared, PreparedDoc
 
 DSN = "postgresql://postgres:rag@localhost:5432/postgres"
 
@@ -29,7 +29,7 @@ WITH vec AS (
     FROM chunks ORDER BY embedding <=> %(q)s LIMIT %(k)s
 ),kw AS (
     SELECT chunk_id, ROW_NUMBER() OVER (ORDER BY paradedb.score(chunk_id) DESC) rank
-    FROM chunks WHERE chunk_id @@@ paradedb.match('text', %(t)s) LIMIT %(k)s
+    FROM chunks WHERE chunk_id @@@ paradedb.match('search_text', %(t)s) LIMIT %(k)s
 )
 SELECT c.chunk_id, c.text,
     COALESCE(1.0/(%(rrf_k)s+vec.rank),0) + COALESCE(1.0/(%(rrf_k)s+kw.rank),0) AS rrf
@@ -51,6 +51,7 @@ ORDER BY rrf DESC LIMIT %(k)s;
         source_label: str | None = None,
         on_progress: Callable[[str, int, int], None] | None = None,
         on_prepared: OnPrepared | None = None,
+        contextualize: Contextualize | None = None,
     ) -> dict:
         from assistant.knowledge import rag
 
@@ -70,6 +71,16 @@ ORDER BY rrf DESC LIMIT %(k)s;
             text = chunker.contextualize(chunk=ch)
             cid = hashlib.sha256(f"{src}\x00{text}".encode()).hexdigest()[:16]
             rows.append((cid, src, text))
+
+        # K2 contextual label (see SQLiteBackend): prepend the doc title to the EMBEDDED
+        # + BM25-indexed text (`search_text`); keep `text` original for display/citation.
+        passages = [t for _, _, t in rows]
+        labels = contextualize(passages) if contextualize is not None else []
+        if len(labels) != len(rows):
+            labels = [""] * len(rows)
+        search_texts = [
+            f"{lab}\n{txt}" if lab else txt for lab, txt in zip(labels, passages)
+        ]
         report("embedding", 0, len(rows))
 
         with psycopg.connect(DSN, autocommit=True) as conn:
@@ -81,10 +92,12 @@ ORDER BY rrf DESC LIMIT %(k)s;
                 chunk_id text PRIMARY KEY,
                 source text NOT NULL,
                 text text NOT NULL,
+                context text NOT NULL DEFAULT '',
+                search_text text NOT NULL DEFAULT '',
                 embedding vector(768)
                 )
         """)
-            vecs = rag.embed([t for _, _, t in rows], "search_document")
+            vecs = rag.embed(search_texts, "search_document")
             if on_prepared is not None:
                 prepared = PreparedDoc(
                     rows=rows, vecs=vecs, text="\n\n".join(t for _, _, t in rows)
@@ -94,9 +107,14 @@ ORDER BY rrf DESC LIMIT %(k)s;
             before = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]  # type: ignore[reportPrivateImportUsage]
             with conn.cursor() as cur:
                 cur.executemany(
-                    "INSERT INTO chunks (chunk_id, source, text, embedding) VALUES (%s,%s,%s,%s)"
-                    "ON CONFLICT (chunk_id) DO NOTHING",
-                    [(cid, src, text, v) for (cid, src, text), v in zip(rows, vecs)],
+                    "INSERT INTO chunks (chunk_id, source, text, context, search_text, embedding) "
+                    "VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (chunk_id) DO NOTHING",
+                    [
+                        (cid, src, text, lab, stext, v)
+                        for (cid, src, text), lab, stext, v in zip(
+                            rows, labels, search_texts, vecs
+                        )
+                    ],
                 )
             after = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]  # type: ignore[reportPrivateImportUsage]
 
@@ -104,7 +122,7 @@ ORDER BY rrf DESC LIMIT %(k)s;
                 "CREATE INDEX IF NOT EXISTS chunks_hnsw ON chunks USING hnsw (embedding vector_cosine_ops)"
             )
             conn.execute(
-                "CREATE INDEX IF NOT EXISTS chunks_bm25 ON chunks USING bm25 (chunk_id, text) WITH (key_field='chunk_id')"
+                "CREATE INDEX IF NOT EXISTS chunks_bm25 ON chunks USING bm25 (chunk_id, search_text) WITH (key_field='chunk_id')"
             )
 
             current_ids = [cid for cid, _, _ in rows]

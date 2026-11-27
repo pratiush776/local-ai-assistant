@@ -16,7 +16,7 @@ import threading
 import numpy as np
 
 from ..knowledge import rag
-from . import conflicts, dating, documents, queue, titling
+from . import conflicts, contextual, dating, documents, queue, titling
 
 log = logging.getLogger(__name__)
 
@@ -42,17 +42,28 @@ def process_one(task: queue.IngestionTask) -> None:
     def on_progress(stage: str, done: int, total: int) -> None:
         queue.update_progress(task.id, stage, done, total)
 
-    def on_prepared(prepared) -> bool:
-        # Between embed and store: derive the doc-level facets (title + primary date),
-        # then detect conflicts. A flagged upload is HELD (return False -> nothing
-        # stored, doc -> pending_review), so a stale version can never go live behind
-        # the user's back. The facets are set for every task (incl. detect=False
-        # commits) so a re-versioned doc re-derives its title/date from the new content.
-        title = titling.make_title(prepared.text)
+    facets: dict[str, str] = {"title": ""}
+
+    def contextualize(passages: list[str]) -> list[str]:
+        # After chunk, before embed: derive the doc-level facets (title + primary date)
+        # from the full text, and hand the TITLE back as each passage's context label so
+        # it rides into the embedding + keyword index (K2). Set for every task (incl.
+        # detect=False commits) so a re-versioned doc re-derives its facets from the new
+        # content. Title is stashed in `facets` for the conflict step below to reuse.
+        doc_text = "\n\n".join(passages)
+        title = titling.make_title(doc_text)
+        facets["title"] = title
         documents.set_title(task.doc_id, title)
-        documents.set_content_date(task.doc_id, dating.extract_date(prepared.text))
+        documents.set_content_date(task.doc_id, dating.extract_date(doc_text))
+        return contextual.labels_for(passages, title=title)
+
+    def on_prepared(prepared) -> bool:
+        # Between embed and store: detect conflicts. A flagged upload is HELD (return
+        # False -> nothing stored, doc -> pending_review), so a stale version can never
+        # go live behind the user's back.
         if not task.detect:
             return True  # a human-resolved commit (Replace / Keep both): just store
+        title = facets["title"]
         candidates = conflicts.detect(prepared.vecs, task.doc_id, rag.iter_vectors())
         if not candidates:
             return True  # clear -> commit (go live)
@@ -85,6 +96,7 @@ def process_one(task: queue.IngestionTask) -> None:
             source_label=task.doc_id,
             on_progress=on_progress,
             on_prepared=on_prepared,
+            contextualize=contextualize,
         )
         queue.mark_done(task.id, result)
         log.info("ingested task %s (%s): %s", task.id, task.display_name, result)

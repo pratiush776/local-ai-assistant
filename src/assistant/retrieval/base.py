@@ -29,6 +29,13 @@ class PreparedDoc:
 # on_prepared(prepared) -> False HOLDS (store nothing); anything else commits.
 OnPrepared = Callable[[PreparedDoc], bool | None]
 
+# contextualize(passage_texts) -> one context label per passage (K2). Each label is
+# prepended to that passage's SEARCHABLE text only (the embedding + keyword index), never
+# to what is shown/cited. Lets a passage be found by its document's identity (its title)
+# even when the passage body doesn't name it. "" (or no hook) => that passage is indexed
+# exactly as before.
+Contextualize = Callable[[list[str]], list[str]]
+
 
 @runtime_checkable
 class RetrievalBackend(Protocol):
@@ -46,12 +53,15 @@ class RetrievalBackend(Protocol):
         source_label: str | None = None,
         on_progress: Callable[[str, int, int], None] | None = None,
         on_prepared: OnPrepared | None = None,
+        contextualize: Contextualize | None = None,
     ) -> dict:
         """Chunk + embed + upsert one file. Returns {inserted, deleted, total, held}.
         `source_label` is each chunk's stable `source` + the salt for its doc-scoped
         chunk id (None -> use `path`). `on_progress` is an optional progress hook.
+        `contextualize` runs after chunk, before embed — its per-passage label is
+        prepended to the text that gets embedded + keyword-indexed (not stored/shown).
         `on_prepared` runs after embed, before store — returning False HOLDS (stores
-        nothing; `held=True`) so the worker can title + detect conflicts first."""
+        nothing; `held=True`) so the worker can detect conflicts first."""
         ...
 
     def wipe(self) -> int:
