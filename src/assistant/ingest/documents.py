@@ -230,3 +230,17 @@ def list_documents(*, db_path: Path = APP_DB_PATH) -> list[Document]:
     with _connect(db_path) as db:
         rows = db.execute("SELECT * FROM documents ORDER BY created_at DESC").fetchall()
         return [_doc(r) for r in rows]
+
+
+def for_origin_ref(origin_ref: str, *, db_path: Path = APP_DB_PATH) -> Document | None:
+    """The document harvested from a given source (e.g. a conversation thread id), if
+    one exists. Used to supersede a thread's prior write-up on re-harvest rather than
+    duplicate it."""
+    if not origin_ref:
+        return None
+    with _connect(db_path) as db:
+        r = db.execute(
+            "SELECT * FROM documents WHERE origin_ref = ? ORDER BY created_at LIMIT 1",
+            (origin_ref,),
+        ).fetchone()
+        return _doc(r) if r else None

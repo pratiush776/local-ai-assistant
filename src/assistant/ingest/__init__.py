@@ -56,6 +56,38 @@ def ingest(
     return IngestHandle(doc_id=doc.doc_id, task_id=task_id, created=created)
 
 
+def ingest_text(
+    text: str,
+    *,
+    display_name: str,
+    origin: str,
+    origin_ref: str = "",
+    detect: bool = True,
+) -> IngestHandle:
+    """Ingest an in-memory text body as a document — the 'inline text' slice the file
+    front door reserved. Used by the Step 3.2 distiller to file a conversation's
+    structured write-up (origin='conversation', origin_ref=thread id). If a document
+    already exists for this `origin_ref`, the write-up **supersedes** it: the new blob
+    re-versions it under its stable doc_id (old chunks swept on re-ingest, its memory
+    pointer stays valid), reusing the Replace path — so a re-harvest never duplicates."""
+    blob_key = blobs.store.put(text.encode("utf-8"), ext=".md")
+    blob_path = str(blobs.store.path(blob_key))
+
+    prior = documents.for_origin_ref(origin_ref) if origin_ref else None
+    if prior is not None:
+        documents.set_blob_key(prior.doc_id, blob_key)
+        task_id = queue.enqueue(
+            prior.doc_id, blob_path, prior.display_name, detect=detect
+        )
+        return IngestHandle(doc_id=prior.doc_id, task_id=task_id, created=False)
+
+    doc, created = documents.get_or_create(
+        blob_key, display_name=display_name, origin=origin, origin_ref=origin_ref
+    )
+    task_id = queue.enqueue(doc.doc_id, blob_path, doc.display_name, detect=detect)
+    return IngestHandle(doc_id=doc.doc_id, task_id=task_id, created=created)
+
+
 __all__ = [
     "Document",
     "IngestHandle",
@@ -65,6 +97,7 @@ __all__ = [
     "documents",
     "get_task",
     "ingest",
+    "ingest_text",
     "list_tasks",
     "process_one",
     "queue",

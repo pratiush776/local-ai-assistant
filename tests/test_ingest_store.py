@@ -53,6 +53,10 @@ def test_documents_record_provenance(tmp_path):
     assert conv.origin == "conversation" and conv.origin_ref == "thread123"
     # persisted + read back
     assert documents.get(conv.doc_id, db_path=db).origin_ref == "thread123"
+    # a harvested thread's prior document is found by origin_ref (the supersede key)
+    assert documents.for_origin_ref("thread123", db_path=db).doc_id == conv.doc_id
+    assert documents.for_origin_ref("thread999", db_path=db) is None
+    assert documents.for_origin_ref("", db_path=db) is None  # uploads aren't matched
 
 
 def test_different_content_is_a_new_document(tmp_path):

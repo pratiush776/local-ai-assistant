@@ -69,7 +69,18 @@ def delete_expired(
     return cleared
 
 
+def run_harvest(*, db_path: Path = APP_DB_PATH) -> list[str]:
+    """Scheduler entry point: harvest retired threads with the real distiller (Step 3.2).
+    Lazy import avoids an import cycle with the ingest/memory layers the distiller uses."""
+    from .distiller import distill_thread
+
+    return harvest_pending(
+        datetime.now(UTC),
+        distill=lambda thread, messages: distill_thread(thread, messages, path=db_path),
+        db_path=db_path,
+    )
+
+
 def run_delete(*, db_path: Path = APP_DB_PATH) -> list[str]:
-    """Scheduler entry point for the long-TTL delete sweep (Step 3.2 registers it on the
-    scheduler, once the harvest sweep is producing extracted threads to delete)."""
+    """Scheduler entry point for the long-TTL delete sweep."""
     return delete_expired(datetime.now(UTC), db_path=db_path)

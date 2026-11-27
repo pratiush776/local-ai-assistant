@@ -20,6 +20,7 @@ import httpx
 
 from ..agent import format_approval
 from ..agent.tools import PERSONA_TODAY
+from ..conversations import harvest as conv_harvest
 from ..conversations import retirement as conv_retirement
 from ..conversations import store as conversations
 from ..ingest import documents as ingest_docs
@@ -113,6 +114,36 @@ def _run_retirement():
             logging.getLogger(__name__).info("retired %d idle thread(s)", len(retired))
     except Exception:
         logging.getLogger(__name__).exception("conversation retirement failed")
+
+
+def _run_harvest():
+    """Distil retired threads into memory + the detail store (the deliberate distiller)."""
+    if not jobs_enabled():
+        logging.getLogger(__name__).info("harvest skipped — background jobs paused")
+        return
+    try:
+        harvested = conv_harvest.run_harvest()
+        if harvested:
+            logging.getLogger(__name__).info("harvested %d thread(s)", len(harvested))
+    except Exception:
+        logging.getLogger(__name__).exception("conversation harvest failed")
+
+
+def _run_thread_delete():
+    """Drop raw messages + recap for long-idle, already-harvested threads (D4)."""
+    if not jobs_enabled():
+        logging.getLogger(__name__).info(
+            "thread delete skipped — background jobs paused"
+        )
+        return
+    try:
+        cleared = conv_harvest.run_delete()
+        if cleared:
+            logging.getLogger(__name__).info(
+                "cleared %d expired thread(s)", len(cleared)
+            )
+    except Exception:
+        logging.getLogger(__name__).exception("conversation delete failed")
 
 
 def _scan_now():
@@ -1140,6 +1171,23 @@ def main() -> None:
         "interval",
         minutes=conv_retirement.SWEEP_INTERVAL_MINUTES,
         id="conversation-retirement",
+        replace_existing=True,
+    )
+    # Harvest retired threads into memory + the detail store (the deliberate distiller),
+    # then delete long-idle harvested threads' raw content (D4).
+    _scheduler.add_job(
+        _run_harvest,
+        "interval",
+        minutes=conv_retirement.SWEEP_INTERVAL_MINUTES,
+        id="conversation-harvest",
+        replace_existing=True,
+    )
+    _scheduler.add_job(
+        _run_thread_delete,
+        "cron",
+        hour=4,
+        minute=0,
+        id="conversation-delete",
         replace_existing=True,
     )
     _scheduler.start()  # background jobs run while the app is up

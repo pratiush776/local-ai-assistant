@@ -18,7 +18,7 @@ from pydantic import Field, field_validator
 
 from ..knowledge.rag import embed
 from ..storage import APP_DB_PATH
-from .memory import StoredFact, decide_write, extract_facts
+from .memory import FactCandidate, StoredFact, decide_write, extract_facts
 
 MATCH_LIMIT = 5
 RECALL_LIMIT = 3
@@ -240,6 +240,39 @@ def add_entry(
         points_to=points_to,
         date=date,
     )
+
+
+def consolidate(
+    essence: str,
+    *,
+    evidence: str | None = None,
+    observed_at: datetime,
+    source_trace_id: str,
+    model: str,
+    path: Path = APP_DB_PATH,
+) -> str:
+    """Write one takeaway with memory-aware reconciliation, reusing the per-turn
+    consolidation: shortlist the nearest existing essences and let the model decide
+    ADD / UPDATE / NOOP, then write. This is what keeps the batch distiller (Step 3.2)
+    from duplicating or contradicting what memory already holds. Returns the action."""
+    essence = essence.strip()
+    if not essence:
+        return "NOOP"
+    vector = sqlite_vec.serialize_float32(embed([essence], "search_document")[0])
+    similar = _shortlist(path, vector)
+    candidate = FactCandidate(
+        text=essence, evidence=evidence or essence, status="confirmed"
+    )
+    decision = decide_write(candidate, similar, observed_at=observed_at, model=model)
+    if decision.action == "ADD":
+        _save(path, essence, vector, observed_at, source_trace_id, None)
+        return "ADD"
+    if decision.action == "UPDATE":
+        target = next((r for r in similar if r.id == decision.target_id), None)
+        if target is not None:
+            _save(path, essence, vector, observed_at, source_trace_id, target)
+            return "UPDATE"
+    return "NOOP"
 
 
 def index_document(

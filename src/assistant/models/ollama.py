@@ -14,12 +14,18 @@ def chat_message(
     tools: list[dict] | None = None,
     options: dict[str, int | float] | None = None,
     format_schema: dict | None = None,
+    think: bool = False,
+    timeout: float = 120,
 ) -> dict:
-    """Return Ollama's assistant message, including any proposed tool calls."""
+    """Return Ollama's assistant message, including any proposed tool calls.
+
+    `think=True` turns on the model's reasoning mode — slower but more careful, for
+    off-the-critical-path work like the background distiller (`timeout` is widened to
+    suit). The chat/agent paths leave it False to stay fast."""
     payload = {
         "model": model,
         "messages": messages,
-        "think": False,
+        "think": think,
         "stream": False,
         "options": {"num_ctx": LOCAL_CONTEXT_WINDOW, **(options or {})},
     }
@@ -27,7 +33,7 @@ def chat_message(
         payload["tools"] = tools
     if format_schema is not None:
         payload["format"] = format_schema
-    response = httpx.post(OLLAMA_URL, json=payload, timeout=120)
+    response = httpx.post(OLLAMA_URL, json=payload, timeout=timeout)
     response.raise_for_status()
     return response.json()["message"]
 
