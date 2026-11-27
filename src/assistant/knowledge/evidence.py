@@ -33,6 +33,10 @@ class Evidence:
     text: str  # the passage the answer may be grounded on
     score: float  # retrieval score, higher = better, comparable only within one source
     source: str = "files"  # the fuzzy source this came from
+    # A memory pointer's scope: the stable document ids where its detail lives. Empty
+    # for a self-contained entry and for files. Carried here as a forward-prep; the read
+    # router (Step 4) is what follows it into a second, scoped search of the detail store.
+    points_to: tuple[str, ...] = ()
 
 
 def retrieve(
@@ -60,9 +64,10 @@ def retrieve(
         return [
             Evidence(
                 id=f"memory:{m.id}",
-                text=m.text,
+                text=m.essence,
                 score=round(1.0 - m.distance, 4),
                 source="memory",
+                points_to=tuple(m.points_to),
             )
             for m in store.rank_memories(query)
             if store.within_recall(m.distance)

@@ -24,7 +24,7 @@ class Extraction(BaseModel):
 
 class StoredFact(BaseModel):
     id: int
-    text: str
+    essence: str  # the one-line knowledge (the unified shape's title)
     observed_at: AwareDatetime
 
 
@@ -191,7 +191,8 @@ def decide_write(
                     {
                         "candidate": fact.model_dump(),
                         "existing": [
-                            {"id": row.id, "text": row.text} for row in similar_existing
+                            {"id": row.id, "text": row.essence}
+                            for row in similar_existing
                         ],
                     }
                 ),

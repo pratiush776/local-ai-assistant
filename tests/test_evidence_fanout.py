@@ -18,7 +18,7 @@ _OBSERVED = datetime(2024, 5, 10, tzinfo=UTC)
 def _match(row: int, text: str, distance: float) -> MemoryMatch:
     return MemoryMatch(
         id=row,
-        text=text,
+        essence=text,
         observed_at=_OBSERVED,
         source_trace_id="t1",
         distance=distance,

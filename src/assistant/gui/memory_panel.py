@@ -72,7 +72,7 @@ def _detail(current: MemoryRecord) -> str:
             f'<p class="fact-trace">Trace <code>{escape(trace["turn_id"])}</code></p>'
         )
     return (
-        f'<p class="fact-statement">{escape(current.text)}</p>'
+        f'<p class="fact-statement">{escape(current.essence)}</p>'
         f"<details><summary>Original chat message</summary>{provenance}</details>"
     )
 
@@ -80,7 +80,7 @@ def _detail(current: MemoryRecord) -> str:
 def load_memories(selected_id=None, message=""):
     rows = list_memories()
     current = next((row for row in rows if row.id == selected_id), None)
-    choices = [(row.text, row.id) for row in rows]
+    choices = [(row.essence, row.id) for row in rows]
     return (
         gr.update(
             choices=choices, value=current.id if current else None, visible=bool(rows)
@@ -89,7 +89,7 @@ def load_memories(selected_id=None, message=""):
         gr.update(visible=current is not None),
         _detail(current) if current else "",
         gr.update(visible=False),
-        current.text if current else "",
+        current.essence if current else "",
         gr.update(visible=False),
         None,
         _status(message or ("" if rows else "No saved facts yet.")),
@@ -99,7 +99,7 @@ def load_memories(selected_id=None, message=""):
 def open_edit(current: MemoryRecord | None):
     return (
         gr.update(visible=current is not None),
-        current.text if current else "",
+        current.essence if current else "",
         gr.update(visible=False),
         None,
     )

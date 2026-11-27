@@ -58,7 +58,7 @@ def test_decide_write_checks_the_model_proposal(
         evidence=evidence or "I’ve added 25 postcards since I started again.",
         status="confirmed",
     )
-    row = StoredFact(id=7, text="The user added 17 postcards.", observed_at=OLDER)
+    row = StoredFact(id=7, essence="The user added 17 postcards.", observed_at=OLDER)
 
     assert decide_write(fact, [row], observed_at=observed_at, model="test") == expected
 
@@ -79,7 +79,7 @@ def test_store_replaces_value_and_rejects_superseded_snapshot(tmp_path):
 
     with closing(sqlite3.connect(path)) as db:
         assert db.execute(
-            "SELECT id, text, embedding, created_at, source_trace_id FROM memories"
+            "SELECT id, essence, embedding, created_at, source_trace_id FROM memories"
         ).fetchall() == [(row_id, "New fact", new_vector, created_at, "new-trace")]
     assert delete_memory(row_id, path=path)
     assert not _shortlist(path, new_vector)

@@ -76,7 +76,7 @@ def _replay_sqlite(
             ingestion_errors.append({"source": source, "error": str(exc)})
     ranked = [
         {
-            "text": match.text,
+            "text": match.essence,
             "distance": match.distance,
             "session": match.source_trace_id.split("#", 1)[0],
         }
