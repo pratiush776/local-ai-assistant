@@ -88,3 +88,56 @@ def retrieve_all(
     for src in sources:
         out.extend(retrieve(query, src, scope))
     return out
+
+
+# ------------------------------- the knowledge router (Step 4) -------------------------
+@dataclass(frozen=True)
+class Consultation:
+    """What the knowledge-layer router hands back for one query.
+
+    `evidence` is the material to ground an answer on: the kept L2 cards (their one-line
+    essences) followed by the L3 chunks reached by walking the pointer cards into the
+    detail store. `lean` is the cheap, mechanical honesty signal — True when L2 surfaced
+    nothing kept, which the generator turns into "I don't have that — want me to dig
+    deeper?" (deep_search). `followed` is the set of document ids we walked pointers into,
+    for the trace only. Judging whether the material is actually *relevant* is the
+    generator's call, not this layer's — this layer only decides where to look."""
+
+    evidence: list[Evidence]
+    lean: bool
+    followed: tuple[str, ...] = ()
+
+
+def consult(query: str) -> Consultation:
+    """The knowledge-layer router: L2 is the front door, L3 is only depth behind it.
+
+    Because every document and every harvested conversation writes an L2 card on the way
+    in (pointer-on-ingest), L2 is a complete table of contents of L3. So we search L2
+    first: a self-contained card answers from its own essence; a pointer card is *walked*
+    into a SCOPED search of only the documents it names (the detail store, hard-walled),
+    and its chunks join the essences as evidence. If L2 surfaces nothing kept, the
+    consultation is `lean` — the honest "I don't have that" — rather than a blind sweep of
+    the whole library; the brute-force sweep is `deep_search`, reserved for an explicit
+    dig-deeper.
+
+    The pointer cards' scopes are unioned into one scoped L3 search. Today a card points
+    at one document, so L2's own ranking already ordered the candidates by title; when
+    consolidation grows a *fat* card (one essence pointing at many documents), a
+    title-level re-rank of those documents becomes the coarse stage of the funnel ahead
+    of this chunk search — the documented scale seam, switched on when fat cards appear."""
+    l2 = retrieve(query, "memory")  # kept memory cards, carrying any points_to
+    if not l2:
+        return Consultation(evidence=[], lean=True)
+    scope: set[str] = set()
+    for card in l2:
+        scope.update(card.points_to)  # union the pointer cards' document scopes
+    l3 = retrieve(query, "files", scope) if scope else []
+    return Consultation(evidence=l2 + l3, lean=False, followed=tuple(sorted(scope)))
+
+
+def deep_search(query: str) -> list[Evidence]:
+    """The on-demand escape hatch: brute-force over everything the assistant knows —
+    all of L2 and all of L3, unscoped. This is what a lean L2 offers and what an explicit
+    "search deeper" invokes. Costly on purpose (it reads the whole detail store, not a
+    pointer's shelf), so it is never on the default path — only reached by choice."""
+    return retrieve_all(query)

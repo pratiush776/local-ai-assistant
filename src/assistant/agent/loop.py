@@ -92,12 +92,21 @@ def _emit_citations(collected: list) -> Iterator[Event]:
     seen: dict[str, str] = {}
     for ev in collected:
         seen.setdefault(ev.id, ev.text)
-    if seen:
-        yield Event(
-            "citations",
-            text=f"{len(seen)} source(s)",
-            data={"ids": list(seen), "texts": list(seen.values())},
-        )
+    if not seen:
+        return
+    ids, texts = list(seen), list(seen.values())
+    data: dict = {"ids": ids, "texts": texts}
+    # Step 4 citation contract: resolve each id to a user-facing source record (human
+    # name · kind · open-handle · text). Best-effort and additive — `ids`/`texts` stay the
+    # contract the GUI already reads; a resolution failure (e.g. no registry in a unit
+    # test) just omits the richer records rather than breaking the turn.
+    try:
+        from assistant.knowledge import citations
+
+        data["citations"] = [vars(c) for c in citations.resolve(ids, texts)]
+    except Exception:  # noqa: BLE001, S110 — citation enrichment never fails a turn
+        pass  # best-effort: the ids/texts contract still stands without the rich records
+    yield Event("citations", text=f"{len(seen)} source(s)", data=data)
 
 
 def run_agent(
@@ -105,18 +114,32 @@ def run_agent(
     history: list[dict],
     tool_schemas: list[dict],
     *,
+    system: str = AGENT_SYSTEM,
+    seed_text: str | None = None,
+    seed_evidence: list | None = None,
     max_steps: int = MAX_STEPS,
     max_seconds: int = MAX_SECONDS,
 ) -> Iterator[Event]:
     # Don't mutate the caller's history; build our own working copy.
     # Lead with the system prompt so the model knows it HAS tools (fixes refusals).
+    # `seed_text` pre-loads a knowledge search the router already ran (Step 4): the
+    # agent's FIRST model call sees the passages, so the common case answers in one call
+    # with no wasted round-trip, and only reaches for a tool when the seed is insufficient.
+    # `seed_evidence` pre-fills the run's citations so sources from the seed are cited even
+    # if the model never re-searches. Folded into the one user turn (not a second message)
+    # so the chat template stays simple — the proven shape of the inline fact path.
+    content = f"{seed_text}\n\nQuestion: {user_msg}" if seed_text else user_msg
     messages = [
-        {"role": "system", "content": AGENT_SYSTEM},
+        {"role": "system", "content": system},
         *history,
-        {"role": "user", "content": user_msg},
+        {"role": "user", "content": content},
     ]
     yield from _loop(
-        messages, tool_schemas, max_steps=max_steps, max_seconds=max_seconds
+        messages,
+        tool_schemas,
+        seed_evidence=seed_evidence,
+        max_steps=max_steps,
+        max_seconds=max_seconds,
     )
 
 
@@ -125,6 +148,7 @@ def _loop(
     tool_schemas: list[dict],
     *,
     tainted: bool = False,
+    seed_evidence: list | None = None,
     max_steps: int = MAX_STEPS,
     max_seconds: int = MAX_SECONDS,
 ) -> Iterator[Event]:
@@ -135,7 +159,9 @@ def _loop(
     background Job) may pass tighter ones."""
     seen: set[tuple[str, str]] = set()  # (name, args) signatures already run
     allowed = {s["function"]["name"] for s in tool_schemas}  # this run's tool scope
-    collected: list = []  # retrieval evidence this run (-> one citations event)
+    # Retrieval evidence this run (-> one citations event). Seeded with what the router
+    # pre-fetched (Step 4), so a one-call answer from the seed is still cited.
+    collected: list = list(seed_evidence or [])
     # has this run read untrusted (stranger-written) content yet?  (may arrive True)
     deadline = time.monotonic() + max_seconds
 

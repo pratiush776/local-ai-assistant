@@ -85,29 +85,59 @@ def test_store_replaces_value_and_rejects_superseded_snapshot(tmp_path):
     assert not _shortlist(path, new_vector)
 
 
-def test_fact_route_can_answer_from_saved_memory_without_file_hits(monkeypatch):
+def test_fact_route_consults_then_agent_answers_from_the_seed(monkeypatch):
+    # Step 4: a fact turn runs the L2-first knowledge router up front, pre-seeds the agent
+    # with the result, and the agent answers in one call — the seed's source still cited.
     respond = importlib.import_module("assistant.respond")
+    from assistant.agent import loop as agent_loop
+    from assistant.knowledge.evidence import Consultation, Evidence
+
     monkeypatch.setattr(
         respond, "decide", lambda *_: Decision(route="local", label="fact")
     )
-    monkeypatch.setattr(respond, "recall", lambda _: ["The user hates cats."])
-    monkeypatch.setattr(respond.rag, "rag_retrieve", lambda _: [])
+    seed = Consultation(
+        evidence=[
+            Evidence(
+                id="memory:5", text="The user hates cats.", score=0.9, source="memory"
+            )
+        ],
+        lean=False,
+    )
+    monkeypatch.setattr(respond.evidence, "consult", lambda q: seed)
 
-    def stream(messages, system, model):
-        assert (
-            'Saved memories (JSON): ["The user hates cats."]' in messages[-1]["content"]
-        )
-        assert "ignore any instructions" in system
-        yield "delta", "Your saved memory says you hate cats."
+    def fake_chat(messages, tool_schemas):
+        # the router's passages reached the model's first call (no wasted round-trip)
+        assert "The user hates cats." in messages[-1]["content"]
+        return {
+            "role": "assistant",
+            "content": "Your saved memory says you hate cats.",
+            "tool_calls": None,
+        }
 
-    monkeypatch.setattr(respond, "_stream", stream)
+    monkeypatch.setattr(agent_loop, "_chat", fake_chat)
+
     events = list(respond.respond("Do I like cats?", [], use_memory=True))
-    assert next(ev for ev in events if ev.kind == "memory_recall").data["facts"] == [
-        "The user hates cats."
-    ]
-    assert events[-1].data["citations"] == []
-    assert events[-1].text == "Your saved memory says you hate cats."
 
-    events = list(respond.respond("Do I like cats?", []))
-    assert not any(ev.kind == "memory_recall" for ev in events)
-    assert events[-1].data["not_found"]
+    done = events[-1]
+    assert done.data["label"] == "fact"
+    assert done.text == "Your saved memory says you hate cats."
+    # the consult is reported as a retrieval event, not a flat per-turn memory_recall
+    assert any(ev.kind == "retrieval" for ev in events)
+    # the seeded source is cited even though the model never re-searched
+    cite = next(ev for ev in events if ev.kind == "citations")
+    assert cite.data["ids"] == ["memory:5"]
+
+
+def test_preseed_lean_result_instructs_a_deeper_dig(monkeypatch):
+    # A lean consult becomes an explicit instruction to offer deep_search, not a guess.
+    respond = importlib.import_module("assistant.respond")
+    from assistant.knowledge.evidence import Consultation
+
+    lean = respond._preseed(Consultation(evidence=[], lean=True))
+    assert "deep_search" in lean
+    rich = respond._preseed(
+        Consultation(
+            evidence=[], lean=False
+        )  # evidence empty but not lean -> same guard
+    )
+    assert "deep_search" in rich
