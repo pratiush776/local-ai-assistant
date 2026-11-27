@@ -5,7 +5,6 @@ from .memory import (
     StoredFact,
     WriteDecision,
     decide_write,
-    extract_facts,
 )
 
 __all__ = [
@@ -13,5 +12,4 @@ __all__ = [
     "StoredFact",
     "WriteDecision",
     "decide_write",
-    "extract_facts",
 ]

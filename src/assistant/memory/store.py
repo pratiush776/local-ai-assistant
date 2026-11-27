@@ -18,7 +18,7 @@ from pydantic import Field, field_validator
 
 from ..knowledge.rag import embed
 from ..storage import APP_DB_PATH
-from .memory import FactCandidate, StoredFact, decide_write, extract_facts
+from .memory import FactCandidate, StoredFact, decide_write
 
 MATCH_LIMIT = 5
 RECALL_LIMIT = 3
@@ -317,51 +317,6 @@ def extend_points_to(memory_id: int, doc_ids, *, path: Path = APP_DB_PATH) -> bo
             "UPDATE memories SET points_to = ? WHERE id = ?", (merged, memory_id)
         )
         return True
-
-
-def store_turn(
-    turn: str,
-    *,
-    observed_at: datetime,
-    source_trace_id: str,
-    model: str,
-    path: Path = APP_DB_PATH,
-) -> Iterator[dict]:
-    """Yield each committed write (or NOOP) as the turn is consolidated."""
-    if observed_at.utcoffset() is None:
-        raise ValueError("The source observation time must include a timezone.")
-    facts = extract_facts(turn, model=model)
-    if not facts:
-        return
-    vectors = embed([fact.text for fact in facts], "search_document")
-    for fact, vector in zip(facts, vectors, strict=True):
-        embedding = sqlite_vec.serialize_float32(vector)
-        similar = _shortlist(path, embedding)
-        decision = decide_write(fact, similar, observed_at=observed_at, model=model)
-        row_id = None
-        target = None
-        if decision.action in ("ADD", "UPDATE"):
-            target = next(
-                (row for row in similar if row.id == decision.target_id), None
-            )
-            if decision.action == "ADD" or target is not None:
-                row_id = _save(
-                    path, fact.text, embedding, observed_at, source_trace_id, target
-                )
-        yield {
-            "action": decision.action if row_id is not None else "NOOP",
-            "id": row_id,
-            "candidate": fact.text,
-            "evidence": fact.evidence,
-            "previous": target.essence
-            if row_id is not None and target is not None
-            else None,
-            "reason": (
-                "The row changed or the value already exists."
-                if decision.action in ("ADD", "UPDATE") and row_id is None
-                else None
-            ),
-        }
 
 
 def edit_memory(

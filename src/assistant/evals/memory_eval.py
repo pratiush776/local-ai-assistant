@@ -9,10 +9,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import httpx
-
 from ..knowledge.rag import EMBED_MODEL
-from ..memory.store import RECALL_MAX_DISTANCE, rank_memories, store_turn
+from ..memory.store import RECALL_MAX_DISTANCE, rank_memories
 from ..models.ollama import LOCAL_CONTEXT_WINDOW, ask_without_stream
 from ..respond import PRIMARY_LOCAL_MODEL
 from .compaction_eval import PROBES
@@ -62,19 +60,15 @@ def _replay_sqlite(
 ) -> tuple[list[dict], list[dict], list[dict]]:
     path = directory / "case.db"
     writes, ingestion_errors = [], []
-    for source, observed_at, text in _turns(row):
-        try:
-            for write in store_turn(
-                text,
-                observed_at=observed_at,
-                source_trace_id=source,
-                path=path,
-                model=writer,
-            ):
-                writes.append({"source": source, **write})
-        except (httpx.HTTPError, ValueError, TypeError) as exc:
-            ingestion_errors.append({"source": source, "error": str(exc)})
-    ranked = [
+    # Step 3.3 removed the per-turn writer this eval seeded through (memory is now
+    # written only by the batch distiller at thread retirement). Reseeding each session
+    # through the distiller is part of Step 5 (recall calibration), where recall is
+    # re-measured on the frozen pipeline; until then this eval is intentionally disabled.
+    raise NotImplementedError(
+        "memory recall eval: reseed each session via the batch distiller (Step 5 — "
+        "recall calibration) before running; the per-turn seeder was removed in Step 3.3"
+    )
+    ranked = [  # (unreachable until the Step 5 reseed restores seeding above)
         {
             "text": match.essence,
             "distance": match.distance,

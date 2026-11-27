@@ -5,8 +5,6 @@ the answer. All the logic lives in `respond()`; this file only does I/O. The dem
 GUI (`gui.py`) consumes the same `respond()`.
 """
 
-from datetime import UTC, datetime
-
 import anthropic
 import httpx
 
@@ -74,7 +72,6 @@ def chat() -> None:
             continue
 
         state, events = {"answer": "", "started": False}, []
-        observed_at = datetime.now(UTC)
         try:
             pause = _consume(
                 respond(
@@ -99,12 +96,7 @@ def chat() -> None:
                     events,
                     state,
                 )
-            capture(
-                user_msg,
-                events,
-                memory_source_time=observed_at,
-                memory_model=PRIMARY_LOCAL_MODEL,
-            )
+            capture(user_msg, events)
         except (httpx.HTTPError, anthropic.APIError):
             print("\n[network error — nothing stored]")
             escalate_next = False

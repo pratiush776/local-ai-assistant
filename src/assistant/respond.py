@@ -13,7 +13,6 @@ Routing per turn:
 """
 
 import json
-import re
 import sqlite3
 import time
 from collections.abc import Iterator
@@ -40,9 +39,6 @@ OLLAMA_CHAT_URL = "http://localhost:11434/api/chat"
 PRIMARY_LOCAL_MODEL = "qwen3.5:9b"
 ESCALATE_MODEL = "claude-haiku-5-5"
 SYSTEM_PROMPT = "You are a helpful assistant whose main job is to help users ethically."
-REMEMBER_REQUEST = re.compile(
-    r"^\s*(?:please\s+)?remember\s+that\s+(.+)$", re.IGNORECASE | re.DOTALL
-)
 
 EventKind = Literal[
     "status",
@@ -234,40 +230,6 @@ def respond(
     carries the answer and metadata so the caller can append it to its own history."""
     t0 = time.perf_counter()
     timings: dict[str, float] = {}
-
-    remember = (
-        REMEMBER_REQUEST.fullmatch(user_msg)
-        if use_memory and not force_escalate
-        else None
-    )
-    if remember and (statement := remember[1].strip()):
-        yield Event(
-            "route",
-            text="route=local label=action (remember request)",
-            data={
-                "route": "local",
-                "label": "action",
-                "confidence": 1.0,
-                "candidates": [],
-            },
-        )
-        yield Event(
-            "tool_call", text="remember", data={"args": {"statement": statement}}
-        )
-        yield Event(
-            "tool_result",
-            text="remember",
-            data={
-                "result": "Queued for memory extraction.",
-                "remember_statement": statement,
-            },
-        )
-        yield Event(
-            "done",
-            text="I’ll check that for saved memory. You can see the result in Flow.",
-            data={"label": "action"},
-        )
-        return
 
     # ---- direct op: an explicit record read, answered deterministically (no model) ----
     # Checked BEFORE the classifier so "do I have any reminders?" renders rows instead of

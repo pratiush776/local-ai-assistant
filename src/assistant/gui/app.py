@@ -35,7 +35,6 @@ from ..knowledge import rag
 from ..mcp import client as mcp_client
 from ..respond import respond, respond_resume
 from ..trace import capture
-from ..trace.recorder import read_memory_result
 from . import chats_panel, inbox_panel, memory_panel, review_panel
 
 # The real modules for live config writes. We fetch them from sys.modules (not via
@@ -334,44 +333,6 @@ def _flow_md(lines: list[str], timings: dict) -> str:
     return md
 
 
-def _memory_flow(trace: dict, result: dict | None = None) -> str:
-    turn_id = escape(trace["turn_id"])
-    model = escape(trace["memory"]["model"])
-    trigger = (
-        "explicit remember request"
-        if trace["memory"]["trigger"] == "remember_request"
-        else "chat turn finished"
-    )
-    lines = [
-        "<h4>Memory · last completed chat turn</h4>",
-        f"<p>Trigger: {trigger} · Trace <code>{turn_id}</code> · {model}</p>",
-    ]
-    if result is None:
-        return "".join([*lines, "<p>Queued for background extraction.</p>"])
-    if result.get("error"):
-        lines.append(f"<p>Memory job failed: {escape(result['error'])}</p>")
-    elif not result["writes"]:
-        lines.append("<p>No confirmed facts to write.</p>")
-    for write in result["writes"]:
-        row = f" · row {write['id']}" if write["id"] is not None else ""
-        lines.append(
-            f"<p><strong>{escape(write['action'])}{row}</strong> "
-            f"{escape(write['candidate'])}<br>"
-            f"<small>Source quote: {escape(write['evidence'])}</small></p>"
-        )
-        if write["previous"]:
-            lines.append(f"<p><small>Previous: {escape(write['previous'])}</small></p>")
-        if write["reason"]:
-            lines.append(f"<p><small>{escape(write['reason'])}</small></p>")
-    return "".join(lines)
-
-
-def _refresh_memory_flow(trace: dict | None):
-    if trace is None or (result := read_memory_result(trace)) is None:
-        return gr.skip(), gr.skip()
-    return _memory_flow(trace, result), gr.update(active=False)
-
-
 _BLANK = {"text": "", "files": []}
 
 
@@ -429,9 +390,6 @@ def _frame(ctx: dict, clean, turn_cites, *, ask=False, pending=None):
         gr.update(visible=ask),
         gr.update(visible=ask),
         pending,
-        gr.skip(),
-        gr.skip(),
-        gr.skip(),
     )
 
 
@@ -482,12 +440,7 @@ def _ask_frame(ctx, pause, clean, turn_cites):
 
 def _finish(ctx, clean, turn_cites):
     """Persist the trace and emit the final, buttons-hidden frame."""
-    trace = capture(
-        ctx["text"],
-        ctx["events"],
-        memory_source_time=ctx["observed_at"],
-        memory_model=_RESP.PRIMARY_LOCAL_MODEL,
-    )
+    capture(ctx["text"], ctx["events"])
     # Persist the completed turn to the current conversation thread (Step 1): durable
     # history + the source the background distiller will later harvest.
     try:
@@ -514,9 +467,6 @@ def _finish(ctx, clean, turn_cites):
         gr.update(visible=False),
         gr.update(visible=False),
         None,
-        {"turn_id": trace["turn_id"], "memory": trace["memory"]},
-        _memory_flow(trace),
-        gr.update(active=True),
     )
 
 
@@ -546,9 +496,6 @@ def chat_fn(payload, display, clean, last_cite, turn_cites, pending):
             hide,
             hide,
             None,
-            gr.skip(),
-            gr.skip(),
-            gr.skip(),
         )
         return
 
@@ -663,9 +610,6 @@ def clear_all():
         gr.update(visible=False),  # approve_btn
         gr.update(visible=False),  # deny_btn
         None,  # pending_state
-        None,  # memory_trace_state
-        "",  # memory_flow
-        gr.update(active=False),
         *_render(nav, empty),
     )
 
@@ -738,7 +682,6 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
     nav_state = gr.State([("files", None)])
     turn_cites_state = gr.State({})
     pending_state = gr.State(None)  # a paused action turn awaiting Approve/Deny
-    memory_trace_state = gr.State(None)
     selected_memory_state = gr.State(None)
     memory_confirmation_state = gr.State(None)
 
@@ -833,8 +776,6 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
                     flow_md = gr.Markdown(
                         "*Send a message to see the routing flow.*", elem_id="flow"
                     )
-                    memory_flow = gr.HTML("")
-                    memory_timer = gr.Timer(1.0, active=False)
                 with gr.Tab("Inbox", id="inbox") as inbox_tab:
                     inbox_select = gr.Radio(
                         [],
@@ -1045,9 +986,6 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
         approve_btn,
         deny_btn,
         pending_state,
-        memory_trace_state,
-        memory_flow,
-        memory_timer,
         *render_out,
     ]
     demo.load(chats_panel.load_chats, [chats_select], chats_out)
@@ -1083,18 +1021,7 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
         approve_btn,
         deny_btn,
         pending_state,
-        memory_trace_state,
-        memory_flow,
-        memory_timer,
     ]
-    memory_timer.tick(
-        _refresh_memory_flow,
-        [memory_trace_state],
-        [memory_flow, memory_timer],
-        queue=False,
-        api_visibility="private",
-        show_progress="hidden",
-    )
     sub = msg.submit(
         chat_fn,
         [msg, chatbot, clean_state, cite_state, turn_cites_state, pending_state],
@@ -1130,9 +1057,6 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
             approve_btn,
             deny_btn,
             pending_state,
-            memory_trace_state,
-            memory_flow,
-            memory_timer,
             *render_out,
         ],
     )
