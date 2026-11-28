@@ -281,9 +281,9 @@ def test_blend_query_flavors_with_recent_topic_but_not_the_first_message():
     )
 
 
-def test_reason_route_turns_thinking_on_chat_leaves_it_off(monkeypatch):
-    # The thinking knob end to end: a reason turn deliberates (think=True reaches the
-    # stream); a chat turn stays fast (think=False). The decision rides the route label
+def test_reason_route_deliberates_chat_stays_fast(monkeypatch):
+    # The deliberation layer end to end on the chat stream: a reason turn carries Spark's
+    # "low" level to the stream; a chat turn stays off. The level rides the route label
     # through respond() to the one think_for seam — no per-call wiring.
     respond = importlib.import_module("assistant.respond")
 
@@ -296,9 +296,9 @@ def test_reason_route_turns_thinking_on_chat_leaves_it_off(monkeypatch):
 
     monkeypatch.setattr(respond, "_stream", fake_stream)
 
-    for label, want_think in (("reason", True), ("chat", False)):
+    for label, want_think in (("reason", "low"), ("chat", False)):
         monkeypatch.setattr(
             respond, "decide", lambda *_a, lbl=label: Decision(route="local", label=lbl)
         )
         list(respond.respond("some request", []))
-        assert captured["think"] is want_think
+        assert captured["think"] == want_think

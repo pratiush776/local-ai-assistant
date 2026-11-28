@@ -158,7 +158,7 @@ class Event:
 
 # ---------- streaming helpers: yield ("delta", piece) then ("stats", {...}) ----------
 def _stream_ollama(
-    messages: list[dict], model: str, *, think: bool = False
+    messages: list[dict], model: str, *, think: bool | str = False
 ) -> Iterator[tuple[str, object]]:
     payload = {
         "model": model,
@@ -215,10 +215,10 @@ def _stream_claude(
 
 
 def _stream(
-    messages, system, model, *, think: bool = False
+    messages, system, model, *, think: bool | str = False
 ) -> Iterator[tuple[str, object]]:
     """Dispatch to Claude or Ollama; Ollama takes the system prompt as a message.
-    `think` is the caller's free-gen thinking decision (ignored on the Claude path)."""
+    `think` is the caller's free-gen deliberation level (ignored on the Claude path)."""
     if model.startswith("claude"):
         yield from _stream_claude(messages, system, model)
     else:

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 from pydantic import ValidationError
 
+from ..deliberation import effort_for
 from .ollama import LOCAL_CONTEXT_WINDOW, chat_message
 
 log = logging.getLogger(__name__)
@@ -27,6 +28,7 @@ class LocalModel:
     structured_via: str  # "tool_call" | "json": how it reliably returns a schema
     extraction_think: bool  # thinking during the one-shot structured extraction pass
     sampling: dict = field(default_factory=dict)  # recommended free-generation sampling
+    graded_thinking: bool = False  # accepts a "low"/"high" think level, not just on/off
 
 
 # qwen3.5 reports structure via a TOOL CALL with thinking ON — its careful reasoning is what
@@ -43,6 +45,7 @@ SPARK = LocalModel(
     structured_via="json",
     extraction_think=False,
     sampling={"temperature": 1.0, "top_p": 0.95, "top_k": 0},
+    graded_thinking=True,  # accepts think="low"/"high" (but not "medium" — template error)
 )
 
 PROFILES = (SPARK, QWEN)
@@ -72,22 +75,17 @@ def gen_options(model: str) -> dict:
     return {"num_ctx": LOCAL_CONTEXT_WINDOW, **sampling_for(model)}
 
 
-# Free-generation tasks whose answer benefits from deliberation. A multi-step 'reason'
-# turn (arithmetic, date math, scheduling logic) thinks; chat, fact, the agent loop and
-# clarify stay fast. Verified live on Spark: it converges on short reason input and streams
-# a clean answer (thinking fills the hidden channel, not the content) — it only fails to
-# converge on a long single-shot transcript, which is why the distiller stays thinking-off.
-# The agent loop is deliberately excluded: per-step thinking there (tool-call emission under
-# thinking) is unverified, a separate extension.
-THINKING_TASKS = frozenset({"reason"})
-
-
-def think_for(model: str, *, task: str = "chat") -> bool:
-    """Whether a free-generation call runs in thinking (deliberation) mode — the single
-    seam the thinking knob plugs into. The reason route deliberates; everything else stays
-    fast. Widen by adding to THINKING_TASKS (or keying on `model`); no call site changes,
-    because each already passes its `task`."""
-    return task in THINKING_TASKS
+def think_for(model: str, *, task: str = "chat") -> bool | str:
+    """The `think` value for a free-generation call — the single seam the chat stream and
+    the agent loop call. The deliberation layer owns the policy (how hard this task should
+    think); here we only translate its effort into what THIS model accepts: off -> False;
+    a graded model (Spark) takes the level string ("low"/"high"); a model that thinks only
+    on/off (qwen) takes True. Verified on Spark: thinking survives tool-call emission and
+    'low' fixes the known multi-step agent failure with no regressions."""
+    effort = effort_for(task)
+    if effort == "off":
+        return False
+    return effort if profile_for(model).graded_thinking else True
 
 
 def _first_tool_args(message: dict, tool_name: str) -> dict:
