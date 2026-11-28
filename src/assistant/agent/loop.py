@@ -27,7 +27,10 @@ AGENT_SYSTEM = (
     "You have tools to read her files and manage her calendar and reminders. "
     "When a request needs her files, calendar or reminders, CALL the right tool — "
     "do not say you lack access. Use the tool results to answer. "
-    f"For dates, treat 'today' as {tools.PERSONA_TODAY} and compute relative dates from it."
+    "For ANY arithmetic or date calculation — a total, a percentage, a duration, or a "
+    "date offset like the day before a date — CALL calculate, shift_date, or days_between "
+    "rather than working it out yourself; they are exact and you are not. "
+    f"Treat 'today' as {tools.PERSONA_TODAY}."
 )
 
 

@@ -27,7 +27,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Self
 
-from assistant.agent import security
+from assistant.agent import compute, security
 from assistant.knowledge import evidence
 from assistant.storage import APP_DB_PATH as DB_PATH
 
@@ -475,6 +475,9 @@ _BODIES = {
         a.get("participants", ""),
     ),
     "delete_file": lambda a: _delete_file(a["file_id"]),
+    "calculate": lambda a: compute.calculate(a["expression"]),
+    "shift_date": lambda a: compute.shift_date(a["start"], a["days"]),
+    "days_between": lambda a: compute.days_between(a["start"], a["end"]),
 }
 
 
@@ -685,6 +688,64 @@ TOOL_SCHEMAS: list[dict] = [
                 "type": "object",
                 "properties": {"file_id": _s("The id of the file to delete.")},
                 "required": ["file_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "annotations": {"read_only_hint": True},
+        "function": {
+            "name": "calculate",
+            "description": "Evaluate an arithmetic expression exactly (+ - * / % ** "
+            "parentheses, and functions like sqrt, round, abs, min, max, floor, ceil). "
+            "Use this for ANY calculation — a percentage, a total, a difference, a "
+            "duration in minutes — instead of working the math out yourself.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "expression": _s(
+                        "The expression to evaluate, e.g. '40 / 0.8' or '(12*60) - (11*60+15)'."
+                    )
+                },
+                "required": ["expression"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "annotations": {"read_only_hint": True},
+        "function": {
+            "name": "shift_date",
+            "description": "Get the date a number of days before or after a date "
+            "(negative days = before), with its weekday. Use for 'the day before/after "
+            "<date>' or 'N days from <date>' instead of counting by hand.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "start": _s("The starting date in 'YYYY-MM-DD'."),
+                    "days": {
+                        "type": "integer",
+                        "description": "Days to add; negative for earlier (-1 = the day before).",
+                    },
+                },
+                "required": ["start", "days"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "annotations": {"read_only_hint": True},
+        "function": {
+            "name": "days_between",
+            "description": "Count the whole days from one date to another (negative if "
+            "the end is earlier), with each weekday. Use for 'how many days until/between'.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "start": _s("The earlier date in 'YYYY-MM-DD'."),
+                    "end": _s("The later date in 'YYYY-MM-DD'."),
+                },
+                "required": ["start", "end"],
             },
         },
     },
