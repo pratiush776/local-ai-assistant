@@ -1,10 +1,7 @@
-import json
-
 import httpx
 
 OLLAMA_URL = "http://localhost:11434/api/chat"
 LOCAL_CONTEXT_WINDOW = 8192
-TEMPERATURE = 0.7
 
 # How each local model is driven (sampling, thinking, tool-call vs constrained JSON) lives
 # in models/local.py — this module is just the Ollama transport.
@@ -54,56 +51,7 @@ def ask_without_stream(
     return message["content"]
 
 
-def ask_with_stream(
-    messages: list[dict], model: str, warmup: bool = False
-) -> tuple[str, dict]:
-    payload = {
-        "model": model,
-        "messages": messages,
-        "think": False,
-        "stream": True,
-        "options": {
-            "num_ctx": LOCAL_CONTEXT_WINDOW,
-            "temperature": TEMPERATURE,
-        },
-    }
-    reply = ""
-    context, output_tokens, input_tokens, tokens_per_sec, ttft = (
-        0,
-        None,
-        None,
-        None,
-        None,
-    )
-    with httpx.stream("POST", OLLAMA_URL, json=payload, timeout=120) as response:
-        response.raise_for_status()
-        for line in response.iter_lines():
-            if not line or warmup:
-                continue
-            chunk = json.loads(line)
-            if chunk["done"]:
-                output_tokens = chunk["eval_count"]
-                input_tokens = chunk["prompt_eval_count"]
-                output_duration = (
-                    chunk["eval_duration"] / 1000000000
-                )  # convert to seconds
-                ttft = round(
-                    (chunk["load_duration"] + chunk["prompt_eval_duration"])
-                    / 1000000000,
-                    1,
-                )  # time to first token
-
-                context = input_tokens + output_tokens
-                tokens_per_sec = round((output_tokens) / (output_duration), 1)
-            piece = chunk["message"]["content"]
-            print(piece, end="", flush=True)
-            reply += piece
-    if warmup:
-        print("local model warmed up")
-    return reply, {
-        "context": context,
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "tokens_per_sec": tokens_per_sec,
-        "ttft": ttft,
-    }
+def warmup(model: str) -> None:
+    """Load the model into memory so the first real call doesn't pay the load latency.
+    Ollama loads the model on an empty-messages request and returns immediately."""
+    chat_message([], model)

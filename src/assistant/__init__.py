@@ -8,7 +8,7 @@ GUI (`gui.py`) consumes the same `respond()`.
 import anthropic
 import httpx
 
-from .models.ollama import ask_with_stream
+from .models.ollama import warmup
 from .respond import PRIMARY_LOCAL_MODEL, respond, respond_resume
 from .trace import capture
 
@@ -52,7 +52,8 @@ def _consume(stream, events: list, state: dict):
 
 
 def prewarm(model: str = PRIMARY_LOCAL_MODEL) -> None:
-    ask_with_stream([], model, warmup=True)
+    warmup(model)
+    print("local model warmed up")
 
 
 def chat() -> None:
