@@ -6,17 +6,8 @@ OLLAMA_URL = "http://localhost:11434/api/chat"
 LOCAL_CONTEXT_WINDOW = 8192
 TEMPERATURE = 0.7
 
-# Spark-X2.6 is tuned for sampling, not greedy decoding: its model card and Ollama page
-# recommend temperature 1.0 / top_p 0.95 / top_k 0, and greedy (temp 0) makes it loop. It
-# also leaks its reasoning channel on long, dense inputs at every thinking level, so our
-# structured-output passes run it with thinking OFF. qwen, by contrast, we run greedy
-# (temp 0) with thinking on. Keep these in one place so every Spark call is configured alike.
-SPARK_SAMPLING = {"temperature": 1.0, "top_p": 0.95, "top_k": 0}
-
-
-def is_spark(model: str) -> bool:
-    """True for the Spark-X2.6 family, which needs its own sampling and thinking-off."""
-    return "spark" in model.lower()
+# How each local model is driven (sampling, thinking, tool-call vs constrained JSON) lives
+# in models/local.py — this module is just the Ollama transport.
 
 
 def chat_message(

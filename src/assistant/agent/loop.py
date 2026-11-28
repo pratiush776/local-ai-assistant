@@ -13,6 +13,7 @@ import httpx
 
 from assistant.agent import security, tools
 from assistant.mcp import client as mcp_client
+from assistant.models.local import sampling_for
 from assistant.models.ollama import LOCAL_CONTEXT_WINDOW, OLLAMA_URL
 from assistant.respond import PRIMARY_LOCAL_MODEL, Event
 
@@ -38,7 +39,12 @@ def _chat(messages: list[dict], tool_schemas: list[dict]) -> dict:
         "tools": tool_schemas,
         "think": False,
         "stream": False,
-        "options": {"num_ctx": LOCAL_CONTEXT_WINDOW},
+        # The model's profile carries its recommended sampling (Spark's temp/top_p/top_k;
+        # qwen the server default), so swapping PRIMARY_LOCAL_MODEL needs no change here.
+        "options": {
+            "num_ctx": LOCAL_CONTEXT_WINDOW,
+            **sampling_for(PRIMARY_LOCAL_MODEL),
+        },
     }
     resp = httpx.post(OLLAMA_URL, json=payload, timeout=MAX_SECONDS)
     resp.raise_for_status()

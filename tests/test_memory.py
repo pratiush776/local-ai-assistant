@@ -40,19 +40,12 @@ NEWER = datetime(2023, 11, 30, tzinfo=UTC)
 def test_decide_write_checks_the_model_proposal(
     monkeypatch, action, target_id, observed_at, evidence, expected
 ):
+    # The model profile owns HOW the proposal comes back; here we hand decide_write the
+    # parsed proposal and check the date/scope guards it applies on top.
     def propose(*args, **kwargs):
-        return {
-            "tool_calls": [
-                {
-                    "function": {
-                        "name": "report_write_decision",
-                        "arguments": {"action": action, "target_id": target_id},
-                    }
-                }
-            ]
-        }
+        return WriteDecision(action=action, target_id=target_id)
 
-    monkeypatch.setattr(memory, "chat_message", propose)
+    monkeypatch.setattr(memory, "structured_output", propose)
     fact = FactCandidate(
         text="The user added 25 postcards since resuming collecting.",
         evidence=evidence or "I’ve added 25 postcards since I started again.",

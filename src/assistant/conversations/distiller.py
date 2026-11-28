@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from ..ingest import ingest_text
 from ..memory import store as memory
-from ..models.ollama import chat_message, is_spark
+from ..models.local import structured_output
 from ..storage import APP_DB_PATH
 from .store import Message, Thread
 
@@ -98,18 +98,9 @@ Return two things:
 
 A thread may yield takeaways only, a reference only, both, or neither."""
 
-# The report shape, used two ways: as a tool's parameters (qwen reports via a tool call)
-# and as a response `format` schema (Spark reports as constrained JSON — see distill_thread).
+# The report shape. structured_output turns this into a tool (qwen) or a response-`format`
+# schema (Spark) per the model's profile — the distiller doesn't care which.
 DISTILL_SCHEMA = Distillation.model_json_schema()
-
-REPORT_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "report_distillation",
-        "description": "Report the durable takeaways and an optional reference write-up.",
-        "parameters": DISTILL_SCHEMA,
-    },
-}
 
 
 def _transcript(messages: list[Message]) -> str:
@@ -148,64 +139,32 @@ def distill_thread(
     # Calibration (Step 5) caught a silent write-side drop on the longest sessions (~7k
     # tokens): at an 8k context with a 1.2k output cap the model spent its whole budget
     # thinking and the report never emitted. Give the background pass room — a 16k window to
-    # hold the transcript and a 4k output budget.
-    #
-    # Two models return STRUCTURE two different ways, so the request is model-aware:
-    #   * qwen reports via a TOOL CALL with thinking ON (its reasoning is what grounds the
-    #     takeaways) at temp 0; its MLX build can't do constrained JSON anyway.
-    #   * Spark-X2.6's tool-call emission is unreliable on long transcripts (~1 in 8) and its
-    #     reasoning leaks ~18k chars at any thinking level. But CONSTRAINED JSON (`format`
-    #     schema) with thinking OFF forces the shape and copies evidence verbatim — reliable
-    #     and 100% grounded in testing. So Spark reports as schema-constrained JSON content.
-    # top_p/top_k are Spark's recommended values (harmless under greedy temp 0).
-    spark = is_spark(model)
-    options = {
-        "temperature": 0,
-        "num_predict": 4000,
-        "num_ctx": 16384,
-        **({"top_p": 0.95, "top_k": 0} if spark else {}),
-    }
-    messages = [
-        {"role": "system", "content": DISTILL_SYSTEM},
-        {"role": "user", "content": f"<transcript>\n{transcript}\n</transcript>"},
-    ]
-
-    # The structured output is occasionally flaky (a missing/stray call for qwen; a rare
-    # malformed roll for Spark), and a silent failure loses the whole thread's knowledge —
-    # so retry a few times. The cost lands only on a bad roll, and this runs off the hot path.
-    dist = None
-    for attempt in range(DISTILL_ATTEMPTS):
-        try:
-            if spark:
-                message = chat_message(
-                    messages,
-                    model,
-                    format_schema=DISTILL_SCHEMA,
-                    think=False,
-                    options=options,
-                    timeout=600,
-                )
-                dist = Distillation.model_validate_json(message.get("content") or "")
-            else:
-                message = chat_message(
-                    messages,
-                    model,
-                    tools=[REPORT_TOOL],
-                    think=True,
-                    options=options,
-                    timeout=600,
-                )
-                dist = Distillation.model_validate(_reported(message))
-            break
-        except (ValueError, ValidationError) as exc:
-            log.warning(
-                "distill parse failed for %s (attempt %d/%d): %s",
-                thread.thread_id,
-                attempt + 1,
-                DISTILL_ATTEMPTS,
-                exc,
-            )
-    if dist is None:
+    # hold the transcript and a 4k output budget. The structured output is occasionally flaky
+    # (a missing/stray call for qwen; a rare malformed roll for Spark), and a silent failure
+    # loses the whole thread's knowledge — so retry a few times. How each model reliably
+    # returns the report (qwen: a tool call with thinking on; Spark: constrained JSON with
+    # thinking off) is the profile's job, not the distiller's — see models/local.py.
+    try:
+        dist = structured_output(
+            model,
+            [
+                {"role": "system", "content": DISTILL_SYSTEM},
+                {
+                    "role": "user",
+                    "content": f"<transcript>\n{transcript}\n</transcript>",
+                },
+            ],
+            DISTILL_SCHEMA,
+            Distillation.model_validate,
+            tool_name="report_distillation",
+            description="Report the durable takeaways and an optional reference write-up.",
+            num_predict=4000,
+            num_ctx=16384,
+            attempts=DISTILL_ATTEMPTS,
+            timeout=600,
+        )
+    except (ValueError, ValidationError) as exc:
+        log.warning("distill failed for %s: %s", thread.thread_id, exc)
         return {"takeaways": 0, "reference": None}
 
     # Stamp each takeaway with the CONVERSATION'S date — when its facts were actually
@@ -249,15 +208,3 @@ def distill_thread(
     }
     log.info("distilled %s: %s", thread.thread_id, written)
     return written
-
-
-def _reported(message: dict) -> dict:
-    # Pick the first well-formed report_distillation call, tolerating a stray extra call
-    # the local model sometimes appends (the known qwen gotcha) rather than failing on it.
-    for call in message.get("tool_calls") or []:
-        function = call.get("function", {})
-        if function.get("name") == "report_distillation" and isinstance(
-            function.get("arguments"), dict
-        ):
-            return function["arguments"]
-    raise ValueError("No well-formed report_distillation tool call.")
