@@ -36,6 +36,13 @@ OnPrepared = Callable[[PreparedDoc], bool | None]
 # exactly as before.
 Contextualize = Callable[[list[str]], list[str]]
 
+# sanitize(chunk_text) -> chunk_text with injection scaffolding neutralised (C9 write-side
+# hardening). Applied per chunk right after the splitter, before the id/embed/store, so a
+# poisoned document can't smuggle a fake directive into a retrievable chunk. Injected by the
+# worker (which owns the security policy); the backend just calls it, so the backend keeps no
+# dependency on the defence layer. None (CLI/eval) => chunks stored exactly as before.
+Sanitize = Callable[[str], str]
+
 
 @runtime_checkable
 class RetrievalBackend(Protocol):
@@ -59,14 +66,17 @@ class RetrievalBackend(Protocol):
         on_progress: Callable[[str, int, int], None] | None = None,
         on_prepared: OnPrepared | None = None,
         contextualize: Contextualize | None = None,
+        sanitize: Sanitize | None = None,
     ) -> dict:
         """Chunk + embed + upsert one file. Returns {inserted, deleted, total, held}.
         `source_label` is each chunk's stable `source` + the salt for its doc-scoped
         chunk id (None -> use `path`). `on_progress` is an optional progress hook.
         `contextualize` runs after chunk, before embed — its per-passage label is
         prepended to the text that gets embedded + keyword-indexed (not stored/shown).
-        `on_prepared` runs after embed, before store — returning False HOLDS (stores
-        nothing; `held=True`) so the worker can detect conflicts first."""
+        `sanitize` runs on each chunk right after the splitter (before id/embed/store),
+        neutralising injection scaffolding. `on_prepared` runs after embed, before store —
+        returning False HOLDS (stores nothing; `held=True`) so the worker detects conflicts
+        first."""
         ...
 
     def wipe(self) -> int:

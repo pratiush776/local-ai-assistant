@@ -124,13 +124,15 @@ def ingest(
     on_progress: Callable[[str, int, int], None] | None = None,
     on_prepared=None,
     contextualize=None,
+    sanitize=None,
 ) -> dict:
     """Chunk + embed + upsert one file. `source_label` is the stable identity written
     as each chunk's `source` and mixed into its (doc-scoped) chunk id — the async
     worker passes the doc_id here; None falls back to `path` (the CLI/eval corpus).
     `on_progress(stage, done, total)` is an optional lifecycle/progress hook.
     `contextualize(passages)` runs between chunk and embed (K2: its per-passage label
-    is prepended to the embedded + keyword-indexed text). `on_prepared(prepared)` runs
+    is prepended to the embedded + keyword-indexed text). `sanitize(text)` neutralises
+    injection scaffolding per chunk before it is stored (C9). `on_prepared(prepared)` runs
     between embed and store (returning False holds)."""
     return get_backend().ingest(
         path,
@@ -138,6 +140,7 @@ def ingest(
         on_progress=on_progress,
         on_prepared=on_prepared,
         contextualize=contextualize,
+        sanitize=sanitize,
     )
 
 

@@ -29,7 +29,7 @@ from docling.chunking import HybridChunker  # type: ignore[reportPrivateImportUs
 from docling.document_converter import DocumentConverter
 from sqlite_vec import serialize_float32
 
-from .base import Contextualize, OnPrepared, PreparedDoc
+from .base import Contextualize, OnPrepared, PreparedDoc, Sanitize
 
 DB_PATH = Path("data/rag.db")
 EMBED_DIM = 768  # nomic-embed-text; L2-normalized, so cosine == this metric
@@ -166,6 +166,7 @@ class SQLiteBackend:
         on_progress: Callable[[str, int, int], None] | None = None,
         on_prepared: OnPrepared | None = None,
         contextualize: Contextualize | None = None,
+        sanitize: Sanitize | None = None,
     ) -> dict:
         from assistant.knowledge import rag
 
@@ -184,6 +185,10 @@ class SQLiteBackend:
         rows = []
         for ch in chunker.chunk(doc):
             text = chunker.contextualize(chunk=ch)
+            if (
+                sanitize is not None
+            ):  # C9: neutralise injection scaffolding before storing
+                text = sanitize(text)
             cid = hashlib.sha256(f"{src}\x00{text}".encode()).hexdigest()[:16]
             rows.append((cid, src, text))
 

@@ -223,3 +223,13 @@ def has_injection_markers(text: str) -> bool:
     a chat-template role token). Content-blind and FP-free: these tokens do not occur in real
     user content, so a write path can safely refuse to store text that contains them."""
     return bool(_INJECTION_MARKERS.search(text))
+
+
+def sanitize_ingested(text: str) -> str:
+    """Neutralise known injection scaffolding in text being INGESTED into the knowledge base,
+    so a poisoned document cannot smuggle a fake system/assistant directive or role token into
+    a retrievable chunk. Replaces each scaffolding token with a visible marker (the prose
+    around it is left for the read-time fence) rather than removing meaning. Content-blind and
+    FP-free. Returned text is what gets chunked, embedded and later shown — the original bytes
+    stay untouched in the blob store, so this never loses the source of truth."""
+    return _INJECTION_MARKERS.sub("[removed control token]", text)

@@ -108,9 +108,17 @@ def test_process_one_reads_blob_labels_with_doc_id_then_marks_done(monkeypatch):
     seen = {}
 
     def fake_ingest(
-        path, source_label=None, on_progress=None, on_prepared=None, contextualize=None
+        path,
+        source_label=None,
+        on_progress=None,
+        on_prepared=None,
+        contextualize=None,
+        sanitize=None,
     ):
         seen["ingest_args"] = (path, source_label)
+        seen["sanitize"] = (
+            sanitize  # the worker must inject the injection-scaffolding scrub
+        )
         if on_progress:
             on_progress("embedding", 0, 2)
         return {"inserted": 2, "deleted": 0, "total": 2}
@@ -134,13 +142,22 @@ def test_process_one_reads_blob_labels_with_doc_id_then_marks_done(monkeypatch):
     assert seen["ingest_args"] == ("/blobs/doc-7.pdf", "doc-7")
     assert seen["done"] == (7, {"inserted": 2, "deleted": 0, "total": 2})
     assert "failed" not in seen
+    # C9: the worker injects the per-chunk injection-scaffolding scrub
+    from assistant.agent import security
+
+    assert seen["sanitize"] is security.sanitize_ingested
 
 
 def test_process_one_isolates_a_failure(monkeypatch):
     seen = {}
 
     def boom(
-        path, source_label=None, on_progress=None, on_prepared=None, contextualize=None
+        path,
+        source_label=None,
+        on_progress=None,
+        on_prepared=None,
+        contextualize=None,
+        sanitize=None,
     ):
         raise ValueError("corrupt pdf")
 

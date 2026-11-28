@@ -15,6 +15,7 @@ import threading
 
 import numpy as np
 
+from ..agent import security
 from ..knowledge import rag
 from . import conflicts, contextual, dating, documents, queue, titling
 
@@ -97,6 +98,9 @@ def process_one(task: queue.IngestionTask) -> None:
             on_progress=on_progress,
             on_prepared=on_prepared,
             contextualize=contextualize,
+            # C9 write-side hardening: neutralise injection scaffolding in every chunk
+            # before it becomes retrievable knowledge. The original bytes stay in the blob.
+            sanitize=security.sanitize_ingested,
         )
         queue.mark_done(task.id, result)
         log.info("ingested task %s (%s): %s", task.id, task.display_name, result)

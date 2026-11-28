@@ -14,7 +14,7 @@ from docling.chunking import HybridChunker  # type: ignore[reportPrivateImportUs
 from docling.document_converter import DocumentConverter
 from pgvector.psycopg import register_vector
 
-from .base import Contextualize, OnPrepared, PreparedDoc
+from .base import Contextualize, OnPrepared, PreparedDoc, Sanitize
 
 DSN = "postgresql://postgres:rag@localhost:5432/postgres"
 
@@ -61,6 +61,7 @@ ORDER BY rrf DESC LIMIT %(k)s;
         on_progress: Callable[[str, int, int], None] | None = None,
         on_prepared: OnPrepared | None = None,
         contextualize: Contextualize | None = None,
+        sanitize: Sanitize | None = None,
     ) -> dict:
         from assistant.knowledge import rag
 
@@ -78,6 +79,10 @@ ORDER BY rrf DESC LIMIT %(k)s;
         rows = []
         for ch in chunks:
             text = chunker.contextualize(chunk=ch)
+            if (
+                sanitize is not None
+            ):  # C9: neutralise injection scaffolding before storing
+                text = sanitize(text)
             cid = hashlib.sha256(f"{src}\x00{text}".encode()).hexdigest()[:16]
             rows.append((cid, src, text))
 
