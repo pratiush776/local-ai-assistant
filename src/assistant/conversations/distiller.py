@@ -21,7 +21,7 @@ import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from ..ingest import ingest_text
 from ..memory import store as memory
@@ -33,6 +33,7 @@ log = logging.getLogger(__name__)
 
 # qwen3.5:9b is the only local model; "high effort" = the same model with thinking on.
 DISTILL_MODEL = "qwen3.5:9b"
+DISTILL_ATTEMPTS = 3  # retries for the intermittently-flaky tool-call emission
 
 
 class Takeaway(BaseModel):
@@ -53,14 +54,23 @@ class Distillation(BaseModel):
 
     @field_validator("takeaways", "reference", mode="before")
     @classmethod
-    def _tolerate_json_strings(cls, value):
+    def _tolerate_json_strings(cls, value, info):
         """Local models sometimes serialise a nested field as a JSON string rather than
-        an object/array — accept that and parse it."""
+        an object/array — accept that and parse it. And they sometimes return `reference`
+        as the raw Markdown body itself (not a `{markdown: ...}` object); that body isn't
+        JSON, so parsing it throws — treat a non-JSON reference string as the markdown it
+        plainly is, rather than crashing the whole distillation (and losing the takeaways
+        with it)."""
         if isinstance(value, str):
             stripped = value.strip()
             if not stripped or stripped.lower() == "null":
                 return None
-            return json.loads(stripped)
+            try:
+                return json.loads(stripped)
+            except json.JSONDecodeError:
+                if info.field_name == "reference":
+                    return {"markdown": value}
+                raise
         return value
 
 
@@ -95,6 +105,22 @@ def _transcript(messages: list[Message]) -> str:
     return "\n".join(f"{m.role}: {m.content}" for m in messages)
 
 
+def _conversation_date(thread: Thread) -> datetime:
+    """When the thread's facts were observed: its last-message time (fall back to its
+    creation time, then — only for a thread with no usable stamp — to now). Returned
+    timezone-aware, since memory requires an aware observation time."""
+    for stamp in (thread.last_message_at, thread.created_at):
+        if stamp:
+            try:
+                parsed = datetime.fromisoformat(stamp)
+            except ValueError:
+                continue
+            return (
+                parsed if parsed.utcoffset() is not None else parsed.replace(tzinfo=UTC)
+            )
+    return datetime.now(UTC)
+
+
 def distill_thread(
     thread: Thread,
     messages: list[Message],
@@ -108,20 +134,54 @@ def distill_thread(
     if not transcript.strip():
         return {"takeaways": 0, "reference": None}
 
-    message = chat_message(
-        [
-            {"role": "system", "content": DISTILL_SYSTEM},
-            {"role": "user", "content": f"<transcript>\n{transcript}\n</transcript>"},
-        ],
-        model,
-        tools=[REPORT_TOOL],
-        think=True,
-        options={"temperature": 0, "num_predict": 1200},
-        timeout=600,
-    )
-    dist = Distillation.model_validate(_reported(message))
+    # The local model almost always reports cleanly, but the tool-call emission is
+    # intermittently flaky (a missing or stray call — the known qwen gotcha). A distill
+    # that silently fails loses the whole thread's knowledge, so retry a few times before
+    # giving up; the cost lands only on the rare bad roll, and this runs in the background.
+    dist = None
+    for attempt in range(DISTILL_ATTEMPTS):
+        message = chat_message(
+            [
+                {"role": "system", "content": DISTILL_SYSTEM},
+                {
+                    "role": "user",
+                    "content": f"<transcript>\n{transcript}\n</transcript>",
+                },
+            ],
+            model,
+            tools=[REPORT_TOOL],
+            think=True,
+            # Calibration (Step 5) caught a silent write-side drop: the longest sessions
+            # run ~7k tokens, and at the default 8k context with a 1.2k output cap the
+            # model spends the whole budget *thinking* and the context has no room left,
+            # so the report tool call never emits — and at temperature 0 it fails the same
+            # way every retry. Give the background pass room on both axes: a 16k window to
+            # hold the transcript plus the reasoning, and a 4k output budget so the thinking
+            # finishes and still reaches the call. (Verified: the session that dropped at
+            # 8k/1.2k distils 5 clean takeaways here.)
+            options={"temperature": 0, "num_predict": 4000, "num_ctx": 16384},
+            timeout=600,
+        )
+        try:
+            dist = Distillation.model_validate(_reported(message))
+            break
+        except (ValueError, ValidationError) as exc:
+            log.warning(
+                "distill parse failed for %s (attempt %d/%d): %s",
+                thread.thread_id,
+                attempt + 1,
+                DISTILL_ATTEMPTS,
+                exc,
+            )
+    if dist is None:
+        return {"takeaways": 0, "reference": None}
 
-    now = datetime.now(UTC)
+    # Stamp each takeaway with the CONVERSATION'S date — when its facts were actually
+    # observed — not the moment this background pass happens to run. The reader needs this
+    # to place a fact in time (is it before or after what's being asked?) and to tell a
+    # current value from a superseded one; stamping everything "now" would make every
+    # memory look like it happened today and poison that reasoning.
+    observed = _conversation_date(thread)
     trace = f"thread:{thread.thread_id}"
     actions = []
     for t in dist.takeaways:
@@ -131,7 +191,7 @@ def distill_thread(
                 memory.consolidate(
                     t.essence,
                     evidence=t.evidence,
-                    observed_at=now,
+                    observed_at=observed,
                     source_trace_id=trace,
                     model=model,
                     path=path,
@@ -160,13 +220,12 @@ def distill_thread(
 
 
 def _reported(message: dict) -> dict:
-    calls = message.get("tool_calls") or []
-    if (
-        len(calls) != 1
-        or calls[0].get("function", {}).get("name") != "report_distillation"
-    ):
-        raise ValueError("Expected one report_distillation tool call.")
-    arguments = calls[0]["function"].get("arguments")
-    if not isinstance(arguments, dict):
-        raise TypeError("Expected object arguments for report_distillation.")
-    return arguments
+    # Pick the first well-formed report_distillation call, tolerating a stray extra call
+    # the local model sometimes appends (the known qwen gotcha) rather than failing on it.
+    for call in message.get("tool_calls") or []:
+        function = call.get("function", {})
+        if function.get("name") == "report_distillation" and isinstance(
+            function.get("arguments"), dict
+        ):
+            return function["arguments"]
+    raise ValueError("No well-formed report_distillation tool call.")

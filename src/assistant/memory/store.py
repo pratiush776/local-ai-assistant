@@ -270,8 +270,13 @@ def consolidate(
     if decision.action == "UPDATE":
         target = next((r for r in similar if r.id == decision.target_id), None)
         if target is not None:
-            _save(path, essence, vector, observed_at, source_trace_id, target)
-            return "UPDATE"
+            # History retention: a superseding value does not erase the one it replaces.
+            # Keep the old dated card and ADD the new value as its own dated card; the
+            # reader resolves "current" vs "previous" by date. A previous value is just an
+            # older-dated fact — one uniform shape, no separate "history" vocabulary. (The
+            # in-place overwrite still exists for an explicit user edit via edit_memory.)
+            wrote = _save(path, essence, vector, observed_at, source_trace_id, None)
+            return "ADD" if wrote is not None else "NOOP"
     return "NOOP"
 
 

@@ -34,7 +34,7 @@ def db(tmp_path, monkeypatch):
 # ---------- consolidate (memory-aware reconciliation) ----------
 
 
-def test_consolidate_adds_then_noops_then_updates(db, monkeypatch):
+def test_consolidate_adds_then_noops_then_keeps_previous_on_supersede(db, monkeypatch):
     added = memory.consolidate(
         "The user owns a Civic",
         observed_at=OBSERVED,
@@ -60,7 +60,8 @@ def test_consolidate_adds_then_noops_then_updates(db, monkeypatch):
     )
     assert len(memory.list_memories(path=db)) == 1
 
-    # the model updates the existing row in place (a sharper version)
+    # a newer value supersedes the same property: the new value is stored AND the old one
+    # is kept as a dated previous value (history retention) — not overwritten in place.
     existing = memory.list_memories(path=db)[0]
     monkeypatch.setattr(
         memory,
@@ -75,10 +76,15 @@ def test_consolidate_adds_then_noops_then_updates(db, monkeypatch):
             model="m",
             path=db,
         )
-        == "UPDATE"
+        == "ADD"
     )
-    rows = memory.list_memories(path=db)
-    assert len(rows) == 1 and rows[0].essence == "The user owns a 2019 Civic"
+    rows = {r.essence: r for r in memory.list_memories(path=db)}
+    assert set(rows) == {"The user owns a Civic", "The user owns a 2019 Civic"}
+    # distinct observed dates let a reader tell the current value from the previous one
+    assert (
+        rows["The user owns a 2019 Civic"].observed_at
+        > rows["The user owns a Civic"].observed_at
+    )
 
 
 # ---------- the distiller ----------
@@ -160,6 +166,49 @@ def test_distiller_grounds_takeaways_and_files_a_reference(monkeypatch):
     assert out["reference"] == "doc1" and out["takeaways"] == 1
 
 
+def test_distiller_stamps_takeaways_with_the_conversation_date(monkeypatch):
+    # The takeaway's observed_at is WHEN THE CONVERSATION HAPPENED, not when the distiller
+    # runs — so the reader can place the fact in time and tell current from previous values.
+    thread = Thread(
+        thread_id="th1",
+        title="t",
+        status="compacted",
+        pinned=False,
+        resume_summary=None,
+        extracted_at=None,
+        created_at="2023-05-01T09:00:00+00:00",
+        last_message_at="2023-05-23T14:30:00+00:00",
+        compacted_at="2023-05-23T14:35:00+00:00",
+    )
+    report = {
+        "takeaways": [
+            {
+                "essence": "The user uses Trader Joe's shampoo",
+                "evidence": "I use Trader Joe's shampoo",
+            }
+        ],
+        "reference": None,
+    }
+    monkeypatch.setattr(
+        distiller,
+        "chat_message",
+        lambda messages, model, **kw: {
+            "tool_calls": [
+                {"function": {"name": "report_distillation", "arguments": report}}
+            ]
+        },
+    )
+    seen = {}
+    monkeypatch.setattr(
+        distiller.memory,
+        "consolidate",
+        lambda essence, **kw: seen.update(observed_at=kw["observed_at"]) or "ADD",
+    )
+    msgs = [Message(1, "th1", "user", "I use Trader Joe's shampoo", "t")]
+    distiller.distill_thread(thread, msgs, model="m")
+    assert seen["observed_at"] == datetime(2023, 5, 23, 14, 30, tzinfo=UTC)
+
+
 def test_distillation_tolerates_a_stringified_nested_field():
     # a local model sometimes serialises `reference` as a JSON string, not an object
     d = distiller.Distillation.model_validate(
@@ -174,6 +223,24 @@ def test_distillation_tolerates_a_stringified_nested_field():
     assert (
         distiller.Distillation.model_validate({"reference": "null"}).reference is None
     )
+
+
+def test_distillation_tolerates_a_raw_markdown_reference():
+    # the local model sometimes returns `reference` as the raw Markdown body itself (not a
+    # {markdown: ...} object). That body isn't JSON — it must be taken as the markdown,
+    # not crash the whole distillation and lose the takeaways with it.
+    d = distiller.Distillation.model_validate(
+        {
+            "takeaways": [
+                {"essence": "went to Hawaii", "evidence": "we flew to Hawaii"}
+            ],
+            "reference": "# Hawaii Big Island Trip\n## Places\nVolcanoes NP, Anuenue Ice Cream",
+        }
+    )
+    assert d.takeaways[0].essence == "went to Hawaii"  # takeaways survive
+    assert d.reference is not None
+    assert d.reference.markdown.startswith("# Hawaii Big Island Trip")
+    assert d.reference.title == ""  # worker derives the title from the markdown
 
 
 def test_distiller_writes_nothing_for_chitchat(monkeypatch):

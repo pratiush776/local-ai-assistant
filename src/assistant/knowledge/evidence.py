@@ -33,6 +33,9 @@ class Evidence:
     text: str  # the passage the answer may be grounded on
     score: float  # retrieval score, higher = better, comparable only within one source
     source: str = "files"  # the fuzzy source this came from
+    # The date this knowledge is about (ISO, memory only). Carried so the reader can tell a
+    # current value from a superseded one when both cards surface — memory retains history.
+    date: str | None = None
     # A memory pointer's scope: the stable document ids where its detail lives. Empty
     # for a self-contained entry and for files. Carried here as a forward-prep; the read
     # router (Step 4) is what follows it into a second, scoped search of the detail store.
@@ -68,6 +71,7 @@ def retrieve(
                 score=round(1.0 - m.distance, 4),
                 source="memory",
                 points_to=tuple(m.points_to),
+                date=m.date or m.observed_at.isoformat(),
             )
             for m in store.rank_memories(query)
             if store.within_recall(m.distance)

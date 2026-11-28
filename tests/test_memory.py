@@ -141,3 +141,25 @@ def test_preseed_lean_result_instructs_a_deeper_dig(monkeypatch):
         )  # evidence empty but not lean -> same guard
     )
     assert "deep_search" in rich
+
+
+def test_blend_query_flavors_with_recent_topic_but_not_the_first_message():
+    # Step 5 D1: a first message searches memory bare; a follow-up carries the thread topic.
+    respond = importlib.import_module("assistant.respond")
+
+    assert (
+        respond._blend_query("what about the second one?", [])
+        == "what about the second one?"
+    )
+
+    history = [
+        {"role": "user", "content": "tell me about my Hawaii trip"},
+        {"role": "assistant", "content": "You went to Maui for a week in June."},
+    ]
+    blended = respond._blend_query("what about the second one?", history)
+    assert "what about the second one?" in blended  # the question is preserved
+    assert "Hawaii" in blended or "Maui" in blended  # flavored by the recent topic
+    assert (
+        len(blended)
+        <= respond.CONTEXT_BLEND_CHARS + len("what about the second one?") + 1
+    )
