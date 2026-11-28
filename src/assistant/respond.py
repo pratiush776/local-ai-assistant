@@ -276,12 +276,8 @@ def respond_resume(
         agent_meta,
     )
     if answer is not None:  # None => another write needs approval
-        yield Event(
-            "timing",
-            data={**agent_meta, "total_ms": round((time.perf_counter() - t0) * 1000)},
-        )
-        yield Event(
-            "done", text=answer, data={"label": "action", "model": PRIMARY_LOCAL_MODEL}
+        yield from _finish(
+            answer, t0, agent_meta, {"label": "action", "model": PRIMARY_LOCAL_MODEL}
         )
 
 
@@ -325,6 +321,21 @@ def _prepare_history(history: list[dict]) -> tuple[list[dict], Event | None]:
     )
 
 
+def _finish(
+    answer: str,
+    t0: float,
+    timings: dict,
+    done_data: dict,
+    *,
+    timing_extra: dict | None = None,
+) -> Iterator[Event]:
+    """The two events every terminal branch closes with: stamp total wall-time, then the
+    done event carrying the answer and its {label, model} metadata."""
+    timings["total_ms"] = round((time.perf_counter() - t0) * 1000)
+    yield Event("timing", data={**timings, **(timing_extra or {})})
+    yield Event("done", text=answer, data=done_data)
+
+
 def respond(
     user_msg: str,
     history: list[dict],
@@ -355,9 +366,7 @@ def respond(
         yield Event("tool_call", text=op, data={"args": {}})
         result = direct_ops.run(op)
         yield Event("tool_result", text=op, data={"result": result})
-        timings["total_ms"] = round((time.perf_counter() - t0) * 1000)
-        yield Event("timing", data=timings)
-        yield Event("done", text=result, data={"label": "direct_op", "model": None})
+        yield from _finish(result, t0, timings, {"label": "direct_op", "model": None})
         return
 
     # ---- route ----
@@ -409,12 +418,11 @@ def respond(
             if kind == "delta":
                 answer += payload
                 yield Event("delta", text=payload)
-        timings["total_ms"] = round((time.perf_counter() - t0) * 1000)
-        yield Event("timing", data=timings)
-        yield Event(
-            "done",
-            text=answer,
-            data={"label": "ask", "clarifying": True, "model": PRIMARY_LOCAL_MODEL},
+        yield from _finish(
+            answer,
+            t0,
+            timings,
+            {"label": "ask", "clarifying": True, "model": PRIMARY_LOCAL_MODEL},
         )
         return
 
@@ -490,12 +498,8 @@ def respond(
         )
         if answer is not None:  # None => paused for approval; the surface will resume
             timings.update(agent_meta)
-            timings["total_ms"] = round((time.perf_counter() - t0) * 1000)
-            yield Event("timing", data=timings)
-            yield Event(
-                "done",
-                text=answer,
-                data={"label": "fact", "model": PRIMARY_LOCAL_MODEL},
+            yield from _finish(
+                answer, t0, timings, {"label": "fact", "model": PRIMARY_LOCAL_MODEL}
             )
         return
 
@@ -511,12 +515,8 @@ def respond(
         )
         if answer is not None:  # None => paused for approval; the surface will resume
             timings.update(agent_meta)  # model_ms/tools_ms/tokens/steps from the agent
-            timings["total_ms"] = round((time.perf_counter() - t0) * 1000)
-            yield Event("timing", data=timings)
-            yield Event(
-                "done",
-                text=answer,
-                data={"label": "action", "model": PRIMARY_LOCAL_MODEL},
+            yield from _finish(
+                answer, t0, timings, {"label": "action", "model": PRIMARY_LOCAL_MODEL}
             )
         return
 
@@ -547,6 +547,10 @@ def respond(
         elif kind == "stats":
             gen_stats = payload
     timings["generate_ms"] = round((time.perf_counter() - ts) * 1000)
-    timings["total_ms"] = round((time.perf_counter() - t0) * 1000)
-    yield Event("timing", data={**timings, **gen_stats})
-    yield Event("done", text=answer, data={"label": label or route, "model": model})
+    yield from _finish(
+        answer,
+        t0,
+        timings,
+        {"label": label or route, "model": model},
+        timing_extra=gen_stats,
+    )
