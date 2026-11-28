@@ -46,7 +46,12 @@ SPARK = LocalModel(
 )
 
 PROFILES = (SPARK, QWEN)
-DEFAULT = QWEN
+DEFAULT = QWEN  # profile fallback for an unrecognised model tag
+
+# The one place the primary local model is named. Chat, the agent loop, the router, the
+# distiller and ingestion all initialise from this, so a model flip is a one-line change
+# (they stay independently overridable — the GUI sets primary/router/escalate separately).
+DEFAULT_LOCAL_MODEL = "maternion/spark-x2.6:4b"
 
 
 def profile_for(model: str) -> LocalModel:

@@ -17,10 +17,11 @@ from typing import Literal, cast
 import httpx
 from pydantic import BaseModel
 
+from ..models.local import DEFAULT_LOCAL_MODEL
 from ..models.ollama import LOCAL_CONTEXT_WINDOW
 
 OLLAMA_URL = "http://localhost:11434/api/chat"
-MODEL = "maternion/spark-x2.6:4b"  # routes 6/6, supports single-token logprobs
+MODEL = DEFAULT_LOCAL_MODEL  # routes 6/6, supports single-token logprobs
 
 WINNER_THRESHOLD = 0.65  # a label this high (and clearly ahead) = one clear winner
 LIVE_CUTOFF = 0.15  # a label this high is a real contender ("alive")

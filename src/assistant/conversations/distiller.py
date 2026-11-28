@@ -26,19 +26,19 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 from ..agent import security
 from ..ingest import ingest_text
 from ..memory import store as memory
-from ..models.local import structured_output
+from ..models.local import DEFAULT_LOCAL_MODEL, structured_output
 from ..storage import APP_DB_PATH
 from .store import Message, Thread
 
 log = logging.getLogger(__name__)
 
-# The background write pass runs on Spark-X2.6-4B: ~2x faster than qwen3.5:9b, half the
-# memory (3.5 vs 6.6 GB), near-identical recall (23/32 vs 25/32 on the prepared probes), and
-# small enough to run concurrently with a foreground agent. Spark can't reason on a long
+# The background write pass runs on the primary local model (Spark-X2.6-4B): ~2x faster than
+# qwen3.5:9b, half the memory (3.5 vs 6.6 GB), near-identical recall (23/32 vs 25/32 on the
+# prepared probes), and small enough to run concurrently with the foreground agent — primary
+# + distiller as two Spark instances is the concurrency win. Spark can't reason on a long
 # single-shot transcript (its thinking never converges), so distill_thread drives it with
-# constrained JSON + thinking off; qwen stays supported on the tool-call path. User-facing
-# paths still run qwen — moving the agent loop to Spark is a separate, pending validation.
-DISTILL_MODEL = "maternion/spark-x2.6:4b"
+# constrained JSON + thinking off; qwen stays supported on the tool-call path.
+DISTILL_MODEL = DEFAULT_LOCAL_MODEL
 DISTILL_ATTEMPTS = (
     3  # retries for an occasional malformed roll in the structured output
 )

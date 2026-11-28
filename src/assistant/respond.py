@@ -31,16 +31,16 @@ from .context import (
 from .context.summary import summarize_history
 from .knowledge import evidence
 from .models.claude import client as claude_client
-from .models.local import sampling_for
+from .models.local import DEFAULT_LOCAL_MODEL, sampling_for
 from .models.ollama import LOCAL_CONTEXT_WINDOW
 from .router import decide, direct_ops
 
 OLLAMA_CHAT_URL = "http://localhost:11434/api/chat"
-# Primary flipped from qwen3.5:9b to Spark-X2.6-4B after a real-use validation: equal chat,
-# 3/3 vs qwen's 1/3 on the agent loop at ~2x speed, router 6/6, red-team 0/9, injection clean
-# on the realistic channels. Running the primary AND the distiller both on Spark fits two
-# instances on 18 GB — the concurrency win. One line, thanks to the models/local handler.
-PRIMARY_LOCAL_MODEL = "maternion/spark-x2.6:4b"
+# The primary local model (Spark-X2.6-4B) is named once in models/local; a flip is one line
+# there. Chosen after a real-use validation: equal chat, 3/3 vs qwen's 1/3 on the agent loop
+# at ~2x speed, router 6/6, red-team 0/9, injection clean on the realistic channels. Running
+# primary + distiller both on Spark fits two instances on 18 GB — the concurrency win.
+PRIMARY_LOCAL_MODEL = DEFAULT_LOCAL_MODEL
 ESCALATE_MODEL = "claude-haiku-5-5"
 SYSTEM_PROMPT = "You are a helpful assistant whose main job is to help users ethically."
 

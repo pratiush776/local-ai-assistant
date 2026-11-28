@@ -15,12 +15,13 @@ import httpx
 import numpy as np
 from sentence_transformers import CrossEncoder
 
+from assistant.models.local import DEFAULT_LOCAL_MODEL
 from assistant.retrieval import get_backend
 
 # --- config (single source of truth, backend-agnostic) ---
 OLLAMA_URL = "http://localhost:11434/api/"
 EMBED_MODEL = "nomic-embed-text"
-GEN_MODEL = "maternion/spark-x2.6:4b"  # title/date at ingest; == qwen on 14 docs
+GEN_MODEL = DEFAULT_LOCAL_MODEL  # title/date at ingest; validated == qwen on 14 docs
 RERANKER_NAME = "BAAI/bge-reranker-v2-m3"
 RRF_K = 60
 # recall-favouring pre-filter, not the honesty gate: no single threshold separates
