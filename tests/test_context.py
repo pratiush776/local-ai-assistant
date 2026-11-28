@@ -126,7 +126,7 @@ def test_respond_routes_and_answers_with_the_same_compacted_history(monkeypatch)
         assert context == messages_to_text([recap, *recent])
         return Decision(route="local", label="chat", confidence=1)
 
-    def stream(messages, system, model):
+    def stream(messages, system, model, *, think=False):
         assert messages == [recap, *recent, {"role": "user", "content": "Continue."}]
         yield "delta", "Continuing."
 

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 from pydantic import ValidationError
 
-from .ollama import chat_message
+from .ollama import LOCAL_CONTEXT_WINDOW, chat_message
 
 log = logging.getLogger(__name__)
 
@@ -63,6 +63,24 @@ def sampling_for(model: str) -> dict:
     """The model's recommended free-generation sampling — for chat, the agent loop and the
     answerer. Empty for qwen (use the server default); Spark's card-recommended values."""
     return dict(profile_for(model).sampling)
+
+
+def gen_options(model: str) -> dict:
+    """Ollama `options` for a free-generation call (chat + the agent loop): the local
+    context window plus the model's recommended sampling. The one place these are
+    assembled, so a model swap or a sampling change lands in every free-gen path."""
+    return {"num_ctx": LOCAL_CONTEXT_WINDOW, **sampling_for(model)}
+
+
+def think_for(model: str, *, task: str = "chat") -> bool:
+    """Whether a free-generation call should run in thinking (deliberation) mode.
+
+    This is the single seam the thinking knob plugs into. Today every free-gen call runs
+    thinking OFF (fast), so this returns False. A future knob implements the policy HERE —
+    keying on `task` (e.g. a multi-step 'reason' turn -> on, a simple lookup -> off) or a
+    router signal — and no call site changes, because each already passes its `task`.
+    """
+    return False
 
 
 def _first_tool_args(message: dict, tool_name: str) -> dict:

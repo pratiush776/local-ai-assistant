@@ -196,7 +196,7 @@ def test_chat_route_consults_at_gist_depth_and_passes_light_context(monkeypatch)
 
     captured = {}
 
-    def fake_stream(messages, system, model):
+    def fake_stream(messages, system, model, *, think=False):
         captured["content"] = messages[-1]["content"]
         yield "delta", "Here are some veggie ideas."
         yield "stats", {"input_tokens": 1, "output_tokens": 1}
@@ -231,7 +231,7 @@ def test_chat_route_with_no_memory_just_converses(monkeypatch):
     )
     captured = {}
 
-    def fake_stream(messages, system, model):
+    def fake_stream(messages, system, model, *, think=False):
         captured["content"] = messages[-1]["content"]
         yield "delta", "Happy to help."
         yield "stats", {}

@@ -31,8 +31,7 @@ from .context import (
 from .context.summary import summarize_history
 from .knowledge import evidence
 from .models.claude import client as claude_client
-from .models.local import DEFAULT_LOCAL_MODEL, sampling_for
-from .models.ollama import LOCAL_CONTEXT_WINDOW
+from .models.local import DEFAULT_LOCAL_MODEL, gen_options, think_for
 from .router import decide, direct_ops
 
 OLLAMA_CHAT_URL = "http://localhost:11434/api/chat"
@@ -158,16 +157,18 @@ class Event:
 
 
 # ---------- streaming helpers: yield ("delta", piece) then ("stats", {...}) ----------
-def _stream_ollama(messages: list[dict], model: str) -> Iterator[tuple[str, object]]:
+def _stream_ollama(
+    messages: list[dict], model: str, *, think: bool = False
+) -> Iterator[tuple[str, object]]:
     payload = {
         "model": model,
         "messages": messages,
-        "think": False,
+        # think + options come from the one model-dialing seam (models/local): the chat
+        # stream follows a primary flip with no hardcoded temperature, and the thinking
+        # knob is a caller-supplied decision (think_for), not a change in here.
+        "think": think,
         "stream": True,
-        # Use the model's own recommended sampling (Spark's temp/top_p/top_k; qwen the server
-        # default) via the handler, so the chat stream follows a primary flip — no hardcoded
-        # temperature that would mis-sample a swapped-in model.
-        "options": {"num_ctx": LOCAL_CONTEXT_WINDOW, **sampling_for(model)},
+        "options": gen_options(model),
     }
     with httpx.stream("POST", OLLAMA_CHAT_URL, json=payload, timeout=120) as r:
         r.raise_for_status()
@@ -213,13 +214,16 @@ def _stream_claude(
     )
 
 
-def _stream(messages, system, model) -> Iterator[tuple[str, object]]:
-    """Dispatch to Claude or Ollama; Ollama takes the system prompt as a message."""
+def _stream(
+    messages, system, model, *, think: bool = False
+) -> Iterator[tuple[str, object]]:
+    """Dispatch to Claude or Ollama; Ollama takes the system prompt as a message.
+    `think` is the caller's free-gen thinking decision (ignored on the Claude path)."""
     if model.startswith("claude"):
         yield from _stream_claude(messages, system, model)
     else:
         yield from _stream_ollama(
-            [{"role": "system", "content": system}] + messages, model
+            [{"role": "system", "content": system}] + messages, model, think=think
         )
 
 
@@ -397,7 +401,10 @@ def respond(
         )
         answer = ""
         for kind, payload in _stream(
-            [{"role": "user", "content": user_msg}], sys, PRIMARY_LOCAL_MODEL
+            [{"role": "user", "content": user_msg}],
+            sys,
+            PRIMARY_LOCAL_MODEL,
+            think=think_for(PRIMARY_LOCAL_MODEL, task="clarify"),
         ):
             if kind == "delta":
                 answer += payload
@@ -531,7 +538,9 @@ def respond(
         )
     answer, gen_stats = "", {}
     ts = time.perf_counter()
-    for kind, payload in _stream(call_msgs, system, model):
+    for kind, payload in _stream(
+        call_msgs, system, model, think=think_for(model, task=label or route)
+    ):
         if kind == "delta":
             answer += payload
             yield Event("delta", text=payload)

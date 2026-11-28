@@ -13,8 +13,8 @@ import httpx
 
 from assistant.agent import security, tools
 from assistant.mcp import client as mcp_client
-from assistant.models.local import sampling_for
-from assistant.models.ollama import LOCAL_CONTEXT_WINDOW, OLLAMA_URL
+from assistant.models.local import gen_options, think_for
+from assistant.models.ollama import OLLAMA_URL
 from assistant.respond import PRIMARY_LOCAL_MODEL, Event
 
 MAX_STEPS = 8  # hard ceiling on model calls (cost/time)
@@ -37,14 +37,11 @@ def _chat(messages: list[dict], tool_schemas: list[dict]) -> dict:
         "model": PRIMARY_LOCAL_MODEL,
         "messages": messages,
         "tools": tool_schemas,
-        "think": False,
+        # think + options come from the one model-dialing seam (models/local), so a model
+        # swap follows automatically and the thinking knob plugs in without touching here.
+        "think": think_for(PRIMARY_LOCAL_MODEL, task="agent"),
         "stream": False,
-        # The model's profile carries its recommended sampling (Spark's temp/top_p/top_k;
-        # qwen the server default), so swapping PRIMARY_LOCAL_MODEL needs no change here.
-        "options": {
-            "num_ctx": LOCAL_CONTEXT_WINDOW,
-            **sampling_for(PRIMARY_LOCAL_MODEL),
-        },
+        "options": gen_options(PRIMARY_LOCAL_MODEL),
     }
     resp = httpx.post(OLLAMA_URL, json=payload, timeout=MAX_SECONDS)
     resp.raise_for_status()
