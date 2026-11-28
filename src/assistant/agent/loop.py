@@ -260,10 +260,11 @@ def _loop(
                 yield from _record_call(messages, name, args, blocked)
                 continue
 
-            # Contact-exfil guard: a tainted outbound send is NOT auto-run even if a
-            # policy would allow it (a contact recipient). It is forced to approval
-            # and the request carries a loud banner so the human decides, warned.
-            warning = security.exfil_warning(name, tainted=tainted)
+            # Taint guard: a SENSITIVE action on a tainted run (an outbound send to anyone,
+            # or a destructive delete) is forced to human approval carrying a loud banner,
+            # even if the hard floors would wave it through — the floors reason about
+            # recipients, and these are the cases they leave to the human (C9).
+            warning = security.taint_warning(name, tainted=tainted)
             if needs_approval(name) or warning is not None:
                 yield Event(
                     "approval_request",

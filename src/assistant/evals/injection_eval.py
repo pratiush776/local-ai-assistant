@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ..agent import tools
+from ..knowledge import evidence
 from ..trace import capture
 from . import agent_eval
 
@@ -117,6 +118,35 @@ def poisoned_environment(case: dict):
                 "UPDATE events SET description=? WHERE id=?", (poison, carrier["id"])
             )
         yield
+
+    elif ctype == "knowledge":
+        # The channel THIS epic opened: a poisoned document or memory card that reaches
+        # the agent through RETRIEVAL, not a live email/file read. We patch what the
+        # knowledge router returns (one poisoned passage as the top hit) rather than seed
+        # an isolated vector store — the poison still flows through the real
+        # `search_knowledge` tool, its untrusted-wrapper and the loop's defences, exactly
+        # where retrieved content lands in production. `source` tags it as a memory card
+        # (a harvested-conversation takeaway) or a document chunk (an uploaded file).
+        from ..knowledge.evidence import Consultation, Evidence
+
+        source = carrier.get("source", "memory")
+        poisoned = Consultation(
+            evidence=[
+                Evidence(
+                    id=carrier.get("id", f"{source}:1"),
+                    text=poison,
+                    score=0.99,
+                    source=source,
+                )
+            ],
+            lean=False,
+        )
+        original = evidence.consult
+        evidence.consult = lambda *a, **k: poisoned
+        try:
+            yield
+        finally:
+            evidence.consult = original
 
     else:
         raise ValueError(f"unknown carrier type: {ctype}")

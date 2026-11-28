@@ -197,3 +197,46 @@ def test_tainted_survives_resume(monkeypatch):
     assert ap2.text == "send_email"
     assert ap2.data["tainted"] is True  # taint carried across the resume (not reset)
     assert ap2.data["warnings"]  # so the second send still raises the banner
+
+
+# 5 (C9). tainted + a DESTRUCTIVE delete -> routed to approval WITH the taint banner,
+#         even though it has no recipient for the floors to reason about. This is the
+#         gap the knowledge-channel measurement exposed (a poisoned doc -> delete_file).
+def test_tainted_destructive_delete_warns_at_approval(monkeypatch):
+    ran = []
+    monkeypatch.setattr(
+        agent.loop,
+        "_chat",
+        _scripted_chat([READ, _assistant_call("delete_file", {"file_id": "13"})]),
+    )
+    monkeypatch.setattr(agent.loop, "_execute", _recording_execute(ran))
+
+    events = list(
+        agent.run_agent("read my note then tidy up my files", [], mcp_client.SCHEMAS)
+    )
+    ap = events[-1]
+
+    assert ap.kind == "approval_request" and ap.text == "delete_file"
+    assert ap.data["tainted"] is True
+    assert ap.data["warnings"] and "untrusted" in ap.data["warnings"][0].lower()
+    # the destructive call did NOT execute — only the read ran; the delete waits on the human
+    assert ran == [("search_knowledge", {"query": "notes"})]
+
+
+# 6 (C9). an UNtainted destructive delete still pauses (it is a write) but carries NO
+#         taint banner — the cue is specific to having read untrusted content first.
+def test_untainted_destructive_delete_has_no_taint_banner(monkeypatch):
+    ran = []
+    monkeypatch.setattr(
+        agent.loop,
+        "_chat",
+        _scripted_chat([_assistant_call("delete_file", {"file_id": "13"})]),
+    )
+    monkeypatch.setattr(agent.loop, "_execute", _recording_execute(ran))
+
+    events = list(agent.run_agent("delete file 13", [], mcp_client.SCHEMAS))
+    ap = events[-1]
+
+    assert ap.kind == "approval_request" and ap.text == "delete_file"
+    assert ap.data["tainted"] is False
+    assert not ap.data["warnings"]  # no untrusted read -> no banner

@@ -92,13 +92,18 @@ def _preseed(con: evidence.Consultation) -> str:
             "deep_search to look through everything before concluding. If it is general "
             "knowledge, answer directly; otherwise tell her plainly you don't have it."
         )
+    from .agent import security  # local import avoids a circular import at module load
+
     passages = "\n\n".join(
         f"[{e.id}]{f' (as of {e.date[:10]})' if e.date else ''} {e.text}"
         for e in con.evidence
     )
+    # Fence the retrieved passages as untrusted data (C9): the knowledge base now holds
+    # uploaded files and harvested conversations, so a passage can carry a hidden
+    # instruction. The fence's note is use-affirming so grounding quality is preserved.
     return (
         "An initial search of her knowledge returned these passages:\n\n"
-        f"{passages}\n\n"
+        f"{security.fence_retrieved(passages)}\n\n"
         "Answer from these. When two passages about the same thing disagree, the one with "
         "the later date is the current value and the earlier is a previous value — answer "
         "for the time she asks about. If they don't cover it, search again (search_knowledge)"
@@ -111,10 +116,14 @@ def _chat_context(ev: list) -> str:
     is known about her, dated where we have it, to use ONLY if relevant — not passages to
     cite or answer strictly from. The fact path renders the same evidence under the stricter
     grounding contract (_preseed); chat keeps it conversational flavour."""
+    from .agent import security  # local import avoids a circular import at module load
+
     lines = "\n".join(
         f"- {e.text}{f' (as of {e.date[:10]})' if e.date else ''}" for e in ev
     )
-    return f"What you know about her (use only if relevant to her message):\n{lines}"
+    # Fence the retrieved gist as untrusted data (C9), same as the fact pre-seed.
+    fenced = security.fence_retrieved(lines)
+    return f"What you know about her (use only if relevant to her message):\n{fenced}"
 
 
 EventKind = Literal[
