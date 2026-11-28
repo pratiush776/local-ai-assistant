@@ -28,6 +28,25 @@ def test_profile_picks_method_and_sampling():
     assert local.sampling_for("spark-x2.6:4b")["temperature"] == 1.0
 
 
+def test_think_for_deliberates_on_reason_only():
+    # The thinking knob: a multi-step reason turn deliberates; every other free-gen task
+    # (chat, fact, the agent loop, clarify) stays fast. One policy, model-agnostic for now.
+    assert local.think_for("maternion/spark-x2.6:4b", task="reason") is True
+    for task in ("chat", "fact", "agent", "clarify"):
+        assert local.think_for("maternion/spark-x2.6:4b", task=task) is False
+    assert local.think_for("maternion/spark-x2.6:4b") is False  # default task = chat
+
+
+def test_gen_options_assembles_window_and_sampling():
+    # One place assembles a free-gen call's options: the context window + the model's
+    # recommended sampling. Spark carries its card values; qwen uses the server default.
+    spark = local.gen_options("maternion/spark-x2.6:4b")
+    assert spark["num_ctx"] == local.LOCAL_CONTEXT_WINDOW
+    assert spark["temperature"] == 1.0 and spark["top_p"] == 0.95
+    qwen = local.gen_options("qwen3.5:9b")
+    assert qwen == {"num_ctx": local.LOCAL_CONTEXT_WINDOW}  # no extra sampling
+
+
 def test_structured_output_tool_call_for_qwen(monkeypatch):
     seen = {}
 

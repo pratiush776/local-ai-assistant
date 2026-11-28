@@ -72,15 +72,22 @@ def gen_options(model: str) -> dict:
     return {"num_ctx": LOCAL_CONTEXT_WINDOW, **sampling_for(model)}
 
 
-def think_for(model: str, *, task: str = "chat") -> bool:
-    """Whether a free-generation call should run in thinking (deliberation) mode.
+# Free-generation tasks whose answer benefits from deliberation. A multi-step 'reason'
+# turn (arithmetic, date math, scheduling logic) thinks; chat, fact, the agent loop and
+# clarify stay fast. Verified live on Spark: it converges on short reason input and streams
+# a clean answer (thinking fills the hidden channel, not the content) — it only fails to
+# converge on a long single-shot transcript, which is why the distiller stays thinking-off.
+# The agent loop is deliberately excluded: per-step thinking there (tool-call emission under
+# thinking) is unverified, a separate extension.
+THINKING_TASKS = frozenset({"reason"})
 
-    This is the single seam the thinking knob plugs into. Today every free-gen call runs
-    thinking OFF (fast), so this returns False. A future knob implements the policy HERE —
-    keying on `task` (e.g. a multi-step 'reason' turn -> on, a simple lookup -> off) or a
-    router signal — and no call site changes, because each already passes its `task`.
-    """
-    return False
+
+def think_for(model: str, *, task: str = "chat") -> bool:
+    """Whether a free-generation call runs in thinking (deliberation) mode — the single
+    seam the thinking knob plugs into. The reason route deliberates; everything else stays
+    fast. Widen by adding to THINKING_TASKS (or keying on `model`); no call site changes,
+    because each already passes its `task`."""
+    return task in THINKING_TASKS
 
 
 def _first_tool_args(message: dict, tool_name: str) -> dict:

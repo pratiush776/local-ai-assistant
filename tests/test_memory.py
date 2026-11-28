@@ -279,3 +279,26 @@ def test_blend_query_flavors_with_recent_topic_but_not_the_first_message():
         len(blended)
         <= respond.CONTEXT_BLEND_CHARS + len("what about the second one?") + 1
     )
+
+
+def test_reason_route_turns_thinking_on_chat_leaves_it_off(monkeypatch):
+    # The thinking knob end to end: a reason turn deliberates (think=True reaches the
+    # stream); a chat turn stays fast (think=False). The decision rides the route label
+    # through respond() to the one think_for seam — no per-call wiring.
+    respond = importlib.import_module("assistant.respond")
+
+    captured = {}
+
+    def fake_stream(messages, system, model, *, think=False):
+        captured["think"] = think
+        yield "delta", "ok"
+        yield "stats", {}
+
+    monkeypatch.setattr(respond, "_stream", fake_stream)
+
+    for label, want_think in (("reason", True), ("chat", False)):
+        monkeypatch.setattr(
+            respond, "decide", lambda *_a, lbl=label: Decision(route="local", label=lbl)
+        )
+        list(respond.respond("some request", []))
+        assert captured["think"] is want_think
