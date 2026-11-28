@@ -20,7 +20,7 @@ from assistant.retrieval import get_backend
 # --- config (single source of truth, backend-agnostic) ---
 OLLAMA_URL = "http://localhost:11434/api/"
 EMBED_MODEL = "nomic-embed-text"
-GEN_MODEL = "qwen3.5:9b"
+GEN_MODEL = "maternion/spark-x2.6:4b"  # title/date at ingest; == qwen on 14 docs
 RERANKER_NAME = "BAAI/bge-reranker-v2-m3"
 RRF_K = 60
 # recall-favouring pre-filter, not the honesty gate: no single threshold separates

@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from ..models.ollama import LOCAL_CONTEXT_WINDOW
 
 OLLAMA_URL = "http://localhost:11434/api/chat"
-MODEL = "maternion/spark-x2.6:4b"  # primary flipped to Spark; routes 6/6, supports logprobs
+MODEL = "maternion/spark-x2.6:4b"  # routes 6/6, supports single-token logprobs
 
 WINNER_THRESHOLD = 0.65  # a label this high (and clearly ahead) = one clear winner
 LIVE_CUTOFF = 0.15  # a label this high is a real contender ("alive")
