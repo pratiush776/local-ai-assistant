@@ -11,7 +11,12 @@ from tempfile import TemporaryDirectory
 
 from ..knowledge.rag import EMBED_MODEL
 from ..memory.store import RECALL_MAX_DISTANCE, rank_memories
-from ..models.ollama import LOCAL_CONTEXT_WINDOW, ask_without_stream
+from ..models.ollama import (
+    LOCAL_CONTEXT_WINDOW,
+    SPARK_SAMPLING,
+    ask_without_stream,
+    is_spark,
+)
 from ..respond import PRIMARY_LOCAL_MODEL
 from .compaction_eval import PROBES
 from .judge import LOCAL_JUDGE
@@ -273,6 +278,8 @@ def _grade(row: dict, answer: str, memories: tuple[str, ...]) -> dict:
 
 
 def _answer(row: dict, memories: tuple[str, ...], answer_model: str) -> dict:
+    # Spark wants its recommended sampling; qwen answers greedy. (The answerer never thinks.)
+    sampling = SPARK_SAMPLING if is_spark(answer_model) else {"temperature": 0}
     answer = ask_without_stream(
         [
             {"role": "system", "content": ANSWER_SYSTEM},
@@ -289,7 +296,7 @@ def _answer(row: dict, memories: tuple[str, ...], answer_model: str) -> dict:
             },
         ],
         answer_model,
-        options={"temperature": 0, "num_predict": 192},
+        options={**sampling, "num_predict": 192},
     )
     return _grade(row, answer, memories)
 

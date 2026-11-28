@@ -13,7 +13,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, Field
 
-from ..models.ollama import chat_message
+from ..models.ollama import chat_message, is_spark
 
 
 class FactCandidate(BaseModel):
@@ -95,29 +95,42 @@ def decide_write(
         return WriteDecision(action="ADD")
 
     rows_by_id = {row.id: row for row in similar_existing}
-    message = chat_message(
-        [
-            {"role": "system", "content": WRITE_SYSTEM},
-            {
-                "role": "user",
-                "content": json.dumps(
-                    {
-                        "candidate": fact.model_dump(),
-                        "existing": [
-                            {"id": row.id, "text": row.essence}
-                            for row in similar_existing
-                        ],
-                    }
-                ),
-            },
-        ],
-        model,
-        tools=[WRITE_TOOL],
-        options={"temperature": 0, "num_predict": 128},
-    )
-    decision = WriteDecision.model_validate(
-        _reported_arguments(message, "report_write_decision")
-    )
+    conversation = [
+        {"role": "system", "content": WRITE_SYSTEM},
+        {
+            "role": "user",
+            "content": json.dumps(
+                {
+                    "candidate": fact.model_dump(),
+                    "existing": [
+                        {"id": row.id, "text": row.essence} for row in similar_existing
+                    ],
+                }
+            ),
+        },
+    ]
+    # Same structured-output split as the distiller: qwen reports the decision via a tool
+    # call; Spark returns it as constrained JSON (its reliable path). Short input, greedy,
+    # thinking off (chat_message default) — no leak either way.
+    spark = is_spark(model)
+    options = {
+        "temperature": 0,
+        "num_predict": 128,
+        **({"top_p": 0.95, "top_k": 0} if spark else {}),
+    }
+    if spark:
+        message = chat_message(
+            conversation,
+            model,
+            format_schema=WriteDecision.model_json_schema(),
+            options=options,
+        )
+        decision = WriteDecision.model_validate_json(message.get("content") or "")
+    else:
+        message = chat_message(conversation, model, tools=[WRITE_TOOL], options=options)
+        decision = WriteDecision.model_validate(
+            _reported_arguments(message, "report_write_decision")
+        )
     if decision.action == "ADD" and decision.target_id is None:
         return decision
     if decision.action == "UPDATE" and decision.target_id is not None:

@@ -166,6 +166,45 @@ def test_distiller_grounds_takeaways_and_files_a_reference(monkeypatch):
     assert out["reference"] == "doc1" and out["takeaways"] == 1
 
 
+def test_distiller_reports_via_constrained_json_for_spark(monkeypatch):
+    # Spark's reasoning doesn't converge on a long transcript and its tool-call emission is
+    # unreliable, so it reports STRUCTURE as constrained JSON (format schema, thinking off)
+    # rather than a tool call — the reliable, verbatim-grounded path verified in calibration.
+    captured = {}
+
+    def fake_chat(messages, model, **kw):
+        captured.update(kw)
+        # Spark returns the schema-constrained object as message content, not a tool call.
+        return {
+            "content": '{"takeaways": [{"essence": "went to Hawaii", '
+            '"evidence": "we flew to Hawaii"}], "reference": null}'
+        }
+
+    monkeypatch.setattr(distiller, "chat_message", fake_chat)
+    monkeypatch.setattr(distiller.memory, "consolidate", lambda essence, **kw: "ADD")
+
+    thread = Thread(
+        thread_id="th1",
+        title="t",
+        status="compacted",
+        pinned=False,
+        resume_summary=None,
+        extracted_at=None,
+        created_at="2023-05-01T09:00:00+00:00",
+        last_message_at="2023-05-23T14:30:00+00:00",
+        compacted_at="c",
+    )
+    msgs = [Message(1, "th1", "user", "we flew to Hawaii", "t")]
+    out = distiller.distill_thread(thread, msgs, model="maternion/spark-x2.6:4b")
+
+    assert captured.get("format_schema") == distiller.DISTILL_SCHEMA  # constrained JSON
+    assert (
+        captured.get("think") is False
+    )  # Spark's reasoning is off (it never converges)
+    assert "tools" not in captured  # not the tool-call path
+    assert out["takeaways"] == 1  # the grounded takeaway was written
+
+
 def test_distiller_stamps_takeaways_with_the_conversation_date(monkeypatch):
     # The takeaway's observed_at is WHEN THE CONVERSATION HAPPENED, not when the distiller
     # runs — so the reader can place the fact in time and tell current from previous values.

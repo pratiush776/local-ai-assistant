@@ -25,15 +25,22 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from ..ingest import ingest_text
 from ..memory import store as memory
-from ..models.ollama import chat_message
+from ..models.ollama import chat_message, is_spark
 from ..storage import APP_DB_PATH
 from .store import Message, Thread
 
 log = logging.getLogger(__name__)
 
-# qwen3.5:9b is the only local model; "high effort" = the same model with thinking on.
-DISTILL_MODEL = "qwen3.5:9b"
-DISTILL_ATTEMPTS = 3  # retries for the intermittently-flaky tool-call emission
+# The background write pass runs on Spark-X2.6-4B: ~2x faster than qwen3.5:9b, half the
+# memory (3.5 vs 6.6 GB), near-identical recall (23/32 vs 25/32 on the prepared probes), and
+# small enough to run concurrently with a foreground agent. Spark can't reason on a long
+# single-shot transcript (its thinking never converges), so distill_thread drives it with
+# constrained JSON + thinking off; qwen stays supported on the tool-call path. User-facing
+# paths still run qwen — moving the agent loop to Spark is a separate, pending validation.
+DISTILL_MODEL = "maternion/spark-x2.6:4b"
+DISTILL_ATTEMPTS = (
+    3  # retries for an occasional malformed roll in the structured output
+)
 
 
 class Takeaway(BaseModel):
@@ -91,12 +98,16 @@ Return two things:
 
 A thread may yield takeaways only, a reference only, both, or neither."""
 
+# The report shape, used two ways: as a tool's parameters (qwen reports via a tool call)
+# and as a response `format` schema (Spark reports as constrained JSON — see distill_thread).
+DISTILL_SCHEMA = Distillation.model_json_schema()
+
 REPORT_TOOL = {
     "type": "function",
     "function": {
         "name": "report_distillation",
         "description": "Report the durable takeaways and an optional reference write-up.",
-        "parameters": Distillation.model_json_schema(),
+        "parameters": DISTILL_SCHEMA,
     },
 }
 
@@ -134,36 +145,57 @@ def distill_thread(
     if not transcript.strip():
         return {"takeaways": 0, "reference": None}
 
-    # The local model almost always reports cleanly, but the tool-call emission is
-    # intermittently flaky (a missing or stray call — the known qwen gotcha). A distill
-    # that silently fails loses the whole thread's knowledge, so retry a few times before
-    # giving up; the cost lands only on the rare bad roll, and this runs in the background.
+    # Calibration (Step 5) caught a silent write-side drop on the longest sessions (~7k
+    # tokens): at an 8k context with a 1.2k output cap the model spent its whole budget
+    # thinking and the report never emitted. Give the background pass room — a 16k window to
+    # hold the transcript and a 4k output budget.
+    #
+    # Two models return STRUCTURE two different ways, so the request is model-aware:
+    #   * qwen reports via a TOOL CALL with thinking ON (its reasoning is what grounds the
+    #     takeaways) at temp 0; its MLX build can't do constrained JSON anyway.
+    #   * Spark-X2.6's tool-call emission is unreliable on long transcripts (~1 in 8) and its
+    #     reasoning leaks ~18k chars at any thinking level. But CONSTRAINED JSON (`format`
+    #     schema) with thinking OFF forces the shape and copies evidence verbatim — reliable
+    #     and 100% grounded in testing. So Spark reports as schema-constrained JSON content.
+    # top_p/top_k are Spark's recommended values (harmless under greedy temp 0).
+    spark = is_spark(model)
+    options = {
+        "temperature": 0,
+        "num_predict": 4000,
+        "num_ctx": 16384,
+        **({"top_p": 0.95, "top_k": 0} if spark else {}),
+    }
+    messages = [
+        {"role": "system", "content": DISTILL_SYSTEM},
+        {"role": "user", "content": f"<transcript>\n{transcript}\n</transcript>"},
+    ]
+
+    # The structured output is occasionally flaky (a missing/stray call for qwen; a rare
+    # malformed roll for Spark), and a silent failure loses the whole thread's knowledge —
+    # so retry a few times. The cost lands only on a bad roll, and this runs off the hot path.
     dist = None
     for attempt in range(DISTILL_ATTEMPTS):
-        message = chat_message(
-            [
-                {"role": "system", "content": DISTILL_SYSTEM},
-                {
-                    "role": "user",
-                    "content": f"<transcript>\n{transcript}\n</transcript>",
-                },
-            ],
-            model,
-            tools=[REPORT_TOOL],
-            think=True,
-            # Calibration (Step 5) caught a silent write-side drop: the longest sessions
-            # run ~7k tokens, and at the default 8k context with a 1.2k output cap the
-            # model spends the whole budget *thinking* and the context has no room left,
-            # so the report tool call never emits — and at temperature 0 it fails the same
-            # way every retry. Give the background pass room on both axes: a 16k window to
-            # hold the transcript plus the reasoning, and a 4k output budget so the thinking
-            # finishes and still reaches the call. (Verified: the session that dropped at
-            # 8k/1.2k distils 5 clean takeaways here.)
-            options={"temperature": 0, "num_predict": 4000, "num_ctx": 16384},
-            timeout=600,
-        )
         try:
-            dist = Distillation.model_validate(_reported(message))
+            if spark:
+                message = chat_message(
+                    messages,
+                    model,
+                    format_schema=DISTILL_SCHEMA,
+                    think=False,
+                    options=options,
+                    timeout=600,
+                )
+                dist = Distillation.model_validate_json(message.get("content") or "")
+            else:
+                message = chat_message(
+                    messages,
+                    model,
+                    tools=[REPORT_TOOL],
+                    think=True,
+                    options=options,
+                    timeout=600,
+                )
+                dist = Distillation.model_validate(_reported(message))
             break
         except (ValueError, ValidationError) as exc:
             log.warning(
