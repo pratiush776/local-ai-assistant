@@ -30,7 +30,6 @@ from .context import (
 )
 from .context.summary import summarize_history
 from .knowledge import evidence
-from .memory.store import recall
 from .models.claude import client as claude_client
 from .models.ollama import LOCAL_CONTEXT_WINDOW
 from .router import decide, direct_ops
@@ -105,6 +104,17 @@ def _preseed(con: evidence.Consultation) -> str:
         "for the time she asks about. If they don't cover it, search again (search_knowledge)"
         " with a different query or deep_search to look wider before giving up."
     )
+
+
+def _chat_context(ev: list) -> str:
+    """Render retrieved L2 cards as light background for a plain chat turn (Step 6 E): what
+    is known about her, dated where we have it, to use ONLY if relevant — not passages to
+    cite or answer strictly from. The fact path renders the same evidence under the stricter
+    grounding contract (_preseed); chat keeps it conversational flavour."""
+    lines = "\n".join(
+        f"- {e.text}{f' (as of {e.date[:10]})' if e.date else ''}" for e in ev
+    )
+    return f"What you know about her (use only if relevant to her message):\n{lines}"
 
 
 EventKind = Literal[
@@ -385,14 +395,19 @@ def respond(
         return
 
     memory_context = ""
-    # fact is excluded: it runs its own L2-first lookup through the knowledge router below,
-    # so a second flat recall here would be redundant.
+    # Chat reaches knowledge through the SAME front door as the fact path (Step 6 E), only
+    # shallower: follow=False keeps it to the L2 gist (what's known about her) as light
+    # conversational flavour, not a document's detail pulled into a casual reply. fact and
+    # action are excluded — fact runs its own full-depth consult below; action's agent
+    # retrieves through its tools. (Flipping chat to full depth is follow=True.)
     if use_memory and route == "local" and label not in ("action", "fact"):
         started = time.perf_counter()
-        facts = []
+        kept: list = []
         error = None
         try:
-            facts = recall(_blend_query(user_msg, history))
+            kept = evidence.consult(
+                _blend_query(user_msg, history), follow=False
+            ).evidence
         except (httpx.HTTPError, sqlite3.Error, ValueError) as exc:
             error = type(exc).__name__
         timings["memory_recall_ms"] = round((time.perf_counter() - started) * 1000)
@@ -400,13 +415,11 @@ def respond(
             "memory_recall",
             text="Memory recall unavailable."
             if error
-            else f"Memory recall: {len(facts)} kept",
-            data={"facts": facts, "error": error},
+            else f"Memory recall: {len(kept)} kept",
+            data={"facts": [e.text for e in kept], "error": error},
         )
-        if facts:
-            memory_context = (
-                f"Saved memories (JSON): {json.dumps(facts, ensure_ascii=False)}"
-            )
+        if kept:
+            memory_context = _chat_context(kept)
 
     # ---- fact: pre-seed the knowledge router, then let the agent generate (Step 4) ----
     # The router runs the L2-first lookup up front (cheap, no wasted round-trip), and the

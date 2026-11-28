@@ -121,6 +121,84 @@ def test_fact_route_consults_then_agent_answers_from_the_seed(monkeypatch):
     assert cite.data["ids"] == ["memory:5"]
 
 
+def test_chat_route_consults_at_gist_depth_and_passes_light_context(monkeypatch):
+    # Step 6 E: a plain chat turn reaches memory through the SAME front door as the fact
+    # path, but shallow (follow=False — the L2 gist as flavour), and streams a plain reply
+    # with that context folded in (NOT the fact path's cite-or-abstain contract).
+    respond = importlib.import_module("assistant.respond")
+    from assistant.knowledge.evidence import Consultation, Evidence
+
+    monkeypatch.setattr(
+        respond, "decide", lambda *_: Decision(route="local", label="chat")
+    )
+    seen = {}
+
+    def fake_consult(query, *, follow=True):
+        seen["follow"] = follow  # chat must ask for the shallow depth
+        return Consultation(
+            evidence=[
+                Evidence(
+                    id="memory:3",
+                    text="She is vegetarian.",
+                    score=0.9,
+                    source="memory",
+                )
+            ],
+            lean=False,
+        )
+
+    monkeypatch.setattr(respond.evidence, "consult", fake_consult)
+
+    captured = {}
+
+    def fake_stream(messages, system, model):
+        captured["content"] = messages[-1]["content"]
+        yield "delta", "Here are some veggie ideas."
+        yield "stats", {"input_tokens": 1, "output_tokens": 1}
+
+    monkeypatch.setattr(respond, "_stream", fake_stream)
+
+    events = list(respond.respond("what should I cook?", [], use_memory=True))
+
+    assert (
+        seen["follow"] is False
+    )  # gist depth, not the full pointer walk into documents
+    assert "She is vegetarian." in captured["content"]  # the gist reached generation
+    recall = next(e for e in events if e.kind == "memory_recall")
+    assert recall.data["facts"] == ["She is vegetarian."]
+    done = events[-1]
+    assert done.data["label"] == "chat" and done.text == "Here are some veggie ideas."
+
+
+def test_chat_route_with_no_memory_just_converses(monkeypatch):
+    # A lean door (nothing known) adds no context — chat is informed-but-free, so it
+    # simply talks, never fabricating a "saved memory" block.
+    respond = importlib.import_module("assistant.respond")
+    from assistant.knowledge.evidence import Consultation
+
+    monkeypatch.setattr(
+        respond, "decide", lambda *_: Decision(route="local", label="chat")
+    )
+    monkeypatch.setattr(
+        respond.evidence,
+        "consult",
+        lambda q, *, follow=True: Consultation(evidence=[], lean=True),
+    )
+    captured = {}
+
+    def fake_stream(messages, system, model):
+        captured["content"] = messages[-1]["content"]
+        yield "delta", "Happy to help."
+        yield "stats", {}
+
+    monkeypatch.setattr(respond, "_stream", fake_stream)
+
+    events = list(respond.respond("tell me a joke", [], use_memory=True))
+    assert "What you know about her" not in captured["content"]
+    assert next(e for e in events if e.kind == "memory_recall").data["facts"] == []
+    assert events[-1].text == "Happy to help."
+
+
 def test_preseed_lean_result_instructs_a_deeper_dig(monkeypatch):
     # A lean consult becomes an explicit instruction to offer deep_search, not a guess.
     respond = importlib.import_module("assistant.respond")

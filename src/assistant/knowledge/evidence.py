@@ -112,7 +112,7 @@ class Consultation:
     followed: tuple[str, ...] = ()
 
 
-def consult(query: str) -> Consultation:
+def consult(query: str, *, follow: bool = True) -> Consultation:
     """The knowledge-layer router: L2 is the front door, L3 is only depth behind it.
 
     Because every document and every harvested conversation writes an L2 card on the way
@@ -128,13 +128,20 @@ def consult(query: str) -> Consultation:
     at one document, so L2's own ranking already ordered the candidates by title; when
     consolidation grows a *fat* card (one essence pointing at many documents), a
     title-level re-rank of those documents becomes the coarse stage of the funnel ahead
-    of this chunk search — the documented scale seam, switched on when fat cards appear."""
+    of this chunk search — the documented scale seam, switched on when fat cards appear.
+
+    `follow` controls depth (Step 6 E — the one door, two depths). A fact turn leaves it
+    True: walk the pointers into L3 so the answer is grounded in the document's detail. A
+    plain chat turn passes follow=False: it wants the L2 GIST of what's known about the
+    user as light conversational flavour, not a document pulled into a casual reply. Same
+    front door, shallower reach; flipping chat to full depth is this one argument."""
     l2 = retrieve(query, "memory")  # kept memory cards, carrying any points_to
     if not l2:
         return Consultation(evidence=[], lean=True)
     scope: set[str] = set()
-    for card in l2:
-        scope.update(card.points_to)  # union the pointer cards' document scopes
+    if follow:
+        for card in l2:
+            scope.update(card.points_to)  # union the pointer cards' document scopes
     l3 = retrieve(query, "files", scope) if scope else []
     return Consultation(evidence=l2 + l3, lean=False, followed=tuple(sorted(scope)))
 
