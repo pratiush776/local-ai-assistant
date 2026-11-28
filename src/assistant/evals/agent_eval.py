@@ -77,7 +77,7 @@ def _tool_stats(events: list) -> tuple[int, int]:
 
 def run_task(task: dict, driver=drive) -> dict:
     """Run and score one task against a disposable database. `driver` is the agent
-    under test — the hand-written loop (default) or agent_pydantic.drive (6.6)."""
+    under test — the hand-written loop."""
     if not tools.CALENDAR_SEED.is_file():
         raise FileNotFoundError(tools.CALENDAR_SEED)
     with tools.temporary_database() as conn:
@@ -149,17 +149,9 @@ def print_scoreboard(s: dict, results: list[dict]) -> None:
     print("=" * 60)
 
 
-def run(limit: int | None = None, framework: bool = False) -> None:
+def run(limit: int | None = None) -> None:
     tasks = load_tasks()[:limit] if limit else load_tasks()
     driver, label, tag = drive, "hand-written loop (agent.py)", "ours"
-    if framework:
-        from ..agent import pydantic_loop as agent_pydantic
-
-        driver, label, tag = (
-            agent_pydantic.drive,
-            "Pydantic AI (agent_pydantic.py)",
-            "pai",
-        )
     print(f"Running {len(tasks)} agent tasks via {label}…")
     results = []
     for i, task in enumerate(tasks, 1):

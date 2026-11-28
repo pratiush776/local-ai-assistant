@@ -321,7 +321,7 @@ def main() -> None:
             if "--limit" in sys.argv
             else None
         )
-        agent_eval.run(lim, framework="--framework" in sys.argv)
+        agent_eval.run(lim)
         return
     if "--inject" in sys.argv:
         from . import injection_eval
