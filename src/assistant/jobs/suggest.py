@@ -40,7 +40,10 @@ class Proposal(BaseModel):
 
 
 # The structured-output channel: we hand the model ONE tool and let it fill the fields.
-# Tool-call (not forced JSON) is the pattern that parses cleanly on qwen3.5 here.
+# Tool-call (not forced JSON) parses cleanly here on both the primary (Spark-X2.6) and
+# qwen3.5: short single-email inputs fire the call reliably (unlike the long-transcript
+# distiller, which needs forced JSON). Validated on the commitments eval — Spark matched
+# qwen's precision and beat its recall, so no forced-JSON conversion is needed.
 REPORT_TOOL = {
     "type": "function",
     "function": {
