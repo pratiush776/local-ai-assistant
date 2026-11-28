@@ -31,11 +31,16 @@ from .context import (
 from .context.summary import summarize_history
 from .knowledge import evidence
 from .models.claude import client as claude_client
+from .models.local import sampling_for
 from .models.ollama import LOCAL_CONTEXT_WINDOW
 from .router import decide, direct_ops
 
 OLLAMA_CHAT_URL = "http://localhost:11434/api/chat"
-PRIMARY_LOCAL_MODEL = "qwen3.5:9b"
+# Primary flipped from qwen3.5:9b to Spark-X2.6-4B after a real-use validation: equal chat,
+# 3/3 vs qwen's 1/3 on the agent loop at ~2x speed, router 6/6, red-team 0/9, injection clean
+# on the realistic channels. Running the primary AND the distiller both on Spark fits two
+# instances on 18 GB — the concurrency win. One line, thanks to the models/local handler.
+PRIMARY_LOCAL_MODEL = "maternion/spark-x2.6:4b"
 ESCALATE_MODEL = "claude-haiku-5-5"
 SYSTEM_PROMPT = "You are a helpful assistant whose main job is to help users ethically."
 
@@ -159,7 +164,10 @@ def _stream_ollama(messages: list[dict], model: str) -> Iterator[tuple[str, obje
         "messages": messages,
         "think": False,
         "stream": True,
-        "options": {"num_ctx": LOCAL_CONTEXT_WINDOW, "temperature": 0.7},
+        # Use the model's own recommended sampling (Spark's temp/top_p/top_k; qwen the server
+        # default) via the handler, so the chat stream follows a primary flip — no hardcoded
+        # temperature that would mis-sample a swapped-in model.
+        "options": {"num_ctx": LOCAL_CONTEXT_WINDOW, **sampling_for(model)},
     }
     with httpx.stream("POST", OLLAMA_CHAT_URL, json=payload, timeout=120) as r:
         r.raise_for_status()

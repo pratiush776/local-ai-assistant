@@ -1,6 +1,6 @@
 """The router: decide how to handle a request.
 
-One local model (MLX qwen) reads the label distribution from a single-token
+One local model (Spark-X2.6-4B) reads the label distribution from a single-token
 logprobs call, then route_from() turns that distribution into a decision:
   - one clear winner        -> handle it locally
   - no clear winner         -> surface the candidates to the user, who picks
@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from ..models.ollama import LOCAL_CONTEXT_WINDOW
 
 OLLAMA_URL = "http://localhost:11434/api/chat"
-MODEL = "qwen3.5:9b"  # the MLX build (bare tag; the GGUF is -q4_K_M)
+MODEL = "maternion/spark-x2.6:4b"  # primary flipped to Spark; routes 6/6, supports logprobs
 
 WINNER_THRESHOLD = 0.65  # a label this high (and clearly ahead) = one clear winner
 LIVE_CUTOFF = 0.15  # a label this high is a real contender ("alive")
