@@ -220,10 +220,13 @@ def respond_resume(
     approved: bool,
     *,
     tainted: bool = False,
+    resume: dict | None = None,
 ) -> Iterator[Event]:
     """Continue an action turn after a human approved/denied a write. The surface
     (CLI/GUI) calls this with the approval_request's data once it has the answer.
-    `tainted` rides from that same approval data so the resumed run stays tainted."""
+    `tainted` rides from that same approval data so the resumed run stays tainted.
+    `resume` rides from it too (the budget/repeat-guard/cost carry) so the continued
+    turn honours the original budget and reports cumulative — not post-approval — cost."""
     from assistant import agent
     from assistant.mcp import client as mcp_client
 
@@ -231,7 +234,13 @@ def respond_resume(
     agent_meta: dict = {}
     answer = yield from _drive_agent(
         agent.resume_agent(
-            state, name, args, approved, mcp_client.SCHEMAS, tainted=tainted
+            state,
+            name,
+            args,
+            approved,
+            mcp_client.SCHEMAS,
+            tainted=tainted,
+            resume=resume,
         ),
         agent_meta,
     )

@@ -4,14 +4,18 @@ Scripted model + spies, so these are deterministic and never touch Ollama or the
 real app DB. The store round-trip uses an isolated tmp_path DB.
 """
 
+from datetime import UTC, datetime, timedelta
+
 from assistant import agent
 from assistant.jobs import Job, run_job, runner
 from assistant.jobs.briefs import BRIEF_PROMPT, BRIEF_TOOLS
 from assistant.jobs.pending import (
     claim_pending,
     get_pending,
+    list_orphaned,
     list_pending,
     queue_pending,
+    recover_pending_actions,
     resolve_pending,
 )
 
@@ -178,6 +182,54 @@ def test_deny_drops_a_pending_row_without_claiming(tmp_path):
     assert resolve_pending(row_id, False, path=db) is True  # pending -> denied
     assert get_pending(row_id, path=db).status == "denied"
     assert list_pending(path=db) == []
+
+
+# ---- C10: recover approval-writes orphaned by a crash (stuck 'executing') ----
+
+
+def test_recovery_flags_a_stale_executing_row_for_review(tmp_path):
+    # A crash after claim (status='executing') but before resolve leaves the row stuck
+    # and INVISIBLE (list_pending shows only 'pending'). The recovery sweep must surface
+    # it — as terminal 'orphaned', NOT back to 'pending' (the un-undoable write may have
+    # run; a retry would double-write).
+    db = tmp_path / "assistant.db"
+    row_id = _queue_one(db)
+    assert (
+        claim_pending(row_id, path=db) is True
+    )  # -> executing, invisible to the Inbox
+    assert list_pending(path=db) == []
+
+    # Look from far enough in the future that the lease has expired.
+    later = datetime.now(UTC) + timedelta(hours=1)
+    recovered = recover_pending_actions(now=later, path=db)
+
+    assert recovered == [row_id]
+    assert get_pending(row_id, path=db).status == "orphaned"
+    assert [p.id for p in list_orphaned(path=db)] == [row_id]
+    assert list_pending(path=db) == []  # still not re-offered as a fresh approval
+
+
+def test_recovery_leaves_a_fresh_executing_row_alone(tmp_path):
+    # A write legitimately mid-execution (claimed just now) is within its lease and must
+    # NOT be orphaned.
+    db = tmp_path / "assistant.db"
+    row_id = _queue_one(db)
+    assert claim_pending(row_id, path=db) is True
+
+    assert recover_pending_actions(path=db) == []  # now - lease < claimed_at
+    assert get_pending(row_id, path=db).status == "executing"
+
+
+def test_an_orphaned_row_is_terminal(tmp_path):
+    # Once flagged, an orphan can't be re-claimed or resolved by a late click.
+    db = tmp_path / "assistant.db"
+    row_id = _queue_one(db)
+    claim_pending(row_id, path=db)
+    recover_pending_actions(now=datetime.now(UTC) + timedelta(hours=1), path=db)
+
+    assert claim_pending(row_id, path=db) is False
+    assert resolve_pending(row_id, True, path=db) is False
+    assert get_pending(row_id, path=db).status == "orphaned"
 
 
 def test_brief_grants_exactly_the_tools_its_prompt_drives():

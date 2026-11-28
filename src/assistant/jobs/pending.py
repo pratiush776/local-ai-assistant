@@ -14,10 +14,17 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..storage import APP_DB_PATH
+
+# A write that has been 'executing' longer than this is almost certainly orphaned by a
+# crash: our writes resolve in seconds and the resumed loop is wall-clock capped at ~2
+# min, so a generous lease never falsely flags an in-flight write. (The sibling summary/
+# harvest sweeps reset on EVERY pass because retrying them is safe; an approval-write is
+# NOT safe to retry — see recover_pending_actions — so it needs a lease.)
+PENDING_LEASE_SECONDS = 600
 
 
 @dataclass
@@ -56,6 +63,11 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
                 resolved_at TEXT
             )
         """)
+        # `claimed_at` marks when a row flipped to 'executing', so the recovery sweep can
+        # tell a crash-orphaned row from one legitimately mid-write. Additive migration.
+        cols = {r["name"] for r in db.execute("PRAGMA table_info(pending_actions)")}
+        if "claimed_at" not in cols:
+            db.execute("ALTER TABLE pending_actions ADD COLUMN claimed_at TEXT")
         yield db
 
 
@@ -145,10 +157,10 @@ def claim_pending(pending_id: int, *, path: Path = APP_DB_PATH) -> bool:
         cur = db.execute(
             """
             UPDATE pending_actions
-               SET status = 'executing'
+               SET status = 'executing', claimed_at = ?
              WHERE id = ? AND status = 'pending'
             """,
-            (pending_id,),
+            (datetime.now(UTC).isoformat(), pending_id),
         )
         return cur.rowcount > 0
 
@@ -175,3 +187,48 @@ def resolve_pending(
             ),
         )
         return cur.rowcount > 0
+
+
+def recover_pending_actions(
+    *,
+    lease_seconds: int = PENDING_LEASE_SECONDS,
+    now: datetime | None = None,
+    path: Path = APP_DB_PATH,
+) -> list[int]:
+    """Surface approval-writes orphaned by a crash. `claim_pending` flips a row to
+    'executing' BEFORE its un-undoable write runs, so a crash in that window leaves it
+    stuck 'executing' forever — invisible to the Inbox (which lists only 'pending') and
+    never retried. Unlike the summary/harvest sweeps we must NOT reset it for retry: the
+    write may already have completed, and re-running it would double-write. So a row
+    'executing' past its lease is marked terminal 'orphaned' (never back to 'pending')
+    for human review. Returns the ids moved. Idempotent; safe to run on a schedule."""
+    cutoff = ((now or datetime.now(UTC)) - timedelta(seconds=lease_seconds)).isoformat()
+    with _connect(path) as db:
+        # claimed_at IS NULL => executing across the migration/an old build; treat as
+        # stale (it has outlived at least one restart) rather than leaving it stuck.
+        rows = db.execute(
+            "SELECT id FROM pending_actions "
+            "WHERE status = 'executing' AND (claimed_at IS NULL OR claimed_at < ?)",
+            (cutoff,),
+        ).fetchall()
+        ids = [r["id"] for r in rows]
+        if ids:
+            placeholders = ",".join("?" * len(ids))
+            db.execute(
+                f"UPDATE pending_actions SET status = 'orphaned', resolved_at = ? "
+                f"WHERE id IN ({placeholders})",
+                (datetime.now(UTC).isoformat(), *ids),
+            )
+        return ids
+
+
+def list_orphaned(*, path: Path = APP_DB_PATH) -> list[PendingAction]:
+    """Approval-writes the recovery sweep flagged as interrupted mid-write — they may or
+    may not have completed, so they are held for human review, never silently re-run and
+    never re-offered for approval. (Rendering these in the Inbox is part of the Unit 10
+    GUI rebuild; for now they are logged by the sweep and retrievable here.)"""
+    with _connect(path) as db:
+        rows = db.execute(
+            "SELECT * FROM pending_actions WHERE status = 'orphaned' ORDER BY id"
+        )
+        return [_row_to_action(r) for r in rows]

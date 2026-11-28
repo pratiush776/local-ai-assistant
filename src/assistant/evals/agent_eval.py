@@ -58,6 +58,7 @@ def drive(task_text: str) -> list:
             True,
             mcp_client.SCHEMAS,
             tainted=pending.data.get("tainted", False),
+            resume=pending.data.get("resume"),
         )
 
 

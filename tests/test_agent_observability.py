@@ -104,3 +104,67 @@ def test_approval_pause_carries_cost_so_far(monkeypatch):
     assert ap.kind == "approval_request"
     assert ap.data["timing"]["input_tokens"] == 42
     assert ap.data["timing"]["steps"] == 1
+
+
+# ---- C10: a resumed run continues the SAME run's state across the approval pause ----
+
+
+def test_resume_reports_cumulative_cost_and_honours_budget(monkeypatch):
+    # One continuous script spans both phases (same patched _chat): the pre-pause call
+    # that proposes the write, then the post-approval call that answers. The resumed run
+    # must report the SUM of both — not reset its tally to the post-approval segment.
+    script = [
+        _call("add_reminder", {"text": "x", "date": "2024-05-16"})
+        | {"usage": {"input_tokens": 42, "output_tokens": 7}},
+        _asst("reminder set", usage={"input_tokens": 100, "output_tokens": 20}),
+    ]
+    monkeypatch.setattr(agent.loop, "_chat", _scripted(script))
+    monkeypatch.setattr(agent.loop, "_execute", lambda n, a: tools.ToolResult("ok"))
+
+    paused = list(agent.run_agent("remind me", [], _schemas("add_reminder")))
+    ap = paused[-1]
+    assert ap.kind == "approval_request"
+    assert ap.data["resume"]["steps"] == 1  # one model call spent before the pause
+
+    resumed = list(
+        agent.resume_agent(
+            ap.data["state"],
+            ap.text,
+            ap.data["args"],
+            True,
+            _schemas("add_reminder"),
+            resume=ap.data["resume"],
+        )
+    )
+    done = next(e for e in resumed if e.kind == "done")
+    assert done.data["steps"] == 2  # cumulative across the pause, not reset to 1
+    assert done.data["input_tokens"] == 142  # 42 pre + 100 post
+    assert done.data["output_tokens"] == 27
+
+
+def test_resume_carries_the_repeat_guard(monkeypatch):
+    # The model re-proposes the EXACT write it already had approved. The carried repeat-
+    # guard catches it -> the run STOPS rather than pausing for a duplicate approval
+    # (which would risk a second, un-undoable write). Without the carry, `seen` would be
+    # empty on resume and the duplicate would surface as a fresh approval_request.
+    dup = _call("add_reminder", {"text": "x", "date": "2024-05-16"})
+    monkeypatch.setattr(agent.loop, "_chat", _scripted([dict(dup), dict(dup)]))
+    monkeypatch.setattr(agent.loop, "_execute", lambda n, a: tools.ToolResult("ok"))
+
+    paused = list(agent.run_agent("remind me", [], _schemas("add_reminder")))
+    ap = paused[-1]
+    assert ap.kind == "approval_request"
+
+    resumed = list(
+        agent.resume_agent(
+            ap.data["state"],
+            ap.text,
+            ap.data["args"],
+            True,
+            _schemas("add_reminder"),
+            resume=ap.data["resume"],
+        )
+    )
+    assert not any(e.kind == "approval_request" for e in resumed)  # no duplicate pause
+    done = next(e for e in resumed if e.kind == "done")
+    assert done.data.get("stopped") == "repeat"

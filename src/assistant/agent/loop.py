@@ -155,6 +155,7 @@ def _loop(
     *,
     tainted: bool = False,
     seed_evidence: list | None = None,
+    resume: dict | None = None,
     max_steps: int = MAX_STEPS,
     max_seconds: int = MAX_SECONDS,
 ) -> Iterator[Event]:
@@ -162,32 +163,47 @@ def _loop(
     seeded by the caller so a run RESUMED after approval stays tainted (it is carried
     in the approval state); a fresh run starts untainted. `max_steps`/`max_seconds`
     are the run's budget — they default to the module ceilings but a caller (e.g. a
-    background Job) may pass tighter ones."""
-    seen: set[tuple[str, str]] = set()  # (name, args) signatures already run
+    background Job) may pass tighter ones.
+
+    `resume` carries the run state that must survive an approval pause: the repeat-guard
+    signatures, the model-call steps already spent, and the cost/token tally so far
+    (packed into the approval_request event at the pause, fed back here on resume).
+    Without it a resumed run would restart its step budget, forget what it already ran,
+    and report only its post-approval cost — under-counting the model calls that led to
+    the approval and breaking the honest-cost work (C7/C4). The WALL-CLOCK budget is
+    deliberately NOT carried: the human's approval wait is not the agent's running time,
+    so `max_seconds` resets per segment."""
+    carry = resume or {}
+    seen: set[tuple[str, str]] = {tuple(sig) for sig in carry.get("seen", [])}
     allowed = {s["function"]["name"] for s in tool_schemas}  # this run's tool scope
     # Retrieval evidence this run (-> one citations event). Seeded with what the router
     # pre-fetched (Step 4), so a one-call answer from the seed is still cited.
     collected: list = list(seed_evidence or [])
     # has this run read untrusted (stranger-written) content yet?  (may arrive True)
-    deadline = time.monotonic() + max_seconds
+    deadline = time.monotonic() + max_seconds  # resets on resume (see docstring)
 
     # Observability (Gap 2): the agent reports the same latency/cost shape the chat path
     # does, so A/B/C are equally measurable. model_ms = time in LLM calls, tools_ms =
     # time executing tools, tokens summed across steps. respond folds these into the one
     # turn `timing` event; every terminal exit (incl. an approval pause) carries them, so
-    # no segment's cost is ever invisible.
-    model_ms = tools_ms = in_tok = out_tok = 0
+    # no segment's cost is ever invisible. Seeded from the pre-pause carry so a resumed
+    # run reports CUMULATIVE cost, not just its post-approval segment.
+    model_ms = carry.get("model_ms", 0)
+    tools_ms = carry.get("tools_ms", 0)
+    in_tok = carry.get("in_tok", 0)
+    out_tok = carry.get("out_tok", 0)
+    steps_before = carry.get("steps", 0)  # model-call steps already spent pre-pause
 
-    def _timing(steps: int) -> dict:
+    def _timing(local_steps: int) -> dict:
         return {
             "model_ms": model_ms,
             "tools_ms": tools_ms,
             "input_tokens": in_tok,
             "output_tokens": out_tok,
-            "steps": steps,
+            "steps": steps_before + local_steps,  # cumulative across an approval pause
         }
 
-    for step in range(max_steps):
+    for step in range(max_steps - steps_before):  # continue the ORIGINAL budget
         t_chat = time.perf_counter()
         msg = _chat(messages, tool_schemas)
         model_ms += round((time.perf_counter() - t_chat) * 1000)
@@ -262,6 +278,20 @@ def _loop(
                         "preview": tools.approval_preview(name, args),
                         # cost so far, so a run that pauses here isn't invisible
                         "timing": _timing(step + 1),
+                        # Everything the resumed run needs to continue the SAME run: the
+                        # repeat-guard, the cumulative step count, and the cost tally so
+                        # far. All JSON-safe (ints + string pairs) so it survives any
+                        # surface's hand-off, even a durable one. (Collected citations are
+                        # not carried — an action turn rarely cites across a pause, and
+                        # leaving them out keeps this bundle trivially serialisable.)
+                        "resume": {
+                            "seen": [list(sig) for sig in seen],
+                            "model_ms": model_ms,
+                            "tools_ms": tools_ms,
+                            "in_tok": in_tok,
+                            "out_tok": out_tok,
+                            "steps": steps_before + step + 1,
+                        },
                     },
                 )
                 return
@@ -286,12 +316,13 @@ def _loop(
             )
             return
 
-    # Fell out of the loop -> hit the step budget without a final answer.
+    # Fell out of the loop -> hit the step budget without a final answer. The loop ran
+    # `max_steps - steps_before` iterations, so this reports a cumulative `max_steps`.
     yield from _emit_citations(collected)
     yield Event(
         "done",
         text="I reached my step limit before finishing.",
-        data={**_timing(max_steps), "stopped": "max_steps"},
+        data={**_timing(max_steps - steps_before), "stopped": "max_steps"},
     )
 
 
@@ -350,13 +381,25 @@ def resume_agent(
     tool_schemas: list[dict],
     *,
     tainted: bool = False,
+    resume: dict | None = None,
 ) -> Iterator[Event]:
     """Continue a run that paused for approval. `state` is the saved messages list;
     `name`/`args` are the write that was waiting (read off the approval_request event).
     `tainted` comes from that same approval event's data, so a run that read untrusted
-    content before pausing stays tainted after it resumes (a reset would forget it)."""
-    # Approve and deny differ only in the result string; both flow through the
-    # same record-then-continue path.
+    content before pausing stays tainted after it resumes (a reset would forget it).
+
+    `resume` is the run-state bundle from that same approval event (repeat-guard,
+    cumulative steps, cost tally). Threaded into the continued loop so the resumed run
+    honours the ORIGINAL step budget, won't repeat a call it already made, and reports
+    cumulative — not post-approval-only — cost. None (e.g. a background Inbox approval,
+    whose durable row doesn't persist the bundle) just continues with a fresh tally."""
+    carry = dict(resume or {})
+    # Approve and deny differ only in the result string; both flow through the same
+    # record-then-continue path. The approved write is real work this turn did, so time
+    # it into the cumulative tools tally (and the trace) rather than leaving it invisible.
+    t_write = time.perf_counter()
     result = _execute(name, args) if approved else f"The user declined to run '{name}'."
-    yield from _record_call(state, name, args, result)
-    yield from _loop(state, tool_schemas, tainted=tainted)
+    write_ms = round((time.perf_counter() - t_write) * 1000)
+    carry["tools_ms"] = carry.get("tools_ms", 0) + write_ms
+    yield from _record_call(state, name, args, result, ms=write_ms)
+    yield from _loop(state, tool_schemas, tainted=tainted, resume=carry)

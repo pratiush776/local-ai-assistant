@@ -6,8 +6,10 @@ from .pending import (
     PendingAction,
     claim_pending,
     get_pending,
+    list_orphaned,
     list_pending,
     queue_pending,
+    recover_pending_actions,
     resolve_pending,
 )
 from .runner import Job, run_job
@@ -23,9 +25,11 @@ __all__ = [
     "get_pending",
     "jobs_enabled",
     "list_deliveries",
+    "list_orphaned",
     "list_pending",
     "propose_reminder",
     "queue_pending",
+    "recover_pending_actions",
     "resolve_pending",
     "run_job",
     "scan_inbox",

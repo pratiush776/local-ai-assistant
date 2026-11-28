@@ -92,6 +92,7 @@ def chat() -> None:
                         pause.data["args"],
                         ok,
                         tainted=pause.data.get("tainted", False),
+                        resume=pause.data.get("resume"),
                     ),
                     events,
                     state,

@@ -27,6 +27,7 @@ from ..ingest import documents as ingest_docs
 from ..ingest import ingest as enqueue_ingest
 from ..ingest import start_worker, stop_worker
 from ..jobs import Job
+from ..jobs import pending as jobs_pending
 from ..jobs.briefs import morning_brief_job
 from ..jobs.control import jobs_enabled, set_jobs_enabled
 from ..jobs.scheduler import build_scheduler, schedule_job
@@ -126,6 +127,25 @@ def _run_harvest():
             logging.getLogger(__name__).info("harvested %d thread(s)", len(harvested))
     except Exception:
         logging.getLogger(__name__).exception("conversation harvest failed")
+
+
+def _run_pending_recovery():
+    """Recover approval-writes orphaned by a crash (stuck 'executing'): flag them for
+    review so they never sit invisible forever. Never re-runs a write — the un-undoable
+    side effect may already have happened — so it is always safe, but gated by the kill
+    switch like the sibling sweeps for one consistent on/off."""
+    if not jobs_enabled():
+        return
+    try:
+        orphaned = jobs_pending.recover_pending_actions()
+        if orphaned:
+            logging.getLogger(__name__).warning(
+                "flagged %d orphaned approval-write(s) for review: %s",
+                len(orphaned),
+                orphaned,
+            )
+    except Exception:
+        logging.getLogger(__name__).exception("pending-action recovery failed")
 
 
 def _run_thread_delete():
@@ -431,6 +451,7 @@ def _ask_frame(ctx, pause, clean, turn_cites):
         "name": pause.text,
         "args": pause.data["args"],
         "tainted": pause.data.get("tainted", False),  # carried so resume stays tainted
+        "resume": pause.data.get("resume"),  # budget/repeat-guard/cost carry
         "ctx": ctx,
         "clean": clean,
         "turn_cites": turn_cites,
@@ -544,6 +565,7 @@ def resume_fn(approved: bool, pending):
         pending["args"],
         approved,
         tainted=pending.get("tainted", False),
+        resume=pending.get("resume"),
     )
     pause = yield from _stream_frames(
         stream, ctx, pending["clean"], pending["turn_cites"]
@@ -1104,6 +1126,14 @@ def main() -> None:
         "interval",
         minutes=conv_retirement.SWEEP_INTERVAL_MINUTES,
         id="conversation-harvest",
+        replace_existing=True,
+    )
+    # Recover approval-writes orphaned by a crash (stuck 'executing' -> flagged for review).
+    _scheduler.add_job(
+        _run_pending_recovery,
+        "interval",
+        minutes=conv_retirement.SWEEP_INTERVAL_MINUTES,
+        id="pending-recovery",
         replace_existing=True,
     )
     _scheduler.add_job(

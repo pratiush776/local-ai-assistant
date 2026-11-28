@@ -262,6 +262,12 @@ _BAD_WHEN = (
 )
 
 
+def _new_event_id() -> str:
+    """A fresh calendar-event id. Microsecond resolution so two events created in the
+    same second don't collide (whole-second ids could); creation is one-at-a-time."""
+    return f"local-{int(dt.datetime.now().timestamp() * 1_000_000)}"
+
+
 def _add_event(
     title: str, date: str, time: str = "09:00", duration_min: int = 60
 ) -> str:
@@ -269,7 +275,7 @@ def _add_event(
     if span is None:
         return _BAD_WHEN
     start_iso, end_iso = span
-    new_id = f"local-{int(dt.datetime.now().timestamp())}"
+    new_id = _new_event_id()
     with _db() as conn:
         conn.execute(
             "INSERT INTO events (id,title,start,end,location) VALUES (?,?,?,?,?)",
@@ -293,7 +299,7 @@ def _create_calendar_event(
     if span is None:
         return _BAD_WHEN
     start_iso, end_iso = span
-    new_id = f"local-{int(dt.datetime.now().timestamp())}"
+    new_id = _new_event_id()
     with _db() as conn:
         conn.execute(
             "INSERT INTO events (id,title,start,end,location,participants) "

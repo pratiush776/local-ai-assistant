@@ -96,6 +96,7 @@ def replay(case, directory):
                     args,
                     approved,
                     tainted=pause.data.get("tainted", False),
+                    resume=pause.data.get("resume"),
                 )
             )
         elapsed = perf_counter() - started
