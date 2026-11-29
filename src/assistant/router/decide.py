@@ -25,6 +25,10 @@ from ..models.ollama import LOCAL_CONTEXT_WINDOW
 
 OLLAMA_URL = "http://localhost:11434/api/chat"
 MODEL = DEFAULT_LOCAL_MODEL  # routes 6/6, supports single-token logprobs
+# The classify call predicts a single token; it should fail fast rather than make the user
+# wait on a dead or overloaded Ollama. A breach ends the turn cleanly (respond() catches it
+# and shows the busy message) instead of stalling the whole turn behind the router.
+CLASSIFY_TIMEOUT = 30
 
 Label = Literal["action", "fact", "reason", "chat"]
 Route = Literal[
@@ -96,7 +100,7 @@ Answer:"""
             "num_predict": 1,
         },
     }
-    r = httpx.post(OLLAMA_URL, json=payload, timeout=120)
+    r = httpx.post(OLLAMA_URL, json=payload, timeout=CLASSIFY_TIMEOUT)
     r.raise_for_status()
     first = r.json()["logprobs"][0]
 

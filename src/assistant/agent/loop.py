@@ -23,7 +23,18 @@ from assistant.respond import (
 )
 
 MAX_STEPS = 8  # hard ceiling on model calls (cost/time)
-MAX_SECONDS = 120  # wall-clock budget
+# Whole-turn wall-clock budget: how long the entire multi-step run (search -> fetch ->
+# reason -> answer) may take before _loop stops with a graceful "took too long". A real
+# web-research turn can need a few model calls and fetches, and it STREAMS so the user sees
+# progress meanwhile — so this is generous. Checked between steps (a soft budget).
+MAX_SECONDS = 300
+# Per model call: how long to wait for the model to (keep) producing output. Because we
+# stream, httpx applies this PER READ — the wait for the NEXT token — so it only trips on a
+# full stall (stuck in Ollama's queue before the first token, or a cold model load paging
+# weights in), never on a slow-but-steady answer. Headroom for a busy/cold box; a breach now
+# ends cleanly (see _loop's httpx.HTTPError handler) instead of crashing the turn. Kept below
+# MAX_SECONDS so one call can't blow the whole-turn budget on its own.
+MODEL_CALL_TIMEOUT = 180
 
 # Without this, the model defaults to "I'm an LLM, I can't see your files" and
 # refuses to call tools. It must know it HAS tools and should use them.
@@ -66,7 +77,9 @@ def _chat(
     content: list[str] = []
     tool_calls: list | None = None
     in_tok = out_tok = 0
-    with httpx.stream("POST", OLLAMA_URL, json=payload, timeout=MAX_SECONDS) as resp:
+    with httpx.stream(
+        "POST", OLLAMA_URL, json=payload, timeout=MODEL_CALL_TIMEOUT
+    ) as resp:
         resp.raise_for_status()
         for line in resp.iter_lines():
             if not line:
