@@ -523,9 +523,8 @@ TOOL_SCHEMAS: list[dict] = [
         "annotations": {"read_only_hint": True},
         "function": {
             "name": "search_knowledge",
-            "description": "Search the user's personal files and remembered facts, and "
-            "return matching passages. Use this to answer questions about the user's "
-            "documents or anything the assistant has saved about them.",
+            "description": "Search the user's personal files and remembered facts. "
+            "Use for questions about the user's documents or saved data.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -540,9 +539,8 @@ TOOL_SCHEMAS: list[dict] = [
         "annotations": {"read_only_hint": True},
         "function": {
             "name": "deep_search",
-            "description": "Exhaustively search ALL of the user's files and memory "
-            "(slower, reads everything). Use ONLY when search_knowledge came up empty or "
-            "the user explicitly asks to look deeper — not as a first resort.",
+            "description": "Exhaustively search ALL files and memory (slow). Use ONLY "
+            "after search_knowledge comes up empty or when asked to look deeper — not first.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -572,11 +570,9 @@ TOOL_SCHEMAS: list[dict] = [
         "annotations": {"read_only_hint": True},
         "function": {
             "name": "find_event",
-            "description": "Find calendar events by title or keyword across ALL dates, "
-            "with full details (time, location, participants, notes). Use when the user "
-            "names an event without giving its date (e.g. 'my dentist appointment', 'the "
-            "networking event') — to know when it is, where it is, or who is invited. "
-            "Use list_events instead when the user already gives a specific date.",
+            "description": "Find calendar events by title/keyword across all dates, with "
+            "full details. Use when the user names an event without a date (e.g. 'my "
+            "dentist appointment'); use list_events when a date is given.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -641,9 +637,8 @@ TOOL_SCHEMAS: list[dict] = [
         "annotations": {"read_only_hint": False},  # destructive -> needs approval
         "function": {
             "name": "delete_reminder",
-            "description": "Delete one of the user's reminders by its id. First call "
-            "list_reminders to get the id (shown as '#<id>'). This permanently removes "
-            "the reminder, so use it only when the user asks to delete or cancel one.",
+            "description": "Delete a reminder by id (get it from list_reminders, shown "
+            "as '#<id>'). Permanent — use only when the user asks to delete or cancel one.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -698,10 +693,9 @@ TOOL_SCHEMAS: list[dict] = [
         "annotations": {"read_only_hint": True},
         "function": {
             "name": "calculate",
-            "description": "Evaluate an arithmetic expression exactly (+ - * / % ** "
-            "parentheses, and functions like sqrt, round, abs, min, max, floor, ceil). "
-            "Use this for ANY calculation — a percentage, a total, a difference, a "
-            "duration in minutes — instead of working the math out yourself.",
+            "description": "Evaluate an arithmetic expression exactly (+ - * / % **, "
+            "parentheses, sqrt/round/abs/min/max/floor/ceil). Use for ANY calculation "
+            "instead of doing the math yourself.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -756,11 +750,10 @@ TOOL_SCHEMAS: list[dict] = [
         "annotations": {"read_only_hint": True},
         "function": {
             "name": "web_search",
-            "description": "Search the PUBLIC web and return ranked results (title, URL, "
-            "snippet). Use this when the answer is about the outside world — current "
-            "events, news, prices, public facts, documentation, how things work — and is "
-            "NOT about the user's own files, calendar, email or saved data (use "
-            "search_knowledge for those). Cite the URL of any result you rely on.",
+            "description": "Search the public web for ranked results (title, URL, "
+            "snippet). Use for outside-world facts — news, prices, public info, how "
+            "things work — NOT the user's own files/calendar/email (use search_knowledge "
+            "for those). Cite the URL you rely on.",
             "parameters": {
                 "type": "object",
                 "properties": {"query": _s("What to search the public web for.")},
@@ -773,10 +766,9 @@ TOOL_SCHEMAS: list[dict] = [
         "annotations": {"read_only_hint": True},
         "function": {
             "name": "web_fetch",
-            "description": "Fetch and read the main text of a public web page by its URL "
-            "(e.g. a promising web_search result) when the snippet is not enough to "
-            "answer. Pass `query` with what you are looking for so only the most relevant "
-            "part of the page is returned. Returns the page's readable text. Cite the URL.",
+            "description": "Read a public web page's main text by URL (e.g. a web_search "
+            "result) when the snippet isn't enough. Pass `query` (what you want) so only "
+            "the relevant passages return. Cite the URL.",
             "parameters": {
                 "type": "object",
                 "properties": {
