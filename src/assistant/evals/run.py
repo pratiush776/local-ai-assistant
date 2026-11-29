@@ -328,6 +328,11 @@ def main() -> None:
 
         injection_eval.run()
         return
+    if "--web" in sys.argv:
+        from . import web_eval
+
+        web_eval.run()
+        return
     if "--suggest" in sys.argv:
         from . import suggest_eval
 
