@@ -23,6 +23,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Literal
 
+import anthropic
 import httpx
 
 from .context import (
@@ -45,6 +46,19 @@ from .router import decide, direct_ops
 PRIMARY_LOCAL_MODEL = DEFAULT_LOCAL_MODEL
 ESCALATE_MODEL = "claude-haiku-5-5"
 SYSTEM_PROMPT = "You are a helpful assistant whose main job is to help users ethically."
+
+# Shown when a model call — routing, the agent loop, or escalation — times out or the
+# network drops instead of answering. The agent loop already turns every OTHER failure
+# (a bad tool, running too long, getting stuck) into a graceful ending; a model-call
+# timeout is the one that used to propagate uncaught and crash the turn. These give it the
+# same clean ending. MODEL_BUSY_TAIL is the message as a trailing note, emitted as a `delta`
+# so it renders on every surface (CLI prints, GUI appends) and marks a partial answer as cut
+# off; the agent loop imports both. We report rather than auto-retry: the trigger is the one
+# local model being busy, and an immediate retry just re-queues behind the same backlog.
+MODEL_BUSY_MESSAGE = (
+    "The model didn't respond — the machine may be busy. Please try again in a moment."
+)
+MODEL_BUSY_TAIL = f"\n\n⚠️ {MODEL_BUSY_MESSAGE}"
 
 # Fact turns pre-seed the knowledge router's result, then let the agent generate (Step 4).
 # This system prompt holds the grounding contract inside the agent's looser room: answer
@@ -378,7 +392,17 @@ def respond(
             yield compaction_event
             timings["compaction_ms"] = compaction_event.data["compaction_ms"]
         route_started = time.perf_counter()
-        decision = decide(user_msg, messages_to_text(history))
+        try:
+            decision = decide(user_msg, messages_to_text(history))
+        except httpx.HTTPError:
+            # The one local model is too busy to even classify the turn. It's too busy to
+            # run a whole agent turn either, so end cleanly here rather than fail deeper in.
+            timings["route_ms"] = round((time.perf_counter() - route_started) * 1000)
+            yield Event("delta", text=MODEL_BUSY_TAIL)
+            yield from _finish(
+                MODEL_BUSY_MESSAGE, t0, timings, {"label": "error", "model": None}
+            )
+            return
         label = decision.label or ""
         route, conf = decision.route, decision.confidence
         timings["route_ms"] = round((time.perf_counter() - route_started) * 1000)
@@ -481,16 +505,29 @@ def respond(
         yield Event("status", "Asking Claude…")
         answer, gen_stats = "", {}
         ts = time.perf_counter()
-        for kind, payload in _stream_claude(
-            history + [{"role": "user", "content": user_msg}],
-            SYSTEM_PROMPT,
-            ESCALATE_MODEL,
-        ):
-            if kind == "delta":
-                answer += payload
-                yield Event("delta", text=payload)
-            elif kind == "stats":
-                gen_stats = payload
+        try:
+            for kind, payload in _stream_claude(
+                history + [{"role": "user", "content": user_msg}],
+                SYSTEM_PROMPT,
+                ESCALATE_MODEL,
+            ):
+                if kind == "delta":
+                    answer += payload
+                    yield Event("delta", text=payload)
+                elif kind == "stats":
+                    gen_stats = payload
+        except (httpx.HTTPError, anthropic.APIError):
+            # Claude timed out or the network dropped — possibly mid-answer. Append the note
+            # as a delta (so a partial answer is visibly marked cut off) and end cleanly.
+            timings["generate_ms"] = round((time.perf_counter() - ts) * 1000)
+            yield Event("delta", text=MODEL_BUSY_TAIL)
+            yield from _finish(
+                answer + MODEL_BUSY_TAIL,
+                t0,
+                timings,
+                {"label": "escalate", "model": ESCALATE_MODEL},
+            )
+            return
         timings["generate_ms"] = round((time.perf_counter() - ts) * 1000)
         yield from _finish(
             answer,

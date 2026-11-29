@@ -415,12 +415,26 @@ def _frame(ctx: dict, clean, turn_cites, *, ask=False, pending=None):
 
 
 def _stream_frames(stream, ctx, clean, turn_cites):
-    """Yield a frame per event. Returns the approval_request Event if paused, else None."""
-    for ev in stream:
-        ctx["events"].append(ev)
-        if ev.kind == "approval_request":
-            return ev
-        _apply_event(ev, ctx)
+    """Yield a frame per event. Returns the approval_request Event if paused, else None.
+
+    Wrapped in a last-resort backstop. The known failure — a model call timing out or the
+    network dropping — is already turned into a graceful `done` at its source (respond/loop),
+    so this only fires for a genuinely unexpected error. It logs the traceback to the server
+    (where the user can't see it otherwise) and shows a clean apology, rather than letting
+    the exception reach Gradio as a raw crash with the bubble stuck on 'thinking…'."""
+    try:
+        for ev in stream:
+            ctx["events"].append(ev)
+            if ev.kind == "approval_request":
+                return ev
+            _apply_event(ev, ctx)
+            yield _frame(ctx, clean, turn_cites)
+    except Exception:
+        logging.getLogger(__name__).exception("turn failed")
+        ctx["final"] = (ctx.get("answer") or "") + (
+            "\n\n⚠️ Something went wrong on my end. Please try again."
+        )
+        ctx["display"][-1]["content"] = ctx["final"]
         yield _frame(ctx, clean, turn_cites)
     return None
 

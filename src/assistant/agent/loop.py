@@ -15,7 +15,12 @@ from assistant.agent import security, tools
 from assistant.mcp import client as mcp_client
 from assistant.models.local import gen_options
 from assistant.models.ollama import OLLAMA_URL
-from assistant.respond import PRIMARY_LOCAL_MODEL, Event
+from assistant.respond import (
+    MODEL_BUSY_MESSAGE,
+    MODEL_BUSY_TAIL,
+    PRIMARY_LOCAL_MODEL,
+    Event,
+)
 
 MAX_STEPS = 8  # hard ceiling on model calls (cost/time)
 MAX_SECONDS = 120  # wall-clock budget
@@ -240,7 +245,26 @@ def _loop(
         t_chat = time.perf_counter()
         # `_chat` streams: it yields delta Events (forwarded to the caller so the answer
         # appears live) and returns the assembled message. One uniform contract.
-        msg = yield from _chat(messages, tool_schemas, think)
+        try:
+            msg = yield from _chat(messages, tool_schemas, think)
+        except httpx.HTTPError as exc:
+            # The model call timed out or the network dropped (possibly mid-stream). Like the
+            # wall-clock / repeat / step-limit stops below, end the run with a graceful `done`
+            # instead of letting the exception propagate and crash the turn. The note also
+            # rides out as a delta so it shows live and marks any partial answer as cut off.
+            model_ms += round((time.perf_counter() - t_chat) * 1000)
+            yield from _emit_citations(collected)
+            yield Event("delta", text=MODEL_BUSY_TAIL)
+            yield Event(
+                "done",
+                text=MODEL_BUSY_MESSAGE,
+                data={
+                    **_timing(step + 1),
+                    "stopped": "model_error",
+                    "error": type(exc).__name__,
+                },
+            )
+            return
         model_ms += round((time.perf_counter() - t_chat) * 1000)
         usage = msg.pop("usage", None)  # strip before it re-enters the conversation
         if usage:
