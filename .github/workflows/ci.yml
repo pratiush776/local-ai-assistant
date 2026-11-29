@@ -24,3 +24,12 @@ jobs:
 
       #tests
       - run: uv run --locked pytest
+
+      #dependency vulnerability audit of the locked set. Informational for now
+      #(continue-on-error): the known Pillow/Gradio advisories need a deliberate
+      #resolution before this can gate the build.
+      - name: audit locked dependencies
+        continue-on-error: true
+        run: |
+          uv export --locked --no-emit-project --format requirements-txt -o /tmp/reqs.txt
+          uvx pip-audit -r /tmp/reqs.txt

@@ -7,11 +7,13 @@ I’m learning applied AI engineering by building a personal assistant. The curr
 Start Ollama and pull the models you’re missing. Run the setup from the repo root with `uv` installed.
 
 ```sh
-ollama pull qwen3.5:9b
+ollama pull maternion/spark-x2.6:4b
 ollama pull nomic-embed-text
 uv sync --locked
 uv run assistant-gui
 ```
+
+The runtime defaults to Spark (primary + distiller); qwen3.5:9b still works if you'd rather pull that and point the model selectors at it.
 
 Upload a PDF, Markdown, or text file to index it, then ask a specific question about it. The CLI is available with `uv run assistant`. To send a turn to Claude, use `/claude <message>` in the GUI or `/escalate` before your next CLI message. Local use works without an Anthropic API key.
 
