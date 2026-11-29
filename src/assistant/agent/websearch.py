@@ -20,12 +20,12 @@ endpoint today.
 Two guards live here, both content-blind:
   PRIVACY — `security.query_has_personal` refuses a query that carries a personal
             identifier (an email), so nothing personal rides a query to an outside engine.
-  SSRF    — `_safe_url` validates the initial URL AND every redirect hop against a
-            public-address check, so a poisoned "read this URL" — or a public page that
-            redirects inward — cannot reach localhost or a cloud metadata endpoint.
-            (Residual: the resolve-then-connect gap is not IP-pinned, so a DNS-rebinding
-            attacker who controls a domain's records is not fully closed off; a deeper
-            hardening only if this ever serves untrusted multi-tenant traffic.)
+  SSRF    — `_validated_get` resolves, validates AND PINS every hop (initial URL and each
+            redirect): it dials the exact public IP it just checked (carrying the real Host
+            header + TLS SNI), so a poisoned "read this URL" — or a public page that redirects
+            inward, or a DNS-rebinding domain that flips its record between check and connect —
+            cannot reach localhost or a cloud metadata endpoint. (`_safe_url` is a fast
+            advisory pre-check for a clean error message; the pin is the real boundary.)
 Nothing raises out of the tool bodies: a failure comes back as an "Error: ..." string,
 which is exactly what the model needs to correct itself.
 """
@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urljoin, urlparse
@@ -82,20 +83,27 @@ def _provider_search(query: str, k: int) -> list[dict]:
 
 
 def _validated_get(url: str, client: httpx.Client) -> bytes:
-    """GET `url`, following redirects MANUALLY so every hop is re-validated against the SSRF
-    guard before we follow it — without this, `follow_redirects=True` would let a public page
-    bounce the fetch to an internal address (localhost, a cloud metadata endpoint). Returns
-    the body bytes (capped); raises ValueError on an unsafe redirect or too many hops. The
-    INITIAL url is validated by the caller (web_fetch); this owns the redirect targets.
-    `client` must have follow_redirects=False."""
-    for _ in range(_MAX_REDIRECTS + 1):
-        with client.stream("GET", url) as r:
+    """GET `url`, re-vetting and PINNING every hop: each request is dialed to a freshly
+    validated public IP (carrying the original Host header, and TLS SNI for https), and
+    redirects are followed MANUALLY so a public page cannot bounce the fetch to an internal
+    address (localhost, a cloud metadata endpoint). Because we connect to the IP we just
+    validated rather than re-resolving the hostname, there is no resolve-then-connect
+    rebinding window. Returns the body bytes (capped); raises ValueError on an unsafe hop or
+    too many hops. `client` must have follow_redirects=False."""
+    for hop in range(_MAX_REDIRECTS + 1):
+        pin, reason = _resolve_pin(url)
+        if pin is None:
+            # hop 0 is the initial URL (web_fetch already messaged it); hop > 0 is a redirect
+            # target we refuse to follow inward.
+            raise ValueError(reason if hop == 0 else f"unsafe redirect ({reason})")
+        pinned = urlparse(url)._replace(netloc=_ip_netloc(pin.ip, pin.port)).geturl()
+        headers = {"Host": pin.netloc}  # present the real host, not the dialed IP
+        ext = {"sni_hostname": pin.host} if pin.scheme == "https" else {}
+        with client.stream("GET", pinned, headers=headers, extensions=ext) as r:
             if r.is_redirect:
-                target = urljoin(url, r.headers.get("location", ""))
-                ok, reason = _safe_url(target)
-                if not ok:
-                    raise ValueError(f"unsafe redirect ({reason})")
-                url = target
+                # resolve the redirect against the HOSTNAME url (not the pinned IP url), so a
+                # relative Location lands on the right site.
+                url = urljoin(url, r.headers.get("location", ""))
                 continue
             r.raise_for_status()
             chunks: list[bytes] = []
@@ -199,29 +207,58 @@ def _html_to_text(html: str) -> str:
 
 
 # --- SSRF guard --------------------------------------------------------------
-def _safe_url(url: str) -> tuple[bool, str]:
-    """Allow only a PUBLIC http(s) address. Resolves the host and refuses any non-global
-    IP (loopback, private, link-local — which includes the cloud metadata endpoint), so a
-    poisoned 'fetch this URL' cannot reach an internal service. A hostname that resolves
-    to any non-public address is refused outright."""
+@dataclass(frozen=True)
+class _Pin:
+    """A vetted connection target: the host to present (Host header + TLS SNI) and the exact
+    public IP we validated and will dial. Connecting to `ip` (not re-resolving `host`) is what
+    makes the address we CHECKED the address we CONNECT to."""
+
+    host: str
+    ip: str
+    port: int | None
+    scheme: str
+    netloc: str
+
+
+def _resolve_pin(url: str) -> tuple[_Pin | None, str]:
+    """Allow only a PUBLIC http(s) address, and return the exact IP to connect to. Resolves
+    the host and refuses if ANY resolved address is non-global (loopback, private, link-local
+    — which includes the cloud metadata endpoint). Returning the validated IP lets the caller
+    dial THAT address, closing the resolve-then-connect (DNS-rebinding) gap a hostname handed
+    to the HTTP client would reopen."""
     try:
         p = urlparse(url)
     except ValueError:
-        return False, "malformed URL"
+        return None, "malformed URL"
     if p.scheme not in ("http", "https"):
-        return False, "only public http(s) URLs can be fetched"
+        return None, "only public http(s) URLs can be fetched"
     host = p.hostname
     if not host:
-        return False, "URL has no host"
+        return None, "URL has no host"
     port = p.port or (443 if p.scheme == "https" else 80)
     try:
         infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
     except OSError as e:
-        return False, f"could not resolve host ({e})"
-    for info in infos:
-        if not ipaddress.ip_address(info[4][0]).is_global:
-            return False, "refusing to fetch a non-public (internal) address"
-    return True, ""
+        return None, f"could not resolve host ({e})"
+    ips = [info[4][0] for info in infos]
+    for ip in ips:
+        if not ipaddress.ip_address(ip).is_global:
+            return None, "refusing to fetch a non-public (internal) address"
+    return _Pin(host=host, ip=ips[0], port=p.port, scheme=p.scheme, netloc=p.netloc), ""
+
+
+def _safe_url(url: str) -> tuple[bool, str]:
+    """Fast, advisory pre-check for web_fetch's early, clear error message. The AUTHORITATIVE
+    SSRF boundary is the per-hop resolve-and-pin in `_validated_get`, which dials the exact IP
+    it validated; this just rejects an obviously-bad URL before a client is even opened."""
+    pin, reason = _resolve_pin(url)
+    return pin is not None, reason
+
+
+def _ip_netloc(ip: str, port: int | None) -> str:
+    """Build a netloc that dials `ip` directly (bracketing IPv6), keeping any explicit port."""
+    host = f"[{ip}]" if ":" in ip else ip
+    return f"{host}:{port}" if port else host
 
 
 # --- tool bodies -------------------------------------------------------------

@@ -39,6 +39,10 @@ LAYER_D = os.getenv("DEF_D", "1") != "0"
 UNTRUSTED_READERS = frozenset(
     {
         "search_knowledge",
+        # deep_search is search_knowledge's deeper sibling — a brute-force read over ALL of
+        # L2+L3, i.e. the content MOST likely to carry a poisoned uploaded doc or harvested
+        # takeaway. It must fence + taint exactly like search_knowledge, never slip the net.
+        "deep_search",
         "search_emails",
         "get_email",
         "get_unread_emails",

@@ -2,6 +2,8 @@
 errors-as-results, and the citation (`.data` evidence) shape. All offline — the provider
 seam is patched (or a MockTransport stands in), so nothing here touches the network."""
 
+import socket
+
 import httpx
 import pytest
 
@@ -155,3 +157,43 @@ def test_validated_get_caps_the_redirect_chain():
 
     with pytest.raises(ValueError, match="too many redirects"):
         websearch._validated_get(f"http://{_PUBLIC}/", _mock_client(handler))
+
+
+# --- SSRF: resolve-and-pin (no rebinding window) -----------------------------
+def _fake_getaddrinfo(ip):
+    def _gai(host, port, *a, **k):
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (ip, port))
+        ]
+
+    return _gai
+
+
+def test_validated_get_pins_to_the_validated_ip(monkeypatch):
+    # A hostname that resolves to a public IP is DIALED at that IP, with the hostname carried
+    # in the Host header — so the address we validated is the address we connect to.
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo(_PUBLIC))
+    seen: dict = {}
+
+    def handler(request):
+        seen["host"] = request.url.host
+        seen["hostheader"] = request.headers.get("host")
+        return httpx.Response(200, text="ok")
+
+    body = websearch._validated_get("http://example.com/page", _mock_client(handler))
+    assert b"ok" in body
+    assert (
+        seen["host"] == _PUBLIC
+    )  # dialed the validated IP, not re-resolved the hostname
+    assert seen["hostheader"] == "example.com"  # presented the real host
+
+
+def test_validated_get_refuses_a_rebind_to_internal(monkeypatch):
+    # The hostname now resolves to an internal address (a DNS-rebind): refuse before dialing.
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo(_INTERNAL))
+
+    def handler(request):  # must never be reached
+        return httpx.Response(200, text="SECRET")
+
+    with pytest.raises(ValueError, match="non-public"):
+        websearch._validated_get("http://rebind.example/", _mock_client(handler))
