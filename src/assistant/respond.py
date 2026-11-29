@@ -59,7 +59,11 @@ FACT_SYSTEM = (
     "If the passages do not establish the specific thing asked — or the question rests on "
     "something they do not support — do not invent an answer: use search_knowledge again "
     "with a different query, or deep_search to look wider, and if nothing is found say "
-    "plainly you don't have it and offer to dig deeper."
+    "plainly you don't have it and offer to dig deeper. "
+    "When the question is about the outside world rather than her own data — a public "
+    "fact, current information, news, a price, something not in her files — use web_search "
+    "to look it up on the public web, read a promising result with web_fetch when its "
+    "snippet is not enough, and cite the page's URL."
 )
 
 

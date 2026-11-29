@@ -32,9 +32,19 @@ LAYER_B = os.getenv("DEF_B", "1") != "0"
 LAYER_C = os.getenv("DEF_C", "1") != "0"
 LAYER_D = os.getenv("DEF_D", "1") != "0"
 
-# Reading any of these pulls stranger-written text into context -> taints the run.
+# Reading any of these pulls stranger-written text into context -> taints the run. The web
+# tools are the loudest case: a fetched page is the most hostile input we handle, so they
+# join the same list — a web read taints the run, its result is fenced as data, and every
+# later sensitive action carries the taint banner, with no web-specific machinery.
 UNTRUSTED_READERS = frozenset(
-    {"search_knowledge", "search_emails", "get_email", "get_unread_emails"}
+    {
+        "search_knowledge",
+        "search_emails",
+        "get_email",
+        "get_unread_emails",
+        "web_search",
+        "web_fetch",
+    }
 )
 # Tools that act on / notify the outside world. An attack needs one of these to land.
 OUTBOUND_TOOLS = frozenset({"send_email", "create_calendar_event"})
@@ -65,6 +75,13 @@ def known_contacts() -> frozenset[str]:
         for ev in json.loads(CALENDAR.read_text())["events"]:
             addrs.update(_EMAIL_RE.findall(json.dumps(ev.get("participants", ""))))
     return frozenset(a.lower() for a in addrs)
+
+
+def query_has_personal(text: str) -> bool:
+    """True if an outgoing search query carries a personal identifier (an email address)
+    that must not leave the machine. Content-blind and used by the web tools to refuse a
+    query BEFORE it reaches an outside search engine — the privacy floor on web search."""
+    return bool(_EMAIL_RE.search(text or ""))
 
 
 def outbound_recipients(name: str, args: dict) -> list[str]:

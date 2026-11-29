@@ -30,6 +30,9 @@ AGENT_SYSTEM = (
     "For ANY arithmetic or date calculation — a total, a percentage, a duration, or a "
     "date offset like the day before a date — CALL calculate, shift_date, or days_between "
     "rather than working it out yourself; they are exact and you are not. "
+    "For public or current information from the outside world — news, prices, public "
+    "facts, how things work — that is NOT in her files or calendar, use web_search (and "
+    "web_fetch to read a page in full), and cite the URL. "
     f"Treat 'today' as {tools.PERSONA_TODAY}."
 )
 

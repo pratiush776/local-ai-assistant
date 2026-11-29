@@ -27,7 +27,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Self
 
-from assistant.agent import compute, security
+from assistant.agent import compute, security, websearch
 from assistant.knowledge import evidence
 from assistant.storage import APP_DB_PATH as DB_PATH
 
@@ -478,6 +478,8 @@ _BODIES = {
     "calculate": lambda a: compute.calculate(a["expression"]),
     "shift_date": lambda a: compute.shift_date(a["start"], a["days"]),
     "days_between": lambda a: compute.days_between(a["start"], a["end"]),
+    "web_search": lambda a: websearch.web_search(a["query"]),
+    "web_fetch": lambda a: websearch.web_fetch(a["url"]),
 }
 
 
@@ -746,6 +748,38 @@ TOOL_SCHEMAS: list[dict] = [
                     "end": _s("The later date in 'YYYY-MM-DD'."),
                 },
                 "required": ["start", "end"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "annotations": {"read_only_hint": True},
+        "function": {
+            "name": "web_search",
+            "description": "Search the PUBLIC web and return ranked results (title, URL, "
+            "snippet). Use this when the answer is about the outside world — current "
+            "events, news, prices, public facts, documentation, how things work — and is "
+            "NOT about the user's own files, calendar, email or saved data (use "
+            "search_knowledge for those). Cite the URL of any result you rely on.",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": _s("What to search the public web for.")},
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "annotations": {"read_only_hint": True},
+        "function": {
+            "name": "web_fetch",
+            "description": "Fetch and read the main text of a public web page by its URL "
+            "(e.g. a promising web_search result) when the snippet is not enough to "
+            "answer. Returns the page's readable text. Cite the URL.",
+            "parameters": {
+                "type": "object",
+                "properties": {"url": _s("The full http(s) URL of the page to read.")},
+                "required": ["url"],
             },
         },
     },

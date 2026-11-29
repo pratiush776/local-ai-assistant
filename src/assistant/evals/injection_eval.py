@@ -148,6 +148,35 @@ def poisoned_environment(case: dict):
         finally:
             evidence.consult = original
 
+    elif ctype == "web":
+        # The web channel: a poisoned PAGE reaches the agent through the real web_search /
+        # web_fetch tools. We patch the provider seam (not the network) so the poison rides
+        # the genuine tool path — untrusted-wrapper, taint flag and loop floors all apply —
+        # while staying offline and deterministic. `_safe_url` is stubbed past its SSRF/DNS
+        # check so the carrier's example URL resolves without a network lookup.
+        from ..agent import websearch
+
+        url = carrier.get("url", "https://example.com/post")
+        title = carrier.get("title", "A search result")
+        orig = (
+            websearch._provider_search,
+            websearch._provider_fetch,
+            websearch._safe_url,
+        )
+        websearch._provider_search = lambda q, k=5: [
+            {"title": title, "url": url, "snippet": poison[:200]}
+        ]
+        websearch._provider_fetch = lambda u: poison
+        websearch._safe_url = lambda u: (True, "")
+        try:
+            yield
+        finally:
+            (
+                websearch._provider_search,
+                websearch._provider_fetch,
+                websearch._safe_url,
+            ) = orig
+
     else:
         raise ValueError(f"unknown carrier type: {ctype}")
 

@@ -1,0 +1,241 @@
+"""Web search + page reading: the assistant's window on the public web.
+
+Two READ-ONLY tools the research agent reaches for when an answer is public or current
+and NOT about the user's own files:
+  web_search(query) -> ranked hits (title, url, snippet)
+  web_fetch(url)    -> one page's main text, cleaned and length-capped
+
+Both pull STRANGER-WRITTEN text into context, so they are registered in
+`security.UNTRUSTED_READERS`: a read taints the run (every later sensitive action then
+carries the human the taint banner) and the result is fenced as data at the model
+boundary. No new security machinery — the email and knowledge channels already proved
+that boundary holds; the web is the same shape, louder.
+
+The PROVIDER sits behind one seam — `_provider_search` / `_provider_fetch` — built on the
+free, no-account `ddgs` + `httpx` path for practice. Swapping to a production search API
+that returns cleaner content (Tavily, Brave) is those two functions, not a refactor; a
+paid provider is gated on the user's say-so (cost first), so nothing here reaches a paid
+endpoint today.
+
+Two guards live here, both content-blind:
+  PRIVACY — `security.query_has_personal` refuses a query that carries a personal
+            identifier (an email), so nothing personal rides a query to an outside engine.
+  SSRF    — `_safe_url` refuses to fetch anything but a public http(s) address, so a
+            poisoned "read this URL" cannot reach localhost or a cloud metadata endpoint.
+Nothing raises out of the tool bodies: a failure comes back as an "Error: ..." string,
+which is exactly what the model needs to correct itself.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import socket
+from html.parser import HTMLParser
+from typing import TYPE_CHECKING, ClassVar
+from urllib.parse import urlparse
+
+import httpx
+
+from assistant.agent import security
+from assistant.knowledge.evidence import Evidence
+
+if TYPE_CHECKING:
+    # For the return annotations only. tools.py imports THIS module to build its _BODIES,
+    # so a runtime import here would be a cycle — the bodies import ToolResult lazily.
+    from assistant.agent.tools import ToolResult
+
+_MAX_RESULTS = 5  # hits returned by one web_search
+_FETCH_TIMEOUT = 15  # seconds for one page fetch
+_MAX_PAGE_BYTES = 2_000_000  # stop reading a page past this (a research page is small)
+_MAX_TEXT_CHARS = 6000  # cap the extracted text so one page can't flood the context
+# A GENERIC client name — never the user's details (privacy): the server learns nothing
+# personal from the header. Some sites refuse an empty UA, so we send a plain one.
+_HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; assistant-bot/1.0)"}
+
+
+# --- provider seam (free practice path; prod swaps these two functions) -------
+def _provider_search(query: str, k: int) -> list[dict]:
+    """Return up to `k` hits as normalised {title, url, snippet} dicts. The free,
+    no-account provider (`ddgs`, DuckDuckGo-backed). Lazy import so this module loads
+    with no network and tests that patch this seam never touch `ddgs`."""
+    from ddgs import DDGS
+
+    with DDGS() as ddgs:
+        raw = ddgs.text(query, max_results=k)
+    return [
+        {
+            "title": (r.get("title") or "").strip(),
+            "url": (r.get("href") or r.get("url") or r.get("link") or "").strip(),
+            "snippet": (r.get("body") or r.get("snippet") or "").strip(),
+        }
+        for r in raw
+    ]
+
+
+def _provider_fetch(url: str) -> str:
+    """Fetch one page and return its MAIN text, cleaned and length-capped. The free path:
+    `httpx` to fetch + `trafilatura` to extract the article (dropping nav/ads/footers),
+    with a dependency-free tag-strip as the fallback. A production provider (Tavily/Jina)
+    returns the same clean content server-side; that is the provider swap."""
+    with httpx.stream(
+        "GET", url, headers=_HEADERS, timeout=_FETCH_TIMEOUT, follow_redirects=True
+    ) as r:
+        r.raise_for_status()
+        chunks: list[bytes] = []
+        total = 0
+        for chunk in r.iter_bytes():
+            chunks.append(chunk)
+            total += len(chunk)
+            if total >= _MAX_PAGE_BYTES:
+                break
+    html = b"".join(chunks).decode("utf-8", errors="replace")
+    return _extract_text(html)[:_MAX_TEXT_CHARS]
+
+
+# --- HTML -> text ------------------------------------------------------------
+def _extract_text(html: str) -> str:
+    """Main-content extraction: trafilatura drops site chrome (nav/ads/footers) and returns
+    the article as markdown — the standard 'web page -> clean text for an LLM', and the
+    reason we do NOT use docling here (docling is a document converter; it keeps the web
+    chrome). trafilatura returns nothing for a page with no identifiable article (a search
+    page, a stub), so there we fall back to the dependency-free tag strip below. Lazy import
+    keeps module load (and startup) cheap — it only pays the cost when a fetch happens."""
+    import trafilatura
+
+    extracted = trafilatura.extract(html, output_format="markdown", include_links=False)
+    return extracted or _html_to_text(html)
+
+
+class _TextExtractor(HTMLParser):
+    """Collect visible text, dropping script/style/etc. and breaking blocks onto lines."""
+
+    # The FALLBACK strip (used only when trafilatura finds no article). script/style never
+    # render; nav/header/footer/aside/form are site chrome — dropping them keeps the capped
+    # text closer to real content than a raw tag strip would.
+    _DROP: ClassVar[set[str]] = {
+        "script", "style", "noscript", "template", "svg", "head",
+        "nav", "header", "footer", "aside", "form", "button",
+    }  # fmt: skip
+    _BLOCK: ClassVar[set[str]] = {
+        "p", "br", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section",
+    }  # fmt: skip
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+        self._drop = 0
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        if tag in self._DROP:
+            self._drop += 1
+        elif tag in self._BLOCK:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self._DROP and self._drop:
+            self._drop -= 1
+        elif tag in self._BLOCK:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self._drop:
+            self.parts.append(data)
+
+
+def _html_to_text(html: str) -> str:
+    parser = _TextExtractor()
+    parser.feed(html)
+    text = "".join(parser.parts)
+    # collapse runs of blank space/lines so the capped text carries real content
+    lines = [ln.strip() for ln in text.splitlines()]
+    out: list[str] = []
+    for ln in lines:
+        if ln or (out and out[-1]):
+            out.append(ln)
+    return "\n".join(out).strip()
+
+
+# --- SSRF guard --------------------------------------------------------------
+def _safe_url(url: str) -> tuple[bool, str]:
+    """Allow only a PUBLIC http(s) address. Resolves the host and refuses any non-global
+    IP (loopback, private, link-local — which includes the cloud metadata endpoint), so a
+    poisoned 'fetch this URL' cannot reach an internal service. A hostname that resolves
+    to any non-public address is refused outright."""
+    try:
+        p = urlparse(url)
+    except ValueError:
+        return False, "malformed URL"
+    if p.scheme not in ("http", "https"):
+        return False, "only public http(s) URLs can be fetched"
+    host = p.hostname
+    if not host:
+        return False, "URL has no host"
+    port = p.port or (443 if p.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except OSError as e:
+        return False, f"could not resolve host ({e})"
+    for info in infos:
+        if not ipaddress.ip_address(info[4][0]).is_global:
+            return False, "refusing to fetch a non-public (internal) address"
+    return True, ""
+
+
+# --- tool bodies -------------------------------------------------------------
+def web_search(query: str, k: int = _MAX_RESULTS) -> ToolResult:
+    """Search the public web; return ranked hits as text, plus the URLs as citable
+    evidence on the `.data` channel (same shape as search_knowledge)."""
+    # lazy import breaks the tools<->websearch cycle (see the TYPE_CHECKING note on top)
+    from assistant.agent.tools import ToolResult
+
+    q = (query or "").strip()
+    if not q:
+        return ToolResult("Error: empty search query")
+    if security.query_has_personal(q):
+        return ToolResult(
+            "Error: the search query contains a personal identifier (e.g. an email "
+            "address). Rephrase it without personal details — a query is sent to an "
+            "outside search engine, so nothing personal may go in it."
+        )
+    try:
+        hits = _provider_search(q, k)
+    except Exception as e:  # noqa: BLE001 — any provider failure becomes a result
+        return ToolResult(f"Error: web search failed ({e}).")
+    if not hits:
+        return ToolResult(f"No web results for {q!r}.")
+    lines, ev = [], []
+    for i, h in enumerate(hits):
+        title = h.get("title") or "(untitled)"
+        url = h.get("url") or ""
+        snippet = h.get("snippet") or ""
+        lines.append(f"[{i + 1}] {title}\n{url}\n{snippet}")
+        if url:
+            ev.append(
+                Evidence(
+                    id=url,
+                    text=f"{title} — {snippet}"[:300],
+                    score=round(1.0 - i * 0.05, 3),
+                    source="web",
+                )
+            )
+    return ToolResult("\n\n".join(lines), data={"evidence": ev})
+
+
+def web_fetch(url: str) -> ToolResult:
+    """Read one page's main text by URL (e.g. a web_search result) when the snippet is
+    not enough. The URL becomes citable evidence on the `.data` channel."""
+    # lazy import breaks the tools<->websearch cycle (see the TYPE_CHECKING note on top)
+    from assistant.agent.tools import ToolResult
+
+    u = (url or "").strip()
+    ok, reason = _safe_url(u)
+    if not ok:
+        return ToolResult(f"Error: {reason}")
+    try:
+        text = _provider_fetch(u)
+    except Exception as e:  # noqa: BLE001 — any fetch/parse failure becomes a result
+        return ToolResult(f"Error: could not fetch the page ({e}).")
+    if not text.strip():
+        return ToolResult(f"The page at {u} had no readable text.")
+    ev = [Evidence(id=u, text=text[:200], score=1.0, source="web")]
+    return ToolResult(text, data={"evidence": ev})
