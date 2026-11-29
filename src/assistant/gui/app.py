@@ -676,8 +676,6 @@ def apply_settings(
     top_k,
     rrf_k,
     thr,
-    winner,
-    live,
     sysp,
     groundp,
     effort,
@@ -688,8 +686,6 @@ def apply_settings(
     # Thinking-effort override: Auto hands it back to the difficulty classifier.
     _DELIB.FORCED = None if effort == "Auto" else effort.lower()
     _DEC.MODEL = router.strip()
-    _DEC.WINNER_THRESHOLD = float(winner)
-    _DEC.LIVE_CUTOFF = float(live)
     rag.EMBED_MODEL = embed.strip()
     rag.TOP_K = int(top_k)
     rag.RRF_K = int(rrf_k)
@@ -918,17 +914,6 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
                             minimum=0,
                             maximum=1,
                         )
-                    with gr.Accordion("Routing", open=True):
-                        s_winner = gr.Slider(
-                            0,
-                            1,
-                            value=_DEC.WINNER_THRESHOLD,
-                            step=0.01,
-                            label="Winner threshold",
-                        )
-                        s_live = gr.Slider(
-                            0, 1, value=_DEC.LIVE_CUTOFF, step=0.01, label="Live cutoff"
-                        )
                     with gr.Accordion("Prompts", open=False):
                         s_sys = gr.Textbox(
                             _RESP.SYSTEM_PROMPT, label="System prompt", lines=3
@@ -1104,8 +1089,6 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
             s_topk,
             s_rrfk,
             s_thr,
-            s_winner,
-            s_live,
             s_sys,
             s_ground,
             s_effort,

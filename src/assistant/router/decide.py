@@ -1,13 +1,16 @@
 """The router: decide how to handle a request.
 
 One local model (Spark-X2.6-4B) reads the label distribution from a single-token
-logprobs call, then route_from() turns that distribution into a decision:
-  - one clear winner        -> handle it locally
-  - no clear winner         -> surface the candidates to the user, who picks
-                               clarify (answer it) or escalate (send to Claude)
+logprobs call, then choose_label() picks the highest-scoring label and the turn is
+handled locally. There is no "ask" (clarify) route: the ask-route investigation showed
+label-uncertainty fires on CLEAR requests ("what reminders do I have" — is that fact,
+action or chat?) and misses genuinely vague ones ("book it" routes to action at 0.97),
+so clarifying on it was friction, not help. A categorically ambiguous request is still
+clear to the agent loop, which answers it or asks for clarification itself on real need.
 
-Escalation is user-authorized by default; `auto_escalate` is the hook for
-headless use later (phone, scheduled jobs), to be gated by a cost budget.
+Escalation to Claude stays user-authorized (force_escalate in respond); there is no
+automatic ambiguity-escalation (a headless cost-gated path can be added when headless
+use is actually built, on a real signal rather than this label-uncertainty one).
 """
 
 import math
@@ -23,11 +26,10 @@ from ..models.ollama import LOCAL_CONTEXT_WINDOW
 OLLAMA_URL = "http://localhost:11434/api/chat"
 MODEL = DEFAULT_LOCAL_MODEL  # routes 6/6, supports single-token logprobs
 
-WINNER_THRESHOLD = 0.65  # a label this high (and clearly ahead) = one clear winner
-LIVE_CUTOFF = 0.15  # a label this high is a real contender ("alive")
-
 Label = Literal["action", "fact", "reason", "chat"]
-Route = Literal["local", "ask", "escalate"]
+Route = Literal[
+    "local", "escalate"
+]  # decide() always picks local; escalate is force-only
 LABELS: set[Label] = {"action", "fact", "reason", "chat"}
 
 LABEL_RULES = """- action: needs a tool and your approval to change something in the world (send, book, set, buy, schedule, delete).
@@ -62,10 +64,9 @@ Answer: action"""
 
 
 class Decision(BaseModel):
-    route: Route
-    label: Label | None = None  # the winner when route == "local"
+    route: Route = "local"  # decide() always picks local; force_escalate sets escalate
+    label: Label | None = None  # the chosen label
     confidence: float = 0.0  # the top label's probability
-    candidates: list[str] = []  # the live labels when route != "local"
 
 
 def label_scores(request: str, context: str = "") -> dict[str, float]:
@@ -107,15 +108,14 @@ Answer:"""
     return probs
 
 
-def route_from(scores: dict[str, float]) -> tuple[Route, list[str]]:
-    """turn the label distribution into a routing decision."""
-    alive = []
-    for label, score in scores.items():
-        if score >= WINNER_THRESHOLD:
-            return "local", [label]
-        if score > LIVE_CUTOFF:
-            alive.append(label)
-    return "ask", sorted(alive, key=lambda l: scores[l], reverse=True)
+def choose_label(scores: dict[str, float]) -> Label:
+    """The router's pick: the highest-scoring label. No winner threshold, no "ask" — a
+    categorically ambiguous request (the model spreading mass across labels) is still clear
+    to the agent loop, which answers it or asks for clarification itself on real need. An
+    empty distribution (the model named no known label) defaults to chat."""
+    if not scores:
+        return "chat"
+    return cast(Label, max(scores, key=scores.get))
 
 
 def choose_strategy() -> str:
@@ -124,14 +124,10 @@ def choose_strategy() -> str:
     return "single"
 
 
-def decide(request: str, context: str = "", auto_escalate: bool = False) -> Decision:
+def decide(request: str, context: str = "") -> Decision:
     scores = label_scores(request, context)
-    route, candidates = route_from(scores)
-    confidence = max(scores.values(), default=0.0)
-    if route == "local":
-        return Decision(
-            route="local", label=cast(Label, candidates[0]), confidence=confidence
-        )
-    if auto_escalate:
-        return Decision(route="escalate", confidence=confidence, candidates=candidates)
-    return Decision(route="ask", confidence=confidence, candidates=candidates)
+    return Decision(
+        route="local",
+        label=choose_label(scores),
+        confidence=max(scores.values(), default=0.0),
+    )

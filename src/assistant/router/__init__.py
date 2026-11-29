@@ -1,3 +1,3 @@
-"""The decision layer: route a turn to chat / fact / action."""
+"""The decision layer: route a turn to chat / fact / action / reason."""
 
-from .decide import decide, route_from  # noqa: F401
+from .decide import choose_label, decide  # noqa: F401

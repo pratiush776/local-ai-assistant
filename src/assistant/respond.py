@@ -7,7 +7,6 @@ these events; the GUI renders them. Neither owns the logic; this module does.
 
 Routing per turn (decide() picks a label; direct_op is matched before the model):
   direct_op  : an explicit record read, answered deterministically (no model)
-  ask        : ambiguous -> emit one clarifying question (next turn resolves it)
   fact /
   action /
   chat /
@@ -18,7 +17,6 @@ Routing per turn (decide() picks a label; direct_op is matched before the model)
   escalate   : answer with Claude (user-authorized; force_escalate skips routing to here)
 """
 
-import json
 import sqlite3
 import time
 from collections.abc import Iterator
@@ -37,10 +35,9 @@ from .context import (
 from .context.summary import summarize_history
 from .knowledge import evidence
 from .models.claude import client as claude_client
-from .models.local import DEFAULT_LOCAL_MODEL, gen_options, think_for
+from .models.local import DEFAULT_LOCAL_MODEL, think_for
 from .router import decide, direct_ops
 
-OLLAMA_CHAT_URL = "http://localhost:11434/api/chat"
 # The primary local model (Spark-X2.6-4B) is named once in models/local; a flip is one line
 # there. Chosen after a real-use validation: equal chat, 3/3 vs qwen's 1/3 on the agent loop
 # at ~2x speed, router 6/6, red-team 0/9, injection clean on the realistic channels. Running
@@ -181,45 +178,10 @@ class Event:
     data: dict = field(default_factory=dict)
 
 
-# ---------- streaming helpers: yield ("delta", piece) then ("stats", {...}) ----------
-def _stream_ollama(
-    messages: list[dict], model: str, *, think: bool | str = False
-) -> Iterator[tuple[str, object]]:
-    payload = {
-        "model": model,
-        "messages": messages,
-        # think + options come from the one model-dialing seam (models/local): the chat
-        # stream follows a primary flip with no hardcoded temperature, and the thinking
-        # knob is a caller-supplied decision (think_for), not a change in here.
-        "think": think,
-        "stream": True,
-        "options": gen_options(model),
-    }
-    with httpx.stream("POST", OLLAMA_CHAT_URL, json=payload, timeout=120) as r:
-        r.raise_for_status()
-        for line in r.iter_lines():
-            if not line:
-                continue
-            chunk = json.loads(line)
-            yield "delta", chunk["message"]["content"]
-            if chunk["done"]:
-                out = chunk["eval_count"]
-                secs = chunk["eval_duration"] / 1e9
-                yield (
-                    "stats",
-                    {
-                        "input_tokens": chunk["prompt_eval_count"],
-                        "output_tokens": out,
-                        "tokens_per_sec": round(out / secs, 1) if secs else None,
-                        "ttft_s": round(
-                            (chunk["load_duration"] + chunk["prompt_eval_duration"])
-                            / 1e9,
-                            1,
-                        ),
-                    },
-                )
-
-
+# ---------- streaming helper: yield ("delta", piece) then ("stats", {...}) ----------
+# Only the escalate (Claude) path streams here now; every local turn streams through the
+# agent loop (agent/loop.py `_chat`). There is no local plain-generation path left — the
+# old `_stream_ollama`/`_stream` dispatch went away with the tool-less chat and ask routes.
 def _stream_claude(
     messages: list[dict], system: str, model: str
 ) -> Iterator[tuple[str, object]]:
@@ -237,19 +199,6 @@ def _stream_claude(
             "tokens_per_sec": None,
         },
     )
-
-
-def _stream(
-    messages, system, model, *, think: bool | str = False
-) -> Iterator[tuple[str, object]]:
-    """Dispatch to Claude or Ollama; Ollama takes the system prompt as a message.
-    `think` is the caller's free-gen deliberation level (ignored on the Claude path)."""
-    if model.startswith("claude"):
-        yield from _stream_claude(messages, system, model)
-    else:
-        yield from _stream_ollama(
-            [{"role": "system", "content": system}] + messages, model, think=think
-        )
 
 
 # ---------------------------- agent driver ----------------------------
@@ -411,7 +360,6 @@ def respond(
                 "route": "local",
                 "label": "direct_op",
                 "confidence": 1.0,
-                "candidates": [],
             },
         )
         yield Event("tool_call", text=op, data={"args": {}})
@@ -423,7 +371,7 @@ def respond(
     # ---- route ----
     yield Event("status", "Reading your message…")
     if force_escalate:
-        label, route, conf, candidates = "escalate", "escalate", 1.0, []
+        label, route, conf = "escalate", "escalate", 1.0
     else:
         history, compaction_event = _prepare_history(history)
         if compaction_event is not None:
@@ -432,50 +380,14 @@ def respond(
         route_started = time.perf_counter()
         decision = decide(user_msg, messages_to_text(history))
         label = decision.label or ""
-        route, conf, candidates = (
-            decision.route,
-            decision.confidence,
-            decision.candidates,
-        )
+        route, conf = decision.route, decision.confidence
         timings["route_ms"] = round((time.perf_counter() - route_started) * 1000)
     timings.setdefault("route_ms", 0)
     yield Event(
         "route",
         text=f"route={route} label={label or '—'} conf={conf:.2f}",
-        data={
-            "route": route,
-            "label": label,
-            "confidence": conf,
-            "candidates": candidates,
-        },
+        data={"route": route, "label": label, "confidence": conf},
     )
-
-    # ---- ambiguous: ask one clarifying question, resolve next turn ----
-    if route == "ask":
-        yield Event("status", "I need a bit more detail…")
-        sys = (
-            "You are the assistant's clarifier. The router could not confidently tell "
-            f"whether this request is {candidates or 'one thing or another'}. In 1-2 "
-            "friendly sentences, ask the user the single question that would resolve it. "
-            "Do not answer the request itself."
-        )
-        answer = ""
-        for kind, payload in _stream(
-            [{"role": "user", "content": user_msg}],
-            sys,
-            PRIMARY_LOCAL_MODEL,
-            think=think_for(PRIMARY_LOCAL_MODEL, task="clarify", request=user_msg),
-        ):
-            if kind == "delta":
-                answer += payload
-                yield Event("delta", text=payload)
-        yield from _finish(
-            answer,
-            t0,
-            timings,
-            {"label": "ask", "clarifying": True, "model": PRIMARY_LOCAL_MODEL},
-        )
-        return
 
     memory_context = ""
     # Chat reaches knowledge through the SAME front door as the fact path (Step 6 E), only
@@ -569,7 +481,7 @@ def respond(
         yield Event("status", "Asking Claude…")
         answer, gen_stats = "", {}
         ts = time.perf_counter()
-        for kind, payload in _stream(
+        for kind, payload in _stream_claude(
             history + [{"role": "user", "content": user_msg}],
             SYSTEM_PROMPT,
             ESCALATE_MODEL,
