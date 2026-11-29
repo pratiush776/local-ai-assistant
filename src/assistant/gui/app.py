@@ -475,14 +475,16 @@ def _ask_frame(ctx, pause, clean, turn_cites):
 
 
 def _finish(ctx, clean, turn_cites):
-    """Persist the trace and emit the final, buttons-hidden frame."""
-    capture(ctx["text"], ctx["events"])
-    # Persist the completed turn to the current conversation thread (Step 1): durable
-    # history + the source the background distiller will later harvest.
+    """Emit the final, buttons-hidden frame. Durable chat history is persisted FIRST and
+    independently of the diagnostic trace: a trace failure must never discard the
+    conversation (capture is now best-effort too — this ordering is the second guard)."""
+    # Persist the completed turn to the thread it ORIGINATED in (captured at turn start),
+    # atomically (both messages together): durable history + the distiller's later source.
     try:
-        conversations.append_current_turn(ctx["text"], ctx["final"])
+        conversations.append_turn_to(ctx["thread_id"], ctx["text"], ctx["final"])
     except Exception:
         logging.getLogger(__name__).exception("could not persist conversation turn")
+    capture(ctx["text"], ctx["events"])  # diagnostic trace; best-effort, never fatal
     display = ctx["display"]
     display[-1]["content"] = ctx["final"] + _meta(
         ctx["route_txt"], ctx["timings"], bool(ctx["cids"])
@@ -555,6 +557,9 @@ def chat_fn(payload, display, clean, last_cite, turn_cites, pending):
         "events": [],
         "last_cite": last_cite,
         "text": text,
+        # Bind this turn to the thread it STARTED in, so switching threads mid-stream can't
+        # misroute the saved turn into the newly-selected one (store.append_turn_to at _finish).
+        "thread_id": conversations.ensure_current_thread(),
     }
 
     pause = yield from _stream_frames(
@@ -1159,6 +1164,9 @@ def main() -> None:
     demo.launch(
         theme=gr.themes.Monochrome(),
         css=CSS + memory_panel.CSS + inbox_panel.CSS,
+        # Reject oversized uploads at the server, before they're read into memory
+        # (matches the ingest-side MAX_UPLOAD_BYTES cap).
+        max_file_size="25mb",
     )
 
 

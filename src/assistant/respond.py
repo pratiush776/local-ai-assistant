@@ -457,7 +457,14 @@ def respond(
             text="nothing kept" if con.lean else f"{len(con.evidence)} passage(s)",
             data={
                 "chunks": [
-                    {"id": e.id, "source": e.source, "preview": e.text[:80]}
+                    # these ARE the kept passages (consult already filtered), so mark them:
+                    # the recorder reads `kept` to record retrieved-vs-kept faithfully.
+                    {
+                        "id": e.id,
+                        "source": e.source,
+                        "preview": e.text[:80],
+                        "kept": True,
+                    }
                     for e in con.evidence
                 ],
                 "lean": con.lean,

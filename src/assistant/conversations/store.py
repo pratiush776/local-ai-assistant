@@ -188,24 +188,30 @@ def append_message(
     seed, and a later retirement re-summarises the whole, now-longer thread."""
     stamp = now or _now()
     with _connect(db_path) as db:
-        cur = db.execute(
-            "INSERT INTO conversation_messages (thread_id, role, content, created_at) "
-            "VALUES (?, ?, ?, ?)",
-            (thread_id, role, content, stamp),
-        )
-        # Reactivate on return, and clear the extraction mark so the now-longer thread
-        # is re-harvested after it next retires. Set a title from the first user
-        # message if still blank. (SQLite evaluates each SET against the row's prior
-        # values, so these CASEs all read the pre-update status.)
-        db.execute(
-            "UPDATE conversations SET last_message_at = ?, "
-            "status = CASE WHEN status = 'compacted' THEN 'active' ELSE status END, "
-            "extracted_at = CASE WHEN status = 'compacted' THEN NULL ELSE extracted_at END, "
-            "title = CASE WHEN title = '' AND ? = 'user' THEN ? ELSE title END "
-            "WHERE thread_id = ?",
-            (stamp, role, content[:_TITLE_CHARS].strip(), thread_id),
-        )
-        return int(cur.lastrowid)
+        return _write_message(db, thread_id, role, content, stamp)
+
+
+def _write_message(db, thread_id: str, role: str, content: str, stamp: str) -> int:
+    """Insert one message + bump the thread clock, on an ALREADY-OPEN connection — so a caller
+    can batch both halves of a turn into one transaction (see append_turn_to)."""
+    cur = db.execute(
+        "INSERT INTO conversation_messages (thread_id, role, content, created_at) "
+        "VALUES (?, ?, ?, ?)",
+        (thread_id, role, content, stamp),
+    )
+    # Reactivate on return, and clear the extraction mark so the now-longer thread
+    # is re-harvested after it next retires. Set a title from the first user
+    # message if still blank. (SQLite evaluates each SET against the row's prior
+    # values, so these CASEs all read the pre-update status.)
+    db.execute(
+        "UPDATE conversations SET last_message_at = ?, "
+        "status = CASE WHEN status = 'compacted' THEN 'active' ELSE status END, "
+        "extracted_at = CASE WHEN status = 'compacted' THEN NULL ELSE extracted_at END, "
+        "title = CASE WHEN title = '' AND ? = 'user' THEN ? ELSE title END "
+        "WHERE thread_id = ?",
+        (stamp, role, content[:_TITLE_CHARS].strip(), thread_id),
+    )
+    return int(cur.lastrowid)
 
 
 def messages_for(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[Message]:
@@ -244,18 +250,59 @@ def start_new(*, db_path: Path = APP_DB_PATH) -> str:
     return thread_id
 
 
-def append_current_turn(
-    user_msg: str, assistant_msg: str, *, db_path: Path = APP_DB_PATH
+def append_turn_to(
+    thread_id: str,
+    user_msg: str,
+    assistant_msg: str,
+    *,
+    now: str | None = None,
+    db_path: Path = APP_DB_PATH,
 ) -> str:
-    """Persist one completed chat turn to the current thread, opening one if none is
-    set. Returns the thread id the turn landed in. This is the one call the live chat
-    surface makes after finishing a turn."""
+    """Persist one completed turn (user + assistant) to `thread_id` ATOMICALLY — both messages
+    in a single transaction, so a crash between them can't leave a user message with no reply.
+
+    Binds the turn to the thread the caller passes — the one it captured when the turn STARTED
+    — not whatever thread is 'current' at save time. A surface that records the originating
+    thread at turn start and saves through this cannot misroute a completed turn into a thread
+    the user switched to mid-stream. Recreates the thread id if it's gone. Returns it."""
+    stamp = now or _now()
+    with _connect(db_path) as db:
+        exists = db.execute(
+            "SELECT 1 FROM conversations WHERE thread_id = ?", (thread_id,)
+        ).fetchone()
+        if (
+            not exists
+        ):  # deleted/never-created since turn start: reopen under the same id
+            db.execute(
+                "INSERT INTO conversations (thread_id, title, created_at, last_message_at) "
+                "VALUES (?, '', ?, ?)",
+                (thread_id, stamp, stamp),
+            )
+        _write_message(db, thread_id, "user", user_msg, stamp)
+        _write_message(db, thread_id, "assistant", assistant_msg, stamp)
+    return thread_id
+
+
+def ensure_current_thread(*, db_path: Path = APP_DB_PATH) -> str:
+    """The current live thread id, opening one if none is set or the current one is gone. Call
+    at turn START to capture the turn's ORIGINATING thread, then save through append_turn_to so
+    a mid-turn thread switch can't misroute the result."""
     thread_id = current_thread_id(db_path=db_path)
     if thread_id is None or get_thread(thread_id, db_path=db_path) is None:
         thread_id = start_new(db_path=db_path)
-    append_message(thread_id, "user", user_msg, db_path=db_path)
-    append_message(thread_id, "assistant", assistant_msg, db_path=db_path)
     return thread_id
+
+
+def append_current_turn(
+    user_msg: str, assistant_msg: str, *, db_path: Path = APP_DB_PATH
+) -> str:
+    """Persist one completed chat turn to the current thread, opening one if none is set.
+    Returns the thread id the turn landed in. A surface that can switch threads mid-turn
+    should capture the thread at turn start (ensure_current_thread) and save through
+    append_turn_to instead — this resolves 'current' at save time, the misroute to avoid."""
+    return append_turn_to(
+        ensure_current_thread(db_path=db_path), user_msg, assistant_msg, db_path=db_path
+    )
 
 
 # ---------- retirement lifecycle (driven by retirement.py) ----------
@@ -381,19 +428,29 @@ def deletable_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[st
 
 
 def delete_thread_content(
-    thread_id: str, *, now: str | None = None, db_path: Path = APP_DB_PATH
-) -> int:
+    thread_id: str, *, cutoff: str, now: str | None = None, db_path: Path = APP_DB_PATH
+) -> bool:
     """Drop a harvested thread's raw messages and its resume summary, leaving a light
     tombstone (status='deleted', title + dates kept) so citations that reference it
-    ('from your chat …') still resolve. Returns how many messages were removed."""
+    ('from your chat …') still resolve.
+
+    Eligibility is RE-CHECKED inside this transaction against `cutoff`, using the same D4
+    predicate as `deletable_thread_ids`: a thread pinned, re-activated, given a new message,
+    or already deleted since the sweep scanned it is left untouched. The guarded UPDATE is
+    the gate — if it changes no row, nothing is deleted. Returns True iff it cleared the
+    content."""
     stamp = now or _now()
     with _connect(db_path) as db:
-        cur = db.execute(
+        gated = db.execute(
+            "UPDATE conversations SET status = 'deleted', resume_summary = NULL, "
+            "compacted_at = COALESCE(compacted_at, ?) "
+            "WHERE thread_id = ? AND extracted_at IS NOT NULL AND pinned = 0 "
+            "AND status != 'deleted' AND last_message_at < ?",
+            (stamp, thread_id, cutoff),
+        )
+        if gated.rowcount == 0:
+            return False  # no longer eligible — content left intact
+        db.execute(
             "DELETE FROM conversation_messages WHERE thread_id = ?", (thread_id,)
         )
-        db.execute(
-            "UPDATE conversations SET status = 'deleted', resume_summary = NULL, "
-            "compacted_at = COALESCE(compacted_at, ?) WHERE thread_id = ?",
-            (stamp, thread_id),
-        )
-        return cur.rowcount
+        return True

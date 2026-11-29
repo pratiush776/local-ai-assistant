@@ -278,6 +278,20 @@ def test_distillation_tolerates_a_raw_markdown_reference():
     assert d.reference.title == ""  # worker derives the title from the markdown
 
 
+def test_distill_raises_on_extraction_failure(monkeypatch):
+    # The model never returns a valid report -> structured_output exhausts its retries and
+    # raises. distill_thread must RAISE (DistillationError), NOT return an empty success-shaped
+    # result: a swallowed failure looked identical to "nothing to remember", so harvest marked
+    # the thread extracted and the 30-day sweep later deleted a conversation nothing was
+    # learned from. Raising keeps it retryable and ineligible for deletion.
+    def boom(*a, **k):
+        raise ValueError("no valid tool call after 3 attempts")
+
+    monkeypatch.setattr(distiller, "structured_output", boom)
+    with pytest.raises(distiller.DistillationError):
+        distiller.distill_thread(_thread(), _messages(), model="m")
+
+
 def test_distiller_writes_nothing_for_chitchat(monkeypatch):
     monkeypatch.setattr(
         distiller,

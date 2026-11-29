@@ -32,6 +32,15 @@ from .store import Message, Thread
 
 log = logging.getLogger(__name__)
 
+
+class DistillationError(RuntimeError):
+    """Extraction FAILED to produce a valid report (the model never returned valid output
+    after every retry). Distinct from a valid 'nothing to remember' (an empty-but-valid
+    result): the thread's knowledge is still UNHARVESTED, so the harvest sweep must retry it
+    and must never mark it extracted — which would make the 30-day delete sweep eligible to
+    drop a conversation nothing was ever learned from."""
+
+
 # The background write pass runs on the primary local model (Spark-X2.6-4B): ~2x faster than
 # qwen3.5:9b, half the memory (3.5 vs 6.6 GB), near-identical recall (23/32 vs 25/32 on the
 # prepared probes), and small enough to run concurrently with the foreground agent — primary
@@ -172,8 +181,15 @@ def distill_thread(
             timeout=600,
         )
     except (ValueError, ValidationError) as exc:
+        # Extraction FAILED after every retry — the model never produced a valid report. This
+        # is NOT "nothing to remember": the conversation's knowledge is still unharvested.
+        # Raise so the harvest sweep releases the thread for a later retry and never marks it
+        # extracted. (Swallowing this and returning an empty success-shaped result let the
+        # long-TTL delete sweep later drop a conversation nothing was learned from.)
         log.warning("distill failed for %s: %s", thread.thread_id, exc)
-        return {"takeaways": 0, "reference": None}
+        raise DistillationError(
+            f"distillation failed for {thread.thread_id}: {exc}"
+        ) from exc
 
     # Stamp each takeaway with the CONVERSATION'S date — when its facts were actually
     # observed — not the moment this background pass happens to run. The reader needs this

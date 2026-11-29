@@ -47,6 +47,37 @@ def test_cursor_opens_a_thread_and_appends_turns(db):
     assert len(store.messages_for(tid, db_path=db)) == 4
 
 
+def test_append_turn_to_binds_the_origin_thread_despite_a_mid_turn_switch(db):
+    # The misroute: a turn captures its originating thread at START; the user switches the
+    # current thread while it streams; the completed turn must still land in the ORIGIN, not
+    # the newly-selected thread. Both messages land together.
+    origin = store.ensure_current_thread(db_path=db)
+    other = store.start_new(db_path=db)  # user switches threads mid-turn
+    assert store.current_thread_id(db_path=db) == other != origin
+
+    landed = store.append_turn_to(origin, "my question", "the answer", db_path=db)
+    assert landed == origin
+    assert [m.content for m in store.messages_for(origin, db_path=db)] == [
+        "my question",
+        "the answer",
+    ]
+    assert (
+        store.messages_for(other, db_path=db) == []
+    )  # the switched-to thread is untouched
+
+
+def test_append_turn_to_reopens_a_thread_deleted_since_start(db):
+    # If the origin thread was deleted mid-turn, the turn is still saved under that id rather
+    # than lost.
+    gone = store.create_thread(db_path=db)
+    store.append_turn_to(gone, "q", "a", db_path=db)  # exists -> appends
+    assert len(store.messages_for(gone, db_path=db)) == 2
+    missing = "deadbeefcafe"
+    store.append_turn_to(missing, "q2", "a2", db_path=db)  # absent -> recreated
+    assert store.get_thread(missing, db_path=db) is not None
+    assert len(store.messages_for(missing, db_path=db)) == 2
+
+
 def test_start_new_switches_the_current_thread(db):
     first = store.append_current_turn("one", "a", db_path=db)
     second = store.start_new(db_path=db)

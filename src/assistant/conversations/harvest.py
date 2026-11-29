@@ -64,8 +64,12 @@ def delete_expired(
     cutoff = (now - long_ttl).isoformat()
     cleared: list[str] = []
     for thread_id in store.deletable_thread_ids(cutoff, db_path=db_path):
-        store.delete_thread_content(thread_id, now=now.isoformat(), db_path=db_path)
-        cleared.append(thread_id)
+        # delete_thread_content re-checks eligibility against `cutoff` inside its own
+        # transaction, so a thread that changed since the scan is skipped (returns False).
+        if store.delete_thread_content(
+            thread_id, cutoff=cutoff, now=now.isoformat(), db_path=db_path
+        ):
+            cleared.append(thread_id)
     return cleared
 
 

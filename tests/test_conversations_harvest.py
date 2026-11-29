@@ -116,6 +116,26 @@ def test_delete_never_touches_an_unharvested_thread(db):
     assert len(store.messages_for(tid, db_path=db)) == 2  # content preserved
 
 
+def test_delete_rechecks_eligibility_inside_the_transaction(db):
+    # A thread eligible at scan time but pinned before the delete fires must be left intact:
+    # delete_thread_content re-asserts the D4 predicate against the cutoff atomically, so the
+    # scan->delete window cannot drop a thread that changed underneath it.
+    tid = _retired_thread(db)
+    harvest.harvest_pending(NOW, distill=lambda t, m: None, db_path=db)  # extracted
+    cutoff = (NOW - timedelta(days=30)).isoformat()
+    assert tid in store.deletable_thread_ids(
+        cutoff, db_path=db
+    )  # eligible at scan time
+
+    store.set_pinned(tid, True, db_path=db)  # ...then pinned, after the scan
+    acted = store.delete_thread_content(
+        tid, cutoff=cutoff, now=NOW.isoformat(), db_path=db
+    )
+    assert acted is False  # the guarded UPDATE matched no row
+    assert len(store.messages_for(tid, db_path=db)) == 2  # content preserved
+    assert store.get_thread(tid, db_path=db).status != "deleted"
+
+
 def test_delete_respects_pins_and_the_ttl(db):
     pinned = _retired_thread(db, pinned=True)
     recent = _retired_thread(db, last=NOW.isoformat())

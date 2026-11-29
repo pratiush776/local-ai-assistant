@@ -1,6 +1,7 @@
 """Fold one turn's event stream into one self-contained trace record."""
 
 import json
+import logging
 import time
 import uuid
 from datetime import date
@@ -43,7 +44,11 @@ def record_turn(user_msg: str, events: list[Event]) -> dict:
             }
         elif ev.kind == "retrieval":
             rec["retrieved"] = ev.data["chunks"]
-            rec["kept"] = [c["id"] for c in ev.data["chunks"] if c["kept"]]
+            # A chunk surfaced in a retrieval event IS a kept passage unless it marks
+            # itself otherwise: the fact path emits only the evidence it kept. Default True.
+            # (Was `c["kept"]`, which KeyError'd on that event shape — and because capture
+            # ran before the GUI's history save, that error discarded the whole turn.)
+            rec["kept"] = [c["id"] for c in ev.data["chunks"] if c.get("kept", True)]
         elif ev.kind == "memory_recall":
             rec["memory_recall"] = ev.data
         elif ev.kind == "citations":
@@ -101,11 +106,19 @@ def write_chunks(cids: list[str]) -> None:
 def capture(user_msg: str, events: list[Event]) -> dict:
     """One call both surfaces make after a turn: fold -> persist -> freeze text.
 
+    Best-effort by contract: a trace is diagnostic, so nothing here may propagate and take
+    down the turn — or, on a surface that saves chat history right after, the history itself.
+    Any failure is logged and swallowed; the caller still gets whatever record was folded.
+
     Memory is no longer written here — it is distilled from the whole conversation at
     thread retirement (Step 3), not per turn."""
-    rec = record_turn(user_msg, events)
-    write_trace(rec)
-    write_chunks([c["id"] for c in rec["retrieved"]])
+    rec: dict = {}
+    try:
+        rec = record_turn(user_msg, events)
+        write_trace(rec)
+        write_chunks([c["id"] for c in rec["retrieved"]])
+    except Exception:
+        logging.getLogger(__name__).exception("trace capture failed; turn not traced")
     return rec
 
 
