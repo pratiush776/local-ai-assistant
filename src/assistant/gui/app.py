@@ -10,7 +10,6 @@ its cited sources. Same `respond()` as the CLI; this is presentation only.
 
 import atexit
 import logging
-import os
 import sys
 from datetime import UTC, datetime, timedelta
 from html import escape
@@ -1119,11 +1118,11 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
 
 
 def main() -> None:
-    # This demo runs against Emma's bundled (2024-dated) persona fixtures, so anchor the
-    # clock to their timeframe unless the operator pins a date themselves. The runtime clock
-    # itself defaults to the real date (clock.today()); re-date the fixtures to recent and
-    # this line can set a recent anchor, or drop it entirely once real data backs the app.
-    os.environ.setdefault("ASSISTANT_TODAY", clock.PERSONA_ANCHOR)
+    # The clock is the real date (clock.today()) and the persona loaders slide Emma's fixtures
+    # onto it, so the demo shows a CURRENT world — "today" has today's events. Pin a specific
+    # day by exporting ASSISTANT_TODAY=YYYY-MM-DD before launch (e.g. to reproduce a dated
+    # scenario); a stale data/assistant.db keeps its already-seeded dates, so delete it to
+    # re-seed onto the current window.
     # Register the real recurring jobs, then start the scheduler. (Jobs live in the
     # in-memory store, so they are re-registered on each launch — see 9.1 parking note.)
     schedule_job(_scheduler, morning_brief_job(), "cron", hour=7, minute=0)

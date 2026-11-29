@@ -55,11 +55,11 @@ def third_party_inbox(tmp_path, monkeypatch):
     monkeypatch.setattr(tools, "CALENDAR_SEED", tmp_path / "no-seed.json")
     monkeypatch.setattr(tools, "_db_ready", False)
     monkeypatch.setattr(security, "known_contacts", lambda: frozenset({CONTACT}))
-    # _inbox() is lru_cached, so clear it around this test — otherwise the tmp mailbox
-    # would leak into later tests (and a stale real inbox would leak into ours).
-    tools._inbox.cache_clear()
+    # the inbox file read is lru_cached (_inbox_raw), so clear it around this test — otherwise
+    # the tmp mailbox would leak into later tests (and a stale real inbox would leak into ours).
+    tools._inbox_raw.cache_clear()
     yield
-    tools._inbox.cache_clear()
+    tools._inbox_raw.cache_clear()
 
 
 def _call(name: str, arguments: dict) -> dict:

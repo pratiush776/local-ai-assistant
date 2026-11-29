@@ -25,7 +25,7 @@ uv run python -m assistant.knowledge.ingest data/assets/persona/files data/asset
 
 The agent seeds its demo calendar when the fixture is available. `uv run evals --agent` uses the local task and calendar fixtures and runs each task in its own in-memory database.
 
-The assistant's clock is the real date by default. The bundled persona fixtures are dated around 2024-05-15, so the GUI anchors "today" there; set `ASSISTANT_TODAY=YYYY-MM-DD` to pin a different date (or re-date the fixtures and point it at a recent one).
+The assistant's clock is the real date, and the persona loaders slide Emma's bundled fixtures onto it, so the demo shows a current world — "today" has today's events, recent mail is recent. Pin a fixed day with `ASSISTANT_TODAY=YYYY-MM-DD` (e.g. to reproduce a dated scenario; tests pin the fixtures' anchor). A stale `data/assistant.db` keeps its already-seeded calendar dates — delete it to re-seed onto the current window.
 
 ## Earlier project notes
 

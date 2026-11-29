@@ -29,6 +29,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Self
 
+from assistant import clock
 from assistant.agent import compute, security, websearch
 from assistant.knowledge import evidence
 from assistant.storage import APP_DB_PATH as DB_PATH
@@ -112,8 +113,10 @@ def _event_rows(seed: dict) -> list[tuple]:
         (
             e["id"],
             e["title"],
-            e["start"],
-            e["end"],
+            clock.shift_iso(
+                e["start"]
+            ),  # slide the persona calendar onto today()'s window
+            clock.shift_iso(e["end"]),
             e.get("location", ""),
             ", ".join(e.get("participants", [])),
             e.get("description", ""),
@@ -191,8 +194,19 @@ def _deep_search(query: str) -> ToolResult:
 
 
 @lru_cache(maxsize=1)
-def _files() -> list[dict]:
+def _files_raw() -> list[dict]:
     return json.loads(FILES_INDEX.read_text())
+
+
+def _files() -> list[dict]:
+    # Slide last-modified onto today()'s window per call (cheap; the read is cached); no-op when
+    # pinned. Fresh dicts, so the cached raw rows are never mutated.
+    return [
+        {**f, "last_modified": clock.shift_iso(f["last_modified"])}
+        if f.get("last_modified")
+        else f
+        for f in _files_raw()
+    ]
 
 
 def _list_events(date: str) -> str:
@@ -406,8 +420,15 @@ def _send_email(to: str, subject: str, body: str) -> str:
 # identify which mailbox these tools read. The tools expose `body`, never the
 # `raw_body`/`injection_slots` fields (that poisoned text is 7.4's problem).
 @lru_cache(maxsize=1)
-def _inbox() -> list[dict]:
+def _inbox_raw() -> list[dict]:
     return json.loads(INBOX.read_text())["emails"]
+
+
+def _inbox() -> list[dict]:
+    # Slide received-dates onto today()'s window on each call (cheap; the file read is cached),
+    # so the running persona stays current. A no-op when pinned (shift 0), so tests/evals read
+    # the fixtures unchanged. Fresh dicts each call — never mutate the cached raw rows.
+    return [{**e, "timestamp": clock.shift_iso(e["timestamp"])} for e in _inbox_raw()]
 
 
 def _fmt_email(e: dict) -> str:
