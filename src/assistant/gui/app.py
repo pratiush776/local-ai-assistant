@@ -10,6 +10,7 @@ its cited sources. Same `respond()` as the CLI; this is presentation only.
 
 import atexit
 import logging
+import os
 import sys
 from datetime import UTC, datetime, timedelta
 from html import escape
@@ -18,8 +19,8 @@ from pathlib import Path
 import gradio as gr
 import httpx
 
+from .. import clock
 from ..agent import format_approval
-from ..agent.tools import PERSONA_TODAY
 from ..conversations import harvest as conv_harvest
 from ..conversations import retirement as conv_retirement
 from ..conversations import store as conversations
@@ -97,7 +98,7 @@ def _run_scan():
         logging.getLogger(__name__).info("scan skipped — background jobs paused")
         return
     try:
-        n = scan_inbox(model=_RESP.PRIMARY_LOCAL_MODEL, today=PERSONA_TODAY)
+        n = scan_inbox(model=_RESP.PRIMARY_LOCAL_MODEL, today=clock.today())
         logging.getLogger(__name__).info("suggestion scan queued %d proposal(s)", n)
     except Exception:
         logging.getLogger(__name__).exception("suggestion scan failed")
@@ -1118,6 +1119,11 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
 
 
 def main() -> None:
+    # This demo runs against Emma's bundled (2024-dated) persona fixtures, so anchor the
+    # clock to their timeframe unless the operator pins a date themselves. The runtime clock
+    # itself defaults to the real date (clock.today()); re-date the fixtures to recent and
+    # this line can set a recent anchor, or drop it entirely once real data backs the app.
+    os.environ.setdefault("ASSISTANT_TODAY", clock.PERSONA_ANCHOR)
     # Register the real recurring jobs, then start the scheduler. (Jobs live in the
     # in-memory store, so they are re-registered on each launch — see 9.1 parking note.)
     schedule_job(_scheduler, morning_brief_job(), "cron", hour=7, minute=0)

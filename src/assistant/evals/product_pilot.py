@@ -4,6 +4,7 @@ Run from the repository root: python -m assistant.evals.product_pilot
 """
 
 import json
+import os
 import threading
 from contextlib import ExitStack
 from datetime import datetime
@@ -12,7 +13,7 @@ from pathlib import Path
 from time import perf_counter
 from unittest.mock import patch
 
-from ..agent import loop, tools
+from ..agent import tools
 from ..knowledge import rag
 from ..memory.store import recall
 from ..respond import PRIMARY_LOCAL_MODEL, respond, respond_resume
@@ -30,11 +31,9 @@ def prepare_memory(case, directory, stack):
     started = perf_counter()
     _, writes, errors = _replay_sqlite(probe, directory, PRIMARY_LOCAL_MODEL)
     today = _parse_date(probe["question_date"]).date().isoformat()
-    system = loop.AGENT_SYSTEM.replace(tools.PERSONA_TODAY, today)
-    stack.enter_context(
-        patch.object(loop, "AGENT_SYSTEM", system.replace("Emma", "the user"))
-    )
-    stack.enter_context(patch.object(tools, "PERSONA_TODAY", today))
+    # Pin the clock to the probe's date so the agent's 'today' (clock.today(), read into its
+    # system prompt per turn) matches the fixture being replayed.
+    stack.enter_context(patch.dict(os.environ, {"ASSISTANT_TODAY": today}))
     stack.enter_context(patch.object(tools, "CALENDAR_SEED", directory / "no-calendar"))
     stack.enter_context(patch.object(tools, "_inbox", return_value=[]))
     stack.enter_context(patch.object(tools, "_files", return_value=[]))

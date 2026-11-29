@@ -11,6 +11,7 @@ from collections.abc import Iterator
 
 import httpx
 
+from assistant import clock
 from assistant.agent import security, tools
 from assistant.mcp import client as mcp_client
 from assistant.models.local import gen_options
@@ -36,21 +37,26 @@ MAX_SECONDS = 300
 # MAX_SECONDS so one call can't blow the whole-turn budget on its own.
 MODEL_CALL_TIMEOUT = 180
 
+
 # Without this, the model defaults to "I'm an LLM, I can't see your files" and
 # refuses to call tools. It must know it HAS tools and should use them.
-AGENT_SYSTEM = (
-    f"You are Emma's personal assistant. Today is {tools.PERSONA_TODAY}. "
-    "You have tools to read her files and manage her calendar and reminders. "
-    "When a request needs her files, calendar or reminders, CALL the right tool — "
-    "do not say you lack access. Use the tool results to answer. "
-    "For ANY arithmetic or date calculation — a total, a percentage, a duration, or a "
-    "date offset like the day before a date — CALL calculate, shift_date, or days_between "
-    "rather than working it out yourself; they are exact and you are not. "
-    "For public or current information from the outside world — news, prices, public "
-    "facts, how things work — that is NOT in her files or calendar, use web_search (and "
-    "web_fetch to read a page in full), and cite the URL. "
-    f"Treat 'today' as {tools.PERSONA_TODAY}."
-)
+def agent_system(today: str | None = None) -> str:
+    """The agent's system prompt, built with the current date so the model's sense of 'today'
+    tracks reality (or the pinned persona date) — not a value frozen at import time."""
+    day = today or clock.today()
+    return (
+        f"You are Emma's personal assistant. Today is {day}. "
+        "You have tools to read her files and manage her calendar and reminders. "
+        "When a request needs her files, calendar or reminders, CALL the right tool — "
+        "do not say you lack access. Use the tool results to answer. "
+        "For ANY arithmetic or date calculation — a total, a percentage, a duration, or a "
+        "date offset like the day before a date — CALL calculate, shift_date, or days_between "
+        "rather than working it out yourself; they are exact and you are not. "
+        "For public or current information from the outside world — news, prices, public "
+        "facts, how things work — that is NOT in her files or calendar, use web_search (and "
+        "web_fetch to read a page in full), and cite the URL. "
+        f"Treat 'today' as {day}."
+    )
 
 
 def _chat(
@@ -165,7 +171,7 @@ def run_agent(
     history: list[dict],
     tool_schemas: list[dict],
     *,
-    system: str = AGENT_SYSTEM,
+    system: str | None = None,  # None -> agent_system() with the live date
     seed_text: str | None = None,
     seed_evidence: list | None = None,
     think: bool | str = False,
@@ -182,7 +188,7 @@ def run_agent(
     # so the chat template stays simple — the proven shape of the inline fact path.
     content = f"{seed_text}\n\nQuestion: {user_msg}" if seed_text else user_msg
     messages = [
-        {"role": "system", "content": system},
+        {"role": "system", "content": system or agent_system()},
         *history,
         {"role": "user", "content": content},
     ]

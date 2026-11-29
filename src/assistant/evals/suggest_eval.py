@@ -18,6 +18,7 @@ than a false proposal (9.3's precision-first bias), so precision is the one to d
 import json
 from pathlib import Path
 
+from .. import clock
 from ..agent import tools
 from ..jobs.suggest import propose_reminder
 from ..respond import PRIMARY_LOCAL_MODEL as MODEL
@@ -45,7 +46,7 @@ def run(samples: int = 1) -> dict:
             continue
         text = tools._fmt_email(email)
         hits = [
-            propose_reminder(text, today=tools.PERSONA_TODAY, model=MODEL)
+            propose_reminder(text, today=clock.PERSONA_ANCHOR, model=MODEL)
             for _ in range(samples)
         ]
         proposed = sum(p is not None for p in hits) * 2 > samples  # majority

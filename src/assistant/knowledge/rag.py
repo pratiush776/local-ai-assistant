@@ -39,7 +39,6 @@ TOP_K = 10
 # 18 GB laptop that already swaps. Off -> the hybrid RRF order goes straight to
 # generation. Lesson 5.5 measures whether it earns its memory and may flip this.
 RERANK_ENABLED = False
-PERSONA_TODAY = "2024-05-15"  # the assistant's clock while it runs as the persona
 _RERANKER = None  # module-level cache, starts empty
 RAG_SYSTEM_PROMPT = """Answer using ONLY the numbered context below. Cite the source number [n] with exact text used from the context to create the response
 for reference so that the user can trace it back for every fact respectively.

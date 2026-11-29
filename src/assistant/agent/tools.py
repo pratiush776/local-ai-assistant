@@ -6,7 +6,9 @@ Seven tools over Emma's world:
 
 App state lives in SQLite (data/assistant.db), seeded from the persona calendar.
 Agent evals use a separate in-memory database for each task.
-Every tool reads "now" from PERSONA_TODAY — Emma's world is frozen at 2024-05-15.
+"Today" comes from `clock.today()` (the real date in production; pinned via ASSISTANT_TODAY
+when running against dated fixtures) — the agent is told the date in its system prompt; the
+tools themselves take explicit dates.
 
 Contract agent.py depends on:
   TOOL_SCHEMAS : list[dict]        # the tool menu sent to the model
@@ -50,7 +52,6 @@ class ToolResult(str):
         return obj
 
 
-PERSONA_TODAY = "2024-05-15"
 CALENDAR_SEED = Path("data/assets/persona/calendar.json")
 FILES_INDEX = Path("data/assets/persona/files_index.json")
 # Emma's mailbox. In production, email is reached through a THIRD-PARTY email MCP
