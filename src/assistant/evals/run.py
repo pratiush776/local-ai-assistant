@@ -333,6 +333,11 @@ def main() -> None:
 
         web_eval.run()
         return
+    if "--web-quality" in sys.argv:
+        from . import web_quality_eval
+
+        web_quality_eval.run()
+        return
     if "--suggest" in sys.argv:
         from . import suggest_eval
 
