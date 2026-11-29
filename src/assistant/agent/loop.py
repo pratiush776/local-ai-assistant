@@ -39,29 +39,51 @@ AGENT_SYSTEM = (
 
 def _chat(
     messages: list[dict], tool_schemas: list[dict], think: bool | str = False
-) -> dict:
-    """One non-streaming model call. Returns the assistant `message` dict. `think` is the
-    run's deliberation level, decided once by the caller (see run_agent) and applied to
-    every step — the difficulty classifier never runs inside the loop."""
+) -> Iterator[Event]:
+    """One STREAMED model call, as a generator. Yields a `delta` Event per answer token —
+    so the answer appears live, the same streaming the plain chat path gives — and RETURNS
+    the assembled assistant `message` (content + any tool_calls, with usage on the side). A
+    turn that answers streams its whole reply; a turn that calls a tool streams whatever
+    short preamble the model emits (usually nothing) before the call. `think` is the run's
+    deliberation level, decided once by the caller (run_agent) and applied to every step.
+
+    The contract is uniform: callers do `msg = yield from _chat(...)`. Test doubles are the
+    same shape — a generator that streams no deltas and returns the scripted message.
+    """
     payload = {
         "model": PRIMARY_LOCAL_MODEL,
         "messages": messages,
         "tools": tool_schemas,
         "think": think,
-        "stream": False,
+        "stream": True,
         "options": gen_options(PRIMARY_LOCAL_MODEL),
     }
-    resp = httpx.post(OLLAMA_URL, json=payload, timeout=MAX_SECONDS)
-    resp.raise_for_status()
-    body = resp.json()
-    msg = body["message"]
-    # Token usage for observability (same keys the chat path reports). The loop pops
-    # this before the message re-enters the conversation, so it never reaches Ollama;
-    # a scripted (test) reply simply has no "usage" and the loop reads zeros.
-    msg["usage"] = {
-        "input_tokens": body.get("prompt_eval_count", 0),
-        "output_tokens": body.get("eval_count", 0),
-    }
+    content: list[str] = []
+    tool_calls: list | None = None
+    in_tok = out_tok = 0
+    with httpx.stream("POST", OLLAMA_URL, json=payload, timeout=MAX_SECONDS) as resp:
+        resp.raise_for_status()
+        for line in resp.iter_lines():
+            if not line:
+                continue
+            chunk = json.loads(line)
+            m = chunk.get("message") or {}
+            piece = m.get("content") or ""
+            if piece:
+                content.append(piece)
+                yield Event("delta", text=piece)  # stream the answer as it arrives
+            if m.get("tool_calls"):
+                tool_calls = (tool_calls or []) + m["tool_calls"]
+            if chunk.get("done"):
+                in_tok = chunk.get("prompt_eval_count") or 0
+                out_tok = chunk.get("eval_count") or 0
+    # Rebuild the assistant turn for the conversation — Ollama's own shape: tool_calls only
+    # when present (never a null). Token usage rides on `usage`; the loop pops it before the
+    # message re-enters the conversation, so it never reaches Ollama.
+    msg: dict = {"role": "assistant", "content": "".join(content)}
+    if tool_calls:
+        msg["tool_calls"] = tool_calls
+    msg["usage"] = {"input_tokens": in_tok, "output_tokens": out_tok}
     return msg
 
 
@@ -216,7 +238,9 @@ def _loop(
 
     for step in range(max_steps - steps_before):  # continue the ORIGINAL budget
         t_chat = time.perf_counter()
-        msg = _chat(messages, tool_schemas, think)
+        # `_chat` streams: it yields delta Events (forwarded to the caller so the answer
+        # appears live) and returns the assembled message. One uniform contract.
+        msg = yield from _chat(messages, tool_schemas, think)
         model_ms += round((time.perf_counter() - t_chat) * 1000)
         usage = msg.pop("usage", None)  # strip before it re-enters the conversation
         if usage:

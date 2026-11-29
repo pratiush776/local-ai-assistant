@@ -19,6 +19,7 @@ def test_agent_eval_seeds_and_scores_disposable_state(tmp_path, monkeypatch):
     original = app_db.read_bytes()
 
     def scripted_chat(messages, _schemas, think=False):
+        yield from ()  # scripted reply streams no deltas
         if messages[-1]["role"] == "tool":
             return {"role": "assistant", "content": "Done"}
         assert "Dentist appointment" in tools.run_tool(

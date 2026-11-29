@@ -75,9 +75,13 @@ FINAL = {"role": "assistant", "content": "All done.", "tool_calls": None}
 
 def _scripted(script, monkeypatch):
     responses = list(script)
-    monkeypatch.setattr(
-        agent.loop, "_chat", lambda messages, schemas, think=False: responses.pop(0)
-    )
+
+    def fake_chat(messages, schemas, think=False):
+        msg = responses.pop(0)
+        yield from ()  # scripted reply streams no deltas
+        return msg
+
+    monkeypatch.setattr(agent.loop, "_chat", fake_chat)
 
 
 def test_real_get_email_actually_returns_the_injection(third_party_inbox):

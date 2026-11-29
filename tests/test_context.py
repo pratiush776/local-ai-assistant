@@ -111,6 +111,7 @@ def test_compact_rejects_a_summary_that_overflows_the_budget():
 
 def test_respond_routes_and_answers_with_the_same_compacted_history(monkeypatch):
     module = import_module("assistant.respond")
+    from assistant.agent import loop as agent_loop
     from assistant.router.decide import Decision
 
     older = [make_msg("user", 3300), make_msg("assistant", 3300)]
@@ -126,13 +127,20 @@ def test_respond_routes_and_answers_with_the_same_compacted_history(monkeypatch)
         assert context == messages_to_text([recap, *recent])
         return Decision(route="local", label="chat", confidence=1)
 
-    def stream(messages, system, model, *, think=False):
-        assert messages == [recap, *recent, {"role": "user", "content": "Continue."}]
-        yield "delta", "Continuing."
+    def fake_chat(messages, tool_schemas, think=False):
+        # chat runs through the agent loop; the compacted history reaches the model (after
+        # the system prompt at messages[0]) — the same history decide() saw.
+        yield from ()  # scripted reply streams no deltas
+        assert messages[1:] == [
+            recap,
+            *recent,
+            {"role": "user", "content": "Continue."},
+        ]
+        return {"role": "assistant", "content": "Continuing.", "tool_calls": None}
 
     monkeypatch.setattr(module, "summarize_history", summarize)
     monkeypatch.setattr(module, "decide", decide)
-    monkeypatch.setattr(module, "_stream", stream)
+    monkeypatch.setattr(agent_loop, "_chat", fake_chat)
     events = list(module.respond("Continue.", history))
 
     assert next(ev for ev in events if ev.kind == "compaction").data["history"] == [

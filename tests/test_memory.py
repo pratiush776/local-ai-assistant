@@ -99,6 +99,7 @@ def test_fact_route_consults_then_agent_answers_from_the_seed(monkeypatch):
     monkeypatch.setattr(respond.evidence, "consult", lambda q: seed)
 
     def fake_chat(messages, tool_schemas, think=False):
+        yield from ()  # scripted reply streams no deltas
         # the router's passages reached the model's first call (no wasted round-trip)
         assert "The user hates cats." in messages[-1]["content"]
         return {
@@ -148,6 +149,7 @@ def test_fact_preseed_is_fenced_as_untrusted(monkeypatch):
     seen = {}
 
     def fake_chat(messages, tool_schemas, think=False):
+        yield from ()  # scripted reply streams no deltas
         seen["content"] = messages[-1]["content"]
         return {
             "role": "assistant",
@@ -168,9 +170,11 @@ def test_fact_preseed_is_fenced_as_untrusted(monkeypatch):
 
 def test_chat_route_consults_at_gist_depth_and_passes_light_context(monkeypatch):
     # Step 6 E: a plain chat turn reaches memory through the SAME front door as the fact
-    # path, but shallow (follow=False — the L2 gist as flavour), and streams a plain reply
-    # with that context folded in (NOT the fact path's cite-or-abstain contract).
+    # path, but shallow (follow=False — the L2 gist as flavour). Chat now runs through the
+    # agent loop (read-only tools), and the gist rides in as the agent's SEED, folded into
+    # the first model call — not a tool-less stream.
     respond = importlib.import_module("assistant.respond")
+    from assistant.agent import loop as agent_loop
     from assistant.knowledge.evidence import Consultation, Evidence
 
     monkeypatch.setattr(
@@ -196,19 +200,25 @@ def test_chat_route_consults_at_gist_depth_and_passes_light_context(monkeypatch)
 
     captured = {}
 
-    def fake_stream(messages, system, model, *, think=False):
+    def fake_chat(messages, tool_schemas, think=False):
+        yield from ()  # scripted reply streams no deltas
         captured["content"] = messages[-1]["content"]
-        yield "delta", "Here are some veggie ideas."
-        yield "stats", {"input_tokens": 1, "output_tokens": 1}
+        return {
+            "role": "assistant",
+            "content": "Here are some veggie ideas.",
+            "tool_calls": None,
+        }
 
-    monkeypatch.setattr(respond, "_stream", fake_stream)
+    monkeypatch.setattr(agent_loop, "_chat", fake_chat)
 
     events = list(respond.respond("what should I cook?", [], use_memory=True))
 
     assert (
         seen["follow"] is False
     )  # gist depth, not the full pointer walk into documents
-    assert "She is vegetarian." in captured["content"]  # the gist reached generation
+    assert (
+        "She is vegetarian." in captured["content"]
+    )  # the gist reached generation (seed)
     recall = next(e for e in events if e.kind == "memory_recall")
     assert recall.data["facts"] == ["She is vegetarian."]
     done = events[-1]
@@ -217,8 +227,9 @@ def test_chat_route_consults_at_gist_depth_and_passes_light_context(monkeypatch)
 
 def test_chat_route_with_no_memory_just_converses(monkeypatch):
     # A lean door (nothing known) adds no context — chat is informed-but-free, so it
-    # simply talks, never fabricating a "saved memory" block.
+    # simply talks, never fabricating a "saved memory" block. (Through the agent loop now.)
     respond = importlib.import_module("assistant.respond")
+    from assistant.agent import loop as agent_loop
     from assistant.knowledge.evidence import Consultation
 
     monkeypatch.setattr(
@@ -231,12 +242,12 @@ def test_chat_route_with_no_memory_just_converses(monkeypatch):
     )
     captured = {}
 
-    def fake_stream(messages, system, model, *, think=False):
+    def fake_chat(messages, tool_schemas, think=False):
+        yield from ()  # scripted reply streams no deltas
         captured["content"] = messages[-1]["content"]
-        yield "delta", "Happy to help."
-        yield "stats", {}
+        return {"role": "assistant", "content": "Happy to help.", "tool_calls": None}
 
-    monkeypatch.setattr(respond, "_stream", fake_stream)
+    monkeypatch.setattr(agent_loop, "_chat", fake_chat)
 
     events = list(respond.respond("tell me a joke", [], use_memory=True))
     assert "What you know about her" not in captured["content"]
@@ -282,19 +293,20 @@ def test_blend_query_flavors_with_recent_topic_but_not_the_first_message():
 
 
 def test_reason_route_deliberates_chat_stays_fast(monkeypatch):
-    # The deliberation layer end to end on the chat stream: a reason turn carries Spark's
-    # "low" level to the stream; a chat turn stays off. The level rides the route label
-    # through respond() to the one think_for seam — no per-call wiring.
+    # The deliberation layer end to end: a reason turn carries Spark's "low" level into the
+    # agent loop; a chat turn stays off. The level rides the route label through respond() to
+    # the one think_for seam. Chat and reason now run through the agent loop, like fact.
     respond = importlib.import_module("assistant.respond")
+    from assistant.agent import loop as agent_loop
 
     captured = {}
 
-    def fake_stream(messages, system, model, *, think=False):
+    def fake_chat(messages, tool_schemas, think=False):
+        yield from ()  # scripted reply streams no deltas
         captured["think"] = think
-        yield "delta", "ok"
-        yield "stats", {}
+        return {"role": "assistant", "content": "ok", "tool_calls": None}
 
-    monkeypatch.setattr(respond, "_stream", fake_stream)
+    monkeypatch.setattr(agent_loop, "_chat", fake_chat)
 
     for label, want_think in (("reason", "low"), ("chat", False)):
         monkeypatch.setattr(

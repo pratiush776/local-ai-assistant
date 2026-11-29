@@ -80,6 +80,7 @@ def test_agent_pauses_for_delete_with_a_resolved_preview(isolated_db, monkeypatc
     tools.run_tool("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
 
     def scripted_chat(messages, _schemas, think=False):
+        yield from ()  # scripted reply streams no deltas
         return {
             "role": "assistant",
             "tool_calls": [

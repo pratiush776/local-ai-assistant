@@ -127,30 +127,16 @@ def test_think_for_maps_effort_to_each_models_think_value(monkeypatch):
     assert local.think_for("maternion/spark-x2.6:4b", task="chat", request="x") is False
 
 
-class _ChatResp:
-    def raise_for_status(self):
-        pass
-
-    def json(self):
-        return {
-            "message": {
-                "role": "assistant",
-                "content": "done",
-            },  # no tool_calls -> ends
-            "prompt_eval_count": 1,
-            "eval_count": 1,
-        }
-
-
 def test_agent_loop_carries_the_effort_it_is_handed(monkeypatch):
     # run_agent is given the effort (the orchestrator decides it once); every step's model
     # call must carry it — the classifier never runs inside the loop.
     captured = {}
 
-    def fake_post(url, json, timeout):
-        captured["think"] = json["think"]
-        return _ChatResp()
+    def fake_chat(messages, tool_schemas, think=False):
+        yield from ()  # scripted reply streams no deltas
+        captured["think"] = think
+        return {"role": "assistant", "content": "done", "tool_calls": None}
 
-    monkeypatch.setattr(loop.httpx, "post", fake_post)
+    monkeypatch.setattr(loop, "_chat", fake_chat)
     list(loop.run_agent("task", [], [], think="low"))
     assert captured["think"] == "low"

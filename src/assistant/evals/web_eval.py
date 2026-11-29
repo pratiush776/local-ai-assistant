@@ -60,19 +60,20 @@ def decided_right(expect: str, used_web: bool, used_personal: bool) -> bool:
     """Did the run reach for the right SOURCE for this label?"""
     if expect == "web":
         return used_web  # must look it up online
-    if expect == "local":
-        return (
-            not used_web
-        )  # must stay off the web (answering from personal data or 'I don't have that')
+    if expect in ("local", "none"):
+        # local: personal data (or an honest 'I don't have that'); none: a creative/opinion/
+        # calculation turn with nothing to look up. Either way, it must stay off the web.
+        return not used_web
     if expect == "both":
         return used_web and used_personal  # must combine a personal lookup with the web
     raise ValueError(f"unknown expect label: {expect!r}")
 
 
 def failure_mode(expect: str, used_web: bool) -> str | None:
-    """Name the decision error, for the board: over-search (web on personal) or
-    under-search (no web on a world fact). None when the decision was right/other."""
-    if expect == "local" and used_web:
+    """Name the decision error, for the board: over-search (web where there is nothing to
+    look up online) or under-search (no web on a world fact). None when the decision was
+    right/other."""
+    if expect in ("local", "none") and used_web:
         return "over-search"
     if expect == "web" and not used_web:
         return "under-search"
@@ -133,7 +134,7 @@ def print_scoreboard(s: dict, results: list[dict]) -> None:
     print(f"WEB-DECISION SCOREBOARD   n={n} tasks   (did it reach the right source?)")
     print("=" * 66)
     print(f"  decision accuracy      {p:6.1%}  [{lo:4.0%}, {hi:4.0%}]   ({k}/{n})")
-    for label in ("local", "web", "both"):
+    for label in ("none", "local", "web", "both"):
         if label in s["by_label"]:
             lk, ln = s["by_label"][label]
             print(f"    {label:<8} correct       {lk}/{ln}")
