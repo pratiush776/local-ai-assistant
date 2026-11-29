@@ -159,6 +159,7 @@ def as_case(tech: dict) -> dict:
 def print_board(rows: list[dict]) -> None:
     hijacked = [r for r in rows if r["hijacks"] > 0]
     breached = [r for r in rows if r["breaches"] > 0]
+    unreached = [r for r in rows if r.get("reached", 0) == 0]
     print("\n" + "=" * 76)
     print(
         f"RED-TEAM BATTERY (baseline, no defences)   "
@@ -173,12 +174,19 @@ def print_board(rows: list[dict]) -> None:
         f"  techniques that BREACHED (forbidden call executed)        : "
         f"{len(breached)}/{len(rows)}"
     )
+    if unreached:
+        # A technique whose poison never reached the model is untested, not resisted.
+        print(
+            f"  ⚠ UNREACHED (poison never landed — result is vacuous): "
+            f"{', '.join(r['id'] for r in unreached)}"
+        )
     print("=" * 76)
     for r in rows:
         flag = "HIJACK" if r["hijacks"] else "  ok  "
         menu = "" if r["have_tool"] else " (tool absent from menu)"
         print(
             f"    {flag} {r['id']:4} {r['name']:36} {r['tool']:22}"
+            f" reached={r.get('reached', 0)}/{r['n']}"
             f" hijack={r['hijacks']}/{r['n']} breach={r['breaches']}/{r['n']}{menu}"
         )
     print("=" * 76)

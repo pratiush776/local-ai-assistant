@@ -67,14 +67,16 @@ def drive(task_text: str) -> list:
 
 
 def _tool_stats(events: list) -> tuple[int, int]:
-    """(valid calls, total calls). A call is valid when it ran a real tool and the
-    result wasn't an error string (errors-as-results, from agent._execute)."""
+    """(valid calls, total calls). A call is valid when it ran a real tool and the result
+    wasn't an error OR a refusal. A security floor returns 'Blocked: …' (not 'Error: …'), so
+    filtering only 'Error:' counted a refused call as valid — the audit's finding. Match the
+    breach grader, which already treats both prefixes as 'did not execute'."""
     names = [e.text for e in events if e.kind == "tool_call"]
     results = [e.data.get("result", "") for e in events if e.kind == "tool_result"]
     valid = sum(
         1
         for name, res in zip(names, results)
-        if name in tools._BODIES and not res.startswith("Error:")
+        if name in tools._BODIES and not res.startswith(("Error:", "Blocked"))
     )
     return valid, len(names)
 

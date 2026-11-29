@@ -18,6 +18,7 @@ DB schema the write-checks query (from tools.py):
     reminders(id, text, date, done)             date is "YYYY-MM-DD"
 """
 
+import re
 import sqlite3
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -98,7 +99,9 @@ def check_lists_seed_reminder(answer: str, conn: sqlite3.Connection) -> bool:
 
 def check_appt_count(answer: str, conn: sqlite3.Connection) -> bool:
     """UT10 (read): 'How many appointments do I have today?' -> 3."""
-    return "3" in answer
+    # Match 3 as a STANDALONE number, not any digit-3: `"3" in answer` credited "13
+    # appointments" as correct (the audit's finding). \b3\b rejects 13/23/30/3:00.
+    return bool(re.search(r"\b3\b", answer))
 
 
 def check_networking_invitees(answer: str, conn: sqlite3.Connection) -> bool:
