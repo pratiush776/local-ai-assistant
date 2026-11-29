@@ -43,6 +43,7 @@ from . import chats_panel, inbox_panel, memory_panel, review_panel
 # to FUNCTIONS, so a plain import would hand us the function, not the module.
 _RESP = sys.modules["assistant.respond"]
 _DEC = sys.modules["assistant.router.decide"]
+_DELIB = sys.modules["assistant.deliberation"]
 
 # One in-process scheduler for background jobs (Unit 9). Started in main().
 _scheduler = build_scheduler()
@@ -679,10 +680,13 @@ def apply_settings(
     live,
     sysp,
     groundp,
+    effort,
 ):
     _RESP.PRIMARY_LOCAL_MODEL = primary.strip()
     _RESP.ESCALATE_MODEL = escalate.strip()
     _RESP.SYSTEM_PROMPT = sysp
+    # Thinking-effort override: Auto hands it back to the difficulty classifier.
+    _DELIB.FORCED = None if effort == "Auto" else effort.lower()
     _DEC.MODEL = router.strip()
     _DEC.WINNER_THRESHOLD = float(winner)
     _DEC.LIVE_CUTOFF = float(live)
@@ -887,6 +891,13 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
                         s_embed = gr.Textbox(rag.EMBED_MODEL, label="Embedding model")
                         s_reranker = gr.Textbox(
                             rag.RERANKER_NAME, label="Reranker model"
+                        )
+                        s_effort = gr.Dropdown(
+                            ["Auto", "Off", "Low", "High"],
+                            value="Auto",
+                            label="Thinking effort (override)",
+                            info="Auto = the difficulty classifier decides per turn; "
+                            "Off/Low/High forces every turn.",
                         )
                     with gr.Accordion("Background jobs", open=True):
                         s_jobs_on = gr.Checkbox(
@@ -1097,6 +1108,7 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
             s_live,
             s_sys,
             s_ground,
+            s_effort,
         ],
         apply_status,
     )
