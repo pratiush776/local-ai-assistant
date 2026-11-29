@@ -201,6 +201,34 @@ def retry(task_id: int, *, db_path: Path = APP_DB_PATH) -> bool:
         return cur.rowcount > 0
 
 
+MAX_ATTEMPTS = (
+    3  # a task whose worker crashed this many times is abandoned, not re-queued
+)
+
+
+def reclaim_orphaned(
+    *, max_attempts: int = MAX_ATTEMPTS, db_path: Path = APP_DB_PATH
+) -> int:
+    """Recover tasks a crash stranded in 'processing'. The worker flips a row to 'processing'
+    before touching it, and a CAUGHT error marks it 'failed' — so a row only stays 'processing'
+    when the process itself died (OOM/kill) mid-ingest. Such a row is otherwise stuck forever:
+    dedup keeps returning it and `retry` refuses it (it only acts on 'failed'). Requeue each
+    for another attempt, or abandon it as 'failed' once it has burned `max_attempts` claims
+    (so a file that reliably crashes the worker can't loop). Call at worker start — a fresh
+    process has no live 'processing' work, so every such row is an orphan. Returns the count."""
+    with _connect(db_path) as db:
+        cur = db.execute(
+            "UPDATE ingestion_tasks SET "
+            "status = CASE WHEN attempts >= ? THEN 'failed' ELSE 'queued' END, "
+            "error = CASE WHEN attempts >= ? THEN 'abandoned: worker crashed repeatedly' "
+            "ELSE NULL END, "
+            "stage = NULL, started_at = NULL "
+            "WHERE status = 'processing'",
+            (max_attempts, max_attempts),
+        )
+        return cur.rowcount
+
+
 def get_task(task_id: int, *, db_path: Path = APP_DB_PATH) -> IngestionTask | None:
     with _connect(db_path) as db:
         r = db.execute(

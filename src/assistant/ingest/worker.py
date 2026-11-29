@@ -144,6 +144,11 @@ class IngestionWorker:
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
+        # A fresh process has no live 'processing' work, so any such row is a claim a crash
+        # orphaned — requeue it before draining so a stuck upload recovers on restart.
+        reclaimed = queue.reclaim_orphaned()
+        if reclaimed:
+            log.info("reclaimed %d orphaned ingestion claim(s) on start", reclaimed)
         self._stop.clear()
         self._thread = threading.Thread(
             target=self._run, name="ingestion-worker", daemon=True

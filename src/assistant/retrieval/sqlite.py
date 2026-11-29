@@ -217,41 +217,51 @@ class SQLiteBackend:
         report("storing", 0, len(rows))
 
         conn = _get_conn()
-        before = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
-        for (cid, src, text), lab, stext, v in zip(rows, labels, search_texts, vecs):
-            cur = conn.execute(
-                "INSERT OR IGNORE INTO chunks(chunk_id, source, text, context) "
-                "VALUES (?,?,?,?)",
-                (cid, src, text, lab),
-            )
-            if cur.rowcount == 1:  # a genuinely new chunk
-                rid = cur.lastrowid
-                # keyword index + embedding both get the label-prefixed text (stext);
-                # the plain `text` column keeps the original passage for display/citation
-                conn.execute(
-                    "INSERT INTO chunks_fts(rowid, chunk_id, text) VALUES (?,?,?)",
-                    (rid, cid, stext),
+        # Atomic index write across the three-table seam. All of this document's rows in
+        # chunks + chunks_fts + vec_chunks commit together or not at all: a mid-write failure
+        # (e.g. an embedding-dim error on the vec insert) must never leave text/keyword rows
+        # behind with no vector. The connection is thread-local and REUSED, so a partial write
+        # left uncommitted would otherwise be flushed by the NEXT document's commit — hence the
+        # entry rollback (clears any legacy dangling txn) + `with conn:` (commit on success,
+        # roll the whole document back on any exception).
+        conn.rollback()
+        with conn:
+            before = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
+            for (cid, src, text), lab, stext, v in zip(
+                rows, labels, search_texts, vecs
+            ):
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO chunks(chunk_id, source, text, context) "
+                    "VALUES (?,?,?,?)",
+                    (cid, src, text, lab),
                 )
-                conn.execute(
-                    "INSERT INTO vec_chunks(rowid, embedding) VALUES (?,?)",
-                    (rid, serialize_float32(v)),
-                )
-        after = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
+                if cur.rowcount == 1:  # a genuinely new chunk
+                    rid = cur.lastrowid
+                    # keyword index + embedding both get the label-prefixed text (stext);
+                    # the plain `text` column keeps the original passage for display/citation
+                    conn.execute(
+                        "INSERT INTO chunks_fts(rowid, chunk_id, text) VALUES (?,?,?)",
+                        (rid, cid, stext),
+                    )
+                    conn.execute(
+                        "INSERT INTO vec_chunks(rowid, embedding) VALUES (?,?)",
+                        (rid, serialize_float32(v)),
+                    )
+            after = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
 
-        # stale sweep: drop this document's chunks that are no longer present
-        current = {cid for cid, _, _ in rows}
-        stale = [
-            rid
-            for rid, cid in conn.execute(
-                "SELECT rowid, chunk_id FROM chunks WHERE source=?", (src,)
-            )
-            if cid not in current
-        ]
-        for rid in stale:
-            conn.execute("DELETE FROM chunks WHERE rowid=?", (rid,))
-            conn.execute("DELETE FROM chunks_fts WHERE rowid=?", (rid,))
-            conn.execute("DELETE FROM vec_chunks WHERE rowid=?", (rid,))
-        conn.commit()
+            # stale sweep: drop this document's chunks that are no longer present
+            current = {cid for cid, _, _ in rows}
+            stale = [
+                rid
+                for rid, cid in conn.execute(
+                    "SELECT rowid, chunk_id FROM chunks WHERE source=?", (src,)
+                )
+                if cid not in current
+            ]
+            for rid in stale:
+                conn.execute("DELETE FROM chunks WHERE rowid=?", (rid,))
+                conn.execute("DELETE FROM chunks_fts WHERE rowid=?", (rid,))
+                conn.execute("DELETE FROM vec_chunks WHERE rowid=?", (rid,))
         return {
             "inserted": after - before,
             "deleted": len(stale),

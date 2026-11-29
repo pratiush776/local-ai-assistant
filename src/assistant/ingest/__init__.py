@@ -19,6 +19,8 @@ from .documents import Document
 from .queue import IngestionTask, get_task, list_tasks, retry
 from .worker import process_one, start_worker, stop_worker
 
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MiB: a personal document, not a data dump
+
 
 @dataclass
 class IngestHandle:
@@ -37,6 +39,15 @@ def ingest(
 
     K0.2 handles files; inline text and images land in later slices."""
     p = Path(source)
+    # Cap the upload BEFORE reading it whole into memory: the contract reads all bytes at
+    # once, so an unbounded file is an unbounded allocation. The GUI also caps at the server
+    # (demo.launch max_file_size); this guards every other caller too.
+    size = p.stat().st_size
+    if size > MAX_UPLOAD_BYTES:
+        raise ValueError(
+            f"file is {size / 1_048_576:.1f} MiB, over the "
+            f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MiB upload limit"
+        )
     data = p.read_bytes()
     blob_key = blobs.store.put(data, ext=p.suffix)
     doc, created = documents.get_or_create(

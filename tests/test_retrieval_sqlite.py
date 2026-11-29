@@ -138,6 +138,55 @@ def test_context_label_rides_the_search_index_not_the_shown_text(backend, monkey
     assert hits == 2
 
 
+def _counts(conn) -> tuple[int, int, int]:
+    return tuple(
+        conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+        for t in ("chunks", "chunks_fts", "vec_chunks")
+    )
+
+
+def test_index_write_is_atomic_across_the_three_tables(tmp_path, monkeypatch):
+    # A failure during the vector insert must roll the WHOLE document back — never leave
+    # text/keyword rows with no vector — AND leave the reused connection clean, so the next
+    # ingest (failed-then-retried) lands exactly one complete document in all three indexes.
+    monkeypatch.setattr(sq, "DB_PATH", tmp_path / "rag.db")
+    monkeypatch.setattr(sq, "_local", threading.local())
+    monkeypatch.setattr(
+        sq, "DocumentConverter", lambda: _FakeConverter(["alpha", "beta"])
+    )
+    monkeypatch.setattr(sq, "HybridChunker", lambda: _FakeChunker(["alpha", "beta"]))
+    from assistant.knowledge import rag
+
+    qv = np.array(_unit_vec(0), dtype="float32")
+    monkeypatch.setattr(
+        rag, "embed", lambda texts, prefix: np.array([qv for _ in texts])
+    )
+    backend = sq.SQLiteBackend()
+
+    # first ingest: vector serialisation blows up mid-write (the embedding-dim failure)
+    boom = {"fire": True}
+    real = sq.serialize_float32
+    monkeypatch.setattr(
+        sq,
+        "serialize_float32",
+        lambda v: (
+            (_ for _ in ()).throw(ValueError("dim mismatch"))
+            if boom["fire"]
+            else real(v)
+        ),
+    )
+    with pytest.raises(ValueError):
+        backend.ingest("a.pdf", source_label="docA")
+
+    conn = sq._get_conn()
+    assert _counts(conn) == (0, 0, 0)  # rolled back whole — no partial rows anywhere
+
+    # the connection is clean, so a later successful ingest commits one complete document
+    boom["fire"] = False
+    backend.ingest("b.pdf", source_label="docB")
+    assert _counts(conn) == (2, 2, 2)  # text == keyword == vector, no orphans
+
+
 def test_scope_hard_wall_restricts_the_search_to_those_documents(backend):
     # _seed splits 6 chunks across file0.txt (c0,c2,c4) and file1.txt (c1,c3,c5).
     f0 = {f"c{i}" for i in range(6) if i % 2 == 0}

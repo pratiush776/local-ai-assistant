@@ -5,6 +5,9 @@ Queue tests hit a real tmp SQLite DB (no model). Worker tests spy the queue + fa
 `rag.ingest`, so the control flow is checked without Docling/Ollama.
 """
 
+import pytest
+
+from assistant import ingest as ingest_pkg
 from assistant.ingest import queue
 from assistant.ingest.worker import process_one
 
@@ -82,6 +85,44 @@ def test_task_for_doc_matches_inflight_and_done_not_failed(tmp_path):
         is None
     )
     assert queue.task_for_doc("doc-x", statuses=("done",), db_path=db) is None
+
+
+def test_reclaim_orphaned_requeues_a_crashed_claim(tmp_path):
+    # A hard crash leaves a row 'processing' forever (dedup returns it, retry refuses it).
+    # Worker start reclaims it for another attempt.
+    db = tmp_path / "app.db"
+    tid = _enqueue(db)
+    queue.claim_next(db_path=db)  # -> processing
+    assert queue.get_task(tid, db_path=db).status == "processing"
+
+    assert queue.reclaim_orphaned(db_path=db) == 1
+    t = queue.get_task(tid, db_path=db)
+    assert t.status == "queued" and t.started_at is None
+    assert queue.claim_next(db_path=db).id == tid  # claimable again
+
+
+def test_reclaim_abandons_a_task_that_keeps_crashing(tmp_path):
+    # A file that reliably crashes the worker can't loop forever: once it has burned the
+    # attempt budget, reclaim abandons it as 'failed' instead of re-queuing.
+    db = tmp_path / "app.db"
+    tid = _enqueue(db)
+    statuses = []
+    for _ in range(queue.MAX_ATTEMPTS):
+        queue.claim_next(db_path=db)  # attempts += 1
+        queue.reclaim_orphaned(db_path=db)
+        statuses.append(queue.get_task(tid, db_path=db).status)
+    assert statuses == ["queued", "queued", "failed"]
+    assert "abandoned" in queue.get_task(tid, db_path=db).error
+
+
+def test_ingest_rejects_an_oversized_file_before_reading_it(tmp_path, monkeypatch):
+    # The contract reads the whole file into memory, so an unbounded upload is an unbounded
+    # allocation — cap it before read_bytes, for every caller (not just the GUI server cap).
+    monkeypatch.setattr(ingest_pkg, "MAX_UPLOAD_BYTES", 10)
+    big = tmp_path / "big.txt"
+    big.write_bytes(b"x" * 64)
+    with pytest.raises(ValueError, match="upload limit"):
+        ingest_pkg.ingest(big)
 
 
 # ---- worker control flow (spies; no model) ----
