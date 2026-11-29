@@ -8,6 +8,7 @@ The six functions at the bottom just delegate to the active backend, so swapping
 ParadeDB <-> SQLite never touches the callers (respond, tools, gui, trace, evals).
 """
 
+import re
 from collections.abc import Callable
 from typing import Literal
 
@@ -55,6 +56,65 @@ def embed(
     r = httpx.post(OLLAMA_URL + "embed", json=payload, timeout=120)
     r.raise_for_status()
     return np.array(r.json()["embeddings"])
+
+
+# ---------------------------- relevance focusing (embedding-based) ----------------------------
+_PASSAGE_CHARS = (
+    700  # target size when splitting a long text into passages for focusing
+)
+
+
+def _passages(text: str, size: int = _PASSAGE_CHARS) -> list[str]:
+    """Split already-clean text into ~`size`-char passages on paragraph, then sentence,
+    boundaries — never mid-word. (File ingestion chunks with docling's structure-aware
+    chunker, which needs a parsed document; this splits a plain string, such as a fetched
+    page's extracted text.)"""
+    out: list[str] = []
+    for para in (p.strip() for p in re.split(r"\n\s*\n", text)):
+        if not para:
+            continue
+        if len(para) <= size:
+            out.append(para)
+            continue
+        cur = ""
+        for sentence in re.split(r"(?<=[.!?])\s+", para):
+            if cur and len(cur) + len(sentence) + 1 > size:
+                out.append(cur)
+                cur = sentence
+            else:
+                cur = f"{cur} {sentence}".strip()
+        if cur:
+            out.append(cur)
+    return out
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    """Rows scaled to unit length, so a dot product is cosine similarity."""
+    return v / np.clip(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12, None)
+
+
+def focus(query: str, text: str, *, budget_chars: int) -> str:
+    """The passages of `text` most relevant to `query`, in their original order, within
+    `budget_chars`. Ranks by embedding similarity (the same `nomic-embed-text` the retrieval
+    path already uses — no heavy cross-encoder load), so a long fetched page contributes only
+    its answer-relevant part to the model's context instead of the whole dump. A text with
+    one passage or less is returned head-truncated."""
+    passages = _passages(text)
+    if len(passages) <= 1:
+        return text[:budget_chars]
+    sims = (
+        _unit(embed(passages, "search_document"))
+        @ _unit(embed([query], "search_query"))[0]
+    )
+    kept: list[int] = []
+    used = 0
+    for idx in (int(i) for i in np.argsort(-sims)):
+        extra = len(passages[idx]) + 2  # +2 for the "\n\n" join
+        if kept and used + extra > budget_chars:
+            break
+        kept.append(idx)
+        used += extra
+    return "\n\n".join(passages[i] for i in sorted(kept))
 
 
 # ---------------------------- reranking / kept-set (backend-agnostic) ----------------------------

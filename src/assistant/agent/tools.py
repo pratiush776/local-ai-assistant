@@ -479,7 +479,7 @@ _BODIES = {
     "shift_date": lambda a: compute.shift_date(a["start"], a["days"]),
     "days_between": lambda a: compute.days_between(a["start"], a["end"]),
     "web_search": lambda a: websearch.web_search(a["query"]),
-    "web_fetch": lambda a: websearch.web_fetch(a["url"]),
+    "web_fetch": lambda a: websearch.web_fetch(a["url"], a.get("query", "")),
 }
 
 
@@ -775,10 +775,17 @@ TOOL_SCHEMAS: list[dict] = [
             "name": "web_fetch",
             "description": "Fetch and read the main text of a public web page by its URL "
             "(e.g. a promising web_search result) when the snippet is not enough to "
-            "answer. Returns the page's readable text. Cite the URL.",
+            "answer. Pass `query` with what you are looking for so only the most relevant "
+            "part of the page is returned. Returns the page's readable text. Cite the URL.",
             "parameters": {
                 "type": "object",
-                "properties": {"url": _s("The full http(s) URL of the page to read.")},
+                "properties": {
+                    "url": _s("The full http(s) URL of the page to read."),
+                    "query": _s(
+                        "What you want from this page — it is reduced to the passages "
+                        "most relevant to this. Omit to read the page from the top."
+                    ),
+                },
                 "required": ["url"],
             },
         },

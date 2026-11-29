@@ -52,7 +52,11 @@ _MAX_RESULTS = 5  # hits returned by one web_search
 _FETCH_TIMEOUT = 15  # seconds for one page fetch
 _MAX_REDIRECTS = 5  # redirect hops we follow (each re-validated against the SSRF guard)
 _MAX_PAGE_BYTES = 2_000_000  # stop reading a page past this (a research page is small)
-_MAX_TEXT_CHARS = 6000  # cap the extracted text so one page can't flood the context
+_MAX_TEXT_CHARS = 6000  # cap for the whole-page read when no focus query is given
+_SOURCE_CHARS = (
+    24000  # main text kept as material for focusing (ranked down to _FOCUS_CHARS)
+)
+_FOCUS_CHARS = 2400  # budget for the query-focused excerpt returned to the model
 # A GENERIC client name — never the user's details (privacy): the server learns nothing
 # personal from the header. Some sites refuse an empty UA, so we send a plain one.
 _HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; assistant-bot/1.0)"}
@@ -115,7 +119,20 @@ def _provider_fetch(url: str) -> str:
         headers=_HEADERS, timeout=_FETCH_TIMEOUT, follow_redirects=False
     ) as client:
         body = _validated_get(url, client)
-    return _extract_text(body.decode("utf-8", errors="replace"))[:_MAX_TEXT_CHARS]
+    return _extract_text(body.decode("utf-8", errors="replace"))[:_SOURCE_CHARS]
+
+
+def _relevant(text: str, query: str) -> str:
+    """Reduce a fetched page to the passages most relevant to `query`, reusing the shared
+    embedding model so only the answer-bearing part enters the model's context. Best-effort:
+    if focusing is unavailable (e.g. the embedder is down), fall back to the page head."""
+    try:
+        from assistant.knowledge import rag  # lazy: don't load rag at module import
+
+        focused = rag.focus(query, text, budget_chars=_FOCUS_CHARS)
+    except Exception:  # noqa: BLE001 — focusing is best-effort; degrade to truncation
+        return text[:_MAX_TEXT_CHARS]
+    return focused or text[:_MAX_TEXT_CHARS]
 
 
 # --- HTML -> text ------------------------------------------------------------
@@ -247,9 +264,11 @@ def web_search(query: str, k: int = _MAX_RESULTS) -> ToolResult:
     return ToolResult("\n\n".join(lines), data={"evidence": ev})
 
 
-def web_fetch(url: str) -> ToolResult:
-    """Read one page's main text by URL (e.g. a web_search result) when the snippet is
-    not enough. The URL becomes citable evidence on the `.data` channel."""
+def web_fetch(url: str, query: str = "") -> ToolResult:
+    """Read one page's main text by URL (e.g. a web_search result) when the snippet is not
+    enough. `query` (what you want from the page) focuses the result on the most relevant
+    passages, keeping the model's context small; omit it to read the page head. The URL
+    becomes citable evidence on the `.data` channel."""
     # lazy import breaks the tools<->websearch cycle (see the TYPE_CHECKING note on top)
     from assistant.agent.tools import ToolResult
 
@@ -263,5 +282,7 @@ def web_fetch(url: str) -> ToolResult:
         return ToolResult(f"Error: could not fetch the page ({e}).")
     if not text.strip():
         return ToolResult(f"The page at {u} had no readable text.")
+    q = (query or "").strip()
+    text = _relevant(text, q) if q else text[:_MAX_TEXT_CHARS]
     ev = [Evidence(id=u, text=text[:200], score=1.0, source="web")]
     return ToolResult(text, data={"evidence": ev})
