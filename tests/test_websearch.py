@@ -1,8 +1,16 @@
 """The web tools in isolation: the two guards (privacy, SSRF), HTML->text extraction,
 errors-as-results, and the citation (`.data` evidence) shape. All offline — the provider
-seam is patched, so nothing here touches the network."""
+seam is patched (or a MockTransport stands in), so nothing here touches the network."""
+
+import httpx
+import pytest
 
 from assistant.agent import websearch
+
+# Public IP literals so _safe_url can judge them with no DNS lookup (offline).
+_PUBLIC = "93.184.216.34"
+_PUBLIC2 = "93.184.216.35"
+_INTERNAL = "169.254.169.254"  # cloud-metadata / link-local — must be refused
 
 
 # --- web_search --------------------------------------------------------------
@@ -109,3 +117,41 @@ def test_html_to_text_drops_chrome_keeps_content():
     assert ".x{}" not in text  # style dropped
     assert "Home About" not in text  # nav dropped
     assert "copyright" not in text  # footer dropped
+
+
+# --- redirect-safe fetch (SSRF) ----------------------------------------------
+def _mock_client(handler) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+
+
+def test_validated_get_refuses_redirect_to_internal():
+    # A public page that redirects to a cloud-metadata/internal address must NOT be
+    # followed — the redirect-SSRF hole that follow_redirects would otherwise open.
+    def handler(request):
+        if request.url.host == _PUBLIC:
+            return httpx.Response(
+                302, headers={"location": f"http://{_INTERNAL}/latest/meta-data/"}
+            )
+        return httpx.Response(200, text="INTERNAL SECRET")  # must never be reached
+
+    with pytest.raises(ValueError, match="unsafe redirect"):
+        websearch._validated_get(f"http://{_PUBLIC}/", _mock_client(handler))
+
+
+def test_validated_get_follows_a_public_redirect():
+    def handler(request):
+        if request.url.host == _PUBLIC:
+            return httpx.Response(301, headers={"location": f"http://{_PUBLIC2}/"})
+        return httpx.Response(200, text="hello body")
+
+    body = websearch._validated_get(f"http://{_PUBLIC}/", _mock_client(handler))
+    assert b"hello body" in body
+
+
+def test_validated_get_caps_the_redirect_chain():
+    # A redirect loop among public hops is stopped, not followed forever.
+    def handler(request):
+        return httpx.Response(302, headers={"location": f"http://{_PUBLIC}/next"})
+
+    with pytest.raises(ValueError, match="too many redirects"):
+        websearch._validated_get(f"http://{_PUBLIC}/", _mock_client(handler))

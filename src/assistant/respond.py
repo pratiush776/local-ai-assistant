@@ -5,11 +5,17 @@
 files, streaming the answer, citing sources, timing each step. The CLI prints
 these events; the GUI renders them. Neither owns the logic; this module does.
 
-Routing per turn:
-  decide() -> fact  : retrieve + rerank + grounded generation over your files
-            -> local: answer with the local model (chat / reason / action)
-            -> ask  : ambiguous -> emit one clarifying question (next turn resolves it)
-  force_escalate     : skip routing, answer with Claude (user-authorized)
+Routing per turn (decide() picks a label; direct_op is matched before the model):
+  direct_op  : an explicit record read, answered deterministically (no model)
+  ask        : ambiguous -> emit one clarifying question (next turn resolves it)
+  fact /
+  action /
+  chat /
+  reason     : the agent loop — tools + a streamed answer. fact (pre-seeded with a
+               knowledge lookup) and chat/reason are scoped to read-only tools; action
+               also gets the write tools (behind approval). There is no tool-less path:
+               any turn can reach for a file, a calculation, or the web when it needs one.
+  escalate   : answer with Claude (user-authorized; force_escalate skips routing to here)
 """
 
 import json

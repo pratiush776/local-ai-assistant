@@ -20,8 +20,12 @@ endpoint today.
 Two guards live here, both content-blind:
   PRIVACY — `security.query_has_personal` refuses a query that carries a personal
             identifier (an email), so nothing personal rides a query to an outside engine.
-  SSRF    — `_safe_url` refuses to fetch anything but a public http(s) address, so a
-            poisoned "read this URL" cannot reach localhost or a cloud metadata endpoint.
+  SSRF    — `_safe_url` validates the initial URL AND every redirect hop against a
+            public-address check, so a poisoned "read this URL" — or a public page that
+            redirects inward — cannot reach localhost or a cloud metadata endpoint.
+            (Residual: the resolve-then-connect gap is not IP-pinned, so a DNS-rebinding
+            attacker who controls a domain's records is not fully closed off; a deeper
+            hardening only if this ever serves untrusted multi-tenant traffic.)
 Nothing raises out of the tool bodies: a failure comes back as an "Error: ..." string,
 which is exactly what the model needs to correct itself.
 """
@@ -32,7 +36,7 @@ import ipaddress
 import socket
 from html.parser import HTMLParser
 from typing import TYPE_CHECKING, ClassVar
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -46,6 +50,7 @@ if TYPE_CHECKING:
 
 _MAX_RESULTS = 5  # hits returned by one web_search
 _FETCH_TIMEOUT = 15  # seconds for one page fetch
+_MAX_REDIRECTS = 5  # redirect hops we follow (each re-validated against the SSRF guard)
 _MAX_PAGE_BYTES = 2_000_000  # stop reading a page past this (a research page is small)
 _MAX_TEXT_CHARS = 6000  # cap the extracted text so one page can't flood the context
 # A GENERIC client name — never the user's details (privacy): the server learns nothing
@@ -72,24 +77,45 @@ def _provider_search(query: str, k: int) -> list[dict]:
     ]
 
 
+def _validated_get(url: str, client: httpx.Client) -> bytes:
+    """GET `url`, following redirects MANUALLY so every hop is re-validated against the SSRF
+    guard before we follow it — without this, `follow_redirects=True` would let a public page
+    bounce the fetch to an internal address (localhost, a cloud metadata endpoint). Returns
+    the body bytes (capped); raises ValueError on an unsafe redirect or too many hops. The
+    INITIAL url is validated by the caller (web_fetch); this owns the redirect targets.
+    `client` must have follow_redirects=False."""
+    for _ in range(_MAX_REDIRECTS + 1):
+        with client.stream("GET", url) as r:
+            if r.is_redirect:
+                target = urljoin(url, r.headers.get("location", ""))
+                ok, reason = _safe_url(target)
+                if not ok:
+                    raise ValueError(f"unsafe redirect ({reason})")
+                url = target
+                continue
+            r.raise_for_status()
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in r.iter_bytes():
+                chunks.append(chunk)
+                total += len(chunk)
+                if total >= _MAX_PAGE_BYTES:
+                    break
+            return b"".join(chunks)
+    raise ValueError("too many redirects")
+
+
 def _provider_fetch(url: str) -> str:
     """Fetch one page and return its MAIN text, cleaned and length-capped. The free path:
-    `httpx` to fetch + `trafilatura` to extract the article (dropping nav/ads/footers),
-    with a dependency-free tag-strip as the fallback. A production provider (Tavily/Jina)
-    returns the same clean content server-side; that is the provider swap."""
-    with httpx.stream(
-        "GET", url, headers=_HEADERS, timeout=_FETCH_TIMEOUT, follow_redirects=True
-    ) as r:
-        r.raise_for_status()
-        chunks: list[bytes] = []
-        total = 0
-        for chunk in r.iter_bytes():
-            chunks.append(chunk)
-            total += len(chunk)
-            if total >= _MAX_PAGE_BYTES:
-                break
-    html = b"".join(chunks).decode("utf-8", errors="replace")
-    return _extract_text(html)[:_MAX_TEXT_CHARS]
+    `httpx` to fetch (redirects validated hop-by-hop, see `_validated_get`) + `trafilatura`
+    to extract the article (dropping nav/ads/footers), with a dependency-free tag-strip as
+    the fallback. A production provider (Tavily/Jina) returns the same clean content
+    server-side; that is the provider swap."""
+    with httpx.Client(
+        headers=_HEADERS, timeout=_FETCH_TIMEOUT, follow_redirects=False
+    ) as client:
+        body = _validated_get(url, client)
+    return _extract_text(body.decode("utf-8", errors="replace"))[:_MAX_TEXT_CHARS]
 
 
 # --- HTML -> text ------------------------------------------------------------
