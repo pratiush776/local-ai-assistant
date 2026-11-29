@@ -413,7 +413,7 @@ def respond(
             [{"role": "user", "content": user_msg}],
             sys,
             PRIMARY_LOCAL_MODEL,
-            think=think_for(PRIMARY_LOCAL_MODEL, task="clarify"),
+            think=think_for(PRIMARY_LOCAL_MODEL, task="clarify", request=user_msg),
         ):
             if kind == "delta":
                 answer += payload
@@ -493,6 +493,7 @@ def respond(
                 system=FACT_SYSTEM,
                 seed_text=_preseed(con),
                 seed_evidence=con.evidence,
+                think=think_for(PRIMARY_LOCAL_MODEL, task="agent", request=user_msg),
             ),
             agent_meta,
         )
@@ -511,7 +512,13 @@ def respond(
         yield Event("status", "Working on it…")
         agent_meta: dict = {}
         answer = yield from _drive_agent(
-            agent.run_agent(user_msg, history, mcp_client.SCHEMAS), agent_meta
+            agent.run_agent(
+                user_msg,
+                history,
+                mcp_client.SCHEMAS,
+                think=think_for(PRIMARY_LOCAL_MODEL, task="agent", request=user_msg),
+            ),
+            agent_meta,
         )
         if answer is not None:  # None => paused for approval; the surface will resume
             timings.update(agent_meta)  # model_ms/tools_ms/tokens/steps from the agent
@@ -539,7 +546,10 @@ def respond(
     answer, gen_stats = "", {}
     ts = time.perf_counter()
     for kind, payload in _stream(
-        call_msgs, system, model, think=think_for(model, task=label or route)
+        call_msgs,
+        system,
+        model,
+        think=think_for(model, task=label or route, request=user_msg),
     ):
         if kind == "delta":
             answer += payload

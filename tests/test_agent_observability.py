@@ -25,7 +25,7 @@ def _call(name, arguments):
 
 def _scripted(script):
     responses = list(script)
-    return lambda messages, schemas: responses.pop(0)
+    return lambda messages, schemas, think=False: responses.pop(0)
 
 
 def _schemas(*names):
@@ -70,7 +70,7 @@ def test_usage_never_leaks_into_the_conversation(monkeypatch):
     # resent to Ollama). We prove it by having the model echo the prior assistant turn.
     seen_messages = {}
 
-    def chat(messages, schemas):
+    def chat(messages, schemas, think=False):
         seen_messages["last"] = list(messages)
         if len(messages) <= 2:  # system + user -> first assistant turn with a tool call
             return _call("search_knowledge", {"query": "x"}) | {

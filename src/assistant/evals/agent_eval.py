@@ -25,6 +25,7 @@ from pathlib import Path
 from .. import agent
 from ..agent import tools
 from ..mcp import client as mcp_client
+from ..models.local import DEFAULT_LOCAL_MODEL, think_for
 from ..trace import capture
 from .agent_checks import CHECKS
 from .stats import wilson
@@ -40,8 +41,11 @@ def load_tasks() -> list[dict]:
 
 
 def drive(task_text: str) -> list:
-    """Run one task to completion, auto-approving every write. Returns all events."""
-    events, gen = [], agent.run_agent(task_text, [], mcp_client.SCHEMAS)
+    """Run one task to completion, auto-approving every write. Returns all events.
+    Decides the deliberation effort once (as the orchestrator does), so the eval runs
+    the same thinking behaviour production does."""
+    think = think_for(DEFAULT_LOCAL_MODEL, task="agent", request=task_text)
+    events, gen = [], agent.run_agent(task_text, [], mcp_client.SCHEMAS, think=think)
     while True:
         pending = None
         for e in gen:

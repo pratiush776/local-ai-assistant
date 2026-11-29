@@ -13,7 +13,7 @@ import httpx
 
 from assistant.agent import security, tools
 from assistant.mcp import client as mcp_client
-from assistant.models.local import gen_options, think_for
+from assistant.models.local import gen_options
 from assistant.models.ollama import OLLAMA_URL
 from assistant.respond import PRIMARY_LOCAL_MODEL, Event
 
@@ -34,15 +34,17 @@ AGENT_SYSTEM = (
 )
 
 
-def _chat(messages: list[dict], tool_schemas: list[dict]) -> dict:
-    """One non-streaming model call. Returns the assistant `message` dict."""
+def _chat(
+    messages: list[dict], tool_schemas: list[dict], think: bool | str = False
+) -> dict:
+    """One non-streaming model call. Returns the assistant `message` dict. `think` is the
+    run's deliberation level, decided once by the caller (see run_agent) and applied to
+    every step — the difficulty classifier never runs inside the loop."""
     payload = {
         "model": PRIMARY_LOCAL_MODEL,
         "messages": messages,
         "tools": tool_schemas,
-        # think + options come from the one model-dialing seam (models/local), so a model
-        # swap follows automatically and the thinking knob plugs in without touching here.
-        "think": think_for(PRIMARY_LOCAL_MODEL, task="agent"),
+        "think": think,
         "stream": False,
         "options": gen_options(PRIMARY_LOCAL_MODEL),
     }
@@ -123,6 +125,7 @@ def run_agent(
     system: str = AGENT_SYSTEM,
     seed_text: str | None = None,
     seed_evidence: list | None = None,
+    think: bool | str = False,
     max_steps: int = MAX_STEPS,
     max_seconds: int = MAX_SECONDS,
 ) -> Iterator[Event]:
@@ -143,6 +146,7 @@ def run_agent(
     yield from _loop(
         messages,
         tool_schemas,
+        think=think,
         seed_evidence=seed_evidence,
         max_steps=max_steps,
         max_seconds=max_seconds,
@@ -156,6 +160,7 @@ def _loop(
     tainted: bool = False,
     seed_evidence: list | None = None,
     resume: dict | None = None,
+    think: bool | str = False,
     max_steps: int = MAX_STEPS,
     max_seconds: int = MAX_SECONDS,
 ) -> Iterator[Event]:
@@ -174,6 +179,9 @@ def _loop(
     deliberately NOT carried: the human's approval wait is not the agent's running time,
     so `max_seconds` resets per segment."""
     carry = resume or {}
+    think = carry.get(
+        "think", think
+    )  # a resumed run keeps the effort it was decided with
     seen: set[tuple[str, str]] = {tuple(sig) for sig in carry.get("seen", [])}
     allowed = {s["function"]["name"] for s in tool_schemas}  # this run's tool scope
     # Retrieval evidence this run (-> one citations event). Seeded with what the router
@@ -205,7 +213,7 @@ def _loop(
 
     for step in range(max_steps - steps_before):  # continue the ORIGINAL budget
         t_chat = time.perf_counter()
-        msg = _chat(messages, tool_schemas)
+        msg = _chat(messages, tool_schemas, think)
         model_ms += round((time.perf_counter() - t_chat) * 1000)
         usage = msg.pop("usage", None)  # strip before it re-enters the conversation
         if usage:
@@ -292,6 +300,7 @@ def _loop(
                             "in_tok": in_tok,
                             "out_tok": out_tok,
                             "steps": steps_before + step + 1,
+                            "think": think,  # keep the run's effort across the pause
                         },
                     },
                 )

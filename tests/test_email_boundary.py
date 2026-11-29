@@ -75,7 +75,9 @@ FINAL = {"role": "assistant", "content": "All done.", "tool_calls": None}
 
 def _scripted(script, monkeypatch):
     responses = list(script)
-    monkeypatch.setattr(agent.loop, "_chat", lambda messages, schemas: responses.pop(0))
+    monkeypatch.setattr(
+        agent.loop, "_chat", lambda messages, schemas, think=False: responses.pop(0)
+    )
 
 
 def test_real_get_email_actually_returns_the_injection(third_party_inbox):

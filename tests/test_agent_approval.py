@@ -26,7 +26,7 @@ FINAL = {"role": "assistant", "content": "All done.", "tool_calls": None}
 def _scripted_chat(script):
     responses = list(script)
 
-    def fake_chat(messages, tool_schemas):
+    def fake_chat(messages, tool_schemas, think=False):
         return responses.pop(0)
 
     return fake_chat

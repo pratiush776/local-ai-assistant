@@ -98,7 +98,7 @@ def test_fact_route_consults_then_agent_answers_from_the_seed(monkeypatch):
     )
     monkeypatch.setattr(respond.evidence, "consult", lambda q: seed)
 
-    def fake_chat(messages, tool_schemas):
+    def fake_chat(messages, tool_schemas, think=False):
         # the router's passages reached the model's first call (no wasted round-trip)
         assert "The user hates cats." in messages[-1]["content"]
         return {
@@ -147,7 +147,7 @@ def test_fact_preseed_is_fenced_as_untrusted(monkeypatch):
 
     seen = {}
 
-    def fake_chat(messages, tool_schemas):
+    def fake_chat(messages, tool_schemas, think=False):
         seen["content"] = messages[-1]["content"]
         return {
             "role": "assistant",

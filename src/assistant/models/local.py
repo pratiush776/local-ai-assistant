@@ -75,14 +75,14 @@ def gen_options(model: str) -> dict:
     return {"num_ctx": LOCAL_CONTEXT_WINDOW, **sampling_for(model)}
 
 
-def think_for(model: str, *, task: str = "chat") -> bool | str:
+def think_for(model: str, *, task: str = "chat", request: str = "") -> bool | str:
     """The `think` value for a free-generation call — the single seam the chat stream and
-    the agent loop call. The deliberation layer owns the policy (how hard this task should
-    think); here we only translate its effort into what THIS model accepts: off -> False;
-    a graded model (Spark) takes the level string ("low"/"high"); a model that thinks only
-    on/off (qwen) takes True. Verified on Spark: thinking survives tool-call emission and
-    'low' fixes the known multi-step agent failure with no regressions."""
-    effort = effort_for(task)
+    the agent loop call. The deliberation layer owns the policy (how hard this task +
+    request should think); here we only translate its effort into what THIS model accepts:
+    off -> False; a graded model (Spark) takes the level string ("low"/"high"); a model
+    that thinks only on/off (qwen) takes True. For a thinkable task this runs the
+    difficulty classifier, so callers compute it ONCE per turn."""
+    effort = effort_for(task, request)
     if effort == "off":
         return False
     return effort if profile_for(model).graded_thinking else True
