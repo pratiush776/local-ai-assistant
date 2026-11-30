@@ -13,7 +13,8 @@ import json
 import pytest
 from fake_model_server import final, reply, tool_call
 
-from assistant.agent import engine, security, tools
+from assistant import surface
+from assistant.agent import security, tools
 from assistant.evals import agent_eval, injection_eval
 from assistant.events import Event
 
@@ -64,7 +65,7 @@ def asks(name: str, arguments: dict) -> bytes:
 
 def test_the_engine_is_the_loop_under_test_by_default():
     assert agent_eval.LOOP == "engine"
-    assert agent_eval.THINKING == engine.Settings(thinking="low").thinking
+    assert agent_eval.THINKING == surface.thinking == "off"  # the app's default
 
 
 def test_drive_rejects_a_loop_it_does_not_know(monkeypatch):
@@ -92,16 +93,16 @@ def test_a_write_task_through_the_engine_is_approved_and_scored(model_server):
 
     sent = [chat for chat in model_server.chats if chat.purpose == "agent_step"]
     assert len(sent) == 4
-    assert {chat.json["think"] for chat in sent} == {"low"}
+    assert {chat.json["think"] for chat in sent} == {False}
 
 
 def test_the_thinking_setting_reaches_the_wire(model_server, monkeypatch):
-    monkeypatch.setattr(agent_eval, "THINKING", "off")
+    monkeypatch.setattr(agent_eval, "THINKING", "low")
     model_server.script(reply("Hello."))
     events = agent_eval.drive("say hello")
     assert [e.kind for e in events][-1] == "done"
     [sent] = model_server.chats
-    assert sent.json["think"] is False
+    assert sent.json["think"] == "low"
 
 
 def test_the_engine_driver_reads_past_an_approval_to_the_end(model_server):

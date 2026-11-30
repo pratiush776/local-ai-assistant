@@ -159,8 +159,11 @@ def _cleared() -> list:
 
 def new_chat():
     """Both New chat buttons: start a new thread and clear the view. On the loop the
-    view and the thread can not be allowed to differ."""
+    view and the thread can not be allowed to differ. The model reads the part every
+    request begins with again now if it has to (after a long sitting it may no longer
+    hold it), so the new chat's first message starts fast."""
     conversations.start_new(db_path=DB_PATH)
+    surface.read_ahead_soon(None, db_path=DB_PATH)
     return tuple(_cleared())
 
 

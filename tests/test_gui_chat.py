@@ -640,10 +640,20 @@ def test_both_new_chat_buttons_start_a_new_thread(model_server, db, window):
     send("hi")
     before = current(db)
 
+    model_server.script(*[READ_AHEAD_REPLY] * 4)
+    sent = len(model_server.chats)
+
     frame = chat.new_chat()
 
     assert current(db) != before
     assert frame[1] == [] and frame[8] is None
+    # the model reads the part a new chat begins with, once, with the thinking of now
+    eventually(lambda: len(model_server.chats) > sent, "the read-ahead")
+    time.sleep(0.2)
+    [ahead] = model_server.chats[sent:]
+    assert ahead.purpose == "read_ahead"
+    assert [m["role"] for m in ahead.json["messages"]] == ["system"]
+    assert ahead.json["think"] == "low"  # this fixture's setting
 
 
 def delete(db, thread_id):
@@ -691,7 +701,7 @@ def test_settings_show_and_apply_what_the_loop_reads(model_server, db, window):
     assert app.s_escalate.label == "Paid model (/claude only)"
     assert app.s_sys.label == "System prompt (/claude only)"
     assert [c[0] for c in app.s_effort.choices] == ["Off", "Low", "High"]
-    assert app.s_effort.value == "Low"
+    assert app.s_effort.value == "Off"  # the default the window starts with
     for shown in (app.s_primary, app.s_embed, app.s_topk, app.s_rrfk, app.s_thr):
         assert shown.visible is not False
     router, forced = decide.MODEL, deliberation.FORCED

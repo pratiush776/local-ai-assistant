@@ -48,7 +48,7 @@ def load_tasks() -> list[dict]:
 
 LOOPS = ("engine", "legacy")
 LOOP = "engine"  # the loop under test: what the app runs
-THINKING = "low"  # the turn engine's thinking setting: the app's default
+THINKING = "off"  # the turn engine's thinking setting: the app's default
 
 
 def drive(task_text: str) -> list:

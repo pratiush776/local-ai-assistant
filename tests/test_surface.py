@@ -81,7 +81,7 @@ def test_an_unknown_loop_fails_at_import_naming_both_values(monkeypatch):
 
 
 def test_the_settings_carry_the_thinking_value_of_now(monkeypatch):
-    assert surface.thinking == "low"
+    assert surface.thinking == "off"  # the owner's rule: on only if it stays fast
     monkeypatch.setattr(surface, "thinking", "high")
     assert surface.settings() == engine.Settings(thinking="high")
 
@@ -95,9 +95,9 @@ def test_start_carries_old_rows_once_and_reads_ahead_once(model_server, db, capl
     caplog.set_level(logging.INFO, logger="assistant.surface")
 
     surface.start(thread_id, db_path=db)
-    eventually(lambda: read_aheads(model_server), "the read-ahead")
+    eventually(lambda: len(read_aheads(model_server)) == 2, "the start's two readings")
     surface.start(thread_id, db_path=db)  # a second start adds nothing to the record
-    eventually(lambda: len(read_aheads(model_server)) == 2, "the second read-ahead")
+    eventually(lambda: len(read_aheads(model_server)) == 4, "the second start's two")
 
     shown = [(m.role, m.content) for m in record.messages(thread_id, db_path=db)]
     assert shown == [
@@ -110,11 +110,23 @@ def test_start_carries_old_rows_once_and_reads_ahead_once(model_server, db, capl
         sum(f"answering with the engine loop; conversations in {db}" in s for s in said)
         == 2
     )
-    # each start made exactly one read-ahead, of that thread, with the thinking of now
-    first = read_aheads(model_server)[0]
-    assert first.lane == "background"
-    assert first.json["think"] == "low"
-    assert "Tuesday at nine." in str(first.json["messages"])
+    # each start read ahead twice, in this order, with the thinking of now: the part
+    # every request begins with (a new chat starts from there), then that thread
+    common, thread = read_aheads(model_server)[:2]
+    assert common.lane == thread.lane == "background"
+    assert common.json["think"] is thread.json["think"] is False
+    assert [m["role"] for m in common.json["messages"]] == ["system"]
+    assert "Tuesday at nine." in str(thread.json["messages"])
+    assert thread.json["messages"][0] == common.json["messages"][0]
+
+
+def test_start_with_no_thread_reads_only_the_common_part_ahead(model_server, db):
+    surface.start(db_path=db)
+    eventually(lambda: read_aheads(model_server), "the read-ahead")
+    time.sleep(0.2)  # nothing else follows
+
+    [common] = read_aheads(model_server)
+    assert [m["role"] for m in common.json["messages"]] == ["system"]
 
 
 def test_start_on_the_old_path_reads_nothing_ahead(model_server, db, monkeypatch):

@@ -522,7 +522,10 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
                                 value=surface.thinking.capitalize(),
                                 label="Thinking",
                                 info="How much the model thinks before every answer. "
-                                "Takes effect on the next message.",
+                                "Off answers at once. Low gets more look-ups right "
+                                "but starts a few seconds later, and can think for "
+                                "half a minute on open-ended requests. Takes effect "
+                                "on the next message.",
                             )
                         else:
                             s_effort = gr.Dropdown(

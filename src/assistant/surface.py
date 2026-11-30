@@ -50,7 +50,13 @@ LOOP = _loop_from(os.environ.get("ASSISTANT_LOOP"))
 
 # The turn loop's thinking setting for this process: "off", "low" or "high". Settings
 # in the window changes it; it takes effect on the next message.
-thinking = "low"
+#
+# Off at start, by the owner's rule that thinking is on by default only if the first
+# response still comes within the target (0.7 s typical, 1.5 s slow end). Measured on
+# this loop: off 0.9 s / 1.9 s; low 3.5 s typical, and a plain writing request thought
+# for 44 s before its first word. Low gets more look-ups right (25 of 27 against 42 of
+# 54 on the look-up-heavy conversations): it is one click away, and the owner's call.
+thinking = "off"
 
 # What the paid-model command adds when its answer could not be kept in the record.
 NOT_SAVED = (
@@ -72,9 +78,9 @@ def start(thread_id: str | None = None, *, db_path: Path = APP_DB_PATH) -> None:
     """Called once when a surface starts. Carries the messages the old code stored into
     the record (safe to run every time: a second run adds nothing), says which loop
     answers and where the conversations live, and, on the loop, has the model read
-    `thread_id`'s next request (or, with None, the part every request begins with)
-    while the surface comes up. It never raises because the model server is down: the
-    read-ahead runs on its own thread and fails quietly."""
+    the part every request begins with and then `thread_id`'s next request
+    (`_read_ahead_at_start`) while the surface comes up. It never raises because the
+    model server is down: the reading runs on its own thread and fails quietly."""
     report = record.migrate_conversation_messages(db_path=db_path)
     # Messages an earlier start already copied are counted as skipped too: that is
     # every start's normal state, not news.
@@ -82,7 +88,8 @@ def start(thread_id: str | None = None, *, db_path: Path = APP_DB_PATH) -> None:
     if report.copied or left_out:
         log.info("carried the old stored messages into the record: %s", report)
     log.info("answering with the %s loop; conversations in %s", LOOP, db_path)
-    read_ahead_soon(thread_id, db_path=db_path)
+    if LOOP == "engine":
+        _in_background(_read_ahead_at_start, thread_id, settings(), db_path)
 
 
 def _read_ahead(thread_id: str | None, chosen: engine.Settings, db_path: Path) -> None:
@@ -90,6 +97,21 @@ def _read_ahead(thread_id: str | None, chosen: engine.Settings, db_path: Path) -
         engine.read_ahead(thread_id, settings=chosen, db_path=db_path)
     except Exception:
         log.exception("reading ahead failed")
+
+
+def _read_ahead_at_start(
+    thread_id: str | None, chosen: engine.Settings, db_path: Path
+) -> None:
+    """Start-up reading, one after the other: first the part every request begins with
+    (the instruction text and the tool menu), then `thread_id`'s next request. Both are
+    needed. The model server can take a request up again only from a point where an
+    earlier one ended; a new chat's first request ends right after the common part,
+    long before the point a long conversation's read-ahead leaves behind, so without
+    the first read a new chat would read everything from the top (measured: 6.8 s
+    against about 1 s)."""
+    _read_ahead(None, chosen, db_path)
+    if thread_id is not None:
+        _read_ahead(thread_id, chosen, db_path)
 
 
 def read_ahead_soon(
