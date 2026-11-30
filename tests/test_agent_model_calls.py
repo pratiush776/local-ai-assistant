@@ -423,3 +423,32 @@ def test_dropping_a_turn_mid_answer_stops_the_model_and_frees_it(model_server):
         ).content
         == "ok"
     )
+
+
+# ---- the model is told what day it is, whatever the instructions ----
+
+
+def test_every_system_prompt_states_the_date_the_weekday_and_the_week_ahead(
+    model_server,
+):
+    """Only the action prompt used to state the date, and none stated the weekday. A
+    look-up turn sent down another route asked the calendar about an invented year, and
+    "friday" was booked on a Thursday. The date is now added in the one place every
+    route's instructions pass through."""
+    model_server.script(reply("ok"), reply("ok"), reply("ok"))
+    schemas = _schemas("list_events")
+    list(agent.run_agent("what's on my calendar today?", [], schemas))
+    for system in (respond.FACT_SYSTEM, respond.CHAT_SYSTEM):
+        list(
+            agent.run_agent("what's on my calendar today?", [], schemas, system=system)
+        )
+
+    said = [chat.json["messages"][0] for chat in model_server.chats]
+    assert [message["role"] for message in said] == ["system"] * 3
+    today = "Today is Wednesday, 2024-05-15. The next seven days: Thursday 2024-05-16, "
+    for message in said:
+        assert today in message["content"]
+        assert message["content"].endswith("Wednesday 2024-05-22.")
+        assert message["content"].count("Today is") == 1  # said once, not twice
+    assert said[1]["content"].startswith(respond.FACT_SYSTEM)
+    assert said[2]["content"].startswith(respond.CHAT_SYSTEM)

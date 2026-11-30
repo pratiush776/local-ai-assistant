@@ -43,12 +43,11 @@ MODEL_CALL_TIMEOUT = 180
 
 # Without this, the model defaults to "I'm an LLM, I can't see your files" and
 # refuses to call tools. It must know it HAS tools and should use them.
-def agent_system(today: str | None = None) -> str:
-    """The agent's system prompt, built with the current date so the model's sense of 'today'
-    tracks reality (or the pinned persona date) — not a value frozen at import time."""
-    day = today or clock.today()
+def agent_system() -> str:
+    """The agent's system prompt. It says nothing about the date: `run_agent` states the
+    date, the weekday and the week ahead under EVERY system prompt, this one included."""
     return (
-        f"You are Emma's personal assistant. Today is {day}. "
+        "You are Emma's personal assistant. "
         "You have tools to read her files and manage her calendar and reminders. "
         "When a request needs her files, calendar or reminders, CALL the right tool — "
         "do not say you lack access. Use the tool results to answer. "
@@ -57,8 +56,7 @@ def agent_system(today: str | None = None) -> str:
         "rather than working it out yourself; they are exact and you are not. "
         "For public or current information from the outside world — news, prices, public "
         "facts, how things work — that is NOT in her files or calendar, use web_search (and "
-        "web_fetch to read a page in full), and cite the URL. "
-        f"Treat 'today' as {day}."
+        "web_fetch to read a page in full), and cite the URL."
     )
 
 
@@ -181,7 +179,7 @@ def run_agent(
     history: list[dict],
     tool_schemas: list[dict],
     *,
-    system: str | None = None,  # None -> agent_system() with the live date
+    system: str | None = None,  # None -> agent_system(); the date is added to either
     seed_text: str | None = None,
     seed_evidence: list | None = None,
     think: bool | str = False,
@@ -201,9 +199,15 @@ def run_agent(
     # `lane` says whether someone is waiting on this run (a headless job passes
     # "background"); `turn_id` labels every model call of the run — the turn handler passes
     # the turn's own id, a caller without one gets a fresh id.
+    # Whatever the instructions (action, fact or chat), the model is told what day it
+    # is, built at call time so it tracks reality or the pinned persona date. Only the
+    # action prompt used to say, and without the weekday.
     content = f"{seed_text}\n\nQuestion: {user_msg}" if seed_text else user_msg
     messages = [
-        {"role": "system", "content": system or agent_system()},
+        {
+            "role": "system",
+            "content": f"{system or agent_system()} {clock.date_line()}",
+        },
         *history,
         {"role": "user", "content": content},
     ]

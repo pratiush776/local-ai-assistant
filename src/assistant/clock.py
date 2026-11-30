@@ -28,6 +28,23 @@ def today() -> str:
     return date.today().isoformat()
 
 
+def date_line() -> str:
+    """Today and the week ahead, spelled out for a model's instructions:
+
+        Today is Wednesday, 2024-05-15. The next seven days: Thursday 2024-05-16, ...
+
+    A model told nothing about the date invents one ("what's on my calendar today?" was
+    looked up for 2025-01-01). Told only the date, it has to work out the weekday, and it
+    gets that wrong too ("remind me friday" landed on a Thursday). Both are sums a small
+    model fumbles, so the instructions carry the answers; dates further out still go
+    through the date tools."""
+    day = date.fromisoformat(today())
+    ahead = ", ".join(
+        f"{day + timedelta(days=n):%A %Y-%m-%d}" for n in range(1, 8)
+    )  # %A is English: nothing in the app sets a locale
+    return f"Today is {day:%A}, {day.isoformat()}. The next seven days: {ahead}."
+
+
 def now() -> datetime:
     """The current timezone-aware moment. Honors an ``ASSISTANT_TODAY`` pin (at midnight UTC)
     so a pinned run's wall clock agrees with its calendar day."""
