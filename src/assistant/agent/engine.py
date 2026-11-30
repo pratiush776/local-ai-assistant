@@ -437,7 +437,7 @@ class _Turn:
     the record."""
 
     thread_id: str
-    turn_id: str
+    turn_id: str | None  # None only between turns (`read_ahead`): notes of no turn
     settings: Settings
     db_path: Path
     part: _Part
@@ -1443,16 +1443,24 @@ def _after_turn(turn: _Turn) -> Iterator[Event]:
     instead of at the user's next message. A turn that has begun since stops it, or
     keeps it from starting. No event."""
     with _background_slot(turn.thread_id, turn.part.ended_at) as slot:
-        written = 0
-        for _ in range(SUMMARY_PASSES):
-            plan = turn.plan_summary()
-            if plan is None:
-                break
-            if not (yield from _summarise(turn, plan, lane="background", running=slot)):
-                break
-            written += 1
+        written = yield from _summaries_due(turn, slot)
         if written:
             _read_ahead(turn.thread_id, turn.settings, turn.db_path, slot)
+
+
+def _summaries_due(turn: _Turn, slot: _Running) -> Generator[Event, None, int]:
+    """Write the summaries that are due while nobody waits, on the background lane,
+    up to `SUMMARY_PASSES` of them, each with its ``compaction`` event. Returns how
+    many were written; stops at the first that fails or is stopped."""
+    written = 0
+    for _ in range(SUMMARY_PASSES):
+        plan = turn.plan_summary()
+        if plan is None:
+            break
+        if not (yield from _summarise(turn, plan, lane="background", running=slot)):
+            break
+        written += 1
+    return written
 
 
 # ---------- reading ahead (E5) ----------
@@ -1472,15 +1480,19 @@ def read_ahead(
     With no `thread_id`: the request an empty thread would send (the instruction text
     with today's date line, and the whole tool menu), built exactly as a first turn's
     request is, minus the user's message. With a `thread_id`: that thread's next
-    request as the builder gives it now, menu included.
+    request, menu included. If a summary of that thread's oldest turns is due (a long
+    conversation carried over from the old store has never had one; a summary can
+    have been stopped by a turn), it is written first, exactly as after a turn: the
+    next message would otherwise wait for it. Those summaries are recorded (as notes
+    that belong to no turn); the read-ahead itself records nothing.
 
     One call on the background lane, gateway purpose ``read_ahead``, `num_predict` 1,
     otherwise exactly an answering call with `settings`: its sampling options and its
     thinking setting. The thinking setting has to be the one the next turn will use:
     this model's prompt begins with the thinking instruction (before the menu and the
     instruction text), so a request read with another setting shares nothing with the
-    turn's and would be read for nothing. Nothing is recorded and no event is emitted.
-    A new part of any turn stops it, and so does `cancel(thread_id)`, as for a summary
+    turn's and would be read for nothing. No event is emitted. A new part of any turn
+    stops it (the summary too), and so does `cancel(thread_id)`, as for a summary
     written after a turn.
 
     True when the model read the request to the end; False when it was stopped, when
@@ -1489,6 +1501,18 @@ def read_ahead(
     with _background_lock:
         since = _parts_started
     with _background_slot(thread_id, since) as slot:
+        if thread_id is not None:
+            # No turn is running: the notes belong to none, and the part is only the
+            # place a turn's own settings live (it never holds the thread).
+            between = _Turn(
+                thread_id,
+                None,
+                settings,
+                db_path,
+                _Part(thread_id, settings.turn_seconds),
+            )
+            for _ in _summaries_due(between, slot):
+                pass  # the ``compaction`` events: nobody is listening
         return _read_ahead(thread_id, settings, db_path, slot)
 
 

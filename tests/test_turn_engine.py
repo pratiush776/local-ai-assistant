@@ -2637,12 +2637,11 @@ def test_e5_a_failing_read_ahead_returns_false(model_server, db, failure):
     assert entries(db) == before
 
 
-def test_e5_a_request_that_does_not_fit_returns_false_without_a_call(
-    model_server, db, ran
-):
+def too_long_for_the_window(db):
+    """A thread whose next request does not fit, and the settings that say so."""
     seed(db, [(f"question {n}", LONG_ANSWER) for n in range(8)])
     fixed = fixed_part()
-    tight = builder.Settings(
+    return builder.Settings(
         window=fixed + 2_000,
         answer_reserve=300,
         working_room=900,
@@ -2652,12 +2651,39 @@ def test_e5_a_request_that_does_not_fit_returns_false_without_a_call(
         summary_allowance=60,
     )
 
+
+def test_e5_a_request_that_can_not_be_made_to_fit_is_not_read_ahead(
+    model_server, db, ran
+):
+    # The thread is over the window and its summary can not be written (the model
+    # server is failing): what would be read does not fit, so no read-ahead is sent.
+    tight = too_long_for_the_window(db)
+    failing = httpx.Response(500, json={"error": "out of memory"})
+    model_server.script(*[failing] * 8)
+
     assert (
         engine.read_ahead(THREAD, settings=engine.Settings(context=tight), db_path=db)
         is False
     )
 
-    assert model_server.requests == []
+    assert {s.purpose for s in model_server.chats} == {"summary"}  # tried, then stopped
+    assert summary_notes(db) == []
+
+
+def test_e5_a_request_over_the_window_is_summarised_and_then_read_ahead(
+    model_server, db, ran
+):
+    tight = too_long_for_the_window(db)
+    model_server.script(*[by_purpose([], [reply(DIGEST)] * 8)] * 16)
+
+    assert (
+        engine.read_ahead(THREAD, settings=engine.Settings(context=tight), db_path=db)
+        is True
+    )
+
+    purposes = [s.purpose for s in model_server.chats]
+    assert purposes[-1] == "read_ahead" and set(purposes[:-1]) == {"summary"}
+    assert summary_notes(db)
 
 
 def read_ahead_in_background(thread_id=None, db=None):
@@ -2982,3 +3008,77 @@ def test_h4_work_planned_before_a_later_turn_began_does_not_start(
     assert summary_notes(db) == []
     later = turn(db, "second", context=context)  # the next turn end writes it
     assert "compaction" in kinds(later) and summary_notes(db)
+
+
+# ---------- added in review: reading ahead for a thread writes a due summary first ----------
+
+
+def test_e5_reading_ahead_for_a_long_thread_writes_its_summary_first(
+    model_server, db, ran
+):
+    # A long conversation carried over from the old store has never had a summary.
+    # Its next message would wait for one; reading ahead does that work beforehand.
+    context = summary_due(db)
+    settings = engine.Settings(context=context)
+    model_server.script(
+        *[by_purpose([reply("Hello again.")], [reply(DIGEST)] * 8)] * 16
+    )
+    before = entries(db)
+
+    assert engine.read_ahead(THREAD, settings=settings, db_path=db) is True
+
+    sent = model_server.chats
+    assert [s.purpose for s in sent][-1] == "read_ahead"
+    assert {s.purpose for s in sent[:-1]} == {"summary"} and len(sent) > 1
+    assert {s.lane for s in sent} == {"background"}
+    written = entries(db)[len(before) :]
+    assert written and all(
+        e.kind == "note" and e.payload["what"] == "summary" and e.turn_id is None
+        for e in written
+    )
+    ahead = sent[-1]
+    assert summary_notes(db)[-1]["text"] in messages(ahead)[0]["content"]
+    # the next message finds the work done: one answering call, read ahead exactly
+    events = turn(db, "hello again", context=context)
+    after = model_server.chats[len(sent) :]
+    assert after[0].purpose == "agent_step"
+    assert_read_ahead_leads(ahead, after[0])
+    assert said(events) == "Hello again."
+
+
+def test_e5_a_new_turn_stops_the_summary_a_read_ahead_is_writing(model_server, db, ran):
+    context = summary_due(db)
+    settings = engine.Settings(context=context)
+    stalled = Stalled()
+    seen_at = []
+    respond = by_purpose([reply("First.")], [stalled, *[reply(DIGEST)] * 8], seen_at)
+    model_server.script(*[respond] * 16)
+    outcome = []
+    reading = threading.Thread(
+        target=lambda: outcome.append(
+            engine.read_ahead(THREAD, settings=settings, db_path=db)
+        ),
+        daemon=True,
+    )
+    reading.start()
+    wait_for(stalled.stalled, "the summary call to go quiet")
+
+    started = time.monotonic()
+    events = turn(db, "first", context=context, turn_seconds=30)
+
+    reading.join(timeout=5)
+    assert not reading.is_alive() and outcome == [False]
+    assert stalled.closed.is_set()
+    answering = [at for purpose, at in seen_at if purpose == "agent_step"]
+    assert answering and answering[0] - started < 1.0
+    assert "First." in said(events)
+
+
+def test_e5_reading_ahead_for_no_thread_writes_no_summary(model_server, db, ran):
+    summary_due(db)  # another thread's summary is nobody's business here
+    model_server.script(READ_AHEAD_REPLY)
+
+    assert engine.read_ahead(db_path=db) is True
+
+    assert [s.purpose for s in model_server.chats] == ["read_ahead"]
+    assert summary_notes(db) == []
