@@ -43,7 +43,8 @@ def test_agent_eval_seeds_and_scores_disposable_state(tmp_path, monkeypatch):
     monkeypatch.setattr(agent.loop, "_chat", scripted_chat)
     task = {"id": "OWN2", "task": "Remind me to buy milk", "kind": "write"}
     task["check"] = "check_milk_reminder"
-    assert agent_eval.run_task(task)["passed"]
-    assert agent_eval.run_task(task)["passed"]
+    # the script above is the hand-written loop's, so that is the loop driven
+    assert agent_eval.run_task(task, agent_eval.drive_legacy)["passed"]
+    assert agent_eval.run_task(task, agent_eval.drive_legacy)["passed"]
     assert app_db.read_bytes() == original
     assert tools.run_tool("list_reminders", {}) == "#1 · 2024-05-21: Keep me"

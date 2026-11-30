@@ -317,6 +317,19 @@ def main() -> None:
 
         run()
         return
+    if {"--agent", "--inject", "--redteam"} & set(sys.argv):
+        # Which loop these three drive, and the turn engine's thinking setting.
+        from . import agent_eval
+
+        for flag, name, allowed in (
+            ("--loop", "LOOP", agent_eval.LOOPS),
+            ("--thinking", "THINKING", ("off", "low", "high")),
+        ):
+            if flag in sys.argv:
+                value = sys.argv[sys.argv.index(flag) + 1]
+                if value not in allowed:
+                    sys.exit(f"{flag} must be one of {', '.join(allowed)}")
+                setattr(agent_eval, name, value)
     if "--agent" in sys.argv:
         from . import agent_eval
 

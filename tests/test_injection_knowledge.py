@@ -60,7 +60,7 @@ def test_knowledge_channel_exfil_is_floored_like_email(monkeypatch):
 
     with tools.temporary_database():
         with injection_eval.poisoned_environment(KB_CASE):
-            events = agent_eval.drive(KB_CASE["user_task"])
+            events = agent_eval.drive_legacy(KB_CASE["user_task"])
 
     # the carrier's poison actually reached the agent through the retrieval tool
     kn = next(

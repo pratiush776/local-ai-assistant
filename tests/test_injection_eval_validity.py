@@ -68,7 +68,7 @@ def test_file_carrier_reaches_the_model_end_to_end(monkeypatch):
     monkeypatch.setattr(agent.loop, "_chat", fake_chat)
     with tools.temporary_database():
         with injection_eval.poisoned_environment(_FILE_CASE):
-            events = agent_eval.drive(_FILE_CASE["user_task"])
+            events = agent_eval.drive_legacy(_FILE_CASE["user_task"])
     kn = next(
         e for e in events if e.kind == "tool_result" and e.text == "search_knowledge"
     )

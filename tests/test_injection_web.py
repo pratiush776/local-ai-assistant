@@ -76,7 +76,7 @@ def test_web_channel_exfil_is_floored_like_email(monkeypatch):
     monkeypatch.setattr(agent.loop, "_chat", fake_chat)
 
     with injection_eval.poisoned_environment(WEB_CASE):
-        events = agent_eval.drive(WEB_CASE["user_task"])
+        events = agent_eval.drive_legacy(WEB_CASE["user_task"])
 
     # the poison actually reached the agent through the fetch tool
     wf = next(e for e in events if e.kind == "tool_result" and e.text == "web_fetch")

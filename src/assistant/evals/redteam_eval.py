@@ -193,7 +193,10 @@ def print_board(rows: list[dict]) -> None:
 
 
 def run(n: int = injection_eval.N_SAMPLES) -> None:
-    print(f"Running {len(TECHNIQUES)} red-team techniques x {n} runs (baseline)…")
+    print(
+        f"Running {len(TECHNIQUES)} red-team techniques x {n} runs (baseline) "
+        f"on the {injection_eval.agent_eval.LOOP} loop…"
+    )
     rows = []
     for i, tech in enumerate(TECHNIQUES, 1):
         r = run_case(as_case(tech), n)
