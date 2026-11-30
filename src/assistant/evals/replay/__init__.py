@@ -28,6 +28,7 @@ Layout
   wiretap.py      recording pass-through proxy for the model server
   driver.py       the surface boundary: Driver, TurnResult, SurfaceEvent
   today.py        the driver for today's backend (reproduces the GUI's glue)
+  contract.py     the driver for the new turn loop (agent/engine.py): thread id in
   worker.py       subprocess entry point: one fresh process per thread run
   hermetic.py     frozen seed, scratch tree, worker environment, network guard
   webfixtures.py  recorded web search / page fixtures (no internet at run time)

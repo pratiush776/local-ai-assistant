@@ -434,6 +434,8 @@ def regrade(results: dict) -> dict:
     row: an expected answer written later reaches it like any other label."""
     turns = results["turns"]
     calls = [call for turn in turns for call in turn["wire"]]
+    # every run stored before the engine driver existed was a run of today's backend
+    driver = results["manifest"].get("driver", "today")
     per_token = metrics.chars_per_token(calls)
     current = labels_now(turns, load_all())
     said: dict = {}
@@ -468,6 +470,7 @@ def regrade(results: dict) -> dict:
             anchor=anchor,
             compaction_before=compacted.get(run_key, False),
             chars_per_token=per_token,
+            driver=driver,
         )
         compacted[run_key] = (
             compacted.get(run_key, False) or turn["derived"]["compaction"]
@@ -493,7 +496,7 @@ def regrade(results: dict) -> dict:
         r2=metrics.summarise_r2(derived_turns),
         r3=metrics.summarise_r3(derived_turns, long_threads),
         r6=metrics.summarise_r6(derived_turns),
-        health=metrics.summarise_health(derived_turns, calls),
+        health=metrics.summarise_health(derived_turns, calls, driver=driver),
         chars_per_token=round(per_token, 3) if per_token else None,
     )
     return results
@@ -618,6 +621,7 @@ def run(config: Config, say=print) -> dict:
             anchor=record["anchor"],
             compaction_before=compacted.get(run_key, False),
             chars_per_token=per_token,
+            driver=config.driver,
         )
         compacted[run_key] = compacted.get(run_key, False) or derived["compaction"]
         stored = report.compact_result(record["result"])
@@ -642,7 +646,9 @@ def run(config: Config, say=print) -> dict:
             derived_turns, {t.id for t in config.threads if "r3" in t.tags}
         ),
         "r6": metrics.summarise_r6(derived_turns),
-        "health": metrics.summarise_health(derived_turns, turn_calls),
+        "health": metrics.summarise_health(
+            derived_turns, turn_calls, driver=config.driver
+        ),
         "server_log": serverlog.summarise(window, turn_calls),
         "tap_overhead": overhead,
         "classifier_agreement": _classifier_agreement(config.data_root),

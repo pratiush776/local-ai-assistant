@@ -232,6 +232,7 @@ def check_labels_in_scratch(
     model_server_url: str,
     today: str,
     log_path: Path,
+    thinking: str = "auto",
     timeout_s: float = 900.0,
 ) -> list[dict]:
     """Have the backend's own tools answer every scripted read turn, inside a scratch
@@ -239,7 +240,7 @@ def check_labels_in_scratch(
     called; the search over files needs the embedding model."""
     build_scratch(seed, scratch)
     command = [sys.executable, "-m", "assistant.evals.replay.worker"]
-    command += ["--driver", driver, "--check-labels"]
+    command += ["--driver", driver, "--thinking", thinking, "--check-labels"]
     environment = worker_environment(
         scratch, model_server_url=model_server_url, today=today
     )

@@ -17,7 +17,12 @@ import json
 import logging
 import time
 
-from .driver import ApprovalPolicy, SurfaceEvent, TurnResult
+from .driver import (  # surface_text lives in driver.py; imported here as before
+    ApprovalPolicy,
+    SurfaceEvent,
+    TurnResult,
+    surface_text,
+)
 
 log = logging.getLogger(__name__)
 
@@ -39,21 +44,6 @@ _NOT_DONE = (
     "No reminder with id",
     "No file with id",
 )
-
-
-def surface_text(text: str) -> str:
-    """What the GUI does to the typed text before the turn starts."""
-    text = text.strip()
-    low = text.lower()
-    if low.startswith("/claude"):
-        raise ValueError(
-            "'/claude' sends the turn to a paid model; the replay suite never does"
-        )
-    if low.startswith("/local"):
-        text = text[6:].strip()
-    if not text:
-        raise ValueError("an empty message starts no turn")
-    return text
 
 
 def _plain(value):
@@ -273,19 +263,17 @@ def set_thinking(setting: str) -> None:
     deliberation.FORCED = None if setting == "auto" else setting
 
 
-def bootstrap(
-    model_server_url: str, web, *, thinking: str = "auto"
-) -> tuple[TodayDriver, dict]:
-    """Wire today's backend for a hermetic run and return its driver.
+def redirect(model_server_url: str, web) -> tuple[list[str], list[str]]:
+    """The hermetic wiring every driver's backend shares, for everything its tools use:
 
-    - every model call is redirected to `model_server_url` (the wire tap);
-    - the two web tools are served from recorded fixtures at the provider seam the
-      backend already has, so its own formatting, privacy check and page focusing run
-      as in production while nothing leaves the machine;
-    - the Settings switch for thinking effort is put where the run asked (`thinking`);
-    - the turn is persisted the way the GUI persists it (conversation store, then trace).
-    """
-    set_thinking(thinking)
+    - every model address kept in a module constant is pointed at `model_server_url`
+      (the gateway itself reads ASSISTANT_MODEL_SERVER_URL, which the worker's parent
+      sets);
+    - the two web tools are served from recorded fixtures (`web`) at the provider seam
+      the backend already has, so its own formatting, privacy check and page focusing
+      run as in production while nothing leaves the machine.
+
+    Returns (what was redirected, what was absent), as dotted names."""
     base = model_server_url.rstrip("/")
     applied, absent = [], []
     for module_name, attribute, path in _ADDRESS_CONSTANTS:
@@ -309,6 +297,23 @@ def bootstrap(
             applied.append(target)
         else:
             absent.append(target)
+    return applied, absent
+
+
+def bootstrap(
+    model_server_url: str, web, *, thinking: str = "auto"
+) -> tuple[TodayDriver, dict]:
+    """Wire today's backend for a hermetic run and return its driver.
+
+    - every model call is redirected to `model_server_url` (the wire tap);
+    - the two web tools are served from recorded fixtures at the provider seam the
+      backend already has, so its own formatting, privacy check and page focusing run
+      as in production while nothing leaves the machine;
+    - the Settings switch for thinking effort is put where the run asked (`thinking`);
+    - the turn is persisted the way the GUI persists it (conversation store, then trace).
+    """
+    set_thinking(thinking)
+    applied, absent = redirect(model_server_url, web)
 
     # `from assistant import respond` yields a function (the package rebinds the name),
     # so the module is loaded by its full name.

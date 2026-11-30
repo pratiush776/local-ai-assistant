@@ -47,8 +47,17 @@ BOOTSTRAP_SEED = 20261129
 MIN_N_FOR_INTERVAL = 5
 R1_TARGETS_S = (0.7, 1.5)
 
-CHAT_KINDS = ("classifier", "agent", "structured", "plain")
-GENERATION_KINDS = ("agent", "structured", "plain")
+CHAT_KINDS = ("classifier", "agent", "structured", "plain", "summary")
+GENERATION_KINDS = ("agent", "structured", "plain")  # the calls that answer the user
+# The labels the model gateway puts on every call (the tap keeps them under `labels`).
+SUMMARY_PURPOSE = "summary"  # a summary of the oldest turns: never the answer
+ANSWERING_PURPOSE = "agent_step"  # every answering call of the new loop, menu or not
+# Runs of these drivers keep the classification by shape alone, so that every run of
+# today's backend, stored or new, is read by one rule (see `reads_purpose`).
+SHAPE_ONLY_DRIVERS = ("today",)
+# Background work after `done` shorter than this is not counted as keeping the backend
+# busy (a little bookkeeping always follows the answer).
+BUSY_AFTER_DONE_S = 0.5
 R2_FAILURES = ("announce_and_stop", "invented", "false_done", "refused", "other")
 R2_STRICT = ("announce_and_stop", "invented", "false_done")  # the scoreboard's "0 of"
 
@@ -115,16 +124,32 @@ def distribution(values: list) -> dict:
 
 
 # ------------------------------------ the wire ------------------------------------
-def call_kind(call: dict) -> str:
+def reads_purpose(driver: str | None) -> bool:
+    """Whether a run's calls are classified by the gateway's purpose label as well as by
+    their shape. Not for today's backend: its context compaction also makes `summary`
+    calls, which its stored runs counted as plain generations, and reading them anew
+    would change those runs' numbers (first-token wait, time by kind)."""
+    return driver not in SHAPE_ONLY_DRIVERS
+
+
+def purpose(call: dict) -> str | None:
+    """Why the backend made the call, as the gateway labelled it (None when unlabelled)."""
+    return (call.get("labels") or {}).get("purpose")
+
+
+def call_kind(call: dict, *, by_purpose: bool = True) -> str:
     """What a call was for, read from its shape (so it needs no cooperation from the
     backend): classifier = asks for a label, not text (a token or two); agent = a
     generation with a tool menu; structured = a generation held to a schema; plain = any
-    other generation; embed = an embedding."""
+    other generation; embed = an embedding. With `by_purpose`, a call the gateway
+    labelled `summary` is a summary: it writes no answer."""
     endpoint = call.get("endpoint") or ""
     if endpoint.endswith(("/embed", "/embeddings")):
         return "embed"
     if not endpoint.endswith(("/chat", "/generate")):
         return "other"
+    if by_purpose and purpose(call) == SUMMARY_PURPOSE:
+        return "summary"
     limit = (call.get("options") or {}).get("num_predict")
     if isinstance(limit, int) and 0 < limit <= 4:
         return "classifier"
@@ -249,13 +274,16 @@ def derive_turn(
     anchor: int | None = None,
     compaction_before: bool = False,
     chars_per_token: float | None = None,
+    driver: str | None = None,
 ) -> dict:
     """Everything the report needs about one turn.
 
     `label` is the turn's labels (threads.Turn.label()); `result` a TurnResult as plain
     data; `calls` the wire records of this turn. `anchor` is the position, in the tap's
     watch list, of the thread's earliest distinctive user turn (None on the turn that
-    said it); `compaction_before` says an earlier turn already signalled a compaction."""
+    said it); `compaction_before` says an earlier turn already signalled a compaction.
+    `driver` is the run's driver (see `reads_purpose`)."""
+    by_purpose = reads_purpose(driver)
     events = result["events"]
     answer = result.get("answer") or ""
     stop_state = result.get("stop_state")
@@ -277,10 +305,15 @@ def derive_turn(
         t_first_signal, signal_kind = None, "none"
 
     # ---- the wire ----
-    kinds = [call_kind(c) for c in calls]
+    kinds = [call_kind(c, by_purpose=by_purpose) for c in calls]
     generation = [c for c, k in zip(calls, kinds) if k in GENERATION_KINDS]
     with_tools = [c for c, k in zip(calls, kinds) if k == "agent"]
     answering = with_tools or generation  # the calls that produce the turn's answer
+    if by_purpose:
+        # the new loop's answering calls are labelled so, including the last call of a
+        # wrap-up, which is made without the menu
+        labelled = [c for c in generation if purpose(c) == ANSWERING_PURPOSE]
+        answering = labelled or answering
     # one level per turn: the backend decides it once and every step of the turn uses it
     thinking = thinking_level(answering[0]) if answering else None
     time_by_kind: dict = defaultdict(float)
@@ -396,7 +429,8 @@ def derive_turn(
         if request_chars(call) / chars_per_token > WINDOW_ESTIMATE_MARGIN * size:
             silent_drop.append("request_larger_than_window")
             break
-    if any(context_shifted(c) for c in calls):
+    # a summary that ran out of room lost none of the conversation the answer read
+    if any(context_shifted(c) for c, k in zip(calls, kinds) if k != "summary"):
         silent_drop.append("context_shifted")
     cut_off = []
     if answering and answering[-1].get("done_reason") == "length":
@@ -465,6 +499,8 @@ def derive_turn(
         or any(c.get("think_tag_in_content") for c in generation),
         "probes": probes,
         "stop_state": stop_state,
+        # how long the backend went on working after the answer was complete
+        "busy_after_done_s": result.get("busy_after_s"),
         # R6
         "answer_right": answer_right,
         "answer_chars": len(answer),
@@ -699,12 +735,37 @@ def prefix_stability(calls: list[dict]) -> dict:
     return out
 
 
-def summarise_health(turns: list[dict], calls: list[dict]) -> dict:
+def _busy_after_done(turns: list[dict]) -> dict:
+    """How often, and how long, the backend kept working after a turn's answer was
+    complete: a message sent in that time would have waited. Counted over the turns
+    whose driver measures it."""
+    measured = [
+        t["busy_after_done_s"] for t in turns if t.get("busy_after_done_s") is not None
+    ]
+    busy = sorted(s for s in measured if s > BUSY_AFTER_DONE_S)
+    return {
+        "turns_measured": len(measured),
+        "turns_over_threshold": len(busy),
+        "threshold_s": BUSY_AFTER_DONE_S,
+        "median_s": round(statistics.median(busy), 3) if busy else None,
+        "max_s": round(busy[-1], 3) if busy else None,
+    }
+
+
+def summarise_health(
+    turns: list[dict], calls: list[dict], *, driver: str | None = None
+) -> dict:
     """Was the run itself healthy? Reloads and setting changes (a different window size
     or a different `shift` restarts the model), how often a request extended the one
-    before it, how much of each prompt was reused, and where the two boundaries disagree."""
+    before it, how much of each prompt was reused, where the two boundaries disagree,
+    and how long the backend stayed busy after an answer. `driver` as in `derive_turn`."""
+    by_purpose = reads_purpose(driver)
+
+    def kind_of(call: dict) -> str:  # the run's one rule, for every count below
+        return call_kind(call, by_purpose=by_purpose)
+
     ordered = sorted(calls, key=lambda c: c["seq"])
-    chat = [c for c in ordered if call_kind(c) in CHAT_KINDS]
+    chat = [c for c in ordered if kind_of(c) in CHAT_KINDS]
     changes = {"num_ctx": 0, "shift": 0}
     last: dict = {}
     for call in chat:
@@ -718,7 +779,7 @@ def summarise_health(turns: list[dict], calls: list[dict]) -> dict:
     loads = [
         {
             "model": c.get("model"),
-            "kind": call_kind(c),
+            "kind": kind_of(c),
             "load_s": round(_seconds(c["load_duration"]), 3),
             "context": c.get("context"),
         }
@@ -730,7 +791,7 @@ def summarise_health(turns: list[dict], calls: list[dict]) -> dict:
     counted = [(p, r) for p, r in counted if p is not None and r is not None]
     options = Counter(
         (
-            call_kind(c),
+            kind_of(c),
             c.get("model"),
             c.get("think"),
             tuple(sorted((c.get("options") or {}).items())),
@@ -740,7 +801,7 @@ def summarise_health(turns: list[dict], calls: list[dict]) -> dict:
         for c in chat
     )
     return {
-        "calls": dict(Counter(call_kind(c) for c in ordered)),
+        "calls": dict(Counter(kind_of(c) for c in ordered)),
         "model_loads_on_the_wire": loads,
         "window_size_changes": changes["num_ctx"],
         "shift_setting_changes": changes["shift"],
@@ -782,7 +843,7 @@ def summarise_health(turns: list[dict], calls: list[dict]) -> dict:
         "upstream_errors": sum(bool(c.get("upstream_error")) for c in ordered),
         "caller_disconnects": sum(bool(c.get("client_disconnected")) for c in ordered),
         "classifier_prompt_templates": len(
-            {c.get("head_hash") for c in chat if call_kind(c) == "classifier"}
+            {c.get("head_hash") for c in chat if kind_of(c) == "classifier"}
         ),
         "unexpected_write_requests": sum(t["unexpected_write_request"] for t in turns),
         "turns_behind_another_program": [
@@ -795,6 +856,7 @@ def summarise_health(turns: list[dict], calls: list[dict]) -> dict:
             for t in turns
             if not t["model_free"]
         ),
+        "busy_after_done": _busy_after_done(turns),
     }
 
 

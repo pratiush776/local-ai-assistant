@@ -46,6 +46,10 @@ def seconds(dist: dict, key: str) -> str:
     return f"{dist[key]:.2f} s {shown}"
 
 
+def _seconds_or_dash(value: float | None) -> str:
+    return "—" if value is None else f"{value:.2f} s"
+
+
 def share(p: dict) -> str:
     """`5/41 = 12.2% [5.3%, 25.5%]`; a zero count shows its one-sided upper bound."""
     if not p["n"]:
@@ -459,6 +463,18 @@ def _health(summary: dict) -> list[str]:
             summary["blocked_network"] or "none",
         ),
     ]
+    # only a driver that measures it (the new loop's) gives turns this figure
+    busy = health.get("busy_after_done") or {}
+    if busy.get("turns_measured"):
+        lines.append(
+            bullet(
+                "Background work after the answer was complete: ",
+                f"{busy['turns_over_threshold']} of {busy['turns_measured']} turns, ",
+                f"median {_seconds_or_dash(busy['median_s'])}, ",
+                f"longest {_seconds_or_dash(busy['max_s'])} ",
+                "(a message sent during it would have waited).",
+            )
+        )
     if log.get("available"):
         # the first run on record stored this breakdown by window size only
         starts = log.get("server_starts_by_model_and_window")

@@ -20,7 +20,10 @@ Options: --reps N, --data-root PATH (default ./data), --out PATH (default
 <data root>/evals/replay/runs/<timestamp>/), --private-fixture PATH (replay points from
 a stored session; skipped cleanly when absent), --replay-samples N, --keep-bodies,
 --keep-scratch, --model-server URL, --server-log PATH, --no-overhead, --thinking
-auto|off|low|high (where the Settings switch for thinking effort is held; default auto).
+auto|off|low|high (where the Settings switch for thinking effort is held; default auto),
+--driver today|engine (which backend answers: today's `respond()` behind the GUI's glue,
+or the new turn loop; default today). The new loop has no thinking classifier, so
+`--driver engine` needs --thinking off, low or high.
 
 A run needs a model server and a frozen seed. It writes results.json and report.md and
 prints the requirement rows. The exit code says whether the RUN was sound (every turn
@@ -35,10 +38,14 @@ from pathlib import Path
 
 from . import compare, hermetic, report, serverlog, suite
 from . import threads as thread_files
+from .driver import ENGINE_NO_AUTO_THINKING
 from .today import THINKING_SETTINGS
 from .webfixtures import WebFixtures
 
 MIN_SAMPLES = 150  # the full tier must sample MORE tool-needing turns than this
+# The backends a run can drive (worker.DRIVERS), named here so that the command line
+# does not load either backend into the process that holds the wire tap.
+DRIVERS = ("today", "engine")
 
 
 def default_reps(selected: list, tier: str) -> int:
@@ -81,6 +88,12 @@ def _parser() -> argparse.ArgumentParser:
         default="auto",
         choices=THINKING_SETTINGS,
         help="where the Settings switch for thinking effort is held for the whole run",
+    )
+    parser.add_argument(
+        "--driver",
+        default="today",
+        choices=DRIVERS,
+        help="which backend answers: today's (default) or the new turn loop",
     )
     parser.add_argument("--list", action="store_true", help="list the threads and exit")
     parser.add_argument(
@@ -170,7 +183,8 @@ def _check_tools(args: argparse.Namespace) -> int:
         rows = hermetic.check_labels_in_scratch(
             seed,
             out / "scratch",
-            driver="today",
+            driver=args.driver,
+            thinking=args.thinking,
             model_server_url=args.model_server.rstrip("/"),
             today=thread_files.PERSONA_TODAY,
             log_path=out / "label-check.log",
@@ -215,6 +229,9 @@ def _compare(args: argparse.Namespace) -> int:
 
 def main(argv: list[str]) -> int:
     args = _parser().parse_args(argv)
+    if args.driver == "engine" and args.thinking == "auto":
+        print(ENGINE_NO_AUTO_THINKING)  # before any worker starts
+        return 2
     if args.check_tools:
         return _check_tools(args)
     if args.compare:
@@ -268,6 +285,7 @@ def main(argv: list[str]) -> int:
         reps=reps,
         tier=tier,
         model_server=args.model_server.rstrip("/"),
+        driver=args.driver,
         thinking=args.thinking,
         keep_bodies=args.keep_bodies,
         keep_scratch=args.keep_scratch,

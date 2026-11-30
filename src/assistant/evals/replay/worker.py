@@ -23,13 +23,12 @@ import sys
 import traceback
 from pathlib import Path
 
-from . import threads, today
+from . import contract, threads, today
 from .hermetic import NetworkGuard
 from .webfixtures import WebFixtures
 
-# name -> a function (model_server_url, web_fixtures, *, thinking) -> (driver, info). A
-# driver for the future surface contract is one more entry here.
-DRIVERS = {"today": today.bootstrap}
+# name -> a function (model_server_url, web_fixtures, *, thinking) -> (driver, info).
+DRIVERS = {"today": today.bootstrap, "engine": contract.bootstrap}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -40,7 +39,8 @@ def main(argv: list[str] | None = None) -> int:
         "--thinking",
         default="auto",
         choices=today.THINKING_SETTINGS,
-        help="where the Settings switch for thinking effort is held for this run",
+        help="where the Settings switch for thinking effort is held for this run "
+        "(the engine driver takes off, low or high)",
     )
     parser.add_argument(
         "--check-labels",
