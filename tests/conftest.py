@@ -1,9 +1,57 @@
+import os
+import sqlite3
+import tempfile
+from pathlib import Path
+
+# ---------- the suite never touches the owner's data ----------
+#
+# The code's data paths default to files under ./data, and tests run from the repository
+# root: in the owner's checkout those defaults are the LIVE application database, the
+# live knowledge index, the real traces and the stored files. Passing `db_path` in each
+# test is not a guarantee: one call that forgets it writes into live data (it happened:
+# a start-up step run with the default path migrated the live database).
+#
+# So, before anything of the package is imported (every module binds its default path
+# at import): the application database is a scratch file for the whole session, and
+# opening either live database through sqlite3 fails loudly instead of succeeding.
+_SCRATCH = Path(tempfile.mkdtemp(prefix="assistant-tests-"))
+os.environ["ASSISTANT_DB_PATH"] = str(_SCRATCH / "assistant.db")
+_LIVE_DATABASES = {
+    (Path.cwd() / "data" / name).resolve() for name in ("assistant.db", "rag.db")
+}
+_real_connect = sqlite3.connect
+
+
+def _never_the_live_data(database, *args, **kwargs):
+    target = os.fsdecode(database) if not isinstance(database, str) else database
+    if target.startswith("file:"):
+        target = target[len("file:") :].split("?", 1)[0]
+    if target != ":memory:" and Path(target).resolve() in _LIVE_DATABASES:
+        raise RuntimeError(
+            f"a test tried to open the owner's live database ({target}): pass a "
+            "scratch path, or rely on the session's scratch default"
+        )
+    return _real_connect(database, *args, **kwargs)
+
+
+sqlite3.connect = _never_the_live_data
+
 import httpx
 import pytest
 from fake_model_server import FakeModelServer
 
-from assistant import clock, deliberation
+from assistant import clock, deliberation, storage
 from assistant.models import gateway
+from assistant.retrieval import sqlite as retrieval_sqlite
+from assistant.trace import recorder
+
+# The other places the code writes by default: the knowledge index and the per-turn
+# traces. Module variables read at each call, so setting them here moves them for the
+# whole session.
+assert storage.APP_DB_PATH == _SCRATCH / "assistant.db", storage.APP_DB_PATH
+retrieval_sqlite.DB_PATH = _SCRATCH / "rag.db"
+recorder.TRACE_DIR = _SCRATCH / "traces"
+recorder.CHUNKS_FILE = recorder.TRACE_DIR / "chunks.jsonl"
 
 
 def _no_model_server(request: httpx.Request) -> httpx.Response:
