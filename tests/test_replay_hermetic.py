@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from replay_fakes import FakeModelServer, ScriptedModel
 
-from assistant.evals.replay import cli, compare, hermetic, suite, threads
+from assistant.evals.replay import cli, compare, hermetic, report, suite, threads
 from assistant.evals.replay.cli import default_reps
 from assistant.evals.replay.hermetic import NetworkGuard
 
@@ -390,6 +390,27 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
     )
     assert "## Failing turns (2)" in text and "replay-synthetic-m5" in text
     assert "I'll open that repository" in text  # the reply head, to trace the failure
+    # this run had no server log to read; with one, the report says how often another
+    # program's request got in between ours
+    assert "Server log: not used" in text and "Another program's" not in text
+    with_log = {
+        "available": True,
+        "server_starts_all_clients": 0,
+        "server_starts_by_model_and_window": {},
+        "requests_matched_to_this_run": 7,
+        "ours_forced_full_reread": 0,
+        "ours_truncated": 0,
+        "others_between_ours": 3,
+        "ours_after_others": 2,
+    }
+    summary = {**results["summary"], "server_log": with_log}
+    assert (
+        "Another program's requests on the model server in between ours: 3, just "
+        "before 2 of our calls; turns set aside as cold for it: 0"
+    ) in report.render({**results, "summary": summary})
+    # a run stored before those requests were counted has no such figure to show
+    del with_log["others_between_ours"]
+    assert "Another program's" not in report.render({**results, "summary": summary})
     assert (
         results["summary"]["tap_overhead"]["probes"]["GET /api/version (no model)"]["n"]
         == 20

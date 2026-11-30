@@ -174,6 +174,16 @@ def may_be_trimmed(call: dict) -> bool:
     return call.get("truncate") is not False
 
 
+def context_shifted(call: dict) -> bool:
+    """Did the server throw away earlier context so that it could keep writing? Its log
+    marks a request "truncated" when the window filled up while the reply was being
+    written. A reply that stopped right there (done reason "length") was cut off, and
+    nothing the model had read was dropped; one that carried on did so with the oldest
+    part of the conversation gone."""
+    hit_the_window = (call.get("log") or {}).get("truncated")
+    return bool(hit_the_window) and call.get("done_reason") != "length"
+
+
 def chars_per_token(calls: list[dict]) -> float | None:
     """Calibrate request size against the server's own token counts, on tool-menu calls
     that were clearly read whole. Used to spot a request too big to have fitted."""
@@ -296,6 +306,10 @@ def derive_turn(
         cold_reasons.append("first_turn")
     if loads:
         cold_reasons.append("model_load")
+    # A call that ran right after another program's request waited for it, or found the
+    # prompt it could have reused replaced. Either way the wait is not this backend's.
+    if any((c.get("log") or {}).get("after_others") for c in calls):
+        cold_reasons.append("other_program")
     chat_calls = [c for c, k in zip(calls, kinds) if k in CHAT_KINDS]
     reuse = [reused_tokens(c) for c in chat_calls]
     known = [
@@ -380,8 +394,8 @@ def derive_turn(
         if request_chars(call) / chars_per_token > WINDOW_ESTIMATE_MARGIN * size:
             silent_drop.append("request_larger_than_window")
             break
-    if any((c.get("log") or {}).get("truncated") for c in calls):
-        silent_drop.append("server_log_truncated")
+    if any(context_shifted(c) for c in calls):
+        silent_drop.append("context_shifted")
     cut_off = []
     if answering and answering[-1].get("done_reason") == "length":
         cut_off.append("stopped_for_length")
@@ -725,6 +739,11 @@ def summarise_health(turns: list[dict], calls: list[dict]) -> dict:
             {c.get("head_hash") for c in chat if call_kind(c) == "classifier"}
         ),
         "unexpected_write_requests": sum(t["unexpected_write_request"] for t in turns),
+        "turns_behind_another_program": [
+            {"thread": t["thread"], "rep": t["rep"], "turn": t["turn"]}
+            for t in turns
+            if "other_program" in t["cold_reasons"]
+        ],
         "turns_where_wire_and_surface_tools_differ": sum(
             Counter(t["wire_tools"]) != Counter(_surface_tool_activity(t))
             for t in turns

@@ -109,9 +109,64 @@ def test_requests_are_matched_to_wire_calls_past_another_clients():
         "prompt_ms": 14278.0,
         "forced_full_reread": True,
         "truncated": False,
+        "after_others": 1,  # the other client's request ran just before this one
     }
     assert by_seq[4]["truncated"] is True
+    assert [by_seq[seq]["after_others"] for seq in (1, 2, 4)] == [0, 0, 0]
     assert by_seq[5] is None and by_seq[6] is None
+
+
+def embedding(task: int, tokens: int) -> list[str]:
+    """The lines for one embedding request: it reads its text and writes nothing."""
+    slot = f"id  0 | task {task} |"
+    return [
+        f"slot launch_slot_: {slot} processing task, is_child = 0",
+        f"slot   operator(): {slot} new prompt, n_ctx_slot = 2048, n_keep = 0, task.n_tokens = {tokens}",
+        f"slot   operator(): {slot} cached n_tokens = 0, memory_seq_rm [0, end)",
+        f"slot      release: {slot} stop processing: n_tokens = {tokens}, truncated = 0",
+        '[GIN] 2026/11/29 - 21:11:41 | 200 |     8.57675ms |       127.0.0.1 | POST     "/api/embed"',
+    ]
+
+
+def test_a_call_that_ran_behind_another_programs_requests_is_marked():
+    """The server works on one request at a time and logs them in that order, so what
+    sits unclaimed between two of ours ran in between: our next call waited for it."""
+    log = "\n".join(
+        [
+            *request(0, 8192, prompt=526, read=526, out=1),  # ours
+            *embedding(1, 12),  # an embedding: another process, nobody queues for it
+            *request(2, 8192, prompt=1444, read=1435, out=20),  # ours
+            *request(4, 8192, prompt=300, read=300, out=90),  # another program
+            *request(6, 8192, prompt=310, read=10, out=45),  # another program
+            *request(8, 8192, prompt=2100, read=2100, out=30),  # ours, behind both
+            *request(10, 8192, prompt=2400, read=300, out=12),  # ours
+            *request(12, 8192, prompt=77, read=77, out=5),  # theirs, after our last
+        ]
+    )
+    window = {"available": True, "path": "x", "bytes": 1, **serverlog.parse(log)}
+    calls = [wire(1, 526, 1), wire(2, 1444, 20), wire(3, 2100, 30), wire(4, 2400, 12)]
+    assert serverlog.attribute(calls, window["requests"]) == 4
+    assert [c["log"]["after_others"] for c in calls] == [0, 0, 2, 0]
+    summary = serverlog.summarise(window, calls)
+    assert summary["others_between_ours"] == 2 and summary["ours_after_others"] == 1
+
+
+def test_a_call_of_ours_left_out_is_read_as_another_programs():
+    """Why the suite hands over every call the tap saw, not only the turns' calls."""
+    log = "\n".join(
+        [
+            *request(0, 8192, prompt=526, read=526, out=1),
+            *request(2, 8192, prompt=40, read=40, out=1),  # ours too: a warm-up
+            *request(4, 8192, prompt=1444, read=1435, out=20),
+        ]
+    )
+    requests = serverlog.parse(log)["requests"]
+    turn_calls = [wire(1, 526, 1), wire(3, 1444, 20)]
+    serverlog.attribute(turn_calls, requests)
+    assert [c["log"]["after_others"] for c in turn_calls] == [0, 1]
+    every_call = [wire(1, 526, 1), wire(2, 40, 1), wire(3, 1444, 20)]
+    serverlog.attribute(every_call, requests)
+    assert [c["log"]["after_others"] for c in every_call] == [0, 0, 0]
 
 
 def test_a_log_request_is_claimed_once_and_in_order():

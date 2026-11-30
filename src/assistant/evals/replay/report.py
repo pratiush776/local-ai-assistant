@@ -390,6 +390,21 @@ def _health(summary: dict) -> list[str]:
                 f"{log['ours_truncated']} hit the window",
             )
         )
+        # runs stored before other programs' requests were counted carry no such figure
+        if log.get("others_between_ours") is not None:
+            behind = health.get("turns_behind_another_program", [])
+            where = ", ".join(
+                f"{t['thread']} r{t['rep'] + 1} t{t['turn']:02d}" for t in behind
+            )
+            lines.append(
+                bullet(
+                    "Another program's requests on the model server in between ours: ",
+                    f"{log['others_between_ours']}, just before ",
+                    f"{log['ours_after_others']} of our calls; turns set aside as cold ",
+                    f"for it: {len(behind)}",
+                    f" ({where})" if where else "",
+                )
+            )
     else:
         lines.append(bullet(f"Server log: not used ({log.get('reason')})"))
     return [*lines, ""]

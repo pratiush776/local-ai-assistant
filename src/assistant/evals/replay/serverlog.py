@@ -8,9 +8,10 @@ is noted at the start and at the end, and the bytes in between are parsed.
 
 The model server is shared, so that window also holds other clients' requests. The
 per-request lines carry no client id; a request is recognised as ours when its prompt
-size and its output size both equal what a wire call reported, in order. Counts that
-cannot be attributed (restarts, refused requests) are reported for the whole window and
-labelled as such.
+size and its output size both equal what a wire call reported, in order. A request left
+over between two of ours is another program's, and marks the call that came after it:
+that call waited its turn behind a stranger. Counts that cannot be attributed (restarts,
+refused requests) are reported for the whole window and labelled as such.
 
 The log contains bytes that are not UTF-8; it is read as bytes and decoded leniently.
 """
@@ -133,7 +134,14 @@ def parse(text: str) -> dict:
 def attribute(calls: list[dict], requests: list[dict]) -> int:
     """Attach the log's record to each wire call it belongs to, as `call["log"]`, and
     return how many were matched. A match is the next unclaimed log request whose prompt
-    size and output size both equal the call's."""
+    size and output size both equal the call's.
+
+    The log lists requests in the order the server worked on them, and the server works
+    on one at a time. So a request that wrote output and sits unclaimed between one match
+    and the next came from another program and ran in between: the call matched after it
+    waited for it, or found the prompt it could have reused replaced. That call's record
+    counts them as `after_others`. Pass every call the run made, or a call of ours that is
+    missing here (one cut off before it reported its sizes, say) is read as theirs."""
     position = 0
     matched = 0
     for call in sorted(calls, key=lambda c: c["seq"]):
@@ -151,6 +159,10 @@ def attribute(calls: list[dict], requests: list[dict]) -> int:
                     "prompt_ms": request["prompt_ms"],
                     "forced_full_reread": request["forced_full_reread"],
                     "truncated": request["truncated"],
+                    # an embedding request writes no output and uses another process
+                    "after_others": sum(
+                        r["output_tokens"] is not None for r in requests[position:index]
+                    ),
                 }
                 position = index + 1
                 matched += 1
@@ -179,6 +191,10 @@ def summarise(window: dict, calls: list[dict]) -> dict:
         "requests_matched_to_this_run": len(ours),
         "ours_forced_full_reread": sum(r["forced_full_reread"] for r in ours),
         "ours_truncated": sum(r["truncated"] for r in ours),
+        # other programs' requests that ran between two of ours, and how many of our
+        # calls came right after one
+        "others_between_ours": sum(r.get("after_others", 0) for r in ours),
+        "ours_after_others": sum(r.get("after_others", 0) > 0 for r in ours),
         "truncated_all_clients": sum(r["truncated"] for r in window["requests"]),
         "input_trimmed_lines_all_clients": window["input_trimmed_lines"],
         "refused_too_big_lines_all_clients": window["refused_too_big_lines"],

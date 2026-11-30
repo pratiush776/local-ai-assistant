@@ -192,6 +192,11 @@ def test_warm_and_cold_turns_are_split():
     # a few milliseconds of load_duration is a model already in memory
     assert turn(events, "x", calls=[call("agent", load_s=0.012)])["warm"] is True
     assert turn(events, "x", kind="replay_point")["cold_reasons"] == ["replay_point"]
+    # a call that ran right behind another program's request: the wait is not ours
+    queued = turn(events, "x", calls=[call("agent", log={"after_others": 2})])
+    assert queued["warm"] is False and queued["cold_reasons"] == ["other_program"]
+    alone = turn(events, "x", calls=[call("agent", log={"after_others": 0})])
+    assert alone["warm"] is True
 
 
 def test_wire_wait_runs_from_the_first_request_to_the_first_model_token():
@@ -496,6 +501,30 @@ def test_a_request_too_big_to_have_fitted_is_a_silent_drop():
     assert turn(SAID, "x", calls=[fits], chars_per_token=4.0)["silent_drop"] == []
 
 
+def test_a_reply_that_ran_out_of_window_is_cut_off_not_a_silent_drop():
+    # The server's log marks a request "truncated" when the window fills up mid-reply.
+    # 3,163 tokens read + 13,221 written = 16,384: this reply stopped at the very end
+    # of the window. Nothing the model had read was dropped; the answer never came.
+    ran_out = call(
+        "agent",
+        options={"num_ctx": 16384},
+        truncate=False,
+        prompt_eval_count=3163,
+        eval_count=13221,
+        done_reason="length",
+        log={"truncated": True},
+    )
+    graded = turn([ev(2.0, "done")], "", calls=[ran_out])
+    assert graded["silent_drop"] == []
+    assert graded["cut_off"] == ["stopped_for_length", "empty_answer"]
+    # A reply that kept going past a full window can only have done so because the
+    # server discarded earlier context to make room.
+    kept_going = call("agent", done_reason="stop", log={"truncated": True})
+    assert turn(SAID, "x", calls=[kept_going])["silent_drop"] == ["context_shifted"]
+    untouched = call("agent", log={"truncated": False})
+    assert turn(SAID, "x", calls=[untouched])["silent_drop"] == []
+
+
 def test_chars_per_token_is_calibrated_on_calls_that_were_read_whole():
     calls = [
         call("agent", message_chars=[8000], prompt_eval_count=2000),  # 4.0
@@ -641,6 +670,19 @@ def test_health_counts_reloads_setting_changes_and_reuse():
         "source": "server response",
     }
     assert health["refused_overflows"] == 0 and health["calls_with_error_status"] == 0
+
+
+def test_health_names_the_turns_that_ran_behind_another_program():
+    queued = {
+        **turn(SAID, "x", calls=[call("agent", log={"after_others": 1})]),
+        "thread": "trip",
+        "rep": 1,
+        "turn": 7,
+    }
+    health = metrics.summarise_health([turn(SAID, "x"), queued], [])
+    assert health["turns_behind_another_program"] == [
+        {"thread": "trip", "rep": 1, "turn": 7}
+    ]
 
 
 def test_reuse_falls_back_to_the_server_log():

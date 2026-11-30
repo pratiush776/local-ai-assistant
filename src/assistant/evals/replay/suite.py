@@ -526,7 +526,9 @@ def run(config: Config, say=print) -> dict:
     log_end = serverlog.mark(config.server_log)
     window = serverlog.read_window(config.server_log, log_start, log_end)
     if window.get("available"):
-        serverlog.attribute(turn_calls, window["requests"])
+        # every call the tap saw claims its own line, so that what is left over between
+        # two of ours can only be another program's
+        serverlog.attribute(turn_calls + other_calls, window["requests"])
 
     # ---- score ----
     per_token = metrics.chars_per_token(turn_calls)
