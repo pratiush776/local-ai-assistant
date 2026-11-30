@@ -246,9 +246,20 @@ def test_the_instruction_text_is_short_and_says_what_the_brief_asks():
         "just answer it",
     ):
         assert needed in text
+    # a search that finds nothing is not where it stops: it widens before it gives up
+    assert "do not ask whether to look further" in text
+    assert "offer to look further" not in text
     # every tool it names is on the menu
-    for name in ("calculate", "shift_date", "days_between", "web_search", "web_fetch"):
-        assert name in menu_names()
+    for name in (
+        "calculate",
+        "shift_date",
+        "days_between",
+        "web_search",
+        "web_fetch",
+        "search_knowledge",
+        "deep_search",
+    ):
+        assert name in text and name in menu_names()
 
 
 # ---------- 2. exact extension at the wire ----------
