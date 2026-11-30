@@ -427,12 +427,16 @@ def test_the_old_path_replay_driver_saves_one_turn_in_the_record(db, monkeypatch
 
 
 def test_the_window_saves_a_turn_and_reloads_a_thread_from_the_record(db, monkeypatch):
-    from assistant.gui import app as gui
+    from assistant.agent import engine
+    from assistant.gui import legacy_chat as gui
+    from assistant.gui import turn_view
 
     _on_scratch(monkeypatch, db, store, "get_thread", "set_current")
     _on_scratch(monkeypatch, db, record, "append_user", "append_assistant", "messages")
+    _on_scratch(monkeypatch, db, engine, "add_exchange", "history")
     monkeypatch.setattr(gui, "capture", lambda *a, **k: None)
-    monkeypatch.setattr(gui, "_choices", list)  # no file list from the default store
+    # no file list from the default store
+    monkeypatch.setattr(turn_view, "_choices", list)
     tid = store.create_thread(db_path=db)
     _tool_thread(db, tid)  # a thread the new loop wrote: the reload shows what was said
     ctx = {

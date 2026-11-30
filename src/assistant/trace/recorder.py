@@ -79,7 +79,40 @@ def record_turn(user_msg: str, events: list[Event]) -> dict:
             rec["answer"] = ev.text
             rec["model"] = ev.data.get("model")
             rec["not_found"] = ev.data.get("not_found", False)
+    if not any(ev.kind == "timing" for ev in events):
+        _fold_loop_totals(rec, events)
     return rec
+
+
+# What the turn loop's `done` carries that the old path sent in its `timing` event.
+LOOP_TOTALS = (
+    "steps",
+    "model_ms",
+    "tools_ms",
+    "input_tokens",
+    "output_tokens",
+    "stop_reason",
+    "cut_off",
+    "stopped",
+)
+
+
+def _fold_loop_totals(rec: dict, events: list[Event]) -> None:
+    """A turn of the turn loop (`agent/engine.py`) sends no `timing` event: its totals
+    ride on `done`. They go where the old path's `timing` put them (`*_ms` under
+    `timings_ms`, the rest under `tokens`), and the model, which the loop's `done` does
+    not name, is the one its model calls name. A turn of the old path always sends a
+    `timing` event and never comes here."""
+    done = next((ev for ev in reversed(events) if ev.kind == "done"), None)
+    if done is None:
+        return
+    for key in LOOP_TOTALS:
+        if key in done.data:
+            bucket = "timings_ms" if key.endswith("_ms") else "tokens"
+            rec[bucket][key] = done.data[key]
+    if rec["model"] is None:
+        named = [call.get("model") for call in rec["model_calls"] if call.get("model")]
+        rec["model"] = named[-1] if named else None
 
 
 def write_trace(record: dict) -> Path:

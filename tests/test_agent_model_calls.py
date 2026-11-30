@@ -350,7 +350,7 @@ def test_a_resumed_turn_is_the_same_turn(model_server, monkeypatch):
 def test_the_gui_ignores_a_model_call_event():
     import copy
 
-    from assistant.gui import app as gui
+    from assistant.gui import legacy_chat as gui
 
     ctx = {
         "display": [{"role": "assistant", "content": "partial answer"}],

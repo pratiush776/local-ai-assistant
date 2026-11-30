@@ -1,31 +1,34 @@
-"""Gradio demo UI over the shared brain (`respond.py`).
+"""The window: a Gradio app over the assistant.
 
 Run:  uv run assistant-gui     (or: uv run python -m assistant.gui)
 
-Left: an ink-on-off-white chat (☰ clears it). Right: a tabbed dev rail —
-Memory (your files, with citation tracing), Flow (the routing/retrieval steps of
-the last turn), and Settings (every live knob). Click an answer bubble to open
-its cited sources. Same `respond()` as the CLI; this is presentation only.
+Left: an ink-on-off-white chat (New chat starts a new conversation). Right: a tabbed
+dev rail — Memory (your files, with citation tracing), Flow (the steps and totals of
+the last turn), Inbox, Review, Chats (past conversations) and Settings. Click an answer
+bubble to open its cited sources.
+
+Which loop answers is `surface.LOOP` (the ASSISTANT_LOOP setting): by default the turn
+loop (`agent/engine.py`), wired by `chat.py`. The conversation lives in the backend, in
+the thread record: a page reload draws it again, and an approval asked before a restart
+can be given after it. ASSISTANT_LOOP=legacy wires the old path instead
+(`legacy_chat.py`, over `respond.py`), which keeps the model's history in the page. The
+paid-model command (``/claude``) answers through `respond.py` on both. This module keeps
+the layout, the other panels, Settings and `main()`; building the layout starts nothing
+and contacts no server (Gradio's own usage reporting is off).
 """
 
 import atexit
 import logging
 import sys
 from datetime import UTC, datetime, timedelta
-from html import escape
-from pathlib import Path
 
 import gradio as gr
 import httpx
 
-from .. import clock
-from ..agent import format_approval
+from .. import clock, surface
 from ..conversations import harvest as conv_harvest
-from ..conversations import record
 from ..conversations import retirement as conv_retirement
 from ..conversations import store as conversations
-from ..ingest import documents as ingest_docs
-from ..ingest import ingest as enqueue_ingest
 from ..ingest import start_worker, stop_worker
 from ..jobs import Job
 from ..jobs import pending as jobs_pending
@@ -34,11 +37,9 @@ from ..jobs.control import jobs_enabled, set_jobs_enabled
 from ..jobs.scheduler import build_scheduler, schedule_job
 from ..jobs.suggest import scan_inbox
 from ..knowledge import rag
-from ..mcp import client as mcp_client
 from ..models import gateway
-from ..respond import respond, respond_resume
-from ..trace import capture
-from . import chats_panel, inbox_panel, memory_panel, review_panel
+from . import chat, chats_panel, inbox_panel, legacy_chat, memory_panel, review_panel
+from .turn_view import Components, _render
 
 # The real modules for live config writes. We fetch them from sys.modules (not via
 # `import assistant.respond`) because the package __init__ rebinds `respond`/`decide`
@@ -223,18 +224,7 @@ button.primary { background: #15130f !important; color: #faf8f4 !important; }
 """
 
 
-# ---------------- memory data ----------------
-def _choices() -> list[tuple[str, str]]:
-    try:
-        # a chunk's `source` is now a stable doc_id; resolve it to the (renamable)
-        # display name via the registry (falls back to a basename for CLI corpora).
-        return [
-            (f"{ingest_docs.display_name(s)}  ·  {n}", s) for s, n in rag.list_sources()
-        ]
-    except Exception:  # noqa: BLE001 — panel fallback: any backend error -> empty list
-        return []
-
-
+# ---------------- settings data ----------------
 def _ollama_models() -> list[str]:
     """The models the model server has, for the Settings dropdowns ([] if it is down)."""
     try:
@@ -243,65 +233,7 @@ def _ollama_models() -> list[str]:
         return []
 
 
-def _remember(files: list[str]) -> list[str]:
-    # The blob store captures the original bytes (K0.2), so there's no ad-hoc copy and
-    # no MEMORY_DIR. Enqueue and return at once — the dedicated worker ingests in the
-    # background so the user keeps chatting; identical content dedups to one document.
-    notes = []
-    for f in files:
-        handle = enqueue_ingest(f)
-        name = Path(f).name
-        if handle.task_id is None:
-            notes.append(f"📎 **{name}** — already in memory.")
-        else:
-            notes.append(f"📎 **{name}** — ingesting in the background.")
-    return notes
-
-
 # ---------------- the navigable Memory rail ----------------
-def _render(nav: list, last_cite: dict):
-    """Returns updates for (title, back, selector, content)."""
-    view, arg = nav[-1]
-    back = gr.update(visible=len(nav) > 1)
-    if view == "files":
-        return (
-            "",
-            back,
-            gr.update(choices=_choices(), value=None, label="Your files", visible=True),
-            "*Select a file to read its contents.*",
-        )
-    if view == "cites":
-        texts = last_cite.get("texts", [])
-        md = (
-            "\n\n".join(f"**[{i}]**\n\n{t}" for i, t in enumerate(texts, 1))
-            or "*No sources.*"
-        )
-        ids = last_cite.get("ids", [])
-        # memory facts cite as "memory:<row>" and have no document to open; only file
-        # chunk ids resolve to a source document, so keep them out of the chunk lookup.
-        file_ids = [c for c in ids if not c.startswith("memory:")]
-        srcmap = rag.sources_for_chunks(file_ids)
-        srcs = list(dict.fromkeys(s for s in (srcmap.get(c) for c in file_ids) if s))
-        choices = [(f"Open: {ingest_docs.display_name(s)}", s) for s in srcs]
-        return (
-            "### Cited sources",
-            back,
-            gr.update(
-                choices=choices,
-                value=None,
-                label="Open full document",
-                visible=bool(choices),
-            ),
-            md,
-        )
-    rows = rag.chunks_for_source(arg)  # doc view
-    md = (
-        "\n\n".join(f"**{i}.**\n\n{t}" for i, (_, t) in enumerate(rows, 1))
-        or "*Empty.*"
-    )
-    return (f"### {Path(arg).name}", back, gr.update(visible=False), md)
-
-
 def go_pick(source, nav, last_cite):
     if source:
         nav = nav + [("doc", source)]
@@ -327,368 +259,6 @@ def open_sources(turn_cites, cur_cite, nav, evt: gr.SelectData):
         nav2,
         *_render(nav2, cite),
     )
-
-
-# ---------------- the turn ----------------
-def _fmt_time(ms: float) -> str:
-    s = ms / 1000
-    return f"{s:.1f}s" if s < 60 else f"{s / 60:.1f}min"
-
-
-def _meta(route: str, timings: dict, has_cites: bool) -> str:
-    t = _fmt_time(timings["total_ms"]) if timings.get("total_ms") else ""
-    line = " · ".join(b for b in (route, t) if b)
-    out = f"\n\n<sub>{line}</sub>" if line else ""
-    if has_cites:
-        out += "\n\n<sub>📎 click this message to view its sources</sub>"
-    return out
-
-
-def _flow_md(lines: list[str], timings: dict) -> str:
-    md = "\n".join(lines)
-    if timings:
-        steps = [
-            f"- {k[:-3].replace('_', ' ')}: {v} ms"
-            for k, v in timings.items()
-            if k.endswith("_ms")
-        ]
-        md += "\n\n**Timings**\n\n" + "\n".join(steps)
-    return md
-
-
-_BLANK = {"text": "", "files": []}
-
-
-def _apply_event(ev, ctx: dict) -> None:
-    """Fold one event into the render context (mutates ctx)."""
-    if ev.kind == "status":
-        ctx["flow"].append(f"- {ev.text}")
-        if not ctx["answer"]:
-            ctx["display"][-1]["content"] = f"<sub>· {ev.text}</sub>"
-    elif ev.kind == "compaction":
-        ctx["flow"].append(f"- {ev.text}")
-        if "history" in ev.data:
-            ctx["history"] = ev.data["history"]
-    elif ev.kind == "route":
-        ctx["route_txt"] = ev.data["label"] or ev.data["route"]
-        ctx["flow"].append(
-            f"**Route:** `{ctx['route_txt']}` · conf {ev.data['confidence']:.2f}"
-        )
-    elif ev.kind == "memory_recall":
-        ctx["flow"].append(f"- {ev.text}")
-        for fact in ev.data["facts"]:
-            safe = (
-                escape(" ".join(fact.split()))
-                .replace("[", "&#91;")
-                .replace("`", "&#96;")
-            )
-            ctx["flow"].append(f"  - {safe}")
-    elif ev.kind == "delta":
-        ctx["answer"] += ev.text
-        ctx["final"] = ctx["answer"]
-        ctx["display"][-1]["content"] = ctx["answer"]
-    elif ev.kind == "tool_call":
-        ctx["flow"].append(f"**→ {ev.text}**(`{ev.data.get('args', {})}`)")
-    elif ev.kind == "tool_result":
-        res = str(ev.data.get("result", "")).replace("\n", " ")[:80]
-        ctx["flow"].append(f"&nbsp;&nbsp;↳ {res}")
-    elif ev.kind == "citations":
-        ctx["cids"], ctx["ctexts"] = ev.data["ids"], ev.data.get("texts", [])
-    elif ev.kind == "timing":
-        ctx["timings"] = ev.data
-    elif ev.kind == "done" and not ctx["answer"]:
-        ctx["final"] = ev.text
-        ctx["display"][-1]["content"] = ev.text
-
-
-def _frame(ctx: dict, clean, turn_cites, *, ask=False, pending=None):
-    """One GUI output tuple. `ask` toggles the Approve/Deny buttons."""
-    return (
-        _BLANK,
-        ctx["display"],
-        clean,
-        ctx["last_cite"],
-        _flow_md(ctx["flow"], ctx["timings"]),
-        turn_cites,
-        gr.update(visible=ask),
-        gr.update(visible=ask),
-        pending,
-    )
-
-
-def _stream_frames(stream, ctx, clean, turn_cites):
-    """Yield a frame per event. Returns the approval_request Event if paused, else None.
-
-    Wrapped in a last-resort backstop. The known failure — a model call timing out or the
-    network dropping — is already turned into a graceful `done` at its source (respond/loop),
-    so this only fires for a genuinely unexpected error. It logs the traceback to the server
-    (where the user can't see it otherwise) and shows a clean apology, rather than letting
-    the exception reach Gradio as a raw crash with the bubble stuck on 'thinking…'."""
-    try:
-        for ev in stream:
-            ctx["events"].append(ev)
-            if ev.kind == "approval_request":
-                return ev
-            _apply_event(ev, ctx)
-            yield _frame(ctx, clean, turn_cites)
-    except Exception:
-        logging.getLogger(__name__).exception("turn failed")
-        ctx["final"] = (ctx.get("answer") or "") + (
-            "\n\n⚠️ Something went wrong on my end. Please try again."
-        )
-        ctx["display"][-1]["content"] = ctx["final"]
-        yield _frame(ctx, clean, turn_cites)
-    return None
-
-
-def _ask_frame(ctx, pause, clean, turn_cites):
-    """Pause the turn: show the exact pending write and reveal the buttons."""
-    # The faithful payload the user authorizes (WYSIWYS): real args + the tool's own
-    # description as subordinate context. A monospace block wraps/scrolls inside the
-    # chat; the Approve/Deny buttons sit in a separate fixed row, so a long body
-    # can't push them off-screen.
-    args = pause.data.get("args", {})
-    payload = format_approval(
-        pause.text,
-        args,
-        mcp_client.describe(pause.text),
-        warnings=pause.data.get("warnings"),
-        preview=pause.data.get("preview"),
-    )
-    ctx["flow"].append(f"**⏸ approve `{pause.text}`?**")
-    # Signal the pause in the chat itself, not just the Flow tab: the bubble
-    # otherwise stays on "Working on it…" and reads as stuck.
-    ctx["display"][-1]["content"] = (
-        "⏸ **Approval needed.** I'd like to run this:\n\n"
-        f"```\n{payload}\n```\n\n"
-        "Click **✓ Approve** or **✗ Deny** below."
-    )
-    pending = {
-        "state": pause.data["state"],
-        "name": pause.text,
-        "args": pause.data["args"],
-        "tainted": pause.data.get("tainted", False),  # carried so resume stays tainted
-        "resume": pause.data.get("resume"),  # budget/repeat-guard/cost carry
-        "ctx": ctx,
-        "clean": clean,
-        "turn_cites": turn_cites,
-    }
-    return _frame(ctx, clean, turn_cites, ask=True, pending=pending)
-
-
-def _finish(ctx, clean, turn_cites):
-    """Emit the final, buttons-hidden frame. Durable chat history is persisted FIRST and
-    independently of the diagnostic trace: a trace failure must never discard the
-    conversation (capture is now best-effort too — this ordering is the second guard)."""
-    # Persist the completed turn to the thread it ORIGINATED in (captured at turn start),
-    # in the thread record under one turn id: durable history + the distiller's source.
-    try:
-        turn = record.new_turn_id()
-        record.append_user(ctx["thread_id"], turn, ctx["text"], surface="gui")
-        record.append_assistant(
-            ctx["thread_id"], turn, ctx["final"], stop_reason="stop"
-        )
-    except Exception:
-        logging.getLogger(__name__).exception("could not persist conversation turn")
-    capture(ctx["text"], ctx["events"])  # diagnostic trace; best-effort, never fatal
-    display = ctx["display"]
-    display[-1]["content"] = ctx["final"] + _meta(
-        ctx["route_txt"], ctx["timings"], bool(ctx["cids"])
-    )
-    new_clean = ctx.get("history", clean) + [
-        {"role": "user", "content": ctx["text"]},
-        {"role": "assistant", "content": ctx["final"]},
-    ]
-    new_cite = {"ids": ctx["cids"], "texts": ctx["ctexts"]}
-    new_turn_cites = {**turn_cites, len(display) - 1: new_cite}
-    yield (
-        _BLANK,
-        display,
-        new_clean,
-        new_cite,
-        _flow_md(ctx["flow"], ctx["timings"]),
-        new_turn_cites,
-        gr.update(visible=False),
-        gr.update(visible=False),
-        None,
-    )
-
-
-def chat_fn(payload, display, clean, last_cite, turn_cites, pending):
-    text = ((payload or {}).get("text") or "").strip()
-    files = (payload or {}).get("files") or []
-    notes = _remember(files) if files else []
-    hide = gr.update(visible=False)
-
-    low = text.lower()
-    force = False
-    if low.startswith("/claude"):
-        force, text = True, text[7:].strip()
-    elif low.startswith("/local"):
-        text = text[6:].strip()
-
-    if not text:  # files only
-        if notes:
-            display = display + [{"role": "assistant", "content": "\n".join(notes)}]
-        yield (
-            _BLANK,
-            display,
-            clean,
-            {"ids": [], "texts": []},
-            gr.update(),
-            turn_cites,
-            hide,
-            hide,
-            None,
-        )
-        return
-
-    if notes:
-        display = display + [{"role": "assistant", "content": "\n".join(notes)}]
-    display = display + [
-        {"role": "user", "content": text},
-        {"role": "assistant", "content": "<sub>· thinking…</sub>"},
-    ]
-
-    ctx = {
-        "observed_at": datetime.now(UTC),
-        "display": display,
-        "flow": ["**Flow**"],
-        "answer": "",
-        "final": "",
-        "route_txt": "",
-        "timings": {},
-        "cids": [],
-        "ctexts": [],
-        "events": [],
-        "last_cite": last_cite,
-        "text": text,
-        # Bind this turn to the thread it STARTED in, so switching threads mid-stream can't
-        # misroute the saved turn into the newly-selected one (the record appends in _finish).
-        "thread_id": conversations.ensure_current_thread(),
-    }
-
-    pause = yield from _stream_frames(
-        respond(text, clean, force_escalate=force, use_memory=True),
-        ctx,
-        clean,
-        turn_cites,
-    )
-    if pause is not None:  # a write is waiting — reveal Approve/Deny and stop
-        yield _ask_frame(ctx, pause, clean, turn_cites)
-        return
-    yield from _finish(ctx, clean, turn_cites)
-
-
-def resume_fn(approved: bool, pending):
-    """Continue a paused action turn after the human clicked Approve/Deny."""
-    if not pending:
-        return
-    ctx = pending["ctx"]
-    stream = respond_resume(
-        pending["state"],
-        pending["name"],
-        pending["args"],
-        approved,
-        tainted=pending.get("tainted", False),
-        resume=pending.get("resume"),
-    )
-    pause = yield from _stream_frames(
-        stream, ctx, pending["clean"], pending["turn_cites"]
-    )
-    if pause is not None:  # another write — ask again
-        yield _ask_frame(ctx, pause, pending["clean"], pending["turn_cites"])
-        return
-    yield from _finish(ctx, pending["clean"], pending["turn_cites"])
-
-
-def approve_click(pending):
-    yield from resume_fn(True, pending)
-
-
-def deny_click(pending):
-    yield from resume_fn(False, pending)
-
-
-APPROVAL_MARK = "Approval needed"
-
-
-def _msg_text(msg) -> str:
-    """Extract the text of a chatbot message, tolerating Gradio's content shapes
-    (a plain str, or a list of {'text': ...} parts)."""
-    if not isinstance(msg, dict):
-        return ""
-    c = msg.get("content")
-    if isinstance(c, str):
-        return c
-    if isinstance(c, list):
-        return " ".join(
-            str(p.get("text", "")) if isinstance(p, dict) else str(p) for p in c
-        )
-    return str(c or "")
-
-
-def _reveal_approval(chat_history):
-    """While a write is pending, swap the message box for the Approve/Deny buttons
-    — they are mutually exclusive (you are either typing or deciding), and hiding
-    the input also stops a stray message from dropping the pending approval. Runs
-    as a discrete `.then()`: a visibility change does NOT render when it rides on a
-    streaming generator's final frame (Gradio 6), but a plain event returning
-    component instances does. Reads the chatbot (whose updates DO land) to decide."""
-    last = _msg_text(chat_history[-1]) if chat_history else ""
-    pending = APPROVAL_MARK in last
-    return (
-        gr.update(visible=not pending),  # message box: hidden while deciding
-        gr.Button(visible=pending),  # ✓ Approve
-        gr.Button(visible=pending),  # ✗ Deny
-    )
-
-
-def clear_all():
-    nav = [("files", None)]
-    empty = {"ids": [], "texts": []}
-    return (
-        {"text": "", "files": []},
-        [],
-        [],
-        empty,
-        nav,
-        "*Send a message to see the routing flow.*",
-        {},
-        gr.update(visible=False),  # approve_btn
-        gr.update(visible=False),  # deny_btn
-        None,  # pending_state
-        *_render(nav, empty),
-    )
-
-
-def new_chat():
-    """Open a fresh conversation thread and clear the chat view."""
-    conversations.start_new()
-    return clear_all()
-
-
-def resume_chat(thread_id):
-    """Load a past thread back into the chat and make it current. An active thread
-    reloads its messages verbatim; a retired (compacted) one continues from its stored
-    whole-thread recap (light context), its raw messages shown for reference."""
-    frame = list(clear_all())
-    if not thread_id or conversations.get_thread(thread_id) is None:
-        return tuple(frame)
-    conversations.set_current(thread_id)
-    thread = conversations.get_thread(thread_id)
-    msgs = record.messages(thread_id)
-    frame[1] = [{"role": m.role, "content": m.content} for m in msgs]  # chatbot
-    if thread.status == "compacted" and thread.resume_summary:
-        frame[2] = [  # clean_state: the model continues from the light recap
-            {
-                "role": "assistant",
-                "content": f"Earlier conversation summary:\n{thread.resume_summary}",
-            }
-        ]
-    else:
-        frame[2] = [{"role": m.role, "content": m.content} for m in msgs]
-    return tuple(frame)
 
 
 # ---------------- settings ----------------
@@ -725,13 +295,37 @@ def apply_settings(
     return "✅ Applied — effective on the next message."
 
 
+def apply_loop_settings(primary, escalate, embed, top_k, rrf_k, thr, sysp, thinking):
+    """Apply on the turn loop: only the controls something on its path reads. The
+    thinking setting and the primary model change the start of every request the model
+    reads, so when either changes the model reads the current thread's next request
+    again now, not during the next message."""
+    before = (gateway.primary_model(), surface.thinking)
+    gateway.set_primary_model(primary)
+    surface.thinking = thinking.lower()
+    _RESP.ESCALATE_MODEL = escalate.strip()  # the paid-model command's
+    _RESP.SYSTEM_PROMPT = sysp  # the paid-model command's
+    rag.EMBED_MODEL = embed.strip()
+    rag.TOP_K = int(top_k)
+    rag.RRF_K = int(rrf_k)
+    rag.RERANK_THRESHOLD = float(thr)
+    if (gateway.primary_model(), surface.thinking) != before:
+        surface.read_ahead_soon(chat.current_thread(), db_path=chat.DB_PATH)
+    return "✅ Applied — effective on the next message."
+
+
 # ---------------- layout ----------------
-with gr.Blocks(title="assistant", fill_height=True) as demo:
-    clean_state = gr.State([])
+# On the turn loop Settings shows only what the loop's path reads; on the old path the
+# panel is as it was.
+ON_LOOP = surface.LOOP == "engine"
+
+# analytics_enabled=False: Gradio otherwise checks for a newer version and reports usage
+# to its own servers when the layout is built and when the app launches.
+with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as demo:
     cite_state = gr.State({"ids": [], "texts": []})
     nav_state = gr.State([("files", None)])
     turn_cites_state = gr.State({})
-    pending_state = gr.State(None)  # a paused action turn awaiting Approve/Deny
+    pending_state = gr.State(None)  # a write awaiting Approve/Deny
     selected_memory_state = gr.State(None)
     memory_confirmation_state = gr.State(None)
 
@@ -908,21 +502,36 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
                             value=_DEC.MODEL,
                             allow_custom_value=True,
                             label="Router model",
+                            visible=not ON_LOOP,  # the loop has no router
                         )
                         s_escalate = gr.Textbox(
-                            _RESP.ESCALATE_MODEL, label="Escalate model (Claude)"
+                            _RESP.ESCALATE_MODEL,
+                            label="Paid model (/claude only)"
+                            if ON_LOOP
+                            else "Escalate model (Claude)",
                         )
                         s_embed = gr.Textbox(rag.EMBED_MODEL, label="Embedding model")
                         s_reranker = gr.Textbox(
-                            rag.RERANKER_NAME, label="Reranker model"
+                            rag.RERANKER_NAME,
+                            label="Reranker model",
+                            visible=not ON_LOOP,  # read only when reranking is on
                         )
-                        s_effort = gr.Dropdown(
-                            ["Auto", "Off", "Low", "High"],
-                            value="Auto",
-                            label="Thinking effort (override)",
-                            info="Auto = the difficulty classifier decides per turn; "
-                            "Off/Low/High forces every turn.",
-                        )
+                        if ON_LOOP:
+                            s_effort = gr.Dropdown(
+                                ["Off", "Low", "High"],
+                                value=surface.thinking.capitalize(),
+                                label="Thinking",
+                                info="How much the model thinks before every answer. "
+                                "Takes effect on the next message.",
+                            )
+                        else:
+                            s_effort = gr.Dropdown(
+                                ["Auto", "Off", "Low", "High"],
+                                value="Auto",
+                                label="Thinking effort (override)",
+                                info="Auto = the difficulty classifier decides per "
+                                "turn; Off/Low/High forces every turn.",
+                            )
                     with gr.Accordion("Background jobs", open=True):
                         s_jobs_on = gr.Checkbox(
                             value=jobs_enabled(),
@@ -944,10 +553,17 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
                         )
                     with gr.Accordion("Prompts", open=False):
                         s_sys = gr.Textbox(
-                            _RESP.SYSTEM_PROMPT, label="System prompt", lines=3
+                            _RESP.SYSTEM_PROMPT,
+                            label="System prompt (/claude only)"
+                            if ON_LOOP
+                            else "System prompt",
+                            lines=3,
                         )
                         s_ground = gr.Textbox(
-                            rag.RAG_SYSTEM_PROMPT, label="Grounding prompt", lines=6
+                            rag.RAG_SYSTEM_PROMPT,
+                            label="Grounding prompt",
+                            lines=6,
+                            visible=not ON_LOOP,  # nothing reads it
                         )
                     apply_btn = gr.Button("Apply", variant="primary")
                     apply_status = gr.Markdown("")
@@ -1019,27 +635,12 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
     review_replace.click(review_panel.replace, [review_select], review_out)
     review_cancel.click(review_panel.cancel, [review_select], review_out)
 
-    # --- Chats rail: list / pin / new / resume ---
+    # --- Chats rail: list / pin (new and resume are the chat's, wired below) ---
     chats_out = [chats_select, chats_actions]
-    chat_reset_out = [
-        msg,
-        chatbot,
-        clean_state,
-        cite_state,
-        nav_state,
-        flow_md,
-        turn_cites_state,
-        approve_btn,
-        deny_btn,
-        pending_state,
-        *render_out,
-    ]
     demo.load(chats_panel.load_chats, [chats_select], chats_out)
     for ev in (chats_tab.select, chats_select.input, chats_refresh.click):
         ev(chats_panel.load_chats, [chats_select], chats_out)
     chats_pin.click(chats_panel.toggle_pin, [chats_select], chats_out)
-    chats_new.click(new_chat, None, chat_reset_out)
-    chats_resume.click(resume_chat, [chats_select], chat_reset_out)
     inbox_demo.click(_schedule_demo_job, None, inbox_status)
     inbox_scan.click(_scan_now, None, inbox_status)
     s_jobs_on.change(_toggle_jobs, [s_jobs_on], s_jobs_status)
@@ -1057,30 +658,26 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
     )
     inbox_brief_now.click(_run_brief_soon, None, inbox_status)
 
-    chat_out = [
-        msg,
-        chatbot,
-        clean_state,
-        cite_state,
-        flow_md,
-        turn_cites_state,
-        approve_btn,
-        deny_btn,
-        pending_state,
-    ]
-    sub = msg.submit(
-        chat_fn,
-        [msg, chatbot, clean_state, cite_state, turn_cites_state, pending_state],
-        chat_out,
+    # --- the chat: the turn loop's, or the old path's ---
+    (chat if ON_LOOP else legacy_chat).wire(
+        Components(
+            demo=demo,
+            msg=msg,
+            chatbot=chatbot,
+            approve_btn=approve_btn,
+            deny_btn=deny_btn,
+            clear_btn=clear_btn,
+            cite_state=cite_state,
+            nav_state=nav_state,
+            turn_cites_state=turn_cites_state,
+            pending_state=pending_state,
+            flow_md=flow_md,
+            chats_new=chats_new,
+            chats_resume=chats_resume,
+            chats_select=chats_select,
+            render_out=render_out,
+        )
     )
-    # Reveal/hide the Approve/Deny buttons as a discrete event (see _reveal_approval):
-    # a Button visibility change does not render from a streaming generator's final
-    # frame in Gradio 6, so a plain .then returning gr.Button instances does it,
-    # reading the chatbot (which DOES update from the generator) to decide.
-    reveal = (_reveal_approval, [chatbot], [msg, approve_btn, deny_btn])
-    sub.then(_render, [nav_state, cite_state], render_out).then(*reveal)
-    approve_btn.click(approve_click, [pending_state], chat_out).then(*reveal)
-    deny_btn.click(deny_click, [pending_state], chat_out).then(*reveal)
 
     chatbot.select(
         open_sources,
@@ -1089,40 +686,32 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
     )
     selector.input(go_pick, [selector, nav_state, cite_state], [nav_state, *render_out])
     back_btn.click(go_back, [nav_state, cite_state], [nav_state, *render_out])
-    clear_btn.click(
-        clear_all,
-        None,
-        [
-            msg,
-            chatbot,
-            clean_state,
-            cite_state,
-            nav_state,
-            flow_md,
-            turn_cites_state,
-            approve_btn,
-            deny_btn,
-            pending_state,
-            *render_out,
-        ],
-    )
-    apply_btn.click(
-        apply_settings,
-        [
-            s_primary,
-            s_router,
-            s_escalate,
-            s_embed,
-            s_reranker,
-            s_topk,
-            s_rrfk,
-            s_thr,
-            s_sys,
-            s_ground,
-            s_effort,
-        ],
-        apply_status,
-    )
+    if ON_LOOP:
+        apply_btn.click(
+            apply_loop_settings,
+            [s_primary, s_escalate, s_embed, s_topk, s_rrfk, s_thr, s_sys, s_effort],
+            apply_status,
+        )
+        # the thinking control shows the value in use, also after a page reload
+        demo.load(lambda: surface.thinking.capitalize(), None, s_effort)
+    else:
+        apply_btn.click(
+            apply_settings,
+            [
+                s_primary,
+                s_router,
+                s_escalate,
+                s_embed,
+                s_reranker,
+                s_topk,
+                s_rrfk,
+                s_thr,
+                s_sys,
+                s_ground,
+                s_effort,
+            ],
+            apply_status,
+        )
     demo.load(_render, [nav_state, cite_state], render_out)
 
 
@@ -1137,6 +726,10 @@ def main() -> None:
     # this the GUI never warmed the model, and the server dropped it after five idle
     # minutes — so the first message after start-up or after a pause paid the whole load.
     gateway.keep_loaded()
+    # Carry the old stored messages into the record, say which loop answers, and (on the
+    # loop) have the model read the current thread's next request while the window
+    # comes up.
+    surface.start(conversations.current_thread_id())
     # Register the real recurring jobs, then start the scheduler. (Jobs live in the
     # in-memory store, so they are re-registered on each launch — see 9.1 parking note.)
     schedule_job(_scheduler, morning_brief_job(), "cron", hour=7, minute=0)

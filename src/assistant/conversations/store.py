@@ -253,11 +253,13 @@ def start_new(*, db_path: Path = APP_DB_PATH) -> str:
 
 
 def ensure_current_thread(*, db_path: Path = APP_DB_PATH) -> str:
-    """The current live thread id, opening one if none is set or the current one is gone.
+    """The current live thread id, opening one if none is set or the current one is gone
+    (missing, or deleted: its old text is gone, so it is not carried on).
     Call at turn START to capture the turn's ORIGINATING thread, and record the turn
     under that id, so a mid-turn thread switch can't misroute the result."""
     thread_id = current_thread_id(db_path=db_path)
-    if thread_id is None or get_thread(thread_id, db_path=db_path) is None:
+    thread = None if thread_id is None else get_thread(thread_id, db_path=db_path)
+    if thread is None or thread.status == "deleted":
         thread_id = start_new(db_path=db_path)
     return thread_id
 

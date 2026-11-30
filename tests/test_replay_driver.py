@@ -450,7 +450,7 @@ PARITY_STREAMS = {
 
 @pytest.mark.parametrize("name", PARITY_STREAMS)
 def test_the_driver_keeps_exactly_what_the_gui_keeps(name, monkeypatch):
-    from assistant.gui import app as gui
+    from assistant.gui import legacy_chat as gui
 
     monkeypatch.setattr(gui.record, "append_user", lambda *a, **k: None)
     monkeypatch.setattr(gui.record, "append_assistant", lambda *a, **k: None)

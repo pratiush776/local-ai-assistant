@@ -27,6 +27,10 @@ The agent seeds its demo calendar when the fixture is available. `uv run evals -
 
 The assistant's clock is the real date, and the persona loaders slide Emma's bundled fixtures onto it, so the demo shows a current world — "today" has today's events, recent mail is recent. Pin a fixed day with `ASSISTANT_TODAY=YYYY-MM-DD` (e.g. to reproduce a dated scenario; tests pin the fixtures' anchor). A stale `data/assistant.db` keeps its already-seeded calendar dates — delete it to re-seed onto the current window.
 
+Conversations live in the backend now, in the thread record in `data/assistant.db`: a page reload keeps the chat, and an approval asked before a restart can still be given after it. Each CLI run gets a thread of its own.
+
+The turn loop (`agent/engine.py`) answers by default. `ASSISTANT_LOOP=legacy` puts both surfaces back on the old `respond()` path; `engine` (or unset) is the loop, anything else fails at start-up. `/claude` still goes through `respond()` on both.
+
 ## Earlier project notes
 
 project 0: simple api call to local model running in Ollama

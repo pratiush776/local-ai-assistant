@@ -122,7 +122,7 @@ def test_escalate_marks_a_partial_answer_cut_off(monkeypatch):
 
 # ---- the GUI backstop (defense in depth for the truly unexpected) ----
 def test_gui_backstop_turns_an_unexpected_error_into_a_clean_frame():
-    from assistant.gui import app as gui
+    from assistant.gui import legacy_chat as gui
 
     def boom_stream():
         raise ValueError("something we never anticipated")
