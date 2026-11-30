@@ -36,8 +36,8 @@ Four kinds of entry, the same four things a chat model's own conversation format
     A name this module has never heard of is stored as it is, so a new note needs no
     change here.
 
-Two rules about order are checked when an entry is added, because the context builder's
-guarantees rest on them:
+Three rules about order are checked when an entry is added, because the context builder's
+guarantees and the turn engine's approvals rest on them:
 
 * A result is recorded only while the reply that asked for it is still the end of the
   conversation (nothing but results and notes after it). Once the conversation has
@@ -45,6 +45,10 @@ guarantees rest on them:
   shown in its place never has to be rewritten later.
 * A ``summary`` or ``cleared`` note can only reach back over entries that exist. It can
   never cover something that has not happened yet.
+* A request is asked about once and decided once (``approval_requested``, then one of
+  ``approval_granted`` / ``approval_denied``), and only while it has no result and its
+  reply is still the end of the conversation. The same approval given twice can not
+  run a tool twice.
 
 Lives in the application database beside the other registries. Every function takes
 `db_path` and creates the table if it is missing, like `conversations/store.py`.
@@ -522,7 +526,10 @@ def append_note(
     * ``cleared`` ``{"through"}``: tool results up to and including id `through` are
       from now on shown in short form. `through` must be an entry of this thread.
     * ``approval_requested`` / ``approval_granted`` / ``approval_denied``
-      ``{"request_id"}``: the request must be one this thread made.
+      ``{"request_id"}``: the request must be one this thread made, have no result,
+      and its reply must still be the end of the conversation. It is asked about at
+      most once, and a decision needs that question and is recorded at most once
+      (`_check_approval_note`).
 
     Any other `what` is stored as given.
     """
@@ -548,12 +555,56 @@ def append_note(
                     "a summary can not cover less than the summary before it"
                 )
         if what in _APPROVAL_NOTES:
-            request_id = payload["data"]["request_id"]
-            if _find_request(db, thread_id, request_id) is None:
-                raise RecordError(
-                    f"thread {thread_id!r} has no tool request {request_id!r}"
-                )
+            _check_approval_note(db, thread_id, what, payload["data"]["request_id"])
         return _insert(db, thread_id, turn_id, NOTE, payload, now or _now())
+
+
+def _check_approval_note(
+    db: sqlite3.Connection, thread_id: str, what: str, request_id: str
+) -> None:
+    """A decision is taken exactly once, and only while it can still matter.
+
+    The question (``approval_requested``) is asked once, of a request that has no
+    result, while the reply that made it is still the end of the conversation. The
+    answer (``approval_granted`` / ``approval_denied``) is recorded once, for a request
+    that was asked about, has no result and whose reply is still the end. Because the
+    turn engine writes the answer before it runs anything, a second answer to the same
+    question (a double click, two windows, a retry after a restart) is refused here,
+    inside the same transaction as the write, before the tool can run a second time.
+    """
+    found = _find_request(db, thread_id, request_id)
+    if found is None:
+        raise RecordError(f"thread {thread_id!r} has no tool request {request_id!r}")
+    asked, _ = found
+    if asked["id"] != _last_spoken_id(db, thread_id):
+        raise RecordError(
+            f"a {what} note for {request_id!r} comes too late: the conversation has "
+            "moved on since the reply that made the request"
+        )
+    answered = db.execute(
+        "SELECT 1 FROM thread_entries WHERE thread_id = ? AND kind = 'tool' "
+        "AND id > ? AND json_extract(payload, '$.request_id') = ?",
+        (thread_id, asked["id"], request_id),
+    ).fetchone()
+    if answered:
+        raise RecordError(f"request {request_id!r} already has its result")
+    noted = {
+        row[0]
+        for row in db.execute(
+            "SELECT json_extract(payload, '$.what') FROM thread_entries "
+            "WHERE thread_id = ? AND kind = 'note' AND id > ? "
+            "AND json_extract(payload, '$.data.request_id') = ?",
+            (thread_id, asked["id"], request_id),
+        )
+    }
+    if what == "approval_requested":
+        if "approval_requested" in noted:
+            raise RecordError(f"approval for {request_id!r} was already asked for")
+        return
+    if "approval_requested" not in noted:
+        raise RecordError(f"approval for {request_id!r} was never asked for")
+    if noted & {"approval_granted", "approval_denied"}:
+        raise RecordError(f"request {request_id!r} has already been decided")
 
 
 # ---------- reading ----------

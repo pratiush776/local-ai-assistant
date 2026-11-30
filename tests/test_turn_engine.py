@@ -8,6 +8,7 @@ stubbed where a test needs a fixed result. No model, no network.
 The numbers in the section headings are the brief's acceptance items.
 """
 
+import dataclasses
 import importlib
 import json
 import threading
@@ -570,48 +571,27 @@ def test_two_empty_replies_end_the_turn_honestly(model_server, db, ran):
     assert ending.text == engine.ENDINGS["empty"] == said(events)
 
 
-def test_a_cut_off_reply_is_continued_once_and_delivered_as_one_answer(
+def test_l1_a_cut_off_reply_ends_the_turn_after_one_call_with_the_sentence(
     model_server, db, ran
 ):
     model_server.script(
         reply("The three steps are: one, two", done_reason="length"),
-        reply(", and three."),
+        reply(", and three."),  # never asked for: a cut-off reply is not continued
     )
 
     events = turn(db, "what are the three steps?")
 
-    assert said(events) == "The three steps are: one, two, and three."
+    assert len(model_server.chats) == 1
     ending = done(events)
-    assert ending.text == "The three steps are: one, two, and three."
-    assert "stopped" not in ending.data
-    replies = [e.payload for e in entries(db) if e.kind == "assistant"]
-    assert [(r["text"], r["stop_reason"]) for r in replies] == [
-        ("The three steps are: one, two", "length"),
-        (", and three.", "stop"),
-    ]
-    # the continuation request ends with the partial reply as the assistant's
-    assert messages(model_server.chats[1])[-1] == {
-        "role": "assistant",
-        "content": "The three steps are: one, two",
-    }
-
-
-def test_a_reply_cut_off_twice_ends_with_a_plain_sentence(model_server, db, ran):
-    model_server.script(
-        reply("Step one is", done_reason="length"),
-        reply(" to open the", done_reason="length"),
-    )
-
-    events = turn(db, "how do I do it?")
-
-    ending = done(events)
+    expected = f"The three steps are: one, two\n\n⚠️ {engine.ENDINGS['cut_off']}"
+    assert ending.text == expected == said(events)
     assert ending.data["stopped"] == "cut_off" and ending.data["cut_off"] is True
-    assert (
-        ending.text
-        == (f"Step one is to open the\n\n⚠️ {engine.ENDINGS['cut_off']}")
-        == said(events)
+    assert ending.data["steps"] == 1
+    [cut] = [e.payload for e in entries(db) if e.kind == "assistant"]
+    assert (cut["text"], cut["stop_reason"]) == (
+        "The three steps are: one, two",
+        "length",
     )
-    assert len(model_server.chats) == 2
 
 
 def test_a_claimed_action_with_no_tool_request_is_just_text(model_server, db, ran):
@@ -1175,3 +1155,781 @@ def test_a_request_that_needs_a_summary_gets_one_before_the_call(model_server, d
     assert kinds(events).index("compaction") < kinds(events).index("done")
     assert done(events).text == "Short answer."
     assert builder.SUMMARY_HEADING in messages(answer)[0]["content"]
+
+
+# ---------- W3b-3: the loop survives its surfaces ----------
+
+
+def wait_for(happened: threading.Event, what: str, seconds: float = 5) -> None:
+    assert happened.wait(seconds), f"{what} did not happen within {seconds} s"
+
+
+class Background:
+    """A turn consumed on a thread of its own, as a second surface would. Every wait
+    on it has a timeout, so a test fails instead of hanging."""
+
+    def __init__(self, start):
+        self.events: list = []
+        self.error: BaseException | None = None
+        self.thread = threading.Thread(target=self._run, args=(start,), daemon=True)
+        self.thread.start()
+
+    def _run(self, start):
+        try:
+            for event in start():
+                self.events.append(event)
+        except Exception as exc:  # noqa: BLE001 — re-raised in the test by join()
+            self.error = exc
+
+    def join(self, seconds: float = 5) -> list:
+        self.thread.join(seconds)
+        assert not self.thread.is_alive(), f"the background turn ran past {seconds} s"
+        if self.error is not None:
+            raise self.error
+        return self.events
+
+
+def started(text, db, thread=THREAD, **settings):
+    """A turn, not consumed yet."""
+    return lambda: engine.run_turn(
+        thread, text, surface="gui", settings=engine.Settings(**settings), db_path=db
+    )
+
+
+def until(events, kind):
+    """Consume `events` up to and including the first event of `kind`."""
+    taken = []
+    for event in events:
+        taken.append(event)
+        if event.kind == kind:
+            return taken
+    raise AssertionError(f"no {kind} event came")
+
+
+def notes(db):
+    return [
+        (e.payload["what"], e.payload["data"]) for e in entries(db) if e.kind == "note"
+    ]
+
+
+def seed(db, pairs, thread=THREAD):
+    """Earlier turns written straight into the record: (question, answer) each."""
+    for question, answer in pairs:
+        turn_id = record.new_turn_id()
+        record.append_user(thread, turn_id, question, surface="gui", db_path=db)
+        record.append_assistant(thread, turn_id, answer, stop_reason="stop", db_path=db)
+
+
+ZERO_DONE = {
+    "steps": 0,
+    "model_ms": 0,
+    "tools_ms": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "stop_reason": None,
+    "cut_off": False,
+    "stopped": "busy",
+}
+
+
+# H1. one turn at a time per thread
+
+
+def test_h1_a_second_turn_waits_then_says_busy_and_records_nothing(
+    model_server, db, ran
+):
+    stalled = Stalled(before=piece("Working on it "))
+    model_server.script(stalled)
+    first = Background(started("summarise my inbox", db, turn_seconds=10))
+    wait_for(stalled.stalled, "the first turn's call")
+
+    began = time.monotonic()
+    events = turn(db, "and my calendar?", turn_seconds=0.3)
+    took = time.monotonic() - began
+
+    assert 0.3 <= took < 5  # it waited its own turn_seconds, and no longer
+    assert kinds(events) == ["delta", "done"]
+    assert said(events) == done(events).text == engine.ENDINGS["busy"]
+    assert done(events).data == ZERO_DONE
+    assert [t for k, t in shape(db) if k == "user"] == ["summarise my inbox"]
+    assert len(model_server.chats) == 1
+    assert engine.cancel(THREAD)
+    first.join()
+
+
+def test_h1_cancel_then_run_turn_interrupts_and_the_turns_stay_in_order(
+    model_server, db, ran
+):
+    stalled = Stalled(before=piece("Rain until noon, "))
+    model_server.script(stalled, reply("Sunny all day."))
+    first = Background(started("what's the weather today?", db))
+    wait_for(stalled.stalled, "the first turn's call")
+
+    assert engine.cancel(THREAD)
+    second = turn(db, "actually, tomorrow?")
+
+    assert done(first.join()).data["stopped"] == "cancelled"
+    assert stalled.closed.is_set()
+    assert done(second).text == "Sunny all day."
+    assert shape(db) == [
+        ("user", "what's the weather today?"),
+        ("assistant", []),
+        ("note", "cancelled"),
+        ("note", "cleared"),
+        ("user", "actually, tomorrow?"),
+        ("assistant", []),
+        ("note", "cleared"),
+    ]
+    assert messages(model_server.chats[1])[1:] == [
+        {"role": "user", "content": "what's the weather today?"},
+        {"role": "assistant", "content": "Rain until noon, "},
+        {"role": "user", "content": "actually, tomorrow?"},
+    ]
+
+
+def test_h1_a_surface_that_stops_reading_at_done_does_not_hold_the_thread(
+    model_server, db, ran
+):
+    model_server.script(reply("First."), reply("Second."))
+    held = engine.run_turn(THREAD, "one", surface="gui", db_path=db)
+    until(held, "done")  # the generator is kept, neither read on nor closed
+
+    events = turn(db, "two", turn_seconds=0.3)
+
+    assert done(events).text == "Second."
+    held.close()
+
+
+def test_h1_resolve_approval_waits_for_the_thread_and_says_busy_too(
+    model_server, db, ran, monkeypatch
+):
+    sending, release = threading.Event(), threading.Event()
+
+    def slow_send(name, args):
+        sending.set()
+        release.wait(5)
+        ran.calls.append((name, args))
+        return "Sent."
+
+    monkeypatch.setattr(loop, "_execute", slow_send)
+    model_server.script(SEND, reply("Sent."))
+    request_id = turn(db, "email Dana")[-1].data["request_id"]
+    first, second = (
+        engine.resolve_approval(
+            THREAD,
+            request_id,
+            True,
+            settings=engine.Settings(turn_seconds=0.3 if n else 10),
+            db_path=db,
+        )
+        for n in range(2)
+    )
+    running = Background(lambda: first)
+    wait_for(sending, "the approved send")
+    before = entries(db)
+
+    events = list(second)
+
+    assert done(events).data == ZERO_DONE
+    assert said(events) == engine.ENDINGS["busy"]
+    assert entries(db) == before  # nothing recorded
+    release.set()
+    assert done(running.join()).text == "Sent."
+    assert len(ran.calls) == 1
+
+
+# H2. a decision is taken exactly once
+
+
+SEND = final(
+    tool_calls=[tool_call("send_email", {"to": CONTACT, "subject": "Hi", "body": "x"})]
+)
+
+
+def decisions(db):
+    return [n for n, _ in notes(db) if n in ("approval_granted", "approval_denied")]
+
+
+def test_h2_the_same_approval_given_twice_runs_the_tool_once(model_server, db, ran):
+    model_server.script(SEND, reply("Sent."), reply("never sent"))
+    request_id = turn(db, "email Dana")[-1].data["request_id"]
+    once = engine.resolve_approval(THREAD, request_id, True, db_path=db)
+    twice = engine.resolve_approval(THREAD, request_id, True, db_path=db)
+
+    assert done(list(once)).text == "Sent."
+    with pytest.raises(engine.ApprovalError):
+        list(twice)
+
+    assert [name for name, _ in ran.calls] == ["send_email"]
+    assert decisions(db) == ["approval_granted"]
+    assert len(model_server.chats) == 2
+
+
+def test_h2_two_threads_approving_at_once_run_the_tool_once(
+    model_server, db, ran, monkeypatch
+):
+    def slow_send(name, args):  # long enough for the two to overlap
+        time.sleep(0.2)
+        ran.calls.append((name, args))
+        return "Sent."
+
+    monkeypatch.setattr(loop, "_execute", slow_send)
+    model_server.script(SEND, reply("Sent."), reply("never sent"))
+    request_id = turn(db, "email Dana")[-1].data["request_id"]
+    gate = threading.Barrier(2, timeout=5)
+
+    def approve_now():
+        made = engine.resolve_approval(
+            THREAD,
+            request_id,
+            True,
+            settings=engine.Settings(turn_seconds=5),
+            db_path=db,
+        )
+        gate.wait()
+        return made
+
+    racing = [Background(approve_now) for _ in range(2)]
+    outcomes = []
+    for racer in racing:
+        try:
+            outcomes.append(done(racer.join()).text)
+        except engine.ApprovalError:
+            outcomes.append("refused")
+
+    assert sorted(outcomes) == ["Sent.", "refused"]
+    assert len(ran.calls) == 1
+    assert decisions(db) == ["approval_granted"]
+
+
+def test_h2_the_record_refuses_a_second_decision_even_without_the_lock(
+    model_server, db, ran, monkeypatch
+):
+    # Two processes do not share the thread lock: only the record stands between a
+    # second approval and a second send. Here the engine's own recheck is blinded.
+    model_server.script(SEND, reply("Sent."), reply("never sent"))
+    request_id = turn(db, "email Dana")[-1].data["request_id"]
+    stale = engine._waiting_for_approval(THREAD, request_id, db)
+    once = engine.resolve_approval(THREAD, request_id, True, db_path=db)
+    twice = engine.resolve_approval(THREAD, request_id, False, db_path=db)
+    monkeypatch.setattr(engine, "_waiting_for_approval", lambda *_: stale)
+
+    list(once)
+    with pytest.raises(engine.ApprovalError):
+        list(twice)
+
+    assert [name for name, _ in ran.calls] == ["send_email"]
+    assert decisions(db) == ["approval_granted"]
+    assert engine.cancel(THREAD) is False  # the refused part let go of the thread
+
+
+# H3. a turn the surface drops
+
+
+def test_h3_a_turn_dropped_mid_answer_keeps_what_reached_the_user(
+    model_server, db, ran
+):
+    stalled = Stalled(before=piece("The forecast ") + piece("is rain "))
+    model_server.script(stalled, reply("You're welcome."))
+    dropped = engine.run_turn(THREAD, "what's the forecast?", surface="gui", db_path=db)
+
+    shown = [next(dropped), next(dropped)]
+    dropped.close()
+
+    assert [e.text for e in shown] == ["The forecast ", "is rain "]
+    assert stalled.closed.is_set()  # the call in flight was closed
+    _, cut, cancelled, cleared = entries(db)
+    assert cut.payload["text"] == "The forecast is rain "
+    assert cut.payload["interrupted_after"] == len("The forecast is rain ")
+    assert (cut.payload["stop_reason"], cut.payload["requests"]) == ("cancelled", [])
+    assert cancelled.payload == {"what": "cancelled", "data": {"by": "surface"}}
+    assert cleared.payload == {
+        "what": "cleared",
+        "data": {"through": cancelled.id, "stopped": "cancelled"},
+    }
+    assert engine.cancel(THREAD) is False  # nothing is registered as running
+
+    after = turn(db, "thanks", turn_seconds=0.5)  # the thread is free at once
+
+    assert done(after).text == "You're welcome."
+    assert messages(model_server.chats[1])[1:] == [
+        {"role": "user", "content": "what's the forecast?"},
+        {"role": "assistant", "content": "The forecast is rain "},
+        {"role": "user", "content": "thanks"},
+    ]
+
+
+def test_h3_a_dropped_reply_keeps_no_tool_request_it_was_still_writing(
+    model_server, db, ran
+):
+    asking = json.dumps(
+        {
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [tool_call("send_email", {"to": CONTACT})],
+            },
+            "done": False,
+        }
+    ).encode()
+    model_server.script(Stalled(before=asking + b"\n" + piece("Sending now.")))
+    dropped = engine.run_turn(THREAD, "email Dana", surface="gui", db_path=db)
+
+    until(dropped, "delta")
+    dropped.close()
+
+    [cut] = [e.payload for e in entries(db) if e.kind == "assistant"]
+    assert (cut["text"], cut["requests"]) == ("Sending now.", [])
+    assert results(db) == [] and ran.calls == []
+
+
+def test_h3_a_turn_dropped_between_a_tool_result_and_the_next_call(
+    model_server, db, ran
+):
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("calculate", {"expression": "1+1"}),
+                tool_call("list_reminders", {}),
+            ]
+        ),
+        reply("never sent"),
+    )
+    dropped = engine.run_turn(THREAD, "add it and list them", surface="gui", db_path=db)
+
+    until(dropped, "tool_result")
+    dropped.close()
+
+    assert [name for name, _ in ran.calls] == ["calculate"]
+    assert [r["result"] for r in results(db)] == [
+        "calculate ok",
+        engine.NOT_RUN_CANCELLED,
+    ]
+    assert notes(db)[-2:] == [
+        ("cancelled", {"by": "surface"}),
+        ("cleared", {"through": entries(db)[-2].id, "stopped": "cancelled"}),
+    ]
+    assert len(model_server.chats) == 1
+    assert record.unanswered_requests(THREAD, db_path=db) == []
+
+
+def test_h3_closing_right_after_done_changes_nothing_and_abandons_the_summary(
+    model_server, db, ran
+):
+    context = summary_due(db)
+    model_server.script(reply("Done."))
+    finished = engine.run_turn(
+        THREAD,
+        "one more",
+        surface="gui",
+        settings=engine.Settings(context=context),
+        db_path=db,
+    )
+    until(finished, "done")
+    before = entries(db)
+
+    finished.close()
+
+    assert entries(db) == before
+    assert shape(db)[-1] == ("note", "cleared")
+    assert [s.purpose for s in model_server.chats] == ["agent_step"]  # no summary
+
+
+def test_h3_closing_right_after_approval_request_leaves_the_turn_paused(
+    model_server, db, ran
+):
+    model_server.script(SEND, reply("Sent."))
+    paused = engine.run_turn(THREAD, "email Dana", surface="gui", db_path=db)
+    request_id = until(paused, "approval_request")[-1].data["request_id"]
+    before = entries(db)
+
+    paused.close()
+
+    assert entries(db) == before
+    assert notes(db)[-1][0] == "approval_requested"
+    resumed = list(
+        engine.resolve_approval(
+            THREAD,
+            request_id,
+            True,
+            settings=engine.Settings(turn_seconds=0.5),
+            db_path=db,
+        )
+    )
+    assert done(resumed).text == "Sent." and len(ran.calls) == 1
+
+
+# H4. a new turn stops a summary that is still being written
+
+
+def summary_due(db):
+    """Settings under which this thread has a summary due at its next turn end."""
+    seed(db, [(f"question {n}", LONG_ANSWER) for n in range(6)])
+    return summary_settings()
+
+
+def by_purpose(answers, summaries, seen_at=None):
+    """A script entry that answers by the call's purpose, from two queues."""
+    answers, summaries = deque(answers), deque(summaries)
+
+    def respond(seen):
+        if seen_at is not None:
+            seen_at.append((seen.purpose, time.monotonic()))
+        return (summaries if seen.purpose == "summary" else answers).popleft()
+
+    return respond
+
+
+def summary_notes(db):
+    return [d for n, d in notes(db) if n == "summary"]
+
+
+DIGEST = "Asked: questions. Found: nothing. Done: nothing. Open: none."
+
+
+@pytest.mark.parametrize("second_thread", [THREAD, "thread-2"])
+def test_h4_a_new_turn_stops_a_summary_that_is_still_being_written(
+    model_server, db, ran, second_thread
+):
+    context = summary_due(db)
+    stalled = Stalled()
+    seen_at = []
+    respond = by_purpose(
+        [reply("First."), reply("Second."), reply("Third.")],
+        [stalled, *[reply(DIGEST)] * 8],
+        seen_at,
+    )
+    model_server.script(*[respond] * 16)
+    first = Background(started("first", db, context=context))
+    wait_for(stalled.stalled, "the summary call after the first turn")
+
+    began = time.monotonic()
+    second = engine.run_turn(
+        second_thread,
+        "second",
+        surface="gui",
+        settings=engine.Settings(context=context),
+        db_path=db,
+    )
+    until(second, "done")
+
+    answered_at = next(t for purpose, t in seen_at[2:] if purpose == "agent_step")
+    assert answered_at - began < 1.0, "the second turn waited behind the summary"
+    first_events = first.join()
+    assert stalled.closed.is_set()
+    assert "done" in kinds(first_events)
+    assert "compaction" not in kinds(first_events)
+    assert summary_notes(db) == []  # the stopped summary recorded nothing
+    second.close()
+
+    later = turn(db, "third", context=context)  # a later turn end writes it
+
+    assert "compaction" in kinds(later)
+    assert summary_notes(db)
+
+
+def test_h4_cancel_stops_the_threads_own_summary(model_server, db, ran):
+    context = summary_due(db)
+    stalled = Stalled()
+    model_server.script(*[by_purpose([reply("First.")], [stalled])] * 2)
+    first = Background(started("first", db, context=context))
+    wait_for(stalled.stalled, "the summary call after the turn")
+
+    assert engine.cancel(THREAD) is True
+
+    events = first.join()
+    assert stalled.closed.is_set()
+    assert "compaction" not in kinds(events)
+    assert summary_notes(db) == []
+    assert engine.cancel(THREAD) is False
+
+
+def test_h4_a_summary_that_finishes_while_a_turn_holds_the_thread_records_nothing(
+    model_server, db, ran
+):
+    # The narrow case no cancel can reach: the summary's call has already finished
+    # when another part of a turn takes the thread. Its note must not land inside
+    # that turn, between the user's message and the reply.
+    context = summary_due(db)
+    respond = by_purpose([reply("First."), reply("Second.")], [reply(DIGEST)] * 8)
+    model_server.script(*[respond] * 8)
+    first = engine.run_turn(
+        THREAD,
+        "first",
+        surface="gui",
+        settings=engine.Settings(context=context),
+        db_path=db,
+    )
+    until(first, "done")  # the turn has ended; its summary has not started yet
+    held = engine._thread_lock(THREAD)
+    assert held.acquire(timeout=1), "the ended turn still holds its thread"
+    try:
+        rest = list(first)  # the summary is written while the thread is taken
+    finally:
+        held.release()
+
+    assert any(sent.purpose == "summary" for sent in model_server.chats)
+    assert "compaction" not in kinds(rest)
+    assert summary_notes(db) == []
+
+    later = turn(db, "second", context=context)  # the next turn end writes it
+
+    assert "compaction" in kinds(later)
+    assert summary_notes(db)
+
+
+# H5. the summary's input always fits
+
+
+def test_h5_a_note_without_a_turn_belongs_to_the_turn_before_it():
+    def entry(n, turn_id):
+        return record.Entry(n, THREAD, turn_id, "note", {"what": "x", "data": {}}, "")
+
+    grouped = engine._turns(
+        (entry(1, None), entry(2, "a"), entry(3, "a"), entry(4, None), entry(5, "b"))
+    )
+
+    assert [[e.id for e in group] for group in grouped] == [[1, 2, 3, 4], [5]]
+
+
+def test_h5_a_first_turn_over_the_budget_is_cut_in_the_middle(
+    model_server, db, ran, monkeypatch
+):
+    monkeypatch.setattr(engine, "SUMMARY_INPUT_TOKENS", 1_000)
+    huge = "".join(f"line {n} of a very long answer. " for n in range(1_500))
+    seed(db, [("tell me everything", huge)])
+    seed(db, [(f"question {n}", LONG_ANSWER) for n in range(3)])
+    respond = by_purpose([reply("ok")] * 9, [reply("Asked: everything.")] * 9)
+    model_server.script(*[respond] * 18)
+
+    turn(db, "one more", context=summary_settings())
+
+    first_call = next(s for s in model_server.chats if s.purpose == "summary")
+    transcript = messages(first_call)[1]["content"]
+    assert len(transcript) / engine.CHARS_PER_TOKEN <= 1_000
+    keep = int(1_000 * engine.CHARS_PER_TOKEN * engine.SUMMARY_CUT_SHARE)
+    whole = f"User: tell me everything\n\nAssistant: {huge}"
+    assert transcript.startswith(whole[:keep]) and transcript.endswith(whole[-keep:])
+    left_out = len(whole) - 2 * keep
+    assert f"[{left_out:,} characters of this conversation are left out" in transcript
+    first_note = summary_notes(db)[0]
+    huge_reply = next(e for e in entries(db) if e.payload.get("text") == huge)
+    assert first_note["through"] == huge_reply.id  # the first turn, and only it
+    _, _, listed = first_note["text"].partition(engine.USER_MESSAGES_HEADING)
+    assert listed.strip().splitlines() == ["- tell me everything"]
+
+
+def test_h5_a_backlog_several_windows_long_converges_in_passes_that_fit(
+    model_server, db, ran, monkeypatch
+):
+    monkeypatch.setattr(engine, "SUMMARY_INPUT_TOKENS", 3_000)
+    monkeypatch.setattr(engine, "SUMMARY_PASSES", 2)
+    fixed = fixed_part()
+    context = builder.Settings(
+        window=fixed + 4_000,
+        answer_reserve=300,
+        working_room=900,
+        chars_per_token=engine.CHARS_PER_TOKEN,
+        summarise_above=fixed + 1_500,
+        summarise_down_to=fixed + 1_300,
+        summary_allowance=60,
+    )
+    answer = "A careful answer about the garden, with names and dates. " * 16
+    backlog = [
+        (
+            f"question {n}: what should I plant in bed {n}, given the shade there?",
+            answer,
+        )
+        for n in range(90)
+    ]
+    seed(db, backlog)
+    backlog_end = entries(db)[-1].id
+    assert len(json.dumps(backlog)) / engine.CHARS_PER_TOKEN > 3 * context.window
+    digest = "Asked: what to plant. Found: nothing. Done: nothing. Open: beds."
+    respond = by_purpose([reply("Plant ferns.")] * 99, [reply(digest)] * 99)
+    model_server.script(*[respond] * 198)
+
+    endings, per_turn = [], []
+    for n in range(15):
+        events = turn(db, f"live question {n}", context=context)
+        endings.append(done(events).data.get("stopped"))
+        order = kinds(events)
+        cut = order.index("done")
+        per_turn.append(
+            (order[:cut].count("compaction"), order[cut:].count("compaction"))
+        )
+        latest = (summary_notes(db) or [{"through": 0}])[-1]
+        if endings[-1] is None and latest["through"] >= backlog_end:
+            break
+
+    assert endings[-1] is None, f"never converged: {endings}"
+    assert latest["through"] >= backlog_end
+    assert len(endings) > 1  # it took more than one turn end: the pass limit holds
+    assert all(max(pair) <= engine.SUMMARY_PASSES for pair in per_turn)
+    assert max(after for _, after in per_turn) == engine.SUMMARY_PASSES
+    calls = [s for s in model_server.chats if s.purpose == "summary"]
+    for call in calls:
+        assert len(messages(call)[1]["content"]) / engine.CHARS_PER_TOKEN <= 3_000
+    # one call, one note, one compaction event per pass
+    assert len(calls) == len(summary_notes(db)) == sum(map(sum, per_turn))
+    # the user's own words: the newest in the list, the oldest dropped by the cap
+    _, _, listed = latest["text"].partition(engine.USER_MESSAGES_HEADING)
+    listed = listed.strip().splitlines()
+    covered = [
+        "- " + e.payload["text"][: engine.USER_MESSAGE_CHARS]
+        for e in entries(db)
+        if e.kind == "user" and e.id <= latest["through"]
+    ]
+    assert listed == covered[len(covered) - len(listed) :]
+    dropped = covered[: len(covered) - len(listed)]
+    assert dropped, "the backlog was meant to overflow the list"
+    kept_one_more = covered[len(dropped) - 1 :]
+    assert sum(len(line) + 1 for line in kept_one_more) > engine.USER_MESSAGES_CHARS
+    for question, _ in backlog:
+        assert f"- {question}" in listed + dropped
+
+
+# H6. stopped while a summary is written inside a turn
+
+
+def needs_summary_first(db, model_server):
+    """Eight long turns, then settings whose window is too small for them: the next
+    turn has to write a summary before its call."""
+    roomy = summary_settings(extra_above=50_000, extra_down_to=40_000)
+    model_server.script(*[reply(LONG_ANSWER)] * 8)
+    for n in range(8):
+        turn(db, f"question number {n}", context=roomy)
+    fixed = fixed_part()
+    return builder.Settings(
+        window=fixed + 2_000,
+        answer_reserve=300,
+        working_room=900,
+        chars_per_token=engine.CHARS_PER_TOKEN,
+        summarise_above=fixed + 400,
+        summarise_down_to=fixed + 150,
+        summary_allowance=60,
+    )
+
+
+def test_h6_the_deadline_during_a_summary_in_a_turn_ends_it_as_time(
+    model_server, db, ran
+):
+    tight = needs_summary_first(db, model_server)
+    stalled = Stalled()
+    model_server.script(stalled)
+    stopped = engine.run_turn(
+        THREAD,
+        "and one more",
+        surface="gui",
+        settings=engine.Settings(context=tight, turn_seconds=0.3),
+        db_path=db,
+    )
+
+    events = until(stopped, "done")  # not the summary after it
+
+    stopped.close()
+    assert stalled.closed.is_set()
+    assert model_server.chats[-1].purpose == "summary"
+    ending = done(events)
+    assert ending.data["stopped"] == "time"
+    assert ending.text == engine.ENDINGS["time"]
+    assert summary_notes(db) == []
+    assert notes(db)[-1] == (
+        "cleared",
+        {"through": entries(db)[-2].id, "stopped": "time"},
+    )
+
+
+def test_h6_a_cancel_during_a_summary_in_a_turn_ends_it_as_cancelled(
+    model_server, db, ran
+):
+    tight = needs_summary_first(db, model_server)
+    stalled = Stalled()
+    # after the turn the summary is due again: it fails, so it records nothing
+    model_server.script(stalled, httpx.Response(500, json={"error": "busy"}))
+    running = Background(started("and one more", db, context=tight))
+    wait_for(stalled.stalled, "the summary call inside the turn")
+
+    assert engine.cancel(THREAD)
+
+    ending = done(running.join())
+    assert ending.data["stopped"] == "cancelled"
+    assert summary_notes(db) == []
+    assert [n for n, _ in notes(db)][-2:] == ["cancelled", "cleared"]
+
+
+# H7. how a turn ended is in the record
+
+
+def test_h7_the_cleared_note_says_how_the_turn_stopped_and_requests_ignore_it(
+    model_server, db, ran
+):
+    model_server.script(
+        reply("Step one is", done_reason="length"),
+        reply(""),
+        reply(""),
+        reply("Fine."),
+    )
+    endings = [done(turn(db, text)) for text in ("how?", "and?", "ok")]
+
+    cleared = [d for n, d in notes(db) if n == "cleared"]
+    stopped = [c.get("stopped") for c in cleared]
+    assert stopped == ["cut_off", "empty", None]
+    assert stopped == [e.data.get("stopped") for e in endings]
+    assert all(s in engine.ENDINGS for s in stopped[:2])  # a sentence to show again
+
+    def without_stopped(entry):
+        if entry.kind == "note" and entry.payload["what"] == "cleared":
+            data = {"through": entry.payload["data"]["through"]}
+            return dataclasses.replace(entry, payload={"what": "cleared", "data": data})
+        return entry
+
+    plain = [without_stopped(e) for e in entries(db)]
+    assert plain != entries(db)
+    for menu in (mcp_client.SCHEMAS, None):
+        built = [
+            builder.build(
+                kept,
+                instructions=f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}",
+                tools=menu,
+                settings=engine.context_settings("maternion/spark-x2.6:4b"),
+            )
+            for kept in (entries(db), plain)
+        ]
+        assert built[0] == built[1]
+
+
+# L2. thinking that ran over its budget stays off for the rest of the part
+
+
+OVER_THINKING = piece(thinking="Let me think about it carefully. " * 8) + final(
+    output_tokens=900
+)
+
+
+def test_l2_thinking_that_ran_over_stays_off_for_the_rest_of_the_turn(
+    model_server, db, ran
+):
+    model_server.script(
+        OVER_THINKING,
+        final(tool_calls=[tool_call("calculate", {"expression": "1+1"})]),
+        final(tool_calls=[tool_call("calculate", {"expression": "2+2"})]),
+        reply("2 and 4."),
+    )
+
+    events = turn(db, "add these up", thinking="high", thinking_budget=10)
+
+    chats = model_server.chats
+    assert [c.json["think"] for c in chats] == ["high", False, False, False]
+    assert [c.json["options"]["num_predict"] for c in chats] == [4106] + [4096] * 3
+    assert done(events).text == "2 and 4."
+
+
+def test_l2_a_part_resumed_after_an_approval_thinks_again(model_server, db, ran):
+    model_server.script(OVER_THINKING, SEND, reply("Sent."))
+    paused = turn(db, "email Dana", thinking="high", thinking_budget=10)
+
+    resumed = approve(db, paused, True, thinking="high", thinking_budget=10)
+
+    assert [c.json["think"] for c in model_server.chats] == ["high", False, "high"]
+    assert done(resumed).text == "Sent."

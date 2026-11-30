@@ -476,11 +476,116 @@ def test_an_approval_note_must_name_a_request_of_the_thread(db):
     for what in ("approval_requested", "approval_granted", "approval_denied"):
         with pytest.raises(record.RecordError, match="no tool request"):
             record.append_note("t-1", turn, what, {"request_id": "x:1"}, db_path=db)
+    for what in ("approval_requested", "approval_granted"):
         record.append_note("t-1", turn, what, {"request_id": request_id}, db_path=db)
 
     assert [
         e.payload["what"] for e in record.entries("t-1", db_path=db) if e.kind == "note"
-    ] == ["approval_requested", "approval_granted", "approval_denied"]
+    ] == ["approval_requested", "approval_granted"]
+
+
+# ---------- H2: a decision is taken exactly once ----------
+
+
+def _asked_for_approval(db, *, ask=True):
+    turn = _ask(db, text="send the notes to Dana")
+    asked = _reply(db, turn, requests=[_call("send_email", to="dana@example.org")])
+    request_id = asked.payload["requests"][0]["id"]
+    if ask:
+        record.append_note(
+            "t-1", turn, "approval_requested", {"request_id": request_id}, db_path=db
+        )
+    return turn, request_id
+
+
+def _note(db, turn, what, request_id):
+    return record.append_note("t-1", turn, what, {"request_id": request_id}, db_path=db)
+
+
+@pytest.mark.parametrize("first", ["approval_granted", "approval_denied"])
+@pytest.mark.parametrize("second", ["approval_granted", "approval_denied"])
+def test_h2_a_request_is_decided_exactly_once(db, first, second):
+    turn, request_id = _asked_for_approval(db)
+    _note(db, turn, first, request_id)
+    before = record.entries("t-1", db_path=db)
+
+    with pytest.raises(record.RecordError, match="already been decided"):
+        _note(db, turn, second, request_id)
+
+    assert record.entries("t-1", db_path=db) == before
+
+
+def test_h2_approval_is_asked_for_once(db):
+    turn, request_id = _asked_for_approval(db)
+
+    with pytest.raises(record.RecordError, match="already asked for"):
+        _note(db, turn, "approval_requested", request_id)
+
+
+@pytest.mark.parametrize("what", ["approval_granted", "approval_denied"])
+def test_h2_a_decision_needs_the_question_first(db, what):
+    turn, request_id = _asked_for_approval(db, ask=False)
+
+    with pytest.raises(record.RecordError, match="never asked for"):
+        _note(db, turn, what, request_id)
+
+
+@pytest.mark.parametrize(
+    "what", ["approval_requested", "approval_granted", "approval_denied"]
+)
+def test_h2_no_approval_note_once_the_request_has_its_result(db, what):
+    turn, request_id = _asked_for_approval(db, ask=what != "approval_requested")
+    record.append_tool_result(
+        "t-1",
+        request_id,
+        "Not run: the user stopped the turn.",
+        trusted=True,
+        db_path=db,
+    )
+
+    with pytest.raises(record.RecordError, match="already has its result"):
+        _note(db, turn, what, request_id)
+
+
+@pytest.mark.parametrize(
+    "what", ["approval_requested", "approval_granted", "approval_denied"]
+)
+def test_h2_no_approval_note_once_the_conversation_has_moved_on(db, what):
+    turn, request_id = _asked_for_approval(db, ask=what != "approval_requested")
+    _ask(db, text="never mind")
+
+    with pytest.raises(record.RecordError, match="moved on"):
+        _note(db, turn, what, request_id)
+
+
+def test_h2_each_request_of_one_reply_is_asked_about_and_decided_on_its_own(db):
+    turn = _ask(db, text="remind me and email Dana")
+    asked = _reply(
+        db,
+        turn,
+        requests=[
+            _call("add_reminder", text="call Dana"),
+            _call("send_email", to="dana@example.org"),
+        ],
+    )
+    first, second = (r["id"] for r in asked.payload["requests"])
+    _note(db, turn, "approval_requested", first)
+    _note(db, turn, "approval_granted", first)
+    record.append_tool_result("t-1", first, "Saved.", trusted=True, db_path=db)
+    # the second request has its own question and its own answer
+    _note(db, turn, "approval_requested", second)
+    _note(db, turn, "approval_denied", second)
+
+    assert [
+        (e.payload["what"], e.payload["data"]["request_id"])
+        for e in record.entries("t-1", db_path=db)
+        if e.kind == "note"
+    ] == [
+        ("approval_requested", first),
+        ("approval_granted", first),
+        ("approval_requested", second),
+        ("approval_denied", second),
+    ]
 
 
 # ---------- acceptance 2: the migration from conversation_messages ----------

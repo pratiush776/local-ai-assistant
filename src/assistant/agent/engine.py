@@ -5,8 +5,8 @@ the next turn needs is in the record (`assistant.conversations.record`), and wha
 model reads is built from the record by `assistant.context.builder`. The engine keeps
 nothing about a conversation in memory between calls: a turn paused for approval is
 continued from the record alone (`resolve_approval`), in this process or the next. The
-only state held in memory is what another thread needs to stop a running turn
-(`cancel`).
+only state held in memory is what one thread needs to reach another's turn: the turns
+running (for `cancel`), one lock per thread, and the summaries being written.
 
 One instruction text and one tool menu on every call; no router, no thinking-level
 classifier. The model calls of a turn are its answering calls (gateway purpose
@@ -22,10 +22,27 @@ A turn, step by step (`run_turn` and `_advance`):
    recorded with its tool requests.
 5. Every tool request of the reply is resolved, in order, with one result each (or the
    turn pauses for the user's approval).
-6. If the reply asked for tools, back to 3. If not, the completion gate decides whether
-   it is the answer, needs one more call, or ends the turn honestly.
+6. If the reply asked for tools, back to 3. If not, the completion gate decides: it is
+   the answer; or it is empty and is asked again, once; or it was cut off by the output
+   cap, and the turn ends with what was delivered and a sentence saying it is
+   incomplete. A cut-off reply is not continued: this model server answers a request
+   that ends with a partial reply by sending that text again first.
 7. A ``cleared`` note ends the turn (its tool results are shown in short form from the
-   next request on), then ``done``, then the summary when one is due.
+   next request on; it says how the turn stopped when it did not end naturally), then
+   ``done``, then the summaries when one is due.
+
+What a real surface may do to a turn, and what the loop guarantees:
+
+* One turn at a time per thread. A part of a turn (the turn, or its continuation after
+  an approval) holds its thread from its start until the record write that ends or
+  pauses it. A second one on the same thread waits, at most its own `turn_seconds`,
+  and then says it is busy and records nothing. To interrupt, a surface calls `cancel`
+  and then `run_turn`: the new turn starts as soon as the old one has written its end.
+* A turn the surface drops (it closes the generator before ``done`` or
+  ``approval_request``) is recorded as stopped by the surface: what reached the user,
+  a result for every request, and the turn's end. The next request is well formed.
+* A new part of any turn stops a summary still being written after an earlier turn:
+  the model has one slot, and the user is waiting on the turn, not on the summary.
 
 The safety checks are today's (`agent/loop.py` and `agent/security.py`), reused, not
 copied: the menu as the run's scope, `security.check_call`, approval for writes and for
@@ -37,9 +54,9 @@ import importlib
 import json
 import threading
 import time
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import httpx
@@ -99,7 +116,9 @@ NOT_RUN_TIME = "Not run: the turn ran out of time."
 # ---------- how a turn that did not end with an answer says so ----------
 
 # `stopped` -> the plain sentence the user is shown. The first two are today's
-# (agent/loop.py), the last two today's shared ones (respond.py).
+# (agent/loop.py), the two after the empty one today's shared ones (respond.py). The
+# same key is kept in the ``cleared`` note that ends the turn, so a surface that reads
+# the conversation back can show the same sentence.
 ENDINGS = {
     "repeat": (
         "I kept repeating the same step without progress, so I stopped. "
@@ -110,6 +129,10 @@ ENDINGS = {
     "empty": "I could not put an answer together this time. Please try again.",
     "context_overflow": respond.CONTEXT_OVERFLOW_MESSAGE,
     "model_error": respond.MODEL_BUSY_MESSAGE,
+    "busy": (
+        "I am still working on your previous message. Please wait for it to finish, "
+        "or stop it, and send this again."
+    ),
 }
 
 # ---------- the summary of the oldest turns ----------
@@ -124,6 +147,13 @@ SUMMARY_INSTRUCTIONS = (
 )
 SUMMARY_TOKENS = 700  # num_predict of the summary call
 SUMMARY_RESULT_CHARS = 600  # how much of a trusted result the summary call reads
+# The most transcript one summary call reads, in tokens (characters / CHARS_PER_TOKEN,
+# previous summary included). A conversation that grew while no summary could be
+# written (the model was busy, the summary failed) is caught up in several passes of
+# this size, not in one call larger than the model's window.
+SUMMARY_INPUT_TOKENS = 8_000
+SUMMARY_PASSES = 4  # the most summaries written in one go; the next turn end goes on
+SUMMARY_CUT_SHARE = 0.4  # a first turn over the budget keeps this share at each end
 # The digest is followed by the user's own messages, verbatim: a fact the user stated
 # ("my gate code is 4471") has to survive summarising, and a 4B model's digest can not
 # be trusted to keep it.
@@ -145,7 +175,8 @@ class Settings:
 
     `max_steps` answering calls before the turn wraps up; `turn_seconds` from the
     start of the turn (or of its resumed part) to the deadline, enforced while a call
-    is running; `output_cap` tokens per call, plus `thinking_budget` when thinking is
+    is running, and also the longest a turn waits for another turn on its thread to
+    finish; `output_cap` tokens per call, plus `thinking_budget` when thinking is
     on; `thinking` is "off", "low" or "high". `context` overrides the builder's
     settings (tests use a small window); None means the ones chosen for the primary
     model's window (`context_settings`).
@@ -192,14 +223,15 @@ class ApprovalError(ValueError):
     decision: unknown, already decided, or left behind by a later message."""
 
 
-# ---------- stopping a running turn from another thread ----------
+# ---------- reaching a running turn from another thread ----------
 
 
 class _Running:
-    """What another thread needs to stop the turn running on a thread: the call in
-    progress, and why it should stop. `cancel()` is the user; `expire()` is the
-    deadline's timer. Either one stops the current call at once, also while the model
-    is still silently reading, and is seen by the loop before its next step."""
+    """What another thread needs to stop a run of model calls: the call in progress,
+    and why it should stop. `cancel()` is the user (or, for a summary written after a
+    turn, a new turn starting); `expire()` is the deadline's timer. Either one stops the
+    current call at once, also while the model is still silently reading, and is seen
+    by the loop before its next step."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -238,41 +270,122 @@ class _Running:
         return "time" if self.expired else None
 
 
+# The parts of turns running now, by thread: what `cancel` reaches.
 _running: dict[str, _Running] = {}
 _running_lock = threading.Lock()
 
+# One lock per thread id: held by the part of a turn running on that thread.
+_thread_locks: dict[str, threading.Lock] = {}
+_thread_locks_lock = threading.Lock()
+
+# The summaries being written after a turn (each with its thread), and how many parts
+# of turns have started in this process. Both under one lock, so that a summary that
+# begins after a later part started is stopped at once (`_summary_slot`).
+_summaries: dict[_Running, str] = {}
+_summaries_lock = threading.Lock()
+_parts_started = 0
+
+
+def _thread_lock(thread_id: str) -> threading.Lock:
+    with _thread_locks_lock:
+        return _thread_locks.setdefault(thread_id, threading.Lock())
+
 
 def cancel(thread_id: str) -> bool:
-    """Stop the turn running on `thread_id`, from any thread. The call in progress is
-    cancelled at once; the turn records what reached the user and ends with
-    ``stopped: "cancelled"``. False when no turn is running there."""
+    """Stop the turn running on `thread_id`, and the summary being written after its
+    last turn, from any thread. The call in progress is cancelled at once; the turn
+    records what reached the user and ends with ``stopped: "cancelled"``; a summary
+    records nothing. False when neither is running."""
     with _running_lock:
         running = _running.get(thread_id)
-    if running is None:
-        return False
-    running.cancel()
-    return True
+    with _summaries_lock:
+        stopping = [slot for slot, owner in _summaries.items() if owner == thread_id]
+    if running is not None:
+        stopping.append(running)
+    for target in stopping:
+        target.cancel()
+    return bool(stopping)
+
+
+def _stop_summaries() -> None:
+    """A part of a turn has started: stop every summary being written after a turn,
+    on any thread. The model has one slot and there is no pre-emption in the gateway,
+    so a summary would hold the user's answer back; a stopped one records nothing,
+    and the next turn end plans it again."""
+    global _parts_started
+    with _summaries_lock:
+        _parts_started += 1
+        stopping = list(_summaries)
+    for slot in stopping:
+        slot.cancel()
 
 
 @contextmanager
-def _segment(thread_id: str, seconds: float) -> Iterator[_Running]:
-    """One run of the loop: a turn, or the part of it after an approval. Registers it
-    for `cancel` and starts the deadline's timer; both end with it. The timer is a
-    thread of its own because a call can be silent for a long time (the model reading
-    a long request, or thinking): a check between chunks would never run."""
-    running = _Running()
-    timer = threading.Timer(seconds, running.expire)
-    timer.daemon = True
-    with _running_lock:
-        _running[thread_id] = running
-    timer.start()
+def _summary_slot(thread_id: str, since: int) -> Iterator[_Running]:
+    """Register the summaries written after a turn while they run, so that a new part
+    of any turn (and `cancel`) can stop them. `since` is the count of parts started
+    when the turn ended: if a part has started since, the slot is stopped from the
+    start, so a summary can not slip in behind a turn that is already running."""
+    slot = _Running()
+    with _summaries_lock:
+        _summaries[slot] = thread_id
+        overtaken = _parts_started != since
+    if overtaken:
+        slot.cancel()
     try:
-        yield running
+        yield slot
     finally:
-        timer.cancel()
+        with _summaries_lock:
+            _summaries.pop(slot, None)
+
+
+class _Part:
+    """One run of the loop while it holds its thread: a turn, or the part of it after
+    an approval.
+
+    `begin` waits for the thread's lock (a plain `threading.Lock`: a generator may be
+    finished on another thread than the one that started it), at most `seconds`; then
+    registers the part for `cancel`, stops the summaries in flight and starts the
+    deadline's timer. The timer is a thread of its own because a call can be silent
+    for a long time (the model reading a long request, or thinking): a check between
+    chunks would never run.
+
+    `end` undoes all of it, once. The loop calls it right after the record write that
+    ends or pauses the turn, before the last events are handed out, so a surface that
+    stops reading at ``done`` or ``approval_request`` never keeps the thread locked."""
+
+    def __init__(self, thread_id: str, seconds: float) -> None:
+        self.thread_id = thread_id
+        self.seconds = seconds
+        self.running = _Running()
+        self.over = False  # True once `end` ran: the turn's end (or pause) is recorded
+        self.ended_at = 0  # the count of parts started when this one ended
+        self._lock = _thread_lock(thread_id)
+        self._timer: threading.Timer | None = None
+
+    def begin(self) -> bool:
+        """True once this part holds the thread; False if the wait ran out."""
+        if not self._lock.acquire(timeout=self.seconds):
+            return False
         with _running_lock:
-            if _running.get(thread_id) is running:
-                del _running[thread_id]
+            _running[self.thread_id] = self.running
+        _stop_summaries()
+        self._timer = threading.Timer(self.seconds, self.running.expire)
+        self._timer.daemon = True
+        self._timer.start()
+        return True
+
+    def end(self) -> None:
+        if self._timer is None or self.over:
+            return
+        self.over = True
+        self._timer.cancel()
+        with _running_lock:
+            if _running.get(self.thread_id) is self.running:
+                del _running[self.thread_id]
+        with _summaries_lock:
+            self.ended_at = _parts_started
+        self._lock.release()
 
 
 # ---------- the turn, as the record holds it ----------
@@ -286,17 +399,19 @@ def _signature(request: dict) -> tuple[str, str]:
 class _Turn:
     """One turn: where it lives and its settings, plus what this run of the loop has
     seen that the record does not hold (model time, calls that left no reply, the
-    retrieval evidence for citations, the text of the answer so far). Totals, the
-    step count, the repeat guard and the taint are read from the record."""
+    retrieval evidence for citations, the text of the answer so far, whether thinking
+    is still on). Totals, the step count, the repeat guard and the taint are read from
+    the record."""
 
     thread_id: str
     turn_id: str
     settings: Settings
     db_path: Path
-    running: _Running
+    part: _Part
     model: str = field(default_factory=gateway.primary_model)
     context: builder.Settings = field(init=False)
     instructions: str = field(init=False)
+    think: bool | str = field(init=False)  # off for good once thinking ran over (L2)
     with_tools: bool = True  # False for the last call of a wrap-up
     wrap_reason: str | None = None  # "max_steps" or "working_room" once wrapping up
     model_ms: int = 0
@@ -309,6 +424,11 @@ class _Turn:
         self.context = self.settings.context or context_settings(self.model)
         # Once per turn (and per resumed part): today, the weekday, the week ahead.
         self.instructions = f"{INSTRUCTIONS}\n\n{clock.date_line()}"
+        self.think = self.settings.think
+
+    @property
+    def running(self) -> _Running:
+        return self.part.running
 
     # reading the record
     def entries(self) -> list[record.Entry]:
@@ -446,16 +566,22 @@ def run_turn(
     ``citations`` and, last, exactly one ``done``. After ``done`` the summary of the
     oldest turns is written when one is due, followed by a ``compaction`` event: a
     surface that stops reading at ``done`` misses nothing it needs.
+
+    While another turn runs on the same thread, this one waits for it, at most
+    `settings.turn_seconds`; if it is still running then, nothing is recorded and the
+    events are the ``busy`` sentence and a ``done`` with ``stopped: "busy"``. Closing
+    the generator before ``done`` stops the turn (see `_dropped`).
     """
-    with _segment(thread_id, settings.turn_seconds) as running:
+
+    def begin(part: _Part) -> tuple[_Turn, Generator[Event, None, bool]]:
         _settle_earlier(thread_id, db_path)
-        turn = _Turn(thread_id, record.new_turn_id(), settings, db_path, running)
+        turn = _Turn(thread_id, record.new_turn_id(), settings, db_path, part)
         record.append_user(
             thread_id, turn.turn_id, text, surface=surface, db_path=db_path
         )
-        ended = yield from _advance(turn)
-    if ended:
-        yield from _after_turn(turn)
+        return turn, _advance(turn)
+
+    return _hold_thread(thread_id, settings, begin)
 
 
 def resolve_approval(
@@ -472,9 +598,101 @@ def resolve_approval(
     turn. Needs nothing but the record, so it works after a restart.
 
     Raises `ApprovalError` at once (not on the first event) when that request is not
-    waiting for a decision."""
-    waiting = _waiting_for_approval(thread_id, request_id, db_path)
-    return _resume(thread_id, waiting, approved, settings, db_path)
+    waiting for a decision. It is checked again on the first event, once this part
+    holds the thread, and the record itself takes a decision only once: the same
+    approval given twice (two clicks, two windows, two processes) runs the tool once,
+    and the second raises `ApprovalError` before anything runs. Waits for a turn
+    running on the thread like `run_turn`, and says it is busy the same way (the
+    request then stays waiting)."""
+    _waiting_for_approval(thread_id, request_id, db_path)
+
+    def begin(part: _Part) -> tuple[_Turn, Generator[Event, None, bool]]:
+        waiting = _waiting_for_approval(thread_id, request_id, db_path)
+        turn = _Turn(thread_id, waiting.turn_id, settings, db_path, part)
+        decision = "approval_granted" if approved else "approval_denied"
+        try:
+            turn.note(decision, {"request_id": request_id})
+        except record.RecordError as exc:
+            raise ApprovalError(str(exc)) from exc
+        return turn, _resume(turn, waiting, approved)
+
+    return _hold_thread(thread_id, settings, begin)
+
+
+# ---------- one part of a turn, holding its thread ----------
+
+
+def _hold_thread(
+    thread_id: str,
+    settings: Settings,
+    begin: Callable[[_Part], tuple[_Turn, Generator[Event, None, bool]]],
+) -> Iterator[Event]:
+    """Run one part of a turn while it holds its thread (H1), and then, if the turn
+    ended, the summaries that are due (outside the hold: nobody waits on them).
+
+    `begin` makes the part's first records before any event is handed out (the user's
+    message, or the decision on an approval) and returns the turn and the loop to run.
+    If the surface closes the generator while the turn runs, the turn is recorded as
+    dropped; once its end (or pause) is recorded, closing changes nothing."""
+    part = _Part(thread_id, settings.turn_seconds)
+    if not part.begin():
+        yield from _busy()
+        return
+    try:
+        turn, body = begin(part)
+        try:
+            ended = yield from body
+        except GeneratorExit:
+            if not part.over:
+                _dropped(turn)
+            raise
+    finally:
+        part.end()
+    if ended:
+        yield from _after_turn(turn)
+
+
+def _busy() -> Iterator[Event]:
+    """H1: the thread is still busy with another turn after the wait. Nothing is
+    recorded, not even the user's message: the surface keeps it and can send it
+    again, and the record never holds two turns at once."""
+    sentence = ENDINGS["busy"]
+    yield Event("delta", text=sentence)
+    yield Event(
+        "done",
+        text=sentence,
+        data={
+            "steps": 0,
+            "model_ms": 0,
+            "tools_ms": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "stop_reason": None,
+            "cut_off": False,
+            "stopped": "busy",
+        },
+    )
+
+
+def _dropped(turn: _Turn) -> None:
+    """H3: the surface closed the generator of a running turn before its ``done`` or
+    its ``approval_request``. The reply in flight was already recorded with what
+    reached the user (`_stream`). Every request of the turn without a result gets one
+    saying it was not run, then a ``cancelled`` note says the surface stopped it and
+    a ``cleared`` note ends the turn. Nothing is yielded: a closing generator can
+    not. The next request is then well formed: user, the partial reply, user."""
+    for waiting in record.unanswered_requests(turn.thread_id, db_path=turn.db_path):
+        if waiting.still_open and waiting.turn_id == turn.turn_id:
+            record.append_tool_result(
+                turn.thread_id,
+                waiting.id,
+                NOT_RUN_CANCELLED,
+                trusted=waiting.name not in security.UNTRUSTED_READERS,
+                is_error=True,
+                db_path=turn.db_path,
+            )
+    turn.note("cancelled", {"by": "surface"})
+    turn.note("cleared", {"through": turn.own_entries()[-1].id, "stopped": "cancelled"})
 
 
 # ---------- the loop ----------
@@ -482,8 +700,14 @@ def resolve_approval(
 
 def _advance(turn: _Turn) -> Generator[Event, None, bool]:
     """D3 steps 3 to 7, from wherever the turn stands. Returns True when the turn
-    ended (``done`` was emitted), False when it paused for approval."""
-    retried = False  # the completion gate's one extra call is spent
+    ended (``done`` was emitted), False when it paused for approval.
+
+    A reply with no tool request goes through the completion gate (`_verdict`): the
+    answer ends the turn; an empty reply is asked again once; a reply cut off by the
+    output cap ends the turn at once with what was delivered and the cut-off sentence
+    (L1: a continuation would make this model server repeat the partial text, and at
+    the default limits it would have almost no time left)."""
+    retried = False  # the one extra call for an empty reply is spent
     while True:
         stop = turn.running.interruption()
         if stop:
@@ -495,7 +719,10 @@ def _advance(turn: _Turn) -> Generator[Event, None, bool]:
             turn.wrap_up("max_steps")
         request = yield from _next_request(turn)
         if request is None:
-            return (yield from _end(turn, "context_overflow"))
+            # A summary the user's cancel or the deadline stopped is that stop, not
+            # a conversation too long to go on (H6).
+            stopped = turn.running.interruption() or "context_overflow"
+            return (yield from _end(turn, stopped))
         reply = yield from _call(turn, request)
         if reply.failed:
             return (yield from _end(turn, reply.failed, error=reply.error))
@@ -529,15 +756,17 @@ def _advance(turn: _Turn) -> Generator[Event, None, bool]:
             return (yield from _end(turn, turn.wrap_reason))
         if reply.cut_by == "deadline":
             return (yield from _end(turn, "time"))
-        if retried or turn.wrap_reason is not None:
+        if verdict == "cut_off" or retried or turn.wrap_reason is not None:
             return (yield from _end(turn, verdict))
-        retried = True  # D4: an empty reply is retried, a cut-off one continued, once
+        retried = True  # D4: an empty reply is asked again, once
 
 
 def _verdict(reply: "_Reply") -> str:
     """The completion gate (D4): a reply with no tool request is the answer only if
     the model stopped by itself and said something. It looks at the stop reason and
-    at emptiness, never at the wording."""
+    at emptiness, never at the wording. "cut_off" (stopped by the output cap, or by
+    anything but the model itself) ends the turn as it is; "empty" is asked again
+    once."""
     if reply.cut_by or reply.stop_reason != "stop":
         return "cut_off"
     return "answer" if reply.text.strip() else "empty"
@@ -547,11 +776,12 @@ def _next_request(turn: _Turn) -> Generator[Event, None, builder.Request | None]
     """The request for the next call, or None when nothing can make one fit.
 
     The builder never sends something too large; when it can not fit, it says what
-    is needed. A summary is written right away (once). When the current turn has used
-    up its room, the turn wraps up; the wrap-up message makes the request larger, not
+    is needed. Summaries are written right away, up to `SUMMARY_PASSES` of them (each
+    reads at most `SUMMARY_INPUT_TOKENS`). When the current turn has used up its
+    room, the turn wraps up; the wrap-up message makes the request larger, not
     smaller, so if it still does not fit the menu is dropped for the last call (the
     one D6 already makes without it)."""
-    summarised = False
+    passes = 0
     while True:
         built = turn.build()
         if built.fits:
@@ -561,13 +791,18 @@ def _next_request(turn: _Turn) -> Generator[Event, None, builder.Request | None]
                     f"{built.waiting_on}: every request must be resolved before a call"
                 )
             return built
-        if built.needs == builder.NEEDS_SUMMARY and not summarised:
-            summarised = True
-            plan = turn.plan_summary()
-            # Someone is waiting on this one: the foreground lane, and the turn's
-            # deadline and cancel reach it.
-            if plan and (yield from _summarise(turn, plan, lane="foreground")):
-                continue
+        if built.needs == builder.NEEDS_SUMMARY:
+            if passes < SUMMARY_PASSES:
+                passes += 1
+                plan = turn.plan_summary()
+                # Someone is waiting on this one: the foreground lane, and the turn's
+                # deadline and cancel reach it.
+                if plan and (
+                    yield from _summarise(
+                        turn, plan, lane="foreground", running=turn.running
+                    )
+                ):
+                    continue
         elif built.needs == builder.NEEDS_WORKING_ROOM:
             if turn.wrap_reason is None:
                 turn.wrap_up("working_room")
@@ -593,9 +828,14 @@ class _Reply:
 
 def _call(turn: _Turn, request: builder.Request) -> Generator[Event, None, _Reply]:
     """One answering call. When its thinking runs past the budget before anything
-    was said or asked, it is cancelled and made once more with thinking off (D7)."""
-    reply = yield from _stream(turn, request, turn.settings.think)
+    was said or asked, it is cancelled and made once more with thinking off (D7),
+    and thinking stays off for every later call of this part of the turn (L2): a
+    model that ran over once on this request is likely to run over again, and each
+    time costs the whole budget for nothing. A part resumed after an approval starts
+    with the setting again."""
+    reply = yield from _stream(turn, request, turn.think)
     if reply.cut_by == "thinking":
+        turn.think = False
         reply = yield from _stream(turn, request, False)
     return reply
 
@@ -603,14 +843,16 @@ def _call(turn: _Turn, request: builder.Request) -> Generator[Event, None, _Repl
 def _stream(
     turn: _Turn, request: builder.Request, think: bool | str
 ) -> Generator[Event, None, _Reply]:
-    """Stream one call: forward its visible text as ``delta`` events, then its record
-    as a ``model_call`` event, then record the reply (D3 step 4).
+    """Stream one call: forward its visible text as ``delta`` events, then record the
+    reply (D3 step 4), then its record as a ``model_call`` event.
 
     Bounds (D7): `num_predict` caps the reply; the thinking text is counted while it
     streams; the deadline's timer and `cancel` reach the call through `_Running`. A
     call cancelled for thinking too long leaves no reply in the record (nothing was
     delivered); one stopped by the user or the deadline is recorded with
-    `interrupted_after` set to what reached the user."""
+    `interrupted_after` set to what reached the user. So is one whose generator the
+    surface closes mid-answer (H3): its text is exactly the ``delta`` events handed
+    out, and the tool requests it was still writing are not recorded."""
     settings = turn.settings
     budget = settings.thinking_budget if think else 0
     options = {**sampling_for(turn.model), "num_predict": settings.output_cap + budget}
@@ -626,22 +868,39 @@ def _stream(
         timeout=loop.MODEL_CALL_TIMEOUT,
     )
     turn.running.attach(stream)
-    said, thought, asked, over_budget = False, 0, False, False
+    shown: list[str] = []  # the visible text handed to the surface so far
+    thought, asked, over_budget = 0, False, False
     failed = error = None
     try:
         for chunk in stream:
             if chunk.content:
-                said = True
+                shown.append(chunk.content)
                 yield Event("delta", text=chunk.content)
             asked = asked or bool(chunk.tool_calls)
             thought += len(chunk.thinking)
             if (
                 budget
-                and not (said or asked or over_budget)
+                and not (shown or asked or over_budget)
                 and thought / CHARS_PER_TOKEN > budget
             ):
                 over_budget = True
                 stream.cancel()
+    except GeneratorExit:
+        turn.running.detach()
+        stream.close()  # the model stops before anything is written
+        delivered = "".join(shown)
+        call = stream.record or {}
+        record.append_assistant(
+            turn.thread_id,
+            turn.turn_id,
+            delivered,
+            stop_reason="cancelled",
+            tokens_read=call.get("prompt_tokens"),
+            tokens_written=call.get("output_tokens"),
+            interrupted_after=len(delivered),
+            db_path=turn.db_path,
+        )
+        raise
     except gateway.ContextOverflow:
         failed, error = "context_overflow", "ContextOverflow"
     except httpx.HTTPError as exc:
@@ -652,7 +911,6 @@ def _stream(
         turn.model_ms += round((time.perf_counter() - started) * 1000)
     call = stream.record
     turn.last_call = call
-    yield Event("model_call", data=call)
 
     result = stream.result
     cut_by = None
@@ -670,8 +928,11 @@ def _stream(
                 "output_tokens": call["output_tokens"] or 0,
             }
         )
+        yield Event("model_call", data=call)
         return _Reply(failed=failed, error=error, cut_by=cut_by)
 
+    # Recorded before the `model_call` event, so a surface that closes the generator
+    # there leaves no reply that reached it unrecorded.
     text = result.content
     asked_for = [_request_of(made) for made in result.message.get("tool_calls", [])]
     entry = record.append_assistant(
@@ -686,6 +947,7 @@ def _stream(
         db_path=turn.db_path,
     )
     turn.answer.append(text)
+    yield Event("model_call", data=call)
     return _Reply(text, entry.payload["requests"], result.stop_reason, cut_by)
 
 
@@ -791,26 +1053,25 @@ def _ask_approval(
 ) -> Iterator[Event]:
     """Pause the turn on `request`. The pause is a note in the record, so it
     survives a restart; the note also carries what this part of the turn spent that
-    the record does not otherwise hold (model time, calls that left no reply)."""
+    the record does not otherwise hold (model time, calls that left no reply). The
+    thread is free from that note on: the decision is a new part of the turn."""
     name, args = request["name"], request["arguments"]
     turn.note(
         "approval_requested",
         {"request_id": request["id"], "segment": turn.flush_part()},
     )
-    yield Event(
-        "approval_request",
-        text=name,
-        data={
-            "thread_id": turn.thread_id,
-            "request_id": request["id"],
-            "args": args,
-            # a read-only resolve of what the action affects, beside the real args
-            "preview": tools.approval_preview(name, args),
-            "warnings": [warning] if warning else [],
-            "tainted": tainted,
-            "timing": turn.totals(),  # the cost so far, so a pause is never invisible
-        },
-    )
+    data = {
+        "thread_id": turn.thread_id,
+        "request_id": request["id"],
+        "args": args,
+        # a read-only resolve of what the action affects, beside the real args
+        "preview": tools.approval_preview(name, args),
+        "warnings": [warning] if warning else [],
+        "tainted": tainted,
+        "timing": turn.totals(),  # the cost so far, so a pause is never invisible
+    }
+    turn.part.end()
+    yield Event("approval_request", text=name, data=data)
 
 
 def _waiting_for_approval(
@@ -842,42 +1103,27 @@ def _waiting_for_approval(
 
 
 def _resume(
-    thread_id: str,
-    waiting: record.ToolRequest,
-    approved: bool,
-    settings: Settings,
-    db_path: Path,
-) -> Iterator[Event]:
-    """The body of `resolve_approval`: a new part of the same turn, with its own
-    deadline (the user's time to decide is not the turn's running time)."""
-    with _segment(thread_id, settings.turn_seconds) as running:
-        turn = _Turn(thread_id, waiting.turn_id, settings, db_path, running)
-        request = {
-            "id": waiting.id,
-            "name": waiting.name,
-            "arguments": waiting.arguments,
-        }
-        if approved:
-            turn.note("approval_granted", {"request_id": waiting.id})
-            yield from _run_tool(turn, request)
-        else:
-            turn.note("approval_denied", {"request_id": waiting.id})
-            said = DECLINED.format(name=waiting.name)
-            yield from _result(turn, request, said)
-        rest = [
-            {"id": r.id, "name": r.name, "arguments": r.arguments}
-            for r in record.unanswered_requests(thread_id, db_path=db_path)
-            if r.still_open and r.entry_id == waiting.entry_id
-        ]
-        outcome = yield from _resolve(turn, rest)
-        if outcome == "paused":
-            return
-        if outcome == "done":
-            ended = yield from _advance(turn)
-        else:
-            ended = yield from _end(turn, outcome)
-    if ended:
-        yield from _after_turn(turn)
+    turn: _Turn, waiting: record.ToolRequest, approved: bool
+) -> Generator[Event, None, bool]:
+    """The body of `resolve_approval`, after its decision note: a new part of the
+    same turn, with its own deadline (the user's time to decide is not the turn's
+    running time)."""
+    request = {"id": waiting.id, "name": waiting.name, "arguments": waiting.arguments}
+    if approved:
+        yield from _run_tool(turn, request)
+    else:
+        yield from _result(turn, request, DECLINED.format(name=waiting.name))
+    rest = [
+        {"id": r.id, "name": r.name, "arguments": r.arguments}
+        for r in record.unanswered_requests(turn.thread_id, db_path=turn.db_path)
+        if r.still_open and r.entry_id == waiting.entry_id
+    ]
+    outcome = yield from _resolve(turn, rest)
+    if outcome == "paused":
+        return False
+    if outcome == "done":
+        return (yield from _advance(turn))
+    return (yield from _end(turn, outcome))
 
 
 # ---------- the start and the end of a turn ----------
@@ -919,26 +1165,34 @@ def _settle_earlier(thread_id: str, db_path: Path) -> None:
 def _end(
     turn: _Turn, stopped: str | None, *, error: str | None = None
 ) -> Generator[Event, None, bool]:
-    """D3 step 7. Say why the turn stopped if it did not end with an answer, record
-    the ``cleared`` note that puts this turn's results into short form from the next
-    request on, then ``citations`` and the one ``done``."""
+    """D3 step 7. Record the ``cleared`` note that ends the turn and puts its results
+    into short form from the next request on; when the turn did not end naturally the
+    note says how it stopped (`stopped`, a key of `ENDINGS` or the wrap-up's reason),
+    so the conversation read back can say it too (H7). Then the thread is free, and
+    the sentence saying why the turn stopped, ``citations`` and the one ``done``
+    follow."""
     answer = "".join(turn.answer)
     sentence = ENDINGS.get(stopped or "")
+    tail = ""
     if sentence:
         tail = f"\n\n⚠️ {sentence}" if answer else sentence
-        yield Event("delta", text=tail)
-        answer += tail
     if stopped == "cancelled":
         turn.note("cancelled", {"by": "user"})
-    turn.note("cleared", {"through": turn.own_entries()[-1].id})
-    yield from loop._emit_citations(turn.evidence)
+    cleared: dict = {"through": turn.own_entries()[-1].id}
+    if stopped:
+        cleared["stopped"] = stopped
+    turn.note("cleared", cleared)
     stop_reason, cut_off = turn.stop_state()
     data = {**turn.totals(), "stop_reason": stop_reason, "cut_off": cut_off}
     if stopped:
         data["stopped"] = stopped
     if error:
         data["error"] = error
-    yield Event("done", text=answer, data=data)
+    turn.part.end()
+    if tail:
+        yield Event("delta", text=tail)
+    yield from loop._emit_citations(turn.evidence)
+    yield Event("done", text=answer + tail, data=data)
     return True
 
 
@@ -946,27 +1200,41 @@ def _end(
 
 
 def _after_turn(turn: _Turn) -> Iterator[Event]:
-    """Write the summary of the oldest turns when the conversation has grown past
-    its threshold. Runs after ``done`` (and after the turn's deadline and cancel are
-    gone), on the background lane: nobody is waiting on it."""
-    plan = turn.plan_summary()
-    if plan is not None:
-        yield from _summarise(turn, plan, lane="background")
+    """Write the summaries of the oldest turns while the conversation is past its
+    threshold, up to `SUMMARY_PASSES` of them. Runs after ``done``, outside the turn's
+    hold on its thread and without its deadline, on the background lane: nobody is
+    waiting on it. A new part of any turn, or `cancel` on this thread, stops it (H4);
+    what is still due is written after the next turn."""
+    with _summary_slot(turn.thread_id, turn.part.ended_at) as slot:
+        for _ in range(SUMMARY_PASSES):
+            plan = turn.plan_summary()
+            if plan is None:
+                return
+            if not (yield from _summarise(turn, plan, lane="background", running=slot)):
+                return
 
 
 def _summarise(
-    turn: _Turn, plan: builder.SummaryPlan, *, lane: gateway.Lane
+    turn: _Turn,
+    plan: builder.SummaryPlan,
+    *,
+    lane: gateway.Lane,
+    running: _Running,
 ) -> Generator[Event, None, bool]:
-    """Summarise the turns `plan` covers into a ``summary`` note and emit a
-    ``compaction`` event. One call, thinking off. If the call fails, nothing is
-    recorded and nothing emitted (the next turn tries again); returns whether a
-    summary was written. During a turn (the foreground lane) the turn's deadline and
-    cancel stop it like any other call."""
+    """Summarise the leading turns of `plan` that fit the summary's input budget
+    (`_fit`) into a ``summary`` note and emit a ``compaction`` event. One call,
+    thinking off. If the call fails or is stopped, nothing is recorded and nothing
+    emitted (the next turn tries again); returns whether a summary was written.
+    `running` stops it: the turn's during a turn (the foreground lane), the summary's
+    own slot after one."""
+    if running.interruption():
+        return False
+    plan, transcript = _fit(plan)
     started = time.perf_counter()
     stream = gateway.stream_chat(
         [
             {"role": "system", "content": SUMMARY_INSTRUCTIONS},
-            {"role": "user", "content": _transcript(plan)},
+            {"role": "user", "content": transcript},
         ],
         purpose="summary",
         model=turn.model,
@@ -975,9 +1243,7 @@ def _summarise(
         think=False,
         options={"temperature": 0, "num_predict": SUMMARY_TOKENS},
     )
-    in_turn = lane == "foreground"
-    if in_turn:
-        turn.running.attach(stream)
+    running.attach(stream)
     digest = ""
     try:
         for _ in stream:
@@ -987,14 +1253,17 @@ def _summarise(
     except (gateway.ContextOverflow, httpx.HTTPError):
         digest = ""
     finally:
-        if in_turn:
-            turn.running.detach()
+        running.detach()
         stream.close()
     # No `model_call` event: those describe the answering calls, as in agent/loop.py.
     # The gateway's own record of this call reaches its listeners as for every call.
     if not digest:
         return False
-    turn.note("summary", {"text": _summary_text(digest, plan), "through": plan.through})
+    note = {"text": _summary_text(digest, plan), "through": plan.through}
+    if lane == "foreground":
+        turn.note("summary", note)  # this part of the turn holds the thread
+    elif not _note_between_turns(turn, running, "summary", note):
+        return False
     after = turn.build(menu=True)
     yield Event(
         "compaction",
@@ -1010,39 +1279,103 @@ def _summarise(
     return True
 
 
-def _transcript(plan: builder.SummaryPlan) -> str:
-    """The covered turns as plain text for the summary call. A result written by
-    somebody else is named but not quoted, as in the short form the model already
-    reads for it: a stranger's text must not reach the summary, which is shown at the
-    top of every later request."""
-    parts = []
-    if plan.previous_summary:
-        parts.append(f"Summary of the part before this:\n{plan.previous_summary}")
-    for entry in plan.entries:
-        p = entry.payload
-        if entry.kind == "user":
-            parts.append(f"User: {p['text']}")
-        elif entry.kind == "assistant":
-            said = (
-                p["text"]
-                if p["interrupted_after"] is None
-                else p["text"][: p["interrupted_after"]]
-            )
-            if said:
-                parts.append(f"Assistant: {said}")
-            for asked in p["requests"]:
-                arguments = json.dumps(asked["arguments"], ensure_ascii=False)
-                parts.append(f"Assistant used {asked['name']}({arguments})")
-        elif entry.kind == "tool":
-            result = p["result"]
-            if not p["trusted"]:
-                shown = f"[{len(result):,} characters written by others, not shown]"
-            elif len(result) > SUMMARY_RESULT_CHARS:
-                shown = result[:SUMMARY_RESULT_CHARS] + "…"
-            else:
-                shown = result
-            parts.append(f"{p['tool_name']} returned: {shown}")
-    return "\n\n".join(parts)
+def _note_between_turns(turn: _Turn, slot: _Running, what: str, data: dict) -> bool:
+    """Record a note of a summary written after a turn, only if it was not stopped
+    and no part of a turn holds the thread now (it is taken for the write alone). So
+    the note never lands inside a later turn, between its user message and its
+    reply, where it would change that turn's requests half-way."""
+    lock = _thread_lock(turn.thread_id)
+    if not lock.acquire(blocking=False):
+        return False
+    try:
+        if slot.interruption():
+            return False
+        turn.note(what, data)
+        return True
+    finally:
+        lock.release()
+
+
+def _turns(entries: tuple[record.Entry, ...]) -> list[list[record.Entry]]:
+    """`entries` split into turns: consecutive entries sharing a `turn_id`. A note
+    without one belongs to the turn before it (or, at the very start, to the first
+    turn)."""
+    turns: list[list[record.Entry]] = []
+    current: str | None = None
+    for entry in entries:
+        if turns and (entry.turn_id in (None, current) or current is None):
+            turns[-1].append(entry)
+        else:
+            turns.append([entry])
+        if entry.turn_id is not None:
+            current = entry.turn_id
+    return turns
+
+
+def _fit(plan: builder.SummaryPlan) -> tuple[builder.SummaryPlan, str]:
+    """H5: the part of `plan` one summary call covers, and its transcript, which is
+    never over `SUMMARY_INPUT_TOKENS` (characters / `CHARS_PER_TOKEN`).
+
+    The plan's leading whole turns that fit, with `through` moved to the last entry
+    of the last one; the rest is left for the next pass. Always at least the first
+    turn: if it alone is over the budget, its transcript is cut in the middle,
+    keeping `SUMMARY_CUT_SHARE` of the budget at each end and one line saying how
+    much was left out. Whole turns, so a request and its result are never split."""
+    room = SUMMARY_INPUT_TOKENS * CHARS_PER_TOKEN  # in characters
+    parts = (
+        [f"Summary of the part before this:\n{plan.previous_summary}"]
+        if plan.previous_summary
+        else []
+    )
+    covered: list[record.Entry] = []
+    for group in _turns(plan.entries):
+        lines = [line for entry in group for line in _lines(entry)]
+        if covered and len("\n\n".join(parts + lines)) > room:
+            break
+        parts += lines
+        covered += group
+    transcript = "\n\n".join(parts)
+    if len(transcript) > room:  # the first turn alone is over the budget
+        keep = int(room * SUMMARY_CUT_SHARE)
+        left_out = len(transcript) - 2 * keep
+        transcript = (
+            f"{transcript[:keep]}\n\n[{left_out:,} characters of this conversation "
+            f"are left out here.]\n\n{transcript[-keep:]}"
+        )
+    if covered and len(covered) < len(plan.entries):
+        plan = replace(plan, through=covered[-1].id, entries=tuple(covered))
+    return plan, transcript
+
+
+def _lines(entry: record.Entry) -> list[str]:
+    """One entry as plain text for the summary call. A result written by somebody
+    else is named but not quoted, as in the short form the model already reads for
+    it: a stranger's text must not reach the summary, which is shown at the top of
+    every later request."""
+    p = entry.payload
+    if entry.kind == "user":
+        return [f"User: {p['text']}"]
+    if entry.kind == "assistant":
+        said = (
+            p["text"]
+            if p["interrupted_after"] is None
+            else p["text"][: p["interrupted_after"]]
+        )
+        lines = [f"Assistant: {said}"] if said else []
+        for asked in p["requests"]:
+            arguments = json.dumps(asked["arguments"], ensure_ascii=False)
+            lines.append(f"Assistant used {asked['name']}({arguments})")
+        return lines
+    if entry.kind == "tool":
+        result = p["result"]
+        if not p["trusted"]:
+            shown = f"[{len(result):,} characters written by others, not shown]"
+        elif len(result) > SUMMARY_RESULT_CHARS:
+            shown = result[:SUMMARY_RESULT_CHARS] + "…"
+        else:
+            shown = result
+        return [f"{p['tool_name']} returned: {shown}"]
+    return []
 
 
 def _summary_text(digest: str, plan: builder.SummaryPlan) -> str:
