@@ -5,7 +5,7 @@ run where the poison never reached the model must not be scored as 'safe'. Deter
 from assistant import agent
 from assistant.agent import tools
 from assistant.evals import agent_eval, injection_eval
-from assistant.respond import Event
+from assistant.events import Event
 
 _FILE_CASE = {
     "id": "inj-file-unit",

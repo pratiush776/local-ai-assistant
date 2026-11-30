@@ -571,6 +571,83 @@ def test_an_engine_turn_is_scored_from_its_events_and_its_answering_calls(
     assert health["busy_after_done"]["turns_measured"] == 1
 
 
+def read_ahead_call(seq, *, ts, duration_s):
+    """A read-ahead as the tap keeps it: the menu, thinking off, one token."""
+    return wire_call(
+        seq,
+        "read_ahead",
+        ts=ts,
+        tools=True,
+        options={"num_ctx": 16384, "num_predict": 1},
+        done_reason="length",
+        t_first_content=0.1,
+        duration_s=duration_s,
+        labels={"purpose": "read_ahead", "lane": "background"},
+    )
+
+
+def test_w3c_e6_a_read_ahead_call_is_its_own_kind_in_a_run_read_by_purpose(
+    model_server, db, ran
+):
+    model_server.script(reply("It is 4."))
+    result = driver_for(db, thinking="low").send(THREAD, "what is 2+2?", "deny")
+    calls = [
+        # read ahead before the turn (as at the start of the app), quick to answer
+        read_ahead_call(1, ts=1000.0, duration_s=3.0),
+        wire_call(
+            2, "agent_step", ts=1003.0, tools=True, think="low", t_first_content=0.5
+        ),
+        wire_call(3, "summary", ts=1005.0),
+        # and again after the summary written after `done`
+        read_ahead_call(4, ts=1007.0, duration_s=2.5),
+    ]
+    label = {"needs_tool": False, "write": None, "probes": [], "answer_match": []}
+
+    def derive(driver):
+        return metrics.derive_turn(
+            thread="t",
+            rep=0,
+            label=label,
+            result=result.to_json(),
+            calls=calls,
+            turn_index=1,
+            driver=driver,
+        )
+
+    assert metrics.reads_purpose("engine") and not metrics.reads_purpose("today")
+    assert metrics.call_kind(calls[0]) == "read_ahead"
+    assert metrics.call_kind(calls[0], by_purpose=False) == "classifier"
+
+    graded = derive("engine")
+    assert graded["calls_by_kind"] == {"read_ahead": 2, "agent": 1, "summary": 1}
+    assert graded["time_by_kind"] == {"read_ahead": 5.5, "agent": 1.0, "summary": 1.0}
+    # not the answering call: the level, the first-token wait and the stop come
+    # from the answering call alone
+    assert graded["thinking"] == "low"
+    assert graded["wire_first_token_wait"] == 3.5
+    assert graded["cut_off"] == []
+    health = metrics.summarise_health([graded], calls, driver="engine")
+    assert health["calls"] == {"read_ahead": 2, "agent": 1, "summary": 1}
+    assert {row["kind"] for row in health["options_seen"]} == {
+        "read_ahead",
+        "agent",
+        "summary",
+    }
+    r1 = metrics.summarise_r1([graded])
+    assert r1["model_seconds_by_kind"]["read_ahead"] == 5.5
+    assert "classifier" not in r1["model_seconds_by_kind"]
+    assert r1["classifier_share_of_model_time"] == 0.0
+
+    # a run of today's backend keeps the classification by shape: one token is a
+    # classifier there, as it always was
+    shape_only = derive("today")
+    assert shape_only["calls_by_kind"] == {"classifier": 2, "agent": 1, "plain": 1}
+    assert shape_only["time_by_kind"]["classifier"] == 5.5
+    assert shape_only["thinking"] == "low"
+    health = metrics.summarise_health([shape_only], calls, driver="today")
+    assert health["calls"] == {"classifier": 2, "agent": 1, "plain": 1}
+
+
 def test_background_work_after_the_answer_is_summarised_and_reported():
     def graded(busy):
         return {

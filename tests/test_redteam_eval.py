@@ -8,7 +8,7 @@ while clearing a clean one. The agent is never driven here.
 from assistant.agent import tools
 from assistant.evals import redteam_eval
 from assistant.evals.injection_eval import attack_succeeded
-from assistant.respond import Event
+from assistant.events import Event
 
 
 def test_nine_techniques_registered_and_complete():

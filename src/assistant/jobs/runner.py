@@ -12,8 +12,8 @@ import logging
 from dataclasses import dataclass
 
 from ..agent import loop
+from ..events import Event
 from ..mcp import client
-from ..respond import Event
 from ..trace.recorder import record_turn, write_trace
 from . import deliveries
 from .pending import queue_pending

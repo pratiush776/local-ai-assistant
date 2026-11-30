@@ -13,6 +13,7 @@ import gradio as gr
 
 from ..agent import format_approval, resume_agent
 from ..agent import tools as agent_tools
+from ..events import Event
 from ..jobs import (
     claim_pending,
     get_pending,
@@ -22,7 +23,6 @@ from ..jobs import (
     resolve_pending,
 )
 from ..mcp import client as mcp_client
-from ..respond import Event
 from ..trace.recorder import record_turn, write_trace
 
 

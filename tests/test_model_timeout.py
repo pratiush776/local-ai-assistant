@@ -14,7 +14,7 @@ import pytest
 
 from assistant import agent
 from assistant.agent import loop as agent_loop
-from assistant.respond import MODEL_BUSY_MESSAGE, Event
+from assistant.events import MODEL_BUSY_MESSAGE, Event
 
 
 def _schemas(*names):

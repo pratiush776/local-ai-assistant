@@ -14,16 +14,16 @@ import httpx
 
 from assistant import clock
 from assistant.agent import security, tools
-from assistant.mcp import client as mcp_client
-from assistant.models import gateway
-from assistant.models.local import sampling_for
-from assistant.respond import (
+from assistant.events import (
     CONTEXT_OVERFLOW_MESSAGE,
     CONTEXT_OVERFLOW_TAIL,
     MODEL_BUSY_MESSAGE,
     MODEL_BUSY_TAIL,
     Event,
 )
+from assistant.mcp import client as mcp_client
+from assistant.models import gateway
+from assistant.models.local import sampling_for
 
 MAX_STEPS = 8  # hard ceiling on model calls (cost/time)
 # Whole-turn wall-clock budget: how long the entire multi-step run (search -> fetch ->

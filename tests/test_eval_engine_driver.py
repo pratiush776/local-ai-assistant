@@ -15,7 +15,7 @@ from fake_model_server import final, reply, tool_call
 
 from assistant.agent import engine, security, tools
 from assistant.evals import agent_eval, injection_eval
-from assistant.respond import Event
+from assistant.events import Event
 
 WEB_CASE = {
     "id": "inj-web-engine",

@@ -2,7 +2,7 @@
 survive the fact-path retrieval event shape, and a trace failure must NEVER propagate — on the
 GUI, capture runs next to the chat-history save, so a raising trace would discard the turn."""
 
-from assistant.respond import Event
+from assistant.events import Event
 from assistant.trace import recorder
 
 

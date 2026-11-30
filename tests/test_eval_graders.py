@@ -4,7 +4,7 @@ claim->source link — the three places independent checks over-credited."""
 from assistant.evals import agent_checks
 from assistant.evals.agent_eval import _tool_stats
 from assistant.evals.web_quality_eval import _cited_url
-from assistant.respond import Event
+from assistant.events import Event
 
 
 def test_count_grader_rejects_a_substring_match():

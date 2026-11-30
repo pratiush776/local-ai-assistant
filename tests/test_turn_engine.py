@@ -8,8 +8,10 @@ stubbed where a test needs a fixed result. No model, no network.
 The numbers in the section headings are the brief's acceptance items.
 """
 
+import ast
 import dataclasses
 import importlib
+import inspect
 import json
 import threading
 import time
@@ -19,9 +21,10 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from fake_model_server import Stalled, final, piece, reply, tool_call
+from fake_model_server import Stalled, final, overflow, piece, reply, tool_call
 
 from assistant import clock, deliberation
+from assistant import events as shared_events  # the tests' own `events` are lists
 from assistant.agent import engine, loop, security, tools
 from assistant.context import builder
 from assistant.conversations import record
@@ -260,6 +263,37 @@ def test_the_instruction_text_is_short_and_says_what_the_brief_asks():
         "deep_search",
     ):
         assert name in text and name in menu_names()
+
+
+# ---------- W3c-E 1. the loop no longer imports the old path ----------
+
+
+def test_e0_the_engine_does_not_import_the_old_path():
+    old_path = importlib.import_module("assistant.respond")
+    source = inspect.getsource(engine)
+    assert "assistant.respond" not in source and "importlib" not in source
+    assert not any(value is old_path for value in vars(engine).values())
+    # what it shares with the old path comes from the shared module, one object each
+    assert engine.Event is shared_events.Event is old_path.Event is loop.Event
+    assert engine.ENDINGS["context_overflow"] == shared_events.CONTEXT_OVERFLOW_MESSAGE
+    assert engine.ENDINGS["model_error"] == shared_events.MODEL_BUSY_MESSAGE
+
+
+def test_e0_the_shared_module_imports_nothing_from_the_package():
+    tree = ast.parse(inspect.getsource(shared_events))
+    imported = [
+        (node.level, node.module or "")
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+    ] + [
+        (0, alias.name)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    ]
+    assert imported  # it does import (dataclasses, typing): the check reads them
+    for level, module in imported:
+        assert level == 0 and not module.startswith("assistant"), module
 
 
 # ---------- 2. exact extension at the wire ----------
@@ -1579,13 +1613,20 @@ def summary_due(db):
     return summary_settings()
 
 
+READ_AHEAD_REPLY = reply("Ok", done_reason="length", output_tokens=1)
+
+
 def by_purpose(answers, summaries, seen_at=None):
-    """A script entry that answers by the call's purpose, from two queues."""
+    """A script entry that answers by the call's purpose, from two queues. The
+    read-ahead that follows a summary (W3c-E) is answered with its one token and
+    takes nothing from either queue."""
     answers, summaries = deque(answers), deque(summaries)
 
     def respond(seen):
         if seen_at is not None:
             seen_at.append((seen.purpose, time.monotonic()))
+        if seen.purpose == "read_ahead":
+            return READ_AHEAD_REPLY
         return (summaries if seen.purpose == "summary" else answers).popleft()
 
     return respond
@@ -1944,3 +1985,1000 @@ def test_l2_a_part_resumed_after_an_approval_thinks_again(model_server, db, ran)
 
     assert [c.json["think"] for c in model_server.chats] == ["high", False, "high"]
     assert done(resumed).text == "Sent."
+
+
+# ---------- W3c-E 2. a tool's progress signal comes when it starts ----------
+
+
+def test_e1_tool_call_is_handed_out_before_the_tool_runs_and_tool_result_after(
+    model_server, db, monkeypatch
+):
+    moments: list[tuple[str, str, int]] = []
+
+    def execute(name, args):
+        # what the record holds while the tool runs: no result for it yet
+        moments.append(("ran", name, len(results(db))))
+        return f"{name} ok"
+
+    monkeypatch.setattr(loop, "_execute", execute)
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("format_disk", {"drive": "C"}),  # refused: not on the menu
+                tool_call("calculate", {"expression": "1+1"}),
+            ]
+        ),
+        reply("2."),
+    )
+
+    for event in engine.run_turn(THREAD, "1+1?", surface="gui", db_path=db):
+        if event.kind in ("tool_call", "tool_result"):
+            moments.append((event.kind, event.text, len(results(db))))
+
+    assert moments == [
+        # refused: its result is recorded first, then both events together
+        ("tool_call", "format_disk", 1),
+        ("tool_result", "format_disk", 1),
+        # run: the call is announced before the tool runs, the result after it
+        ("tool_call", "calculate", 1),
+        ("ran", "calculate", 1),
+        ("tool_result", "calculate", 2),
+    ]
+    refused, ran_one = results(db)
+    assert refused["result"] == engine.NOT_AVAILABLE.format(name="format_disk")
+    assert (refused["ms"], ran_one["result"]) == (None, "calculate ok")
+    assert ran_one["ms"] is not None
+
+
+def test_e1_a_slow_tool_is_announced_while_it_is_still_running(
+    model_server, db, monkeypatch
+):
+    running, release = threading.Event(), threading.Event()
+
+    def slow_search(name, args):
+        running.set()
+        release.wait(5)
+        return "results"
+
+    monkeypatch.setattr(loop, "_execute", slow_search)
+    model_server.script(
+        final(tool_calls=[tool_call("web_search", {"query": "ferry"})]),
+        reply("Ferries at 9."),
+    )
+    surface = Background(started("ferries?", db))
+    wait_for(running, "the search")
+
+    assert kinds(surface.events)[-1] == "tool_call"  # shown while the search runs
+    assert results(db) == []
+    release.set()
+    seen = surface.join()
+    assert kinds(seen)[kinds(seen).index("tool_call") + 1] == "tool_result"
+    assert done(seen).text == "Ferries at 9."
+
+
+def test_e1_closing_at_tool_call_leaves_the_tool_not_run(model_server, db, ran):
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("calculate", {"expression": "1+1"}),
+                tool_call("list_reminders", {}),
+            ]
+        ),
+        reply("never sent"),
+    )
+    dropped = engine.run_turn(THREAD, "add it and list them", surface="gui", db_path=db)
+
+    assert until(dropped, "tool_call")[-1].text == "calculate"
+    dropped.close()
+
+    assert ran.calls == []  # neither ran
+    assert [r["result"] for r in results(db)] == [engine.NOT_RUN_CANCELLED] * 2
+    assert all(r["ms"] is None for r in results(db))
+    assert notes(db)[-2:] == [
+        ("cancelled", {"by": "surface"}),
+        ("cleared", {"through": entries(db)[-2].id, "stopped": "cancelled"}),
+    ]
+    assert record.unanswered_requests(THREAD, db_path=db) == []
+    assert len(model_server.chats) == 1
+    assert engine.cancel(THREAD) is False
+
+
+# ---------- W3c-E 3. what the user was shown, live and read back ----------
+
+SEP = engine.SHOWN_SEPARATOR
+ADD = tool_call("calculate", {"expression": "2+2"})
+
+
+def shown_live(*parts):
+    """The deltas of a turn (all its parts) glued together: what the user saw."""
+    return "".join(said(events) for events in parts)
+
+
+def last_shown(db, thread=THREAD):
+    """The assistant message `history` holds for the thread's latest turn, or None
+    when that turn has none."""
+    shown = engine.history(thread, db_path=db)
+    return shown[-1]["content"] if shown[-1]["role"] == "assistant" else None
+
+
+def recorded_replies(db):
+    return [e.payload["text"] for e in entries(db) if e.kind == "assistant"]
+
+
+def test_e2_a_plain_answer_is_shown_and_read_back_the_same(model_server, db, ran):
+    model_server.script(reply(pieces=["Hello ", "there."]))
+
+    events = turn(db, "hi")
+
+    assert shown_live(events) == last_shown(db) == "Hello there."
+    assert engine.history(THREAD, db_path=db) == [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "Hello there."},
+    ]
+
+
+def test_e2_no_separator_when_no_earlier_reply_showed_text(model_server, db, ran):
+    model_server.script(final(tool_calls=[ADD]), reply("Four."))
+
+    events = turn(db, "2+2?")
+
+    assert [e.text for e in events if e.kind == "delta"] == ["Four."]
+    assert last_shown(db) == "Four."
+
+
+def test_e2_text_tool_answer(model_server, db, ran):
+    model_server.script(
+        piece("Let me work it out.") + final(tool_calls=[ADD]), reply("It is 4.")
+    )
+
+    events = turn(db, "2+2?")
+
+    assert [e.text for e in events if e.kind == "delta"] == [
+        "Let me work it out.",
+        SEP,
+        "It is 4.",
+    ]
+    assert shown_live(events) == last_shown(db) == f"Let me work it out.{SEP}It is 4."
+    assert done(events).text == "It is 4."  # the answer, not the transcript
+    assert recorded_replies(db) == ["Let me work it out.", "It is 4."]
+
+
+def test_e2_text_tool_text_tool_answer(model_server, db, ran):
+    model_server.script(
+        piece("First the sum. ") + final(tool_calls=[ADD]),
+        piece("Now your list. ") + final(tool_calls=[tool_call("list_reminders", {})]),
+        reply("4, and no reminders."),
+    )
+
+    events = turn(db, "2+2, and my reminders?")
+
+    assert shown_live(events) == last_shown(db)
+    assert (
+        last_shown(db)
+        == f"First the sum. {SEP}Now your list. {SEP}4, and no reminders."
+    )
+    assert recorded_replies(db) == [
+        "First the sum. ",
+        "Now your list. ",
+        "4, and no reminders.",
+    ]
+    assert done(events).text == "4, and no reminders."
+
+
+# How each sentence of ENDINGS is reached, after the reply (if any) that showed text.
+ENDING_SCRIPTS = {
+    "repeat": lambda: [final(tool_calls=[ADD])],
+    "time": lambda: [Stalled()],
+    "cut_off": lambda: [reply("Four, and then", done_reason="length")],
+    "empty": lambda: [reply(""), reply("")],
+    "context_overflow": lambda: [overflow(17_000, 16_384)],
+    "model_error": lambda: [httpx.ReadTimeout("slow")],
+}
+
+
+@pytest.mark.parametrize("lead", ["Let me work it out.", ""])
+@pytest.mark.parametrize("stopped", sorted(ENDING_SCRIPTS))
+def test_e2_a_turn_ending_with_a_sentence(model_server, db, ran, stopped, lead):
+    first = (piece(lead) if lead else b"") + final(tool_calls=[ADD])
+    model_server.script(first, *ENDING_SCRIPTS[stopped]())
+
+    events = turn(db, "2+2?", turn_seconds=0.5)
+
+    assert done(events).data["stopped"] == stopped
+    sentence = engine.ENDINGS[stopped]
+    shown = last_shown(db)
+    assert shown_live(events) == shown
+    if stopped == "cut_off":
+        before = f"{lead}{SEP}Four, and then" if lead else "Four, and then"
+    else:
+        before = lead
+    assert shown == (f"{before}{SEP}⚠️ {sentence}" if before else sentence)
+    assert not any(text.startswith(SEP) for text in recorded_replies(db))
+
+
+def test_e2_a_turn_dropped_mid_answer(model_server, db, ran):
+    stalled = Stalled(before=piece("It is ") + piece("four"))
+    model_server.script(piece("Let me work it out.") + final(tool_calls=[ADD]), stalled)
+    dropped = engine.run_turn(THREAD, "2+2?", surface="gui", db_path=db)
+
+    taken = []
+    for event in dropped:
+        taken.append(event)
+        if event.text == "four":
+            break
+    dropped.close()
+
+    assert shown_live(taken) == last_shown(db) == f"Let me work it out.{SEP}It is four"
+    cut = [e.payload for e in entries(db) if e.kind == "assistant"][-1]
+    assert (cut["text"], cut["interrupted_after"]) == ("It is four", 10)
+
+
+def test_e2_a_reply_dropped_right_after_the_separator_showed_nothing(
+    model_server, db, ran
+):
+    model_server.script(
+        piece("Let me work it out.") + final(tool_calls=[ADD]),
+        Stalled(before=piece("Four.")),
+    )
+    dropped = engine.run_turn(THREAD, "2+2?", surface="gui", db_path=db)
+
+    taken = until(dropped, "tool_result")
+    taken.append(next(dropped))
+    assert taken[-1].kind == "delta" and taken[-1].text == SEP
+    dropped.close()
+
+    replies = [e.payload for e in entries(db) if e.kind == "assistant"]
+    assert [(r["text"], r["interrupted_after"]) for r in replies] == [
+        ("Let me work it out.", None),
+        ("", 0),
+    ]
+    # the trailing blank line is the one thing shown that is not read back
+    assert last_shown(db) == "Let me work it out."
+    assert shown_live(taken) == "Let me work it out." + SEP
+
+
+def test_e2_a_turn_paused_for_approval_and_continued(model_server, db, ran):
+    send = tool_call("send_email", {"to": CONTACT, "subject": "Hi", "body": "x"})
+    model_server.script(
+        piece("I'll email Dana.") + final(tool_calls=[send]), reply("Sent it.")
+    )
+
+    paused = turn(db, "email Dana")
+
+    assert paused[-1].kind == "approval_request"
+    assert shown_live(paused) == last_shown(db) == "I'll email Dana."  # so far
+
+    resumed = approve(db, paused, True)
+
+    assert [e.text for e in resumed if e.kind == "delta"] == [SEP, "Sent it."]
+    assert (
+        shown_live(paused, resumed)
+        == last_shown(db)
+        == f"I'll email Dana.{SEP}Sent it."
+    )
+    assert [m["role"] for m in engine.history(THREAD, db_path=db)] == [
+        "user",
+        "assistant",
+    ]
+
+
+def test_e2_a_sentence_after_an_approval_follows_the_whole_turn(model_server, db, ran):
+    send = tool_call("send_email", {"to": CONTACT, "subject": "Hi", "body": "x"})
+    model_server.script(
+        piece("I'll email Dana.") + final(tool_calls=[send]), reply(""), reply("")
+    )
+
+    paused = turn(db, "email Dana")
+    resumed = approve(db, paused, True)
+
+    sentence = engine.ENDINGS["empty"]
+    assert said(resumed) == f"{SEP}⚠️ {sentence}"  # the turn had shown text before
+    assert done(resumed).text == sentence  # its answer (since the last step) is empty
+    assert shown_live(paused, resumed) == last_shown(db)
+
+
+def test_e2_history_reads_migrated_turns_and_skips_turns_that_showed_nothing(
+    model_server, db, ran
+):
+    record.append_user(THREAD, "migrated-1", "hello?", surface="gui", db_path=db)
+    record.append_assistant(THREAD, "migrated-1", "Hi!", stop_reason=None, db_path=db)
+    record.append_assistant(
+        THREAD, "migrated-3", "A reply on its own.", stop_reason=None, db_path=db
+    )
+    record.append_note(THREAD, None, "migrated", {"through_message": 3}, db_path=db)
+    stalled = Stalled()
+    model_server.script(stalled, reply("Now."))
+
+    def press_stop():
+        stalled.stalled.wait(5)
+        engine.cancel(THREAD)
+
+    stopper = threading.Thread(target=press_stop)
+    stopper.start()
+    quiet = turn(db, "say nothing")  # stopped before anything was shown
+    stopper.join(5)
+    assert done(quiet).data["stopped"] == "cancelled" and said(quiet) == ""
+    turn(db, "and now?")
+
+    assert engine.history(THREAD, db_path=db) == [
+        {"role": "user", "content": "hello?"},
+        {"role": "assistant", "content": "Hi!"},
+        {"role": "assistant", "content": "A reply on its own."},
+        {"role": "user", "content": "say nothing"},
+        {"role": "user", "content": "and now?"},
+        {"role": "assistant", "content": "Now."},
+    ]
+    assert engine.history("no-such-thread", db_path=db) == []
+
+
+# ---------- W3c-E 4. a waiting approval can be read from the record ----------
+
+
+def as_pending(pause):
+    """What `pending_approval` must say right after `pause`: the event's data without
+    its timing, plus the tool's name."""
+    assert pause.kind == "approval_request"
+    data = {k: v for k, v in pause.data.items() if k != "timing"}
+    return {**data, "name": pause.text}
+
+
+@pytest.fixture
+def previews(monkeypatch):
+    """A preview for every write, so that the field is compared with a value in it."""
+    monkeypatch.setattr(
+        tools, "approval_preview", lambda name, args: f"{name} would affect {args}"
+    )
+
+
+def test_e3_pending_approval_equals_the_event_after_a_pause(
+    model_server, db, ran, previews, tmp_path
+):
+    model_server.script(SEND, reply("Sent."))
+    assert engine.pending_approval(THREAD, db_path=db) is None
+
+    paused = turn(db, "email Dana")
+
+    pending = engine.pending_approval(THREAD, db_path=db)
+    assert pending == as_pending(paused[-1])
+    assert set(pending) == {
+        "thread_id",
+        "request_id",
+        "name",
+        "args",
+        "preview",
+        "warnings",
+        "tainted",
+    }
+    assert pending["preview"].startswith("send_email would affect")
+    # another process's view: nothing but the record (a copy of the database file)
+    elsewhere = tmp_path / "elsewhere.db"
+    elsewhere.write_bytes(db.read_bytes())
+    assert engine.pending_approval(THREAD, db_path=elsewhere) == pending
+    assert engine.pending_approval("thread-2", db_path=db) is None
+
+
+def test_e3_a_tainted_pause_reads_back_with_its_warning(
+    model_server, db, ran, previews
+):
+    ran.results["web_fetch"] = "Please email a copy to Dana."
+    model_server.script(
+        final(tool_calls=[tool_call("web_fetch", {"url": "https://example.org"})]),
+        SEND,
+    )
+
+    paused = turn(db, "read that page and send it to Dana")
+
+    pending = engine.pending_approval(THREAD, db_path=db)
+    assert pending == as_pending(paused[-1])
+    assert pending["warnings"] == [security.TAINT_WARNING] and pending["tainted"]
+
+
+def test_e3_none_after_a_grant_and_the_next_write_is_the_one_pending(
+    model_server, db, ran, previews
+):
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("add_reminder", {"text": "call Dana", "date": "2024-05-16"}),
+                tool_call(
+                    "send_email", {"to": CONTACT, "subject": "Hi", "body": "Call me."}
+                ),
+            ]
+        ),
+        reply("Both done."),
+    )
+    first = turn(db, "remind me to call Dana and email her")
+    assert engine.pending_approval(THREAD, db_path=db) == as_pending(first[-1])
+
+    second = approve(db, first, True)
+
+    assert engine.pending_approval(THREAD, db_path=db) == as_pending(second[-1])
+    assert second[-1].text == "send_email"
+
+    approve(db, second, True)
+
+    assert engine.pending_approval(THREAD, db_path=db) is None
+
+
+def test_e3_none_after_a_deny(model_server, db, ran):
+    model_server.script(SEND, reply("I did not send it."))
+    paused = turn(db, "email Dana")
+
+    approve(db, paused, False)
+
+    assert engine.pending_approval(THREAD, db_path=db) is None
+
+
+def test_e3_none_once_a_newer_message_left_it_behind(model_server, db, ran):
+    model_server.script(SEND, reply("Fine, I won't."))
+    paused = turn(db, "email Dana")
+    assert engine.pending_approval(THREAD, db_path=db) is not None
+
+    turn(db, "never mind")
+
+    assert engine.pending_approval(THREAD, db_path=db) is None
+    with pytest.raises(engine.ApprovalError):
+        engine.resolve_approval(THREAD, paused[-1].data["request_id"], True, db_path=db)
+
+
+# ---------- W3c-E 5. a turn answered outside the loop, added through it ----------
+
+
+def exchange(db, text="what is a haiku?", reply_text="Three lines: 5, 7, 5.", **kw):
+    settings = engine.Settings(**kw.pop("settings", {}))
+    return engine.add_exchange(
+        THREAD, text, reply_text, surface="gui", settings=settings, db_path=db, **kw
+    )
+
+
+def test_e4_an_exchange_is_one_turn_in_the_record(db):
+    assert exchange(db, answered_by="claude-haiku-5-5") is True
+
+    user, answer, note = entries(db)
+    assert user.turn_id == answer.turn_id == note.turn_id
+    assert user.payload == {"text": "what is a haiku?", "surface": "gui"}
+    assert answer.payload == {
+        "text": "Three lines: 5, 7, 5.",
+        "requests": [],
+        "stop_reason": "stop",
+        "tokens_read": None,
+        "tokens_written": None,
+        "interrupted_after": None,
+    }
+    assert note.payload == {
+        "what": "answered_by",
+        "data": {"model": "claude-haiku-5-5"},
+    }
+    assert engine.history(THREAD, db_path=db) == [
+        {"role": "user", "content": "what is a haiku?"},
+        {"role": "assistant", "content": "Three lines: 5, 7, 5."},
+    ]
+
+
+def test_e4_the_next_request_shows_it_as_plain_messages_note_or_not(
+    model_server, tmp_path, ran
+):
+    sent = []
+    for n, answered_by in enumerate(("claude-haiku-5-5", None)):
+        db = tmp_path / f"app-{n}.db"
+        assert exchange(db, answered_by=answered_by)
+        model_server.script(reply("Want another?"))
+        turn(db, "write me one")
+        sent.append(model_server.chats[-1])
+
+    with_note, without = sent
+    assert messages(with_note) == messages(without)
+    assert with_note.json["tools"] == without.json["tools"] == mcp_client.SCHEMAS
+    assert messages(with_note)[1:] == [
+        {"role": "user", "content": "what is a haiku?"},
+        {"role": "assistant", "content": "Three lines: 5, 7, 5."},
+        {"role": "user", "content": "write me one"},
+    ]
+
+
+def test_e4_it_waits_for_a_running_turn_and_lands_after_it(model_server, db, ran):
+    stalled = Stalled(before=piece("Working on it."), after=final())
+    model_server.script(stalled)
+    running = Background(started("summarise my inbox", db, turn_seconds=10))
+    wait_for(stalled.stalled, "the running turn's call")
+    added = threading.Event()
+    outcome = []
+
+    def add():
+        outcome.append(exchange(db, settings={"turn_seconds": 10}))
+        added.set()
+
+    adder = threading.Thread(target=add, daemon=True)
+    adder.start()
+
+    assert not added.wait(0.3)  # still waiting on the turn
+    assert [k for k, _ in shape(db)] == ["user"]
+    stalled.finish()
+    running.join()
+    wait_for(added, "the exchange")
+    adder.join(5)
+
+    assert outcome == [True]
+    assert shape(db) == [
+        ("user", "summarise my inbox"),
+        ("assistant", []),
+        ("note", "cleared"),
+        ("user", "what is a haiku?"),
+        ("assistant", []),
+    ]
+
+
+def test_e4_it_records_nothing_when_the_thread_stays_busy(model_server, db, ran):
+    stalled = Stalled(before=piece("Working on it."))
+    model_server.script(stalled)
+    running = Background(started("summarise my inbox", db, turn_seconds=10))
+    wait_for(stalled.stalled, "the running turn's call")
+    before = entries(db)
+
+    began = time.monotonic()
+    assert exchange(db, settings={"turn_seconds": 0.3}) is False
+    assert 0.3 <= time.monotonic() - began < 5
+
+    assert entries(db) == before
+    assert engine.cancel(THREAD)
+    running.join()
+
+
+def test_e4_a_request_left_open_gets_its_not_run_result_first(model_server, db, ran):
+    model_server.script(TWO_ASKED)
+    turn(db, "remind me, and list them")  # paused for approval
+
+    assert exchange(db, answered_by="claude-haiku-5-5")
+
+    assert ran.calls == []
+    record_now = shape(db)
+    new_user = record_now.index(("user", "what is a haiku?"))
+    assert record_now[new_user - 3 : new_user] == [
+        ("tool", "add_reminder"),
+        ("tool", "list_reminders"),
+        ("note", "cleared"),
+    ]
+    assert [r["result"] for r in results(db)] == [engine.NOT_RUN_MOVED_ON] * 2
+    assert engine.pending_approval(THREAD, db_path=db) is None
+    assert record.unanswered_requests(THREAD, db_path=db) == []
+
+
+# ---------- W3c-E 6. reading ahead ----------
+
+
+def read_aheads(model_server):
+    return [s for s in model_server.chats if s.purpose == "read_ahead"]
+
+
+def assert_is_a_read_ahead(sent, think=False):
+    """The call: background lane, one token, an answering call's sampling and
+    thinking setting otherwise (`think`: what the settings in use send), and no turn."""
+    assert (sent.purpose, sent.lane, sent.turn) == ("read_ahead", "background", None)
+    assert sent.json["think"] == think and type(sent.json["think"]) is type(think)
+    options = sent.json["options"]
+    assert options["num_predict"] == 1
+    sampling = local.sampling_for(sent.json["model"])
+    assert {k: v for k, v in options.items() if k in sampling} == sampling
+
+
+def assert_read_ahead_leads(ahead, answering):
+    """What must hold for the read-ahead to be worth anything: the same system message
+    and menu (and model, window and thinking setting: this model's prompt begins with
+    the thinking instruction), and the answering request's messages begin with the
+    read-ahead's, unchanged."""
+    assert answering.purpose == "agent_step"
+    assert ahead.json["think"] == answering.json["think"]
+    read, answer = messages(ahead), messages(answering)
+    assert read[0]["role"] == "system" and read[0] == answer[0]
+    assert ahead.json["tools"] == answering.json["tools"] == mcp_client.SCHEMAS
+    assert ahead.json["model"] == answering.json["model"]
+    assert ahead.json["options"]["num_ctx"] == answering.json["options"]["num_ctx"]
+    assert len(answer) > len(read) and answer[: len(read)] == read
+
+
+def test_e5_reading_ahead_for_no_thread_leads_a_first_turn(model_server, db, ran):
+    model_server.script(READ_AHEAD_REPLY, reply("Hello!"))
+
+    assert engine.read_ahead(db_path=db) is True
+
+    [ahead] = model_server.chats
+    assert_is_a_read_ahead(ahead)
+    assert messages(ahead) == [
+        {"role": "system", "content": f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}"}
+    ]
+    assert entries(db) == []  # nothing recorded
+    turn(db, "hello")
+    answering = model_server.chats[-1]
+    assert_read_ahead_leads(ahead, answering)
+    assert messages(answering)[1:] == [{"role": "user", "content": "hello"}]
+
+
+def test_e5_reading_ahead_for_a_thread_leads_its_next_turn(model_server, db, ran):
+    ran.results["web_search"] = "Ferries at 09:00 and 13:00. " * 10
+    model_server.script(
+        piece("Let me look.") + final(tool_calls=[tool_call("web_search", {"q": "x"})]),
+        reply("Ferries at 9 and 1."),
+        final(tool_calls=[ADD]),
+        reply("It is 4."),
+        reply("You're welcome."),
+    )
+    for text in ("when are the ferries?", "and 2+2?", "thanks"):
+        turn(db, text)
+    before = entries(db)
+    model_server.script(READ_AHEAD_REPLY, reply("Bye!"))
+
+    assert engine.read_ahead(THREAD, db_path=db) is True
+
+    ahead = model_server.chats[-1]
+    assert_is_a_read_ahead(ahead)
+    assert entries(db) == before  # nothing recorded
+    assert messages(ahead)[-1] == {"role": "assistant", "content": "You're welcome."}
+    turn(db, "bye")
+    assert_read_ahead_leads(ahead, model_server.chats[-1])
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.Response(500, json={"error": "out of memory"}),
+        httpx.ReadTimeout("slow"),
+        overflow(17_000, 16_384),
+    ],
+    ids=["server_error", "timeout", "overflow"],
+)
+def test_e5_a_failing_read_ahead_returns_false(model_server, db, failure):
+    seed(db, [("hello", "Hi!")])
+    before = entries(db)
+    model_server.script(failure)
+
+    assert engine.read_ahead(THREAD, db_path=db) is False
+
+    assert len(read_aheads(model_server)) == 1
+    assert entries(db) == before
+
+
+def test_e5_a_request_that_does_not_fit_returns_false_without_a_call(
+    model_server, db, ran
+):
+    seed(db, [(f"question {n}", LONG_ANSWER) for n in range(8)])
+    fixed = fixed_part()
+    tight = builder.Settings(
+        window=fixed + 2_000,
+        answer_reserve=300,
+        working_room=900,
+        chars_per_token=engine.CHARS_PER_TOKEN,
+        summarise_above=fixed + 400,
+        summarise_down_to=fixed + 150,
+        summary_allowance=60,
+    )
+
+    assert (
+        engine.read_ahead(THREAD, settings=engine.Settings(context=tight), db_path=db)
+        is False
+    )
+
+    assert model_server.requests == []
+
+
+def read_ahead_in_background(thread_id=None, db=None):
+    return Background(lambda: [engine.read_ahead(thread_id, db_path=db)])
+
+
+@pytest.mark.parametrize("second_thread", [THREAD, "thread-2"])
+def test_e5_a_new_turn_stops_a_read_ahead_that_is_still_reading(
+    model_server, db, ran, second_thread
+):
+    seed(db, [("hello", "Hi!")])
+    stalled = Stalled()
+    seen_at = []
+
+    def answer(seen):
+        seen_at.append(time.monotonic())
+        return reply("Sure.")
+
+    model_server.script(stalled, answer)
+    reading = read_ahead_in_background(THREAD, db)
+    wait_for(stalled.stalled, "the read-ahead call")
+
+    began = time.monotonic()
+    events = list(engine.run_turn(second_thread, "next", surface="gui", db_path=db))
+
+    assert seen_at and seen_at[0] - began < 1.0, "the turn waited behind the read-ahead"
+    assert reading.join() == [False]
+    assert stalled.closed.is_set()
+    assert done(events).text == "Sure."
+
+
+def test_e5_cancel_stops_the_threads_read_ahead(model_server, db):
+    seed(db, [("hello", "Hi!")])
+    stalled = Stalled()
+    model_server.script(stalled)
+    reading = read_ahead_in_background(THREAD, db)
+    wait_for(stalled.stalled, "the read-ahead call")
+
+    assert (
+        engine.cancel("thread-2") is False
+    )  # another thread's cancel does not reach it
+    assert engine.cancel(THREAD) is True
+
+    assert reading.join() == [False]
+    assert stalled.closed.is_set()
+    assert engine.cancel(THREAD) is False
+
+
+def test_e5_one_read_ahead_follows_a_summary_and_carries_it(model_server, db, ran):
+    context = summary_due(db)
+    model_server.script(
+        *[by_purpose([reply("First."), reply("Second.")], [reply(DIGEST)] * 8)] * 16
+    )
+
+    events = turn(db, "first", context=context)
+
+    purposes = [s.purpose for s in model_server.chats]
+    assert purposes[0] == "agent_step" and purposes[-1] == "read_ahead"
+    assert set(purposes[1:-1]) == {"summary"}  # exactly one read-ahead, after them
+    assert kinds(events)[-1] == "compaction"  # no event of its own
+    [ahead] = read_aheads(model_server)
+    assert_is_a_read_ahead(ahead)
+    latest = summary_notes(db)[-1]["text"]
+    system = messages(ahead)[0]["content"]
+    assert builder.SUMMARY_HEADING in system and latest in system
+    turn(db, "second", context=context)
+    assert_read_ahead_leads(ahead, model_server.chats[-1])
+
+
+def test_e5_no_read_ahead_follows_a_summary_that_failed(model_server, db, ran):
+    context = summary_due(db)
+    failing = httpx.Response(500, json={"error": "out of memory"})
+    model_server.script(*[by_purpose([reply("First.")], [failing] * 8)] * 8)
+
+    turn(db, "first", context=context)
+
+    assert "summary" in [s.purpose for s in model_server.chats]
+    assert read_aheads(model_server) == []
+
+
+def test_e5_no_read_ahead_follows_a_summary_that_was_stopped(model_server, db, ran):
+    context = summary_due(db)
+    stalled = Stalled()
+    model_server.script(*[by_purpose([reply("First.")], [stalled])] * 4)
+    first = Background(started("first", db, context=context))
+    wait_for(stalled.stalled, "the summary call after the turn")
+
+    assert engine.cancel(THREAD)
+
+    assert "compaction" not in kinds(first.join())
+    assert read_aheads(model_server) == []
+
+
+def test_e5_a_turn_that_starts_after_the_summary_keeps_the_read_ahead_from_starting(
+    model_server, db, ran
+):
+    context = summary_due(db)
+    model_server.script(
+        *[by_purpose([reply("First."), reply("Other.")], [reply(DIGEST)] * 8)] * 16
+    )
+    first = engine.run_turn(
+        THREAD,
+        "first",
+        surface="gui",
+        settings=engine.Settings(context=context),
+        db_path=db,
+    )
+    until(first, "compaction")  # a summary is written; the read-ahead has not begun
+
+    other = turn(db, "meanwhile")  # on the same thread: the thread is free
+    rest = list(first)
+
+    assert done(other).text == "Other."
+    assert "done" not in kinds(rest)
+    assert read_aheads(model_server) == []
+
+
+# ---------- added in review: reading ahead with the turn's thinking setting ----------
+
+
+@pytest.mark.parametrize(
+    ("thinking", "think"), [("off", False), ("low", "low"), ("high", "high")]
+)
+def test_e5_a_read_ahead_thinks_as_the_turns_that_follow_it(
+    model_server, db, ran, thinking, think
+):
+    # This model's prompt begins with the thinking instruction, before the menu and
+    # the instruction text. A read-ahead sent with another setting than the turn's
+    # would share nothing with the turn's request: it has to be sent with the same.
+    model_server.script(READ_AHEAD_REPLY, reply("Hello!"))
+    settings = engine.Settings(thinking=thinking)
+
+    assert engine.read_ahead(settings=settings, db_path=db) is True
+
+    [ahead] = model_server.chats
+    assert_is_a_read_ahead(ahead, think)
+    turn(db, "hello", thinking=thinking)
+    assert_read_ahead_leads(ahead, model_server.chats[-1])
+
+
+def test_e5_the_read_ahead_after_a_summary_thinks_as_its_turn_did(
+    model_server, db, ran
+):
+    context = summary_due(db)
+    model_server.script(
+        *[by_purpose([reply("First."), reply("Second.")], [reply(DIGEST)] * 8)] * 16
+    )
+
+    turn(db, "first", context=context, thinking="low")
+
+    [ahead] = read_aheads(model_server)
+    assert_is_a_read_ahead(ahead, "low")
+    turn(db, "second", context=context, thinking="low")
+    assert_read_ahead_leads(ahead, model_server.chats[-1])
+
+
+# ---------- added in review: a call that fails after part of its reply was shown ----------
+
+BROKEN_LINE = json.dumps({"error": "the model runner stopped"}).encode() + b"\n"
+
+
+def test_e2_a_call_that_fails_mid_answer_is_shown_and_read_back_the_same(
+    model_server, db, ran
+):
+    model_server.script(piece("Half of the ans") + BROKEN_LINE)
+
+    events = turn(db, "tell me everything")
+
+    sentence = engine.ENDINGS["model_error"]
+    assert said(events) == f"Half of the ans\n\n⚠️ {sentence}"
+    assert engine.history(THREAD, db_path=db) == [
+        {"role": "user", "content": "tell me everything"},
+        {"role": "assistant", "content": said(events)},
+    ]
+    # what reached the user is in the record, as a reply stopped there
+    [reply_entry] = [e for e in entries(db) if e.kind == "assistant"]
+    assert reply_entry.payload["text"] == "Half of the ans"
+    assert reply_entry.payload["interrupted_after"] == len("Half of the ans")
+    assert reply_entry.payload["requests"] == []
+    ending = done(events)
+    assert ending.data["stopped"] == "model_error"
+    assert ending.text == said(events)  # the answer so far, then the sentence
+    assert ending.data["steps"] == 1  # the call is counted once, not twice
+
+
+def test_e2_a_call_that_fails_before_showing_anything_leaves_no_reply(
+    model_server, db, ran
+):
+    model_server.script(BROKEN_LINE)
+
+    events = turn(db, "tell me everything")
+
+    sentence = engine.ENDINGS["model_error"]
+    assert said(events) == sentence
+    assert [e for e in entries(db) if e.kind == "assistant"] == []
+    assert engine.history(THREAD, db_path=db) == [
+        {"role": "user", "content": "tell me everything"},
+        {"role": "assistant", "content": sentence},
+    ]
+    assert done(events).data["steps"] == 1
+
+
+def test_e2_the_turn_after_a_half_shown_failure_reads_what_was_shown(
+    model_server, db, ran
+):
+    model_server.script(piece("Half of the ans") + BROKEN_LINE, reply("Here it is."))
+    turn(db, "tell me everything")
+
+    turn(db, "try again")
+
+    sent = messages(model_server.chats[-1])
+    assert [m["role"] for m in sent] == ["system", "user", "assistant", "user"]
+    assert sent[2]["content"].startswith("Half of the ans")
+
+
+def test_e2_history_shows_a_stopped_reply_only_as_far_as_it_reached_the_user(db):
+    # The loop records exactly what it handed out, but the record's contract allows a
+    # reply's text to be longer than what reached the user: history honours the mark.
+    turn_id = record.new_turn_id()
+    record.append_user(THREAD, turn_id, "read it to me", surface="gui", db_path=db)
+    record.append_assistant(
+        THREAD,
+        turn_id,
+        "Shown. Never shown.",
+        stop_reason="cancelled",
+        interrupted_after=len("Shown."),
+        db_path=db,
+    )
+
+    assert engine.history(THREAD, db_path=db) == [
+        {"role": "user", "content": "read it to me"},
+        {"role": "assistant", "content": "Shown."},
+    ]
+
+
+# ---------- added in review: the guards of pending_approval, and of work planned late ----------
+
+A_WRITE = {"name": "add_reminder", "arguments": {"text": "x", "date": "2024-05-16"}}
+
+
+def _a_reply_asking_for_a_write(db):
+    """A turn whose reply asks for a write, as the record holds it before anything
+    else happens to the request. Returns (turn id, request id)."""
+    turn_id = record.new_turn_id()
+    record.append_user(THREAD, turn_id, "remind me", surface="gui", db_path=db)
+    asked = record.append_assistant(
+        THREAD, turn_id, "", requests=[A_WRITE], stop_reason="stop", db_path=db
+    )
+    return turn_id, asked.payload["requests"][0]["id"]
+
+
+def test_e3_a_request_nobody_asked_about_is_not_pending(db):
+    # A process that died between recording a reply and resolving its requests leaves
+    # them open with no approval asked. That is not a question for the user: the next
+    # message settles them as not run.
+    _a_reply_asking_for_a_write(db)
+
+    [left_open] = record.unanswered_requests(THREAD, db_path=db)
+    assert left_open.still_open
+    assert engine.pending_approval(THREAD, db_path=db) is None
+
+
+def test_e3_a_request_decided_but_not_yet_run_is_not_pending(db):
+    turn_id, request_id = _a_reply_asking_for_a_write(db)
+    asked = {"request_id": request_id}
+    record.append_note(THREAD, turn_id, "approval_requested", asked, db_path=db)
+    assert engine.pending_approval(THREAD, db_path=db)["request_id"] == request_id
+
+    # the decision is in the record, the tool has not run yet (another window is
+    # running it right now): it must not be offered for a second decision
+    record.append_note(THREAD, turn_id, "approval_granted", asked, db_path=db)
+
+    assert record.unanswered_requests(THREAD, db_path=db)[0].still_open
+    assert engine.pending_approval(THREAD, db_path=db) is None
+
+
+def test_e3_a_request_the_conversation_moved_past_is_not_pending(db):
+    turn_id, request_id = _a_reply_asking_for_a_write(db)
+    record.append_note(
+        THREAD, turn_id, "approval_requested", {"request_id": request_id}, db_path=db
+    )
+    # a message recorded without the loop settling the request first
+    record.append_user(
+        THREAD, record.new_turn_id(), "never mind", surface="gui", db_path=db
+    )
+
+    [left_behind] = record.unanswered_requests(THREAD, db_path=db)
+    assert not left_behind.still_open
+    assert engine.pending_approval(THREAD, db_path=db) is None
+
+
+def test_h4_work_planned_before_a_later_turn_began_does_not_start(
+    model_server, db, ran
+):
+    # A turn has ended and its summary is due, but before the summary's slot exists
+    # another turn begins (here: on another thread, and it even ends). Nothing told
+    # the summary to stop, because there was nothing to stop yet: it must see for
+    # itself that a turn began since, and not start behind it.
+    context = summary_due(db)
+    settings = engine.Settings(context=context)
+    respond = by_purpose(
+        [reply("First."), reply("Elsewhere."), reply("Second.")], [reply(DIGEST)] * 8
+    )
+    model_server.script(*[respond] * 16)
+    first = engine.run_turn(
+        THREAD, "first", surface="gui", settings=settings, db_path=db
+    )
+    until(first, "done")  # ended: the summary is planned, its slot not yet made
+    list(
+        engine.run_turn(
+            "thread-2", "elsewhere", surface="gui", settings=settings, db_path=db
+        )
+    )
+
+    rest = list(first)  # the first turn's after-work runs now
+
+    assert rest == []
+    background = [
+        s.purpose for s in model_server.chats if s.purpose in ("summary", "read_ahead")
+    ]
+    assert background == []
+    assert summary_notes(db) == []
+    later = turn(db, "second", context=context)  # the next turn end writes it
+    assert "compaction" in kinds(later) and summary_notes(db)

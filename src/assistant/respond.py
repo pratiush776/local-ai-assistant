@@ -21,8 +21,6 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Iterator
-from dataclasses import dataclass, field
-from typing import Literal
 
 import anthropic
 import httpx
@@ -35,6 +33,13 @@ from .context import (
     trim_history,
 )
 from .context.summary import summarize_history
+from .events import (
+    CONTEXT_OVERFLOW_MESSAGE,
+    CONTEXT_OVERFLOW_TAIL,
+    MODEL_BUSY_MESSAGE,
+    MODEL_BUSY_TAIL,
+    Event,
+)
 from .knowledge import evidence
 from .models import gateway
 from .models.claude import client as claude_client
@@ -48,29 +53,6 @@ from .router import decide, direct_ops
 # at ~2x speed, router 6/6, red-team 0/9, injection clean on the realistic channels.
 ESCALATE_MODEL = "claude-haiku-5-5"
 SYSTEM_PROMPT = "You are a helpful assistant whose main job is to help users ethically."
-
-# Shown when a model call — routing, the agent loop, or escalation — times out or the
-# network drops instead of answering. The agent loop already turns every OTHER failure
-# (a bad tool, running too long, getting stuck) into a graceful ending; a model-call
-# timeout is the one that used to propagate uncaught and crash the turn. These give it the
-# same clean ending. MODEL_BUSY_TAIL is the message as a trailing note, emitted as a `delta`
-# so it renders on every surface (CLI prints, GUI appends) and marks a partial answer as cut
-# off; the agent loop imports both. We report rather than auto-retry: the trigger is the one
-# local model being busy, and an immediate retry just re-queues behind the same backlog.
-MODEL_BUSY_MESSAGE = (
-    "The model didn't respond — the machine may be busy. Please try again in a moment."
-)
-MODEL_BUSY_TAIL = f"\n\n⚠️ {MODEL_BUSY_MESSAGE}"
-
-# Shown when what the model would have to read no longer fits its window. The model server
-# used to drop the oldest turns silently and answer from whatever was left; the gateway now
-# refuses instead (ContextOverflow) and the turn ends by saying so, in the same two shapes
-# as the busy message. Making a long conversation fit again is the context builder's job.
-CONTEXT_OVERFLOW_MESSAGE = (
-    "This conversation has grown too long for me to read in one go, so I stopped rather "
-    "than answer from only part of it. Please start a new chat and ask again."
-)
-CONTEXT_OVERFLOW_TAIL = f"\n\n⚠️ {CONTEXT_OVERFLOW_MESSAGE}"
 
 # Fact turns pre-seed the knowledge router's result, then let the agent generate (Step 4).
 # This system prompt holds the grounding contract inside the agent's looser room: answer
@@ -176,35 +158,6 @@ def _chat_context(ev: list) -> str:
     # Fence the retrieved gist as untrusted data (C9), same as the fact pre-seed.
     fenced = security.fence_retrieved(lines)
     return f"What you know about her (use only if relevant to her message):\n{fenced}"
-
-
-EventKind = Literal[
-    "status",
-    "compaction",
-    "route",
-    "delta",
-    "citations",
-    "timing",
-    "done",
-    "retrieval",
-    "memory_recall",
-    "tool_call",
-    "tool_result",
-    "approval_request",
-    # One per model call the agent loop makes: the gateway's record of that call (timings,
-    # tokens, stop reason — never text). For the trace; surfaces ignore it.
-    "model_call",
-]
-
-
-@dataclass
-class Event:
-    """One thing that happened this turn. `text` carries human-readable status or
-    a streamed token; `data` carries structured detail for a GUI to render."""
-
-    kind: EventKind
-    text: str = ""
-    data: dict = field(default_factory=dict)
 
 
 # ---------- streaming helper: yield ("delta", piece) then ("stats", {...}) ----------
