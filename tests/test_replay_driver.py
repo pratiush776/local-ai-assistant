@@ -6,11 +6,13 @@ from dataclasses import dataclass, field
 
 import pytest
 
+from assistant import deliberation
 from assistant.evals.replay.driver import TurnResult
 from assistant.evals.replay.today import (
     SURFACE_ERROR_TAIL,
     TodayDriver,
     normalise,
+    set_thinking,
     surface_text,
 )
 
@@ -313,6 +315,15 @@ def test_the_stop_reason_is_read_from_the_timing_event():
     driver = driver_for(FakeBackend([stopped, router_failed]))
     assert driver.send("t", "a", "deny").stop_state == "max_steps"
     assert driver.send("t", "b", "deny").stop_state == "model_error"
+
+
+def test_the_thinking_switch_is_set_the_way_the_gui_sets_it():
+    set_thinking("low")
+    assert deliberation.FORCED == "low"
+    set_thinking("auto")  # auto hands the choice back to the difficulty classifier
+    assert deliberation.FORCED is None
+    with pytest.raises(ValueError, match="auto, off, low, high"):
+        set_thinking("medium")
 
 
 def test_what_the_gui_does_to_the_typed_text():

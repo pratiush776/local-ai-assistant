@@ -360,6 +360,7 @@ class WorkerDriver:
         today: str,
         log_path: Path,
         web_fixtures: Path | None = None,
+        thinking: str = "auto",
         turn_timeout_s: float = 900.0,
         start_timeout_s: float = 180.0,
     ) -> None:
@@ -371,7 +372,7 @@ class WorkerDriver:
         self.blocked_network: list[str] = []
         self.info: dict = {}
         self._command = [sys.executable, "-m", "assistant.evals.replay.worker"]
-        self._command += ["--driver", driver]
+        self._command += ["--driver", driver, "--thinking", thinking]
         if web_fixtures is not None:
             self._command += ["--web-fixtures", str(web_fixtures)]
         self._log_path = log_path

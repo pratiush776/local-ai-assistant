@@ -173,11 +173,14 @@ def _header(results: dict) -> list[str]:
     )
     dirty = " (uncommitted changes)" if git.get("dirty") else ""
     minutes = manifest["duration_s"] / 60
+    # A run stored before the switch could be held was made with it on auto.
+    thinking = manifest.get("thinking", "auto")
     lines = [
         f"# Replay run {manifest['run_id']}",
         "",
         _bullet(
             f"Tier `{manifest['tier']}`, driver `{manifest['driver']}`, ",
+            f"thinking `{thinking}`, ",
             f"{len(manifest['threads'])} thread(s) x {manifest['reps']} repetition(s): ",
             threads,
         ),

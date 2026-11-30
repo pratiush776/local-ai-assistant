@@ -258,15 +258,34 @@ def _module(name: str):
         return None
 
 
-def bootstrap(model_server_url: str, web) -> tuple[TodayDriver, dict]:
+# The GUI's Settings holds a standing switch for thinking effort (gui/app.py, the Settings
+# handler). Auto leaves the choice to the difficulty classifier, turn by turn; the other
+# positions override it for every turn. A run holds the switch in one position throughout.
+THINKING_SETTINGS = ("auto", "off", "low", "high")
+
+
+def set_thinking(setting: str) -> None:
+    """Put the Settings switch for thinking effort in one of its positions, the way the
+    GUI does."""
+    if setting not in THINKING_SETTINGS:
+        raise ValueError(f"thinking is one of {', '.join(THINKING_SETTINGS)}")
+    deliberation = importlib.import_module("assistant.deliberation")
+    deliberation.FORCED = None if setting == "auto" else setting
+
+
+def bootstrap(
+    model_server_url: str, web, *, thinking: str = "auto"
+) -> tuple[TodayDriver, dict]:
     """Wire today's backend for a hermetic run and return its driver.
 
     - every model call is redirected to `model_server_url` (the wire tap);
     - the two web tools are served from recorded fixtures at the provider seam the
       backend already has, so its own formatting, privacy check and page focusing run
       as in production while nothing leaves the machine;
+    - the Settings switch for thinking effort is put where the run asked (`thinking`);
     - the turn is persisted the way the GUI persists it (conversation store, then trace).
     """
+    set_thinking(thinking)
     base = model_server_url.rstrip("/")
     applied, absent = [], []
     for module_name, attribute, path in _ADDRESS_CONSTANTS:
@@ -319,7 +338,7 @@ def bootstrap(model_server_url: str, web) -> tuple[TodayDriver, dict]:
         on_turn_start=on_turn_start,
         on_turn_finish=on_turn_finish,
     )
-    return driver, {"redirected": applied, "absent": absent}
+    return driver, {"redirected": applied, "absent": absent, "thinking": thinking}
 
 
 # ------------------- are the labels true against today's tools? -------------------

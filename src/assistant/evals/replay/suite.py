@@ -48,6 +48,8 @@ class Config:
     tier: str = "smoke"
     model_server: str = "http://localhost:11434"
     driver: str = "today"
+    # Where the Settings switch for thinking effort is held: auto | off | low | high.
+    thinking: str = "auto"
     keep_bodies: bool = False
     keep_scratch: bool = False
     private_fixture: Path | None = None
@@ -137,6 +139,7 @@ def _drive(config: Config, tap: WireTap, seed: Path, plan: dict, say) -> list[di
         today=plan["today"],
         log_path=config.out / "logs" / f"{plan['name']}.log",
         web_fixtures=config.web_fixtures,
+        thinking=config.thinking,
         turn_timeout_s=config.turn_timeout_s,
     )
     records: list[dict] = []
@@ -584,6 +587,7 @@ def run(config: Config, say=print) -> dict:
         "command": config.command,
         "tier": config.tier,
         "driver": config.driver,
+        "thinking": config.thinking,
         "reps": config.reps,
         "threads": [
             {

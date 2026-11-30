@@ -27,8 +27,8 @@ from . import threads, today
 from .hermetic import NetworkGuard
 from .webfixtures import WebFixtures
 
-# name -> a function (model_server_url, web_fixtures) -> (driver, info). A driver for the
-# future surface contract is one more entry here.
+# name -> a function (model_server_url, web_fixtures, *, thinking) -> (driver, info). A
+# driver for the future surface contract is one more entry here.
 DRIVERS = {"today": today.bootstrap}
 
 
@@ -36,6 +36,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="assistant.evals.replay.worker")
     parser.add_argument("--driver", default="today", choices=sorted(DRIVERS))
     parser.add_argument("--web-fixtures", type=Path, default=None)
+    parser.add_argument(
+        "--thinking",
+        default="auto",
+        choices=today.THINKING_SETTINGS,
+        help="where the Settings switch for thinking effort is held for this run",
+    )
     parser.add_argument(
         "--check-labels",
         action="store_true",
@@ -55,7 +61,9 @@ def main(argv: list[str] | None = None) -> int:
     web = (
         WebFixtures.load(args.web_fixtures) if args.web_fixtures else WebFixtures.load()
     )
-    driver, info = DRIVERS[args.driver](os.environ["ASSISTANT_MODEL_SERVER_URL"], web)
+    driver, info = DRIVERS[args.driver](
+        os.environ["ASSISTANT_MODEL_SERVER_URL"], web, thinking=args.thinking
+    )
     if args.check_labels:
         scripted = [
             t

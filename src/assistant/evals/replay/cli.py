@@ -15,7 +15,8 @@
 Options: --reps N, --data-root PATH (default ./data), --out PATH (default
 <data root>/evals/replay/runs/<timestamp>/), --private-fixture PATH (replay points from
 a stored session; skipped cleanly when absent), --replay-samples N, --keep-bodies,
---keep-scratch, --model-server URL, --server-log PATH, --no-overhead.
+--keep-scratch, --model-server URL, --server-log PATH, --no-overhead, --thinking
+auto|off|low|high (where the Settings switch for thinking effort is held; default auto).
 
 A run needs a model server and a frozen seed. It writes results.json and report.md and
 prints the requirement rows. The exit code says whether the RUN was sound (every turn
@@ -30,6 +31,7 @@ from pathlib import Path
 
 from . import hermetic, report, serverlog, suite
 from . import threads as thread_files
+from .today import THINKING_SETTINGS
 from .webfixtures import WebFixtures
 
 MIN_SAMPLES = 150  # the full tier must sample MORE tool-needing turns than this
@@ -70,6 +72,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--server-log", type=Path, default=serverlog.DEFAULT_LOG)
     parser.add_argument("--no-overhead", action="store_true", help="skip the tap probe")
+    parser.add_argument(
+        "--thinking",
+        default="auto",
+        choices=THINKING_SETTINGS,
+        help="where the Settings switch for thinking effort is held for the whole run",
+    )
     parser.add_argument("--list", action="store_true", help="list the threads and exit")
     parser.add_argument(
         "--check", action="store_true", help="validate threads and exit"
@@ -228,6 +236,7 @@ def main(argv: list[str]) -> int:
         reps=reps,
         tier=tier,
         model_server=args.model_server.rstrip("/"),
+        thinking=args.thinking,
         keep_bodies=args.keep_bodies,
         keep_scratch=args.keep_scratch,
         private_fixture=args.private_fixture,

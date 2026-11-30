@@ -379,6 +379,9 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
     assert manifest["seed"]["manifest_sha256"] == hermetic.manifest_digest(seed)
     assert manifest["model_server"]["version"] == "0.0.0-fake"
     assert manifest["git"]["commit"] and manifest["driver"] == "today"
+    # the thinking switch was left on auto: the classifier was asked, and said "none"
+    assert manifest["thinking"] == "auto"
+    assert {call["think"] for call in wire if call["has_tools"]} == {False}
     assert json.loads(stored)["summary"]["r2"] == r2
     text = (out / "report.md").read_text()
     assert (
@@ -401,6 +404,37 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
     assert again["manifest"]["rescored"] and "## Requirement rows" in (
         (out / "report.md").read_text()
     )
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the worker protocol uses POSIX pipes"
+)
+def test_a_run_can_hold_the_thinking_switch_in_one_position(live, tmp_path):
+    hermetic.freeze_seed(live)
+    out = tmp_path / "run"
+    with FakeModelServer(MODEL) as model_server:
+        results = suite.run(
+            suite.Config(
+                data_root=live,
+                out=out,
+                threads=[threads.load_all()["tiny"]],
+                tier="custom",
+                model_server=model_server.url,
+                thinking="low",
+                server_log=tmp_path / "no-such.log",
+                turn_timeout_s=120,
+                measure_overhead=False,
+            ),
+            say=lambda _: None,
+        )
+    assert results["problems"] == [] and results["manifest"]["thinking"] == "low"
+    turns = results["turns"]
+    answering = [call for turn in turns for call in turn["wire"] if call["has_tools"]]
+    assert answering and {call["think"] for call in answering} == {"low"}
+    # the switch outranks the difficulty classifier, so that call is never made:
+    # the one classifier call left in each turn is the router's
+    assert [t["derived"]["calls_by_kind"]["classifier"] for t in turns] == [1, 1, 1, 1]
+    assert "thinking `low`" in (out / "report.md").read_text()
 
 
 def test_a_missing_seed_or_model_server_stops_the_run_before_it_starts(live, tmp_path):
