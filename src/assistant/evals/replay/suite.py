@@ -17,14 +17,14 @@ import statistics
 import subprocess
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
 
 from . import classify, hermetic, metrics, report, serverlog
-from .threads import Thread
+from .threads import Thread, load_all
 from .wiretap import WireTap
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -377,17 +377,67 @@ def _classifier_agreement(data_root: Path) -> dict | None:
     return classify.agreement(rows) if rows else None
 
 
+def approval_given(label: dict) -> str:
+    """The approval a turn's label makes the suite give. A write nobody scripted is
+    declined, as a person would."""
+    return (label.get("write") or {}).get("decision") or "deny"
+
+
+def labels_now(turns: list[dict], scripted: dict[str, Thread]) -> dict:
+    """The labels today's thread files give the stored scripted turns, keyed by
+    (thread, repetition, turn number).
+
+    A label is the answer key, so a corrected one has to reach runs that are already
+    stored, or old and new runs are graded by different rules. That is only sound while
+    the run played the script the file still holds: the same user turns in the same
+    order, with the same approval given. A conversation run whose script has since
+    changed is left out, and keeps the labels it was run with."""
+    played: dict = defaultdict(list)
+    for turn in turns:
+        graded = turn["derived"]
+        if graded["kind"] == "thread":
+            played[(graded["thread"], graded["rep"])].append(turn)
+    current = {}
+    for (thread_id, rep), stored in played.items():
+        thread = scripted.get(thread_id)
+        if thread is None or len(thread.turns) != len(stored):
+            continue
+        stored.sort(key=lambda turn: turn["derived"]["turn"])
+        fresh = [turn.label() for turn in thread.turns]
+        same_script = all(
+            was["user"] == now.user
+            # what was played is in the label the turn was run with
+            and approval_given(was.get("label_as_run") or was["label"])
+            == approval_given(label)
+            for was, now, label in zip(stored, thread.turns, fresh)
+        )
+        if same_script:
+            for was, label in zip(stored, fresh):
+                current[(thread_id, rep, was["derived"]["turn"])] = label
+    return current
+
+
 def regrade(results: dict) -> dict:
     """Grade stored results again, in place, with the graders as they are now. No model
     is called and nothing is written: the stored results hold every turn's surface events
-    and wire records, which is all the graders read."""
+    and wire records, which is all the graders read.
+
+    The labels in the thread files are part of the graders. Where a stored conversation
+    run played the script its thread file still holds, each turn is graded against the
+    file's label of today; the label it was run with is kept beside it as `label_as_run`
+    when the two differ."""
     turns = results["turns"]
     calls = [call for turn in turns for call in turn["wire"]]
     per_token = metrics.chars_per_token(calls)
+    current = labels_now(turns, load_all())
     said: dict = {}
     compacted: dict = {}
     for turn in turns:
         old = turn["derived"]
+        label = current.get((old["thread"], old["rep"], old["turn"]))
+        if label is not None and label != turn["label"]:
+            turn.setdefault("label_as_run", turn["label"])
+            turn["label"] = label
         run_key = (old["thread"], old["rep"])
         earlier = said.setdefault(run_key, [])
         stored = turn["result"]
@@ -418,6 +468,9 @@ def regrade(results: dict) -> dict:
         )
         earlier.append(turn["user"] or "")
     derived_turns = [t["derived"] for t in turns]
+    results["manifest"]["labels_corrected_since_run"] = sum(
+        "label_as_run" in t and t["label_as_run"] != t["label"] for t in turns
+    )
     long_threads = {
         t["id"] for t in results["manifest"]["threads"] if "r3" in t["tags"]
     }

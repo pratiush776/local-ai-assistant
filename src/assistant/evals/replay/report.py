@@ -194,8 +194,16 @@ def _header(results: dict) -> list[str]:
             f"Started {manifest['started']}, ended {manifest['ended']} ",
             f"({minutes:.1f} min)",
         ),
-        "",
     ]
+    corrected = manifest.get("labels_corrected_since_run")
+    if corrected:
+        lines.append(
+            bullet(
+                f"Graded with {corrected} label(s) corrected after the run; the label ",
+                "each of those turns was run with is kept in the results",
+            )
+        )
+    lines.append("")
     if results.get("problems"):
         lines += ["**Problems during the run**", ""]
         lines += [bullet(problem) for problem in results["problems"]]

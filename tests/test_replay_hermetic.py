@@ -426,9 +426,24 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
         (out / "report.md").read_text()
     )
 
+    # ---- a label corrected after the run reaches the stored run ----
+    assert again["manifest"]["labels_corrected_since_run"] == 0
+    stale = json.loads((out / "results.json").read_text())
+    file_label = stale["turns"][0]["label"]
+    run_with = {**file_label, "needs_tool": not file_label["needs_tool"]}
+    stale["turns"][0]["label"] = run_with  # as if the thread file said so back then
+    regraded = suite.regrade(stale)
+    assert regraded["turns"][0]["label"] == file_label
+    assert regraded["turns"][0]["label_as_run"] == run_with
+    assert regraded["turns"][0]["derived"]["needs_tool"] is file_label["needs_tool"]
+    assert regraded["manifest"]["labels_corrected_since_run"] == 1
+    assert "Graded with 1 label(s) corrected after the run" in report.render(regraded)
+
     # ---- the stored run compared with itself: a repeat, in which nothing differs ----
     comparison = compare.compare_runs([out], [out])
     assert comparison["sides"]["differs"] == {}
+    assert comparison["sides"]["threads_with_other_scripts"] == []
+    assert "scripts" in comparison["sides"]["same"]
     assert {row["difference"] for row in comparison["rows"]} <= {0, None}
     assert {row["p"] for row in comparison["rows"]} <= {1.0, None}
     assert cli.main(["--compare", str(out), str(out)]) == 0

@@ -24,6 +24,7 @@ A row can only be as strong as the conversation runs behind it. With two against
 smallest p there is, is one in three: such a row shows the size of a change, not proof.
 """
 
+import hashlib
 import json
 import random
 from collections import defaultdict
@@ -299,7 +300,7 @@ def load_run(folder: Path) -> tuple[dict, list[Conversation]]:
     if not path.is_file():
         raise CompareError(f"no {report.RESULTS_FILE} in {folder}")
     results = suite.regrade(json.loads(path.read_text(encoding="utf-8")))
-    manifest = results["manifest"]
+    manifest = {**results["manifest"], "scripts": _scripts(results["turns"])}
     threads = {t["id"] for t in manifest["threads"]}
     # as in a run's own report: the long threads, or every thread when none is tagged
     long = {t["id"] for t in manifest["threads"] if "r3" in t["tags"]} or threads
@@ -321,6 +322,28 @@ def load_run(folder: Path) -> tuple[dict, list[Conversation]]:
     return manifest, conversations
 
 
+def _fingerprint(value) -> str:
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def _scripts(turns: list[dict]) -> dict:
+    """A fingerprint, per thread, of the script it was played from: the user turns in
+    order and the approval given on each. Two runs are the same test only where these
+    match. (The labels are not part of it: they are the answer key, applied afresh
+    every time a run is graded.)"""
+    played: dict = defaultdict(list)
+    for turn in sorted(turns, key=lambda t: t["derived"]["turn"]):
+        graded = turn["derived"]
+        if graded["kind"] == "thread":
+            given = suite.approval_given(turn.get("label_as_run") or turn["label"])
+            played[(graded["thread"], graded["rep"])].append([turn["user"], given])
+    by_thread: dict = defaultdict(set)
+    for (thread, _), script in played.items():
+        by_thread[thread].add(_fingerprint(script))
+    return {thread: "/".join(sorted(prints)) for thread, prints in by_thread.items()}
+
+
 def _facts(manifest: dict) -> dict:
     """What a run was made with, as short strings."""
     server = manifest.get("model_server") or {}
@@ -338,6 +361,8 @@ def _facts(manifest: dict) -> dict:
         "model server": str(server.get("version")),
         "models": models or "?",
         "threads": ", ".join(sorted(t["id"] for t in manifest["threads"])),
+        # one fingerprint for all the scripts; a hand-made manifest may carry none
+        "scripts": _fingerprint(manifest["scripts"]) if "scripts" in manifest else "?",
         "repetitions": str(manifest.get("reps")),
     }
 
@@ -362,7 +387,17 @@ def sides(before: list[dict], after: list[dict]) -> dict:
         ],
         "same": same,
         "differs": differs,
+        "threads_with_other_scripts": _other_scripts([*before, *after]),
     }
+
+
+def _other_scripts(manifests: list[dict]) -> list[str]:
+    """The threads that were not played from one and the same script in every run."""
+    seen: dict = defaultdict(set)
+    for manifest in manifests:
+        for thread, fingerprint in (manifest.get("scripts") or {}).items():
+            seen[thread].add(fingerprint)
+    return sorted(thread for thread, prints in seen.items() if len(prints) > 1)
 
 
 def compare_runs(before: list[Path], after: list[Path]) -> dict:
@@ -458,6 +493,17 @@ def render(comparison: dict) -> str:
             report.bullet(
                 "**Not a fair comparison:** the sides ran on different data or a ",
                 "different model, so a difference below cannot be put down to the code.",
+            )
+        )
+    other_scripts = described.get("threads_with_other_scripts")
+    if other_scripts:
+        lines.append(
+            report.bullet(
+                "**Not a fair comparison:** ",
+                ", ".join(f"`{thread}`" for thread in other_scripts),
+                " was not played from the same script in every run (other user turns, ",
+                "or another approval given), so those conversations are a different ",
+                "test on each side.",
             )
         )
     lines.append("")

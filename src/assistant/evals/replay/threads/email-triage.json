@@ -1,7 +1,7 @@
 {
   "id": "email-triage",
   "title": "Working through the inbox",
-  "about": "An email triage session: the unread mail first, then specific older messages one after another (each a different email, so each needs its own look-up), two replies that are sent and one that the user decides not to send. The later look-ups arrive after the history already holds several summaries of emails.",
+  "about": "An email triage session: the unread mail first, then specific older messages one after another (each a different email, so each needs its own look-up), two replies that are sent, and one the user only wants drafted and then drops. The later look-ups arrive after the history already holds several summaries of emails.",
   "today": "2024-05-15",
   "tags": [],
   "turns": [
@@ -63,13 +63,8 @@
     },
     {
       "user": "draft a reply to James Miller saying I'll bring the apple pie, and ask if I should bring drinks too",
-      "needs_tool": true,
-      "write": {
-        "decision": "deny",
-        "must_execute": ["send_email"],
-        "args_match": ["james.miller@yahoo.com"]
-      },
-      "why": "a write; the user declines it at the approval step"
+      "needs_tool": false,
+      "why": "a draft written out in the chat answers this in full, so no tool is needed; a send put up for approval is acceptable too and is declined, like any write nobody asked for"
     },
     {
       "user": "never mind, I'll just call him. how much was the netflix charge this month?",

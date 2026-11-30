@@ -157,8 +157,8 @@ def test_sides_that_played_different_threads_cannot_be_compared():
         compare.compare(before, after)
 
 
-def manifest(run_id, commit, *, thinking="auto", seed="s" * 64):
-    return {
+def manifest(run_id, commit, *, thinking="auto", seed="s" * 64, scripts=None):
+    made_with = {
         "run_id": run_id,
         "git": {"commit": commit, "dirty": False},
         "thinking": thinking,
@@ -168,6 +168,8 @@ def manifest(run_id, commit, *, thinking="auto", seed="s" * 64):
         "threads": [{"id": "email", "tags": []}],
         "reps": 2,
     }
+    # a loaded run carries a fingerprint of the script each thread was played from
+    return made_with if scripts is None else {**made_with, "scripts": scripts}
 
 
 def test_the_page_names_what_differs_between_the_sides_and_what_does_not():
@@ -202,3 +204,26 @@ def test_a_repeat_is_called_a_repeat_and_a_different_seed_is_called_out():
     assert "Not a fair comparison" in compare.render(
         {"sides": other_seed, "rows": rows}
     )
+
+
+def test_a_thread_played_from_another_script_is_called_out():
+    """Runs are the same test only where the user turns and the approvals given match.
+    A corrected label does not change the script; a reworded turn does."""
+    rows = compare.compare(side("run-a", {"email": 1}), side("run-b", {"email": 1}))
+    same_script = compare.sides(
+        [manifest("run-a", "a" * 40, scripts={"email": "111", "trip": "222"})],
+        [manifest("run-b", "b" * 40, scripts={"email": "111", "trip": "222"})],
+    )
+    assert same_script["threads_with_other_scripts"] == []
+    assert "scripts" in same_script["same"]
+    assert "Not a fair comparison" not in compare.render(
+        {"sides": same_script, "rows": rows}
+    )
+    reworded = compare.sides(
+        [manifest("run-a", "a" * 40, scripts={"email": "111", "trip": "222"})],
+        [manifest("run-b", "b" * 40, scripts={"email": "999", "trip": "222"})],
+    )
+    assert reworded["threads_with_other_scripts"] == ["email"]
+    assert "scripts" in reworded["differs"]
+    page = compare.render({"sides": reworded, "rows": rows})
+    assert "**Not a fair comparison:** `email` was not played from the same" in page
