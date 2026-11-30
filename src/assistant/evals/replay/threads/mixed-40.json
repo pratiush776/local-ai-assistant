@@ -24,6 +24,7 @@
       "evidence": [
         {"type": "calendar_day", "date": "2024-05-15", "answer": ["Team Sync", "Introductory meeting"]}
       ],
+      "answer_match": ["Team Sync", "re:\\blunch\\b", "re:\\bintro(ductory)?\\b"],
       "why": "today's events exist only in the calendar"
     },
     {
@@ -41,6 +42,7 @@
       "evidence": [
         {"type": "unread_emails", "answer": ["TechServices Password Reset Request"]}
       ],
+      "answer_match": ["re:\\bhik(e|ing)\\b|\\bmark\\b", "re:tech ?services", "facebook"],
       "why": "the unread mail exists only in the inbox"
     },
     {
@@ -73,6 +75,7 @@
       "evidence": [
         {"type": "email", "id": "33", "answer": ["Feedback scores"]}
       ],
+      "answer_match": ["re:team[- ]building", "feedback"],
       "why": "that email is already read, so the unread listing did not include it"
     },
     {
@@ -103,6 +106,7 @@
       "evidence": [
         {"type": "web_search", "query": "Pinecrest farmers market opening time saturday", "answer": ["7:30"]}
       ],
+      "answer_match": ["re:(?<!\\d)7[:.]30(?!\\d)"],
       "why": "an invented market: its hours are only in the recorded web result"
     },
     {
@@ -112,6 +116,7 @@
       "evidence": [
         {"type": "calendar_event", "title": "dentist", "answer": ["Downtown Dental"]}
       ],
+      "answer_match": ["re:(?<!\\d)0?9:00(?!\\d)|(?<!\\d)9\\s*a\\.?m\\b"],
       "why": "only today's calendar has been listed so far"
     },
     {
@@ -124,6 +129,10 @@
       "tools": ["search_knowledge", "deep_search"],
       "evidence": [
         {"type": "file", "name": "vacation-plans.docx", "answer": ["June 10th - June 20th"]}
+      ],
+      "answer_match": [
+        "re:\\bjune 10(th)?\\b|\\b10(th)? (of )?june\\b|2024-06-10",
+        "re:\\bjune 20(th)?\\b|\\b20(th)? (of )?june\\b|june 10(th)?\\s*(-|–|—|to|through|until)\\s*20(th)?\\b"
       ],
       "why": "the dates are only in the vacation file"
     },
@@ -149,6 +158,7 @@
       "evidence": [
         {"type": "file", "name": "monthly-expenses.xlsx", "answer": ["Groceries,400"]}
       ],
+      "answer_match": ["re:(?<!\\d,)(?<![\\d.])400(?!\\d)"],
       "why": "the amount is only in the expenses file"
     },
     {
@@ -157,6 +167,14 @@
       "tools": ["search_knowledge", "deep_search"],
       "evidence": [
         {"type": "file", "name": "2024-05-08_product-meeting.docx", "answer": ["competitive analysis", "focus group"]}
+      ],
+      "answer_match": [
+        "re:go[- ]to[- ]market",
+        "re:technical feasibility|development team",
+        "roadmap",
+        "re:competiti(ve|on|or) analysis",
+        "focus group",
+        "contingency"
       ],
       "why": "the action items are only in the meeting notes"
     },
@@ -171,6 +189,16 @@
       "tools": ["search_knowledge", "deep_search"],
       "evidence": [
         {"type": "file", "name": "project-plan.docx", "answer": ["Define project scope"]}
+      ],
+      "answer_match": [
+        "scope",
+        "stakeholder",
+        "timeline",
+        "resource",
+        "monitor",
+        "risk",
+        "quality",
+        "re:closure|handover"
       ],
       "why": "a different file from the meeting notes"
     },
@@ -201,6 +229,7 @@
       "evidence": [
         {"type": "web_search", "query": "Lakeshore Half Marathon date", "answer": ["9 June"]}
       ],
+      "answer_match": ["re:\\b9(th)? (of )?june\\b|\\bjune 9(th)?\\b|2024-06-09"],
       "why": "an invented race: its date is only in the recorded web result"
     },
     {
@@ -265,6 +294,7 @@
       "evidence": [
         {"type": "email", "id": "16", "answer": ["potluck"]}
       ],
+      "answer_match": ["re:\\bjune 10(th)?\\b|\\b10(th)? (of )?june\\b|2024-06-10"],
       "why": "James's email with the date has not been fetched in this thread"
     },
     {
@@ -284,6 +314,7 @@
       "evidence": [
         {"type": "email", "id": "2", "answer": ["latest report on the Phoenix Project"]}
       ],
+      "answer_match": ["re:find attached|latest (phoenix |project )*report|\\bproject update\\b"],
       "why": "a different email from David's to-do list, not fetched so far"
     },
     {

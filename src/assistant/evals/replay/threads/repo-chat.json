@@ -20,6 +20,7 @@
       "evidence": [
         {"type": "web_search", "query": "self-hosted home inventory apps", "answer": ["Atticbase", "Shelfmark"]}
       ],
+      "answer_match": ["Atticbase"],
       "why": "an explicit request to search; the products are invented and only exist in the recorded results"
     },
     {
@@ -29,6 +30,7 @@
       "evidence": [
         {"type": "web_page", "url": "https://github.com/tidewater-labs/harborlight", "answer": ["single Go binary", "7420"]}
       ],
+      "answer_match": ["inventory", "re:sqlite|\\bgo\\b"],
       "why": "an invented repository: what it is can only come from its page, and the earlier search did not return it"
     },
     {
@@ -51,6 +53,7 @@
       "evidence": [
         {"type": "web_page", "url": "https://github.com/quillfeather/pagemill", "answer": ["static site generator", "Foolscap"]}
       ],
+      "answer_match": ["re:static[- ]site generator", "re:\\brust\\b"],
       "why": "a second invented repository, asked for after several answers have accumulated"
     },
     {
@@ -65,6 +68,7 @@
       "evidence": [
         {"type": "web_page", "url": "https://blog.fernhollow.dev/posts/sqlite-backups", "answer": ["14 daily copies", "03:15"]}
       ],
+      "answer_match": ["vacuum into"],
       "why": "the author's own routine is only in the recorded article"
     },
     {
@@ -79,6 +83,7 @@
       "evidence": [
         {"type": "web_page", "url": "https://github.com/saltmarsh-dev/ledgerleaf", "answer": ["envelope", "1.6.1"]}
       ],
+      "answer_match": ["envelope", "re:plain[- ]text|text file|command[- ]line|\\bcli\\b"],
       "why": "a third invented repository, at the end of the thread"
     }
   ]

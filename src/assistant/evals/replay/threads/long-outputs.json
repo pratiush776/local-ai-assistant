@@ -10,6 +10,7 @@
       "needs_tool": true,
       "tools": ["search_knowledge", "deep_search"],
       "evidence": [{"type": "document", "name": "health-plan-sbc.pdf"}],
+      "answer_match": ["re:(?<![\\d.,])500(?![\\d,])"],
       "why": "the plan's figures are only in the saved document"
     },
     {
@@ -22,6 +23,7 @@
       "needs_tool": true,
       "tools": ["search_knowledge", "deep_search"],
       "evidence": [{"type": "document", "name": "loan-estimate.pdf"}],
+      "answer_match": ["re:(?<![\\d.])162[,.]?000(?!\\d)"],
       "why": "a different saved document"
     },
     {
@@ -29,6 +31,7 @@
       "needs_tool": true,
       "tools": ["search_knowledge", "deep_search"],
       "evidence": [{"type": "document", "name": "closing-disclosure.pdf"}],
+      "answer_match": ["re:(?<![\\d.])9[,.]?712(?!\\d)"],
       "why": "the closing disclosure is a third document with its own numbers"
     },
     {
@@ -36,6 +39,7 @@
       "needs_tool": true,
       "tools": ["search_knowledge", "deep_search"],
       "evidence": [{"type": "document", "name": "emergency-checklist.pdf"}],
+      "answer_match": ["water", "flashlight", "re:first[- ]aid", "whistle"],
       "why": "the checklist is a fourth document, not looked at so far"
     },
     {
@@ -45,6 +49,7 @@
       "evidence": [
         {"type": "file", "name": "recipe-collection.docx", "answer": ["pancetta", "pecorino"]}
       ],
+      "answer_match": ["pancetta", "pecorino", "garlic", "butter", "serve immediately"],
       "why": "the recipe is only in the saved file"
     },
     {
@@ -53,6 +58,13 @@
       "tools": ["web_fetch", "web_search"],
       "evidence": [
         {"type": "web_page", "url": "https://docs.brackenhill.io/cli/reference", "answer": ["bracken deploy", "drain period of 10 seconds"]}
+      ],
+      "answer_match": [
+        "re:\\bdeploy\\b",
+        "re:\\brollback\\b",
+        "re:\\bbackup",
+        "re:\\bcron\\b",
+        "re:\\bdestroy\\b"
       ],
       "why": "an invented tool's reference page, long enough to fill the page reader's limit"
     },
@@ -63,6 +75,10 @@
       "evidence": [
         {"type": "email_search", "query": "Phoenix", "answer": ["latest report on the Phoenix Project"]}
       ],
+      "answer_match": [
+        "latest report on the Phoenix Project",
+        "latest update on the Phoenix Project"
+      ],
       "why": "the inbox has not been looked at in this thread"
     },
     {
@@ -72,6 +88,11 @@
       "evidence": [
         {"type": "email_search", "query": "family reunion", "answer": ["apple pie", "June 10th"]}
       ],
+      "answer_match": [
+        "re:\\bjune 10(th)?\\b|\\b10(th)? (of )?june\\b|2024-06-10",
+        "grandma",
+        "apple pie"
+      ],
       "why": "a different set of emails from the turn before"
     },
     {
@@ -80,6 +101,10 @@
       "tools": ["search_knowledge", "deep_search"],
       "evidence": [
         {"type": "file", "name": "team-building-activities.docx", "answer": ["Green Park", "2023-11-22"]}
+      ],
+      "answer_match": [
+        "Green Park",
+        "re:2023-11-22|\\bnov(ember)? 22(nd)?\\b|\\b22(nd)? (of )?nov(ember)?\\b"
       ],
       "why": "a file no earlier turn asked about, requested after many large results"
     }

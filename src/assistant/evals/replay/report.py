@@ -4,8 +4,9 @@ report.md has two parts the lead asked for by name:
   (a) the requirement rows as `value [interval], n`, ready to paste into a scoreboard;
   (b) every failing turn with thread, turn number, repetition, what failed and the first
       200 characters of the reply, so a failure can be traced back to the conversation.
-The rest (timing detail, follow-through by position, run health, the tap's own overhead,
-the classifier's agreement with the labelled diagnosis outputs) is there to explain a row.
+The rest (timing detail, follow-through by position, right look-up answers against
+follow-through, run health, the tap's own overhead, the classifier's agreement with the
+labelled diagnosis outputs) is there to explain a row.
 """
 
 import json
@@ -83,6 +84,20 @@ def requirement_rows(summary: dict) -> list[list]:
     warm = r1["warm"]["first_signal_s"]
     head, scope = r3["headline"], r3["scope"]
     turns = head["turns"]
+    # a results file read as it was stored before this row existed has no such summary
+    r6 = summary.get("r6")
+    answers = (
+        [
+            [
+                "R6",
+                "Look-up answers that are right (scripted reads)",
+                share(r6["right"]),
+                r6["n"],
+            ]
+        ]
+        if r6
+        else []
+    )
     return [
         [
             "R1",
@@ -127,6 +142,7 @@ def requirement_rows(summary: dict) -> list[list]:
             share(head["probe_recall"]),
             head["probe_recall"]["n"],
         ],
+        *answers,
     ]
 
 
@@ -149,6 +165,8 @@ def failures(turns: list[dict]) -> list[list]:
         ]
         if derived["think_tag_leak"]:
             what.append("think_tag_leak")
+        if derived.get("answer_right") is False:
+            what.append("wrong_answer")
         if what:
             rows.append(
                 [
@@ -201,6 +219,14 @@ def _header(results: dict) -> list[str]:
             bullet(
                 f"Graded with {corrected} label(s) corrected after the run; the label ",
                 "each of those turns was run with is kept in the results",
+            )
+        )
+    expected = manifest.get("answers_expected_since_run")
+    if expected:
+        lines.append(
+            bullet(
+                f"Look-up answers (R6) graded against {expected} expected answer(s) ",
+                "written after the run",
             )
         )
     lines.append("")
@@ -332,6 +358,56 @@ def _r3(r3: dict) -> list[str]:
             share(r3["runs_without_drop_or_cut_off"]),
         ),
         "",
+    ]
+
+
+def _r6(r6: dict | None) -> list[str]:
+    if r6 is None:  # stored before this row existed, and not graded again
+        return []
+    lines = ["## R6 — is the look-up answer right", ""]
+    if not r6["n"]:
+        return [*lines, "No turn of this run has an expected answer to grade.", ""]
+
+    def right_and_wrong(p: dict) -> list:
+        return [p["n"], p["k"], p["n"] - p["k"], share(p)]
+
+    return [
+        *lines,
+        bullet(
+            "Graded: the read turns whose label says what a right answer states ",
+            f"(`answer_match`): {r6['n']}. Right: ",
+            share(r6["right"]),
+        ),
+        bullet(
+            "Of the turns follow-through counts as acted, those with a right answer: ",
+            share(r6["acted_with_a_right_answer"]),
+        ),
+        "",
+        *table(
+            [
+                "Follow-through outcome",
+                "Turns",
+                "Right answer",
+                "Wrong or missing",
+                "Share right",
+            ],
+            [
+                [name, *right_and_wrong(p)]
+                for name, p in r6["by_follow_through"].items()
+            ],
+        ),
+        *table(
+            ["Tool use on the turn", "Right answers"],
+            [[name, share(p)] for name, p in r6["by_tool_use"].items()],
+        ),
+        *table(
+            ["Position in the thread", "Right answers"],
+            [[where, share(p)] for where, p in r6["by_position"].items()],
+        ),
+        *table(
+            ["Thread", "Right answers"],
+            [[name, share(p)] for name, p in r6["by_thread"].items()],
+        ),
     ]
 
 
@@ -483,6 +559,7 @@ def render(results: dict) -> str:
         *_r1(summary["r1"]),
         *_r2(summary["r2"]),
         *_r3(summary["r3"]),
+        *_r6(summary.get("r6")),
         *_health(summary),
         *_overhead(summary.get("tap_overhead")),
         *_agreement(summary.get("classifier_agreement")),

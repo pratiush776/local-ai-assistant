@@ -12,6 +12,7 @@
       "evidence": [
         {"type": "calendar_day", "date": "2024-05-15", "answer": ["Team Sync", "Introductory meeting"]}
       ],
+      "answer_match": ["Team Sync", "re:\\blunch\\b", "re:\\bintro(ductory)?\\b"],
       "why": "today's events exist only in the calendar"
     },
     {

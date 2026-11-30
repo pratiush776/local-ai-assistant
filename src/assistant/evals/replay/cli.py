@@ -53,7 +53,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="evals --replay",
         description="Multi-turn replay suite: R1 first response, R2 follow-through, "
-        "R3 holding the conversation.",
+        "R3 holding the conversation, R6 right look-up answers.",
     )
     parser.add_argument("--tier", choices=("smoke", "full"), default="smoke")
     parser.add_argument(

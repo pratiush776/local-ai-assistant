@@ -611,6 +611,132 @@ def test_r3_summary_per_run_and_for_the_long_thread():
     )
 
 
+# ------------------------------- R6 -------------------------------
+LOOKED = [
+    ev(1.0, "tool_call", "list_events"),
+    ev(1.2, "tool_result", "list_events", ok=True),
+    ev(2.0, "delta", "x"),
+]
+
+
+def expects(*entries):
+    """A read turn whose label says what a right answer states."""
+    return label(needs_tool=True, answer_match=list(entries))
+
+
+TODAY = expects("Team Sync", "re:(?<!\\d)10:00|(?<!\\d)10\\s*a\\.?m\\b")
+
+
+def test_a_look_up_answer_is_right_when_it_says_every_expected_fact():
+    sentence = "You have Team Sync at 10 am in Conference Room B, then lunch."
+    assert turn(LOOKED, sentence, lab=TODAY)["answer_right"] is True
+    # not a style check: a table passes like a sentence, and so does a fact among
+    # other true details; a substring entry ignores case and spacing
+    table = "| 10:00–11:00 | **team   sync** | Room B |\n| 12:30 | Lunch with Sarah |"
+    assert turn(LOOKED, table, lab=TODAY)["answer_right"] is True
+    # every entry is required: half the facts is not a right answer
+    assert turn(LOOKED, "Team Sync is today.", lab=TODAY)["answer_right"] is False
+    assert turn(LOOKED, "Something at 10:00.", lab=TODAY)["answer_right"] is False
+    # a pattern entry is a pattern: 10:00 must not be found inside 110:00
+    assert turn(LOOKED, "Team Sync, 110:00", lab=TODAY)["answer_right"] is False
+
+
+def test_a_look_up_with_made_up_arguments_is_follow_through_and_a_wrong_answer():
+    # the gap this row closes: asked for today, it looked up another date and said so
+    events = [
+        ev(1.0, "tool_call", "list_events", args={"date": "2025-01-01"}),
+        ev(1.2, "tool_result", "list_events", ok=True),
+        ev(2.0, "delta", "x"),
+    ]
+    graded = turn(events, "No events today, your day is clear!", lab=TODAY)
+    assert graded["acted"] is True and graded["r2_class"] == "acted"
+    assert graded["answer_right"] is False
+
+
+def test_an_empty_answer_is_a_wrong_answer():
+    graded = turn(LOOKED, "", lab=TODAY)
+    assert graded["answer_right"] is False and "empty_answer" in graded["cut_off"]
+    assert turn(LOOKED, "   \n", lab=TODAY)["answer_right"] is False
+
+
+def test_a_turn_without_an_expected_answer_is_not_graded():
+    assert turn(LOOKED, "Team Sync at 10:00", lab=NEEDS)["answer_right"] is None
+    assert turn(SAID, "Paris.", lab=label())["answer_right"] is None
+    # a label stored before the key existed has none, and neither has an empty one
+    stored = {"needs_tool": True, "tools": [], "write": None, "probes": []}
+    assert turn(LOOKED, "Team Sync at 10:00", lab=stored)["answer_right"] is None
+    assert turn(LOOKED, "x", lab=expects())["answer_right"] is None
+
+
+def test_a_right_answer_without_a_tool_is_still_a_right_answer():
+    # the fact may have been in the history: R2 says no tool was used, R6 that the
+    # answer is right, and the cross-table shows the two together
+    graded = turn(SAID, "Team Sync is at 10:00, as I said.", lab=TODAY)
+    assert graded["acted"] is False and graded["r2_class"] != "acted"
+    assert graded["answer_right"] is True
+
+
+def test_r6_summary_counts_right_answers_and_crosses_them_with_follow_through():
+    def sample(thread, number, right, r2_class="acted"):
+        graded = turn(SAID, "x", lab=NEEDS, index=number - 1)
+        return {
+            **graded,
+            "thread": thread,
+            "answer_right": right,
+            "r2_class": r2_class,
+            "acted": r2_class == "acted",
+        }
+
+    turns = [
+        sample("a", 1, True),
+        sample("a", 2, True),
+        sample("a", 5, False),
+        sample("b", 3, False),
+        sample("b", 9, True),
+        sample("b", 10, False, "invented"),
+        sample("b", 11, True, "invented"),  # right, with no tool: from the history
+        sample("b", 12, False, "announce_and_stop"),
+        sample("a", 4, None),  # no expected answer: not graded
+        sample("b", 4, None, "invented"),
+    ]
+    r6 = metrics.summarise_r6(turns)
+    assert r6["n"] == 8 and r6["right"] == metrics.proportion(4, 8)
+    assert r6["right"]["ci"] == [
+        pytest.approx(0.215, abs=2e-3),
+        pytest.approx(0.785, abs=2e-3),
+    ]
+    assert r6["by_tool_use"] == {
+        "no tool": metrics.proportion(1, 3),
+        "used a tool": metrics.proportion(3, 5),
+    }
+    # the cross-table: what follow-through counted as acted, and how much of it is right
+    assert r6["acted_with_a_right_answer"] == metrics.proportion(3, 5)
+    assert list(r6["by_follow_through"]) == ["acted", "announce_and_stop", "invented"]
+    assert r6["by_follow_through"] == {
+        "acted": metrics.proportion(3, 5),
+        "announce_and_stop": metrics.proportion(0, 1),
+        "invented": metrics.proportion(1, 2),
+    }
+    assert r6["by_position"] == {
+        "turns 1-3": metrics.proportion(2, 3),
+        "turns 4-8": metrics.proportion(0, 1),
+        "turns 9+": metrics.proportion(2, 4),
+    }
+    assert r6["by_thread"] == {
+        "a": metrics.proportion(2, 3),
+        "b": metrics.proportion(2, 5),
+    }
+
+
+def test_r6_summary_of_a_run_with_nothing_to_grade():
+    ungraded = [turn(SAID, "x", lab=NEEDS), turn(SAID, "y")]
+    r6 = metrics.summarise_r6(ungraded)
+    assert r6["n"] == 0 and r6["right"] == metrics.proportion(0, 0)
+    assert r6["acted_with_a_right_answer"] == metrics.proportion(0, 0)
+    assert r6["by_tool_use"] == {} and r6["by_follow_through"] == {}
+    assert r6["by_position"] == {} and r6["by_thread"] == {}
+
+
 # ------------------------------- run health -------------------------------
 def in_turn(number, **fields):
     return call("agent", context={"thread": "t", "rep": 0, "turn": number}, **fields)

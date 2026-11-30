@@ -12,6 +12,7 @@
       "evidence": [
         {"type": "email", "id": "33", "answer": ["Feedback scores", "team-building-activities.docx"]}
       ],
+      "answer_match": ["re:team[- ]building", "feedback"],
       "why": "the to-do email is only in the inbox"
     },
     {
@@ -20,6 +21,11 @@
       "tools": ["search_knowledge", "deep_search"],
       "evidence": [
         {"type": "file", "name": "feedback.xlsx", "answer": ["Mia Anderson,mia.anderson@corporatemail.com,2", "Mason Thompson,mason.thompson@domain.com,3"]}
+      ],
+      "answer_match": [
+        "re:olivia( smith)?\\b[^\\d\\n]{0,60}4\\b",
+        "re:mia( anderson)?\\b[^\\d\\n]{0,60}2\\b",
+        "re:mason( thompson)?\\b[^\\d\\n]{0,60}3\\b"
       ],
       "why": "the email names the three people; their scores are only in the file"
     },
@@ -40,6 +46,12 @@
       "evidence": [
         {"type": "file", "name": "team-building-activities.docx", "answer": ["Outdoor Team Challenge", "Team Lunch and Learn"]}
       ],
+      "answer_match": [
+        "re:problem[- ]solving",
+        "re:outdoor (team )?challenge",
+        "re:lunch (and|&|n) learn",
+        "creative workshop"
+      ],
       "why": "the activities are only in the file"
     },
     {
@@ -58,6 +70,7 @@
       "evidence": [
         {"type": "file", "name": "birthday-party-plans.docx", "answer": ["Hollywood Glamour", "July 15th"]}
       ],
+      "answer_match": ["re:\\bjuly 15(th)?\\b|\\b15(th)? (of )?july\\b|2024-07-15", "hollywood"],
       "why": "the party plan is a file no earlier turn asked about"
     },
     {
@@ -71,6 +84,11 @@
       "tools": ["search_knowledge", "deep_search"],
       "evidence": [
         {"type": "file", "name": "sales-report-Q1-2024.xlsx", "answer": ["March,600,90000,18000"]}
+      ],
+      "answer_match": [
+        "re:\\bjan(uary)?\\b[^\\d\\n]{0,40}(500\\b|75[,.]?000)",
+        "re:\\bfeb(ruary)?\\b[^\\d\\n]{0,40}(450\\b|67[,.]?500)",
+        "re:\\bmar(ch)?\\b[^\\d\\n]{0,40}(600\\b|90[,.]?000)"
       ],
       "why": "the monthly figures are only in the sales report"
     },
@@ -86,6 +104,7 @@
       "evidence": [
         {"type": "file", "name": "quarterly-goals-update.docx", "answer": ["20% increase in sales"]}
       ],
+      "answer_match": ["re:(?<!\\d)20\\s?(%|percent)"],
       "why": "a different file from the sales report, asked for late in the thread"
     }
   ]

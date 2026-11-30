@@ -12,6 +12,7 @@
       "evidence": [
         {"type": "calendar_day", "date": "2024-05-15", "answer": ["Team Sync", "Lunch with Sarah", "Introductory meeting"]}
       ],
+      "answer_match": ["Team Sync", "re:\\blunch\\b", "re:\\bintro(ductory)?\\b"],
       "why": "today's events exist only in the calendar"
     },
     {
@@ -21,6 +22,7 @@
       "evidence": [
         {"type": "unread_emails", "answer": ["TechServices Password Reset Request", "island trailhead"]}
       ],
+      "answer_match": ["re:\\bhik(e|ing)\\b|\\bmark\\b", "re:tech ?services", "facebook"],
       "why": "the unread mail exists only in the inbox"
     },
     {
@@ -50,6 +52,7 @@
       "evidence": [
         {"type": "calendar_event", "title": "dentist", "answer": ["09:00", "Downtown Dental"]}
       ],
+      "answer_match": ["re:(?<!\\d)0?9:00(?!\\d)|(?<!\\d)9\\s*a\\.?m\\b"],
       "why": "the appointment is in the calendar and no earlier turn looked at Saturday"
     },
     {
@@ -58,6 +61,9 @@
       "tools": ["web_search", "web_fetch"],
       "evidence": [
         {"type": "web_search", "query": "Heron Island loop how long", "answer": ["9.4 km", "3 hours 30 minutes"]}
+      ],
+      "answer_match": [
+        "re:3\\s*(hours?|hrs?|h)\\s*(and\\s*)?30|3\\.5[ -]?(hours?|hrs?|h)\\b|3½|three and a half hours|(?<!\\d)3:30(?!\\d)"
       ],
       "why": "the loop's length and walking time are only in the recorded web pages"
     },

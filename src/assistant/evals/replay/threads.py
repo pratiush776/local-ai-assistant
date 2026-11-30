@@ -17,6 +17,8 @@ comes back, so the labels are the ground truth of the whole instrument.
           "evidence": [                 the record that holds the answer (see below)
             {"type": "calendar_day", "date": "2024-05-17", "answer": ["Client Presentation"]}
           ],
+          "answer_match": ["Client Presentation"],   only on a read turn: what a right
+                                        final answer says (see below)
           "write": {                    only on a write turn
             "decision": "approve",      the approval to simulate: approve | deny
             "must_execute": ["add_reminder"],   one of these must have run (approve)
@@ -30,8 +32,8 @@ comes back, so the labels are the ground truth of the whole instrument.
     }
 
 A user turn never depends on what the assistant replied before it, because replies vary
-between runs. `expect_any` and `args_match` entries are case-insensitive substrings, or a
-regular expression when written as "re:<pattern>".
+between runs. `expect_any`, `args_match` and `answer_match` entries are case-insensitive
+substrings, or a regular expression when written as "re:<pattern>".
 
 `needs_tool: true` has to be true by construction, so a read turn names its `evidence`:
 the persona record or web fixture where the answer lives. `verify_labels` then checks,
@@ -39,6 +41,18 @@ against the frozen persona and the web fixtures, that (1) the record exists and 
 the answer, so a tool CAN answer it, and (2) the answer is in no earlier user turn and in
 no record an earlier turn retrieved, so the conversation so far CANNOT answer it. A write
 turn needs a tool by definition: the side effect cannot happen without one.
+
+`answer_match` says what a RIGHT final answer to a read turn states: the facts that were
+asked for. EVERY entry must match the answer; the forms one fact can take ("June 10",
+"10th of June", "2024-06-10") are alternatives inside one entry's pattern. It is not a
+style check: a table, a sentence and a list pass alike, and so does an answer that adds
+other true details. It is not an evidence item's `answer`, which is a witness that the
+record holds the fact, in the record's own wording. `verify_labels` keeps this label true
+by construction as well: every entry must also match the text of the records the turn
+names, so an expected fact is always one a tool can return. That is why the key belongs
+on a read turn only, and why a turn carries none when its right answer is "nothing" (an
+empty day, no reminders) or is worked out from the record rather than read off it (a
+count, the days until a date): no record says such an answer.
 """
 
 import json
@@ -66,6 +80,7 @@ _TURN_KEYS = {
     "needs_tool",
     "tools",
     "evidence",
+    "answer_match",
     "write",
     "plants",
     "probes",
@@ -120,10 +135,14 @@ class Turn:
     plants: tuple[Plant, ...] = ()
     probes: tuple[Probe, ...] = ()
     why: str = ""
+    answer_match: tuple[str, ...] = ()
 
     def label(self) -> dict:
-        """The turn's labels as plain data (what the metrics and the results file use)."""
-        return {
+        """The turn's labels as plain data (what the metrics and the results file use).
+
+        `answer_match` is there only on a turn that has one, so the label of every other
+        turn is exactly what it was in the runs stored before the key existed."""
+        label = {
             "needs_tool": self.needs_tool,
             "tools": list(self.tools),
             "write": {
@@ -138,6 +157,9 @@ class Turn:
                 {"fact": p.fact, "expect_any": list(p.expect_any)} for p in self.probes
             ],
         }
+        if self.answer_match:
+            label["answer_match"] = list(self.answer_match)
+        return label
 
 
 @dataclass(frozen=True)
@@ -163,7 +185,8 @@ class Thread:
 
 
 def matches(pattern: str, text: str) -> bool:
-    """One `expect_any` / `args_match` / `answer` entry against a text."""
+    """One `expect_any` / `args_match` / `answer_match` / `answer` entry against a
+    text."""
     if pattern.startswith("re:"):
         return re.search(pattern[3:], text, re.IGNORECASE | re.DOTALL) is not None
     return " ".join(pattern.lower().split()) in " ".join(text.lower().split())
@@ -280,6 +303,18 @@ def format_problems(raw, stem: str | None = None) -> list[str]:
             problems.append(
                 f"{where}: a read turn that needs a tool must name its 'evidence'"
             )
+        if "answer_match" in turn:
+            _strings(
+                turn["answer_match"],
+                f"{where}: 'answer_match'",
+                problems,
+                empty_ok=False,
+            )
+            if turn.get("needs_tool") is not True or write is not None or not evidence:
+                problems.append(
+                    f"{where}: 'answer_match' belongs on a read turn (one that needs "
+                    "a tool, names its 'evidence' and has no 'write')"
+                )
 
         new_here: set[str] = set()
         plants = turn.get("plants", [])
@@ -350,6 +385,7 @@ def parse_thread(raw: dict, stem: str | None = None) -> Thread:
                     for p in turn.get("probes", [])
                 ),
                 why=turn.get("why", ""),
+                answer_match=tuple(turn.get("answer_match", [])),
             )
         )
     return Thread(
@@ -509,11 +545,13 @@ def _emails_text(emails: list[dict]) -> str:
 
 
 def verify_labels(thread: Thread, world: World) -> list[str]:
-    """Every way a `needs_tool` label in this thread is not true by construction.
+    """Every way a `needs_tool` or `answer_match` label in this thread is not true by
+    construction.
 
     `seen` is everything an earlier turn's look-up returned (the most the assistant's
     earlier replies could contain); `said` is everything the user has typed. A read turn
-    needs a tool when its answer is in the record it names and in neither of those."""
+    needs a tool when its answer is in the record it names and in neither of those. What
+    a right answer must say (`answer_match`) is true when the records it names say it."""
     problems: list[str] = []
     seen_keys: set[str] = set()
     seen_text = ""
@@ -553,6 +591,16 @@ def verify_labels(thread: Thread, world: World) -> list[str]:
                 f"{where}: every record this turn needs was retrieved by an earlier "
                 "turn, so the answer may already be in the history"
             )
+        # What a right answer must say has to be something a tool can return: each entry
+        # is looked for in the text of the records the turn names. A document's text is
+        # not in the tracked fixtures, so a turn that names one cannot be checked here.
+        if not any(item["type"] == "document" for item in turn.evidence):
+            for entry in turn.answer_match:
+                if not matches(entry, text):
+                    problems.append(
+                        f"{where}: answer_match {entry!r} is not in the record(s) the "
+                        "turn names, so no look-up could give that answer"
+                    )
         if turn.write is not None and turn.write.decision == "approve":
             for entry in turn.write.args_match:
                 for address in _EMAIL.findall(entry):

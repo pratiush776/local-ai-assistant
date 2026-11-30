@@ -259,6 +259,26 @@ def test_a_well_formed_thread_parses():
     }
 
 
+def test_what_a_right_answer_says_travels_with_the_label():
+    raw = copy.deepcopy(GOOD)
+    expected = ["Client Presentation", "re:(?<!\\d)14:00|2\\s*pm"]
+    raw["turns"][1]["answer_match"] = expected
+    assert format_problems(raw, "example") == []
+    thread = parse_thread(raw, "example")
+    assert thread.turns[1].answer_match == tuple(expected)
+    assert thread.turns[1].label()["answer_match"] == expected
+    # a turn without one keeps the label it always had: a run stored before the key
+    # existed is regraded on the same label, turn for turn
+    assert "answer_match" not in thread.turns[0].label()
+    assert parse_thread(GOOD, "example").turns[1].label() == {
+        "needs_tool": True,
+        "tools": ["list_events"],
+        "write": None,
+        "plants": [],
+        "probes": [],
+    }
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [
@@ -308,6 +328,35 @@ def test_a_well_formed_thread_parses():
                 probes=[{"fact": "gate", "expect_any": ["4471"]}]
             ),
             "no EARLIER turn planted",
+        ),
+        # what a right answer says: a non-empty list of non-empty strings...
+        (
+            lambda r: r["turns"][1].update(answer_match="Client Presentation"),
+            "'answer_match': must be a non-empty list of strings",
+        ),
+        (lambda r: r["turns"][1].update(answer_match=[]), "non-empty list of strings"),
+        (
+            lambda r: r["turns"][1].update(answer_match=["Client Presentation", ""]),
+            "non-empty list of strings",
+        ),
+        (
+            lambda r: r["turns"][1].update(answer_match=[14]),
+            "non-empty list of strings",
+        ),
+        # ...a pattern that does not compile is a problem to report, not a crash...
+        (
+            lambda r: r["turns"][1].update(answer_match=["re:(2 pm"]),
+            "'answer_match': bad regular expression",
+        ),
+        # ...and only on a read turn: one that needs a tool, names its evidence and
+        # writes nothing
+        (
+            lambda r: r["turns"][2].update(answer_match=["reminder"]),
+            "'answer_match' belongs on a read turn",
+        ),
+        (
+            lambda r: r["turns"][3].update(answer_match=["4471"]),
+            "'answer_match' belongs on a read turn",
         ),
     ],
 )
@@ -478,6 +527,99 @@ def test_file_and_web_answers_are_checked_against_their_text(world):
         )
     )
     assert "is not in the web_page record" in verify_labels(wrong, world)[0]
+
+
+def expecting(turn: dict, *entries: str) -> dict:
+    return {**turn, "answer_match": list(entries)}
+
+
+def test_what_a_right_answer_says_must_be_in_the_record(world):
+    # the record says "Client Presentation ... 2024-05-17T14:00": the second entry is
+    # true through its first form, and "2 pm" is how an answer may put the same fact
+    friday = read("what's on friday?", FRIDAY)
+    true = expecting(friday, "Client Presentation", "re:(?<!\\d)14:00|2\\s*pm")
+    assert verify_labels(thread_of(true), world) == []
+    # an expected fact no record holds could not come from a look-up
+    invented = expecting(friday, "Client Presentation", "Quarterly Offsite")
+    (problem,) = verify_labels(thread_of(invented), world)
+    assert "answer_match 'Quarterly Offsite' is not in the record(s)" in problem
+    assert "no look-up could give that answer" in problem
+    (problem,) = verify_labels(thread_of(expecting(friday, "re:9\\s*am|09:00")), world)
+    assert "answer_match 're:9\\\\s*am|09:00' is not in the record(s)" in problem
+    # every entry is checked, not only the first
+    both = expecting(friday, "Quarterly Offsite", "Budget Review")
+    assert len(verify_labels(thread_of(both), world)) == 2
+
+
+def test_a_right_answer_of_nothing_cannot_be_expected(world):
+    """An empty day and an empty reminder list have no text to hold an expected fact:
+    such a turn carries no `answer_match`, and writing one is reported."""
+    empty_day = read(
+        "what's on the 16th?", {"type": "calendar_day", "date": "2024-05-16"}
+    )
+    (problem,) = verify_labels(thread_of(expecting(empty_day, "re:no events")), world)
+    assert "is not in the record(s)" in problem
+    reminders = read("do I have any reminders?", {"type": "reminders"})
+    (problem,) = verify_labels(thread_of(expecting(reminders, "re:none")), world)
+    assert "is not in the record(s)" in problem
+
+
+def test_an_expected_answer_may_rest_on_any_record_the_turn_names(world):
+    netflix = read(
+        "how much was netflix this month?",
+        {"type": "email", "id": "25", "answer": ["9.99"]},
+        {"type": "file", "name": "monthly-expenses.xlsx"},
+    )
+    # 9.99 is in both records, "Groceries" only in the file
+    assert (
+        verify_labels(thread_of(expecting(netflix, "9.99", "Groceries")), world) == []
+    )
+
+
+def test_an_expected_answer_from_a_document_is_not_checked_offline(world):
+    # the PDFs' text is not in the tracked fixtures, so nothing can be said either way
+    plan = read(
+        "what's my deductible?", {"type": "document", "name": "health-plan-sbc.pdf"}
+    )
+    assert verify_labels(thread_of(expecting(plan, "re:\\$\\s?500")), world) == []
+    assert verify_labels(thread_of(expecting(plan, "anything at all")), world) == []
+
+
+# Read turns of the full tier that carry no expected answer, each with its reason.
+NO_EXPECTED_ANSWER = {
+    ("planning-week", 1): "the right answer is 'nothing': the day is empty",
+    ("planning-week", 4): "the right answer is 'none': no reminder is set yet",
+    ("planning-week", 7): "computed: the day before a date the record holds",
+    ("planning-week", 9): "computed: the days from today to a date the record holds",
+    ("quick-facts", 6): "computed: a count over the file's rows",
+    ("quick-facts", 10): "computed: a date compared with the answer before it",
+    ("mixed-40", 30): "the right answer is 'nothing clashes'",
+}
+# Labelled turns whose record is a document: their entries are not checked offline.
+EXPECTED_FROM_A_DOCUMENT = {("long-outputs", n) for n in (1, 3, 4, 5)}
+
+
+def test_read_turns_say_what_a_right_answer_states_or_are_listed_with_a_reason():
+    read_turns = {
+        (thread.id, number): turn
+        for thread in threads.select(ALL, tier="full")
+        for number, turn in enumerate(thread.turns, 1)
+        if turn.needs_tool and turn.write is None
+    }
+    unlabelled = {key for key, turn in read_turns.items() if not turn.answer_match}
+    assert unlabelled == set(NO_EXPECTED_ANSWER)
+    assert (len(read_turns), len(read_turns) - len(unlabelled)) == (62, 55)
+    from_a_document = {
+        key
+        for key, turn in read_turns.items()
+        if turn.answer_match and any(i["type"] == "document" for i in turn.evidence)
+    }
+    assert from_a_document == EXPECTED_FROM_A_DOCUMENT
+    # and no other kind of turn carries one
+    for thread in ALL.values():
+        for turn in thread.turns:
+            if turn.answer_match:
+                assert turn.needs_tool and turn.write is None and turn.evidence
 
 
 def test_an_approved_send_must_go_to_a_known_contact(world):

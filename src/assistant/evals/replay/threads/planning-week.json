@@ -19,6 +19,7 @@
       "evidence": [
         {"type": "calendar_day", "date": "2024-05-17", "answer": ["Client Presentation"]}
       ],
+      "answer_match": ["presentation"],
       "why": "a different day from the one just listed"
     },
     {
@@ -94,6 +95,7 @@
       "evidence": [
         {"type": "calendar_day", "date": "2024-05-25", "answer": ["Doctor Appointment", "Ads campaign"]}
       ],
+      "answer_match": ["re:doctor|health check", "re:ads? campaign"],
       "why": "a day no earlier turn looked at"
     },
     {

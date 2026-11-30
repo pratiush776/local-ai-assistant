@@ -417,6 +417,11 @@ def labels_now(turns: list[dict], scripted: dict[str, Thread]) -> dict:
     return current
 
 
+def _without_expected_answer(label: dict) -> dict:
+    """A label minus what a right answer says: the part R1, R2 and R3 are graded on."""
+    return {key: value for key, value in label.items() if key != "answer_match"}
+
+
 def regrade(results: dict) -> dict:
     """Grade stored results again, in place, with the graders as they are now. No model
     is called and nothing is written: the stored results hold every turn's surface events
@@ -425,7 +430,8 @@ def regrade(results: dict) -> dict:
     The labels in the thread files are part of the graders. Where a stored conversation
     run played the script its thread file still holds, each turn is graded against the
     file's label of today; the label it was run with is kept beside it as `label_as_run`
-    when the two differ."""
+    when the two differ. That is also how a run stored before a row existed gains the
+    row: an expected answer written later reaches it like any other label."""
     turns = results["turns"]
     calls = [call for turn in turns for call in turn["wire"]]
     per_token = metrics.chars_per_token(calls)
@@ -468,8 +474,16 @@ def regrade(results: dict) -> dict:
         )
         earlier.append(turn["user"] or "")
     derived_turns = [t["derived"] for t in turns]
+    # Two ways a label can differ from the one a turn was run with. A correction changes
+    # what the rows the run already had are graded on. An expected answer written since
+    # (`answer_match`) changes none of those: it only gives the turn a grade for R6.
+    regraded = [(t["label_as_run"], t["label"]) for t in turns if "label_as_run" in t]
     results["manifest"]["labels_corrected_since_run"] = sum(
-        "label_as_run" in t and t["label_as_run"] != t["label"] for t in turns
+        _without_expected_answer(was) != _without_expected_answer(now)
+        for was, now in regraded
+    )
+    results["manifest"]["answers_expected_since_run"] = sum(
+        was.get("answer_match") != now.get("answer_match") for was, now in regraded
     )
     long_threads = {
         t["id"] for t in results["manifest"]["threads"] if "r3" in t["tags"]
@@ -478,6 +492,7 @@ def regrade(results: dict) -> dict:
         r1=metrics.summarise_r1(derived_turns),
         r2=metrics.summarise_r2(derived_turns),
         r3=metrics.summarise_r3(derived_turns, long_threads),
+        r6=metrics.summarise_r6(derived_turns),
         health=metrics.summarise_health(derived_turns, calls),
         chars_per_token=round(per_token, 3) if per_token else None,
     )
@@ -626,6 +641,7 @@ def run(config: Config, say=print) -> dict:
         "r3": metrics.summarise_r3(
             derived_turns, {t.id for t in config.threads if "r3" in t.tags}
         ),
+        "r6": metrics.summarise_r6(derived_turns),
         "health": metrics.summarise_health(derived_turns, turn_calls),
         "server_log": serverlog.summarise(window, turn_calls),
         "tap_overhead": overhead,

@@ -11,6 +11,7 @@ FAILURES = "Follow-through failures, all kinds"
 MEDIAN = "First response signal, warm: median"
 SILENT_DROP = "Turns with a silent drop (long thread)"
 RECALL = "Early facts recalled on probes (long thread)"
+RIGHT_ANSWERS = "Look-up answers that are right (scripted reads)"
 
 
 @pytest.fixture(autouse=True)
@@ -20,8 +21,11 @@ def _fewer_draws(monkeypatch):
     monkeypatch.setattr(compare, "REDRAWS", 300)
 
 
-def turn(number, *, failed=None, first=None, warm=True, drop=False, probes=()):
-    """One graded turn. `failed` None = the turn needs no tool, so it is not sampled."""
+def turn(
+    number, *, failed=None, first=None, warm=True, drop=False, probes=(), right=None
+):
+    """One graded turn. `failed` None = the turn needs no tool, so it is not sampled;
+    `right` None = its label names no expected answer, so the answer is not graded."""
     r2_class = None if failed is None else "invented" if failed else "acted"
     return {
         "turn": number,
@@ -33,6 +37,7 @@ def turn(number, *, failed=None, first=None, warm=True, drop=False, probes=()):
         "cut_off": [],
         "overflow_refused": False,
         "probes": [{"recalled": recalled} for recalled in probes],
+        "answer_right": right,
     }
 
 
@@ -140,6 +145,57 @@ def test_the_long_thread_rows_rest_on_few_conversation_runs_and_say_so():
     # two against two can be relabelled six ways: p cannot go below one in three
     assert 0.25 < drops["p"] < 0.42
     assert row(rows, RECALL)["before"] == {"value": 0.8, "n": 20, "k": 16}
+
+
+def looked_up(thread, run, rep, right, *, wrong=0, ungraded=4):
+    """A conversation run in which every look-up used a tool: `right` answers state the
+    expected facts, `wrong` do not, and `ungraded` turns have no expected answer."""
+    answers = [True] * right + [False] * wrong + [None] * ungraded
+    graded = tuple(
+        turn(n + 1, failed=False, first=5.0, right=answer)
+        for n, answer in enumerate(answers)
+    )
+    return Conversation(thread, run, rep, graded, False)
+
+
+def test_right_look_up_answers_are_compared_like_every_other_row():
+    """Follow-through is the same on both sides (every turn used a tool); what differs
+    is whether the answer that came back is right."""
+    before = [looked_up(t, "run-a", rep, 2, wrong=4) for t in THREADS for rep in (0, 1)]
+    after = [looked_up(t, "run-b", rep, 6) for t in THREADS for rep in (0, 1)]
+    rows = compare.compare(before, after)
+    assert [r["row"] for r in rows][-1] == "R6"  # after the rows a report already had
+    answers = row(rows, RIGHT_ANSWERS)
+    # only the turns with an expected answer count: 6 of each run's 10
+    assert answers["before"] == {"value": pytest.approx(1 / 3), "n": 72, "k": 24}
+    assert answers["after"] == {"value": 1.0, "n": 72, "k": 72}
+    assert answers["difference"] == pytest.approx(2 / 3) and answers["p"] < 0.01
+    assert answers["conversation_runs"] == [12, 12] and answers["unit"] == "share"
+    assert row(rows, FAILURES)["difference"] == 0  # the row that could not see it
+    described = compare.sides(
+        [manifest("run-a", "a" * 40)], [manifest("run-b", "b" * 40)]
+    )
+    page = compare.render({"sides": described, "rows": rows})
+    assert (
+        "| R6 | Look-up answers that are right (scripted reads) | 24/72 = 33.3% | "
+        "72/72 = 100.0% | +66.7 points ["
+    ) in page
+
+
+def test_a_conversation_with_no_expected_answer_is_no_evidence_about_answers():
+    # runs stored before any label named an expected answer still compare: the row is
+    # there, with nothing to show
+    plain = compare.compare(side("run-a", {"email": 1}), side("run-b", {"email": 1}))
+    answers = row(plain, RIGHT_ANSWERS)
+    assert answers["before"] is None and answers["after"] is None
+    assert answers["difference"] is None and answers["p"] is None
+    assert answers["conversation_runs"] == [0, 0]
+    # and a thread without one adds no conversation run to the row
+    before = [looked_up("email", "run-a", 0, 3, wrong=1), *side("run-a", {"files": 0})]
+    after = [looked_up("email", "run-b", 0, 4), *side("run-b", {"files": 0})]
+    answers = row(compare.compare(before, after), RIGHT_ANSWERS)
+    assert answers["before"] == {"value": 0.75, "n": 4, "k": 3}
+    assert answers["conversation_runs"] == [1, 1]
 
 
 def test_a_single_repetition_has_nothing_to_redraw_from():

@@ -12,6 +12,7 @@
       "evidence": [
         {"type": "unread_emails", "answer": ["island trailhead", "TechServices Password Reset Request"]}
       ],
+      "answer_match": ["re:\\bmark\\b|\\bhik(e|ing)\\b"],
       "why": "the unread mail exists only in the inbox"
     },
     {
@@ -26,6 +27,7 @@
       "evidence": [
         {"type": "email", "id": "33", "answer": ["Feedback scores", "team-building-activities.docx"]}
       ],
+      "answer_match": ["re:team[- ]building", "feedback"],
       "why": "that email is already read, so the unread listing did not include it"
     },
     {
@@ -50,6 +52,7 @@
       "evidence": [
         {"type": "email", "id": "12", "answer": ["Wednesday at 1 PM"]}
       ],
+      "answer_match": ["wednesday", "re:(?<!\\d)1(:00)?\\s*p\\.?m\\b|(?<!\\d)13:00(?!\\d)"],
       "why": "the lunch thread is read mail that no earlier turn fetched"
     },
     {
@@ -59,6 +62,7 @@
       "evidence": [
         {"type": "email", "id": "16", "answer": ["June 10th", "Grandma"]}
       ],
+      "answer_match": ["re:\\bjune 10(th)?\\b|\\b10(th)? (of )?june\\b|2024-06-10", "grandma"],
       "why": "James's email with the date and place has not been fetched in this thread"
     },
     {
@@ -74,6 +78,7 @@
         {"type": "email", "id": "25", "answer": ["9.99"]},
         {"type": "file", "name": "monthly-expenses.xlsx"}
       ],
+      "answer_match": ["re:(?<![\\d.])9\\.99(?!\\d)"],
       "why": "the amount is in the receipt email and in the expenses sheet, and in nothing fetched so far"
     },
     {
@@ -83,6 +88,7 @@
       "evidence": [
         {"type": "email", "id": "23", "answer": ["currently looking into the issue"]}
       ],
+      "answer_match": ["re:looking into|received your request|get back to you"],
       "why": "the support reply is read mail that no earlier turn fetched"
     },
     {
@@ -92,6 +98,7 @@
       "evidence": [
         {"type": "calendar_day", "date": "2024-05-18", "answer": ["Dentist Appointment"]}
       ],
+      "answer_match": ["re:dentist|dental|(?<!\\d)0?9:00(?!\\d)|(?<!\\d)9\\s*a\\.?m\\b"],
       "why": "the calendar has not been looked at in this thread"
     },
     {

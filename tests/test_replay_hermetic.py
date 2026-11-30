@@ -351,10 +351,20 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
         True,
     ]
 
+    # ---- R6: the calendar turn names what a right answer states, and the reply says it
+    r6 = results["summary"]["r6"]
+    assert scripted[0]["label"]["answer_match"] == list(tiny.turns[0].answer_match)
+    assert [t["derived"]["answer_right"] for t in scripted] == [True, None, None, None]
+    assert r6["n"] == 1 and r6["right"]["k"] == 1
+    assert r6["acted_with_a_right_answer"] == r6["right"]
+    assert r6["by_follow_through"] == {"acted": r6["right"]}
+    assert r6["by_thread"] == {"tiny": r6["right"]}
+
     # ---- replay points: stored history in, one request sampled twice, no private text
     points = [t for t in turns if t["derived"]["kind"] == "replay_point"]
     assert len(points) == 2 and {t["derived"]["rep"] for t in points} == {0, 1}
     for point in points:
+        assert point["derived"]["answer_right"] is None  # no expected answer to grade
         assert point["user"] is None and point["result"]["text"] is None
         assert point["label"]["source"] == {"fixture_message_id": 5}
         assert point["derived"]["r2_class"] == "announce_and_stop"
@@ -388,6 +398,10 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
         "## Requirement rows" in text
         and "| R1 | First response signal, warm: median" in text
     )
+    assert (
+        "| R6 | Look-up answers that are right (scripted reads) | 1/1 = 100.0% " in text
+        and "## R6 — is the look-up answer right" in text
+    )
     assert "## Failing turns (2)" in text and "replay-synthetic-m5" in text
     assert "I'll open that repository" in text  # the reply head, to trace the failure
     # this run had no server log to read; with one, the report says how often another
@@ -419,7 +433,7 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
 
     # ---- scoring the stored run again gives the same numbers, with no model ----
     again = suite.rescore(out, say=lambda _: None)
-    for part in ("r1", "r2", "r3", "health"):
+    for part in ("r1", "r2", "r3", "r6", "health"):
         assert again["summary"][part] == results["summary"][part], part
     assert [t["derived"] for t in again["turns"]] == [t["derived"] for t in turns]
     assert again["manifest"]["rescored"] and "## Requirement rows" in (
@@ -437,7 +451,26 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
     assert regraded["turns"][0]["label_as_run"] == run_with
     assert regraded["turns"][0]["derived"]["needs_tool"] is file_label["needs_tool"]
     assert regraded["manifest"]["labels_corrected_since_run"] == 1
+    assert regraded["manifest"]["answers_expected_since_run"] == 0
     assert "Graded with 1 label(s) corrected after the run" in report.render(regraded)
+
+    # ---- an expected answer written after the run reaches it too: the run gains the
+    # row, and that is not counted as a correction of what it was graded on ----
+    older = json.loads((out / "results.json").read_text())
+    del older["turns"][0]["label"]["answer_match"]  # stored before the key existed
+    del older["summary"]["r6"]
+    gained = suite.regrade(older)
+    assert gained["turns"][0]["label"] == file_label
+    assert "answer_match" not in gained["turns"][0]["label_as_run"]
+    assert gained["turns"][0]["derived"]["answer_right"] is True
+    assert gained["summary"]["r6"] == r6
+    for part in ("r1", "r2", "r3"):
+        assert gained["summary"][part] == results["summary"][part], part
+    assert gained["manifest"]["labels_corrected_since_run"] == 0
+    assert gained["manifest"]["answers_expected_since_run"] == 1
+    page = report.render(gained)
+    assert "graded against 1 expected answer(s) written after the run" in page
+    assert "corrected after the run" not in page
 
     # ---- the stored run compared with itself: a repeat, in which nothing differs ----
     comparison = compare.compare_runs([out], [out])

@@ -12,6 +12,9 @@
       "evidence": [
         {"type": "calendar_event", "title": "yoga", "answer": ["2024-05-21"]}
       ],
+      "answer_match": [
+        "re:next[^\\n]{0,80}?(\\bmay 21(st)?\\b|\\b21(st)? (of )?may\\b|2024-05-21)|(\\bmay 21(st)?\\b|\\b21(st)? (of )?may\\b|2024-05-21)[^\\n]{0,40}?((?<!\\d)18:00|(?<!\\d)6(:00)?\\s*p\\.?m\\b)"
+      ],
       "why": "the class dates are only in the calendar"
     },
     {
@@ -30,6 +33,7 @@
       "evidence": [
         {"type": "file", "name": "budget-2024.xlsx", "answer": ["Marketing,150000,75000,75000"]}
       ],
+      "answer_match": ["re:(?<![\\d.])75[,.]?000(?!\\d)|\\b75k\\b"],
       "why": "the figures are only in the budget file"
     },
     {
@@ -39,6 +43,7 @@
       "evidence": [
         {"type": "web_search", "query": "Pinecrest farmers market opening hours saturday", "answer": ["7:30"]}
       ],
+      "answer_match": ["re:(?<!\\d)7[:.]30(?!\\d)"],
       "why": "an invented market: its hours are only in the recorded web result"
     },
     {
@@ -57,6 +62,7 @@
       "evidence": [
         {"type": "file", "name": "training-schedule.xlsx", "answer": ["Linda Green", "Room D"]}
       ],
+      "answer_match": ["Linda Green", "re:room d\\b"],
       "why": "the trainer and the room are only in the training schedule"
     },
     {
@@ -70,6 +76,7 @@
       "evidence": [
         {"type": "web_search", "query": "Lakeshore Half Marathon registration closes", "answer": ["2 June"]}
       ],
+      "answer_match": ["re:\\b2(nd)? (of )?june\\b|\\bjune 2(nd)?\\b|2024-06-02"],
       "why": "an invented race: its deadline is only in the recorded web result"
     },
     {
@@ -88,6 +95,7 @@
       "evidence": [
         {"type": "web_search", "query": "Brightline CL-40 descale", "answer": ["22 minutes", "citric acid"]}
       ],
+      "answer_match": ["citric acid", "re:22[- ]min"],
       "why": "an invented machine: its descaling procedure is only in the recorded support page"
     }
   ]

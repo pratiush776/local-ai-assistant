@@ -14,6 +14,12 @@ From those it reports three experience numbers, each with a sample count and an 
   R2  follow-through          does it act when a request needs a tool, or only say so
   R3  holding the conversation   silent drops, cut-off answers, recall of early facts
 
+and one number for whether what it said is true:
+
+  R6  right look-up answers   on a scripted read turn, does the answer state the facts
+                              the record holds (a look-up made with made-up arguments
+                              is follow-through, and a wrong answer)
+
 Nothing in the metrics knows how the backend is built, so the same instrument measures
 the backend before and after it is rebuilt. The one place that knows about today's
 `respond()` is today.py; when the surface contract changes, that file is what changes.

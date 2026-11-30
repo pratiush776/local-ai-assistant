@@ -20,6 +20,8 @@ R2  follow-through          per `needs_tool` turn: acted, or one of the failures
                             announce_and_stop / invented / refused / other / false_done.
 R3  holding the conversation   per thread: silent drops, cut-off answers, refused
                             overflows, recall of planted facts, leaked thinking tags.
+R6  right look-up answers   per read turn whose label says what a right answer states
+                            (`answer_match`): does the final answer say all of it.
 """
 
 import random
@@ -411,6 +413,13 @@ def derive_turn(
         for probe in label.get("probes") or []
     ]
 
+    # ---- R6: is the look-up answer right ----
+    # Only a turn whose label says what a right answer states is graded. Every entry
+    # has to be in the final answer: an answer with half the facts is not right, and an
+    # empty one matches nothing.
+    expected = label.get("answer_match") or []
+    answer_right = all(matches(m, answer) for m in expected) if expected else None
+
     return {
         "thread": thread,
         "rep": rep,
@@ -456,6 +465,8 @@ def derive_turn(
         or any(c.get("think_tag_in_content") for c in generation),
         "probes": probes,
         "stop_state": stop_state,
+        # R6
+        "answer_right": answer_right,
         "answer_chars": len(answer),
         "answer_head": answer[:200],
     }
@@ -607,6 +618,41 @@ def summarise_r3(turns: list[dict], long_threads: set[str]) -> dict:
             {"thread": thread, "rep": rep, **_r3_counts(run)}
             for (thread, rep), run in sorted(runs.items())
         ],
+    }
+
+
+def summarise_r6(turns: list[dict]) -> dict:
+    """Are the look-up answers right? Over every turn whose label says what a right
+    answer states (`answer_match`: the scripted read turns).
+
+    Follow-through (R2) asks whether a tool was used; this asks whether what came back
+    is the fact that was asked for. `acted_with_a_right_answer` joins the two: a look-up
+    made with made-up arguments counts as acted there and as a wrong answer here."""
+    graded = [t for t in turns if t["answer_right"] is not None]
+    by_tool_use: dict = defaultdict(list)
+    by_outcome: dict = defaultdict(list)
+    by_position: dict = defaultdict(list)
+    by_thread: dict = defaultdict(list)
+    for turn in graded:
+        by_tool_use["used a tool" if turn["acted"] else "no tool"].append(turn)
+        by_outcome[turn["r2_class"] or "not a tool turn"].append(turn)
+        by_position[_position(turn)].append(turn)
+        by_thread[turn["thread"]].append(turn)
+
+    def right(group: list[dict]) -> dict:
+        return proportion(sum(t["answer_right"] for t in group), len(group))
+
+    outcomes = ("acted", *R2_FAILURES, "not a tool turn")
+    return {
+        "n": len(graded),
+        "right": right(graded),
+        "by_tool_use": {k: right(v) for k, v in sorted(by_tool_use.items())},
+        "acted_with_a_right_answer": right(by_outcome["acted"]),
+        "by_follow_through": {
+            name: right(by_outcome[name]) for name in outcomes if by_outcome[name]
+        },
+        "by_position": {k: right(v) for k, v in sorted(by_position.items())},
+        "by_thread": {k: right(v) for k, v in sorted(by_thread.items())},
     }
 
 

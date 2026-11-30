@@ -103,6 +103,11 @@ def _recalled(c: Conversation) -> list[float]:
     return [float(p["recalled"]) for t in c.turns for p in t["probes"]]
 
 
+def _right(c: Conversation) -> list[float]:
+    """One number per turn whose label says what a right answer states."""
+    return [float(t["answer_right"]) for t in c.turns if t["answer_right"] is not None]
+
+
 # The same rows, in the same words, as a run's own report (report.requirement_rows).
 MEASURES = (
     Measure(
@@ -148,6 +153,13 @@ MEASURES = (
         "R3",
         "Early facts recalled on probes (long thread)",
         _recalled,
+        _mean,
+        "share",
+    ),
+    Measure(
+        "R6",
+        "Look-up answers that are right (scripted reads)",
+        _right,
         _mean,
         "share",
     ),
