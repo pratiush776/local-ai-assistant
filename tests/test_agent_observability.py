@@ -26,7 +26,7 @@ def _call(name, arguments):
 def _scripted(script):
     responses = list(script)
 
-    def fake_chat(messages, schemas, think=False):
+    def fake_chat(messages, schemas, think=False, **_):
         msg = responses.pop(0)
         yield from ()  # streaming _chat contract: a scripted reply streams no deltas
         return msg
@@ -76,7 +76,7 @@ def test_usage_never_leaks_into_the_conversation(monkeypatch):
     # resent to Ollama). We prove it by having the model echo the prior assistant turn.
     seen_messages = {}
 
-    def chat(messages, schemas, think=False):
+    def chat(messages, schemas, think=False, **_):
         seen_messages["last"] = list(messages)
         yield from ()  # scripted reply streams no deltas
         if len(messages) <= 2:  # system + user -> first assistant turn with a tool call

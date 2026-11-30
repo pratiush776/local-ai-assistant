@@ -62,6 +62,7 @@ def run_job(job: Job) -> int | None:
         _schemas_for(job),
         max_steps=job.max_steps,
         max_seconds=job.max_seconds,
+        lane="background",  # nobody is waiting: a chat turn's model calls go first
     ):
         events.append(event)
         if event.kind == "approval_request":

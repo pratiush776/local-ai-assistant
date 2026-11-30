@@ -29,6 +29,10 @@ def record_turn(user_msg: str, events: list[Event]) -> dict:
         "not_found": False,
         "citations": [],
         "steps": [],  # agent tool calls/results, in order
+        # one record per model call the agent loop made, in order: the gateway's numbers
+        # for it (queue/load/read/write ms, first-token ms, tokens, window fill, stop
+        # reason, cut-off) — never prompt or reply text
+        "model_calls": [],
         "timings_ms": {},
         "tokens": {},
     }
@@ -61,6 +65,12 @@ def record_turn(user_msg: str, events: list[Event]) -> dict:
             rec["steps"].append(
                 {"type": "result", "tool": ev.text, "result": ev.data.get("result", "")}
             )
+        elif ev.kind == "model_call":
+            rec["model_calls"].append(ev.data)
+            # The turn handler labels every model call with the turn's id; the trace
+            # takes the same id, so traces, per-call records and a wire tap all join.
+            if ev.data.get("turn_id"):
+                rec["turn_id"] = ev.data["turn_id"]
         elif ev.kind == "timing":
             for key, val in ev.data.items():
                 bucket = "timings_ms" if key.endswith("_ms") else "tokens"

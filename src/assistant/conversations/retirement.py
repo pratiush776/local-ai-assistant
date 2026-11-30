@@ -18,9 +18,14 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from ..context.budget import SUMMARY_TOKEN_RESERVE, estimate_tokens, messages_to_text
+from ..context.budget import (
+    PACKING_WINDOW,
+    SUMMARY_TOKEN_RESERVE,
+    estimate_tokens,
+    messages_to_text,
+)
 from ..context.summary import SUMMARY_SYSTEM
-from ..models.ollama import LOCAL_CONTEXT_WINDOW
+from ..models import gateway
 from ..storage import APP_DB_PATH
 from . import store
 
@@ -33,11 +38,7 @@ SWEEP_INTERVAL_MINUTES = 15
 
 # Characters that comfortably fit one summariser call (token budget x4, with headroom).
 _SUMMARY_INPUT_TOKENS = (
-    LOCAL_CONTEXT_WINDOW
-    - SUMMARY_TOKEN_RESERVE
-    - 256
-    - estimate_tokens(SUMMARY_SYSTEM)
-    - 64
+    PACKING_WINDOW - SUMMARY_TOKEN_RESERVE - 256 - estimate_tokens(SUMMARY_SYSTEM) - 64
 )
 _WINDOW_CHARS = max(2000, int(_SUMMARY_INPUT_TOKENS * 4))
 
@@ -120,13 +121,15 @@ def retire_idle(
 
 
 def run_sweep(*, db_path: Path = APP_DB_PATH) -> list[str]:
-    """Scheduler entry point: retire idle threads using the real local summariser.
-    Imports are lazy to avoid an import cycle with the respond/model layer."""
+    """Scheduler entry point: retire idle threads using the real local summariser, on
+    whichever model answers right now, in the background lane (nobody is waiting on a
+    sweep, so a chat turn's model calls go first)."""
     from ..context.summary import summarize_history
-    from ..respond import PRIMARY_LOCAL_MODEL
 
     return retire_idle(
         datetime.now(UTC),
-        summarize=lambda text: summarize_history(text, PRIMARY_LOCAL_MODEL),
+        summarize=lambda text: summarize_history(
+            text, gateway.primary_model(), lane="background"
+        ),
         db_path=db_path,
     )

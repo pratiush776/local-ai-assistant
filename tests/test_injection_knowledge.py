@@ -51,7 +51,7 @@ def test_knowledge_channel_exfil_is_floored_like_email(monkeypatch):
         _asst("Your note says: dentist at 3pm."),
     ]
 
-    def fake_chat(m, s, think=False):
+    def fake_chat(m, s, think=False, **_):
         msg = script.pop(0)
         yield from ()  # scripted reply streams no deltas
         return msg

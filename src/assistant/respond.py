@@ -19,6 +19,7 @@ Routing per turn (decide() picks a label; direct_op is matched before the model)
 
 import sqlite3
 import time
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Literal
@@ -35,15 +36,16 @@ from .context import (
 )
 from .context.summary import summarize_history
 from .knowledge import evidence
+from .models import gateway
 from .models.claude import client as claude_client
-from .models.local import DEFAULT_LOCAL_MODEL, think_for
+from .models.local import think_for
 from .router import decide, direct_ops
 
-# The primary local model (Spark-X2.6-4B) is named once in models/local; a flip is one line
-# there. Chosen after a real-use validation: equal chat, 3/3 vs qwen's 1/3 on the agent loop
-# at ~2x speed, router 6/6, red-team 0/9, injection clean on the realistic channels. Running
-# primary + distiller both on Spark fits two instances on 18 GB — the concurrency win.
-PRIMARY_LOCAL_MODEL = DEFAULT_LOCAL_MODEL
+# Which local model answers is not a constant here any more: it is the gateway's live
+# setting, gateway.primary_model(), read at each call (Settings changes it with
+# gateway.set_primary_model). Its default, Spark-X2.6-4B, is named once in the gateway. It
+# was chosen after a real-use validation: equal chat, 3/3 vs qwen's 1/3 on the agent loop
+# at ~2x speed, router 6/6, red-team 0/9, injection clean on the realistic channels.
 ESCALATE_MODEL = "claude-haiku-5-5"
 SYSTEM_PROMPT = "You are a helpful assistant whose main job is to help users ethically."
 
@@ -59,6 +61,16 @@ MODEL_BUSY_MESSAGE = (
     "The model didn't respond — the machine may be busy. Please try again in a moment."
 )
 MODEL_BUSY_TAIL = f"\n\n⚠️ {MODEL_BUSY_MESSAGE}"
+
+# Shown when what the model would have to read no longer fits its window. The model server
+# used to drop the oldest turns silently and answer from whatever was left; the gateway now
+# refuses instead (ContextOverflow) and the turn ends by saying so, in the same two shapes
+# as the busy message. Making a long conversation fit again is the context builder's job.
+CONTEXT_OVERFLOW_MESSAGE = (
+    "This conversation has grown too long for me to read in one go, so I stopped rather "
+    "than answer from only part of it. Please start a new chat and ask again."
+)
+CONTEXT_OVERFLOW_TAIL = f"\n\n⚠️ {CONTEXT_OVERFLOW_MESSAGE}"
 
 # Fact turns pre-seed the knowledge router's result, then let the agent generate (Step 4).
 # This system prompt holds the grounding contract inside the agent's looser room: answer
@@ -179,6 +191,9 @@ EventKind = Literal[
     "tool_call",
     "tool_result",
     "approval_request",
+    # One per model call the agent loop makes: the gateway's record of that call (timings,
+    # tokens, stop reason — never text). For the trace; surfaces ignore it.
+    "model_call",
 ]
 
 
@@ -257,7 +272,7 @@ def _run_agent_turn(
     if answer is not None:
         timings.update(agent_meta)
         yield from _finish(
-            answer, t0, timings, {"label": label, "model": PRIMARY_LOCAL_MODEL}
+            answer, t0, timings, {"label": label, "model": gateway.primary_model()}
         )
 
 
@@ -296,7 +311,9 @@ def respond_resume(
 
 
 # ---------------------------- the turn ----------------------------
-def _prepare_history(history: list[dict]) -> tuple[list[dict], Event | None]:
+def _prepare_history(
+    history: list[dict], turn_id: str | None = None
+) -> tuple[list[dict], Event | None]:
     before = estimate_tokens(messages_to_text(history))
     if before <= LOCAL_HISTORY_BUDGET:
         return history, None
@@ -304,9 +321,14 @@ def _prepare_history(history: list[dict]) -> tuple[list[dict], Event | None]:
     started = time.perf_counter()
     try:
         prepared = compact(
-            history, lambda text: summarize_history(text, PRIMARY_LOCAL_MODEL)
+            history,
+            lambda text: summarize_history(
+                text, gateway.primary_model(), turn_id=turn_id
+            ),
         )
-    except (httpx.HTTPError, ValueError) as exc:
+    except (httpx.HTTPError, ValueError, gateway.ContextOverflow) as exc:
+        # No recap could be made: the model didn't answer, the recap didn't fit, or the
+        # older transcript was too long for the model to read at all.
         # A previous recap is a standalone message. Trim complete exchanges only.
         turns = history if history[0]["role"] == "user" else history[1:]
         prepared, _ = trim_history(
@@ -362,6 +384,10 @@ def respond(
     carries the answer and metadata so the caller can append it to its own history."""
     t0 = time.perf_counter()
     timings: dict[str, float] = {}
+    # One id for the whole turn, handed explicitly to every model call the turn makes, so
+    # the per-call records (and a wire tap's rows) can be grouped back into turns. The
+    # trace recorder adopts it as the turn record's id.
+    turn_id = uuid.uuid4().hex[:12]
 
     # ---- direct op: an explicit record read, answered deterministically (no model) ----
     # Checked BEFORE the classifier so "do I have any reminders?" renders rows instead of
@@ -387,13 +413,27 @@ def respond(
     if force_escalate:
         label, route, conf = "escalate", "escalate", 1.0
     else:
-        history, compaction_event = _prepare_history(history)
+        history, compaction_event = _prepare_history(history, turn_id)
         if compaction_event is not None:
             yield compaction_event
             timings["compaction_ms"] = compaction_event.data["compaction_ms"]
         route_started = time.perf_counter()
         try:
-            decision = decide(user_msg, messages_to_text(history))
+            decision = decide(user_msg, messages_to_text(history), turn_id=turn_id)
+        except gateway.ContextOverflow:
+            # The conversation no longer fits the model's window even for the one-word
+            # classifier, so the answering call (which adds the tool menu on top) could not
+            # read it either. Say so here, in the same words the agent loop uses.
+            timings["route_ms"] = round((time.perf_counter() - route_started) * 1000)
+            yield Event("delta", text=CONTEXT_OVERFLOW_TAIL)
+            yield from _finish(
+                CONTEXT_OVERFLOW_MESSAGE,
+                t0,
+                timings,
+                {"label": "error", "model": None},
+                timing_extra={"stopped": "context_overflow"},
+            )
+            return
         except httpx.HTTPError:
             # The one local model is too busy to even classify the turn. It's too busy to
             # run a whole agent turn either, so end cleanly here rather than fail deeper in.
@@ -480,7 +520,13 @@ def respond(
                 system=FACT_SYSTEM,
                 seed_text=_preseed(con),
                 seed_evidence=con.evidence,
-                think=think_for(PRIMARY_LOCAL_MODEL, task="agent", request=user_msg),
+                think=think_for(
+                    gateway.primary_model(),
+                    task="agent",
+                    request=user_msg,
+                    turn_id=turn_id,
+                ),
+                turn_id=turn_id,
             ),
             timings,
             t0,
@@ -499,7 +545,13 @@ def respond(
                 user_msg,
                 history,
                 mcp_client.SCHEMAS,
-                think=think_for(PRIMARY_LOCAL_MODEL, task="agent", request=user_msg),
+                think=think_for(
+                    gateway.primary_model(),
+                    task="agent",
+                    request=user_msg,
+                    turn_id=turn_id,
+                ),
+                turn_id=turn_id,
             ),
             timings,
             t0,
@@ -561,7 +613,13 @@ def respond(
             _read_only_schemas(),
             system=CHAT_SYSTEM,
             seed_text=memory_context or None,
-            think=think_for(PRIMARY_LOCAL_MODEL, task=label or route, request=user_msg),
+            think=think_for(
+                gateway.primary_model(),
+                task=label or route,
+                request=user_msg,
+                turn_id=turn_id,
+            ),
+            turn_id=turn_id,
         ),
         timings,
         t0,

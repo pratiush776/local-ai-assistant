@@ -1,9 +1,13 @@
 from collections.abc import Callable
 
-from ..models.ollama import LOCAL_CONTEXT_WINDOW
-
+# The window the APP packs conversation history against, in estimated tokens. It is a
+# packing budget, not the model's window: how much the server allocates is the gateway's
+# business (models/gateway.py, `window_for`) and is larger, so what is packed here always
+# fits what is allocated there. (This constant used to be `LOCAL_CONTEXT_WINDOW` and was
+# also sent to the server as its window; it no longer is, hence the name.)
+PACKING_WINDOW = 8192
 HISTORY_PROMPT_RESERVE = 2048
-LOCAL_HISTORY_BUDGET = LOCAL_CONTEXT_WINDOW - HISTORY_PROMPT_RESERVE
+LOCAL_HISTORY_BUDGET = PACKING_WINDOW - HISTORY_PROMPT_RESERVE
 SUMMARY_TOKEN_RESERVE = 256
 
 

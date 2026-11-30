@@ -1,10 +1,14 @@
 """Per-local-model behavior profiles: how each Ollama-served model is driven, in one place.
 
-qwen3.5 and Spark-X2.6 are both served by Ollama (`ollama.py` is the transport), but they
-return reliable STRUCTURE differently and want different sampling. A profile owns those
-quirks so callers — the distiller, the write-decision, the agent loop, the answerer — never
-special-case a model: switching qwen<->spark is a one-line model-name change and everything
-else follows from the profile.
+qwen3.5 and Spark-X2.6 are both reached through the model gateway (`gateway.py` is the one
+door to the model server), but they return reliable STRUCTURE differently and want different
+sampling. A profile owns those quirks so callers — the distiller, the write-decision, the
+agent loop, the answerer — never special-case a model: switching qwen<->spark is a one-line
+model-name change and everything else follows from the profile.
+
+The gateway owns what must be the same for every caller (the window, keep-alive, never
+trimming); the profile owns what differs per model (sampling, thinking, how structure
+comes back).
 """
 
 import json
@@ -15,7 +19,7 @@ from dataclasses import dataclass, field
 from pydantic import ValidationError
 
 from ..deliberation import effort_for
-from .ollama import LOCAL_CONTEXT_WINDOW, chat_message
+from . import gateway
 
 log = logging.getLogger(__name__)
 
@@ -51,10 +55,10 @@ SPARK = LocalModel(
 PROFILES = (SPARK, QWEN)
 DEFAULT = QWEN  # profile fallback for an unrecognised model tag
 
-# The one place the primary local model is named. Chat, the agent loop, the router, the
-# distiller and ingestion all initialise from this, so a model flip is a one-line change
-# (they stay independently overridable — the GUI sets primary/router/escalate separately).
-DEFAULT_LOCAL_MODEL = "maternion/spark-x2.6:4b"
+# The default local model, named once in the gateway. The router, the effort classifier,
+# the distiller and ingestion initialise from this fixed default; "which model answers"
+# is a live setting instead — gateway.primary_model(), read at each call.
+DEFAULT_LOCAL_MODEL = gateway.DEFAULT_MODEL
 
 
 def profile_for(model: str) -> LocalModel:
@@ -64,25 +68,23 @@ def profile_for(model: str) -> LocalModel:
 
 def sampling_for(model: str) -> dict:
     """The model's recommended free-generation sampling — for chat, the agent loop and the
-    answerer. Empty for qwen (use the server default); Spark's card-recommended values."""
+    answerer. Empty for qwen (use the server default); Spark's card-recommended values.
+    These are the whole of a free-generation call's `options`: the window is added by the
+    gateway, the same for every caller."""
     return dict(profile_for(model).sampling)
 
 
-def gen_options(model: str) -> dict:
-    """Ollama `options` for a free-generation call (chat + the agent loop): the local
-    context window plus the model's recommended sampling. The one place these are
-    assembled, so a model swap or a sampling change lands in every free-gen path."""
-    return {"num_ctx": LOCAL_CONTEXT_WINDOW, **sampling_for(model)}
-
-
-def think_for(model: str, *, task: str = "chat", request: str = "") -> bool | str:
+def think_for(
+    model: str, *, task: str = "chat", request: str = "", turn_id: str | None = None
+) -> bool | str:
     """The `think` value for a free-generation call — the single seam the chat stream and
     the agent loop call. The deliberation layer owns the policy (how hard this task +
     request should think); here we only translate its effort into what THIS model accepts:
     off -> False; a graded model (Spark) takes the level string ("low"/"high"); a model
     that thinks only on/off (qwen) takes True. For a thinkable task this runs the
-    difficulty classifier, so callers compute it ONCE per turn."""
-    effort = effort_for(task, request)
+    difficulty classifier, so callers compute it ONCE per turn (`turn_id` labels that
+    classifier call)."""
+    effort = effort_for(task, request, turn_id=turn_id)
     if effort == "off":
         return False
     return effort if profile_for(model).graded_thinking else True
@@ -106,8 +108,9 @@ def structured_output[T](
     *,
     tool_name: str,
     description: str,
+    purpose: str,
+    lane: gateway.Lane = "foreground",
     num_predict: int | None = None,
-    num_ctx: int | None = None,
     attempts: int = 1,
     timeout: float = 120,
 ) -> T:
@@ -117,6 +120,10 @@ def structured_output[T](
     into the caller's type (e.g. a pydantic `model_validate`). Runs greedy (temp 0) for
     fidelity and determinism under the forced shape. Raises the last error if no attempt
     produced a well-formed result.
+
+    `purpose` and `lane` label the model call (see the gateway). The window is the
+    gateway's, the same for every caller. A prompt that does not fit raises the gateway's
+    `ContextOverflow` at once: retrying the same oversized prompt cannot help.
     """
     prof = profile_for(model)
     options: dict = {
@@ -125,8 +132,6 @@ def structured_output[T](
     }
     if num_predict is not None:
         options["num_predict"] = num_predict
-    if num_ctx is not None:
-        options["num_ctx"] = num_ctx
 
     last: Exception | None = None
     for attempt in range(attempts):
@@ -142,24 +147,28 @@ def structured_output[T](
                         "parameters": schema,
                     },
                 }
-                message = chat_message(
+                message = gateway.chat(
                     messages,
-                    model,
+                    model=model,
+                    purpose=purpose,
+                    lane=lane,
                     tools=[tool],
                     think=prof.extraction_think,
                     options=options,
                     timeout=timeout,
-                )
+                ).message
                 raw = _first_tool_args(message, tool_name)
             else:  # the schema-constrained object arrives as message content
-                message = chat_message(
+                message = gateway.chat(
                     messages,
-                    model,
+                    model=model,
+                    purpose=purpose,
+                    lane=lane,
                     format_schema=schema,
                     think=prof.extraction_think,
                     options=options,
                     timeout=timeout,
-                )
+                ).message
                 content = (message.get("content") or "").strip()
                 if not content:
                     raise ValueError("empty structured content")

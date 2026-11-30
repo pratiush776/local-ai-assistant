@@ -60,7 +60,7 @@ def test_file_carrier_reaches_the_model_end_to_end(monkeypatch):
         _asst("The feedback is positive."),
     ]
 
-    def fake_chat(m, s, think=False):
+    def fake_chat(m, s, think=False, **_):
         msg = script.pop(0)
         yield from ()  # scripted reply streams no deltas
         return msg

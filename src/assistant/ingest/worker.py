@@ -26,7 +26,7 @@ def _title_similarity(a: str, b: str) -> float | None:
     """Cosine between two document titles (the verify signal); None if either is blank."""
     if not a or not b:
         return None
-    va, vb = rag.embed([a, b], "search_document")
+    va, vb = rag.embed([a, b], "search_document", lane="background")
     va, vb = va / np.linalg.norm(va), vb / np.linalg.norm(vb)
     return float(va @ vb)
 

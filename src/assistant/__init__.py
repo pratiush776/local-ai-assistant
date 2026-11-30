@@ -8,8 +8,8 @@ GUI (`gui.py`) consumes the same `respond()`.
 import anthropic
 import httpx
 
-from .models.ollama import warmup
-from .respond import PRIMARY_LOCAL_MODEL, respond, respond_resume
+from .models import gateway
+from .respond import respond, respond_resume
 from .trace import capture
 
 DIM, RESET = "\033[2m", "\033[0m"
@@ -51,13 +51,12 @@ def _consume(stream, events: list, state: dict):
     return None
 
 
-def prewarm(model: str = PRIMARY_LOCAL_MODEL) -> None:
-    warmup(model)
-    print("local model warmed up")
-
-
 def chat() -> None:
-    prewarm()
+    # Keep the local model in memory for as long as this chat runs, start loading it now
+    # on a background thread (the prompt below appears at once; a message typed before the
+    # load finishes simply waits for it), and unload it on a clean exit.
+    gateway.keep_loaded()
+    _trace("loading the local model in the background")
     messages: list[dict] = []
     escalate_next = False
     print("Type /escalate to send the next message to Claude, /quit to exit.")

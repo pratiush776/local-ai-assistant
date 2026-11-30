@@ -12,7 +12,7 @@ prompt (accuracy over latency). Grounded: it must only name what the text shows.
 """
 
 from ..knowledge.rag import GEN_MODEL
-from ..models.ollama import ask_without_stream
+from ..models import gateway
 
 _SAMPLE_CHARS = 4000  # the opening of the document is plenty to name it
 
@@ -32,14 +32,16 @@ def make_title(text: str, *, model: str = GEN_MODEL) -> str:
     if not sample:
         return ""
     try:
-        out = ask_without_stream(
+        out = gateway.chat(
             [
                 {"role": "system", "content": _TITLE_SYSTEM},
                 {"role": "user", "content": sample},
             ],
-            model,
+            model=model,
+            purpose="ingest_title",
+            lane="background",  # the ingestion worker: nobody is waiting on a title
             options={"temperature": 0, "num_predict": 40},
-        )
+        ).content
     except Exception:  # noqa: BLE001 — titling must never fail an ingest; empty is fine
         return ""
     if not out.strip():

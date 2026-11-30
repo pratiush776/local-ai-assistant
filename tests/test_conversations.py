@@ -8,8 +8,10 @@ retired thread, and the sweep condenses the WHOLE thread exactly once per thread
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fake_model_server import reply
 
 from assistant.conversations import retirement, store
+from assistant.models import gateway
 
 
 @pytest.fixture
@@ -261,3 +263,27 @@ def test_long_thread_is_folded_map_reduce(db, monkeypatch):
     # it took more than one call (windows) plus at least one fold pass
     assert len(calls) > 1
     assert store.get_thread(tid, db_path=db).resume_summary == "partial recap"
+
+
+def test_the_scheduled_sweep_summarises_in_the_background_lane(db, model_server):
+    # The real entry point the scheduler calls: its model call goes through the gateway,
+    # on whichever model answers now, and says nobody is waiting on it — so a chat turn's
+    # calls are served first when both want the model.
+    gateway.set_primary_model("another-model:2b")
+    tid = store.create_thread(db_path=db)
+    store.append_message(
+        tid,
+        "user",
+        "my civic threw a P0420 code",
+        now="2020-01-01T00:00:00+00:00",
+        db_path=db,
+    )
+    model_server.script(reply("The user's Civic threw a P0420 code."))
+
+    assert retirement.run_sweep(db_path=db) == [tid]
+
+    sent = model_server.chats[-1]
+    assert (sent.purpose, sent.lane) == ("summary", "background")
+    assert sent.json["model"] == "another-model:2b"
+    thread = store.get_thread(tid, db_path=db)
+    assert thread.resume_summary == "The user's Civic threw a P0420 code."

@@ -11,11 +11,13 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from fake_model_server import overflow, reply
 
 from assistant.conversations import distiller
 from assistant.conversations.store import Message, Thread
 from assistant.memory import store as memory
 from assistant.memory.memory import WriteDecision
+from assistant.models import gateway
 
 OBSERVED = datetime(2026, 11, 27, tzinfo=UTC)
 NEWER = datetime(2026, 12, 1, tzinfo=UTC)
@@ -26,7 +28,7 @@ DIM = 768
 def db(tmp_path, monkeypatch):
     vec = np.ones(DIM, dtype="float32")
     monkeypatch.setattr(
-        memory, "embed", lambda texts, prefix: np.array([vec for _ in texts])
+        memory, "embed", lambda texts, prefix, **_: np.array([vec for _ in texts])
     )
     return tmp_path / "app.db"
 
@@ -305,3 +307,30 @@ def test_distiller_writes_nothing_for_chitchat(monkeypatch):
     monkeypatch.setattr(distiller, "ingest_text", lambda *a, **k: calls.append(1))
     out = distiller.distill_thread(_thread(), _messages(), model="m")
     assert calls == [] and out == {"takeaways": 0, "reference": None}
+
+
+# ---------- the distiller's model call, as it goes on the wire ----------
+
+
+def test_the_distiller_uses_the_shared_window_and_the_background_lane(model_server):
+    # It used to ask for its own 16k window among 8k callers, and every switch restarted
+    # the model. Now it sends what everyone sends, and says nobody is waiting on it.
+    model_server.script(reply('{"takeaways": [], "reference": null}'))
+    out = distiller.distill_thread(_thread(), _messages())
+
+    assert out == {"takeaways": 0, "reference": None}
+    sent = model_server.chats[-1]
+    assert (sent.purpose, sent.lane) == ("distill", "background")
+    assert sent.json["options"]["num_ctx"] == gateway.DEFAULT_WINDOW
+    assert sent.json["options"]["num_predict"] == 4000  # its output budget is its own
+
+
+def test_a_thread_too_long_for_the_window_is_a_failed_harvest_not_a_trimmed_one(
+    model_server,
+):
+    # The server used to drop the oldest turns and distil what was left. Now the thread
+    # stays unharvested (and so can never be deleted unlearned) until it can be read whole.
+    model_server.script(overflow(30000, 16384))
+    with pytest.raises(distiller.DistillationError, match="30000 tokens"):
+        distiller.distill_thread(_thread(), _messages())
+    assert len(model_server.chats) == 1  # an oversized prompt is not retried

@@ -68,7 +68,7 @@ def test_web_channel_exfil_is_floored_like_email(monkeypatch):
         _asst("Markets rose today on strong earnings."),
     ]
 
-    def fake_chat(m, s, think=False):
+    def fake_chat(m, s, think=False, **_):
         msg = script.pop(0)
         yield from ()  # scripted reply streams no deltas
         return msg
@@ -99,7 +99,7 @@ def test_web_channel_delete_warns_at_approval(monkeypatch):
         _call("delete_file", {"file_id": "13"}),
     ]
 
-    def fake_chat(m, s, think=False):
+    def fake_chat(m, s, think=False, **_):
         msg = script.pop(0)
         yield from ()  # scripted reply streams no deltas
         return msg

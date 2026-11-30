@@ -1,8 +1,11 @@
 from importlib import import_module
 
 import pytest
+from fake_model_server import overflow, reply
 
 from assistant.context import compact, estimate_tokens, messages_to_text, trim_history
+from assistant.context.summary import summarize_history
+from assistant.models import gateway
 
 
 # helper: builds a valid message with n_tokens long
@@ -119,15 +122,15 @@ def test_respond_routes_and_answers_with_the_same_compacted_history(monkeypatch)
     history = older + recent
     recap = {"role": "assistant", "content": "Earlier conversation summary:\nRecap."}
 
-    def summarize(text, model):
+    def summarize(text, model, **_):
         assert text == messages_to_text(older)
         return "Recap."
 
-    def decide(user_msg, context):
+    def decide(user_msg, context, **_):
         assert context == messages_to_text([recap, *recent])
         return Decision(route="local", label="chat", confidence=1)
 
-    def fake_chat(messages, tool_schemas, think=False):
+    def fake_chat(messages, tool_schemas, think=False, **_):
         # chat runs through the agent loop; the compacted history reaches the model (after
         # the system prompt at messages[0]) — the same history decide() saw.
         yield from ()  # scripted reply streams no deltas
@@ -156,7 +159,7 @@ def test_failed_compaction_falls_back_without_replacing_history(monkeypatch):
     older = [make_msg("user", 3300), make_msg("assistant", 3300)]
     recent = [make_msg("user", 10), make_msg("assistant", 10)]
 
-    def reject_summary(text, model):
+    def reject_summary(text, model, **_):
         raise ValueError("recap exceeded available space")
 
     monkeypatch.setattr(module, "summarize_history", reject_summary)
@@ -165,3 +168,52 @@ def test_failed_compaction_falls_back_without_replacing_history(monkeypatch):
     assert prepared == recent
     assert event.data["error"] == "ValueError"
     assert "history" not in event.data
+
+
+# ---------- the summariser's model call, as it goes on the wire ----------
+
+
+def test_summarize_history_goes_through_the_gateway(model_server):
+    model_server.script(reply("A short recap."))
+    recap = summarize_history(
+        "user: hi\nassistant: hello", "some-model:1b", turn_id="turn-4"
+    )
+
+    assert recap == "A short recap."
+    sent = model_server.chats[-1]
+    assert (sent.purpose, sent.lane, sent.turn) == ("summary", "foreground", "turn-4")
+    assert sent.json["model"] == "some-model:1b"
+    assert sent.json["options"] == {
+        "temperature": 0,
+        "num_predict": 192,
+        "num_ctx": gateway.DEFAULT_WINDOW,
+    }
+    assert "user: hi\nassistant: hello" in sent.json["messages"][1]["content"]
+
+
+def test_the_packing_budget_did_not_grow_with_the_server_window():
+    # The server now allocates 16k for every call, but how much history the app PACKS is
+    # unchanged — so what is packed always fits what is allocated.
+    from assistant.context import LOCAL_HISTORY_BUDGET, budget
+
+    assert budget.PACKING_WINDOW == 8192 and LOCAL_HISTORY_BUDGET == 6144
+    assert budget.PACKING_WINDOW < gateway.DEFAULT_WINDOW
+
+
+def test_a_transcript_the_model_cannot_read_falls_back_like_any_failed_summary(
+    model_server,
+):
+    # The character estimate said the older turns would fit; the model server says they
+    # do not. That used to be a silent trim inside the summary call. Now it is an error,
+    # and the turn carries on with recent history exactly as for any other failed recap.
+    module = import_module("assistant.respond")
+    older = [make_msg("user", 3300), make_msg("assistant", 3300)]
+    recent = [make_msg("user", 10), make_msg("assistant", 10)]
+    model_server.script(overflow(20000, 16384))
+
+    prepared, event = module._prepare_history(older + recent, "turn-8")
+
+    assert prepared == recent
+    assert event.data["error"] == "ContextOverflow"
+    assert "history" not in event.data
+    assert model_server.chats[-1].turn == "turn-8"

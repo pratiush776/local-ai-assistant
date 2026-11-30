@@ -111,7 +111,8 @@ ORDER BY rrf DESC LIMIT %(k)s;
                 embedding vector(768)
                 )
         """)
-            vecs = rag.embed(search_texts, "search_document")
+            # ingestion is batch work nobody waits on: labelled background
+            vecs = rag.embed(search_texts, "search_document", lane="background")
             if on_prepared is not None:
                 prepared = PreparedDoc(
                     rows=rows, vecs=vecs, text="\n\n".join(t for _, _, t in rows)

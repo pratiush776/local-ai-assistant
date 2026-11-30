@@ -12,8 +12,7 @@ from ..context import (
     trim_history,
 )
 from ..context.summary import summarize_history
-from ..models.ollama import LOCAL_CONTEXT_WINDOW, ask_without_stream
-from ..respond import PRIMARY_LOCAL_MODEL
+from ..models import gateway
 from .judge import LOCAL_JUDGE, judge_one
 
 PROBES = Path("data/assets/memory/longmemeval_32.json")
@@ -26,15 +25,16 @@ ANSWER_SYSTEM = (
 
 
 def _answer(history: list[dict], question: str, expected: str) -> dict:
-    answer = ask_without_stream(
+    answer = gateway.chat(
         [
             {"role": "system", "content": ANSWER_SYSTEM},
             *history,
             {"role": "user", "content": question},
         ],
-        PRIMARY_LOCAL_MODEL,
+        model=gateway.primary_model(),
+        purpose="eval",
         options={"temperature": 0, "num_predict": 192},
-    )
+    ).content
     verdict, reason = judge_one(question, expected, answer, model=LOCAL_JUDGE)
     return {
         "answer": answer,
@@ -58,7 +58,7 @@ def run() -> None:
         before = estimate_tokens(messages_to_text(history))
         trimmed, _ = trim_history(history, before, LOCAL_HISTORY_BUDGET)
         compacted = compact(
-            history, lambda text: summarize_history(text, PRIMARY_LOCAL_MODEL)
+            history, lambda text: summarize_history(text, gateway.primary_model())
         )
         question, expected = row["question"], str(row["answer"])
         trim = _answer(trimmed, question, expected)
@@ -83,10 +83,12 @@ def run() -> None:
     out.write_text(
         json.dumps(
             {
-                "model": PRIMARY_LOCAL_MODEL,
+                "model": gateway.primary_model(),
                 "judge": LOCAL_JUDGE,
                 "answer_system": ANSWER_SYSTEM,
-                "context_window": LOCAL_CONTEXT_WINDOW,
+                # the window the server really allocates (the gateway's); the app's
+                # packing budget is the history_budget below
+                "context_window": gateway.window_for(gateway.primary_model()),
                 "history_budget": LOCAL_HISTORY_BUDGET,
                 "results": results,
             },

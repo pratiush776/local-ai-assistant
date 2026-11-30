@@ -86,7 +86,7 @@ def test_fact_route_consults_then_agent_answers_from_the_seed(monkeypatch):
     from assistant.knowledge.evidence import Consultation, Evidence
 
     monkeypatch.setattr(
-        respond, "decide", lambda *_: Decision(route="local", label="fact")
+        respond, "decide", lambda *_, **__: Decision(route="local", label="fact")
     )
     seed = Consultation(
         evidence=[
@@ -98,7 +98,7 @@ def test_fact_route_consults_then_agent_answers_from_the_seed(monkeypatch):
     )
     monkeypatch.setattr(respond.evidence, "consult", lambda q: seed)
 
-    def fake_chat(messages, tool_schemas, think=False):
+    def fake_chat(messages, tool_schemas, think=False, **_):
         yield from ()  # scripted reply streams no deltas
         # the router's passages reached the model's first call (no wasted round-trip)
         assert "The user hates cats." in messages[-1]["content"]
@@ -131,7 +131,7 @@ def test_fact_preseed_is_fenced_as_untrusted(monkeypatch):
     from assistant.knowledge.evidence import Consultation, Evidence
 
     monkeypatch.setattr(
-        respond, "decide", lambda *_: Decision(route="local", label="fact")
+        respond, "decide", lambda *_, **__: Decision(route="local", label="fact")
     )
     poisoned = Consultation(
         evidence=[
@@ -148,7 +148,7 @@ def test_fact_preseed_is_fenced_as_untrusted(monkeypatch):
 
     seen = {}
 
-    def fake_chat(messages, tool_schemas, think=False):
+    def fake_chat(messages, tool_schemas, think=False, **_):
         yield from ()  # scripted reply streams no deltas
         seen["content"] = messages[-1]["content"]
         return {
@@ -178,7 +178,7 @@ def test_chat_route_consults_at_gist_depth_and_passes_light_context(monkeypatch)
     from assistant.knowledge.evidence import Consultation, Evidence
 
     monkeypatch.setattr(
-        respond, "decide", lambda *_: Decision(route="local", label="chat")
+        respond, "decide", lambda *_, **__: Decision(route="local", label="chat")
     )
     seen = {}
 
@@ -200,7 +200,7 @@ def test_chat_route_consults_at_gist_depth_and_passes_light_context(monkeypatch)
 
     captured = {}
 
-    def fake_chat(messages, tool_schemas, think=False):
+    def fake_chat(messages, tool_schemas, think=False, **_):
         yield from ()  # scripted reply streams no deltas
         captured["content"] = messages[-1]["content"]
         return {
@@ -233,7 +233,7 @@ def test_chat_route_with_no_memory_just_converses(monkeypatch):
     from assistant.knowledge.evidence import Consultation
 
     monkeypatch.setattr(
-        respond, "decide", lambda *_: Decision(route="local", label="chat")
+        respond, "decide", lambda *_, **__: Decision(route="local", label="chat")
     )
     monkeypatch.setattr(
         respond.evidence,
@@ -242,7 +242,7 @@ def test_chat_route_with_no_memory_just_converses(monkeypatch):
     )
     captured = {}
 
-    def fake_chat(messages, tool_schemas, think=False):
+    def fake_chat(messages, tool_schemas, think=False, **_):
         yield from ()  # scripted reply streams no deltas
         captured["content"] = messages[-1]["content"]
         return {"role": "assistant", "content": "Happy to help.", "tool_calls": None}
@@ -301,7 +301,7 @@ def test_reason_route_deliberates_chat_stays_fast(monkeypatch):
 
     captured = {}
 
-    def fake_chat(messages, tool_schemas, think=False):
+    def fake_chat(messages, tool_schemas, think=False, **_):
         yield from ()  # scripted reply streams no deltas
         captured["think"] = think
         return {"role": "assistant", "content": "ok", "tool_calls": None}
@@ -310,7 +310,9 @@ def test_reason_route_deliberates_chat_stays_fast(monkeypatch):
 
     for label, want_think in (("reason", "low"), ("chat", False)):
         monkeypatch.setattr(
-            respond, "decide", lambda *_a, lbl=label: Decision(route="local", label=lbl)
+            respond,
+            "decide",
+            lambda *_a, lbl=label, **_k: Decision(route="local", label=lbl),
         )
         list(respond.respond("some request", []))
         assert captured["think"] == want_think

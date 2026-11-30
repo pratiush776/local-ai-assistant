@@ -46,7 +46,7 @@ READ_CALL = {
 def _scripted_chat(script):
     responses = list(script)
 
-    def fake_chat(messages, tool_schemas, think=False):
+    def fake_chat(messages, tool_schemas, think=False, **_):
         msg = responses.pop(0)
         yield from ()  # streaming _chat contract: a scripted reply streams no deltas
         return msg
@@ -290,12 +290,14 @@ def test_brief_not_delivered_when_no_tool_was_called(monkeypatch):
 
 
 def test_job_budget_is_passed_to_the_loop(monkeypatch):
-    # The Job's per-job budget reaches run_agent, not the module default.
+    # The Job's per-job budget reaches run_agent, not the module default — and a job runs
+    # in the background lane: nobody is waiting on it, so a chat turn's calls go first.
     seen = {}
 
-    def fake_run_agent(prompt, history, schemas, *, max_steps, max_seconds):
+    def fake_run_agent(prompt, history, schemas, *, max_steps, max_seconds, lane):
         seen["max_steps"] = max_steps
         seen["max_seconds"] = max_seconds
+        seen["lane"] = lane
         return iter([])  # no events -> run_job just traces and returns None
 
     monkeypatch.setattr(runner.loop, "run_agent", fake_run_agent)
@@ -303,7 +305,7 @@ def test_job_budget_is_passed_to_the_loop(monkeypatch):
     monkeypatch.setattr(runner, "write_trace", lambda r: None)
 
     run_job(Job(id="j", title="J", prompt="p", max_steps=3, max_seconds=30))
-    assert seen == {"max_steps": 3, "max_seconds": 30}
+    assert seen == {"max_steps": 3, "max_seconds": 30, "lane": "background"}
 
 
 def test_kill_switch_skips_scheduled_jobs(monkeypatch):

@@ -17,17 +17,16 @@ import math
 from collections import defaultdict
 from typing import Literal, cast
 
-import httpx
 from pydantic import BaseModel
 
+from ..models import gateway
 from ..models.local import DEFAULT_LOCAL_MODEL
-from ..models.ollama import LOCAL_CONTEXT_WINDOW
 
-OLLAMA_URL = "http://localhost:11434/api/chat"
 MODEL = DEFAULT_LOCAL_MODEL  # routes 6/6, supports single-token logprobs
 # The classify call predicts a single token; it should fail fast rather than make the user
-# wait on a dead or overloaded Ollama. A breach ends the turn cleanly (respond() catches it
-# and shows the busy message) instead of stalling the whole turn behind the router.
+# wait on a dead or overloaded model server — or behind another call holding the model. A
+# breach ends the turn cleanly (respond() catches it and shows the busy message) instead of
+# stalling the whole turn behind the router.
 CLASSIFY_TIMEOUT = 30
 
 Label = Literal["action", "fact", "reason", "chat"]
@@ -73,9 +72,11 @@ class Decision(BaseModel):
     confidence: float = 0.0  # the top label's probability
 
 
-def label_scores(request: str, context: str = "") -> dict[str, float]:
+def label_scores(
+    request: str, context: str = "", *, turn_id: str | None = None
+) -> dict[str, float]:
     """One forward pass: read the first-token logprobs, return raw
-    distribution over the 4 labels."""
+    distribution over the 4 labels. `turn_id` only labels the model call."""
     prompt = f"""Classify what the user's NEXT step needs. Reply with ONE word: action, fact, reason, or chat.
 {LABEL_RULES}
 
@@ -87,22 +88,18 @@ Conversation so far:
 
 Request: {request}
 Answer:"""
-    payload = {
-        "model": MODEL,
-        "messages": [{"role": "user", "content": prompt}],
-        "think": False,
-        "stream": False,
-        "logprobs": True,
-        "top_logprobs": 8,
-        "options": {
-            "num_ctx": LOCAL_CONTEXT_WINDOW,
-            "temperature": 0,
-            "num_predict": 1,
-        },
-    }
-    r = httpx.post(OLLAMA_URL, json=payload, timeout=CLASSIFY_TIMEOUT)
-    r.raise_for_status()
-    first = r.json()["logprobs"][0]
+    result = gateway.chat(
+        [{"role": "user", "content": prompt}],
+        model=MODEL,
+        purpose="route",
+        turn_id=turn_id,
+        think=False,
+        logprobs=True,
+        top_logprobs=8,
+        options={"temperature": 0, "num_predict": 1},
+        timeout=CLASSIFY_TIMEOUT,
+    )
+    first = result.logprobs[0]
 
     probs: dict[str, float] = defaultdict(float)
     for cand in first["top_logprobs"]:
@@ -128,8 +125,8 @@ def choose_strategy() -> str:
     return "single"
 
 
-def decide(request: str, context: str = "") -> Decision:
-    scores = label_scores(request, context)
+def decide(request: str, context: str = "", *, turn_id: str | None = None) -> Decision:
+    scores = label_scores(request, context, turn_id=turn_id)
     return Decision(
         route="local",
         label=choose_label(scores),

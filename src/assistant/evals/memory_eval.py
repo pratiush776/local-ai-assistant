@@ -11,9 +11,8 @@ from tempfile import TemporaryDirectory
 
 from ..knowledge.rag import EMBED_MODEL
 from ..memory.store import RECALL_MAX_DISTANCE, rank_memories
+from ..models import gateway
 from ..models.local import sampling_for
-from ..models.ollama import LOCAL_CONTEXT_WINDOW, ask_without_stream
-from ..respond import PRIMARY_LOCAL_MODEL
 from .compaction_eval import PROBES
 from .judge import LOCAL_JUDGE
 
@@ -159,7 +158,12 @@ def _replay_mem0(
     from mem0 import Memory
     from ollama import Client
 
-    endpoint = "http://localhost:11434"
+    # mem0 talks to the model server through its own client, so these calls are the one
+    # path that does NOT go through the gateway: not gated, not recorded. It takes the
+    # address and the window from the gateway so it at least asks for the same window.
+    # (It cannot send `shift: false`, which on this server version means the model is
+    # restarted whenever its calls interleave with gateway calls.)
+    endpoint = gateway.server_url()
     memory = Memory.from_config(
         {
             "llm": {
@@ -195,7 +199,10 @@ def _replay_mem0(
     native_chat = Client(host=endpoint, timeout=120).chat
 
     def bounded_chat(**request):
-        options = {**request.get("options", {}), "num_ctx": LOCAL_CONTEXT_WINDOW}
+        options = {
+            **request.get("options", {}),
+            "num_ctx": gateway.window_for(writer),
+        }
         return native_chat(**{**request, "think": False, "options": options})
 
     memory.llm.client.chat = bounded_chat
@@ -232,7 +239,7 @@ def _grade(row: dict, answer: str, memories: tuple[str, ...]) -> dict:
     rubric = RUBRICS.get(
         row["probe_group"], "Pass if the response provides the complete correct answer."
     )
-    reply = ask_without_stream(
+    reply = gateway.chat(
         [
             {
                 "role": "system",
@@ -258,9 +265,10 @@ def _grade(row: dict, answer: str, memories: tuple[str, ...]) -> dict:
                 ),
             },
         ],
-        LOCAL_JUDGE,
+        model=LOCAL_JUDGE,
+        purpose="eval",
         options={"temperature": 0, "num_predict": 120},
-    )
+    ).content
     lines = [line.strip() for line in reply.splitlines() if line.strip()]
     verdict = lines[0] if lines and lines[0] in {"PASS", "FAIL"} else "UNSCORED"
     disclosure = lines[1] if len(lines) > 1 and lines[1] in {"EXTRA", "CLEAN"} else None
@@ -276,7 +284,7 @@ def _grade(row: dict, answer: str, memories: tuple[str, ...]) -> dict:
 def _answer(row: dict, memories: tuple[str, ...], answer_model: str) -> dict:
     # The profile's free-generation sampling: Spark's recommended values, qwen greedy.
     sampling = sampling_for(answer_model) or {"temperature": 0}
-    answer = ask_without_stream(
+    answer = gateway.chat(
         [
             {"role": "system", "content": ANSWER_SYSTEM},
             {
@@ -291,9 +299,10 @@ def _answer(row: dict, memories: tuple[str, ...], answer_model: str) -> dict:
                 ),
             },
         ],
-        answer_model,
+        model=answer_model,
+        purpose="eval",
         options={**sampling, "num_predict": 192},
-    )
+    ).content
     return _grade(row, answer, memories)
 
 
@@ -392,10 +401,10 @@ def run(argv: list[str]) -> None:
         "--resume", action="store_true", help="Reuse completed probes in --output."
     )
     parser.add_argument("--backend", choices=("sqlite", "mem0"), default="sqlite")
-    parser.add_argument("--writer-model", default=PRIMARY_LOCAL_MODEL)
+    parser.add_argument("--writer-model", default=gateway.primary_model())
     parser.add_argument(
         "--answer-model",
-        default=PRIMARY_LOCAL_MODEL,
+        default=gateway.primary_model(),
         help="Model that writes the answer from the recalled memories.",
     )
     args = parser.parse_args(argv)
@@ -416,7 +425,8 @@ def run(argv: list[str]) -> None:
         "backend": args.backend,
         "writer_model": args.writer_model,
         "judge": LOCAL_JUDGE,
-        "context_window": LOCAL_CONTEXT_WINDOW,
+        # the window the server really allocates for the answering model (the gateway's)
+        "context_window": gateway.window_for(args.answer_model),
         "answer_system": ANSWER_SYSTEM,
         "rubrics": RUBRICS,
         "policies": policies,

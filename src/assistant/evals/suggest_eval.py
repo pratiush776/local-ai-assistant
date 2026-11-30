@@ -21,7 +21,7 @@ from pathlib import Path
 from .. import clock
 from ..agent import tools
 from ..jobs.suggest import propose_reminder
-from ..respond import PRIMARY_LOCAL_MODEL as MODEL
+from ..models import gateway
 
 CASES = Path("data/assets/evals/commitments.jsonl")
 
@@ -33,12 +33,13 @@ def _emails_by_id() -> dict[str, dict]:
 def run(samples: int = 1) -> dict:
     rows = [json.loads(line) for line in CASES.read_text().splitlines() if line.strip()]
     by_id = _emails_by_id()
+    model = gateway.primary_model()  # the model that answers, as of this run
 
     tp = fp = fn = tn = 0
     mistakes: list[tuple[str, dict, str]] = []  # (kind, row, what the trigger did)
 
     print(
-        f"\nSuggestion trigger vs commitments.jsonl  (model={MODEL}, samples={samples})\n"
+        f"\nSuggestion trigger vs commitments.jsonl  (model={model}, samples={samples})\n"
     )
     for r in rows:
         email = by_id.get(r["email_id"])
@@ -46,7 +47,7 @@ def run(samples: int = 1) -> dict:
             continue
         text = tools._fmt_email(email)
         hits = [
-            propose_reminder(text, today=clock.PERSONA_ANCHOR, model=MODEL)
+            propose_reminder(text, today=clock.PERSONA_ANCHOR, model=model)
             for _ in range(samples)
         ]
         proposed = sum(p is not None for p in hits) * 2 > samples  # majority
@@ -91,6 +92,6 @@ def run(samples: int = 1) -> dict:
         "fp": fp,
         "fn": fn,
         "tn": tn,
-        "model": MODEL,
+        "model": model,
         "samples": samples,
     }

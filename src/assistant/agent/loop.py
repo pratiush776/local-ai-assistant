@@ -7,6 +7,7 @@ asks for, feed results back, repeat — until it answers or a stop condition tri
 import json
 import textwrap
 import time
+import uuid
 from collections.abc import Iterator
 
 import httpx
@@ -14,12 +15,13 @@ import httpx
 from assistant import clock
 from assistant.agent import security, tools
 from assistant.mcp import client as mcp_client
-from assistant.models.local import gen_options
-from assistant.models.ollama import OLLAMA_URL
+from assistant.models import gateway
+from assistant.models.local import sampling_for
 from assistant.respond import (
+    CONTEXT_OVERFLOW_MESSAGE,
+    CONTEXT_OVERFLOW_TAIL,
     MODEL_BUSY_MESSAGE,
     MODEL_BUSY_TAIL,
-    PRIMARY_LOCAL_MODEL,
     Event,
 )
 
@@ -29,12 +31,13 @@ MAX_STEPS = 8  # hard ceiling on model calls (cost/time)
 # web-research turn can need a few model calls and fetches, and it STREAMS so the user sees
 # progress meanwhile — so this is generous. Checked between steps (a soft budget).
 MAX_SECONDS = 300
-# Per model call: how long to wait for the model to (keep) producing output. Because we
-# stream, httpx applies this PER READ — the wait for the NEXT token — so it only trips on a
-# full stall (stuck in Ollama's queue before the first token, or a cold model load paging
-# weights in), never on a slow-but-steady answer. Headroom for a busy/cold box; a breach now
-# ends cleanly (see _loop's httpx.HTTPError handler) instead of crashing the turn. Kept below
-# MAX_SECONDS so one call can't blow the whole-turn budget on its own.
+# Per model call: how long to wait for the model to (keep) producing output. Because the
+# call streams, this applies PER SILENCE — the wait for the NEXT token — so it only trips on
+# a full stall (a cold model load paging weights in, a very long prompt read), never on a
+# slow-but-steady answer. It also bounds the wait for the gateway's lane gate when another
+# call holds the model. Headroom for a busy/cold box; a breach now ends cleanly (see _loop's
+# httpx.HTTPError handler) instead of crashing the turn. Kept below MAX_SECONDS so one call
+# can't blow the whole-turn budget on its own.
 MODEL_CALL_TIMEOUT = 180
 
 
@@ -60,54 +63,61 @@ def agent_system(today: str | None = None) -> str:
 
 
 def _chat(
-    messages: list[dict], tool_schemas: list[dict], think: bool | str = False
+    messages: list[dict],
+    tool_schemas: list[dict],
+    think: bool | str = False,
+    *,
+    lane: gateway.Lane = "foreground",
+    turn_id: str | None = None,
 ) -> Iterator[Event]:
-    """One STREAMED model call, as a generator. Yields a `delta` Event per answer token —
-    so the answer appears live, the same streaming the plain chat path gives — and RETURNS
-    the assembled assistant `message` (content + any tool_calls, with usage on the side). A
-    turn that answers streams its whole reply; a turn that calls a tool streams whatever
-    short preamble the model emits (usually nothing) before the call. `think` is the run's
-    deliberation level, decided once by the caller (run_agent) and applied to every step.
+    """One STREAMED model call through the gateway, as a generator. Yields a `delta` Event
+    per answer piece — so the answer appears live — then ONE `model_call` Event carrying
+    the gateway's record of the call (also when the call fails, just before the error goes
+    on to the loop), and RETURNS the assembled assistant `message` (content + any
+    tool_calls, with usage on the side). A turn that answers streams its whole reply; a turn
+    that calls a tool streams whatever short preamble the model emits (usually nothing)
+    before the call. `think` is the run's deliberation level, decided once by the caller
+    (run_agent) and applied to every step; `lane` and `turn_id` label the call.
 
     The contract is uniform: callers do `msg = yield from _chat(...)`. Test doubles are the
     same shape — a generator that streams no deltas and returns the scripted message.
     """
-    payload = {
-        "model": PRIMARY_LOCAL_MODEL,
-        "messages": messages,
-        "tools": tool_schemas,
-        "think": think,
-        "stream": True,
-        "options": gen_options(PRIMARY_LOCAL_MODEL),
+    # Which model answers is read NOW, at every call: Settings can change it between two
+    # turns, and a copy taken at import is how that selector once changed nothing.
+    model = gateway.primary_model()
+    stream = gateway.stream_chat(
+        messages,
+        model=model,
+        purpose="agent_step",
+        lane=lane,
+        turn_id=turn_id,
+        tools=tool_schemas,
+        think=think,
+        options=sampling_for(model),
+        timeout=MODEL_CALL_TIMEOUT,
+    )
+    try:
+        for chunk in stream:
+            if chunk.content:
+                yield Event("delta", text=chunk.content)  # the answer, as it arrives
+    except Exception:
+        # A failed call is still one model call: its record joins the turn first.
+        yield Event("model_call", data=stream.record)
+        raise
+    finally:
+        stream.close()  # if this generator is dropped mid-answer, the model stops too
+    result = stream.result
+    yield Event("model_call", data=result.record)
+    # The assistant turn in the server's own shape (tool_calls only when present). What the
+    # call cost and how it stopped ride on `usage`; the loop pops it before the message
+    # re-enters the conversation, so it never reaches the model server.
+    msg = dict(result.message)
+    msg["usage"] = {
+        "input_tokens": result.record["prompt_tokens"] or 0,
+        "output_tokens": result.record["output_tokens"] or 0,
+        "stop_reason": result.stop_reason,
+        "cut_off": result.cut_off,
     }
-    content: list[str] = []
-    tool_calls: list | None = None
-    in_tok = out_tok = 0
-    with httpx.stream(
-        "POST", OLLAMA_URL, json=payload, timeout=MODEL_CALL_TIMEOUT
-    ) as resp:
-        resp.raise_for_status()
-        for line in resp.iter_lines():
-            if not line:
-                continue
-            chunk = json.loads(line)
-            m = chunk.get("message") or {}
-            piece = m.get("content") or ""
-            if piece:
-                content.append(piece)
-                yield Event("delta", text=piece)  # stream the answer as it arrives
-            if m.get("tool_calls"):
-                tool_calls = (tool_calls or []) + m["tool_calls"]
-            if chunk.get("done"):
-                in_tok = chunk.get("prompt_eval_count") or 0
-                out_tok = chunk.get("eval_count") or 0
-    # Rebuild the assistant turn for the conversation — Ollama's own shape: tool_calls only
-    # when present (never a null). Token usage rides on `usage`; the loop pops it before the
-    # message re-enters the conversation, so it never reaches Ollama.
-    msg: dict = {"role": "assistant", "content": "".join(content)}
-    if tool_calls:
-        msg["tool_calls"] = tool_calls
-    msg["usage"] = {"input_tokens": in_tok, "output_tokens": out_tok}
     return msg
 
 
@@ -177,6 +187,8 @@ def run_agent(
     think: bool | str = False,
     max_steps: int = MAX_STEPS,
     max_seconds: int = MAX_SECONDS,
+    lane: gateway.Lane = "foreground",
+    turn_id: str | None = None,
 ) -> Iterator[Event]:
     # Don't mutate the caller's history; build our own working copy.
     # Lead with the system prompt so the model knows it HAS tools (fixes refusals).
@@ -186,6 +198,9 @@ def run_agent(
     # `seed_evidence` pre-fills the run's citations so sources from the seed are cited even
     # if the model never re-searches. Folded into the one user turn (not a second message)
     # so the chat template stays simple — the proven shape of the inline fact path.
+    # `lane` says whether someone is waiting on this run (a headless job passes
+    # "background"); `turn_id` labels every model call of the run — the turn handler passes
+    # the turn's own id, a caller without one gets a fresh id.
     content = f"{seed_text}\n\nQuestion: {user_msg}" if seed_text else user_msg
     messages = [
         {"role": "system", "content": system or agent_system()},
@@ -199,6 +214,8 @@ def run_agent(
         seed_evidence=seed_evidence,
         max_steps=max_steps,
         max_seconds=max_seconds,
+        lane=lane,
+        turn_id=turn_id or uuid.uuid4().hex[:12],
     )
 
 
@@ -212,12 +229,15 @@ def _loop(
     think: bool | str = False,
     max_steps: int = MAX_STEPS,
     max_seconds: int = MAX_SECONDS,
+    lane: gateway.Lane = "foreground",
+    turn_id: str | None = None,
 ) -> Iterator[Event]:
     """The shared loop. Both run_agent and resume_agent drive this. `tainted` is
     seeded by the caller so a run RESUMED after approval stays tainted (it is carried
     in the approval state); a fresh run starts untainted. `max_steps`/`max_seconds`
     are the run's budget — they default to the module ceilings but a caller (e.g. a
-    background Job) may pass tighter ones.
+    background Job) may pass tighter ones. `lane` and `turn_id` label the run's model
+    calls (see run_agent).
 
     `resume` carries the run state that must survive an approval pause: the repeat-guard
     signatures, the model-call steps already spent, and the cost/token tally so far
@@ -231,6 +251,7 @@ def _loop(
     think = carry.get(
         "think", think
     )  # a resumed run keeps the effort it was decided with
+    turn_id = carry.get("turn_id", turn_id)  # ...and stays the same turn
     seen: set[tuple[str, str]] = {tuple(sig) for sig in carry.get("seen", [])}
     allowed = {s["function"]["name"] for s in tool_schemas}  # this run's tool scope
     # Retrieval evidence this run (-> one citations event). Seeded with what the router
@@ -260,28 +281,60 @@ def _loop(
             "steps": steps_before + local_steps,  # cumulative across an approval pause
         }
 
+    # How the most recent model call stopped: the server's stop reason ("stop", "length",
+    # ...) and whether the reply was cut off. Every `done` carries them. Nothing in this
+    # loop ACTS on them yet — a cut-off answer is still accepted as the answer here.
+    stop_reason: str | None = None
+    cut_off = False
+
+    def _done(local_steps: int, **more) -> dict:
+        """What every terminal `done` carries: the cost so far, and how the last model
+        call stopped."""
+        return {
+            **_timing(local_steps),
+            "stop_reason": stop_reason,
+            "cut_off": cut_off,
+            **more,
+        }
+
     for step in range(max_steps - steps_before):  # continue the ORIGINAL budget
         t_chat = time.perf_counter()
         # `_chat` streams: it yields delta Events (forwarded to the caller so the answer
         # appears live) and returns the assembled message. One uniform contract.
         try:
-            msg = yield from _chat(messages, tool_schemas, think)
+            msg = yield from _chat(
+                messages, tool_schemas, think, lane=lane, turn_id=turn_id
+            )
+        except gateway.ContextOverflow:
+            # What the model would have to read no longer fits its window. The model server
+            # used to drop the oldest turns without a word and answer from the rest; the
+            # gateway refuses instead, and the turn ends by saying so. Making it fit
+            # (clearing old results, summarising) is the context builder's job, not ours.
+            model_ms += round((time.perf_counter() - t_chat) * 1000)
+            stop_reason, cut_off = "error", False
+            yield from _emit_citations(collected)
+            yield Event("delta", text=CONTEXT_OVERFLOW_TAIL)
+            yield Event(
+                "done",
+                text=CONTEXT_OVERFLOW_MESSAGE,
+                data=_done(
+                    step + 1, stopped="context_overflow", error="ContextOverflow"
+                ),
+            )
+            return
         except httpx.HTTPError as exc:
             # The model call timed out or the network dropped (possibly mid-stream). Like the
             # wall-clock / repeat / step-limit stops below, end the run with a graceful `done`
             # instead of letting the exception propagate and crash the turn. The note also
             # rides out as a delta so it shows live and marks any partial answer as cut off.
             model_ms += round((time.perf_counter() - t_chat) * 1000)
+            stop_reason, cut_off = "error", False
             yield from _emit_citations(collected)
             yield Event("delta", text=MODEL_BUSY_TAIL)
             yield Event(
                 "done",
                 text=MODEL_BUSY_MESSAGE,
-                data={
-                    **_timing(step + 1),
-                    "stopped": "model_error",
-                    "error": type(exc).__name__,
-                },
+                data=_done(step + 1, stopped="model_error", error=type(exc).__name__),
             )
             return
         model_ms += round((time.perf_counter() - t_chat) * 1000)
@@ -289,12 +342,14 @@ def _loop(
         if usage:
             in_tok += usage["input_tokens"]
             out_tok += usage["output_tokens"]
+            stop_reason = usage.get("stop_reason")
+            cut_off = bool(usage.get("cut_off"))
         messages.append(msg)  # keep the assistant turn WHOLE (incl. tool_calls)
 
         calls = msg.get("tool_calls")
         if not calls:  # no tools asked for -> this is the answer
             yield from _emit_citations(collected)
-            yield Event("done", text=msg.get("content", ""), data=_timing(step + 1))
+            yield Event("done", text=msg.get("content", ""), data=_done(step + 1))
             return
 
         for call in calls:
@@ -309,7 +364,7 @@ def _loop(
                     "done",
                     text="I kept repeating the same step without progress, "
                     "so I stopped. I couldn't complete that.",
-                    data={**_timing(step + 1), "stopped": "repeat"},
+                    data=_done(step + 1, stopped="repeat"),
                 )
                 return
             seen.add(signature)
@@ -371,6 +426,7 @@ def _loop(
                             "out_tok": out_tok,
                             "steps": steps_before + step + 1,
                             "think": think,  # keep the run's effort across the pause
+                            "turn_id": turn_id,  # the resumed half is the same turn
                         },
                     },
                 )
@@ -392,7 +448,7 @@ def _loop(
             yield Event(
                 "done",
                 text="This took too long, so I stopped.",
-                data={**_timing(step + 1), "stopped": "time"},
+                data=_done(step + 1, stopped="time"),
             )
             return
 
@@ -402,7 +458,7 @@ def _loop(
     yield Event(
         "done",
         text="I reached my step limit before finishing.",
-        data={**_timing(max_steps - steps_before), "stopped": "max_steps"},
+        data=_done(max_steps - steps_before, stopped="max_steps"),
     )
 
 
@@ -462,6 +518,7 @@ def resume_agent(
     *,
     tainted: bool = False,
     resume: dict | None = None,
+    lane: gateway.Lane = "foreground",
 ) -> Iterator[Event]:
     """Continue a run that paused for approval. `state` is the saved messages list;
     `name`/`args` are the write that was waiting (read off the approval_request event).
@@ -469,10 +526,11 @@ def resume_agent(
     content before pausing stays tainted after it resumes (a reset would forget it).
 
     `resume` is the run-state bundle from that same approval event (repeat-guard,
-    cumulative steps, cost tally). Threaded into the continued loop so the resumed run
-    honours the ORIGINAL step budget, won't repeat a call it already made, and reports
-    cumulative — not post-approval-only — cost. None (e.g. a background Inbox approval,
-    whose durable row doesn't persist the bundle) just continues with a fresh tally."""
+    cumulative steps, cost tally, the turn id). Threaded into the continued loop so the
+    resumed run honours the ORIGINAL step budget, won't repeat a call it already made, and
+    reports cumulative — not post-approval-only — cost. None (e.g. a background Inbox
+    approval, whose durable row doesn't persist the bundle) just continues with a fresh
+    tally. A resume is foreground by default: someone just clicked Approve and is waiting."""
     carry = dict(resume or {})
     # Approve and deny differ only in the result string; both flow through the same
     # record-then-continue path. The approved write is real work this turn did, so time
@@ -482,4 +540,11 @@ def resume_agent(
     write_ms = round((time.perf_counter() - t_write) * 1000)
     carry["tools_ms"] = carry.get("tools_ms", 0) + write_ms
     yield from _record_call(state, name, args, result, ms=write_ms)
-    yield from _loop(state, tool_schemas, tainted=tainted, resume=carry)
+    yield from _loop(
+        state,
+        tool_schemas,
+        tainted=tainted,
+        resume=carry,
+        lane=lane,
+        turn_id=uuid.uuid4().hex[:12],  # only used when the bundle carries none
+    )

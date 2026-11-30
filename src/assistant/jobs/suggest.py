@@ -23,7 +23,7 @@ from pathlib import Path
 from pydantic import BaseModel, ValidationError
 
 from ..agent import tools
-from ..models.ollama import chat_message
+from ..models import gateway
 from ..storage import APP_DB_PATH
 from .pending import list_pending, queue_pending
 
@@ -124,16 +124,21 @@ def propose_reminder(email_text: str, *, today: str, model: str) -> Proposal | N
     Precision floor (the code guard a prompt can't replace): keep the proposal only if
     the model flagged a commitment, named something, gave a date that really parses,
     and backed it with a phrase that literally appears in the email.
+
+    The model call is a background one: this is the unattended scan, nobody is waiting.
+    An email too long for the model's window raises the gateway's `ContextOverflow`.
     """
-    message = chat_message(
+    message = gateway.chat(
         [
             {"role": "system", "content": SUGGEST_SYSTEM.format(today=today)},
             {"role": "user", "content": f"<email>\n{email_text}\n</email>"},
         ],
-        model,
+        model=model,
+        purpose="suggest",
+        lane="background",
         tools=[REPORT_TOOL],
         options={"temperature": 0, "num_predict": 300},
-    )
+    ).message
 
     p = _reported(message)
     if p is None or not p.has_commitment:
@@ -200,7 +205,14 @@ def scan_inbox(
         if queued >= cap:
             break
         email_text = tools._fmt_email(email)
-        proposal = propose_reminder(email_text, today=today, model=model)
+        try:
+            proposal = propose_reminder(email_text, today=today, model=model)
+        except gateway.ContextOverflow as exc:
+            # One email too long for the model to read. The server used to cut it down
+            # silently; now it is refused. Skip that email, loudly, rather than let it
+            # abort this scan — and every later one, for as long as it stays unread.
+            log.warning("suggestion scan skipped email [%s]: %s", email["id"], exc)
+            continue
         if proposal is None:
             continue
         key = (proposal.when, proposal.what.strip().lower())

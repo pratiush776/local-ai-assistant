@@ -1,0 +1,109 @@
+"""Where the app's entry points and its Settings panel meet the model gateway.
+
+Two things the diagnosis found broken and the gateway fixes at this seam: the GUI never
+warmed the model (and let it unload after five idle minutes), and the Settings "primary
+model" selector did not change the model that answers.
+"""
+
+import importlib
+
+import assistant
+from assistant import agent
+from assistant.gui import app as gui
+from assistant.knowledge import rag
+from assistant.models import gateway
+
+decide = importlib.import_module("assistant.router.decide")
+respond = importlib.import_module("assistant.respond")
+
+SPARK = "maternion/spark-x2.6:4b"
+
+
+def _apply(**changed) -> str:
+    """Press Apply in Settings with every field as it stands, except `changed`."""
+    fields = {
+        "primary": gateway.primary_model(),
+        "router": decide.MODEL,
+        "escalate": respond.ESCALATE_MODEL,
+        "embed": rag.EMBED_MODEL,
+        "reranker": rag.RERANKER_NAME,
+        "top_k": rag.TOP_K,
+        "rrf_k": rag.RRF_K,
+        "thr": rag.RERANK_THRESHOLD,
+        "sysp": respond.SYSTEM_PROMPT,
+        "groundp": rag.RAG_SYSTEM_PROMPT,
+        "effort": "Auto",
+    }
+    return gui.apply_settings(**{**fields, **changed})
+
+
+def test_the_settings_selector_changes_the_model_that_answers(model_server):
+    list(agent.run_agent("hi", [], []))
+
+    status = _apply(primary="  qwen3.5:9b-q4_K_M ")
+    list(agent.run_agent("hi again", [], []))
+
+    asked = [seen.json["model"] for seen in model_server.chats]
+    assert asked == [SPARK, "qwen3.5:9b-q4_K_M"]  # the very next request, no restart
+    assert gateway.primary_model() == "qwen3.5:9b-q4_K_M"
+    assert "Applied" in status
+
+
+def test_the_whole_turn_follows_the_selector(model_server, monkeypatch):
+    # The summariser, the effort seam and the reported model all read the same setting.
+    monkeypatch.setattr(
+        respond,
+        "decide",
+        lambda *_a, **_k: decide.Decision(route="local", label="chat"),
+    )
+    _apply(primary="another-model:2b")
+
+    events = list(respond.respond("hello", []))
+
+    assert model_server.chats[-1].json["model"] == "another-model:2b"
+    assert events[-1].data["model"] == "another-model:2b"
+
+
+def test_the_settings_model_list_comes_through_the_gateway(model_server):
+    assert gui._ollama_models() == model_server.models
+    sent = model_server.requests[-1]
+    assert (sent.method, sent.path, sent.purpose) == ("GET", "/api/tags", "list_models")
+
+
+def test_the_settings_model_list_is_empty_when_the_model_server_is_down():
+    # The conftest transport refuses every connection, like a stopped model server.
+    assert gui._ollama_models() == []
+
+
+def test_the_gui_keeps_the_model_loaded_from_start_up(monkeypatch):
+    order = []
+    monkeypatch.setattr(gui.gateway, "keep_loaded", lambda: order.append("keep_loaded"))
+    monkeypatch.setattr(gui, "schedule_job", lambda *a, **k: None)
+    monkeypatch.setattr(gui._scheduler, "add_job", lambda *a, **k: None)
+    monkeypatch.setattr(gui._scheduler, "start", lambda: order.append("scheduler"))
+    monkeypatch.setattr(gui, "start_worker", lambda: None)
+    monkeypatch.setattr(gui.atexit, "register", lambda fn: None)
+    monkeypatch.setattr(gui.demo, "launch", lambda **k: order.append("launch"))
+
+    gui.main()
+
+    # selected and warming before any background job or the UI can make a model call
+    assert order == ["keep_loaded", "scheduler", "launch"]
+
+
+def test_the_cli_keeps_the_model_loaded_from_start_up(monkeypatch, capsys):
+    order = []
+    monkeypatch.setattr(
+        assistant.gateway, "keep_loaded", lambda: order.append("keep_loaded")
+    )
+
+    def typed(_prompt=""):
+        order.append("prompt")
+        return "/quit"
+
+    monkeypatch.setattr("builtins.input", typed)
+
+    assistant.chat()
+
+    assert order == ["keep_loaded", "prompt"]  # the prompt is not held up by the load
+    assert "background" in capsys.readouterr().out

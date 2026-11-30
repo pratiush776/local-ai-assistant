@@ -204,7 +204,8 @@ class SQLiteBackend:
             f"{lab}\n{txt}" if lab else txt for lab, txt in zip(labels, passages)
         ]
         report("embedding", 0, len(rows))  # total chunks now known
-        vecs = rag.embed(search_texts, "search_document")
+        # ingestion is batch work nobody waits on: labelled background for the gateway
+        vecs = rag.embed(search_texts, "search_document", lane="background")
 
         # Between embed and store: let the worker title + detect conflicts and decide
         # whether to commit. False HOLDS — nothing is stored (the K0.2 conflict seam).

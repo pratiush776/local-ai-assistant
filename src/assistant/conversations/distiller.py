@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 from ..agent import security
 from ..ingest import ingest_text
 from ..memory import store as memory
+from ..models import gateway
 from ..models.local import DEFAULT_LOCAL_MODEL, structured_output
 from ..storage import APP_DB_PATH
 from .store import Message, Thread
@@ -41,10 +42,11 @@ class DistillationError(RuntimeError):
     drop a conversation nothing was ever learned from."""
 
 
-# The background write pass runs on the primary local model (Spark-X2.6-4B): ~2x faster than
+# The background write pass runs on the default local model (Spark-X2.6-4B): ~2x faster than
 # qwen3.5:9b, half the memory (3.5 vs 6.6 GB), near-identical recall (23/32 vs 25/32 on the
-# prepared probes), and small enough to run concurrently with the foreground agent — primary
-# + distiller as two Spark instances is the concurrency win. Spark can't reason on a long
+# prepared probes). It shares the ONE loaded copy of the model with the foreground agent —
+# the model server runs a single instance with a single slot — so its calls go through the
+# gateway's background lane and wait behind a chat turn's. Spark can't reason on a long
 # single-shot transcript (its thinking never converges), so distill_thread drives it with
 # constrained JSON + thinking off; qwen stays supported on the tool-call path.
 DISTILL_MODEL = DEFAULT_LOCAL_MODEL
@@ -155,12 +157,14 @@ def distill_thread(
 
     # Calibration (Step 5) caught a silent write-side drop on the longest sessions (~7k
     # tokens): at an 8k context with a 1.2k output cap the model spent its whole budget
-    # thinking and the report never emitted. Give the background pass room — a 16k window to
-    # hold the transcript and a 4k output budget. The structured output is occasionally flaky
-    # (a missing/stray call for qwen; a rare malformed roll for Spark), and a silent failure
-    # loses the whole thread's knowledge — so retry a few times. How each model reliably
-    # returns the report (qwen: a tool call with thinking on; Spark: constrained JSON with
-    # thinking off) is the profile's job, not the distiller's — see models/local.py.
+    # thinking and the report never emitted. The pass needs room — the transcript plus a 4k
+    # output budget — which the gateway's one window (16k, the same for every caller) gives
+    # it without the model being restarted for this call. The structured output is
+    # occasionally flaky (a missing/stray call for qwen; a rare malformed roll for Spark),
+    # and a silent failure loses the whole thread's knowledge — so retry a few times. How
+    # each model reliably returns the report (qwen: a tool call with thinking on; Spark:
+    # constrained JSON with thinking off) is the profile's job, not the distiller's — see
+    # models/local.py.
     try:
         dist = structured_output(
             model,
@@ -175,14 +179,17 @@ def distill_thread(
             Distillation.model_validate,
             tool_name="report_distillation",
             description="Report the durable takeaways and an optional reference write-up.",
+            purpose="distill",
+            lane="background",  # nobody is waiting on a harvest
             num_predict=4000,
-            num_ctx=16384,
             attempts=DISTILL_ATTEMPTS,
             timeout=600,
         )
-    except (ValueError, ValidationError) as exc:
-        # Extraction FAILED after every retry — the model never produced a valid report. This
-        # is NOT "nothing to remember": the conversation's knowledge is still unharvested.
+    except (ValueError, ValidationError, gateway.ContextOverflow) as exc:
+        # Extraction FAILED — the model never produced a valid report after every retry, or
+        # the transcript does not fit the window at all (the server used to drop its oldest
+        # turns silently and distil the rest; now that is an error). Either way this is NOT
+        # "nothing to remember": the conversation's knowledge is still unharvested.
         # Raise so the harvest sweep releases the thread for a later retry and never marks it
         # extracted. (Swallowing this and returning an empty success-shaped result let the
         # long-TTL delete sweep later drop a conversation nothing was learned from.)
@@ -223,6 +230,7 @@ def distill_thread(
                 observed_at=observed,
                 source_trace_id=trace,
                 model=model,
+                lane="background",
                 path=path,
             )
         )

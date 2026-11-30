@@ -79,7 +79,7 @@ def test_format_approval_shows_target_without_dropping_args():
 def test_agent_pauses_for_delete_with_a_resolved_preview(isolated_db, monkeypatch):
     tools.run_tool("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
 
-    def scripted_chat(messages, _schemas, think=False):
+    def scripted_chat(messages, _schemas, think=False, **_):
         yield from ()  # scripted reply streams no deltas
         return {
             "role": "assistant",

@@ -43,6 +43,30 @@ def test_record_turn_defaults_kept_when_absent():
     assert rec["kept"] == ["c9"]
 
 
+def test_record_turn_folds_model_calls_and_adopts_the_turn_id():
+    # The agent loop emits one model_call event per model call (the gateway's record of
+    # it). They become the turn record's `model_calls`, in order, and the turn takes the id
+    # those calls were labelled with — so trace, per-call log and wire tap all join.
+    first = {"id": "c1", "turn_id": "turn-1", "purpose": "agent_step", "cut_off": False}
+    second = {"id": "c2", "turn_id": "turn-1", "purpose": "agent_step", "cut_off": True}
+    events = [
+        Event("model_call", data=first),
+        Event("tool_call", text="list_events", data={"args": {}}),
+        Event("model_call", data=second),
+        Event("done", text="a", data={"model": "m"}),
+    ]
+    rec = recorder.record_turn("q", events)
+    assert rec["model_calls"] == [first, second]
+    assert rec["turn_id"] == "turn-1"
+    assert len(rec["steps"]) == 1  # the tool steps are untouched by the new event
+
+
+def test_a_turn_with_no_model_call_still_gets_an_id_and_an_empty_list():
+    # A direct op or an escalated turn makes no local model call.
+    rec = recorder.record_turn("q", [Event("done", text="a", data={})])
+    assert rec["model_calls"] == [] and len(rec["turn_id"]) == 12
+
+
 def test_capture_never_propagates(monkeypatch):
     # A trace-sink failure is swallowed (logged), so the caller can still persist chat history.
     def boom(_rec):

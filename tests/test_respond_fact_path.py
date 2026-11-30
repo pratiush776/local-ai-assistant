@@ -34,7 +34,7 @@ def _fact_turn(monkeypatch, tmp_path):
         lambda *a, **k: Consultation(evidence=[passage], lean=False),
     )
 
-    def fake_chat(messages, schemas, think=False):
+    def fake_chat(messages, schemas, think=False, **_):
         yield from ()  # scripted reply streams no deltas
         return {"role": "assistant", "content": "Your ER copay is $150 [c1]."}
 

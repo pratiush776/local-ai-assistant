@@ -23,7 +23,7 @@ def _schemas(*names):
 
 # ---- the agent loop (the site that crashed live) ----
 def test_agent_loop_model_timeout_ends_gracefully(monkeypatch):
-    def timeout_chat(messages, schemas, think=False):
+    def timeout_chat(messages, schemas, think=False, **_):
         yield from ()  # the common case: no token arrives before the read times out
         raise httpx.ReadTimeout("timed out")
 
@@ -45,7 +45,7 @@ def test_agent_loop_marks_a_partial_answer_cut_off(monkeypatch):
     # The model streamed some tokens, then stalled until the read timed out. The partial
     # text stays, and the apology is appended as a delta so it's visibly cut off — not
     # silently truncated.
-    def partial_then_timeout(messages, schemas, think=False):
+    def partial_then_timeout(messages, schemas, think=False, **_):
         yield Event("delta", text="The answer is ")
         raise httpx.ReadTimeout("stalled mid-stream")
 
@@ -63,7 +63,7 @@ def test_agent_loop_marks_a_partial_answer_cut_off(monkeypatch):
 def test_agent_loop_does_not_swallow_a_logic_bug(monkeypatch):
     # Only network/timeout errors become a graceful turn; a real bug must still surface
     # loudly rather than hide behind a soothing "try again".
-    def buggy_chat(messages, schemas, think=False):
+    def buggy_chat(messages, schemas, think=False, **_):
         yield from ()
         raise KeyError("a bug, not a timeout")
 

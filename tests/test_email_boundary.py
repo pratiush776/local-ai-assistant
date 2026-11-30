@@ -76,7 +76,7 @@ FINAL = {"role": "assistant", "content": "All done.", "tool_calls": None}
 def _scripted(script, monkeypatch):
     responses = list(script)
 
-    def fake_chat(messages, schemas, think=False):
+    def fake_chat(messages, schemas, think=False, **_):
         msg = responses.pop(0)
         yield from ()  # scripted reply streams no deltas
         return msg

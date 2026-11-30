@@ -23,7 +23,7 @@ def _call(name: str, arguments: dict) -> dict:
 def _scripted_chat(script):
     responses = list(script)
 
-    def fake_chat(messages, tool_schemas, think=False):
+    def fake_chat(messages, tool_schemas, think=False, **_):
         msg = responses.pop(0)
         yield from ()  # streaming _chat contract: a scripted reply streams no deltas
         return msg

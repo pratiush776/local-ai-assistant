@@ -34,6 +34,7 @@ from ..jobs.scheduler import build_scheduler, schedule_job
 from ..jobs.suggest import scan_inbox
 from ..knowledge import rag
 from ..mcp import client as mcp_client
+from ..models import gateway
 from ..respond import respond, respond_resume
 from ..trace import capture
 from . import chats_panel, inbox_panel, memory_panel, review_panel
@@ -97,7 +98,7 @@ def _run_scan():
         logging.getLogger(__name__).info("scan skipped — background jobs paused")
         return
     try:
-        n = scan_inbox(model=_RESP.PRIMARY_LOCAL_MODEL, today=clock.today())
+        n = scan_inbox(model=gateway.primary_model(), today=clock.today())
         logging.getLogger(__name__).info("suggestion scan queued %d proposal(s)", n)
     except Exception:
         logging.getLogger(__name__).exception("suggestion scan failed")
@@ -234,9 +235,9 @@ def _choices() -> list[tuple[str, str]]:
 
 
 def _ollama_models() -> list[str]:
+    """The models the model server has, for the Settings dropdowns ([] if it is down)."""
     try:
-        r = httpx.get("http://localhost:11434/api/tags", timeout=5)
-        return [m["name"] for m in r.json().get("models", [])]
+        return gateway.list_models(purpose="list_models")
     except (httpx.HTTPError, ValueError, KeyError):
         return []
 
@@ -699,7 +700,10 @@ def apply_settings(
     groundp,
     effort,
 ):
-    _RESP.PRIMARY_LOCAL_MODEL = primary.strip()
+    # The gateway holds which local model answers, and the agent loop reads it at every
+    # call — so this takes effect on the next message. (It used to set a module constant
+    # the loop had already copied at import: the selector changed nothing.)
+    gateway.set_primary_model(primary)
     _RESP.ESCALATE_MODEL = escalate.strip()
     _RESP.SYSTEM_PROMPT = sysp
     # Thinking-effort override: Auto hands it back to the difficulty classifier.
@@ -890,7 +894,7 @@ with gr.Blocks(title="assistant", fill_height=True) as demo:
                     with gr.Accordion("Models", open=True):
                         s_primary = gr.Dropdown(
                             ollama,
-                            value=_RESP.PRIMARY_LOCAL_MODEL,
+                            value=gateway.primary_model(),
                             allow_custom_value=True,
                             label="Primary local model",
                         )
@@ -1123,6 +1127,11 @@ def main() -> None:
     # day by exporting ASSISTANT_TODAY=YYYY-MM-DD before launch (e.g. to reproduce a dated
     # scenario); a stale data/assistant.db keeps its already-seeded dates, so delete it to
     # re-seed onto the current window.
+    # Keep the local model in memory for as long as the app is up, start loading it now on
+    # a background thread (the UI comes up meanwhile), and unload it on a clean exit. Before
+    # this the GUI never warmed the model, and the server dropped it after five idle
+    # minutes — so the first message after start-up or after a pause paid the whole load.
+    gateway.keep_loaded()
     # Register the real recurring jobs, then start the scheduler. (Jobs live in the
     # in-memory store, so they are re-registered on each launch — see 9.1 parking note.)
     schedule_job(_scheduler, morning_brief_job(), "cron", hour=7, minute=0)

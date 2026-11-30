@@ -29,7 +29,7 @@ from typing import Literal
 
 import httpx
 
-from .models.ollama import LOCAL_CONTEXT_WINDOW, OLLAMA_URL
+from .models import gateway
 
 Effort = Literal["off", "low", "high"]
 
@@ -95,31 +95,26 @@ Request: {req}
 Answer:"""
 
 
-def _difficulty(request: str) -> Effort:
+def _difficulty(request: str, turn_id: str | None = None) -> Effort:
     """One single-token forward pass over none/some/lots -> off/low/high, with a floor
     so an unsure 'off' becomes 'low'. Any hiccup falls back to 'low' (a bit of thinking
-    never breaks a turn). The classifier model is the primary local model (lazy import
-    breaks the models.local <-> deliberation cycle)."""
-    from .models.local import DEFAULT_LOCAL_MODEL
-
-    payload = {
-        "model": DEFAULT_LOCAL_MODEL,
-        "messages": [{"role": "user", "content": _PROMPT.format(req=request)}],
-        "think": False,
-        "stream": False,
-        "logprobs": True,
-        "top_logprobs": 8,
-        "options": {
-            "num_ctx": LOCAL_CONTEXT_WINDOW,
-            "temperature": 0,
-            "num_predict": 1,
-        },
-    }
+    never breaks a turn) — the model not answering, no token coming back, or a request too
+    long for the window (the turn's own model call will report that properly). The
+    classifier runs on the default local model. `turn_id` only labels the call."""
     try:
-        r = httpx.post(OLLAMA_URL, json=payload, timeout=30)
-        r.raise_for_status()
-        first = r.json()["logprobs"][0]
-    except (httpx.HTTPError, KeyError, IndexError, TypeError):
+        result = gateway.chat(
+            [{"role": "user", "content": _PROMPT.format(req=request)}],
+            model=gateway.DEFAULT_MODEL,
+            purpose="think_level",
+            turn_id=turn_id,
+            think=False,
+            logprobs=True,
+            top_logprobs=8,
+            options={"temperature": 0, "num_predict": 1},
+            timeout=30,
+        )
+        first = result.logprobs[0]
+    except (httpx.HTTPError, gateway.ContextOverflow, IndexError):
         return "low"
     probs: dict[str, float] = defaultdict(float)
     for cand in first["top_logprobs"]:
@@ -135,15 +130,18 @@ def _difficulty(request: str) -> Effort:
     return effort
 
 
-def effort_for(task: str = "chat", request: str = "") -> Effort:
+def effort_for(
+    task: str = "chat", request: str = "", *, turn_id: str | None = None
+) -> Effort:
     """How hard the model should deliberate on this turn. Precedence: an explicit cue in
     the user's message, then a standing human toggle, then the automatic classifier
-    (thinkable tasks only). The single policy point; callers pass the task and request."""
+    (thinkable tasks only). The single policy point; callers pass the task and request
+    (and, when they have one, the turn's id to label the classifier's model call)."""
     cue = _cue(request)
     if cue is not None:
         return cue
     if FORCED is not None:
         return FORCED
     if task in _THINKABLE and (request or "").strip():
-        return _difficulty(request)
+        return _difficulty(request, turn_id=turn_id)
     return "off"
