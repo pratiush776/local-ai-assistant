@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from replay_fakes import FakeModelServer, ScriptedModel
 
-from assistant.evals.replay import hermetic, suite, threads
+from assistant.evals.replay import cli, compare, hermetic, suite, threads
 from assistant.evals.replay.cli import default_reps
 from assistant.evals.replay.hermetic import NetworkGuard
 
@@ -404,6 +404,14 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
     assert again["manifest"]["rescored"] and "## Requirement rows" in (
         (out / "report.md").read_text()
     )
+
+    # ---- the stored run compared with itself: a repeat, in which nothing differs ----
+    comparison = compare.compare_runs([out], [out])
+    assert comparison["sides"]["differs"] == {}
+    assert {row["difference"] for row in comparison["rows"]} <= {0, None}
+    assert {row["p"] for row in comparison["rows"]} <= {1.0, None}
+    assert cli.main(["--compare", str(out), str(out)]) == 0
+    assert cli.main(["--compare", str(out), str(tmp_path / "no-such-run")]) == 2
 
 
 @pytest.mark.skipif(

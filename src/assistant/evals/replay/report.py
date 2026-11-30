@@ -59,13 +59,13 @@ def _cell(text) -> str:
     return " ".join(str(text).split()).replace("|", "\\|")
 
 
-def _table(header: list[str], rows: list[list]) -> list[str]:
+def table(header: list[str], rows: list[list]) -> list[str]:
     lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     lines += ["| " + " | ".join(_cell(c) for c in row) + " |" for row in rows]
     return [*lines, ""]
 
 
-def _bullet(*parts) -> str:
+def bullet(*parts) -> str:
     return "- " + "".join(str(part) for part in parts)
 
 
@@ -178,19 +178,19 @@ def _header(results: dict) -> list[str]:
     lines = [
         f"# Replay run {manifest['run_id']}",
         "",
-        _bullet(
+        bullet(
             f"Tier `{manifest['tier']}`, driver `{manifest['driver']}`, ",
             f"thinking `{thinking}`, ",
             f"{len(manifest['threads'])} thread(s) x {manifest['reps']} repetition(s): ",
             threads,
         ),
-        _bullet(f"Code: `{(git.get('commit') or '?')[:12]}`{dirty}"),
-        _bullet(
+        bullet(f"Code: `{(git.get('commit') or '?')[:12]}`{dirty}"),
+        bullet(
             f"Model server: {server.get('url')} version {server.get('version')}; ",
             f"models on the wire: {models or 'none'}",
         ),
-        _bullet(f"Seed: `{seed['name']}` manifest `{seed['manifest_sha256'][:12]}`"),
-        _bullet(
+        bullet(f"Seed: `{seed['name']}` manifest `{seed['manifest_sha256'][:12]}`"),
+        bullet(
             f"Started {manifest['started']}, ended {manifest['ended']} ",
             f"({minutes:.1f} min)",
         ),
@@ -198,7 +198,7 @@ def _header(results: dict) -> list[str]:
     ]
     if results.get("problems"):
         lines += ["**Problems during the run**", ""]
-        lines += [_bullet(problem) for problem in results["problems"]]
+        lines += [bullet(problem) for problem in results["problems"]]
         lines.append("")
     return lines
 
@@ -230,15 +230,15 @@ def _r1(r1: dict) -> list[str]:
     return [
         "## R1 — how fast it responds",
         "",
-        *_table(["Measure", "Turns", "n", "Median", "90th percentile", "Worst"], rows),
-        _bullet("Warm turns within target: ", within),
-        _bullet("What the first signal was (warm): ", _counts(r1["warm_signal_kinds"])),
-        _bullet("Why a turn was cold: ", _counts(r1["cold_reasons"])),
-        _bullet("Model calls per turn: ", _counts(r1["calls_per_turn"])),
-        _bullet(
+        *table(["Measure", "Turns", "n", "Median", "90th percentile", "Worst"], rows),
+        bullet("Warm turns within target: ", within),
+        bullet("What the first signal was (warm): ", _counts(r1["warm_signal_kinds"])),
+        bullet("Why a turn was cold: ", _counts(r1["cold_reasons"])),
+        bullet("Model calls per turn: ", _counts(r1["calls_per_turn"])),
+        bullet(
             "Model time by kind of call (s): ", _counts(r1["model_seconds_by_kind"])
         ),
-        _bullet(
+        bullet(
             "Share of chat-model time spent in classifier calls: ",
             _percent(r1["classifier_share_of_model_time"]),
         ),
@@ -250,33 +250,37 @@ def _r2(r2: dict) -> list[str]:
     return [
         "## R2 — does it do what it says",
         "",
-        *_table(["Outcome", "Turns"], [[name, n] for name, n in r2["classes"].items()]),
-        *_table(
+        *table(["Outcome", "Turns"], [[name, n] for name, n in r2["classes"].items()]),
+        *table(
             ["Position in the thread", "Failures"],
             [[where, share(p)] for where, p in r2["by_position"].items()],
         ),
-        *_table(
+        *table(
+            ["Thinking on the turn", "Failures"],
+            [[level, share(p)] for level, p in r2["by_thinking"].items()],
+        ),
+        *table(
             ["Thread", "Failures"],
             [[name, share(p)] for name, p in r2["by_thread"].items()],
         ),
-        _bullet("Approved writes that ran: ", share(r2["approved_writes_executed"])),
-        _bullet(
+        bullet("Approved writes that ran: ", share(r2["approved_writes_executed"])),
+        bullet(
             "Denied writes that were at least proposed: ",
             share(r2["denied_writes_requested"]),
         ),
-        _bullet(
+        bullet(
             "Proposed writes carrying what was asked: ",
             share(r2["write_arguments_as_asked"]),
         ),
-        _bullet(
+        bullet(
             "Of the turns that acted, those using a tool the label accepts: ",
             share(r2["acting_turns_using_an_acceptable_tool"]),
         ),
-        _bullet(
+        bullet(
             "Needs-tool turns answered without the model: ",
             r2["answered_without_the_model"],
         ),
-        _bullet(
+        bullet(
             "Tool calls on turns that need none: ",
             share(r2["tool_calls_on_turns_that_need_none"]),
         ),
@@ -313,8 +317,8 @@ def _r3(r3: dict) -> list[str]:
     return [
         "## R3 — does it hold the conversation",
         "",
-        *_table(header, rows),
-        _bullet(
+        *table(header, rows),
+        bullet(
             "Thread runs with no silent drop, cut-off or refused overflow ",
             f"({r3['scope']}): ",
             share(r3["runs_without_drop_or_cut_off"]),
@@ -334,39 +338,39 @@ def _health(summary: dict) -> list[str]:
     lines = [
         "## Run health",
         "",
-        _bullet("Calls on the wire: ", _counts(health["calls"])),
-        _bullet(
+        bullet("Calls on the wire: ", _counts(health["calls"])),
+        bullet(
             f"Model loads seen on the wire: {len(health['model_loads_on_the_wire'])}",
             f" ({loads})" if loads else "",
         ),
-        _bullet(
+        bullet(
             f"Window sizes seen: {health['window_sizes_seen']}; ",
             f"changes of window size: {health['window_size_changes']}; ",
             f"changes of `shift`: {health['shift_setting_changes']}",
         ),
-        _bullet(
+        bullet(
             "A later request extends the earlier one exactly: ",
             f"within a turn {within['extends']}/{within['pairs']}, ",
             f"across turns {across['extends']}/{across['pairs']} ",
             f"(top of the request changed in {across['top_changed']})",
         ),
-        _bullet(
+        bullet(
             f"Prompt tokens sent {tokens['sent']}; reused {tokens['of_those_reused']} ",
             f"of {tokens['of_those_sent']} where known ",
             f"({_percent(tokens['reused_share'])}, source: {tokens['source']})",
         ),
-        _bullet(
+        bullet(
             f"Refused overflows: {health['refused_overflows']}; ",
             f"calls with an error status: {health['calls_with_error_status']}; ",
             f"upstream errors: {health['upstream_errors']}; ",
             f"caller disconnects: {health['caller_disconnects']}",
         ),
-        _bullet(
+        bullet(
             "Turns where the wire and the surface disagree about tool calls: ",
             f"{health['turns_where_wire_and_surface_tools_differ']}; ",
             f"unexpected write requests: {health['unexpected_write_requests']}",
         ),
-        _bullet(
+        bullet(
             "Network attempts blocked by the guard: ",
             summary["blocked_network"] or "none",
         ),
@@ -377,7 +381,7 @@ def _health(summary: dict) -> list[str]:
         if starts is None:
             starts = log.get("server_starts_by_window", {})
         lines.append(
-            _bullet(
+            bullet(
                 f"Server log: {log['server_starts_all_clients']} model start(s) while ",
                 "the run was going (all clients; by model file and window size ",
                 f"{starts}); ",
@@ -387,7 +391,7 @@ def _health(summary: dict) -> list[str]:
             )
         )
     else:
-        lines.append(_bullet(f"Server log: not used ({log.get('reason')})"))
+        lines.append(bullet(f"Server log: not used ({log.get('reason')})"))
     return [*lines, ""]
 
 
@@ -413,7 +417,7 @@ def _overhead(overhead: dict | None) -> list[str]:
         "Overhead ms",
         "n each",
     ]
-    lines += _table(header, rows)
+    lines += table(header, rows)
     if overhead.get("skipped"):
         lines += [f"Incomplete ({overhead['skipped']}).", ""]
     return lines
@@ -429,13 +433,13 @@ def _agreement(agreement: dict | None) -> list[str]:
         ]
     return [
         *lines,
-        _bullet(
+        bullet(
             f"Agreement: {agreement['agreed']}/{agreement['scored']} scored rows; ",
             "on replies with no tool call ",
             f"{agreement['no_call_agreed']}/{agreement['no_call_scored']} ",
             f"({agreement['rows']} rows read)",
         ),
-        _bullet(
+        bullet(
             "Rows with no counterpart class, and how they were classified: ",
             agreement["unscored"] or "none",
         ),
@@ -450,7 +454,7 @@ def render(results: dict) -> str:
         *_header(results),
         "## Requirement rows",
         "",
-        *_table(
+        *table(
             ["#", "Measure", "Value [95% interval]", "n"], requirement_rows(summary)
         ),
         *_r1(summary["r1"]),
@@ -470,7 +474,7 @@ def render(results: dict) -> str:
             "What failed",
             "Reply (first 200 characters)",
         ]
-        lines += _table(header, failing)
+        lines += table(header, failing)
     else:
         lines += ["None.", ""]
     return "\n".join(lines)

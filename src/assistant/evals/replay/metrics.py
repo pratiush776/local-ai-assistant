@@ -133,6 +133,17 @@ def call_kind(call: dict) -> str:
     return "plain"
 
 
+def thinking_level(call: dict) -> str:
+    """How hard a call was told to think, as one word: off, low or high — "on" for a model
+    whose thinking is only a switch, "default" when the request left it to the server."""
+    think = call.get("think")
+    if think is None:
+        return "default"
+    if isinstance(think, str):
+        return think
+    return "on" if think else "off"
+
+
 def _seconds(nanoseconds) -> float:
     return (nanoseconds or 0) / 1e9
 
@@ -258,6 +269,8 @@ def derive_turn(
     generation = [c for c, k in zip(calls, kinds) if k in GENERATION_KINDS]
     with_tools = [c for c, k in zip(calls, kinds) if k == "agent"]
     answering = with_tools or generation  # the calls that produce the turn's answer
+    # one level per turn: the backend decides it once and every step of the turn uses it
+    thinking = thinking_level(answering[0]) if answering else None
     time_by_kind: dict = defaultdict(float)
     for call, call_type in zip(calls, kinds):
         time_by_kind[call_type] += call.get("duration_s") or 0.0
@@ -411,6 +424,7 @@ def derive_turn(
         "surface_tools": surface_tools,
         "wire_tools": wire_tools,
         "model_free": acted and not generation,
+        "thinking": thinking,
         "acceptable_tool_used": any(name in acceptable for name in used)
         if acceptable
         else None,
@@ -493,9 +507,11 @@ def summarise_r2(turns: list[dict]) -> dict:
     n = len(sampled)
     by_position: dict = defaultdict(list)
     by_thread: dict = defaultdict(list)
+    by_thinking: dict = defaultdict(list)
     for turn in sampled:
         by_position[_position(turn)].append(turn)
         by_thread[turn["thread"]].append(turn)
+        by_thinking[turn["thinking"] or "no model call"].append(turn)
 
     def failed(group: list[dict]) -> dict:
         return proportion(sum(t["r2_class"] != "acted" for t in group), len(group))
@@ -518,6 +534,7 @@ def summarise_r2(turns: list[dict]) -> dict:
         ),
         "by_position": {k: failed(v) for k, v in sorted(by_position.items())},
         "by_thread": {k: failed(v) for k, v in sorted(by_thread.items())},
+        "by_thinking": {k: failed(v) for k, v in sorted(by_thinking.items())},
         "answered_without_the_model": sum(t["model_free"] for t in sampled),
         "approved_writes_executed": proportion(
             sum(t["write"]["required_executed"] for t in approved), len(approved)

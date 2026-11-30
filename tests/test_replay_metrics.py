@@ -422,6 +422,30 @@ def test_r2_summary_counts_classes_and_bounds_a_zero():
     assert clean["failures"]["k"] == 0 and clean["failures"]["upper_bound"] == 0.0198
 
 
+def test_follow_through_is_split_by_how_hard_the_turn_was_told_to_think():
+    assert metrics.thinking_level(call(think=False)) == "off"
+    assert metrics.thinking_level(call(think="low")) == "low"
+    assert (
+        metrics.thinking_level(call(think=True)) == "on"
+    )  # a model with only a switch
+    assert metrics.thinking_level(call()) == "default"  # left to the model server
+
+    def sample(think, r2_class):
+        # read from the call that answers, not from the classifier calls before it
+        calls = [call("classifier", think=False), call("agent", think=think)]
+        return {**turn(SAID, "x", lab=NEEDS, calls=calls), "r2_class": r2_class}
+
+    assert sample("high", "acted")["thinking"] == "high"
+    assert turn(SAID, "x", calls=[])["thinking"] is None  # no model answered
+    r2 = metrics.summarise_r2(
+        [sample(False, "invented"), sample(False, "acted"), sample("low", "acted")]
+    )
+    assert r2["by_thinking"] == {
+        "low": metrics.proportion(0, 1),
+        "off": metrics.proportion(1, 2),
+    }
+
+
 # ------------------------------- R3 -------------------------------
 def test_a_missing_earliest_turn_is_a_silent_drop_unless_compaction_was_signalled():
     gone = [call("agent", watch_present=[False, True])]

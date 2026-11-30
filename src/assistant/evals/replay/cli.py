@@ -10,6 +10,10 @@
                                                 backend's own tools (embedding model only)
     uv run evals --replay --rescore RUN_FOLDER  score a finished run again with the current
                                                 graders (no model call)
+    uv run evals --replay --compare BEFORE AFTER
+                                                before against after from finished runs;
+                                                each side is one or more run folders or
+                                                run ids, comma-separated (no model call)
     uv run evals --replay --freeze-seed         freeze today's data as the seed (once)
 
 Options: --reps N, --data-root PATH (default ./data), --out PATH (default
@@ -29,7 +33,7 @@ import os
 import time
 from pathlib import Path
 
-from . import hermetic, report, serverlog, suite
+from . import compare, hermetic, report, serverlog, suite
 from . import threads as thread_files
 from .today import THINKING_SETTINGS
 from .webfixtures import WebFixtures
@@ -92,6 +96,13 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         metavar="RUN_FOLDER",
         help="score a finished run again with the current graders (no model), and exit",
+    )
+    parser.add_argument(
+        "--compare",
+        nargs=2,
+        metavar=("BEFORE", "AFTER"),
+        help="compare finished runs (each side: run folders or run ids, comma-separated)"
+        " with the noise between repeats counted, and exit",
     )
     parser.add_argument(
         "--freeze-seed", action="store_true", help="freeze the seed, exit"
@@ -183,10 +194,31 @@ def _check_tools(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _run_folders(listed: str, data_root: Path) -> list[Path]:
+    """The run folders in a comma-separated list. An entry is a folder, or the id of a
+    run under the data root."""
+    runs = hermetic.replay_root(data_root) / "runs"
+    entries = [entry.strip() for entry in listed.split(",") if entry.strip()]
+    return [Path(e) if Path(e).is_dir() else runs / e for e in entries]
+
+
+def _compare(args: argparse.Namespace) -> int:
+    before, after = (_run_folders(side, args.data_root) for side in args.compare)
+    try:
+        comparison = compare.compare_runs(before, after)
+    except compare.CompareError as exc:
+        print(f"cannot compare: {exc}")
+        return 2
+    print(compare.render(comparison))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     args = _parser().parse_args(argv)
     if args.check_tools:
         return _check_tools(args)
+    if args.compare:
+        return _compare(args)
     if args.rescore:
         if not (args.rescore / report.RESULTS_FILE).is_file():
             print(f"no {report.RESULTS_FILE} in {args.rescore}")

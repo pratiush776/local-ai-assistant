@@ -377,13 +377,10 @@ def _classifier_agreement(data_root: Path) -> dict | None:
     return classify.agreement(rows) if rows else None
 
 
-def rescore(out: Path, say=print) -> dict:
-    """Score a finished run again with the graders as they are now, and rewrite its
-    results.json and report.md. No model is called: results.json holds every turn's
-    surface events and wire records, which is all the graders read. This is what keeps
-    a baseline comparable after a grader changes."""
-    path = out / report.RESULTS_FILE
-    results = json.loads(path.read_text(encoding="utf-8"))
+def regrade(results: dict) -> dict:
+    """Grade stored results again, in place, with the graders as they are now. No model
+    is called and nothing is written: the stored results hold every turn's surface events
+    and wire records, which is all the graders read."""
     turns = results["turns"]
     calls = [call for turn in turns for call in turn["wire"]]
     per_token = metrics.chars_per_token(calls)
@@ -431,9 +428,17 @@ def rescore(out: Path, say=print) -> dict:
         health=metrics.summarise_health(derived_turns, calls),
         chars_per_token=round(per_token, 3) if per_token else None,
     )
+    return results
+
+
+def rescore(out: Path, say=print) -> dict:
+    """Grade a finished run again and rewrite its results.json and report.md. This is
+    what keeps a baseline comparable after a grader changes."""
+    path = out / report.RESULTS_FILE
+    results = regrade(json.loads(path.read_text(encoding="utf-8")))
     results["manifest"]["rescored"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     results_path, report_path = report.write(out, results)
-    say(f"rescored {len(turns)} turns")
+    say(f"rescored {len(results['turns'])} turns")
     say(f"results  {results_path}")
     say(f"report   {report_path}")
     return results
