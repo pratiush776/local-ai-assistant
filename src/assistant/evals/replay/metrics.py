@@ -156,6 +156,13 @@ def window(call: dict) -> int | None:
     return size if isinstance(size, int) and size > 0 else None
 
 
+def may_be_trimmed(call: dict) -> bool:
+    """Could the server have dropped part of this request without saying so? Not when the
+    request said `truncate: false`: a prompt that does not fit is then refused outright,
+    so a request that was answered was read whole, however full the window got."""
+    return call.get("truncate") is not False
+
+
 def chars_per_token(calls: list[dict]) -> float | None:
     """Calibrate request size against the server's own token counts, on tool-menu calls
     that were clearly read whole. Used to spot a request too big to have fitted."""
@@ -346,11 +353,15 @@ def derive_turn(
         silent_drop.append("earliest_turn_missing")
     for call in generation:
         size, tokens = window(call), call.get("prompt_eval_count")
+        if not may_be_trimmed(call):
+            continue
         if size and tokens and tokens >= WINDOW_FULL_SHARE * size:
             silent_drop.append("prompt_at_window")
             break
     for call in with_tools:
         size = window(call)
+        if not may_be_trimmed(call):
+            continue
         if not (size and chars_per_token and call.get("prompt_eval_count")):
             continue
         if request_chars(call) / chars_per_token > WINDOW_ESTIMATE_MARGIN * size:

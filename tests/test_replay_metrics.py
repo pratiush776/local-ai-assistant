@@ -451,6 +451,16 @@ def test_prompt_tokens_at_the_window_count_as_server_truncation():
     assert turn(SAID, "x", calls=roomy)["silent_drop"] == []
 
 
+def test_a_full_window_is_not_a_silent_drop_when_the_server_may_not_trim():
+    # Sent with `truncate: false`, a prompt that does not fit is refused outright, so a
+    # request that was answered at 96.9% of the window was read whole.
+    refused_if_too_big = [call("agent", prompt_eval_count=7942, truncate=False)]
+    assert turn(SAID, "x", calls=refused_if_too_big)["silent_drop"] == []
+    # A request that says nothing about trimming can still be trimmed silently.
+    free_to_trim = [call("agent", prompt_eval_count=7942, truncate=None)]
+    assert turn(SAID, "x", calls=free_to_trim)["silent_drop"] == ["prompt_at_window"]
+
+
 def test_a_request_too_big_to_have_fitted_is_a_silent_drop():
     # calibrated at 4 characters per token, 40,000 characters is about 10,000 tokens:
     # more than an 8,192 window can hold, yet the server answered
