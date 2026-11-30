@@ -21,6 +21,7 @@ import httpx
 from .. import clock
 from ..agent import format_approval
 from ..conversations import harvest as conv_harvest
+from ..conversations import record
 from ..conversations import retirement as conv_retirement
 from ..conversations import store as conversations
 from ..ingest import documents as ingest_docs
@@ -480,9 +481,13 @@ def _finish(ctx, clean, turn_cites):
     independently of the diagnostic trace: a trace failure must never discard the
     conversation (capture is now best-effort too — this ordering is the second guard)."""
     # Persist the completed turn to the thread it ORIGINATED in (captured at turn start),
-    # atomically (both messages together): durable history + the distiller's later source.
+    # in the thread record under one turn id: durable history + the distiller's source.
     try:
-        conversations.append_turn_to(ctx["thread_id"], ctx["text"], ctx["final"])
+        turn = record.new_turn_id()
+        record.append_user(ctx["thread_id"], turn, ctx["text"], surface="gui")
+        record.append_assistant(
+            ctx["thread_id"], turn, ctx["final"], stop_reason="stop"
+        )
     except Exception:
         logging.getLogger(__name__).exception("could not persist conversation turn")
     capture(ctx["text"], ctx["events"])  # diagnostic trace; best-effort, never fatal
@@ -559,7 +564,7 @@ def chat_fn(payload, display, clean, last_cite, turn_cites, pending):
         "last_cite": last_cite,
         "text": text,
         # Bind this turn to the thread it STARTED in, so switching threads mid-stream can't
-        # misroute the saved turn into the newly-selected one (store.append_turn_to at _finish).
+        # misroute the saved turn into the newly-selected one (the record appends in _finish).
         "thread_id": conversations.ensure_current_thread(),
     }
 
@@ -672,7 +677,7 @@ def resume_chat(thread_id):
         return tuple(frame)
     conversations.set_current(thread_id)
     thread = conversations.get_thread(thread_id)
-    msgs = conversations.messages_for(thread_id)
+    msgs = record.messages(thread_id)
     frame[1] = [{"role": m.role, "content": m.content} for m in msgs]  # chatbot
     if thread.status == "compacted" and thread.resume_summary:
         frame[2] = [  # clean_state: the model continues from the light recap

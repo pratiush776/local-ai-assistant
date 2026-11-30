@@ -310,7 +310,7 @@ def bootstrap(
       backend already has, so its own formatting, privacy check and page focusing run
       as in production while nothing leaves the machine;
     - the Settings switch for thinking effort is put where the run asked (`thinking`);
-    - the turn is persisted the way the GUI persists it (conversation store, then trace).
+    - the turn is persisted the way the GUI persists it (thread record, then trace).
     """
     set_thinking(thinking)
     applied, absent = redirect(model_server_url, web)
@@ -319,6 +319,7 @@ def bootstrap(
     # so the module is loaded by its full name.
     backend = importlib.import_module("assistant.respond")
     store = _module("assistant.conversations.store")
+    record = _module("assistant.conversations.record")
     trace = _module("assistant.trace")
     current: dict = {}
 
@@ -329,9 +330,13 @@ def bootstrap(
 
     def on_turn_finish(text: str, final: str, raw_events: list) -> None:
         # _finish: durable history first, then the diagnostic trace
-        if store is not None and "thread_id" in current:
+        if record is not None and "thread_id" in current:
             try:
-                store.append_turn_to(current["thread_id"], text, final)
+                turn = record.new_turn_id()
+                record.append_user(current["thread_id"], turn, text, surface="gui")
+                record.append_assistant(
+                    current["thread_id"], turn, final, stop_reason="stop"
+                )
             except Exception:  # as the GUI: never lose the turn over this
                 log.exception("could not persist conversation turn")
         if trace is not None:

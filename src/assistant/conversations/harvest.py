@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..storage import APP_DB_PATH
-from . import store
+from . import record, store
 
 log = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ def harvest_pending(
             continue  # another sweep got it
         try:
             thread = store.get_thread(thread_id, db_path=db_path)
-            messages = store.messages_for(thread_id, db_path=db_path)
+            messages = record.messages(thread_id, db_path=db_path)
             distill(thread, messages)
         except Exception:  # one bad thread must not stop the sweep
             log.exception("harvest: distilling %s failed; releasing", thread_id)

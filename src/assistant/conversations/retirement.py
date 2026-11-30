@@ -27,7 +27,7 @@ from ..context.budget import (
 from ..context.summary import SUMMARY_SYSTEM
 from ..models import gateway
 from ..storage import APP_DB_PATH
-from . import store
+from . import record, store
 
 log = logging.getLogger(__name__)
 
@@ -107,7 +107,7 @@ def retire_idle(
         if not store.claim_for_compaction(thread_id, db_path=db_path):
             continue  # another sweep got it
         try:
-            messages = store.messages_for(thread_id, db_path=db_path)
+            messages = record.messages(thread_id, db_path=db_path)
             summary = summarize_thread(messages, summarize)
         except Exception:  # one bad thread must not stop the sweep
             log.exception("retirement: summarising %s failed; releasing", thread_id)

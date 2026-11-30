@@ -50,21 +50,26 @@ guarantees and the turn engine's approvals rest on them:
   reply is still the end of the conversation. The same approval given twice can not
   run a tool twice.
 
-Lives in the application database beside the other registries. Every function takes
-`db_path` and creates the table if it is missing, like `conversations/store.py`.
+Lives in the application database beside the other registries. The table is made by
+`store.connect`, with the rest of the conversations data; every function here takes
+`db_path` and opens it through that.
+
+The thread index (`store`'s `conversations` table: title, life cycle, last activity)
+follows the record: adding a user message or a reply updates the thread's row in the
+same transaction (`store.message_added`). Tool results and notes leave it alone.
 """
 
 import json
 import sqlite3
 import uuid
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import closing, contextmanager
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from ..agent import security
 from ..storage import APP_DB_PATH
+from . import store
 
 USER, ASSISTANT, TOOL, NOTE = "user", "assistant", "tool", "note"
 KINDS = (USER, ASSISTANT, TOOL, NOTE)
@@ -103,41 +108,6 @@ class ToolRequest:
     entry_id: int
     turn_id: str
     still_open: bool
-
-
-# ---------- the table ----------
-
-
-@contextmanager
-def _connect(path: Path) -> Iterator[sqlite3.Connection]:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path)) as db, db:
-        db.row_factory = sqlite3.Row
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS thread_entries (
-                id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                thread_id  TEXT NOT NULL,
-                turn_id    TEXT,
-                kind       TEXT NOT NULL
-                           CHECK (kind IN ('user', 'assistant', 'tool', 'note')),
-                payload    TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-        """)
-        db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_thread_entries_thread "
-            "ON thread_entries(thread_id, id)"
-        )
-        # Append-only is enforced where the data lives, not only by this module having
-        # no update function: any UPDATE of this table fails, whoever sends it.
-        db.execute("""
-            CREATE TRIGGER IF NOT EXISTS thread_entries_append_only
-            BEFORE UPDATE ON thread_entries
-            BEGIN
-                SELECT RAISE(ABORT, 'thread_entries is append-only');
-            END
-        """)
-        yield db
 
 
 def _now() -> str:
@@ -322,16 +292,15 @@ def append_user(
     db_path: Path = APP_DB_PATH,
 ) -> Entry:
     """Record a message from the user. `turn_id` is the id of the turn it starts
-    (`new_turn_id()`); `surface` is where it came from."""
-    with _connect(db_path) as db:
-        return _insert(
-            db,
-            thread_id,
-            turn_id,
-            USER,
-            {"text": text, "surface": surface},
-            now or _now(),
+    (`new_turn_id()`); `surface` is where it came from. The thread's index row is
+    brought up to date in the same transaction (`store.message_added`)."""
+    stamp = now or _now()
+    with store.connect(db_path) as db:
+        entry = _insert(
+            db, thread_id, turn_id, USER, {"text": text, "surface": surface}, stamp
         )
+        store.message_added(db, thread_id, USER, text, stamp)
+        return entry
 
 
 def append_assistant(
@@ -358,8 +327,12 @@ def append_assistant(
     `stop_reason`, `tokens_read` and `tokens_written` are what the model server reported
     for the call. `interrupted_after` is None when the whole reply reached the user;
     when the reply was stopped, it is how many characters of `text` had reached them.
+
+    The thread's index row is brought up to date in the same transaction
+    (`store.message_added`).
     """
-    with _connect(db_path) as db:
+    stamp = now or _now()
+    with store.connect(db_path) as db:
         db.execute("BEGIN IMMEDIATE")  # number the requests and add them as one step
         already = sum(
             len(json.loads(row["payload"])["requests"])
@@ -385,7 +358,9 @@ def append_assistant(
             "tokens_written": tokens_written,
             "interrupted_after": interrupted_after,
         }
-        return _insert(db, thread_id, turn_id, ASSISTANT, payload, now or _now())
+        entry = _insert(db, thread_id, turn_id, ASSISTANT, payload, stamp)
+        store.message_added(db, thread_id, ASSISTANT, text, stamp)
+        return entry
 
 
 _RESULT_GOES_HERE = "\x00the result goes here\x00"
@@ -469,7 +444,7 @@ def append_tool_result(
     its result (each request ends with exactly one); and a request whose reply is no
     longer the end of the conversation.
     """
-    with _connect(db_path) as db:
+    with store.connect(db_path) as db:
         db.execute("BEGIN IMMEDIATE")  # check and add as one step
         found = _find_request(db, thread_id, request_id)
         if found is None:
@@ -534,7 +509,7 @@ def append_note(
     Any other `what` is stored as given.
     """
     payload = {"what": what, "data": {} if data is None else data}
-    with _connect(db_path) as db:
+    with store.connect(db_path) as db:
         db.execute("BEGIN IMMEDIATE")  # check and add as one step
         validate_payload(NOTE, payload)
         if what in ("summary", "cleared"):
@@ -615,7 +590,7 @@ def entries(
 ) -> list[Entry]:
     """The thread's entries in the order they happened; with `after`, only those
     recorded after the entry with that id."""
-    with _connect(db_path) as db:
+    with store.connect(db_path) as db:
         rows = db.execute(
             "SELECT * FROM thread_entries WHERE thread_id = ? AND id > ? ORDER BY id",
             (thread_id, after),
@@ -627,13 +602,50 @@ def turn_entries(
     thread_id: str, turn_id: str, *, db_path: Path = APP_DB_PATH
 ) -> list[Entry]:
     """The entries of one turn, in order."""
-    with _connect(db_path) as db:
+    with store.connect(db_path) as db:
         rows = db.execute(
             "SELECT * FROM thread_entries WHERE thread_id = ? AND turn_id = ? "
             "ORDER BY id",
             (thread_id, turn_id),
         ).fetchall()
         return [_entry(row) for row in rows]
+
+
+def messages(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[store.Message]:
+    """What the user and the assistant said in the thread, in order: every user message,
+    and every reply whose text is not empty, as `store.Message` (its `id` is the entry's).
+
+    Tool results and notes are never in it. A tool result can hold text written by
+    strangers (a web page, an email), and this list is what the retirement recap and the
+    memory distiller read. A reply that only asked for a tool has no text and is left out.
+    A reply that was stopped counts as far as it reached the user (`interrupted_after`)
+    and no further: what the user never saw was not said.
+    """
+    with store.connect(db_path) as db:
+        rows = db.execute(
+            "SELECT id, thread_id, kind, created_at, "
+            "json_extract(payload, '$.text') AS text, "
+            "json_extract(payload, '$.interrupted_after') AS reached "
+            "FROM thread_entries "
+            "WHERE thread_id = ? AND kind IN ('user', 'assistant') ORDER BY id",
+            (thread_id,),
+        ).fetchall()
+    said = []
+    for row in rows:
+        text = row["text"]
+        if row["kind"] == ASSISTANT and row["reached"] is not None:
+            text = text[: row["reached"]]
+        if row["kind"] == USER or text:
+            said.append(
+                store.Message(
+                    id=row["id"],
+                    thread_id=row["thread_id"],
+                    role=row["kind"],
+                    content=text,
+                    created_at=row["created_at"],
+                )
+            )
+    return said
 
 
 def _latest_note(db: sqlite3.Connection, thread_id: str, what: str) -> Entry | None:
@@ -649,7 +661,7 @@ def latest_note(
     thread_id: str, what: str, *, db_path: Path = APP_DB_PATH
 ) -> Entry | None:
     """The thread's most recent note named `what`, or None."""
-    with _connect(db_path) as db:
+    with store.connect(db_path) as db:
         return _latest_note(db, thread_id, what)
 
 
@@ -660,7 +672,7 @@ def unanswered_requests(
     made. The ones with `still_open` set can still get one (see `ToolRequest`): after a
     restart these are the requests waiting for approval, or left behind by a turn that
     was cut short."""
-    with _connect(db_path) as db:
+    with store.connect(db_path) as db:
         answered = {
             row[0]
             for row in db.execute(
@@ -685,14 +697,15 @@ def unanswered_requests(
         ]
 
 
-# ---------- the only removal ----------
+# ---------- removal: whole threads only ----------
 
 
 def delete_thread(thread_id: str, *, db_path: Path = APP_DB_PATH) -> int:
     """Remove every entry of one thread, and nothing else. Returns how many there
-    were. This is the only way anything leaves the record: a single entry can be
-    neither changed nor removed."""
-    with _connect(db_path) as db:
+    were. Entries leave the record only a whole thread at a time: here, and when the
+    owner's delete rule expires a thread's text (`store.delete_thread_content`). A
+    single entry can be neither changed nor removed."""
+    with store.connect(db_path) as db:
         cur = db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
         return cur.rowcount
 
@@ -757,7 +770,7 @@ def migrate_conversation_messages(
     """
     report = MigrationReport()
     stamp = now or _now()
-    with _connect(db_path) as db:
+    with store.connect(db_path) as db:
         has_old_table = db.execute(
             "SELECT 1 FROM sqlite_master "
             "WHERE type = 'table' AND name = 'conversation_messages'"

@@ -452,7 +452,8 @@ PARITY_STREAMS = {
 def test_the_driver_keeps_exactly_what_the_gui_keeps(name, monkeypatch):
     from assistant.gui import app as gui
 
-    monkeypatch.setattr(gui.conversations, "append_turn_to", lambda *a, **k: None)
+    monkeypatch.setattr(gui.record, "append_user", lambda *a, **k: None)
+    monkeypatch.setattr(gui.record, "append_assistant", lambda *a, **k: None)
     monkeypatch.setattr(gui, "capture", lambda *a, **k: None)
     clean = [
         {"role": "user", "content": "earlier"},

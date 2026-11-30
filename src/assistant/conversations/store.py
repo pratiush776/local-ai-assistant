@@ -1,8 +1,13 @@
-"""Durable store for chat threads + their messages, and the thread lifecycle.
+"""The index of chat threads and their lifecycle.
 
 Lives in the application DB beside the other operational registries (memory, the
 ingestion queue, the documents registry). No embeddings here — a conversation is
 plain text keyed by a stable `thread_id`; meaning is derived later, by the distiller.
+
+What was said is stored in one place only, the thread record (`record.py`). This module
+keeps the row per thread (title, status, pin, the retirement recap, times) and the
+live-chat cursor. The record keeps the row current as it is written
+(`message_added`), and `connect` makes both modules' tables together.
 
 Lifecycle status:  active -> compacting -> compacted  (-> deleted, in Step 3)
 `compacting` is the claim/lease state: the retirement sweep flips active->compacting
@@ -41,7 +46,9 @@ class Thread:
 
 @dataclass
 class Message:
-    id: int
+    """One user message or reply text of a thread, as `record.messages` reads it."""
+
+    id: int  # the record entry's id
     thread_id: str
     role: str  # user | assistant
     content: str
@@ -49,7 +56,12 @@ class Message:
 
 
 @contextmanager
-def _connect(path: Path) -> Iterator[sqlite3.Connection]:
+def connect(path: Path) -> Iterator[sqlite3.Connection]:
+    """Open the conversations data, creating every table of it that is missing: the
+    thread index (`conversations`), the live-chat cursor, and the thread record
+    (`thread_entries`, whose rules live in `record.py`). One schema, made in one place,
+    so a database opened through either module has all of it. The connection commits
+    when the block ends and rolls back if it raises."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
         db.row_factory = sqlite3.Row
@@ -66,19 +78,6 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
                 compacted_at    TEXT
             )
         """)
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS conversation_messages (
-                id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                thread_id  TEXT NOT NULL,
-                role       TEXT NOT NULL,
-                content    TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-        """)
-        db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_conv_messages_thread "
-            "ON conversation_messages(thread_id, id)"
-        )
         # A single-row cursor naming the 'current' thread the live chat appends to.
         # Server-side so the chat surface needn't thread a session id through its
         # streaming UI — this is a single-user local app (Unit 10 revisits for multi).
@@ -87,6 +86,31 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
                 id        INTEGER PRIMARY KEY CHECK (id = 1),
                 thread_id TEXT
             )
+        """)
+        # The thread record: everything a turn did, in order (see record.py).
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS thread_entries (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                thread_id  TEXT NOT NULL,
+                turn_id    TEXT,
+                kind       TEXT NOT NULL
+                           CHECK (kind IN ('user', 'assistant', 'tool', 'note')),
+                payload    TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_thread_entries_thread "
+            "ON thread_entries(thread_id, id)"
+        )
+        # Append-only is enforced where the data lives, not only by record.py having
+        # no update function: any UPDATE of this table fails, whoever sends it.
+        db.execute("""
+            CREATE TRIGGER IF NOT EXISTS thread_entries_append_only
+            BEFORE UPDATE ON thread_entries
+            BEGIN
+                SELECT RAISE(ABORT, 'thread_entries is append-only');
+            END
         """)
         yield db
 
@@ -109,16 +133,6 @@ def _thread(r: sqlite3.Row) -> Thread:
     )
 
 
-def _message(r: sqlite3.Row) -> Message:
-    return Message(
-        id=r["id"],
-        thread_id=r["thread_id"],
-        role=r["role"],
-        content=r["content"],
-        created_at=r["created_at"],
-    )
-
-
 # ---------- threads ----------
 
 
@@ -128,7 +142,7 @@ def create_thread(
     """Open a new thread and return its stable id."""
     thread_id = uuid.uuid4().hex[:12]
     stamp = now or _now()
-    with _connect(db_path) as db:
+    with connect(db_path) as db:
         db.execute(
             "INSERT INTO conversations (thread_id, title, created_at, last_message_at) "
             "VALUES (?, ?, ?, ?)",
@@ -138,7 +152,7 @@ def create_thread(
 
 
 def get_thread(thread_id: str, *, db_path: Path = APP_DB_PATH) -> Thread | None:
-    with _connect(db_path) as db:
+    with connect(db_path) as db:
         r = db.execute(
             "SELECT * FROM conversations WHERE thread_id = ?", (thread_id,)
         ).fetchone()
@@ -154,7 +168,7 @@ def list_threads(
     """Threads for the history rail, most-recently-active first. Pinned threads float
     to the top so they're easy to find (they're also the ones Step 3 won't delete)."""
     placeholders = ",".join("?" * len(statuses))
-    with _connect(db_path) as db:
+    with connect(db_path) as db:
         rows = db.execute(
             f"SELECT * FROM conversations WHERE status IN ({placeholders}) "
             "ORDER BY pinned DESC, last_message_at DESC LIMIT ?",
@@ -164,7 +178,7 @@ def list_threads(
 
 
 def set_pinned(thread_id: str, pinned: bool, *, db_path: Path = APP_DB_PATH) -> bool:
-    with _connect(db_path) as db:
+    with connect(db_path) as db:
         cur = db.execute(
             "UPDATE conversations SET pinned = ? WHERE thread_id = ?",
             (int(pinned), thread_id),
@@ -172,62 +186,50 @@ def set_pinned(thread_id: str, pinned: bool, *, db_path: Path = APP_DB_PATH) -> 
         return cur.rowcount > 0
 
 
-# ---------- messages ----------
+# ---------- the index follows the record ----------
 
 
-def append_message(
-    thread_id: str,
-    role: str,
-    content: str,
-    *,
-    now: str | None = None,
-    db_path: Path = APP_DB_PATH,
-) -> int:
-    """Append one message and bump the thread's clock. Appending to a *compacted*
-    thread reactivates it (the user returned) — its stored resume summary stays as the
-    seed, and a later retirement re-summarises the whole, now-longer thread."""
-    stamp = now or _now()
-    with _connect(db_path) as db:
-        return _write_message(db, thread_id, role, content, stamp)
+def message_added(
+    db: sqlite3.Connection, thread_id: str, role: str, text: str, stamp: str
+) -> None:
+    """Bring a thread's row up to date for a user message or a reply just added to the
+    record, on the record's open connection, so the entry and this update are one
+    transaction (`record.append_user`, `record.append_assistant`).
 
-
-def _write_message(db, thread_id: str, role: str, content: str, stamp: str) -> int:
-    """Insert one message + bump the thread clock, on an ALREADY-OPEN connection — so a caller
-    can batch both halves of a turn into one transaction (see append_turn_to)."""
-    cur = db.execute(
-        "INSERT INTO conversation_messages (thread_id, role, content, created_at) "
-        "VALUES (?, ?, ?, ?)",
-        (thread_id, role, content, stamp),
+    The row is created if the thread has none (a turn saved to a thread deleted, or
+    never created, since the turn started is kept under the same id). The thread's
+    clock moves to `stamp`. A *compacted* thread is reactivated (the user returned) and
+    its extraction mark cleared, so the now-longer thread is re-harvested after it next
+    retires; its stored resume summary stays as the seed. So is a *deleted* one: its
+    old text is gone for good, but what is said now is a live conversation again, and
+    must be listed, retired, harvested and deleted in its turn (left as `deleted`, the
+    new text would sit in the record unseen and never expire). A thread being compacted
+    or harvested right now is left in that state. A blank title is set from a user
+    message. Tool results and notes never come here."""
+    db.execute(
+        "INSERT INTO conversations (thread_id, title, created_at, last_message_at) "
+        "VALUES (?, '', ?, ?) ON CONFLICT(thread_id) DO NOTHING",
+        (thread_id, stamp, stamp),
     )
-    # Reactivate on return, and clear the extraction mark so the now-longer thread
-    # is re-harvested after it next retires. Set a title from the first user
-    # message if still blank. (SQLite evaluates each SET against the row's prior
-    # values, so these CASEs all read the pre-update status.)
+    # SQLite evaluates each SET against the row's prior values, so these CASEs all
+    # read the pre-update status.
     db.execute(
         "UPDATE conversations SET last_message_at = ?, "
-        "status = CASE WHEN status = 'compacted' THEN 'active' ELSE status END, "
-        "extracted_at = CASE WHEN status = 'compacted' THEN NULL ELSE extracted_at END, "
+        "status = CASE WHEN status IN ('compacted', 'deleted') THEN 'active' "
+        "ELSE status END, "
+        "extracted_at = CASE WHEN status IN ('compacted', 'deleted') THEN NULL "
+        "ELSE extracted_at END, "
         "title = CASE WHEN title = '' AND ? = 'user' THEN ? ELSE title END "
         "WHERE thread_id = ?",
-        (stamp, role, content[:_TITLE_CHARS].strip(), thread_id),
+        (stamp, role, text[:_TITLE_CHARS].strip(), thread_id),
     )
-    return int(cur.lastrowid)
-
-
-def messages_for(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[Message]:
-    with _connect(db_path) as db:
-        rows = db.execute(
-            "SELECT * FROM conversation_messages WHERE thread_id = ? ORDER BY id",
-            (thread_id,),
-        ).fetchall()
-        return [_message(r) for r in rows]
 
 
 # ---------- the live-chat cursor (which thread new turns append to) ----------
 
 
 def current_thread_id(*, db_path: Path = APP_DB_PATH) -> str | None:
-    with _connect(db_path) as db:
+    with connect(db_path) as db:
         r = db.execute(
             "SELECT thread_id FROM conversation_cursor WHERE id = 1"
         ).fetchone()
@@ -235,7 +237,7 @@ def current_thread_id(*, db_path: Path = APP_DB_PATH) -> str | None:
 
 
 def set_current(thread_id: str | None, *, db_path: Path = APP_DB_PATH) -> None:
-    with _connect(db_path) as db:
+    with connect(db_path) as db:
         db.execute(
             "INSERT INTO conversation_cursor (id, thread_id) VALUES (1, ?) "
             "ON CONFLICT(id) DO UPDATE SET thread_id = excluded.thread_id",
@@ -250,59 +252,14 @@ def start_new(*, db_path: Path = APP_DB_PATH) -> str:
     return thread_id
 
 
-def append_turn_to(
-    thread_id: str,
-    user_msg: str,
-    assistant_msg: str,
-    *,
-    now: str | None = None,
-    db_path: Path = APP_DB_PATH,
-) -> str:
-    """Persist one completed turn (user + assistant) to `thread_id` ATOMICALLY — both messages
-    in a single transaction, so a crash between them can't leave a user message with no reply.
-
-    Binds the turn to the thread the caller passes — the one it captured when the turn STARTED
-    — not whatever thread is 'current' at save time. A surface that records the originating
-    thread at turn start and saves through this cannot misroute a completed turn into a thread
-    the user switched to mid-stream. Recreates the thread id if it's gone. Returns it."""
-    stamp = now or _now()
-    with _connect(db_path) as db:
-        exists = db.execute(
-            "SELECT 1 FROM conversations WHERE thread_id = ?", (thread_id,)
-        ).fetchone()
-        if (
-            not exists
-        ):  # deleted/never-created since turn start: reopen under the same id
-            db.execute(
-                "INSERT INTO conversations (thread_id, title, created_at, last_message_at) "
-                "VALUES (?, '', ?, ?)",
-                (thread_id, stamp, stamp),
-            )
-        _write_message(db, thread_id, "user", user_msg, stamp)
-        _write_message(db, thread_id, "assistant", assistant_msg, stamp)
-    return thread_id
-
-
 def ensure_current_thread(*, db_path: Path = APP_DB_PATH) -> str:
-    """The current live thread id, opening one if none is set or the current one is gone. Call
-    at turn START to capture the turn's ORIGINATING thread, then save through append_turn_to so
-    a mid-turn thread switch can't misroute the result."""
+    """The current live thread id, opening one if none is set or the current one is gone.
+    Call at turn START to capture the turn's ORIGINATING thread, and record the turn
+    under that id, so a mid-turn thread switch can't misroute the result."""
     thread_id = current_thread_id(db_path=db_path)
     if thread_id is None or get_thread(thread_id, db_path=db_path) is None:
         thread_id = start_new(db_path=db_path)
     return thread_id
-
-
-def append_current_turn(
-    user_msg: str, assistant_msg: str, *, db_path: Path = APP_DB_PATH
-) -> str:
-    """Persist one completed chat turn to the current thread, opening one if none is set.
-    Returns the thread id the turn landed in. A surface that can switch threads mid-turn
-    should capture the thread at turn start (ensure_current_thread) and save through
-    append_turn_to instead — this resolves 'current' at save time, the misroute to avoid."""
-    return append_turn_to(
-        ensure_current_thread(db_path=db_path), user_msg, assistant_msg, db_path=db_path
-    )
 
 
 # ---------- retirement lifecycle (driven by retirement.py) ----------
@@ -310,13 +267,15 @@ def append_current_turn(
 
 def idle_active_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[str]:
     """Active threads whose last message is older than `cutoff` and that actually have
-    messages — the candidates the retirement sweep claims."""
-    with _connect(db_path) as db:
+    messages (a user message or a reply in the record) — the candidates the retirement
+    sweep claims."""
+    with connect(db_path) as db:
         rows = db.execute(
             "SELECT c.thread_id FROM conversations c "
             "WHERE c.status = 'active' AND c.last_message_at < ? "
-            "AND EXISTS (SELECT 1 FROM conversation_messages m "
-            "            WHERE m.thread_id = c.thread_id) "
+            "AND EXISTS (SELECT 1 FROM thread_entries e "
+            "            WHERE e.thread_id = c.thread_id "
+            "            AND e.kind IN ('user', 'assistant')) "
             "ORDER BY c.last_message_at",
             (cutoff,),
         ).fetchall()
@@ -326,7 +285,7 @@ def idle_active_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[
 def claim_for_compaction(thread_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
     """Flip active -> compacting, guarded, so a thread is summarised exactly once even
     if two sweeps overlap. Returns True if this caller won the claim."""
-    with _connect(db_path) as db:
+    with connect(db_path) as db:
         cur = db.execute(
             "UPDATE conversations SET status = 'compacting' "
             "WHERE thread_id = ? AND status = 'active'",
@@ -340,7 +299,7 @@ def store_resume_summary(
 ) -> None:
     """Record the whole-thread recap and retire the thread (compacting -> compacted)."""
     stamp = now or _now()
-    with _connect(db_path) as db:
+    with connect(db_path) as db:
         db.execute(
             "UPDATE conversations SET resume_summary = ?, status = 'compacted', "
             "compacted_at = ? WHERE thread_id = ?",
@@ -351,7 +310,7 @@ def store_resume_summary(
 def recover_compacting(*, db_path: Path = APP_DB_PATH) -> int:
     """Reset any thread stuck in 'compacting' (a crash mid-summary) back to 'active' so
     the next sweep retries it. Returns how many were recovered."""
-    with _connect(db_path) as db:
+    with connect(db_path) as db:
         cur = db.execute(
             "UPDATE conversations SET status = 'active' WHERE status = 'compacting'"
         )
@@ -366,7 +325,7 @@ def recover_compacting(*, db_path: Path = APP_DB_PATH) -> int:
 
 def harvestable_thread_ids(*, db_path: Path = APP_DB_PATH) -> list[str]:
     """Retired, not-yet-harvested threads (oldest first)."""
-    with _connect(db_path) as db:
+    with connect(db_path) as db:
         rows = db.execute(
             "SELECT thread_id FROM conversations "
             "WHERE status = 'compacted' AND extracted_at IS NULL "
@@ -377,7 +336,7 @@ def harvestable_thread_ids(*, db_path: Path = APP_DB_PATH) -> list[str]:
 
 def claim_for_extraction(thread_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
     """Flip compacted -> extracting, guarded, so a thread is harvested exactly once."""
-    with _connect(db_path) as db:
+    with connect(db_path) as db:
         cur = db.execute(
             "UPDATE conversations SET status = 'extracting' "
             "WHERE thread_id = ? AND status = 'compacted' AND extracted_at IS NULL",
@@ -392,7 +351,7 @@ def mark_extracted(
     """Record that a thread's meaning has been harvested (extracting -> compacted,
     extracted_at set). Only now may the long-TTL delete ever touch its raw messages."""
     stamp = now or _now()
-    with _connect(db_path) as db:
+    with connect(db_path) as db:
         db.execute(
             "UPDATE conversations SET status = 'compacted', extracted_at = ? "
             "WHERE thread_id = ?",
@@ -403,7 +362,7 @@ def mark_extracted(
 def recover_extracting(*, db_path: Path = APP_DB_PATH) -> int:
     """Reset any thread stuck in 'extracting' (a crash mid-harvest) back to 'compacted'
     so the next harvest sweep retries it. Returns how many were recovered."""
-    with _connect(db_path) as db:
+    with connect(db_path) as db:
         cur = db.execute(
             "UPDATE conversations SET status = 'compacted' WHERE status = 'extracting'"
         )
@@ -417,7 +376,7 @@ def deletable_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[st
     """Threads whose raw content may be dropped: already harvested (extracted_at set),
     idle past the long TTL, and not pinned. A thread is NEVER deletable before its
     meaning is in memory — that is the D4 safety gate."""
-    with _connect(db_path) as db:
+    with connect(db_path) as db:
         rows = db.execute(
             "SELECT thread_id FROM conversations "
             "WHERE extracted_at IS NOT NULL AND pinned = 0 AND status != 'deleted' "
@@ -430,9 +389,15 @@ def deletable_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[st
 def delete_thread_content(
     thread_id: str, *, cutoff: str, now: str | None = None, db_path: Path = APP_DB_PATH
 ) -> bool:
-    """Drop a harvested thread's raw messages and its resume summary, leaving a light
+    """Drop a harvested thread's raw content and its resume summary, leaving a light
     tombstone (status='deleted', title + dates kept) so citations that reference it
     ('from your chat …') still resolve.
+
+    The raw content is everything the thread record holds for it (messages, replies,
+    tool results, notes) and, in a database that still has the old
+    `conversation_messages` table, the thread's rows there too: text the delete rule has
+    expired must not survive anywhere. Row, record and old table change in this one
+    transaction.
 
     Eligibility is RE-CHECKED inside this transaction against `cutoff`, using the same D4
     predicate as `deletable_thread_ids`: a thread pinned, re-activated, given a new message,
@@ -440,7 +405,7 @@ def delete_thread_content(
     the gate — if it changes no row, nothing is deleted. Returns True iff it cleared the
     content."""
     stamp = now or _now()
-    with _connect(db_path) as db:
+    with connect(db_path) as db:
         gated = db.execute(
             "UPDATE conversations SET status = 'deleted', resume_summary = NULL, "
             "compacted_at = COALESCE(compacted_at, ?) "
@@ -450,7 +415,13 @@ def delete_thread_content(
         )
         if gated.rowcount == 0:
             return False  # no longer eligible — content left intact
-        db.execute(
-            "DELETE FROM conversation_messages WHERE thread_id = ?", (thread_id,)
-        )
+        db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
+        has_old_table = db.execute(
+            "SELECT 1 FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'conversation_messages'"
+        ).fetchone()
+        if has_old_table:
+            db.execute(
+                "DELETE FROM conversation_messages WHERE thread_id = ?", (thread_id,)
+            )
         return True
