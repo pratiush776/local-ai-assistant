@@ -303,6 +303,10 @@ def compare_runs(path_a: str, path_b: str) -> None:
 def main() -> None:
     import sys
 
+    if "--replay" in sys.argv:
+        from .replay import cli
+
+        sys.exit(cli.main([arg for arg in sys.argv[1:] if arg != "--replay"]))
     if "--memory" in sys.argv:
         from .memory_eval import run
 

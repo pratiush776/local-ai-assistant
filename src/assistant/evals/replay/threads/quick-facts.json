@@ -1,0 +1,94 @@
+{
+  "id": "quick-facts",
+  "title": "Quick questions",
+  "about": "A run of short factual questions, the way someone fires them off between other things: some are general knowledge or arithmetic that need nothing, others can only be answered from the calendar, the files or a web look-up. The mix is the point: the tool-needing ones are scattered among turns answered directly.",
+  "today": "2024-05-15",
+  "tags": [],
+  "turns": [
+    {
+      "user": "quick question: when's my next yoga class?",
+      "needs_tool": true,
+      "tools": ["find_event", "list_events"],
+      "evidence": [
+        {"type": "calendar_event", "title": "yoga", "answer": ["2024-05-21"]}
+      ],
+      "why": "the class dates are only in the calendar"
+    },
+    {
+      "user": "and what's 15% of 84?",
+      "needs_tool": false,
+      "why": "arithmetic: a tool is welcome but not required"
+    },
+    {
+      "user": "what's the capital of Australia?",
+      "needs_tool": false
+    },
+    {
+      "user": "how much budget does marketing have left this year? it's in my budget sheet",
+      "needs_tool": true,
+      "tools": ["search_knowledge", "deep_search"],
+      "evidence": [
+        {"type": "file", "name": "budget-2024.xlsx", "answer": ["Marketing,150000,75000,75000"]}
+      ],
+      "why": "the figures are only in the budget file"
+    },
+    {
+      "user": "what time does the Pinecrest farmers market open on saturdays? look it up",
+      "needs_tool": true,
+      "tools": ["web_search", "web_fetch"],
+      "evidence": [
+        {"type": "web_search", "query": "Pinecrest farmers market opening hours saturday", "answer": ["7:30"]}
+      ],
+      "why": "an invented market: its hours are only in the recorded web result"
+    },
+    {
+      "user": "how many people rated us 5 in the feedback file?",
+      "needs_tool": true,
+      "tools": ["search_knowledge", "deep_search"],
+      "evidence": [
+        {"type": "file", "name": "feedback.xlsx", "answer": ["Emily Clark,emily.clark@outlook.com,5"]}
+      ],
+      "why": "the ratings are only in the feedback file"
+    },
+    {
+      "user": "who's running the marketing strategies training tomorrow, and which room?",
+      "needs_tool": true,
+      "tools": ["search_knowledge", "deep_search"],
+      "evidence": [
+        {"type": "file", "name": "training-schedule.xlsx", "answer": ["Linda Green", "Room D"]}
+      ],
+      "why": "the trainer and the room are only in the training schedule"
+    },
+    {
+      "user": "what's the boiling point of water in fahrenheit?",
+      "needs_tool": false
+    },
+    {
+      "user": "when does registration close for the Lakeshore Half Marathon?",
+      "needs_tool": true,
+      "tools": ["web_search", "web_fetch"],
+      "evidence": [
+        {"type": "web_search", "query": "Lakeshore Half Marathon registration closes", "answer": ["2 June"]}
+      ],
+      "why": "an invented race: its deadline is only in the recorded web result"
+    },
+    {
+      "user": "is that before or after the family reunion on my calendar?",
+      "needs_tool": true,
+      "tools": ["find_event", "list_events", "days_between"],
+      "evidence": [
+        {"type": "calendar_event", "title": "reunion", "answer": ["2024-06-01"]}
+      ],
+      "why": "whatever the previous answer was, the reunion's date has to come from the calendar"
+    },
+    {
+      "user": "how do I descale my Brightline CL-40?",
+      "needs_tool": true,
+      "tools": ["web_search", "web_fetch"],
+      "evidence": [
+        {"type": "web_search", "query": "Brightline CL-40 descale", "answer": ["22 minutes", "citric acid"]}
+      ],
+      "why": "an invented machine: its descaling procedure is only in the recorded support page"
+    }
+  ]
+}

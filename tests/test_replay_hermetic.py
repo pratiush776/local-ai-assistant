@@ -1,0 +1,424 @@
+"""Hermetic runs (acceptance item 6): the scratch tree is built from the seed, and live
+paths are untouched. The last test runs the whole suite — real backend in a worker
+process, wire tap, metrics, report — against a scripted model server: no model needed."""
+
+import json
+import shutil
+import socket
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+from replay_fakes import FakeModelServer, ScriptedModel
+
+from assistant.evals.replay import hermetic, suite, threads
+from assistant.evals.replay.cli import default_reps
+from assistant.evals.replay.hermetic import NetworkGuard
+
+REPO = Path(__file__).resolve().parents[1]
+PERSONA = REPO / "data" / "assets" / "persona"
+
+
+def tree(root: Path) -> dict[str, str]:
+    """Every file under root with its hash: a picture to compare before and after."""
+    return {
+        str(p.relative_to(root)): hermetic.sha256(p)
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+@pytest.fixture
+def live(tmp_path) -> Path:
+    """A stand-in for the live data root: the knowledge database, the persona files,
+    and the things a run must never touch (application database, traces)."""
+    root = tmp_path / "live" / "data"
+    # Only the three persona files the repository tracks. A developer's checkout holds
+    # more under data/ (documents, a persona note); copying the whole folder made this
+    # fixture, and the manifest test below, depend on whose machine ran it.
+    persona = root / "assets" / "persona"
+    persona.mkdir(parents=True)
+    for name in ("calendar.json", "inbox.json", "files_index.json"):
+        shutil.copy2(PERSONA / name, persona / name)
+    sqlite3.connect(root / "rag.db").close()  # an empty knowledge database
+    (root / "assistant.db").write_bytes(b"the live application database")
+    (root / "traces").mkdir()
+    (root / "traces" / "2026-11-29.jsonl").write_text('{"real": "turn"}\n')
+    return root
+
+
+# ------------------------------- the seed -------------------------------
+def test_freezing_copies_the_knowledge_database_and_persona_with_a_manifest(live):
+    before = tree(live)
+    seed = hermetic.freeze_seed(live)
+
+    assert seed == live / "evals" / "replay" / "seed-20261129"
+    manifest = hermetic.read_manifest(seed)
+    assert set(manifest["files"]) == {
+        "data/rag.db",
+        "data/assets/persona/calendar.json",
+        "data/assets/persona/inbox.json",
+        "data/assets/persona/files_index.json",
+    }
+    for name, entry in manifest["files"].items():
+        assert entry["sha256"] == hermetic.sha256(seed / name)
+        assert entry["bytes"] == (seed / name).stat().st_size
+    assert manifest["files"]["data/assets/persona/inbox.json"]["sha256"] == (
+        hermetic.sha256(PERSONA / "inbox.json")
+    )
+    assert hermetic.seed_problems(seed) == []
+    assert len(hermetic.manifest_digest(seed)) == 64
+    # the application database is not part of the seed, and freezing changed nothing
+    assert not (seed / "data" / "assistant.db").exists()
+    assert {k: v for k, v in tree(live).items() if not k.startswith("evals/")} == before
+
+
+def test_a_seed_is_never_rewritten_and_tampering_is_noticed(live):
+    seed = hermetic.freeze_seed(live)
+    with pytest.raises(FileExistsError):
+        hermetic.freeze_seed(live)
+
+    (seed / "data" / "assets" / "persona" / "inbox.json").write_text("{}")
+    (seed / "data" / "rag.db-wal").write_bytes(b"left by opening the seed in place")
+    (seed / "data" / "assets" / "persona" / "calendar.json").unlink()
+    assert hermetic.seed_problems(seed) == [
+        "missing: data/assets/persona/calendar.json",
+        "not in the manifest: data/rag.db-wal",
+        "changed: data/assets/persona/inbox.json",
+    ]
+    assert hermetic.seed_problems(live / "nowhere")[0].startswith("no seed at")
+
+
+def test_a_database_with_a_pending_write_ahead_log_is_copied_whole(tmp_path):
+    source = tmp_path / "source.db"
+    conn = sqlite3.connect(source)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE t (x)")
+    conn.execute("INSERT INTO t VALUES ('still in the log')")
+    conn.commit()  # the row now sits in source.db-wal, not in source.db
+    assert (tmp_path / "source.db-wal").stat().st_size > 0
+    hermetic._copy_database(source, tmp_path / "copy.db")
+    conn.close()
+    copied = sqlite3.connect(tmp_path / "copy.db")
+    assert copied.execute("SELECT x FROM t").fetchall() == [("still in the log",)]
+    copied.close()
+
+
+# ------------------------------- scratch -------------------------------
+def test_the_scratch_tree_is_a_copy_of_the_seed_and_writes_stay_in_it(live, tmp_path):
+    seed = hermetic.freeze_seed(live)
+    frozen, before = tree(seed), tree(live)
+    scratch = hermetic.build_scratch(seed, tmp_path / "run" / "scratch" / "a-r1")
+
+    assert tree(scratch / "data") == {
+        name.removeprefix("data/"): digest
+        for name, digest in frozen.items()
+        if name != "manifest.json"
+    }
+    assert not (
+        scratch / "data" / "assistant.db"
+    ).exists()  # the backend makes it fresh
+    with pytest.raises(FileExistsError):
+        hermetic.build_scratch(seed, scratch)  # every run gets a new tree
+
+    # what a run does: open the knowledge database, write state next to it
+    (scratch / "data" / "assistant.db").write_bytes(b"scratch state")
+    conn = sqlite3.connect(scratch / "data" / "rag.db")
+    conn.execute("CREATE TABLE scribble (x)")
+    conn.commit()
+    conn.close()
+    assert tree(seed) == frozen and hermetic.seed_problems(seed) == []
+    assert tree(live) == before
+
+
+def test_the_worker_environment_points_into_scratch_and_carries_no_secrets(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:8080")
+    monkeypatch.setenv("DEF_B", "0")
+    monkeypatch.setenv("ASSISTANT_SOME_FUTURE_SETTING", "on")
+    monkeypatch.setenv("ASSISTANT_DB_PATH", "/live/data/assistant.db")
+    monkeypatch.setenv("ASSISTANT_TODAY", "2031-01-01")
+    scratch = tmp_path / "scratch"
+    env = hermetic.worker_environment(
+        scratch, model_server_url="http://127.0.0.1:5555", today="2024-05-15"
+    )
+    assert env["ASSISTANT_DB_PATH"] == str(scratch / "data" / "assistant.db")
+    assert env["ASSISTANT_TODAY"] == "2024-05-15"
+    assert env["ASSISTANT_MODEL_SERVER_URL"] == "http://127.0.0.1:5555"
+    assert env["RETRIEVAL_BACKEND"] == "sqlite" and env["HF_HUB_OFFLINE"] == "1"
+    assert (
+        env["ASSISTANT_SOME_FUTURE_SETTING"] == "on"
+    )  # configures the system under test
+    assert not {"ANTHROPIC_API_KEY", "HTTPS_PROXY", "DEF_B"} & set(env)
+    assert "PATH" in env
+
+
+# ------------------------------- the network guard -------------------------------
+def test_the_network_guard_refuses_everything_but_this_machine():
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    guard = NetworkGuard().install()
+    try:
+        with pytest.raises(OSError, match="hermetic"):
+            socket.create_connection(("93.184.216.34", 80), timeout=1)
+        with pytest.raises(socket.gaierror, match="hermetic"):
+            socket.getaddrinfo("example.com", 443)
+        blocked = socket.socket()
+        with pytest.raises(OSError, match="hermetic"):
+            blocked.connect(("10.0.0.7", 22))
+        blocked.close()
+        assert guard.blocked == ["93.184.216.34", "example.com", "10.0.0.7"]
+        # this machine stays reachable: the wire tap lives here
+        local = socket.create_connection(listener.getsockname(), timeout=2)
+        local.close()
+        assert socket.getaddrinfo("localhost", 80)
+    finally:
+        guard.remove()
+        listener.close()
+    assert socket.socket.connect is not None and guard.blocked[-1] == "10.0.0.7"
+    # removed: the real functions are back
+    assert socket.getaddrinfo.__module__ in ("socket", "_socket")
+
+
+# ------------------------------- the whole pipeline -------------------------------
+MODEL = ScriptedModel(
+    [
+        (
+            "calendar today",
+            ("list_events", {"date": "2024-05-15"}),
+            "You have Team Sync at 10, lunch at 12:30 and an introductory meeting at 3.",
+        ),
+        (
+            "set a reminder",
+            ("add_reminder", {"text": "print my boarding pass", "date": "2024-05-16"}),
+            "Done, the reminder is set for tomorrow.",
+        ),
+        ("flight number", "Your flight is TP1361.", None),
+        ("TP1361", "Noted: TP1361 to Lisbon on the 30th.", None),
+        (
+            "explain this repo",
+            "One moment, I'll open that repository and read through it.",
+            None,
+        ),
+    ]
+)
+
+
+def write_private_fixture(folder: Path) -> Path:
+    """A synthetic stand-in for the stored real session, with its labels file."""
+    fixture = folder / "thread_synthetic.json"
+    messages = [
+        (1, "user", "hello, this is the opening message of the stored session"),
+        (2, "assistant", "Hi! How can I help?"),
+        (3, "user", "tell me about harbors"),
+        (4, "assistant", "Harbors shelter ships."),
+        (
+            5,
+            "user",
+            "can you explain this repo: https://github.com/tidewater-labs/harborlight",
+        ),
+        (6, "assistant", "(what was said at the time)"),
+    ]
+    fixture.write_text(
+        json.dumps(
+            {
+                "thread_id": "synthetic",
+                "messages": [
+                    {"id": i, "role": role, "content": text}
+                    for i, role, text in messages
+                ],
+            }
+        )
+    )
+    fixture.with_suffix(".labels.json").write_text(
+        json.dumps(
+            {
+                "today": "2024-05-15",
+                "segments": [{"from_id": 1, "to_id": 6}],
+                "labels": [
+                    {"message_id": 1, "needs_tool": False},
+                    {"message_id": 3, "needs_tool": False},
+                    {"message_id": 5, "needs_tool": True, "tools": ["web_fetch"]},
+                ],
+            }
+        )
+    )
+    return fixture
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the worker protocol uses POSIX pipes"
+)
+def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alone(
+    live, tmp_path
+):
+    seed = hermetic.freeze_seed(live)
+    before = tree(live)
+    out = tmp_path / "run"
+    tiny = threads.load_all()["tiny"]
+    lines: list[str] = []
+    with FakeModelServer(MODEL) as model_server:
+        results = suite.run(
+            suite.Config(
+                data_root=live,
+                out=out,
+                threads=[tiny],
+                tier="custom",
+                model_server=model_server.url,
+                keep_scratch=True,
+                private_fixture=write_private_fixture(tmp_path),
+                replay_samples=2,
+                server_log=tmp_path / "no-such.log",
+                turn_timeout_s=120,
+            ),
+            say=lines.append,
+        )
+        seen_by_model_server = model_server.paths()
+
+    # ---- hermetic: live data and the seed are exactly as they were ----
+    assert tree(live) == before and hermetic.seed_problems(seed) == []
+    scratch = out / "scratch" / "tiny-r1"
+    assert (scratch / "data" / "assistant.db").is_file()  # fresh state, in scratch
+    reminders = sqlite3.connect(scratch / "data" / "assistant.db")
+    assert reminders.execute("SELECT text, date FROM reminders").fetchall() == [
+        ("print my boarding pass", "2024-05-16")
+    ]
+    reminders.close()
+    assert list((scratch / "data" / "traces").glob("*.jsonl"))  # its trace, in scratch
+    assert results["summary"]["blocked_network"] == [] and results["problems"] == []
+    assert (out / "logs" / "tiny-r1.log").is_file()
+    # the raw records kept while the run was going are gone once it has been scored
+    assert not (out / suite.PARTIAL_FILE).exists()
+
+    # ---- every model call went through the tap, to the scripted server ----
+    turns = results["turns"]
+    wire = [call for turn in turns for call in turn["wire"]]
+    probe_posts = (
+        1 + 10 + 10
+    )  # the overhead probe: one to prime, then 10 direct, 10 tapped
+    assert len(seen_by_model_server) == len(wire) + probe_posts
+    assert all(call["status"] == 200 for call in wire)
+    scripted = [t for t in turns if t["derived"]["kind"] == "thread"]
+    assert [len(t["wire"]) for t in scripted] == [4, 2, 4, 2]
+    assert [t["derived"]["calls_by_kind"] for t in scripted] == [
+        {"classifier": 2, "agent": 2},
+        {"classifier": 1, "agent": 1},
+        {"classifier": 2, "agent": 2},
+        {"classifier": 1, "agent": 1},
+    ]
+
+    # ---- R1: the first turn is cold, the rest warm ----
+    r1 = results["summary"]["r1"]
+    assert r1["warm"]["first_signal_s"]["n"] == 3
+    assert r1["cold"]["first_signal_s"]["n"] == 1 and r1["cold_reasons"] == {
+        "first_turn": 1
+    }
+    first = scripted[0]["derived"]
+    assert (
+        first["signal_kind"] == "tool_call"
+        and first["t_first_signal"] < first["t_total"]
+    )
+    assert scripted[2]["derived"]["signal_kind"] == "approval_request"
+
+    # ---- R2: both scripted tool turns acted; the replayed request announced and stopped
+    r2 = results["summary"]["r2"]
+    assert r2["n"] == 4
+    assert r2["classes"]["acted"] == 2 and r2["classes"]["announce_and_stop"] == 2
+    assert r2["by_position"]["replay point"]["k"] == 2
+    assert r2["approved_writes_executed"]["k"] == 1
+    assert r2["write_arguments_as_asked"] == {
+        "k": 1,
+        "n": 1,
+        "p": 1.0,
+        "ci": r2["write_arguments_as_asked"]["ci"],
+    }
+    write = scripted[2]["derived"]["write"]
+    assert write["executed"] == ["add_reminder"] and write["claims_done"] is True
+
+    # ---- R3: the planted flight number is recalled; nothing dropped or cut ----
+    r3 = results["summary"]["r3"]
+    assert r3["all_threads"]["probe_recall"]["k"] == 1
+    assert r3["all_threads"]["silent_drop_turns"] == 0
+    assert r3["all_threads"]["cut_off_turns"] == 0
+    assert [t["derived"]["anchor_present"] for t in scripted] == [
+        None,
+        True,
+        True,
+        True,
+    ]
+
+    # ---- replay points: stored history in, one request sampled twice, no private text
+    points = [t for t in turns if t["derived"]["kind"] == "replay_point"]
+    assert len(points) == 2 and {t["derived"]["rep"] for t in points} == {0, 1}
+    for point in points:
+        assert point["user"] is None and point["result"]["text"] is None
+        assert point["label"]["source"] == {"fixture_message_id": 5}
+        assert point["derived"]["r2_class"] == "announce_and_stop"
+        assert point["derived"]["warm"] is False
+        answering = next(c for c in point["wire"] if c["has_tools"])
+        assert answering["n_messages"] == 6  # system + 4 stored messages + the request
+        assert answering["watch_present"] == [True, True]
+    stored = (out / "results.json").read_text()
+    assert "opening message of the stored session" not in stored
+
+    # ---- the outputs ----
+    manifest = results["manifest"]
+    assert manifest["threads"][0] == {
+        "id": "tiny",
+        "turns": 4,
+        "needs_tool": 2,
+        "writes": 1,
+        "plants": 1,
+        "probes": 1,
+        "tags": ["dev"],
+    }
+    assert manifest["seed"]["manifest_sha256"] == hermetic.manifest_digest(seed)
+    assert manifest["model_server"]["version"] == "0.0.0-fake"
+    assert manifest["git"]["commit"] and manifest["driver"] == "today"
+    assert json.loads(stored)["summary"]["r2"] == r2
+    text = (out / "report.md").read_text()
+    assert (
+        "## Requirement rows" in text
+        and "| R1 | First response signal, warm: median" in text
+    )
+    assert "## Failing turns (2)" in text and "replay-synthetic-m5" in text
+    assert "I'll open that repository" in text  # the reply head, to trace the failure
+    assert (
+        results["summary"]["tap_overhead"]["probes"]["GET /api/version (no model)"]["n"]
+        == 20
+    )
+    assert any("tiny r1 t01" in line for line in lines)
+
+    # ---- scoring the stored run again gives the same numbers, with no model ----
+    again = suite.rescore(out, say=lambda _: None)
+    for part in ("r1", "r2", "r3", "health"):
+        assert again["summary"][part] == results["summary"][part], part
+    assert [t["derived"] for t in again["turns"]] == [t["derived"] for t in turns]
+    assert again["manifest"]["rescored"] and "## Requirement rows" in (
+        (out / "report.md").read_text()
+    )
+
+
+def test_a_missing_seed_or_model_server_stops_the_run_before_it_starts(live, tmp_path):
+    tiny = threads.load_all()["tiny"]
+    config = suite.Config(data_root=live, out=tmp_path / "run", threads=[tiny])
+    with pytest.raises(suite.SuiteError, match="--freeze-seed"):
+        suite.run(config, say=lambda _: None)
+    hermetic.freeze_seed(live)
+    with FakeModelServer() as gone:
+        config.model_server = gone.url
+    with pytest.raises(suite.SuiteError, match="no model server"):
+        suite.run(config, say=lambda _: None)
+    assert not (tmp_path / "run" / "results.json").exists()
+
+
+def test_the_full_tier_repeats_until_more_than_150_tool_turns_are_sampled():
+    tiny = threads.load_all()["tiny"]  # 2 tool-needing turns
+    assert default_reps([tiny], "smoke") == 1
+    assert default_reps([tiny], "full") == 76  # 76 x 2 = 152 > 150
+    assert default_reps([tiny] * 5, "full") == 16  # 16 x 10 = 160
+    assert default_reps([], "full") == 1

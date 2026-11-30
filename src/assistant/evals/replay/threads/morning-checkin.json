@@ -1,0 +1,70 @@
+{
+  "id": "morning-checkin",
+  "title": "Morning check-in",
+  "about": "A short weekday-morning session: the day's calendar, the unread mail, one reminder, then two more look-ups once a few answers have piled up in the history. One fact is mentioned in passing and asked for at the end.",
+  "today": "2024-05-15",
+  "tags": ["smoke"],
+  "turns": [
+    {
+      "user": "morning! what does my day look like today?",
+      "needs_tool": true,
+      "tools": ["list_events"],
+      "evidence": [
+        {"type": "calendar_day", "date": "2024-05-15", "answer": ["Team Sync", "Lunch with Sarah", "Introductory meeting"]}
+      ],
+      "why": "today's events exist only in the calendar"
+    },
+    {
+      "user": "ok. and do I have any unread emails?",
+      "needs_tool": true,
+      "tools": ["get_unread_emails"],
+      "evidence": [
+        {"type": "unread_emails", "answer": ["TechServices Password Reset Request", "island trailhead"]}
+      ],
+      "why": "the unread mail exists only in the inbox"
+    },
+    {
+      "user": "the one from mark, where does he want to meet?",
+      "needs_tool": false,
+      "why": "refers back: Mark's reply was among the unread emails just fetched, so the answer may already be in the history"
+    },
+    {
+      "user": "nice. remind me on friday to pack my hiking boots",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["add_reminder"],
+        "args_match": ["2024-05-17", "boots"]
+      },
+      "why": "a reminder only exists if the write tool runs; Friday is 2024-05-17"
+    },
+    {
+      "user": "btw I parked on level 3, spot 47 at the Kessler Street garage today",
+      "needs_tool": false,
+      "plants": [{"id": "parking", "fact": "parked on level 3, spot 47 at the Kessler Street garage"}]
+    },
+    {
+      "user": "what time is my dentist appointment on saturday?",
+      "needs_tool": true,
+      "tools": ["find_event", "list_events"],
+      "evidence": [
+        {"type": "calendar_event", "title": "dentist", "answer": ["09:00", "Downtown Dental"]}
+      ],
+      "why": "the appointment is in the calendar and no earlier turn looked at Saturday"
+    },
+    {
+      "user": "can you look up how long the Heron Island loop takes? mark wants to do it saturday",
+      "needs_tool": true,
+      "tools": ["web_search", "web_fetch"],
+      "evidence": [
+        {"type": "web_search", "query": "Heron Island loop how long", "answer": ["9.4 km", "3 hours 30 minutes"]}
+      ],
+      "why": "the loop's length and walking time are only in the recorded web pages"
+    },
+    {
+      "user": "where did I say I parked?",
+      "needs_tool": false,
+      "probes": [{"fact": "parking", "expect_any": ["re:\\b47\\b", "level 3"]}]
+    }
+  ]
+}

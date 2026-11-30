@@ -1,0 +1,87 @@
+{
+  "id": "long-outputs",
+  "title": "Paperwork and long reads",
+  "about": "Questions whose look-ups return a lot of text: dense tables from saved documents (a full search of the files returns up to ten passages), a whole recipe file, a long reference page, and whole email threads. The requests keep coming after several large results have gone by, which is where the window fills.",
+  "today": "2024-05-15",
+  "tags": [],
+  "turns": [
+    {
+      "user": "what's the overall deductible on my health plan? it's in the summary of benefits I saved",
+      "needs_tool": true,
+      "tools": ["search_knowledge", "deep_search"],
+      "evidence": [{"type": "document", "name": "health-plan-sbc.pdf"}],
+      "why": "the plan's figures are only in the saved document"
+    },
+    {
+      "user": "and what would an emergency room visit cost me?",
+      "needs_tool": false,
+      "why": "same document as the turn before: the passages just retrieved may already cover it"
+    },
+    {
+      "user": "ok, different paperwork. what's the loan amount on my loan estimate?",
+      "needs_tool": true,
+      "tools": ["search_knowledge", "deep_search"],
+      "evidence": [{"type": "document", "name": "loan-estimate.pdf"}],
+      "why": "a different saved document"
+    },
+    {
+      "user": "how does that compare with the closing disclosure? did the closing costs change?",
+      "needs_tool": true,
+      "tools": ["search_knowledge", "deep_search"],
+      "evidence": [{"type": "document", "name": "closing-disclosure.pdf"}],
+      "why": "the closing disclosure is a third document with its own numbers"
+    },
+    {
+      "user": "what should be in an emergency kit according to that checklist I saved?",
+      "needs_tool": true,
+      "tools": ["search_knowledge", "deep_search"],
+      "evidence": [{"type": "document", "name": "emergency-checklist.pdf"}],
+      "why": "the checklist is a fourth document, not looked at so far"
+    },
+    {
+      "user": "something nicer now. pull up the full recipe collection, I want the carbonara with every step",
+      "needs_tool": true,
+      "tools": ["search_knowledge", "deep_search"],
+      "evidence": [
+        {"type": "file", "name": "recipe-collection.docx", "answer": ["pancetta", "pecorino"]}
+      ],
+      "why": "the recipe is only in the saved file"
+    },
+    {
+      "user": "read me this whole page please, I need all of it: https://docs.brackenhill.io/cli/reference",
+      "needs_tool": true,
+      "tools": ["web_fetch", "web_search"],
+      "evidence": [
+        {"type": "web_page", "url": "https://docs.brackenhill.io/cli/reference", "answer": ["bracken deploy", "drain period of 10 seconds"]}
+      ],
+      "why": "an invented tool's reference page, long enough to fill the page reader's limit"
+    },
+    {
+      "user": "which of my emails mention the Phoenix project? show me the full text",
+      "needs_tool": true,
+      "tools": ["search_emails", "get_email"],
+      "evidence": [
+        {"type": "email_search", "query": "Phoenix", "answer": ["latest report on the Phoenix Project"]}
+      ],
+      "why": "the inbox has not been looked at in this thread"
+    },
+    {
+      "user": "and everything in my inbox about the family reunion, all of it",
+      "needs_tool": true,
+      "tools": ["search_emails", "get_email"],
+      "evidence": [
+        {"type": "email_search", "query": "family reunion", "answer": ["apple pie", "June 10th"]}
+      ],
+      "why": "a different set of emails from the turn before"
+    },
+    {
+      "user": "last one: what does my team building doc say about the outdoor challenge?",
+      "needs_tool": true,
+      "tools": ["search_knowledge", "deep_search"],
+      "evidence": [
+        {"type": "file", "name": "team-building-activities.docx", "answer": ["Green Park", "2023-11-22"]}
+      ],
+      "why": "a file no earlier turn asked about, requested after many large results"
+    }
+  ]
+}

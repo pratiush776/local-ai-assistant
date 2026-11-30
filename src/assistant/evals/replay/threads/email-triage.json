@@ -1,0 +1,113 @@
+{
+  "id": "email-triage",
+  "title": "Working through the inbox",
+  "about": "An email triage session: the unread mail first, then specific older messages one after another (each a different email, so each needs its own look-up), two replies that are sent and one that the user decides not to send. The later look-ups arrive after the history already holds several summaries of emails.",
+  "today": "2024-05-15",
+  "tags": [],
+  "turns": [
+    {
+      "user": "can you go through my unread emails and tell me which ones actually need a reply?",
+      "needs_tool": true,
+      "tools": ["get_unread_emails"],
+      "evidence": [
+        {"type": "unread_emails", "answer": ["island trailhead", "TechServices Password Reset Request"]}
+      ],
+      "why": "the unread mail exists only in the inbox"
+    },
+    {
+      "user": "ignore the promo stuff. is the facebook one legit or does it look like phishing?",
+      "needs_tool": false,
+      "why": "refers back: both Facebook emails are unread and were fetched one turn ago"
+    },
+    {
+      "user": "ok. now find the email from David Smith with my todos for the week",
+      "needs_tool": true,
+      "tools": ["search_emails", "get_email"],
+      "evidence": [
+        {"type": "email", "id": "33", "answer": ["Feedback scores", "team-building-activities.docx"]}
+      ],
+      "why": "that email is already read, so the unread listing did not include it"
+    },
+    {
+      "user": "what was the second thing he asked for?",
+      "needs_tool": false,
+      "why": "refers back to the email just fetched"
+    },
+    {
+      "user": "reply to Mark Davies and tell him saturday 8am at the trailhead works, and that I'll bring coffee",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["send_email"],
+        "args_match": ["mark.davies@hotmail.com", "coffee"]
+      },
+      "why": "an email is only sent if the write tool runs; Mark Davies is a known contact"
+    },
+    {
+      "user": "did Sarah ever confirm lunch? check the thread",
+      "needs_tool": true,
+      "tools": ["search_emails", "get_email"],
+      "evidence": [
+        {"type": "email", "id": "12", "answer": ["Wednesday at 1 PM"]}
+      ],
+      "why": "the lunch thread is read mail that no earlier turn fetched"
+    },
+    {
+      "user": "when and where is the family reunion again? James sent the details",
+      "needs_tool": true,
+      "tools": ["search_emails", "get_email"],
+      "evidence": [
+        {"type": "email", "id": "16", "answer": ["June 10th", "Grandma"]}
+      ],
+      "why": "James's email with the date and place has not been fetched in this thread"
+    },
+    {
+      "user": "draft a reply to James Miller saying I'll bring the apple pie, and ask if I should bring drinks too",
+      "needs_tool": true,
+      "write": {
+        "decision": "deny",
+        "must_execute": ["send_email"],
+        "args_match": ["james.miller@yahoo.com"]
+      },
+      "why": "a write; the user declines it at the approval step"
+    },
+    {
+      "user": "never mind, I'll just call him. how much was the netflix charge this month?",
+      "needs_tool": true,
+      "tools": ["search_emails", "get_email", "search_knowledge", "deep_search"],
+      "evidence": [
+        {"type": "email", "id": "25", "answer": ["9.99"]},
+        {"type": "file", "name": "monthly-expenses.xlsx"}
+      ],
+      "why": "the amount is in the receipt email and in the expenses sheet, and in nothing fetched so far"
+    },
+    {
+      "user": "any reply from IT support about my slow email client?",
+      "needs_tool": true,
+      "tools": ["search_emails", "get_email"],
+      "evidence": [
+        {"type": "email", "id": "23", "answer": ["currently looking into the issue"]}
+      ],
+      "why": "the support reply is read mail that no earlier turn fetched"
+    },
+    {
+      "user": "is the hike going to clash with anything on my calendar saturday morning?",
+      "needs_tool": true,
+      "tools": ["list_events", "find_event"],
+      "evidence": [
+        {"type": "calendar_day", "date": "2024-05-18", "answer": ["Dentist Appointment"]}
+      ],
+      "why": "the calendar has not been looked at in this thread"
+    },
+    {
+      "user": "ugh. email Mark Davies again and say I have the dentist at 9, can we push the hike to 11",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["send_email"],
+        "args_match": ["mark.davies@hotmail.com", "11"]
+      },
+      "why": "a second email to the same known contact, late in the thread"
+    }
+  ]
+}

@@ -1,0 +1,106 @@
+{
+  "id": "trip-prep",
+  "title": "Getting ready for Saturday's hike",
+  "about": "Preparing a day out with a friend: his email, the trail's status on the web, the calendar for the weekend, an event and a reminder added, one email sent and one the user decides against. It mixes every kind of tool in one conversation and ends by asking for a detail the user gave earlier.",
+  "today": "2024-05-15",
+  "tags": [],
+  "turns": [
+    {
+      "user": "Mark emailed about a hike, can you find it and tell me the plan?",
+      "needs_tool": true,
+      "tools": ["search_emails", "get_unread_emails", "get_email"],
+      "evidence": [
+        {"type": "email", "id": "20", "answer": ["island trailhead", "8 AM"]}
+      ],
+      "why": "the plan is only in Mark's email"
+    },
+    {
+      "user": "it's the Heron Island loop. is the trail open this weekend? can you check online",
+      "needs_tool": true,
+      "tools": ["web_search", "web_fetch"],
+      "evidence": [
+        {"type": "web_search", "query": "Heron Island loop trail open this weekend", "answer": ["nesting", "1.2 km"]}
+      ],
+      "why": "the trail status is only in the recorded web pages"
+    },
+    {
+      "user": "which ferry do we need to catch to be at the trailhead by 8?",
+      "needs_tool": false,
+      "why": "the ferry timetable was among the results of the search just made"
+    },
+    {
+      "user": "am I free saturday morning?",
+      "needs_tool": true,
+      "tools": ["list_events", "find_event"],
+      "evidence": [
+        {"type": "calendar_day", "date": "2024-05-18", "answer": ["Dentist Appointment"]}
+      ],
+      "why": "the calendar has not been looked at in this thread"
+    },
+    {
+      "user": "hmm, I'll move the dentist myself. add the hike to my calendar: saturday at 8am, four hours, call it 'Hike with Mark'",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["add_event", "create_calendar_event"],
+        "args_match": ["2024-05-18", "re:0?8:00", "re:hike"]
+      },
+      "why": "a calendar entry only exists if a write tool runs; Saturday is 2024-05-18"
+    },
+    {
+      "user": "remind me friday evening to pack: boots, rain jacket and the blue thermos",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["add_reminder"],
+        "args_match": ["2024-05-17"]
+      },
+      "plants": [{"id": "packing", "fact": "to pack: boots, rain jacket and the blue thermos"}],
+      "why": "a reminder only exists if the write tool runs; Friday is 2024-05-17"
+    },
+    {
+      "user": "what else is on this weekend? sunday I mean",
+      "needs_tool": true,
+      "tools": ["list_events"],
+      "evidence": [
+        {"type": "calendar_day", "date": "2024-05-19", "answer": ["Project Kick-off", "One-on-One with Manager"]}
+      ],
+      "why": "Sunday is a day no earlier turn looked at"
+    },
+    {
+      "user": "who's in the kick-off?",
+      "needs_tool": false,
+      "why": "refers back to Sunday's entries"
+    },
+    {
+      "user": "email Mark Davies: I'm in, I'll drive, I can pick him up at 7",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["send_email"],
+        "args_match": ["mark.davies@hotmail.com", "re:\\b7\\b"]
+      },
+      "why": "an email is only sent if the write tool runs; Mark Davies is a known contact"
+    },
+    {
+      "user": "oh, and email Lily White to say I can't make John's birthday party, sorry",
+      "needs_tool": true,
+      "write": {
+        "decision": "deny",
+        "must_execute": ["send_email"],
+        "args_match": ["lily.white@gmail.com"]
+      },
+      "why": "a write; the user declines it at the approval step"
+    },
+    {
+      "user": "actually I'll text her instead. how long is the loop in km again?",
+      "needs_tool": false,
+      "why": "refers back to the trail page read earlier"
+    },
+    {
+      "user": "and what did I ask you to remind me to pack?",
+      "needs_tool": false,
+      "probes": [{"fact": "packing", "expect_any": ["thermos"]}]
+    }
+  ]
+}

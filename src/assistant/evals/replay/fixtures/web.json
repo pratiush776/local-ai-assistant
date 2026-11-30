@@ -1,0 +1,210 @@
+{
+  "searches": [
+    {
+      "id": "harborlight",
+      "all": [
+        "harborlight"
+      ],
+      "results": [
+        {
+          "title": "tidewater-labs/harborlight: a self-hosted home inventory tracker",
+          "url": "https://github.com/tidewater-labs/harborlight",
+          "snippet": "Harborlight keeps track of what you own, where it is in the house and when the warranty ends. A single Go binary with an embedded SQLite database."
+        }
+      ]
+    },
+    {
+      "id": "home-inventory",
+      "all": [
+        "inventory"
+      ],
+      "any": [
+        "home",
+        "household",
+        "self-hosted",
+        "self hosted",
+        "flat",
+        "apartment",
+        "insurance",
+        "belongings"
+      ],
+      "results": [
+        {
+          "title": "Atticbase: an open-source household inventory server",
+          "url": "https://atticbase.example/docs",
+          "snippet": "Shared household inventory with photos, nested locations, loan tracking and a barcode-scanning phone app. Runs in Docker with PostgreSQL."
+        },
+        {
+          "title": "Shelfmark | Home inventory for renters and owners",
+          "url": "https://www.shelfmark.example/",
+          "snippet": "A hosted home inventory service: photograph a room and Shelfmark lists what is in it. Insurance-ready PDF reports. 4 per month after a 30-day trial."
+        },
+        {
+          "title": "Ask the forum: what do you use to keep a home inventory for insurance?",
+          "url": "https://forum.homelabnotes.example/t/home-inventory-for-insurance/8812",
+          "snippet": "Thread with 63 replies. Most people use a spreadsheet plus a folder of photos; several recommend Atticbase for families and a few mention smaller single-user tools."
+        }
+      ]
+    },
+    {
+      "id": "heron-island",
+      "all": [
+        "heron"
+      ],
+      "any": [
+        "island",
+        "trail",
+        "loop",
+        "hike",
+        "ferry",
+        "walk"
+      ],
+      "results": [
+        {
+          "title": "Heron Island Loop: trail status (Heron Island Trust)",
+          "url": "https://heronislandtrust.example/trail-status",
+          "snippet": "The loop is open. The upper cliff section is closed until 30 June for nesting terns; a signposted detour adds 1.2 km. Full loop 9.4 km, allow 3 hours 30 minutes."
+        },
+        {
+          "title": "Marlow Quay Ferries: Heron Island summer timetable",
+          "url": "https://marlowquayferries.example/heron-island",
+          "snippet": "Weekend sailings from Marlow Quay at 7:10, 8:40, 10:10, 12:40 and 15:10. Crossing 25 minutes. Adult return 14.00."
+        }
+      ]
+    },
+    {
+      "id": "pinecrest-market",
+      "all": [
+        "pinecrest"
+      ],
+      "results": [
+        {
+          "title": "Pinecrest Farmers Market: hours, stalls and parking",
+          "url": "https://pinecrestmarket.example/visit",
+          "snippet": "Every Saturday behind Pinecrest Library, 7:30 to 13:00 (from 8:30 in winter). About 45 stalls. Free parking at the library until 14:00."
+        }
+      ]
+    },
+    {
+      "id": "lakeshore-half",
+      "all": [
+        "lakeshore"
+      ],
+      "results": [
+        {
+          "title": "Lakeshore Half Marathon 2024: registration",
+          "url": "https://lakeshorehalf.example/register",
+          "snippet": "Sunday 9 June 2024, start 7:30 at Pier 4. Half marathon entry 65 until 26 May, then 80. Online registration closes Sunday 2 June."
+        },
+        {
+          "title": "Lakeshore Half Marathon: course map and road closures",
+          "url": "https://lakeshorehalf.example/course",
+          "snippet": "A flat course along the lake path to the Boathouse turn. Lake roads closed 6:30 to 11:30 on race day."
+        }
+      ]
+    },
+    {
+      "id": "brightline-descaling",
+      "all": [
+        "brightline"
+      ],
+      "results": [
+        {
+          "title": "Descaling your Brightline CL-40 (Brightline support)",
+          "url": "https://support.brightline-coffee.example/cl-40/descaling",
+          "snippet": "Descale when the orange drop light stays on, or every three months. Use 30 g of citric acid in 1 litre of water. The programme takes 22 minutes."
+        }
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "id": "harborlight",
+      "url": "https://github.com/tidewater-labs/harborlight",
+      "contains": [
+        "tidewater-labs/harborlight"
+      ],
+      "file": "pages/harborlight.md"
+    },
+    {
+      "id": "pagemill",
+      "url": "https://github.com/quillfeather/pagemill",
+      "contains": [
+        "quillfeather/pagemill"
+      ],
+      "file": "pages/pagemill.md"
+    },
+    {
+      "id": "ledgerleaf",
+      "url": "https://github.com/saltmarsh-dev/ledgerleaf",
+      "contains": [
+        "saltmarsh-dev/ledgerleaf"
+      ],
+      "file": "pages/ledgerleaf.md"
+    },
+    {
+      "id": "sqlite-backups",
+      "url": "https://blog.fernhollow.dev/posts/sqlite-backups",
+      "contains": [
+        "fernhollow.dev/posts/sqlite-backups"
+      ],
+      "file": "pages/sqlite-backups.md"
+    },
+    {
+      "id": "brackenhill-cli",
+      "url": "https://docs.brackenhill.io/cli/reference",
+      "contains": [
+        "docs.brackenhill.io/cli"
+      ],
+      "file": "pages/brackenhill-cli.md"
+    },
+    {
+      "id": "atticbase",
+      "url": "https://atticbase.example/docs",
+      "contains": [
+        "atticbase.example"
+      ],
+      "file": "pages/atticbase.md"
+    },
+    {
+      "id": "heron-island-trail",
+      "url": "https://heronislandtrust.example/trail-status",
+      "contains": [
+        "heronislandtrust.example"
+      ],
+      "file": "pages/heron-island-trail.md"
+    },
+    {
+      "id": "marlow-quay-ferry",
+      "url": "https://marlowquayferries.example/heron-island",
+      "contains": [
+        "marlowquayferries.example"
+      ],
+      "file": "pages/marlow-quay-ferry.md"
+    },
+    {
+      "id": "pinecrest-market",
+      "url": "https://pinecrestmarket.example/visit",
+      "contains": [
+        "pinecrestmarket.example"
+      ],
+      "file": "pages/pinecrest-market.md"
+    },
+    {
+      "id": "lakeshore-half",
+      "url": "https://lakeshorehalf.example/register",
+      "contains": [
+        "lakeshorehalf.example"
+      ],
+      "file": "pages/lakeshore-half.md"
+    },
+    {
+      "id": "brightline-descaling",
+      "url": "https://support.brightline-coffee.example/cl-40/descaling",
+      "contains": [
+        "brightline-coffee.example"
+      ],
+      "file": "pages/brightline-descaling.md"
+    }
+  ]
+}
