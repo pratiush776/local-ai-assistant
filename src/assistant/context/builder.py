@@ -14,7 +14,8 @@ first character:
 2. the tool menu, passed through untouched as the `tools` field;
 3. the profile;
 4. the latest summary, if the record has one;
-5. the entries after that summary, in the order they happened;
+5. the entries after that summary, in the order they happened (a ``wrap_up`` note is
+   the one note shown as a message of its own, `WRAP_UP_MESSAGE`);
 6. the current turn, last.
 
 The instructions, the profile and the summary travel together in one system message,
@@ -32,8 +33,9 @@ initiative; only a recorded note does. (The one exception is spelled out at
 `Request.waiting_on`.)
 
 **Rule 2: old results in short form, by note.** A tool result covered by a ``cleared``
-note is shown as a stub: tool, arguments, size, first characters. The full result stays
-in the record. A result no note covers is shown as it is (up to the cap of rule 4),
+note is shown as a stub: tool, arguments, size, and for a trusted result its first
+characters (a stranger's text keeps none, see `_stub`). The full result stays in the
+record. A result no note covers is shown as it is (up to the cap of rule 4),
 so the results of a turn stay in full for as long as the turn runs: the note that
 covers them is written when the turn is over, and a note can not reach past what
 exists when it is written. The builder itself has no notion of "the current turn"
@@ -92,6 +94,21 @@ NO_RESULT_RECORDED = (
 )
 
 STUB_OPENING = "[Short form of an earlier result. "
+
+# The one note that is shown to the model. The turn engine records it when a turn has
+# used up its steps or its working room, and the model then reads this message at that
+# place in the conversation, on that call and on every later one (it is record, like
+# everything else shown). It goes in as a user message because every chat template
+# renders a user message where it stands; a system message further down is dropped by
+# some templates and moved to the top by others (see `_system_parts`). The bracketed
+# opening says it is not the user speaking.
+WRAP_UP = "wrap_up"
+WRAP_UP_ROLE = "user"
+WRAP_UP_MESSAGE = (
+    "[Note from the system, not from the user: this turn has no steps left. Answer "
+    "now with what you already have, and say plainly what you could not find or do. "
+    "Do not ask for any more tools.]"
+)
 
 # Why an entry that no note covers has no message of its own.
 EMPTY_REPLY = "a reply with no text and no tool request"
@@ -229,7 +246,8 @@ class Request:
 
     `not_shown` lists, with the reason, every entry that no note covers and that still
     has no message: a reply with nothing in it, or a result whose request a summary
-    covers. Notes themselves are never messages.
+    covers. Notes themselves are not messages, except a ``wrap_up`` note (see
+    `WRAP_UP_MESSAGE`), which is shown where it was recorded.
 
     `waiting_on` lists the requests of the newest reply that have no result yet. They
     are shown with a stand-in. A request that waits is not a settled base: when its
@@ -342,20 +360,22 @@ def _full_result(payload: dict, settings: Settings) -> str:
 
 def _stub(payload: dict, request: dict, settings: Settings) -> str:
     """The short form of a result a ``cleared`` note covers: which tool, with what
-    arguments, how large the result was, and how it began. The beginning stays inside
-    the result's fence: it is still somebody else's text."""
+    arguments, how large the result was, and, for a trusted result, how it began.
+
+    A result that is not trusted (text written by somebody other than the user: a web
+    page, an email, a document) keeps no excerpt and so needs no fence: once its turn
+    is over, no stranger's text stays in the request. That is what lets the engine
+    treat "this turn has read a stranger's text" as a property of the turn alone, and
+    it saves the fence's own words on every earlier result."""
     text = payload["result"]
     arguments = json.dumps(request["arguments"], ensure_ascii=False)
     if len(arguments) > STUB_ARGUMENT_CHARS:
         arguments = arguments[:STUB_ARGUMENT_CHARS] + "…"
     called = f"{request['name']}({arguments}) returned {len(text):,} characters"
-    if settings.stub_chars == 0:
+    if settings.stub_chars == 0 or not payload["trusted"]:
         return f"{STUB_OPENING}{called}, no longer shown.]"
-    opening, closing = payload["fence"] or ("", "")
-    return (
-        f"{STUB_OPENING}{called}. It began:]\n"
-        f"{opening}{text[: settings.stub_chars]}{closing}"
-    )
+    # A trusted result has no fence (the record gives one only to untrusted results).
+    return f"{STUB_OPENING}{called}. It began:]\n{text[: settings.stub_chars]}"
 
 
 def _shown_result(payload: dict, request: dict, short: bool, settings: Settings) -> str:
@@ -434,12 +454,20 @@ def _lay_out(
         out.head_extra += MESSAGE_OVERHEAD
         out.first_spoken = 1
 
+    def wrap_up(note: "Entry") -> None:
+        message = {"role": WRAP_UP_ROLE, "content": WRAP_UP_MESSAGE}
+        add(message, note.id, len(WRAP_UP_MESSAGE))
+
     turn_id: str | None = None
     index, count = 0, len(entries)
     while index < count:
         entry = entries[index]
         index += 1
-        if entry.id <= out.covered or entry.kind == "note":
+        if entry.id <= out.covered:
+            continue
+        if entry.kind == "note":
+            if entry.payload["what"] == WRAP_UP:
+                wrap_up(entry)
             continue
         payload = entry.payload
 
@@ -463,6 +491,7 @@ def _lay_out(
         results: dict[str, Entry] = {}
         asked_approval: set[str] = set()
         granted: set[str] = set()
+        wrap_ups: list[Entry] = []  # shown after the step's results, in order
         while index < count and entries[index].kind in ("tool", "note"):
             follower = entries[index]
             index += 1
@@ -475,6 +504,8 @@ def _lay_out(
                 asked_approval.add(follower.payload["data"]["request_id"])
             elif follower.payload["what"] == "approval_granted":
                 granted.add(follower.payload["data"]["request_id"])
+            elif follower.payload["what"] == WRAP_UP:
+                wrap_ups.append(follower)
         step_is_open = index >= count
 
         content = _delivered(payload)
@@ -521,6 +552,8 @@ def _lay_out(
         out.not_shown.extend(
             (result.id, RESULT_WITHOUT_REQUEST) for result in results.values()
         )
+        for note in wrap_ups:
+            wrap_up(note)
 
     out.result_ids.sort()
     out.not_shown.sort()
