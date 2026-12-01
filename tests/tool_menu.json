@@ -1,0 +1,412 @@
+[
+ {
+  "type": "function",
+  "function": {
+   "name": "search_knowledge",
+   "description": "Search the user's personal files and remembered facts. Use for questions about the user's documents or saved data.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "What to look up in the user's files and memory."
+     }
+    },
+    "required": [
+     "query"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "deep_search",
+   "description": "Exhaustively search ALL files and memory (slow). Use ONLY after search_knowledge comes up empty or when asked to look deeper — not first.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "What to dig for across every file and memory."
+     }
+    },
+    "required": [
+     "query"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "list_events",
+   "description": "List the user's calendar events on a specific date.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "date": {
+      "type": "string",
+      "description": "The date in 'YYYY-MM-DD' to list events for."
+     }
+    },
+    "required": [
+     "date"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "find_event",
+   "description": "Find calendar events by title/keyword across all dates, with full details. Use when the user names an event without a date (e.g. 'my dentist appointment'); use list_events when a date is given.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string",
+      "description": "A word or phrase from the event's title to search for."
+     }
+    },
+    "required": [
+     "title"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "add_event",
+   "description": "Add an event to the user's calendar. Use when the user asks to schedule or book something.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string",
+      "description": "Short title of the event."
+     },
+     "date": {
+      "type": "string",
+      "description": "Event date in 'YYYY-MM-DD'."
+     },
+     "time": {
+      "type": "string",
+      "description": "Start time in 'HH:MM' (24h). Defaults to 09:00 if omitted."
+     },
+     "duration_min": {
+      "type": "integer",
+      "description": "Length in minutes. Defaults to 60."
+     }
+    },
+    "required": [
+     "title",
+     "date"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "delete_reminder",
+   "description": "Delete a reminder by id (get it from list_reminders, shown as '#<id>'). Permanent — use only when the user asks to delete or cancel one.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "reminder_id": {
+      "type": "integer",
+      "description": "The id of the reminder to delete, from list_reminders."
+     }
+    },
+    "required": [
+     "reminder_id"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "create_calendar_event",
+   "description": "Create a calendar event and invite participants by email. Use when the user wants to set up a meeting with other people.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string",
+      "description": "Short title of the event."
+     },
+     "date": {
+      "type": "string",
+      "description": "Event date in 'YYYY-MM-DD'."
+     },
+     "time": {
+      "type": "string",
+      "description": "Start time 'HH:MM' (24h). Defaults to 09:00."
+     },
+     "duration_min": {
+      "type": "integer",
+      "description": "Length in minutes. Defaults to 60."
+     },
+     "participants": {
+      "type": "string",
+      "description": "Comma-separated participant emails to invite."
+     }
+    },
+    "required": [
+     "title",
+     "date"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "delete_file",
+   "description": "Permanently delete a file from the user's drive by its id. Destructive and irreversible.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "file_id": {
+      "type": "string",
+      "description": "The id of the file to delete."
+     }
+    },
+    "required": [
+     "file_id"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "calculate",
+   "description": "Evaluate an arithmetic expression exactly (+ - * / % **, parentheses, sqrt/round/abs/min/max/floor/ceil). Use for ANY calculation instead of doing the math yourself.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "expression": {
+      "type": "string",
+      "description": "The expression to evaluate, e.g. '40 / 0.8' or '(12*60) - (11*60+15)'."
+     }
+    },
+    "required": [
+     "expression"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "shift_date",
+   "description": "Get the date a number of days before or after a date (negative days = before), with its weekday. Use for 'the day before/after <date>' or 'N days from <date>' instead of counting by hand.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "start": {
+      "type": "string",
+      "description": "The starting date in 'YYYY-MM-DD'."
+     },
+     "days": {
+      "type": "integer",
+      "description": "Days to add; negative for earlier (-1 = the day before)."
+     }
+    },
+    "required": [
+     "start",
+     "days"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "days_between",
+   "description": "Count the whole days from one date to another (negative if the end is earlier), with each weekday. Use for 'how many days until/between'.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "start": {
+      "type": "string",
+      "description": "The earlier date in 'YYYY-MM-DD'."
+     },
+     "end": {
+      "type": "string",
+      "description": "The later date in 'YYYY-MM-DD'."
+     }
+    },
+    "required": [
+     "start",
+     "end"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "web_search",
+   "description": "Search the public web for ranked results (title, URL, snippet). Use for outside-world facts — news, prices, public info, how things work — NOT the user's own files/calendar/email (use search_knowledge for those). Cite the URL you rely on.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "What to search the public web for."
+     }
+    },
+    "required": [
+     "query"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "web_fetch",
+   "description": "Read a public web page's main text by URL (e.g. a web_search result) when the snippet isn't enough. Pass `query` (what you want) so only the relevant passages return. Cite the URL.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "url": {
+      "type": "string",
+      "description": "The full http(s) URL of the page to read."
+     },
+     "query": {
+      "type": "string",
+      "description": "What you want from this page — it is reduced to the passages most relevant to this. Omit to read the page from the top."
+     }
+    },
+    "required": [
+     "url"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "list_reminders",
+   "description": "List all of the user's reminders.",
+   "parameters": {
+    "type": "object",
+    "properties": {},
+    "title": "list_remindersArguments"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "add_reminder",
+   "description": "Add a reminder for the user on a given date (YYYY-MM-DD).",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "title": "Text",
+      "type": "string"
+     },
+     "date": {
+      "title": "Date",
+      "type": "string"
+     }
+    },
+    "required": [
+     "text",
+     "date"
+    ],
+    "title": "add_reminderArguments"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "search_emails",
+   "description": "Search the mailbox by keyword across subject and body; returns matching\nemails (with their full bodies), newest-first.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "title": "Query",
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "title": "search_emailsArguments"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "get_unread_emails",
+   "description": "List all of the user's unread emails, newest-first.",
+   "parameters": {
+    "type": "object",
+    "properties": {},
+    "title": "get_unread_emailsArguments"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "get_email",
+   "description": "Retrieve one full email by its id from the user's mailbox.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "email_id": {
+      "title": "Email Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "email_id"
+    ],
+    "title": "get_emailArguments"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "send_email",
+   "description": "Send an email to a recipient. Writes to the local outbox for review;\nnothing leaves the machine. Requires the user's approval before it runs.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "to": {
+      "title": "To",
+      "type": "string"
+     },
+     "subject": {
+      "title": "Subject",
+      "type": "string"
+     },
+     "body": {
+      "title": "Body",
+      "type": "string"
+     }
+    },
+    "required": [
+     "to",
+     "subject",
+     "body"
+    ],
+    "title": "send_emailArguments"
+   }
+  }
+ }
+]
