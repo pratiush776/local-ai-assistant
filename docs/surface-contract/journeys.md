@@ -84,30 +84,34 @@ whether a notification will arrive; a timed delivery is actually received.
 
 *Today:*
 
-- The request becomes a decision card for `add_reminder` with a text and a date. **Works.**
+- The request becomes a decision card for `add_reminder` with a text, a day and the time
+  of day ("16:00"); the card's `preview` gives the weekday the date falls on
+  ("2024-05-16 (Thursday) at 16:00"). **Works.**
 - Correcting before approving: the new message cancels the open question, and the assistant
-  proposes again. Approving once writes once, whatever is clicked twice. After a reload or a
-  restart the card, and later the outcome, are still there. **Works.**
-- A reminder has **no time of day**: "at five" can only live in its text. No time zone, no
-  alert, nothing is delivered. **Not yet** (L4, L19).
+  proposes again, now with the time changed. Approving once writes once, whatever is
+  clicked twice. After a reload or a restart the card, and later the outcome, are still
+  there. **Works, not every time:** in twelve runs of this exact case seven ended with
+  one reminder at five; in three the new proposal had moved the day, in two it kept
+  four (L20).
+- Changing it later ("move it to Friday at ten", "make it 5pm", "I've done it") is a
+  decision card for `update_reminder` that shows the reminder as it is; the result says
+  what changed ("time 16:00 → 17:00"). **Works** (3 of 3 runs each).
+- Nothing rings at five, and there is no time zone. **Not yet** (L4, L19).
 
-*What the screen can promise now:* "Added to your reminders for Thursday 16 May" with the
+*What the screen can promise now:* "Reminder set for Thursday 16 May at 17:00" with the
 text as written. Not "I'll remind you at five".
 
 *Replay:* `04a-write-waits-for-approval` → `04b-write-approved` (and `04a….thread.json`:
 the card as it is read back after a reload); `05a` → `05b` for a decline.
 
-**The walkthrough itself, recorded, goes wrong**: `12a-reminder-asked` →
-`12b-corrected-before-deciding` → `12c-approved-once`. "At four" is in neither proposed
-reminder. "Actually, five" produced a new card with the **date** moved by a day. The
-closing sentence then says "at four". One reminder was written (a second approval of the
-same card was refused, as it should be), on the wrong day. It is one recording of a model
-that samples, but nothing in the backend prevents it: there is no time to correct, and no
-link between the old proposal and the new one (L4, L20).
+**The walkthrough itself, recorded**: `12a-reminder-asked` →
+`12b-corrected-before-deciding` → `12c-approved-once`, on the code of 1 December
+afternoon. Before that day "at four" was in neither proposal, the correction moved the
+date, and the closing sentence said "at four" all the same.
 
-*To make it work as asked* (W5, W7): a reminder with a time, a time zone and a state;
-a change to an existing proposal or reminder that names what it changes; an alert that is
-really delivered, with its state readable.
+*Still to make it work as asked* (W5, W7): a new proposal tied to the one it replaces, so
+a correction can not change something else; a time zone; an alert that is really
+delivered, with its state readable.
 
 ---
 
@@ -167,9 +171,9 @@ really delivered, with its state readable.
 
 | | |
 |---|---|
-| Works | List all; add (text, date) and delete (by id), each with a decision card. A request with two parts was carried out in both parts in the recording. |
-| Not yet | A time of day and an alert; filter by date in the tool; reschedule; mark done; "which reminder will change" beyond the card's preview for a delete (L4). Two-part requests are not guaranteed (L12). |
-| Promise now | "Added for *date*", "Deleted". A dated list item, never a scheduled notification. |
+| Works | List what is not done, one day, a range, or what is done; add (text, day, optional time of day); change one (day, time, text, done); delete one. Each write has a decision card: a new one shows the weekday its date falls on, a change shows the reminder as it is. A date or a time that can not be read is answered in a plain sentence and no card appears. In the test conversations: 47 of 48 runs right (12 of 48 before). |
+| Not yet | An alert at its time; a time zone (L4, L19). A correction sent instead of a decision can still change the wrong thing (L20). Two-part requests are not guaranteed (L12). |
+| Promise now | "Reminder set for *day* at *time*", "changed", "marked done", "deleted". A dated list item, never a scheduled notification. |
 | Survives reload | The reminder, the card, the outcome. |
 | Replay | `04a` → `04b`, `05a` → `05b`, `11a-two-requests-in-one-message` → `11b-two-requests-approved` |
 
@@ -177,9 +181,9 @@ really delivered, with its state readable.
 
 | | |
 |---|---|
-| Works | Events on a date; find an event by title; add an entry; create an event with participants. All on demo data plus the user's own added entries. |
-| Not yet | A date range; move; cancel; "which of these two"; old and new time with a time zone; invitations (participants are stored, nothing is delivered) (L5, L19). |
-| Promise now | "Added to your calendar (local)". No invitation wording. |
+| Works | Events on a day or over a range of up to 31 days, each with its number; find an event by a word of its title; add an entry; create an event with participants; move or change one (day, time, length, title) and cancel one, by its number, each with a decision card that shows the event as it is and how many people are on it. All on demo data plus the user's own added entries. |
+| Not yet | Old and new time with a time zone; invitations (participants are stored, nothing is delivered) (L5, L19). An event's note is read as the user's own text, also when somebody else wrote it. |
+| Promise now | "Added to your calendar (local)", "moved", "cancelled". No invitation wording. |
 | Survives reload | The entry, the card, the outcome. |
 | Replay | `02-lookup-calendar` |
 

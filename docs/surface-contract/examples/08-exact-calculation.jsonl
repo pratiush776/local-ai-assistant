@@ -1,55 +1,56 @@
-{"t": 1.503, "kind": "tool_call", "text": "calculate", "data": {"args": {"expression": "2340 * 1.18"}}}
-{"t": 1.504, "kind": "tool_result", "text": "calculate", "data": {"result": "2761.2", "ms": 0}}
-{"t": 1.504, "kind": "tool_call", "text": "shift_date", "data": {"args": {"start": "2024-05-15", "days": 45}}}
-{"t": 1.505, "kind": "tool_result", "text": "shift_date", "data": {"result": "2024-06-29 (Saturday)", "ms": 0}}
-{"t": 1.718, "kind": "delta", "text": "-", "data": {}}
-{"t": 1.747, "kind": "delta", "text": " **", "data": {}}
-{"t": 1.775, "kind": "delta", "text": "1", "data": {}}
-{"t": 1.803, "kind": "delta", "text": "8", "data": {}}
-{"t": 1.832, "kind": "delta", "text": "%", "data": {}}
-{"t": 1.86, "kind": "delta", "text": " of", "data": {}}
-{"t": 1.888, "kind": "delta", "text": " ", "data": {}}
-{"t": 1.916, "kind": "delta", "text": "2", "data": {}}
-{"t": 1.944, "kind": "delta", "text": ",", "data": {}}
-{"t": 1.973, "kind": "delta", "text": "3", "data": {}}
-{"t": 2.001, "kind": "delta", "text": "4", "data": {}}
-{"t": 2.029, "kind": "delta", "text": "0", "data": {}}
-{"t": 2.057, "kind": "delta", "text": "**", "data": {}}
-{"t": 2.085, "kind": "delta", "text": " =", "data": {}}
-{"t": 2.113, "kind": "delta", "text": " **", "data": {}}
-{"t": 2.141, "kind": "delta", "text": "2", "data": {}}
-{"t": 2.17, "kind": "delta", "text": "7", "data": {}}
-{"t": 2.197, "kind": "delta", "text": "6", "data": {}}
-{"t": 2.226, "kind": "delta", "text": "1", "data": {}}
-{"t": 2.254, "kind": "delta", "text": ".", "data": {}}
-{"t": 2.283, "kind": "delta", "text": "2", "data": {}}
-{"t": 2.31, "kind": "delta", "text": "**", "data": {}}
-{"t": 2.338, "kind": "delta", "text": "\n", "data": {}}
-{"t": 2.366, "kind": "delta", "text": "-", "data": {}}
-{"t": 2.395, "kind": "delta", "text": " **", "data": {}}
-{"t": 2.422, "kind": "delta", "text": "4", "data": {}}
-{"t": 2.45, "kind": "delta", "text": "5", "data": {}}
-{"t": 2.48, "kind": "delta", "text": " days", "data": {}}
-{"t": 2.508, "kind": "delta", "text": " after", "data": {}}
-{"t": 2.536, "kind": "delta", "text": " May", "data": {}}
-{"t": 2.564, "kind": "delta", "text": " ", "data": {}}
-{"t": 2.591, "kind": "delta", "text": "1", "data": {}}
-{"t": 2.62, "kind": "delta", "text": "5", "data": {}}
-{"t": 2.647, "kind": "delta", "text": "**", "data": {}}
-{"t": 2.676, "kind": "delta", "text": " =", "data": {}}
-{"t": 2.704, "kind": "delta", "text": " **", "data": {}}
-{"t": 2.732, "kind": "delta", "text": "Saturday", "data": {}}
-{"t": 2.76, "kind": "delta", "text": ",", "data": {}}
-{"t": 2.789, "kind": "delta", "text": " ", "data": {}}
-{"t": 2.817, "kind": "delta", "text": "2", "data": {}}
-{"t": 2.845, "kind": "delta", "text": "0", "data": {}}
-{"t": 2.874, "kind": "delta", "text": "2", "data": {}}
-{"t": 2.901, "kind": "delta", "text": "4", "data": {}}
-{"t": 2.929, "kind": "delta", "text": "-", "data": {}}
-{"t": 2.957, "kind": "delta", "text": "0", "data": {}}
-{"t": 2.986, "kind": "delta", "text": "6", "data": {}}
-{"t": 3.013, "kind": "delta", "text": "-", "data": {}}
-{"t": 3.041, "kind": "delta", "text": "2", "data": {}}
-{"t": 3.069, "kind": "delta", "text": "9", "data": {}}
-{"t": 3.097, "kind": "delta", "text": "**", "data": {}}
-{"t": 3.128, "kind": "done", "text": "- **18% of 2,340** = **2761.2**\n- **45 days after May 15** = **Saturday, 2024-06-29**", "data": {"steps": 2, "model_ms": 3118, "tools_ms": 0, "input_tokens": 4610, "output_tokens": 96, "stop_reason": "stop", "cut_off": false}}
+{"t": 2.64, "kind": "tool_call", "text": "calculate", "data": {"args": {"expression": "2340 * 18 / 100"}}}
+{"t": 2.643, "kind": "tool_result", "text": "calculate", "data": {"result": "421.2", "ms": 0, "ok": true, "untrusted": false}}
+{"t": 2.644, "kind": "tool_call", "text": "shift_date", "data": {"args": {"start": "2024-05-15", "days": 45}}}
+{"t": 2.646, "kind": "tool_result", "text": "shift_date", "data": {"result": "2024-06-29 (Saturday)", "ms": 0, "ok": true, "untrusted": false}}
+{"t": 2.887, "kind": "delta", "text": "-", "data": {}}
+{"t": 2.915, "kind": "delta", "text": " **", "data": {}}
+{"t": 2.942, "kind": "delta", "text": "1", "data": {}}
+{"t": 2.969, "kind": "delta", "text": "8", "data": {}}
+{"t": 2.995, "kind": "delta", "text": "%", "data": {}}
+{"t": 3.022, "kind": "delta", "text": " of", "data": {}}
+{"t": 3.048, "kind": "delta", "text": " ", "data": {}}
+{"t": 3.075, "kind": "delta", "text": "2", "data": {}}
+{"t": 3.102, "kind": "delta", "text": ",", "data": {}}
+{"t": 3.128, "kind": "delta", "text": "3", "data": {}}
+{"t": 3.155, "kind": "delta", "text": "4", "data": {}}
+{"t": 3.182, "kind": "delta", "text": "0", "data": {}}
+{"t": 3.208, "kind": "delta", "text": "**", "data": {}}
+{"t": 3.236, "kind": "delta", "text": " =", "data": {}}
+{"t": 3.263, "kind": "delta", "text": " ", "data": {}}
+{"t": 3.29, "kind": "delta", "text": "4", "data": {}}
+{"t": 3.316, "kind": "delta", "text": "2", "data": {}}
+{"t": 3.343, "kind": "delta", "text": "1", "data": {}}
+{"t": 3.37, "kind": "delta", "text": ".", "data": {}}
+{"t": 3.397, "kind": "delta", "text": "2", "data": {}}
+{"t": 3.425, "kind": "delta", "text": "\n", "data": {}}
+{"t": 3.452, "kind": "delta", "text": "-", "data": {}}
+{"t": 3.479, "kind": "delta", "text": " **", "data": {}}
+{"t": 3.506, "kind": "delta", "text": "4", "data": {}}
+{"t": 3.533, "kind": "delta", "text": "5", "data": {}}
+{"t": 3.559, "kind": "delta", "text": " days", "data": {}}
+{"t": 3.586, "kind": "delta", "text": " after", "data": {}}
+{"t": 3.613, "kind": "delta", "text": " May", "data": {}}
+{"t": 3.639, "kind": "delta", "text": " ", "data": {}}
+{"t": 3.666, "kind": "delta", "text": "1", "data": {}}
+{"t": 3.694, "kind": "delta", "text": "5", "data": {}}
+{"t": 3.72, "kind": "delta", "text": ",", "data": {}}
+{"t": 3.747, "kind": "delta", "text": " ", "data": {}}
+{"t": 3.773, "kind": "delta", "text": "2", "data": {}}
+{"t": 3.8, "kind": "delta", "text": "0", "data": {}}
+{"t": 3.827, "kind": "delta", "text": "2", "data": {}}
+{"t": 3.854, "kind": "delta", "text": "4", "data": {}}
+{"t": 3.88, "kind": "delta", "text": "**", "data": {}}
+{"t": 3.907, "kind": "delta", "text": " =", "data": {}}
+{"t": 3.933, "kind": "delta", "text": " Saturday", "data": {}}
+{"t": 3.96, "kind": "delta", "text": ",", "data": {}}
+{"t": 3.987, "kind": "delta", "text": " June", "data": {}}
+{"t": 4.013, "kind": "delta", "text": " ", "data": {}}
+{"t": 4.04, "kind": "delta", "text": "2", "data": {}}
+{"t": 4.067, "kind": "delta", "text": "9", "data": {}}
+{"t": 4.093, "kind": "delta", "text": ",", "data": {}}
+{"t": 4.12, "kind": "delta", "text": " ", "data": {}}
+{"t": 4.147, "kind": "delta", "text": "2", "data": {}}
+{"t": 4.174, "kind": "delta", "text": "0", "data": {}}
+{"t": 4.201, "kind": "delta", "text": "2", "data": {}}
+{"t": 4.229, "kind": "delta", "text": "4", "data": {}}
+{"t": 4.262, "kind": "done", "text": "- **18% of 2,340** = 421.2\n- **45 days after May 15, 2024** = Saturday, June 29, 2024", "data": {"steps": 2, "model_ms": 4239, "tools_ms": 0, "input_tokens": 5558, "output_tokens": 100, "stop_reason": "stop", "cut_off": false}}

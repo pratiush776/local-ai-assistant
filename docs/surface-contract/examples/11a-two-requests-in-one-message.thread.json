@@ -7,17 +7,17 @@
     },
     {
       "role": "assistant",
-      "content": "Here are your current reminders:\n\n- **#1** · 2024-05-16: Print boarding pass\n\nNow, I'll add a reminder to pay rent on June 1st."
+      "content": "Here are your reminders, closest to now first:\n\n- **#1 · 2024-05-16 (Thursday) · Print boarding pass**\n\nNow I'll add a reminder to pay rent on June 1st."
     }
   ],
   "waiting": {
     "thread_id": "compound",
-    "request_id": "6876c3a69736:2",
+    "request_id": "31d2d7df5649:2",
     "args": {
       "text": "Pay rent",
       "date": "2024-06-01"
     },
-    "preview": null,
+    "preview": "2024-06-01 (Saturday)",
     "warnings": [],
     "tainted": false,
     "name": "add_reminder"

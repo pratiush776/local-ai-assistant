@@ -1,5 +1,5 @@
 {
-  "thread_id": "da17e9ff5e2d",
+  "thread_id": "66164482b964",
   "messages": [
     {
       "role": "user",
@@ -7,7 +7,7 @@
     },
     {
       "role": "assistant",
-      "content": "## Today's schedule\n10:00–11:00  Team Sync @ Conference Room B\n12:30–13:30  Lunch with Sarah @ Central Park Cafe\n15:00–16:30  Introductory meeting @ Meeting Room 2\n\n## Needs your attention\nNothing due today.\n\n## Reminders due today\nNothing due today."
+      "content": "## Today's schedule\n10:00–11:00 · Team Sync @ Conference Room B\n12:30–13:30 · Lunch with Sarah @ Central Park Cafe\n15:00–16:30 · Introductory meeting @ Meeting Room 2\n\n## Needs your attention\n## Reminders due today\nNothing due today."
     }
   ],
   "waiting": null,

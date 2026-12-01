@@ -1,76 +1,77 @@
 {"t": 0.002, "kind": "tool_call", "text": "add_reminder", "data": {"args": {"text": "Pay rent", "date": "2024-06-01"}}}
-{"t": 0.007, "kind": "tool_result", "text": "add_reminder", "data": {"result": "Reminder set for 2024-06-01: Pay rent", "ms": 4}}
-{"t": 0.217, "kind": "delta", "text": "\n\n", "data": {}}
-{"t": 0.217, "kind": "delta", "text": "Done", "data": {}}
-{"t": 0.246, "kind": "delta", "text": "!", "data": {}}
-{"t": 0.273, "kind": "delta", "text": " I", "data": {}}
-{"t": 0.302, "kind": "delta", "text": "'ve", "data": {}}
-{"t": 0.329, "kind": "delta", "text": " added", "data": {}}
-{"t": 0.357, "kind": "delta", "text": " a", "data": {}}
-{"t": 0.385, "kind": "delta", "text": " \"", "data": {}}
-{"t": 0.414, "kind": "delta", "text": "Pay", "data": {}}
-{"t": 0.441, "kind": "delta", "text": " rent", "data": {}}
-{"t": 0.469, "kind": "delta", "text": "\"", "data": {}}
-{"t": 0.497, "kind": "delta", "text": " reminder", "data": {}}
-{"t": 0.525, "kind": "delta", "text": " for", "data": {}}
-{"t": 0.553, "kind": "delta", "text": " June", "data": {}}
-{"t": 0.58, "kind": "delta", "text": " ", "data": {}}
-{"t": 0.608, "kind": "delta", "text": "1", "data": {}}
-{"t": 0.636, "kind": "delta", "text": "st", "data": {}}
-{"t": 0.664, "kind": "delta", "text": ",", "data": {}}
-{"t": 0.692, "kind": "delta", "text": " ", "data": {}}
-{"t": 0.721, "kind": "delta", "text": "2", "data": {}}
-{"t": 0.751, "kind": "delta", "text": "0", "data": {}}
-{"t": 0.78, "kind": "delta", "text": "2", "data": {}}
-{"t": 0.81, "kind": "delta", "text": "4", "data": {}}
-{"t": 0.837, "kind": "delta", "text": ".", "data": {}}
-{"t": 0.866, "kind": "delta", "text": " Your", "data": {}}
-{"t": 0.895, "kind": "delta", "text": " reminders", "data": {}}
-{"t": 0.923, "kind": "delta", "text": " now", "data": {}}
-{"t": 0.951, "kind": "delta", "text": " are", "data": {}}
-{"t": 0.98, "kind": "delta", "text": ":", "data": {}}
-{"t": 1.01, "kind": "delta", "text": "\n", "data": {}}
-{"t": 1.038, "kind": "delta", "text": "\n", "data": {}}
-{"t": 1.066, "kind": "delta", "text": "-", "data": {}}
-{"t": 1.094, "kind": "delta", "text": " **", "data": {}}
-{"t": 1.124, "kind": "delta", "text": "#", "data": {}}
-{"t": 1.154, "kind": "delta", "text": "1", "data": {}}
-{"t": 1.182, "kind": "delta", "text": "**", "data": {}}
-{"t": 1.21, "kind": "delta", "text": " ·", "data": {}}
-{"t": 1.237, "kind": "delta", "text": " ", "data": {}}
-{"t": 1.267, "kind": "delta", "text": "2", "data": {}}
-{"t": 1.296, "kind": "delta", "text": "0", "data": {}}
-{"t": 1.324, "kind": "delta", "text": "2", "data": {}}
-{"t": 1.352, "kind": "delta", "text": "4", "data": {}}
-{"t": 1.381, "kind": "delta", "text": "-", "data": {}}
-{"t": 1.409, "kind": "delta", "text": "0", "data": {}}
-{"t": 1.437, "kind": "delta", "text": "5", "data": {}}
-{"t": 1.465, "kind": "delta", "text": "-", "data": {}}
-{"t": 1.496, "kind": "delta", "text": "1", "data": {}}
-{"t": 1.523, "kind": "delta", "text": "6", "data": {}}
-{"t": 1.552, "kind": "delta", "text": ":", "data": {}}
-{"t": 1.579, "kind": "delta", "text": " Print", "data": {}}
-{"t": 1.608, "kind": "delta", "text": " boarding", "data": {}}
-{"t": 1.638, "kind": "delta", "text": " pass", "data": {}}
-{"t": 1.668, "kind": "delta", "text": "\n", "data": {}}
-{"t": 1.695, "kind": "delta", "text": "-", "data": {}}
-{"t": 1.723, "kind": "delta", "text": " **", "data": {}}
-{"t": 1.752, "kind": "delta", "text": "#", "data": {}}
-{"t": 1.78, "kind": "delta", "text": "2", "data": {}}
-{"t": 1.81, "kind": "delta", "text": "**", "data": {}}
-{"t": 1.838, "kind": "delta", "text": " ·", "data": {}}
-{"t": 1.866, "kind": "delta", "text": " ", "data": {}}
-{"t": 1.895, "kind": "delta", "text": "2", "data": {}}
-{"t": 1.923, "kind": "delta", "text": "0", "data": {}}
-{"t": 1.951, "kind": "delta", "text": "2", "data": {}}
-{"t": 1.979, "kind": "delta", "text": "4", "data": {}}
-{"t": 2.007, "kind": "delta", "text": "-", "data": {}}
-{"t": 2.035, "kind": "delta", "text": "0", "data": {}}
-{"t": 2.063, "kind": "delta", "text": "6", "data": {}}
-{"t": 2.092, "kind": "delta", "text": "-", "data": {}}
-{"t": 2.12, "kind": "delta", "text": "0", "data": {}}
-{"t": 2.149, "kind": "delta", "text": "1", "data": {}}
-{"t": 2.177, "kind": "delta", "text": ":", "data": {}}
-{"t": 2.205, "kind": "delta", "text": " Pay", "data": {}}
-{"t": 2.233, "kind": "delta", "text": " rent", "data": {}}
-{"t": 2.266, "kind": "done", "text": "Done! I've added a \"Pay rent\" reminder for June 1st, 2024. Your reminders now are:\n\n- **#1** · 2024-05-16: Print boarding pass\n- **#2** · 2024-06-01: Pay rent", "data": {"steps": 3, "model_ms": 4951, "tools_ms": 10, "input_tokens": 6932, "output_tokens": 155, "stop_reason": "stop", "cut_off": false}}
+{"t": 0.004, "kind": "tool_result", "text": "add_reminder", "data": {"result": "Reminder #2 set for 2024-06-01 (Saturday): Pay rent", "ms": 1, "ok": true, "untrusted": false}}
+{"t": 0.241, "kind": "delta", "text": "\n\n", "data": {}}
+{"t": 0.241, "kind": "delta", "text": "Done", "data": {}}
+{"t": 0.27, "kind": "delta", "text": ".", "data": {}}
+{"t": 0.297, "kind": "delta", "text": " Added", "data": {}}
+{"t": 0.324, "kind": "delta", "text": " reminder", "data": {}}
+{"t": 0.351, "kind": "delta", "text": " **", "data": {}}
+{"t": 0.379, "kind": "delta", "text": "#", "data": {}}
+{"t": 0.406, "kind": "delta", "text": "2", "data": {}}
+{"t": 0.433, "kind": "delta", "text": " ·", "data": {}}
+{"t": 0.461, "kind": "delta", "text": " ", "data": {}}
+{"t": 0.488, "kind": "delta", "text": "2", "data": {}}
+{"t": 0.515, "kind": "delta", "text": "0", "data": {}}
+{"t": 0.542, "kind": "delta", "text": "2", "data": {}}
+{"t": 0.569, "kind": "delta", "text": "4", "data": {}}
+{"t": 0.596, "kind": "delta", "text": "-", "data": {}}
+{"t": 0.624, "kind": "delta", "text": "0", "data": {}}
+{"t": 0.651, "kind": "delta", "text": "6", "data": {}}
+{"t": 0.678, "kind": "delta", "text": "-", "data": {}}
+{"t": 0.705, "kind": "delta", "text": "0", "data": {}}
+{"t": 0.733, "kind": "delta", "text": "1", "data": {}}
+{"t": 0.759, "kind": "delta", "text": " (", "data": {}}
+{"t": 0.787, "kind": "delta", "text": "Saturday", "data": {}}
+{"t": 0.814, "kind": "delta", "text": ")", "data": {}}
+{"t": 0.841, "kind": "delta", "text": " ·", "data": {}}
+{"t": 0.869, "kind": "delta", "text": " Pay", "data": {}}
+{"t": 0.897, "kind": "delta", "text": " rent", "data": {}}
+{"t": 0.924, "kind": "delta", "text": "**.", "data": {}}
+{"t": 0.951, "kind": "delta", "text": "\n", "data": {}}
+{"t": 0.978, "kind": "delta", "text": "\n", "data": {}}
+{"t": 1.005, "kind": "delta", "text": "Your", "data": {}}
+{"t": 1.033, "kind": "delta", "text": " reminders", "data": {}}
+{"t": 1.06, "kind": "delta", "text": " now", "data": {}}
+{"t": 1.087, "kind": "delta", "text": ":", "data": {}}
+{"t": 1.114, "kind": "delta", "text": "\n", "data": {}}
+{"t": 1.141, "kind": "delta", "text": "1", "data": {}}
+{"t": 1.169, "kind": "delta", "text": ".", "data": {}}
+{"t": 1.196, "kind": "delta", "text": " ", "data": {}}
+{"t": 1.223, "kind": "delta", "text": "2", "data": {}}
+{"t": 1.251, "kind": "delta", "text": "0", "data": {}}
+{"t": 1.278, "kind": "delta", "text": "2", "data": {}}
+{"t": 1.305, "kind": "delta", "text": "4", "data": {}}
+{"t": 1.332, "kind": "delta", "text": "-", "data": {}}
+{"t": 1.359, "kind": "delta", "text": "0", "data": {}}
+{"t": 1.386, "kind": "delta", "text": "5", "data": {}}
+{"t": 1.414, "kind": "delta", "text": "-", "data": {}}
+{"t": 1.441, "kind": "delta", "text": "1", "data": {}}
+{"t": 1.468, "kind": "delta", "text": "6", "data": {}}
+{"t": 1.495, "kind": "delta", "text": " (", "data": {}}
+{"t": 1.522, "kind": "delta", "text": "Thursday", "data": {}}
+{"t": 1.549, "kind": "delta", "text": ")", "data": {}}
+{"t": 1.577, "kind": "delta", "text": " ·", "data": {}}
+{"t": 1.603, "kind": "delta", "text": " Print", "data": {}}
+{"t": 1.63, "kind": "delta", "text": " boarding", "data": {}}
+{"t": 1.658, "kind": "delta", "text": " pass", "data": {}}
+{"t": 1.684, "kind": "delta", "text": "\n", "data": {}}
+{"t": 1.711, "kind": "delta", "text": "2", "data": {}}
+{"t": 1.739, "kind": "delta", "text": ".", "data": {}}
+{"t": 1.765, "kind": "delta", "text": " ", "data": {}}
+{"t": 1.793, "kind": "delta", "text": "2", "data": {}}
+{"t": 1.82, "kind": "delta", "text": "0", "data": {}}
+{"t": 1.846, "kind": "delta", "text": "2", "data": {}}
+{"t": 1.874, "kind": "delta", "text": "4", "data": {}}
+{"t": 1.901, "kind": "delta", "text": "-", "data": {}}
+{"t": 1.928, "kind": "delta", "text": "0", "data": {}}
+{"t": 1.955, "kind": "delta", "text": "6", "data": {}}
+{"t": 1.982, "kind": "delta", "text": "-", "data": {}}
+{"t": 2.009, "kind": "delta", "text": "0", "data": {}}
+{"t": 2.037, "kind": "delta", "text": "1", "data": {}}
+{"t": 2.063, "kind": "delta", "text": " (", "data": {}}
+{"t": 2.09, "kind": "delta", "text": "Saturday", "data": {}}
+{"t": 2.118, "kind": "delta", "text": ")", "data": {}}
+{"t": 2.145, "kind": "delta", "text": " ·", "data": {}}
+{"t": 2.172, "kind": "delta", "text": " Pay", "data": {}}
+{"t": 2.199, "kind": "delta", "text": " rent", "data": {}}
+{"t": 2.233, "kind": "done", "text": "Done. Added reminder **#2 · 2024-06-01 (Saturday) · Pay rent**.\n\nYour reminders now:\n1. 2024-05-16 (Thursday) · Print boarding pass\n2. 2024-06-01 (Saturday) · Pay rent", "data": {"steps": 3, "model_ms": 5080, "tools_ms": 1, "input_tokens": 8367, "output_tokens": 162, "stop_reason": "stop", "cut_off": false}}

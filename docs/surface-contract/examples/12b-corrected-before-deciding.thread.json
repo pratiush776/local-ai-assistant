@@ -12,12 +12,13 @@
   ],
   "waiting": {
     "thread_id": "correction",
-    "request_id": "afd6dc8fa2d5:1",
+    "request_id": "866337c91e18:1",
     "args": {
       "text": "Submit the receipt",
-      "date": "2024-05-17"
+      "date": "2024-05-16",
+      "time": "17:00"
     },
-    "preview": null,
+    "preview": "2024-05-16 (Thursday) at 17:00",
     "warnings": [],
     "tainted": false,
     "name": "add_reminder"

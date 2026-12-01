@@ -7,7 +7,7 @@
     },
     {
       "role": "assistant",
-      "content": "Here are your current reminders:\n\n- **#1** · 2024-05-16: Print boarding pass\n\nNow, I'll add a reminder to pay rent on June 1st.\n\nDone! I've added a \"Pay rent\" reminder for June 1st, 2024. Your reminders now are:\n\n- **#1** · 2024-05-16: Print boarding pass\n- **#2** · 2024-06-01: Pay rent"
+      "content": "Here are your reminders, closest to now first:\n\n- **#1 · 2024-05-16 (Thursday) · Print boarding pass**\n\nNow I'll add a reminder to pay rent on June 1st.\n\nDone. Added reminder **#2 · 2024-06-01 (Saturday) · Pay rent**.\n\nYour reminders now:\n1. 2024-05-16 (Thursday) · Print boarding pass\n2. 2024-06-01 (Saturday) · Pay rent"
     }
   ],
   "waiting": null

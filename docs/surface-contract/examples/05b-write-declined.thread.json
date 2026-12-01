@@ -7,7 +7,7 @@
     },
     {
       "role": "assistant",
-      "content": "The reminder for tomorrow (2024-05-16) to print your boarding pass was not added — you declined the request. Let me know if you'd like to adjust anything, such as a different date or a different note for it."
+      "content": "The reminder was not added — you declined to run it. Let me know if you'd like to set it up differently (e.g., a specific time, or a different date)."
     }
   ],
   "waiting": null

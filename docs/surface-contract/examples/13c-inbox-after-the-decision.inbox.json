@@ -1,26 +1,26 @@
 {
   "items": [
     {
-      "thread_id": "ae00180c191e",
+      "thread_id": "9d08a1b22021",
       "job_id": "suggest-reminders",
       "title": "Reminder: Hiking trip meeting at island trailhead with Mark",
-      "created_at": "2026-12-01T17:00:47.927883+00:00",
-      "last_at": "2026-12-01T17:00:52.586188+00:00",
+      "created_at": "2026-12-01T23:17:27.293460+00:00",
+      "last_at": "2026-12-01T23:17:32.298914+00:00",
       "waiting": null,
       "decisions": [
         {
-          "request_id": "2585743dbc87:2",
+          "request_id": "2c8bf28fa306:2",
           "name": "add_reminder",
           "args": {
             "text": "Hiking trip meeting at island trailhead with Mark",
             "date": "2024-05-18"
           },
           "approved": true,
-          "result": "Reminder set for 2024-05-18: Hiking trip meeting at island trailhead with Mark",
+          "result": "Reminder #1 set for 2024-05-18 (Saturday): Hiking trip meeting at island trailhead with Mark",
           "ok": true
         }
       ],
-      "answer": "The reminder for the hiking trip with Mark on 2024-05-18 was set and will prompt you to confirm the commitment.",
+      "answer": "You read the unread email confirming the Saturday 18th hiking meeting with Mark at the island trailhead, and set a reminder for it for approval.",
       "stopped": null,
       "about": {
         "email_id": "20",
@@ -30,14 +30,14 @@
       }
     },
     {
-      "thread_id": "da17e9ff5e2d",
+      "thread_id": "66164482b964",
       "job_id": "morning-brief",
       "title": "Morning brief",
-      "created_at": "2026-12-01T17:00:35.381781+00:00",
-      "last_at": "2026-12-01T17:00:41.865851+00:00",
+      "created_at": "2026-12-01T23:17:14.282915+00:00",
+      "last_at": "2026-12-01T23:17:20.528346+00:00",
       "waiting": null,
       "decisions": [],
-      "answer": "## Today's schedule\n10:00–11:00  Team Sync @ Conference Room B\n12:30–13:30  Lunch with Sarah @ Central Park Cafe\n15:00–16:30  Introductory meeting @ Meeting Room 2\n\n## Needs your attention\nNothing due today.\n\n## Reminders due today\nNothing due today.",
+      "answer": "## Today's schedule\n10:00–11:00 · Team Sync @ Conference Room B\n12:30–13:30 · Lunch with Sarah @ Central Park Cafe\n15:00–16:30 · Introductory meeting @ Meeting Room 2\n\n## Needs your attention\n## Reminders due today\nNothing due today.",
       "stopped": null,
       "about": {}
     }

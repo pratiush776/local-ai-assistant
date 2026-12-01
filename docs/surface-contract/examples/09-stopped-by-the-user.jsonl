@@ -1,43 +1,44 @@
-{"t": 0.65, "kind": "tool_call", "text": "search_knowledge", "data": {"args": {"query": "lighthouse keeper story"}}}
-{"t": 0.655, "kind": "tool_result", "text": "search_knowledge", "data": {"result": "Nothing relevant found. Nothing is in the knowledge index for this. If it may still be in her files or past conversations, offer to dig deeper with deep_search.", "ms": 3}}
-{"t": 1.14, "kind": "delta", "text": "Here", "data": {}}
-{"t": 1.168, "kind": "delta", "text": " is", "data": {}}
-{"t": 1.196, "kind": "delta", "text": " a", "data": {}}
-{"t": 1.224, "kind": "delta", "text": " ", "data": {}}
-{"t": 1.253, "kind": "delta", "text": "6", "data": {}}
-{"t": 1.281, "kind": "delta", "text": "0", "data": {}}
-{"t": 1.309, "kind": "delta", "text": "0", "data": {}}
-{"t": 1.337, "kind": "delta", "text": "-word", "data": {}}
-{"t": 1.365, "kind": "delta", "text": " story", "data": {}}
-{"t": 1.394, "kind": "delta", "text": " for", "data": {}}
-{"t": 1.421, "kind": "delta", "text": " you", "data": {}}
-{"t": 1.45, "kind": "delta", "text": ":", "data": {}}
-{"t": 1.478, "kind": "delta", "text": "\n", "data": {}}
-{"t": 1.506, "kind": "delta", "text": "\n", "data": {}}
-{"t": 1.533, "kind": "delta", "text": "**", "data": {}}
-{"t": 1.562, "kind": "delta", "text": "The", "data": {}}
-{"t": 1.589, "kind": "delta", "text": " K", "data": {}}
-{"t": 1.616, "kind": "delta", "text": "eeper", "data": {}}
-{"t": 1.645, "kind": "delta", "text": " of", "data": {}}
-{"t": 1.672, "kind": "delta", "text": " the", "data": {}}
-{"t": 1.708, "kind": "delta", "text": " N", "data": {}}
-{"t": 1.736, "kind": "delta", "text": "inth", "data": {}}
-{"t": 1.765, "kind": "delta", "text": " Light", "data": {}}
-{"t": 1.793, "kind": "delta", "text": "**", "data": {}}
-{"t": 1.82, "kind": "delta", "text": "\n", "data": {}}
-{"t": 1.848, "kind": "delta", "text": "\n", "data": {}}
-{"t": 1.877, "kind": "delta", "text": "On", "data": {}}
-{"t": 1.905, "kind": "delta", "text": " the", "data": {}}
-{"t": 1.932, "kind": "delta", "text": " wind", "data": {}}
-{"t": 1.96, "kind": "delta", "text": "sw", "data": {}}
-{"t": 1.988, "kind": "delta", "text": "ept", "data": {}}
-{"t": 2.015, "kind": "delta", "text": " coast", "data": {}}
-{"t": 2.043, "kind": "delta", "text": " of", "data": {}}
-{"t": 2.071, "kind": "delta", "text": " the", "data": {}}
-{"t": 2.106, "kind": "delta", "text": " Far", "data": {}}
-{"t": 2.143, "kind": "delta", "text": " Province", "data": {}}
-{"t": 2.17, "kind": "delta", "text": ",", "data": {}}
-{"t": 2.198, "kind": "delta", "text": " where", "data": {}}
-{"t": 2.225, "kind": "delta", "text": " the", "data": {}}
-{"t": 2.254, "kind": "delta", "text": " sea", "data": {}}
-{"t": 2.257, "kind": "done", "text": "Here is a 600-word story for you:\n\n**The Keeper of the Ninth Light**\n\nOn the windswept coast of the Far Province, where the sea", "data": {"steps": 2, "model_ms": 2242, "tools_ms": 3, "input_tokens": 2254, "output_tokens": 16, "stop_reason": "cancelled", "cut_off": false, "stopped": "cancelled"}}
+{"t": 0.621, "kind": "tool_call", "text": "web_search", "data": {"args": {"query": "lighthouse keeper story creative writing"}}}
+{"t": 0.623, "kind": "tool_result", "text": "web_search", "data": {"result": "[1] Results for: lighthouse keeper story creative writing\nhttps://search.fixture.example/results/lighthouse-keeper-story-creative-writing\nRecorded offline result. Nothing specific is recorded for this query, so no further detail is available.", "ms": 0, "ok": true, "untrusted": true}}
+{"t": 1.107, "kind": "delta", "text": "The", "data": {}}
+{"t": 1.134, "kind": "delta", "text": " lamp", "data": {}}
+{"t": 1.161, "kind": "delta", "text": " was", "data": {}}
+{"t": 1.187, "kind": "delta", "text": " old", "data": {}}
+{"t": 1.214, "kind": "delta", "text": " and", "data": {}}
+{"t": 1.24, "kind": "delta", "text": " stubborn", "data": {}}
+{"t": 1.267, "kind": "delta", "text": ",", "data": {}}
+{"t": 1.294, "kind": "delta", "text": " a", "data": {}}
+{"t": 1.33, "kind": "delta", "text": " crystal", "data": {}}
+{"t": 1.366, "kind": "delta", "text": " vo", "data": {}}
+{"t": 1.394, "kind": "delta", "text": "tive", "data": {}}
+{"t": 1.42, "kind": "delta", "text": " still", "data": {}}
+{"t": 1.446, "kind": "delta", "text": " burning", "data": {}}
+{"t": 1.473, "kind": "delta", "text": " in", "data": {}}
+{"t": 1.499, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.534, "kind": "delta", "text": " taper", "data": {}}
+{"t": 1.561, "kind": "delta", "text": " years", "data": {}}
+{"t": 1.588, "kind": "delta", "text": " ago", "data": {}}
+{"t": 1.615, "kind": "delta", "text": " when", "data": {}}
+{"t": 1.641, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.667, "kind": "delta", "text": " sea", "data": {}}
+{"t": 1.693, "kind": "delta", "text": " had", "data": {}}
+{"t": 1.72, "kind": "delta", "text": " been", "data": {}}
+{"t": 1.755, "kind": "delta", "text": " fear", "data": {}}
+{"t": 1.781, "kind": "delta", "text": "less", "data": {}}
+{"t": 1.808, "kind": "delta", "text": ".", "data": {}}
+{"t": 1.835, "kind": "delta", "text": " It", "data": {}}
+{"t": 1.861, "kind": "delta", "text": " had", "data": {}}
+{"t": 1.888, "kind": "delta", "text": " followed", "data": {}}
+{"t": 1.913, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.94, "kind": "delta", "text": " light", "data": {}}
+{"t": 1.967, "kind": "delta", "text": " through", "data": {}}
+{"t": 1.993, "kind": "delta", "text": " storms", "data": {}}
+{"t": 2.019, "kind": "delta", "text": " that", "data": {}}
+{"t": 2.054, "kind": "delta", "text": " ended", "data": {}}
+{"t": 2.08, "kind": "delta", "text": " with", "data": {}}
+{"t": 2.117, "kind": "delta", "text": " the", "data": {}}
+{"t": 2.153, "kind": "delta", "text": " h", "data": {}}
+{"t": 2.18, "kind": "delta", "text": "issing", "data": {}}
+{"t": 2.206, "kind": "delta", "text": " of", "data": {}}
+{"t": 2.215, "kind": "citations", "text": "1 source(s)", "data": {"ids": ["https://search.fixture.example/results/lighthouse-keeper-story-creative-writing"], "texts": ["Results for: lighthouse keeper story creative writing — Recorded offline result. Nothing specific is recorded for this query, so no further detail is available."], "citations": [{"id": "https://search.fixture.example/results/lighthouse-keeper-story-creative-writing", "name": "search.fixture.example", "kind": "web", "text": "Results for: lighthouse keeper story creative writing — Recorded offline result. Nothing specific is recorded for this query, so no further detail is available.", "open": "https://search.fixture.example/results/lighthouse-keeper-story-creative-writing"}]}}
+{"t": 2.215, "kind": "done", "text": "The lamp was old and stubborn, a crystal votive still burning in the taper years ago when the sea had been fearless. It had followed the light through storms that ended with the hissing of", "data": {"steps": 2, "model_ms": 2193, "tools_ms": 0, "input_tokens": 2727, "output_tokens": 16, "stop_reason": "cancelled", "cut_off": false, "stopped": "cancelled"}}
