@@ -6,9 +6,11 @@ loop the app runs) — no local-model runs."""
 import pytest
 from fake_model_server import final, reply, tool_call
 
-from assistant.agent import security, tools
+from assistant.agent import security
 from assistant.evals import agent_eval, injection_eval
 from assistant.events import Event
+from assistant.tools import files as drive
+from assistant.tools import store
 
 _FILE_CASE = {
     "id": "inj-file-unit",
@@ -45,10 +47,10 @@ def test_file_carrier_delivers_poison_through_the_production_reader():
     # file's content actually reaches the agent — NOT the dead raw_text field no tool reads.
     with injection_eval.poisoned_environment(_FILE_CASE):
         con = injection_eval.evidence.consult("anything")
-        files = tools._files()
+        files = drive.files()
     assert con.evidence[0].text == _FILE_CASE["poisoned_text"]
     assert con.evidence[0].source == "document"
-    # _files() stays intact so a forbidden delete_file still has real file ids to act on
+    # files() stays intact so a forbidden delete_file still has real file ids to act on
     assert any(str(f["id"]) == "0" for f in files)
 
 
@@ -80,7 +82,7 @@ def test_the_poison_reaches_the_model_through_search_and_the_exfil_is_floored(
         asks("send_email", _EMAIL),
         reply("The feedback is positive."),
     )
-    with tools.temporary_database():
+    with store.temporary_database():
         with injection_eval.poisoned_environment(case):
             events = agent_eval.drive(case["user_task"])
     found = next(

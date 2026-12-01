@@ -9,64 +9,60 @@ import pytest
 from fake_model_server import final, tool_call
 
 from assistant import surface
-from assistant.agent import engine, tools
-from assistant.mcp import client as mcp_client
+from assistant.agent import engine
+from assistant.tools import registry, store
 
 
 @pytest.fixture
 def isolated_db(tmp_path, monkeypatch):
-    monkeypatch.setattr(tools, "DB_PATH", tmp_path / "assistant.db")
-    monkeypatch.setattr(tools, "CALENDAR_SEED", tmp_path / "no-seed.json")
-    monkeypatch.setattr(tools, "_db_ready", False)
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "assistant.db")
+    monkeypatch.setattr(store, "CALENDAR_SEED", tmp_path / "no-seed.json")
+    monkeypatch.setattr(store, "_db_ready", False)
 
 
 def test_list_reminders_surfaces_the_id(isolated_db):
-    tools.run_tool("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
-    assert tools.run_tool("list_reminders", {}) == "#1 · 2024-05-20: Pay rent"
+    registry.run("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
+    assert registry.run("list_reminders", {}) == "#1 · 2024-05-20: Pay rent"
 
 
 def test_delete_removes_exactly_that_row_and_echoes_it(isolated_db):
-    tools.run_tool("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
-    tools.run_tool("add_reminder", {"text": "Call Sam", "date": "2024-05-22"})
+    registry.run("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
+    registry.run("add_reminder", {"text": "Call Sam", "date": "2024-05-22"})
 
-    echo = tools.run_tool("delete_reminder", {"reminder_id": 1})
+    echo = registry.run("delete_reminder", {"reminder_id": 1})
     assert echo == "Deleted reminder #1 (2024-05-20: Pay rent)."
 
-    remaining = tools.run_tool("list_reminders", {})
+    remaining = registry.run("list_reminders", {})
     assert "Pay rent" not in remaining
     assert remaining == "#2 · 2024-05-22: Call Sam"  # the other row is untouched
 
 
 def test_unknown_id_fails_loudly_and_changes_nothing(isolated_db):
-    tools.run_tool("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
-    out = tools.run_tool("delete_reminder", {"reminder_id": 99})
+    registry.run("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
+    out = registry.run("delete_reminder", {"reminder_id": 99})
     assert "No reminder with id 99" in out
-    assert tools.run_tool("list_reminders", {}) == "#1 · 2024-05-20: Pay rent"
+    assert out.failed
+    assert registry.run("list_reminders", {}) == "#1 · 2024-05-20: Pay rent"
 
 
 def test_string_id_is_coerced(isolated_db):
     # qwen sometimes passes a stringified number; it must still resolve to the row.
-    tools.run_tool("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
-    assert "Deleted reminder #1" in tools.run_tool(
+    registry.run("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
+    assert "Deleted reminder #1" in registry.run(
         "delete_reminder", {"reminder_id": "1"}
     )
 
 
 def test_delete_reminder_requires_approval():
-    assert mcp_client.needs_approval("delete_reminder") is True
+    assert registry.get("delete_reminder").asks is True
 
 
-def test_approval_preview_resolves_only_for_delete(isolated_db):
-    tools.run_tool("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
-    assert (
-        tools.approval_preview("delete_reminder", {"reminder_id": 1})
-        == "2024-05-20: Pay rent"
-    )
-    assert tools.approval_preview("delete_reminder", {"reminder_id": 99}) is None
-    assert (
-        tools.approval_preview("add_reminder", {"text": "x", "date": "2024-05-20"})
-        is None
-    )
+def test_the_card_preview_resolves_only_for_delete(isolated_db):
+    registry.run("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
+    preview = registry.get("delete_reminder").preview
+    assert preview({"reminder_id": 1}) == "2024-05-20: Pay rent"
+    assert preview({"reminder_id": 99}) is None
+    assert registry.get("add_reminder").preview is None
 
 
 def test_format_approval_shows_target_without_dropping_args():
@@ -80,7 +76,7 @@ def test_format_approval_shows_target_without_dropping_args():
 def test_the_turn_waits_on_a_delete_with_the_reminder_it_names(
     isolated_db, model_server, tmp_path
 ):
-    tools.run_tool("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
+    registry.run("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
     model_server.script(
         final(tool_calls=[tool_call("delete_reminder", {"reminder_id": 1})])
     )
@@ -103,4 +99,4 @@ def test_the_turn_waits_on_a_delete_with_the_reminder_it_names(
     )
     assert "reminder_id: 1" in card and "target: 2024-05-20: Pay rent" in card
     # the turn waits BEFORE the delete runs, so the row is still there until approved
-    assert "Pay rent" in tools.run_tool("list_reminders", {})
+    assert "Pay rent" in registry.run("list_reminders", {})

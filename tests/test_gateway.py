@@ -1093,7 +1093,7 @@ def test_only_the_gateway_knows_the_model_server():
 def test_only_the_gateway_and_the_web_reader_make_http_requests():
     calls = r"\bhttpx\.(post|get|put|patch|delete|request|stream|Client|AsyncClient)\("
     elsewhere = [
-        line for line in _offenders(calls) if not line.startswith("agent/websearch.py")
+        line for line in _offenders(calls) if not line.startswith("tools/web.py")
     ]
     assert elsewhere == []
 

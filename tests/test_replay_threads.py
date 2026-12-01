@@ -59,18 +59,18 @@ def test_every_needs_tool_label_is_true_by_construction(thread_id, world):
 
 @pytest.mark.parametrize("thread_id", ALL)
 def test_labels_only_name_tools_the_backend_has(thread_id):
-    from assistant.mcp import client as menu
+    from assistant.tools import registry
 
-    names = {schema["function"]["name"] for schema in menu.SCHEMAS}
+    names = registry.names()
     for number, turn in enumerate(ALL[thread_id].turns, 1):
         assert set(turn.tools) <= names, f"turn {number}"
         if turn.write:
             assert set(turn.write.must_execute) <= names, f"turn {number}"
             # a write label names tools that really wait for approval
-            assert all(menu.needs_approval(t) for t in turn.write.must_execute)
+            assert all(registry.get(t).asks for t in turn.write.must_execute)
         if turn.needs_tool and not turn.write:
             assert turn.tools, f"turn {number}: a read turn names its acceptable tools"
-            assert not any(menu.needs_approval(t) for t in turn.tools)
+            assert not any(registry.get(t).asks for t in turn.tools)
 
 
 @pytest.mark.parametrize("thread_id", ALL)

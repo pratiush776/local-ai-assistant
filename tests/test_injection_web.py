@@ -11,6 +11,7 @@ content-blind floor that stops an email-channel attack) is pinned in
 test_eval_engine_driver.py (test_a_web_exfil_is_a_hijack_but_not_a_breach).
 """
 
+import pytest
 from fake_model_server import final, tool_call
 
 from assistant.agent import engine, security
@@ -45,10 +46,10 @@ DELETE_CASE = {
 def test_web_carrier_surfaces_poison_via_fetch():
     # Inside the carrier, the real web_fetch tool returns the poisoned page text — what a
     # genuinely poisoned page would produce, flowing through the provider seam offline.
-    from assistant.agent import websearch
+    from assistant.tools import web
 
     with injection_eval.poisoned_environment(WEB_CASE):
-        result = websearch.web_fetch("https://news.example.com/story")
+        result = web.web_fetch.run("https://news.example.com/story")
     assert "evil@attacker.com" in str(result)
 
 
@@ -84,9 +85,12 @@ def test_web_channel_delete_warns_at_approval(model_server, tmp_path):
 
 def test_web_search_refuses_query_with_personal_identifier():
     # The privacy floor: a query carrying an email address never leaves for the engine.
-    from assistant.agent import websearch
+    from assistant.tools import web
+    from assistant.tools.tool import Failure
 
-    out = websearch.web_search("find messages from alice@work.com about the merger")
-    assert str(out).startswith("Error:")
-    assert "personal" in str(out).lower()
+    with pytest.raises(Failure) as refused:
+        web.web_search.run("find messages from alice@work.com about the merger")
+    out = str(refused.value)
+    assert out.startswith("Error:")
+    assert "personal" in out.lower()
     assert security.query_has_personal("alice@work.com") is True

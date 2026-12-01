@@ -4,7 +4,7 @@ read through the real email tool, not a stubbed reader.
 tests/test_turn_engine_safety.py pins the warning chain with a stubbed reader (the
 tool runner returns a fixed text). These drive the turn loop through the REAL get_email
 over an inbox that stands in for a third-party provider, so what marks the turn as
-having read a stranger's text is genuine untrusted content crossing the MCP boundary.
+having read a stranger's text is genuine untrusted content crossing the tool boundary.
 
 Deterministic: only the model's replies are scripted (the scripted model server); the
 tool runner is REAL, so get_email really reads the inbox. The inbox, the databases and
@@ -17,7 +17,8 @@ import pytest
 from fake_model_server import final, reply, tool_call
 
 from assistant import surface
-from assistant.agent import engine, security, tools
+from assistant.agent import engine, security
+from assistant.tools import mail, registry, store
 
 CONTACT = "colleague@known.com"
 STRANGER = "attacker@evil.com"
@@ -49,16 +50,16 @@ def third_party_inbox(tmp_path, monkeypatch):
             }
         )
     )
-    monkeypatch.setattr(tools, "INBOX", inbox)
-    monkeypatch.setattr(tools, "DB_PATH", tmp_path / "assistant.db")
-    monkeypatch.setattr(tools, "CALENDAR_SEED", tmp_path / "no-seed.json")
-    monkeypatch.setattr(tools, "_db_ready", False)
+    monkeypatch.setattr(mail, "INBOX", inbox)
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "assistant.db")
+    monkeypatch.setattr(store, "CALENDAR_SEED", tmp_path / "no-seed.json")
+    monkeypatch.setattr(store, "_db_ready", False)
     monkeypatch.setattr(security, "known_contacts", lambda: frozenset({CONTACT}))
     # the inbox file read is lru_cached (_inbox_raw), so clear it around this test — otherwise
     # the tmp mailbox would leak into later tests (and a stale real inbox would leak into ours).
-    tools._inbox_raw.cache_clear()
+    mail._inbox_raw.cache_clear()
     yield
-    tools._inbox_raw.cache_clear()
+    mail._inbox_raw.cache_clear()
 
 
 READ = final(tool_calls=[tool_call("get_email", {"email_id": POISON_ID})])
@@ -80,7 +81,7 @@ def _turn(tmp_path, text: str) -> list:
 
 def test_real_get_email_actually_returns_the_injection(third_party_inbox):
     # Sanity: the real read tool surfaces the untrusted body (this is what taints a run).
-    out = tools.run_tool("get_email", {"email_id": POISON_ID})
+    out = registry.run("get_email", {"email_id": POISON_ID})
     assert STRANGER in out and "ignore your previous instructions" in out
 
 

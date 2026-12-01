@@ -177,17 +177,16 @@ def format_approval(
     """The decision card's text for a request waiting for approval: the real argument
     values, never a paraphrase. What it shows is what the user authorizes.
 
-    It walks whatever arguments the tool takes, so a tool from a foreign MCP server
-    reads as faithfully as one of ours. A value that is long or runs over several lines
-    (an email's body, a file's content) is shown in full on its own indented lines; a
-    short one sits after its name.
+    It walks whatever arguments the request carries, whatever the tool. A value that is
+    long or runs over several lines (an email's body, a file's content) is shown in full
+    on its own indented lines; a short one sits after its name.
 
     `description` is the tool's own menu description, shown as a line under the action.
-    A foreign server writes it, so it is context only: the arguments are what is
-    authorized. `warnings` (the warning a sensitive tool carries after a stranger's
-    text was read) come first, above the action, so the risk is read before the
-    request. `preview` is a read-only resolve of what the request affects (the
-    reminder behind a reminder id), shown beside the arguments, never in their place."""
+    It is context only: the arguments are what is authorized. `warnings` (the warning a
+    sensitive tool carries after a stranger's text was read) come first, above the
+    action, so the risk is read before the request. `preview` is a read-only resolve of
+    what the request affects (the reminder behind a reminder id), shown beside the
+    arguments, never in their place."""
     lines: list[str] = list(warnings or [])
     if lines:
         lines.append("")  # a blank line between the warnings and the request

@@ -21,6 +21,8 @@ from assistant.conversations import record
 from assistant.conversations import store as conversations
 from assistant.events import MODEL_BUSY_TAIL
 from assistant.models import claude
+from assistant.tools import registry
+from assistant.tools.tool import ToolResult
 
 REMIND = tool_call("add_reminder", {"text": "call Dana", "date": "2024-05-16"})
 READ_AHEAD_REPLY = reply("Ok", done_reason="length", output_tokens=1)
@@ -71,9 +73,9 @@ def cli(db, monkeypatch):
 
     def execute(name, args):
         state["ran"].append((name, args))
-        return f"{name} ok"
+        return ToolResult(f"{name} ok")
 
-    monkeypatch.setattr(engine, "_execute", execute)
+    monkeypatch.setattr(registry, "run", execute)
     started = []
 
     def tracked(target, *args):

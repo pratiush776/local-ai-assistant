@@ -16,6 +16,7 @@ from fake_model_server import reply
 
 from assistant.agent import engine, security
 from assistant.conversations import record, store
+from assistant.tools import registry
 
 
 @pytest.fixture
@@ -386,7 +387,7 @@ def test_an_untrusted_result_gets_its_fence_once_and_keeps_it(db):
     # the fence is the one security.wrap_untrusted makes, with its own random marker
     opening, closing = stored.payload["fence"]
     marker = re.search(r"id=([0-9a-f]{8})>", opening).group(1)
-    reference = security.wrap_untrusted("web_fetch", page)
+    reference = security.wrap_untrusted(registry.get("web_fetch"), page)
     theirs = re.search(r"id=([0-9a-f]{8})>", reference).group(1)
     assert opening + page + closing == reference.replace(theirs, marker)
     # ...and it is the same on every read: made once, not per request
@@ -407,6 +408,7 @@ def test_a_reader_of_other_peoples_text_can_not_be_recorded_as_trusted(db):
 
 def test_fence_for_follows_the_security_switch(monkeypatch):
     assert record.fence_for("list_events") is None
+    assert record.fence_for("frobnicate") is None  # no tool: no fence
     assert record.fence_for("web_fetch") is not None
     monkeypatch.setattr(security, "LAYER_B", False)
     assert record.fence_for("web_fetch") is None

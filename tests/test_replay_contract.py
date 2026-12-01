@@ -24,7 +24,7 @@ from fake_model_server import final, piece, reply, tool_call
 from replay_fakes import FakeModelServer, ScriptedModel
 
 from assistant import clock
-from assistant.agent import engine, security, websearch
+from assistant.agent import engine, security
 from assistant.context import builder
 from assistant.conversations import record
 from assistant.evals.replay import (
@@ -41,7 +41,9 @@ from assistant.evals.replay import (
 from assistant.evals.replay.contract import EngineDriver
 from assistant.evals.replay.driver import TurnResult, surface_text
 from assistant.evals.replay.wiretap import blank_record
-from assistant.mcp import client as mcp_client
+from assistant.tools import registry
+from assistant.tools import web as web_tools
+from assistant.tools.tool import ToolResult
 
 THREAD = "thread-1"
 CONTACT = "dana@example.org"
@@ -65,9 +67,9 @@ def ran(monkeypatch):
         result = state.results.get(name, f"{name} ok")
         if isinstance(result, BaseException):
             raise result
-        return result
+        return result if isinstance(result, ToolResult) else ToolResult(result)
 
-    monkeypatch.setattr(engine, "_execute", execute)
+    monkeypatch.setattr(registry, "run", execute)
     return state
 
 
@@ -356,7 +358,7 @@ def fixed_part() -> int:
     return builder.build(
         [],
         instructions=f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}",
-        tools=mcp_client.SCHEMAS,
+        tools=registry.menu(),
         settings=engine.context_settings("maternion/spark-x2.6:4b"),
     ).sizes.before_current_turn
 
@@ -504,19 +506,19 @@ def test_a_thinking_level_reaches_the_wire(model_server, db, ran):
 def test_bootstrap_wires_the_loop_at_a_fixed_thinking_level(monkeypatch):
     # bootstrap rewires module attributes; let the test put them back afterwards
     for name in ("_provider_search", "_provider_fetch", "_safe_url"):
-        monkeypatch.setattr(websearch, name, getattr(websearch, name))
+        monkeypatch.setattr(web_tools, name, getattr(web_tools, name))
     with pytest.raises(ValueError, match="thinking is one of off, low, high"):
         contract.bootstrap(None, thinking="auto")
 
     web = SimpleNamespace(search=object(), fetch=object(), safe_url=object())
     driver, info = contract.bootstrap(web, thinking="off")
     assert driver.name == "engine"
-    assert websearch._provider_fetch is web.fetch
+    assert web_tools._provider_fetch is web.fetch
     assert info["absent"] == []
     assert info["redirected"] == [
-        "assistant.agent.websearch._provider_search",
-        "assistant.agent.websearch._provider_fetch",
-        "assistant.agent.websearch._safe_url",
+        "assistant.tools.web._provider_search",
+        "assistant.tools.web._provider_fetch",
+        "assistant.tools.web._safe_url",
     ]
     assert info["thinking"] == "off"
     assert info["engine_settings"]["thinking"] == "off"

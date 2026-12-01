@@ -9,7 +9,7 @@ before and after.
 import json
 from pathlib import Path
 
-from assistant.mcp import client as mcp_client
+from assistant.tools import registry
 
 PINNED = Path(__file__).with_name("tool_menu.json")
 
@@ -21,4 +21,4 @@ def as_pinned(menu: list[dict]) -> str:
 
 
 def test_the_menu_the_model_reads_is_the_pinned_one():
-    assert as_pinned(mcp_client.SCHEMAS) == PINNED.read_text()
+    assert as_pinned(registry.menu()) == PINNED.read_text()

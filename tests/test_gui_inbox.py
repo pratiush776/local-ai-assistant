@@ -12,6 +12,8 @@ from assistant.agent import engine
 from assistant.conversations import record
 from assistant.gui import app, chat, inbox_panel
 from assistant.jobs import suggest
+from assistant.tools import registry
+from assistant.tools.tool import ToolResult
 
 EMAIL = {
     "id": "7",
@@ -38,14 +40,14 @@ def panel(db, monkeypatch):
 
     def execute(name, args):
         state.calls.append((name, args))
-        return f"{name} ok"
+        return ToolResult(f"{name} ok")
 
     def tracked(target, *args):
         thread = threading.Thread(target=target, args=args, daemon=True)
         thread.start()
         state.threads.append(thread)
 
-    monkeypatch.setattr(engine, "_execute", execute)
+    monkeypatch.setattr(registry, "run", execute)
     monkeypatch.setattr(surface, "_in_background", tracked)
     yield state
     for thread in state.threads:

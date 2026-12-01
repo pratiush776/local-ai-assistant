@@ -5,6 +5,7 @@ never reach a model, the network or the owner's data; every test has its own scr
 database.
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -17,6 +18,9 @@ from assistant.agent import engine
 from assistant.conversations import record, store
 from assistant.jobs import Job, control, run_job, runner, scheduler
 from assistant.jobs.briefs import BRIEF_PROMPT, brief_requests, morning_brief_job
+from assistant.tools import registry
+from assistant.tools import store as tool_store
+from assistant.tools.tool import ToolResult
 
 
 @pytest.fixture
@@ -32,9 +36,10 @@ def ran(monkeypatch):
 
     def execute(name, args):
         state.calls.append((name, args))
-        return state.results.get(name, f"{name} ok")
+        result = state.results.get(name, f"{name} ok")
+        return result if isinstance(result, ToolResult) else ToolResult(result)
 
-    monkeypatch.setattr(engine, "_execute", execute)
+    monkeypatch.setattr(registry, "run", execute)
     return state
 
 
@@ -130,13 +135,22 @@ def test_the_brief_prompt_says_how_to_report_a_read_that_failed():
 def test_a_read_that_fails_reaches_the_model_as_an_error_result(
     model_server, db, monkeypatch, traces, notified
 ):
-    def run_tool(name, args):
-        if name == "list_reminders":
-            raise RuntimeError("the reminders store is locked")
-        return f"{name} ok"
+    def answers(name):
+        return lambda **arguments: f"{name} ok"
 
-    monkeypatch.setattr(engine.tools, "run_tool", run_tool)
-    monkeypatch.setattr(engine.mcp_client, "run", run_tool)
+    def locked():
+        raise RuntimeError("the reminders store is locked")
+
+    bodies = {
+        "list_events": answers("list_events"),
+        "list_reminders": locked,
+        "get_unread_emails": answers("get_unread_emails"),
+    }
+    for name, body in bodies.items():
+        monkeypatch.setitem(
+            registry._BY_NAME, name, replace(registry.get(name), run=body)
+        )
+    monkeypatch.setattr(tool_store, "ensure_ready", lambda: None)
     model_server.script(reply("## Reminders due today\nCouldn't check."))
 
     run_job(morning_brief_job(), db_path=db)

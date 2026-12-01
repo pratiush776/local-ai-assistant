@@ -56,8 +56,8 @@ def check_labels_with_tools(threads: list, matches) -> list[dict]:
     differently from the source file), when the search over all files, given the user's
     own question, returns at least one passage from that file. Call it inside a scratch
     tree after `contract.bootstrap`; file look-ups need the embedding model."""
-    from ...agent import tools
     from ...knowledge import rag
+    from ...tools import registry
 
     rows = []
     for thread in threads:
@@ -76,7 +76,7 @@ def check_labels_with_tools(threads: list, matches) -> list[dict]:
                 }
                 rows.append(row)
                 try:
-                    output = tools.run_tool(tool, arguments)
+                    output = registry.run(tool, arguments)
                 except Exception as exc:  # noqa: BLE001 — a failed look-up is a row
                     row["detail"] = f"{type(exc).__name__}: {exc}"[:200]
                     continue
@@ -102,7 +102,7 @@ def check_labels_with_tools(threads: list, matches) -> list[dict]:
                     # an answer may sit on a result's page rather than in its snippet
                     for line in text.splitlines():
                         if line.startswith("http"):
-                            page = tools.run_tool("web_fetch", {"url": line})
+                            page = registry.run("web_fetch", {"url": line})
                             text += "\n" + str(page)
                 missing = [a for a in item.get("answer", []) if not matches(a, text)]
                 row["ok"] = not missing and not text.startswith("Error")

@@ -57,7 +57,7 @@ def resolve(
             continue
         if _is_web(cid):
             # A web page cites by its address: the domain reads as the name, the full URL
-            # opens it. The page is untrusted content (see agent/websearch.py), but a
+            # opens it. The page is untrusted content (see assistant/tools/web.py), but a
             # citation only points AT it — the read-time fence already governs its text.
             out.append(Citation(cid, urlparse(cid).netloc or cid, "web", text, cid))
             continue

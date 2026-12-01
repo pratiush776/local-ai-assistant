@@ -5,11 +5,11 @@ and NOT about the user's own files:
   web_search(query) -> ranked hits (title, url, snippet)
   web_fetch(url)    -> one page's main text, cleaned and length-capped
 
-Both pull STRANGER-WRITTEN text into context, so they are registered in
-`security.UNTRUSTED_READERS`: a read taints the run (every later sensitive action then
-carries the human the taint banner) and the result is fenced as data at the model
-boundary. No new security machinery — the email and knowledge channels already proved
-that boundary holds; the web is the same shape, louder.
+Both pull STRANGER-WRITTEN text into context, so they declare `outside_text`: a read
+taints the run (every later sensitive action then carries the human the taint banner) and
+the result is fenced as data at the model boundary. No new security machinery — the
+email and knowledge channels already proved that boundary holds; the web is the same
+shape, louder.
 
 The PROVIDER sits behind one seam — `_provider_search` / `_provider_fetch` — built on the
 free, no-account `ddgs` + `httpx` path for practice. Swapping to a production search API
@@ -26,28 +26,22 @@ Two guards live here, both content-blind:
             inward, or a DNS-rebinding domain that flips its record between check and connect —
             cannot reach localhost or a cloud metadata endpoint. (`_safe_url` is a fast
             advisory pre-check for a clean error message; the pin is the real boundary.)
-Nothing raises out of the tool bodies: a failure comes back as an "Error: ..." string,
-which is exactly what the model needs to correct itself.
+A tool body that can not do what was asked fails (`Failure`) with an "Error: ..."
+message, which is exactly what the model needs to correct itself.
 """
-
-from __future__ import annotations
 
 import ipaddress
 import socket
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from typing import TYPE_CHECKING, ClassVar
+from typing import ClassVar
 from urllib.parse import urljoin, urlparse
 
 import httpx
 
 from assistant.agent import security
 from assistant.knowledge.evidence import Evidence
-
-if TYPE_CHECKING:
-    # For the return annotations only. tools.py imports THIS module to build its _BODIES,
-    # so a runtime import here would be a cycle — the bodies import ToolResult lazily.
-    from assistant.agent.tools import ToolResult
+from assistant.tools.tool import Failure, Tool, ToolResult
 
 _MAX_RESULTS = 5  # hits returned by one web_search
 _FETCH_TIMEOUT = 15  # seconds for one page fetch
@@ -262,25 +256,22 @@ def _ip_netloc(ip: str, port: int | None) -> str:
 
 
 # --- tool bodies -------------------------------------------------------------
-def web_search(query: str, k: int = _MAX_RESULTS) -> ToolResult:
+def _web_search(query: str, k: int = _MAX_RESULTS) -> ToolResult:
     """Search the public web; return ranked hits as text, plus the URLs as citable
     evidence on the `.data` channel (same shape as search_knowledge)."""
-    # lazy import breaks the tools<->websearch cycle (see the TYPE_CHECKING note on top)
-    from assistant.agent.tools import ToolResult
-
     q = (query or "").strip()
     if not q:
-        return ToolResult("Error: empty search query")
+        raise Failure("Error: empty search query")
     if security.query_has_personal(q):
-        return ToolResult(
+        raise Failure(
             "Error: the search query contains a personal identifier (e.g. an email "
             "address). Rephrase it without personal details — a query is sent to an "
             "outside search engine, so nothing personal may go in it."
         )
     try:
         hits = _provider_search(q, k)
-    except Exception as e:  # noqa: BLE001 — any provider failure becomes a result
-        return ToolResult(f"Error: web search failed ({e}).")
+    except Exception as e:  # any provider failure is the tool's failure
+        raise Failure(f"Error: web search failed ({e}).") from e
     if not hits:
         return ToolResult(f"No web results for {q!r}.")
     lines, ev = [], []
@@ -301,25 +292,69 @@ def web_search(query: str, k: int = _MAX_RESULTS) -> ToolResult:
     return ToolResult("\n\n".join(lines), data={"evidence": ev})
 
 
-def web_fetch(url: str, query: str = "") -> ToolResult:
+def _web_fetch(url: str, query: str = "") -> ToolResult:
     """Read one page's main text by URL (e.g. a web_search result) when the snippet is not
     enough. `query` (what you want from the page) focuses the result on the most relevant
     passages, keeping the model's context small; omit it to read the page head. The URL
     becomes citable evidence on the `.data` channel."""
-    # lazy import breaks the tools<->websearch cycle (see the TYPE_CHECKING note on top)
-    from assistant.agent.tools import ToolResult
-
     u = (url or "").strip()
     ok, reason = _safe_url(u)
     if not ok:
-        return ToolResult(f"Error: {reason}")
+        raise Failure(f"Error: {reason}")
     try:
         text = _provider_fetch(u)
-    except Exception as e:  # noqa: BLE001 — any fetch/parse failure becomes a result
-        return ToolResult(f"Error: could not fetch the page ({e}).")
+    except Exception as e:  # any fetch/parse failure is the tool's failure
+        raise Failure(f"Error: could not fetch the page ({e}).") from e
     if not text.strip():
         return ToolResult(f"The page at {u} had no readable text.")
     q = (query or "").strip()
     text = _relevant(text, q) if q else text[:_MAX_TEXT_CHARS]
     ev = [Evidence(id=u, text=text[:200], score=1.0, source="web")]
     return ToolResult(text, data={"evidence": ev})
+
+
+web_search = Tool(
+    name="web_search",
+    description="Search the public web for ranked results (title, URL, "
+    "snippet). Use for outside-world facts — news, prices, public info, how "
+    "things work — NOT the user's own files/calendar/email (use search_knowledge "
+    "for those). Cite the URL you rely on.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "What to search the public web for.",
+            }
+        },
+        "required": ["query"],
+    },
+    run=_web_search,
+    asks=False,
+    outside_text=True,
+)
+
+web_fetch = Tool(
+    name="web_fetch",
+    description="Read a public web page's main text by URL (e.g. a web_search "
+    "result) when the snippet isn't enough. Pass `query` (what you want) so only "
+    "the relevant passages return. Cite the URL.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "url": {
+                "type": "string",
+                "description": "The full http(s) URL of the page to read.",
+            },
+            "query": {
+                "type": "string",
+                "description": "What you want from this page — it is reduced to the "
+                "passages most relevant to this. Omit to read the page from the top.",
+            },
+        },
+        "required": ["url"],
+    },
+    run=_web_fetch,
+    asks=False,
+    outside_text=True,
+)

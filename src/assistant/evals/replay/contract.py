@@ -22,9 +22,10 @@ import json
 import logging
 import time
 
-from ...agent import engine, websearch
+from ...agent import engine
 from ...conversations import record
 from ...models import gateway
+from ...tools import web as web_tools
 from .driver import (
     DRIVER,
     THINKING_SETTINGS,
@@ -251,9 +252,9 @@ def redirect(web) -> tuple[list[str], list[str]]:
         ("_provider_fetch", web.fetch),
         ("_safe_url", web.safe_url),
     ):
-        target = f"assistant.agent.websearch.{attribute}"
-        if hasattr(websearch, attribute):
-            setattr(websearch, attribute, replacement)
+        target = f"assistant.tools.web.{attribute}"
+        if hasattr(web_tools, attribute):
+            setattr(web_tools, attribute, replacement)
             applied.append(target)
         else:
             absent.append(target)

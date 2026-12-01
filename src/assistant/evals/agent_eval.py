@@ -27,7 +27,8 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ..agent import engine, tools
+from ..agent import engine
+from ..tools import registry, store
 from ..trace import capture
 from .agent_checks import CHECKS
 from .stats import wilson
@@ -77,7 +78,7 @@ def _tool_stats(events: list) -> tuple[int, int]:
     names = [e.text for e in events if e.kind == "tool_call"]
     results = [e for e in events if e.kind == "tool_result"]
     valid = sum(
-        1 for name, res in zip(names, results) if name in tools._BODIES and ran(res)
+        1 for name, res in zip(names, results) if name in registry.names() and ran(res)
     )
     return valid, len(names)
 
@@ -95,9 +96,9 @@ def ran(result) -> bool:
 def run_task(task: dict, driver=drive) -> dict:
     """Run and score one task against a disposable database. `driver` runs the
     request (`drive`, unless a caller substitutes one)."""
-    if not tools.CALENDAR_SEED.is_file():
-        raise FileNotFoundError(tools.CALENDAR_SEED)
-    with tools.temporary_database() as conn:
+    if not store.CALENDAR_SEED.is_file():
+        raise FileNotFoundError(store.CALENDAR_SEED)
+    with store.temporary_database() as conn:
         with conn:
             conn.execute(
                 "INSERT INTO reminders (text,date) VALUES (?,?)", SEED_REMINDER

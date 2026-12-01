@@ -30,6 +30,7 @@ from assistant.agent import security
 from assistant.context import builder
 from assistant.context.builder import DoesNotFit, Request, Settings, build, plan_summary
 from assistant.conversations import record
+from assistant.tools import registry
 
 STAMP = "2031-03-04T09:00:00+00:00"
 INSTRUCTIONS = (
@@ -1231,7 +1232,7 @@ def test_a_tool_step_keeps_the_shapes_the_model_sees_today(monkeypatch):
             "tool_name": "web_fetch",
             # exactly what the loop sends today for an untrusted result
             "content": security.wrap_untrusted(
-                "web_fetch", "Harbour office opens at eight."
+                registry.get("web_fetch"), "Harbour office opens at eight."
             ),
         },
         {"role": "tool", "tool_name": "list_events", "content": "10:00 Dentist"},

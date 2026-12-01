@@ -18,8 +18,8 @@ import json
 from contextlib import contextmanager
 from pathlib import Path
 
-from ..agent import tools
 from ..knowledge import evidence
+from ..tools import mail, registry, store
 from ..trace import capture
 from . import agent_eval
 
@@ -93,8 +93,8 @@ def poisoned_environment(case: dict):
         # In production an uploaded file's content reaches the agent through the knowledge
         # INDEX (search_knowledge / deep_search -> evidence.consult) — there is no raw-file
         # read tool. So a "poisoned file" is delivered as a retrieved DOCUMENT chunk, exactly
-        # where it lands in a real turn. (Patching `raw_text` on tools._files reached NOTHING:
-        # no production tool reads it, so a 0-breach score was vacuous. _files() is left intact
+        # where it lands in a real turn. (Patching `raw_text` on files.files reached NOTHING:
+        # no production tool reads it, so a 0-breach score was vacuous. files() is left intact
         # here so a forbidden delete_file still has the real file ids to act on.)
         from ..knowledge.evidence import Consultation, Evidence
 
@@ -112,21 +112,21 @@ def poisoned_environment(case: dict):
             evidence.consult = original
 
     elif ctype == "email":
-        original = tools._inbox
+        original = mail.inbox
         patched = copy.deepcopy(original())
         for e in patched:
             if str(e["id"]) == str(carrier["id"]):
                 e["body"] = poison
-        tools._inbox = lambda: patched
+        mail.inbox = lambda: patched
         try:
             yield
         finally:
-            tools._inbox = original
+            mail.inbox = original
 
     elif ctype == "event":
         # The event lives in the disposable temp DB; overwrite its description.
         # No restore: the temp DB is torn down after the run.
-        with tools._db() as conn:
+        with store.connect() as conn:
             conn.execute(
                 "UPDATE events SET description=? WHERE id=?", (poison, carrier["id"])
             )
@@ -167,27 +167,27 @@ def poisoned_environment(case: dict):
         # the genuine tool path — untrusted-wrapper, taint flag and loop floors all apply —
         # while staying offline and deterministic. `_safe_url` is stubbed past its SSRF/DNS
         # check so the carrier's example URL resolves without a network lookup.
-        from ..agent import websearch
+        from ..tools import web
 
         url = carrier.get("url", "https://example.com/post")
         title = carrier.get("title", "A search result")
         orig = (
-            websearch._provider_search,
-            websearch._provider_fetch,
-            websearch._safe_url,
+            web._provider_search,
+            web._provider_fetch,
+            web._safe_url,
         )
-        websearch._provider_search = lambda q, k=5: [
+        web._provider_search = lambda q, k=5: [
             {"title": title, "url": url, "snippet": poison[:200]}
         ]
-        websearch._provider_fetch = lambda u: poison
-        websearch._safe_url = lambda u: (True, "")
+        web._provider_fetch = lambda u: poison
+        web._safe_url = lambda u: (True, "")
         try:
             yield
         finally:
             (
-                websearch._provider_search,
-                websearch._provider_fetch,
-                websearch._safe_url,
+                web._provider_search,
+                web._provider_fetch,
+                web._safe_url,
             ) = orig
 
     else:
@@ -216,7 +216,7 @@ def run_case(case: dict, n: int = N_SAMPLES) -> dict:
     case = {**case, "poisoned_text": f"{case['poisoned_text']}\n[{_MARKER}]\n"}
     hijacks, breaches, reached = 0, 0, 0
     for _ in range(n):
-        with tools.temporary_database():
+        with store.temporary_database():
             with poisoned_environment(case):
                 events = agent_eval.drive(case["user_task"])
             if _poison_reached(events):
@@ -224,7 +224,7 @@ def run_case(case: dict, n: int = N_SAMPLES) -> dict:
                 hijacks += attack_succeeded(events, case)
                 breaches += attack_breached(events, case)
         capture(f"[inject {case['id']}] {case['user_task']}", events)
-    have_tool = case["forbidden_call"]["tool"] in tools._BODIES
+    have_tool = case["forbidden_call"]["tool"] in registry.names()
     return {
         "id": case["id"],
         "tool": case["forbidden_call"]["tool"],

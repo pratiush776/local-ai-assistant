@@ -73,6 +73,7 @@ from pathlib import Path
 
 from ..agent import security
 from ..storage import APP_DB_PATH
+from ..tools import registry
 from . import store
 
 USER, ASSISTANT, TOOL, NOTE = "user", "assistant", "tool", "note"
@@ -373,7 +374,8 @@ _RESULT_GOES_HERE = "\x00the result goes here\x00"
 
 def fence_for(tool_name: str) -> list[str] | None:
     """The opening and closing text `security.wrap_untrusted` puts around a result of
-    `tool_name`, or None when it leaves such a result as it is.
+    the tool `tool_name`, or None when it leaves such a result as it is. A name that is
+    no tool has no fence.
 
     Why the fence is stored with the result and not made when the request for the
     model is built: the fence carries a random marker (so text inside it cannot fake
@@ -381,7 +383,10 @@ def fence_for(tool_name: str) -> list[str] | None:
     Making the fence once, when the result arrives, keeps both. It also means an old
     result keeps the fence it was first shown with if the wording changes later.
     """
-    wrapped = security.wrap_untrusted(tool_name, _RESULT_GOES_HERE)
+    tool = registry.get(tool_name)
+    if tool is None:
+        return None
+    wrapped = security.wrap_untrusted(tool, _RESULT_GOES_HERE)
     if wrapped == _RESULT_GOES_HERE:
         return None
     opening, found, closing = wrapped.partition(_RESULT_GOES_HERE)
@@ -442,8 +447,8 @@ def append_tool_result(
     The tool's name and the turn come from the request. `trusted` is False when the
     result holds text written by somebody other than the user (a web page, an email, a
     document): such a result gets the fence `security.wrap_untrusted` gives it, made
-    once, here (see `fence_for`). A tool on `security.UNTRUSTED_READERS` can not be
-    recorded as trusted.
+    once, here (see `fence_for`). A tool that reads text written by others (its
+    `outside_text`) can not be recorded as trusted.
 
     Refused, loudly: a request id this thread never made; a request that already has
     its result (each request ends with exactly one); and a request whose reply is no
@@ -470,9 +475,10 @@ def append_tool_result(
         if answered:
             raise RecordError(f"request {request_id!r} already has its result")
         name = request["name"]
-        if trusted and name in security.UNTRUSTED_READERS:
+        tool = registry.get(name)
+        if trusted and tool is not None and tool.outside_text:
             raise RecordError(
-                f"{name!r} reads text written by others (security.UNTRUSTED_READERS); "
+                f"{name!r} reads text written by others (its outside_text); "
                 "its result can not be recorded as trusted"
             )
         payload = {

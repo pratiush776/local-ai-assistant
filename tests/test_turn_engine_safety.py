@@ -10,6 +10,7 @@ the loop's own code breaks; what the model is told about the date; and the cost 
 and the part after it report. No model, no network.
 """
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import httpx
@@ -17,11 +18,14 @@ import pytest
 from fake_model_server import final, overflow, piece, reply, tool_call
 
 from assistant import surface
-from assistant.agent import engine, security, tools
+from assistant.agent import engine, security
 from assistant.conversations import record
 from assistant.events import CONTEXT_OVERFLOW_MESSAGE, MODEL_BUSY_MESSAGE
 from assistant.knowledge.evidence import Evidence
 from assistant.models import gateway
+from assistant.tools import registry
+from assistant.tools import store as tool_store
+from assistant.tools.tool import Failure, ToolResult
 from assistant.trace import recorder
 
 THREAD = "thread-1"
@@ -51,9 +55,10 @@ def ran(monkeypatch):
 
     def execute(name, args):
         state.calls.append((name, args))
-        return state.results.get(name, f"{name} ok")
+        result = state.results.get(name, f"{name} ok")
+        return result if isinstance(result, ToolResult) else ToolResult(result)
 
-    monkeypatch.setattr(engine, "_execute", execute)
+    monkeypatch.setattr(registry, "run", execute)
     return state
 
 
@@ -252,7 +257,8 @@ def test_the_warning_alone_holds_a_sensitive_tool_that_needs_no_approval(
 ):
     """Every sensitive tool also needs approval today. Were one ever marked as needing
     none, it would still wait for a decision once the turn has read a stranger's text."""
-    monkeypatch.setattr(engine.mcp_client, "needs_approval", lambda name: False)
+    for name, tool in list(registry._BY_NAME.items()):
+        monkeypatch.setitem(registry._BY_NAME, name, replace(tool, asks=False))
     model_server.script(final(tool_calls=[READ]), final(tool_calls=[DELETE]))
 
     ask = turn(db, "read my note then tidy up my files")[-1]
@@ -262,13 +268,26 @@ def test_the_warning_alone_holds_a_sensitive_tool_that_needs_no_approval(
     assert ran.calls == [("search_knowledge", {"query": "notes"})]  # the delete waits
 
 
+@pytest.fixture
+def bodies(monkeypatch):
+    """Swap a tool's body for the test's own (`bodies(name, run)`); the real runner
+    (`registry.run`) calls it, with the tools' database left alone."""
+    monkeypatch.setattr(tool_store, "ensure_ready", lambda: None)
+
+    def swap(name, run):
+        tool = replace(registry.get(name), run=run)
+        monkeypatch.setitem(registry._BY_NAME, name, tool)
+
+    return swap
+
+
 def test_a_tool_that_fails_comes_back_as_an_error_result_the_model_reads(
-    model_server, db, monkeypatch
+    model_server, db, bodies, caplog
 ):
-    def broken(name, args):
+    def broken(expression):
         raise RuntimeError("the disk is full")
 
-    monkeypatch.setattr(engine.tools, "run_tool", broken)
+    bodies("calculate", broken)
     model_server.script(
         final(tool_calls=[tool_call("calculate", {"expression": "1+1"})]),
         reply("I could not work that out."),
@@ -278,8 +297,146 @@ def test_a_tool_that_fails_comes_back_as_an_error_result_the_model_reads(
 
     [result] = [e for e in events if e.kind == "tool_result"]
     assert result.data["result"] == "Error: the disk is full"
+    assert result.data["ok"] is False and result.data["ms"] is not None
+    [recorded] = [
+        e.payload for e in record.entries(THREAD, db_path=db) if e.kind == "tool"
+    ]
+    assert recorded["is_error"] is True and recorded["ms"] is not None
+    assert "the disk is full" in caplog.text  # logged with its traceback
     assert done(events).text == "I could not work that out."
     assert "Error: the disk is full" in str(model_server.chats[1].json["messages"])
+
+
+def test_a_tool_that_says_it_failed_is_recorded_as_an_error(model_server, db, bodies):
+    def no_such_file(file_id):
+        raise Failure(f"No file with id '{file_id}'.")
+
+    bodies("delete_file", no_such_file)
+    model_server.script(final(tool_calls=[DELETE]), reply("There is no file 13."))
+    approve(db, turn(db, "delete file 13"))
+
+    [recorded] = [
+        e.payload for e in record.entries(THREAD, db_path=db) if e.kind == "tool"
+    ]
+    assert recorded["result"] == "No file with id '13'."
+    assert recorded["is_error"] is True and recorded["ms"] is not None
+
+
+def test_a_tool_that_works_says_ok_and_whether_it_read_a_strangers_text(
+    model_server, db, ran
+):
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("calculate", {"expression": "1+1"}),
+                tool_call("search_knowledge", {"query": "notes"}),
+            ]
+        ),
+        reply("2, and your notes."),
+    )
+
+    events = turn(db, "1+1, and my notes?")
+
+    calculated, searched = [e.data for e in events if e.kind == "tool_result"]
+    assert (calculated["ok"], calculated["untrusted"]) == (True, False)
+    assert (searched["ok"], searched["untrusted"]) == (True, True)
+    assert calculated["ms"] is not None and searched["ms"] is not None
+    results = [
+        e.payload for e in record.entries(THREAD, db_path=db) if e.kind == "tool"
+    ]
+    assert [r["is_error"] for r in results] == [False, False]
+
+
+def test_a_request_that_did_not_run_says_not_ok(model_server, db, ran):
+    """Declined, refused by a guard, and not on the menu: none ran, none is ok."""
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("format_disk", {"drive": "C"}),  # not on the menu
+                send(STRANGER),  # refused: not a contact
+                REMINDER,  # asks, and is declined
+            ]
+        ),
+        reply("Nothing done."),
+    )
+
+    asked = turn(db, "do all of it")
+    declined = approve(db, asked, approved=False)
+
+    results = {e.text: e.data for e in asked + declined if e.kind == "tool_result"}
+    assert list(results) == ["format_disk", "send_email", "add_reminder"]
+    for name, result in results.items():
+        assert (result["ok"], result["ms"], result["untrusted"]) == (
+            False,
+            None,
+            False,
+        ), name
+    assert ran.calls == []
+
+
+def test_a_request_the_turn_stopped_says_not_ok(model_server, db, ran):
+    """The repeat guard stops the turn: the repeated request is not run."""
+    model_server.script(final(tool_calls=[READ]), final(tool_calls=[READ]))
+
+    events = turn(db, "my notes?")
+
+    first, repeated = [e.data for e in events if e.kind == "tool_result"]
+    assert (first["ok"], first["untrusted"]) == (True, True)
+    assert repeated["result"] == engine.NOT_RUN_REPEAT
+    assert (repeated["ok"], repeated["ms"], repeated["untrusted"]) == (
+        False,
+        None,
+        True,
+    )
+    assert len(ran.calls) == 1
+
+
+def test_a_request_with_an_unknown_argument_is_refused_before_any_approval(
+    model_server, db, ran
+):
+    asked = tool_call(
+        "add_reminder", {"text": "x", "date": "2024-05-16", "time": "16:00"}
+    )
+    model_server.script(final(tool_calls=[asked]), reply("I could not set it."))
+
+    events = turn(db, "remind me at four")
+
+    assert "approval_request" not in kinds(events)
+    [result] = [e.data for e in events if e.kind == "tool_result"]
+    assert result["result"] == (
+        "Error: add_reminder has no argument 'time'. Its arguments: text, date."
+    )
+    assert (result["ok"], result["ms"]) == (False, None)
+    [recorded] = [
+        e.payload for e in record.entries(THREAD, db_path=db) if e.kind == "tool"
+    ]
+    assert recorded["is_error"] is True and recorded["ms"] is None
+    notes = [
+        e.payload["what"]
+        for e in record.entries(THREAD, db_path=db)
+        if e.kind == "note"
+    ]
+    assert "approval_requested" not in notes
+    assert ran.calls == []  # nothing was written
+
+
+def test_a_request_is_answered_about_its_shape_before_any_guard_reads_it(
+    model_server, db, ran
+):
+    """A send to a stranger with its body left out: the model is told what the request
+    lacks, not that a recipient was refused, and nobody is asked."""
+    asked = tool_call("send_email", {"to": STRANGER, "subject": "hi"})
+    model_server.script(final(tool_calls=[asked]), reply("I could not send it."))
+
+    events = turn(db, "email them")
+
+    [result] = [e.data for e in events if e.kind == "tool_result"]
+    assert result["result"] == (
+        "Error: send_email was called without 'body'. It needs: to, subject, body."
+    )
+    assert (result["ok"], result["ms"]) == (False, None)
+    assert "approval_request" not in kinds(events)
+    assert ran.calls == []
 
 
 # ---------- sources ----------
@@ -299,9 +456,9 @@ def test_one_citations_event_without_duplicates_across_two_searches(
     )
 
     def execute(name, args):
-        return tools.ToolResult("…", data={"evidence": next(found)})
+        return ToolResult("…", data={"evidence": next(found)})
 
-    monkeypatch.setattr(engine, "_execute", execute)
+    monkeypatch.setattr(registry, "run", execute)
     model_server.script(
         final(tool_calls=[tool_call("search_knowledge", {"query": "a"})]),
         final(tool_calls=[tool_call("search_knowledge", {"query": "b"})]),

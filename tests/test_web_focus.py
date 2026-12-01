@@ -4,8 +4,8 @@ instead of the whole dump. Offline — the embedder is stubbed, nothing hits the
 
 import numpy as np
 
-from assistant.agent import websearch
 from assistant.knowledge import rag
+from assistant.tools import web
 
 
 def test_passages_splits_on_paragraphs_then_long_sentences():
@@ -55,9 +55,9 @@ def test_focus_single_passage_is_head_truncated_without_embedding(monkeypatch):
 
 
 def test_web_fetch_focuses_end_to_end(monkeypatch):
-    monkeypatch.setattr(websearch, "_safe_url", lambda u: (True, ""))
+    monkeypatch.setattr(web, "_safe_url", lambda u: (True, ""))
     monkeypatch.setattr(
-        websearch,
+        web,
         "_provider_fetch",
         lambda u: (
             "The capital of France is Paris.\n\n" + "cookie banner noise.\n\n" * 500
@@ -65,29 +65,27 @@ def test_web_fetch_focuses_end_to_end(monkeypatch):
     )
     monkeypatch.setattr(rag, "embed", _france_embedder)
 
-    out = str(websearch.web_fetch("https://example.com", "capital of France"))
+    out = str(web.web_fetch.run("https://example.com", "capital of France"))
 
     assert "Paris" in out  # relevant content kept
-    assert len(out) <= websearch._FOCUS_CHARS + 50  # bounded to the focus budget...
+    assert len(out) <= web._FOCUS_CHARS + 50  # bounded to the focus budget...
     assert len(out) < 6000  # ...far smaller than the raw dump would have been
 
 
 def test_web_fetch_no_query_reads_head(monkeypatch):
-    monkeypatch.setattr(websearch, "_safe_url", lambda u: (True, ""))
-    monkeypatch.setattr(websearch, "_provider_fetch", lambda u: "x" * 20000)
-    out = websearch.web_fetch("https://example.com")  # no query -> head read
-    assert len(str(out)) == websearch._MAX_TEXT_CHARS
+    monkeypatch.setattr(web, "_safe_url", lambda u: (True, ""))
+    monkeypatch.setattr(web, "_provider_fetch", lambda u: "x" * 20000)
+    out = web.web_fetch.run("https://example.com")  # no query -> head read
+    assert len(str(out)) == web._MAX_TEXT_CHARS
 
 
 def test_web_fetch_focus_falls_back_on_embedder_failure(monkeypatch):
-    monkeypatch.setattr(websearch, "_safe_url", lambda u: (True, ""))
-    monkeypatch.setattr(
-        websearch, "_provider_fetch", lambda u: "para one.\n\npara two."
-    )
+    monkeypatch.setattr(web, "_safe_url", lambda u: (True, ""))
+    monkeypatch.setattr(web, "_provider_fetch", lambda u: "para one.\n\npara two.")
 
     def boom(*a, **k):
         raise RuntimeError("embedder down")
 
     monkeypatch.setattr(rag, "embed", boom)
-    out = str(websearch.web_fetch("https://example.com", "query"))
+    out = str(web.web_fetch.run("https://example.com", "query"))
     assert out.startswith("para one.")  # best-effort: degrade to the head, never crash

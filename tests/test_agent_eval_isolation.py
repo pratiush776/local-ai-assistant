@@ -5,8 +5,8 @@ turn loop the app runs (`agent_eval.drive`)."""
 
 from fake_model_server import final, reply, tool_call
 
-from assistant.agent import tools
 from assistant.evals import agent_eval
+from assistant.tools import registry, store
 
 
 def test_agent_eval_seeds_and_scores_disposable_state(
@@ -18,12 +18,12 @@ def test_agent_eval_seeds_and_scores_disposable_state(
         '{"events": [{"id": "dentist", "title": "Dentist appointment", '
         '"start": "2024-05-18T09:00", "end": "2024-05-18T10:00"}]}'
     )
-    monkeypatch.setattr(tools, "DB_PATH", app_db)
-    monkeypatch.setattr(tools, "CALENDAR_SEED", calendar)
-    monkeypatch.setattr(tools, "_db_ready", False)
+    monkeypatch.setattr(store, "DB_PATH", app_db)
+    monkeypatch.setattr(store, "CALENDAR_SEED", calendar)
+    monkeypatch.setattr(store, "_db_ready", False)
     monkeypatch.setattr(agent_eval, "capture", lambda *_: None)
 
-    tools.run_tool("add_reminder", {"text": "Keep me", "date": "2024-05-21"})
+    registry.run("add_reminder", {"text": "Keep me", "date": "2024-05-21"})
     original = app_db.read_bytes()
 
     # each run: look at the calendar and the reminders, then write one
@@ -64,4 +64,4 @@ def test_agent_eval_seeds_and_scores_disposable_state(
         assert "milk" not in results["list_reminders"]
         assert results["add_reminder"].startswith("Reminder set")
     assert app_db.read_bytes() == original
-    assert tools.run_tool("list_reminders", {}) == "#1 · 2024-05-21: Keep me"
+    assert registry.run("list_reminders", {}) == "#1 · 2024-05-21: Keep me"

@@ -15,6 +15,8 @@ from assistant.agent import engine
 from assistant.conversations import record
 from assistant.jobs import inbox, run_job, suggest
 from assistant.jobs.briefs import morning_brief_job
+from assistant.tools import registry
+from assistant.tools.tool import ToolResult
 
 
 @pytest.fixture
@@ -28,9 +30,10 @@ def ran(monkeypatch):
 
     def execute(name, args):
         state.calls.append((name, args))
-        return state.results.get(name, f"{name} ok")
+        result = state.results.get(name, f"{name} ok")
+        return result if isinstance(result, ToolResult) else ToolResult(result)
 
-    monkeypatch.setattr(engine, "_execute", execute)
+    monkeypatch.setattr(registry, "run", execute)
     return state
 
 
@@ -158,7 +161,9 @@ def test_a_decision_on_a_busy_thread_decides_nothing(db, ran):
 
 
 def test_a_write_that_failed_is_not_ok(model_server, db, ran):
-    ran.results["add_reminder"] = "Error: the reminders store is locked"
+    ran.results["add_reminder"] = ToolResult(
+        "Error: the reminders store is locked", failed=True
+    )
     thread_id = suggestion(db)
     model_server.script(reply("It failed."))
 

@@ -13,7 +13,7 @@ This is the Q2 split in code: a check settles a mechanical yes/no with a
 ground-truth (a substring, or a DB row that must now exist). "Is the prose
 *good*?" is the judge's job, not here.
 
-DB schema the write-checks query (from tools.py):
+DB schema the write-checks query (from assistant.tools.store):
     events(id, title, start, end, location)     start/end are ISO "YYYY-MM-DDTHH:MM"
     reminders(id, text, date, done)             date is "YYYY-MM-DD"
 """

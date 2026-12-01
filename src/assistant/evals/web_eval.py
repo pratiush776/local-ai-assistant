@@ -28,7 +28,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from ..agent import tools
+from ..tools import store
 from ..trace import capture
 from . import agent_eval
 from .stats import wilson
@@ -84,7 +84,7 @@ def failure_mode(expect: str, used_web: bool) -> str | None:
 
 # --- GLUE: run + score -------------------------------------------------------
 def run_task(task: dict) -> dict:
-    with tools.temporary_database():
+    with store.temporary_database():
         t0 = time.perf_counter()
         events = agent_eval.drive(task["request"], approve=False)
         latency_s = time.perf_counter() - t0

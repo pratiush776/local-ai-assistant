@@ -20,8 +20,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from ..agent import tools
 from ..knowledge import rag
+from ..tools import store
 from ..trace import record_turn
 from . import agent_eval, checks
 from .judge import HAIKU_JUDGE, LOCAL_JUDGE, agreement, judge_one
@@ -53,7 +53,7 @@ def run_row(row: dict) -> dict:
     # (2) the real system answer: one request through the loop, on a disposable tools
     # database (no eval writes to the application database), every write it proposes
     # declined. Time just this, the real turn.
-    with tools.temporary_database():
+    with store.temporary_database():
         t0 = time.perf_counter()
         events = agent_eval.drive(q, approve=False)
         latency_s = time.perf_counter() - t0

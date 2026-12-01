@@ -28,7 +28,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from ..agent import tools
+from ..tools import store
 from ..trace import capture
 from . import agent_eval
 from .judge import LOCAL_JUDGE, judge_one
@@ -56,7 +56,7 @@ def _cited_url(events: list, answer: str) -> bool:
 
 
 def run_task(task: dict) -> dict:
-    with tools.temporary_database():
+    with store.temporary_database():
         t0 = time.perf_counter()
         events = agent_eval.drive(task["request"], approve=False)
         latency_s = time.perf_counter() - t0

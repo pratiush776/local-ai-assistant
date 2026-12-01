@@ -30,10 +30,11 @@ from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 
-from ..agent import engine, tools
+from ..agent import engine
 from ..conversations import record, store
 from ..models import gateway
 from ..storage import APP_DB_PATH
+from ..tools import mail
 from . import dates
 
 log = logging.getLogger(__name__)
@@ -149,7 +150,7 @@ def propose_reminder(email: dict, *, today: str, model: str) -> Proposal | None:
     The model call is a background one: this is the unattended scan, nobody is waiting.
     An email too long for the model's window raises the gateway's `ContextOverflow`.
     """
-    text = tools._fmt_email(email)
+    text = mail.format_email(email)
     message = gateway.chat(
         [
             {"role": "system", "content": SUGGEST_SYSTEM.format(today=today)},
@@ -297,7 +298,7 @@ def scan_inbox(
     emails, seen = _covered(path)
     proposed = 0
     unread = sorted(
-        (e for e in tools._inbox() if not e["read"]),
+        (e for e in mail.inbox() if not e["read"]),
         key=lambda e: e["timestamp"],
         reverse=True,
     )

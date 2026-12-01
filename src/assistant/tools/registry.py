@@ -1,0 +1,123 @@
+"""Every tool the model may ask for, in the order of its menu, and the one way to run
+one (`run`).
+
+A request is checked against the tool's schema before anything runs (`check`): a name
+that is no tool, a required argument left out, or an argument the tool does not take is
+refused in plain words, so the model can correct the request. Values are not checked
+here; a body reads them as it can.
+"""
+
+import logging
+from collections.abc import Collection
+
+from assistant.tools import (
+    calendar,
+    compute,
+    files,
+    knowledge,
+    mail,
+    reminders,
+    store,
+    web,
+)
+from assistant.tools.tool import Failure, Tool, ToolResult
+
+log = logging.getLogger(__name__)
+
+TOOLS: tuple[Tool, ...] = (
+    knowledge.search_knowledge,
+    knowledge.deep_search,
+    calendar.list_events,
+    calendar.find_event,
+    calendar.add_event,
+    reminders.delete_reminder,
+    calendar.create_calendar_event,
+    files.delete_file,
+    compute.calculate,
+    compute.shift_date,
+    compute.days_between,
+    web.web_search,
+    web.web_fetch,
+    reminders.list_reminders,
+    reminders.add_reminder,
+    mail.search_emails,
+    mail.get_unread_emails,
+    mail.get_email,
+    mail.send_email,
+)
+
+
+def _index(tools: tuple[Tool, ...]) -> dict[str, Tool]:
+    """The tools by name. Two tools with one name is an error."""
+    by_name: dict[str, Tool] = {}
+    for tool in tools:
+        if tool.name in by_name:
+            raise ValueError(f"two tools are named {tool.name!r}")
+        by_name[tool.name] = tool
+    return by_name
+
+
+_BY_NAME = _index(TOOLS)
+
+
+def get(name: str) -> Tool | None:
+    """The tool called `name`, or None."""
+    return _BY_NAME.get(name)
+
+
+def names() -> frozenset[str]:
+    """The name of every tool."""
+    return frozenset(_BY_NAME)
+
+
+def menu(names: Collection[str] | None = None) -> list[dict]:
+    """The menu the model reads: every tool's entry, or, when `names` is given, the
+    entries of those tools, in menu order."""
+    return [t.entry() for t in TOOLS if names is None or t.name in names]
+
+
+def _quoted(names: list[str]) -> str:
+    return ", ".join(f"'{n}'" for n in names)
+
+
+def check(name: str, args: dict) -> str | None:
+    """Why this request can not run as asked, or None when it is well formed: the
+    shape of the request against the tool's schema, missing arguments before unknown
+    ones, each list in the schema's order."""
+    tool = get(name)
+    if tool is None:
+        return f"Error: No such tool: {name}"
+    taken = list(tool.parameters.get("properties", {}))
+    required = [p for p in taken if p in tool.parameters.get("required", ())]
+    missing = [p for p in required if p not in args]
+    if missing:
+        return (
+            f"Error: {name} was called without {_quoted(missing)}. "
+            f"It needs: {', '.join(required)}."
+        )
+    unknown = [a for a in args if a not in taken]
+    if unknown:
+        offered = (
+            f"Its arguments: {', '.join(taken)}." if taken else "It takes no arguments."
+        )
+        return f"Error: {name} has no argument {_quoted(unknown)}. {offered}"
+    return None
+
+
+def run(name: str, args: dict) -> ToolResult:
+    """Run one request and give back its result. A request `check` refuses runs
+    nothing; a tool that fails (its `Failure`, or any other exception, which is
+    logged) gives a failed result the model reads."""
+    refused = check(name, args)
+    if refused is not None:
+        return ToolResult(refused, failed=True)
+    tool = _BY_NAME[name]
+    try:
+        store.ensure_ready()
+        result = tool.run(**args)
+    except Failure as failure:
+        return ToolResult(str(failure), failed=True)
+    except Exception as exc:
+        log.exception("the tool %s failed", name)
+        return ToolResult(f"Error: {exc}", failed=True)
+    return result if isinstance(result, ToolResult) else ToolResult(result)

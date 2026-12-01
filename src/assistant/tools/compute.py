@@ -7,15 +7,17 @@ side-effect-free functions (no DB, no network), exposed as read-only agent tools
 `calculate` evaluates an expression the safe way: parse to an AST and walk it against
 an explicit allowlist of node types and functions — never `eval`. (Technique learned
 from the MIT-licensed calc-mcp-server; written fresh here.) An allowlist alone still
-lets a tiny input blow up (`9 ** 9 ** 9`), so there are resource caps too. Nothing
-raises out of these functions: a bad input comes back as an "Error: ..." string, which
-is exactly what the model needs to correct itself.
+lets a tiny input blow up (`9 ** 9 ** 9`), so there are resource caps too. A bad
+input fails (`Failure`) with an "Error: ..." message, which is exactly what the model
+needs to correct itself.
 """
 
 import ast
 import math
 import operator
 from datetime import date, timedelta
+
+from assistant.tools.tool import Failure, Tool
 
 # --- calculate ---------------------------------------------------------------
 
@@ -100,24 +102,24 @@ def _format(x: float) -> str:
     if isinstance(x, int):
         return str(x)  # Python ints are exact at any size
     if not math.isfinite(x):
-        return "Error: result is not a finite number"
+        raise Failure("Error: result is not a finite number")
     return f"{x:.12g}"  # 12 significant digits, so 0.1 + 0.2 reads 0.3
 
 
-def calculate(expression: str) -> str:
-    """Evaluate an arithmetic expression exactly, or return 'Error: ...'."""
+def _calculate(expression: str) -> str:
+    """Evaluate an arithmetic expression exactly, or fail with 'Error: ...'."""
     expr = (expression or "").strip()
     if not expr:
-        return "Error: empty expression"
+        raise Failure("Error: empty expression")
     if len(expr) > _MAX_EXPR_LEN:
-        return f"Error: expression too long (max {_MAX_EXPR_LEN} characters)"
+        raise Failure(f"Error: expression too long (max {_MAX_EXPR_LEN} characters)")
     expr = expr.replace("^", "**").translate(_SYMBOLS)
     try:
         result = _eval(ast.parse(expr, mode="eval"))
     except ZeroDivisionError:
-        return "Error: division by zero"
+        raise Failure("Error: division by zero") from None
     except (ValueError, SyntaxError, TypeError, OverflowError) as exc:
-        return f"Error: {exc}"
+        raise Failure(f"Error: {exc}") from None
     return _format(result)
 
 
@@ -128,28 +130,91 @@ def _parse_date(s: str) -> date:
     return date.fromisoformat((s or "").strip())  # raises ValueError if malformed
 
 
-def shift_date(start: str, days: int) -> str:
+def _shift_date(start: str, days: int) -> str:
     """The date `days` after `start` (negative = before), with its weekday."""
     try:
         base = _parse_date(start)
     except (ValueError, AttributeError):
-        return f"Error: '{start}' is not a date in YYYY-MM-DD form"
+        raise Failure(f"Error: '{start}' is not a date in YYYY-MM-DD form") from None
     try:
         n = int(days)
     except (ValueError, TypeError):
-        return f"Error: days must be a whole number, got {days!r}"
+        raise Failure(f"Error: days must be a whole number, got {days!r}") from None
     out = base + timedelta(days=n)
     return f"{out.isoformat()} ({out.strftime('%A')})"
 
 
-def days_between(start: str, end: str) -> str:
+def _days_between(start: str, end: str) -> str:
     """Whole days from `start` to `end` (negative if end is earlier), with weekdays."""
     try:
         a, b = _parse_date(start), _parse_date(end)
     except (ValueError, AttributeError):
-        return "Error: both dates must be in YYYY-MM-DD form"
+        raise Failure("Error: both dates must be in YYYY-MM-DD form") from None
     delta = (b - a).days
     return (
         f"{delta} days ({a.isoformat()} {a.strftime('%A')} -> "
         f"{b.isoformat()} {b.strftime('%A')})"
     )
+
+
+calculate = Tool(
+    name="calculate",
+    description="Evaluate an arithmetic expression exactly (+ - * / % **, "
+    "parentheses, sqrt/round/abs/min/max/floor/ceil). Use for ANY calculation "
+    "instead of doing the math yourself.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "expression": {
+                "type": "string",
+                "description": "The expression to evaluate, e.g. '40 / 0.8' or "
+                "'(12*60) - (11*60+15)'.",
+            }
+        },
+        "required": ["expression"],
+    },
+    run=_calculate,
+    asks=False,
+)
+
+shift_date = Tool(
+    name="shift_date",
+    description="Get the date a number of days before or after a date "
+    "(negative days = before), with its weekday. Use for 'the day before/after "
+    "<date>' or 'N days from <date>' instead of counting by hand.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "start": {
+                "type": "string",
+                "description": "The starting date in 'YYYY-MM-DD'.",
+            },
+            "days": {
+                "type": "integer",
+                "description": "Days to add; negative for earlier (-1 = the day before).",
+            },
+        },
+        "required": ["start", "days"],
+    },
+    run=_shift_date,
+    asks=False,
+)
+
+days_between = Tool(
+    name="days_between",
+    description="Count the whole days from one date to another (negative if "
+    "the end is earlier), with each weekday. Use for 'how many days until/between'.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "start": {
+                "type": "string",
+                "description": "The earlier date in 'YYYY-MM-DD'.",
+            },
+            "end": {"type": "string", "description": "The later date in 'YYYY-MM-DD'."},
+        },
+        "required": ["start", "end"],
+    },
+    run=_days_between,
+    asks=False,
+)

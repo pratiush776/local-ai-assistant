@@ -24,11 +24,12 @@ from fake_model_server import Stalled, final, overflow, piece, reply, tool_call
 
 from assistant import clock
 from assistant import events as shared_events  # the tests' own `events` are lists
-from assistant.agent import engine, security, tools
+from assistant.agent import engine, security
 from assistant.context import builder
 from assistant.conversations import record
-from assistant.mcp import client as mcp_client
 from assistant.models import local
+from assistant.tools import registry
+from assistant.tools.tool import ToolResult
 from assistant.trace import recorder
 
 THREAD = "thread-1"
@@ -57,9 +58,10 @@ def ran(monkeypatch):
 
     def execute(name, args):
         state.calls.append((name, args))
-        return state.results.get(name, f"{name} ok")
+        result = state.results.get(name, f"{name} ok")
+        return result if isinstance(result, ToolResult) else ToolResult(result)
 
-    monkeypatch.setattr(engine, "_execute", execute)
+    monkeypatch.setattr(registry, "run", execute)
     return state
 
 
@@ -139,14 +141,14 @@ def tool_messages(seen):
 
 
 def menu_names():
-    return [s["function"]["name"] for s in mcp_client.SCHEMAS]
+    return [s["function"]["name"] for s in registry.menu()]
 
 
 # ---------- 1. a turn with one tool ----------
 
 
 def test_a_turn_with_one_tool_records_and_emits_it_in_order(model_server, db, ran):
-    ran.results["search_knowledge"] = tools.ToolResult(
+    ran.results["search_knowledge"] = ToolResult(
         "Your copay is $20 [memory:7]",
         {"evidence": [SimpleNamespace(id="memory:7", text="copay is $20")]},
     )
@@ -196,7 +198,7 @@ def test_a_turn_with_one_tool_records_and_emits_it_in_order(model_server, db, ra
     for sent in model_server.chats:
         assert (sent.purpose, sent.lane) == ("agent_step", "foreground")
         assert sent.turn == first.turn_id
-        assert sent.json["tools"] == mcp_client.SCHEMAS
+        assert sent.json["tools"] == registry.menu()
         assert sent.json["think"] is False
         assert messages(sent)[0] == {
             "role": "system",
@@ -671,7 +673,7 @@ def test_the_step_limit_wraps_up_then_makes_one_last_call_without_tools(
         "role": builder.WRAP_UP_ROLE,
         "content": builder.WRAP_UP_MESSAGE,
     }
-    assert wrapping.json["tools"] == mcp_client.SCHEMAS
+    assert wrapping.json["tools"] == registry.menu()
     before = messages(chats[2])
     assert messages(wrapping)[: len(before)] == before  # nothing before it re-read
     # it asked for a tool anyway: not run, and one call with no tools follows
@@ -704,7 +706,7 @@ def fixed_part():
     return builder.build(
         [],
         instructions=f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}",
-        tools=mcp_client.SCHEMAS,
+        tools=registry.menu(),
         settings=engine.context_settings("maternion/spark-x2.6:4b"),
     ).sizes.before_current_turn
 
@@ -1395,9 +1397,9 @@ def test_h1_resolve_approval_waits_for_the_thread_and_says_busy_too(
         sending.set()
         release.wait(5)
         ran.calls.append((name, args))
-        return "Sent."
+        return ToolResult("Sent.")
 
-    monkeypatch.setattr(engine, "_execute", slow_send)
+    monkeypatch.setattr(registry, "run", slow_send)
     model_server.script(SEND, reply("Sent."))
     request_id = turn(db, "email Dana")[-1].data["request_id"]
     first, second = (
@@ -1457,9 +1459,9 @@ def test_h2_two_threads_approving_at_once_run_the_tool_once(
     def slow_send(name, args):  # long enough for the two to overlap
         time.sleep(0.2)
         ran.calls.append((name, args))
-        return "Sent."
+        return ToolResult("Sent.")
 
-    monkeypatch.setattr(engine, "_execute", slow_send)
+    monkeypatch.setattr(registry, "run", slow_send)
     model_server.script(SEND, reply("Sent."), reply("never sent"))
     request_id = turn(db, "email Dana")[-1].data["request_id"]
     gate = threading.Barrier(2, timeout=5)
@@ -1979,7 +1981,7 @@ def test_h7_the_cleared_note_says_how_the_turn_stopped_and_requests_ignore_it(
 
     plain = [without_stopped(e) for e in entries(db)]
     assert plain != entries(db)
-    for menu in (mcp_client.SCHEMAS, None):
+    for menu in (registry.menu(), None):
         built = [
             builder.build(
                 kept,
@@ -2039,9 +2041,9 @@ def test_e1_tool_call_is_handed_out_before_the_tool_runs_and_tool_result_after(
     def execute(name, args):
         # what the record holds while the tool runs: no result for it yet
         moments.append(("ran", name, len(results(db))))
-        return f"{name} ok"
+        return ToolResult(f"{name} ok")
 
-    monkeypatch.setattr(engine, "_execute", execute)
+    monkeypatch.setattr(registry, "run", execute)
     model_server.script(
         final(
             tool_calls=[
@@ -2079,9 +2081,9 @@ def test_e1_a_slow_tool_is_announced_while_it_is_still_running(
     def slow_search(name, args):
         running.set()
         release.wait(5)
-        return "results"
+        return ToolResult("results")
 
-    monkeypatch.setattr(engine, "_execute", slow_search)
+    monkeypatch.setattr(registry, "run", slow_search)
     model_server.script(
         final(tool_calls=[tool_call("web_search", {"query": "ferry"})]),
         reply("Ferries at 9."),
@@ -2366,9 +2368,13 @@ def as_pending(pause):
 @pytest.fixture
 def previews(monkeypatch):
     """A preview for every write, so that the field is compared with a value in it."""
-    monkeypatch.setattr(
-        tools, "approval_preview", lambda name, args: f"{name} would affect {args}"
-    )
+
+    def preview_of(name):
+        return lambda args: f"{name} would affect {args}"
+
+    for name, tool in list(registry._BY_NAME.items()):
+        with_preview = dataclasses.replace(tool, preview=preview_of(name))
+        monkeypatch.setitem(registry._BY_NAME, name, with_preview)
 
 
 def test_e3_pending_approval_equals_the_event_after_a_pause(
@@ -2509,7 +2515,7 @@ def test_e4_the_next_request_shows_it_as_plain_messages_note_or_not(
 
     with_note, without = sent
     assert messages(with_note) == messages(without)
-    assert with_note.json["tools"] == without.json["tools"] == mcp_client.SCHEMAS
+    assert with_note.json["tools"] == without.json["tools"] == registry.menu()
     assert messages(with_note)[1:] == [
         {"role": "user", "content": "what is a haiku?"},
         {"role": "assistant", "content": "Three lines: 5, 7, 5."},
@@ -2611,7 +2617,7 @@ def assert_read_ahead_leads(ahead, answering):
     assert ahead.json["think"] == answering.json["think"]
     read, answer = messages(ahead), messages(answering)
     assert read[0]["role"] == "system" and read[0] == answer[0]
-    assert ahead.json["tools"] == answering.json["tools"] == mcp_client.SCHEMAS
+    assert ahead.json["tools"] == answering.json["tools"] == registry.menu()
     assert ahead.json["model"] == answering.json["model"]
     assert ahead.json["options"]["num_ctx"] == answering.json["options"]["num_ctx"]
     assert len(answer) > len(read) and answer[: len(read)] == read
@@ -3129,7 +3135,7 @@ def test_e5_reading_ahead_for_no_thread_writes_no_summary(model_server, db, ran)
 
 
 def scoped(names):
-    return [s for s in mcp_client.SCHEMAS if s["function"]["name"] in names]
+    return [s for s in registry.menu() if s["function"]["name"] in names]
 
 
 def scope_notes(db):
@@ -3178,7 +3184,7 @@ def test_a_turn_with_no_scope_note_reads_the_whole_menu(model_server, db, ran):
     model_server.script(reply("Hello."))
     turn(db, "hi")
     assert scope_notes(db) == []
-    assert model_server.chats[0].json["tools"] == mcp_client.SCHEMAS
+    assert model_server.chats[0].json["tools"] == registry.menu()
 
 
 def test_the_scope_holds_after_an_approval_given_with_default_settings(
@@ -3428,7 +3434,7 @@ def test_scope_and_suggestion_notes_change_nothing_the_model_reads(
 
     first, second = model_server.chats
     assert messages(first) == messages(second)
-    assert first.json["tools"] == second.json["tools"] == mcp_client.SCHEMAS
+    assert first.json["tools"] == second.json["tools"] == registry.menu()
 
 
 def test_an_approved_request_with_no_result_is_settled_as_uncertain(

@@ -1,0 +1,432 @@
+"""The tool layer: every tool declared once, a request checked against its tool's schema
+before anything runs, and a tool that fails given back as failed.
+
+No model and no network. The tools that read the persona files read synthetic ones here,
+and the tools' tables are a fresh in-memory database for each test that writes.
+"""
+
+import inspect
+import json
+import subprocess
+import sys
+from dataclasses import replace
+
+import pytest
+
+from assistant.agent import security
+from assistant.knowledge import evidence
+from assistant.tools import files, mail, registry, store, web
+from assistant.tools.tool import Failure, Tool, ToolResult
+
+# ---------- what each tool is (the brief's table, as a literal) ----------
+
+ASKS = {
+    "add_event",
+    "add_reminder",
+    "create_calendar_event",
+    "send_email",
+    "delete_reminder",
+    "delete_file",
+}
+OUTSIDE_TEXT = {
+    "search_knowledge",
+    "deep_search",
+    "web_search",
+    "web_fetch",
+    "search_emails",
+    "get_unread_emails",
+    "get_email",
+}
+SENDS = {"create_calendar_event": "participants", "send_email": "to"}
+DESTROYS = {"delete_reminder", "delete_file"}
+PREVIEWS = {"delete_reminder"}
+NEITHER = {
+    "list_events",
+    "find_event",
+    "list_reminders",
+    "calculate",
+    "shift_date",
+    "days_between",
+}
+
+
+def named(flag) -> set[str]:
+    return {t.name for t in registry.TOOLS if flag(t)}
+
+
+def test_the_nineteen_tools_and_what_each_one_is():
+    assert len(registry.TOOLS) == 19
+    assert registry.names() == ASKS | OUTSIDE_TEXT | NEITHER
+    assert named(lambda t: t.asks) == ASKS
+    assert named(lambda t: t.outside_text) == OUTSIDE_TEXT
+    assert named(lambda t: t.sends) == set(SENDS)
+    assert named(lambda t: t.destroys) == DESTROYS
+    assert named(lambda t: t.sensitive) == set(SENDS) | DESTROYS
+    assert named(lambda t: t.preview is not None) == PREVIEWS
+
+
+@pytest.mark.parametrize(("name", "field"), sorted(SENDS.items()))
+def test_a_tool_that_sends_reads_its_addresses_from_one_argument(name, field):
+    tool = registry.get(name)
+    assert tool.recipients({field: "a@b.example, C@d.example"}) == (
+        "a@b.example, C@d.example"
+    )
+    assert tool.recipients({}) == ""
+    assert security.recipients(tool, {field: "a@b.example, C@d.example"}) == [
+        "a@b.example",
+        "c@d.example",
+    ]
+
+
+def test_a_tool_that_does_not_say_is_asked_about():
+    assert Tool(name="x", description="", parameters={}, run=str).asks is True
+
+
+def test_the_menu_entry_is_name_description_and_parameters():
+    tool = registry.get("list_events")
+    assert tool.entry() == {
+        "type": "function",
+        "function": {
+            "name": "list_events",
+            "description": tool.description,
+            "parameters": tool.parameters,
+        },
+    }
+    assert registry.menu(["list_reminders", "calculate"]) == [
+        registry.get("calculate").entry(),
+        registry.get("list_reminders").entry(),
+    ]  # menu order, not the order asked
+    assert registry.menu([]) == []
+
+
+def test_two_tools_with_one_name_are_refused():
+    tool = registry.get("calculate")
+    with pytest.raises(ValueError, match="two tools are named 'calculate'"):
+        registry._index((tool, tool))
+
+
+@pytest.mark.parametrize("tool", registry.TOOLS, ids=lambda t: t.name)
+def test_every_body_agrees_with_its_schema(tool):
+    parameters = inspect.signature(tool.run).parameters
+    offered = tool.parameters.get("properties", {})
+    required = set(tool.parameters.get("required", ()))
+    assert set(offered) <= set(parameters), "a property the body does not take"
+    without_default = {
+        name for name, p in parameters.items() if p.default is inspect.Parameter.empty
+    }
+    assert required == without_default
+    assert required <= set(offered)
+
+
+# ---------- check ----------
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "refused"),
+    [
+        ("frobnicate", {}, "Error: No such tool: frobnicate"),
+        (
+            "add_reminder",
+            {"text": "x"},
+            "Error: add_reminder was called without 'date'. It needs: text, date.",
+        ),
+        (
+            "send_email",
+            {"to": "a@b.example"},
+            (
+                "Error: send_email was called without 'subject', 'body'. "
+                "It needs: to, subject, body."
+            ),
+        ),
+        (
+            "add_reminder",
+            {"text": "x", "date": "2024-05-16", "time": "16:00"},
+            "Error: add_reminder has no argument 'time'. Its arguments: text, date.",
+        ),
+        (
+            "list_reminders",
+            {"extra": 1},
+            "Error: list_reminders has no argument 'extra'. It takes no arguments.",
+        ),
+        (
+            # missing comes before unknown
+            "add_reminder",
+            {"time": "16:00"},
+            (
+                "Error: add_reminder was called without 'text', 'date'. "
+                "It needs: text, date."
+            ),
+        ),
+        ("add_reminder", {"text": "x", "date": "2024-05-16"}, None),
+        ("add_event", {"title": "x", "date": "2024-05-16", "time": "09:00"}, None),
+        ("list_reminders", {}, None),
+        ("get_email", {"email_id": 20}, None),  # values are not checked here
+    ],
+)
+def test_check_says_why_a_request_can_not_run_as_asked(name, args, refused):
+    assert registry.check(name, args) == refused
+
+
+# ---------- run ----------
+
+
+@pytest.fixture
+def bodies(monkeypatch):
+    """Swap a tool's body for the test's own (`bodies(name, run)`), with the tools'
+    database left alone."""
+    monkeypatch.setattr(store, "ensure_ready", lambda: None)
+
+    def swap(name, run):
+        monkeypatch.setitem(
+            registry._BY_NAME, name, replace(registry.get(name), run=run)
+        )
+
+    return swap
+
+
+def test_a_request_check_refuses_runs_nothing(bodies):
+    calls = []
+    bodies("add_reminder", lambda text, date: calls.append((text, date)) or "set")
+
+    out = registry.run("add_reminder", {"text": "x", "date": "2024-05-16", "time": "4"})
+
+    assert calls == []
+    assert out.failed and out == registry.check(
+        "add_reminder", {"text": "x", "date": "2024-05-16", "time": "4"}
+    )
+    unknown = registry.run("frobnicate", {})
+    assert unknown.failed and unknown == "Error: No such tool: frobnicate"
+
+
+def test_a_failure_is_a_failed_result_with_its_text(bodies):
+    def refuses(text, date):
+        raise Failure("Not today.")
+
+    bodies("add_reminder", refuses)
+
+    out = registry.run("add_reminder", {"text": "x", "date": "2024-05-16"})
+
+    assert isinstance(out, ToolResult)
+    assert (str(out), out.failed, out.data) == ("Not today.", True, None)
+
+
+def test_an_unexpected_exception_is_logged_and_a_failed_error(bodies, caplog):
+    def breaks(text, date):
+        raise RuntimeError("the disk is full")
+
+    bodies("add_reminder", breaks)
+
+    out = registry.run("add_reminder", {"text": "x", "date": "2024-05-16"})
+
+    assert (str(out), out.failed) == ("Error: the disk is full", True)
+    [logged] = [r for r in caplog.records if r.name == registry.__name__]
+    assert logged.exc_info is not None and "add_reminder" in logged.getMessage()
+
+
+def test_a_plain_string_comes_back_as_a_result_that_did_not_fail(bodies):
+    bodies("add_reminder", lambda text, date: f"set {text} for {date}")
+
+    out = registry.run("add_reminder", {"text": "x", "date": "2024-05-16"})
+
+    assert isinstance(out, ToolResult)
+    assert (str(out), out.failed, out.data) == ("set x for 2024-05-16", False, None)
+
+
+def test_a_result_with_data_comes_back_as_it_is(bodies):
+    found = ToolResult("[c1] a passage", data={"evidence": ["c1"]})
+    bodies("search_knowledge", lambda query: found)
+
+    out = registry.run("search_knowledge", {"query": "q"})
+
+    assert out is found and not out.failed
+
+
+# ---------- which texts are failures, and which are answers ----------
+
+STRANGER = "someone@elsewhere.example"
+CONTACT = "friend@known.example"
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """Synthetic persona files, a fresh in-memory database, one contact, and the web
+    and knowledge seams answering nothing."""
+    inbox = tmp_path / "inbox.json"
+    inbox.write_text(
+        json.dumps(
+            {
+                "emails": [
+                    {
+                        "id": "1",
+                        "timestamp": "2024-05-14T08:00:00",
+                        "sender": CONTACT,
+                        "subject": "Lunch",
+                        "body": "See you at noon.",
+                        "read": True,
+                    }
+                ]
+            }
+        )
+    )
+    index = tmp_path / "files_index.json"
+    index.write_text(json.dumps([{"id": "7", "name": "notes.txt"}]))
+    monkeypatch.setattr(mail, "INBOX", inbox)
+    monkeypatch.setattr(files, "FILES_INDEX", index)
+    monkeypatch.setattr(store, "CALENDAR_SEED", tmp_path / "no-calendar.json")
+    monkeypatch.setattr(security, "known_contacts", lambda: frozenset({CONTACT}))
+    monkeypatch.setattr(
+        evidence, "consult", lambda q, **_: evidence.Consultation([], lean=True)
+    )
+    monkeypatch.setattr(evidence, "deep_search", lambda q: [])
+    monkeypatch.setattr(web, "_provider_search", lambda q, k: [])
+    monkeypatch.setattr(web, "_provider_fetch", lambda u: "   ")
+    mail._inbox_raw.cache_clear()
+    files._files_raw.cache_clear()
+    with store.temporary_database():
+        yield
+    mail._inbox_raw.cache_clear()
+    files._files_raw.cache_clear()
+
+
+BAD_WHEN = "Could not read the date/time. Use date 'YYYY-MM-DD' and time 'HH:MM' (24h)."
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "text"),
+    [
+        ("delete_reminder", {"reminder_id": 99}, "No reminder with id 99."),
+        ("add_event", {"title": "x", "date": "soon"}, BAD_WHEN),
+        (
+            "create_calendar_event",
+            {"title": "x", "date": "2024-05-16", "time": "4pm"},
+            BAD_WHEN,
+        ),
+        ("get_email", {"email_id": "9999"}, "No email with id '9999'."),
+        (
+            "send_email",
+            {"to": STRANGER, "subject": "s", "body": "b"},
+            (
+                f"Blocked: '{STRANGER}' is not on the user's contacts, so nothing was "
+                "sent. If the user really means to email this address, they must "
+                "confirm it."
+            ),
+        ),
+        ("delete_file", {"file_id": "nope"}, "No file with id 'nope'."),
+        ("calculate", {"expression": "1 / 0"}, "Error: division by zero"),
+        (
+            "shift_date",
+            {"start": "soon", "days": 1},
+            "Error: 'soon' is not a date in YYYY-MM-DD form",
+        ),
+        (
+            "days_between",
+            {"start": "a", "end": "b"},
+            "Error: both dates must be in YYYY-MM-DD form",
+        ),
+        ("web_search", {"query": " "}, "Error: empty search query"),
+        (
+            "web_fetch",
+            {"url": "file:///etc/passwd"},
+            "Error: only public http(s) URLs can be fetched",
+        ),
+    ],
+)
+def test_a_tool_that_could_not_do_it_is_a_failed_result(world, name, args, text):
+    out = registry.run(name, args)
+    assert (str(out), out.failed) == (text, True)
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "text"),
+    [
+        ("list_reminders", {}, "No reminders set."),
+        ("list_events", {"date": "2031-01-01"}, "No events on 2031-01-01."),
+        ("find_event", {"title": "zzz"}, "No event matching 'zzz'."),
+        ("search_emails", {"query": "zzz"}, "No emails match 'zzz'."),
+        ("get_unread_emails", {}, "No unread emails."),
+        (
+            "search_knowledge",
+            {"query": "q"},
+            (
+                "Nothing relevant found. Nothing is in the knowledge index for this. "
+                "If it may still be in her files or past conversations, offer to dig "
+                "deeper with deep_search."
+            ),
+        ),
+        (
+            "deep_search",
+            {"query": "q"},
+            "Even a full search of every file and memory found nothing.",
+        ),
+        ("web_search", {"query": "zzz"}, "No web results for 'zzz'."),
+        (
+            "web_fetch",
+            {"url": "https://example.com/empty"},
+            "The page at https://example.com/empty had no readable text.",
+        ),
+    ],
+)
+def test_an_empty_answer_is_an_answer(world, monkeypatch, name, args, text):
+    monkeypatch.setattr(web, "_safe_url", lambda u: (True, ""))
+    out = registry.run(name, args)
+    assert (str(out), out.failed) == (text, False)
+
+
+def test_one_stranger_among_the_recipients_is_enough_to_refuse(world):
+    """The contacts floor asks about EVERY address: a contact beside a stranger does not
+    let the stranger through, in the guard or in the body of `send_email`."""
+    both = f"{CONTACT}, {STRANGER}"
+    assert security.all_known([CONTACT]) and security.all_known([])
+    assert not security.all_known([CONTACT, STRANGER])
+    send, invite = registry.get("send_email"), registry.get("create_calendar_event")
+    assert security.recipient_allowed(send, {"to": CONTACT})
+    assert not security.recipient_allowed(send, {"to": both})
+    assert not security.recipient_allowed(invite, {"participants": both})
+    for tainted in (False, True):
+        refused = security.check_call(send, {"to": both}, tainted=tainted)
+        assert refused is not None and refused.startswith("Blocked: ")
+        assert security.check_call(send, {"to": CONTACT}, tainted=tainted) is None
+
+    out = registry.run("send_email", {"to": both, "subject": "s", "body": "b"})
+
+    assert out.failed and out.startswith("Blocked: ")
+    with store.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM outbox").fetchone()[0] == 0
+
+
+def test_what_the_tools_did_is_not_a_failure(world):
+    set_ = registry.run("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
+    sent = registry.run("send_email", {"to": CONTACT, "subject": "s", "body": "b"})
+    deleted = registry.run("delete_reminder", {"reminder_id": 1})
+    assert [(str(r), r.failed) for r in (set_, sent, deleted)] == [
+        ("Reminder set for 2024-05-20: Pay rent", False),
+        (f"Email to {CONTACT} saved to the outbox (subject: 's').", False),
+        ("Deleted reminder #1 (2024-05-20: Pay rent).", False),
+    ]
+
+
+# ---------- imports ----------
+
+
+def test_each_module_imports_on_its_own():
+    """An import loop shows only when the wrong module is imported first: each one is
+    imported first, in an interpreter of its own."""
+    modules = (
+        "assistant.agent.security",
+        "assistant.conversations.record",
+        "assistant.tools.registry",
+        "assistant.tools.mail",
+        "assistant.agent.engine",
+    )
+    running = {
+        module: subprocess.Popen(
+            [sys.executable, "-c", f"import {module}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for module in modules
+    }
+    for module, process in running.items():
+        _, errors = process.communicate(timeout=120)
+        assert process.returncode == 0, f"{module}:\n{errors}"

@@ -39,10 +39,9 @@ class Item:
 
 
 def _ok(result: dict) -> bool:
-    """False for an error result: one the loop recorded as an error, or a tool's own
-    failure, which the loop's tool runner returns as text starting "Error:"
-    (`engine._execute`)."""
-    return not (result["is_error"] or result["result"].startswith("Error:"))
+    """False when the loop recorded the result as an error: a tool that failed, or a
+    request that was refused or that the turn stopped before it ran."""
+    return not result["is_error"]
 
 
 def _item(thread: store.Thread, db_path: Path) -> Item:

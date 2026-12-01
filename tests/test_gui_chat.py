@@ -27,8 +27,9 @@ from assistant.context import builder
 from assistant.conversations import record
 from assistant.conversations import store as conversations
 from assistant.gui import app, chat, turn_view
-from assistant.mcp import client as mcp_client
 from assistant.models import claude, gateway
+from assistant.tools import registry
+from assistant.tools.tool import ToolResult
 from assistant.trace import recorder
 
 MODEL = "maternion/spark-x2.6:4b"
@@ -54,9 +55,10 @@ def window(db, monkeypatch):
 
     def execute(name, args):
         state.calls.append((name, args))
-        return state.results.get(name, f"{name} ok")
+        result = state.results.get(name, f"{name} ok")
+        return result if isinstance(result, ToolResult) else ToolResult(result)
 
-    monkeypatch.setattr(engine, "_execute", execute)
+    monkeypatch.setattr(registry, "run", execute)
     monkeypatch.setattr(
         chat,
         "capture",
@@ -325,7 +327,7 @@ def fixed_part():
     return builder.build(
         [],
         instructions=f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}",
-        tools=mcp_client.SCHEMAS,
+        tools=registry.menu(),
         settings=engine.context_settings(MODEL),
     ).sizes.before_current_turn
 

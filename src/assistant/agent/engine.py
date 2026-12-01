@@ -56,17 +56,17 @@ What a real surface may do to a turn, and what the loop guarantees:
   and a read-ahead: the model has one slot, and the user is waiting on the turn, not
   on the summary.
 
-The safety checks: the turn's menu as its scope, `security.check_call`, approval for
-writes (`mcp_client.needs_approval`) and for sensitive tools after a stranger's text was
-read (`security.taint_warning`), the fence around such text, and the repeat guard. Tools
-run through `_execute`: an MCP tool through the MCP client, any other through
-`tools.run_tool`.
+The safety checks: the turn's menu as its scope, the request's shape against the
+tool's schema (`registry.check`), `security.check_call`, approval for the tools that ask
+(`Tool.asks`) and for sensitive tools after a stranger's text was read
+(`security.taint_warning`), the fence around such text, and the repeat guard. Tools run
+through `registry.run`; a tool that fails is recorded as an error.
 """
 
 import json
 import threading
 import time
-from collections.abc import Callable, Generator, Iterator, Sequence
+from collections.abc import Callable, Collection, Generator, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -74,14 +74,14 @@ from pathlib import Path
 import httpx
 
 from assistant import clock
-from assistant.agent import security, tools
+from assistant.agent import security
 from assistant.context import builder
 from assistant.conversations import record
 from assistant.events import CONTEXT_OVERFLOW_MESSAGE, MODEL_BUSY_MESSAGE, Event
-from assistant.mcp import client as mcp_client
 from assistant.models import gateway
 from assistant.models.local import sampling_for
 from assistant.storage import APP_DB_PATH
+from assistant.tools import registry
 
 # ---------- the one instruction text ----------
 
@@ -215,7 +215,7 @@ class Settings:
     model's window (`context_settings`).
 
     `tools` are the tools the model may call in a turn started with these settings:
-    None, the whole menu (`mcp_client.SCHEMAS`); ``()``, none (the model is sent no
+    None, the whole menu (`registry.menu()`); ``()``, none (the model is sent no
     menu). It is recorded with the turn (its ``scope`` note), and every part of the
     turn reads it from there, so the settings a continuation is given do not change
     it. `lane` is the gateway lane of the turn's answering calls: "foreground" when
@@ -501,7 +501,7 @@ class _Turn:
 
     def schemas(self) -> list[dict]:
         """The tools the model sees in this turn: those its ``scope`` note names, in
-        menu order, or the whole of `mcp_client.SCHEMAS` when the turn has none."""
+        menu order, or the whole menu when the turn has none."""
         scope = next(
             (
                 e.payload["data"]["tools"]
@@ -510,9 +510,7 @@ class _Turn:
             ),
             None,
         )
-        if scope is None:
-            return mcp_client.SCHEMAS
-        return [s for s in mcp_client.SCHEMAS if s["function"]["name"] in scope]
+        return registry.menu(scope)
 
     def build(
         self, *, menu: bool | None = None
@@ -631,7 +629,10 @@ def run_turn(
 
     The events are the kinds surfaces already know: ``delta`` (the answer as it
     arrives), ``model_call`` (the gateway's record of each call, after its text),
-    ``tool_call`` and ``tool_result`` (one pair per request resolved),
+    ``tool_call`` and ``tool_result`` (one pair per request resolved; the result's
+    data is ``{"result", "ms", "ok", "untrusted"}``, `ms` None when the request did
+    not run, `ok` true only when the tool ran and did not fail, `untrusted` true for a
+    tool that reads text written by others),
     ``approval_request`` (the turn pauses: continue it with `resolve_approval`),
     ``citations`` and, last, exactly one ``done``. After ``done`` the summary of the
     oldest turns is written when one is due, followed by a ``compaction`` event: a
@@ -656,7 +657,8 @@ def run_turn(
 
     Raises `ValueError` before anything is recorded when a name in `settings.tools` or
     in `requests` is not on the whole menu, when a request's arguments are not an
-    object, or when a request that needs approval is not the step's only one and last.
+    object or do not fit the tool's schema (`registry.check`, whose text it carries),
+    or when a request that needs approval is not the step's only one and last.
     """
     _check_scope(settings.tools)
     first_step = _checked_first_step(requests)
@@ -676,12 +678,8 @@ def run_turn(
     return _hold_thread(thread_id, settings, begin)
 
 
-def _menu_names() -> set[str]:
-    return {schema["function"]["name"] for schema in mcp_client.SCHEMAS}
-
-
 def _check_scope(scope: tuple[str, ...] | None) -> None:
-    unknown = sorted(set(scope or ()) - _menu_names())
+    unknown = sorted(set(scope or ()) - registry.names())
     if unknown:
         raise ValueError(f"tools not on the menu: {unknown}")
 
@@ -692,14 +690,17 @@ def _checked_first_step(requests: Sequence[dict]) -> list[dict]:
     step = []
     for request in requests:
         name, arguments = request.get("name"), request.get("arguments")
-        if name not in _menu_names():
+        if name not in registry.names():
             raise ValueError(f"tool not on the menu: {name!r}")
         if not isinstance(arguments, dict):
             # one error for every malformed step, as `run_turn` says
             message = f"the arguments of {name!r} must be an object"
             raise ValueError(message)  # noqa: TRY004
+        refused = registry.check(name, arguments)
+        if refused is not None:
+            raise ValueError(refused)
         step.append({"name": name, "arguments": arguments})
-    asking = [i for i, r in enumerate(step) if mcp_client.needs_approval(r["name"])]
+    asking = [i for i, r in enumerate(step) if registry.get(r["name"]).asks]
     if len(asking) > 1 or (asking and asking[0] != len(step) - 1):
         raise ValueError(
             "at most one request of the first step may need approval, and it is the "
@@ -943,7 +944,7 @@ def _dropped(turn: _Turn) -> None:
                 turn.thread_id,
                 waiting.id,
                 NOT_RUN_CANCELLED,
-                trusted=waiting.name not in security.UNTRUSTED_READERS,
+                trusted=_trusted(waiting.name),
                 is_error=True,
                 db_path=turn.db_path,
             )
@@ -966,7 +967,9 @@ def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, boo
         stop_reason=None,
         db_path=turn.db_path,
     )
-    outcome = yield from _resolve(turn, entry.payload["requests"], menu=_menu_names())
+    outcome = yield from _resolve(
+        turn, entry.payload["requests"], menu=registry.names()
+    )
     if outcome == "paused":
         return False
     if outcome != "done":
@@ -1273,13 +1276,17 @@ def _request_of(made: dict) -> dict:
 
 
 def _resolve(
-    turn: _Turn, requests: list[dict], *, menu: set[str] | None = None
+    turn: _Turn, requests: list[dict], *, menu: Collection[str] | None = None
 ) -> Generator[Event, None, str]:
     """Give every request of one reply its result, in the order it asked. `menu` is
     the tools a request may name: the turn's (`_Turn.schemas`) unless given.
     Returns "done", "paused" (one needs approval: the rest stay unanswered in the
     record until it is decided), or why the turn must stop ("repeat", "cancelled",
-    "time"; the rest are answered "not run" first)."""
+    "time"; the rest are answered "not run" first).
+
+    A request is refused, before anybody is asked to approve it, when its tool is not
+    on the menu, when its arguments do not fit the tool's schema (`registry.check`),
+    or when a guard refuses it (`security.check_call`)."""
     if menu is None:
         menu = {schema["function"]["name"] for schema in turn.schemas()}
     for index, request in enumerate(requests):
@@ -1300,13 +1307,18 @@ def _resolve(
             said = NOT_AVAILABLE.format(name=name)
             yield from _result(turn, request, said, is_error=True)
             continue
+        refused = registry.check(name, args)
+        if refused is not None:
+            yield from _result(turn, request, refused, is_error=True)
+            continue
+        tool = registry.get(name)
         tainted = turn.tainted()
-        blocked = security.check_call(name, args, tainted=tainted)
+        blocked = security.check_call(tool, args, tainted=tainted)
         if blocked is not None:
             yield from _result(turn, request, blocked, is_error=True)
             continue
-        warning = security.taint_warning(name, tainted=tainted)
-        if mcp_client.needs_approval(name) or warning is not None:
+        warning = security.taint_warning(tool, tainted=tainted)
+        if tool.asks or warning is not None:
             yield from _ask_approval(turn, request)
             return "paused"
         yield from _run_tool(turn, request)
@@ -1314,8 +1326,9 @@ def _resolve(
 
 
 def _run_tool(turn: _Turn, request: dict) -> Iterator[Event]:
-    """Run one request (`_execute`) and record its result in full, with how long it
-    took. Its retrieval evidence is kept for the turn's citations.
+    """Run one request (`registry.run`) and record its result in full, with how long
+    it took; a tool that failed is recorded as an error. Its retrieval evidence is kept
+    for the turn's citations.
 
     ``tool_call`` is handed out before the tool runs, so a surface can show a slow
     tool (a web search) while it works; ``tool_result`` after its result is recorded.
@@ -1323,25 +1336,12 @@ def _run_tool(turn: _Turn, request: dict) -> Iterator[Event]:
     tool runs: `_dropped` then gives the request its "not run" result."""
     yield _tool_call(request)
     started = time.perf_counter()
-    result = _execute(request["name"], request["arguments"])
+    result = registry.run(request["name"], request["arguments"])
     ms = round((time.perf_counter() - started) * 1000)
-    data = getattr(result, "data", None)
-    if data and data.get("evidence"):
-        turn.evidence.extend(data["evidence"])
-    _record_result(turn, request, result, ms=ms)
-    yield _tool_result(request, result, ms)
-
-
-def _execute(name: str, args: dict) -> str:
-    """Run one tool and return its result. An MCP tool goes through the MCP client, any
-    other through `tools.run_tool`; any failure comes back as a result starting
-    "Error:", for the model to read and act on."""
-    try:
-        if name in mcp_client.MCP_TOOL_NAMES:
-            return mcp_client.run(name, args)
-        return tools.run_tool(name, args)
-    except Exception as e:  # noqa: BLE001 — any failure goes back to the model
-        return f"Error: {e}"
+    if result.data and result.data.get("evidence"):
+        turn.evidence.extend(result.data["evidence"])
+    _record_result(turn, request, result, ms=ms, is_error=result.failed)
+    yield _tool_result(request, result, ms, ok=not result.failed)
 
 
 def _result(
@@ -1356,7 +1356,14 @@ def _result(
     surface: both events come together, after the result is recorded."""
     _record_result(turn, request, text, is_error=is_error)
     yield _tool_call(request)
-    yield _tool_result(request, text, None)
+    yield _tool_result(request, text, None, ok=False)
+
+
+def _trusted(name: str) -> bool:
+    """Whether a result of the tool `name` may be recorded as trusted: the tool is
+    unknown, or it does not read text written by others."""
+    tool = registry.get(name)
+    return tool is None or not tool.outside_text
 
 
 def _record_result(
@@ -1374,7 +1381,7 @@ def _record_result(
         turn.thread_id,
         request["id"],
         text,
-        trusted=request["name"] not in security.UNTRUSTED_READERS,
+        trusted=_trusted(request["name"]),
         is_error=is_error,
         ms=ms,
         db_path=turn.db_path,
@@ -1385,8 +1392,19 @@ def _tool_call(request: dict) -> Event:
     return Event("tool_call", text=request["name"], data={"args": request["arguments"]})
 
 
-def _tool_result(request: dict, text: str, ms: int | None) -> Event:
-    return Event("tool_result", text=request["name"], data={"result": text, "ms": ms})
+def _tool_result(request: dict, text: str, ms: int | None, *, ok: bool) -> Event:
+    """`ok`: the tool ran and did not fail. `untrusted`: the tool reads text written
+    by others."""
+    return Event(
+        "tool_result",
+        text=request["name"],
+        data={
+            "result": text,
+            "ms": ms,
+            "ok": ok,
+            "untrusted": not _trusted(request["name"]),
+        },
+    )
 
 
 def _not_run(turn: _Turn, requests: list[dict], said: str) -> Iterator[Event]:
@@ -1419,14 +1437,17 @@ def _approval(thread_id: str, request: dict, own: list[record.Entry]) -> dict:
     read-only resolve of what it affects (beside the real args), and the warning a
     sensitive tool carries once its turn (`own`, its entries) has read a stranger's
     text. The same when the approval is asked and whenever it is read back."""
-    name, args = request["name"], request["arguments"]
+    tool, args = registry.get(request["name"]), request["arguments"]
     tainted = _tainted(own)
-    warning = security.taint_warning(name, tainted=tainted)
+    # A waiting request read back from an older record may name a tool there is no
+    # longer: it carries no warning and no preview.
+    warning = security.taint_warning(tool, tainted=tainted) if tool else None
+    preview = tool.preview if tool else None
     return {
         "thread_id": thread_id,
         "request_id": request["id"],
         "args": args,
-        "preview": tools.approval_preview(name, args),
+        "preview": preview(args) if preview is not None else None,
         "warnings": [warning] if warning else [],
         "tainted": tainted,
     }
@@ -1514,7 +1535,7 @@ def _settle_earlier(thread_id: str, db_path: Path) -> None:
                 thread_id,
                 waiting.id,
                 UNCERTAIN_AFTER_APPROVAL if approved else NOT_RUN_MOVED_ON,
-                trusted=waiting.name not in security.UNTRUSTED_READERS,
+                trusted=_trusted(waiting.name),
                 is_error=True,
                 db_path=db_path,
             )
@@ -1697,7 +1718,7 @@ def _read_ahead(
     built = builder.build(
         entries,
         instructions=f"{INSTRUCTIONS}\n\n{clock.date_line()}",
-        tools=mcp_client.SCHEMAS,
+        tools=registry.menu(),
         profile="",
         settings=settings.context or context_settings(model),
     )

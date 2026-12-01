@@ -12,6 +12,8 @@ from fake_model_server import final, overflow, tool_call
 from assistant.agent import engine
 from assistant.conversations import record, store
 from assistant.jobs import suggest
+from assistant.tools import mail, registry
+from assistant.tools.tool import ToolResult
 
 
 def _report(args: dict) -> bytes:
@@ -56,7 +58,7 @@ def test_proposes_grounded_dated_commitment(model_server):
     assert sent.json["options"]["temperature"] == 0
     assert sent.json["options"]["num_predict"] == 300
     assert "Today is 2024-05-15." in sent.json["messages"][0]["content"]
-    assert suggest.tools._fmt_email(EMAIL) in sent.json["messages"][1]["content"]
+    assert mail.format_email(EMAIL) in sent.json["messages"][1]["content"]
 
 
 def test_none_when_the_model_reports_nothing(model_server):
@@ -186,16 +188,16 @@ def ran(monkeypatch):
     def execute(name, args):
         state.calls.append((name, args))
         if name == "get_email":
-            [email] = [e for e in suggest.tools._inbox() if e["id"] == args["email_id"]]
-            return suggest.tools._fmt_email(email)
-        return f"{name} ok"
+            [email] = [e for e in mail.inbox() if e["id"] == args["email_id"]]
+            return ToolResult(mail.format_email(email))
+        return ToolResult(f"{name} ok")
 
-    monkeypatch.setattr(engine, "_execute", execute)
+    monkeypatch.setattr(registry, "run", execute)
     return state
 
 
 def _inbox(monkeypatch, *emails):
-    monkeypatch.setattr(suggest.tools, "_inbox", lambda: list(emails))
+    monkeypatch.setattr(mail, "inbox", lambda: list(emails))
 
 
 def _proposing(monkeypatch, proposals: dict[str, suggest.Proposal]) -> list:

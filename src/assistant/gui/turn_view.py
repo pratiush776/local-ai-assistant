@@ -11,8 +11,8 @@ import gradio as gr
 from ..ingest import documents as ingest_docs
 from ..ingest import ingest as enqueue_ingest
 from ..knowledge import rag
-from ..mcp import client as mcp_client
 from ..surface import format_approval
+from ..tools import registry
 
 
 @dataclass(frozen=True)
@@ -139,10 +139,11 @@ def approval_text(
     # description as subordinate context. A monospace block wraps/scrolls inside the
     # chat; the Approve/Deny buttons sit in a separate fixed row, so a long body
     # can't push them off-screen.
+    tool = registry.get(name)
     payload = format_approval(
         name,
         args,
-        mcp_client.describe(name),
+        tool.description if tool else "",
         warnings=warnings,
         preview=preview,
     )
