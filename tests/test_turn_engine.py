@@ -418,6 +418,16 @@ TWO_ASKED = final(
 )
 
 
+# What the first of the two is answered with when the user sends a new message instead
+# of deciding. Written out in full: the wording is the measured one (`engine.NOT_DECIDED`).
+CALL_DANA_NOT_DECIDED = (
+    'Not run. The request was add_reminder(text="call Dana", date="2024-05-16"), and '
+    "the user answered with a new message instead of deciding. If that message "
+    "corrects the request, ask again with the same arguments, changing only what the "
+    "user corrected. If it asks for something else, do that instead."
+)
+
+
 def test_approving_the_first_of_two_requests_runs_both_in_order(model_server, db, ran):
     model_server.script(TWO_ASKED, reply("Reminder set; you now have one reminder."))
 
@@ -562,16 +572,69 @@ def test_a_new_message_settles_the_pending_requests_first(model_server, db, ran)
         ("tool", "list_reminders"),
         ("note", "cleared"),
     ]
-    assert [r["result"] for r in results(db)] == [engine.NOT_RUN_MOVED_ON] * 2
+    settled = [CALL_DANA_NOT_DECIDED, engine.NOT_RUN_MOVED_ON]
+    assert [r["result"] for r in results(db)] == settled
     sent = model_server.chats[1]
     assert_paired_and_settled(sent)
-    assert [m["content"] for m in tool_messages(sent)] == [engine.NOT_RUN_MOVED_ON] * 2
+    assert [m["content"] for m in tool_messages(sent)] == settled
     assert messages(sent)[-1] == {
         "role": "user",
         "content": "never mind. what day is it?",
     }
     with pytest.raises(engine.ApprovalError):  # the old pause can not be resumed now
         engine.resolve_approval(THREAD, f"{entries(db)[0].turn_id}:1", True, db_path=db)
+
+
+def test_the_undecided_request_is_read_whole_in_the_next_turn_and_short_after(
+    model_server, db, ran
+):
+    # A request long enough that its short form would be shorter than the sentence:
+    # the short form keeps 200 characters and would cut the instruction off.
+    reminder = {
+        "text": "Submit the receipt for the offsite dinner to finance, with the "
+        "signed approval form and the list of who attended, and ask Dana whether "
+        "the taxi home counts as travel or as part of the dinner",
+        "date": "2024-05-16",
+        "time": "16:00",
+    }
+    asked = final(tool_calls=[tool_call("add_reminder", reminder)])
+    model_server.script(asked, reply("Which one?"), reply("It is Wednesday."))
+    turn(db, "remind me on Thursday at four")
+
+    turn(db, "actually, five")
+
+    said = engine.NOT_DECIDED.format(request=engine._as_asked("add_reminder", reminder))
+    assert said.startswith(
+        'Not run. The request was add_reminder(text="Submit the receipt for the '
+        "offsite dinner to finance, with the signed approval form and the list of "
+        "who attended, and ask Dana whether the taxi home counts as travel or as "
+        'part of the dinner", date="2024-05-16", time="16:00"), and the user answered'
+    )
+    assert [m["content"] for m in tool_messages(model_server.chats[1])] == [said]
+
+    turn(db, "what day is it?")  # the turn after: closed with the turn that read it
+
+    (later,) = tool_messages(model_server.chats[2])
+    assert later["content"].startswith(
+        "[Short form of an earlier result. add_reminder("
+    )
+    assert later["content"].endswith(said[:200])
+    assert len(later["content"]) < len(said)
+
+
+def test_a_long_value_is_pointed_at_not_repeated():
+    body = "Dear Dana, " + "thank you for the notes. " * 20
+    asked = engine._as_asked(
+        "send_email", {"to": "dana@example.com", "subject": "Notes", "body": body}
+    )
+    assert asked == (
+        'send_email(to="dana@example.com", subject="Notes", '
+        'body="(as in the request above)")'
+    )
+    assert engine._as_asked("list_reminders", {}) == "list_reminders()"
+    assert engine._as_asked("add_reminder", {"text": "café", "done": True}) == (
+        'add_reminder(text="café", done=true)'
+    )
 
 
 # ---------- 6. the completion gate ----------
@@ -2377,6 +2440,79 @@ def previews(monkeypatch):
         monkeypatch.setitem(registry._BY_NAME, name, with_preview)
 
 
+def _remind(**arguments) -> bytes:
+    return final(tool_calls=[tool_call("add_reminder", arguments)])
+
+
+AT_FOUR = {"text": "Submit the receipt", "date": "2024-05-16", "time": "16:00"}
+
+
+def test_a_proposal_after_a_message_instead_of_a_decision_says_what_it_replaces(
+    model_server, db, ran
+):
+    model_server.script(_remind(**AT_FOUR), _remind(**{**AT_FOUR, "time": "17:00"}))
+    first = turn(db, "remind me thursday at four to submit the receipt")[-1]
+    assert first.data["replaces"] is None
+
+    second = turn(db, "actually, five")[-1]
+
+    assert second.kind == "approval_request"
+    assert second.data["replaces"] == {
+        "request_id": first.data["request_id"],
+        "args": AT_FOUR,
+        "changes": {"time": {"from": "16:00", "to": "17:00"}},
+    }
+    # read back from the record alone, it is the same card
+    assert engine.pending_approval(THREAD, db_path=db) == as_pending(second)
+    assert ran.calls == []
+
+
+def test_what_changed_names_arguments_added_dropped_and_altered(model_server, db, ran):
+    model_server.script(
+        _remind(**AT_FOUR),
+        _remind(text="Submit the receipt", date="2024-05-17"),
+        _remind(text="Submit the receipt", date="2024-05-17"),
+    )
+    turn(db, "remind me thursday at four to submit the receipt")
+
+    moved = turn(db, "friday, any time")[-1]
+    again = turn(db, "yes, like that")[-1]
+
+    assert moved.data["replaces"]["changes"] == {
+        "date": {"from": "2024-05-16", "to": "2024-05-17"},
+        "time": {"from": "16:00", "to": None},
+    }
+    assert again.data["replaces"]["changes"] == {}  # the same request, asked again
+    assert again.data["replaces"]["request_id"] == moved.data["request_id"]
+
+
+def test_a_proposal_replaces_nothing_unless_the_one_before_was_left_undecided(
+    model_server, db, ran
+):
+    send = tool_call(
+        "send_email", {"to": "dana@example.org", "subject": "s", "body": "b"}
+    )
+    model_server.script(
+        _remind(**AT_FOUR),  # declined
+        reply("Not set."),
+        _remind(**AT_FOUR),  # asked again in a later turn: the earlier one was decided
+        final(tool_calls=[send]),  # another tool after an undecided reminder
+        reply("Sure."),  # a turn with no request
+        _remind(**AT_FOUR),  # a reminder two turns after the undecided one
+    )
+    approve(db, turn(db, "remind me thursday at four"), approved=False)
+
+    after_a_decision = turn(db, "do set it")[-1]
+    another_tool = turn(db, "no, email Dana instead")[-1]
+    turn(db, "wait")
+    two_turns_later = turn(db, "the reminder, then")[-1]
+
+    assert after_a_decision.data["replaces"] is None
+    assert another_tool.kind == "approval_request"
+    assert another_tool.data["replaces"] is None
+    assert two_turns_later.data["replaces"] is None
+
+
 def test_e3_pending_approval_equals_the_event_after_a_pause(
     model_server, db, ran, previews, tmp_path
 ):
@@ -2395,7 +2531,9 @@ def test_e3_pending_approval_equals_the_event_after_a_pause(
         "preview",
         "warnings",
         "tainted",
+        "replaces",
     }
+    assert pending["replaces"] is None  # nothing was asked before it
     assert pending["preview"].startswith("send_email would affect")
     # another process's view: nothing but the record (a copy of the database file)
     elsewhere = tmp_path / "elsewhere.db"
@@ -2585,7 +2723,10 @@ def test_e4_a_request_left_open_gets_its_not_run_result_first(model_server, db, 
         ("tool", "list_reminders"),
         ("note", "cleared"),
     ]
-    assert [r["result"] for r in results(db)] == [engine.NOT_RUN_MOVED_ON] * 2
+    assert [r["result"] for r in results(db)] == [
+        CALL_DANA_NOT_DECIDED,
+        engine.NOT_RUN_MOVED_ON,
+    ]
     assert engine.pending_approval(THREAD, db_path=db) is None
     assert record.unanswered_requests(THREAD, db_path=db) == []
 
@@ -3464,5 +3605,7 @@ def test_an_approved_request_with_no_result_is_settled_as_uncertain(
     approved, undecided = (r for r in results(db) if r["tool_name"] == "add_reminder")
     assert approved["result"] == engine.UNCERTAIN_AFTER_APPROVAL
     assert approved["is_error"] is True
-    assert undecided["result"] == engine.NOT_RUN_MOVED_ON
+    assert undecided["result"] == engine.NOT_DECIDED.format(
+        request='add_reminder(text="pay rent", date="2024-06-01")'
+    )
     assert ran.calls == []

@@ -167,12 +167,28 @@ def follow(stream: Iterator[Event], thread_id: str) -> Iterator[Event]:
             reader.join(5)
 
 
+def _difference(replaces: dict) -> str:
+    """What differs from the proposal a request takes the place of, in a few words:
+    a short value as it was and as it is, a long one only named."""
+
+    def short(value) -> str | None:
+        text = "nothing" if value is None else str(value)
+        return text if len(text) <= 40 and "\n" not in text else None
+
+    parts = []
+    for key, change in replaces["changes"].items():
+        was, now = short(change["from"]), short(change["to"])
+        parts.append(f"{key} changed" if None in (was, now) else f"{key} {was} → {now}")
+    return ", ".join(parts) or "nothing changed"
+
+
 def format_approval(
     name: str,
     args: dict,
     description: str | None = None,
     warnings: list[str] | None = None,
     preview: str | None = None,
+    replaces: dict | None = None,
 ) -> str:
     """The decision card's text for a request waiting for approval: the real argument
     values, never a paraphrase. What it shows is what the user authorizes.
@@ -186,7 +202,9 @@ def format_approval(
     sensitive tool carries after a stranger's text was read) come first, above the
     action, so the risk is read before the request. `preview` is a read-only resolve of
     what the request affects (the reminder behind a reminder id), shown beside the
-    arguments, never in their place."""
+    arguments, never in their place. `replaces` is the proposal this one takes the
+    place of (the user answered it with a new message): one line says what differs
+    from it, so a correction can be checked at a glance."""
     lines: list[str] = list(warnings or [])
     if lines:
         lines.append("")  # a blank line between the warnings and the request
@@ -195,6 +213,8 @@ def format_approval(
         lines.append(f"  ({description.strip()})")
     if preview:
         lines.append(f"  target: {preview}")
+    if replaces is not None:
+        lines.append(f"  instead of the request before it: {_difference(replaces)}")
     for key, value in args.items():
         value = str(value)
         if "\n" in value or len(value) > 60:

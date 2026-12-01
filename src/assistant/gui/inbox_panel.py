@@ -50,7 +50,11 @@ def _card(waiting: dict) -> str:
     if waiting["tainted"] and not warnings:
         warnings.append(TAINTED)
     return approval_text(
-        waiting["name"], waiting["args"], warnings=warnings, preview=waiting["preview"]
+        waiting["name"],
+        waiting["args"],
+        warnings=warnings,
+        preview=waiting["preview"],
+        replaces=waiting["replaces"],
     )
 
 

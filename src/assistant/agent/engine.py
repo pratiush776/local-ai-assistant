@@ -124,6 +124,17 @@ DECLINED = "The user declined to run '{name}'."
 NOT_RUN_MOVED_ON = (
     "Not run: the user sent a new message before this request was settled."
 )
+# The request was waiting for the user's decision, and the user sent a new message
+# instead. The model reads its own request again in full beside one instruction: on the
+# owner's "at four ... actually, five" it then asked again with only the time changed in
+# 27 of 30 tries (16 of 30 with the plain sentence above; a shorter form did worse), and
+# a change of subject was never taken for a correction.
+NOT_DECIDED = (
+    "Not run. The request was {request}, and the user answered with a new message "
+    "instead of deciding. If that message corrects the request, ask again with the "
+    "same arguments, changing only what the user corrected. If it asks for something "
+    "else, do that instead."
+)
 NOT_RUN_OUT_OF_STEPS = "Not run: this turn is out of steps."
 NOT_RUN_REPEAT = "Not run: the turn stopped because a request was repeated."
 NOT_RUN_CANCELLED = "Not run: the user stopped the turn."
@@ -821,7 +832,7 @@ def pending_approval(thread_id: str, *, db_path: Path = APP_DB_PATH) -> dict | N
     asked, not given or refused, no result, its reply still the end of the
     conversation), or None. Read from the record alone, so a surface that starts
     after the pause (or a restart) can show it again: ``{"thread_id", "request_id",
-    "name", "args", "preview", "warnings", "tainted"}``, the data of the
+    "name", "args", "preview", "warnings", "tainted", "replaces"}``, the data of the
     ``approval_request`` event without ``timing``, plus the tool's ``name``."""
     for waiting in record.unanswered_requests(thread_id, db_path=db_path):
         if waiting.still_open and _undecided(thread_id, waiting, db_path):
@@ -831,7 +842,11 @@ def pending_approval(thread_id: str, *, db_path: Path = APP_DB_PATH) -> dict | N
                 "arguments": waiting.arguments,
             }
             own = record.turn_entries(thread_id, waiting.turn_id, db_path=db_path)
-            return {**_approval(thread_id, request, own), "name": waiting.name}
+            entries = record.entries(thread_id, db_path=db_path)
+            return {
+                **_approval(thread_id, request, own, entries),
+                "name": waiting.name,
+            }
     return None
 
 
@@ -1425,18 +1440,24 @@ def _ask_approval(turn: _Turn, request: dict) -> Iterator[Event]:
         {"request_id": request["id"], "segment": turn.flush_part()},
     )
     data = {
-        **_approval(turn.thread_id, request, turn.own_entries()),
+        **_approval(turn.thread_id, request, turn.own_entries(), turn.entries()),
         "timing": turn.totals(),  # the cost so far, so a pause is never invisible
     }
     turn.part.end()
     yield Event("approval_request", text=request["name"], data=data)
 
 
-def _approval(thread_id: str, request: dict, own: list[record.Entry]) -> dict:
+def _approval(
+    thread_id: str,
+    request: dict,
+    own: list[record.Entry],
+    entries: list[record.Entry],
+) -> dict:
     """What the user is asked to decide on, from the record alone: the request, a
-    read-only resolve of what it affects (beside the real args), and the warning a
+    read-only resolve of what it affects (beside the real args), the warning a
     sensitive tool carries once its turn (`own`, its entries) has read a stranger's
-    text. The same when the approval is asked and whenever it is read back."""
+    text, and the proposal it takes the place of (`_replaced`, from the thread's
+    `entries`). The same when the approval is asked and whenever it is read back."""
     tool, args = registry.get(request["name"]), request["arguments"]
     tainted = _tainted(own)
     # A waiting request read back from an older record may name a tool there is no
@@ -1450,7 +1471,50 @@ def _approval(thread_id: str, request: dict, own: list[record.Entry]) -> dict:
         "preview": preview(args) if preview is not None else None,
         "warnings": [warning] if warning else [],
         "tainted": tainted,
+        "replaces": _replaced([e for e in entries if e.id < own[0].id], request),
     }
+
+
+def _replaced(before: list[record.Entry], request: dict) -> dict | None:
+    """The proposal `request` takes the place of, or None: a request for the same tool
+    in the turn just before this one (`before` is the thread up to this turn) that was
+    waiting for the user's decision when the user sent a new message instead.
+    `changes` holds each argument that differs, as it was and as it is now (None
+    where it is not given), so a surface can show the correction and nothing else."""
+    last = next((e.turn_id for e in reversed(before) if e.turn_id is not None), None)
+    turn = [e for e in before if e.turn_id == last and last is not None]
+    notes = [e.payload for e in turn if e.kind == "note"]
+
+    def named(*what: str) -> set:
+        return {n["data"].get("request_id") for n in notes if n["what"] in what}
+
+    undecided = named("approval_requested") - named(
+        "approval_granted", "approval_denied"
+    )
+    asked = [r for e in turn if e.kind == "assistant" for r in e.payload["requests"]]
+    for old in reversed(asked):
+        if old["id"] in undecided and old["name"] == request["name"]:
+            was, now = old["arguments"], request["arguments"]
+            changes = {
+                key: {"from": was.get(key), "to": now.get(key)}
+                for key in [*now, *(k for k in was if k not in now)]
+                if was.get(key) != now.get(key)
+            }
+            return {"request_id": old["id"], "args": was, "changes": changes}
+    return None
+
+
+def _as_asked(name: str, arguments: dict) -> str:
+    """A request on one line, `name(key="value", ...)`, as the model is shown it again.
+    A value too long to repeat is pointed at where it stands in full, in the request
+    itself just above."""
+
+    def shown(value: object) -> str:
+        text = json.dumps(value, ensure_ascii=False)
+        return text if len(text) <= 200 else '"(as in the request above)"'
+
+    given = ", ".join(f"{key}={shown(value)}" for key, value in arguments.items())
+    return f"{name}({given})"
 
 
 def _undecided(thread_id: str, waiting: record.ToolRequest, db_path: Path) -> bool:
@@ -1516,11 +1580,19 @@ def _settle_earlier(thread_id: str, db_path: Path) -> None:
     """D3 step 1. A request left open by an earlier turn (it was waiting for
     approval, or that turn was cut short) gets a result saying it was not run, before
     anything else: the record accepts no result once the conversation moves on, and
-    the model must never read a request without one. One that was approved has no
+    the model must never read a request without one. One that was waiting for the
+    user's decision is given back in full with what to do about the new message
+    (`NOT_DECIDED`): the message may be a correction of it. One that was approved has no
     result because the process stopped between the decision and the result: it may
     have run, and its result says so (`UNCERTAIN_AFTER_APPROVAL`). If that left the
     earlier turn without its ``cleared`` note, it gets one now, as if it had ended
-    normally, so none of its results (a stranger's text least of all) stays in full."""
+    normally, so none of its results (a stranger's text least of all) stays in full.
+
+    The note stops before the results written here. They are written for the turn
+    that is starting, which has to read them whole (a short form keeps the first
+    characters only, and would cut the instruction off a longer request), and they
+    are closed with that turn, like its own results."""
+    reach = record.entries(thread_id, db_path=db_path)
     for waiting in record.unanswered_requests(thread_id, db_path=db_path):
         if waiting.still_open:
             approved = any(
@@ -1531,10 +1603,17 @@ def _settle_earlier(thread_id: str, db_path: Path) -> None:
                     thread_id, waiting.turn_id, db_path=db_path
                 )
             )
+            if approved:
+                said = UNCERTAIN_AFTER_APPROVAL
+            elif _undecided(thread_id, waiting, db_path):
+                request = _as_asked(waiting.name, waiting.arguments)
+                said = NOT_DECIDED.format(request=request)
+            else:
+                said = NOT_RUN_MOVED_ON
             record.append_tool_result(
                 thread_id,
                 waiting.id,
-                UNCERTAIN_AFTER_APPROVAL if approved else NOT_RUN_MOVED_ON,
+                said,
                 trusted=_trusted(waiting.name),
                 is_error=True,
                 db_path=db_path,
@@ -1549,9 +1628,12 @@ def _settle_earlier(thread_id: str, db_path: Path) -> None:
         default=0,
     )
     if any(e.kind == "tool" and e.id > cleared for e in entries):
-        last = entries[-1]
         record.append_note(
-            thread_id, last.turn_id, "cleared", {"through": last.id}, db_path=db_path
+            thread_id,
+            entries[-1].turn_id,
+            "cleared",
+            {"through": reach[-1].id},
+            db_path=db_path,
         )
 
 

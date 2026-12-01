@@ -116,6 +116,7 @@ def thread_view(thread_id: str) -> tuple[list[dict], dict | None]:
             waiting["args"],
             warnings=waiting["warnings"],
             preview=waiting["preview"],
+            replaces=waiting["replaces"],
         ),
     }
     if display and display[-1]["role"] == "assistant":
@@ -291,6 +292,7 @@ def _ask_frame(ctx: dict, pause, turn_cites):
         pause.data.get("args", {}),
         warnings=pause.data.get("warnings"),
         preview=pause.data.get("preview"),
+        replaces=pause.data.get("replaces"),
     )
     pending = {
         "thread_id": pause.data["thread_id"],

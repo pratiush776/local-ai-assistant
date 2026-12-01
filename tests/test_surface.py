@@ -379,6 +379,33 @@ def test_format_approval_renders_any_tool_faithfully():
     assert "permanent: True" in out
 
 
+def test_the_card_says_what_differs_from_the_proposal_it_replaces():
+    def card(changes):
+        return surface.format_approval(
+            "add_reminder",
+            {"text": "Submit the receipt", "date": "2024-05-16", "time": "17:00"},
+            replaces={"request_id": "r:1", "args": {}, "changes": changes},
+        )
+
+    one = card({"time": {"from": "16:00", "to": "17:00"}})
+    assert "  instead of the request before it: time 16:00 → 17:00" in one.splitlines()
+    two = card(
+        {
+            "date": {"from": "2024-05-16", "to": "2024-05-17"},
+            "time": {"from": "16:00", "to": None},
+            "body": {"from": "short", "to": "a long text\nover two lines"},
+        }
+    )
+    assert (
+        "  instead of the request before it: date 2024-05-16 → 2024-05-17, "
+        "time 16:00 → nothing, body changed"
+    ) in two.splitlines()
+    assert "  instead of the request before it: nothing changed" in card({})
+    # a card that replaces nothing has no such line
+    plain = surface.format_approval("add_reminder", {"text": "x", "date": "2024-05-16"})
+    assert "instead of" not in plain
+
+
 def test_format_approval_shows_long_body_in_full_and_description():
     body = "line one\nline two that is also here\n" + "x" * 80
     out = surface.format_approval(

@@ -132,7 +132,12 @@ _BLANK = {"text": "", "files": []}
 
 
 def approval_text(
-    name: str, args: dict, *, warnings: list | None, preview: str | None
+    name: str,
+    args: dict,
+    *,
+    warnings: list | None,
+    preview: str | None,
+    replaces: dict | None = None,
 ) -> str:
     """The approval card: the bubble that shows the exact pending write."""
     # The faithful payload the user authorizes (WYSIWYS): real args + the tool's own
@@ -146,6 +151,7 @@ def approval_text(
         tool.description if tool else "",
         warnings=warnings,
         preview=preview,
+        replaces=replaces,
     )
     # Signal the pause in the chat itself, not just the Flow tab: the bubble
     # otherwise stays on "Working on it…" and reads as stuck.
