@@ -41,13 +41,17 @@
   "type": "function",
   "function": {
    "name": "list_events",
-   "description": "List the user's calendar events on a specific date.",
+   "description": "List the user's calendar events on a day, or on each day from date to until.",
    "parameters": {
     "type": "object",
     "properties": {
      "date": {
       "type": "string",
-      "description": "The date in 'YYYY-MM-DD' to list events for."
+      "description": "'YYYY-MM-DD'"
+     },
+     "until": {
+      "type": "string",
+      "description": "Last day of a range."
      }
     },
     "required": [
@@ -60,13 +64,13 @@
   "type": "function",
   "function": {
    "name": "find_event",
-   "description": "Find calendar events by title/keyword across all dates, with full details. Use when the user names an event without a date (e.g. 'my dentist appointment'); use list_events when a date is given.",
+   "description": "Find calendar events by a word from their title, whatever their date. Use when the user names an event without its date.",
    "parameters": {
     "type": "object",
     "properties": {
      "title": {
       "type": "string",
-      "description": "A word or phrase from the event's title to search for."
+      "description": "A word or phrase from the title."
      }
     },
     "required": [
@@ -103,6 +107,60 @@
     "required": [
      "title",
      "date"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "update_event",
+   "description": "Move or change a calendar event: its day, time, length or title. Give only what changes.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "event_id": {
+      "type": "integer",
+      "description": "Its id: the number after '#' in list_events or find_event."
+     },
+     "title": {
+      "type": "string",
+      "description": "New title."
+     },
+     "date": {
+      "type": "string",
+      "description": "New day, 'YYYY-MM-DD'."
+     },
+     "time": {
+      "type": "string",
+      "description": "New start, 'HH:MM' (24h)."
+     },
+     "duration_min": {
+      "type": "integer",
+      "description": "New length in minutes."
+     }
+    },
+    "required": [
+     "event_id"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "delete_event",
+   "description": "Cancel a calendar event for good. Only when the user asks to cancel or delete it.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "event_id": {
+      "type": "integer",
+      "description": "Its id: the number after '#' in list_events or find_event."
+     }
+    },
+    "required": [
+     "event_id"
     ]
    }
   }

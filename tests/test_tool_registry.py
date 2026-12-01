@@ -22,6 +22,8 @@ from assistant.tools.tool import Failure, Tool, ToolResult, listing, not_shown
 
 ASKS = {
     "add_event",
+    "update_event",
+    "delete_event",
     "add_reminder",
     "create_calendar_event",
     "send_email",
@@ -39,8 +41,22 @@ OUTSIDE_TEXT = {
     "get_email",
 }
 SENDS = {"create_calendar_event": "participants", "send_email": "to"}
-DESTROYS = {"update_reminder", "delete_reminder", "delete_file"}
-PREVIEWS = {"add_reminder", "update_reminder", "delete_reminder"}
+DESTROYS = {
+    "update_event",
+    "delete_event",
+    "update_reminder",
+    "delete_reminder",
+    "delete_file",
+}
+PREVIEWS = {
+    "add_event",
+    "update_event",
+    "delete_event",
+    "create_calendar_event",
+    "add_reminder",
+    "update_reminder",
+    "delete_reminder",
+}
 NEITHER = {
     "list_events",
     "find_event",
@@ -55,8 +71,8 @@ def named(flag) -> set[str]:
     return {t.name for t in registry.TOOLS if flag(t)}
 
 
-def test_the_twenty_tools_and_what_each_one_is():
-    assert len(registry.TOOLS) == 20
+def test_the_twenty_two_tools_and_what_each_one_is():
+    assert len(registry.TOOLS) == 22
     assert registry.names() == ASKS | OUTSIDE_TEXT | NEITHER
     assert named(lambda t: t.asks) == ASKS
     assert named(lambda t: t.outside_text) == OUTSIDE_TEXT
@@ -364,9 +380,6 @@ def world(tmp_path, monkeypatch):
     files._files_raw.cache_clear()
 
 
-BAD_WHEN = "Could not read the date/time. Use date 'YYYY-MM-DD' and time 'HH:MM' (24h)."
-
-
 @pytest.mark.parametrize(
     ("name", "args", "text"),
     [
@@ -389,11 +402,18 @@ BAD_WHEN = "Could not read the date/time. Use date 'YYYY-MM-DD' and time 'HH:MM'
             {"until": "2024-05-20"},
             "Give date and until as the first and the last day of a range.",
         ),
-        ("add_event", {"title": "x", "date": "soon"}, BAD_WHEN),
+        (
+            "add_event",
+            {"title": "x", "date": "soon"},
+            "'soon' is not a date. Give it as YYYY-MM-DD, for example 2024-05-15.",
+        ),
         (
             "create_calendar_event",
             {"title": "x", "date": "2024-05-16", "time": "4pm"},
-            BAD_WHEN,
+            (
+                "'4pm' is not a time. Give it as HH:MM on the 24-hour clock, for example "
+                "17:00."
+            ),
         ),
         ("get_email", {"email_id": "9999"}, "No email with id '9999'."),
         (
@@ -434,7 +454,11 @@ def test_a_tool_that_could_not_do_it_is_a_failed_result(world, name, args, text)
     ("name", "args", "text"),
     [
         ("list_reminders", {}, "No reminders set."),
-        ("list_events", {"date": "2031-01-01"}, "No events on 2031-01-01."),
+        (
+            "list_events",
+            {"date": "2031-01-01"},
+            "No events on 2031-01-01 (Wednesday).",
+        ),
         ("find_event", {"title": "zzz"}, "No event matching 'zzz'."),
         ("search_emails", {"query": "zzz"}, "No emails match 'zzz'."),
         ("get_unread_emails", {}, "No unread emails."),

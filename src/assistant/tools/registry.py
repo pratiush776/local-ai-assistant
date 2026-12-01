@@ -30,6 +30,8 @@ TOOLS: tuple[Tool, ...] = (
     calendar.list_events,
     calendar.find_event,
     calendar.add_event,
+    calendar.update_event,
+    calendar.delete_event,
     calendar.create_calendar_event,
     files.delete_file,
     compute.calculate,
