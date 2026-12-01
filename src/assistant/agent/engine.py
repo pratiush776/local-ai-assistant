@@ -9,10 +9,11 @@ only state held in memory is what one thread needs to reach another's turn: the 
 running (for `cancel`), one lock per thread, and the work done while nobody waits
 (summaries being written, read-aheads).
 
-One instruction text and one tool menu on every call; no router, no thinking-level
-classifier. The model calls of a turn are its answering calls (gateway purpose
-``agent_step``) and, when one is due, a summary call, followed by a read-ahead of the
-next request (gateway purpose ``read_ahead``, see `read_ahead`).
+One instruction text and one tool menu on every call of a turn (the whole menu, unless
+the turn's scope names fewer tools); no router, no thinking-level classifier. The model
+calls of a turn are its answering calls (gateway purpose ``agent_step``) and, when one
+is due, a summary call, followed by a read-ahead of the next request (gateway purpose
+``read_ahead``, see `read_ahead`).
 
 What a surface reads besides the events, from the record alone: the conversation as it
 was shown (`history`) and the approval it is waiting on (`pending_approval`). A turn
@@ -20,8 +21,12 @@ answered outside the loop is added to the record through it (`add_exchange`).
 
 A turn, step by step (`run_turn` and `_advance`):
 
-1. Requests left open by an earlier turn get a result saying they were not run.
-2. The user's message is recorded.
+1. Requests left open by an earlier turn get a result saying they were not run (or,
+   for one that was approved and has no result, that it may or may not have run).
+2. The user's message is recorded, then the turn's scope when the caller sets one
+   (``scope``: the tools the model may call in this turn), then the caller's own first
+   step when it makes one (tool requests made in place of a model call, resolved like
+   any reply's; see `run_turn`).
 3. The request is built from the record. If it does not fit: summarise the oldest
    turns, wrap up, or end the turn saying the conversation is too long.
 4. The model is called; its visible text streams out as it arrives. The reply is
@@ -52,7 +57,7 @@ What a real surface may do to a turn, and what the loop guarantees:
   on the summary.
 
 The safety checks are today's (`agent/loop.py` and `agent/security.py`), reused, not
-copied: the menu as the run's scope, `security.check_call`, approval for writes and for
+copied: the turn's menu as its scope, `security.check_call`, approval for writes and for
 sensitive tools after a stranger's text was read, the fence around such text, and the
 repeat guard.
 """
@@ -60,7 +65,7 @@ repeat guard.
 import json
 import threading
 import time
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -124,6 +129,12 @@ NOT_RUN_OUT_OF_STEPS = "Not run: this turn is out of steps."
 NOT_RUN_REPEAT = "Not run: the turn stopped because a request was repeated."
 NOT_RUN_CANCELLED = "Not run: the user stopped the turn."
 NOT_RUN_TIME = "Not run: the turn ran out of time."
+# A request approved and started whose result was never recorded (the process stopped
+# between the decision and the result): it may have run.
+UNCERTAIN_AFTER_APPROVAL = (
+    "This was approved and started, but its result was not recorded: it may or may "
+    "not have run. Check before doing it again."
+)
 
 # ---------- how a turn that did not end with an answer says so ----------
 
@@ -197,6 +208,13 @@ class Settings:
     on; `thinking` is "off", "low" or "high". `context` overrides the builder's
     settings (tests use a small window); None means the ones chosen for the primary
     model's window (`context_settings`).
+
+    `tools` are the tools the model may call in a turn started with these settings:
+    None, the whole menu (`mcp_client.SCHEMAS`); ``()``, none (the model is sent no
+    menu). It is recorded with the turn (its ``scope`` note), and every part of the
+    turn reads it from there, so the settings a continuation is given do not change
+    it. `lane` is the gateway lane of the turn's answering calls: "foreground" when
+    someone waits on the answer, "background" when nobody does.
     """
 
     max_steps: int = 8
@@ -205,8 +223,14 @@ class Settings:
     thinking_budget: int = 1024
     thinking: str = "off"
     context: builder.Settings | None = None
+    tools: tuple[str, ...] | None = None
+    lane: gateway.Lane = "foreground"
 
     def __post_init__(self) -> None:
+        if self.tools is not None:
+            object.__setattr__(self, "tools", tuple(self.tools))
+        if self.lane not in gateway.LANES:
+            raise ValueError(f"lane must be one of {gateway.LANES}")
         if self.thinking not in ("off", "low", "high"):
             raise ValueError("thinking must be 'off', 'low' or 'high'")
         if min(self.max_steps, self.output_cap, self.thinking_budget) <= 0:
@@ -470,16 +494,31 @@ class _Turn:
     def own_entries(self) -> list[record.Entry]:
         return record.turn_entries(self.thread_id, self.turn_id, db_path=self.db_path)
 
+    def schemas(self) -> list[dict]:
+        """The tools the model sees in this turn: those its ``scope`` note names, in
+        menu order, or the whole of `mcp_client.SCHEMAS` when the turn has none."""
+        scope = next(
+            (
+                e.payload["data"]["tools"]
+                for e in self.own_entries()
+                if e.kind == "note" and e.payload["what"] == "scope"
+            ),
+            None,
+        )
+        if scope is None:
+            return mcp_client.SCHEMAS
+        return [s for s in mcp_client.SCHEMAS if s["function"]["name"] in scope]
+
     def build(
         self, *, menu: bool | None = None
     ) -> builder.Request | builder.DoesNotFit:
-        """The request for the next call. The menu is the whole of
-        `mcp_client.SCHEMAS` on every call (D2), except the wrap-up's last call."""
+        """The request for the next call. The menu is the turn's (`schemas`) on every
+        call (D2), except the wrap-up's last call; an empty one is sent as no menu."""
         with_menu = self.with_tools if menu is None else menu
         return builder.build(
             self.entries(),
             instructions=self.instructions,
-            tools=mcp_client.SCHEMAS if with_menu else None,
+            tools=(self.schemas() or None) if with_menu else None,
             profile="",  # the always-present profile is a later workstream (D11)
             settings=self.context,
         )
@@ -488,7 +527,7 @@ class _Turn:
         return builder.plan_summary(
             self.entries(),
             instructions=self.instructions,
-            tools=mcp_client.SCHEMAS,
+            tools=self.schemas() or None,
             profile="",
             settings=self.context,
         )
@@ -514,7 +553,8 @@ class _Turn:
     def totals(self) -> dict:
         """The whole turn's cost, for `done`: replies and results from the record, the
         model time of earlier parts from their ``approval_requested`` notes, and this
-        part's from memory."""
+        part's from memory. Every assistant entry is a step, the caller's first step
+        (`run_turn`'s `requests`) included, with no tokens."""
         steps = model_ms = tools_ms = read = written = 0
         calls = list(self.unrecorded)
         for e in self.own_entries():
@@ -579,6 +619,7 @@ def run_turn(
     *,
     surface: str,
     settings: Settings = DEFAULTS,
+    requests: Sequence[dict] = (),
     db_path: Path = APP_DB_PATH,
 ) -> Iterator[Event]:
     """Answer `text` in the thread `thread_id`, as events.
@@ -595,7 +636,25 @@ def run_turn(
     `settings.turn_seconds`; if it is still running then, nothing is recorded and the
     events are the ``busy`` sentence and a ``done`` with ``stopped: "busy"``. Closing
     the generator before ``done`` stops the turn (see `_dropped`).
+
+    `settings.tools` limits what the model may call in this turn (see `Settings`); it
+    is recorded as a ``scope`` note right after the user's message.
+
+    `requests` is the turn's first step, made by the caller in place of a model call:
+    each ``{"name": tool, "arguments": {...}}``. It is recorded right after the user's
+    message (and the scope) as a reply with no text, these requests, no stop reason
+    and no token counts, then resolved like any reply's requests (the guards, approval,
+    the events, the repeat guard, cancel and the deadline), with one difference: any
+    tool on the whole menu may be asked for, since the scope limits the model and this
+    step is the caller's own code. Then the model writes the answer, as after any tool
+    step. No ``model_call`` event is emitted for it.
+
+    Raises `ValueError` before anything is recorded when a name in `settings.tools` or
+    in `requests` is not on the whole menu, when a request's arguments are not an
+    object, or when a request that needs approval is not the step's only one and last.
     """
+    _check_scope(settings.tools)
+    first_step = _checked_first_step(requests)
 
     def begin(part: _Part) -> tuple[_Turn, Generator[Event, None, bool]]:
         _settle_earlier(thread_id, db_path)
@@ -603,9 +662,45 @@ def run_turn(
         record.append_user(
             thread_id, turn.turn_id, text, surface=surface, db_path=db_path
         )
+        if settings.tools is not None:
+            turn.note("scope", {"tools": list(settings.tools)})
+        if first_step:
+            return turn, _first_step(turn, first_step)
         return turn, _advance(turn)
 
     return _hold_thread(thread_id, settings, begin)
+
+
+def _menu_names() -> set[str]:
+    return {schema["function"]["name"] for schema in mcp_client.SCHEMAS}
+
+
+def _check_scope(scope: tuple[str, ...] | None) -> None:
+    unknown = sorted(set(scope or ()) - _menu_names())
+    if unknown:
+        raise ValueError(f"tools not on the menu: {unknown}")
+
+
+def _checked_first_step(requests: Sequence[dict]) -> list[dict]:
+    """The caller's first step as the record takes it, after the checks `run_turn`
+    names."""
+    step = []
+    for request in requests:
+        name, arguments = request.get("name"), request.get("arguments")
+        if name not in _menu_names():
+            raise ValueError(f"tool not on the menu: {name!r}")
+        if not isinstance(arguments, dict):
+            # one error for every malformed step, as `run_turn` says
+            message = f"the arguments of {name!r} must be an object"
+            raise ValueError(message)  # noqa: TRY004
+        step.append({"name": name, "arguments": arguments})
+    asking = [i for i, r in enumerate(step) if mcp_client.needs_approval(r["name"])]
+    if len(asking) > 1 or (asking and asking[0] != len(step) - 1):
+        raise ValueError(
+            "at most one request of the first step may need approval, and it is the "
+            "last one"
+        )
+    return step
 
 
 def resolve_approval(
@@ -854,6 +949,26 @@ def _dropped(turn: _Turn) -> None:
 # ---------- the loop ----------
 
 
+def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, bool]:
+    """The caller's first step (`run_turn`'s `requests`): recorded as a reply with no
+    text, resolved against the whole menu, then the turn goes on as after any tool
+    step. Returns as `_advance` does."""
+    entry = record.append_assistant(
+        turn.thread_id,
+        turn.turn_id,
+        "",
+        requests=requests,
+        stop_reason=None,
+        db_path=turn.db_path,
+    )
+    outcome = yield from _resolve(turn, entry.payload["requests"], menu=_menu_names())
+    if outcome == "paused":
+        return False
+    if outcome != "done":
+        return (yield from _end(turn, outcome))
+    return (yield from _advance(turn))
+
+
 def _advance(turn: _Turn) -> Generator[Event, None, bool]:
     """D3 steps 3 to 7, from wherever the turn stands. Returns True when the turn
     ended (``done`` was emitted), False when it paused for approval.
@@ -1021,6 +1136,7 @@ def _stream(
         request.messages,
         purpose="agent_step",
         model=turn.model,
+        lane=settings.lane,
         turn_id=turn.turn_id,
         tools=request.tools,
         think=think,
@@ -1151,12 +1267,16 @@ def _request_of(made: dict) -> dict:
 # ---------- resolving the tool requests of one reply (D5) ----------
 
 
-def _resolve(turn: _Turn, requests: list[dict]) -> Generator[Event, None, str]:
-    """Give every request of one reply its result, in the order the model asked.
+def _resolve(
+    turn: _Turn, requests: list[dict], *, menu: set[str] | None = None
+) -> Generator[Event, None, str]:
+    """Give every request of one reply its result, in the order it asked. `menu` is
+    the tools a request may name: the turn's (`_Turn.schemas`) unless given.
     Returns "done", "paused" (one needs approval: the rest stay unanswered in the
     record until it is decided), or why the turn must stop ("repeat", "cancelled",
     "time"; the rest are answered "not run" first)."""
-    menu = {schema["function"]["name"] for schema in mcp_client.SCHEMAS}
+    if menu is None:
+        menu = {schema["function"]["name"] for schema in turn.schemas()}
     for index, request in enumerate(requests):
         name, args = request["name"], request["arguments"]
         stop = turn.running.interruption()
@@ -1169,7 +1289,7 @@ def _resolve(turn: _Turn, requests: list[dict]) -> Generator[Event, None, str]:
         if _signature(request) in turn.answered():
             yield from _not_run(turn, requests[index:], NOT_RUN_REPEAT)
             return "repeat"
-        # The menu is the run's scope: a tool it does not hold is never run, even
+        # The menu is the turn's scope: a tool it does not hold is never run, even
         # if the model names one.
         if name not in menu:
             said = NOT_AVAILABLE.format(name=name)
@@ -1358,15 +1478,25 @@ def _settle_earlier(thread_id: str, db_path: Path) -> None:
     """D3 step 1. A request left open by an earlier turn (it was waiting for
     approval, or that turn was cut short) gets a result saying it was not run, before
     anything else: the record accepts no result once the conversation moves on, and
-    the model must never read a request without one. If that left the earlier turn
-    without its ``cleared`` note, it gets one now, as if it had ended normally, so
-    none of its results (a stranger's text least of all) stays in full."""
+    the model must never read a request without one. One that was approved has no
+    result because the process stopped between the decision and the result: it may
+    have run, and its result says so (`UNCERTAIN_AFTER_APPROVAL`). If that left the
+    earlier turn without its ``cleared`` note, it gets one now, as if it had ended
+    normally, so none of its results (a stranger's text least of all) stays in full."""
     for waiting in record.unanswered_requests(thread_id, db_path=db_path):
         if waiting.still_open:
+            approved = any(
+                e.kind == "note"
+                and e.payload["what"] == "approval_granted"
+                and e.payload["data"].get("request_id") == waiting.id
+                for e in record.turn_entries(
+                    thread_id, waiting.turn_id, db_path=db_path
+                )
+            )
             record.append_tool_result(
                 thread_id,
                 waiting.id,
-                NOT_RUN_MOVED_ON,
+                UNCERTAIN_AFTER_APPROVAL if approved else NOT_RUN_MOVED_ON,
                 trusted=waiting.name not in security.UNTRUSTED_READERS,
                 is_error=True,
                 db_path=db_path,

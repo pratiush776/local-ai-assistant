@@ -27,8 +27,6 @@ from ..conversations import harvest as conv_harvest
 from ..conversations import retirement as conv_retirement
 from ..conversations import store as conversations
 from ..ingest import start_worker, stop_worker
-from ..jobs import Job
-from ..jobs import pending as jobs_pending
 from ..jobs.briefs import morning_brief_job
 from ..jobs.control import jobs_enabled, set_jobs_enabled
 from ..jobs.scheduler import build_scheduler, schedule_job
@@ -42,34 +40,16 @@ from .turn_view import Components, _render
 _scheduler = build_scheduler()
 
 
-def _schedule_demo_job():
-    """Lesson 9.1 Done-when: schedule a job to run itself ~1 min from now, with
-    nobody watching. Its proposed write should appear in the Inbox on its own."""
-    when = datetime.now(UTC) + timedelta(seconds=60)
-    job = Job(
-        id="demo-inbox",
-        title="Demo: expense-report reminder",
-        prompt="Add a reminder to submit the expense report on 2024-05-16.",
-    )
-    schedule_job(_scheduler, job, "date", run_date=when)
+def _run_brief_now():
+    """Run the morning brief once, now, on a background thread, under a schedule id of
+    its own, so the daily schedule registered in main() stays in place."""
+    job = morning_brief_job()
+    when = datetime.now(UTC) + timedelta(seconds=2)
+    schedule_job(_scheduler, job, "date", schedule_id=f"{job.id}-now", run_date=when)
     return gr.update(
         value=(
-            f"<p class='inbox-status'>Scheduled “{job.title}” for "
-            f"{when:%H:%M:%S} UTC (~1 min). It runs headless — watch it appear here.</p>"
-        ),
-        visible=True,
-    )
-
-
-def _run_brief_soon():
-    """Schedule the morning brief to run ~1 min from now (so the Done-when is
-    testable in-session); the real daily cron is registered in main()."""
-    when = datetime.now(UTC) + timedelta(seconds=60)
-    schedule_job(_scheduler, morning_brief_job(), "date", run_date=when)
-    return gr.update(
-        value=(
-            f"<p class='inbox-status'>Morning brief scheduled for {when:%H:%M:%S} UTC "
-            f"(~1 min). It runs headless — watch Briefs below.</p>"
+            "<p class='inbox-status'>Writing the morning brief — it will appear in "
+            "the list above.</p>"
         ),
         visible=True,
     )
@@ -85,13 +65,13 @@ def _toggle_jobs(on: bool):
 
 
 def _run_scan():
-    """Scan unread email for dated commitments and queue proposals (Lesson 9.3)."""
+    """Scan unread email for dated commitments and propose reminders (Lesson 9.3)."""
     if not jobs_enabled():
         logging.getLogger(__name__).info("scan skipped — background jobs paused")
         return
     try:
         n = scan_inbox(model=gateway.primary_model(), today=clock.today())
-        logging.getLogger(__name__).info("suggestion scan queued %d proposal(s)", n)
+        logging.getLogger(__name__).info("suggestion scan proposed %d reminder(s)", n)
     except Exception:
         logging.getLogger(__name__).exception("suggestion scan failed")
 
@@ -123,27 +103,9 @@ def _run_harvest():
         logging.getLogger(__name__).exception("conversation harvest failed")
 
 
-def _run_pending_recovery():
-    """Recover approval-writes orphaned by a crash (stuck 'executing'): flag them for
-    review so they never sit invisible forever. Never re-runs a write — the un-undoable
-    side effect may already have happened — so it is always safe, but gated by the kill
-    switch like the sibling sweeps for one consistent on/off."""
-    if not jobs_enabled():
-        return
-    try:
-        orphaned = jobs_pending.recover_pending_actions()
-        if orphaned:
-            logging.getLogger(__name__).warning(
-                "flagged %d orphaned approval-write(s) for review: %s",
-                len(orphaned),
-                orphaned,
-            )
-    except Exception:
-        logging.getLogger(__name__).exception("pending-action recovery failed")
-
-
 def _run_thread_delete():
-    """Drop raw messages + recap for long-idle, already-harvested threads (D4)."""
+    """Drop raw messages + recap for long-idle, already-harvested chats (D4), and
+    delete job threads idle past their own TTL."""
     if not jobs_enabled():
         logging.getLogger(__name__).info(
             "thread delete skipped — background jobs paused"
@@ -160,8 +122,9 @@ def _run_thread_delete():
 
 
 def _scan_now():
-    """Run a suggestion scan on a background thread; hits appear in the Inbox to
-    approve. Runs headless like the other jobs so the UI never blocks on the model."""
+    """Run a suggestion scan on a background thread; each hit appears in the Inbox,
+    waiting for a decision. Runs headless like the other jobs so the UI never blocks on
+    the model."""
     when = datetime.now(UTC) + timedelta(seconds=2)
     _scheduler.add_job(
         _run_scan, "date", run_date=when, id="suggest-scan-now", replace_existing=True
@@ -169,7 +132,7 @@ def _scan_now():
     return gr.update(
         value=(
             "<p class='inbox-status'>Scanning unread email for commitments — "
-            "proposals will appear above in a few seconds.</p>"
+            "proposals will appear in the list above.</p>"
         ),
         visible=True,
     )
@@ -378,7 +341,7 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
                     inbox_select = gr.Radio(
                         [],
                         value=None,
-                        label="Pending from background jobs",
+                        label="From background jobs",
                         interactive=True,
                         elem_id="inbox-list",
                     )
@@ -388,27 +351,16 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
                             "✓ Approve", variant="primary", size="sm"
                         )
                         inbox_deny = gr.Button("✗ Deny", variant="stop", size="sm")
+                    inbox_open = gr.Button(
+                        "Open in chat", size="sm", scale=0, visible=False
+                    )
                     inbox_status = gr.HTML("", visible=False)
                     with gr.Row():
                         inbox_refresh = gr.Button("Refresh", size="sm", scale=0)
-                        inbox_scan = gr.Button(
-                            "🔎 Scan email for commitments", size="sm", scale=0
+                        inbox_scan = gr.Button("🔎 Scan mail now", size="sm", scale=0)
+                        inbox_brief_now = gr.Button(
+                            "Run morning brief now", size="sm", scale=0
                         )
-                        inbox_demo = gr.Button(
-                            "⏱ Schedule demo job (+1 min)", size="sm", scale=0
-                        )
-                    gr.Markdown("---\n#### Briefs & notifications")
-                    inbox_briefs = gr.Radio(
-                        [],
-                        value=None,
-                        label="",
-                        interactive=True,
-                        elem_id="briefs-list",
-                    )
-                    inbox_brief_body = gr.Markdown("")
-                    inbox_brief_now = gr.Button(
-                        "⏱ Run morning brief in 1 min", size="sm", scale=0
-                    )
                     inbox_timer = gr.Timer(3.0, active=True)
                 with gr.Tab("Review", id="review") as review_tab:
                     gr.Markdown("#### Documents held for review")
@@ -537,7 +489,7 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
         saved_out,
         api_visibility="private",
     )
-    inbox_out = [inbox_select, inbox_detail, inbox_actions, inbox_status]
+    inbox_out = [inbox_select, inbox_detail, inbox_actions, inbox_open, inbox_status]
     demo.load(inbox_panel.load_inbox, outputs=inbox_out)
     for ev in (inbox_tab.select, inbox_select.input, inbox_refresh.click):
         ev(inbox_panel.load_inbox, [inbox_select], inbox_out)
@@ -566,22 +518,9 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
     for ev in (chats_tab.select, chats_select.input, chats_refresh.click):
         ev(chats_panel.load_chats, [chats_select], chats_out)
     chats_pin.click(chats_panel.toggle_pin, [chats_select], chats_out)
-    inbox_demo.click(_schedule_demo_job, None, inbox_status)
     inbox_scan.click(_scan_now, None, inbox_status)
+    inbox_brief_now.click(_run_brief_now, None, inbox_status)
     s_jobs_on.change(_toggle_jobs, [s_jobs_on], s_jobs_status)
-
-    briefs_out = [inbox_briefs, inbox_brief_body]
-    demo.load(inbox_panel.load_briefs, outputs=briefs_out)
-    inbox_briefs.input(inbox_panel.load_briefs, [inbox_briefs], briefs_out)
-    inbox_timer.tick(
-        inbox_panel.load_briefs,
-        [inbox_briefs],
-        briefs_out,
-        queue=False,
-        api_visibility="private",
-        show_progress="hidden",
-    )
-    inbox_brief_now.click(_run_brief_soon, None, inbox_status)
 
     # --- the chat ---
     chat.wire(
@@ -600,6 +539,8 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
             chats_new=chats_new,
             chats_resume=chats_resume,
             chats_select=chats_select,
+            inbox_open=inbox_open,
+            inbox_select=inbox_select,
             render_out=render_out,
         )
     )
@@ -638,7 +579,7 @@ def main() -> None:
     # Register the real recurring jobs, then start the scheduler. (Jobs live in the
     # in-memory store, so they are re-registered on each launch — see 9.1 parking note.)
     schedule_job(_scheduler, morning_brief_job(), "cron", hour=7, minute=0)
-    # Daily suggestion scan: read new mail, queue any dated commitments for approval.
+    # Daily suggestion scan: read new mail, propose a reminder for each dated commitment.
     _scheduler.add_job(
         _run_scan, "cron", hour=7, minute=5, id="suggest-scan", replace_existing=True
     )
@@ -651,20 +592,12 @@ def main() -> None:
         replace_existing=True,
     )
     # Harvest retired threads into memory + the detail store (the deliberate distiller),
-    # then delete long-idle harvested threads' raw content (D4).
+    # then delete long-idle harvested threads' raw content (D4) and expired job threads.
     _scheduler.add_job(
         _run_harvest,
         "interval",
         minutes=conv_retirement.SWEEP_INTERVAL_MINUTES,
         id="conversation-harvest",
-        replace_existing=True,
-    )
-    # Recover approval-writes orphaned by a crash (stuck 'executing' -> flagged for review).
-    _scheduler.add_job(
-        _run_pending_recovery,
-        "interval",
-        minutes=conv_retirement.SWEEP_INTERVAL_MINUTES,
-        id="pending-recovery",
         replace_existing=True,
     )
     _scheduler.add_job(

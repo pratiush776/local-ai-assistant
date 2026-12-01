@@ -18,7 +18,8 @@ from ..mcp import client as mcp_client
 @dataclass(frozen=True)
 class Components:
     """The window's components the chat wires: the chat column, the Flow tab, the
-    states the Memory rail shares with the chat, the two New chat buttons and Resume."""
+    states the Memory rail shares with the chat, the two New chat buttons, Resume, and
+    the Inbox's Open in chat."""
 
     demo: gr.Blocks
     msg: gr.MultimodalTextbox
@@ -34,6 +35,8 @@ class Components:
     chats_new: gr.Button  # New chat, in the Chats tab
     chats_resume: gr.Button
     chats_select: gr.Radio
+    inbox_open: gr.Button  # Open in chat, in the Inbox tab
+    inbox_select: gr.Radio
     render_out: list  # the Memory rail: title, back, selector, content
 
 

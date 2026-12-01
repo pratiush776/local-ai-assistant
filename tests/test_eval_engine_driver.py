@@ -13,6 +13,7 @@ drives the hand-written loop the background jobs still run, or the window.
 import ast
 import inspect
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -518,8 +519,9 @@ def test_a_web_eval_task_reads_a_disposable_database_and_declines_every_write(
 
 # ---------- no eval drives the hand-written loop or the window ----------
 
-# The hand-written loop (`agent/loop.py`) is still in the tree for the background jobs,
-# and the window (`assistant.gui`) for the app: an eval reaches neither.
+# The hand-written loop (`agent/loop.py`) is still in the tree (the turn loop borrows
+# helpers from it), and the window (`assistant.gui`) for the app: an eval reaches
+# neither.
 OTHER_MODULES = ("assistant.gui",)
 OTHER_LOOP = {"run_agent", "resume_agent"}
 
@@ -585,3 +587,56 @@ def test_no_eval_module_drives_the_hand_written_loop_or_the_window():
         if uses:
             offenders[str(path.relative_to(EVALS))] = uses
     assert offenders == {}
+
+
+# ---------- the background jobs and the window are on the turn loop too ----------
+
+PACKAGE = EVALS.parent
+
+
+def loop_entry_points(source: str) -> list[str]:
+    """Every use of the hand-written loop's entry points by name in this source: an
+    import of one, a bare name, or an attribute (`loop.run_agent`)."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ImportFrom):
+            found += [a.name for a in node.names if a.name in OTHER_LOOP]
+        elif isinstance(node, ast.Name) and node.id in OTHER_LOOP:
+            found.append(node.id)
+        elif isinstance(node, ast.Attribute) and node.attr in OTHER_LOOP:
+            found.append(node.attr)
+    return found
+
+
+def test_the_check_of_the_jobs_and_the_window_catches_each_way_in():
+    for source in (
+        "from ..agent import run_agent",
+        "from ..agent import loop\nloop.resume_agent(state)",
+        "resume_agent(state)",
+    ):
+        assert loop_entry_points(source), source
+    assert loop_entry_points("from ..agent import engine\nengine.run_turn()") == []
+
+
+def test_no_job_and_nothing_in_the_window_drives_the_hand_written_loop():
+    files = sorted((PACKAGE / "jobs").rglob("*.py")) + sorted(
+        (PACKAGE / "gui").rglob("*.py")
+    )
+    assert PACKAGE / "jobs" / "runner.py" in files
+    assert PACKAGE / "gui" / "inbox_panel.py" in files
+    offenders = {
+        str(path.relative_to(PACKAGE)): uses
+        for path in files
+        if (uses := loop_entry_points(path.read_text(encoding="utf-8")))
+    }
+    assert offenders == {}
+
+
+def test_nothing_names_the_old_approval_queue_or_the_deliveries_table():
+    old = re.compile(r"\bpending_actions\b|\bdeliveries\b")
+    offenders = [
+        str(path.relative_to(PACKAGE))
+        for path in sorted(PACKAGE.rglob("*.py"))
+        if old.search(path.read_text(encoding="utf-8"))
+    ]
+    assert offenders == []

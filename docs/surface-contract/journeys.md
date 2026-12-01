@@ -7,7 +7,7 @@ screen or aloud."
 
 This file does that for every journey in it, touched or not, so the frontend knows which
 ones it can build now. The marks (**Works**, **Building**, **Planned**, **Not yet**) and the
-limit numbers (L1 to L20) are those of the [contract](README.md). The replays are the files
+limit numbers (L1 to L21) are those of the [contract](README.md). The replays are the files
 in [`examples/`](examples/): real event streams of the turn loop on the demo persona's data
 with the date pinned to 15 May 2024, and beside each the thread as a surface reads it back
 afterwards (`*.thread.json`: "what survived reload").
@@ -199,7 +199,8 @@ really delivered, with its state readable.
 |---|---|
 | Works | The decision itself (contract section 3.3). |
 | Building | A suggestion is an Inbox conversation: the email that prompted it and the sentence in it (`about.evidence`) beside the proposed reminder; a dismissed one is not proposed again while its conversation exists (30 days); each decision listed with what actually happened, including "approved, result unknown" after an interruption. |
-| Promise now | Build against contract section 6.3. |
+| Not yet | A proposed date that can be trusted: the model works it out and gets it wrong for the demo email (L21). |
+| Promise now | Build against contract section 6.3, and show the date with its weekday beside the email's sentence. |
 | Survives reload | The suggestion, the decision, the outcome. |
 | Replay | To be recorded when the Inbox lands: `13-inbox-suggestion`, `14-inbox-brief`. |
 
@@ -211,6 +212,7 @@ really delivered, with its state readable.
 | Planned | The Inbox item lists each of the three reads with its own success or failure (A5), so "nothing due" can be shown only beside a read that worked. The next run time and "the app must stay open" from `GET /v0/jobs`. |
 | Not yet | A brief missed because the Mac was asleep is not made up later (L13; proposed as A11). |
 | History | The brief was not delivered on 29 and 30 November and 1 December: on the old loop the model wrote it without reading anything, and the guard withheld it. That is the reason for the rebuild. |
+| Rehearsed | On the demo data with the real model, the rebuilt brief was written from its three reads five times out of five, in 5 to 9 s, with the day's schedule right every time. The one unread email from a real person was listed under "Needs your attention" in two of the five: that section is the model's judgement, not a guarantee. |
 | Replay | `14-inbox-brief`, when the Inbox lands. |
 
 ### Chat, calculate, search the web, or ask Claude

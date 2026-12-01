@@ -46,7 +46,7 @@ Every statement carries one of four marks:
    for these numbers, and for a wait of up to two minutes on the slowest turn
    ([section 9](#9-speed-and-what-the-screen-should-do-while-waiting)).
 5. **Eight facts that change what the screen may promise today**
-   ([section 10](#10-limits-that-change-the-promise) has all twenty):
+   ([section 10](#10-limits-that-change-the-promise) has all twenty-one):
 
    | # | Fact | Say this, not that |
    |---|---|---|
@@ -241,7 +241,7 @@ Inbox is the list of those threads, newest first. Each item:
 
 | Field | Meaning |
 |---|---|
-| `thread_id`, `job_id`, `title`, `created_at`, `last_at` | Which run. `job_id` is `morning-brief` or `suggest-reminders` today. |
+| `thread_id`, `job_id`, `title`, `created_at`, `last_at` | Which run. `job_id` is `morning-brief` or `suggest-reminders` today. A suggestion's `title` is written by the model from a stranger's email: S3 applies to it too. |
 | `waiting` | The decision asked of the user (the object of section 3.3), or null. |
 | `decisions` | Each decision already taken in it: `{"request_id", "name", "args", "approved", "result", "ok"}`. `result` null and `ok` null mean: approved, but no result was recorded (the app stopped part-way). |
 | `answer` | What the run's latest turn showed (the brief's text), or "". |
@@ -454,6 +454,7 @@ layer).
 | L18 | No voice path: nothing listens, nothing speaks, no "what the listener actually heard". | Text only. | after W8 |
 | L19 | Dates and times are the Mac's local time with no time zone attached. | Do not show a time zone as if it were known. | W5 |
 | L20 | A correction sent instead of a decision ("actually, five") cancels the open proposal and makes the model propose again from scratch. Nothing ties the new proposal to the old one, and the model can change the wrong thing: in the recorded example `12b` it moved the date by a day. | Show the new card in full and let the difference from the old one be seen. Do not treat a correction as a small edit that can be approved unread. | W5 |
+| L21 | The date a reminder suggestion proposes is worked out by the model and can be wrong: for the demo email's "Saturday 18th" it came out a month late in rehearsal, and as two different past dates on two days of real use. | Show the proposed date with its weekday, beside the email's sentence, so a mismatch can be seen before approving. | W5 |
 
 ---
 
@@ -468,7 +469,7 @@ in the backend.
 | A1 | **An immediate, real acknowledgement.** The first message of every stream (`turn`) is sent the moment the turn is accepted, before the model has read anything. | The first model-made signal takes 0.8 s typically and up to 9 s. A spinner on a timer lies when the backend is in fact busy or down. | In the HTTP layer. | Planned |
 | A2 | **The thread tells more about each answer when read back**: its `turn_id`, how it ended (`stopped`), which model wrote it, its sources, and what each tool did (name, label, ok or failed, time). | "Come back tomorrow and see exactly what happened" (the handoff's first line) needs more than text. Today a reopened thread has the words only. | The record has all of it except stored sources (L6); the read model has to return it. | Planned |
 | A3 | **A label for every tool activity**, written once in the backend: "Checking your calendar", "Searching your files", "Reading the page". | Screen and voice must say the same thing, and tool names will change. | A small table beside the tool menu; sent on `tool_call`. | Planned |
-| A4 | **`ok` and `untrusted` on every `tool_result`.** | The surface should show a failed step as failed without parsing text, and should know which results hold a stranger's words. | The record already stores both; the event has to carry them. | Planned |
+| A4 | **`ok` and `untrusted` on every `tool_result`.** | The surface should show a failed step as failed without parsing text, and should know which results hold a stranger's words. | The record stores which results hold a stranger's words, and whether a request was refused or not run; a tool that ran and failed is recognised only by its "Error:" text today. Making that a recorded fact, and sending both on the event, is this addition. | Planned |
 | A5 | **Per-source status for a brief**: for each of calendar, reminders and mail, whether its read succeeded. | The handoff asks that "nothing due" means a read that worked. Wording by the model is not proof; the read's own result is. | Each read is a recorded step with its result; the Inbox item has to list them. | Planned (the reads themselves: Building) |
 | A6 | **Uncertain is a state.** An approved action whose result was never recorded is shown as "approved, result unknown". | The handoff asks for it. Saying "not run" about something that may have run invites a duplicate. | In the loop and the Inbox. | Building |
 | A7 | **A turn survives its connection** (section 7.4): reload, tab switch and a lost connection do not stop it, and its stream can be joined again. | The handoff's "continue a conversation" journey. Today a closed stream is a stop. | A per-turn event buffer in the HTTP layer. | Planned |

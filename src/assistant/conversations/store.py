@@ -1,4 +1,4 @@
-"""The index of chat threads and their lifecycle.
+"""The index of threads and their lifecycle.
 
 Lives in the application DB beside the other operational registries (memory, the
 ingestion queue, the documents registry). No embeddings here — a conversation is
@@ -8,6 +8,13 @@ What was said is stored in one place only, the thread record (`record.py`). This
 keeps the row per thread (title, status, pin, the retirement recap, times) and the
 live-chat cursor. The record keeps the row current as it is written
 (`message_added`), and `connect` makes both modules' tables together.
+
+Two kinds of thread share the index: a chat the user started (`job_id` NULL), and a
+thread a background job started (`job_id` names the job). The chat lifecycle below
+(retirement, harvest into memory, the long-TTL delete) is for chats only; a job thread
+is listed apart (`list_threads(jobs=True)`) and deleted outright once it has been idle
+for its own TTL (`expired_job_thread_ids`, `delete_job_thread`), also after the user
+has replied in it.
 
 Lifecycle status:  active -> compacting -> compacted  (-> deleted, in Step 3)
 `compacting` is the claim/lease state: the retirement sweep flips active->compacting
@@ -42,6 +49,7 @@ class Thread:
     created_at: str
     last_message_at: str
     compacted_at: str | None
+    job_id: str | None = None  # the background job that started it; None for a chat
 
 
 @dataclass
@@ -75,7 +83,8 @@ def connect(path: Path) -> Iterator[sqlite3.Connection]:
                 extracted_at    TEXT,
                 created_at      TEXT NOT NULL,
                 last_message_at TEXT NOT NULL,
-                compacted_at    TEXT
+                compacted_at    TEXT,
+                job_id          TEXT
             )
         """)
         # A single-row cursor naming the 'current' thread the live chat appends to.
@@ -130,6 +139,7 @@ def _thread(r: sqlite3.Row) -> Thread:
         created_at=r["created_at"],
         last_message_at=r["last_message_at"],
         compacted_at=r["compacted_at"],
+        job_id=r["job_id"],
     )
 
 
@@ -137,16 +147,22 @@ def _thread(r: sqlite3.Row) -> Thread:
 
 
 def create_thread(
-    *, title: str = "", now: str | None = None, db_path: Path = APP_DB_PATH
+    *,
+    title: str = "",
+    job_id: str | None = None,
+    now: str | None = None,
+    db_path: Path = APP_DB_PATH,
 ) -> str:
-    """Open a new thread and return its stable id."""
+    """Open a new thread and return its stable id. `job_id` names the background job
+    that starts it; None for a chat."""
     thread_id = uuid.uuid4().hex[:12]
     stamp = now or _now()
     with connect(db_path) as db:
         db.execute(
-            "INSERT INTO conversations (thread_id, title, created_at, last_message_at) "
-            "VALUES (?, ?, ?, ?)",
-            (thread_id, title, stamp, stamp),
+            "INSERT INTO conversations "
+            "(thread_id, title, job_id, created_at, last_message_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (thread_id, title, job_id, stamp, stamp),
         )
     return thread_id
 
@@ -162,16 +178,24 @@ def get_thread(thread_id: str, *, db_path: Path = APP_DB_PATH) -> Thread | None:
 def list_threads(
     *,
     statuses: tuple[str, ...] = ("active", "compacting", "compacted"),
+    jobs: bool = False,
     limit: int = 100,
     db_path: Path = APP_DB_PATH,
 ) -> list[Thread]:
-    """Threads for the history rail, most-recently-active first. Pinned threads float
-    to the top so they're easy to find (they're also the ones Step 3 won't delete)."""
+    """Chats for the history rail, most-recently-active first. Pinned threads float
+    to the top so they're easy to find (they're also the ones Step 3 won't delete).
+    With `jobs`, the threads background jobs started instead, newest first by their
+    last activity."""
     placeholders = ",".join("?" * len(statuses))
+    which, order = (
+        ("job_id IS NOT NULL", "last_message_at DESC")
+        if jobs
+        else ("job_id IS NULL", "pinned DESC, last_message_at DESC")
+    )
     with connect(db_path) as db:
         rows = db.execute(
             f"SELECT * FROM conversations WHERE status IN ({placeholders}) "
-            "ORDER BY pinned DESC, last_message_at DESC LIMIT ?",
+            f"AND {which} ORDER BY {order} LIMIT ?",
             (*statuses, limit),
         ).fetchall()
         return [_thread(r) for r in rows]
@@ -268,13 +292,14 @@ def ensure_current_thread(*, db_path: Path = APP_DB_PATH) -> str:
 
 
 def idle_active_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[str]:
-    """Active threads whose last message is older than `cutoff` and that actually have
+    """Active chats whose last message is older than `cutoff` and that actually have
     messages (a user message or a reply in the record) — the candidates the retirement
-    sweep claims."""
+    sweep claims. A job thread is never one."""
     with connect(db_path) as db:
         rows = db.execute(
             "SELECT c.thread_id FROM conversations c "
-            "WHERE c.status = 'active' AND c.last_message_at < ? "
+            "WHERE c.status = 'active' AND c.job_id IS NULL "
+            "AND c.last_message_at < ? "
             "AND EXISTS (SELECT 1 FROM thread_entries e "
             "            WHERE e.thread_id = c.thread_id "
             "            AND e.kind IN ('user', 'assistant')) "
@@ -326,11 +351,11 @@ def recover_compacting(*, db_path: Path = APP_DB_PATH) -> int:
 
 
 def harvestable_thread_ids(*, db_path: Path = APP_DB_PATH) -> list[str]:
-    """Retired, not-yet-harvested threads (oldest first)."""
+    """Retired, not-yet-harvested chats (oldest first). A job thread is never one."""
     with connect(db_path) as db:
         rows = db.execute(
             "SELECT thread_id FROM conversations "
-            "WHERE status = 'compacted' AND extracted_at IS NULL "
+            "WHERE status = 'compacted' AND extracted_at IS NULL AND job_id IS NULL "
             "ORDER BY compacted_at, thread_id"
         ).fetchall()
         return [r["thread_id"] for r in rows]
@@ -375,14 +400,15 @@ def recover_extracting(*, db_path: Path = APP_DB_PATH) -> int:
 
 
 def deletable_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[str]:
-    """Threads whose raw content may be dropped: already harvested (extracted_at set),
+    """Chats whose raw content may be dropped: already harvested (extracted_at set),
     idle past the long TTL, and not pinned. A thread is NEVER deletable before its
-    meaning is in memory — that is the D4 safety gate."""
+    meaning is in memory — that is the D4 safety gate. A job thread is never one (see
+    `expired_job_thread_ids`)."""
     with connect(db_path) as db:
         rows = db.execute(
             "SELECT thread_id FROM conversations "
             "WHERE extracted_at IS NOT NULL AND pinned = 0 AND status != 'deleted' "
-            "AND last_message_at < ?",
+            "AND job_id IS NULL AND last_message_at < ?",
             (cutoff,),
         ).fetchall()
         return [r["thread_id"] for r in rows]
@@ -410,10 +436,44 @@ def delete_thread_content(
             "UPDATE conversations SET status = 'deleted', resume_summary = NULL, "
             "compacted_at = COALESCE(compacted_at, ?) "
             "WHERE thread_id = ? AND extracted_at IS NOT NULL AND pinned = 0 "
-            "AND status != 'deleted' AND last_message_at < ?",
+            "AND status != 'deleted' AND job_id IS NULL AND last_message_at < ?",
             (stamp, thread_id, cutoff),
         )
         if gated.rowcount == 0:
             return False  # no longer eligible — content left intact
+        db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
+        return True
+
+
+# ---------- job threads: deleted outright once idle past their TTL ----------
+
+
+def expired_job_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[str]:
+    """Job threads whose last activity is older than `cutoff`, oldest first."""
+    with connect(db_path) as db:
+        rows = db.execute(
+            "SELECT thread_id FROM conversations "
+            "WHERE job_id IS NOT NULL AND last_message_at < ? "
+            "ORDER BY last_message_at",
+            (cutoff,),
+        ).fetchall()
+        return [r["thread_id"] for r in rows]
+
+
+def delete_job_thread(
+    thread_id: str, *, cutoff: str, db_path: Path = APP_DB_PATH
+) -> bool:
+    """Delete a job thread outright: its index row and every entry the record holds for
+    it, in one transaction. No tombstone: nothing cites a job thread. Re-checked inside
+    the transaction against `cutoff`, so a thread with new activity since the scan is
+    left as it is. Returns True when it was deleted."""
+    with connect(db_path) as db:
+        gone = db.execute(
+            "DELETE FROM conversations "
+            "WHERE thread_id = ? AND job_id IS NOT NULL AND last_message_at < ?",
+            (thread_id, cutoff),
+        )
+        if gone.rowcount == 0:
+            return False
         db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
         return True

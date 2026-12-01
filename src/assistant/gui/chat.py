@@ -168,8 +168,9 @@ def new_chat():
 
 
 def resume_chat(thread_id):
-    """Resume in the Chats tab: draw the thread from the record, make it current, and
-    have the model read its next request now, so the first message there starts fast."""
+    """Resume in the Chats tab, or Open in chat in the Inbox: draw the thread from the
+    record, make it current, and have the model read its next request now, so the first
+    message there starts fast."""
     frame = _cleared()
     if not _live(thread_id):
         return tuple(frame)
@@ -489,6 +490,7 @@ def wire(ui: Components) -> None:
     ui.chats_new.click(new_chat, None, reset_out).then(*reveal)
     ui.clear_btn.click(new_chat, None, reset_out).then(*reveal)
     ui.chats_resume.click(resume_chat, [ui.chats_select], reset_out).then(*reveal)
+    ui.inbox_open.click(resume_chat, [ui.inbox_select], reset_out).then(*reveal)
 
     chat_out = [
         ui.msg,

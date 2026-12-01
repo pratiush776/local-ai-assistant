@@ -32,11 +32,13 @@ Four kinds of entry, the same four things a chat model's own conversation format
     ``{"what", "data"}``. Something the system did. One shape for all of them: a name
     and an object. Known today: ``summary`` (``text``, ``through``), ``cleared``
     (``through``), ``approval_requested`` / ``approval_granted`` / ``approval_denied``
-    (``request_id``), and ``cancelled``. A name this module has never heard of is
-    stored as it is, so a new note needs no change here. Entries are checked when they
-    are added, never when they are read: a note written under a name or shape that is
-    no longer listed (``migrated``, in threads carried over from the old message
-    table) reads back as it was stored.
+    (``request_id``), ``cancelled``, ``scope`` (``tools``: the names the model may call
+    in its turn) and ``suggestion`` (``email_id``, ``evidence``: what a background job
+    proposed from, for the Inbox to show; never read by the model). A name this module
+    has never heard of is stored as it is, so a new note needs no change here. Entries
+    are checked when they are added, never when they are read: a note written under a
+    name or shape that is no longer listed (``migrated``, in threads carried over from
+    the old message table) reads back as it was stored.
 
 Three rules about order are checked when an entry is added, because the context builder's
 guarantees and the turn engine's approvals rest on them:
@@ -200,6 +202,8 @@ _NOTE_DATA: dict[str, dict[str, _Check]] = {
     "approval_granted": {"request_id": _NAME},
     "approval_denied": {"request_id": _NAME},
     "cancelled": {},
+    "scope": {"tools": _LIST},
+    "suggestion": {"email_id": _NAME, "evidence": _TEXT},
 }
 _APPROVAL_NOTES = ("approval_requested", "approval_granted", "approval_denied")
 

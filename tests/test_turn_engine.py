@@ -3123,3 +3123,340 @@ def test_e5_reading_ahead_for_no_thread_writes_no_summary(model_server, db, ran)
 
     assert [s.purpose for s in model_server.chats] == ["read_ahead"]
     assert summary_notes(db) == []
+
+
+# ---------- K3a: a turn's scope, its lane, a first step made by the caller ----------
+
+
+def scoped(names):
+    return [s for s in mcp_client.SCHEMAS if s["function"]["name"] in names]
+
+
+def scope_notes(db):
+    return [e for e in entries(db) if e.kind == "note" and e.payload["what"] == "scope"]
+
+
+def test_a_scoped_turn_sends_only_its_tools_and_records_the_scope(
+    model_server, db, ran
+):
+    model_server.script(
+        final(tool_calls=[tool_call("calculate", {"expression": "2+2"})]),
+        reply("Four."),
+    )
+
+    events = turn(db, "two plus two?", tools=("calculate", "list_events"))
+
+    assert done(events).text == "Four."
+    assert shape(db)[:2] == [("user", "two plus two?"), ("note", "scope")]
+    assert scope_notes(db)[0].payload["data"] == {"tools": ["calculate", "list_events"]}
+    for sent in model_server.chats:  # in menu order, nothing else
+        assert sent.json["tools"] == scoped({"calculate", "list_events"})
+    assert ran.calls == [("calculate", {"expression": "2+2"})]
+
+
+def test_a_tool_outside_the_scope_is_not_run(model_server, db, ran):
+    model_server.script(
+        final(tool_calls=[tool_call("list_reminders", {})]), reply("I can not.")
+    )
+
+    turn(db, "what are my reminders?", tools=("calculate",))
+
+    assert ran.calls == []
+    [result] = results(db)
+    assert result["result"] == engine.NOT_AVAILABLE.format(name="list_reminders")
+    assert result["is_error"] is True
+
+
+def test_an_empty_scope_sends_no_menu(model_server, db, ran):
+    model_server.script(reply("Hello."))
+    turn(db, "hi", tools=())
+    [sent] = model_server.chats
+    assert "tools" not in sent.json
+
+
+def test_a_turn_with_no_scope_note_reads_the_whole_menu(model_server, db, ran):
+    model_server.script(reply("Hello."))
+    turn(db, "hi")
+    assert scope_notes(db) == []
+    assert model_server.chats[0].json["tools"] == mcp_client.SCHEMAS
+
+
+def test_the_scope_holds_after_an_approval_given_with_default_settings(
+    model_server, db, ran
+):
+    write = {"text": "pay rent", "date": "2024-06-01"}
+    model_server.script(
+        final(tool_calls=[tool_call("add_reminder", write)]), reply("Set.")
+    )
+    paused = turn(db, "remind me to pay rent", tools=("add_reminder",))
+
+    resumed = approve(db, paused)  # Settings() here: no scope of its own
+
+    assert done(resumed).text == "Set."
+    assert [sent.json["tools"] for sent in model_server.chats] == [
+        scoped({"add_reminder"})
+    ] * 2
+
+
+def test_the_empty_scope_holds_after_an_approval_given_with_default_settings(
+    model_server, db, ran
+):
+    model_server.script(reply("It is set."))
+    paused = list(
+        engine.run_turn(
+            THREAD,
+            "set it",
+            surface="job:test",
+            settings=engine.Settings(tools=()),
+            requests=[
+                {
+                    "name": "add_reminder",
+                    "arguments": {"text": "a", "date": "2024-06-01"},
+                }
+            ],
+            db_path=db,
+        )
+    )
+
+    approve(db, paused)
+
+    [continuation] = model_server.chats
+    assert "tools" not in continuation.json
+
+
+def test_a_scope_naming_an_unknown_tool_raises_before_anything_is_recorded(db):
+    with pytest.raises(ValueError, match="not on the menu"):
+        engine.run_turn(
+            THREAD,
+            "hi",
+            surface="gui",
+            settings=engine.Settings(tools=("calculate", "teleport")),
+            db_path=db,
+        )
+    assert entries(db) == []
+
+
+def test_a_background_turn_makes_its_answering_calls_on_the_background_lane(
+    model_server, db, ran
+):
+    model_server.script(
+        final(tool_calls=[tool_call("list_reminders", {})]), reply("None due.")
+    )
+    turn(db, "reminders?", lane="background")
+    assert [(s.purpose, s.lane) for s in model_server.chats] == [
+        ("agent_step", "background")
+    ] * 2
+    with pytest.raises(ValueError, match="lane"):
+        engine.Settings(lane="sideways")
+
+
+def first_step(db, requests, text="brief me", **settings):
+    return list(
+        engine.run_turn(
+            THREAD,
+            text,
+            surface="job:test",
+            settings=engine.Settings(**settings),
+            requests=requests,
+            db_path=db,
+        )
+    )
+
+
+READS = [
+    {"name": "list_events", "arguments": {"date": "2024-05-15"}},
+    {"name": "list_reminders", "arguments": {}},
+]
+
+
+def test_the_callers_first_step_is_recorded_and_run_before_the_first_model_call(
+    model_server, db, ran
+):
+    ran.results["list_events"] = "09:00 standup"
+    ran.results["list_reminders"] = "No reminders."
+    model_server.script(reply("Standup at nine."))
+
+    events = first_step(db, READS, tools=())
+
+    assert shape(db) == [
+        ("user", "brief me"),
+        ("note", "scope"),
+        ("assistant", ["list_events", "list_reminders"]),
+        ("tool", "list_events"),
+        ("tool", "list_reminders"),
+        ("assistant", []),
+        ("note", "cleared"),
+    ]
+    step = entries(db)[2].payload
+    assert (step["text"], step["stop_reason"]) == ("", None)
+    assert (step["tokens_read"], step["tokens_written"]) == (None, None)
+    assert ran.calls == [(r["name"], r["arguments"]) for r in READS]
+    # the step's events come first, and no model call is reported for it
+    assert kinds(events) == [
+        "tool_call",
+        "tool_result",
+        "tool_call",
+        "tool_result",
+        "delta",
+        "model_call",
+        "done",
+    ]
+    assert done(events).data["steps"] == 2  # the step counts as one
+    # the one model call reads the calls and their results
+    [sent] = model_server.chats
+    assert messages(sent)[1:3] == [
+        {"role": "user", "content": "brief me"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"function": {"name": r["name"], "arguments": r["arguments"]}}
+                for r in READS
+            ],
+        },
+    ]
+    assert [m["content"] for m in tool_messages(sent)] == [
+        "09:00 standup",
+        "No reminders.",
+    ]
+
+
+def test_a_write_in_the_first_step_pauses_and_runs_once_when_approved(
+    model_server, db, ran
+):
+    write = {"name": "add_reminder", "arguments": {"text": "x", "date": "2024-06-01"}}
+    model_server.script(reply("Set."))
+
+    paused = first_step(db, [READS[1], write], tools=())
+
+    assert kinds(paused) == ["tool_call", "tool_result", "approval_request"]
+    assert model_server.chats == []
+    resumed = approve(db, paused)
+    assert done(resumed).text == "Set."
+    assert ran.calls == [("list_reminders", {}), ("add_reminder", write["arguments"])]
+    with pytest.raises(engine.ApprovalError):
+        engine.resolve_approval(THREAD, paused[-1].data["request_id"], True, db_path=db)
+    assert len(ran.calls) == 2
+
+
+def test_a_declined_write_in_the_first_step_records_the_decline(model_server, db, ran):
+    write = {"name": "add_reminder", "arguments": {"text": "x", "date": "2024-06-01"}}
+    model_server.script(reply("Not set."))
+
+    paused = first_step(db, [write], tools=())
+    approve(db, paused, approved=False)
+
+    assert ran.calls == []
+    [result] = results(db)
+    assert result["result"] == engine.DECLINED.format(name="add_reminder")
+
+
+@pytest.mark.parametrize(
+    "requests",
+    [
+        [{"name": "teleport", "arguments": {}}],
+        [{"name": "list_reminders", "arguments": "{}"}],
+        [
+            {"name": "add_reminder", "arguments": {"text": "x", "date": "2024-06-01"}},
+            {"name": "list_reminders", "arguments": {}},
+        ],
+        [
+            {"name": "add_reminder", "arguments": {"text": "x", "date": "2024-06-01"}},
+            {"name": "add_reminder", "arguments": {"text": "y", "date": "2024-06-02"}},
+        ],
+    ],
+    ids=["unknown name", "arguments not an object", "write not last", "two writes"],
+)
+def test_a_malformed_first_step_raises_before_anything_is_recorded(db, requests):
+    with pytest.raises(ValueError):
+        engine.run_turn(THREAD, "x", surface="job:test", requests=requests, db_path=db)
+    assert entries(db) == []
+
+
+def test_the_callers_step_is_not_limited_by_the_scope_but_the_model_is(
+    model_server, db, ran
+):
+    model_server.script(
+        final(tool_calls=[tool_call("calculate", {"expression": "1+1"})]),
+        reply("Done."),
+    )
+
+    first_step(db, [READS[1]], tools=())
+
+    assert ran.calls == [("list_reminders", {})]
+    caller, model = results(db)
+    assert caller["result"] == "list_reminders ok"
+    assert model["result"] == engine.NOT_AVAILABLE.format(name="calculate")
+
+
+def test_a_first_step_that_read_a_strangers_text_taints_the_turn(model_server, db, ran):
+    paused = first_step(
+        db,
+        [
+            {"name": "get_email", "arguments": {"email_id": "20"}},
+            {"name": "add_reminder", "arguments": {"text": "x", "date": "2024-06-01"}},
+        ],
+        tools=(),
+    )
+
+    assert paused[-1].data["tainted"] is True
+    assert engine.pending_approval(THREAD, db_path=db)["tainted"] is True
+
+
+def test_scope_and_suggestion_notes_change_nothing_the_model_reads(
+    model_server, db, ran
+):
+    model_server.script(reply("Hi."), reply("Hi."))
+    plain, noted = "plain-thread", "noted-thread"
+    list(engine.run_turn(plain, "hello", surface="gui", db_path=db))
+    record.append_note(
+        noted,
+        None,
+        "suggestion",
+        {"email_id": "20", "subject": "Hike", "evidence": "Saturday 18th"},
+        db_path=db,
+    )
+    list(
+        engine.run_turn(
+            noted,
+            "hello",
+            surface="gui",
+            settings=engine.Settings(tools=tuple(menu_names())),
+            db_path=db,
+        )
+    )
+
+    first, second = model_server.chats
+    assert messages(first) == messages(second)
+    assert first.json["tools"] == second.json["tools"] == mcp_client.SCHEMAS
+
+
+def test_an_approved_request_with_no_result_is_settled_as_uncertain(
+    model_server, db, ran
+):
+    write = {"text": "pay rent", "date": "2024-06-01"}
+    model_server.script(
+        final(tool_calls=[tool_call("add_reminder", write)]),
+        reply("Next."),
+        final(tool_calls=[tool_call("add_reminder", write)]),
+        reply("Next."),
+    )
+    # approved, then the process stopped before the result was recorded
+    paused = turn(db, "remind me")
+    record.append_note(
+        THREAD,
+        paused[-1].data["request_id"].split(":")[0],
+        "approval_granted",
+        {"request_id": paused[-1].data["request_id"]},
+        db_path=db,
+    )
+    turn(db, "something else")
+    # asked, never decided
+    turn(db, "remind me again")
+    turn(db, "and something else")
+
+    approved, undecided = (r for r in results(db) if r["tool_name"] == "add_reminder")
+    assert approved["result"] == engine.UNCERTAIN_AFTER_APPROVAL
+    assert approved["is_error"] is True
+    assert undecided["result"] == engine.NOT_RUN_MOVED_ON
+    assert ran.calls == []

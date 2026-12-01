@@ -303,3 +303,80 @@ def test_a_message_brings_a_deleted_thread_back_to_life(db):
     far = (NOW + timedelta(days=400)).isoformat()
     assert store.deletable_thread_ids(far, db_path=db) == []
     assert store.idle_active_thread_ids(far, db_path=db) == [tid]
+
+
+# ---------- job threads: listed apart, never in the chat lifecycle, expired whole ----------
+
+
+def _job_thread(db, *, last=OLD, reply=False) -> str:
+    """A thread a background job started, with its turn; with `reply`, the user has
+    answered in it afterwards."""
+    tid = store.create_thread(title="Morning brief", job_id="morning-brief", db_path=db)
+    _turn(db, tid, "write the brief", "Your day: nothing due.", now=last)
+    if reply:
+        _turn(db, tid, "thanks, and tomorrow?", "Nothing either.", now=last)
+    return tid
+
+
+def test_a_job_thread_is_listed_with_the_jobs_and_not_with_the_chats(db):
+    chat = store.create_thread(db_path=db)
+    _turn(db, chat, "hello", "hi")
+    job = _job_thread(db, last="2026-11-20T00:00:00+00:00")
+    newer = _job_thread(db, last="2026-11-21T00:00:00+00:00")
+
+    assert [t.thread_id for t in store.list_threads(db_path=db)] == [chat]
+    jobs = store.list_threads(jobs=True, db_path=db)
+    assert [t.thread_id for t in jobs] == [newer, job]  # newest first
+    assert {t.job_id for t in jobs} == {"morning-brief"}
+    assert store.get_thread(chat, db_path=db).job_id is None
+
+
+@pytest.mark.parametrize("reply", [False, True])
+def test_a_job_thread_is_never_retired_harvested_or_deleted_by_the_chat_rules(
+    db, reply
+):
+    tid = _job_thread(db, reply=reply)
+    late = "2027-06-01T00:00:00+00:00"
+
+    assert store.idle_active_thread_ids(late, db_path=db) == []
+    # even forced into the states the chat sweeps look for, it is not their candidate
+    store.store_resume_summary(tid, "recap", now=OLD, db_path=db)
+    assert store.harvestable_thread_ids(db_path=db) == []
+    store.mark_extracted(tid, now=OLD, db_path=db)
+    assert store.deletable_thread_ids(late, db_path=db) == []
+    assert store.delete_thread_content(tid, cutoff=late, db_path=db) is False
+    assert record.entries(tid, db_path=db)  # its text is untouched
+
+
+def test_a_job_thread_past_its_ttl_is_deleted_with_its_entries_and_its_row(db):
+    expired = _job_thread(db, last="2026-10-20T00:00:00+00:00", reply=True)
+    young = _job_thread(db, last="2026-11-20T00:00:00+00:00")
+    chat = store.create_thread(db_path=db)
+    _turn(db, chat, "an old chat", "ok", now=OLD)
+
+    assert harvest.expire_job_threads(NOW, db_path=db) == [expired]
+
+    assert store.get_thread(expired, db_path=db) is None
+    assert record.entries(expired, db_path=db) == []
+    assert store.get_thread(young, db_path=db) is not None
+    assert record.entries(young, db_path=db)
+    assert store.get_thread(chat, db_path=db).status == "active"  # chats untouched
+    assert harvest.JOB_THREAD_TTL == timedelta(days=30)
+
+
+def test_a_job_thread_with_activity_since_the_scan_is_left_alone(db):
+    """The delete checks the cutoff again inside its transaction: a thread that is no
+    longer older than it (the user replied after the sweep listed it) stays whole."""
+    tid = _job_thread(db, last="2026-11-20T00:00:00+00:00")
+
+    gone = store.delete_job_thread(tid, cutoff="2026-11-01T00:00:00+00:00", db_path=db)
+
+    assert gone is False
+    assert store.get_thread(tid, db_path=db) is not None
+    assert record.entries(tid, db_path=db)
+
+
+def test_the_scheduled_delete_also_expires_job_threads(db):
+    expired = _job_thread(db, last="2020-01-01T00:00:00+00:00")
+    assert harvest.run_delete(db_path=db) == [expired]
+    assert store.get_thread(expired, db_path=db) is None

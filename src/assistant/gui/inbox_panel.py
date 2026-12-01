@@ -1,155 +1,136 @@
-"""Inbox controls for the background-jobs queue (Lesson 9.1 glue).
+"""The Inbox tab: the threads background jobs started (`jobs.inbox`).
 
-A headless job's proposed write lands in `pending_actions` (see jobs/pending.py).
-This panel lists those items, shows WHAT each job wanted to do (its title, the task
-prompt, and the exact rendered action), and lets the human approve or deny. Approve
-runs the write for real via `resume_agent`; deny drops it. Either way the queue row
-is resolved so it leaves the list.
+One list, newest first, each with what it needs: a decision, or nothing (done, declined,
+stopped, approved with no result recorded). Selecting one shows what it was about (a
+suggestion's email subject and evidence phrase), the conversation as it was shown, and,
+when a write waits, its approval card with Approve and Deny (`inbox.decide`). Open in
+chat (wired by `chat.wire`) carries the thread on in the chat.
+
+Everything shown comes from the record; a job's text can hold a stranger's words, so
+all of it is escaped.
 """
 
 from html import escape
 
 import gradio as gr
 
-from ..agent import format_approval, resume_agent
-from ..agent import tools as agent_tools
-from ..events import Event
-from ..jobs import (
-    claim_pending,
-    get_pending,
-    list_deliveries,
-    list_pending,
-    queue_pending,
-    resolve_pending,
-)
-from ..mcp import client as mcp_client
-from ..trace.recorder import record_turn, write_trace
+from ..agent import engine
+from ..jobs import inbox
+from ..storage import APP_DB_PATH
+from .turn_view import approval_text
+
+# Where the conversations live. Read at each call, so a test can point the panel at a
+# scratch database.
+DB_PATH = APP_DB_PATH
+
+TAINTED = "⚠ this job read untrusted content before proposing this"
 
 
-def _choices() -> list[tuple[str, int]]:
-    """Radio options: a one-line label per pending item, carrying its row id."""
-    return [(f"{p.title} · {p.name}", p.id) for p in list_pending()]
-
-
-def _detail(pending_id: int | None) -> gr.update:
-    p = get_pending(pending_id) if pending_id else None
-    if p is None:
-        return gr.update(value="", visible=False)
-    warnings = (
-        ["⚠ this job read untrusted content before proposing this"]
-        if p.tainted
-        else None
-    )
-    action = format_approval(p.name, p.args, warnings=warnings)
-    html = (
-        f"<div class='inbox-detail'>"
-        f"<div class='inbox-task'>Task: {escape(p.prompt)}</div>"
-        f"<pre class='inbox-action'>{escape(action)}</pre>"
-        f"<div class='inbox-trace'>job <code>{escape(p.job_id)}</code> · "
-        f"trace <code>{escape(p.trace_id)}</code></div>"
-        f"</div>"
-    )
-    return gr.update(value=html, visible=True)
-
-
-def _status(message: str) -> gr.update:
-    return gr.update(
-        value=f"<p class='inbox-status'>{escape(message)}</p>", visible=bool(message)
-    )
-
-
-def load_inbox(selected_id: int | None = None, message: str = ""):
-    """Refresh the list. Keeps the current selection if it is still pending.
-    Returns updates for (radio, detail, actions group, status)."""
-    choices = _choices()
-    keep = selected_id if any(cid == selected_id for _, cid in choices) else None
-    return (
-        gr.update(choices=choices, value=keep),
-        _detail(keep),
-        gr.update(visible=keep is not None),
-        _status(message),
-    )
-
-
-def approve(selected_id: int | None):
-    p = get_pending(selected_id) if selected_id else None
-    if p is None:
-        return load_inbox(None, "Select a pending action first.")
-    # Claim the row BEFORE running the write (pending -> executing). Only a won
-    # claim runs the side effect, so a crash between the write and the final
-    # 'approved' leaves the row 'executing', never 'pending' — it won't be
-    # re-offered, and the un-undoable write is never silently run twice.
-    if not claim_pending(p.id):
-        return load_inbox(None, "That action was already taken.")
-    if not p.state:
-        # A suggestion (9.3): no paused agent behind it, so run the tool directly.
-        result = agent_tools.run_tool(p.name, p.args)
-        record = record_turn(
-            f"[approved suggestion] {p.title}",
-            [
-                Event(kind="tool_call", text=p.name, data={"args": p.args}),
-                Event(kind="tool_result", text=p.name, data={"result": result}),
-            ],
-        )
-        write_trace(record)
-        resolve_pending(p.id, True)
-        return load_inbox(None, f"Approved — ran {p.name}.")
-    # Run the approved write for real, then continue the job. The loop stops again
-    # at the NEXT write (if any), which we re-queue so nothing runs unapproved.
-    events, follow = [], None
-    for event in resume_agent(
-        p.state, p.name, p.args, True, mcp_client.SCHEMAS, tainted=p.tainted
+def _status_of(item: inbox.Item) -> str:
+    if item.waiting is not None:
+        return "needs your decision"
+    if any(d["approved"] and d["ok"] is None for d in item.decisions) or any(
+        d["result"] == engine.UNCERTAIN_AFTER_APPROVAL for d in item.decisions
     ):
-        events.append(event)
-        if event.kind == "approval_request":
-            follow = event
-            break
-    record = record_turn(f"[approved] {p.title}", events)
-    write_trace(record)
-    resolve_pending(p.id, True)
-    if follow is not None:
-        queue_pending(
-            p.job_id,
-            p.title,
-            p.prompt,
-            follow.text,
-            follow.data["args"],
-            follow.data["state"],
-            follow.data["tainted"],
-            record["turn_id"],
+        return "approved, result unknown"
+    if item.stopped:
+        return f"stopped: {item.stopped}"
+    if any(not d["approved"] for d in item.decisions):
+        return "declined"
+    return "done"
+
+
+def _label(item: inbox.Item) -> str:
+    when = item.last_at[5:16].replace("T", " ")
+    return f"{item.title} · {when} · {_status_of(item)}"
+
+
+def _card(waiting: dict) -> str:
+    warnings = list(waiting["warnings"])
+    if waiting["tainted"] and not warnings:
+        warnings.append(TAINTED)
+    return approval_text(
+        waiting["name"], waiting["args"], warnings=warnings, preview=waiting["preview"]
+    )
+
+
+def _detail(item: inbox.Item | None) -> str:
+    if item is None:
+        return ""
+    parts = ["<div class='inbox-detail'>"]
+    if item.about:
+        parts.append(
+            "<div class='inbox-about'>From the email "
+            f"<b>{escape(str(item.about.get('subject', '')))}</b>: "
+            f"“{escape(str(item.about.get('evidence', '')))}”</div>"
         )
-    return load_inbox(None, f"Approved — ran {p.name}.")
+    for message in engine.history(item.thread_id, db_path=DB_PATH):
+        text = escape(message["content"])
+        if message["role"] == "user":
+            parts.append(
+                f"<details class='inbox-msg'><summary>The job's message</summary>"
+                f"<pre>{text}</pre></details>"
+            )
+        else:
+            parts.append(f"<pre class='inbox-msg'>{text}</pre>")
+    if item.waiting is not None:
+        parts.append(f"<pre class='inbox-action'>{escape(_card(item.waiting))}</pre>")
+    parts.append("</div>")
+    return "".join(parts)
 
 
-def deny(selected_id: int | None):
-    p = get_pending(selected_id) if selected_id else None
-    if p is None:
-        return load_inbox(None, "Select a pending action first.")
-    resolve_pending(p.id, False)  # drop it; nothing runs
-    return load_inbox(None, f"Denied — {p.name} was not run.")
+def load_inbox(selected: str | None = None, message: str = ""):
+    """Refresh the list, keeping the selection while its thread is listed. Returns
+    updates for (list, detail, Approve/Deny row, Open in chat, status)."""
+    items = inbox.items(db_path=DB_PATH)
+    item = next((i for i in items if i.thread_id == selected), None)
+    return (
+        gr.update(
+            choices=[(_label(i), i.thread_id) for i in items],
+            value=selected if item else None,
+        ),
+        gr.update(value=_detail(item), visible=item is not None),
+        gr.update(visible=item is not None and item.waiting is not None),
+        gr.update(visible=item is not None),
+        gr.update(
+            value=f"<p class='inbox-status'>{escape(message)}</p>",
+            visible=bool(message),
+        ),
+    )
 
 
-def load_briefs(selected_id: int | None = None):
-    """Refresh the briefs/notifications list. Returns updates for (radio, body)."""
-    items = list_deliveries()
-    choices = [
-        (f"{d.title} · {d.created_at[5:16].replace('T', ' ')}", d.id) for d in items
-    ]
-    keep = selected_id if any(cid == selected_id for _, cid in choices) else None
-    if keep is None and items:  # default to the most recent
-        keep = items[0].id
-    body = next((d.body for d in items if d.id == keep), "")
-    if not items:
-        body = "*No briefs yet. Run the morning brief to see one here.*"
-    return gr.update(choices=choices, value=keep), gr.update(value=body)
+def _decide(selected: str | None, approved: bool):
+    waiting = engine.pending_approval(selected, db_path=DB_PATH) if selected else None
+    if waiting is None:
+        return load_inbox(selected, "Nothing is waiting for a decision there.")
+    try:
+        outcome = inbox.decide(
+            selected, waiting["request_id"], approved, db_path=DB_PATH
+        )
+    except engine.ApprovalError:
+        return load_inbox(selected, "That was already decided.")
+    if outcome.get("busy"):
+        return load_inbox(selected, "That thread is busy. Nothing was decided.")
+    name = outcome["name"]
+    if not approved:
+        return load_inbox(selected, f"Declined: {name} was not run.")
+    ran = "ran" if outcome["ok"] else "failed"
+    return load_inbox(selected, f"Approved: {name} {ran}. {outcome['result']}")
+
+
+def approve(selected: str | None):
+    return _decide(selected, True)
+
+
+def deny(selected: str | None):
+    return _decide(selected, False)
 
 
 CSS = """
-#inbox-list .wrap, #briefs-list .wrap { display: grid; gap: 8px; max-height: 200px; overflow-y: auto; }
+#inbox-list .wrap { display: grid; gap: 8px; max-height: 200px; overflow-y: auto; }
 .inbox-detail { font-size: 13px; }
-.inbox-task { color: #60584c; margin-bottom: 6px; }
-.inbox-action { background: #fffdf9; border: 1px solid #e2dbcf; border-radius: 8px;
-    padding: 8px; white-space: pre-wrap; font-size: 12px; }
-.inbox-trace { color: #60584c; font-size: 11px; margin-top: 6px; }
+.inbox-about { color: #60584c; margin-bottom: 6px; }
+.inbox-msg, .inbox-action { background: #fffdf9; border: 1px solid #e2dbcf;
+    border-radius: 8px; padding: 8px; white-space: pre-wrap; font-size: 12px; }
 .inbox-status { color: #60584c; font-size: 12px; }
 """

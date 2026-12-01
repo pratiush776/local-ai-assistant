@@ -30,11 +30,11 @@ log = logging.getLogger(__name__)
 # The turn loop's thinking setting for this process: "off", "low" or "high". Settings
 # in the window changes it; it takes effect on the next message.
 #
-# Off at start, by the owner's rule that thinking is on by default only if the first
-# response still comes within the target (0.7 s typical, 1.5 s slow end). Measured on
-# this loop: off 0.9 s / 1.9 s; low 3.5 s typical, and a plain writing request thought
-# for 44 s before its first word. Low gets more look-ups right (25 of 27 against 42 of
-# 54 on the look-up-heavy conversations): it is one click away, and the owner's call.
+# Off at start: the owner's decision, by the rule that thinking is on by default only if
+# the first response still comes within the target (0.7 s typical, 1.5 s slow end).
+# Measured on this loop over the full suite, two repetitions each: off 0.8 s / 1.9 s;
+# low 3.2 s / 11.6 s, and the first word of a plain reply goes from 0.7 s to 5.9 s. Low
+# gets a few more look-ups right (102 of 110 against 96 of 110): it is one click away.
 thinking = "off"
 
 # What the paid-model command adds when its answer could not be kept in the record.
