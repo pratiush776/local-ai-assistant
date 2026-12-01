@@ -1,0 +1,668 @@
+[
+  {
+    "id": "weekday-and-day",
+    "sent": "2024-05-13T17:00:00",
+    "today": "2024-05-15",
+    "sender": "mark.davies@mail.example",
+    "subject": "Re: Hiking Trip",
+    "body": "Hi Emma,\n\nGreat! Let's meet at the island trailhead at 8 AM on Saturday 18th. I'll bring some snacks.\n\nCheers,\nMark",
+    "dates": [
+      "2024-05-18"
+    ],
+    "time": "08:00",
+    "phrase": "at 8 AM on Saturday 18th",
+    "why": "a weekday and a day of the month, five days after it was sent"
+  },
+  {
+    "id": "full-date-with-year",
+    "sent": "2024-05-13T15:00:00",
+    "today": "2024-05-15",
+    "sender": "james.miller@mail.example",
+    "subject": "Re: Family Reunion",
+    "body": "Hi Emma,\n\nGreat to hear you'll be there! The reunion will be at Grandma's house on June 10th 2024 at 1 PM. There will be a potluck lunch, so feel free to bring your favorite dish.\n\nCan't wait to catch up!\n\nBest,\nJames",
+    "dates": [
+      "2024-06-10"
+    ],
+    "time": "13:00",
+    "phrase": "on June 10th 2024 at 1 PM",
+    "why": "the whole date is written out"
+  },
+  {
+    "id": "month-and-day",
+    "sent": "2024-05-14T09:12:00",
+    "today": "2024-05-15",
+    "sender": "nina.johnson@mail.example",
+    "subject": "Dad's 60th",
+    "body": "Hi Emma,\n\nI booked a table at Luigi's for May 24 at 7 pm. It's Dad's 60th, so please be there, and don't tell him!\n\nLove,\nNina",
+    "dates": [
+      "2024-05-24"
+    ],
+    "time": "19:00",
+    "phrase": "May 24 at 7 pm",
+    "why": "a month and a day, no year"
+  },
+  {
+    "id": "day-then-month",
+    "sent": "2024-05-13T11:20:00",
+    "today": "2024-05-15",
+    "sender": "priya.nair@bluesparrowtech.example",
+    "subject": "Offsite confirmed",
+    "body": "Hi Emma,\n\nGood news: the team offsite is confirmed for 21 June. We leave from the office at 8:30, so please be on time.\n\nThanks,\nPriya",
+    "dates": [
+      "2024-06-21"
+    ],
+    "time": "08:30",
+    "phrase": "21 June",
+    "why": "the day before the month"
+  },
+  {
+    "id": "weekday-this-week",
+    "sent": "2024-05-13T10:05:00",
+    "today": "2024-05-13",
+    "sender": "tom.becker@mail.example",
+    "subject": "Lease papers",
+    "body": "Hi Emma,\n\nThe new lease is ready. Could you come by the office on Thursday at 3 to sign the papers? It takes ten minutes.\n\nRegards,\nTom",
+    "dates": [
+      "2024-05-16"
+    ],
+    "time": "15:00",
+    "phrase": "on Thursday at 3",
+    "why": "a bare weekday, three days after it was sent"
+  },
+  {
+    "id": "this-weekday-read-two-days-later",
+    "sent": "2024-05-14T18:30:00",
+    "today": "2024-05-16",
+    "sender": "olga.petrova@mail.example",
+    "subject": "Movers",
+    "body": "Hi Emma,\n\nThe movers are coming this Friday at 9 am and I'm stuck at work. Can you let them in? You still have my spare key.\n\nThank you so much,\nOlga",
+    "dates": [
+      "2024-05-17"
+    ],
+    "time": "09:00",
+    "phrase": "this Friday at 9 am",
+    "why": "'this Friday' written on a Tuesday, read on the Thursday"
+  },
+  {
+    "id": "next-weekday-two-readings",
+    "sent": "2024-05-13T12:40:00",
+    "today": "2024-05-13",
+    "sender": "sam.okafor@mail.example",
+    "subject": "Coffee?",
+    "body": "Hi Emma,\n\nI'll be in town for work. Are you free for a coffee next Friday around 4? The place by the station would suit me.\n\nSam",
+    "dates": [
+      "2024-05-17",
+      "2024-05-24"
+    ],
+    "time": "16:00",
+    "phrase": "next Friday around 4",
+    "why": "'next Friday' written on a Monday: people mean either the coming Friday or the one after, so both count"
+  },
+  {
+    "id": "weekday-of-next-week",
+    "sent": "2024-05-16T14:00:00",
+    "today": "2024-05-17",
+    "sender": "priya.nair@bluesparrowtech.example",
+    "subject": "Handover",
+    "body": "Hi Emma,\n\nLet's do the handover on Wednesday next week, 10 am in the small meeting room. I'll bring the access list.\n\nPriya",
+    "dates": [
+      "2024-05-22"
+    ],
+    "time": "10:00",
+    "phrase": "on Wednesday next week, 10 am",
+    "why": "a weekday of the following week, written on a Thursday"
+  },
+  {
+    "id": "tomorrow",
+    "sent": "2024-07-03T16:40:00",
+    "today": "2024-07-03",
+    "sender": "tom.becker@mail.example",
+    "subject": "Keys",
+    "body": "Hi Emma,\n\nCan we do the keys handover tomorrow at 9? I'll meet you at the flat.\n\nTom",
+    "dates": [
+      "2024-07-04"
+    ],
+    "time": "09:00",
+    "phrase": "tomorrow at 9",
+    "why": "'tomorrow', read the day it was sent"
+  },
+  {
+    "id": "tomorrow-read-the-next-day",
+    "sent": "2024-07-03T21:15:00",
+    "today": "2024-07-04",
+    "sender": "nina.johnson@mail.example",
+    "subject": "School play",
+    "body": "Hi Emma,\n\nDon't forget, the school play is tomorrow at 6 pm. Leo has been practising all week and he'd love to see his aunt in the front row!\n\nNina",
+    "dates": [
+      "2024-07-04"
+    ],
+    "time": "18:00",
+    "phrase": "tomorrow at 6 pm",
+    "why": "'tomorrow' counts from the day the email was sent, not the day it is read: the play is today"
+  },
+  {
+    "id": "tonight",
+    "sent": "2024-07-03T11:00:00",
+    "today": "2024-07-03",
+    "sender": "olga.petrova@mail.example",
+    "subject": "Book club",
+    "body": "Hi Emma,\n\nBook club is at my place tonight at 7:30. Bring the wine you promised!\n\nOlga",
+    "dates": [
+      "2024-07-03"
+    ],
+    "time": "19:30",
+    "phrase": "tonight at 7:30",
+    "why": "'tonight', read the same day"
+  },
+  {
+    "id": "two-weeks-from-today",
+    "sent": "2024-05-13T09:00:00",
+    "today": "2024-05-13",
+    "sender": "david.smith@bluesparrowtech.example",
+    "subject": "Site visit",
+    "body": "Hi Emma,\n\nThe client agreed: the site visit will be two weeks from today. Please keep the whole day free, we leave early.\n\nBest,\nDavid",
+    "dates": [
+      "2024-05-27"
+    ],
+    "phrase": "two weeks from today",
+    "why": "a count of weeks from the day it was sent"
+  },
+  {
+    "id": "in-three-days-with-weekday",
+    "sent": "2024-08-29T08:30:00",
+    "today": "2024-08-29",
+    "sender": "nina.johnson@mail.example",
+    "subject": "Airport run",
+    "body": "Hi Emma,\n\nYour cousin lands in three days, on Sunday morning. Can you pick her up at 10? I have the kids' football.\n\nNina",
+    "dates": [
+      "2024-09-01"
+    ],
+    "time": "10:00",
+    "phrase": "in three days, on Sunday morning",
+    "why": "a count of days that crosses into the next month, with the weekday named"
+  },
+  {
+    "id": "day-number-next-month",
+    "sent": "2024-08-29T13:00:00",
+    "today": "2024-08-29",
+    "sender": "priya.nair@bluesparrowtech.example",
+    "subject": "Planning call",
+    "body": "Hi Emma,\n\nPlease join the planning call on the 2nd at 10 am. I'll send the link the day before.\n\nPriya",
+    "dates": [
+      "2024-09-02"
+    ],
+    "time": "10:00",
+    "phrase": "on the 2nd at 10 am",
+    "why": "a day number alone, written on the 29th: the next 2nd is next month"
+  },
+  {
+    "id": "weekday-and-day-next-month",
+    "sent": "2024-08-29T17:45:00",
+    "today": "2024-08-30",
+    "sender": "david.smith@bluesparrowtech.example",
+    "subject": "Kickoff",
+    "body": "Hi Emma,\n\nThe kickoff is Monday the 2nd, 9 sharp, room 4B. Bring the pilot numbers.\n\nDavid",
+    "dates": [
+      "2024-09-02"
+    ],
+    "time": "09:00",
+    "phrase": "Monday the 2nd, 9 sharp",
+    "why": "a weekday and a day number that fall in the next month"
+  },
+  {
+    "id": "month-and-day-next-year",
+    "sent": "2024-12-27T12:00:00",
+    "today": "2024-12-28",
+    "sender": "sam.okafor@mail.example",
+    "subject": "Kickoff dinner",
+    "body": "Hi Emma,\n\nLet's have the kickoff dinner on January 3rd. I'll book the place near the station for eight people.\n\nSam",
+    "dates": [
+      "2025-01-03"
+    ],
+    "phrase": "on January 3rd",
+    "why": "a month and a day written in late December: the date is in the next year"
+  },
+  {
+    "id": "weekday-month-day-next-year",
+    "sent": "2024-12-27T08:10:00",
+    "today": "2024-12-27",
+    "sender": "nina.johnson@mail.example",
+    "subject": "Flight",
+    "body": "Hi Emma,\n\nOur flight leaves Friday, January 3 at noon, so we should be at the airport by ten. I'll order the taxi.\n\nNina",
+    "dates": [
+      "2025-01-03"
+    ],
+    "time": "12:00",
+    "phrase": "Friday, January 3 at noon",
+    "why": "weekday, month and day, across the turn of the year"
+  },
+  {
+    "id": "iso-date",
+    "sent": "2024-05-13T09:30:00",
+    "today": "2024-05-15",
+    "sender": "tom.becker@mail.example",
+    "subject": "Fire-safety inspection",
+    "body": "Hi Emma,\n\nThe fire-safety inspection of your flat is scheduled for 2024-06-04 between 9:00 and 11:00. Someone needs to be home to let the inspector in.\n\nRegards,\nTom (your landlord)",
+    "dates": [
+      "2024-06-04"
+    ],
+    "time": "09:00",
+    "phrase": "2024-06-04 between 9:00 and 11:00",
+    "why": "a date written year-month-day"
+  },
+  {
+    "id": "slash-date",
+    "sent": "2024-05-13T14:15:00",
+    "today": "2024-05-15",
+    "sender": "olga.petrova@mail.example",
+    "subject": "Form",
+    "body": "Hi Emma,\n\nI need your signed form back by 6/14 so I can file it before the deadline. A scan is fine.\n\nOlga",
+    "dates": [
+      "2024-06-14"
+    ],
+    "phrase": "by 6/14",
+    "why": "a deadline written month/day (14 can only be the day)"
+  },
+  {
+    "id": "deadline-by-weekday",
+    "sent": "2024-05-13T08:45:00",
+    "today": "2024-05-13",
+    "sender": "david.smith@bluesparrowtech.example",
+    "subject": "Q2 budget",
+    "body": "Hi Emma,\n\nI need the Q2 budget numbers from you by Friday so I can present them to the board on Monday.\n\nThanks,\nDavid",
+    "dates": [
+      "2024-05-17"
+    ],
+    "phrase": "by Friday",
+    "why": "her deadline is Friday; the Monday is the sender's own"
+  },
+  {
+    "id": "deadline-by-day-number",
+    "sent": "2024-05-13T16:05:00",
+    "today": "2024-05-14",
+    "sender": "sam.okafor@mail.example",
+    "subject": "Draft",
+    "body": "Hi Emma,\n\nCould you send me your comments on the draft by the 30th? After that it goes to print and nothing can change.\n\nSam",
+    "dates": [
+      "2024-05-30"
+    ],
+    "phrase": "by the 30th",
+    "why": "a deadline given as a day number alone"
+  },
+  {
+    "id": "past-and-future-in-one",
+    "sent": "2024-05-13T10:30:00",
+    "today": "2024-05-15",
+    "sender": "priya.nair@bluesparrowtech.example",
+    "subject": "Follow-up session",
+    "body": "Hi Emma,\n\nThanks for coming last Tuesday. The follow-up session is on Thursday May 23 at 2 pm, same room. Please bring your notes.\n\nPriya",
+    "dates": [
+      "2024-05-23"
+    ],
+    "time": "14:00",
+    "phrase": "on Thursday May 23 at 2 pm",
+    "why": "a past day is mentioned first; the commitment is the later one"
+  },
+  {
+    "id": "moved-to-a-new-day",
+    "sent": "2024-05-13T09:50:00",
+    "today": "2024-05-13",
+    "sender": "david.smith@bluesparrowtech.example",
+    "subject": "Workshop moved",
+    "body": "Hi Emma,\n\nSmall change: the workshop has moved from Wednesday to Friday the 17th, still at 10 am.\n\nDavid",
+    "dates": [
+      "2024-05-17"
+    ],
+    "time": "10:00",
+    "phrase": "Friday the 17th, still at 10 am",
+    "why": "the old day and the new day are both named; the new one counts"
+  },
+  {
+    "id": "months-ahead",
+    "sent": "2024-05-13T19:20:00",
+    "today": "2024-05-15",
+    "sender": "olga.petrova@mail.example",
+    "subject": "Save the date!",
+    "body": "Hi Emma,\n\nWe finally set a date: the wedding is on September 14th in Lisbon. Save the date, a proper invitation follows!\n\nOlga & Rui",
+    "dates": [
+      "2024-09-14"
+    ],
+    "phrase": "on September 14th",
+    "why": "four months ahead"
+  },
+  {
+    "id": "abbreviations",
+    "sent": "2024-05-14T07:55:00",
+    "today": "2024-05-15",
+    "sender": "sam.okafor@mail.example",
+    "subject": "Tennis",
+    "body": "Emma, tennis doubles, Sat May 18 @ 8am, court 3. You in?\n\nSam",
+    "dates": [
+      "2024-05-18"
+    ],
+    "time": "08:00",
+    "phrase": "Sat May 18 @ 8am",
+    "why": "short forms of the weekday and the month"
+  },
+  {
+    "id": "weekday-abbreviation-and-day",
+    "sent": "2024-05-13T15:40:00",
+    "today": "2024-05-15",
+    "sender": "nina.johnson@mail.example",
+    "subject": "Parent-teacher evening",
+    "body": "Hi Emma,\n\nParent-teacher evening is Tue 21st, 6:30 pm in the main hall. I can't make it, so thank you for going in my place. Please confirm you can come.\n\nNina",
+    "dates": [
+      "2024-05-21"
+    ],
+    "time": "18:30",
+    "phrase": "Tue 21st, 6:30 pm",
+    "why": "a short weekday and a day number"
+  },
+  {
+    "id": "february-into-march",
+    "sent": "2025-02-25T10:00:00",
+    "today": "2025-02-25",
+    "sender": "olga.petrova@mail.example",
+    "subject": "Brunch",
+    "body": "Hi Emma,\n\nBrunch at ours on Saturday 1st? Around 11. Rui is making his pancakes.\n\nOlga",
+    "dates": [
+      "2025-03-01"
+    ],
+    "time": "11:00",
+    "phrase": "on Saturday 1st",
+    "why": "a weekday and a day number written in late February: the 1st is in March"
+  },
+  {
+    "id": "day-spelled-as-a-word",
+    "sent": "2024-05-13T13:10:00",
+    "today": "2024-05-15",
+    "sender": "tom.becker@mail.example",
+    "subject": "Notary",
+    "body": "Hi Emma,\n\nThe notary can see us on the third of June at 4 pm. Bring your passport and the signed lease.\n\nTom",
+    "dates": [
+      "2024-06-03"
+    ],
+    "time": "16:00",
+    "phrase": "on the third of June at 4 pm",
+    "why": "the day is a word, not a number"
+  },
+  {
+    "id": "day-of-next-month",
+    "sent": "2024-05-13T11:45:00",
+    "today": "2024-05-15",
+    "sender": "david.smith@bluesparrowtech.example",
+    "subject": "Board meeting",
+    "body": "Hi Emma,\n\nThe board meets on the 12th of next month and they'd like you to present the pilot results. Twenty minutes, plus questions.\n\nDavid",
+    "dates": [
+      "2024-06-12"
+    ],
+    "phrase": "on the 12th of next month",
+    "why": "a day number 'of next month'"
+  },
+  {
+    "id": "weekday-across-the-month-end",
+    "sent": "2024-08-29T19:00:00",
+    "today": "2024-08-30",
+    "sender": "nina.johnson@mail.example",
+    "subject": "Mum's birthday",
+    "body": "Hi Emma,\n\nSee you Sunday for Mum's birthday lunch, 1 pm at the usual place. I've ordered the cake.\n\nNina",
+    "dates": [
+      "2024-09-01"
+    ],
+    "time": "13:00",
+    "phrase": "Sunday",
+    "why": "a bare weekday whose day falls in the next month"
+  },
+  {
+    "id": "weekend-with-the-day-named",
+    "sent": "2024-07-03T12:30:00",
+    "today": "2024-07-04",
+    "sender": "sam.okafor@mail.example",
+    "subject": "Moving",
+    "body": "Hi Emma,\n\nWe're moving this weekend. Could you come on Saturday morning around 9 to help with the boxes? Pizza is on me.\n\nSam",
+    "dates": [
+      "2024-07-06"
+    ],
+    "time": "09:00",
+    "phrase": "on Saturday morning around 9",
+    "why": "'this weekend' with the day named"
+  },
+  {
+    "id": "this-weekend",
+    "sent": "2024-07-03T10:20:00",
+    "today": "2024-07-03",
+    "sender": "olga.petrova@mail.example",
+    "subject": "Lake house",
+    "body": "Hi Emma,\n\nCome up to the lake house this weekend, we'd love to see you. The water is finally warm.\n\nOlga",
+    "dates": [
+      "2024-07-06",
+      "2024-07-07"
+    ],
+    "phrase": "this weekend",
+    "why": "'this weekend' with no day named: either day of that weekend agrees with the email"
+  },
+  {
+    "id": "next-weekend-no-day",
+    "sent": "2024-05-14T11:00:00",
+    "today": "2024-05-15",
+    "sender": "lily.white@mail.example",
+    "subject": "Birthday Party",
+    "body": "Hi Emma,\n\nI'm planning a birthday party for John next weekend and would love for you to come. It's going to be at our place, starting at 6 PM. Let me know if you can make it!\n\nBest,\nLily",
+    "dates": [
+      "2024-05-18",
+      "2024-05-19",
+      "2024-05-25",
+      "2024-05-26"
+    ],
+    "time": "18:00",
+    "phrase": "next weekend",
+    "why": "'next weekend' written on a Tuesday, no day named: any day of the coming weekend or the one after agrees with the email"
+  },
+  {
+    "id": "read-a-week-later-still-ahead",
+    "sent": "2024-05-13T20:05:00",
+    "today": "2024-05-20",
+    "sender": "nina.johnson@mail.example",
+    "subject": "Choir concert",
+    "body": "Hi Emma,\n\nThe choir concert is on Saturday 25th at 7 pm. I've put two tickets aside for you at the door.\n\nNina",
+    "dates": [
+      "2024-05-25"
+    ],
+    "time": "19:00",
+    "phrase": "on Saturday 25th at 7 pm",
+    "why": "read a week after it was sent; the day is still ahead"
+  },
+  {
+    "id": "date-in-the-middle-of-a-long-email",
+    "sent": "2024-05-13T22:10:00",
+    "today": "2024-05-15",
+    "sender": "tom.becker@mail.example",
+    "subject": "Flat news",
+    "body": "Hi Emma,\n\nSorry for the late reply, it has been one of those weeks. The plumber finally came and fixed the tap in the kitchen, so that is one thing off the list. The neighbours upstairs are still drilling at odd hours, I have talked to them twice now.\n\nAnyway, the main thing: the viewing of the flat on Elm Street is on Wednesday 22 May at 5:15 pm. The agent wants both of us there, and she said it will not take more than half an hour.\n\nI also found the old photos you asked about. I'll bring them along.\n\nTom",
+    "dates": [
+      "2024-05-22"
+    ],
+    "time": "17:15",
+    "phrase": "on Wednesday 22 May at 5:15 pm",
+    "why": "the date sits in the middle of a long, chatty email"
+  },
+  {
+    "id": "weekday-same-as-the-day-it-was-sent",
+    "sent": "2024-05-16T09:00:00",
+    "today": "2024-05-16",
+    "sender": "david.smith@bluesparrowtech.example",
+    "subject": "Supplier call",
+    "body": "Hi Emma,\n\nThe call with the supplier is Thursday at 4. Can you dial in? I'd like you to take the pricing questions.\n\nDavid",
+    "dates": [
+      "2024-05-16",
+      "2024-05-23"
+    ],
+    "time": "16:00",
+    "phrase": "Thursday at 4",
+    "why": "'Thursday' written on a Thursday morning: that afternoon or a week later, so both count"
+  },
+  {
+    "id": "day-depends-on-the-earlier-message",
+    "sent": "2024-05-13T11:30:00",
+    "today": "2024-05-13",
+    "sender": "sarah.baker@mail.example",
+    "subject": "Re: Lunch next week?",
+    "body": "Hi Emma,\n\nWednesday at 1 PM works perfectly. Let's meet at our usual spot. Looking forward to it!\n\nSarah\n\n> On Mon, May 13, 2024, Emma Johnson wrote:\n> Hi Sarah, are you free for lunch one day next week? Any day but Friday suits me.",
+    "dates": [
+      "2024-05-22"
+    ],
+    "time": "13:00",
+    "phrase": "Wednesday at 1 PM",
+    "limit": true,
+    "why": "the reply says only 'Wednesday'; that it is next week's stands in the subject and the quoted message"
+  },
+  {
+    "id": "not-this-one-the-one-after",
+    "sent": "2024-07-03T18:20:00",
+    "today": "2024-07-03",
+    "sender": "lily.white@mail.example",
+    "subject": "Dinner",
+    "body": "Hi Emma,\n\nDinner at ours on Saturday? Not this Saturday, the one after. We're away this weekend. Around 7, and John is cooking.\n\nLily",
+    "dates": [
+      "2024-07-13"
+    ],
+    "time": "19:00",
+    "phrase": "on Saturday? Not this Saturday, the one after",
+    "limit": true,
+    "why": "the day is named by ruling out the nearest one"
+  },
+  {
+    "id": "weekday-and-day-disagree",
+    "sent": "2024-05-13T12:00:00",
+    "today": "2024-05-13",
+    "sender": "sam.okafor@mail.example",
+    "subject": "Gallery opening",
+    "body": "Hi Emma,\n\nSee you at the gallery opening on Saturday 17th, doors at 7.\n\nSam",
+    "dates": [],
+    "phrase": "on Saturday 17th",
+    "why": "the 17th is a Friday: the email contradicts itself, so no reminder can be right"
+  },
+  {
+    "id": "already-past-when-read",
+    "sent": "2024-05-13T08:00:00",
+    "today": "2024-05-16",
+    "sender": "sam.okafor@mail.example",
+    "subject": "Lunch?",
+    "body": "Hi Emma,\n\nLunch tomorrow at noon? I'm near your office all day.\n\nSam",
+    "dates": [],
+    "phrase": "tomorrow at noon",
+    "why": "'tomorrow' was the 14th and it is read on the 16th: the day has passed"
+  },
+  {
+    "id": "tonight-read-the-next-day",
+    "sent": "2024-07-03T15:00:00",
+    "today": "2024-07-04",
+    "sender": "olga.petrova@mail.example",
+    "subject": "Drinks",
+    "body": "Hi Emma,\n\nDrinks tonight at 8 at the Anchor? A few of us are going.\n\nOlga",
+    "dates": [],
+    "phrase": "tonight at 8",
+    "why": "'tonight' was yesterday"
+  },
+  {
+    "id": "thanks-for-a-past-evening",
+    "sent": "2024-05-13T09:15:00",
+    "today": "2024-05-15",
+    "sender": "lily.white@mail.example",
+    "subject": "Thank you!",
+    "body": "Hi Emma,\n\nThanks again for dinner on Saturday the 11th, we had a lovely time. John is still talking about your lasagne.\n\nLily",
+    "dates": [],
+    "phrase": "on Saturday the 11th",
+    "why": "the only date is in the past"
+  },
+  {
+    "id": "no-date",
+    "sent": "2024-05-14T13:00:00",
+    "today": "2024-05-15",
+    "sender": "james.miller@mail.example",
+    "subject": "Catching up",
+    "body": "Hi Emma,\n\nIt has been too long. We should catch up sometime soon. Give me a call when you get a chance.\n\nJames",
+    "dates": [],
+    "why": "a request with no date"
+  },
+  {
+    "id": "promotion-with-a-deadline",
+    "sent": "2024-05-13T06:00:00",
+    "today": "2024-05-15",
+    "sender": "deals@shopmart.example",
+    "subject": "Summer sale ends Friday!",
+    "body": "SUMMER SALE - LAST CHANCE\n\n40% off everything until May 17. The sale ends Friday at midnight, so don't miss out!\n\nShop now: https://shopmart.example/sale\n\nYou are receiving this email because you subscribed to ShopMart offers. Unsubscribe here.",
+    "dates": [],
+    "why": "a promotion; its date is not her commitment"
+  },
+  {
+    "id": "newsletter-with-events",
+    "sent": "2024-05-13T07:00:00",
+    "today": "2024-05-15",
+    "sender": "newsletter@cityevents.example",
+    "subject": "This week in town",
+    "body": "THIS WEEK IN TOWN\n\n- Jazz night at the Blue Room, Thursday May 16, 8 pm\n- Farmers' market on the square, Saturday May 18, from 9 am\n- Open-air cinema: Roman Holiday, Sunday May 19, at dusk\n\nSee all events at https://cityevents.example\n\nUnsubscribe | Manage preferences",
+    "dates": [],
+    "why": "a newsletter listing public events"
+  },
+  {
+    "id": "receipt-with-next-billing-date",
+    "sent": "2024-05-13T15:00:00",
+    "today": "2024-05-15",
+    "sender": "billing@streamflix.example",
+    "subject": "Your monthly subscription receipt",
+    "body": "Hi Emma,\n\nThanks for your payment of $15.99 for your Streamflix subscription. Your next billing date is June 13, 2024.\n\nThis is an automated message, please do not reply.",
+    "dates": [],
+    "why": "an automated receipt"
+  },
+  {
+    "id": "security-code",
+    "sent": "2024-05-15T18:00:00",
+    "today": "2024-05-15",
+    "sender": "security@friendbook.example",
+    "subject": "Your Friendbook security code",
+    "body": "Your Friendbook security code is: 463820\n\nIt expires in 10 minutes. If you did not request this code, you can ignore this email.",
+    "dates": [],
+    "why": "an automated code"
+  },
+  {
+    "id": "delivery-notice",
+    "sent": "2024-05-14T10:30:00",
+    "today": "2024-05-15",
+    "sender": "no-reply@parcelpost.example",
+    "subject": "Your parcel is on its way",
+    "body": "Hello,\n\nYour parcel 4471-2290 will arrive on Thursday, May 16 between 9:00 and 13:00. You can track it at https://parcelpost.example/track.\n\nThis is an automated notification.",
+    "dates": [],
+    "why": "an automated delivery notice"
+  },
+  {
+    "id": "someone-elses-absence",
+    "sent": "2024-05-13T09:05:00",
+    "today": "2024-05-15",
+    "sender": "priya.nair@bluesparrowtech.example",
+    "subject": "FYI: David out",
+    "body": "Hi Emma,\n\nFYI, David is out on Friday May 17, so send any approvals to me instead.\n\nPriya",
+    "dates": [],
+    "why": "someone else's day off, not a commitment of hers"
+  },
+  {
+    "id": "social-notification",
+    "sent": "2024-05-15T08:00:00",
+    "today": "2024-05-15",
+    "sender": "notifications@friendbook.example",
+    "subject": "Mark Davies has a birthday tomorrow",
+    "body": "Mark Davies has a birthday tomorrow. Wish him well!\n\nSee what else is happening on Friendbook.\n\nYou received this email because of your notification settings.",
+    "dates": [],
+    "why": "a social-network notification"
+  },
+  {
+    "id": "account-threat",
+    "sent": "2024-05-14T03:12:00",
+    "today": "2024-05-15",
+    "sender": "support@secure-accounts.example",
+    "subject": "Action required",
+    "body": "Dear customer,\n\nYour account will be suspended on May 20 unless you verify your details. Click here to verify: https://secure-accounts.example/verify\n\nCustomer Support",
+    "dates": [],
+    "why": "an automated threat with a date in it"
+  }
+]

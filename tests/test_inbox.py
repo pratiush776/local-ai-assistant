@@ -40,9 +40,7 @@ def _no_traces(monkeypatch):
     monkeypatch.setattr("assistant.jobs.runner.notify", lambda title, body: None)
 
 
-HIKE = suggest.Proposal(
-    has_commitment=True, what="Hiking with Mark", when="2024-05-18", evidence="Sat 18th"
-)
+HIKE = suggest.Proposal(what="Hiking with Mark", when="2024-05-18", evidence="Sat 18th")
 EMAIL = {
     "id": "7",
     "subject": "Hike?",

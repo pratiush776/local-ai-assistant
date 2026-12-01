@@ -10,6 +10,13 @@ proposes on junk gets muted, so a missed commitment is cheaper than a false one.
 layers enforce that: the PROMPT biases the model toward silence (the ceiling), and a
 CODE guard refuses anything ungrounded or undated (the floor a prompt can't give).
 
+The model reads; its count is not trusted. It says whether there is a commitment,
+describes it, and copies the words that state the date. The day is worked out from those
+words on the calendar (`dates.days_named`), from the day the email was sent: the model's
+own date put one reminder in three on a day the email rules out. It is still asked for
+that date, and the instruction is otherwise as it was: without the question it flagged
+mail it should pass over and copied worse phrases (measured on `evals --suggest`).
+
 Reuses the structured-extraction pattern from `memory/` — a tool-call the model fills,
 validated by pydantic, then dropped unless a literal quote backs it.
 """
@@ -17,7 +24,8 @@ validated by pydantic, then dropped unless a literal quote backs it.
 import logging
 import sqlite3
 from contextlib import closing
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
@@ -26,17 +34,28 @@ from ..agent import engine, tools
 from ..conversations import record, store
 from ..models import gateway
 from ..storage import APP_DB_PATH
+from . import dates
 
 log = logging.getLogger(__name__)
 
 
-class Proposal(BaseModel):
-    """What the model reports about one email."""
+class _Report(BaseModel):
+    """What is kept of the model's report on one email. Its own date (`when`) is not:
+    the day is worked out from `evidence`."""
 
     has_commitment: bool
     what: str = ""  # "Hiking with Mark at the island trailhead, 8 AM"
-    when: str = ""  # resolved calendar date, "YYYY-MM-DD"
-    evidence: str = ""  # the literal phrase from the email that states the date
+    evidence: str = ""  # the words of the email that state the date, copied
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """A reminder worth proposing: the model's description, the email's own words for
+    the day, and the day those words name."""
+
+    what: str
+    when: str  # "YYYY-MM-DD", worked out from `evidence` by `dates.days_named`
+    evidence: str
 
 
 # The structured-output channel: we hand the model ONE tool and let it fill the fields.
@@ -101,7 +120,7 @@ When unsure, set has_commitment = false. A wrong reminder is worse than a missed
 because a noisy assistant gets switched off."""
 
 
-def _reported(message: dict) -> Proposal | None:
+def _reported(message: dict) -> _Report | None:
     """Pull the one report_commitment tool-call out and validate it. Any deviation
     (no call, wrong name, bad shape) -> None: no clean signal means stay silent."""
     calls = message.get("tool_calls") or []
@@ -113,25 +132,28 @@ def _reported(message: dict) -> Proposal | None:
     ):
         return None
     try:
-        return Proposal.model_validate(fn["arguments"])
+        return _Report.model_validate(fn["arguments"])
     except ValidationError:
         return None
 
 
-def propose_reminder(email_text: str, *, today: str, model: str) -> Proposal | None:
-    """One email -> a grounded, dated Proposal, or None (propose nothing).
+def propose_reminder(email: dict, *, today: str, model: str) -> Proposal | None:
+    """One email -> a proposal its own words back, or None (propose nothing).
 
     Precision floor (the code guard a prompt can't replace): keep the proposal only if
-    the model flagged a commitment, named something, gave a date that really parses,
-    and backed it with a phrase that literally appears in the email.
+    the model flagged a commitment and named something, the words it copied for the day
+    literally stand in the email, those words name a day on the calendar counted from
+    the day the email was sent, and that day has not passed on `today`. Where the words
+    allow several days, the nearest one still ahead is proposed.
 
     The model call is a background one: this is the unattended scan, nobody is waiting.
     An email too long for the model's window raises the gateway's `ContextOverflow`.
     """
+    text = tools._fmt_email(email)
     message = gateway.chat(
         [
             {"role": "system", "content": SUGGEST_SYSTEM.format(today=today)},
-            {"role": "user", "content": f"<email>\n{email_text}\n</email>"},
+            {"role": "user", "content": f"<email>\n{text}\n</email>"},
         ],
         model=model,
         purpose="suggest",
@@ -140,20 +162,29 @@ def propose_reminder(email_text: str, *, today: str, model: str) -> Proposal | N
         options={"temperature": 0, "num_predict": 300},
     ).message
 
-    p = _reported(message)
-    if p is None or not p.has_commitment:
+    report = _reported(message)
+    if report is None or not report.has_commitment:
         return None  # model reported nothing, or an unparseable report
-    if not p.what.strip():
+    what, evidence = report.what.strip(), report.evidence.strip()
+    if not what:
         return None  # a commitment with no description is not actionable
-    try:
-        datetime.strptime(p.when, "%Y-%m-%d")  # a reminder needs a real date
-    except ValueError:
-        return None
-    if not p.evidence.strip() or p.evidence.strip() not in email_text:
+    if not evidence or evidence not in text:
         return (
-            None  # grounding: the date phrase must come from the email, not the model
+            None  # grounding: the words for the day come from the email, not the model
         )
-    return p
+    try:
+        sent = date.fromisoformat(str(email["timestamp"])[:10])
+    except ValueError:
+        log.warning("email [%s] has no readable sending date", email["id"])
+        return None  # nothing to count the day from
+    ahead = [
+        day
+        for day in dates.days_named(evidence, sent)
+        if day >= date.fromisoformat(today)
+    ]
+    if not ahead:
+        return None  # the words name no day, contradict the calendar, or it has passed
+    return Proposal(what=what, when=ahead[0].isoformat(), evidence=evidence)
 
 
 # ============================================================================
@@ -275,9 +306,8 @@ def scan_inbox(
             break
         if str(email["id"]) in emails:
             continue  # it has its suggestion: waiting, approved or declined
-        email_text = tools._fmt_email(email)
         try:
-            proposal = propose_reminder(email_text, today=today, model=model)
+            proposal = propose_reminder(email, today=today, model=model)
         except gateway.ContextOverflow as exc:
             # One email too long for the model to read. The server used to cut it down
             # silently; now it is refused. Skip that email, loudly, rather than let it

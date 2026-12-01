@@ -21,9 +21,7 @@ EMAIL = {
     "read": False,
     "timestamp": "2024-05-15T08:00:00",
 }
-HIKE = suggest.Proposal(
-    has_commitment=True, what="Hiking with Mark", when="2024-05-18", evidence="Sat 18th"
-)
+HIKE = suggest.Proposal(what="Hiking with Mark", when="2024-05-18", evidence="Sat 18th")
 
 
 @pytest.fixture
@@ -108,7 +106,6 @@ def test_load_lists_the_job_threads_and_shows_the_selected_one(db, panel):
 
 def test_the_evidence_phrase_is_shown_escaped(db, panel):
     marked = suggest.Proposal(
-        has_commitment=True,
         what="Hiking",
         when="2024-05-18",
         evidence="<img src=x onerror=alert(1)> Sat 18th",
