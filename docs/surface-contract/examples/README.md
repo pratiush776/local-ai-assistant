@@ -6,6 +6,10 @@ tools served from saved pages. Nothing in here is anyone's real mail, calendar o
 
 Use them to build and test a surface without the backend running.
 
+These recordings predate two fields every `tool_result` now carries, `ok` and `untrusted`
+([contract](../README.md), section 3.1). Until they are recorded again, read a recorded
+result as failed when its `ms` is null or its text begins "Error:" or "Blocked:".
+
 ## The two kinds of file
 
 **`<name>.jsonl`**: one part of a turn. One event per line, in order:
