@@ -107,13 +107,12 @@ def _replay_sqlite(
             thread = Thread(
                 thread_id=session_id,
                 title="",
-                status="compacted",
+                status="retired",
                 pinned=False,
-                resume_summary=None,
                 extracted_at=None,
                 created_at=observed,
                 last_message_at=observed,
-                compacted_at=observed,
+                retired_at=observed,
             )
             msgs = [
                 Message(

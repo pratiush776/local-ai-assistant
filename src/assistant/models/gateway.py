@@ -66,7 +66,7 @@ DEFAULT_MODEL = "maternion/spark-x2.6:4b"
 
 # The server-side window ALLOCATION (`num_ctx`): one value per model, sent on every
 # generation request. This is how much the server reserves, not how much conversation
-# the app packs — that budget lives in context/budget.py and is smaller.
+# the app packs, which is smaller.
 DEFAULT_WINDOW = 16384
 WINDOW_BY_MODEL: dict[str, int] = {
     # The eval judge is a 9.7B model on the server's other (MLX) engine, used only by the

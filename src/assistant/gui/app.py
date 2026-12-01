@@ -77,7 +77,7 @@ def _run_scan():
 
 
 def _run_retirement():
-    """Retire idle chat threads (whole-thread recap + compacted), honouring the kill
+    """Retire idle chat threads (a state change, no model call), honouring the kill
     switch like the other background work."""
     if not jobs_enabled():
         logging.getLogger(__name__).info("retirement skipped — background jobs paused")
@@ -583,7 +583,7 @@ def main() -> None:
     _scheduler.add_job(
         _run_scan, "cron", hour=7, minute=5, id="suggest-scan", replace_existing=True
     )
-    # Retire idle chat threads: summarise the whole thread, flip it to compacted.
+    # Retire idle chat threads: mark them retired.
     _scheduler.add_job(
         _run_retirement,
         "interval",

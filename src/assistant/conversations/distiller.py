@@ -12,7 +12,7 @@ conversation into durable knowledge:
 
 Chit-chat yields nothing. Every takeaway must be grounded in a verbatim quote from the
 thread, so the distiller can summarise structure but cannot invent facts. The write-up
-covers the WHOLE raw thread (not the compacted recap), and on re-harvest it supersedes
+covers the WHOLE raw thread, and on re-harvest it supersedes
 the thread's prior document — so growth stays deduplicated.
 """
 

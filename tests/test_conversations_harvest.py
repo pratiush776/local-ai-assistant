@@ -31,11 +31,21 @@ def _turn(db, tid, user_msg, answer, *, now=None):
     record.append_assistant(tid, turn, answer, stop_reason="stop", now=now, db_path=db)
 
 
+def _force_retired(db, tid, at=OLD):
+    """Put any thread, a job thread too, into the retired state."""
+    with store.connect(db) as con:
+        con.execute(
+            "UPDATE conversations SET status = 'retired', retired_at = ? "
+            "WHERE thread_id = ?",
+            (at, tid),
+        )
+
+
 def _retired_thread(db, *, last=OLD, pinned=False) -> str:
-    """A thread that has been retired (compacted) but not yet harvested."""
+    """A thread that has been retired but not yet harvested."""
     tid = store.create_thread(db_path=db)
     _turn(db, tid, "the catalytic converter is failing", "yes — replace it", now=last)
-    store.store_resume_summary(tid, "recap: converter failing", now=last, db_path=db)
+    _force_retired(db, tid, last)
     if pinned:
         store.set_pinned(tid, True, db_path=db)
     return tid
@@ -55,7 +65,7 @@ def test_harvest_runs_the_distiller_once_and_marks_extracted(db):
     harvested = harvest.harvest_pending(NOW, distill=distill, db_path=db)
     assert harvested == [tid] and seen == [tid]
     t = store.get_thread(tid, db_path=db)
-    assert t.status == "compacted" and t.extracted_at is not None
+    assert t.status == "retired" and t.extracted_at is not None
 
     # a second sweep finds nothing — extracted threads aren't re-harvested
     seen.clear()
@@ -79,7 +89,7 @@ def test_a_failed_distill_releases_the_thread(db):
 
     assert harvest.harvest_pending(NOW, distill=boom, db_path=db) == []
     t = store.get_thread(tid, db_path=db)
-    assert t.status == "compacted" and t.extracted_at is None  # released, not extracted
+    assert t.status == "retired" and t.extracted_at is None  # released, not extracted
 
 
 def test_recover_resets_stuck_extracting(db):
@@ -87,7 +97,7 @@ def test_recover_resets_stuck_extracting(db):
     store.claim_for_extraction(tid, db_path=db)
     assert store.get_thread(tid, db_path=db).status == "extracting"
     assert store.recover_extracting(db_path=db) == 1
-    assert store.get_thread(tid, db_path=db).status == "compacted"
+    assert store.get_thread(tid, db_path=db).status == "retired"
 
 
 def test_returning_to_a_harvested_thread_reopens_it_for_reharvest(db):
@@ -113,7 +123,6 @@ def test_delete_clears_only_harvested_threads_past_the_ttl(db):
     assert cleared == [tid]
     t = store.get_thread(tid, db_path=db)
     assert t.status == "deleted"
-    assert t.resume_summary is None  # recap dropped
     assert record.entries(tid, db_path=db) == []  # raw content gone
     # but the tombstone remains so a citation 'from your chat …' still resolves
     assert t.title and t.thread_id == tid
@@ -122,7 +131,7 @@ def test_delete_clears_only_harvested_threads_past_the_ttl(db):
 def test_delete_never_touches_an_unharvested_thread(db):
     tid = _retired_thread(db)  # old + retired, but NOT harvested (extracted_at is NULL)
     assert harvest.delete_expired(NOW, long_ttl=timedelta(days=30), db_path=db) == []
-    assert store.get_thread(tid, db_path=db).status == "compacted"
+    assert store.get_thread(tid, db_path=db).status == "retired"
     assert len(record.messages(tid, db_path=db)) == 2  # content preserved
 
 
@@ -197,7 +206,7 @@ def _tool_turn(db, tid, *, now=OLD):
 def test_harvest_hands_the_distiller_what_the_record_says_was_said(db):
     tid = _retired_thread(db)
     _tool_turn(db, tid)
-    store.store_resume_summary(tid, "recap", now=OLD, db_path=db)  # retired again
+    _force_retired(db, tid)  # retired again
     handed: list = []
 
     harvest.harvest_pending(
@@ -235,7 +244,7 @@ def _harvested(db) -> str:
     """A harvested thread past the long TTL whose record holds every kind of entry."""
     tid = _retired_thread(db)
     _tool_turn(db, tid)
-    store.store_resume_summary(tid, "recap", now=OLD, db_path=db)
+    _force_retired(db, tid)
     harvest.harvest_pending(NOW, distill=lambda t, m: None, db_path=db)
     return tid
 
@@ -254,16 +263,15 @@ def test_delete_removes_the_threads_text_from_the_record_behind_its_gate(db):
 
     assert record.entries(tid, db_path=db) == []  # every kind, tool results too
     assert record.entries(other, db_path=db) == kept_entries  # others untouched
-    # the tombstone is as it always was: status and recap change, nothing else
+    # the tombstone is as it always was: only the status changes
     after = _row(db, tid)
     changed = {
         name
         for name, old, new in zip(before.keys(), before, after, strict=True)
         if old != new
     }
-    assert changed == {"status", "resume_summary"}
+    assert changed == {"status"}
     assert store.get_thread(tid, db_path=db).status == "deleted"
-    assert store.get_thread(tid, db_path=db).resume_summary is None
     assert "conversation_messages" not in _tables(db)  # nothing made on the way
 
 
@@ -302,7 +310,7 @@ def test_a_message_brings_a_deleted_thread_back_to_life(db):
     # not deletable again until it has been retired and harvested again
     far = (NOW + timedelta(days=400)).isoformat()
     assert store.deletable_thread_ids(far, db_path=db) == []
-    assert store.idle_active_thread_ids(far, db_path=db) == [tid]
+    assert store.retire_idle(far, far, db_path=db) == [tid]
 
 
 # ---------- job threads: listed apart, never in the chat lifecycle, expired whole ----------
@@ -338,9 +346,9 @@ def test_a_job_thread_is_never_retired_harvested_or_deleted_by_the_chat_rules(
     tid = _job_thread(db, reply=reply)
     late = "2027-06-01T00:00:00+00:00"
 
-    assert store.idle_active_thread_ids(late, db_path=db) == []
+    assert store.retire_idle(late, late, db_path=db) == []
     # even forced into the states the chat sweeps look for, it is not their candidate
-    store.store_resume_summary(tid, "recap", now=OLD, db_path=db)
+    _force_retired(db, tid)
     assert store.harvestable_thread_ids(db_path=db) == []
     store.mark_extracted(tid, now=OLD, db_path=db)
     assert store.deletable_thread_ids(late, db_path=db) == []

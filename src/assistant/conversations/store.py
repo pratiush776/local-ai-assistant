@@ -5,7 +5,7 @@ ingestion queue, the documents registry). No embeddings here — a conversation 
 plain text keyed by a stable `thread_id`; meaning is derived later, by the distiller.
 
 What was said is stored in one place only, the thread record (`record.py`). This module
-keeps the row per thread (title, status, pin, the retirement recap, times) and the
+keeps the row per thread (title, status, pin, times) and the
 live-chat cursor. The record keeps the row current as it is written
 (`message_added`), and `connect` makes both modules' tables together.
 
@@ -16,10 +16,8 @@ is listed apart (`list_threads(jobs=True)`) and deleted outright once it has bee
 for its own TTL (`expired_job_thread_ids`, `delete_job_thread`), also after the user
 has replied in it.
 
-Lifecycle status:  active -> compacting -> compacted  (-> deleted, in Step 3)
-`compacting` is the claim/lease state: the retirement sweep flips active->compacting
-before it summarises, so a crash mid-summary leaves a recoverable row (never a
-half-written one, never double-summarised).
+Lifecycle status:  active -> retired -> deleted. `extracting` is the harvest's claim
+state: a retired thread being harvested right now (see the harvest lifecycle below).
 """
 
 import sqlite3
@@ -40,15 +38,14 @@ _TITLE_CHARS = 60
 class Thread:
     thread_id: str
     title: str
-    status: str  # active | compacting | compacted | deleted
+    status: str  # active | retired | extracting | deleted
     pinned: bool
-    resume_summary: str | None  # the whole-thread recap, written at retirement
     extracted_at: (
         str | None
     )  # set by Step 3 when its meaning is harvested (gates delete)
     created_at: str
     last_message_at: str
-    compacted_at: str | None
+    retired_at: str | None
     job_id: str | None = None  # the background job that started it; None for a chat
 
 
@@ -79,11 +76,10 @@ def connect(path: Path) -> Iterator[sqlite3.Connection]:
                 title           TEXT NOT NULL DEFAULT '',
                 status          TEXT NOT NULL DEFAULT 'active',
                 pinned          INTEGER NOT NULL DEFAULT 0,
-                resume_summary  TEXT,
                 extracted_at    TEXT,
                 created_at      TEXT NOT NULL,
                 last_message_at TEXT NOT NULL,
-                compacted_at    TEXT,
+                retired_at      TEXT,
                 job_id          TEXT
             )
         """)
@@ -134,11 +130,10 @@ def _thread(r: sqlite3.Row) -> Thread:
         title=r["title"],
         status=r["status"],
         pinned=bool(r["pinned"]),
-        resume_summary=r["resume_summary"],
         extracted_at=r["extracted_at"],
         created_at=r["created_at"],
         last_message_at=r["last_message_at"],
-        compacted_at=r["compacted_at"],
+        retired_at=r["retired_at"],
         job_id=r["job_id"],
     )
 
@@ -177,7 +172,7 @@ def get_thread(thread_id: str, *, db_path: Path = APP_DB_PATH) -> Thread | None:
 
 def list_threads(
     *,
-    statuses: tuple[str, ...] = ("active", "compacting", "compacted"),
+    statuses: tuple[str, ...] = ("active", "retired", "extracting"),
     jobs: bool = False,
     limit: int = 100,
     db_path: Path = APP_DB_PATH,
@@ -222,13 +217,13 @@ def message_added(
 
     The row is created if the thread has none (a turn saved to a thread deleted, or
     never created, since the turn started is kept under the same id). The thread's
-    clock moves to `stamp`. A *compacted* thread is reactivated (the user returned) and
+    clock moves to `stamp`. A *retired* thread is reactivated (the user returned) and
     its extraction mark cleared, so the now-longer thread is re-harvested after it next
-    retires; its stored resume summary stays as the seed. So is a *deleted* one: its
+    retires. So is a *deleted* one: its
     old text is gone for good, but what is said now is a live conversation again, and
     must be listed, retired, harvested and deleted in its turn (left as `deleted`, the
-    new text would sit in the record unseen and never expire). A thread being compacted
-    or harvested right now is left in that state. A blank title is set from a user
+    new text would sit in the record unseen and never expire). A thread being harvested
+    right now is left in that state. A blank title is set from a user
     message. Tool results and notes never come here."""
     db.execute(
         "INSERT INTO conversations (thread_id, title, created_at, last_message_at) "
@@ -239,9 +234,9 @@ def message_added(
     # read the pre-update status.
     db.execute(
         "UPDATE conversations SET last_message_at = ?, "
-        "status = CASE WHEN status IN ('compacted', 'deleted') THEN 'active' "
+        "status = CASE WHEN status IN ('retired', 'deleted') THEN 'active' "
         "ELSE status END, "
-        "extracted_at = CASE WHEN status IN ('compacted', 'deleted') THEN NULL "
+        "extracted_at = CASE WHEN status IN ('retired', 'deleted') THEN NULL "
         "ELSE extracted_at END, "
         "title = CASE WHEN title = '' AND ? = 'user' THEN ? ELSE title END "
         "WHERE thread_id = ?",
@@ -291,63 +286,29 @@ def ensure_current_thread(*, db_path: Path = APP_DB_PATH) -> str:
 # ---------- retirement lifecycle (driven by retirement.py) ----------
 
 
-def idle_active_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[str]:
-    """Active chats whose last message is older than `cutoff` and that actually have
-    messages (a user message or a reply in the record) — the candidates the retirement
-    sweep claims. A job thread is never one."""
+def retire_idle(cutoff: str, now: str, *, db_path: Path = APP_DB_PATH) -> list[str]:
+    """Retire the active chats whose last message is older than `cutoff` and that
+    actually have messages (a user message or a reply in the record): status becomes
+    `retired`, `retired_at` becomes `now`. Returns exactly the ids changed. It is one
+    statement, so two sweeps at once never retire the same thread. A job thread is
+    never retired."""
     with connect(db_path) as db:
         rows = db.execute(
-            "SELECT c.thread_id FROM conversations c "
-            "WHERE c.status = 'active' AND c.job_id IS NULL "
-            "AND c.last_message_at < ? "
+            "UPDATE conversations SET status = 'retired', retired_at = ? "
+            "WHERE status = 'active' AND job_id IS NULL AND last_message_at < ? "
             "AND EXISTS (SELECT 1 FROM thread_entries e "
-            "            WHERE e.thread_id = c.thread_id "
+            "            WHERE e.thread_id = conversations.thread_id "
             "            AND e.kind IN ('user', 'assistant')) "
-            "ORDER BY c.last_message_at",
-            (cutoff,),
+            "RETURNING thread_id",
+            (now, cutoff),
         ).fetchall()
-        return [r["thread_id"] for r in rows]
-
-
-def claim_for_compaction(thread_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
-    """Flip active -> compacting, guarded, so a thread is summarised exactly once even
-    if two sweeps overlap. Returns True if this caller won the claim."""
-    with connect(db_path) as db:
-        cur = db.execute(
-            "UPDATE conversations SET status = 'compacting' "
-            "WHERE thread_id = ? AND status = 'active'",
-            (thread_id,),
-        )
-        return cur.rowcount > 0
-
-
-def store_resume_summary(
-    thread_id: str, summary: str, *, now: str | None = None, db_path: Path = APP_DB_PATH
-) -> None:
-    """Record the whole-thread recap and retire the thread (compacting -> compacted)."""
-    stamp = now or _now()
-    with connect(db_path) as db:
-        db.execute(
-            "UPDATE conversations SET resume_summary = ?, status = 'compacted', "
-            "compacted_at = ? WHERE thread_id = ?",
-            (summary, stamp, thread_id),
-        )
-
-
-def recover_compacting(*, db_path: Path = APP_DB_PATH) -> int:
-    """Reset any thread stuck in 'compacting' (a crash mid-summary) back to 'active' so
-    the next sweep retries it. Returns how many were recovered."""
-    with connect(db_path) as db:
-        cur = db.execute(
-            "UPDATE conversations SET status = 'active' WHERE status = 'compacting'"
-        )
-        return cur.rowcount
+    return [r["thread_id"] for r in rows]
 
 
 # ---------- harvest lifecycle (driven by harvest.py — Step 3) ----------
-# A retired thread that hasn't been harvested is `status='compacted'` with
+# A retired thread that hasn't been harvested is `status='retired'` with
 # `extracted_at IS NULL`. That queryable state IS the harvest queue — no separate
-# table. Claim/lease mirrors retirement: compacted -> extracting -> compacted (+ mark).
+# table. Claim/lease: retired -> extracting -> retired (+ mark).
 
 
 def harvestable_thread_ids(*, db_path: Path = APP_DB_PATH) -> list[str]:
@@ -355,18 +316,18 @@ def harvestable_thread_ids(*, db_path: Path = APP_DB_PATH) -> list[str]:
     with connect(db_path) as db:
         rows = db.execute(
             "SELECT thread_id FROM conversations "
-            "WHERE status = 'compacted' AND extracted_at IS NULL AND job_id IS NULL "
-            "ORDER BY compacted_at, thread_id"
+            "WHERE status = 'retired' AND extracted_at IS NULL AND job_id IS NULL "
+            "ORDER BY retired_at, thread_id"
         ).fetchall()
         return [r["thread_id"] for r in rows]
 
 
 def claim_for_extraction(thread_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
-    """Flip compacted -> extracting, guarded, so a thread is harvested exactly once."""
+    """Flip retired -> extracting, guarded, so a thread is harvested exactly once."""
     with connect(db_path) as db:
         cur = db.execute(
             "UPDATE conversations SET status = 'extracting' "
-            "WHERE thread_id = ? AND status = 'compacted' AND extracted_at IS NULL",
+            "WHERE thread_id = ? AND status = 'retired' AND extracted_at IS NULL",
             (thread_id,),
         )
         return cur.rowcount > 0
@@ -375,23 +336,23 @@ def claim_for_extraction(thread_id: str, *, db_path: Path = APP_DB_PATH) -> bool
 def mark_extracted(
     thread_id: str, *, now: str | None = None, db_path: Path = APP_DB_PATH
 ) -> None:
-    """Record that a thread's meaning has been harvested (extracting -> compacted,
+    """Record that a thread's meaning has been harvested (extracting -> retired,
     extracted_at set). Only now may the long-TTL delete ever touch its raw messages."""
     stamp = now or _now()
     with connect(db_path) as db:
         db.execute(
-            "UPDATE conversations SET status = 'compacted', extracted_at = ? "
+            "UPDATE conversations SET status = 'retired', extracted_at = ? "
             "WHERE thread_id = ?",
             (stamp, thread_id),
         )
 
 
 def recover_extracting(*, db_path: Path = APP_DB_PATH) -> int:
-    """Reset any thread stuck in 'extracting' (a crash mid-harvest) back to 'compacted'
+    """Reset any thread stuck in 'extracting' (a crash mid-harvest) back to 'retired'
     so the next harvest sweep retries it. Returns how many were recovered."""
     with connect(db_path) as db:
         cur = db.execute(
-            "UPDATE conversations SET status = 'compacted' WHERE status = 'extracting'"
+            "UPDATE conversations SET status = 'retired' WHERE status = 'extracting'"
         )
         return cur.rowcount
 
@@ -417,7 +378,7 @@ def deletable_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[st
 def delete_thread_content(
     thread_id: str, *, cutoff: str, now: str | None = None, db_path: Path = APP_DB_PATH
 ) -> bool:
-    """Drop a harvested thread's raw content and its resume summary, leaving a light
+    """Drop a harvested thread's raw content, leaving a light
     tombstone (status='deleted', title + dates kept) so citations that reference it
     ('from your chat …') still resolve.
 
@@ -433,8 +394,8 @@ def delete_thread_content(
     stamp = now or _now()
     with connect(db_path) as db:
         gated = db.execute(
-            "UPDATE conversations SET status = 'deleted', resume_summary = NULL, "
-            "compacted_at = COALESCE(compacted_at, ?) "
+            "UPDATE conversations SET status = 'deleted', "
+            "retired_at = COALESCE(retired_at, ?) "
             "WHERE thread_id = ? AND extracted_at IS NOT NULL AND pinned = 0 "
             "AND status != 'deleted' AND job_id IS NULL AND last_message_at < ?",
             (stamp, thread_id, cutoff),

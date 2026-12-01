@@ -7,9 +7,8 @@ that bounds context growth.
 
 A thread has two lives:
   - **active**: raw messages accumulate as the user chats.
-  - **compacted**: after the short idle TTL, a retirement sweep writes a durable
-    whole-thread resume summary (so returning loads light context, not every turn)
-    and the thread is retired. Re-opening it reactivates the thread.
+  - **retired**: after the short idle TTL, a retirement sweep marks the thread
+    retired (a state change, no model call). Re-opening it reactivates the thread.
 
 What Step 1 deliberately does NOT do (owned by Step 3 — the distiller):
   - extracting the thread's meaning into memory (`extracted_at` is the forward-prep

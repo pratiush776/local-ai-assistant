@@ -96,13 +96,12 @@ def _thread():
     return Thread(
         thread_id="th1",
         title="civic p0420",
-        status="compacted",
+        status="retired",
         pinned=False,
-        resume_summary="recap",
         extracted_at=None,
         created_at="c",
         last_message_at="l",
-        compacted_at="c",
+        retired_at="c",
     )
 
 
@@ -213,13 +212,12 @@ def test_distiller_stamps_takeaways_with_the_conversation_date(monkeypatch):
     thread = Thread(
         thread_id="th1",
         title="t",
-        status="compacted",
+        status="retired",
         pinned=False,
-        resume_summary=None,
         extracted_at=None,
         created_at="2023-05-01T09:00:00+00:00",
         last_message_at="2023-05-23T14:30:00+00:00",
-        compacted_at="2023-05-23T14:35:00+00:00",
+        retired_at="2023-05-23T14:35:00+00:00",
     )
     report = {
         "takeaways": [

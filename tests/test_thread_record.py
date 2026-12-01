@@ -825,10 +825,14 @@ def test_a_reply_moves_the_threads_clock_and_keeps_its_title(db):
     assert after.title == before.title == "what is on tomorrow?"
 
 
+# A moment after every message these tests write, for `store.retire_idle`.
+_LATER = "9999-01-01T00:00:00+00:00"
+
+
 @pytest.mark.parametrize("kind", ["user", "assistant"])
 def test_a_message_reactivates_a_retired_thread_and_clears_its_harvest_mark(db, kind):
     turn = _ask(db, text="earlier talk")
-    store.store_resume_summary("t-1", "a recap", db_path=db)
+    assert store.retire_idle(_LATER, _LATER, db_path=db) == ["t-1"]
     store.claim_for_extraction("t-1", db_path=db)
     store.mark_extracted("t-1", db_path=db)
     assert store.get_thread("t-1", db_path=db).extracted_at is not None
@@ -840,29 +844,24 @@ def test_a_message_reactivates_a_retired_thread_and_clears_its_harvest_mark(db, 
 
     thread = store.get_thread("t-1", db_path=db)
     assert (thread.status, thread.extracted_at) == ("active", None)
-    assert thread.resume_summary == "a recap"  # the recap stays as the seed
 
 
-@pytest.mark.parametrize("claimed", ["compacting", "extracting"])
-def test_a_message_leaves_a_thread_being_summarised_or_harvested_alone(db, claimed):
+def test_a_message_leaves_a_thread_being_harvested_alone(db):
     turn = _ask(db, text="earlier talk")
-    if claimed == "compacting":
-        assert store.claim_for_compaction("t-1", db_path=db)
-    else:
-        store.store_resume_summary("t-1", "a recap", db_path=db)
-        assert store.claim_for_extraction("t-1", db_path=db)
+    assert store.retire_idle(_LATER, _LATER, db_path=db) == ["t-1"]
+    assert store.claim_for_extraction("t-1", db_path=db)
 
     _reply(db, turn, "a late reply", now="2031-03-01T10:00:00+00:00")
 
     thread = store.get_thread("t-1", db_path=db)
-    assert thread.status == claimed
+    assert thread.status == "extracting"
     assert thread.last_message_at == "2031-03-01T10:00:00+00:00"
 
 
 def test_tool_results_and_notes_leave_the_index_alone(db):
     turn = _ask(db, text="what does the page say?")
     asked = _reply(db, turn, requests=[_call("web_fetch", url="https://example.org")])
-    store.store_resume_summary("t-1", "a recap", db_path=db)  # retired meanwhile
+    store.retire_idle(_LATER, _LATER, db_path=db)  # retired meanwhile
     before = _index_row(db, "t-1")
 
     record.append_note("t-1", turn, "heartbeat", now="2031-09-09T00:00:00", db_path=db)

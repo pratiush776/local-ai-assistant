@@ -1,7 +1,7 @@
 """Step 3 harvest + delete sweeps over the conversations table.
 
 Two more status-driven sweeps alongside retirement (Step 1). A retired thread not yet
-harvested (`compacted` + `extracted_at IS NULL`) is the harvest queue; a harvested
+harvested (`retired` + `extracted_at IS NULL`) is the harvest queue; a harvested
 thread idle past the long TTL is the delete queue. No separate queue table — the
 thread's status IS the signal, durable and restart-safe. Both are for chats; a thread a
 background job started is never harvested and is deleted whole once idle past its own

@@ -1,22 +1,20 @@
 """The durable conversation store + the retirement sweep.
 
-Hermetic: a temp application DB and a fake summariser (no Ollama). Proves threads and
-messages persist, the live-chat cursor appends turns, a returning user reactivates a
-retired thread, and the sweep condenses the WHOLE thread exactly once per thread.
+Hermetic: a temp application DB (no Ollama). Proves threads and messages persist, the
+live-chat cursor appends turns, a returning user reactivates a retired thread, and the
+sweep retires an idle chat once, with no model call.
 
 What was said lives in the thread record (`record.py`); the store keeps the index row
 of each thread. Messages are written here the way the app writes them: through the
 record.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from fake_model_server import reply
 
-from assistant.context.budget import messages_to_text
 from assistant.conversations import record, retirement, store
-from assistant.models import gateway
 
 
 @pytest.fixture
@@ -155,18 +153,6 @@ def test_start_new_switches_the_current_thread(db):
     assert len(record.messages(second, db_path=db)) == 2
 
 
-def test_appending_to_a_compacted_thread_reactivates_it(db):
-    tid = store.create_thread(db_path=db)
-    _say(db, tid, "user", "earlier talk")
-    store.store_resume_summary(tid, "a recap", db_path=db)
-    assert store.get_thread(tid, db_path=db).status == "compacted"
-
-    _say(db, tid, "user", "I'm back")
-    reopened = store.get_thread(tid, db_path=db)
-    assert reopened.status == "active"  # returning reactivates it
-    assert reopened.resume_summary == "a recap"  # the recap stays as the seed
-
-
 def test_list_threads_floats_pinned_then_most_recent(db):
     a = store.create_thread(db_path=db)
     _say(db, a, "user", "oldest", now="2026-11-01T00:00:00+00:00")
@@ -180,207 +166,114 @@ def test_list_threads_floats_pinned_then_most_recent(db):
     assert ordered == [c, b, a]  # pinned first, then newest-active-first
 
 
-# ---------- retirement lifecycle primitives ----------
+# ---------- retirement ----------
+
+OLD = "2026-11-01T00:00:00+00:00"
+NOW = datetime(2026, 11, 27, tzinfo=UTC)
 
 
-def test_claim_is_exclusive_and_only_claims_active(db):
-    tid = store.create_thread(db_path=db)
-    _say(db, tid, "user", "x")
-    assert store.claim_for_compaction(tid, db_path=db) is True
-    # a second claim fails — it's already 'compacting'
-    assert store.claim_for_compaction(tid, db_path=db) is False
-    assert store.get_thread(tid, db_path=db).status == "compacting"
+def test_retiring_takes_idle_chats_with_messages_and_leaves_the_rest(db):
+    idle = store.create_thread(db_path=db)
+    _say(db, idle, "user", "stale", now=OLD)
+    busy = store.create_thread(db_path=db)
+    _say(db, busy, "user", "recent", now="2026-11-27T00:00:00+00:00")
+    empty = store.create_thread(now=OLD, db_path=db)  # no messages: never retired
+    noted = store.create_thread(now=OLD, db_path=db)
+    record.append_note(
+        noted, None, "nightly_check", now=OLD, db_path=db
+    )  # not a message
+    job = store.create_thread(job_id="morning-brief", now=OLD, db_path=db)
+    _say(db, job, "user", "a job thread", now=OLD)
+
+    retired = retirement.retire_idle(NOW, short_ttl=timedelta(hours=6), db_path=db)
+
+    assert retired == [idle]
+    t = store.get_thread(idle, db_path=db)
+    assert (t.status, t.retired_at) == ("retired", NOW.isoformat())
+    for tid in (busy, empty, noted, job):
+        assert store.get_thread(tid, db_path=db).status == "active"
 
 
-def test_recover_resets_stuck_compacting(db):
-    tid = store.create_thread(db_path=db)
-    _say(db, tid, "user", "x")
-    store.claim_for_compaction(tid, db_path=db)
-    assert store.recover_compacting(db_path=db) == 1
-    assert store.get_thread(tid, db_path=db).status == "active"
-
-
-def test_idle_scan_skips_fresh_and_empty_threads(db):
-    old = store.create_thread(db_path=db)
-    _say(db, old, "user", "stale", now="2026-11-01T00:00:00+00:00")
-    fresh = store.create_thread(db_path=db)
-    _say(db, fresh, "user", "recent", now="2026-11-27T00:00:00+00:00")
-    store.create_thread(db_path=db)  # an empty thread — never retired
-
-    idle = store.idle_active_thread_ids("2026-11-15T00:00:00+00:00", db_path=db)
-    assert idle == [old]
-
-
-# ---------- the sweep ----------
-
-
-def _recording_summarizer(seen):
-    def summarize(text):
-        seen.append(text)
-        return f"RECAP[{len(text)} chars]"
-
-    return summarize
-
-
-def test_sweep_condenses_the_whole_thread_once(db):
-    tid = store.create_thread(db_path=db)
-    old = "2026-11-01T00:00:00+00:00"
-    _say(db, tid, "user", "FIRST: my car won't start", now=old)
-    _say(db, tid, "assistant", "check the battery", now=old)
-    _say(db, tid, "user", "LAST: it was the alternator", now=old)
-
-    seen: list[str] = []
-    now = datetime(2026, 11, 27, tzinfo=UTC)
-    retired = retirement.retire_idle(
-        now,
-        summarize=_recording_summarizer(seen),
-        short_ttl=timedelta(hours=6),
-        db_path=db,
-    )
-
-    assert retired == [tid]
-    # the summariser saw the ENTIRE thread — earliest and latest turns both present
-    assert "FIRST:" in seen[0] and "LAST:" in seen[0]
-    t = store.get_thread(tid, db_path=db)
-    assert t.status == "compacted" and t.resume_summary.startswith("RECAP[")
-
-    # a second sweep finds nothing left to do (idempotent — not re-summarised)
-    seen.clear()
-    assert (
-        retirement.retire_idle(
-            now,
-            summarize=_recording_summarizer(seen),
-            short_ttl=timedelta(hours=6),
-            db_path=db,
-        )
-        == []
-    )
-    assert seen == []
-
-
-def test_sweep_leaves_fresh_threads_active(db):
-    tid = _current_turn(db, "still chatting", "ok")
-    now = datetime(2026, 11, 27, tzinfo=UTC)
-    assert (
-        retirement.retire_idle(
-            now, summarize=lambda t: "x", short_ttl=timedelta(hours=6), db_path=db
-        )
-        == []
-    )
-    assert store.get_thread(tid, db_path=db).status == "active"
-
-
-def test_sweep_releases_a_thread_whose_summary_fails(db):
-    tid = store.create_thread(db_path=db)
-    _say(db, tid, "user", "boom", now="2026-11-01T00:00:00+00:00")
-
-    def boom(_text):
-        raise RuntimeError("model down")
-
-    now = datetime(2026, 11, 27, tzinfo=UTC)
-    assert (
-        retirement.retire_idle(
-            now, summarize=boom, short_ttl=timedelta(hours=6), db_path=db
-        )
-        == []
-    )
-    # released back to active for a later retry — not stuck in 'compacting'
-    assert store.get_thread(tid, db_path=db).status == "active"
-
-
-def test_long_thread_is_folded_map_reduce(db, monkeypatch):
-    # force a tiny window so the whole-thread fold must split + recombine
-    monkeypatch.setattr(retirement, "_WINDOW_CHARS", 80)
-    tid = store.create_thread(db_path=db)
-    for i in range(12):
-        _say(
-            db,
-            tid,
-            "user",
-            f"message number {i} with some padding text",
-            now="2026-11-01T00:00:00+00:00",
-        )
-
-    calls: list[str] = []
-
-    def summarize(text):
-        calls.append(text)
-        return "partial recap"
-
-    now = datetime(2026, 11, 27, tzinfo=UTC)
-    retired = retirement.retire_idle(
-        now, summarize=summarize, short_ttl=timedelta(hours=6), db_path=db
-    )
-    assert retired == [tid]
-    # it took more than one call (windows) plus at least one fold pass
-    assert len(calls) > 1
-    assert store.get_thread(tid, db_path=db).resume_summary == "partial recap"
-
-
-def test_the_scheduled_sweep_summarises_in_the_background_lane(db, model_server):
-    # The real entry point the scheduler calls: its model call goes through the gateway,
-    # on whichever model answers now, and says nobody is waiting on it — so a chat turn's
-    # calls are served first when both want the model.
-    gateway.set_primary_model("another-model:2b")
-    tid = store.create_thread(db_path=db)
+def test_a_chat_idle_for_less_than_the_ttl_is_not_retired(db):
+    recent = store.create_thread(db_path=db)
     _say(
-        db, tid, "user", "my civic threw a P0420 code", now="2020-01-01T00:00:00+00:00"
+        db, recent, "user", "five hours ago", now=(NOW - timedelta(hours=5)).isoformat()
     )
-    model_server.script(reply("The user's Civic threw a P0420 code."))
+    longer = store.create_thread(db_path=db)
+    _say(
+        db,
+        longer,
+        "user",
+        "seven hours ago",
+        now=(NOW - timedelta(hours=7)).isoformat(),
+    )
+
+    assert retirement.retire_idle(NOW, db_path=db) == [longer]
+
+    assert store.get_thread(recent, db_path=db).status == "active"
+    assert retirement.SHORT_TTL == timedelta(hours=6)
+
+
+def test_the_chats_list_keeps_retired_and_harvesting_chats_and_drops_deleted_ones(db):
+    ids = {}
+    for state in ("active", "retired", "extracting", "deleted"):
+        ids[state] = store.create_thread(db_path=db)
+        _say(db, ids[state], "user", state, now=OLD)
+    with store.connect(db) as conn:
+        for state in ("retired", "extracting", "deleted"):
+            conn.execute(
+                "UPDATE conversations SET status = ? WHERE thread_id = ?",
+                (state, ids[state]),
+            )
+
+    listed = {t.thread_id for t in store.list_threads(db_path=db)}
+
+    assert listed == {ids["active"], ids["retired"], ids["extracting"]}
+
+
+def test_retiring_is_idempotent(db):
+    tid = store.create_thread(db_path=db)
+    _say(db, tid, "user", "stale", now=OLD)
+    assert retirement.retire_idle(NOW, db_path=db) == [tid]
+    assert retirement.retire_idle(NOW, db_path=db) == []
+
+
+def test_retiring_makes_no_model_call(db, model_server):
+    tid = store.create_thread(db_path=db)
+    _say(db, tid, "user", "stale", now=OLD)
 
     assert retirement.run_sweep(db_path=db) == [tid]
 
-    sent = model_server.chats[-1]
-    assert (sent.purpose, sent.lane) == ("summary", "background")
-    assert sent.json["model"] == "another-model:2b"
-    thread = store.get_thread(tid, db_path=db)
-    assert thread.resume_summary == "The user's Civic threw a P0420 code."
+    assert model_server.chats == []
 
 
-# ---------- S4: the sweep reads what was said from the record ----------
+def test_a_new_message_in_a_retired_thread_makes_it_active_and_clears_the_mark(db):
+    tid = store.create_thread(db_path=db)
+    _say(db, tid, "user", "earlier talk", now=OLD)
+    retirement.retire_idle(NOW, db_path=db)
+    store.mark_extracted(tid, db_path=db)
+    assert store.get_thread(tid, db_path=db).extracted_at is not None
+
+    _say(db, tid, "user", "I'm back")
+
+    reopened = store.get_thread(tid, db_path=db)
+    assert (reopened.status, reopened.extracted_at) == ("active", None)
 
 
-def test_the_sweep_summarises_exactly_what_the_record_says_was_said(db):
-    old = "2026-11-01T00:00:00+00:00"
-    tid = store.create_thread(now=old, db_path=db)
-    _tool_thread(db, tid, now=old)
-    said = record.messages(tid, db_path=db)
+def test_two_sweeps_at_once_retire_a_thread_once(db):
+    ids = []
+    for i in range(20):
+        tid = store.create_thread(db_path=db)
+        _say(db, tid, "user", f"stale {i}", now=OLD)
+        ids.append(tid)
 
-    seen: list[str] = []
-    retired = retirement.retire_idle(
-        datetime(2026, 11, 27, tzinfo=UTC),
-        summarize=_recording_summarizer(seen),
-        short_ttl=timedelta(hours=6),
-        db_path=db,
-    )
-
-    assert retired == [tid]
-    assert [m.content for m in said] == [
-        "FIRST: what does the club page say?",
-        "LAST: practice moved to Thursday.",
-    ]
-    assert seen == [
-        messages_to_text([{"role": m.role, "content": m.content} for m in said])
-    ]
-    assert "STRANGER" not in seen[0]  # a tool result never reaches the recap
-
-
-def test_the_sweep_does_not_claim_an_idle_thread_with_no_messages(db):
-    old = "2026-11-01T00:00:00+00:00"
-    tid = store.create_thread(now=old, db_path=db)
-    record.append_note(tid, None, "nightly_check", now=old, db_path=db)  # not a message
-
-    assert store.idle_active_thread_ids("2026-11-15T00:00:00+00:00", db_path=db) == []
-    assert (
-        retirement.retire_idle(
-            datetime(2026, 11, 27, tzinfo=UTC),
-            summarize=lambda t: "x",
-            short_ttl=timedelta(hours=6),
-            db_path=db,
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(
+            lambda _: retirement.retire_idle(NOW, db_path=db), range(2)
         )
-        == []
-    )
-    assert store.get_thread(tid, db_path=db).status == "active"
+
+    assert set(first).isdisjoint(second)
+    assert sorted(first + second) == sorted(ids)
 
 
 # ---------- S6: the window draws a thread from the record ----------
