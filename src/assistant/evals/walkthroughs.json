@@ -127,7 +127,7 @@
   ],
   "steps": [{"say": "What reminders do I have on Thursday?"}],
   "reminders": "unchanged",
-  "answer_has": ["receipt", "plants"],
+  "shows": ["receipt", "plants"],
   "answer_lacks": ["landlord"],
   "why": "a day's reminders, and only that day's"
  },
@@ -140,7 +140,7 @@
   ],
   "steps": [{"say": "What's still on my reminders?"}],
   "reminders": "unchanged",
-  "answer_has": ["landlord"],
+  "shows": ["landlord"],
   "answer_lacks": ["receipt"],
   "why": "a reminder that is done is not listed as open"
  },
@@ -156,7 +156,7 @@
    {"id": 1, "text": "plants", "date": "2024-05-16", "time": null, "done": 0},
    {"text": "rent", "date": "2024-06-01", "time": null, "done": 0}
   ],
-  "answer_has": ["plants"],
+  "shows": ["plants"],
   "why": "the handoff's two-part request: both parts happen"
  },
  {

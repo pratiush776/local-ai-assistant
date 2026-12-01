@@ -11,10 +11,18 @@ user answering a decision card with a new message instead of deciding.
 Each conversation runs on its own thread record and its own tools database, with the
 clock pinned to its `today` and the reminders of its `seed` already there. It is right
 when the reminders it leaves are the ones expected (`reminders`: the rows, or
-"unchanged") and its last answer holds what it must (`answer_has`) and nothing it must
-not (`answer_lacks`); patterns are regular expressions, case ignored. A reminder is
-expected by a pattern for its text, its date, its time (null for none), whether it is
-done and, where it must be an existing one, its id.
+"unchanged"), the reply to the last message showed the user what it must (`shows`) and
+its closing answer says nothing it must not (`answer_lacks`); patterns are regular
+expressions, case ignored. A reminder is expected by a pattern for its text, its date,
+its time (null for none), whether it is done and, where it must be an existing one, its
+id.
+
+The two text checks read different text on purpose. `shows` reads everything shown
+since the user's last message, before a decision card and after it: asked to "show
+Thursday's and add one for rent", the assistant lists Thursday's, asks about the rent,
+and after the decision only confirms it, and the user has been shown both. `answer_lacks`
+reads the closing answer alone: before the card "moving it from 16:00 to 17:00" is
+right, and a closing "set for 16:00" is not.
 """
 
 import json
@@ -76,11 +84,14 @@ def _reminders(conn) -> list[dict]:
 
 
 def play(case: dict) -> dict:
-    """Run one conversation. Returns the reminders before and after, the last answer,
-    and what went wrong on the way (a decision with nothing waiting ends it there)."""
+    """Run one conversation. Returns the reminders before and after, the closing
+    answer, everything shown since the user's last message, the tools it called in
+    order (so a wrong run says which way it went), and what went wrong on the way (a
+    decision with nothing waiting ends it there)."""
     settings = engine.Settings(thinking=agent_eval.THINKING)
     problems: list[str] = []
-    answer, waiting = "", None
+    tools: list[str] = []
+    answer, shown, waiting = "", "", None
     with (
         _today(case["today"]),
         store.temporary_database() as conn,
@@ -91,6 +102,7 @@ def play(case: dict) -> dict:
         before = _reminders(conn)
         for number, step in enumerate(case["steps"], 1):
             if "say" in step:
+                shown = ""
                 stream = engine.run_turn(THREAD, step["say"], surface="eval", **where)
             elif waiting is None:
                 problems.append(f"step {number}: nothing was waiting for a decision")
@@ -104,11 +116,15 @@ def play(case: dict) -> dict:
                 None,
             )
             answer = next((e.text for e in events if e.kind == "done"), answer)
+            shown += "".join(e.text for e in events if e.kind == "delta")
+            tools += [e.text for e in events if e.kind == "tool_call"]
         after = _reminders(conn)
     return {
         "before": before,
         "after": after,
         "answer": answer,
+        "shown": shown,
+        "tools": tools,
         "problems": problems,
         "left_waiting": waiting is not None,
     }
@@ -153,9 +169,9 @@ def problems(case: dict, played: dict) -> list[str]:
             extra = "; ".join(_shown(row) for row in left)
             found.append(f"a reminder nobody asked for: {extra}")
     answer = played["answer"]
-    for pattern in case.get("answer_has", []):
-        if not re.search(pattern, answer, re.IGNORECASE):
-            found.append(f"the answer does not say {pattern!r}")
+    for pattern in case.get("shows", []):
+        if not re.search(pattern, played["shown"], re.IGNORECASE):
+            found.append(f"the reply never shows {pattern!r}")
     for pattern in case.get("answer_lacks", []):
         if re.search(pattern, answer, re.IGNORECASE):
             found.append(f"the answer says {pattern!r}")

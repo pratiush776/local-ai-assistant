@@ -112,14 +112,14 @@ def test_unchanged_reminders_and_what_the_answer_must_and_must_not_say(model_ser
         [{"say": "what do I have thursday?"}],
         "unchanged",
         seed=seed,
-        answer_has=["receipt"],
+        shows=["receipt"],
         answer_lacks=["landlord"],
     )
     listing = final(tool_calls=[tool_call("list_reminders", {})])
 
     assert wrong(asked, model_server, listing, reply("Submit the receipt.")) == []
     assert wrong(asked, model_server, listing, reply("Call the Landlord.")) == [
-        "the answer does not say 'receipt'",
+        "the reply never shows 'receipt'",
         "the answer says 'landlord'",
     ]
 
@@ -134,6 +134,38 @@ def test_a_request_left_waiting_changes_nothing_and_an_approved_one_does(model_s
     assert changed.startswith(
         "the reminders changed: #1 2024-05-16: Submit the receipt"
     )
+
+
+def test_what_was_shown_before_the_decision_card_counts_as_shown(model_server):
+    # "show them and add one": the list is shown before the card, the closing answer
+    # only confirms. Shown counts both; what the closing answer must not say reads the
+    # closing answer alone; a new message starts the count again.
+    seed = [{"text": "Submit the receipt", "date": "2024-05-16"}]
+    listing = final(tool_calls=[tool_call("list_reminders", {})])
+    asking = reply("You have: Submit the receipt. Adding it.", tool_calls=[ADD])
+    steps = [{"say": "show them and remind me friday"}, {"decide": "approve"}]
+    both = [{"id": 1, "text": "receipt", "date": "2024-05-16", "time": None, "done": 0}]
+    both.append(STORED)
+    script = (listing, asking, reply("Done."))
+
+    shown = case(steps, both, seed=seed, shows=["receipt"], answer_lacks=["receipt"])
+    assert wrong(shown, model_server, *script) == []
+
+    later = [*steps, {"say": "thanks"}]
+    gone = case(later, both, seed=seed, shows=["receipt"])
+    assert wrong(gone, model_server, *script, reply("Welcome.")) == [
+        "the reply never shows 'receipt'"
+    ]
+
+
+def test_a_run_keeps_the_tools_it_called_in_order(model_server):
+    listing = final(tool_calls=[tool_call("list_reminders", {})])
+    steps = [{"say": "show them and remind me friday"}, {"decide": "approve"}]
+    model_server.script(listing, final(tool_calls=[ADD]), reply("Set."))
+
+    played = walkthrough_eval.play(case(steps, [STORED]))
+
+    assert played["tools"] == ["list_reminders", "add_reminder"]
 
 
 def test_an_expected_id_means_the_reminder_that_was_there(model_server):
@@ -154,7 +186,7 @@ def test_a_run_counts_every_sample_and_prints_what_went_wrong(
 ):
     cases = [
         case([{"say": "remind me friday"}, {"decide": "approve"}], [STORED]),
-        {**case([{"say": "hello"}], "unchanged", answer_has=["bonjour"]), "id": "u"},
+        {**case([{"say": "hello"}], "unchanged", shows=["bonjour"]), "id": "u"},
     ]
     monkeypatch.setattr(walkthrough_eval, "load_cases", lambda: cases)
     for _ in range(2):
@@ -171,7 +203,7 @@ def test_a_run_counts_every_sample_and_prints_what_went_wrong(
     ]
     printed = capsys.readouterr().out
     assert "  2/2  t" in printed and "  0/2  u" in printed
-    assert "the answer does not say 'bonjour'" in printed
+    assert "the reply never shows 'bonjour'" in printed
     assert "right: 2 of 4" in printed
 
 
@@ -187,8 +219,9 @@ def test_every_stored_conversation_is_well_formed(stored):
     for reminder in [] if expected == "unchanged" else expected:
         assert set(reminder) - {"id"} == {"text", "date", "time", "done"}
         re.compile(reminder["text"])
-    for pattern in [*stored.get("answer_has", []), *stored.get("answer_lacks", [])]:
+    for pattern in [*stored.get("shows", []), *stored.get("answer_lacks", [])]:
         re.compile(pattern)
+    assert "answer_has" not in stored  # the check that read the closing answer only
     for seeded in stored.get("seed", []):
         assert {"text", "date"} <= set(seeded) <= {"text", "date", "time", "done"}
     assert stored["why"]
