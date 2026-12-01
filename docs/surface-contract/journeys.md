@@ -6,7 +6,7 @@ result, what survived reload, and any limitation that changes the promise we can
 screen or aloud."
 
 This file does that for every journey in it, touched or not, so the frontend knows which
-ones it can build now. The marks (**Works**, **Building**, **Planned**, **Not yet**) and the
+ones it can build now. The marks (**Works**, **Planned**, **Not yet**) and the
 limit numbers (L1 to L21) are those of the [contract](README.md). The replays are the files
 in [`examples/`](examples/): real event streams of the turn loop on the demo persona's data
 with the date pinned to 15 May 2024, and beside each the thread as a surface reads it back
@@ -20,7 +20,7 @@ afterwards (`*.thread.json`: "what survived reload").
 | Continue a conversation | **Yes**, except re-joining live text | New chat, reload during a decision and reopening after a restart work. Re-joining a turn that is still streaming is planned. |
 | Review an approval | **Yes** | The decision card, taken once, surviving restarts: works. |
 | Manage reminders | **Partly** | Add, list, delete with approval. No time of day, alert, reschedule or "done"; the handoff's correction case goes wrong (example `12`). |
-| Review a suggestion; receive a morning brief | **Yes, against section 6.3** | Being rebuilt this week as Inbox conversations. |
+| Review a suggestion; receive a morning brief | **Yes, against section 6.3** | Inbox conversations, on the turn loop since 1 December. The proposed date of a suggestion can not be trusted yet. |
 | Read and reply to email | **Partly** | Demo mailbox; a reply is a draft in a local outbox. |
 | Manage a calendar | **Partly** | Read by day or title, add. No move, cancel or range. |
 | Attach, search, compare | **Partly** | A file can be added and searched. It is not tied to the question; no open, next passage or compare. |
@@ -198,7 +198,7 @@ really delivered, with its state readable.
 | | |
 |---|---|
 | Works | The decision itself (contract section 3.3). |
-| Building | A suggestion is an Inbox conversation: the email that prompted it and the sentence in it (`about.evidence`) beside the proposed reminder; a dismissed one is not proposed again while its conversation exists (30 days); each decision listed with what actually happened, including "approved, result unknown" after an interruption. |
+| Works | A suggestion is an Inbox conversation: the email that prompted it and the sentence in it (`about.evidence`) beside the proposed reminder; a dismissed one is not proposed again while its conversation exists (30 days); each decision listed with what actually happened, including "approved, result unknown" after an interruption. |
 | Not yet | A proposed date that can be trusted: the model works it out and gets it wrong for the demo email (L21). |
 | Promise now | Build against contract section 6.3, and show the date with its weekday beside the email's sentence. |
 | Survives reload | The suggestion, the decision, the outcome. |
@@ -208,11 +208,11 @@ really delivered, with its state readable.
 
 | | |
 |---|---|
-| Building | The brief is an Inbox conversation. Calendar, reminders and unread mail are read by the job itself; a read that failed is given to the model as an error and the brief says "Couldn't check." for that part; "Run now" leaves the daily schedule in place. |
+| Works | The brief is an Inbox conversation. Calendar, reminders and unread mail are read by the job itself; a read that failed is given to the model as an error and the brief says "Couldn't check." for that part; "Run now" leaves the daily schedule in place. |
 | Planned | The Inbox item lists each of the three reads with its own success or failure (A5), so "nothing due" can be shown only beside a read that worked. The next run time and "the app must stay open" from `GET /v0/jobs`. |
 | Not yet | A brief missed because the Mac was asleep is not made up later (L13; proposed as A11). |
 | History | The brief was not delivered on 29 and 30 November and 1 December: on the old loop the model wrote it without reading anything, and the guard withheld it. That is the reason for the rebuild. |
-| Rehearsed | On the demo data with the real model, the rebuilt brief was written from its three reads five times out of five, in 5 to 9 s, with the day's schedule right every time. The one unread email from a real person was listed under "Needs your attention" in two of the five: that section is the model's judgement, not a guarantee. |
+| Rehearsed | On the demo data with the real model, the rebuilt brief was written from its three reads five times out of five, in 5 to 9 s, with the day's schedule right every time. The one unread email from a real person was listed under "Needs your attention" in two of the five: that section is the model's judgement, not a guarantee. On 1 December it also ran once in the real app, from its three reads, the first brief delivered since 28 November. |
 | Replay | `14a-inbox-brief-run`, `14b-inbox-with-the-brief` |
 
 ### Chat, calculate, search the web, or ask Claude

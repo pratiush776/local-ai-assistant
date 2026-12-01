@@ -14,12 +14,11 @@ Two companion files: [`journeys.md`](journeys.md) answers the handoff's journeys
 (what works, what survives a reload, what the screen can promise, which recording shows
 it), and [`examples/`](examples/) holds real recorded event streams to build against.
 
-Every statement carries one of four marks:
+Every statement carries one of three marks:
 
 | Mark | Meaning |
 |---|---|
 | **Works** | In the backend today and pinned by tests. Build on it. |
-| **Building** | Decided and being built this week (the background jobs and the Inbox moving onto the turn loop). The shape here is the shape it will have. |
 | **Planned** | Designed in this document, not built. Build the surface against it; it can still change. |
 | **Not yet** | No design. The section says what the screen has to admit instead. |
 
@@ -163,7 +162,7 @@ What the backend guarantees about a decision, all **Works**:
   own time limit.
 - **An approved action whose result was never recorded is called uncertain.** If the app
   stopped between the yes and the result, the request is later recorded as "approved and
-  started, may or may not have run", not as "not run". **Building.**
+  started, may or may not have run", not as "not run".
 
 ---
 
@@ -180,8 +179,8 @@ What the backend guarantees about a decision, all **Works**:
 | G7 | **Outside text is fenced.** Emails, web pages and documents are passed to the model as data, with the instruction not to follow what they say. An outbound or destructive action after such a read is forced to a decision with a warning. An email to an address that is not a known contact is refused. | Works |
 | G8 | **A decision is taken once, and survives a restart** (section 3.3). | Works |
 | G9 | **The local model is the default.** Nothing goes to a paid model unless the user asks for it for that one message (section 6.4). The web tools are the only other thing that reaches the network. | Works |
-| G10 | **A background job's run is a conversation.** It appears in the Inbox, it can be opened, and it can be replied to like a chat (section 6). It is never turned into long-term memory. | Building |
-| G11 | **A background job reads before it writes.** The morning brief makes its three reads itself and the model is given no tool while it writes, so a brief can not be written from nothing and an email can not make it do anything. | Building |
+| G10 | **A background job's run is a conversation.** It appears in the Inbox, it can be opened, and it can be replied to like a chat (section 6). It is never turned into long-term memory. | Works |
+| G11 | **A background job reads before it writes.** The morning brief makes its three reads itself and the model is given no tool while it writes, so a brief can not be written from nothing and an email can not make it do anything. | Works |
 | G12 | **One instruction set and one tool menu for every chat turn**, whatever the surface. A surface does not choose a "mode". | Works |
 
 ---
@@ -203,7 +202,7 @@ Break one of these and the guarantees above stop holding.
 | S9 | **Name yourself** in every message (`surface`), and send plain text. A file is uploaded on its own (section 6.1), never pasted into the message. | Traces, and the file's own life cycle. |
 | S10 | **Expect silence.** A turn can show nothing for seconds while the model reads. Show that it is working, show the tool it is using, and keep Stop reachable (section 9). | Measured tail. |
 | S11 | **Ship no third-party scripts, fonts or analytics.** Everything the page loads comes from the backend's own address. | The app is local and reads private files. |
-| S12 | **Do not build on the test window's endpoints or on tool names.** Tool names will change as the tools are consolidated, and the Inbox is being rebuilt this week; show a tool by the label the backend gives ([A3](#11-what-the-backend-lead-added-to-the-handoff)) and fall back to a generic "Working…". | Section 8. |
+| S12 | **Do not build on the test window's endpoints or on tool names.** Tool names will change as the tools are consolidated; show a tool by the label the backend gives ([A3](#11-what-the-backend-lead-added-to-the-handoff)) and fall back to a generic "Working…". | Section 8. |
 
 ---
 
@@ -229,12 +228,12 @@ Break one of these and the guarantees above stop holding.
 | Reading them | Listed with their text and date, and the chat message each came from when its trace is still there; can be edited and forgotten. | Works |
 | Using them | Found by the same search as files (`search_knowledge`). There is no always-present profile yet. | Works |
 | "Remember that I prefer morning flights" | No explicit save: it is answered conversationally and becomes a memory hours later, if the distiller keeps it. A fresh thread started right away does not know it. | Not yet |
-| Inbox threads | Never distilled into memory, whatever is said in them. | Building |
+| Inbox threads | Never distilled into memory, whatever is said in them. | Works |
 
 ### 6.3 The Inbox
 
-**Building** (this replaces the old approval queue and the old briefs list; the test window
-shows it first).
+**Works** since 1 December (it replaced the old approval queue and the old briefs list;
+the test window shows it).
 
 A background job's run is a thread like any other, marked with the job that started it. The
 Inbox is the list of those threads, newest first. Each item:
@@ -470,8 +469,8 @@ in the backend.
 | A2 | **The thread tells more about each answer when read back**: its `turn_id`, how it ended (`stopped`), which model wrote it, its sources, and what each tool did (name, label, ok or failed, time). | "Come back tomorrow and see exactly what happened" (the handoff's first line) needs more than text. Today a reopened thread has the words only. | The record has all of it except stored sources (L6); the read model has to return it. | Planned |
 | A3 | **A label for every tool activity**, written once in the backend: "Checking your calendar", "Searching your files", "Reading the page". | Screen and voice must say the same thing, and tool names will change. | A small table beside the tool menu; sent on `tool_call`. | Planned |
 | A4 | **`ok` and `untrusted` on every `tool_result`.** | The surface should show a failed step as failed without parsing text, and should know which results hold a stranger's words. | The record stores which results hold a stranger's words, and whether a request was refused or not run; a tool that ran and failed is recognised only by its "Error:" text today. Making that a recorded fact, and sending both on the event, is this addition. | Planned |
-| A5 | **Per-source status for a brief**: for each of calendar, reminders and mail, whether its read succeeded. | The handoff asks that "nothing due" means a read that worked. Wording by the model is not proof; the read's own result is. | Each read is a recorded step with its result; the Inbox item has to list them. | Planned (the reads themselves: Building) |
-| A6 | **Uncertain is a state.** An approved action whose result was never recorded is shown as "approved, result unknown". | The handoff asks for it. Saying "not run" about something that may have run invites a duplicate. | In the loop and the Inbox. | Building |
+| A5 | **Per-source status for a brief**: for each of calendar, reminders and mail, whether its read succeeded. | The handoff asks that "nothing due" means a read that worked. Wording by the model is not proof; the read's own result is. | Each read is a recorded step with its result; the Inbox item has to list them. | Planned (the reads themselves: Works) |
+| A6 | **Uncertain is a state.** An approved action whose result was never recorded is shown as "approved, result unknown". | The handoff asks for it. Saying "not run" about something that may have run invites a duplicate. | In the loop and the Inbox. | Works |
 | A7 | **A turn survives its connection** (section 7.4): reload, tab switch and a lost connection do not stop it, and its stream can be joined again. | The handoff's "continue a conversation" journey. Today a closed stream is a stop. | A per-turn event buffer in the HTTP layer. | Planned |
 | A8 | **One message is one turn** (`client_id`). | A retry after a lost connection must not send the message twice. | In the HTTP layer. | Planned |
 | A9 | **A status call**: model loaded, model busy with a turn or with background work, backend and contract versions. | "Why is it slow?" and "is it running?" need a true answer, and a surface must be able to refuse a backend it does not understand. | New, small. | Planned |
@@ -488,3 +487,4 @@ in the backend.
 | Date | Change |
 |---|---|
 | 2026-12-01 | First version. |
+| 2026-12-01 | The background jobs and the Inbox moved onto the turn loop the same day: everything that was marked "Building" is "Works", and that mark is gone. Limit L21 (a suggestion's date) and the recorded Inbox examples 13 and 14 added. |
