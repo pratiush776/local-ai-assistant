@@ -20,7 +20,7 @@ afterwards (`*.thread.json`: "what survived reload").
 | Continue a conversation | **Yes**, except re-joining live text | New chat, reload during a decision and reopening after a restart work. Re-joining a turn that is still streaming is planned. |
 | Review an approval | **Yes** | The decision card, taken once, surviving restarts: works. |
 | Manage reminders | **Partly** | Add, list, delete with approval. No time of day, alert, reschedule or "done"; the handoff's correction case goes wrong (example `12`). |
-| Review a suggestion; receive a morning brief | **Yes, against section 6.3** | Inbox conversations, on the turn loop since 1 December. The proposed date of a suggestion can not be trusted yet. |
+| Review a suggestion; receive a morning brief | **Yes, against section 6.3** | Inbox conversations, on the turn loop since 1 December. A suggestion's day is worked out from the email's own words on the calendar (L21 for what is left). |
 | Read and reply to email | **Partly** | Demo mailbox; a reply is a draft in a local outbox. |
 | Manage a calendar | **Partly** | Read by day or title, add. No move, cancel or range. |
 | Attach, search, compare | **Partly** | A file can be added and searched. It is not tied to the question; no open, next passage or compare. |
@@ -199,7 +199,8 @@ really delivered, with its state readable.
 |---|---|
 | Works | The decision itself (contract section 3.3). |
 | Works | A suggestion is an Inbox conversation: the email that prompted it and the sentence in it (`about.evidence`) beside the proposed reminder; a dismissed one is not proposed again while its conversation exists (30 days); each decision listed with what actually happened, including "approved, result unknown" after an interruption. |
-| Not yet | A proposed date that can be trusted: the model works it out and gets it wrong for the demo email (L21). |
+| Works | The proposed day: worked out from the email's own words on the calendar, counted from the day the email was sent. Nothing is proposed when the words name no day, contradict the calendar, or name a day that has passed. |
+| Not yet | A day that depends on the rest of the conversation (a reply that says only "Wednesday"): the nearest one is proposed (L21). A time of day on the reminder (L4). |
 | Promise now | Build against contract section 6.3, and show the date with its weekday beside the email's sentence. |
 | Survives reload | The suggestion, the decision, the outcome. |
 | Replay | `13a-inbox-with-a-suggestion-waiting` → `13b-inbox-suggestion-approved` → `13c-inbox-after-the-decision` |

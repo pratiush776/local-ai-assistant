@@ -1,5 +1,5 @@
 {
-  "thread_id": "04c1364550f6",
+  "thread_id": "ae00180c191e",
   "messages": [
     {
       "role": "user",
@@ -7,7 +7,7 @@
     },
     {
       "role": "assistant",
-      "content": "The commitment was confirmed with a reminder set for 2024-06-18 at the island trailhead meeting with Mark."
+      "content": "The reminder for the hiking trip with Mark on 2024-05-18 was set and will prompt you to confirm the commitment."
     }
   ],
   "waiting": null,

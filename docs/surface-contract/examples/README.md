@@ -49,10 +49,10 @@ of the recording; only the persona's own date is pinned.
 
 | File | Shows | Worth noticing |
 |---|---|---|
-| `13a-inbox-with-a-suggestion-waiting` (`.inbox.json`, `.thread.json`) | The Inbox after the mail scan found one dated commitment: a suggestion waiting for a decision, and its thread. | `about` holds the email and the sentence that prompted it. `tainted` is true with no warning sentence: the surface has to show that outside text was read. **The proposed date is wrong** (the email says "Saturday 18th", the persona's today is 15 May 2024, the proposal says 18 June): limit L21, kept here on purpose. |
+| `13a-inbox-with-a-suggestion-waiting` (`.inbox.json`, `.thread.json`) | The Inbox after the mail scan found one dated commitment: a suggestion waiting for a decision, and its thread. | `about` holds the email and the words the day was worked out from: "Saturday 18th", in an email sent on Monday 13 May 2024, is 18 May. `tainted` is true with no warning sentence: the surface has to show that outside text was read. The email also says "8 AM"; the reminder has no time of day (limit L4). |
 | `13b-inbox-suggestion-approved` | The decision: the write runs at once, then a closing sentence. | The `tool_result` arrives within milliseconds of the yes; the sentence a second later. |
 | `13c-inbox-after-the-decision` (`.inbox.json`) | The same item afterwards. | `decisions` holds what was approved and the action's own result, with `ok`. |
-| `14a-inbox-brief-run` | The morning brief's turn: three reads made by the job, then the model writes. | The three reads take 50 ms together; the first word comes at 3 s, the brief is done at 8.6 s. No tool is offered to the model in this turn. |
+| `14a-inbox-brief-run` | The morning brief's turn: three reads made by the job, then the model writes. | The three reads take 50 ms together; the first word comes at 4 s, the brief is done at 6.5 s. No tool is offered to the model in this turn. |
 | `14b-inbox-with-the-brief` (`.inbox.json`) | The Inbox with that brief as an item. | `answer` is the brief's text. |
 
 ## What they are not

@@ -1,14 +1,14 @@
 {
   "items": [
     {
-      "thread_id": "a74b916d0dde",
+      "thread_id": "da17e9ff5e2d",
       "job_id": "morning-brief",
       "title": "Morning brief",
-      "created_at": "2026-12-01T15:17:19.872028+00:00",
-      "last_at": "2026-12-01T15:17:28.465088+00:00",
+      "created_at": "2026-12-01T17:00:35.381781+00:00",
+      "last_at": "2026-12-01T17:00:41.865851+00:00",
       "waiting": null,
       "decisions": [],
-      "answer": "## Today's schedule\n10:00–11:00  Team Sync @ Conference Room B (with emma.johnson@bluesparrowtech.com, michael.smith@bluesparrowtech.com, sara.lee@bluesparrowtech.com)\n12:30–13:30  Lunch with Sarah @ Central Park Cafe (with emma.johnson@bluesparrowtech.com, sarah.connor@gmail.com)\n15:00–16:30  Introductory meeting @ Meeting Room 2 (with emma.johnson@bluesparrowtech.com, john.mitchell@gmail.com, martha.raynolds@gmail.com)\n\n## Needs your attention\n1. Mark (mark.davies@hotmail.com) needs to confirm the meeting at the island trailhead at 8 AM on Saturday the 18th for the hiking trip.\n\n## Reminders due today\nNothing due today.",
+      "answer": "## Today's schedule\n10:00–11:00  Team Sync @ Conference Room B\n12:30–13:30  Lunch with Sarah @ Central Park Cafe\n15:00–16:30  Introductory meeting @ Meeting Room 2\n\n## Needs your attention\nNothing due today.\n\n## Reminders due today\nNothing due today.",
       "stopped": null,
       "about": {}
     }

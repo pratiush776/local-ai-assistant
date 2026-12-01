@@ -1,5 +1,5 @@
 {
-  "thread_id": "04c1364550f6",
+  "thread_id": "ae00180c191e",
   "messages": [
     {
       "role": "user",
@@ -7,11 +7,11 @@
     }
   ],
   "waiting": {
-    "thread_id": "04c1364550f6",
-    "request_id": "545a89624c38:2",
+    "thread_id": "ae00180c191e",
+    "request_id": "2585743dbc87:2",
     "args": {
       "text": "Hiking trip meeting at island trailhead with Mark",
-      "date": "2024-06-18"
+      "date": "2024-05-18"
     },
     "preview": null,
     "warnings": [],

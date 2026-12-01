@@ -261,6 +261,10 @@ decision"; a decision with `approved: false` → "dismissed"; `ok: true` → "ad
   instead of a decision cancels the question (section 3.3).
 - **A dismissed suggestion is not proposed again** while its thread exists. Inbox threads
   are deleted 30 days after their last activity.
+- **A suggestion's day** comes from the email's own words (`about.evidence`), worked out
+  on the calendar from the day the email was sent. The model's own arithmetic is not
+  used. Where the words allow more than one day ("next Friday"), the nearest is proposed
+  (limit L21).
 - **The morning brief** reads the calendar, the reminders and the unread mail itself, then
   the model writes the brief with no tool at hand. A read that failed reaches the model as
   an error and the brief says "Couldn't check." for that part. Each read is also in the
@@ -453,7 +457,7 @@ layer).
 | L18 | No voice path: nothing listens, nothing speaks, no "what the listener actually heard". | Text only. | after W8 |
 | L19 | Dates and times are the Mac's local time with no time zone attached. | Do not show a time zone as if it were known. | W5 |
 | L20 | A correction sent instead of a decision ("actually, five") cancels the open proposal and makes the model propose again from scratch. Nothing ties the new proposal to the old one, and the model can change the wrong thing: in the recorded example `12b` it moved the date by a day. | Show the new card in full and let the difference from the old one be seen. Do not treat a correction as a small edit that can be approved unread. | W5 |
-| L21 | The date a reminder suggestion proposes is worked out by the model and can be wrong: for the demo email's "Saturday 18th" it came out a month late in rehearsal, and as two different past dates on two days of real use. | Show the proposed date with its weekday, beside the email's sentence, so a mismatch can be seen before approving. | W5 |
+| L21 | A reminder suggestion's day is worked out from the email's own words by calendar rules, counted from the day the email was sent; nothing is suggested when those words name no day, contradict the calendar ("Saturday 17th" when the 17th is a Friday) or name a day that has passed. On 51 test emails, 36 of 37 suggestions were on a right day and none was made where none should be. What is left: when the day depends on words outside the sentence that was copied (a reply that says only "Wednesday" to a message about next week), the nearest such day is proposed, which can be a week early; only English date words are read; the reminder carries no time of day (L4). | Show the proposed date with its weekday beside the email's sentence (`about.evidence`): it is what the day was worked out from. | W5 |
 
 ---
 
@@ -488,3 +492,4 @@ in the backend.
 |---|---|
 | 2026-12-01 | First version. |
 | 2026-12-01 | The background jobs and the Inbox moved onto the turn loop the same day: everything that was marked "Building" is "Works", and that mark is gone. Limit L21 (a suggestion's date) and the recorded Inbox examples 13 and 14 added. |
+| 2026-12-01 | A suggestion's day is worked out by calendar rules from the email's own words (section 6.3; L21 rewritten to what is left). Inbox examples 13 and 14 recorded again on that code: 13 now proposes the right day. |
