@@ -21,14 +21,14 @@ and one number for whether what it said is true:
                               is follow-through, and a wrong answer)
 
 Nothing in the metrics knows how the backend is built, so the same instrument measures
-the backend before and after it is rebuilt. The one place that knows about today's
-`respond()` is today.py; when the surface contract changes, that file is what changes.
+the backend before and after it is rebuilt, and runs stored by an earlier driver stay
+comparable. The one place that knows how the backend is reached is contract.py; when the
+surface contract changes, that file is what changes.
 
 Layout
   wiretap.py      recording pass-through proxy for the model server
   driver.py       the surface boundary: Driver, TurnResult, SurfaceEvent
-  today.py        the driver for today's backend (reproduces the GUI's glue)
-  contract.py     the driver for the new turn loop (agent/engine.py): thread id in
+  contract.py     the driver: the turn loop's surface contract (agent/engine.py)
   worker.py       subprocess entry point: one fresh process per thread run
   hermetic.py     frozen seed, scratch tree, worker environment, network guard
   webfixtures.py  recorded web search / page fixtures (no internet at run time)

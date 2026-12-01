@@ -1,17 +1,16 @@
-"""The driver for the new turn loop (agent/engine.py): the surface contract.
+"""The driver: the surface contract of the turn loop (agent/engine.py).
 
-The BACKEND holds the conversation here. A surface passes a thread id and a message
+The BACKEND holds the conversation. A surface passes a thread id and a message
 (`engine.run_turn`) and gets typed events back; a write waits for the surface's answer
 (`engine.resolve_approval`). So this driver holds nothing about a conversation: it
 forwards, timestamps and maps the events onto the vocabulary driver.py documents.
 
-Two things differ from today's driver, because the loop differs:
+Two things about the loop shape what the driver measures:
   - the loop keeps working after `done` when a summary of the oldest turns is due, and
     says so with a `compaction` event. The driver reads the stream to its end, records
     those events too, and reports how long that took (`busy_after_s`); the turn's own
     time (`duration_s`) still ends at `done`, which is when the user had the answer.
-  - thinking is a fixed level for the run (off, low or high): the loop has no classifier
-    that chooses one per turn, so there is no "auto".
+  - thinking is a fixed level for the run (off, low or high).
 
 `EngineDriver` takes the two entry points as arguments, so its logic is tested against
 the real loop with a scripted model server. `bootstrap` wires the real backend for a
@@ -19,16 +18,16 @@ hermetic run.
 """
 
 import dataclasses
+import json
 import logging
 import time
 
-from ...agent import engine
+from ...agent import engine, websearch
 from ...conversations import record
 from ...models import gateway
-from . import today
 from .driver import (
-    ENGINE_NO_AUTO_THINKING,
-    ENGINE_THINKING_LEVELS,
+    DRIVER,
+    THINKING_SETTINGS,
     ApprovalPolicy,
     SurfaceEvent,
     TurnResult,
@@ -39,10 +38,25 @@ log = logging.getLogger(__name__)
 
 # What the loop is told the message came from (the thread record keeps it per message).
 SURFACE = "replay"
-
+# The window's last-resort message when a turn raises.
+SURFACE_ERROR_TAIL = "\n\n⚠️ Something went wrong on my end. Please try again."
+# A turn may pause for approval more than once. Past this many asks the driver denies,
+# so a run that keeps proposing writes still ends.
+MAX_APPROVALS = 8
+PREVIEW_CHARS = 300
+# How the tools report that they did NOT do what was asked. Tool results are plain
+# strings, so "did the write happen" is read from the text.
+_NOT_DONE = (
+    "Error",
+    "Blocked",
+    "The user declined",
+    "Tool '",
+    "Could not read",
+    "No reminder with id",
+    "No file with id",
+)
 # How the loop says a request was NOT run, in its own wording (imported, never copied):
-# every "Not run: ..." result, a tool outside the menu, and a declined write. Today's
-# prefixes (today._NOT_DONE) still apply: the tools themselves have not changed.
+# every "Not run: ..." result, a tool outside the menu, and a declined write.
 _NOT_RUN = (
     engine.NOT_RUN_MOVED_ON,
     engine.NOT_RUN_OUT_OF_STEPS,
@@ -54,17 +68,61 @@ _NOT_RUN = (
 )
 
 
+def _plain(value):
+    """A JSON-safe copy (tool arguments come straight from the model)."""
+    return json.loads(json.dumps(value, default=str))
+
+
+def _scalars(data: dict) -> dict:
+    out = {}
+    for key, value in data.items():
+        if isinstance(value, bool | int | float) or value is None:
+            out[key] = value
+        elif isinstance(value, str):
+            out[key] = value[:200]
+        elif isinstance(value, list | tuple | dict):
+            out[f"n_{key}"] = len(value)
+    return out
+
+
 def normalise(event) -> tuple[str, str, dict]:
-    """One loop event -> (kind, text, data): today's mapping (`today.normalise`), plus
-    what only this loop has. A tool result is not ok when it is one of the loop's
-    not-run results; an approval request carries the id the surface answers it by."""
-    kind, text, data = today.normalise(event)
-    raw = event.data or {}
-    if kind == "tool_result" and str(raw.get("result", "")).startswith(_NOT_RUN):
-        data["ok"] = False
-    elif kind == "approval_request":
-        data["request_id"] = raw.get("request_id")
-    return kind, text, data
+    """One loop event -> (kind, text, data) in the vocabulary driver.py documents.
+    Bulky or private payloads (retrieved passages, a summary's text) are reduced to
+    counts; what the metrics need is kept. A tool result is not ok when the tool says
+    it did not do what was asked, or the loop says it did not run it; an approval
+    request carries the id the surface answers it by."""
+    kind, text, data = event.kind, event.text or "", event.data or {}
+    if kind == "delta":
+        return kind, text, {}
+    if kind == "tool_call":
+        return kind, text, {"args": _plain(data.get("args", {}))}
+    if kind == "tool_result":
+        result = str(data.get("result", ""))
+        return (
+            kind,
+            text,
+            {
+                "ok": not result.startswith(_NOT_DONE + _NOT_RUN),
+                "chars": len(result),
+                "preview": result[:PREVIEW_CHARS],
+                "ms": data.get("ms"),
+            },
+        )
+    if kind == "approval_request":
+        return (
+            kind,
+            text,
+            {
+                "args": _plain(data.get("args", {})),
+                "tainted": bool(data.get("tainted")),
+                "warnings": len(data.get("warnings") or []),
+                "request_id": data.get("request_id"),
+            },
+        )
+    if kind == "compaction":
+        kept = {k: v for k, v in data.items() if k not in ("history", "summary")}
+        return kind, text, {"replaced_history": "history" in data, **_scalars(kept)}
+    return kind, text, _scalars(data)
 
 
 class _Clock:
@@ -79,7 +137,7 @@ class _Clock:
 class EngineDriver:
     """`run_turn(thread_id, text, ...)` in, events out; the backend holds the thread."""
 
-    name = "engine"
+    name = DRIVER
 
     def __init__(self, run_turn, resolve_approval, *, settings, db_path=None) -> None:
         self._run_turn = run_turn
@@ -139,7 +197,7 @@ class EngineDriver:
                 stream = None
                 if pause is not None:  # a write is waiting: answer it and carry on
                     asked += 1
-                    approved = approval == "approve" and asked <= today.MAX_APPROVALS
+                    approved = approval == "approve" and asked <= MAX_APPROVALS
                     note("approval_decision", pause.text, {"approved": approved})
                     stream = self._resolve(
                         thread_id,
@@ -148,7 +206,7 @@ class EngineDriver:
                         settings=self._settings,
                         **self._where,
                     )
-        except Exception as exc:  # today's driver's rule for a turn that raises
+        except Exception as exc:  # the window's rule for a turn that raises
             log.exception("turn failed")
             stop_state = "surface_error"
             note("error", type(exc).__name__, {"message": str(exc)[:300]})
@@ -156,7 +214,7 @@ class EngineDriver:
 
         answer = "".join(pieces)
         if stop_state is not None:
-            answer += today.SURFACE_ERROR_TAIL
+            answer += SURFACE_ERROR_TAIL
         elif done is not None:
             stop_state = (done.data or {}).get("stopped")
             if not pieces:
@@ -182,29 +240,46 @@ class EngineDriver:
 
 
 # ----------------------------- wiring the real backend -----------------------------
+def redirect(web) -> tuple[list[str], list[str]]:
+    """Serve the two web tools from recorded fixtures (`web`) at the provider seam the
+    backend already has, so its own formatting, privacy check and page focusing run as
+    in production while nothing leaves the machine. Returns (what was redirected, what
+    was absent), as dotted names."""
+    applied, absent = [], []
+    for attribute, replacement in (
+        ("_provider_search", web.search),
+        ("_provider_fetch", web.fetch),
+        ("_safe_url", web.safe_url),
+    ):
+        target = f"assistant.agent.websearch.{attribute}"
+        if hasattr(websearch, attribute):
+            setattr(websearch, attribute, replacement)
+            applied.append(target)
+        else:
+            absent.append(target)
+    return applied, absent
+
+
 def settings_for(thinking: str):
     """The loop's settings for a run: `thinking` as asked, every other limit at the
     loop's own default."""
-    if thinking not in ENGINE_THINKING_LEVELS:
-        raise ValueError(ENGINE_NO_AUTO_THINKING)
+    if thinking not in THINKING_SETTINGS:
+        raise ValueError(f"thinking is one of {', '.join(THINKING_SETTINGS)}")
     return engine.Settings(thinking=thinking)
 
 
-def bootstrap(
-    model_server_url: str, web, *, thinking: str
-) -> tuple[EngineDriver, dict]:
-    """Wire the new loop for a hermetic run and return its driver.
+def bootstrap(web, *, thinking: str) -> tuple[EngineDriver, dict]:
+    """Wire the loop for a hermetic run and return its driver.
 
-    - the same wiring as today's driver for everything the tools use (`today.redirect`:
-      model addresses kept in module constants, the web tools served from fixtures);
+    - the web tools are served from fixtures (`redirect`);
     - the model server's address and the database reach the loop through the
-      environment the worker's parent sets (ASSISTANT_MODEL_SERVER_URL, read by the
-      gateway at call time; ASSISTANT_DB_PATH, read when the loop is imported);
-    - not wired here: today's thinking switch (`today.set_thinking`), the conversation
-      store and the trace capture. The thread record is the store.
+      environment the worker's parent sets: ASSISTANT_MODEL_SERVER_URL, read by the
+      gateway at call time, and ASSISTANT_DB_PATH, read when the loop is imported;
+    - the conversation lives in the thread record, in the scratch tree: there is no
+      store of the surface's own to wire.
     """
     settings = settings_for(thinking)
-    applied, absent = today.redirect(model_server_url, web)
+    applied, absent = redirect(web)
     model = gateway.primary_model()
     driver = EngineDriver(engine.run_turn, engine.resolve_approval, settings=settings)
     # the builder's settings the loop will use (`Settings.context` None means these)

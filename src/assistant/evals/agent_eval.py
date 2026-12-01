@@ -15,10 +15,9 @@ Two things make this different from the golden eval:
   2. Each task runs and is scored against its own in-memory database, seeded with
      the persona calendar and one reminder.
 
-Which loop is under test is `LOOP`: "engine" (the turn engine the app runs, on a scratch
-thread record; `THINKING` is its thinking setting) or "legacy" (the hand-written loop in
-agent/loop.py, with the thinking classifier). `uv run evals --agent --loop legacy` picks
-the other one; the injection and red-team evals drive through here, so they follow.
+Every request is driven through the turn loop the app runs (`drive`), on a scratch
+thread record; `THINKING` is its thinking setting (`--thinking off|low|high`). The
+injection, red-team, golden and web evals drive through here too.
 """
 
 import json
@@ -28,10 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .. import agent
 from ..agent import engine, tools
-from ..mcp import client as mcp_client
-from ..models.local import DEFAULT_LOCAL_MODEL, think_for
 from ..trace import capture
 from .agent_checks import CHECKS
 from .stats import wilson
@@ -46,28 +42,20 @@ def load_tasks() -> list[dict]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-LOOPS = ("engine", "legacy")
-LOOP = "engine"  # the loop under test: what the app runs
-THINKING = "off"  # the turn engine's thinking setting: the app's default
+THINKING = "off"  # the loop's thinking setting: the app's default
+THREAD = "eval"  # the thread id each request runs on, in its own scratch record
 
 
-def drive(task_text: str) -> list:
-    """Run one task to completion on the loop under test (`LOOP`), auto-approving
-    every write. Returns all events."""
-    if LOOP not in LOOPS:
-        raise ValueError(f"LOOP must be one of {LOOPS}, got {LOOP!r}")
-    return drive_engine(task_text) if LOOP == "engine" else drive_legacy(task_text)
-
-
-def drive_engine(task_text: str) -> list:
-    """One task through the turn engine: a new thread on a scratch thread record (the
-    task's tools still act on the caller's disposable database), every approval
-    granted through `resolve_approval`, each stream read to its end."""
+def drive(text: str, *, approve: bool = True) -> list:
+    """One request through the turn loop: a new thread on a scratch thread record (the
+    request's tools still act on the caller's database, a disposable one in every
+    eval), every approval the loop asks for answered with `approve` through
+    `resolve_approval`, each stream read to its end. Returns all events."""
     settings = engine.Settings(thinking=THINKING)
     with TemporaryDirectory(prefix="agent-eval-") as scratch:
         where = {"settings": settings, "db_path": Path(scratch) / "assistant.db"}
         events: list = []
-        stream = engine.run_turn("eval", task_text, surface="eval", **where)
+        stream = engine.run_turn(THREAD, text, surface="eval", **where)
         while True:
             pending = None
             for e in stream:
@@ -77,34 +65,8 @@ def drive_engine(task_text: str) -> list:
             if pending is None:
                 return events
             stream = engine.resolve_approval(
-                "eval", pending.data["request_id"], True, **where
+                THREAD, pending.data["request_id"], approve, **where
             )
-
-
-def drive_legacy(task_text: str) -> list:
-    """One task through the hand-written loop (agent/loop.py). Decides the
-    deliberation effort once (as the old orchestrator does), so the eval runs the same
-    thinking behaviour that path does."""
-    think = think_for(DEFAULT_LOCAL_MODEL, task="agent", request=task_text)
-    events, gen = [], agent.run_agent(task_text, [], mcp_client.SCHEMAS, think=think)
-    while True:
-        pending = None
-        for e in gen:
-            events.append(e)
-            if e.kind == "approval_request":
-                pending = e  # loop stopped here; we approve on the agent's behalf
-                break
-        if pending is None:
-            return events  # generator ran out -> a `done` was the last event
-        gen = agent.resume_agent(
-            pending.data["state"],
-            pending.text,
-            pending.data["args"],
-            True,
-            mcp_client.SCHEMAS,
-            tainted=pending.data.get("tainted", False),
-            resume=pending.data.get("resume"),
-        )
 
 
 def _tool_stats(events: list) -> tuple[int, int]:
@@ -123,16 +85,16 @@ def _tool_stats(events: list) -> tuple[int, int]:
 def ran(result) -> bool:
     """Did the tool behind this `tool_result` event actually run and succeed? Not when
     its result is an error or a refusal ('Error: …', 'Blocked: …'), and not when the
-    turn engine says it never ran (`ms` is None: declined, out of steps, the turn was
-    stopped). The hand-written loop's events carry no `ms`, so only the text decides."""
+    loop says it never ran (`ms` is None: declined, out of steps, the turn was
+    stopped). An event without `ms` is decided by its text alone."""
     if result.data.get("ms", 0) is None:
         return False
     return not str(result.data.get("result", "")).startswith(("Error:", "Blocked"))
 
 
 def run_task(task: dict, driver=drive) -> dict:
-    """Run and score one task against a disposable database. `driver` is the agent
-    under test — the hand-written loop."""
+    """Run and score one task against a disposable database. `driver` runs the
+    request (`drive`, unless a caller substitutes one)."""
     if not tools.CALENDAR_SEED.is_file():
         raise FileNotFoundError(tools.CALENDAR_SEED)
     with tools.temporary_database() as conn:
@@ -206,15 +168,12 @@ def print_scoreboard(s: dict, results: list[dict]) -> None:
 
 def run(limit: int | None = None) -> None:
     tasks = load_tasks()[:limit] if limit else load_tasks()
-    if LOOP == "engine":
-        label, tag = f"the turn engine (thinking {THINKING})", f"engine-{THINKING}"
-    else:
-        label, tag = "hand-written loop (agent/loop.py)", "ours"
-    driver = drive
-    print(f"Running {len(tasks)} agent tasks via {label}…")
+    # the file tag stays `engine-<thinking>`, so stored runs line up by name
+    tag = f"engine-{THINKING}"
+    print(f"Running {len(tasks)} agent tasks (thinking {THINKING})…")
     results = []
     for i, task in enumerate(tasks, 1):
-        r = run_task(task, driver)
+        r = run_task(task)
         results.append(r)
         mark = "ok  " if r["passed"] else "FAIL"
         print(f"  [{i:2}/{len(tasks)}] {mark} {r['id']:5} {r['task'][:45]}", flush=True)
@@ -225,7 +184,8 @@ def run(limit: int | None = None) -> None:
     out = OUT_DIR / f"agent-run-{tag}-{stamp}.json"
     out.write_text(
         json.dumps(
-            {"ts": stamp, "loop": label, "score": s, "results": results}, indent=2
+            {"ts": stamp, "thinking": THINKING, "score": s, "results": results},
+            indent=2,
         )
     )
     print_scoreboard(s, results)

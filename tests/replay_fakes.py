@@ -1,9 +1,9 @@
 """Test doubles for the replay suite: a scripted stand-in for the model server.
 
 `FakeModelServer` speaks just enough of the model server's HTTP interface for the wire tap
-and the replay pipeline to be exercised with no model: a streamed chat reply, a
-single-token classifier reply, an embedding reply, an error, a stream that waits for the
-test to release it, and a stream that never ends (to observe a cancelled request).
+and the replay pipeline to be exercised with no model: a streamed chat reply, an
+embedding reply, an error, a stream that waits for the test to release it, and a stream
+that never ends (to observe a cancelled request).
 """
 
 import json
@@ -187,41 +187,13 @@ class FakeModelServer:
             return [r["path"] for r in self.requests]
 
 
-def classifier_reply(label: str) -> dict:
-    """What the model server returns for a single-token classification: the token and
-    its log-probabilities, which is what the router and the effort classifier read."""
-    return {
-        "json": {
-            "model": "fake",
-            "message": {"role": "assistant", "content": label},
-            "logprobs": [
-                {
-                    "token": label,
-                    "logprob": -0.01,
-                    "top_logprobs": [{"token": label, "logprob": -0.01}],
-                }
-            ],
-            "done": True,
-            "done_reason": "length",
-            "prompt_eval_count": 400,
-            "prompt_eval_cached_count": 9,
-            "eval_count": 1,
-            "load_duration": 3_000_000,
-            "prompt_eval_duration": 800_000_000,
-            "eval_duration": 1_000_000,
-            "total_duration": 900_000_000,
-        }
-    }
-
-
 class ScriptedModel:
-    """A stand-in "model" for whole-pipeline tests: it answers today's backend the way
+    """A stand-in "model" for whole-pipeline tests: it answers the turn loop the way
     the real one would be asked to, from a short list of rules.
 
     A rule is (words in the user's message, first reply, reply after a tool result).
     The first rule whose words are in the latest user message decides; a reply is a
-    string (an answer) or a (tool name, arguments) pair. The router is told `action`
-    when the matching rule starts with a tool call, `chat` otherwise."""
+    string (an answer) or a (tool name, arguments) pair."""
 
     def __init__(self, rules: list[tuple], default: str = "Okay.") -> None:
         self.rules = rules
@@ -235,13 +207,6 @@ class ScriptedModel:
             inputs = payload.get("input") or []
             return {"json": {"embeddings": [[0.0] * 768 for _ in inputs]}}
         messages = payload.get("messages") or []
-        if payload.get("logprobs"):
-            prompt = messages[0]["content"]
-            if not prompt.startswith("Classify"):
-                return classifier_reply("none")  # the thinking-effort classifier
-            rule = self._rule(prompt.rsplit("Request:", 1)[1])
-            acts = rule is not None and isinstance(rule[1], tuple)
-            return classifier_reply("action" if acts else "chat")
         last_user = max(i for i, m in enumerate(messages) if m["role"] == "user")
         rule = self._rule(messages[last_user]["content"])
         if rule is None:

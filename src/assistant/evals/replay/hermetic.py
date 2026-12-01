@@ -38,7 +38,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from .driver import ApprovalPolicy, TurnResult
+from .driver import DRIVER, ApprovalPolicy, TurnResult
 
 SEED_NAME = "seed-20261129"
 # What the seed holds, relative to the data root.
@@ -228,11 +228,10 @@ def check_labels_in_scratch(
     seed: Path,
     scratch: Path,
     *,
-    driver: str,
     model_server_url: str,
     today: str,
     log_path: Path,
-    thinking: str = "auto",
+    thinking: str = "off",
     timeout_s: float = 900.0,
 ) -> list[dict]:
     """Have the backend's own tools answer every scripted read turn, inside a scratch
@@ -240,7 +239,7 @@ def check_labels_in_scratch(
     called; the search over files needs the embedding model."""
     build_scratch(seed, scratch)
     command = [sys.executable, "-m", "assistant.evals.replay.worker"]
-    command += ["--driver", driver, "--thinking", thinking, "--check-labels"]
+    command += ["--thinking", thinking, "--check-labels"]
     environment = worker_environment(
         scratch, model_server_url=model_server_url, today=today
     )
@@ -352,20 +351,20 @@ class WorkerDriver:
     (worker.py) and hands back the same `TurnResult`, so the suite does not care that a
     process boundary is in between."""
 
+    name = DRIVER
+
     def __init__(
         self,
         scratch: Path,
         *,
-        driver: str,
         model_server_url: str,
         today: str,
         log_path: Path,
         web_fixtures: Path | None = None,
-        thinking: str = "auto",
+        thinking: str = "off",
         turn_timeout_s: float = 900.0,
         start_timeout_s: float = 180.0,
     ) -> None:
-        self.name = driver
         self.scratch = scratch
         self.environment = worker_environment(
             scratch, model_server_url=model_server_url, today=today
@@ -373,7 +372,7 @@ class WorkerDriver:
         self.blocked_network: list[str] = []
         self.info: dict = {}
         self._command = [sys.executable, "-m", "assistant.evals.replay.worker"]
-        self._command += ["--driver", driver, "--thinking", thinking]
+        self._command += ["--thinking", thinking]
         if web_fixtures is not None:
             self._command += ["--web-fixtures", str(web_fixtures)]
         self._log_path = log_path

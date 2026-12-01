@@ -5,14 +5,12 @@ return the timestamped events and the final visible answer". Everything the suit
 at the surface is computed from a `TurnResult`, so a new backend needs a new driver and
 nothing else.
 
-Two drivers fit this shape:
-  today.py     — today's backend. The surface holds the history and calls `respond()`;
-                 the driver reproduces the GUI's glue exactly.
-  contract.py  — the surface contract (agent/engine.py): thread id and message in, typed
-                 events out. The backend holds the thread; the driver only forwards and
-                 timestamps.
+The one driver is contract.py: the surface contract of the turn loop (agent/engine.py) —
+thread id and message in, typed events out. The backend holds the thread; the driver only
+forwards, timestamps and maps the events. It runs inside the worker process (worker.py);
+the parent talks to it through hermetic.WorkerDriver, which has this same shape.
 
-Event kinds the metrics read (a driver maps its backend's events onto these names):
+Event kinds the metrics read (the driver maps the loop's events onto these names):
   delta              a piece of the visible answer                      text = the piece
   tool_call          the backend started a tool                         text = tool name
   tool_result        a tool finished                 text = tool name, data.ok says how
@@ -21,6 +19,9 @@ Event kinds the metrics read (a driver maps its backend's events onto these name
   compaction         older history was summarised or trimmed, and the backend said so
   status             canned progress text — NOT model output
 Any other kind is carried through for the record and ignored by the metrics.
+
+Runs stored by the driver that came before it (`today`, the old answer path behind the
+window's old glue) say so in their metadata; the metrics read them by their own rule.
 """
 
 from dataclasses import asdict, dataclass, field
@@ -28,19 +29,18 @@ from typing import Literal, Protocol
 
 ApprovalPolicy = Literal["approve", "deny"]
 
-# The new loop's thinking is a fixed level for a run; "auto" (a classifier choosing per
-# turn) exists only on today's path. Kept here, free of any backend import, because the
-# command line refuses the combination before a worker starts (contract.py raises it).
-ENGINE_THINKING_LEVELS = ("off", "low", "high")
-ENGINE_NO_AUTO_THINKING = (
-    "the new turn loop (--driver engine) has no thinking classifier, so thinking "
-    "'auto' does not exist for it: pass --thinking off, low or high"
-)
+# The driver's name, as a run's metadata records it. Kept here, free of any backend
+# import, because the parent process (the suite, the command line) names it too.
+DRIVER = "engine"
+# The loop's thinking is a fixed level for a run: one of these, "off" being the app's
+# default. Kept here for the same reason: the command line checks it before a worker
+# starts.
+THINKING_SETTINGS = ("off", "low", "high")
 
 
 def surface_text(text: str) -> str:
-    """What the GUI does to the typed text before the turn starts. Every driver applies
-    it, so both backends are sent the same message."""
+    """What the window does to the typed text before the turn starts: the driver
+    applies it, so the loop is sent the message a person's turn would send."""
     text = text.strip()
     low = text.lower()
     if low.startswith("/claude"):
@@ -69,18 +69,19 @@ class TurnResult:
     answer: str  # the final visible answer
     events: list[SurfaceEvent]
     submitted_at: float  # wall clock, epoch seconds
-    # submit -> the end of the turn: the last event, or the `done` event for a backend
-    # that keeps working after it (contract.py)
+    # submit -> the end of the turn: the `done` event (the loop keeps working after it),
+    # or the last event when there was no `done`
     duration_s: float
     # None when the turn ended naturally; otherwise why the backend stopped it
     # (step limit, time, repeat, model error, a surface-level error).
     stop_state: str | None = None
     # How many messages the surface holds after the turn (None when the backend holds
-    # the thread and the surface holds nothing).
+    # the thread and the surface holds nothing, as the loop does; runs of the removed
+    # driver stored a count).
     held_messages: int | None = None
     # Seconds the backend went on working after the answer was complete (`done` -> the
-    # end of its event stream: the summary written after a turn). None when the driver
-    # does not measure it (today's backend, and results stored before it existed).
+    # end of its event stream: the summary written after a turn). None when it was not
+    # measured (no `done`, and results stored by the removed driver or before it existed).
     busy_after_s: float | None = None
 
     def to_json(self) -> dict:

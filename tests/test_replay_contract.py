@@ -1,12 +1,13 @@
-"""The replay driver for the new turn loop (W3b-2), against the REAL loop.
+"""The replay suite's driver (contract.py: the turn loop's surface contract), against
+the REAL loop.
 
 Every test drives `engine.run_turn` / `engine.resolve_approval` through `EngineDriver`
 against the scripted model server (tests/fake_model_server.py) with a scratch database,
 tools stubbed where a fixed result is needed, as tests/test_turn_engine.py does. The
 whole pipeline (worker process, wire tap, scoring) runs at the end against the scripted
-HTTP server the today-driver's pipeline test uses. No model, no network.
+HTTP server of tests/replay_fakes.py. No model, no network.
 
-The numbers in the section headings are the brief's acceptance items.
+The numbers in the section headings are the W3b-2 brief's acceptance items.
 """
 
 import json
@@ -22,7 +23,7 @@ import pytest
 from fake_model_server import final, piece, reply, tool_call
 from replay_fakes import FakeModelServer, ScriptedModel
 
-from assistant import clock, deliberation
+from assistant import clock
 from assistant.agent import engine, loop, security, websearch
 from assistant.context import builder
 from assistant.conversations import record
@@ -35,11 +36,10 @@ from assistant.evals.replay import (
     report,
     suite,
     threads,
-    today,
     worker,
 )
 from assistant.evals.replay.contract import EngineDriver
-from assistant.evals.replay.driver import ENGINE_NO_AUTO_THINKING, TurnResult
+from assistant.evals.replay.driver import TurnResult, surface_text
 from assistant.evals.replay.wiretap import blank_record
 from assistant.mcp import client as mcp_client
 
@@ -136,7 +136,7 @@ def test_a_turn_with_one_tool_comes_back_in_order_with_the_done_time(
         "preview": "calculate ok",
         "ms": event(result, "tool_result").data["ms"],
     }
-    # everything else is reduced to scalars, as today's driver does
+    # everything else is reduced to scalars
     assert all(
         not isinstance(v, dict | list) for v in event(result, "done").data.values()
     )
@@ -223,7 +223,7 @@ def test_two_writes_in_one_reply_are_each_asked(model_server, db, ran):
 
 
 def test_past_the_cap_every_further_ask_is_denied(model_server, db, ran, monkeypatch):
-    monkeypatch.setattr(today, "MAX_APPROVALS", 1)
+    monkeypatch.setattr(contract, "MAX_APPROVALS", 1)
     model_server.script(TWO_WRITES, reply("One of two."))
 
     result = driver_for(db).send(THREAD, "remind me and email Dana", "approve")
@@ -291,18 +291,61 @@ def test_a_request_past_the_step_limit_is_not_run_and_not_ok(model_server, db, r
         (engine.NOT_RUN_TIME, False),
         (engine.NOT_AVAILABLE.format(name="rm_rf"), False),
         (engine.DECLINED.format(name="send_email"), False),
-        ("Error: could not fetch the page", False),  # today's prefixes still apply
+        # the tools' own ways of saying they did not do what was asked
+        ("Error: could not fetch the page", False),
+        ("Blocked: 'x@y.z' is not on the user's contacts", False),
+        ("Tool 'send_email' is not available in this run.", False),
+        ("Could not read the date/time. Use date 'YYYY-MM-DD'", False),
+        ("No reminder with id 9.", False),
+        ("No file with id 13.", False),
         ("Not running late: the 9:10 ferry is on time.", True),
         ("Reminder set for 2024-05-16: x", True),
+        ("No events on 2024-05-16.", True),
     ],
 )
-def test_whether_a_tool_did_what_was_asked_includes_the_loops_not_run_results(
-    result, ok
-):
+def test_whether_a_tool_did_what_was_asked_is_read_from_its_result(result, ok):
     _, _, data = contract.normalise(
         SimpleNamespace(kind="tool_result", text="x", data={"result": result})
     )
-    assert data["ok"] is ok
+    assert data["ok"] is ok and data["chars"] == len(result)
+
+
+def test_bulky_and_private_payloads_are_reduced_to_what_the_metrics_read():
+    asked = contract.normalise(
+        SimpleNamespace(
+            kind="approval_request",
+            text="add_reminder",
+            data={
+                "args": REMINDER,
+                "request_id": "t:1",
+                "tainted": True,
+                "warnings": ["careful"],
+                "state": [{"role": "system", "content": "working state"}],
+            },
+        )
+    )
+    assert asked == (
+        "approval_request",
+        "add_reminder",
+        {"args": REMINDER, "tainted": True, "warnings": 1, "request_id": "t:1"},
+    )
+    summary = {"history": [{"role": "assistant", "content": "recap"}], "summary": "…"}
+    compaction = contract.normalise(
+        SimpleNamespace(
+            kind="compaction", text="", data={**summary, "entries_covered": 4}
+        )
+    )
+    # the signal is kept; the recap text is not copied into the record
+    assert compaction[2] == {"replaced_history": True, "entries_covered": 4}
+
+
+def test_what_the_window_does_to_the_typed_text():
+    assert surface_text("  hello  ") == "hello"
+    assert surface_text("/local what time is it") == "what time is it"
+    with pytest.raises(ValueError, match="paid"):
+        surface_text("/claude explain this")
+    with pytest.raises(ValueError):
+        surface_text("   ")
 
 
 # ---------- 4. a summary after the turn ----------
@@ -390,7 +433,7 @@ def test_a_loop_that_raises_mid_turn_is_a_surface_error(model_server, db, ran):
     result = driver_for(db).send(THREAD, "what is 2+2?", "deny")
 
     assert result.stop_state == "surface_error"
-    assert result.answer == "Let me work that out. " + today.SURFACE_ERROR_TAIL
+    assert result.answer == "Let me work that out. " + contract.SURFACE_ERROR_TAIL
     error = result.events[-1]
     assert (error.kind, error.text) == ("error", "RuntimeError")
     assert error.data == {"message": "the runner fell over"}
@@ -409,7 +452,7 @@ def test_an_approval_the_loop_refuses_is_a_surface_error(model_server, db, ran):
     assert result.stop_state == "surface_error"
     assert result.events[-1].kind == "error"
     assert result.events[-1].text == "ApprovalError"
-    assert result.answer == today.SURFACE_ERROR_TAIL
+    assert result.answer == contract.SURFACE_ERROR_TAIL
 
 
 # ---------- 6. a thread seeded with an earlier conversation ----------
@@ -458,17 +501,18 @@ def test_a_thinking_level_reaches_the_wire(model_server, db, ran):
     assert model_server.chats[0].json["think"] == "low"
 
 
-def test_auto_thinking_does_not_exist_for_the_new_loop(monkeypatch):
+def test_bootstrap_wires_the_loop_at_a_fixed_thinking_level(monkeypatch):
     # bootstrap rewires module attributes; let the test put them back afterwards
     for name in ("_provider_search", "_provider_fetch", "_safe_url"):
         monkeypatch.setattr(websearch, name, getattr(websearch, name))
-    with pytest.raises(ValueError, match="pass --thinking off, low or high"):
-        contract.bootstrap("http://127.0.0.1:9", None, thinking="auto")
+    with pytest.raises(ValueError, match="thinking is one of off, low, high"):
+        contract.bootstrap(None, thinking="auto")
 
     web = SimpleNamespace(search=object(), fetch=object(), safe_url=object())
-    driver, info = contract.bootstrap("http://127.0.0.1:9", web, thinking="off")
-    assert driver.name == "engine" and worker.DRIVERS["engine"] is contract.bootstrap
+    driver, info = contract.bootstrap(web, thinking="off")
+    assert driver.name == "engine"
     assert websearch._provider_fetch is web.fetch
+    assert info["absent"] == []
     assert info["redirected"] == [
         "assistant.agent.websearch._provider_search",
         "assistant.agent.websearch._provider_fetch",
@@ -678,7 +722,7 @@ def test_background_work_after_the_answer_is_summarised_and_reported():
     }
 
 
-# ---------- 9 and 10. the worker, the command line, and comparing the two drivers ----
+# ---------- 9 and 10. the worker, the command line, and runs of the removed driver ----
 
 
 @pytest.fixture
@@ -766,7 +810,6 @@ def test_the_whole_suite_runs_the_new_loop_in_a_worker(live, tmp_path):
                 threads=[tiny],
                 tier="custom",
                 model_server=model_server.url,
-                driver="engine",
                 thinking="off",
                 keep_scratch=True,
                 private_fixture=write_private_fixture(tmp_path),
@@ -836,13 +879,44 @@ def test_the_whole_suite_runs_the_new_loop_in_a_worker(live, tmp_path):
     assert "driver `engine`, thinking `off`" in page
     assert "Background work after the answer was complete: 0 of 5 turns" in page
 
-    # ---- 10. a today-run compared with this engine-run: the driver differs ----
+    # ---- 10. a run stored by the removed driver still reports and compares ----
+    # Built from this run as that driver stored its runs: its metadata says `today`,
+    # and its turns carry that path's own model calls (the router's, the thinking-level
+    # classifier's: one token each, under their own purposes).
     as_today = tmp_path / "today-run"
     as_today.mkdir()
     stored = json.loads((out / report.RESULTS_FILE).read_text())
     stored["manifest"]["driver"] = "today"
     stored["manifest"]["run_id"] = "today-run"
+    first = next(t for t in stored["turns"] if t["derived"]["kind"] == "thread")
+    opening = min(first["wire"], key=lambda c: c["seq"])
+    for offset, purpose in ((0.2, "route"), (0.1, "think_level")):
+        first["wire"].append(
+            wire_call(
+                opening["seq"] - offset,
+                purpose,
+                ts=opening["ts_request"] - offset,
+                options={"num_ctx": 4096, "num_predict": 1},
+                done_reason="length",
+                duration_s=0.05,
+            )
+        )
     (as_today / report.RESULTS_FILE).write_text(json.dumps(stored))
+
+    rescored = suite.rescore(as_today, say=lambda _: None)
+    old_first = next(t for t in rescored["turns"] if t["derived"]["kind"] == "thread")
+    # read by shape alone, as every run of that driver always was: one token is a
+    # classifier; the turn's own answering calls are counted as before
+    assert old_first["derived"]["calls_by_kind"] == {"classifier": 2, "agent": 2}
+    assert rescored["summary"]["health"]["calls"]["classifier"] == 2
+    for part in ("r2", "r3", "r6"):
+        assert rescored["summary"][part] == results["summary"][part], part
+    assert "driver `today`" in (as_today / "report.md").read_text()
+    # scored again, it gives the same numbers: a stored run's figures are stable
+    again = suite.rescore(as_today, say=lambda _: None)
+    for part in ("r1", "r2", "r3", "r6", "health"):
+        assert again["summary"][part] == rescored["summary"][part], part
+
     comparison = compare.compare_runs([as_today], [out])
     assert comparison["sides"]["differs"]["driver"] == [["today"], ["engine"]]
     page = compare.render(comparison)
@@ -853,25 +927,43 @@ def test_the_whole_suite_runs_the_new_loop_in_a_worker(live, tmp_path):
     assert cli.main(["--compare", str(as_today), str(out)]) == 0
 
 
-def test_the_command_line_refuses_auto_thinking_for_the_new_loop(capsys, monkeypatch):
+def test_the_command_line_has_no_driver_choice_and_no_auto_thinking(
+    capsys, monkeypatch
+):
     def no_worker(*args, **kwargs):
         raise AssertionError("a worker was started")
 
     monkeypatch.setattr(suite, "run", no_worker)
     monkeypatch.setattr(hermetic, "check_labels_in_scratch", no_worker)
     for argv in (
-        ["--driver", "engine"],
-        ["--driver", "engine", "--check-tools"],
-        ["--driver", "engine", "--thinking", "auto", "--threads", "tiny"],
+        ["--driver", "engine", "--threads", "tiny"],
+        ["--driver", "today", "--check-tools"],
+        ["--thinking", "auto", "--threads", "tiny"],
+        ["--thinking", "auto", "--check-tools"],
     ):
-        assert cli.main(argv) == 2
-        assert capsys.readouterr().out.strip() == ENGINE_NO_AUTO_THINKING
+        with pytest.raises(SystemExit) as refused:
+            cli.main(argv)
+        assert refused.value.code == 2
+    err = capsys.readouterr().err
+    assert "unrecognized arguments: --driver" in err
+    assert "invalid choice: 'auto'" in err
 
-    assert cli.main(["--driver", "engine", "--thinking", "off", "--list"]) == 0
+    assert cli.main(["--thinking", "off", "--list"]) == 0
     assert "tiny" in capsys.readouterr().out
 
 
-def test_the_command_line_hands_the_driver_to_the_run_and_the_label_check(
+def test_the_worker_has_no_driver_choice_and_no_auto_thinking(capsys):
+    # refused while the arguments are read, before the worker touches its streams
+    for argv in (["--driver", "engine"], ["--thinking", "auto"]):
+        with pytest.raises(SystemExit) as refused:
+            worker.main(argv)
+        assert refused.value.code == 2
+    err = capsys.readouterr().err
+    assert "unrecognized arguments: --driver" in err
+    assert "invalid choice: 'auto'" in err
+
+
+def test_the_command_line_hands_the_thinking_level_to_the_run_and_the_label_check(
     monkeypatch, tmp_path
 ):
     seen = {}
@@ -887,32 +979,27 @@ def test_the_command_line_hands_the_driver_to_the_run_and_the_label_check(
     monkeypatch.setattr(suite, "run", run)
     monkeypatch.setattr(hermetic, "check_labels_in_scratch", check)
     monkeypatch.setattr(hermetic, "seed_problems", lambda seed: [])
-    argv = ["--driver", "engine", "--thinking", "low", "--out", str(tmp_path)]
+    argv = ["--thinking", "low", "--out", str(tmp_path)]
     assert cli.main([*argv, "--threads", "tiny"]) == 2
-    assert (seen["config"].driver, seen["config"].thinking) == ("engine", "low")
+    assert seen["config"].thinking == "low"
+    assert not hasattr(seen["config"], "driver")
     assert cli.main([*argv, "--check-tools"]) == 2
-    assert (seen["check"]["driver"], seen["check"]["thinking"]) == ("engine", "low")
-    # and the default is still today's driver
+    assert seen["check"]["thinking"] == "low" and "driver" not in seen["check"]
+    # the default is the app's: thinking off
     assert cli.main(["--threads", "tiny", "--out", str(tmp_path)]) == 2
-    assert (seen["config"].driver, seen["config"].thinking) == ("today", "auto")
+    assert seen["config"].thinking == "off"
 
 
-def test_today_bootstrap_reports_as_before(monkeypatch):
-    """The shared wiring moved out of today.bootstrap; what it does and says did not."""
-    # (conftest puts the thinking switch back after every test)
-    for name in ("_provider_search", "_provider_fetch", "_safe_url"):
-        monkeypatch.setattr(websearch, name, getattr(websearch, name))
-    web = SimpleNamespace(search=object(), fetch=object(), safe_url=object())
-    driver, info = today.bootstrap("http://127.0.0.1:9/", web, thinking="low")
-    assert driver.name == "today" and deliberation.FORCED == "low"
-    assert set(info) == {"redirected", "absent", "thinking"}
-    assert info["thinking"] == "low"
-    assert info["redirected"] == [
-        "assistant.agent.websearch._provider_search",
-        "assistant.agent.websearch._provider_fetch",
-        "assistant.agent.websearch._safe_url",
-    ]
-    assert info["absent"] == [f"{m}.{a}" for m, a, _ in today._ADDRESS_CONSTANTS]
+def test_the_worker_command_carries_no_driver(tmp_path):
+    worker_driver = hermetic.WorkerDriver(
+        tmp_path,
+        model_server_url="http://127.0.0.1:9",
+        today="2024-05-15",
+        log_path=tmp_path / "worker.log",
+    )
+    assert worker_driver.name == "engine"
+    assert worker_driver._command[-2:] == ["--thinking", "off"]
+    assert "--driver" not in worker_driver._command
 
 
 def test_turn_results_stored_before_busy_after_s_still_load():

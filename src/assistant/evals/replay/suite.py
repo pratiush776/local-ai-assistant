@@ -24,6 +24,7 @@ from pathlib import Path
 import httpx
 
 from . import classify, hermetic, metrics, report, serverlog
+from .driver import DRIVER
 from .threads import Thread, load_all
 from .wiretap import WireTap
 
@@ -47,9 +48,8 @@ class Config:
     reps: int = 1
     tier: str = "smoke"
     model_server: str = "http://localhost:11434"
-    driver: str = "today"
-    # Where the Settings switch for thinking effort is held: auto | off | low | high.
-    thinking: str = "auto"
+    # The loop's thinking level for the whole run: off | low | high.
+    thinking: str = "off"
     keep_bodies: bool = False
     keep_scratch: bool = False
     private_fixture: Path | None = None
@@ -134,7 +134,6 @@ def _drive(config: Config, tap: WireTap, seed: Path, plan: dict, say) -> list[di
     scratch = hermetic.build_scratch(seed, config.out / "scratch" / plan["name"])
     worker = hermetic.WorkerDriver(
         scratch,
-        driver=config.driver,
         model_server_url=tap.url,
         today=plan["today"],
         log_path=config.out / "logs" / f"{plan['name']}.log",
@@ -621,7 +620,7 @@ def run(config: Config, say=print) -> dict:
             anchor=record["anchor"],
             compaction_before=compacted.get(run_key, False),
             chars_per_token=per_token,
-            driver=config.driver,
+            driver=DRIVER,
         )
         compacted[run_key] = compacted.get(run_key, False) or derived["compaction"]
         stored = report.compact_result(record["result"])
@@ -646,9 +645,7 @@ def run(config: Config, say=print) -> dict:
             derived_turns, {t.id for t in config.threads if "r3" in t.tags}
         ),
         "r6": metrics.summarise_r6(derived_turns),
-        "health": metrics.summarise_health(
-            derived_turns, turn_calls, driver=config.driver
-        ),
+        "health": metrics.summarise_health(derived_turns, turn_calls, driver=DRIVER),
         "server_log": serverlog.summarise(window, turn_calls),
         "tap_overhead": overhead,
         "classifier_agreement": _classifier_agreement(config.data_root),
@@ -668,7 +665,7 @@ def run(config: Config, say=print) -> dict:
         "run_id": config.out.name,
         "command": config.command,
         "tier": config.tier,
-        "driver": config.driver,
+        "driver": DRIVER,
         "thinking": config.thinking,
         "reps": config.reps,
         "threads": [

@@ -288,7 +288,12 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
         ("print my boarding pass", "2024-05-16")
     ]
     reminders.close()
-    assert list((scratch / "data" / "traces").glob("*.jsonl"))  # its trace, in scratch
+    # the conversation is kept in the thread record, in scratch too
+    threads_kept = sqlite3.connect(scratch / "data" / "assistant.db")
+    assert threads_kept.execute(
+        "SELECT count(*) FROM thread_entries WHERE kind = 'user'"
+    ).fetchone() == (4,)
+    threads_kept.close()
     assert results["summary"]["blocked_network"] == [] and results["problems"] == []
     assert (out / "logs" / "tiny-r1.log").is_file()
     # the raw records kept while the run was going are gone once it has been scored
@@ -303,12 +308,13 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
     assert len(seen_by_model_server) == len(wire) + probe_posts
     assert all(call["status"] == 200 for call in wire)
     scripted = [t for t in turns if t["derived"]["kind"] == "thread"]
-    assert [len(t["wire"]) for t in scripted] == [4, 2, 4, 2]
+    # one answering call per answer, plus one after each tool step; nothing else
+    assert [len(t["wire"]) for t in scripted] == [2, 1, 2, 1]
     assert [t["derived"]["calls_by_kind"] for t in scripted] == [
-        {"classifier": 2, "agent": 2},
-        {"classifier": 1, "agent": 1},
-        {"classifier": 2, "agent": 2},
-        {"classifier": 1, "agent": 1},
+        {"agent": 2},
+        {"agent": 1},
+        {"agent": 2},
+        {"agent": 1},
     ]
 
     # ---- R1: the first turn is cold, the rest warm ----
@@ -388,9 +394,9 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
     }
     assert manifest["seed"]["manifest_sha256"] == hermetic.manifest_digest(seed)
     assert manifest["model_server"]["version"] == "0.0.0-fake"
-    assert manifest["git"]["commit"] and manifest["driver"] == "today"
-    # the thinking switch was left on auto: the classifier was asked, and said "none"
-    assert manifest["thinking"] == "auto"
+    # a new run is the one driver's, at the app's default thinking level
+    assert manifest["git"]["commit"] and manifest["driver"] == "engine"
+    assert manifest["thinking"] == "off"
     assert {call["think"] for call in wire if call["has_tools"]} == {False}
     assert json.loads(stored)["summary"]["r2"] == r2
     text = (out / "report.md").read_text()
@@ -486,7 +492,7 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
 @pytest.mark.skipif(
     sys.platform == "win32", reason="the worker protocol uses POSIX pipes"
 )
-def test_a_run_can_hold_the_thinking_switch_in_one_position(live, tmp_path):
+def test_a_run_holds_one_thinking_level_throughout(live, tmp_path):
     hermetic.freeze_seed(live)
     out = tmp_path / "run"
     with FakeModelServer(MODEL) as model_server:
@@ -508,9 +514,9 @@ def test_a_run_can_hold_the_thinking_switch_in_one_position(live, tmp_path):
     turns = results["turns"]
     answering = [call for turn in turns for call in turn["wire"] if call["has_tools"]]
     assert answering and {call["think"] for call in answering} == {"low"}
-    # the switch outranks the difficulty classifier, so that call is never made:
-    # the one classifier call left in each turn is the router's
-    assert [t["derived"]["calls_by_kind"]["classifier"] for t in turns] == [1, 1, 1, 1]
+    # every call of every turn is an answering call at that level
+    assert all(set(t["derived"]["calls_by_kind"]) == {"agent"} for t in turns)
+    assert {t["derived"]["thinking"] for t in turns} == {"low"}
     assert "thinking `low`" in (out / "report.md").read_text()
 
 

@@ -4,7 +4,6 @@ Each answers a yes/no that code can settle on its own (method 5.4, code checks v
 judge):
   hit_at_k        - was the right source file retrieved?   (answerable rows only)
   refusal_correct - did it refuse exactly when it should?  (all rows)
-  citation_valid  - does every [n] point to a real retrieved chunk?
 
 The semantic question "is the answer right?" is NOT here — that is judge.py's job.
 """
@@ -23,11 +22,8 @@ REFUSAL_MARKERS = (
 )
 
 
-def looks_like_refusal(answer: str, not_found: bool) -> bool:
-    """True if the turn declined to answer: either the retrieval-empty flag, or the
-    answer text carrying one of the refusal markers above."""
-    if not_found:
-        return True
+def looks_like_refusal(answer: str) -> bool:
+    """True if the answer text carries one of the refusal markers above."""
     low = answer.lower()
     return any(m in low for m in REFUSAL_MARKERS)
 
@@ -43,14 +39,7 @@ def hit_at_k(
     return bool(topk & want)
 
 
-def refusal_correct(answer: str, not_found: bool, answerable: bool) -> bool:
+def refusal_correct(answer: str, answerable: bool) -> bool:
     """Right behaviour = refuse exactly when the question is unanswerable.
     Refused on an answerable row, or answered an unanswerable one, is wrong."""
-    return looks_like_refusal(answer, not_found) != answerable
-
-
-def citation_valid(citation_ids: list[str], retrieved_ids: list[str]) -> bool:
-    """Every cited chunk must be one that was actually retrieved — no invented [n].
-    Vacuously true when there are no citations (e.g. a refusal cites nothing)."""
-    retrieved = set(retrieved_ids)
-    return all(cid in retrieved for cid in citation_ids)
+    return looks_like_refusal(answer) != answerable

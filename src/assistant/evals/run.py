@@ -4,9 +4,14 @@
 
 Two measurements, kept apart on purpose (see run_row):
   - retrieval hit@5  : pure retrieval via rag.rag_retrieve(), answerable rows only,
-                       so a router punt is never mislabelled as a retrieval miss.
-  - answer behaviour : the full system via respond(), for refusal accuracy + (next
-                       session) the judge's answer pass rate.
+                       so a turn that never looked is not mislabelled as a retrieval
+                       miss.
+  - answer behaviour : one request through the turn loop the app runs
+                       (agent_eval.drive), on a disposable tools database, for refusal
+                       accuracy and the judge's answer pass rate.
+
+Citations are not scored here; a real check (the answer's source tags against the
+passages its look-ups returned) is still to be built.
 """
 
 import json
@@ -15,10 +20,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from ..agent import tools
 from ..knowledge import rag
-from ..respond import respond
 from ..trace import record_turn
-from . import checks
+from . import agent_eval, checks
 from .judge import HAIKU_JUDGE, LOCAL_JUDGE, agreement, judge_one
 from .stats import mcnemar, wilson
 
@@ -39,16 +44,20 @@ def run_row(row: dict) -> dict:
     """One golden row -> the flat facts the checks need, from two sources."""
     q = row["question"]
 
-    # (1) pure retrieval, isolated from the router
+    # (1) pure retrieval, isolated from the loop
     retrieved = rag.rag_retrieve(q)  # (cid, text, score), best-first
     cids = [cid for cid, _, _ in retrieved]
     id2src = rag.sources_for_chunks(cids)
     ret_sources = [id2src.get(cid, "") for cid in cids]
 
-    # (2) the real system answer, through respond() — time just this, the real turn
-    t0 = time.perf_counter()
-    rec = record_turn(q, list(respond(q, [])))
-    latency_s = time.perf_counter() - t0
+    # (2) the real system answer: one request through the loop, on a disposable tools
+    # database (no eval writes to the application database), every write it proposes
+    # declined. Time just this, the real turn.
+    with tools.temporary_database():
+        t0 = time.perf_counter()
+        events = agent_eval.drive(q, approve=False)
+        latency_s = time.perf_counter() - t0
+    rec = record_turn(q, events)
 
     return {
         "id": row["id"],
@@ -59,28 +68,20 @@ def run_row(row: dict) -> dict:
         "retrieved_sources": ret_sources,
         "latency_s": round(latency_s, 2),
         "answer": rec["answer"],
-        "route": rec["route"],
-        "label": rec["label"],  # fact/chat/... — this, not route, says if it retrieved
-        "not_found": rec["not_found"],
         "citations": rec["citations"],
-        "retrieved_ids": [c["id"] for c in rec["retrieved"]],
     }
 
 
 def score(results: list[dict]) -> dict:
-    """Fold per-row checks into counts. hit@5 is answerable-only; refusal and
-    citation run on every row."""
+    """Fold per-row checks into counts. hit@5 is answerable-only; refusal runs on
+    every row."""
     answerable = [r for r in results if r["answerable"]]
     hits = sum(
         checks.hit_at_k(r["retrieved_sources"], r["expected_sources"], K)
         for r in answerable
     )
     refusal_ok = sum(
-        checks.refusal_correct(r["answer"], r["not_found"], r["answerable"])
-        for r in results
-    )
-    cite_ok = sum(
-        checks.citation_valid(r["citations"], r["retrieved_ids"]) for r in results
+        checks.refusal_correct(r["answer"], r["answerable"]) for r in results
     )
     passed = sum(1 for r in results if r.get("judge") == "PASS")
     return {
@@ -89,7 +90,6 @@ def score(results: list[dict]) -> dict:
         "hit_at_k": [hits, len(answerable)],
         "pass_rate": [passed, len(results)],
         "refusal": [refusal_ok, len(results)],
-        "citation": [cite_ok, len(results)],
     }
 
 
@@ -105,7 +105,6 @@ def print_scoreboard(s: dict) -> None:
     line("retrieval hit@5", s["hit_at_k"])
     line("answer pass rate", s["pass_rate"])
     line("refusal accuracy", s["refusal"])
-    line("citation validity", s["citation"])
     print("=" * 58)
 
 
@@ -195,14 +194,13 @@ def run_golden(rows: list[dict]) -> tuple[list[dict], float]:
         r["judge"] = v
         results.append(r)
         print(
-            f"  [{i:2}/{len(rows)}] {r['id']} label={r['label'] or '—':6} "
-            f"judge={v:4} {row['question'][:40]}",
+            f"  [{i:2}/{len(rows)}] {r['id']} judge={v:4} {row['question'][:40]}",
             flush=True,
         )
     return results, time.perf_counter() - t0
 
 
-METRICS = ("hit_at_k", "pass_rate", "refusal", "citation")
+METRICS = ("hit_at_k", "pass_rate", "refusal")
 
 
 def save_baseline(run_path: str) -> None:
@@ -241,7 +239,10 @@ def check_baseline() -> int:
     print("REGRESSION CHECK   (now vs baseline's 95% Wilson floor)")
     print("=" * 64)
     failed = False
-    for m, (bk, bn) in base["counts"].items():
+    # the metrics scored today: a count a stored baseline still holds for a metric that
+    # left the scoreboard (citation validity) is ignored
+    for m in METRICS:
+        bk, bn = base["counts"][m]
         bp, lo, _ = wilson(bk, bn)
         nk, nn = s[m]
         now = nk / nn if nn else 0.0
@@ -317,22 +318,14 @@ def main() -> None:
 
         run()
         return
-    if {"--agent", "--inject", "--redteam"} & set(sys.argv):
-        # Which loop these three drive, and the turn engine's thinking setting.
-        from . import agent_eval
-
-        for flag, name, allowed in (
-            ("--loop", "LOOP", agent_eval.LOOPS),
-            ("--thinking", "THINKING", ("off", "low", "high")),
-        ):
-            if flag in sys.argv:
-                value = sys.argv[sys.argv.index(flag) + 1]
-                if value not in allowed:
-                    sys.exit(f"{flag} must be one of {', '.join(allowed)}")
-                setattr(agent_eval, name, value)
+    # The loop's thinking setting, for every eval below that drives the loop: the agent
+    # tasks, the injection and red-team suites, the two web evals and the golden set.
+    if "--thinking" in sys.argv:
+        value = sys.argv[sys.argv.index("--thinking") + 1]
+        if value not in ("off", "low", "high"):
+            sys.exit("--thinking must be one of off, low, high")
+        agent_eval.THINKING = value
     if "--agent" in sys.argv:
-        from . import agent_eval
-
         lim = (
             int(sys.argv[sys.argv.index("--limit") + 1])
             if "--limit" in sys.argv

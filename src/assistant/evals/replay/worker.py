@@ -1,10 +1,11 @@
 """The worker: one assistant process for one thread run.
 
-    python -m assistant.evals.replay.worker --driver today
+    python -m assistant.evals.replay.worker --thinking off
 
 Started by the parent (hermetic.WorkerDriver) with the scratch tree as its working
-directory and a prepared environment. It builds the named driver, then answers one JSON
-command per line on standard input with one JSON reply per line on standard output:
+directory and a prepared environment. It builds the driver (contract.py), then answers
+one JSON command per line on standard input with one JSON reply per line on standard
+output:
 
     {"op": "open", "thread_id": ..., "history": [...] | null}  ->  {"ok": true}
     {"op": "send", "thread_id": ..., "text": ..., "approval": "approve" | "deny"}
@@ -23,24 +24,102 @@ import sys
 import traceback
 from pathlib import Path
 
-from . import contract, threads, today
+from . import contract, threads
+from .driver import THINKING_SETTINGS
 from .hermetic import NetworkGuard
 from .webfixtures import WebFixtures
 
-# name -> a function (model_server_url, web_fixtures, *, thinking) -> (driver, info).
-DRIVERS = {"today": today.bootstrap, "engine": contract.bootstrap}
+# ------------------- are the labels true against the tools? -------------------
+# evidence type -> (the tool a look-up of that kind uses, its arguments)
+_LOOKUPS = {
+    "calendar_day": lambda item, question: ("list_events", {"date": item["date"]}),
+    "calendar_event": lambda item, question: ("find_event", {"title": item["title"]}),
+    "unread_emails": lambda item, question: ("get_unread_emails", {}),
+    "email": lambda item, question: ("get_email", {"email_id": item["id"]}),
+    "email_search": lambda item, question: ("search_emails", {"query": item["query"]}),
+    "reminders": lambda item, question: ("list_reminders", {}),
+    "web_page": lambda item, question: ("web_fetch", {"url": item["url"]}),
+    "web_search": lambda item, question: ("web_search", {"query": item["query"]}),
+    # files and documents are reached by searching with the user's own words
+    "file": lambda item, question: ("deep_search", {"query": question}),
+    "document": lambda item, question: ("deep_search", {"query": question}),
+}
+
+
+def check_labels_with_tools(threads: list, matches) -> list[dict]:
+    """Run every read turn's look-up through the backend's own tools, one row per
+    look-up.
+
+    threads.verify_labels reasons from the persona files; this asks the code that will
+    actually answer. A look-up is `ok` when the tool's output holds every answer string
+    the label names — or, for a file or document (whose stored passages are worded
+    differently from the source file), when the search over all files, given the user's
+    own question, returns at least one passage from that file. Call it inside a scratch
+    tree after `contract.bootstrap`; file look-ups need the embedding model."""
+    from ...agent import tools
+    from ...knowledge import rag
+
+    rows = []
+    for thread in threads:
+        for number, turn in enumerate(thread.turns, 1):
+            if not turn.needs_tool or turn.write is not None:
+                continue
+            for item in turn.evidence:
+                tool, arguments = _LOOKUPS[item["type"]](item, turn.user)
+                row = {
+                    "thread": thread.id,
+                    "turn": number,
+                    "evidence": item["type"],
+                    "tool": tool,
+                    "ok": False,
+                    "detail": "",
+                }
+                rows.append(row)
+                try:
+                    output = tools.run_tool(tool, arguments)
+                except Exception as exc:  # noqa: BLE001 — a failed look-up is a row
+                    row["detail"] = f"{type(exc).__name__}: {exc}"[:200]
+                    continue
+                text = str(output)
+                if item["type"] in ("file", "document"):
+                    found = getattr(output, "data", None) or {}
+                    ids = [e.id for e in found.get("evidence", [])]
+                    sources = rag.sources_for_chunks(ids) if ids else {}
+                    ranks = [
+                        rank
+                        for rank, chunk in enumerate(ids, 1)
+                        if str(sources.get(chunk, "")).endswith("/" + item["name"])
+                    ]
+                    row["ok"] = bool(ranks)
+                    row["detail"] = (
+                        f"{len(ranks)} of {len(ids)} passages are from {item['name']} "
+                        f"(best rank {ranks[0]}); {len(text)} characters returned"
+                        if ranks
+                        else f"none of {len(ids)} passages is from {item['name']}"
+                    )
+                    continue
+                if item["type"] == "web_search":
+                    # an answer may sit on a result's page rather than in its snippet
+                    for line in text.splitlines():
+                        if line.startswith("http"):
+                            page = tools.run_tool("web_fetch", {"url": line})
+                            text += "\n" + str(page)
+                missing = [a for a in item.get("answer", []) if not matches(a, text)]
+                row["ok"] = not missing and not text.startswith("Error")
+                row["detail"] = (
+                    f"missing {missing}" if missing else f"{len(text)} characters"
+                )
+    return rows
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="assistant.evals.replay.worker")
-    parser.add_argument("--driver", default="today", choices=sorted(DRIVERS))
     parser.add_argument("--web-fixtures", type=Path, default=None)
     parser.add_argument(
         "--thinking",
-        default="auto",
-        choices=today.THINKING_SETTINGS,
-        help="where the Settings switch for thinking effort is held for this run "
-        "(the engine driver takes off, low or high)",
+        default="off",
+        choices=THINKING_SETTINGS,
+        help="the loop's thinking level for this run",
     )
     parser.add_argument(
         "--check-labels",
@@ -61,16 +140,14 @@ def main(argv: list[str] | None = None) -> int:
     web = (
         WebFixtures.load(args.web_fixtures) if args.web_fixtures else WebFixtures.load()
     )
-    driver, info = DRIVERS[args.driver](
-        os.environ["ASSISTANT_MODEL_SERVER_URL"], web, thinking=args.thinking
-    )
+    driver, info = contract.bootstrap(web, thinking=args.thinking)
     if args.check_labels:
         scripted = [
             t
             for t in threads.load_all().values()
             if t.today == os.environ["ASSISTANT_TODAY"]
         ]
-        reply({"rows": today.check_labels_with_tools(scripted, threads.matches)})
+        reply({"rows": check_labels_with_tools(scripted, threads.matches)})
         return 0
     reply({"ready": True, "driver": driver.name, "info": info, "cwd": os.getcwd()})
 
