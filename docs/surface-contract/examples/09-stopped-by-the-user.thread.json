@@ -1,0 +1,14 @@
+{
+  "thread_id": "stopped",
+  "messages": [
+    {
+      "role": "user",
+      "content": "write me a 600-word story about a lighthouse keeper"
+    },
+    {
+      "role": "assistant",
+      "content": "Here is a 600-word story for you:\n\n**The Keeper of the Ninth Light**\n\nOn the windswept coast of the Far Province, where the sea"
+    }
+  ],
+  "waiting": null
+}

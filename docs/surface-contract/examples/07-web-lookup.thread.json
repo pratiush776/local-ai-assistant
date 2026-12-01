@@ -1,0 +1,14 @@
+{
+  "thread_id": "web",
+  "messages": [
+    {
+      "role": "user",
+      "content": "can you search for self-hosted home inventory apps? is there anything like that already?"
+    },
+    {
+      "role": "assistant",
+      "content": "Yes — there are a few options, including genuinely self-hosted ones:\n\n**Self-hosted (runs on your own server):**\n- **Atticbase** — described as an open-source household inventory server that shares inventory with photos, nested locations, loan tracking, and a barcode-scanning phone app. It runs in Docker with PostgreSQL, so it's fully self-hosted [source: https://atticbase.example/docs](https://atticbase.example/docs)\n\n**Hosted (not self-hosted, but might suit you if you don't want to manage infrastructure):**\n- **Shelfmark** — a hosted home inventory service for renters/owners, with room photos, insurance-ready PDF reports, and a 30-day trial plus $4/month after [source: https://www.shelfmark.example/](https://www.shelfmark.example/). It's more like a service you'd pay for, though it might be worth checking whether you'd prefer self-hosted or a hosted solution.\n\nThe forum thread on home inventory for insurance also points out that most people default to spreadsheets plus a folder of photos, and that Atticbase is recommended for families [source: https://forum.homelabnotes.example/t/home-inventory-for-insurance/8812](https://forum.homelabnotes.example/t/home-inventory-for-insurance/8812).\n\nIf \"self-hosted\" is the priority, Atticbase looks like the strongest match. Want me to look deeper into its features or fit it to your setup (like your Docker/PostgreSQL experience)?"
+    }
+  ],
+  "waiting": null
+}

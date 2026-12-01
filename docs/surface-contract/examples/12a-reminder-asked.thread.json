@@ -1,0 +1,21 @@
+{
+  "thread_id": "correction",
+  "messages": [
+    {
+      "role": "user",
+      "content": "remind me Thursday at four to submit the receipt"
+    }
+  ],
+  "waiting": {
+    "thread_id": "correction",
+    "request_id": "ff692f805504:1",
+    "args": {
+      "text": "Submit the receipt",
+      "date": "2024-05-16"
+    },
+    "preview": null,
+    "warnings": [],
+    "tainted": false,
+    "name": "add_reminder"
+  }
+}

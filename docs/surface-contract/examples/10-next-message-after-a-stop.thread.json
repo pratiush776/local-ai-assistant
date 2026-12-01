@@ -1,0 +1,22 @@
+{
+  "thread_id": "stopped",
+  "messages": [
+    {
+      "role": "user",
+      "content": "write me a 600-word story about a lighthouse keeper"
+    },
+    {
+      "role": "assistant",
+      "content": "Here is a 600-word story for you:\n\n**The Keeper of the Ninth Light**\n\nOn the windswept coast of the Far Province, where the sea"
+    },
+    {
+      "role": "user",
+      "content": "thanks, shorter this time: two sentences"
+    },
+    {
+      "role": "assistant",
+      "content": "**The Keeper of the Ninth Light**\n\nHe waited through the salt spray until the light finally steadied its rhythm, keeping the dark sea peaceful and watching the world below grow more manageable by the steady glow."
+    }
+  ],
+  "waiting": null
+}

@@ -1,0 +1,14 @@
+{
+  "thread_id": "calendar",
+  "messages": [
+    {
+      "role": "user",
+      "content": "what's on my calendar today?"
+    },
+    {
+      "role": "assistant",
+      "content": "Here's what's on your calendar today, Wednesday, 2024-05-15:\n\n| Time | Event | Details |\n|---|---|---|\n| 10:00–11:00 | Team Sync | @ Conference Room B — Weekly team sync to discuss project updates and roadblocks. With: emma.johnson, michael.smith, sara.lee |\n| 12:30–13:30 | Lunch with Sarah | @ Central Park Cafe — Catch up over lunch. With: emma.johnson, sarah.connor |\n| 15:00–16:30 | Introductory meeting | @ Meeting Room 2 — Introductory meeting with the clients to discuss potential collaboration opportunities. With: emma.johnson, john.mitchell, martha.raynolds |\n\nHave a great day! Let me know if you'd like to change anything in these."
+    }
+  ],
+  "waiting": null
+}

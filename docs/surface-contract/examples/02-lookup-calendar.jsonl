@@ -1,0 +1,210 @@
+{"t": 0.778, "kind": "tool_call", "text": "list_events", "data": {"args": {"date": "2024-05-15"}}}
+{"t": 0.781, "kind": "tool_result", "text": "list_events", "data": {"result": "10:00–11:00  Team Sync @ Conference Room B\n    with: emma.johnson@bluesparrowtech.com, michael.smith@bluesparrowtech.com, sara.lee@bluesparrowtech.com\n    note: Weekly team sync to discuss project updates and roadblocks.\n12:30–13:30  Lunch with Sarah @ Central Park Cafe\n    with: emma.johnson@bluesparrowtech.com, sarah.connor@gmail.com\n    note: Catch up over lunch.\n15:00–16:30  Introductory meeting @ Meeting Room 2\n    with: emma.johnson@bluesparrowtech.com, john.mitchell@gmail.com, martha.raynolds@gmail.com\n    note: Introductory meeting with the clients. Meeting to discuss potential collaboration opportunities.", "ms": 0}}
+{"t": 1.401, "kind": "delta", "text": "Here", "data": {}}
+{"t": 1.43, "kind": "delta", "text": "'s", "data": {}}
+{"t": 1.457, "kind": "delta", "text": " what", "data": {}}
+{"t": 1.485, "kind": "delta", "text": "'s", "data": {}}
+{"t": 1.512, "kind": "delta", "text": " on", "data": {}}
+{"t": 1.541, "kind": "delta", "text": " your", "data": {}}
+{"t": 1.568, "kind": "delta", "text": " calendar", "data": {}}
+{"t": 1.596, "kind": "delta", "text": " today", "data": {}}
+{"t": 1.624, "kind": "delta", "text": ",", "data": {}}
+{"t": 1.651, "kind": "delta", "text": " Wednesday", "data": {}}
+{"t": 1.68, "kind": "delta", "text": ",", "data": {}}
+{"t": 1.707, "kind": "delta", "text": " ", "data": {}}
+{"t": 1.736, "kind": "delta", "text": "2", "data": {}}
+{"t": 1.763, "kind": "delta", "text": "0", "data": {}}
+{"t": 1.791, "kind": "delta", "text": "2", "data": {}}
+{"t": 1.818, "kind": "delta", "text": "4", "data": {}}
+{"t": 1.846, "kind": "delta", "text": "-", "data": {}}
+{"t": 1.873, "kind": "delta", "text": "0", "data": {}}
+{"t": 1.901, "kind": "delta", "text": "5", "data": {}}
+{"t": 1.929, "kind": "delta", "text": "-", "data": {}}
+{"t": 1.956, "kind": "delta", "text": "1", "data": {}}
+{"t": 1.984, "kind": "delta", "text": "5", "data": {}}
+{"t": 2.014, "kind": "delta", "text": ":", "data": {}}
+{"t": 2.042, "kind": "delta", "text": "\n", "data": {}}
+{"t": 2.068, "kind": "delta", "text": "\n", "data": {}}
+{"t": 2.096, "kind": "delta", "text": "|", "data": {}}
+{"t": 2.123, "kind": "delta", "text": " Time", "data": {}}
+{"t": 2.151, "kind": "delta", "text": " |", "data": {}}
+{"t": 2.178, "kind": "delta", "text": " Event", "data": {}}
+{"t": 2.204, "kind": "delta", "text": " |", "data": {}}
+{"t": 2.232, "kind": "delta", "text": " Details", "data": {}}
+{"t": 2.259, "kind": "delta", "text": " |", "data": {}}
+{"t": 2.286, "kind": "delta", "text": "\n", "data": {}}
+{"t": 2.313, "kind": "delta", "text": "|", "data": {}}
+{"t": 2.34, "kind": "delta", "text": "---|---|---|", "data": {}}
+{"t": 2.366, "kind": "delta", "text": "\n", "data": {}}
+{"t": 2.394, "kind": "delta", "text": "|", "data": {}}
+{"t": 2.421, "kind": "delta", "text": " ", "data": {}}
+{"t": 2.448, "kind": "delta", "text": "1", "data": {}}
+{"t": 2.475, "kind": "delta", "text": "0", "data": {}}
+{"t": 2.502, "kind": "delta", "text": ":", "data": {}}
+{"t": 2.531, "kind": "delta", "text": "0", "data": {}}
+{"t": 2.559, "kind": "delta", "text": "0", "data": {}}
+{"t": 2.586, "kind": "delta", "text": "–", "data": {}}
+{"t": 2.613, "kind": "delta", "text": "1", "data": {}}
+{"t": 2.641, "kind": "delta", "text": "1", "data": {}}
+{"t": 2.667, "kind": "delta", "text": ":", "data": {}}
+{"t": 2.695, "kind": "delta", "text": "0", "data": {}}
+{"t": 2.721, "kind": "delta", "text": "0", "data": {}}
+{"t": 2.75, "kind": "delta", "text": " |", "data": {}}
+{"t": 2.777, "kind": "delta", "text": " Team", "data": {}}
+{"t": 2.803, "kind": "delta", "text": " Sync", "data": {}}
+{"t": 2.831, "kind": "delta", "text": " |", "data": {}}
+{"t": 2.858, "kind": "delta", "text": " @", "data": {}}
+{"t": 2.886, "kind": "delta", "text": " Conference", "data": {}}
+{"t": 2.912, "kind": "delta", "text": " Room", "data": {}}
+{"t": 2.94, "kind": "delta", "text": " B", "data": {}}
+{"t": 2.967, "kind": "delta", "text": " —", "data": {}}
+{"t": 2.995, "kind": "delta", "text": " Weekly", "data": {}}
+{"t": 3.024, "kind": "delta", "text": " team", "data": {}}
+{"t": 3.051, "kind": "delta", "text": " sync", "data": {}}
+{"t": 3.079, "kind": "delta", "text": " to", "data": {}}
+{"t": 3.106, "kind": "delta", "text": " discuss", "data": {}}
+{"t": 3.133, "kind": "delta", "text": " project", "data": {}}
+{"t": 3.16, "kind": "delta", "text": " updates", "data": {}}
+{"t": 3.187, "kind": "delta", "text": " and", "data": {}}
+{"t": 3.214, "kind": "delta", "text": " road", "data": {}}
+{"t": 3.241, "kind": "delta", "text": "blocks", "data": {}}
+{"t": 3.267, "kind": "delta", "text": ".", "data": {}}
+{"t": 3.296, "kind": "delta", "text": " With", "data": {}}
+{"t": 3.323, "kind": "delta", "text": ":", "data": {}}
+{"t": 3.351, "kind": "delta", "text": " em", "data": {}}
+{"t": 3.378, "kind": "delta", "text": "ma", "data": {}}
+{"t": 3.405, "kind": "delta", "text": ".j", "data": {}}
+{"t": 3.432, "kind": "delta", "text": "ohn", "data": {}}
+{"t": 3.459, "kind": "delta", "text": "son", "data": {}}
+{"t": 3.486, "kind": "delta", "text": ",", "data": {}}
+{"t": 3.513, "kind": "delta", "text": " m", "data": {}}
+{"t": 3.542, "kind": "delta", "text": "ichael", "data": {}}
+{"t": 3.57, "kind": "delta", "text": ".s", "data": {}}
+{"t": 3.597, "kind": "delta", "text": "mith", "data": {}}
+{"t": 3.624, "kind": "delta", "text": ",", "data": {}}
+{"t": 3.651, "kind": "delta", "text": " sara", "data": {}}
+{"t": 3.679, "kind": "delta", "text": ".", "data": {}}
+{"t": 3.706, "kind": "delta", "text": "lee", "data": {}}
+{"t": 3.733, "kind": "delta", "text": " |", "data": {}}
+{"t": 3.76, "kind": "delta", "text": "\n", "data": {}}
+{"t": 3.788, "kind": "delta", "text": "|", "data": {}}
+{"t": 3.814, "kind": "delta", "text": " ", "data": {}}
+{"t": 3.845, "kind": "delta", "text": "1", "data": {}}
+{"t": 3.873, "kind": "delta", "text": "2", "data": {}}
+{"t": 3.9, "kind": "delta", "text": ":", "data": {}}
+{"t": 3.927, "kind": "delta", "text": "3", "data": {}}
+{"t": 3.954, "kind": "delta", "text": "0", "data": {}}
+{"t": 3.981, "kind": "delta", "text": "–", "data": {}}
+{"t": 4.008, "kind": "delta", "text": "1", "data": {}}
+{"t": 4.036, "kind": "delta", "text": "3", "data": {}}
+{"t": 4.063, "kind": "delta", "text": ":", "data": {}}
+{"t": 4.09, "kind": "delta", "text": "3", "data": {}}
+{"t": 4.117, "kind": "delta", "text": "0", "data": {}}
+{"t": 4.144, "kind": "delta", "text": " |", "data": {}}
+{"t": 4.171, "kind": "delta", "text": " L", "data": {}}
+{"t": 4.198, "kind": "delta", "text": "unch", "data": {}}
+{"t": 4.225, "kind": "delta", "text": " with", "data": {}}
+{"t": 4.253, "kind": "delta", "text": " Sarah", "data": {}}
+{"t": 4.281, "kind": "delta", "text": " |", "data": {}}
+{"t": 4.308, "kind": "delta", "text": " @", "data": {}}
+{"t": 4.336, "kind": "delta", "text": " Central", "data": {}}
+{"t": 4.362, "kind": "delta", "text": " Park", "data": {}}
+{"t": 4.39, "kind": "delta", "text": " Cafe", "data": {}}
+{"t": 4.416, "kind": "delta", "text": " —", "data": {}}
+{"t": 4.445, "kind": "delta", "text": " Catch", "data": {}}
+{"t": 4.473, "kind": "delta", "text": " up", "data": {}}
+{"t": 4.5, "kind": "delta", "text": " over", "data": {}}
+{"t": 4.53, "kind": "delta", "text": " lunch", "data": {}}
+{"t": 4.558, "kind": "delta", "text": ".", "data": {}}
+{"t": 4.585, "kind": "delta", "text": " With", "data": {}}
+{"t": 4.612, "kind": "delta", "text": ":", "data": {}}
+{"t": 4.64, "kind": "delta", "text": " em", "data": {}}
+{"t": 4.668, "kind": "delta", "text": "ma", "data": {}}
+{"t": 4.695, "kind": "delta", "text": ".j", "data": {}}
+{"t": 4.723, "kind": "delta", "text": "ohn", "data": {}}
+{"t": 4.75, "kind": "delta", "text": "son", "data": {}}
+{"t": 4.777, "kind": "delta", "text": ",", "data": {}}
+{"t": 4.804, "kind": "delta", "text": " sar", "data": {}}
+{"t": 4.832, "kind": "delta", "text": "ah", "data": {}}
+{"t": 4.859, "kind": "delta", "text": ".conn", "data": {}}
+{"t": 4.886, "kind": "delta", "text": "or", "data": {}}
+{"t": 4.914, "kind": "delta", "text": " |", "data": {}}
+{"t": 4.942, "kind": "delta", "text": "\n", "data": {}}
+{"t": 4.969, "kind": "delta", "text": "|", "data": {}}
+{"t": 4.997, "kind": "delta", "text": " ", "data": {}}
+{"t": 5.025, "kind": "delta", "text": "1", "data": {}}
+{"t": 5.052, "kind": "delta", "text": "5", "data": {}}
+{"t": 5.079, "kind": "delta", "text": ":", "data": {}}
+{"t": 5.107, "kind": "delta", "text": "0", "data": {}}
+{"t": 5.134, "kind": "delta", "text": "0", "data": {}}
+{"t": 5.162, "kind": "delta", "text": "–", "data": {}}
+{"t": 5.189, "kind": "delta", "text": "1", "data": {}}
+{"t": 5.216, "kind": "delta", "text": "6", "data": {}}
+{"t": 5.243, "kind": "delta", "text": ":", "data": {}}
+{"t": 5.271, "kind": "delta", "text": "3", "data": {}}
+{"t": 5.298, "kind": "delta", "text": "0", "data": {}}
+{"t": 5.325, "kind": "delta", "text": " |", "data": {}}
+{"t": 5.353, "kind": "delta", "text": " Intro", "data": {}}
+{"t": 5.38, "kind": "delta", "text": "ductory", "data": {}}
+{"t": 5.408, "kind": "delta", "text": " meeting", "data": {}}
+{"t": 5.435, "kind": "delta", "text": " |", "data": {}}
+{"t": 5.462, "kind": "delta", "text": " @", "data": {}}
+{"t": 5.49, "kind": "delta", "text": " Meeting", "data": {}}
+{"t": 5.518, "kind": "delta", "text": " Room", "data": {}}
+{"t": 5.546, "kind": "delta", "text": " ", "data": {}}
+{"t": 5.573, "kind": "delta", "text": "2", "data": {}}
+{"t": 5.6, "kind": "delta", "text": " —", "data": {}}
+{"t": 5.628, "kind": "delta", "text": " Intro", "data": {}}
+{"t": 5.654, "kind": "delta", "text": "ductory", "data": {}}
+{"t": 5.682, "kind": "delta", "text": " meeting", "data": {}}
+{"t": 5.708, "kind": "delta", "text": " with", "data": {}}
+{"t": 5.736, "kind": "delta", "text": " the", "data": {}}
+{"t": 5.764, "kind": "delta", "text": " clients", "data": {}}
+{"t": 5.792, "kind": "delta", "text": " to", "data": {}}
+{"t": 5.818, "kind": "delta", "text": " discuss", "data": {}}
+{"t": 5.846, "kind": "delta", "text": " potential", "data": {}}
+{"t": 5.875, "kind": "delta", "text": " collaboration", "data": {}}
+{"t": 5.901, "kind": "delta", "text": " opportunities", "data": {}}
+{"t": 5.929, "kind": "delta", "text": ".", "data": {}}
+{"t": 5.956, "kind": "delta", "text": " With", "data": {}}
+{"t": 5.984, "kind": "delta", "text": ":", "data": {}}
+{"t": 6.011, "kind": "delta", "text": " em", "data": {}}
+{"t": 6.038, "kind": "delta", "text": "ma", "data": {}}
+{"t": 6.064, "kind": "delta", "text": ".j", "data": {}}
+{"t": 6.091, "kind": "delta", "text": "ohn", "data": {}}
+{"t": 6.118, "kind": "delta", "text": "son", "data": {}}
+{"t": 6.146, "kind": "delta", "text": ",", "data": {}}
+{"t": 6.172, "kind": "delta", "text": " j", "data": {}}
+{"t": 6.199, "kind": "delta", "text": "ohn", "data": {}}
+{"t": 6.227, "kind": "delta", "text": ".m", "data": {}}
+{"t": 6.254, "kind": "delta", "text": "it", "data": {}}
+{"t": 6.281, "kind": "delta", "text": "chell", "data": {}}
+{"t": 6.308, "kind": "delta", "text": ",", "data": {}}
+{"t": 6.337, "kind": "delta", "text": " mar", "data": {}}
+{"t": 6.363, "kind": "delta", "text": "tha", "data": {}}
+{"t": 6.391, "kind": "delta", "text": ".", "data": {}}
+{"t": 6.418, "kind": "delta", "text": "ray", "data": {}}
+{"t": 6.446, "kind": "delta", "text": "n", "data": {}}
+{"t": 6.473, "kind": "delta", "text": "olds", "data": {}}
+{"t": 6.501, "kind": "delta", "text": " |", "data": {}}
+{"t": 6.529, "kind": "delta", "text": "\n", "data": {}}
+{"t": 6.555, "kind": "delta", "text": "\n", "data": {}}
+{"t": 6.583, "kind": "delta", "text": "Have", "data": {}}
+{"t": 6.61, "kind": "delta", "text": " a", "data": {}}
+{"t": 6.638, "kind": "delta", "text": " great", "data": {}}
+{"t": 6.664, "kind": "delta", "text": " day", "data": {}}
+{"t": 6.692, "kind": "delta", "text": "!", "data": {}}
+{"t": 6.719, "kind": "delta", "text": " Let", "data": {}}
+{"t": 6.747, "kind": "delta", "text": " me", "data": {}}
+{"t": 6.774, "kind": "delta", "text": " know", "data": {}}
+{"t": 6.801, "kind": "delta", "text": " if", "data": {}}
+{"t": 6.828, "kind": "delta", "text": " you", "data": {}}
+{"t": 6.855, "kind": "delta", "text": "'d", "data": {}}
+{"t": 6.882, "kind": "delta", "text": " like", "data": {}}
+{"t": 6.909, "kind": "delta", "text": " to", "data": {}}
+{"t": 6.937, "kind": "delta", "text": " change", "data": {}}
+{"t": 6.964, "kind": "delta", "text": " anything", "data": {}}
+{"t": 6.991, "kind": "delta", "text": " in", "data": {}}
+{"t": 7.018, "kind": "delta", "text": " these", "data": {}}
+{"t": 7.046, "kind": "delta", "text": ".", "data": {}}
+{"t": 7.081, "kind": "done", "text": "Here's what's on your calendar today, Wednesday, 2024-05-15:\n\n| Time | Event | Details |\n|---|---|---|\n| 10:00–11:00 | Team Sync | @ Conference Room B — Weekly team sync to discuss project updates and roadblocks. With: emma.johnson, michael.smith, sara.lee |\n| 12:30–13:30 | Lunch with Sarah | @ Central Park Cafe — Catch up over lunch. With: emma.johnson, sarah.connor |\n| 15:00–16:30 | Introductory meeting | @ Meeting Room 2 — Introductory meeting with the clients to discuss potential collaboration opportunities. With: emma.johnson, john.mitchell, martha.raynolds |\n\nHave a great day! Let me know if you'd like to change anything in these.", "data": {"steps": 2, "model_ms": 7065, "tools_ms": 0, "input_tokens": 4719, "output_tokens": 228, "stop_reason": "stop", "cut_off": false}}

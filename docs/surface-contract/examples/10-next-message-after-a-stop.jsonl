@@ -1,0 +1,46 @@
+{"t": 0.481, "kind": "delta", "text": "**", "data": {}}
+{"t": 0.51, "kind": "delta", "text": "The", "data": {}}
+{"t": 0.539, "kind": "delta", "text": " K", "data": {}}
+{"t": 0.566, "kind": "delta", "text": "eeper", "data": {}}
+{"t": 0.594, "kind": "delta", "text": " of", "data": {}}
+{"t": 0.622, "kind": "delta", "text": " the", "data": {}}
+{"t": 0.65, "kind": "delta", "text": " N", "data": {}}
+{"t": 0.679, "kind": "delta", "text": "inth", "data": {}}
+{"t": 0.71, "kind": "delta", "text": " Light", "data": {}}
+{"t": 0.743, "kind": "delta", "text": "**", "data": {}}
+{"t": 0.77, "kind": "delta", "text": "\n", "data": {}}
+{"t": 0.799, "kind": "delta", "text": "\n", "data": {}}
+{"t": 0.827, "kind": "delta", "text": "He", "data": {}}
+{"t": 0.855, "kind": "delta", "text": " waited", "data": {}}
+{"t": 0.882, "kind": "delta", "text": " through", "data": {}}
+{"t": 0.91, "kind": "delta", "text": " the", "data": {}}
+{"t": 0.937, "kind": "delta", "text": " salt", "data": {}}
+{"t": 0.965, "kind": "delta", "text": " spray", "data": {}}
+{"t": 0.993, "kind": "delta", "text": " until", "data": {}}
+{"t": 1.02, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.048, "kind": "delta", "text": " light", "data": {}}
+{"t": 1.076, "kind": "delta", "text": " finally", "data": {}}
+{"t": 1.104, "kind": "delta", "text": " stead", "data": {}}
+{"t": 1.131, "kind": "delta", "text": "ied", "data": {}}
+{"t": 1.159, "kind": "delta", "text": " its", "data": {}}
+{"t": 1.188, "kind": "delta", "text": " rhythm", "data": {}}
+{"t": 1.215, "kind": "delta", "text": ",", "data": {}}
+{"t": 1.242, "kind": "delta", "text": " keeping", "data": {}}
+{"t": 1.271, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.3, "kind": "delta", "text": " dark", "data": {}}
+{"t": 1.336, "kind": "delta", "text": " sea", "data": {}}
+{"t": 1.364, "kind": "delta", "text": " peaceful", "data": {}}
+{"t": 1.393, "kind": "delta", "text": " and", "data": {}}
+{"t": 1.422, "kind": "delta", "text": " watching", "data": {}}
+{"t": 1.451, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.48, "kind": "delta", "text": " world", "data": {}}
+{"t": 1.507, "kind": "delta", "text": " below", "data": {}}
+{"t": 1.535, "kind": "delta", "text": " grow", "data": {}}
+{"t": 1.562, "kind": "delta", "text": " more", "data": {}}
+{"t": 1.59, "kind": "delta", "text": " manageable", "data": {}}
+{"t": 1.618, "kind": "delta", "text": " by", "data": {}}
+{"t": 1.647, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.674, "kind": "delta", "text": " steady", "data": {}}
+{"t": 1.702, "kind": "delta", "text": " glow", "data": {}}
+{"t": 1.729, "kind": "delta", "text": ".", "data": {}}
+{"t": 1.762, "kind": "done", "text": "**The Keeper of the Ninth Light**\n\nHe waited through the salt spray until the light finally steadied its rhythm, keeping the dark sea peaceful and watching the world below grow more manageable by the steady glow.", "data": {"steps": 1, "model_ms": 1757, "tools_ms": 0, "input_tokens": 2366, "output_tokens": 46, "stop_reason": "stop", "cut_off": false}}

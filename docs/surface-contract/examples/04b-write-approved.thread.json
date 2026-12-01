@@ -1,0 +1,14 @@
+{
+  "thread_id": "reminder-yes",
+  "messages": [
+    {
+      "role": "user",
+      "content": "set a reminder for tomorrow to print my boarding pass"
+    },
+    {
+      "role": "assistant",
+      "content": "Done — I've set a reminder for tomorrow (2024-05-16) to print your boarding pass."
+    }
+  ],
+  "waiting": null
+}

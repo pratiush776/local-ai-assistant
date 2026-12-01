@@ -1,0 +1,43 @@
+{"t": 0.65, "kind": "tool_call", "text": "search_knowledge", "data": {"args": {"query": "lighthouse keeper story"}}}
+{"t": 0.655, "kind": "tool_result", "text": "search_knowledge", "data": {"result": "Nothing relevant found. Nothing is in the knowledge index for this. If it may still be in her files or past conversations, offer to dig deeper with deep_search.", "ms": 3}}
+{"t": 1.14, "kind": "delta", "text": "Here", "data": {}}
+{"t": 1.168, "kind": "delta", "text": " is", "data": {}}
+{"t": 1.196, "kind": "delta", "text": " a", "data": {}}
+{"t": 1.224, "kind": "delta", "text": " ", "data": {}}
+{"t": 1.253, "kind": "delta", "text": "6", "data": {}}
+{"t": 1.281, "kind": "delta", "text": "0", "data": {}}
+{"t": 1.309, "kind": "delta", "text": "0", "data": {}}
+{"t": 1.337, "kind": "delta", "text": "-word", "data": {}}
+{"t": 1.365, "kind": "delta", "text": " story", "data": {}}
+{"t": 1.394, "kind": "delta", "text": " for", "data": {}}
+{"t": 1.421, "kind": "delta", "text": " you", "data": {}}
+{"t": 1.45, "kind": "delta", "text": ":", "data": {}}
+{"t": 1.478, "kind": "delta", "text": "\n", "data": {}}
+{"t": 1.506, "kind": "delta", "text": "\n", "data": {}}
+{"t": 1.533, "kind": "delta", "text": "**", "data": {}}
+{"t": 1.562, "kind": "delta", "text": "The", "data": {}}
+{"t": 1.589, "kind": "delta", "text": " K", "data": {}}
+{"t": 1.616, "kind": "delta", "text": "eeper", "data": {}}
+{"t": 1.645, "kind": "delta", "text": " of", "data": {}}
+{"t": 1.672, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.708, "kind": "delta", "text": " N", "data": {}}
+{"t": 1.736, "kind": "delta", "text": "inth", "data": {}}
+{"t": 1.765, "kind": "delta", "text": " Light", "data": {}}
+{"t": 1.793, "kind": "delta", "text": "**", "data": {}}
+{"t": 1.82, "kind": "delta", "text": "\n", "data": {}}
+{"t": 1.848, "kind": "delta", "text": "\n", "data": {}}
+{"t": 1.877, "kind": "delta", "text": "On", "data": {}}
+{"t": 1.905, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.932, "kind": "delta", "text": " wind", "data": {}}
+{"t": 1.96, "kind": "delta", "text": "sw", "data": {}}
+{"t": 1.988, "kind": "delta", "text": "ept", "data": {}}
+{"t": 2.015, "kind": "delta", "text": " coast", "data": {}}
+{"t": 2.043, "kind": "delta", "text": " of", "data": {}}
+{"t": 2.071, "kind": "delta", "text": " the", "data": {}}
+{"t": 2.106, "kind": "delta", "text": " Far", "data": {}}
+{"t": 2.143, "kind": "delta", "text": " Province", "data": {}}
+{"t": 2.17, "kind": "delta", "text": ",", "data": {}}
+{"t": 2.198, "kind": "delta", "text": " where", "data": {}}
+{"t": 2.225, "kind": "delta", "text": " the", "data": {}}
+{"t": 2.254, "kind": "delta", "text": " sea", "data": {}}
+{"t": 2.257, "kind": "done", "text": "Here is a 600-word story for you:\n\n**The Keeper of the Ninth Light**\n\nOn the windswept coast of the Far Province, where the sea", "data": {"steps": 2, "model_ms": 2242, "tools_ms": 3, "input_tokens": 2254, "output_tokens": 16, "stop_reason": "cancelled", "cut_off": false, "stopped": "cancelled"}}

@@ -1,0 +1,1 @@
+{"t": 1.026, "kind": "approval_request", "text": "add_reminder", "data": {"thread_id": "reminder-yes", "request_id": "5ed2d81cf7ea:1", "args": {"text": "Print boarding pass", "date": "2024-05-16"}, "preview": null, "warnings": [], "tainted": false, "timing": {"steps": 1, "model_ms": 1022, "tools_ms": 0, "input_tokens": 2250, "output_tokens": 29}}}

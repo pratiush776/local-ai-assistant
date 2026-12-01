@@ -1,0 +1,25 @@
+{
+  "thread_id": "compound",
+  "messages": [
+    {
+      "role": "user",
+      "content": "show my reminders, and add one to pay rent on June 1st"
+    },
+    {
+      "role": "assistant",
+      "content": "Here are your current reminders:\n\n- **#1** · 2024-05-16: Print boarding pass\n\nNow, I'll add a reminder to pay rent on June 1st."
+    }
+  ],
+  "waiting": {
+    "thread_id": "compound",
+    "request_id": "6876c3a69736:2",
+    "args": {
+      "text": "Pay rent",
+      "date": "2024-06-01"
+    },
+    "preview": null,
+    "warnings": [],
+    "tainted": false,
+    "name": "add_reminder"
+  }
+}

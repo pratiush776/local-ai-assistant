@@ -1,0 +1,14 @@
+{
+  "thread_id": "chat-plain",
+  "messages": [
+    {
+      "role": "user",
+      "content": "tell me a short joke about spreadsheets"
+    },
+    {
+      "role": "assistant",
+      "content": "Here's one:\n\nA spreadsheet walks into a bar.\nThe bartender says, \"We don't serve spreadsheets — they're only for calculating!\"\nAnd the spreadsheet replies, \"But I can definitely **sum** things up.\" 😄\n\nOr a shorter one:\n\nWhy did the spreadsheet bring a ladder to the office?\nBecause it had **good** grounding — and needed to **total** its numbers! 😄"
+    }
+  ],
+  "waiting": null
+}

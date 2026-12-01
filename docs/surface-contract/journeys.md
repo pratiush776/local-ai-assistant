@@ -1,0 +1,242 @@
+# The handoff's journeys, answered one by one
+
+The handoff ([`FRONTEND_PRODUCT_HANDOFF.md`](../../FRONTEND_PRODUCT_HANDOFF.md)) asked:
+"For each journey touched, give the frontend one replayable conversation, the visible
+result, what survived reload, and any limitation that changes the promise we can make on
+screen or aloud."
+
+This file does that for every journey in it, touched or not, so the frontend knows which
+ones it can build now. The marks (**Works**, **Building**, **Planned**, **Not yet**) and the
+limit numbers (L1 to L20) are those of the [contract](README.md). The replays are the files
+in [`examples/`](examples/): real event streams of the turn loop on the demo persona's data
+with the date pinned to 15 May 2024, and beside each the thread as a surface reads it back
+afterwards (`*.thread.json`: "what survived reload").
+
+## Where each journey stands
+
+| Journey | Build the screen now? | In one line |
+|---|---|---|
+| Chat, calculate, search the web | **Yes** | Works end to end. |
+| Continue a conversation | **Yes**, except re-joining live text | New chat, reload during a decision and reopening after a restart work. Re-joining a turn that is still streaming is planned. |
+| Review an approval | **Yes** | The decision card, taken once, surviving restarts: works. |
+| Manage reminders | **Partly** | Add, list, delete with approval. No time of day, alert, reschedule or "done"; the handoff's correction case goes wrong (example `12`). |
+| Review a suggestion; receive a morning brief | **Yes, against section 6.3** | Being rebuilt this week as Inbox conversations. |
+| Read and reply to email | **Partly** | Demo mailbox; a reply is a draft in a local outbox. |
+| Manage a calendar | **Partly** | Read by day or title, add. No move, cancel or range. |
+| Attach, search, compare | **Partly** | A file can be added and searched. It is not tied to the question; no open, next passage or compare. |
+| Verify an answer | **Not yet as asked** | Sources are live only and list what was looked at. |
+| Review a revised file | **Partly** | A look-alike upload is held for a choice (keep both, replace, cancel). No "what changed". |
+| Remember a preference | **Not yet as asked** | Memory is written hours later, with no confirmation. The memory list is real. |
+| Ask Claude | **Yes, untested live** | Explicit, per message; what is sent is fixed and small. |
+| Voice on the Mac | **Not yet** | Nothing listens or speaks. The loop already has what voice needs for interruption. |
+
+---
+
+## The first walkthrough
+
+### Step 1. Drop a revised travel policy and ask about it
+
+*Asked:* the assistant answers from the attachment and names it; while reading takes time
+it shows which file it is waiting for; a parsing failure can be retried.
+
+*Today:*
+
+- The file is stored and queued; a worker reads it in the background, with a stage and a
+  count; a failure is kept with its error and can be retried. **Works.**
+- **With an older policy already in the library, the revised one is held**: it resembles an
+  existing document, so it is not searchable until the user chooses keep both, replace or
+  cancel. **Works**, and it changes this walkthrough: until that choice, a question about
+  "this version" is answered from the old policy, the only one the search can see.
+- The turn does not know a file was just dropped and does not wait for it. **Not yet**
+  (L9).
+
+*What the screen can promise now:* show the file's own state beside the composer
+(reading, ready, **needs your choice: looks like "Travel policy 2025"**, failed with
+Retry), and hold the question until the file is ready, or say plainly that the answer comes
+from the library as it is now. Do not write "answering from this file".
+
+*Replay:* none for the file part (no file tool takes part in a turn). The search itself:
+`03-answer-with-sources`.
+
+*To make it work as asked* (W6): a turn takes a list of attached documents; the loop waits
+for them (or says which one it is waiting for) and searches them first; a held file asks
+its question in the conversation.
+
+### Step 2. "What does the next paragraph say?", then come back tomorrow
+
+*Asked:* open the cited passage; a new chat and a day later the original answer still opens
+that passage, from the version used; an unavailable original is marked.
+
+*Today:* **Not yet.** There is no tool that reads on from a passage (L10). Sources are sent
+with the live answer and not stored, so the reopened answer has none (L6). A source names a
+document or a page, not the place in it or the version (L8).
+
+*What the screen can promise now:* sources under a fresh answer, captioned as what was
+looked at; nothing about tomorrow.
+
+*Replay:* `03-answer-with-sources` (ten sources for an answer that used one file: L7), and
+its `.thread.json`, which has the text and no sources.
+
+### Step 3. "Remind me Thursday at four", corrected to five, approved once
+
+*Asked:* one reminder for five in the user's time zone after reopening; its status says
+whether a notification will arrive; a timed delivery is actually received.
+
+*Today:*
+
+- The request becomes a decision card for `add_reminder` with a text and a date. **Works.**
+- Correcting before approving: the new message cancels the open question, and the assistant
+  proposes again. Approving once writes once, whatever is clicked twice. After a reload or a
+  restart the card, and later the outcome, are still there. **Works.**
+- A reminder has **no time of day**: "at five" can only live in its text. No time zone, no
+  alert, nothing is delivered. **Not yet** (L4, L19).
+
+*What the screen can promise now:* "Added to your reminders for Thursday 16 May" with the
+text as written. Not "I'll remind you at five".
+
+*Replay:* `04a-write-waits-for-approval` → `04b-write-approved` (and `04a….thread.json`:
+the card as it is read back after a reload); `05a` → `05b` for a decline.
+
+**The walkthrough itself, recorded, goes wrong**: `12a-reminder-asked` →
+`12b-corrected-before-deciding` → `12c-approved-once`. "At four" is in neither proposed
+reminder. "Actually, five" produced a new card with the **date** moved by a day. The
+closing sentence then says "at four". One reminder was written (a second approval of the
+same card was refused, as it should be), on the wrong day. It is one recording of a model
+that samples, but nothing in the backend prevents it: there is no time to correct, and no
+link between the old proposal and the new one (L4, L20).
+
+*To make it work as asked* (W5, W7): a reminder with a time, a time zone and a state;
+a change to an existing proposal or reminder that names what it changes; an alert that is
+really delivered, with its state readable.
+
+---
+
+## The journeys
+
+### Attach, search, compare
+
+| | |
+|---|---|
+| Works | Add a file; its reading state; retry; search the library; a slower search through everything. |
+| Not yet | The file kept attached to the question; open a named document; adjacent passages; compare two versions (L9, L10). |
+| Promise now | "Added to your library", its state, and library-wide answers. |
+| Survives reload | The library and every file's state. Nothing ties a file to a message. |
+| Replay | `03-answer-with-sources` |
+
+### Verify an answer
+
+| | |
+|---|---|
+| Works | A live list of sources with a readable name, the kind (document, conversation, memory, web), an excerpt, and a handle to open (a document id or a URL). The answer's text cites `[source]` tags or URLs when the model follows its instruction. |
+| Not yet | Sources kept with the answer (L6); only the sources the answer used, without duplicates (L7); the passage and the version (L8); "this is related, not an answer" as a state. |
+| Promise now | "Looked at:" under a fresh answer. |
+| Survives reload | The answer's text. Not its sources. |
+| Replay | `03-answer-with-sources`, `07-web-lookup` |
+
+### Review a revised file
+
+| | |
+|---|---|
+| Works | An upload that resembles one or more documents is held, with which ones and how similar. Three choices: keep both; replace (the matched document keeps its identity and gets the new content, other copies it matched are superseded); cancel. |
+| Not yet | "What changed" with an excerpt from each version; replacing one of two matches and keeping the other; telling the conversation when the replacement is searchable. |
+| Promise now | "This looks like *name*. Keep both, replace it, or cancel?" |
+| Survives reload | The held upload and the open choice. |
+| Replay | none (not part of a turn) |
+
+### Continue a conversation
+
+| | |
+|---|---|
+| Works | One call opens a fresh thread: every "New chat" control uses it. A turn belongs to the thread it was sent in; switching threads can not move it. A reload during a decision and a reopening after a restart return the same conversation, the same card, and afterwards the outcome. A decision is taken once. |
+| Planned | Joining a turn that is still streaming again after a reload or a tab switch (contract section 7.4). Until then the text reappears when the turn ends (L15). |
+| Promise now | "Your conversation is where you left it", including an open decision. |
+| Survives reload | Everything that was shown, and the open decision. |
+| Replay | `04a….thread.json` (a card read back), `09-stopped-by-the-user` and `10-next-message-after-a-stop` (a stopped turn keeps its text, and the next message is answered) |
+
+### Remember a preference
+
+| | |
+|---|---|
+| Works | Memories exist, are listed with their text and date (and the chat message each came from, when its trace is still there), and can be edited and forgotten. A chat turn finds them by search. |
+| Not yet | Saving on request with a confirmation; using it in a fresh thread at once; "actually, afternoons" updating that memory; an always-present profile (L11). Today the sentence is answered conversationally, and a memory may be written hours later. |
+| Promise now | The memory page. No "Saved" on a chat request. |
+| Survives reload | The memory list. |
+| Replay | none |
+
+### Manage reminders
+
+| | |
+|---|---|
+| Works | List all; add (text, date) and delete (by id), each with a decision card. A request with two parts was carried out in both parts in the recording. |
+| Not yet | A time of day and an alert; filter by date in the tool; reschedule; mark done; "which reminder will change" beyond the card's preview for a delete (L4). Two-part requests are not guaranteed (L12). |
+| Promise now | "Added for *date*", "Deleted". A dated list item, never a scheduled notification. |
+| Survives reload | The reminder, the card, the outcome. |
+| Replay | `04a` → `04b`, `05a` → `05b`, `11a-two-requests-in-one-message` → `11b-two-requests-approved` |
+
+### Manage a calendar
+
+| | |
+|---|---|
+| Works | Events on a date; find an event by title; add an entry; create an event with participants. All on demo data plus the user's own added entries. |
+| Not yet | A date range; move; cancel; "which of these two"; old and new time with a time zone; invitations (participants are stored, nothing is delivered) (L5, L19). |
+| Promise now | "Added to your calendar (local)". No invitation wording. |
+| Survives reload | The entry, the card, the outcome. |
+| Replay | `02-lookup-calendar` |
+
+### Read and reply to email
+
+| | |
+|---|---|
+| Works | Search, unread, one email, on the demo mailbox. A reply is proposed as a card and, once approved, saved to a local outbox. A card proposed after mail was read in the same turn carries a warning that outside text was read. A recipient who is not a known contact is refused. |
+| Not yet | A real mailbox; listing, opening and revising a draft; sending (L1, L2, L3). |
+| Promise now | "Draft saved" (and say where drafts are, once a draft list exists). Label the mailbox as demo data. |
+| Survives reload | The card and the outcome. |
+| Replay | `06a-reading-mail` → `06b-reply-waits-for-approval` → `06c-reply-approved` |
+
+### Review a suggestion or approval
+
+| | |
+|---|---|
+| Works | The decision itself (contract section 3.3). |
+| Building | A suggestion is an Inbox conversation: the email that prompted it and the sentence in it (`about.evidence`) beside the proposed reminder; a dismissed one is not proposed again while its conversation exists (30 days); each decision listed with what actually happened, including "approved, result unknown" after an interruption. |
+| Promise now | Build against contract section 6.3. |
+| Survives reload | The suggestion, the decision, the outcome. |
+| Replay | To be recorded when the Inbox lands: `13-inbox-suggestion`, `14-inbox-brief`. |
+
+### Receive a morning brief
+
+| | |
+|---|---|
+| Building | The brief is an Inbox conversation. Calendar, reminders and unread mail are read by the job itself; a read that failed is given to the model as an error and the brief says "Couldn't check." for that part; "Run now" leaves the daily schedule in place. |
+| Planned | The Inbox item lists each of the three reads with its own success or failure (A5), so "nothing due" can be shown only beside a read that worked. The next run time and "the app must stay open" from `GET /v0/jobs`. |
+| Not yet | A brief missed because the Mac was asleep is not made up later (L13; proposed as A11). |
+| History | The brief was not delivered on 29 and 30 November and 1 December: on the old loop the model wrote it without reading anything, and the guard withheld it. That is the reason for the rebuild. |
+| Replay | `14-inbox-brief`, when the Inbox lands. |
+
+### Chat, calculate, search the web, or ask Claude
+
+| | |
+|---|---|
+| Works | A casual question is answered directly (the model sometimes searches the library first: about one plain turn in four uses a tool it did not need). Arithmetic and date sums use exact tools. A public fact is searched on the web and the page's URL comes back as a source. The paid model answers one message when asked, with a fixed, small payload (contract section 6.4). |
+| Not yet | A file or tools for the paid model: it gets neither. |
+| Promise now | All of it; mark a paid answer; say what is sent before the first one. |
+| Survives reload | The conversation, including which model wrote a paid answer (in the record; returned with the thread once A2 is built). |
+| Replay | `01-plain-answer`, `08-exact-calculation`, `07-web-lookup`, `00-first-message-nothing-read-ahead` (what a first message costs when nothing was read ahead) |
+
+---
+
+## Voice on the Mac
+
+Nothing listens and nothing speaks yet (L18). What the loop already gives a voice surface,
+and what it still needs:
+
+| The handoff asks | Today |
+|---|---|
+| Interrupt with "Actually, five": playback stops promptly. | Stop ends the turn; the stream's last event is `done`, and nothing follows it, so a late look-up can not speak over the correction. **Works.** How fast the model stops is not measured yet (L16); the surface should stop its own audio at once and not wait for `done`. |
+| Keep what the listener actually heard for the next turn. | The record keeps what was **sent** to the surface before the stop. Audio lags text, so what was heard is less than what was sent. A voice surface has to report how far playback got, and the record has to take that. **Not yet**; it needs one new call. |
+| Read back the corrected commitment, ask for approval, one outcome across a restart. | The card and "taken once" are the same as in text. **Works.** A spoken yes is the surface's to verify. |
+| First progress signal, first useful audio and the answer measured separately; 0.7 s and 1.5 s; 300 ms to cancel. | The measuring kit reports the first signal and the first answer word separately for text (0.8 s and 1.9 s; 1.2 s and 2.8 s). Audio is not measured. |
+| A short answer with the source on screen. | The loop has no "spoken" style: answers are written for a screen (lists, bold). **Not yet**: a surface hint for short spoken answers. |
+
+Run the scenario in text first, as the handoff says: every step except the reminder's time
+of day can be driven today.

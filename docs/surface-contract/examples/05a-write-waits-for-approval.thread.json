@@ -1,0 +1,21 @@
+{
+  "thread_id": "reminder-no",
+  "messages": [
+    {
+      "role": "user",
+      "content": "set a reminder for tomorrow to print my boarding pass"
+    }
+  ],
+  "waiting": {
+    "thread_id": "reminder-no",
+    "request_id": "b1696289bb23:1",
+    "args": {
+      "text": "Print boarding pass",
+      "date": "2024-05-16"
+    },
+    "preview": null,
+    "warnings": [],
+    "tainted": false,
+    "name": "add_reminder"
+  }
+}

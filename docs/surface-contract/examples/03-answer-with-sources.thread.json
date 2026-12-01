@@ -1,0 +1,14 @@
+{
+  "thread_id": "files",
+  "messages": [
+    {
+      "role": "user",
+      "content": "what scores did Olivia Smith, Mia Anderson and Mason Thompson give in the feedback file?"
+    },
+    {
+      "role": "assistant",
+      "content": "Here are the scores from the feedback file for those three people:\n\n- **Olivia Smith** — rating: **4** (feedback: \"Very happy with the product quality\")\n- **Mia Anderson** — rating: **2** (feedback: \"Expected more based on the reviews\")\n- **Mason Thompson** — rating: **3** (feedback: \"Decent product, but there's room for improvement\")"
+    }
+  ],
+  "waiting": null
+}
