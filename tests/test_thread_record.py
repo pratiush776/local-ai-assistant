@@ -1,18 +1,20 @@
 """The thread record: an append-only list of what happened in a conversation.
 
-Hermetic: a scratch application database per test, no model, no network. Every
-conversation here is invented.
+Hermetic: a scratch application database per test, no network; no model, except the
+scripted model server for the one test that continues a thread with the turn loop.
+Every conversation here is invented.
 """
 
 import dataclasses
 import inspect
+import json
 import re
 import sqlite3
-from datetime import UTC, datetime
 
 import pytest
+from fake_model_server import reply
 
-from assistant.agent import security
+from assistant.agent import engine, security
 from assistant.conversations import record, store
 
 
@@ -214,8 +216,8 @@ def test_an_entry_can_not_be_changed(db):
     turn = _ask(db, text="original question")
     _reply(db, turn, "original answer")
 
-    # 1. The module's interface: adding, reading, one whole-thread removal, the
-    #    migration. Nothing that edits an entry or removes a single one. (The other
+    # 1. The module's interface: adding, reading, one whole-thread removal. Nothing
+    #    that edits an entry or removes a single one. (The other
     #    whole-thread removal, the delete rule's, is store.delete_thread_content.)
     public = {
         name
@@ -238,7 +240,6 @@ def test_an_entry_can_not_be_changed(db):
         "latest_note",
         "unanswered_requests",
         "delete_thread",
-        "migrate_conversation_messages",
     }
 
     # 2. An entry in hand is frozen, and its payload is a copy.
@@ -591,312 +592,150 @@ def test_h2_each_request_of_one_reply_is_asked_about_and_decided_on_its_own(db):
     ]
 
 
-# ---------- acceptance 2: the migration from conversation_messages ----------
+# ---------- threads the migration from the old message table left ----------
+#
+# Databases from before the record hold what the one-off copy from the old
+# `conversation_messages` table wrote: user and assistant entries under turn ids
+# `migrated-<n>`, with the old times, then one `migrated` note with no turn id. The code
+# that wrote them is gone; the threads have to read and carry on like any other.
 
-OLD_TABLES = ("conversations", "conversation_messages", "conversation_cursor")
-
-
-def _old_side(db):
-    """Everything the old code owns in the database: schema and every row."""
-    with sqlite3.connect(db) as con:
-        schema = con.execute(
-            "SELECT type, name, sql FROM sqlite_master "
-            "WHERE tbl_name IN (?, ?, ?) ORDER BY name",
-            OLD_TABLES,
-        ).fetchall()
-        rows = {
-            table: con.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
-            for table in OLD_TABLES
-        }
-    return schema, rows
-
-
-def _old_message(db, thread_id, role, content, *, now=None):
-    """One message stored the way the code before the record stored it, in plain SQL:
-    a row in the old `conversation_messages` table (made as an old database has it),
-    and the thread's clock and title moved. Returns the old row's id."""
-    stamp = now or datetime.now(UTC).isoformat()
-    with sqlite3.connect(db) as con:
-        con.execute("""
-            CREATE TABLE IF NOT EXISTS conversation_messages (
-                id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                thread_id  TEXT NOT NULL,
-                role       TEXT NOT NULL,
-                content    TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-        """)
-        con.execute(
-            "CREATE INDEX IF NOT EXISTS idx_conv_messages_thread "
-            "ON conversation_messages(thread_id, id)"
-        )
-        cur = con.execute(
-            "INSERT INTO conversation_messages (thread_id, role, content, created_at) "
-            "VALUES (?, ?, ?, ?)",
-            (thread_id, role, content, stamp),
-        )
-        con.execute(
-            "UPDATE conversations SET last_message_at = ?, "
-            "status = CASE WHEN status = 'compacted' THEN 'active' ELSE status END, "
-            "extracted_at = CASE WHEN status = 'compacted' THEN NULL "
-            "ELSE extracted_at END, "
-            "title = CASE WHEN title = '' AND ? = 'user' THEN ? ELSE title END "
-            "WHERE thread_id = ?",
-            (stamp, role, content[:60].strip(), thread_id),
-        )
-        return cur.lastrowid
-
-
-def _old_turn(db, thread_id, user_msg, answer, *, now=None):
-    """A user message and its reply, stored the way the old window stored a turn."""
-    _old_message(db, thread_id, "user", user_msg, now=now)
-    _old_message(db, thread_id, "assistant", answer, now=now)
-
-
-def _old_messages(db, thread_id):
-    """The thread's rows in the old table, in order."""
-    with sqlite3.connect(db) as con:
-        con.row_factory = sqlite3.Row
-        rows = con.execute(
-            "SELECT * FROM conversation_messages WHERE thread_id = ? ORDER BY id",
-            (thread_id,),
-        ).fetchall()
-    return [store.Message(**dict(row)) for row in rows]
-
-
-def _seed_old_messages(db):
-    """Two invented threads as the old code stores them, interleaved in time."""
-    garden = store.create_thread(now="2031-03-01T08:00:00+00:00", db_path=db)
-    trip = store.create_thread(now="2031-03-01T08:05:00+00:00", db_path=db)
-    _old_turn(
-        db,
-        garden,
-        "When should I plant tomatoes?",
-        "After the last frost, usually mid-May.",
-        now="2031-03-01T08:01:00+00:00",
-    )
-    _old_turn(
-        db,
-        trip,
-        "How long is the ferry to Aran?",
-        "About forty minutes from Rossaveel.",
-        now="2031-03-01T08:06:00+00:00",
-    )
-    _old_turn(
-        db,
-        garden,
-        "And basil?",
-        "",  # a reply that came back empty is still a reply that happened
-        now="2031-03-01T08:09:00+00:00",
-    )
-    return garden, trip
-
-
-def test_the_migration_copies_every_message_in_order_with_its_text_and_time(db):
-    garden, trip = _seed_old_messages(db)
-    # shapes the old writer allowed: two user messages in a row, a reply with no question
-    _old_message(
-        db, trip, "user", "Is there a cafe on board?", now="2031-03-01T08:10:00+00:00"
-    )
-    _old_message(
-        db, trip, "user", "And is it open in winter?", now="2031-03-01T08:11:00+00:00"
-    )
-    _old_message(db, trip, "assistant", "Yes to both.", now="2031-03-01T08:12:00+00:00")
-    _old_message(
-        db,
-        trip,
+_REPLY_FIELDS = {
+    "requests": [],
+    "stop_reason": None,
+    "tokens_read": None,
+    "tokens_written": None,
+    "interrupted_after": None,
+}
+_MIGRATED_ROWS = [
+    (
+        "migrated-1",
+        "user",
+        {"text": "When should I plant tomatoes?", "surface": "gui"},
+        "2031-03-01T08:01:00+00:00",
+    ),
+    (
+        "migrated-1",
         "assistant",
-        "One more thing: book ahead.",
-        now="2031-03-01T08:13:00+00:00",
-    )
-
-    report = record.migrate_conversation_messages(
-        now="2031-04-01T00:00:00+00:00", db_path=db
-    )
-
-    for thread in (garden, trip):
-        old = _old_messages(db, thread)
-        new = [e for e in record.entries(thread, db_path=db) if e.kind != "note"]
-        assert len(new) == len(old)
-        assert [e.kind for e in new] == [m.role for m in old]
-        assert [e.payload["text"] for e in new] == [m.content for m in old]
-        assert [e.created_at for e in new] == [m.created_at for m in old]
-        assert [e.id for e in new] == sorted(e.id for e in new)
-        assert all(e.payload["surface"] == "gui" for e in new if e.kind == "user")
-        for e in new:
-            record.validate_payload(e.kind, e.payload)
-
-    # a user message and the reply right after it share one generated turn id
-    old = _old_messages(db, trip)
-    turns = [e.turn_id for e in record.entries(trip, db_path=db) if e.kind != "note"]
-    assert turns == [
-        f"migrated-{old[0].id}",
-        f"migrated-{old[0].id}",
-        f"migrated-{old[2].id}",  # a question that got no reply of its own
-        f"migrated-{old[3].id}",
-        f"migrated-{old[3].id}",
-        f"migrated-{old[5].id}",  # a reply with no question right before it
-    ]
-    assert (report.threads, report.threads_copied_into) == (2, 2)
-    assert (report.messages, report.copied, report.turns) == (10, 10, 6)
-    assert report.skipped == {}
-
-
-def test_running_the_migration_twice_adds_nothing(db):
-    _seed_old_messages(db)
-    first = record.migrate_conversation_messages(db_path=db)
-    after_first = _rows(db)
-
-    second = record.migrate_conversation_messages(db_path=db)
-
-    assert _rows(db) == after_first
-    assert first.copied == 6 and second.copied == 0
-    assert (second.threads, second.threads_copied_into, second.turns) == (2, 0, 0)
-    assert second.skipped == {record.SKIPPED_ALREADY_COPIED: 6}
-    assert "0 copied" in str(second) and "copied by an earlier run" in str(second)
+        {"text": "After the last frost, usually mid-May.", **_REPLY_FIELDS},
+        "2031-03-01T08:01:05+00:00",
+    ),
+    (
+        "migrated-3",
+        "user",
+        {"text": "And basil?", "surface": "gui"},
+        "2031-03-01T08:09:00+00:00",
+    ),
+    (
+        "migrated-3",
+        "assistant",
+        {"text": "Once nights stay above 10 °C.", **_REPLY_FIELDS},
+        "2031-03-01T08:09:04+00:00",
+    ),
+    (
+        None,
+        "note",
+        {
+            "what": "migrated",
+            "data": {
+                "from": "conversation_messages",
+                "through_message": 4,
+                "copied": 4,
+            },
+        },
+        "2031-04-01T00:00:00+00:00",
+    ),
+]
+MIGRATED_SAID = [
+    ("user", "When should I plant tomatoes?"),
+    ("assistant", "After the last frost, usually mid-May."),
+    ("user", "And basil?"),
+    ("assistant", "Once nights stay above 10 °C."),
+]
 
 
-def test_the_migration_leaves_the_old_tables_exactly_as_they_were(db):
-    _seed_old_messages(db)
-    before = _old_side(db)
-
-    record.migrate_conversation_messages(db_path=db)
-    record.migrate_conversation_messages(db_path=db)
-
-    assert _old_side(db) == before
-
-
-def test_the_migration_says_what_it_skipped_and_why(db):
-    garden, _trip = _seed_old_messages(db)
+def _migrated_thread(db) -> str:
+    """A thread as the migration left it, its entries written in plain SQL."""
+    thread = store.create_thread(now="2031-03-01T08:00:00+00:00", db_path=db)
     with sqlite3.connect(db) as con:
-        con.execute(
-            "INSERT INTO conversation_messages (thread_id, role, content, created_at) "
-            "VALUES (?, 'system', 'You are helpful.', '2031-03-01T08:20:00+00:00')",
-            (garden,),
+        con.executemany(
+            "INSERT INTO thread_entries (thread_id, turn_id, kind, payload, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [
+                (thread, turn, kind, json.dumps(payload), stamp)
+                for turn, kind, payload, stamp in _MIGRATED_ROWS
+            ],
         )
-        con.execute(
-            "INSERT INTO conversation_messages (thread_id, role, content, created_at) "
-            "VALUES ('', 'user', 'a message that belongs nowhere', '2031-03-01T08:21:00')"
-        )
+    return thread
 
-    report = record.migrate_conversation_messages(db_path=db)
 
-    assert (report.messages, report.copied) == (8, 6)
-    assert report.skipped == {
-        record.SKIPPED_UNKNOWN_ROLE: 1,
-        record.SKIPPED_MALFORMED: 1,
-    }
-    assert "neither user nor assistant" in str(report)
-    assert all(
-        e.payload.get("text") != "You are helpful."
-        for e in record.entries(garden, db_path=db)
+def test_a_migrated_thread_reads_as_its_messages_in_order(db):
+    thread = _migrated_thread(db)
+
+    read = record.entries(thread, db_path=db)
+    assert [(e.turn_id, e.kind, e.payload, e.created_at) for e in read] == (
+        _MIGRATED_ROWS
     )
-    # the same answer on a second run: a skipped row is never counted as copied
-    again = record.migrate_conversation_messages(db_path=db)
-    assert again.skipped == {
-        record.SKIPPED_ALREADY_COPIED: 6,
-        record.SKIPPED_UNKNOWN_ROLE: 1,
-        record.SKIPPED_MALFORMED: 1,
-    }
-
-
-def test_a_later_run_copies_only_what_arrived_since_and_keeps_the_pairing(db):
-    garden, _trip = _seed_old_messages(db)
-    question = _old_message(db, garden, "user", "Do slugs eat basil?")
-    record.migrate_conversation_messages(db_path=db)  # copied before its reply existed
-    _old_message(db, garden, "assistant", "They love it.")
-    _old_turn(db, garden, "What stops them?", "Copper tape.")
-
-    report = record.migrate_conversation_messages(db_path=db)
-
-    assert (report.copied, report.threads_copied_into, report.turns) == (3, 1, 1)
-    spoken = [e for e in record.entries(garden, db_path=db) if e.kind != "note"]
-    assert [e.payload["text"] for e in spoken] == [
-        m.content for m in _old_messages(db, garden)
+    # the migration's note reads back exactly as it was stored, although no note of
+    # that name is checked any more
+    assert record.latest_note(thread, "migrated", db_path=db) == read[-1]
+    said = record.messages(thread, db_path=db)
+    assert [(m.role, m.content) for m in said] == MIGRATED_SAID
+    assert [m.id for m in said] == [e.id for e in read[:4]]
+    assert engine.history(thread, db_path=db) == [
+        {"role": role, "content": text} for role, text in MIGRATED_SAID
     ]
-    reply = next(e for e in spoken if e.payload["text"] == "They love it.")
-    assert reply.turn_id == f"migrated-{question}"
-    marks = [e for e in record.entries(garden, db_path=db) if e.kind == "note"]
-    assert [m.payload["what"] for m in marks] == ["migrated", "migrated"]
-    assert marks[-1].payload["data"]["copied"] == 3
-    assert marks[-1].turn_id is None
+    assert record.unanswered_requests(thread, db_path=db) == []
+    assert engine.pending_approval(thread, db_path=db) is None
 
 
 def test_a_migrated_thread_carries_on_in_the_record(db):
-    garden, _trip = _seed_old_messages(db)
-    record.migrate_conversation_messages(db_path=db)
+    thread = _migrated_thread(db)
 
-    turn = _ask(db, thread=garden, text="Should I water them daily?")
-    asked = _reply(db, turn, thread=garden, requests=[_call("web_search", query="x")])
+    turn = _ask(db, thread=thread, text="Should I water them daily?")
+    asked = _reply(db, turn, thread=thread, requests=[_call("web_search", query="x")])
     record.append_tool_result(
-        garden, asked.payload["requests"][0]["id"], "results", trusted=False, db_path=db
+        thread, asked.payload["requests"][0]["id"], "results", trusted=False, db_path=db
     )
+    _reply(db, turn, "Every other day.", thread=thread)
 
-    kinds = [e.kind for e in record.entries(garden, db_path=db)]
+    kinds = [e.kind for e in record.entries(thread, db_path=db)]
     assert kinds == ["user", "assistant", "user", "assistant", "note"] + [
         "user",
         "assistant",
         "tool",
+        "assistant",
+    ]
+    assert [(m.role, m.content) for m in record.messages(thread, db_path=db)] == [
+        *MIGRATED_SAID,
+        ("user", "Should I water them daily?"),
+        ("assistant", "Every other day."),
+    ]
+    assert engine.history(thread, db_path=db)[-2:] == [
+        {"role": "user", "content": "Should I water them daily?"},
+        {"role": "assistant", "content": "Every other day."},
     ]
 
 
-def test_the_migration_never_adds_behind_entries_the_record_already_has(db):
-    garden, trip = _seed_old_messages(db)
-    record.migrate_conversation_messages(db_path=db)
-    # the garden thread is now used through the record...
-    turn = _ask(db, thread=garden, text="Should I water them daily?")
-    _reply(db, turn, "Every other day.", thread=garden)
-    # ...while the old code stores one more turn in each thread,
-    _old_turn(db, garden, "an old-path question", "an old-path answer")
-    _old_turn(db, trip, "Is the ferry running?", "Yes.")
-    # and a thread that began in the record has old rows that were never copied
-    fresh = store.create_thread(db_path=db)
-    _ask(db, thread=fresh, text="first asked through the record")
-    _old_turn(db, fresh, "stored by the old code", "and its reply")
-    untouched = [record.entries(t, db_path=db) for t in (garden, fresh)]
+def test_the_turn_loop_continues_a_migrated_thread(db, model_server):
+    thread = _migrated_thread(db)
 
-    report = record.migrate_conversation_messages(db_path=db)
+    def answer(seen):
+        if seen.purpose == "read_ahead":
+            return reply("Ok", done_reason="length", output_tokens=1)
+        return reply("In June, once it is warm.")
 
-    # copying them now would put older messages after newer ones: they stay put
-    assert [record.entries(t, db_path=db) for t in (garden, fresh)] == untouched
-    assert (report.copied, report.threads_copied_into) == (2, 1)  # the trip thread
-    assert report.skipped == {
-        record.SKIPPED_ALREADY_COPIED: 6,
-        record.SKIPPED_THREAD_CARRIED_ON: 4,
-    }
-    assert [e.payload.get("text") for e in record.entries(trip, db_path=db)][-3:-1] == [
-        "Is the ferry running?",
-        "Yes.",
+    model_server.script(*[answer] * 4)
+
+    events = list(engine.run_turn(thread, "And peppers?", surface="gui", db_path=db))
+
+    assert [e.text for e in events if e.kind == "done"] == ["In June, once it is warm."]
+    [sent] = [r for r in model_server.chats if r.purpose == "agent_step"]
+    shown = [(m["role"], m["content"]) for m in sent.json["messages"][1:]]
+    assert shown == [*MIGRATED_SAID, ("user", "And peppers?")]
+    assert engine.history(thread, db_path=db)[-2:] == [
+        {"role": "user", "content": "And peppers?"},
+        {"role": "assistant", "content": "In June, once it is warm."},
     ]
-
-
-def test_the_migration_does_nothing_where_there_is_no_old_table(db):
-    report = record.migrate_conversation_messages(db_path=db)
-
-    assert dataclasses.asdict(report) == dataclasses.asdict(record.MigrationReport())
-    with sqlite3.connect(db) as con:
-        tables = {
-            row[0]
-            for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        }
-    assert "conversation_messages" not in tables and "thread_entries" in tables
-
-
-def test_the_migration_leaves_a_retired_harvested_threads_index_row_as_it_was(db):
-    garden, _trip = _seed_old_messages(db)
-    store.store_resume_summary(
-        garden, "tomatoes after the frost", now="2031-03-02T00:00:00+00:00", db_path=db
-    )
-    assert store.claim_for_extraction(garden, db_path=db)
-    store.mark_extracted(garden, now="2031-03-03T00:00:00+00:00", db_path=db)
-    before = _index_row(db, garden)
-
-    report = record.migrate_conversation_messages(db_path=db)
-
-    assert report.copied == 6  # the garden thread's messages were copied...
-    assert _index_row(db, garden) == before  # ...and its row was not touched:
-    assert before["status"] == "compacted" and before["extracted_at"]  # still retired
-    assert store.harvestable_thread_ids(db_path=db) == []  # not to be harvested twice
 
 
 # ---------- S1: one schema for the conversations data ----------

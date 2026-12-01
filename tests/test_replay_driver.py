@@ -446,25 +446,3 @@ PARITY_STREAMS = {
     ),
     "unexpected error": failing_stream,
 }
-
-
-@pytest.mark.parametrize("name", PARITY_STREAMS)
-def test_the_driver_keeps_exactly_what_the_gui_keeps(name, monkeypatch):
-    from assistant.gui import legacy_chat as gui
-
-    monkeypatch.setattr(gui.record, "append_user", lambda *a, **k: None)
-    monkeypatch.setattr(gui.record, "append_assistant", lambda *a, **k: None)
-    monkeypatch.setattr(gui, "capture", lambda *a, **k: None)
-    clean = [
-        {"role": "user", "content": "earlier"},
-        {"role": "assistant", "content": "reply"},
-    ]
-    gui_final, gui_history = gui_turn(gui, PARITY_STREAMS[name](), clean, "the message")
-
-    backend = FakeBackend([PARITY_STREAMS[name]()])
-    driver = TodayDriver(backend.respond, backend.respond_resume)
-    driver.open("t", clean)
-    result = driver.send("t", "the message", "deny")
-
-    assert result.answer == gui_final
-    assert driver.held("t") == gui_history

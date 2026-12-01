@@ -6,19 +6,15 @@ was labelled, the per-call records that land in the turn's trace, and what the l
 when the gateway reports an overflow, a cut-off reply or a failure.
 """
 
-import importlib
-
 import httpx
 from fake_model_server import Stalled, final, overflow, piece, reply, tool_call
 
-from assistant import agent
+from assistant import agent, respond
 from assistant.agent import tools
 from assistant.jobs import Job, runner
 from assistant.models import gateway
 from assistant.router.decide import Decision
 from assistant.trace import recorder
-
-respond = importlib.import_module("assistant.respond")
 
 SPARK = "maternion/spark-x2.6:4b"
 NEW_FIELDS = {
@@ -347,26 +343,24 @@ def test_a_resumed_turn_is_the_same_turn(model_server, monkeypatch):
 # ---- both surfaces ignore the new event kind ----
 
 
-def test_the_gui_ignores_a_model_call_event():
+def test_the_gui_ignores_a_model_call_event(monkeypatch):
     import copy
 
-    from assistant.gui import legacy_chat as gui
+    from assistant.gui import chat
 
-    ctx = {
-        "display": [{"role": "assistant", "content": "partial answer"}],
-        "answer": "partial answer",
-        "final": "partial answer",
-        "flow": ["**Flow**"],
-        "timings": {},
-        "route_txt": "chat",
-        "cids": [],
-        "ctexts": [],
-        "events": [],
-        "last_cite": {"ids": [], "texts": []},
-    }
+    traced = []
+    monkeypatch.setattr(chat, "capture", lambda text, events: traced.append(events))
+    monkeypatch.setattr(chat.surface, "finish_in_background", lambda stream: None)
+    display = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "partial answer"},
+    ]
+    ctx = chat._context(
+        display, {"ids": [], "texts": []}, "q", "t-model-call", answer="partial answer"
+    )
     before = copy.deepcopy(ctx)
 
-    gui._apply_event(respond.Event("model_call", data={"id": "c1"}), ctx)
+    chat._fold(respond.Event("model_call", data={"id": "c1"}), ctx)
     assert ctx == before  # nothing rendered, nothing lost
 
     stream = iter(
@@ -375,11 +369,11 @@ def test_the_gui_ignores_a_model_call_event():
             respond.Event("done", text="partial answer"),
         ]
     )
-    frames = list(gui._stream_frames(stream, ctx, [], {}))
-    assert frames and ctx["final"] == "partial answer"
-    assert [e.kind for e in ctx["events"]] == [
-        "model_call",
-        "done",
+    frames = list(chat._drive(stream, ctx, {}))
+    assert frames and frames[-1][1][-1]["content"].startswith("partial answer")
+    assert "c1" not in frames[-1][3]  # not in the Flow tab either
+    assert [[e.kind for e in events] for events in traced] == [
+        ["model_call", "done"]
     ]  # kept for the trace
 
 

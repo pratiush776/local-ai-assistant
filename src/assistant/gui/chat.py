@@ -1,4 +1,4 @@
-"""The window's chat on the turn loop (`agent/engine.py`): ASSISTANT_LOOP=engine.
+"""The window's chat, answered by the turn loop (`agent/engine.py`).
 
 The backend holds the conversation, in the thread record. The window sends a thread id
 and a message and draws the events it gets back; what it keeps between events is only
@@ -49,7 +49,7 @@ DB_PATH = APP_DB_PATH
 
 APOLOGY = "\n\n⚠️ Something went wrong on my end. Please try again."
 NO_LONGER_WAITING = "That request is no longer waiting for a decision."
-FLOW_EMPTY = "*Send a message to see the routing flow.*"
+FLOW_EMPTY = "*Send a message to see the steps and totals of its turn.*"
 
 # The stream each thread's turn is being read through by this window, until `done`.
 _reading: dict[str, Iterator] = {}
@@ -158,10 +158,10 @@ def _cleared() -> list:
 
 
 def new_chat():
-    """Both New chat buttons: start a new thread and clear the view. On the loop the
-    view and the thread can not be allowed to differ. The model reads the part every
-    request begins with again now if it has to (after a long sitting it may no longer
-    hold it), so the new chat's first message starts fast."""
+    """Both New chat buttons: start a new thread and clear the view. The view and the
+    thread can not be allowed to differ. The model reads the part every request begins
+    with again now if it has to (after a long sitting it may no longer hold it), so the
+    new chat's first message starts fast."""
     conversations.start_new(db_path=DB_PATH)
     surface.read_ahead_soon(None, db_path=DB_PATH)
     return tuple(_cleared())
@@ -187,8 +187,8 @@ def _status(text: str) -> str:
 
 
 def _fold(ev, ctx: dict) -> None:
-    """Fold one event into the render context (mutates ctx): the loop's events, and the
-    old path's that the paid-model command sends (status, route, timing)."""
+    """Fold one event into the render context (mutates ctx): the loop's events and the
+    paid-model command's (status, delta, done)."""
     if ev.kind == "delta":
         ctx["answer"] += ev.text
         ctx["display"][-1]["content"] = ctx["answer"]
@@ -207,13 +207,10 @@ def _fold(ev, ctx: dict) -> None:
             ctx["notes"].append(ev.text)
         if not ctx["answer"]:
             ctx["display"][-1]["content"] = _status(ev.text)
-    elif ev.kind == "route":
-        ctx["route_txt"] = ev.data["label"] or ev.data["route"]
-        ctx["flow"].append(f"**Route:** `{ctx['route_txt']}`")
-    elif ev.kind == "timing":
-        ctx["timings"] = ev.data
     elif ev.kind == "done":
         ctx["done"] = ev
+        # the paid model's name; the loop's `done` names none
+        ctx["answered_by"] = (ev.data or {}).get("model") or ""
     # model_call (the trace's), compaction (comes after done): not drawn
 
 
@@ -238,7 +235,8 @@ def _frame(ctx: dict, turn_cites, *, ask=False, pending=None):
 
 def _totals(ctx: dict, wall_ms: int) -> list[str]:
     """The Flow tab's totals at `done`: the loop's own (steps, model time, tool time,
-    tokens) or, for the paid-model command, its timings; and the wall-clock time."""
+    tokens) or, for the paid-model command, the model and the tokens it read and wrote
+    (when it reported them); and the wall-clock time."""
     data = ctx["done"].data or {}
     if "steps" in data:
         lines = [
@@ -249,21 +247,23 @@ def _totals(ctx: dict, wall_ms: int) -> list[str]:
         ]
         if data.get("stopped"):
             lines.append(f"- stopped: {data['stopped']}")
-    else:  # the paid-model command: the old path's timings
-        lines = [
-            f"- {key[:-3].replace('_', ' ')}: {value} ms"
-            for key, value in ctx["timings"].items()
-            if key.endswith("_ms")
-        ]
+    else:  # the paid-model command
+        lines = [f"- model: {data.get('model', '')}"]
+        if "input_tokens" in data:
+            lines.append(
+                f"- tokens: {data['input_tokens']} read · "
+                f"{data['output_tokens']} written"
+            )
     return ["", "**Totals**", "", *lines, f"- wall clock: {_fmt_time(wall_ms)}"]
 
 
 def _last_frame(ctx: dict, turn_cites):
     """The frame that ends the turn: what streamed (or `done`'s text when nothing did),
-    the line under it with the wall-clock time, the totals; buttons hidden."""
+    the line under it (the paid model's name, the wall-clock time), the totals;
+    buttons hidden."""
     wall_ms = round((time.perf_counter() - ctx["t0"]) * 1000)
     final = ctx["answer"] or ctx["done"].text
-    meta = _meta(ctx["route_txt"], {"total_ms": wall_ms}, bool(ctx["cids"]))
+    meta = _meta(ctx["answered_by"], wall_ms, bool(ctx["cids"]))
     notes = "".join(f"\n\n<sub>⚠️ {n}</sub>" for n in ctx["notes"])
     display = ctx["display"]
     display[-1]["content"] = final + meta + notes
@@ -370,8 +370,7 @@ def _context(display, last_cite, text: str, thread_id: str, answer: str = "") ->
         "display": display,
         "flow": ["**Flow**"],
         "answer": answer,
-        "route_txt": "",
-        "timings": {},
+        "answered_by": "",
         "cids": [],
         "ctexts": [],
         "notes": [],
@@ -472,7 +471,7 @@ def deny_click(pending, display, last_cite, turn_cites):
 
 
 def wire(ui: Components) -> None:
-    """Wire the turn loop's chat into the window's layout (called inside it)."""
+    """Wire the chat into the window's layout (called inside it)."""
     reveal = (_reveal_approval, [ui.chatbot], [ui.msg, ui.approve_btn, ui.deny_btn])
     reset_out = [
         ui.msg,

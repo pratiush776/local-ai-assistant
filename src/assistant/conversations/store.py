@@ -396,10 +396,8 @@ def delete_thread_content(
     ('from your chat …') still resolve.
 
     The raw content is everything the thread record holds for it (messages, replies,
-    tool results, notes) and, in a database that still has the old
-    `conversation_messages` table, the thread's rows there too: text the delete rule has
-    expired must not survive anywhere. Row, record and old table change in this one
-    transaction.
+    tool results, notes): text the delete rule has expired must not survive anywhere.
+    Row and record change in this one transaction.
 
     Eligibility is RE-CHECKED inside this transaction against `cutoff`, using the same D4
     predicate as `deletable_thread_ids`: a thread pinned, re-activated, given a new message,
@@ -418,12 +416,4 @@ def delete_thread_content(
         if gated.rowcount == 0:
             return False  # no longer eligible — content left intact
         db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
-        has_old_table = db.execute(
-            "SELECT 1 FROM sqlite_master "
-            "WHERE type = 'table' AND name = 'conversation_messages'"
-        ).fetchone()
-        if has_old_table:
-            db.execute(
-                "DELETE FROM conversation_messages WHERE thread_id = ?", (thread_id,)
-            )
         return True

@@ -1,10 +1,10 @@
-"""The window's chat on the turn loop (gui/chat.py), driven as the generators Gradio
-runs, without a browser.
+"""The window's chat (gui/chat.py), driven as the generators Gradio runs, without a
+browser.
 
 Every test runs the real loop against the scripted model server
-(tests/fake_model_server.py) with a scratch database; tools are stubbed; `respond` is a
-stand-in that fails the test unless a test scripts it. The numbers in the section
-headings are the brief's acceptance items.
+(tests/fake_model_server.py) with a scratch database; tools are stubbed; the paid
+model's client is a stand-in (tests/fake_claude.py) that fails the test unless a test
+scripts it.
 """
 
 import copy
@@ -13,12 +13,15 @@ import sqlite3
 import threading
 import time
 from collections import deque
+from pathlib import Path
 from types import SimpleNamespace
 
+import gradio as gr
 import pytest
+from fake_claude import Answer, FakeClaude
 from fake_model_server import Stalled, final, piece, reply, tool_call
 
-from assistant import clock, deliberation, surface
+from assistant import clock, surface
 from assistant.agent import engine, loop
 from assistant.context import builder
 from assistant.conversations import record
@@ -26,11 +29,8 @@ from assistant.conversations import store as conversations
 from assistant.events import Event
 from assistant.gui import app, chat, turn_view
 from assistant.mcp import client as mcp_client
-from assistant.models import gateway
+from assistant.models import claude, gateway
 from assistant.trace import recorder
-
-decide = importlib.import_module("assistant.router.decide")
-respond_module = importlib.import_module("assistant.respond")
 
 MODEL = "maternion/spark-x2.6:4b"
 REMIND = tool_call("add_reminder", {"text": "call Dana", "date": "2024-05-16"})
@@ -44,9 +44,10 @@ def db(tmp_path):
 
 @pytest.fixture
 def window(db, monkeypatch):
-    """The loop's window on a scratch database: tools stubbed (`ran.calls` lists what
-    ran), traces folded but not written (`ran.traces`), `respond` forbidden."""
-    state = SimpleNamespace(calls=[], results={}, traces=[], paid=[])
+    """The window on a scratch database: tools stubbed (`ran.calls` lists what ran),
+    traces folded but not written (`ran.traces`), the paid model a stand-in with
+    nothing scripted (`ran.paid`): an unscripted paid call fails the test."""
+    state = SimpleNamespace(calls=[], results={}, traces=[], paid=FakeClaude())
     monkeypatch.setattr(chat, "DB_PATH", db)
     monkeypatch.setattr(surface, "thinking", "low")
     # no file list from the default store
@@ -63,10 +64,7 @@ def window(db, monkeypatch):
         lambda text, events: state.traces.append(recorder.record_turn(text, events)),
     )
 
-    def no_paid_call(*args, **kwargs):
-        raise AssertionError("respond was called")
-
-    monkeypatch.setattr(respond_module, "respond", no_paid_call)
+    monkeypatch.setattr(claude, "client", state.paid)
     started = background_threads(monkeypatch)
     yield state
     with chat._reading_lock:
@@ -169,6 +167,7 @@ def test_a_turn_with_one_tool_is_drawn_recorded_and_traced(model_server, db, win
     last = bubble(frames[-1])
     assert last.startswith("It will rain.")
     assert "<sub>" in last and last.rstrip().endswith("s</sub>")  # the time line
+    assert "·" not in last.split("\n\n")[-1]  # the time alone: no model named
     assert frames[-1][7] is None  # nothing waits
     assert engine.history(thread_id, db_path=db) == [
         {"role": "user", "content": "will it rain tomorrow?"},
@@ -189,6 +188,64 @@ def test_a_turn_with_one_tool_is_drawn_recorded_and_traced(model_server, db, win
     assert trace["tokens"]["input_tokens"] == 2700
     assert trace["tokens"]["steps"] == 2
     assert trace["model"] == MODEL
+
+
+def _noted(monkeypatch) -> list:
+    """Attaching files stubbed at the ingestion seam: `noted` lists what was handed
+    over, and each file gets the note the real one writes."""
+    noted = []
+
+    def remember(files):
+        noted.extend(files)
+        return [f"📎 **{Path(f).name}** — ingesting in the background." for f in files]
+
+    monkeypatch.setattr(chat, "_remember", remember)
+    return noted
+
+
+def test_a_file_dropped_without_a_message_is_noted_and_starts_no_turn(
+    model_server, db, window, monkeypatch
+):
+    noted = _noted(monkeypatch)
+    shown = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "Hello."},
+    ]
+
+    frames = send("", shown, files=["/somewhere/lease.pdf"])
+
+    assert noted == ["/somewhere/lease.pdf"]
+    [frame] = frames
+    assert frame[1] == [
+        *shown,
+        {
+            "role": "assistant",
+            "content": "📎 **lease.pdf** — ingesting in the background.",
+        },
+    ]
+    assert frame[7] is None  # nothing waits
+    # no turn: no thread was made, nothing recorded, the model was not asked
+    assert conversations.list_threads(db_path=db) == []
+    assert agent_steps(model_server) == []
+
+
+def test_a_file_dropped_with_a_message_is_noted_before_the_turn(
+    model_server, db, window, monkeypatch
+):
+    noted = _noted(monkeypatch)
+    model_server.script(*[by_purpose([reply("It runs to June.")])] * 4)
+
+    frames = send("when does the lease end?", files=["/somewhere/lease.pdf"])
+
+    assert noted == ["/somewhere/lease.pdf"]
+    assert [m["role"] for m in frames[-1][1]] == ["assistant", "user", "assistant"]
+    assert frames[-1][1][0]["content"].startswith("📎 **lease.pdf**")
+    assert bubble(frames[-1]).startswith("It runs to June.")
+    # the note is the window's, not the conversation's: the record holds the turn only
+    assert engine.history(current(db), db_path=db) == [
+        {"role": "user", "content": "when does the lease end?"},
+        {"role": "assistant", "content": "It runs to June."},
+    ]
 
 
 def test_the_old_paths_trace_is_recorded_as_before():
@@ -448,15 +505,15 @@ def test_a_decision_closes_the_stream_its_pause_left_open(
 def apply(**changed):
     fields = {
         "primary": gateway.primary_model(),
-        "escalate": respond_module.ESCALATE_MODEL,
+        "escalate": claude.MODEL,
         "embed": app.rag.EMBED_MODEL,
         "top_k": app.rag.TOP_K,
         "rrf_k": app.rag.RRF_K,
         "thr": app.rag.RERANK_THRESHOLD,
-        "sysp": respond_module.SYSTEM_PROMPT,
+        "sysp": claude.SYSTEM_PROMPT,
         "thinking": surface.thinking.capitalize(),
     }
-    return app.apply_loop_settings(**{**fields, **changed})
+    return app.apply_settings(**{**fields, **changed})
 
 
 @pytest.mark.parametrize(
@@ -477,49 +534,35 @@ def test_the_thinking_setting_reaches_the_wire_on_the_next_message(
 # ---------- 6. /claude ----------
 
 
-@pytest.fixture
-def paid(monkeypatch):
-    calls = []
-
-    def respond(text, history, **kwargs):
-        calls.append({"text": text, "history": history, **kwargs})
-        yield Event("status", "Asking Claude…")
-        yield Event(
-            "route", data={"route": "escalate", "label": "escalate", "confidence": 1.0}
-        )
-        yield Event("delta", text="Tides follow the moon.")
-        yield Event("timing", data={"generate_ms": 5, "total_ms": 6})
-        yield Event(
-            "done",
-            text="Tides follow the moon.",
-            data={"label": "escalate", "model": "claude-x"},
-        )
-
-    monkeypatch.setattr(respond_module, "respond", respond)
-    return calls
-
-
 def test_claude_goes_through_the_paid_command_and_the_loop_sees_it(
-    model_server, db, window, paid
+    model_server, db, window, monkeypatch
 ):
+    monkeypatch.setattr(claude, "MODEL", "claude-x")
+    window.paid.script(
+        Answer(["Tides follow ", "the moon."], input_tokens=31, output_tokens=6)
+    )
     model_server.script(reply("Hello."), reply("Yes, the moon."))
     send("hi")
     thread_id = current(db)
 
     frames = send("/claude why are there tides?")
 
-    assert paid == [
-        {
-            "text": "why are there tides?",
-            "history": [
-                {"role": "user", "content": "hi"},
-                {"role": "assistant", "content": "Hello."},
-            ],
-            "force_escalate": True,
-        }
+    [sent] = window.paid.calls
+    assert sent["messages"] == [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "Hello."},
+        {"role": "user", "content": "why are there tides?"},
     ]
-    assert bubble(frames[-1]).startswith("Tides follow the moon.")
-    assert "escalate" in bubble(frames[-1])
+    assert sent["model"] == "claude-x"
+    last = bubble(frames[-1])
+    assert last.startswith("Tides follow the moon.")
+    # the line under the answer names the model that answered, then the time
+    assert "\n\n<sub>claude-x · " in last and last.rstrip().endswith("s</sub>")
+    flow = frames[-1][3]
+    assert "- Asking Claude…" in flow
+    for total in ("- model: claude-x", "- tokens: 31 read · 6 written", "wall clock:"):
+        assert total in flow
+    assert "steps:" not in flow
     assert ("answered_by", {"model": "claude-x"}) in notes(db, thread_id)
     send("so the moon does it?")
     sent = agent_steps(model_server)[-1].json["messages"]
@@ -529,8 +572,9 @@ def test_claude_goes_through_the_paid_command_and_the_loop_sees_it(
 
 
 def test_claude_on_a_busy_thread_shows_the_status_and_records_nothing(
-    model_server, db, window, paid, monkeypatch
+    model_server, db, window, monkeypatch
 ):
+    window.paid.script(Answer(["Tides follow the moon."]))
     monkeypatch.setattr(surface, "settings", lambda: engine.Settings(turn_seconds=0.2))
     thread_id = conversations.start_new(db_path=db)
     held = engine._thread_lock(thread_id)
@@ -688,30 +732,66 @@ def test_ensure_current_thread_starts_a_new_thread_in_place_of_a_deleted_one(db)
     assert current(db) == second
 
 
-# ---------- 12. Settings on the loop ----------
+# ---------- Settings ----------
 
 
-def test_settings_show_and_apply_what_the_loop_reads(model_server, db, window):
-    assert app.ON_LOOP
-    assert app.s_router.visible is False  # the loop has no router
-    assert (
-        app.s_reranker.visible is False
-    )  # read only while reranking is on (it is off)
-    assert app.s_ground.visible is False  # read by nothing
+def labels(blocks) -> list[str]:
+    return [
+        block.label
+        for block in blocks.values()
+        if isinstance(block, gr.components.Component) and block.label
+    ]
+
+
+def test_settings_show_only_what_something_reads(db, window):
+    shown = labels(app.demo.blocks)
+    for gone in ("Router model", "Reranker model", "Grounding prompt"):
+        assert gone not in shown
+    assert not {"s_router", "s_reranker", "s_ground"} & set(vars(app))
     assert app.s_escalate.label == "Paid model (/claude only)"
+    assert app.s_escalate.value == claude.MODEL
     assert app.s_sys.label == "System prompt (/claude only)"
+    assert app.s_sys.value == claude.SYSTEM_PROMPT
     assert [c[0] for c in app.s_effort.choices] == ["Off", "Low", "High"]
     assert app.s_effort.value == "Off"  # the default the window starts with
-    for shown in (app.s_primary, app.s_embed, app.s_topk, app.s_rrfk, app.s_thr):
-        assert shown.visible is not False
-    router, forced = decide.MODEL, deliberation.FORCED
+    for kept in (app.s_primary, app.s_embed, app.s_topk, app.s_rrfk, app.s_thr):
+        assert kept.visible is not False
+    assert wired(app.apply_btn, "click") == [app.apply_settings]
 
-    status = apply(thinking="High", top_k=7)
+
+def test_apply_writes_each_setting_where_it_is_read(db, window, monkeypatch):
+    for name in ("EMBED_MODEL", "TOP_K", "RRF_K", "RERANK_THRESHOLD"):
+        monkeypatch.setattr(app.rag, name, getattr(app.rag, name))
+    monkeypatch.setattr(claude, "MODEL", claude.MODEL)
+    monkeypatch.setattr(claude, "SYSTEM_PROMPT", claude.SYSTEM_PROMPT)
+
+    status = apply(
+        escalate="  claude-other-1 ",
+        sysp="Answer in one line.",
+        embed=" another-embed ",
+        top_k=7,
+        rrf_k=30,
+        thr=0.4,
+        thinking="High",
+    )
 
     assert "Applied" in status
-    assert (decide.MODEL, deliberation.FORCED) == (router, forced)
-    assert surface.thinking == "high" and app.rag.TOP_K == 7
-    app.rag.TOP_K = 10
+    assert (claude.MODEL, claude.SYSTEM_PROMPT) == (
+        "claude-other-1",
+        "Answer in one line.",
+    )
+    assert (app.rag.EMBED_MODEL, app.rag.TOP_K, app.rag.RRF_K) == (
+        "another-embed",
+        7,
+        30,
+    )
+    assert app.rag.RERANK_THRESHOLD == 0.4
+    assert surface.thinking == "high"
+    # the next /claude call uses them
+    window.paid.script(Answer(["One line."]))
+    send("/claude why are there tides?")
+    [sent] = window.paid.calls
+    assert (sent["model"], sent["system"]) == ("claude-other-1", "Answer in one line.")
 
 
 # ---------- 13. no call to Gradio's servers ----------
@@ -740,33 +820,13 @@ def gradio_calls(monkeypatch):
     return calls
 
 
-@pytest.fixture
-def reloaded_app(monkeypatch):
-    """Build the window's layout again with the loop switch set as asked; put the
-    default layout back afterwards."""
-    original = surface.LOOP
-
-    def build(loop_name):
-        surface.LOOP = loop_name
-        return importlib.reload(app)
-
-    yield build
-    surface.LOOP = original
-    importlib.reload(app)
-
-
-@pytest.mark.parametrize("loop_name", ["engine", "legacy"])
-def test_building_the_window_contacts_no_gradio_server(
-    gradio_calls, reloaded_app, loop_name
-):
-    built = reloaded_app(loop_name)
+def test_building_the_window_contacts_no_gradio_server(gradio_calls):
+    built = importlib.reload(app)
     threading.Event().wait(0.1)  # Gradio starts its version check on a thread
 
     assert gradio_calls == []
     assert built.demo.analytics_enabled is False
-    handlers = wired(built.msg, "submit")
-    expected = chat.chat_fn if loop_name == "engine" else app.legacy_chat.chat_fn
-    assert handlers == [expected]
+    assert wired(built.msg, "submit") == [chat.chat_fn]
 
 
 # ---------- U7. starting the app ----------

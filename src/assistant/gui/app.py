@@ -7,19 +7,16 @@ dev rail — Memory (your files, with citation tracing), Flow (the steps and tot
 the last turn), Inbox, Review, Chats (past conversations) and Settings. Click an answer
 bubble to open its cited sources.
 
-Which loop answers is `surface.LOOP` (the ASSISTANT_LOOP setting): by default the turn
-loop (`agent/engine.py`), wired by `chat.py`. The conversation lives in the backend, in
-the thread record: a page reload draws it again, and an approval asked before a restart
-can be given after it. ASSISTANT_LOOP=legacy wires the old path instead
-(`legacy_chat.py`, over `respond.py`), which keeps the model's history in the page. The
-paid-model command (``/claude``) answers through `respond.py` on both. This module keeps
-the layout, the other panels, Settings and `main()`; building the layout starts nothing
-and contacts no server (Gradio's own usage reporting is off).
+The turn loop (`agent/engine.py`) answers, wired by `chat.py`. The conversation lives in
+the backend, in the thread record: a page reload draws it again, and an approval asked
+before a restart can be given after it. The paid-model command (``/claude``) asks
+Claude directly (`surface.ask_paid_model`). This module keeps the layout, the other
+panels, Settings and `main()`; building the layout starts nothing and contacts no
+server (Gradio's own usage reporting is off).
 """
 
 import atexit
 import logging
-import sys
 from datetime import UTC, datetime, timedelta
 
 import gradio as gr
@@ -37,16 +34,9 @@ from ..jobs.control import jobs_enabled, set_jobs_enabled
 from ..jobs.scheduler import build_scheduler, schedule_job
 from ..jobs.suggest import scan_inbox
 from ..knowledge import rag
-from ..models import gateway
-from . import chat, chats_panel, inbox_panel, legacy_chat, memory_panel, review_panel
+from ..models import claude, gateway
+from . import chat, chats_panel, inbox_panel, memory_panel, review_panel
 from .turn_view import Components, _render
-
-# The real modules for live config writes. We fetch them from sys.modules (not via
-# `import assistant.respond`) because the package __init__ rebinds `respond`/`decide`
-# to FUNCTIONS, so a plain import would hand us the function, not the module.
-_RESP = sys.modules["assistant.respond"]
-_DEC = sys.modules["assistant.router.decide"]
-_DELIB = sys.modules["assistant.deliberation"]
 
 # One in-process scheduler for background jobs (Unit 9). Started in main().
 _scheduler = build_scheduler()
@@ -262,49 +252,19 @@ def open_sources(turn_cites, cur_cite, nav, evt: gr.SelectData):
 
 
 # ---------------- settings ----------------
-def apply_settings(
-    primary,
-    router,
-    escalate,
-    embed,
-    reranker,
-    top_k,
-    rrf_k,
-    thr,
-    sysp,
-    groundp,
-    effort,
-):
-    # The gateway holds which local model answers, and the agent loop reads it at every
-    # call — so this takes effect on the next message. (It used to set a module constant
-    # the loop had already copied at import: the selector changed nothing.)
-    gateway.set_primary_model(primary)
-    _RESP.ESCALATE_MODEL = escalate.strip()
-    _RESP.SYSTEM_PROMPT = sysp
-    # Thinking-effort override: Auto hands it back to the difficulty classifier.
-    _DELIB.FORCED = None if effort == "Auto" else effort.lower()
-    _DEC.MODEL = router.strip()
-    rag.EMBED_MODEL = embed.strip()
-    rag.TOP_K = int(top_k)
-    rag.RRF_K = int(rrf_k)
-    rag.RERANK_THRESHOLD = float(thr)
-    rag.RAG_SYSTEM_PROMPT = groundp
-    if reranker.strip() != rag.RERANKER_NAME:
-        rag.RERANKER_NAME = reranker.strip()
-        rag._RERANKER = None
-    return "✅ Applied — effective on the next message."
-
-
-def apply_loop_settings(primary, escalate, embed, top_k, rrf_k, thr, sysp, thinking):
-    """Apply on the turn loop: only the controls something on its path reads. The
-    thinking setting and the primary model change the start of every request the model
-    reads, so when either changes the model reads the current thread's next request
-    again now, not during the next message."""
+def apply_settings(primary, escalate, embed, top_k, rrf_k, thr, sysp, thinking):
+    """Apply Settings; each takes effect on the next message. The gateway holds which
+    local model answers and the loop reads it at every call; the paid model and its
+    system prompt are the paid-model command's (`models/claude.py`); the retrieval
+    values are read by the look-up tools. The thinking setting and the primary model
+    change the start of every request the model reads, so when either changes the
+    model reads the current thread's next request again now, not during the next
+    message."""
     before = (gateway.primary_model(), surface.thinking)
     gateway.set_primary_model(primary)
     surface.thinking = thinking.lower()
-    _RESP.ESCALATE_MODEL = escalate.strip()  # the paid-model command's
-    _RESP.SYSTEM_PROMPT = sysp  # the paid-model command's
+    claude.MODEL = escalate.strip()
+    claude.SYSTEM_PROMPT = sysp
     rag.EMBED_MODEL = embed.strip()
     rag.TOP_K = int(top_k)
     rag.RRF_K = int(rrf_k)
@@ -315,10 +275,6 @@ def apply_loop_settings(primary, escalate, embed, top_k, rrf_k, thr, sysp, think
 
 
 # ---------------- layout ----------------
-# On the turn loop Settings shows only what the loop's path reads; on the old path the
-# panel is as it was.
-ON_LOOP = surface.LOOP == "engine"
-
 # analytics_enabled=False: Gradio otherwise checks for a newer version and reports usage
 # to its own servers when the layout is built and when the app launches.
 with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as demo:
@@ -417,9 +373,7 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
                                 elem_id="content",
                             )
                 with gr.Tab("Flow", id="flow"):
-                    flow_md = gr.Markdown(
-                        "*Send a message to see the routing flow.*", elem_id="flow"
-                    )
+                    flow_md = gr.Markdown(chat.FLOW_EMPTY, elem_id="flow")
                 with gr.Tab("Inbox", id="inbox") as inbox_tab:
                     inbox_select = gr.Radio(
                         [],
@@ -497,44 +451,20 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
                             allow_custom_value=True,
                             label="Primary local model",
                         )
-                        s_router = gr.Dropdown(
-                            ollama,
-                            value=_DEC.MODEL,
-                            allow_custom_value=True,
-                            label="Router model",
-                            visible=not ON_LOOP,  # the loop has no router
-                        )
                         s_escalate = gr.Textbox(
-                            _RESP.ESCALATE_MODEL,
-                            label="Paid model (/claude only)"
-                            if ON_LOOP
-                            else "Escalate model (Claude)",
+                            claude.MODEL, label="Paid model (/claude only)"
                         )
                         s_embed = gr.Textbox(rag.EMBED_MODEL, label="Embedding model")
-                        s_reranker = gr.Textbox(
-                            rag.RERANKER_NAME,
-                            label="Reranker model",
-                            visible=not ON_LOOP,  # read only when reranking is on
+                        s_effort = gr.Dropdown(
+                            ["Off", "Low", "High"],
+                            value=surface.thinking.capitalize(),
+                            label="Thinking",
+                            info="How much the model thinks before every answer. "
+                            "Off answers at once. Low gets more look-ups right "
+                            "but starts a few seconds later, and can think for "
+                            "half a minute on open-ended requests. Takes effect "
+                            "on the next message.",
                         )
-                        if ON_LOOP:
-                            s_effort = gr.Dropdown(
-                                ["Off", "Low", "High"],
-                                value=surface.thinking.capitalize(),
-                                label="Thinking",
-                                info="How much the model thinks before every answer. "
-                                "Off answers at once. Low gets more look-ups right "
-                                "but starts a few seconds later, and can think for "
-                                "half a minute on open-ended requests. Takes effect "
-                                "on the next message.",
-                            )
-                        else:
-                            s_effort = gr.Dropdown(
-                                ["Auto", "Off", "Low", "High"],
-                                value="Auto",
-                                label="Thinking effort (override)",
-                                info="Auto = the difficulty classifier decides per "
-                                "turn; Off/Low/High forces every turn.",
-                            )
                     with gr.Accordion("Background jobs", open=True):
                         s_jobs_on = gr.Checkbox(
                             value=jobs_enabled(),
@@ -556,17 +486,9 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
                         )
                     with gr.Accordion("Prompts", open=False):
                         s_sys = gr.Textbox(
-                            _RESP.SYSTEM_PROMPT,
-                            label="System prompt (/claude only)"
-                            if ON_LOOP
-                            else "System prompt",
+                            claude.SYSTEM_PROMPT,
+                            label="System prompt (/claude only)",
                             lines=3,
-                        )
-                        s_ground = gr.Textbox(
-                            rag.RAG_SYSTEM_PROMPT,
-                            label="Grounding prompt",
-                            lines=6,
-                            visible=not ON_LOOP,  # nothing reads it
                         )
                     apply_btn = gr.Button("Apply", variant="primary")
                     apply_status = gr.Markdown("")
@@ -661,8 +583,8 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
     )
     inbox_brief_now.click(_run_brief_soon, None, inbox_status)
 
-    # --- the chat: the turn loop's, or the old path's ---
-    (chat if ON_LOOP else legacy_chat).wire(
+    # --- the chat ---
+    chat.wire(
         Components(
             demo=demo,
             msg=msg,
@@ -689,32 +611,13 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
     )
     selector.input(go_pick, [selector, nav_state, cite_state], [nav_state, *render_out])
     back_btn.click(go_back, [nav_state, cite_state], [nav_state, *render_out])
-    if ON_LOOP:
-        apply_btn.click(
-            apply_loop_settings,
-            [s_primary, s_escalate, s_embed, s_topk, s_rrfk, s_thr, s_sys, s_effort],
-            apply_status,
-        )
-        # the thinking control shows the value in use, also after a page reload
-        demo.load(lambda: surface.thinking.capitalize(), None, s_effort)
-    else:
-        apply_btn.click(
-            apply_settings,
-            [
-                s_primary,
-                s_router,
-                s_escalate,
-                s_embed,
-                s_reranker,
-                s_topk,
-                s_rrfk,
-                s_thr,
-                s_sys,
-                s_ground,
-                s_effort,
-            ],
-            apply_status,
-        )
+    apply_btn.click(
+        apply_settings,
+        [s_primary, s_escalate, s_embed, s_topk, s_rrfk, s_thr, s_sys, s_effort],
+        apply_status,
+    )
+    # the thinking control shows the value in use, also after a page reload
+    demo.load(lambda: surface.thinking.capitalize(), None, s_effort)
     demo.load(_render, [nav_state, cite_state], render_out)
 
 
@@ -729,9 +632,8 @@ def main() -> None:
     # this the GUI never warmed the model, and the server dropped it after five idle
     # minutes — so the first message after start-up or after a pause paid the whole load.
     gateway.keep_loaded()
-    # Carry the old stored messages into the record, say which loop answers, and (on the
-    # loop) have the model read the current thread's next request while the window
-    # comes up.
+    # Say where the conversations live, and have the model read the current thread's
+    # next request while the window comes up.
     surface.start(conversations.current_thread_id())
     # Register the real recurring jobs, then start the scheduler. (Jobs live in the
     # in-memory store, so they are re-registered on each launch — see 9.1 parking note.)

@@ -10,7 +10,6 @@ record.
 """
 
 from datetime import UTC, datetime, timedelta
-from functools import partial
 
 import pytest
 from fake_model_server import reply
@@ -37,8 +36,7 @@ def _say(db, tid, role, text, *, now=None):
 
 
 def _turn(db, tid, user_msg, answer, *, now=None):
-    """A finished turn as the old-path window saves it: the user's message and the
-    answer under one turn id."""
+    """A finished turn: the user's message and the answer under one turn id."""
     turn = record.new_turn_id()
     record.append_user(tid, turn, user_msg, surface="gui", now=now, db_path=db)
     record.append_assistant(tid, turn, answer, stop_reason="stop", now=now, db_path=db)
@@ -385,90 +383,28 @@ def test_the_sweep_does_not_claim_an_idle_thread_with_no_messages(db):
     assert store.get_thread(tid, db_path=db).status == "active"
 
 
-# ---------- S6: the old-path callers save through the record ----------
+# ---------- S6: the window draws a thread from the record ----------
 
 
-def _on_scratch(monkeypatch, db, module, *names):
-    """Point `module.<name>` at the scratch database: these callers use the default
-    database path, as the app does."""
-    for name in names:
-        monkeypatch.setattr(module, name, partial(getattr(module, name), db_path=db))
+def test_the_window_reloads_a_thread_from_the_record(db, monkeypatch):
+    from assistant import surface
+    from assistant.gui import chat, turn_view
 
-
-def test_the_old_path_replay_driver_saves_one_turn_in_the_record(db, monkeypatch):
-    from types import SimpleNamespace
-
-    from assistant import trace
-    from assistant.agent import websearch
-    from assistant.evals.replay import today
-
-    # bootstrap rewires module attributes; let the test put them back afterwards
-    for name in ("_provider_search", "_provider_fetch", "_safe_url"):
-        monkeypatch.setattr(websearch, name, getattr(websearch, name))
-    _on_scratch(monkeypatch, db, store, "ensure_current_thread")
-    _on_scratch(monkeypatch, db, record, "append_user", "append_assistant")
-    monkeypatch.setattr(trace, "capture", lambda *a, **k: None)
-    web = SimpleNamespace(search=object(), fetch=object(), safe_url=object())
-    driver, _ = today.bootstrap("http://127.0.0.1:9/", web, thinking="off")
-
-    driver._on_turn_start()
-    driver._on_turn_finish("when is practice?", "Thursday at six.", [])
-
-    tid = store.current_thread_id(db_path=db)
-    saved = record.entries(tid, db_path=db)
-    assert [(e.kind, e.payload["text"]) for e in saved] == [
-        ("user", "when is practice?"),
-        ("assistant", "Thursday at six."),
-    ]
-    assert saved[0].turn_id == saved[1].turn_id
-    assert saved[0].payload["surface"] == "gui"
-    assert saved[1].payload["stop_reason"] == "stop"
-    assert store.get_thread(tid, db_path=db).title == "when is practice?"
-
-
-def test_the_window_saves_a_turn_and_reloads_a_thread_from_the_record(db, monkeypatch):
-    from assistant.agent import engine
-    from assistant.gui import legacy_chat as gui
-    from assistant.gui import turn_view
-
-    _on_scratch(monkeypatch, db, store, "get_thread", "set_current")
-    _on_scratch(monkeypatch, db, record, "append_user", "append_assistant", "messages")
-    _on_scratch(monkeypatch, db, engine, "add_exchange", "history")
-    monkeypatch.setattr(gui, "capture", lambda *a, **k: None)
-    # no file list from the default store
-    monkeypatch.setattr(turn_view, "_choices", list)
+    monkeypatch.setattr(chat, "DB_PATH", db)
+    monkeypatch.setattr(surface, "_in_background", lambda *a: None)  # no read-ahead
+    monkeypatch.setattr(turn_view, "_choices", list)  # no file list from the store
     tid = store.create_thread(db_path=db)
-    _tool_thread(db, tid)  # a thread the new loop wrote: the reload shows what was said
-    ctx = {
-        "display": [
-            {"role": "user", "content": "and on Sunday?"},
-            {"role": "assistant", "content": ""},
-        ],
-        "flow": ["**Flow**"],
-        "final": "Nothing on Sunday.",
-        "route_txt": "",
-        "timings": {},
-        "cids": [],
-        "ctexts": [],
-        "events": [],
-        "text": "and on Sunday?",
-        "thread_id": tid,
-    }
+    _tool_thread(db, tid)  # a thread the loop wrote: the reload shows what was said
+    _turn(db, tid, "and on Sunday?", "Nothing on Sunday.")
 
-    list(gui._finish(ctx, [], {}))
+    frame = chat.resume_chat(tid)
 
-    last = record.entries(tid, db_path=db)[-2:]
-    assert [(e.kind, e.payload["text"]) for e in last] == [
-        ("user", "and on Sunday?"),
-        ("assistant", "Nothing on Sunday."),
-    ]
-    assert last[0].turn_id == last[1].turn_id
-    frame = gui.resume_chat(tid)
-    shown = [
+    assert frame[1] == [
         {"role": "user", "content": "FIRST: what does the club page say?"},
         {"role": "assistant", "content": "LAST: practice moved to Thursday."},
         {"role": "user", "content": "and on Sunday?"},
         {"role": "assistant", "content": "Nothing on Sunday."},
     ]
-    assert frame[1] == shown and frame[2] == shown  # chat view and the model's history
+    assert frame[8] is None  # nothing waits for a decision
     assert store.current_thread_id(db_path=db) == tid
+    assert chat.load_thread() == (frame[1], None)  # a page load draws the same

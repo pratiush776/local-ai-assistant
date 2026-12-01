@@ -5,39 +5,43 @@ warmed the model (and let it unload after five idle minutes), and the Settings "
 model" selector did not change the model that answers.
 """
 
-import importlib
+import pytest
 
 import assistant
-from assistant import agent
+from assistant import agent, respond, surface
 from assistant.gui import app as gui
 from assistant.knowledge import rag
-from assistant.models import gateway
-
-decide = importlib.import_module("assistant.router.decide")
-respond = importlib.import_module("assistant.respond")
+from assistant.models import claude, gateway
+from assistant.router.decide import Decision
 
 SPARK = "maternion/spark-x2.6:4b"
+
+
+@pytest.fixture
+def no_read_ahead(monkeypatch):
+    """Apply has the model read ahead when the primary model changes (test_gui_chat
+    pins that); here only the answering requests are counted."""
+    monkeypatch.setattr(surface, "_in_background", lambda *a: None)
 
 
 def _apply(**changed) -> str:
     """Press Apply in Settings with every field as it stands, except `changed`."""
     fields = {
         "primary": gateway.primary_model(),
-        "router": decide.MODEL,
-        "escalate": respond.ESCALATE_MODEL,
+        "escalate": claude.MODEL,
         "embed": rag.EMBED_MODEL,
-        "reranker": rag.RERANKER_NAME,
         "top_k": rag.TOP_K,
         "rrf_k": rag.RRF_K,
         "thr": rag.RERANK_THRESHOLD,
-        "sysp": respond.SYSTEM_PROMPT,
-        "groundp": rag.RAG_SYSTEM_PROMPT,
-        "effort": "Auto",
+        "sysp": claude.SYSTEM_PROMPT,
+        "thinking": surface.thinking.capitalize(),
     }
     return gui.apply_settings(**{**fields, **changed})
 
 
-def test_the_settings_selector_changes_the_model_that_answers(model_server):
+def test_the_settings_selector_changes_the_model_that_answers(
+    model_server, no_read_ahead
+):
     list(agent.run_agent("hi", [], []))
 
     status = _apply(primary="  qwen3.5:9b-q4_K_M ")
@@ -49,12 +53,10 @@ def test_the_settings_selector_changes_the_model_that_answers(model_server):
     assert "Applied" in status
 
 
-def test_the_whole_turn_follows_the_selector(model_server, monkeypatch):
+def test_the_whole_turn_follows_the_selector(model_server, monkeypatch, no_read_ahead):
     # The summariser, the effort seam and the reported model all read the same setting.
     monkeypatch.setattr(
-        respond,
-        "decide",
-        lambda *_a, **_k: decide.Decision(route="local", label="chat"),
+        respond, "decide", lambda *_a, **_k: Decision(route="local", label="chat")
     )
     _apply(primary="another-model:2b")
 

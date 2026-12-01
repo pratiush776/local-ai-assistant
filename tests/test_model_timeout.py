@@ -4,15 +4,14 @@ instead of propagating an uncaught exception and crashing it.
 Three model-call sites can fail this way — the router's classify call, the agent loop's
 generate call, and the escalate-to-Claude stream. Each is driven here with a stubbed call
 that raises, and asserted to end in a clean 'try again' turn (a `done` event, no raise).
-A fourth test covers the GUI's last-resort backstop for a genuinely unexpected error.
+(The paid-model command's own ending is pinned in test_surface.py.) A last test covers
+the window's last-resort backstop for a genuinely unexpected error.
 """
-
-import importlib
 
 import httpx
 import pytest
 
-from assistant import agent
+from assistant import agent, respond
 from assistant.agent import loop as agent_loop
 from assistant.events import MODEL_BUSY_MESSAGE, Event
 
@@ -74,8 +73,6 @@ def test_agent_loop_does_not_swallow_a_logic_bug(monkeypatch):
 
 # ---- the router (the single-token classify call) ----
 def test_router_timeout_ends_gracefully(monkeypatch):
-    respond = importlib.import_module("assistant.respond")
-
     def boom(*_a, **_k):
         raise httpx.ConnectTimeout("router call timed out")
 
@@ -89,8 +86,6 @@ def test_router_timeout_ends_gracefully(monkeypatch):
 
 # ---- the escalate stream (Claude) ----
 def test_escalate_timeout_ends_gracefully(monkeypatch):
-    respond = importlib.import_module("assistant.respond")
-
     def boom(messages, system, model):
         raise httpx.ReadTimeout("claude slow")
         yield  # pragma: no cover — makes boom a generator
@@ -104,8 +99,6 @@ def test_escalate_timeout_ends_gracefully(monkeypatch):
 
 
 def test_escalate_marks_a_partial_answer_cut_off(monkeypatch):
-    respond = importlib.import_module("assistant.respond")
-
     def partial(messages, system, model):
         yield "delta", "Quantum tunneling is "
         raise httpx.ReadTimeout("dropped mid-answer")
@@ -120,26 +113,25 @@ def test_escalate_marks_a_partial_answer_cut_off(monkeypatch):
     assert "Quantum tunneling is " in done.text  # partial kept in the final answer
 
 
-# ---- the GUI backstop (defense in depth for the truly unexpected) ----
-def test_gui_backstop_turns_an_unexpected_error_into_a_clean_frame():
-    from assistant.gui import legacy_chat as gui
+# ---- the window's backstop (defense in depth for the truly unexpected) ----
+def test_gui_backstop_turns_an_unexpected_error_into_a_clean_frame(caplog):
+    from assistant.gui import chat
 
     def boom_stream():
+        yield Event("delta", text="Half an ans")
         raise ValueError("something we never anticipated")
-        yield  # pragma: no cover — makes boom_stream a generator
 
-    ctx = {
-        "display": [{"role": "assistant", "content": "…thinking"}],
-        "answer": "",
-        "final": "",
-        "flow": ["**Flow**"],
-        "timings": {},
-        "events": [],
-        "last_cite": {"ids": [], "texts": []},
-    }
+    display = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "…thinking"},
+    ]
+    ctx = chat._context(display, {"ids": [], "texts": []}, "q", "t-backstop")
 
-    frames = list(gui._stream_frames(boom_stream(), ctx, [], {}))
+    frames = list(chat._drive(boom_stream(), ctx, {}))
 
     assert frames  # it yielded a frame instead of letting the error reach Gradio
-    assert "went wrong" in ctx["final"].lower()
-    assert "went wrong" in ctx["display"][-1]["content"].lower()
+    last = frames[-1][1][-1]["content"]
+    assert last == "Half an ans" + chat.APOLOGY  # what streamed is kept
+    assert "went wrong" in last.lower()
+    assert any(r.message == "turn failed" for r in caplog.records)  # logged
+    assert chat._reading == {}  # the thread is not held by this window any more

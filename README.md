@@ -29,7 +29,7 @@ The assistant's clock is the real date, and the persona loaders slide Emma's bun
 
 Conversations live in the backend now, in the thread record in `data/assistant.db`: a page reload keeps the chat, and an approval asked before a restart can still be given after it. Each CLI run gets a thread of its own.
 
-The turn loop (`agent/engine.py`) answers by default. `ASSISTANT_LOOP=legacy` puts both surfaces back on the old `respond()` path; `engine` (or unset) is the loop, anything else fails at start-up. `/claude` still goes through `respond()` on both.
+The turn loop (`agent/engine.py`) answers on both surfaces. `/claude` sends Claude the conversation as shown plus the message, nothing else (`models/claude.py`), and the exchange lands in the same thread.
 
 ## Earlier project notes
 

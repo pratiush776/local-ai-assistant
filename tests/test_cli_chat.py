@@ -1,17 +1,17 @@
-"""The command-line chat (src/assistant/__init__.py) with its input scripted, on the
-turn loop and on the old path. Acceptance item 11.
+"""The command-line chat (src/assistant/__init__.py) with its input scripted.
 
 The loop runs against the scripted model server with a scratch database; tools are
-stubbed; `respond` is a stand-in.
+stubbed; the paid model's client is a stand-in (tests/fake_claude.py).
 """
 
 import _thread
-import importlib
 import threading
 from collections import deque
 from functools import partial
 
+import httpx
 import pytest
+from fake_claude import Answer, FakeClaude
 from fake_model_server import Stalled, final, piece, reply, tool_call
 
 import assistant
@@ -19,9 +19,8 @@ from assistant import surface
 from assistant.agent import engine, loop
 from assistant.conversations import record
 from assistant.conversations import store as conversations
-from assistant.events import Event
-
-respond_module = importlib.import_module("assistant.respond")
+from assistant.events import MODEL_BUSY_TAIL
+from assistant.models import claude
 
 REMIND = tool_call("add_reminder", {"text": "call Dana", "date": "2024-05-16"})
 READ_AHEAD_REPLY = reply("Ok", done_reason="length", output_tokens=1)
@@ -34,10 +33,17 @@ def db(tmp_path):
 
 @pytest.fixture
 def cli(db, monkeypatch):
-    """The command-line chat on the loop, on a scratch database: `typed` is what the
-    user types next, `ran` what the tools ran, `traces` what was captured."""
-    state = {"typed": deque(), "ran": [], "traces": [], "prompts": []}
-    monkeypatch.setattr(surface, "LOOP", "engine")
+    """The command-line chat on a scratch database: `typed` is what the user types
+    next, `ran` what the tools ran, `traces` what was captured, `paid` the paid model's
+    stand-in (an unscripted paid call fails the test)."""
+    state = {
+        "typed": deque(),
+        "ran": [],
+        "traces": [],
+        "prompts": [],
+        "paid": FakeClaude(),
+    }
+    monkeypatch.setattr(claude, "client", state["paid"])
     monkeypatch.setattr(assistant.gateway, "keep_loaded", lambda: None)
     for name in ("create_thread", "start_new", "set_current", "ensure_current_thread"):
         # every store call the chat could make lands in this test's database, so one
@@ -68,11 +74,6 @@ def cli(db, monkeypatch):
         return f"{name} ok"
 
     monkeypatch.setattr(loop, "_execute", execute)
-
-    def no_paid_call(*args, **kwargs):
-        raise AssertionError("respond was called")
-
-    monkeypatch.setattr(respond_module, "respond", no_paid_call)
     started = []
 
     def tracked(target, *args):
@@ -182,61 +183,53 @@ def test_ctrl_c_mid_answer_records_the_turn_as_stopped_and_the_prompt_returns(
 
 
 def test_escalate_sends_the_next_message_through_the_paid_command(
-    model_server, db, cli, monkeypatch
+    model_server, db, cli, monkeypatch, capsys
 ):
-    asked = []
+    monkeypatch.setattr(claude, "MODEL", "claude-x")
+    cli["paid"].script(Answer(["Tides follow ", "the moon."]))
+    model_server.script(*[by_purpose([reply("Hello."), reply("Still the moon.")])] * 8)
+    cli["typed"] += ["hi", "/escalate", "why tides?", "and again?", "/quit"]
 
-    def respond(text, history, **kwargs):
-        asked.append((text, kwargs))
-        yield Event("delta", text="Tides follow the moon.")
-        yield Event("timing", data={"total_ms": 3})
-        yield Event("done", text="Tides follow the moon.", data={"model": "claude-x"})
+    assistant.chat()
 
-    monkeypatch.setattr(respond_module, "respond", respond)
+    [sent] = cli["paid"].calls
+    assert sent["messages"] == [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "Hello."},
+        {"role": "user", "content": "why tides?"},
+    ]
+    [thread_id] = cli_threads(db)
+    assert engine.history(thread_id, db_path=db)[2:] == [
+        {"role": "user", "content": "why tides?"},
+        {"role": "assistant", "content": "Tides follow the moon."},
+        {"role": "user", "content": "and again?"},
+        {"role": "assistant", "content": "Still the moon."},
+    ]
+    notes = [
+        e.payload for e in record.entries(thread_id, db_path=db) if e.kind == "note"
+    ]
+    assert {"what": "answered_by", "data": {"model": "claude-x"}} in notes
+    # the local model answered the two other messages, and nothing of the paid one
+    answering = [r for r in model_server.chats if r.purpose != "read_ahead"]
+    assert [r.purpose for r in answering] == ["agent_step", "agent_step"]
+    out = capsys.readouterr().out
+    assert "next message will go to Claude" in out and "Asking Claude…" in out
+    assert "Tides follow the moon." in out and "model=claude-x" in out
+    texts = [text for text, _ in cli["traces"]]
+    assert texts == ["hi", "why tides?", "and again?"]  # one trace per message
+
+
+def test_a_paid_call_that_fails_prints_the_busy_tail_and_keeps_it(db, cli, capsys):
+    cli["paid"].script(
+        Answer(["Tides "], fails=httpx.ReadTimeout("dropped mid-answer"))
+    )
     cli["typed"] += ["/escalate", "why tides?", "/quit"]
 
     assistant.chat()
 
-    assert asked == [("why tides?", {"force_escalate": True})]
     [thread_id] = cli_threads(db)
-    notes = [
-        e.payload for e in record.entries(thread_id, db_path=db) if e.kind == "note"
+    assert engine.history(thread_id, db_path=db) == [
+        {"role": "user", "content": "why tides?"},
+        {"role": "assistant", "content": "Tides " + MODEL_BUSY_TAIL},
     ]
-    assert notes == [{"what": "answered_by", "data": {"model": "claude-x"}}]
-    assert model_server.chats == [] or all(
-        r.purpose == "read_ahead" for r in model_server.chats
-    )
-
-
-def test_the_old_path_calls_respond_as_today(db, cli, monkeypatch):
-    monkeypatch.setattr(surface, "LOOP", "legacy")
-    calls = []
-
-    def respond(text, history, **kwargs):
-        calls.append((text, list(history), kwargs))
-        yield Event("delta", text="Hello.")
-        yield Event("timing", data={"total_ms": 3})
-        yield Event("done", text="Hello.", data={"model": "m"})
-
-    monkeypatch.setattr(assistant, "respond", respond)
-
-    def no_loop(*args, **kwargs):
-        raise AssertionError("the old path called the turn loop")
-
-    monkeypatch.setattr(engine, "run_turn", no_loop)
-    cli["typed"] += ["hi", "/escalate", "and you?", "/quit"]
-
-    assistant.chat()
-
-    assert calls == [
-        ("hi", [], {"force_escalate": False, "use_memory": True}),
-        (
-            "and you?",
-            [
-                {"role": "user", "content": "hi"},
-                {"role": "assistant", "content": "Hello."},
-            ],
-            {"force_escalate": True, "use_memory": True},
-        ),
-    ]
-    assert conversations.list_threads(db_path=db) == []
+    assert MODEL_BUSY_TAIL.strip() in capsys.readouterr().out

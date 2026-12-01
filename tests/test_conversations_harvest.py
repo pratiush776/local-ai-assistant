@@ -5,8 +5,7 @@ retired thread is harvested exactly once, the delete sweep only ever touches har
 threads (the D4 safety gate), pins and the long TTL are respected, and returning to a
 harvested thread reopens it for re-harvest.
 
-What was said lives in the thread record; deleting a thread's text deletes it there and
-in the old message table, if the database still has one.
+What was said lives in the thread record; deleting a thread's text deletes it there.
 """
 
 import sqlite3
@@ -219,44 +218,17 @@ def test_harvest_hands_the_distiller_what_the_record_says_was_said(db):
 CUTOFF = (NOW - timedelta(days=30)).isoformat()
 
 
-def _old_rows(db, tid=None):
-    """The old message table's rows: all of them, or one thread's."""
-    with sqlite3.connect(db) as con:
-        if tid is None:
-            return con.execute("SELECT * FROM conversation_messages").fetchall()
-        return con.execute(
-            "SELECT * FROM conversation_messages WHERE thread_id = ?", (tid,)
-        ).fetchall()
-
-
-def _with_old_rows(db, *tids):
-    """Give the database the old message table as an old database has it, holding
-    these threads' messages (what the migration copied from)."""
-    with sqlite3.connect(db) as con:
-        con.execute("""
-            CREATE TABLE conversation_messages (
-                id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                thread_id  TEXT NOT NULL,
-                role       TEXT NOT NULL,
-                content    TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-        """)
-        for tid in tids:
-            for m in record.messages(tid, db_path=db):
-                con.execute(
-                    "INSERT INTO conversation_messages "
-                    "(thread_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-                    (tid, m.role, m.content, m.created_at),
-                )
-
-
 def _row(db, tid):
     with sqlite3.connect(db) as con:
         con.row_factory = sqlite3.Row
         return con.execute(
             "SELECT * FROM conversations WHERE thread_id = ?", (tid,)
         ).fetchone()
+
+
+def _tables(db) -> set[str]:
+    with sqlite3.connect(db) as con:
+        return {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
 
 
 def _harvested(db) -> str:
@@ -268,23 +240,20 @@ def _harvested(db) -> str:
     return tid
 
 
-def test_delete_removes_the_threads_text_from_the_record_and_the_old_table(db):
+def test_delete_removes_the_threads_text_from_the_record_behind_its_gate(db):
     tid = _harvested(db)
     other = _retired_thread(db)  # not harvested: never deletable
-    _with_old_rows(db, tid, other)
     kept_entries = record.entries(other, db_path=db)
-    kept_old = _old_rows(db, other)
     before = _row(db, tid)
-    assert record.entries(tid, db_path=db) and _old_rows(db, tid) and kept_old
+    assert record.entries(tid, db_path=db) and kept_entries
+    assert "conversation_messages" not in _tables(db)
 
     assert store.delete_thread_content(
         tid, cutoff=CUTOFF, now=NOW.isoformat(), db_path=db
     )
 
     assert record.entries(tid, db_path=db) == []  # every kind, tool results too
-    assert _old_rows(db, tid) == []
     assert record.entries(other, db_path=db) == kept_entries  # others untouched
-    assert _old_rows(db, other) == kept_old
     # the tombstone is as it always was: status and recap change, nothing else
     after = _row(db, tid)
     changed = {
@@ -295,33 +264,19 @@ def test_delete_removes_the_threads_text_from_the_record_and_the_old_table(db):
     assert changed == {"status", "resume_summary"}
     assert store.get_thread(tid, db_path=db).status == "deleted"
     assert store.get_thread(tid, db_path=db).resume_summary is None
+    assert "conversation_messages" not in _tables(db)  # nothing made on the way
 
 
-def test_delete_without_the_old_table_does_not_make_one(db):
+def test_a_refused_delete_removes_nothing(db):
     tid = _harvested(db)
-
-    assert store.delete_thread_content(
-        tid, cutoff=CUTOFF, now=NOW.isoformat(), db_path=db
-    )
-
-    assert record.entries(tid, db_path=db) == []
-    with sqlite3.connect(db) as con:
-        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
-    assert "conversation_messages" not in tables
-
-
-def test_a_refused_delete_removes_nothing_anywhere(db):
-    tid = _harvested(db)
-    _with_old_rows(db, tid)
     store.set_pinned(tid, True, db_path=db)  # the gate now refuses
-    entries, old, row = record.entries(tid, db_path=db), _old_rows(db), _row(db, tid)
+    entries, row = record.entries(tid, db_path=db), _row(db, tid)
 
     assert not store.delete_thread_content(
         tid, cutoff=CUTOFF, now=NOW.isoformat(), db_path=db
     )
 
     assert record.entries(tid, db_path=db) == entries and entries
-    assert _old_rows(db) == old and old
     assert _row(db, tid) == row
 
 

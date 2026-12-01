@@ -1,10 +1,6 @@
-"""What both chat paths of the window draw with (the turn loop's `chat.py` and the old
-path's `legacy_chat.py`): the time and meta lines, the Flow text, the approval card and
-the buttons' swap, attaching files, the Memory rail's reset, and the components both
-paths wire (`Components`).
-
-Moved from app.py unchanged, except the approval card's text, which is one function
-here (`approval_text`) so both paths show the identical card.
+"""What the window's chat (`chat.py`) draws with: the line under an answer, the
+approval card and the buttons' swap, attaching files, the Memory rail, and the
+components the chat wires (`Components`).
 """
 
 from dataclasses import dataclass
@@ -21,7 +17,7 @@ from ..mcp import client as mcp_client
 
 @dataclass(frozen=True)
 class Components:
-    """The window's components a chat path wires: the chat column, the Flow tab, the
+    """The window's components the chat wires: the chat column, the Flow tab, the
     states the Memory rail shares with the chat, the two New chat buttons and Resume."""
 
     demo: gr.Blocks
@@ -118,25 +114,15 @@ def _fmt_time(ms: float) -> str:
     return f"{s:.1f}s" if s < 60 else f"{s / 60:.1f}min"
 
 
-def _meta(route: str, timings: dict, has_cites: bool) -> str:
-    t = _fmt_time(timings["total_ms"]) if timings.get("total_ms") else ""
-    line = " · ".join(b for b in (route, t) if b)
+def _meta(answered_by: str, total_ms: int, has_cites: bool) -> str:
+    """The small line under an answer: the paid model that wrote it (empty for the
+    loop's answers) and the time it took, then the sources hint when it cites any."""
+    t = _fmt_time(total_ms) if total_ms else ""
+    line = " · ".join(b for b in (answered_by, t) if b)
     out = f"\n\n<sub>{line}</sub>" if line else ""
     if has_cites:
         out += "\n\n<sub>📎 click this message to view its sources</sub>"
     return out
-
-
-def _flow_md(lines: list[str], timings: dict) -> str:
-    md = "\n".join(lines)
-    if timings:
-        steps = [
-            f"- {k[:-3].replace('_', ' ')}: {v} ms"
-            for k, v in timings.items()
-            if k.endswith("_ms")
-        ]
-        md += "\n\n**Timings**\n\n" + "\n".join(steps)
-    return md
 
 
 _BLANK = {"text": "", "files": []}

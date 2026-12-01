@@ -32,9 +32,11 @@ Four kinds of entry, the same four things a chat model's own conversation format
     ``{"what", "data"}``. Something the system did. One shape for all of them: a name
     and an object. Known today: ``summary`` (``text``, ``through``), ``cleared``
     (``through``), ``approval_requested`` / ``approval_granted`` / ``approval_denied``
-    (``request_id``), ``cancelled``, and ``migrated`` (written by the migration below).
-    A name this module has never heard of is stored as it is, so a new note needs no
-    change here.
+    (``request_id``), and ``cancelled``. A name this module has never heard of is
+    stored as it is, so a new note needs no change here. Entries are checked when they
+    are added, never when they are read: a note written under a name or shape that is
+    no longer listed (``migrated``, in threads carried over from the old message
+    table) reads back as it was stored.
 
 Three rules about order are checked when an entry is added, because the context builder's
 guarantees and the turn engine's approvals rest on them:
@@ -63,7 +65,7 @@ import json
 import sqlite3
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -198,7 +200,6 @@ _NOTE_DATA: dict[str, dict[str, _Check]] = {
     "approval_granted": {"request_id": _NAME},
     "approval_denied": {"request_id": _NAME},
     "cancelled": {},
-    "migrated": {"through_message": _COUNT},
 }
 _APPROVAL_NOTES = ("approval_requested", "approval_granted", "approval_denied")
 
@@ -708,148 +709,3 @@ def delete_thread(thread_id: str, *, db_path: Path = APP_DB_PATH) -> int:
     with store.connect(db_path) as db:
         cur = db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
         return cur.rowcount
-
-
-# ---------- bringing over the old stored messages ----------
-
-SKIPPED_ALREADY_COPIED = "copied by an earlier run"
-SKIPPED_UNKNOWN_ROLE = "role is neither user nor assistant"
-SKIPPED_MALFORMED = "no thread id, or text or time that is not a string"
-SKIPPED_THREAD_CARRIED_ON = "its thread already has newer entries in the record"
-
-
-@dataclass
-class MigrationReport:
-    """What `migrate_conversation_messages` did."""
-
-    threads: int = 0  # threads that have messages in the old table
-    threads_copied_into: int = 0  # ...of which this run added entries to
-    messages: int = 0  # messages in the old table
-    copied: int = 0  # ...of which this run copied
-    turns: int = 0  # turn ids this run generated
-    skipped: dict[str, int] = field(default_factory=dict)  # why -> how many
-
-    def skip(self, why: str) -> None:
-        self.skipped[why] = self.skipped.get(why, 0) + 1
-
-    def __str__(self) -> str:
-        skipped = "; ".join(f"{n} skipped ({why})" for why, n in self.skipped.items())
-        return (
-            f"{self.messages} messages in {self.threads} threads: {self.copied} copied "
-            f"into {self.threads_copied_into} threads as {self.turns} turns"
-            + (f"; {skipped}" if skipped else "")
-        )
-
-
-def migrate_conversation_messages(
-    *, surface: str = "gui", now: str | None = None, db_path: Path = APP_DB_PATH
-) -> MigrationReport:
-    """Copy the old `conversation_messages` rows into the record as ``user`` and
-    ``assistant`` entries, and say what was done.
-
-    * Nothing is lost or reordered: every user and assistant message becomes one entry
-      with the same text and the same time, in the old order. A row that is neither (or
-      that is not text at all) is left out and counted in the report with the reason.
-    * A user message and the assistant message right after it share one turn id,
-      ``migrated-<id of the user message>``. An assistant message with no user message
-      right before it gets a turn of its own.
-    * The old table is only read. It is not changed and not removed.
-    * Running it again adds nothing. Each thread gets a ``migrated`` note holding the id
-      of the last old message copied, and a later run copies only messages after that
-      one (so it also picks up messages the old code stored in the meantime).
-    * It only ever adds to the end of a thread, so it never adds to a thread whose
-      record has other entries at its end (the thread was already used through the
-      record): the old messages would land after newer ones. They are left where they
-      are and counted in the report.
-    * All of it happens in one transaction: a failure part-way leaves no half-copied
-      thread behind.
-
-    The old table never said which surface a message came from; the GUI was its only
-    writer, hence the default `surface`. Old replies carry no tool requests and no
-    token counts, because the old table never had them.
-    """
-    report = MigrationReport()
-    stamp = now or _now()
-    with store.connect(db_path) as db:
-        has_old_table = db.execute(
-            "SELECT 1 FROM sqlite_master "
-            "WHERE type = 'table' AND name = 'conversation_messages'"
-        ).fetchone()
-        if not has_old_table:
-            return report
-        db.execute("BEGIN IMMEDIATE")
-        # Per thread: the last old id an earlier run copied; whether the record has
-        # gone on since; the last old id and how many this run copied; and the turn of
-        # a user message that is still waiting for its reply.
-        copied_through: dict[str, int] = {}
-        carried_on: dict[str, bool] = {}
-        last_copied: dict[str, int] = {}
-        copied_here: dict[str, int] = {}
-        open_turn: dict[str, str | None] = {}
-        rows = db.execute(
-            "SELECT id, thread_id, role, content, created_at "
-            "FROM conversation_messages ORDER BY id"
-        ).fetchall()
-        for row in rows:
-            report.messages += 1
-            thread_id = row["thread_id"]
-            if not (
-                _is_id(thread_id)
-                and isinstance(row["content"], str)
-                and isinstance(row["created_at"], str)
-            ):
-                report.skip(SKIPPED_MALFORMED)
-                continue
-            if thread_id not in copied_through:
-                done = _latest_note(db, thread_id, "migrated")
-                copied_through[thread_id] = (
-                    done.payload["data"]["through_message"] if done else 0
-                )
-                newest = db.execute(
-                    "SELECT MAX(id) AS id FROM thread_entries WHERE thread_id = ?",
-                    (thread_id,),
-                ).fetchone()["id"]
-                carried_on[thread_id] = newest != (done.id if done else None)
-                report.threads += 1
-            if row["role"] not in (USER, ASSISTANT):
-                report.skip(SKIPPED_UNKNOWN_ROLE)
-                continue
-            # The turn id depends only on the old rows, so a later run pairs a reply
-            # with its user message even when the two were copied by different runs.
-            starts_turn = row["role"] == USER or open_turn.get(thread_id) is None
-            turn_id = f"migrated-{row['id']}" if starts_turn else open_turn[thread_id]
-            open_turn[thread_id] = turn_id if row["role"] == USER else None
-            if row["id"] <= copied_through[thread_id]:
-                report.skip(SKIPPED_ALREADY_COPIED)
-                continue
-            if carried_on[thread_id]:
-                report.skip(SKIPPED_THREAD_CARRIED_ON)
-                continue
-            if row["role"] == USER:
-                payload = {"text": row["content"], "surface": surface}
-            else:
-                payload = {
-                    "text": row["content"],
-                    "requests": [],
-                    "stop_reason": None,
-                    "tokens_read": None,
-                    "tokens_written": None,
-                    "interrupted_after": None,
-                }
-            _insert(db, thread_id, turn_id, row["role"], payload, row["created_at"])
-            report.copied += 1
-            if starts_turn:
-                report.turns += 1
-            last_copied[thread_id] = row["id"]
-            copied_here[thread_id] = copied_here.get(thread_id, 0) + 1
-        for thread_id, through_message in last_copied.items():
-            data = {
-                "from": "conversation_messages",
-                "through_message": through_message,
-                "copied": copied_here[thread_id],
-            }
-            _insert(
-                db, thread_id, None, NOTE, {"what": "migrated", "data": data}, stamp
-            )
-        report.threads_copied_into = len(last_copied)
-    return report

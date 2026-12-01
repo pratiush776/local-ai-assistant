@@ -1,52 +1,31 @@
 """What every surface (the window, the command-line chat) shares.
 
-Which loop answers is one setting, read once when this module is imported:
-``ASSISTANT_LOOP=engine`` (the default, also when it is absent or empty) is the turn loop
-(`agent/engine.py`), which holds the conversation in the thread record;
-``ASSISTANT_LOOP=legacy`` is the old path (`respond.py`), kept one switch away while the
-loop proves itself.
-
-Besides the switch: the loop's thinking setting for this process (`thinking`,
+The turn loop (`agent/engine.py`) answers every message, and holds the conversation in
+the thread record. Around it: the loop's thinking setting for this process (`thinking`,
 `settings`), what a surface does when it starts (`start`), reading ahead while nobody
 waits (`read_ahead_soon`), letting the loop finish its work after the answer without
 anybody waiting on it (`finish_in_background`), reading a turn's events so that Ctrl-C
-never lands inside the loop (`follow`), and the paid-model command, which stays on the
-old path for now (`ask_paid_model`).
+never lands inside the loop (`follow`), and the paid-model command, which asks Claude
+directly and records the exchange in the thread (`ask_paid_model`).
 """
 
-import importlib
+import contextlib
 import logging
-import os
 import queue
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import anthropic
+import httpx
+
 from .agent import engine
-from .conversations import record
-from .events import Event
+from .events import MODEL_BUSY_TAIL, Event
+from .models import claude
 from .storage import APP_DB_PATH
 
 log = logging.getLogger(__name__)
-
-# The module, not the function the package rebinds the name `respond` to.
-_RESP = importlib.import_module("assistant.respond")
-
-LOOPS = ("engine", "legacy")
-
-
-def _loop_from(value: str | None) -> str:
-    """The loop named by ASSISTANT_LOOP: "engine" when it is absent or empty."""
-    chosen = (value or "").strip() or "engine"
-    if chosen not in LOOPS:
-        raise ValueError(
-            f"ASSISTANT_LOOP must be 'engine' or 'legacy', not {value!r} "
-            "(leave it unset for 'engine')"
-        )
-    return chosen
-
-
-LOOP = _loop_from(os.environ.get("ASSISTANT_LOOP"))
 
 # The turn loop's thinking setting for this process: "off", "low" or "high". Settings
 # in the window changes it; it takes effect on the next message.
@@ -75,21 +54,13 @@ def _in_background(target: Callable, *args) -> None:
 
 
 def start(thread_id: str | None = None, *, db_path: Path = APP_DB_PATH) -> None:
-    """Called once when a surface starts. Carries the messages the old code stored into
-    the record (safe to run every time: a second run adds nothing), says which loop
-    answers and where the conversations live, and, on the loop, has the model read
-    the part every request begins with and then `thread_id`'s next request
-    (`_read_ahead_at_start`) while the surface comes up. It never raises because the
-    model server is down: the reading runs on its own thread and fails quietly."""
-    report = record.migrate_conversation_messages(db_path=db_path)
-    # Messages an earlier start already copied are counted as skipped too: that is
-    # every start's normal state, not news.
-    left_out = set(report.skipped) - {record.SKIPPED_ALREADY_COPIED}
-    if report.copied or left_out:
-        log.info("carried the old stored messages into the record: %s", report)
-    log.info("answering with the %s loop; conversations in %s", LOOP, db_path)
-    if LOOP == "engine":
-        _in_background(_read_ahead_at_start, thread_id, settings(), db_path)
+    """Called once when a surface starts. Says where the conversations live, and has
+    the model read the part every request begins with and then `thread_id`'s next
+    request (`_read_ahead_at_start`) while the surface comes up. It never raises
+    because the model server is down: the reading runs on its own thread and fails
+    quietly."""
+    log.info("conversations in %s", db_path)
+    _in_background(_read_ahead_at_start, thread_id, settings(), db_path)
 
 
 def _read_ahead(thread_id: str | None, chosen: engine.Settings, db_path: Path) -> None:
@@ -120,10 +91,7 @@ def read_ahead_soon(
     """Have the model read `thread_id`'s next request now, on a thread of its own, with
     the thinking setting of now (the one the next turn will use: a read-ahead with
     another one is wasted). For the moments a surface knows what comes next: a thread
-    resumed, or a setting changed that makes the model read the whole request again.
-    Does nothing on the old path."""
-    if LOOP != "engine":
-        return
+    resumed, or a setting changed that makes the model read the whole request again."""
     _in_background(_read_ahead, thread_id, settings(), db_path)
 
 
@@ -205,28 +173,50 @@ def ask_paid_model(
     db_path: Path = APP_DB_PATH,
 ) -> Iterator[Event]:
     """The paid-model command (``/claude`` in the window, ``/escalate`` on the command
-    line). It stays on the old path for now: `respond` with the thread's history as it
-    was shown, escalation forced, its events handed on unchanged. At its ``done`` the
-    exchange is recorded in the thread (`engine.add_exchange`, noting which model
-    answered) before ``done`` is handed on; if the thread stayed busy for the whole wait
-    a warning is logged and one ``status`` event says the answer was not saved. Nothing
-    is recorded when the stream ends without a ``done``."""
+    line): `text` answered by the paid model (`models/claude.py`), which reads the
+    thread as the user was shown it (`engine.history`) and then `text`, nothing else.
+
+    Events: one ``status``, a ``delta`` per piece of the answer, then one ``done``
+    whose text is the answer and whose data names the model and carries the token
+    counts (when the model reported them) and the wall-clock time. When the call times
+    out or the connection drops, possibly part-way, the answer is what came plus the
+    busy sentence (`MODEL_BUSY_TAIL`, also sent as a ``delta``).
+
+    Before ``done`` the exchange is recorded in the thread (`engine.add_exchange`,
+    noting which model answered); if the thread stayed busy for the whole wait, a
+    warning is logged and one ``status`` event says the answer was not saved. Nothing
+    is recorded when the stream is closed before its end."""
+    started = time.perf_counter()
     history = engine.history(thread_id, db_path=db_path)
-    for event in _RESP.respond(text, history, force_escalate=True):
-        if event.kind == "done":
-            model = (event.data or {}).get("model") or _RESP.ESCALATE_MODEL
-            saved = engine.add_exchange(
-                thread_id,
-                text,
-                event.text,
-                surface=surface,
-                answered_by=model,
-                settings=settings(),
-                db_path=db_path,
-            )
-            if not saved:
-                log.warning(
-                    "thread %s busy: the paid answer was not recorded", thread_id
-                )
-                yield Event("status", NOT_SAVED, {"not_saved": True})
-        yield event
+    model = claude.MODEL
+    yield Event("status", "Asking Claude…")
+    answer, stats = "", {}
+    try:
+        asked = history + [{"role": "user", "content": text}]
+        with contextlib.closing(claude.stream(asked)) as pieces:
+            for kind, payload in pieces:
+                if kind == "delta":
+                    answer += payload
+                    yield Event("delta", payload)
+                elif kind == "stats":
+                    stats = payload
+    except (httpx.HTTPError, anthropic.APIError) as exc:
+        log.warning("the paid model did not answer: %s", type(exc).__name__)
+        answer += MODEL_BUSY_TAIL
+        yield Event("delta", MODEL_BUSY_TAIL)
+    saved = engine.add_exchange(
+        thread_id,
+        text,
+        answer,
+        surface=surface,
+        answered_by=model,
+        settings=settings(),
+        db_path=db_path,
+    )
+    if not saved:
+        log.warning("thread %s busy: the paid answer was not recorded", thread_id)
+        yield Event("status", NOT_SAVED, {"not_saved": True})
+    total_ms = round((time.perf_counter() - started) * 1000)
+    yield Event(
+        "done", text=answer, data={"model": model, **stats, "total_ms": total_ms}
+    )
