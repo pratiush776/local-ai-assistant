@@ -1,7 +1,7 @@
-"""What a tool is (`Tool`), what it gives back (`ToolResult`), and how its body says
-it could not do what was asked (`Failure`)."""
+"""What a tool is (`Tool`), what it gives back (`ToolResult`), how its body says it
+could not do what was asked (`Failure`), and how a long list is given back (`listing`)."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Self
 
@@ -17,8 +17,12 @@ class Tool:
     asks: bool = True  # the user decides before it runs
     outside_text: bool = False  # its result holds text written by others
     recipients: Callable[[dict], str] | None = None  # where a request's addresses are
-    destroys: bool = False  # it removes the user's data for good
+    destroys: bool = False  # it removes or overwrites the user's data for good
     preview: Callable[[dict], str | None] | None = None  # what a request would affect
+    # Called like `run`, before anybody is asked to approve: it raises `Failure` when
+    # the request can not be carried out as it stands (a date that is no date, an id
+    # that names nothing).
+    check: Callable[..., None] | None = None
 
     @property
     def sends(self) -> bool:
@@ -61,3 +65,17 @@ class ToolResult(str):
         obj.data = data
         obj.failed = failed
         return obj
+
+
+def not_shown(left: int, more: str) -> str:
+    """The last line of a list that was cut: how many entries are left out, and how to
+    get at them (`more`: "give a date or a range")."""
+    return f"[{left} more not shown: {more}.]"
+
+
+def listing(lines: Sequence[str], limit: int, more: str) -> str:
+    """At most `limit` of `lines`, one to a line. When there are more, `not_shown` is the
+    last line, so the model knows the list is not whole and what to ask for."""
+    if len(lines) <= limit:
+        return "\n".join(lines)
+    return "\n".join([*lines[:limit], not_shown(len(lines) - limit, more)])

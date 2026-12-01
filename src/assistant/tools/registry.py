@@ -1,10 +1,10 @@
 """Every tool the model may ask for, in the order of its menu, and the one way to run
 one (`run`).
 
-A request is checked against the tool's schema before anything runs (`check`): a name
-that is no tool, a required argument left out, or an argument the tool does not take is
-refused in plain words, so the model can correct the request. Values are not checked
-here; a body reads them as it can.
+A request is checked before anything runs, and before anybody is asked to approve it
+(`check`): a name that is no tool, a required argument left out, or an argument the tool
+does not take is refused in plain words, so the model can correct the request. Then the
+tool's own `check`, when it has one, says whether the values can be carried out.
 """
 
 import logging
@@ -81,9 +81,10 @@ def _quoted(names: list[str]) -> str:
 
 
 def check(name: str, args: dict) -> str | None:
-    """Why this request can not run as asked, or None when it is well formed: the
-    shape of the request against the tool's schema, missing arguments before unknown
-    ones, each list in the schema's order."""
+    """Why this request can not run as asked, or None. First its shape against the
+    tool's schema: missing arguments before unknown ones, each list in the schema's
+    order. Then the tool's own `check` of the values, when it has one: its `Failure` is
+    the reason; anything else it raises is logged and given as an error."""
     tool = get(name)
     if tool is None:
         return f"Error: No such tool: {name}"
@@ -101,6 +102,15 @@ def check(name: str, args: dict) -> str | None:
             f"Its arguments: {', '.join(taken)}." if taken else "It takes no arguments."
         )
         return f"Error: {name} has no argument {_quoted(unknown)}. {offered}"
+    if tool.check is not None:
+        try:
+            store.ensure_ready()
+            tool.check(**args)
+        except Failure as failure:
+            return str(failure)
+        except Exception as exc:
+            log.exception("the check of the tool %s failed", name)
+            return f"Error: {exc}"
     return None
 
 

@@ -16,7 +16,7 @@ import pytest
 from assistant.agent import security
 from assistant.knowledge import evidence
 from assistant.tools import files, mail, registry, store, web
-from assistant.tools.tool import Failure, Tool, ToolResult
+from assistant.tools.tool import Failure, Tool, ToolResult, listing, not_shown
 
 # ---------- what each tool is (the brief's table, as a literal) ----------
 
@@ -239,6 +239,78 @@ def test_a_result_with_data_comes_back_as_it_is(bodies):
     out = registry.run("search_knowledge", {"query": "q"})
 
     assert out is found and not out.failed
+
+
+# ---------- a tool's own check ----------
+
+
+def test_a_tools_own_check_refuses_before_anything_runs(bodies, monkeypatch):
+    ran = []
+
+    def a_real_day(text, date):
+        if date == "soon":
+            raise Failure("'soon' is not a date.")
+
+    tool = replace(
+        registry.get("add_reminder"),
+        check=a_real_day,
+        run=lambda text, date: ran.append(date) or "set",
+    )
+    monkeypatch.setitem(registry._BY_NAME, "add_reminder", tool)
+
+    assert registry.check("add_reminder", {"text": "x", "date": "soon"}) == (
+        "'soon' is not a date."
+    )
+    assert registry.check("add_reminder", {"text": "x", "date": "2024-05-16"}) is None
+    refused = registry.run("add_reminder", {"text": "x", "date": "soon"})
+    assert (str(refused), refused.failed, ran) == ("'soon' is not a date.", True, [])
+    assert registry.run("add_reminder", {"text": "x", "date": "2024-05-16"}) == "set"
+    assert ran == ["2024-05-16"]
+
+
+def test_the_shape_of_a_request_is_checked_before_the_tool_is_asked(monkeypatch):
+    asked = []
+    tool = replace(
+        registry.get("add_reminder"), check=lambda **args: asked.append(args)
+    )
+    monkeypatch.setitem(registry._BY_NAME, "add_reminder", tool)
+
+    assert registry.check("add_reminder", {"date": "soon"}) == (
+        "Error: add_reminder was called without 'text'. It needs: text, date."
+    )
+    assert asked == []
+
+
+def test_a_check_that_breaks_is_logged_and_given_as_an_error(
+    bodies, monkeypatch, caplog
+):
+    def breaks(text, date):
+        raise RuntimeError("the disk is full")
+
+    tool = replace(registry.get("add_reminder"), check=breaks)
+    monkeypatch.setitem(registry._BY_NAME, "add_reminder", tool)
+
+    refused = registry.check("add_reminder", {"text": "x", "date": "2024-05-16"})
+
+    assert refused == "Error: the disk is full"
+    [logged] = [r for r in caplog.records if r.name == registry.__name__]
+    assert logged.exc_info is not None and "add_reminder" in logged.getMessage()
+
+
+# ---------- a list that is too long ----------
+
+
+def test_a_long_list_is_cut_and_says_how_to_get_the_rest():
+    lines = [f"#{n}" for n in range(1, 24)]
+
+    assert listing(lines[:20], 20, "give a date") == "\n".join(lines[:20])
+    assert listing(lines, 20, "give a date or a range") == (
+        "\n".join(lines[:20]) + "\n[3 more not shown: give a date or a range.]"
+    )
+    assert listing([], 20, "give a date") == ""
+    assert not_shown(1, "use a more exact word") == (
+        "[1 more not shown: use a more exact word.]"
+    )
 
 
 # ---------- which texts are failures, and which are answers ----------
