@@ -301,6 +301,34 @@ def compare_runs(path_a: str, path_b: str) -> None:
             print(f"  {i}: A={wa} B={wb}  {rows_a[i]['question'][:45]}")
 
 
+# Every option `main` reads (`--replay` and `--memory` hand the rest of the line to
+# their own readers).
+OPTIONS = frozenset(
+    {
+        "--replay",
+        "--memory",
+        "--thinking",
+        "--agent",
+        "--limit",
+        "--inject",
+        "--web",
+        "--web-quality",
+        "--suggest",
+        "--samples",
+        "--redteam",
+        "--walkthrough",
+        "--label",
+        "--validate-judge",
+        "--haiku",
+        "--compare",
+        "--save-baseline",
+        "--check",
+        "--rerank",
+        "--keep-n",
+    }
+)
+
+
 def main() -> None:
     import sys
 
@@ -313,6 +341,14 @@ def main() -> None:
 
         run([arg for arg in sys.argv[1:] if arg != "--memory"])
         return
+    unknown = [a for a in sys.argv[1:] if a.startswith("--") and a not in OPTIONS]
+    if unknown:
+        # Without this an option that is not one (a typo, `--help`) fell through to
+        # the golden set and started it against the real model.
+        sys.exit(
+            f"unknown option {', '.join(unknown)}; "
+            f"the options are: {', '.join(sorted(OPTIONS))}"
+        )
     # The loop's thinking setting, for every eval below that drives the loop: the agent
     # tasks, the injection and red-team suites, the two web evals and the golden set.
     if "--thinking" in sys.argv:
@@ -357,6 +393,16 @@ def main() -> None:
         from . import redteam_eval
 
         redteam_eval.run()
+        return
+    if "--walkthrough" in sys.argv:
+        from . import walkthrough_eval
+
+        samples = (
+            int(sys.argv[sys.argv.index("--samples") + 1])
+            if "--samples" in sys.argv
+            else 1
+        )
+        walkthrough_eval.run(samples)
         return
     if "--label" in sys.argv:
         label_rows()

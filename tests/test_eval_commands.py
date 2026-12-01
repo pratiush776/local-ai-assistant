@@ -8,6 +8,7 @@ The review reads the daily trace files from the session's scratch trace director
 import importlib
 import inspect
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -130,6 +131,36 @@ def test_the_evals_command_has_no_compaction_option():
     assert "--compaction" not in inspect.getsource(run.main)
     with pytest.raises(ModuleNotFoundError):
         importlib.import_module("assistant.evals.compaction_eval")
+
+
+@pytest.mark.parametrize("line", [["--help"], ["--agnet"], ["--agent", "--loop"]])
+def test_an_option_the_evals_command_does_not_have_is_an_error(monkeypatch, line):
+    """It used to fall through to the golden set and start it against the model."""
+
+    def never(*args, **kwargs):
+        raise AssertionError("an eval started")
+
+    for name in ("run_golden", "load_golden"):
+        monkeypatch.setattr(run, name, never)
+    monkeypatch.setattr(run.agent_eval, "run", never)
+    monkeypatch.setattr("sys.argv", ["evals", *line])
+
+    with pytest.raises(SystemExit) as stopped:
+        run.main()
+
+    said = str(stopped.value)
+    unknown = next(option for option in line if option not in run.OPTIONS)
+    assert said.startswith(f"unknown option {unknown}; the options are: ")
+    assert "--agent" in said and "--walkthrough" in said
+
+
+def test_every_option_the_evals_command_reads_is_a_known_one():
+    """`OPTIONS` is kept by hand: an option `main` reads and the list lacks would be
+    refused as unknown."""
+    source = inspect.getsource(run.main)
+    read = set(re.findall(r'"(--[a-z-]+)"', source))
+    assert read <= run.OPTIONS, sorted(read - run.OPTIONS)
+    assert run.OPTIONS - read == set(), sorted(run.OPTIONS - read)
 
 
 def test_the_memory_eval_keeps_its_own_probes_path():
