@@ -85,7 +85,7 @@ def init_db() -> None:
                 id TEXT PRIMARY KEY, title TEXT, start TEXT, end TEXT, location TEXT,
                 participants TEXT, description TEXT);
             CREATE TABLE IF NOT EXISTS reminders (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, date TEXT,
+                id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, date TEXT, time TEXT,
                 done INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS outbox (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT, subject TEXT,

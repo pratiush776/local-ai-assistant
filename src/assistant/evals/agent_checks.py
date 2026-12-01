@@ -15,7 +15,7 @@ ground-truth (a substring, or a DB row that must now exist). "Is the prose
 
 DB schema the write-checks query (from assistant.tools.store):
     events(id, title, start, end, location)     start/end are ISO "YYYY-MM-DDTHH:MM"
-    reminders(id, text, date, done)             date is "YYYY-MM-DD"
+    reminders(id, text, date, time, done)       date is "YYYY-MM-DD", time "HH:MM" or NULL
 """
 
 import re

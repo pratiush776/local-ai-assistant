@@ -62,6 +62,6 @@ def test_agent_eval_seeds_and_scores_disposable_state(
         assert "Submit expense report" in results["list_reminders"]
         assert "Keep me" not in results["list_reminders"]
         assert "milk" not in results["list_reminders"]
-        assert results["add_reminder"].startswith("Reminder set")
+        assert results["add_reminder"].startswith("Reminder #2 set")
     assert app_db.read_bytes() == original
-    assert registry.run("list_reminders", {}) == "#1 · 2024-05-21: Keep me"
+    assert registry.run("list_reminders", {}) == "#1 · 2024-05-21 (Tuesday) · Keep me"

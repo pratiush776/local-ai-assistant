@@ -395,7 +395,7 @@ def test_a_request_with_an_unknown_argument_is_refused_before_any_approval(
     model_server, db, ran
 ):
     asked = tool_call(
-        "add_reminder", {"text": "x", "date": "2024-05-16", "time": "16:00"}
+        "add_reminder", {"text": "x", "date": "2024-05-16", "at": "16:00"}
     )
     model_server.script(final(tool_calls=[asked]), reply("I could not set it."))
 
@@ -404,7 +404,7 @@ def test_a_request_with_an_unknown_argument_is_refused_before_any_approval(
     assert "approval_request" not in kinds(events)
     [result] = [e.data for e in events if e.kind == "tool_result"]
     assert result["result"] == (
-        "Error: add_reminder has no argument 'time'. Its arguments: text, date."
+        "Error: add_reminder has no argument 'at'. Its arguments: text, date, time."
     )
     assert (result["ok"], result["ms"]) == (False, None)
     [recorded] = [

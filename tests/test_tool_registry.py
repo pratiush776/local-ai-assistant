@@ -25,6 +25,7 @@ ASKS = {
     "add_reminder",
     "create_calendar_event",
     "send_email",
+    "update_reminder",
     "delete_reminder",
     "delete_file",
 }
@@ -38,8 +39,8 @@ OUTSIDE_TEXT = {
     "get_email",
 }
 SENDS = {"create_calendar_event": "participants", "send_email": "to"}
-DESTROYS = {"delete_reminder", "delete_file"}
-PREVIEWS = {"delete_reminder"}
+DESTROYS = {"update_reminder", "delete_reminder", "delete_file"}
+PREVIEWS = {"add_reminder", "update_reminder", "delete_reminder"}
 NEITHER = {
     "list_events",
     "find_event",
@@ -54,8 +55,8 @@ def named(flag) -> set[str]:
     return {t.name for t in registry.TOOLS if flag(t)}
 
 
-def test_the_nineteen_tools_and_what_each_one_is():
-    assert len(registry.TOOLS) == 19
+def test_the_twenty_tools_and_what_each_one_is():
+    assert len(registry.TOOLS) == 20
     assert registry.names() == ASKS | OUTSIDE_TEXT | NEITHER
     assert named(lambda t: t.asks) == ASKS
     assert named(lambda t: t.outside_text) == OUTSIDE_TEXT
@@ -140,13 +141,16 @@ def test_every_body_agrees_with_its_schema(tool):
         ),
         (
             "add_reminder",
-            {"text": "x", "date": "2024-05-16", "time": "16:00"},
-            "Error: add_reminder has no argument 'time'. Its arguments: text, date.",
+            {"text": "x", "date": "2024-05-16", "at": "16:00"},
+            (
+                "Error: add_reminder has no argument 'at'. "
+                "Its arguments: text, date, time."
+            ),
         ),
         (
-            "list_reminders",
+            "get_unread_emails",
             {"extra": 1},
-            "Error: list_reminders has no argument 'extra'. It takes no arguments.",
+            "Error: get_unread_emails has no argument 'extra'. It takes no arguments.",
         ),
         (
             # missing comes before unknown
@@ -188,11 +192,11 @@ def test_a_request_check_refuses_runs_nothing(bodies):
     calls = []
     bodies("add_reminder", lambda text, date: calls.append((text, date)) or "set")
 
-    out = registry.run("add_reminder", {"text": "x", "date": "2024-05-16", "time": "4"})
+    out = registry.run("add_reminder", {"text": "x", "date": "2024-05-16", "at": "4"})
 
     assert calls == []
     assert out.failed and out == registry.check(
-        "add_reminder", {"text": "x", "date": "2024-05-16", "time": "4"}
+        "add_reminder", {"text": "x", "date": "2024-05-16", "at": "4"}
     )
     unknown = registry.run("frobnicate", {})
     assert unknown.failed and unknown == "Error: No such tool: frobnicate"
@@ -367,6 +371,24 @@ BAD_WHEN = "Could not read the date/time. Use date 'YYYY-MM-DD' and time 'HH:MM'
     ("name", "args", "text"),
     [
         ("delete_reminder", {"reminder_id": 99}, "No reminder with id 99."),
+        (
+            "update_reminder",
+            {"reminder_id": 99, "done": True},
+            "No reminder with id 99.",
+        ),
+        (
+            "add_reminder",
+            {"text": "x", "date": "next thursday"},
+            (
+                "'next thursday' is not a date. Give it as YYYY-MM-DD, "
+                "for example 2024-05-15."
+            ),
+        ),
+        (
+            "list_reminders",
+            {"until": "2024-05-20"},
+            "Give date and until as the first and the last day of a range.",
+        ),
         ("add_event", {"title": "x", "date": "soon"}, BAD_WHEN),
         (
             "create_calendar_event",
@@ -471,7 +493,7 @@ def test_what_the_tools_did_is_not_a_failure(world):
     sent = registry.run("send_email", {"to": CONTACT, "subject": "s", "body": "b"})
     deleted = registry.run("delete_reminder", {"reminder_id": 1})
     assert [(str(r), r.failed) for r in (set_, sent, deleted)] == [
-        ("Reminder set for 2024-05-20: Pay rent", False),
+        ("Reminder #1 set for 2024-05-20 (Monday): Pay rent", False),
         (f"Email to {CONTACT} saved to the outbox (subject: 's').", False),
         ("Deleted reminder #1 (2024-05-20: Pay rent).", False),
     ]

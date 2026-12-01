@@ -1,67 +1,264 @@
-"""The user's reminders: `list_reminders`, `add_reminder`, `delete_reminder`."""
+"""The user's reminders: `list_reminders`, `add_reminder`, `update_reminder`,
+`delete_reminder`.
 
-from assistant.tools import store
-from assistant.tools.tool import Failure, Tool
+A reminder is a text, a day ('YYYY-MM-DD'), an optional time of day ('HH:MM') and
+whether it is done. Every value a request gives is read the way `when` reads days and
+times, and the same reading is the tools' `check`, so a request that can not be carried
+out is refused before the user is asked to approve it.
+"""
 
+import sqlite3
+from datetime import date as Day
 
-def _list_reminders() -> str:
-    # The id is surfaced so the model can target one exactly for delete_reminder; the
-    # rest stays the human-readable "date: text" it has always been.
-    with store.connect() as conn:
-        rows = conn.execute(
-            "SELECT id,text,date FROM reminders ORDER BY date,id"
-        ).fetchall()
-    if not rows:
-        return "No reminders set."
-    return "\n".join(f"#{r['id']} · {r['date']}: {r['text']}" for r in rows)
+from assistant.tools import store, when
+from assistant.tools.tool import Failure, Tool, listing
 
-
-def _add_reminder(text: str, date: str) -> str:
-    with store.connect() as conn:
-        conn.execute("INSERT INTO reminders (text,date) VALUES (?,?)", (text, date))
-    return f"Reminder set for {date}: {text}"
+SHOWN = 20  # the longest list given back whole
+NOT_A_RANGE = "Give date and until as the first and the last day of a range."
 
 
-def _reminder_row(reminder_id) -> tuple[int, str, str] | None:
-    """Resolve a reminder id (coerced from whatever the model passed) to (id, date,
-    text), or None when there is no such row. One lookup shared by delete + preview."""
+def _when(day: str, time: str | None) -> str:
+    """The stored day and time as the tools write them: '2024-05-16 (Thursday) at 17:00'."""
+    return when.label(Day.fromisoformat(day), time)
+
+
+def _text(value: object) -> str:
+    """A reminder's text, with the spaces at its ends cut. An empty one is a `Failure`."""
+    text = str(value).strip()
+    if not text:
+        raise Failure("A reminder needs a text.")
+    return text
+
+
+def _time(value: object) -> str | None:
+    """A time of day as stored: 'HH:MM', or None for an empty value (no time)."""
+    if str(value).strip() == "":
+        return None
+    return when.time_of_day(value)
+
+
+def _row(reminder_id) -> sqlite3.Row | None:
+    """The reminder `reminder_id` names (coerced from whatever the model passed), or
+    None when there is no such row."""
     try:
         rid = int(reminder_id)
     except (TypeError, ValueError):
         return None
     with store.connect() as conn:
-        row = conn.execute(
-            "SELECT date,text FROM reminders WHERE id=?", (rid,)
+        return conn.execute(
+            "SELECT id,text,date,time,done FROM reminders WHERE id=?", (rid,)
         ).fetchone()
-    return (rid, row["date"], row["text"]) if row is not None else None
+
+
+def _existing(reminder_id) -> sqlite3.Row:
+    """The reminder `reminder_id` names. An id that is no reminder is a `Failure`."""
+    row = _row(reminder_id)
+    if row is None:
+        raise Failure(f"No reminder with id {reminder_id}.")
+    return row
+
+
+# ---------- list ----------
+
+
+def _list_reminders(
+    date: str | None = None, until: str | None = None, done: bool | None = None
+) -> str:
+    if until is not None and date is None:
+        raise Failure(NOT_A_RANGE)
+    where, params = ["done = ?"], [1 if done is True else 0]
+    if date is not None:
+        first = when.day(date)
+        last = when.day(until) if until is not None else first
+        if last < first:
+            raise Failure(NOT_A_RANGE)
+        where.append("date BETWEEN ? AND ?")
+        params += [first.isoformat(), last.isoformat()]
+    with store.connect() as conn:
+        # NULL sorts first: a reminder without a time leads its day
+        rows = conn.execute(
+            f"SELECT id,text,date,time FROM reminders WHERE {' AND '.join(where)} "
+            "ORDER BY date,time,id",
+            params,
+        ).fetchall()
+    if rows:
+        lines = [
+            f"#{r['id']} · {_when(r['date'], r['time'])} · {r['text']}" for r in rows
+        ]
+        return listing(lines, SHOWN, "give a date or a range")
+    if done is True:
+        return "No reminders are done."
+    if date is None:
+        return "No reminders set."
+    if until is None:
+        return f"No reminders on {when.label(first)}."
+    return f"No reminders from {first.isoformat()} to {last.isoformat()}."
+
+
+# ---------- add ----------
+
+
+def _new(text: str, date: str, time: str | None) -> tuple[str, str, str | None]:
+    """The reminder a request asks for, as stored: (text, day, time)."""
+    return (
+        _text(text),
+        when.day(date).isoformat(),
+        _time(time) if time is not None else None,
+    )
+
+
+def _check_add(text: str, date: str, time: str | None = None) -> None:
+    _new(text, date, time)
+
+
+def _add_reminder(text: str, date: str, time: str | None = None) -> str:
+    text, day, at = _new(text, date, time)
+    with store.connect() as conn:
+        rid = conn.execute(
+            "INSERT INTO reminders (text,date,time) VALUES (?,?,?)", (text, day, at)
+        ).lastrowid
+    return f"Reminder #{rid} set for {_when(day, at)}: {text}"
+
+
+def _preview_add(args: dict) -> str | None:
+    """The day and time a request asks for, with the weekday the day falls on, or None
+    when they can not be read."""
+    time = args.get("time")
+    try:
+        return when.label(
+            when.day(args.get("date")), _time(time) if time is not None else None
+        )
+    except Failure:
+        return None
+
+
+# ---------- update ----------
+
+
+def _change(
+    reminder_id,
+    text: str | None,
+    date: str | None,
+    time: str | None,
+    done: bool | None,
+) -> tuple[sqlite3.Row, dict, list[str]]:
+    """What a request changes in a stored reminder: (the reminder as it is, the
+    columns to write, the changes in words). Each way it can not be done is a
+    `Failure`, before anything is written."""
+    row = _existing(reminder_id)
+    if text is None and date is None and time is None and done is not True:
+        raise Failure("Nothing to change: give a new date, time or text, or done.")
+    new_text = _text(text) if text is not None else row["text"]
+    new_day = when.day(date).isoformat() if date is not None else row["date"]
+    new_time = _time(time) if time is not None else row["time"]
+    columns, changes = {}, []
+    if new_day != row["date"]:
+        columns["date"] = new_day
+        changes.append(f"day {row['date']} → {new_day}")
+    if new_time != row["time"]:
+        columns["time"] = new_time
+        if row["time"] is None:
+            changes.append(f"time added {new_time}")
+        elif new_time is None:
+            changes.append("time removed")
+        else:
+            changes.append(f"time {row['time']} → {new_time}")
+    if new_text != row["text"]:
+        columns["text"] = new_text
+        changes.append("text changed")
+    if done is True and not row["done"]:
+        columns["done"] = 1
+        changes.append("marked done")
+    if not changes:
+        raise Failure(
+            f"Reminder #{row['id']} is already {_when(row['date'], row['time'])}: "
+            f"{row['text']}"
+        )
+    return row, columns, changes
+
+
+def _check_update(
+    reminder_id,
+    text: str | None = None,
+    date: str | None = None,
+    time: str | None = None,
+    done: bool | None = None,
+) -> None:
+    _change(reminder_id, text, date, time, done)
+
+
+def _update_reminder(
+    reminder_id,
+    text: str | None = None,
+    date: str | None = None,
+    time: str | None = None,
+    done: bool | None = None,
+) -> str:
+    row, columns, changes = _change(reminder_id, text, date, time, done)
+    with store.connect() as conn:
+        conn.execute(
+            f"UPDATE reminders SET {', '.join(f'{c}=?' for c in columns)} WHERE id=?",
+            [*columns.values(), row["id"]],
+        )
+    now = {**dict(row), **columns}
+    return (
+        f"Reminder #{row['id']} changed ({', '.join(changes)}). "
+        f"It is now {_when(now['date'], now['time'])}: {now['text']}"
+    )
+
+
+def _preview_update(args: dict) -> str | None:
+    """The reminder a request would change, as it is now, or None."""
+    row = _row(args.get("reminder_id"))
+    if row is None:
+        return None
+    return f"#{row['id']} {_when(row['date'], row['time'])}: {row['text']}"
+
+
+# ---------- delete ----------
+
+
+def _check_delete(reminder_id) -> None:
+    _existing(reminder_id)
 
 
 def _delete_reminder(reminder_id) -> str:
-    """Delete exactly one reminder by id. An unknown id is an explicit failure (never a
-    silent success), and the echo names what was removed so the trace stays legible."""
-    row = _reminder_row(reminder_id)
-    if row is None:
-        raise Failure(f"No reminder with id {reminder_id}.")
-    rid, date, text = row
+    """Delete exactly one reminder by id. The echo names what was removed so the trace
+    stays legible."""
+    row = _existing(reminder_id)
     with store.connect() as conn:
-        conn.execute("DELETE FROM reminders WHERE id=?", (rid,))
-    return f"Deleted reminder #{rid} ({date}: {text})."
+        conn.execute("DELETE FROM reminders WHERE id=?", (row["id"],))
+    return f"Deleted reminder #{row['id']} ({row['date']}: {row['text']})."
 
 
-def describe_reminder(args: dict) -> str | None:
-    """Read-only 'date: text' of the reminder a delete request names, or None. It makes
-    the decision card legible without paraphrasing the arguments being authorized."""
-    row = _reminder_row(args.get("reminder_id"))
-    return f"{row[1]}: {row[2]}" if row is not None else None
+def _preview_delete(args: dict) -> str | None:
+    """'date: text' of the reminder a delete request names, or None."""
+    row = _row(args.get("reminder_id"))
+    return f"{row['date']}: {row['text']}" if row is not None else None
 
+
+# ---------- the menu entries ----------
+
+_ID = {
+    "type": "integer",
+    "description": "Its id: the number after '#' in list_reminders.",
+}
 
 list_reminders = Tool(
     name="list_reminders",
-    description="List all of the user's reminders.",
+    description="List the user's reminders, soonest first: all that are not done, "
+    "or those of one day (date), or of a range (date to until).",
     parameters={
         "type": "object",
-        "properties": {},
-        "title": "list_remindersArguments",
+        "properties": {
+            "date": {"type": "string", "description": "'YYYY-MM-DD'"},
+            "until": {"type": "string", "description": "Last day of a range."},
+            "done": {
+                "type": "boolean",
+                "description": "true: list the done ones instead.",
+            },
+        },
+        "required": [],
     },
     run=_list_reminders,
     asks=False,
@@ -69,34 +266,63 @@ list_reminders = Tool(
 
 add_reminder = Tool(
     name="add_reminder",
-    description="Add a reminder for the user on a given date (YYYY-MM-DD).",
+    description="Add a reminder for the user.",
     parameters={
         "type": "object",
         "properties": {
-            "text": {"title": "Text", "type": "string"},
-            "date": {"title": "Date", "type": "string"},
+            "text": {"type": "string", "description": "What to be reminded of."},
+            "date": {"type": "string", "description": "'YYYY-MM-DD'"},
+            "time": {
+                "type": "string",
+                "description": "'HH:MM' (24h). Only if the user gave a time.",
+            },
         },
         "required": ["text", "date"],
-        "title": "add_reminderArguments",
     },
     run=_add_reminder,
+    preview=_preview_add,
+    check=_check_add,
+)
+
+# It overwrites: the old day, time or text is gone once it runs.
+update_reminder = Tool(
+    name="update_reminder",
+    description="Change a reminder's day, time or text, or mark it done. "
+    "Give only what changes.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "reminder_id": _ID,
+            "text": {"type": "string", "description": "New text."},
+            "date": {"type": "string", "description": "New day, 'YYYY-MM-DD'."},
+            "time": {
+                "type": "string",
+                "description": "New time, 'HH:MM' (24h). '' removes it.",
+            },
+            "done": {
+                "type": "boolean",
+                "description": "true when the user has done it.",
+            },
+        },
+        "required": ["reminder_id"],
+    },
+    run=_update_reminder,
+    destroys=True,
+    preview=_preview_update,
+    check=_check_update,
 )
 
 delete_reminder = Tool(
     name="delete_reminder",
-    description="Delete a reminder by id (get it from list_reminders, shown "
-    "as '#<id>'). Permanent — use only when the user asks to delete or cancel one.",
+    description="Delete a reminder for good. Only when the user asks to delete or "
+    "cancel it.",
     parameters={
         "type": "object",
-        "properties": {
-            "reminder_id": {
-                "type": "integer",
-                "description": "The id of the reminder to delete, from list_reminders.",
-            }
-        },
+        "properties": {"reminder_id": _ID},
         "required": ["reminder_id"],
     },
     run=_delete_reminder,
     destroys=True,
-    preview=describe_reminder,
+    preview=_preview_delete,
+    check=_check_delete,
 )
