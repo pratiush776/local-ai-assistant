@@ -40,9 +40,6 @@ TOP_K = 10
 # generation. Lesson 5.5 measures whether it earns its memory and may flip this.
 RERANK_ENABLED = False
 _RERANKER = None  # module-level cache, starts empty
-RAG_SYSTEM_PROMPT = """Answer using ONLY the numbered context below. Cite the source number [n] with exact text used from the context to create the response
-for reference so that the user can trace it back for every fact respectively.
-If the context does not contain the answer, say you don't have it truthfully."""
 
 
 def embed(
@@ -166,12 +163,6 @@ def rag_search(question: str, scope: set[str] | None = None) -> list[tuple[str, 
         for rank, (cid, text, score) in enumerate(chunks)
         if kept(rank, score)
     ]
-
-
-def format_context(hits: list[tuple[str, str]]) -> str:
-    return "".join(
-        [f"[{i + 1}] (source={cid}) {text}\n" for i, (cid, text) in enumerate(hits)]
-    )
 
 
 # ---------------------------- backend delegation ----------------------------

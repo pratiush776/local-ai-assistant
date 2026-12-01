@@ -4,20 +4,6 @@ import pytest
 from assistant.knowledge import rag
 
 
-def test_format_context_numbers_hits_1_indexed():
-    hits = [("aaa", "the first chunk"), ("bbb", "the second chunk")]
-    out = rag.format_context(hits)
-
-    assert "[1] (source=aaa) the first chunk" in out
-    assert "[2] (source=bbb) the second chunk" in out
-    # strongest hit (passed first) is numbered [1]
-    assert out.index("[1]") < out.index("[2]")
-
-
-def test_format_context_empty_is_empty_string():
-    assert rag.format_context([]) == ""
-
-
 def _stub(monkeypatch, hits, scores, *, rerank=True):
     """Make rag_search deterministic: canned hits + a reranker returning canned scores,
     so we test the sort/threshold logic without Postgres, Ollama, or the real model.
