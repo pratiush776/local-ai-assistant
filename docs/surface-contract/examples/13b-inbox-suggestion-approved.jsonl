@@ -1,0 +1,32 @@
+{"t": 0.002, "kind": "tool_call", "text": "add_reminder", "data": {"args": {"text": "Hiking trip meeting at island trailhead with Mark", "date": "2024-06-18"}}}
+{"t": 0.007, "kind": "tool_result", "text": "add_reminder", "data": {"result": "Reminder set for 2024-06-18: Hiking trip meeting at island trailhead with Mark", "ms": 4}}
+{"t": 0.829, "kind": "delta", "text": "The", "data": {}}
+{"t": 0.854, "kind": "delta", "text": " commitment", "data": {}}
+{"t": 0.88, "kind": "delta", "text": " was", "data": {}}
+{"t": 0.906, "kind": "delta", "text": " confirmed", "data": {}}
+{"t": 0.931, "kind": "delta", "text": " with", "data": {}}
+{"t": 0.957, "kind": "delta", "text": " a", "data": {}}
+{"t": 0.983, "kind": "delta", "text": " reminder", "data": {}}
+{"t": 1.009, "kind": "delta", "text": " set", "data": {}}
+{"t": 1.035, "kind": "delta", "text": " for", "data": {}}
+{"t": 1.061, "kind": "delta", "text": " ", "data": {}}
+{"t": 1.086, "kind": "delta", "text": "2", "data": {}}
+{"t": 1.112, "kind": "delta", "text": "0", "data": {}}
+{"t": 1.138, "kind": "delta", "text": "2", "data": {}}
+{"t": 1.164, "kind": "delta", "text": "4", "data": {}}
+{"t": 1.19, "kind": "delta", "text": "-", "data": {}}
+{"t": 1.216, "kind": "delta", "text": "0", "data": {}}
+{"t": 1.242, "kind": "delta", "text": "6", "data": {}}
+{"t": 1.267, "kind": "delta", "text": "-", "data": {}}
+{"t": 1.293, "kind": "delta", "text": "1", "data": {}}
+{"t": 1.319, "kind": "delta", "text": "8", "data": {}}
+{"t": 1.345, "kind": "delta", "text": " at", "data": {}}
+{"t": 1.371, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.396, "kind": "delta", "text": " island", "data": {}}
+{"t": 1.422, "kind": "delta", "text": " trail", "data": {}}
+{"t": 1.448, "kind": "delta", "text": "head", "data": {}}
+{"t": 1.474, "kind": "delta", "text": " meeting", "data": {}}
+{"t": 1.5, "kind": "delta", "text": " with", "data": {}}
+{"t": 1.525, "kind": "delta", "text": " Mark", "data": {}}
+{"t": 1.551, "kind": "delta", "text": ".", "data": {}}
+{"t": 1.584, "kind": "done", "text": "The commitment was confirmed with a reminder set for 2024-06-18 at the island trailhead meeting with Mark.", "data": {"steps": 2, "model_ms": 1570, "tools_ms": 12, "input_tokens": 823, "output_tokens": 30, "stop_reason": "stop", "cut_off": false}}

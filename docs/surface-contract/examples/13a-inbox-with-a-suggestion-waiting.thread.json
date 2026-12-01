@@ -1,0 +1,22 @@
+{
+  "thread_id": "04c1364550f6",
+  "messages": [
+    {
+      "role": "user",
+      "content": "An unread email looks like it holds a dated commitment. It is read right after this message, and a reminder for it is proposed for the user's approval. After the decision, say in one short sentence what happened."
+    }
+  ],
+  "waiting": {
+    "thread_id": "04c1364550f6",
+    "request_id": "545a89624c38:2",
+    "args": {
+      "text": "Hiking trip meeting at island trailhead with Mark",
+      "date": "2024-06-18"
+    },
+    "preview": null,
+    "warnings": [],
+    "tainted": true,
+    "name": "add_reminder"
+  },
+  "job_id": "suggest-reminders"
+}

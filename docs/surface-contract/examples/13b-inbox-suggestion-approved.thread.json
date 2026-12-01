@@ -1,0 +1,15 @@
+{
+  "thread_id": "04c1364550f6",
+  "messages": [
+    {
+      "role": "user",
+      "content": "An unread email looks like it holds a dated commitment. It is read right after this message, and a reminder for it is proposed for the user's approval. After the decision, say in one short sentence what happened."
+    },
+    {
+      "role": "assistant",
+      "content": "The commitment was confirmed with a reminder set for 2024-06-18 at the island trailhead meeting with Mark."
+    }
+  ],
+  "waiting": null,
+  "job_id": "suggest-reminders"
+}

@@ -21,7 +21,12 @@ leave them out. Replay a file with its timing to see the turn as a user would.
 
 **`<name>.thread.json`**: the thread as a surface reads it back right after that part:
 the conversation as shown (`messages`) and the decision it is waiting on (`waiting`, or
-null). This is "what survives a reload".
+null). This is "what survives a reload". For a thread a background job started it also
+holds `job_id`, and its first message is the job's own instruction, not the user's words.
+
+**`<name>.inbox.json`**: the Inbox at that moment: `{"items": [...]}`, each item as
+the contract's section 6.3 describes it. `created_at` and `last_at` are real clock times
+of the recording; only the persona's own date is pinned.
 
 ## The examples
 
@@ -40,8 +45,15 @@ null). This is "what survives a reload".
 | `11a-two-requests-in-one-message` → `11b-two-requests-approved` | "Show my reminders, and add one…": a read, text, then a card; then the approved write. | Both halves were carried out in this recording. Not guaranteed (limit L12). |
 | `12a-reminder-asked` → `12b-corrected-before-deciding` → `12c-approved-once` | The handoff's own case: "remind me Thursday at four…", then "actually, five" instead of a decision, then one approval. | **It goes wrong, and that is why it is here.** "At four" is in neither proposed reminder (a reminder has no time). "Actually, five" produced a new card with the **date** moved one day. The closing sentence then says "at four". One reminder was written, on the wrong day. A second approval of the same card was refused, as it should be. Limits L4 and L20. |
 
-Still to record, when the Inbox has moved onto the turn loop: `13-inbox-suggestion` and
-`14-inbox-brief` (the Inbox item, its thread, the decision).
+## The Inbox examples
+
+| File | Shows | Worth noticing |
+|---|---|---|
+| `13a-inbox-with-a-suggestion-waiting` (`.inbox.json`, `.thread.json`) | The Inbox after the mail scan found one dated commitment: a suggestion waiting for a decision, and its thread. | `about` holds the email and the sentence that prompted it. `tainted` is true with no warning sentence: the surface has to show that outside text was read. **The proposed date is wrong** (the email says "Saturday 18th", the persona's today is 15 May 2024, the proposal says 18 June): limit L21, kept here on purpose. |
+| `13b-inbox-suggestion-approved` | The decision: the write runs at once, then a closing sentence. | The `tool_result` arrives within milliseconds of the yes; the sentence a second later. |
+| `13c-inbox-after-the-decision` (`.inbox.json`) | The same item afterwards. | `decisions` holds what was approved and the action's own result, with `ok`. |
+| `14a-inbox-brief-run` | The morning brief's turn: three reads made by the job, then the model writes. | The three reads take 50 ms together; the first word comes at 3 s, the brief is done at 8.6 s. No tool is offered to the model in this turn. |
+| `14b-inbox-with-the-brief` (`.inbox.json`) | The Inbox with that brief as an item. | `answer` is the brief's text. |
 
 ## What they are not
 
