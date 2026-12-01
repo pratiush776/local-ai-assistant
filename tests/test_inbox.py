@@ -11,7 +11,7 @@ import httpx
 import pytest
 from fake_model_server import reply
 
-from assistant.agent import engine, loop
+from assistant.agent import engine
 from assistant.conversations import record
 from assistant.jobs import inbox, run_job, suggest
 from assistant.jobs.briefs import morning_brief_job
@@ -30,7 +30,7 @@ def ran(monkeypatch):
         state.calls.append((name, args))
         return state.results.get(name, f"{name} ok")
 
-    monkeypatch.setattr(loop, "_execute", execute)
+    monkeypatch.setattr(engine, "_execute", execute)
     return state
 
 

@@ -24,7 +24,7 @@ from fake_model_server import Stalled, final, overflow, piece, reply, tool_call
 
 from assistant import clock
 from assistant import events as shared_events  # the tests' own `events` are lists
-from assistant.agent import engine, loop, security, tools
+from assistant.agent import engine, security, tools
 from assistant.context import builder
 from assistant.conversations import record
 from assistant.mcp import client as mcp_client
@@ -59,7 +59,7 @@ def ran(monkeypatch):
         state.calls.append((name, args))
         return state.results.get(name, f"{name} ok")
 
-    monkeypatch.setattr(loop, "_execute", execute)
+    monkeypatch.setattr(engine, "_execute", execute)
     return state
 
 
@@ -255,12 +255,12 @@ def test_the_instruction_text_is_short_and_says_what_the_brief_asks():
         assert name in text and name in menu_names()
 
 
-# ---------- W3c-E 1. what the loops share comes from the shared module ----------
+# ---------- W3c-E 1. the events come from the shared module ----------
 
 
-def test_e0_the_engine_and_the_hand_written_loop_share_the_events_module():
+def test_e0_the_engine_takes_its_events_from_the_shared_module():
     # one object each, from the module that imports nothing of the package
-    assert engine.Event is shared_events.Event is loop.Event
+    assert engine.Event is shared_events.Event
     assert engine.ENDINGS["context_overflow"] == shared_events.CONTEXT_OVERFLOW_MESSAGE
     assert engine.ENDINGS["model_error"] == shared_events.MODEL_BUSY_MESSAGE
 
@@ -1397,7 +1397,7 @@ def test_h1_resolve_approval_waits_for_the_thread_and_says_busy_too(
         ran.calls.append((name, args))
         return "Sent."
 
-    monkeypatch.setattr(loop, "_execute", slow_send)
+    monkeypatch.setattr(engine, "_execute", slow_send)
     model_server.script(SEND, reply("Sent."))
     request_id = turn(db, "email Dana")[-1].data["request_id"]
     first, second = (
@@ -1459,7 +1459,7 @@ def test_h2_two_threads_approving_at_once_run_the_tool_once(
         ran.calls.append((name, args))
         return "Sent."
 
-    monkeypatch.setattr(loop, "_execute", slow_send)
+    monkeypatch.setattr(engine, "_execute", slow_send)
     model_server.script(SEND, reply("Sent."), reply("never sent"))
     request_id = turn(db, "email Dana")[-1].data["request_id"]
     gate = threading.Barrier(2, timeout=5)
@@ -2041,7 +2041,7 @@ def test_e1_tool_call_is_handed_out_before_the_tool_runs_and_tool_result_after(
         moments.append(("ran", name, len(results(db))))
         return f"{name} ok"
 
-    monkeypatch.setattr(loop, "_execute", execute)
+    monkeypatch.setattr(engine, "_execute", execute)
     model_server.script(
         final(
             tool_calls=[
@@ -2081,7 +2081,7 @@ def test_e1_a_slow_tool_is_announced_while_it_is_still_running(
         release.wait(5)
         return "results"
 
-    monkeypatch.setattr(loop, "_execute", slow_search)
+    monkeypatch.setattr(engine, "_execute", slow_search)
     model_server.script(
         final(tool_calls=[tool_call("web_search", {"query": "ferry"})]),
         reply("Ferries at 9."),

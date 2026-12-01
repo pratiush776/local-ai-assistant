@@ -5,13 +5,15 @@ the thread record. Around it: the loop's thinking setting for this process (`thi
 `settings`), what a surface does when it starts (`start`), reading ahead while nobody
 waits (`read_ahead_soon`), letting the loop finish its work after the answer without
 anybody waiting on it (`finish_in_background`), reading a turn's events so that Ctrl-C
-never lands inside the loop (`follow`), and the paid-model command, which asks Claude
-directly and records the exchange in the thread (`ask_paid_model`).
+never lands inside the loop (`follow`), the text of the decision card a surface shows
+when a turn waits for approval (`format_approval`), and the paid-model command, which
+asks Claude directly and records the exchange in the thread (`ask_paid_model`).
 """
 
 import contextlib
 import logging
 import queue
+import textwrap
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -163,6 +165,44 @@ def follow(stream: Iterator[Event], thread_id: str) -> Iterator[Event]:
         if not ended:
             engine.cancel(thread_id)
             reader.join(5)
+
+
+def format_approval(
+    name: str,
+    args: dict,
+    description: str | None = None,
+    warnings: list[str] | None = None,
+    preview: str | None = None,
+) -> str:
+    """The decision card's text for a request waiting for approval: the real argument
+    values, never a paraphrase. What it shows is what the user authorizes.
+
+    It walks whatever arguments the tool takes, so a tool from a foreign MCP server
+    reads as faithfully as one of ours. A value that is long or runs over several lines
+    (an email's body, a file's content) is shown in full on its own indented lines; a
+    short one sits after its name.
+
+    `description` is the tool's own menu description, shown as a line under the action.
+    A foreign server writes it, so it is context only: the arguments are what is
+    authorized. `warnings` (the warning a sensitive tool carries after a stranger's
+    text was read) come first, above the action, so the risk is read before the
+    request. `preview` is a read-only resolve of what the request affects (the
+    reminder behind a reminder id), shown beside the arguments, never in their place."""
+    lines: list[str] = list(warnings or [])
+    if lines:
+        lines.append("")  # a blank line between the warnings and the request
+    lines.append(f"Action: {name}")
+    if description:
+        lines.append(f"  ({description.strip()})")
+    if preview:
+        lines.append(f"  target: {preview}")
+    for key, value in args.items():
+        value = str(value)
+        if "\n" in value or len(value) > 60:
+            lines.append(f"  {key}:\n{textwrap.indent(value, '    ')}")
+        else:
+            lines.append(f"  {key}: {value}")
+    return "\n".join(lines)
 
 
 def ask_paid_model(

@@ -8,7 +8,7 @@ import pytest
 from fake_model_server import reply
 
 from assistant import surface
-from assistant.agent import engine, loop
+from assistant.agent import engine
 from assistant.conversations import record
 from assistant.gui import app, chat, inbox_panel
 from assistant.jobs import suggest
@@ -47,7 +47,7 @@ def panel(db, monkeypatch):
         thread.start()
         state.threads.append(thread)
 
-    monkeypatch.setattr(loop, "_execute", execute)
+    monkeypatch.setattr(engine, "_execute", execute)
     monkeypatch.setattr(surface, "_in_background", tracked)
     yield state
     for thread in state.threads:

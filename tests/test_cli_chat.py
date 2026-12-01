@@ -16,7 +16,7 @@ from fake_model_server import Stalled, final, piece, reply, tool_call
 
 import assistant
 from assistant import surface
-from assistant.agent import engine, loop
+from assistant.agent import engine
 from assistant.conversations import record
 from assistant.conversations import store as conversations
 from assistant.events import MODEL_BUSY_TAIL
@@ -73,7 +73,7 @@ def cli(db, monkeypatch):
         state["ran"].append((name, args))
         return f"{name} ok"
 
-    monkeypatch.setattr(loop, "_execute", execute)
+    monkeypatch.setattr(engine, "_execute", execute)
     started = []
 
     def tracked(target, *args):

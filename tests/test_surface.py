@@ -1,5 +1,6 @@
 """What every surface shares (src/assistant/surface.py): the thinking setting, starting
-up, reading ahead, finishing a turn in the background, and the paid-model command.
+up, reading ahead, finishing a turn in the background, the paid-model command, and the
+text of the decision card.
 
 Against the scripted model server and a scratch database; the paid model's client is
 always a stand-in (tests/fake_claude.py): nothing leaves the machine.
@@ -363,3 +364,28 @@ def test_a_change_of_the_paid_model_and_its_prompt_is_used_by_the_next_call(
     assert second["system"] == "Answer in one line."
     assert events[-1].data["model"] == "claude-other-1"
     assert notes(db, "t1")[-1] == ("answered_by", {"model": "claude-other-1"})
+
+
+# ---------- the decision card ----------
+
+
+def test_format_approval_renders_any_tool_faithfully():
+    # Generic: a tool we never wrote still renders, with its real args (WYSIWYS).
+    out = surface.format_approval(
+        "gmail.trash", {"message_id": "x1", "permanent": True}
+    )
+    assert "Action: gmail.trash" in out
+    assert "message_id: x1" in out
+    assert "permanent: True" in out
+
+
+def test_format_approval_shows_long_body_in_full_and_description():
+    body = "line one\nline two that is also here\n" + "x" * 80
+    out = surface.format_approval(
+        "send_email",
+        {"to": "a@b.com", "subject": "Hi", "body": body},
+        description="Send an email to a recipient.",
+    )
+    assert "(Send an email to a recipient.)" in out  # description shown as context
+    assert "line two that is also here" in out  # multi-line body not truncated
+    assert "x" * 80 in out  # long value kept in full

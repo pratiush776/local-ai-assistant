@@ -1,77 +1,14 @@
-"""Task A: a model call that times out or drops the network ends the turn gracefully
-instead of propagating an uncaught exception and crashing it.
+"""The window's last-resort backstop: an error nobody anticipated, raised while a turn
+streams, becomes a clean frame instead of reaching Gradio.
 
-Here the hand-written loop's generate call (the loop the background jobs run), driven
-with a stubbed call that raises and asserted to end in a clean 'try again' turn (a
-`done` event, no raise). The turn loop's endings are pinned in test_turn_engine.py and
-the paid-model command's in test_surface.py. A last test covers the window's
-last-resort backstop for a genuinely unexpected error.
+How the turn loop ends a turn whose model call timed out or failed is pinned in
+tests/test_turn_engine.py and tests/test_turn_engine_safety.py, the paid-model
+command's in tests/test_surface.py.
 """
 
-import httpx
-import pytest
-
-from assistant import agent
-from assistant.agent import loop as agent_loop
-from assistant.events import MODEL_BUSY_MESSAGE, Event
+from assistant.events import Event
 
 
-def _schemas(*names):
-    return [{"type": "function", "function": {"name": n}} for n in names]
-
-
-# ---- the agent loop (the site that crashed live) ----
-def test_agent_loop_model_timeout_ends_gracefully(monkeypatch):
-    def timeout_chat(messages, schemas, think=False, **_):
-        yield from ()  # the common case: no token arrives before the read times out
-        raise httpx.ReadTimeout("timed out")
-
-    monkeypatch.setattr(agent_loop, "_chat", timeout_chat)
-
-    events = list(agent.run_agent("what's the weather?", [], _schemas("web_search")))
-
-    done = next(e for e in events if e.kind == "done")
-    assert done.data.get("stopped") == "model_error"
-    assert done.data.get("error") == "ReadTimeout"
-    assert done.text == MODEL_BUSY_MESSAGE
-    # the timing shape is still reported (the turn ends cleanly, not mid-exception)
-    assert "model_ms" in done.data and "steps" in done.data
-    # the apology also rides out as a delta so every surface shows it live
-    assert any(e.kind == "delta" and MODEL_BUSY_MESSAGE in e.text for e in events)
-
-
-def test_agent_loop_marks_a_partial_answer_cut_off(monkeypatch):
-    # The model streamed some tokens, then stalled until the read timed out. The partial
-    # text stays, and the apology is appended as a delta so it's visibly cut off — not
-    # silently truncated.
-    def partial_then_timeout(messages, schemas, think=False, **_):
-        yield Event("delta", text="The answer is ")
-        raise httpx.ReadTimeout("stalled mid-stream")
-
-    monkeypatch.setattr(agent_loop, "_chat", partial_then_timeout)
-
-    events = list(agent.run_agent("q", [], _schemas("web_search")))
-    deltas = [e.text for e in events if e.kind == "delta"]
-
-    assert "The answer is " in deltas  # the partial survives
-    assert any(MODEL_BUSY_MESSAGE in d for d in deltas)  # and is marked cut off
-    done = next(e for e in events if e.kind == "done")
-    assert done.data.get("stopped") == "model_error"
-
-
-def test_agent_loop_does_not_swallow_a_logic_bug(monkeypatch):
-    # Only network/timeout errors become a graceful turn; a real bug must still surface
-    # loudly rather than hide behind a soothing "try again".
-    def buggy_chat(messages, schemas, think=False, **_):
-        yield from ()
-        raise KeyError("a bug, not a timeout")
-
-    monkeypatch.setattr(agent_loop, "_chat", buggy_chat)
-    with pytest.raises(KeyError):
-        list(agent.run_agent("q", [], _schemas("web_search")))
-
-
-# ---- the window's backstop (defense in depth for the truly unexpected) ----
 def test_gui_backstop_turns_an_unexpected_error_into_a_clean_frame(caplog):
     from assistant.gui import chat
 

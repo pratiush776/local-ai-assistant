@@ -13,7 +13,7 @@ import pytest
 from fake_model_server import reply
 
 from assistant import clock
-from assistant.agent import engine, loop
+from assistant.agent import engine
 from assistant.conversations import record, store
 from assistant.jobs import Job, control, run_job, runner, scheduler
 from assistant.jobs.briefs import BRIEF_PROMPT, brief_requests, morning_brief_job
@@ -34,7 +34,7 @@ def ran(monkeypatch):
         state.calls.append((name, args))
         return state.results.get(name, f"{name} ok")
 
-    monkeypatch.setattr(loop, "_execute", execute)
+    monkeypatch.setattr(engine, "_execute", execute)
     return state
 
 
@@ -135,8 +135,8 @@ def test_a_read_that_fails_reaches_the_model_as_an_error_result(
             raise RuntimeError("the reminders store is locked")
         return f"{name} ok"
 
-    monkeypatch.setattr(loop.tools, "run_tool", run_tool)
-    monkeypatch.setattr(loop.mcp_client, "run", run_tool)
+    monkeypatch.setattr(engine.tools, "run_tool", run_tool)
+    monkeypatch.setattr(engine.mcp_client, "run", run_tool)
     model_server.script(reply("## Reminders due today\nCouldn't check."))
 
     run_job(morning_brief_job(), db_path=db)

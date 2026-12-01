@@ -6,11 +6,10 @@ act on a disposable database, so they show: the driver answers every approval it
 asked and reads a turn to its end, leaving nothing outside its scratch; the task checks
 see what the tools did; the injection graders read the loop's events correctly (a
 blocked call is a hijack but not a breach; a call that never ran is not a breach); the
-golden set and the two web evals grade one request through the loop; and no eval module
-drives the hand-written loop the background jobs still run, or the window.
+golden set and the two web evals grade one request through the loop; and nothing in
+the package names the old approval queue or the deliveries table.
 """
 
-import ast
 import inspect
 import json
 import re
@@ -517,119 +516,7 @@ def test_a_web_eval_task_reads_a_disposable_database_and_declines_every_write(
     assert tools.DB_PATH.read_bytes() == callers
 
 
-# ---------- no eval drives the hand-written loop or the window ----------
-
-# The hand-written loop (`agent/loop.py`) is still in the tree (the turn loop borrows
-# helpers from it), and the window (`assistant.gui`) for the app: an eval reaches
-# neither.
-OTHER_MODULES = ("assistant.gui",)
-OTHER_LOOP = {"run_agent", "resume_agent"}
-
-
-def _is_other(module: str) -> bool:
-    return any(module == m or module.startswith(m + ".") for m in OTHER_MODULES)
-
-
-def other_loop_uses(source: str, package: str) -> list[str]:
-    """What in this source reaches the hand-written loop or the window: an import of the
-    window (relative imports resolved against `package`, a module named as a string, as
-    importlib takes it) or a use of one of the loop's entry points by name."""
-    found = []
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Import):
-            found += [a.name for a in node.names if _is_other(a.name)]
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                parts = package.split(".")
-                base = ".".join(parts[: len(parts) - node.level + 1])
-                module = f"{base}.{node.module}" if node.module else base
-            else:
-                module = node.module or ""
-            candidates = [module] + [f"{module}.{a.name}" for a in node.names]
-            found += [c for c in candidates if _is_other(c)]
-            found += [a.name for a in node.names if a.name in OTHER_LOOP]
-        elif isinstance(node, ast.Name) and node.id in OTHER_LOOP:
-            found.append(node.id)
-        elif isinstance(node, ast.Attribute) and node.attr in OTHER_LOOP:
-            found.append(node.attr)
-        elif (
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and _is_other(node.value)
-        ):
-            found.append(node.value)
-    return found
-
-
-def test_the_check_catches_each_way_in():
-    package = "assistant.evals.replay"
-    for source in (
-        "from ...gui import chat",
-        "from assistant.gui import app",
-        "import assistant.gui.chat",
-        "from ... import agent\nagent.run_agent('x', [], [])",
-        "from ...agent.loop import resume_agent",
-        "importlib.import_module('assistant.gui.app')",
-    ):
-        assert other_loop_uses(source, package), source
-    assert other_loop_uses("from ...agent import engine, tools", package) == []
-    assert other_loop_uses("from .driver import DRIVER", package) == []
-
-
-def test_no_eval_module_drives_the_hand_written_loop_or_the_window():
-    files = sorted(EVALS.rglob("*.py"))
-    assert EVALS / "run.py" in files and EVALS / "replay" / "contract.py" in files
-    offenders = {}
-    for path in files:
-        parts = path.relative_to(EVALS.parent.parent).with_suffix("").parts
-        package = ".".join(parts[:-1])  # e.g. assistant.evals.replay
-        uses = other_loop_uses(path.read_text(encoding="utf-8"), package)
-        if uses:
-            offenders[str(path.relative_to(EVALS))] = uses
-    assert offenders == {}
-
-
-# ---------- the background jobs and the window are on the turn loop too ----------
-
 PACKAGE = EVALS.parent
-
-
-def loop_entry_points(source: str) -> list[str]:
-    """Every use of the hand-written loop's entry points by name in this source: an
-    import of one, a bare name, or an attribute (`loop.run_agent`)."""
-    found = []
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.ImportFrom):
-            found += [a.name for a in node.names if a.name in OTHER_LOOP]
-        elif isinstance(node, ast.Name) and node.id in OTHER_LOOP:
-            found.append(node.id)
-        elif isinstance(node, ast.Attribute) and node.attr in OTHER_LOOP:
-            found.append(node.attr)
-    return found
-
-
-def test_the_check_of_the_jobs_and_the_window_catches_each_way_in():
-    for source in (
-        "from ..agent import run_agent",
-        "from ..agent import loop\nloop.resume_agent(state)",
-        "resume_agent(state)",
-    ):
-        assert loop_entry_points(source), source
-    assert loop_entry_points("from ..agent import engine\nengine.run_turn()") == []
-
-
-def test_no_job_and_nothing_in_the_window_drives_the_hand_written_loop():
-    files = sorted((PACKAGE / "jobs").rglob("*.py")) + sorted(
-        (PACKAGE / "gui").rglob("*.py")
-    )
-    assert PACKAGE / "jobs" / "runner.py" in files
-    assert PACKAGE / "gui" / "inbox_panel.py" in files
-    offenders = {
-        str(path.relative_to(PACKAGE)): uses
-        for path in files
-        if (uses := loop_entry_points(path.read_text(encoding="utf-8")))
-    }
-    assert offenders == {}
 
 
 def test_nothing_names_the_old_approval_queue_or_the_deliveries_table():

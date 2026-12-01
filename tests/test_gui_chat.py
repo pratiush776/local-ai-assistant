@@ -22,7 +22,7 @@ from fake_claude import Answer, FakeClaude
 from fake_model_server import Stalled, final, piece, reply, tool_call
 
 from assistant import clock, surface
-from assistant.agent import engine, loop
+from assistant.agent import engine
 from assistant.context import builder
 from assistant.conversations import record
 from assistant.conversations import store as conversations
@@ -56,7 +56,7 @@ def window(db, monkeypatch):
         state.calls.append((name, args))
         return state.results.get(name, f"{name} ok")
 
-    monkeypatch.setattr(loop, "_execute", execute)
+    monkeypatch.setattr(engine, "_execute", execute)
     monkeypatch.setattr(
         chat,
         "capture",

@@ -40,7 +40,8 @@ class Item:
 
 def _ok(result: dict) -> bool:
     """False for an error result: one the loop recorded as an error, or a tool's own
-    failure, which the runner returns as text starting "Error:" (`loop._execute`)."""
+    failure, which the loop's tool runner returns as text starting "Error:"
+    (`engine._execute`)."""
     return not (result["is_error"] or result["result"].startswith("Error:"))
 
 

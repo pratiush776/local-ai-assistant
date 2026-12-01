@@ -24,7 +24,7 @@ from fake_model_server import final, piece, reply, tool_call
 from replay_fakes import FakeModelServer, ScriptedModel
 
 from assistant import clock
-from assistant.agent import engine, loop, security, websearch
+from assistant.agent import engine, security, websearch
 from assistant.context import builder
 from assistant.conversations import record
 from assistant.evals.replay import (
@@ -67,7 +67,7 @@ def ran(monkeypatch):
             raise result
         return result
 
-    monkeypatch.setattr(loop, "_execute", execute)
+    monkeypatch.setattr(engine, "_execute", execute)
     return state
 
 

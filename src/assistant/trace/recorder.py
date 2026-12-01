@@ -12,8 +12,8 @@ from ..events import Event
 TRACE_DIR = Path("data/traces")
 
 # The turn's totals, carried by its `done` event: the turn loop's (`agent/engine.py`)
-# and the hand-written loop's (`agent/loop.py`) cost and how the last call stopped, and
-# the paid-model command's token counts and wall-clock time. Names ending in `_ms` go
+# cost and how the last call stopped, and the paid-model command's token counts and
+# wall-clock time. Names ending in `_ms` go
 # under `timings_ms`, the rest under `tokens`.
 TOTALS = (
     "steps",

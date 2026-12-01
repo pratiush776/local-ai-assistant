@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from fake_model_server import final, overflow, tool_call
 
-from assistant.agent import engine, loop
+from assistant.agent import engine
 from assistant.conversations import record, store
 from assistant.jobs import suggest
 
@@ -117,7 +117,7 @@ def ran(monkeypatch):
             return suggest.tools._fmt_email(email)
         return f"{name} ok"
 
-    monkeypatch.setattr(loop, "_execute", execute)
+    monkeypatch.setattr(engine, "_execute", execute)
     return state
 
 

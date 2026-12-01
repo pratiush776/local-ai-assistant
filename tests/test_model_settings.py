@@ -8,7 +8,7 @@ model" selector did not change the model that answers.
 import pytest
 
 import assistant
-from assistant import agent, surface
+from assistant import surface
 from assistant.agent import engine
 from assistant.gui import app as gui
 from assistant.knowledge import rag
@@ -41,12 +41,14 @@ def _apply(**changed) -> str:
 
 
 def test_the_settings_selector_changes_the_model_that_answers(
-    model_server, no_read_ahead
+    model_server, no_read_ahead, tmp_path
 ):
-    list(agent.run_agent("hi", [], []))
+    def ask(text):
+        list(engine.run_turn("t", text, surface="gui", db_path=tmp_path / "app.db"))
 
+    ask("hi")
     status = _apply(primary="  qwen3.5:9b-q4_K_M ")
-    list(agent.run_agent("hi again", [], []))
+    ask("hi again")
 
     asked = [seen.json["model"] for seen in model_server.chats]
     assert asked == [SPARK, "qwen3.5:9b-q4_K_M"]  # the very next request, no restart

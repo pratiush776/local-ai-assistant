@@ -8,11 +8,11 @@ from pathlib import Path
 
 import gradio as gr
 
-from ..agent import format_approval
 from ..ingest import documents as ingest_docs
 from ..ingest import ingest as enqueue_ingest
 from ..knowledge import rag
 from ..mcp import client as mcp_client
+from ..surface import format_approval
 
 
 @dataclass(frozen=True)

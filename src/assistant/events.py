@@ -1,10 +1,10 @@
 """What every turn loop hands its surfaces: the events, and the sentences a turn ends
 with when the model could not answer.
 
-Shared by the turn loop (`agent/engine.py`), the hand-written loop the background jobs
-still run (`agent/loop.py`), the paid-model command (`surface.ask_paid_model`), the
-surfaces that render the events, and the trace that folds them (`trace/recorder.py`),
-so none of them has to import another. Imports nothing from the package.
+Shared by the turn loop (`agent/engine.py`), the paid-model command
+(`surface.ask_paid_model`), the surfaces that render the events, and the trace that
+folds them (`trace/recorder.py`), so none of them has to import another. Imports nothing
+from the package.
 """
 
 from dataclasses import dataclass, field

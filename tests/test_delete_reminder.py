@@ -6,9 +6,10 @@ resolves the id to its 'date: text' so the person sees what they are removing.
 """
 
 import pytest
+from fake_model_server import final, tool_call
 
-from assistant import agent
-from assistant.agent import tools
+from assistant import surface
+from assistant.agent import engine, tools
 from assistant.mcp import client as mcp_client
 
 
@@ -69,35 +70,37 @@ def test_approval_preview_resolves_only_for_delete(isolated_db):
 
 
 def test_format_approval_shows_target_without_dropping_args():
-    out = agent.format_approval(
+    out = surface.format_approval(
         "delete_reminder", {"reminder_id": 1}, preview="2024-05-20: Pay rent"
     )
     assert "reminder_id: 1" in out  # the real authorized arg, shown verbatim
     assert "target: 2024-05-20: Pay rent" in out  # the legible resolve, alongside
 
 
-def test_agent_pauses_for_delete_with_a_resolved_preview(isolated_db, monkeypatch):
+def test_the_turn_waits_on_a_delete_with_the_reminder_it_names(
+    isolated_db, model_server, tmp_path
+):
     tools.run_tool("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
+    model_server.script(
+        final(tool_calls=[tool_call("delete_reminder", {"reminder_id": 1})])
+    )
 
-    def scripted_chat(messages, _schemas, think=False, **_):
-        yield from ()  # scripted reply streams no deltas
-        return {
-            "role": "assistant",
-            "tool_calls": [
-                {
-                    "function": {
-                        "name": "delete_reminder",
-                        "arguments": {"reminder_id": 1},
-                    }
-                }
-            ],
-        }
+    events = list(
+        engine.run_turn(
+            "t-delete",
+            "delete my rent reminder",
+            surface="gui",
+            db_path=tmp_path / "app.db",
+        )
+    )
 
-    monkeypatch.setattr(agent.loop, "_chat", scripted_chat)
-    events = list(agent.run_agent("delete my rent reminder", [], mcp_client.SCHEMAS))
-
-    pause = next(e for e in events if e.kind == "approval_request")
-    assert pause.text == "delete_reminder"
+    pause = events[-1]
+    assert (pause.kind, pause.text) == ("approval_request", "delete_reminder")
     assert pause.data["preview"] == "2024-05-20: Pay rent"
-    # approval pauses BEFORE execution, so the row is still there until approved
+    # the card names the reminder and keeps the real argument beside it
+    card = surface.format_approval(
+        pause.text, pause.data["args"], preview=pause.data["preview"]
+    )
+    assert "reminder_id: 1" in card and "target: 2024-05-20: Pay rent" in card
+    # the turn waits BEFORE the delete runs, so the row is still there until approved
     assert "Pay rent" in tools.run_tool("list_reminders", {})
