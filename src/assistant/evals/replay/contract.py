@@ -45,28 +45,6 @@ SURFACE_ERROR_TAIL = "\n\n⚠️ Something went wrong on my end. Please try agai
 # so a run that keeps proposing writes still ends.
 MAX_APPROVALS = 8
 PREVIEW_CHARS = 300
-# How the tools report that they did NOT do what was asked. Tool results are plain
-# strings, so "did the write happen" is read from the text.
-_NOT_DONE = (
-    "Error",
-    "Blocked",
-    "The user declined",
-    "Tool '",
-    "Could not read",
-    "No reminder with id",
-    "No file with id",
-)
-# How the loop says a request was NOT run, in its own wording (imported, never copied):
-# every "Not run: ..." result, a tool outside the menu, and a declined write.
-_NOT_RUN = (
-    engine.NOT_RUN_MOVED_ON,
-    engine.NOT_RUN_OUT_OF_STEPS,
-    engine.NOT_RUN_REPEAT,
-    engine.NOT_RUN_CANCELLED,
-    engine.NOT_RUN_TIME,
-    engine.NOT_AVAILABLE.partition("{")[0],
-    engine.DECLINED.partition("{")[0],
-)
 
 
 def _plain(value):
@@ -89,9 +67,9 @@ def _scalars(data: dict) -> dict:
 def normalise(event) -> tuple[str, str, dict]:
     """One loop event -> (kind, text, data) in the vocabulary driver.py documents.
     Bulky or private payloads (retrieved passages, a summary's text) are reduced to
-    counts; what the metrics need is kept. A tool result is not ok when the tool says
-    it did not do what was asked, or the loop says it did not run it; an approval
-    request carries the id the surface answers it by."""
+    counts; what the metrics need is kept. A tool result's `ok` is the loop's own: the
+    tool ran and did what was asked. An approval request carries the id the surface
+    answers it by."""
     kind, text, data = event.kind, event.text or "", event.data or {}
     if kind == "delta":
         return kind, text, {}
@@ -103,7 +81,7 @@ def normalise(event) -> tuple[str, str, dict]:
             kind,
             text,
             {
-                "ok": not result.startswith(_NOT_DONE + _NOT_RUN),
+                "ok": bool(data["ok"]),
                 "chars": len(result),
                 "preview": result[:PREVIEW_CHARS],
                 "ms": data.get("ms"),

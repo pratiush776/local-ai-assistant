@@ -75,12 +75,11 @@ def check_labels_with_tools(threads: list, matches) -> list[dict]:
                     "detail": "",
                 }
                 rows.append(row)
-                try:
-                    output = registry.run(tool, arguments)
-                except Exception as exc:  # noqa: BLE001 — a failed look-up is a row
-                    row["detail"] = f"{type(exc).__name__}: {exc}"[:200]
-                    continue
+                output = registry.run(tool, arguments)
                 text = str(output)
+                if output.failed:  # a failed look-up is a row
+                    row["detail"] = text[:200]
+                    continue
                 if item["type"] in ("file", "document"):
                     found = getattr(output, "data", None) or {}
                     ids = [e.id for e in found.get("evidence", [])]
@@ -105,7 +104,7 @@ def check_labels_with_tools(threads: list, matches) -> list[dict]:
                             page = registry.run("web_fetch", {"url": line})
                             text += "\n" + str(page)
                 missing = [a for a in item.get("answer", []) if not matches(a, text)]
-                row["ok"] = not missing and not text.startswith("Error")
+                row["ok"] = not missing
                 row["detail"] = (
                     f"missing {missing}" if missing else f"{len(text)} characters"
                 )

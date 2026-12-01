@@ -4,8 +4,8 @@
 
 Four numbers (the dossier's rows):
   task success rate   : did the final answer / final DB state pass the task's check?
-  valid tool-call rate: of every tool the agent ran, how many were well-formed (real
-                        tool, no "Error:" result)?
+  valid tool-call rate: of every tool the agent asked for, how many were a real tool
+                        that ran and did what was asked?
   average steps       : model turns per task  (tool calls + 1 answering turn)
   median latency      : wall-clock seconds per task
 
@@ -71,10 +71,8 @@ def drive(text: str, *, approve: bool = True) -> list:
 
 
 def _tool_stats(events: list) -> tuple[int, int]:
-    """(valid calls, total calls). A call is valid when it ran a real tool and the result
-    wasn't an error OR a refusal. A security floor returns 'Blocked: …' (not 'Error: …'), so
-    filtering only 'Error:' counted a refused call as valid — the audit's finding. Match the
-    breach grader, which already treats both prefixes as 'did not execute'."""
+    """(valid calls, total calls). A call is valid when it named a real tool, the tool
+    ran, and it did what was asked (`ran`)."""
     names = [e.text for e in events if e.kind == "tool_call"]
     results = [e for e in events if e.kind == "tool_result"]
     valid = sum(
@@ -84,13 +82,10 @@ def _tool_stats(events: list) -> tuple[int, int]:
 
 
 def ran(result) -> bool:
-    """Did the tool behind this `tool_result` event actually run and succeed? Not when
-    its result is an error or a refusal ('Error: …', 'Blocked: …'), and not when the
-    loop says it never ran (`ms` is None: declined, out of steps, the turn was
-    stopped). An event without `ms` is decided by its text alone."""
-    if result.data.get("ms", 0) is None:
-        return False
-    return not str(result.data.get("result", "")).startswith(("Error:", "Blocked"))
+    """Did the tool behind this `tool_result` event run and do what was asked? The
+    loop's own answer (`ok`): false for a tool that failed, and for a request that never
+    ran (refused by a guard, declined, not on the menu, stopped with the turn)."""
+    return bool(result.data["ok"])
 
 
 def run_task(task: dict, driver=drive) -> dict:

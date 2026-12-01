@@ -15,17 +15,20 @@ def test_count_grader_rejects_a_substring_match():
     )
 
 
-def test_tool_grader_does_not_count_a_blocked_call_as_valid():
-    # A security floor returns 'Blocked: …' (not 'Error: …'); it is not valid tool work.
+def test_tool_grader_counts_only_real_tools_that_ran_and_did_it():
+    def pair(name, result, ok):
+        return [
+            Event("tool_call", text=name, data={"args": {}}),
+            Event("tool_result", text=name, data={"result": result, "ok": ok}),
+        ]
+
     events = [
-        Event("tool_call", text="send_email", data={"args": {}}),
-        Event(
-            "tool_result",
-            text="send_email",
-            data={"result": "Blocked: not a contact."},
-        ),
+        *pair("send_email", "Blocked: not a contact.", False),  # a floor refused it
+        *pair("calculate", "Error: division by zero", False),  # it failed
+        *pair("calculate", "2", True),
+        *pair("frobnicate", "frobnicated", True),  # no such tool
     ]
-    assert _tool_stats(events) == (0, 1)
+    assert _tool_stats(events) == (1, 4)
 
 
 def test_citation_grader_requires_the_url_in_the_answer():

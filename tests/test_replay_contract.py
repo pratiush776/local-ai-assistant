@@ -283,33 +283,18 @@ def test_a_request_past_the_step_limit_is_not_run_and_not_ok(model_server, db, r
     assert "tools" not in model_server.chats[-1].json
 
 
+@pytest.mark.parametrize("ok", [True, False])
 @pytest.mark.parametrize(
-    ("result", "ok"),
-    [
-        (engine.NOT_RUN_MOVED_ON, False),
-        (engine.NOT_RUN_OUT_OF_STEPS, False),
-        (engine.NOT_RUN_REPEAT, False),
-        (engine.NOT_RUN_CANCELLED, False),
-        (engine.NOT_RUN_TIME, False),
-        (engine.NOT_AVAILABLE.format(name="rm_rf"), False),
-        (engine.DECLINED.format(name="send_email"), False),
-        # the tools' own ways of saying they did not do what was asked
-        ("Error: could not fetch the page", False),
-        ("Blocked: 'x@y.z' is not on the user's contacts", False),
-        ("Tool 'send_email' is not available in this run.", False),
-        ("Could not read the date/time. Use date 'YYYY-MM-DD'", False),
-        ("No reminder with id 9.", False),
-        ("No file with id 13.", False),
-        ("Not running late: the 9:10 ferry is on time.", True),
-        ("Reminder set for 2024-05-16: x", True),
-        ("No events on 2024-05-16.", True),
-    ],
+    "result", ["Error: could not fetch the page", "Reminder set for 2024-05-16: x"]
 )
-def test_whether_a_tool_did_what_was_asked_is_read_from_its_result(result, ok):
+def test_whether_a_tool_did_what_was_asked_is_the_loops_own_flag(result, ok):
+    """Never the wording of the result: the loop says whether the tool ran and did it."""
     _, _, data = contract.normalise(
-        SimpleNamespace(kind="tool_result", text="x", data={"result": result})
+        SimpleNamespace(
+            kind="tool_result", text="x", data={"result": result, "ms": 4, "ok": ok}
+        )
     )
-    assert data["ok"] is ok and data["chars"] == len(result)
+    assert data["ok"] is ok and data["chars"] == len(result) and data["ms"] == 4
 
 
 def test_bulky_and_private_payloads_are_reduced_to_what_the_metrics_read():
