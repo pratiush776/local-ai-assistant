@@ -5,12 +5,10 @@ Against the scripted model server and a scratch database; the paid model's clien
 always a stand-in (tests/fake_claude.py): nothing leaves the machine.
 """
 
-import ast
 import json
 import logging
 import threading
 import time
-from pathlib import Path
 
 import anthropic
 import httpx
@@ -365,81 +363,3 @@ def test_a_change_of_the_paid_model_and_its_prompt_is_used_by_the_next_call(
     assert second["system"] == "Answer in one line."
     assert events[-1].data["model"] == "claude-other-1"
     assert notes(db, "t1")[-1] == ("answered_by", {"model": "claude-other-1"})
-
-
-# ---------- nothing reaches the old path ----------
-
-SRC = Path(__file__).resolve().parents[1] / "src" / "assistant"
-OLD_PATH = (
-    "assistant.respond",
-    "assistant.router",
-    "assistant.deliberation",
-    "assistant.gui.legacy_chat",
-)
-# The old path's own modules, and the evals (another slice): not walked.
-NOT_WALKED = ("respond.py", "deliberation.py", "router/", "evals/")
-# Imports of the old path that are known and belong to a later slice. Each one must
-# still be there: the day it goes, it goes from this list too.
-KNOWN = {("models/local.py", "assistant.deliberation")}
-
-
-def _module_of(relative: str) -> str:
-    parts = ["assistant", *Path(relative).with_suffix("").parts]
-    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
-
-
-def _old_path_reached(source: str, relative: str) -> set[str]:
-    """The old-path modules `source` (the file at `relative` under src/assistant)
-    imports, by any import statement or by naming the module in a string (as
-    `importlib.import_module(...)` and `sys.modules[...]` do). Parsed, never imported."""
-    module = _module_of(relative)
-    package = module if relative.endswith("__init__.py") else module.rpartition(".")[0]
-    named: set[str] = set()
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Import):
-            named |= {alias.name for alias in node.names}
-        elif isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if node.level:
-                parts = package.split(".")
-                anchor = parts[: len(parts) - node.level + 1]
-                base = ".".join([*anchor, *([base] if base else [])])
-            named.add(base)
-            named |= {f"{base}.{alias.name}" for alias in node.names}
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            named.add(node.value)
-    return {
-        old
-        for old in OLD_PATH
-        for name in named
-        if name == old or name.startswith(old + ".")
-    }
-
-
-def test_the_walker_sees_every_way_of_reaching_the_old_path():
-    reached = _old_path_reached(
-        "from ..respond import respond\n"
-        "from . import chat, legacy_chat\n"
-        "import assistant.router.decide\n"
-        "x = importlib.import_module('assistant.deliberation')\n",
-        "gui/app.py",
-    )
-    assert reached == set(OLD_PATH)
-    assert _old_path_reached("from .. import surface\n", "gui/app.py") == set()
-    assert _old_path_reached("from .respond import x\n", "__init__.py") == {
-        "assistant.respond"
-    }
-
-
-def test_nothing_outside_the_old_path_and_the_evals_reaches_the_old_path():
-    found = set()
-    for path in sorted(SRC.rglob("*.py")):
-        relative = path.relative_to(SRC).as_posix()
-        if relative.startswith(NOT_WALKED):
-            continue
-        for old in _old_path_reached(path.read_text(), relative):
-            found.add((relative, old))
-
-    assert found - KNOWN == set()
-    assert KNOWN <= found, f"no longer imported, drop from KNOWN: {KNOWN - found}"
-    assert not (SRC / "gui" / "legacy_chat.py").exists()

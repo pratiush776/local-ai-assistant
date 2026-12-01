@@ -1,4 +1,5 @@
-"""Local model adapter for the compaction kernel."""
+"""The retirement sweep's summariser: one short recap of a transcript, written by the
+local model (`conversations/retirement.py`)."""
 
 from ..models import gateway
 from .budget import PACKING_WINDOW, SUMMARY_TOKEN_RESERVE, estimate_tokens
@@ -18,9 +19,8 @@ def summarize_history(
     lane: gateway.Lane = "foreground",
     turn_id: str | None = None,
 ) -> str:
-    """A short recap of `transcript`. `lane` and `turn_id` label the model call: a
-    compaction in the middle of a turn is foreground (someone is waiting on that turn);
-    the retirement sweep passes "background"."""
+    """A short recap of `transcript`. `lane` and `turn_id` label the model call; the
+    retirement sweep, its one caller, passes "background" (nobody is waiting on it)."""
     prompt = f"Earlier conversation:\n{transcript}"
     if (
         estimate_tokens(SUMMARY_SYSTEM + prompt) + SUMMARY_TOKEN_RESERVE + 256

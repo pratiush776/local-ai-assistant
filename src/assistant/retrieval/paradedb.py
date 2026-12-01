@@ -201,12 +201,3 @@ ORDER BY rrf DESC LIMIT %(k)s;
                 "SELECT chunk_id, source FROM chunks WHERE chunk_id = ANY(%s)", (cids,)
             ).fetchall()
         return {cid: src for cid, src in rows}
-
-    def texts_for_chunks(self, cids: list[str]) -> dict[str, str]:
-        if not cids:
-            return {}
-        with psycopg.connect(DSN) as conn:
-            rows = conn.execute(
-                "SELECT chunk_id, text FROM chunks WHERE chunk_id = ANY(%s)", (cids,)
-            ).fetchall()
-        return {cid: text for cid, text in rows}

@@ -29,7 +29,6 @@ def test_the_default_database_is_a_scratch_file_for_the_whole_session():
 def test_the_knowledge_index_and_the_traces_are_scratch_too():
     assert LIVE not in retrieval_sqlite.DB_PATH.resolve().parents
     assert LIVE not in recorder.TRACE_DIR.resolve().parents
-    assert LIVE not in recorder.CHUNKS_FILE.resolve().parents
 
 
 @pytest.mark.parametrize("name", ["assistant.db", "rag.db"])

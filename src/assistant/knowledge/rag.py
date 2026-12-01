@@ -4,8 +4,9 @@ This module owns everything that is the same no matter where chunks live:
 embedding, the cross-encoder reranker, the kept-set thresholds, RRF_K, and the
 grounding prompt. The actual storage + hybrid query live behind a
 `RetrievalBackend` (see `retrieval/`), chosen by the RETRIEVAL_BACKEND env var.
-The six functions at the bottom just delegate to the active backend, so swapping
-ParadeDB <-> SQLite never touches the callers (respond, tools, gui, trace, evals).
+The functions at the bottom just delegate to the active backend, so swapping
+ParadeDB <-> SQLite never touches the callers (the look-up tools, ingestion, the
+window's Memory rail, the evals).
 """
 
 import re
@@ -233,7 +234,3 @@ def chunks_for_source(source: str) -> list[tuple[str, str]]:
 
 def sources_for_chunks(cids: list[str]) -> dict[str, str]:
     return get_backend().sources_for_chunks(cids)
-
-
-def texts_for_chunks(cids: list[str]) -> dict[str, str]:
-    return get_backend().texts_for_chunks(cids)

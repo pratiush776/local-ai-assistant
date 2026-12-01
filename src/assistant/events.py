@@ -1,22 +1,23 @@
 """What every turn loop hands its surfaces: the events, and the sentences a turn ends
 with when the model could not answer.
 
-Shared by the old path (`respond.py`, `agent/loop.py`) and the turn engine
-(`agent/engine.py`), so neither has to import the other. Imports nothing from the
-package.
+Shared by the turn loop (`agent/engine.py`), the hand-written loop the background jobs
+still run (`agent/loop.py`), the paid-model command (`surface.ask_paid_model`), the
+surfaces that render the events, and the trace that folds them (`trace/recorder.py`),
+so none of them has to import another. Imports nothing from the package.
 """
 
 from dataclasses import dataclass, field
 from typing import Literal
 
-# Shown when a model call — routing, the agent loop, or escalation — times out or the
-# network drops instead of answering. The agent loop already turns every OTHER failure
+# Shown when a model call — a loop's answering call or the paid model's — times out or
+# the network drops instead of answering. The loops already turn every OTHER failure
 # (a bad tool, running too long, getting stuck) into a graceful ending; a model-call
 # timeout is the one that used to propagate uncaught and crash the turn. These give it the
 # same clean ending. MODEL_BUSY_TAIL is the message as a trailing note, emitted as a `delta`
 # so it renders on every surface (CLI prints, GUI appends) and marks a partial answer as cut
-# off; the agent loop imports both. We report rather than auto-retry: the trigger is the one
-# local model being busy, and an immediate retry just re-queues behind the same backlog.
+# off. We report rather than auto-retry: the trigger is the one local model being busy, and
+# an immediate retry just re-queues behind the same backlog.
 MODEL_BUSY_MESSAGE = (
     "The model didn't respond — the machine may be busy. Please try again in a moment."
 )
@@ -36,17 +37,13 @@ CONTEXT_OVERFLOW_TAIL = f"\n\n⚠️ {CONTEXT_OVERFLOW_MESSAGE}"
 EventKind = Literal[
     "status",
     "compaction",
-    "route",
     "delta",
     "citations",
-    "timing",
     "done",
-    "retrieval",
-    "memory_recall",
     "tool_call",
     "tool_result",
     "approval_request",
-    # One per model call the agent loop makes: the gateway's record of that call (timings,
+    # One per model call a loop makes: the gateway's record of that call (timings,
     # tokens, stop reason — never text). For the trace; surfaces ignore it.
     "model_call",
 ]

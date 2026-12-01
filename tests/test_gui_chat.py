@@ -26,7 +26,6 @@ from assistant.agent import engine, loop
 from assistant.context import builder
 from assistant.conversations import record
 from assistant.conversations import store as conversations
-from assistant.events import Event
 from assistant.gui import app, chat, turn_view
 from assistant.mcp import client as mcp_client
 from assistant.models import claude, gateway
@@ -246,18 +245,6 @@ def test_a_file_dropped_with_a_message_is_noted_before_the_turn(
         {"role": "user", "content": "when does the lease end?"},
         {"role": "assistant", "content": "It runs to June."},
     ]
-
-
-def test_the_old_paths_trace_is_recorded_as_before():
-    events = [
-        Event("route", data={"route": "local", "label": "chat", "confidence": 1.0}),
-        Event("timing", data={"route_ms": 3, "total_ms": 9, "steps": 1}),
-        Event("done", text="a", data={"label": "chat", "model": "m"}),
-    ]
-    rec = recorder.record_turn("q", events)
-    assert rec["timings_ms"] == {"route_ms": 3, "total_ms": 9}
-    assert rec["tokens"] == {"steps": 1}
-    assert rec["model"] == "m"
 
 
 # ---------- 2. a write that needs approval ----------

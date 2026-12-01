@@ -1,8 +1,13 @@
-"""Walk real traces one at a time: question, chunk TEXT + scores, answer, my note.
+"""Walk stored traces one at a time: when, which model, the question, the turn's steps
+(each tool with its arguments and the start of its result), the answer, and my note.
 
 Run:  uv run assistant-review              # review traces that have no note yet
       uv run assistant-review --all        # re-walk every trace
       uv run assistant-review --notes       # dump all notes (for grouping)
+
+Reads the daily trace files the recorder writes (`trace/recorder.py`). A trace written
+before the record took the turn loop's shape may carry fields it no longer has; they
+are ignored.
 """
 
 import json
@@ -10,29 +15,19 @@ import sys
 import time
 from pathlib import Path
 
-TRACE_DIR = Path("data/traces")
-CHUNKS_FILE = TRACE_DIR / "chunks.jsonl"
+from ..trace import recorder
+
 NOTES_FILE = Path("data/evals/notes.jsonl")
 
-PREVIEW = 300  # chars of chunk text to show
+PREVIEW = 300  # chars of each tool result to show
 
 
 # ---------- load ----------
-def load_chunks() -> dict[str, str]:
-    """cid -> full frozen text, from the trace sidecar."""
-    if not CHUNKS_FILE.exists():
-        return {}
-    with CHUNKS_FILE.open() as f:
-        return {r["cid"]: r["text"] for r in map(json.loads, filter(str.strip, f))}
-
-
 def load_traces() -> list[dict]:
-    """Every trace record across all date files, oldest first."""
+    """Every trace record across all daily files, oldest first."""
     recs = []
-    for path in sorted(TRACE_DIR.glob("*.jsonl")):
-        if path.name == CHUNKS_FILE.name:
-            continue
-        with path.open() as f:
+    for path in sorted(recorder.TRACE_DIR.glob("????-??-??.jsonl")):
+        with path.open(encoding="utf-8") as f:
             recs += [json.loads(line) for line in f if line.strip()]
     return recs
 
@@ -57,20 +52,22 @@ def save_note(rec: dict, note: str) -> None:
 
 
 # ---------- render ----------
-def show(rec: dict, chunks: dict[str, str], n: int, total: int) -> None:
+def _step(step: dict) -> str:
+    if step.get("type") == "call":
+        args = json.dumps(step.get("args", {}), ensure_ascii=False)
+        return f"  → {step.get('tool')}({args})"
+    text = str(step.get("result", "")).replace("\n", " ")
+    return f"      ↳ {text[:PREVIEW]}"
+
+
+def show(rec: dict, n: int, total: int) -> None:
     print("\n" + "=" * 72)
-    print(
-        f"[{n}/{total}]  {rec.get('ts')}   route={rec.get('route')} "
-        f"label={rec.get('label')} model={rec.get('model')} "
-        f"not_found={rec.get('not_found')}"
-    )
+    print(f"[{n}/{total}]  {rec.get('ts')}   model={rec.get('model')}")
     print(f"\nQ: {rec['query']}\n")
-    for i, c in enumerate(rec["retrieved"], 1):
-        tag = "KEPT" if c["kept"] else "drop"
-        text = chunks.get(c["id"], "<text not in sidecar>").replace("\n", " ")
-        print(f"  {i:2}. [{tag}] {c['score']:.4f}  {text[:PREVIEW]}")
+    for step in rec.get("steps") or []:
+        print(_step(step))
     cites = len(rec.get("citations") or [])
-    print(f"\nA ({cites} citations): {rec['answer']}")
+    print(f"\nA ({cites} citations): {rec.get('answer', '')}")
     print("=" * 72)
 
 
@@ -87,7 +84,6 @@ def dump_notes() -> None:
 
 
 def walk(review_all: bool) -> None:
-    chunks = load_chunks()
     traces = load_traces()
     done = set() if review_all else noted_ids()
     todo = [r for r in traces if r["turn_id"] not in done]
@@ -96,7 +92,7 @@ def walk(review_all: bool) -> None:
         return
     print(f"{len(todo)} trace(s) to review. Enter = skip, note = save, q = quit.")
     for i, rec in enumerate(todo, 1):
-        show(rec, chunks, i, len(todo))
+        show(rec, i, len(todo))
         note = input("note> ").strip()
         if note == "q":
             break

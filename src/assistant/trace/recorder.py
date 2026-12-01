@@ -8,53 +8,53 @@ from datetime import date
 from pathlib import Path
 
 from ..events import Event
-from ..knowledge import rag
 
 TRACE_DIR = Path("data/traces")
-CHUNKS_FILE = TRACE_DIR / "chunks.jsonl"
+
+# The turn's totals, carried by its `done` event: the turn loop's (`agent/engine.py`)
+# and the hand-written loop's (`agent/loop.py`) cost and how the last call stopped, and
+# the paid-model command's token counts and wall-clock time. Names ending in `_ms` go
+# under `timings_ms`, the rest under `tokens`.
+TOTALS = (
+    "steps",
+    "model_ms",
+    "tools_ms",
+    "total_ms",
+    "input_tokens",
+    "output_tokens",
+    "stop_reason",
+    "cut_off",
+    "stopped",
+)
 
 
 def record_turn(user_msg: str, events: list[Event]) -> dict:
-    # record shape
+    """The trace record of one turn. Every tool call and result is kept in full under
+    `steps`, every model call's record under `model_calls`; the totals come from `done`.
+    `model` is the model `done` names (the paid-model command names it), else the last
+    model the turn's model calls name. Event kinds it does not know are ignored."""
     rec = {
         "turn_id": uuid.uuid4().hex[:12],
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "query": user_msg,
-        "route": None,
-        "label": None,
         "model": None,
-        "retrieved": [],
-        "kept": [],
         "answer": "",
-        "not_found": False,
         "citations": [],
-        "steps": [],  # agent tool calls/results, in order
-        # one record per model call the agent loop made, in order: the gateway's numbers
-        # for it (queue/load/read/write ms, first-token ms, tokens, window fill, stop
+        "steps": [],  # tool calls and results, in order
+        # one record per model call the turn made, in order: the gateway's numbers for
+        # it (queue/load/read/write ms, first-token ms, tokens, window fill, stop
         # reason, cut-off) — never prompt or reply text
         "model_calls": [],
         "timings_ms": {},
         "tokens": {},
     }
 
-    # fold each ecent into the record
+    done = None
     for ev in events:
-        if ev.kind == "route":
-            rec["route"] = ev.data["route"]
-            rec["label"] = ev.data["label"]
-        elif ev.kind == "compaction":
+        if ev.kind == "compaction":
             rec["compaction"] = {
                 key: val for key, val in ev.data.items() if key != "history"
             }
-        elif ev.kind == "retrieval":
-            rec["retrieved"] = ev.data["chunks"]
-            # A chunk surfaced in a retrieval event IS a kept passage unless it marks
-            # itself otherwise: the fact path emits only the evidence it kept. Default True.
-            # (Was `c["kept"]`, which KeyError'd on that event shape — and because capture
-            # ran before the GUI's history save, that error discarded the whole turn.)
-            rec["kept"] = [c["id"] for c in ev.data["chunks"] if c.get("kept", True)]
-        elif ev.kind == "memory_recall":
-            rec["memory_recall"] = ev.data
         elif ev.kind == "citations":
             rec["citations"] = ev.data["ids"]
         elif ev.kind == "tool_call":
@@ -67,52 +67,24 @@ def record_turn(user_msg: str, events: list[Event]) -> dict:
             )
         elif ev.kind == "model_call":
             rec["model_calls"].append(ev.data)
-            # The turn handler labels every model call with the turn's id; the trace
-            # takes the same id, so traces, per-call records and a wire tap all join.
+            # Every model call of a turn is labelled with the turn's id; the trace takes
+            # the same id, so traces, per-call records and a wire tap all join.
             if ev.data.get("turn_id"):
                 rec["turn_id"] = ev.data["turn_id"]
-        elif ev.kind == "timing":
-            for key, val in ev.data.items():
-                bucket = "timings_ms" if key.endswith("_ms") else "tokens"
-                rec[bucket][key] = val
         elif ev.kind == "done":
-            rec["answer"] = ev.text
-            rec["model"] = ev.data.get("model")
-            rec["not_found"] = ev.data.get("not_found", False)
-    if not any(ev.kind == "timing" for ev in events):
-        _fold_loop_totals(rec, events)
-    return rec
+            done = ev
 
-
-# What the turn loop's `done` carries that the old path sent in its `timing` event.
-LOOP_TOTALS = (
-    "steps",
-    "model_ms",
-    "tools_ms",
-    "input_tokens",
-    "output_tokens",
-    "stop_reason",
-    "cut_off",
-    "stopped",
-)
-
-
-def _fold_loop_totals(rec: dict, events: list[Event]) -> None:
-    """A turn of the turn loop (`agent/engine.py`) sends no `timing` event: its totals
-    ride on `done`. They go where the old path's `timing` put them (`*_ms` under
-    `timings_ms`, the rest under `tokens`), and the model, which the loop's `done` does
-    not name, is the one its model calls name. A turn of the old path always sends a
-    `timing` event and never comes here."""
-    done = next((ev for ev in reversed(events) if ev.kind == "done"), None)
-    if done is None:
-        return
-    for key in LOOP_TOTALS:
-        if key in done.data:
-            bucket = "timings_ms" if key.endswith("_ms") else "tokens"
-            rec[bucket][key] = done.data[key]
+    if done is not None:
+        rec["answer"] = done.text
+        for key in TOTALS:
+            if key in done.data:
+                bucket = "timings_ms" if key.endswith("_ms") else "tokens"
+                rec[bucket][key] = done.data[key]
+        rec["model"] = done.data.get("model")
     if rec["model"] is None:
         named = [call.get("model") for call in rec["model_calls"] if call.get("model")]
         rec["model"] = named[-1] if named else None
+    return rec
 
 
 def write_trace(record: dict) -> Path:
@@ -123,43 +95,19 @@ def write_trace(record: dict) -> Path:
     return path
 
 
-# ---------- glue: content-addressed chunk-text sidecar ----------
-def _seen_cids() -> set[str]:
-    """Chunk ids already frozen in the sidecar (so we never write one twice)."""
-    if not CHUNKS_FILE.exists():
-        return set()
-    with CHUNKS_FILE.open() as f:
-        return {json.loads(line)["cid"] for line in f if line.strip()}
-
-
-def write_chunks(cids: list[str]) -> None:
-    """Freeze full text for any not-yet-stored cid. Idempotent: because a cid IS
-    the content hash, the same chunk is written exactly once, ever."""
-    new = [c for c in cids if c not in _seen_cids()]
-    if not new:
-        return
-    texts = rag.texts_for_chunks(new)
-    TRACE_DIR.mkdir(parents=True, exist_ok=True)
-    with CHUNKS_FILE.open("a") as f:
-        for cid in new:
-            if cid in texts:
-                f.write(json.dumps({"cid": cid, "text": texts[cid]}) + "\n")
-
-
 def capture(user_msg: str, events: list[Event]) -> dict:
-    """One call both surfaces make after a turn: fold -> persist -> freeze text.
+    """One call both surfaces make after a turn: fold, then persist.
 
     Best-effort by contract: a trace is diagnostic, so nothing here may propagate and take
     down the turn — or, on a surface that saves chat history right after, the history itself.
     Any failure is logged and swallowed; the caller still gets whatever record was folded.
 
-    Memory is no longer written here — it is distilled from the whole conversation at
-    thread retirement (Step 3), not per turn."""
+    Memory is not written here — it is distilled from the whole conversation at thread
+    retirement, not per turn."""
     rec: dict = {}
     try:
         rec = record_turn(user_msg, events)
         write_trace(rec)
-        write_chunks([c["id"] for c in rec["retrieved"]])
     except Exception:
         logging.getLogger(__name__).exception("trace capture failed; turn not traced")
     return rec

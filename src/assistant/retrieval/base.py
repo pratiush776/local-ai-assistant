@@ -107,7 +107,3 @@ class RetrievalBackend(Protocol):
     def sources_for_chunks(self, cids: list[str]) -> dict[str, str]:
         """Map cited chunk ids back to their source file."""
         ...
-
-    def texts_for_chunks(self, cids: list[str]) -> dict[str, str]:
-        """Map chunk ids to their full text (the trace sidecar freezes these)."""
-        ...

@@ -2,13 +2,18 @@
 
 qwen3.5 and Spark-X2.6 are both reached through the model gateway (`gateway.py` is the one
 door to the model server), but they return reliable STRUCTURE differently and want different
-sampling. A profile owns those quirks so callers — the distiller, the write-decision, the
-agent loop, the answerer — never special-case a model: switching qwen<->spark is a one-line
-model-name change and everything else follows from the profile.
+sampling. A profile owns those quirks so callers never special-case a model: switching
+qwen<->spark is a one-line model-name change and everything else follows from the profile.
+
+Who calls it: the turn loop (`agent/engine.py`), the hand-written loop the background jobs
+run (`agent/loop.py`) and the memory eval take a model's free-generation sampling
+(`sampling_for`); the conversation distiller and the memory write-decision ask for a
+validated object (`structured_output`); the distiller and ingestion's titling and dating
+start from `DEFAULT_LOCAL_MODEL`.
 
 The gateway owns what must be the same for every caller (the window, keep-alive, never
-trimming); the profile owns what differs per model (sampling, thinking, how structure
-comes back).
+trimming); the profile owns what differs per model (sampling, thinking during extraction,
+how structure comes back).
 """
 
 import json
@@ -18,7 +23,6 @@ from dataclasses import dataclass, field
 
 from pydantic import ValidationError
 
-from ..deliberation import effort_for
 from . import gateway
 
 log = logging.getLogger(__name__)
@@ -32,7 +36,6 @@ class LocalModel:
     structured_via: str  # "tool_call" | "json": how it reliably returns a schema
     extraction_think: bool  # thinking during the one-shot structured extraction pass
     sampling: dict = field(default_factory=dict)  # recommended free-generation sampling
-    graded_thinking: bool = False  # accepts a "low"/"high" think level, not just on/off
 
 
 # qwen3.5 reports structure via a TOOL CALL with thinking ON — its careful reasoning is what
@@ -49,15 +52,14 @@ SPARK = LocalModel(
     structured_via="json",
     extraction_think=False,
     sampling={"temperature": 1.0, "top_p": 0.95, "top_k": 0},
-    graded_thinking=True,  # accepts think="low"/"high" (but not "medium" — template error)
 )
 
 PROFILES = (SPARK, QWEN)
 DEFAULT = QWEN  # profile fallback for an unrecognised model tag
 
-# The default local model, named once in the gateway. The router, the effort classifier,
-# the distiller and ingestion initialise from this fixed default; "which model answers"
-# is a live setting instead — gateway.primary_model(), read at each call.
+# The default local model, named once in the gateway. The distiller and ingestion
+# initialise from this fixed default; "which model answers" is a live setting instead —
+# gateway.primary_model(), read at each call.
 DEFAULT_LOCAL_MODEL = gateway.DEFAULT_MODEL
 
 
@@ -67,27 +69,11 @@ def profile_for(model: str) -> LocalModel:
 
 
 def sampling_for(model: str) -> dict:
-    """The model's recommended free-generation sampling — for chat, the agent loop and the
-    answerer. Empty for qwen (use the server default); Spark's card-recommended values.
-    These are the whole of a free-generation call's `options`: the window is added by the
-    gateway, the same for every caller."""
+    """The model's recommended free-generation sampling — for the turn loop, the
+    hand-written loop and the memory eval's answers. Empty for qwen (use the server
+    default); Spark's card-recommended values. These are the whole of a free-generation
+    call's sampling: the window is added by the gateway, the same for every caller."""
     return dict(profile_for(model).sampling)
-
-
-def think_for(
-    model: str, *, task: str = "chat", request: str = "", turn_id: str | None = None
-) -> bool | str:
-    """The `think` value for a free-generation call — the single seam the chat stream and
-    the agent loop call. The deliberation layer owns the policy (how hard this task +
-    request should think); here we only translate its effort into what THIS model accepts:
-    off -> False; a graded model (Spark) takes the level string ("low"/"high"); a model
-    that thinks only on/off (qwen) takes True. For a thinkable task this runs the
-    difficulty classifier, so callers compute it ONCE per turn (`turn_id` labels that
-    classifier call)."""
-    effort = effort_for(task, request, turn_id=turn_id)
-    if effort == "off":
-        return False
-    return effort if profile_for(model).graded_thinking else True
 
 
 def _first_tool_args(message: dict, tool_name: str) -> dict:

@@ -326,13 +326,3 @@ class SQLiteBackend:
             f"SELECT chunk_id, source FROM chunks WHERE chunk_id IN ({qmarks})", cids
         ).fetchall()
         return {cid: src for cid, src in rows}
-
-    def texts_for_chunks(self, cids: list[str]) -> dict[str, str]:
-        if not cids:
-            return {}
-        conn = _get_conn()
-        qmarks = ",".join("?" * len(cids))
-        rows = conn.execute(
-            f"SELECT chunk_id, text FROM chunks WHERE chunk_id IN ({qmarks})", cids
-        ).fetchall()
-        return {cid: text for cid, text in rows}

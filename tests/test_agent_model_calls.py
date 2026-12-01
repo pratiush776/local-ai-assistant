@@ -9,11 +9,11 @@ when the gateway reports an overflow, a cut-off reply or a failure.
 import httpx
 from fake_model_server import Stalled, final, overflow, piece, reply, tool_call
 
-from assistant import agent, respond
+from assistant import agent
 from assistant.agent import tools
+from assistant.events import CONTEXT_OVERFLOW_MESSAGE, MODEL_BUSY_MESSAGE, Event
 from assistant.jobs import Job, runner
 from assistant.models import gateway
-from assistant.router.decide import Decision
 from assistant.trace import recorder
 
 SPARK = "maternion/spark-x2.6:4b"
@@ -155,15 +155,15 @@ def test_overflow_ends_the_turn_with_a_clear_message(model_server):
     events = list(agent.run_agent("a very long conversation", [], _schemas()))
 
     done = _done(events)
-    assert done.text == respond.CONTEXT_OVERFLOW_MESSAGE
+    assert done.text == CONTEXT_OVERFLOW_MESSAGE
     assert done.data["stopped"] == "context_overflow"
     assert done.data["error"] == "ContextOverflow"
     assert (done.data["stop_reason"], done.data["cut_off"]) == ("error", False)
     assert done.data["steps"] == 1 and "model_ms" in done.data  # cost still reported
     # the user is told live, in words that are not the busy-model apology
     told = "".join(e.text for e in events if e.kind == "delta")
-    assert respond.CONTEXT_OVERFLOW_MESSAGE in told
-    assert respond.MODEL_BUSY_MESSAGE not in told and "too long" in told
+    assert CONTEXT_OVERFLOW_MESSAGE in told
+    assert MODEL_BUSY_MESSAGE not in told and "too long" in told
     # the refused call is in the trace, with how far over it was
     [call] = _calls(events)
     assert (call["stop_reason"], call["error"]) == ("error", "ContextOverflow")
@@ -192,22 +192,6 @@ def test_overflow_in_the_middle_of_a_turn_keeps_what_was_done(
     assert [c["error"] for c in _calls(events)] == [None, "ContextOverflow"]
 
 
-def test_overflow_reaches_the_user_through_the_turn_handler(model_server, monkeypatch):
-    monkeypatch.setattr(
-        respond, "decide", lambda *_a, **_k: Decision(route="local", label="chat")
-    )
-    model_server.script(overflow(17250, 16384))
-
-    events = list(respond.respond("hello again", []))
-
-    assert events[-1].kind == "done"
-    assert events[-1].text == respond.CONTEXT_OVERFLOW_MESSAGE
-    record = recorder.record_turn("hello again", events)
-    assert record["answer"] == respond.CONTEXT_OVERFLOW_MESSAGE
-    assert record["tokens"]["stopped"] == "context_overflow"
-    assert record["model_calls"][0]["error"] == "ContextOverflow"
-
-
 def test_a_cut_off_answer_is_flagged_in_the_done_data(model_server):
     # W2 only REPORTS it: the loop still returns the truncated text as the answer (acting
     # on a cut-off reply belongs to the turn engine). But it can no longer pass unnoticed.
@@ -232,7 +216,7 @@ def test_a_failed_model_call_is_in_the_trace_and_ends_the_turn_gracefully(
     events = list(agent.run_agent("q", [], _schemas()))
 
     done = _done(events)
-    assert done.text == respond.MODEL_BUSY_MESSAGE
+    assert done.text == MODEL_BUSY_MESSAGE
     assert (done.data["stopped"], done.data["error"]) == (
         "model_error",
         "ModelServerError",
@@ -240,7 +224,7 @@ def test_a_failed_model_call_is_in_the_trace_and_ends_the_turn_gracefully(
     assert done.data["stop_reason"] == "error"
     deltas = [e.text for e in events if e.kind == "delta"]
     assert deltas[0] == "The answer is "  # the partial survives, visibly cut off
-    assert respond.MODEL_BUSY_MESSAGE in deltas[-1]
+    assert MODEL_BUSY_MESSAGE in deltas[-1]
     [call] = _calls(events)
     assert (call["stop_reason"], call["error"]) == ("error", "ModelServerError")
 
@@ -277,25 +261,6 @@ def test_changing_the_primary_model_changes_the_next_agent_request(model_server)
     # ...and the sampling follows the new model's profile (qwen: the server default)
     assert after.json["options"] == {"num_ctx": 16384}
     assert _calls(events)[0]["model"] == "qwen3.5:9b-q4_K_M"
-
-
-def test_the_turn_handler_reports_the_model_that_answered(model_server, monkeypatch):
-    monkeypatch.setattr(
-        respond, "decide", lambda *_a, **_k: Decision(route="local", label="chat")
-    )
-    gateway.set_primary_model("another-model:2b")
-
-    events = list(respond.respond("hello", []))
-
-    assert model_server.chats[-1].json["model"] == "another-model:2b"
-    assert (
-        events[-1].data["model"] == "another-model:2b"
-    )  # the trace agrees with the wire
-    # the turn's trace also carries how the final call stopped
-    record = recorder.record_turn("hello", events)
-    assert record["model"] == "another-model:2b"
-    assert record["tokens"]["stop_reason"] == "stop"
-    assert record["tokens"]["cut_off"] is False
 
 
 # ---- lanes and turn ids ----
@@ -360,13 +325,13 @@ def test_the_gui_ignores_a_model_call_event(monkeypatch):
     )
     before = copy.deepcopy(ctx)
 
-    chat._fold(respond.Event("model_call", data={"id": "c1"}), ctx)
+    chat._fold(Event("model_call", data={"id": "c1"}), ctx)
     assert ctx == before  # nothing rendered, nothing lost
 
     stream = iter(
         [
-            respond.Event("model_call", data={"id": "c1"}),
-            respond.Event("done", text="partial answer"),
+            Event("model_call", data={"id": "c1"}),
+            Event("done", text="partial answer"),
         ]
     )
     frames = list(chat._drive(stream, ctx, {}))
@@ -383,10 +348,10 @@ def test_the_cli_ignores_a_model_call_event(capsys):
     state, events = {"answer": "", "started": False}, []
     stream = iter(
         [
-            respond.Event("model_call", data={"id": "c1", "purpose": "agent_step"}),
-            respond.Event("delta", text="hi"),
-            respond.Event("model_call", data={"id": "c2", "purpose": "agent_step"}),
-            respond.Event("done", text="hi"),
+            Event("model_call", data={"id": "c1", "purpose": "agent_step"}),
+            Event("delta", text="hi"),
+            Event("model_call", data={"id": "c2", "purpose": "agent_step"}),
+            Event("done", text="hi"),
         ]
     )
 
@@ -425,14 +390,15 @@ def test_dropping_a_turn_mid_answer_stops_the_model_and_frees_it(model_server):
 def test_every_system_prompt_states_the_date_the_weekday_and_the_week_ahead(
     model_server,
 ):
-    """Only the action prompt used to state the date, and none stated the weekday. A
-    look-up turn sent down another route asked the calendar about an invented year, and
-    "friday" was booked on a Thursday. The date is now added in the one place every
-    route's instructions pass through."""
+    """A prompt that did not state the date, or not the weekday, once had the calendar
+    asked about an invented year and "friday" booked on a Thursday. The loop adds the
+    date in the one place every caller's instructions pass through: its own default
+    and any instructions a caller hands it."""
     model_server.script(reply("ok"), reply("ok"), reply("ok"))
     schemas = _schemas("list_events")
+    own = ("Answer from the user's files.", "Reply conversationally.")
     list(agent.run_agent("what's on my calendar today?", [], schemas))
-    for system in (respond.FACT_SYSTEM, respond.CHAT_SYSTEM):
+    for system in own:
         list(
             agent.run_agent("what's on my calendar today?", [], schemas, system=system)
         )
@@ -444,5 +410,5 @@ def test_every_system_prompt_states_the_date_the_weekday_and_the_week_ahead(
         assert today in message["content"]
         assert message["content"].endswith("Wednesday 2024-05-22.")
         assert message["content"].count("Today is") == 1  # said once, not twice
-    assert said[1]["content"].startswith(respond.FACT_SYSTEM)
-    assert said[2]["content"].startswith(respond.CHAT_SYSTEM)
+    assert said[1]["content"].startswith(own[0])
+    assert said[2]["content"].startswith(own[1])

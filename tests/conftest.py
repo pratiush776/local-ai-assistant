@@ -40,7 +40,7 @@ import httpx
 import pytest
 from fake_model_server import FakeModelServer
 
-from assistant import clock, deliberation, storage
+from assistant import clock, storage
 from assistant.models import gateway
 from assistant.retrieval import sqlite as retrieval_sqlite
 from assistant.trace import recorder
@@ -51,7 +51,6 @@ from assistant.trace import recorder
 assert storage.APP_DB_PATH == _SCRATCH / "assistant.db", storage.APP_DB_PATH
 retrieval_sqlite.DB_PATH = _SCRATCH / "rag.db"
 recorder.TRACE_DIR = _SCRATCH / "traces"
-recorder.CHUNKS_FILE = recorder.TRACE_DIR / "chunks.jsonl"
 
 
 def _no_model_server(request: httpx.Request) -> httpx.Response:
@@ -73,15 +72,6 @@ def _persona_clock(monkeypatch):
     (2024-dated) fixtures see a matching clock. The runtime default is the REAL date; a test
     about the real clock overrides this env."""
     monkeypatch.setenv("ASSISTANT_TODAY", clock.PERSONA_ANCHOR)
-
-
-@pytest.fixture(autouse=True)
-def _offline_difficulty(monkeypatch):
-    """Keep the deliberation layer offline and deterministic in tests: the difficulty
-    classifier otherwise makes a model call. Default it to "low" and reset the human
-    toggle; tests that exercise the classifier or the toggle override these."""
-    monkeypatch.setattr(deliberation, "_difficulty", lambda request, **_: "low")
-    monkeypatch.setattr(deliberation, "FORCED", None)
 
 
 @pytest.fixture(autouse=True)

@@ -7,7 +7,7 @@ asked and reads a turn to its end, leaving nothing outside its scratch; the task
 see what the tools did; the injection graders read the loop's events correctly (a
 blocked call is a hijack but not a breach; a call that never ran is not a breach); the
 golden set and the two web evals grade one request through the loop; and no eval module
-reaches the old answer path.
+drives the hand-written loop the background jobs still run, or the window.
 """
 
 import ast
@@ -516,29 +516,26 @@ def test_a_web_eval_task_reads_a_disposable_database_and_declines_every_write(
     assert tools.DB_PATH.read_bytes() == callers
 
 
-# ---------- nothing reaches the old answer path ----------
+# ---------- no eval drives the hand-written loop or the window ----------
 
-OLD_MODULES = (
-    "assistant.respond",
-    "assistant.router",
-    "assistant.deliberation",
-    "assistant.gui",
-)
-OLD_NAMES = {"run_agent", "resume_agent", "think_for"}
+# The hand-written loop (`agent/loop.py`) is still in the tree for the background jobs,
+# and the window (`assistant.gui`) for the app: an eval reaches neither.
+OTHER_MODULES = ("assistant.gui",)
+OTHER_LOOP = {"run_agent", "resume_agent"}
 
 
-def _is_old(module: str) -> bool:
-    return any(module == old or module.startswith(old + ".") for old in OLD_MODULES)
+def _is_other(module: str) -> bool:
+    return any(module == m or module.startswith(m + ".") for m in OTHER_MODULES)
 
 
-def old_path_uses(source: str, package: str) -> list[str]:
-    """What in this source reaches the old path: an import of one of its modules
-    (relative imports resolved against `package`, a module named as a string, as
-    importlib takes it) or a use of one of its entry points by name."""
+def other_loop_uses(source: str, package: str) -> list[str]:
+    """What in this source reaches the hand-written loop or the window: an import of the
+    window (relative imports resolved against `package`, a module named as a string, as
+    importlib takes it) or a use of one of the loop's entry points by name."""
     found = []
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
-            found += [a.name for a in node.names if _is_old(a.name)]
+            found += [a.name for a in node.names if _is_other(a.name)]
         elif isinstance(node, ast.ImportFrom):
             if node.level:
                 parts = package.split(".")
@@ -547,45 +544,44 @@ def old_path_uses(source: str, package: str) -> list[str]:
             else:
                 module = node.module or ""
             candidates = [module] + [f"{module}.{a.name}" for a in node.names]
-            found += [c for c in candidates if _is_old(c)]
-            found += [a.name for a in node.names if a.name in OLD_NAMES]
-        elif isinstance(node, ast.Name) and node.id in OLD_NAMES:
+            found += [c for c in candidates if _is_other(c)]
+            found += [a.name for a in node.names if a.name in OTHER_LOOP]
+        elif isinstance(node, ast.Name) and node.id in OTHER_LOOP:
             found.append(node.id)
-        elif isinstance(node, ast.Attribute) and node.attr in OLD_NAMES:
+        elif isinstance(node, ast.Attribute) and node.attr in OTHER_LOOP:
             found.append(node.attr)
         elif (
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
-            and _is_old(node.value)
+            and _is_other(node.value)
         ):
             found.append(node.value)
     return found
 
 
-def test_the_old_path_check_catches_each_way_in():
+def test_the_check_catches_each_way_in():
     package = "assistant.evals.replay"
     for source in (
-        "from ...respond import respond",
-        "from ... import deliberation",
-        "import assistant.router.decide",
-        "from assistant.gui import legacy_chat",
+        "from ...gui import chat",
+        "from assistant.gui import app",
+        "import assistant.gui.chat",
         "from ... import agent\nagent.run_agent('x', [], [])",
-        "from ...models.local import think_for",
-        "importlib.import_module('assistant.respond')",
+        "from ...agent.loop import resume_agent",
+        "importlib.import_module('assistant.gui.app')",
     ):
-        assert old_path_uses(source, package), source
-    assert old_path_uses("from ...agent import engine, tools", package) == []
-    assert old_path_uses("from .driver import DRIVER", package) == []
+        assert other_loop_uses(source, package), source
+    assert other_loop_uses("from ...agent import engine, tools", package) == []
+    assert other_loop_uses("from .driver import DRIVER", package) == []
 
 
-def test_no_eval_module_reaches_the_old_answer_path():
+def test_no_eval_module_drives_the_hand_written_loop_or_the_window():
     files = sorted(EVALS.rglob("*.py"))
     assert EVALS / "run.py" in files and EVALS / "replay" / "contract.py" in files
     offenders = {}
     for path in files:
         parts = path.relative_to(EVALS.parent.parent).with_suffix("").parts
         package = ".".join(parts[:-1])  # e.g. assistant.evals.replay
-        uses = old_path_uses(path.read_text(encoding="utf-8"), package)
+        uses = other_loop_uses(path.read_text(encoding="utf-8"), package)
         if uses:
             offenders[str(path.relative_to(EVALS))] = uses
     assert offenders == {}

@@ -8,11 +8,12 @@ model" selector did not change the model that answers.
 import pytest
 
 import assistant
-from assistant import agent, respond, surface
+from assistant import agent, surface
+from assistant.agent import engine
 from assistant.gui import app as gui
 from assistant.knowledge import rag
 from assistant.models import claude, gateway
-from assistant.router.decide import Decision
+from assistant.trace import recorder
 
 SPARK = "maternion/spark-x2.6:4b"
 
@@ -53,17 +54,29 @@ def test_the_settings_selector_changes_the_model_that_answers(
     assert "Applied" in status
 
 
-def test_the_whole_turn_follows_the_selector(model_server, monkeypatch, no_read_ahead):
-    # The summariser, the effort seam and the reported model all read the same setting.
-    monkeypatch.setattr(
-        respond, "decide", lambda *_a, **_k: Decision(route="local", label="chat")
-    )
+def test_a_turn_of_the_loop_and_its_trace_follow_the_selector(
+    model_server, no_read_ahead, tmp_path
+):
+    # The model the turn loop asks and the model its trace names read the same setting.
     _apply(primary="another-model:2b")
 
-    events = list(respond.respond("hello", []))
+    events = list(
+        engine.run_turn(
+            "t-selector",
+            "hello",
+            surface="gui",
+            settings=engine.Settings(),
+            db_path=tmp_path / "app.db",
+        )
+    )
 
-    assert model_server.chats[-1].json["model"] == "another-model:2b"
-    assert events[-1].data["model"] == "another-model:2b"
+    assert {sent.json["model"] for sent in model_server.chats} == {"another-model:2b"}
+    record = recorder.record_turn("hello", events)
+    assert record["model"] == "another-model:2b"
+    assert (record["tokens"]["stop_reason"], record["tokens"]["cut_off"]) == (
+        "stop",
+        False,
+    )
 
 
 def test_the_settings_model_list_comes_through_the_gateway(model_server):

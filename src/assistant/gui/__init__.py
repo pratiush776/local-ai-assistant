@@ -1,3 +1,3 @@
-"""The Gradio demo UI over the shared brain (respond.py)."""
+"""The window: a Gradio app over the turn loop (see `app.py`)."""
 
 from .app import main  # noqa: F401

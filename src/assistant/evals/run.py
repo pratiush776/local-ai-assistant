@@ -313,11 +313,6 @@ def main() -> None:
 
         run([arg for arg in sys.argv[1:] if arg != "--memory"])
         return
-    if "--compaction" in sys.argv:
-        from .compaction_eval import run
-
-        run()
-        return
     # The loop's thinking setting, for every eval below that drives the loop: the agent
     # tasks, the injection and red-team suites, the two web evals and the golden set.
     if "--thinking" in sys.argv:

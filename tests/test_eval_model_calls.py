@@ -8,7 +8,7 @@ gateway's table instead of a constant of its own.
 
 from fake_model_server import reply
 
-from assistant.evals import compaction_eval, judge, memory_eval
+from assistant.evals import judge, memory_eval
 from assistant.models import gateway
 
 SPARK = "maternion/spark-x2.6:4b"
@@ -58,19 +58,3 @@ def test_the_memory_eval_answers_and_grades_through_the_gateway(model_server):
         "num_predict": 120,
         "num_ctx": 8192,
     }
-
-
-def test_the_compaction_eval_answers_through_the_gateway(model_server):
-    history = [
-        {"role": "user", "content": "I adopted a cat named Miso."},
-        {"role": "assistant", "content": "Lovely name."},
-    ]
-    model_server.script(reply("Miso."), reply("PASS\nCorrect name."))
-
-    result = compaction_eval._answer(history, "What is my cat called?", "Miso")
-
-    assert (result["answer"], result["verdict"]) == ("Miso.", "PASS")
-    answer, grade = model_server.chats
-    assert answer.purpose == "eval" and answer.json["model"] == gateway.primary_model()
-    assert answer.json["messages"][1:3] == history
-    assert grade.json["model"] == judge.LOCAL_JUDGE
