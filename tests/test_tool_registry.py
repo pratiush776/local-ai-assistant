@@ -80,6 +80,8 @@ NEITHER = {
     "update_draft",
     "find_people",
 }
+# A People write changes who the user trusts — sensitive, so a tainted turn warns.
+TRUST_CHANGING = {"add_person", "update_person", "delete_person"}
 
 
 def named(flag) -> set[str]:
@@ -93,7 +95,8 @@ def test_the_tools_and_what_each_one_is():
     assert named(lambda t: t.outside_text) == OUTSIDE_TEXT
     assert named(lambda t: t.sends) == set(SENDS)
     assert named(lambda t: t.destroys) == DESTROYS
-    assert named(lambda t: t.sensitive) == set(SENDS) | DESTROYS
+    assert named(lambda t: t.trust_changing) == TRUST_CHANGING
+    assert named(lambda t: t.sensitive) == set(SENDS) | DESTROYS | TRUST_CHANGING
     assert named(lambda t: t.preview is not None) == PREVIEWS
 
 

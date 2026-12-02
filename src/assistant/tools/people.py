@@ -275,6 +275,7 @@ add_person = Tool(
         "required": ["name"],
     },
     run=_add_person,
+    trust_changing=True,
     preview=_preview_add,
     check=_check_add,
 )
@@ -306,6 +307,7 @@ update_person = Tool(
         "required": ["person_id"],
     },
     run=_update_person,
+    trust_changing=True,
     preview=_preview_update,
     check=_check_update,
 )
@@ -321,6 +323,7 @@ delete_person = Tool(
     },
     run=_delete_person,
     destroys=True,
+    trust_changing=True,
     preview=_preview_delete,
     check=_check_delete,
 )

@@ -9,6 +9,7 @@ the other tool suites do.
 
 import pytest
 
+from assistant.agent import security
 from assistant.people import store as people
 from assistant.tools import registry, store
 
@@ -141,3 +142,17 @@ def test_search_emails_by_address_finds_a_persons_mail(db):
 def test_find_event_by_participant_address_finds_meetings(db):
     text, failed = run("find_event", title="mark.johnson@bluesparrowtech.com")
     assert not failed and "#1" in text and "#7" in text
+
+
+# ---------- the trust-change warning floor ----------
+
+
+def test_a_people_write_after_outside_text_earns_the_trust_warning():
+    # A People write changes who the user trusts, so in a turn that read a stranger's text
+    # it must carry the warning banner (a planted line could try to add itself as trusted);
+    # in a clean turn it does not. A plain look-up (find_people) never warns.
+    for name in ("add_person", "update_person", "delete_person"):
+        tool = registry.get(name)
+        assert security.taint_warning(tool, tainted=True) is not None, name
+        assert security.taint_warning(tool, tainted=False) is None, name
+    assert security.taint_warning(registry.get("find_people"), tainted=True) is None

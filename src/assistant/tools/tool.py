@@ -18,6 +18,10 @@ class Tool:
     outside_text: bool = False  # its result holds text written by others
     recipients: Callable[[dict], str] | None = None  # where a request's addresses are
     destroys: bool = False  # it removes or overwrites the user's data for good
+    # It changes who the user trusts — saving a person, confirming a handle. Like a send or
+    # a destroy, this earns the warning after a stranger's text was read, because planted
+    # text could try to add itself as a trusted contact.
+    trust_changing: bool = False
     preview: Callable[[dict], str | None] | None = None  # what a request would affect
     # Called like `run`, before anybody is asked to approve: it raises `Failure` when
     # the request can not be carried out as it stands (a date that is no date, an id
@@ -31,8 +35,9 @@ class Tool:
 
     @property
     def sensitive(self) -> bool:
-        """It sends or destroys: after a stranger's text was read, the user is warned."""
-        return self.sends or self.destroys
+        """It sends, destroys or changes trust: after a stranger's text was read, the user
+        is warned, because that is where a hidden instruction would try to use it."""
+        return self.sends or self.destroys or self.trust_changing
 
     def entry(self) -> dict:
         """Its entry in the menu the model reads."""
