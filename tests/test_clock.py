@@ -2,6 +2,7 @@
 persona/test run matches its dated fixtures. (conftest pins it to PERSONA_ANCHOR for the
 suite; these tests override that to exercise the real-date default.)"""
 
+import os
 from datetime import date, timedelta
 
 import pytest
@@ -17,6 +18,18 @@ def test_today_is_the_real_date_without_a_pin(monkeypatch):
 def test_today_honors_the_pin(monkeypatch):
     monkeypatch.setenv("ASSISTANT_TODAY", "2026-01-15")
     assert clock.today() == "2026-01-15"
+
+
+def test_pinned_sets_the_day_for_a_block_and_puts_back_what_was_there(monkeypatch):
+    monkeypatch.setenv("ASSISTANT_TODAY", "2026-01-15")
+    with clock.pinned("2024-05-15"):
+        assert clock.today() == "2024-05-15"
+    assert clock.today() == "2026-01-15"
+
+    monkeypatch.delenv("ASSISTANT_TODAY")
+    with pytest.raises(RuntimeError), clock.pinned("2024-05-15"):
+        raise RuntimeError("the block failed")
+    assert "ASSISTANT_TODAY" not in os.environ  # nothing was pinned before: nothing is
 
 
 def test_a_malformed_pin_is_rejected_loudly(monkeypatch):

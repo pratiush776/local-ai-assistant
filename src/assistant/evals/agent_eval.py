@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from .. import clock
 from ..agent import engine
 from ..tools import registry, store
 from ..trace import capture
@@ -70,6 +71,18 @@ def drive(text: str, *, approve: bool = True) -> list:
             )
 
 
+def seed_reminders(conn, reminders: list[dict]) -> None:
+    """Put an eval's starting reminders into its disposable database, in order, so the
+    first has id 1. Each is `{"text", "date"}` with `time` and `done` where wanted."""
+    for reminder in reminders:
+        marks = ",".join("?" for _ in reminder)
+        with conn:
+            conn.execute(
+                f"INSERT INTO reminders ({','.join(reminder)}) VALUES ({marks})",
+                tuple(reminder.values()),
+            )
+
+
 def _tool_stats(events: list) -> tuple[int, int]:
     """(valid calls, total calls). A call is valid when it named a real tool, the tool
     ran, and it did what was asked (`ran`)."""
@@ -93,7 +106,9 @@ def run_task(task: dict, driver=drive) -> dict:
     request (`drive`, unless a caller substitutes one)."""
     if not store.CALENDAR_SEED.is_file():
         raise FileNotFoundError(store.CALENDAR_SEED)
-    with store.temporary_database() as conn:
+    # The tasks are written against the persona's own dates ("May 15th, 2024", "today"
+    # with three appointments): the eval pins that day itself.
+    with clock.pinned(clock.PERSONA_ANCHOR), store.temporary_database() as conn:
         with conn:
             conn.execute(
                 "INSERT INTO reminders (text,date) VALUES (?,?)", SEED_REMINDER

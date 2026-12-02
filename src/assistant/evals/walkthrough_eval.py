@@ -26,13 +26,11 @@ right, and a closing "set for 16:00" is not.
 """
 
 import json
-import os
 import re
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from .. import clock
 from ..agent import engine
 from ..tools import store
 from . import agent_eval
@@ -45,36 +43,8 @@ def load_cases() -> list[dict]:
     return json.loads(CASES.read_text())
 
 
-@contextmanager
-def _today(day: str) -> Iterator[None]:
-    """The clock pinned to `day` (the tools and the date line read it at each call)."""
-    before = os.environ.get("ASSISTANT_TODAY")
-    os.environ["ASSISTANT_TODAY"] = day
-    try:
-        yield
-    finally:
-        if before is None:
-            del os.environ["ASSISTANT_TODAY"]
-        else:
-            os.environ["ASSISTANT_TODAY"] = before
-
-
 def _columns(conn) -> list[str]:
     return [row[1] for row in conn.execute("PRAGMA table_info(reminders)")]
-
-
-def _seed(conn, reminders: list[dict]) -> None:
-    """Put the conversation's starting reminders in, in order, so the first has id 1.
-    A value the table has no column for is left out."""
-    have = _columns(conn)
-    for reminder in reminders:
-        row = {name: value for name, value in reminder.items() if name in have}
-        marks = ",".join("?" for _ in row)
-        with conn:
-            conn.execute(
-                f"INSERT INTO reminders ({','.join(row)}) VALUES ({marks})",
-                tuple(row.values()),
-            )
 
 
 def _reminders(conn) -> list[dict]:
@@ -93,12 +63,12 @@ def play(case: dict) -> dict:
     tools: list[str] = []
     answer, shown, waiting = "", "", None
     with (
-        _today(case["today"]),
+        clock.pinned(case["today"]),
         store.temporary_database() as conn,
         TemporaryDirectory(prefix="walkthrough-") as scratch,
     ):
         where = {"settings": settings, "db_path": Path(scratch) / "assistant.db"}
-        _seed(conn, case.get("seed", []))
+        agent_eval.seed_reminders(conn, case.get("seed", []))
         before = _reminders(conn)
         for number, step in enumerate(case["steps"], 1):
             if "say" in step:

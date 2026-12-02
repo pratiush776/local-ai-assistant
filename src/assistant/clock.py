@@ -10,6 +10,8 @@ tests and evals see the fixtures unchanged.
 """
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 
 # The date Emma's bundled persona fixtures (calendar, inbox, files) are built around. Kept as
@@ -26,6 +28,23 @@ def today() -> str:
             pinned
         ).isoformat()  # validate; reject a malformed pin loudly
     return date.today().isoformat()
+
+
+@contextmanager
+def pinned(day: str) -> Iterator[None]:
+    """Today pinned to `day` for the block, then as it was. Everything reads the clock
+    at each call, so the tools, the date line and the persona's fixtures all follow.
+    An eval written against dated fixtures pins the date itself with this, so its
+    result does not depend on the day it is run or on the caller's environment."""
+    before = os.environ.get("ASSISTANT_TODAY")
+    os.environ["ASSISTANT_TODAY"] = day
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ["ASSISTANT_TODAY"]
+        else:
+            os.environ["ASSISTANT_TODAY"] = before
 
 
 def date_line() -> str:
