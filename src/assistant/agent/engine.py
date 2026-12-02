@@ -105,10 +105,10 @@ INSTRUCTIONS = (
     # Measured: told to "offer to look further", the model looked once and stopped
     # to ask; told to search again and widen, it found these.
     "The user's own documents and notes (a budget sheet, a manual, meeting notes) are "
-    "found with search_knowledge. Emails and people's addresses are in the mailbox: "
-    "search_emails, not search_knowledge. If the first place you look does not have the "
-    "answer, do not stop there and do not ask whether to look further: search again "
-    "with other words, look in the other places it could be (files, mail, calendar), "
+    "found with search_knowledge. A person is in find_people; their emails in the mailbox "
+    "(search_emails); neither in search_knowledge. If the first place you look does not have "
+    "the answer, do not stop there and do not ask whether to look further: search again "
+    "with other words, look in the other places it could be (people, files, mail, calendar), "
     "and use deep_search, which goes through all the files. Only then say plainly "
     "that you could not find it. Never guess.\n\n"
     "For arithmetic, totals, percentages, durations and date offsets (the Friday after "

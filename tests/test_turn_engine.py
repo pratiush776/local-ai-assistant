@@ -1934,12 +1934,15 @@ def test_h5_a_backlog_several_windows_long_converges_in_passes_that_fit(
         summary_allowance=60,
     )
     answer = "A careful answer about the garden, with names and dates. " * 16
+    # Enough questions that the backlog is several windows long — the count carries margin
+    # over 3 * window, which grows with the fixed part (the instructions and the menu), so
+    # adding tools does not quietly make this backlog too short (asserted below).
     backlog = [
         (
             f"question {n}: what should I plant in bed {n}, given the shade there?",
             answer,
         )
-        for n in range(90)
+        for n in range(120)
     ]
     seed(db, backlog)
     backlog_end = entries(db)[-1].id

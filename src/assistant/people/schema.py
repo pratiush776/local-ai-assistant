@@ -23,9 +23,12 @@ not here — this module lays only the base tables the store and the two-Marks w
 
 import sqlite3
 
+# Ids are INTEGER PRIMARY KEY AUTOINCREMENT: SQLite then never reuses one, even after a
+# delete (a removed person's id can never come back on someone else), and they read as
+# '#id' like events and reminders.
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS person (
-    id          TEXT PRIMARY KEY,
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
     display_name TEXT NOT NULL,
     is_business INTEGER NOT NULL DEFAULT 0,
     created     TEXT,
@@ -33,13 +36,13 @@ CREATE TABLE IF NOT EXISTS person (
 );
 CREATE TABLE IF NOT EXISTS person_name (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    person_id TEXT NOT NULL,
+    person_id INTEGER NOT NULL,
     text      TEXT NOT NULL,
     kind      TEXT NOT NULL DEFAULT 'alias'   -- 'alias' | 'label'
 );
 CREATE TABLE IF NOT EXISTS handle (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    person_id  TEXT NOT NULL,
+    person_id  INTEGER NOT NULL,
     kind       TEXT NOT NULL,                 -- 'email' | 'phone'
     original   TEXT NOT NULL,
     lookup_key TEXT NOT NULL,                 -- normalised for exact lookup/trust
@@ -49,7 +52,7 @@ CREATE TABLE IF NOT EXISTS handle (
 );
 CREATE TABLE IF NOT EXISTS note (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    person_id    TEXT NOT NULL,
+    person_id    INTEGER NOT NULL,
     text         TEXT NOT NULL,
     source       TEXT,
     added        TEXT,
@@ -57,8 +60,8 @@ CREATE TABLE IF NOT EXISTS note (
 );
 CREATE TABLE IF NOT EXISTS relation (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    from_person_id TEXT NOT NULL,
-    to_person_id   TEXT NOT NULL,
+    from_person_id INTEGER NOT NULL,
+    to_person_id   INTEGER NOT NULL,
     label          TEXT NOT NULL,             -- free text; no type enum
     source         TEXT,
     added          TEXT

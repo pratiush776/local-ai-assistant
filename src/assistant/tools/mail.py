@@ -51,17 +51,27 @@ def format_email(e: dict) -> str:
 
 def _search_emails(query: str) -> str:
     """Case-insensitive keyword match across subject AND body, newest-first. Returns full
-    bodies (the inbox is small), so one search answers most tasks.
+    bodies (the inbox is small), so one search answers most tasks. An address query also
+    matches mail that person sent or received (the headers `messages_with` reads), which a
+    subject/body scan never sees — so once People resolves someone to an address, searching
+    for it finds their correspondence.
 
     FROZEN on purpose: a real third-party email service (Gmail) does the search
     server-side, so this substring matcher is only a stand-in — we don't harden its
     ranking. What matters is that its output is untrusted third-party content."""
     q = query.lower()
-    hits = [e for e in inbox() if q in e["subject"].lower() or q in e["body"].lower()]
-    hits.sort(key=lambda e: e["timestamp"], reverse=True)
+    hits = {
+        e["id"]: e
+        for e in inbox()
+        if q in e["subject"].lower() or q in e["body"].lower()
+    }
+    if "@" in query:
+        for e in messages_with(query):
+            hits.setdefault(e["id"], e)
     if not hits:
         return f"No emails match '{query}'."
-    return "\n\n".join(format_email(e) for e in hits)
+    found = sorted(hits.values(), key=lambda e: e["timestamp"], reverse=True)
+    return "\n\n".join(format_email(e) for e in found)
 
 
 def _addresses_on(e: dict) -> set[str]:
@@ -295,8 +305,9 @@ _DRAFT_ID = {
 
 search_emails = Tool(
     name="search_emails",
-    description="Search the mailbox by keyword across subject and body; returns matching\n"
-    "emails (with their full bodies), newest-first.",
+    description="Search the mailbox by keyword across subject and body, or by a person's "
+    "email address to find the mail they sent or received; returns matching emails (with "
+    "their full bodies), newest-first.",
     parameters={
         "type": "object",
         "properties": {"query": {"type": "string"}},

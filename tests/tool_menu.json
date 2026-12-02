@@ -64,13 +64,13 @@
   "type": "function",
   "function": {
    "name": "find_event",
-   "description": "Find calendar events by a word from their title, whatever their date. Use when the user names an event without its date.",
+   "description": "Find calendar events by a word from their title, or by a participant's email address, whatever their date. Use when the user names an event without its date, or asks what is coming up with a person (by their address).",
    "parameters": {
     "type": "object",
     "properties": {
      "title": {
       "type": "string",
-      "description": "A word or phrase from the title."
+      "description": "A word from the title, or a participant's email address."
      }
     },
     "required": [
@@ -440,7 +440,7 @@
   "type": "function",
   "function": {
    "name": "search_emails",
-   "description": "Search the mailbox by keyword across subject and body; returns matching\nemails (with their full bodies), newest-first.",
+   "description": "Search the mailbox by keyword across subject and body, or by a person's email address to find the mail they sent or received; returns matching emails (with their full bodies), newest-first.",
    "parameters": {
     "type": "object",
     "properties": {
@@ -573,6 +573,118 @@
     },
     "required": [
      "draft_id"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "find_people",
+   "description": "Look up the people the user knows — by name, nickname, your label for them ('mom', 'my dentist') or their email/phone. Returns who matches, with their saved address and notes. Use for who someone is or what the user knows about them.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "A name, nickname, label, email or phone."
+     }
+    },
+    "required": [
+     "query"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "add_person",
+   "description": "Save a new person to the user's People. A name alone is enough; an address is added and confirmed separately. Use on an explicit 'add so-and-so'.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "Their name."
+     },
+     "label": {
+      "type": "string",
+      "description": "How the user refers to them ('my hiking friend', 'mom')."
+     },
+     "note": {
+      "type": "string",
+      "description": "A fact to remember about them."
+     },
+     "is_business": {
+      "type": "boolean",
+      "description": "true for a business or shared inbox, not a person."
+     }
+    },
+    "required": [
+     "name"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "update_person",
+   "description": "Change a saved person by their id: add an address/phone, a label or a note, rename them, or remove one of their details. Give only what changes.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "person_id": {
+      "type": "integer",
+      "description": "The person's id: the number after '#' in find_people."
+     },
+     "handle": {
+      "type": "string",
+      "description": "An email or phone to add to them."
+     },
+     "label": {
+      "type": "string",
+      "description": "A label/nickname to add."
+     },
+     "note": {
+      "type": "string",
+      "description": "A note to add."
+     },
+     "new_name": {
+      "type": "string",
+      "description": "A new display name."
+     },
+     "remove_note_id": {
+      "type": "integer",
+      "description": "Id of a note to remove (from find_people)."
+     },
+     "remove_handle_id": {
+      "type": "integer",
+      "description": "Id of a handle to remove."
+     }
+    },
+    "required": [
+     "person_id"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "delete_person",
+   "description": "Remove a person from the user's People for good — their notes, handles and links. Only when the user asks to remove or forget them.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "person_id": {
+      "type": "integer",
+      "description": "The person's id: the number after '#' in find_people."
+     }
+    },
+    "required": [
+     "person_id"
     ]
    }
   }

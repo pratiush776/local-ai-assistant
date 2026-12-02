@@ -26,6 +26,7 @@ READS = frozenset(
         "get_unread_emails",
         "get_email",
         "list_drafts",
+        "find_people",
     }
 )
 

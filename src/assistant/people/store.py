@@ -1,0 +1,235 @@
+"""People — the data access and identity resolution over the tables in `people.schema`.
+
+Everything is the assistant's own curated data (names, labels, handles, notes), so reading
+it never brings in stranger-written text. Resolution is deterministic: an exact handle, an
+exact or token/substring name match. A query may resolve to zero, one or several people;
+an action that must act on one (invite, draft-to) resolves and disambiguates before the
+card (the engine's pre-card check, Phase 1 commit 2/3), while a question may list several.
+"""
+
+import re
+
+from assistant import clock
+from assistant.tools import store
+
+# ---------- normalisation ----------
+
+
+def norm_name(text: str) -> str:
+    """A name/label folded for lookup: lower-cased, outer and inner runs of space cut."""
+    return re.sub(r"\s+", " ", str(text).strip().lower())
+
+
+def _tokens(text: str) -> set[str]:
+    return set(norm_name(text).split())
+
+
+def looks_like_handle(query: str) -> bool:
+    """Whether `query` is an address to resolve by handle rather than by name."""
+    q = query.strip()
+    return "@" in q or bool(re.fullmatch(r"[+()\-.\s0-9]{7,}", q))
+
+
+def norm_handle(kind: str, original: str) -> str:
+    """The lookup key for a handle: an email lower-cased; a phone reduced to its digits."""
+    if kind == "phone":
+        return re.sub(r"\D", "", original)
+    return str(original).strip().lower()
+
+
+# ---------- writes ----------
+
+
+def create_person(
+    display_name: str,
+    *,
+    is_business: bool = False,
+    labels: tuple[str, ...] = (),
+    source: str | None = None,
+) -> int:
+    """Create a person from a name alone (no handle needed) and return their id. The
+    display name is indexed as an alias; each of `labels` ("mom", "my dentist") as a label."""
+    now = clock.now().isoformat()
+    with store.connect() as conn:
+        pid = conn.execute(
+            "INSERT INTO person (display_name, is_business, created, updated) "
+            "VALUES (?,?,?,?)",
+            (display_name.strip(), 1 if is_business else 0, now, now),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO person_name (person_id, text, kind) VALUES (?,?,'alias')",
+            (pid, display_name.strip()),
+        )
+        for label in labels:
+            if label.strip():
+                conn.execute(
+                    "INSERT INTO person_name (person_id, text, kind) VALUES (?,?,'label')",
+                    (pid, label.strip()),
+                )
+    return pid
+
+
+def add_name(person_id: int, text: str, kind: str = "alias") -> None:
+    with store.connect() as conn:
+        conn.execute(
+            "INSERT INTO person_name (person_id, text, kind) VALUES (?,?,?)",
+            (person_id, text.strip(), kind),
+        )
+        _touch(conn, person_id)
+
+
+def add_handle(
+    person_id: int,
+    original: str,
+    *,
+    kind: str = "email",
+    confirmed: bool = False,
+    source: str | None = None,
+) -> int:
+    """Add an email/phone to a person. `confirmed` marks it part of the trust list; the
+    host sets that, never a model-supplied flag."""
+    now = clock.now().isoformat()
+    with store.connect() as conn:
+        hid = conn.execute(
+            "INSERT INTO handle (person_id, kind, original, lookup_key, confirmed, "
+            "source, added) VALUES (?,?,?,?,?,?,?)",
+            (
+                person_id,
+                kind,
+                original.strip(),
+                norm_handle(kind, original),
+                1 if confirmed else 0,
+                source,
+                now,
+            ),
+        ).lastrowid
+        _touch(conn, person_id)
+    return hid
+
+
+def add_note(person_id: int, text: str, *, source: str | None = None) -> int:
+    now = clock.now().isoformat()
+    with store.connect() as conn:
+        nid = conn.execute(
+            "INSERT INTO note (person_id, text, source, added) VALUES (?,?,?,?)",
+            (person_id, text.strip(), source, now),
+        ).lastrowid
+        _touch(conn, person_id)
+    return nid
+
+
+def delete_person(person_id: int) -> None:
+    """Remove a person and everything that is theirs — names, handles, notes, and the
+    relations touching them. (The proposal tombstone that blocks a replayed re-add is
+    added with the consent flow in commit 2.)"""
+    with store.connect() as conn:
+        conn.execute("DELETE FROM person WHERE id=?", (person_id,))
+        conn.execute("DELETE FROM person_name WHERE person_id=?", (person_id,))
+        conn.execute("DELETE FROM handle WHERE person_id=?", (person_id,))
+        conn.execute("DELETE FROM note WHERE person_id=?", (person_id,))
+        conn.execute(
+            "DELETE FROM relation WHERE from_person_id=? OR to_person_id=?",
+            (person_id, person_id),
+        )
+
+
+def _touch(conn, person_id: int) -> None:
+    conn.execute(
+        "UPDATE person SET updated=? WHERE id=?", (clock.now().isoformat(), person_id)
+    )
+
+
+# ---------- reads ----------
+
+
+def exists(person_id: int) -> bool:
+    with store.connect() as conn:
+        return (
+            conn.execute("SELECT 1 FROM person WHERE id=?", (person_id,)).fetchone()
+            is not None
+        )
+
+
+def get(person_id: int) -> dict | None:
+    """A person's whole card as the assistant's own data: id, display name, every name and
+    label, every handle (with its confirmed flag), and every current note. None if gone."""
+    with store.connect() as conn:
+        row = conn.execute(
+            "SELECT id, display_name, is_business FROM person WHERE id=?", (person_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        names = conn.execute(
+            "SELECT text, kind FROM person_name WHERE person_id=? ORDER BY id",
+            (person_id,),
+        ).fetchall()
+        handles = conn.execute(
+            "SELECT id, kind, original, confirmed FROM handle WHERE person_id=? ORDER BY id",
+            (person_id,),
+        ).fetchall()
+        notes = conn.execute(
+            "SELECT id, text, source, added FROM note "
+            "WHERE person_id=? AND superseded_by IS NULL ORDER BY id",
+            (person_id,),
+        ).fetchall()
+    return {
+        "id": row["id"],
+        "display_name": row["display_name"],
+        "is_business": bool(row["is_business"]),
+        "names": [dict(n) for n in names],
+        "handles": [dict(h) for h in handles],
+        "notes": [dict(n) for n in notes],
+    }
+
+
+def resolve_handle(address: str) -> int | None:
+    """The person a confirmed-or-not handle belongs to, by exact normalised key, or None.
+    Several people may share a handle (a shared line); the first by id is returned here and
+    the caller disambiguates when it must act."""
+    key = norm_handle("email" if "@" in address else "phone", address)
+    with store.connect() as conn:
+        row = conn.execute(
+            "SELECT person_id FROM handle WHERE lookup_key=? ORDER BY person_id LIMIT 1",
+            (key,),
+        ).fetchone()
+    return row["person_id"] if row else None
+
+
+def find(query: str) -> list[tuple[int, str]]:
+    """Resolve `query` to (person_id, why-it-matched) pairs, by id order. An address
+    resolves by handle; otherwise a name/label resolves by exact, token-subset or substring
+    match. Zero, one or several — the caller disambiguates for an action."""
+    q = norm_name(query)
+    if not q:
+        return []
+    with store.connect() as conn:
+        if looks_like_handle(query):
+            key = norm_handle("email" if "@" in query else "phone", query)
+            rows = conn.execute(
+                "SELECT DISTINCT person_id FROM handle WHERE lookup_key=? "
+                "ORDER BY person_id",
+                (key,),
+            ).fetchall()
+            return [(r["person_id"], f"handle {query.strip()}") for r in rows]
+        names = conn.execute(
+            "SELECT person_id, text FROM person_name ORDER BY person_id, id"
+        ).fetchall()
+    q_tokens = set(q.split())
+    hits: dict[int, str] = {}
+    for r in names:
+        name = r["text"]
+        n = norm_name(name)
+        if n == q or q_tokens <= _tokens(name) or q in n:
+            hits.setdefault(r["person_id"], name)
+    return sorted(hits.items())
+
+
+def cards(query: str) -> list[dict]:
+    """`find`, resolved to full cards with the match reason attached, for a tool to show."""
+    out = []
+    for pid, reason in find(query):
+        card = get(pid)
+        if card is not None:
+            card["reason"] = reason
+            out.append(card)
+    return out

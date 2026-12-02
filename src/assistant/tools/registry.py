@@ -16,6 +16,7 @@ from assistant.tools import (
     files,
     knowledge,
     mail,
+    people,
     reminders,
     store,
     web,
@@ -50,6 +51,10 @@ TOOLS: tuple[Tool, ...] = (
     mail.list_drafts,
     mail.update_draft,
     mail.delete_draft,
+    people.find_people,
+    people.add_person,
+    people.update_person,
+    people.delete_person,
 )
 
 

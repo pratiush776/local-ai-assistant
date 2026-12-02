@@ -196,12 +196,25 @@ def _list_events(date: str, until: str | None = None) -> str:
 def _find_event(title: str) -> str:
     """Events whose title holds `title`, on any date, with the same lines as
     `list_events` (who is invited and the note too), so a question about a named event
-    is answered here."""
+    is answered here. An address query also finds the meetings that person is a
+    participant of (which a title search never sees), so once People resolves someone to
+    an address, searching for it finds their events."""
     with store.connect() as conn:
         rows = conn.execute(
             f"SELECT {_COLUMNS} FROM events WHERE title LIKE ? {_ORDER}",
             (f"%{title}%",),
         ).fetchall()
+    rows = list(rows)
+    if "@" in title:
+        seen = {r["id"] for r in rows}
+        rows += [r for r in events_with_participant(title) if r["id"] not in seen]
+        rows.sort(
+            key=lambda r: (
+                r["start"],
+                int(r["id"]) if str(r["id"]).isdigit() else 0,
+                str(r["id"]),
+            )
+        )
     if not rows:
         return f"No event matching '{title}'."
     text = _listing(rows, "use a more exact word")
@@ -410,14 +423,15 @@ list_events = Tool(
 
 find_event = Tool(
     name="find_event",
-    description="Find calendar events by a word from their title, whatever their "
-    "date. Use when the user names an event without its date.",
+    description="Find calendar events by a word from their title, or by a participant's "
+    "email address, whatever their date. Use when the user names an event without its "
+    "date, or asks what is coming up with a person (by their address).",
     parameters={
         "type": "object",
         "properties": {
             "title": {
                 "type": "string",
-                "description": "A word or phrase from the title.",
+                "description": "A word from the title, or a participant's email address.",
             }
         },
         "required": ["title"],

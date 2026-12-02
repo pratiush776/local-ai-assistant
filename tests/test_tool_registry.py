@@ -30,6 +30,9 @@ ASKS = {
     "delete_reminder",
     "delete_file",
     "delete_draft",
+    "add_person",
+    "update_person",
+    "delete_person",
 }
 OUTSIDE_TEXT = {
     "search_knowledge",
@@ -49,6 +52,7 @@ DESTROYS = {
     "delete_file",
     "update_draft",
     "delete_draft",
+    "delete_person",
 }
 PREVIEWS = {
     "add_event",
@@ -60,6 +64,9 @@ PREVIEWS = {
     "delete_reminder",
     "update_draft",
     "delete_draft",
+    "add_person",
+    "update_person",
+    "delete_person",
 }
 NEITHER = {
     "list_events",
@@ -71,6 +78,7 @@ NEITHER = {
     "draft_email",
     "list_drafts",
     "update_draft",
+    "find_people",
 }
 
 
@@ -78,8 +86,8 @@ def named(flag) -> set[str]:
     return {t.name for t in registry.TOOLS if flag(t)}
 
 
-def test_the_twenty_five_tools_and_what_each_one_is():
-    assert len(registry.TOOLS) == 25
+def test_the_tools_and_what_each_one_is():
+    assert len(registry.TOOLS) == 29
     assert registry.names() == ASKS | OUTSIDE_TEXT | NEITHER
     assert named(lambda t: t.asks) == ASKS
     assert named(lambda t: t.outside_text) == OUTSIDE_TEXT

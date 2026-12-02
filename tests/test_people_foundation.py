@@ -31,25 +31,26 @@ def test_create_is_idempotent():
 
 def test_person_handle_note_round_trip():
     with store.temporary_database() as conn:
-        conn.execute(
-            "INSERT INTO person (id, display_name) VALUES ('p1', 'Mark Davies')"
-        )
+        pid = conn.execute(
+            "INSERT INTO person (display_name) VALUES ('Mark Davies')"
+        ).lastrowid
         conn.execute(
             "INSERT INTO handle (person_id, kind, original, lookup_key, confirmed) "
-            "VALUES ('p1', 'email', 'mark.davies@hotmail.com', "
-            "'mark.davies@hotmail.com', 1)"
+            "VALUES (?, 'email', 'mark.davies@hotmail.com', "
+            "'mark.davies@hotmail.com', 1)",
+            (pid,),
         )
         conn.execute(
-            "INSERT INTO note (person_id, text) VALUES ('p1', 'My hiking friend.')"
+            "INSERT INTO note (person_id, text) VALUES (?, 'My hiking friend.')", (pid,)
         )
-        name = conn.execute("SELECT display_name FROM person WHERE id='p1'").fetchone()[
-            0
-        ]
+        name = conn.execute(
+            "SELECT display_name FROM person WHERE id=?", (pid,)
+        ).fetchone()[0]
         confirmed = conn.execute(
-            "SELECT confirmed FROM handle WHERE person_id='p1'"
+            "SELECT confirmed FROM handle WHERE person_id=?", (pid,)
         ).fetchone()[0]
         note = conn.execute(
-            "SELECT text FROM note WHERE person_id='p1' AND superseded_by IS NULL"
+            "SELECT text FROM note WHERE person_id=? AND superseded_by IS NULL", (pid,)
         ).fetchone()[0]
     assert (name, confirmed, note) == ("Mark Davies", 1, "My hiking friend.")
 
