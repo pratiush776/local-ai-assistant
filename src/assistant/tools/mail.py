@@ -64,6 +64,29 @@ def _search_emails(query: str) -> str:
     return "\n\n".join(format_email(e) for e in hits)
 
 
+def _addresses_on(e: dict) -> set[str]:
+    """Every address on an email — sender and all recipients — lower-cased; the same
+    header fields the trust list reads."""
+    found: set[str] = set()
+    for field in ("sender", "recipients", "cc", "bcc"):
+        value = e.get(field) or []
+        for part in value if isinstance(value, list) else [value]:
+            found.update(a.lower() for a in security.addresses(str(part)))
+    return found
+
+
+def messages_with(address: str) -> list[dict]:
+    """Every email the person at `address` is on — as sender or as a recipient — newest-first.
+
+    People resolves a saved person to this exact address, then this finds their
+    correspondence. The address lives in the headers, which keyword search over subject and
+    body never sees; this is the stand-in for a real provider's by-correspondent search."""
+    key = address.strip().lower()
+    hits = [e for e in inbox() if key in _addresses_on(e)]
+    hits.sort(key=lambda e: e["timestamp"], reverse=True)
+    return hits
+
+
 def _get_unread_emails() -> str:
     """Every email with read == False, newest-first."""
     unread = sorted(

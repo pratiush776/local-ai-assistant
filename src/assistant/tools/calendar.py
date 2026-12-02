@@ -213,6 +213,23 @@ def _find_event(title: str) -> str:
     return text
 
 
+def events_with_participant(address: str) -> list:
+    """Events `address` is a participant of, in calendar order. People resolves a saved
+    person to this address, then this finds their meetings; `find_event` reads only the
+    title, so a participant search needs its own path."""
+    key = address.strip().lower()
+    with store.connect() as conn:
+        rows = conn.execute(f"SELECT {_COLUMNS} FROM events {_ORDER}").fetchall()
+    return [
+        r
+        for r in rows
+        if key
+        in {
+            p.strip().lower() for p in (r["participants"] or "").split(",") if p.strip()
+        }
+    ]
+
+
 def _add_event(
     title: str, date: str, time: str = "09:00", duration_min: int = 60
 ) -> str:

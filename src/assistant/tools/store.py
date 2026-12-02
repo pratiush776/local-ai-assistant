@@ -1,4 +1,5 @@
-"""The tools' own tables: events, reminders, the drafts.
+"""The tools' own tables: events, reminders, the drafts — and the People tables, whose
+schema is owned by `assistant.people` and created here so one database holds them all.
 
 They live in the application database (data/assistant.db), with the events seeded from
 the persona calendar. Agent evals give each task a fresh in-memory database instead
@@ -100,6 +101,12 @@ def init_db() -> None:
         draft_cols = {r[1] for r in conn.execute("PRAGMA table_info(drafts)")}
         if "asked" not in draft_cols:
             conn.execute("ALTER TABLE drafts ADD COLUMN asked INTEGER DEFAULT 0")
+        # The People tables (person, handles, notes, relations, proposals) live in the
+        # same database; their schema is owned by `assistant.people`. The deferred import
+        # keeps this module import-light and avoids an import cycle.
+        from assistant.people import schema as people_schema
+
+        people_schema.create(conn)
         already = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
         if (
             not already and CALENDAR_SEED.exists()
