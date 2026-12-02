@@ -74,7 +74,7 @@ from pathlib import Path
 import httpx
 
 from assistant import clock
-from assistant.agent import security
+from assistant.agent import honesty, security
 from assistant.context import builder
 from assistant.conversations import record
 from assistant.events import CONTEXT_OVERFLOW_MESSAGE, MODEL_BUSY_MESSAGE, Event
@@ -492,6 +492,7 @@ class _Turn:
     unrecorded: list[dict] = field(default_factory=list)  # calls with no reply entry
     evidence: list = field(default_factory=list)
     answer: list[str] = field(default_factory=list)  # replies since the last tool step
+    wrote: bool = False  # a write tool ran and succeeded this turn (honesty floor)
     last_call: dict | None = None  # the gateway's record of the latest call
 
     def __post_init__(self) -> None:
@@ -1383,6 +1384,8 @@ def _run_tool(turn: _Turn, request: dict) -> Iterator[Event]:
     if result.data and result.data.get("evidence"):
         turn.evidence.extend(result.data["evidence"])
     _record_result(turn, request, result, ms=ms, is_error=result.failed)
+    if not result.failed and honesty.writes(request["name"]):
+        turn.wrote = True  # a real write ran: the honesty floor won't fire this turn
     yield _tool_result(request, result, ms, ok=not result.failed)
 
 
@@ -1680,6 +1683,24 @@ def _end(
     set off only when that answer has text: the answer, not the transcript."""
     answer = "".join(turn.answer)
     sentence = ENDINGS.get(stopped or "")
+    # Honesty floor: a plain-answer turn whose reply claims a write that did not run this
+    # turn gets an honest correction, recorded as its own reply so the read-back and the
+    # surface both show it. Skipped when the turn carries an ending sentence (it stopped,
+    # errored or was cut off: the answer is already caveated, not a clean claim).
+    corrected = (
+        sentence is None
+        and not turn.wrote
+        and bool(answer.strip())
+        and honesty.claims_a_write(answer)
+    )
+    if corrected:
+        record.append_assistant(
+            turn.thread_id,
+            turn.turn_id,
+            honesty.CORRECTION,
+            stop_reason="stop",
+            db_path=turn.db_path,
+        )
     tail = ending = ""
     if sentence:
         tail = _ending(sentence, shown=bool(_shown_parts(turn.own_entries())))
@@ -1696,11 +1717,16 @@ def _end(
         data["stopped"] = stopped
     if error:
         data["error"] = error
+    if corrected:
+        data["corrected_claim"] = True
     turn.part.end()
+    if corrected:
+        yield Event("delta", text=SHOWN_SEPARATOR + honesty.CORRECTION)
     if tail:
         yield Event("delta", text=tail)
     yield from _emit_citations(turn.evidence)
-    yield Event("done", text=answer + ending, data=data)
+    correction = SHOWN_SEPARATOR + honesty.CORRECTION if corrected else ""
+    yield Event("done", text=answer + correction + ending, data=data)
     return True
 
 

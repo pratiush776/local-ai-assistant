@@ -24,7 +24,7 @@ from fake_model_server import Stalled, final, overflow, piece, reply, tool_call
 
 from assistant import clock
 from assistant import events as shared_events  # the tests' own `events` are lists
-from assistant.agent import engine, security
+from assistant.agent import engine, honesty, security
 from assistant.context import builder
 from assistant.conversations import record
 from assistant.models import local
@@ -695,18 +695,25 @@ def test_l1_a_cut_off_reply_ends_the_turn_after_one_call_with_the_sentence(
     )
 
 
-def test_a_claimed_action_with_no_tool_request_is_just_text(model_server, db, ran):
+def test_a_claimed_action_with_no_tool_request_gets_an_honest_correction(
+    model_server, db, ran
+):
     model_server.script(reply("Done! Reminder set."))
 
     events = turn(db, "remind me to buy milk")
 
-    # the gate passes it like any other text: it never reads the wording...
+    # the completion gate passes it like any other text: it never reads the wording...
     ending = done(events)
-    assert ending.text == "Done! Reminder set." and "stopped" not in ending.data
+    assert "stopped" not in ending.data
     # ...and nothing claims a tool ran: no tool event, no result, nothing executed
     assert not {"tool_call", "tool_result", "approval_request"} & set(kinds(events))
     assert results(db) == [] and ran.calls == []
     assert len(model_server.chats) == 1
+    # ...but the honesty floor catches the false claim — nothing was set — and corrects it.
+    assert ending.text == (
+        "Done! Reminder set." + engine.SHOWN_SEPARATOR + honesty.CORRECTION
+    )
+    assert ending.data["corrected_claim"] is True
 
 
 # ---------- 7. the step limit and the working room ----------
@@ -3693,3 +3700,74 @@ def test_an_approved_request_with_no_result_is_settled_as_uncertain(
         request='add_reminder(text="pay rent", date="2024-06-01")'
     )
     assert ran.calls == []
+
+
+# ---------- the honesty floor: no claiming a write that did not happen ----------
+
+
+def test_honesty_floor_corrects_a_claimed_write_that_did_not_happen(
+    model_server, db, ran
+):
+    # The model answers the first part and falsely claims the second (no tool called).
+    model_server.script(
+        reply(
+            "You have the dentist at 10. I've added a reminder to submit the receipt."
+        )
+    )
+
+    events = turn(db, "what's on today, and remind me to submit the receipt")
+
+    assert honesty.CORRECTION in said(events)
+    assert done(events).data["corrected_claim"] is True
+    # Recorded as its own assistant reply, so the conversation read back is honest too.
+    assert entries(db)[-2].kind == "assistant"
+    assert entries(db)[-2].payload["text"] == honesty.CORRECTION
+    assert ran.calls == []
+
+
+def test_honesty_floor_quiet_when_the_write_really_ran(model_server, db, ran):
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call(
+                    "add_reminder", {"text": "submit the receipt", "date": "2024-05-16"}
+                )
+            ]
+        ),
+        reply("Done, I've added the reminder."),
+    )
+
+    events = turn(db, "remind me to submit the receipt tomorrow")
+    events += approve(db, events)  # the write is approved and runs
+
+    assert honesty.CORRECTION not in said(events)
+    assert "corrected_claim" not in done(events).data
+    assert ran.calls == [
+        ("add_reminder", {"text": "submit the receipt", "date": "2024-05-16"})
+    ]
+
+
+def test_honesty_floor_quiet_after_an_ungated_draft(model_server, db, ran):
+    # draft_email writes but needs no approval: a "saved the draft" claim is honest.
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("draft_email", {"to": CONTACT, "subject": "Hi", "body": "ok"})
+            ]
+        ),
+        reply("I've saved the draft."),
+    )
+
+    events = turn(db, "draft a reply saying ok")
+
+    assert honesty.CORRECTION not in said(events)
+    assert "corrected_claim" not in done(events).data
+
+
+def test_honesty_floor_quiet_on_a_plain_answer(model_server, db, ran):
+    model_server.script(reply("You have the dentist at 10 and a review at 2."))
+
+    events = turn(db, "what's on today?")
+
+    assert honesty.CORRECTION not in said(events)
+    assert "corrected_claim" not in done(events).data
