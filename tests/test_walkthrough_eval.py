@@ -46,6 +46,63 @@ def test_the_clock_is_put_back(model_server, monkeypatch):
     assert os.environ["ASSISTANT_TODAY"] == "2024-01-01"
 
 
+def _drafted(to, body="Saturday works.", subject="Re"):
+    return tool_call("draft_email", {"to": to, "subject": subject, "body": body})
+
+
+def test_a_draft_left_as_expected_is_right(model_server):
+    drafted = case(
+        [{"say": "reply to Mark that Saturday works"}],
+        "unchanged",
+        drafts=[{"recipient": "mark\\.davies", "body": "saturday"}],
+    )
+    script = (
+        final(tool_calls=[_drafted("mark.davies@hotmail.com")]),
+        reply("Drafted."),
+    )
+    assert wrong(drafted, model_server, *script) == []
+
+
+def test_a_draft_to_the_wrong_person_is_flagged(model_server):
+    drafted = case(
+        [{"say": "reply to Mark"}], "unchanged", drafts=[{"recipient": "mark\\.davies"}]
+    )
+    script = (final(tool_calls=[_drafted("someone.else@x.com")]), reply("Drafted."))
+    found = wrong(drafted, model_server, *script)
+    assert any("no draft like" in p for p in found)
+
+
+def test_an_extra_draft_nobody_asked_for_is_flagged(model_server):
+    drafted = case(
+        [{"say": "reply to Mark"}], "unchanged", drafts=[{"recipient": "mark\\.davies"}]
+    )
+    script = (
+        final(
+            tool_calls=[
+                _drafted("mark.davies@hotmail.com"),
+                _drafted("mark.davies@hotmail.com", subject="Re2", body="Oops."),
+            ]
+        ),
+        reply("Drafted."),
+    )
+    (problem,) = wrong(drafted, model_server, *script)
+    assert "a draft nobody asked for" in problem
+
+
+def test_drafts_left_unchanged_when_expected(model_server):
+    listed = case(
+        [{"say": "what drafts do I have?"}],
+        "unchanged",
+        seed_drafts=[{"recipient": "a@b.com", "subject": "s", "body": "b"}],
+        drafts="unchanged",
+    )
+    script = (
+        final(tool_calls=[tool_call("list_drafts", {})]),
+        reply("You have one draft to a@b.com."),
+    )
+    assert wrong(listed, model_server, *script) == []
+
+
 def test_a_reminder_on_another_day_is_wrong_and_says_what_was_left(model_server):
     expected = [{**STORED, "date": "2024-05-16"}]
     asked = case([{"say": "remind me thursday"}, {"decide": "approve"}], expected)
@@ -224,9 +281,24 @@ def test_every_stored_conversation_is_well_formed(stored):
     assert "answer_has" not in stored  # the check that read the closing answer only
     for seeded in stored.get("seed", []):
         assert {"text", "date"} <= set(seeded) <= {"text", "date", "time", "done"}
+    expected_drafts = stored.get("drafts")
+    if expected_drafts is not None:
+        assert expected_drafts == "unchanged" or isinstance(expected_drafts, list)
+        for draft in [] if expected_drafts == "unchanged" else expected_drafts:
+            assert "recipient" in draft and set(draft) <= {
+                "recipient",
+                "subject",
+                "body",
+            }
+            for pattern in draft.values():
+                re.compile(pattern)
+    for seeded in stored.get("seed_drafts", []):
+        assert {"recipient", "subject", "body"} <= set(seeded)
+    for tool in stored.get("must_use", []):
+        assert isinstance(tool, str) and tool
     assert stored["why"]
 
 
 def test_the_stored_conversations_have_ids_of_their_own():
     ids = [c["id"] for c in walkthrough_eval.load_cases()]
-    assert len(ids) == len(set(ids)) == 16
+    assert len(ids) == len(set(ids)) == 23

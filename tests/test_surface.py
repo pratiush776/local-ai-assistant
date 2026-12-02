@@ -409,10 +409,10 @@ def test_the_card_says_what_differs_from_the_proposal_it_replaces():
 def test_format_approval_shows_long_body_in_full_and_description():
     body = "line one\nline two that is also here\n" + "x" * 80
     out = surface.format_approval(
-        "send_email",
+        "draft_email",
         {"to": "a@b.com", "subject": "Hi", "body": body},
-        description="Send an email to a recipient.",
+        description="Write an email as a draft.",
     )
-    assert "(Send an email to a recipient.)" in out  # description shown as context
+    assert "(Write an email as a draft.)" in out  # description shown as context
     assert "line two that is also here" in out  # multi-line body not truncated
     assert "x" * 80 in out  # long value kept in full

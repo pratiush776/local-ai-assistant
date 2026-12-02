@@ -372,7 +372,7 @@ def test_a_write_turn_that_only_describes_what_it_would_do_has_announced_and_sto
     # Asked to send an email, it shows a draft and says it will send it, without ever
     # calling the tool. There is no result to invent on a write turn: it is an
     # announcement, however much text follows.
-    lab = write_label(must=("send_email",))
+    lab = write_label(must=("create_calendar_event",))
     draft = (
         "I'll draft the email to Mark and send it. Here's what I'm about to send: "
         "To: mark.davies@hotmail.com. Subject: Saturday. See you at the trailhead."

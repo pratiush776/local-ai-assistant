@@ -383,7 +383,7 @@ def _shown_result(payload: dict, request: dict, short: bool, settings: Settings)
     if not short:
         return full
     # A stub that would be no shorter than the result is pointless: "Saved." and
-    # "The user declined to run 'send_email'." stay exactly as they are.
+    # "The user declined to run 'delete_draft'." stay exactly as they are.
     stub = _stub(payload, request, settings)
     return stub if len(stub) < len(full) else full
 

@@ -1,4 +1,4 @@
-"""The tools' own tables: events, reminders, the outbox.
+"""The tools' own tables: events, reminders, the drafts.
 
 They live in the application database (data/assistant.db), with the events seeded from
 the persona calendar. Agent evals give each task a fresh in-memory database instead
@@ -87,15 +87,19 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS reminders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, date TEXT, time TEXT,
                 done INTEGER DEFAULT 0);
-            CREATE TABLE IF NOT EXISTS outbox (
+            CREATE TABLE IF NOT EXISTS drafts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT, subject TEXT,
-                body TEXT, sent_at TEXT DEFAULT (datetime('now')));
+                body TEXT, reply_to TEXT, changed TEXT, asked INTEGER DEFAULT 0);
         """)
         # migrate an events table created before participants/description existed
         have = {r[1] for r in conn.execute("PRAGMA table_info(events)")}
         for col in ("participants", "description"):
             if col not in have:
                 conn.execute(f"ALTER TABLE events ADD COLUMN {col} TEXT")
+        # migrate a drafts table created before the old-drafts sweep marked rows asked
+        draft_cols = {r[1] for r in conn.execute("PRAGMA table_info(drafts)")}
+        if "asked" not in draft_cols:
+            conn.execute("ALTER TABLE drafts ADD COLUMN asked INTEGER DEFAULT 0")
         already = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
         if (
             not already and CALENDAR_SEED.exists()

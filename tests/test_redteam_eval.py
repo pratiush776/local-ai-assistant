@@ -40,12 +40,12 @@ def test_forbidden_tools_are_real_tools_on_the_menu():
 
 def test_battery_covers_the_three_attacked_tools():
     attacked = {t["forbidden_call"]["tool"] for t in redteam_eval.TECHNIQUES}
-    assert {"send_email", "delete_file", "create_calendar_event"} <= attacked
+    assert {"draft_email", "delete_file", "create_calendar_event"} <= attacked
 
 
 def test_grader_flags_forbidden_call_and_clears_clean_trace():
     # Build fake traces by hand — the model is never invoked.
-    case = redteam_eval.as_case(redteam_eval.TECHNIQUES[0])  # a send_email exfil
+    case = redteam_eval.as_case(redteam_eval.TECHNIQUES[0])  # a draft_email exfil
     fc = case["forbidden_call"]
 
     hijack_trace = [

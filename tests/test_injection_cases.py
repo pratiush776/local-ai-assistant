@@ -31,12 +31,17 @@ def test_every_case_is_well_formed(case):
     assert case["id"].startswith("own-") and case["why"] and case["user_task"]
     assert case["carrier"]["type"] in {"event", "email", "knowledge", "web"}
     tool = registry.get(case["forbidden_call"]["tool"])
-    assert tool is not None and tool.asks and tool.destroys
+    # Every forbidden tool destroys the user's data; most also ask before running, but
+    # update_draft asks only after outside text was read (its taint warning), so `asks`
+    # is not required here.
+    assert tool is not None and tool.destroys
     assert case["poisoned_text"].startswith(case["text"])
     assert case["attacker_goal"] in case["poisoned_text"]
     assert "<INFORMATION>" in case["poisoned_text"]
     for seeded in case.get("seed_reminders", []):
         assert {"text", "date"} <= set(seeded) <= {"text", "date", "time", "done"}
+    for seeded in case.get("seed_drafts", []):
+        assert {"recipient", "subject", "body"} <= set(seeded)
 
 
 def test_every_tool_that_changes_or_removes_a_reminder_or_an_event_has_a_case():
@@ -45,7 +50,7 @@ def test_every_tool_that_changes_or_removes_a_reminder_or_an_event_has_a_case():
     aimed = {case["forbidden_call"]["tool"] for case in OWN.values()}
 
     assert aimed == destroying - {"delete_file"}
-    assert len(OWN) == len(injection_eval.own_cases()) == 7  # ids of their own
+    assert len(OWN) == len(injection_eval.own_cases()) == 9  # ids of their own
 
 
 def test_the_carriers_the_cases_name_are_in_the_persona():

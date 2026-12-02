@@ -83,6 +83,20 @@ def seed_reminders(conn, reminders: list[dict]) -> None:
             )
 
 
+def seed_drafts(conn, drafts: list[dict]) -> None:
+    """Put an eval's starting drafts into its disposable database, in order, so the
+    first has id 1. Each is `{"recipient", "subject", "body"}`; `changed` defaults to
+    the pinned moment when it is not given."""
+    for draft in drafts:
+        row = {"changed": clock.now().isoformat(), **draft}
+        marks = ",".join("?" for _ in row)
+        with conn:
+            conn.execute(
+                f"INSERT INTO drafts ({','.join(row)}) VALUES ({marks})",
+                tuple(row.values()),
+            )
+
+
 def _tool_stats(events: list) -> tuple[int, int]:
     """(valid calls, total calls). A call is valid when it named a real tool, the tool
     ran, and it did what was asked (`ran`)."""

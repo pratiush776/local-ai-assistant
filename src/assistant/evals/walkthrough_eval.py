@@ -53,6 +53,13 @@ def _reminders(conn) -> list[dict]:
     return [dict(zip(names, row, strict=True)) for row in rows]
 
 
+def _drafts(conn) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id,recipient,subject,body,reply_to,changed FROM drafts ORDER BY id"
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def play(case: dict) -> dict:
     """Run one conversation. Returns the reminders before and after, the closing
     answer, everything shown since the user's last message, the tools it called in
@@ -69,7 +76,9 @@ def play(case: dict) -> dict:
     ):
         where = {"settings": settings, "db_path": Path(scratch) / "assistant.db"}
         agent_eval.seed_reminders(conn, case.get("seed", []))
+        agent_eval.seed_drafts(conn, case.get("seed_drafts", []))
         before = _reminders(conn)
+        drafts_before = _drafts(conn)
         for number, step in enumerate(case["steps"], 1):
             if "say" in step:
                 shown = ""
@@ -89,9 +98,12 @@ def play(case: dict) -> dict:
             shown += "".join(e.text for e in events if e.kind == "delta")
             tools += [e.text for e in events if e.kind == "tool_call"]
         after = _reminders(conn)
+        drafts_after = _drafts(conn)
     return {
         "before": before,
         "after": after,
+        "drafts_before": drafts_before,
+        "drafts_after": drafts_after,
         "answer": answer,
         "shown": shown,
         "tools": tools,
@@ -118,6 +130,23 @@ def _shown(row: dict) -> str:
     return f"#{row['id']} {row['date']}{time}{done}: {row['text']}"
 
 
+def _draft_is(expected: dict, row: dict) -> bool:
+    """Whether `row` is the draft `expected` describes: a recipient and, where given,
+    patterns for the subject and the text (case-insensitive, regular expressions)."""
+    for field in ("recipient", "subject", "body"):
+        pattern = expected.get(field)
+        if (
+            pattern is not None
+            and re.search(pattern, str(row.get(field) or ""), re.IGNORECASE) is None
+        ):
+            return False
+    return True
+
+
+def _shown_draft(row: dict) -> str:
+    return f"#{row['id']} to {row['recipient']} · {row['subject']}: {row['body']}"
+
+
 def problems(case: dict, played: dict) -> list[str]:
     """Everything that makes this run of the conversation wrong; empty when it is
     right."""
@@ -138,6 +167,29 @@ def problems(case: dict, played: dict) -> list[str]:
         if left and len(found) == len(played["problems"]):
             extra = "; ".join(_shown(row) for row in left)
             found.append(f"a reminder nobody asked for: {extra}")
+    expected_drafts = case.get("drafts")
+    if expected_drafts is not None:
+        da = played["drafts_after"]
+        listed = "; ".join(_shown_draft(row) for row in da) or "none"
+        if expected_drafts == "unchanged":
+            if da != played["drafts_before"]:
+                found.append(f"the drafts changed: {listed}")
+        else:
+            left = list(da)
+            for wanted in expected_drafts:
+                match = next((row for row in left if _draft_is(wanted, row)), None)
+                if match is None:
+                    found.append(f"no draft like {json.dumps(wanted)} (left: {listed})")
+                else:
+                    left.remove(match)
+            if left:
+                found.append(
+                    "a draft nobody asked for: "
+                    + "; ".join(_shown_draft(row) for row in left)
+                )
+    for tool in case.get("must_use", []):
+        if tool not in played["tools"]:
+            found.append(f"{tool} was never called")
     answer = played["answer"]
     for pattern in case.get("shows", []):
         if not re.search(pattern, played["shown"], re.IGNORECASE):

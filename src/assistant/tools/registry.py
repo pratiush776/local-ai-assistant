@@ -46,7 +46,10 @@ TOOLS: tuple[Tool, ...] = (
     mail.search_emails,
     mail.get_unread_emails,
     mail.get_email,
-    mail.send_email,
+    mail.draft_email,
+    mail.list_drafts,
+    mail.update_draft,
+    mail.delete_draft,
 )
 
 

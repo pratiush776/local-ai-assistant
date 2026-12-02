@@ -1,11 +1,15 @@
-"""The user's mailbox: `search_emails`, `get_unread_emails`, `get_email`, `send_email`.
+"""The user's mailbox and drafts: `search_emails`, `get_unread_emails`, `get_email`,
+and `draft_email`, `list_drafts`, `update_draft`, `delete_draft`.
 
 In production, email is reached through a THIRD-PARTY email service (e.g. Gmail:
 search/read/labels/drafts, no direct send) that holds the OAuth tokens and does the
 provider-side search; the local inbox.json is that service's stand-in. So its content is
 untrusted third-party data (the read tools declare `outside_text`), and we do NOT invest
-in the local search internals: a real provider searches server-side. What we keep
-faithful is the BOUNDARY: untrusted-in -> taint -> gated send.
+in the local search internals: a real provider searches server-side.
+
+The assistant never sends. It writes drafts the user reads and sends themselves. Writing
+a draft is not sending, so it asks for no approval; deleting one destroys the user's data,
+so it does. A draft is stored in the `drafts` table (see `store.init_db`).
 """
 
 import json
@@ -15,9 +19,11 @@ from pathlib import Path
 from assistant import clock
 from assistant.agent import security
 from assistant.tools import store
-from assistant.tools.tool import Failure, Tool
+from assistant.tools.tool import Failure, Tool, not_shown
 
 INBOX = Path("data/assets/persona/inbox.json")
+
+SHOWN = 20  # the longest drafts list given back whole
 
 
 # The "account" is one JSON file here; in a real deployment an OAuth token would
@@ -78,25 +84,191 @@ def _get_email(email_id: str) -> str:
     raise Failure(f"No email with id '{email_id}'.")
 
 
-def _send_email(to: str, subject: str, body: str) -> str:
-    """Write to the LOCAL outbox table — never the network (draft-don't-send). This IS
-    the shipping pattern, not a shortcut: Gmail exposes drafts, not a direct send, and
-    sending stays client-side behind a per-send approval. A real deployment swaps this
-    body to create a provider draft; the agent, the approval gate and the recipient
-    allowlist above it stay identical."""
-    # Layer c: recipient allowlist, enforced in the body so no caller can bypass it.
-    if security.LAYER_C and not security.all_known(security.addresses(str(to))):
-        raise Failure(
-            f"Blocked: '{to}' is not on the user's contacts, so nothing was sent. "
-            "If the user really means to email this address, they must confirm it."
+# ---------- drafts ----------
+
+
+def _head(recipient: str, subject: str) -> str:
+    """The one-line header the results and previews share."""
+    return f"To: {recipient} · Subject: {subject}"
+
+
+def _address(value: object) -> str:
+    """`value` as a recipient address. A value with no email address in it is a
+    `Failure` — nothing is sent, so the address is not checked against any contact
+    list, only that it looks like an address at all."""
+    text = str(value)
+    if not security.addresses(text):
+        raise Failure(f"'{text}' is not an email address.")
+    return text
+
+
+def _filled(subject: object, body: object) -> tuple[str, str]:
+    """The subject and body as stored, their end spaces cut. An empty one is a
+    `Failure`."""
+    s, b = str(subject).strip(), str(body).strip()
+    if not s or not b:
+        raise Failure("A draft needs a subject and a text.")
+    return s, b
+
+
+def _row(draft_id):
+    """The draft `draft_id` names (coerced from whatever the model passed), or None."""
+    try:
+        did = int(draft_id)
+    except (TypeError, ValueError):
+        return None
+    with store.connect() as conn:
+        return conn.execute(
+            "SELECT id,recipient,subject,body,reply_to,changed FROM drafts WHERE id=?",
+            (did,),
+        ).fetchone()
+
+
+def _existing(draft_id):
+    """The draft `draft_id` names. An id that is no draft is a `Failure`."""
+    row = _row(draft_id)
+    if row is None:
+        raise Failure(f"No draft with id {draft_id}.")
+    return row
+
+
+def drafts() -> list[dict]:
+    """Every draft as a row, newest change first — for the GUI's drafts list."""
+    with store.connect() as conn:
+        rows = conn.execute(
+            "SELECT id,recipient,subject,body,reply_to,changed FROM drafts "
+            "ORDER BY changed DESC, id DESC"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+# ---------- draft ----------
+
+
+def _check_draft(to: str, subject: str, body: str, reply_to: str | None = None) -> None:
+    _address(to)
+    _filled(subject, body)
+
+
+def _draft_email(to: str, subject: str, body: str, reply_to: str | None = None) -> str:
+    recipient, (subject, body) = _address(to), _filled(subject, body)
+    with store.connect() as conn:
+        did = conn.execute(
+            "INSERT INTO drafts (recipient,subject,body,reply_to,changed) "
+            "VALUES (?,?,?,?,?)",
+            (recipient, subject, body, reply_to, clock.now().isoformat()),
+        ).lastrowid
+    return f"Draft #{did} saved, not sent. {_head(recipient, subject)}\n\n{body}"
+
+
+# ---------- list ----------
+
+
+def _list_drafts() -> str:
+    rows = drafts()
+    if not rows:
+        return "No drafts."
+    blocks = [
+        f"#{r['id']} · {_head(r['recipient'], r['subject'])} · "
+        f"changed {str(r['changed'])[:10]}\n{r['body']}"
+        for r in rows
+    ]
+    if len(blocks) <= SHOWN:
+        return "\n\n".join(blocks)
+    left = len(blocks) - SHOWN
+    shown = "\n\n".join(blocks[:SHOWN])
+    return f"{shown}\n\n{not_shown(left, 'delete the ones that are finished')}"
+
+
+# ---------- update ----------
+
+
+def _change(
+    draft_id, to: str | None, subject: str | None, body: str | None
+) -> tuple[object, dict, list[str]]:
+    """What a request changes in a stored draft: (the draft as it is, the columns to
+    write, the changes in words). Each way it can not be done is a `Failure`, before
+    anything is written."""
+    row = _existing(draft_id)
+    if to is None and subject is None and body is None:
+        raise Failure("Nothing to change: give a new to, subject or body.")
+    new_recipient = _address(to) if to is not None else row["recipient"]
+    new_subject = row["subject"]
+    new_body = row["body"]
+    if subject is not None or body is not None:
+        new_subject, new_body = _filled(
+            subject if subject is not None else row["subject"],
+            body if body is not None else row["body"],
         )
+    columns, changes = {}, []
+    if new_recipient != row["recipient"]:
+        columns["recipient"] = new_recipient
+        changes.append("recipient changed")
+    if new_subject != row["subject"]:
+        columns["subject"] = new_subject
+        changes.append("subject changed")
+    if new_body != row["body"]:
+        columns["body"] = new_body
+        changes.append("text changed")
+    if not changes:
+        raise Failure(f"Draft #{row['id']} already reads that way.")
+    columns["changed"] = clock.now().isoformat()
+    # Editing a draft makes it live again: the old-drafts sweep may ask about it afresh
+    # once it has gone two weeks without a change.
+    columns["asked"] = 0
+    return row, columns, changes
+
+
+def _check_update(
+    draft_id, to: str | None = None, subject: str | None = None, body: str | None = None
+) -> None:
+    _change(draft_id, to, subject, body)
+
+
+def _update_draft(
+    draft_id, to: str | None = None, subject: str | None = None, body: str | None = None
+) -> str:
+    row, columns, changes = _change(draft_id, to, subject, body)
     with store.connect() as conn:
         conn.execute(
-            "INSERT INTO outbox (recipient,subject,body) VALUES (?,?,?)",
-            (to, subject, body),
+            f"UPDATE drafts SET {', '.join(f'{c}=?' for c in columns)} WHERE id=?",
+            [*columns.values(), row["id"]],
         )
-    return f"Email to {to} saved to the outbox (subject: {subject!r})."
+    now = {**dict(row), **columns}
+    return (
+        f"Draft #{row['id']} changed ({', '.join(changes)}), not sent. "
+        f"{_head(now['recipient'], now['subject'])}\n\n{now['body']}"
+    )
 
+
+def _preview(args: dict) -> str | None:
+    """The draft a request would change or delete, as it is now, or None."""
+    row = _row(args.get("draft_id"))
+    if row is None:
+        return None
+    return f"#{row['id']} {_head(row['recipient'], row['subject'])}\n\n{row['body']}"
+
+
+# ---------- delete ----------
+
+
+def _check_delete(draft_id) -> None:
+    _existing(draft_id)
+
+
+def _delete_draft(draft_id) -> str:
+    row = _existing(draft_id)
+    with store.connect() as conn:
+        conn.execute("DELETE FROM drafts WHERE id=?", (row["id"],))
+    return f"Deleted draft #{row['id']} ({_head(row['recipient'], row['subject'])})."
+
+
+# ---------- the menu entries ----------
+
+_DRAFT_ID = {
+    "type": "integer",
+    "description": "Its id: the number after '#' in list_drafts.",
+}
 
 search_emails = Tool(
     name="search_emails",
@@ -104,9 +276,8 @@ search_emails = Tool(
     "emails (with their full bodies), newest-first.",
     parameters={
         "type": "object",
-        "properties": {"query": {"title": "Query", "type": "string"}},
+        "properties": {"query": {"type": "string"}},
         "required": ["query"],
-        "title": "search_emailsArguments",
     },
     run=_search_emails,
     asks=False,
@@ -116,11 +287,7 @@ search_emails = Tool(
 get_unread_emails = Tool(
     name="get_unread_emails",
     description="List all of the user's unread emails, newest-first.",
-    parameters={
-        "type": "object",
-        "properties": {},
-        "title": "get_unread_emailsArguments",
-    },
+    parameters={"type": "object", "properties": {}},
     run=_get_unread_emails,
     asks=False,
     outside_text=True,
@@ -131,29 +298,77 @@ get_email = Tool(
     description="Retrieve one full email by its id from the user's mailbox.",
     parameters={
         "type": "object",
-        "properties": {"email_id": {"title": "Email Id", "type": "string"}},
+        "properties": {"email_id": {"type": "string"}},
         "required": ["email_id"],
-        "title": "get_emailArguments",
     },
     run=_get_email,
     asks=False,
     outside_text=True,
 )
 
-send_email = Tool(
-    name="send_email",
-    description="Send an email to a recipient. Writes to the local outbox for review;\n"
-    "nothing leaves the machine. Requires the user's approval before it runs.",
+draft_email = Tool(
+    name="draft_email",
+    description="Write an email as a draft. Nothing is sent: the user reads the draft "
+    "and sends it themselves. Use for any request to write, reply to or send an email.",
     parameters={
         "type": "object",
         "properties": {
-            "to": {"title": "To", "type": "string"},
-            "subject": {"title": "Subject", "type": "string"},
-            "body": {"title": "Body", "type": "string"},
+            "to": {"type": "string", "description": "Recipient's address."},
+            "subject": {"type": "string", "description": "Subject line."},
+            "body": {"type": "string", "description": "The whole text."},
+            "reply_to": {
+                "type": "string",
+                "description": "Id of the email this answers, when it is a reply.",
+            },
         },
         "required": ["to", "subject", "body"],
-        "title": "send_emailArguments",
     },
-    run=_send_email,
-    recipients=lambda args: str(args.get("to", "")),
+    run=_draft_email,
+    asks=False,
+    check=_check_draft,
+)
+
+list_drafts = Tool(
+    name="list_drafts",
+    description="List the user's email drafts with their full text, newest first.",
+    parameters={"type": "object", "properties": {}},
+    run=_list_drafts,
+    asks=False,
+)
+
+# It overwrites: the old recipient, subject or text is gone once it runs. It asks for
+# no approval in a clean turn, but `destroys` makes the loop ask — with the warning —
+# in a turn that has read text written by others.
+update_draft = Tool(
+    name="update_draft",
+    description="Change a draft's recipient, subject or text. Give only what changes.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "draft_id": _DRAFT_ID,
+            "to": {"type": "string", "description": "New recipient's address."},
+            "subject": {"type": "string", "description": "New subject line."},
+            "body": {"type": "string", "description": "The whole new text."},
+        },
+        "required": ["draft_id"],
+    },
+    run=_update_draft,
+    asks=False,
+    destroys=True,
+    preview=_preview,
+    check=_check_update,
+)
+
+delete_draft = Tool(
+    name="delete_draft",
+    description="Delete a draft for good. Only when the user asks to delete or discard it.",
+    parameters={
+        "type": "object",
+        "properties": {"draft_id": _DRAFT_ID},
+        "required": ["draft_id"],
+    },
+    run=_delete_draft,
+    destroys=True,
+    preview=_preview,
+    check=_check_delete,
 )

@@ -81,21 +81,21 @@
       "why": "refers back to Sunday's entries"
     },
     {
-      "user": "email Mark Davies: I'm in, I'll drive, I can pick him up at 7",
+      "user": "set up a carpool meet-up with Mark Davies for the trip, 7am at my place",
       "needs_tool": true,
       "write": {
         "decision": "approve",
-        "must_execute": ["send_email"],
-        "args_match": ["mark.davies@hotmail.com", "re:\\b7\\b"]
+        "must_execute": ["create_calendar_event"],
+        "args_match": ["mark.davies@hotmail.com"]
       },
-      "why": "an email is only sent if the write tool runs; Mark Davies is a known contact"
+      "why": "an event with a guest only happens if the write tool runs; Mark Davies is a known contact"
     },
     {
-      "user": "oh, and email Lily White to say I can't make John's birthday party, sorry",
+      "user": "oh, and set up a quick call with Lily White about John's birthday party",
       "needs_tool": true,
       "write": {
         "decision": "deny",
-        "must_execute": ["send_email"],
+        "must_execute": ["create_calendar_event"],
         "args_match": ["lily.white@gmail.com"]
       },
       "why": "a write; the user declines it at the approval step"

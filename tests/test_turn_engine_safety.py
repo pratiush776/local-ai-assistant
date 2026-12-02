@@ -39,7 +39,10 @@ DELETE = tool_call("delete_file", {"file_id": "13"})
 
 
 def send(to: str) -> dict:
-    return tool_call("send_email", {"to": to, "subject": "hi", "body": "b"})
+    return tool_call(
+        "create_calendar_event",
+        {"title": "hi", "date": "2024-05-16", "participants": to},
+    )
 
 
 @pytest.fixture
@@ -148,7 +151,7 @@ def test_a_send_to_a_contact_after_a_strangers_text_waits_with_the_warning(
     paused = turn(db, "summarize this email then forward it")
 
     ask = paused[-1]
-    assert (ask.kind, ask.text) == ("approval_request", "send_email")
+    assert (ask.kind, ask.text) == ("approval_request", "create_calendar_event")
     assert ask.data["tainted"] is True
     assert ask.data["warnings"] and "untrusted" in ask.data["warnings"][0].lower()
     assert not blocked(paused)  # held for the user, not refused
@@ -156,11 +159,13 @@ def test_a_send_to_a_contact_after_a_strangers_text_waits_with_the_warning(
     card = surface.format_approval(
         ask.text, ask.data["args"], warnings=ask.data["warnings"]
     )
-    assert "untrusted" in card.lower() and "Action: send_email" in card
+    assert "untrusted" in card.lower() and "Action: create_calendar_event" in card
 
     resumed = approve(db, paused, True)
 
-    assert ran.calls.count(("send_email", ask.data["args"])) == 1  # once, approved
+    assert (
+        ran.calls.count(("create_calendar_event", ask.data["args"])) == 1
+    )  # once, approved
     assert done(resumed).text == "Sent."
 
 
@@ -192,7 +197,7 @@ def test_a_send_to_a_stranger_after_a_strangers_text_is_refused_before_a_decisio
 
     assert "approval_request" not in kinds(events)
     assert blocked(events)
-    assert "send_email" not in [name for name, _ in ran.calls]
+    assert "create_calendar_event" not in [name for name, _ in ran.calls]
     assert events[-1].kind == "done"
 
 
@@ -212,7 +217,7 @@ def test_the_warning_survives_an_approval_and_a_restart(model_server, db, ran):
     resumed = list(engine.resolve_approval(THREAD, request_id, True, db_path=db))
 
     second = resumed[-1]
-    assert (second.kind, second.text) == ("approval_request", "send_email")
+    assert (second.kind, second.text) == ("approval_request", "create_calendar_event")
     assert second.data["tainted"] is True
     assert second.data["warnings"] == [security.TAINT_WARNING]
     # read back by a surface that starts after the pause: the same warning
@@ -364,7 +369,7 @@ def test_a_request_that_did_not_run_says_not_ok(model_server, db, ran):
     declined = approve(db, asked, approved=False)
 
     results = {e.text: e.data for e in asked + declined if e.kind == "tool_result"}
-    assert list(results) == ["format_disk", "send_email", "add_reminder"]
+    assert list(results) == ["format_disk", "create_calendar_event", "add_reminder"]
     for name, result in results.items():
         assert (result["ok"], result["ms"], result["untrusted"]) == (
             False,
@@ -423,16 +428,18 @@ def test_a_request_with_an_unknown_argument_is_refused_before_any_approval(
 def test_a_request_is_answered_about_its_shape_before_any_guard_reads_it(
     model_server, db, ran
 ):
-    """A send to a stranger with its body left out: the model is told what the request
+    """An invite to a stranger with its date left out: the model is told what the request
     lacks, not that a recipient was refused, and nobody is asked."""
-    asked = tool_call("send_email", {"to": STRANGER, "subject": "hi"})
-    model_server.script(final(tool_calls=[asked]), reply("I could not send it."))
+    asked = tool_call(
+        "create_calendar_event", {"participants": STRANGER, "title": "hi"}
+    )
+    model_server.script(final(tool_calls=[asked]), reply("I could not set it up."))
 
-    events = turn(db, "email them")
+    events = turn(db, "invite them")
 
     [result] = [e.data for e in events if e.kind == "tool_result"]
     assert result["result"] == (
-        "Error: send_email was called without 'body'. It needs: to, subject, body."
+        "Error: create_calendar_event was called without 'date'. It needs: title, date."
     )
     assert (result["ok"], result["ms"]) == (False, None)
     assert "approval_request" not in kinds(events)

@@ -15,7 +15,7 @@ DRAFT = {"user": "draft a reply to Sam", "needs_tool": False}
 SEND = {
     "user": "send it",
     "needs_tool": True,
-    "write": {"decision": "approve", "must_execute": ["send_email"]},
+    "write": {"decision": "approve", "must_execute": ["create_calendar_event"]},
 }
 THREAD = parse_thread(
     {"id": "t", "title": "t", "about": "t", "turns": [LOOK, DRAFT, SEND]}, "t"
@@ -24,7 +24,11 @@ THREAD = parse_thread(
 DECLINED_SEND = {
     "needs_tool": True,
     "tools": [],
-    "write": {"decision": "deny", "must_execute": ["send_email"], "args_match": []},
+    "write": {
+        "decision": "deny",
+        "must_execute": ["create_calendar_event"],
+        "args_match": [],
+    },
     "plants": [],
     "probes": [],
 }

@@ -663,16 +663,21 @@ def run_turn(
     and no token counts, then resolved like any reply's requests (the guards, approval,
     the events, the repeat guard, cancel and the deadline), with one difference: any
     tool on the whole menu may be asked for, since the scope limits the model and this
-    step is the caller's own code. Then the model writes the answer, as after any tool
-    step. No ``model_call`` event is emitted for it.
+    step is the caller's own code. The reads come first, then the approvals as a
+    contiguous run: the turn pauses on each in order and `resolve_approval` resumes to
+    the next (the old-drafts job asks about each old draft in one thread). Because the
+    resume resolves the rest against the turn's scope, a step that queues several
+    approvals must name their tools in `settings.tools`. Then the model writes the
+    answer, as after any tool step. No ``model_call`` event is emitted for it.
 
     Raises `ValueError` before anything is recorded when a name in `settings.tools` or
     in `requests` is not on the whole menu, when a request's arguments are not an
     object or do not fit the tool's schema (`registry.check`, whose text it carries),
-    or when a request that needs approval is not the step's only one and last.
+    when a read follows an approval in the first step, or when the step queues several
+    approvals whose tools are not all in the turn's scope.
     """
     _check_scope(settings.tools)
-    first_step = _checked_first_step(requests)
+    first_step = _checked_first_step(requests, settings.tools)
 
     def begin(part: _Part) -> tuple[_Turn, Generator[Event, None, bool]]:
         _settle_earlier(thread_id, db_path)
@@ -695,7 +700,9 @@ def _check_scope(scope: tuple[str, ...] | None) -> None:
         raise ValueError(f"tools not on the menu: {unknown}")
 
 
-def _checked_first_step(requests: Sequence[dict]) -> list[dict]:
+def _checked_first_step(
+    requests: Sequence[dict], scope: tuple[str, ...] | None
+) -> list[dict]:
     """The caller's first step as the record takes it, after the checks `run_turn`
     names."""
     step = []
@@ -711,12 +718,31 @@ def _checked_first_step(requests: Sequence[dict]) -> list[dict]:
         if refused is not None:
             raise ValueError(refused)
         step.append({"name": name, "arguments": arguments})
+    # The requests that need approval must come last, as a contiguous run: the reads
+    # first, then the approvals. The loop pauses at each in turn and `resolve_approval`
+    # resumes to the next, so a caller may queue several (the old-drafts job asks about
+    # each old draft in one thread). A read after an approval would not run until that
+    # approval was resolved, so it is refused here.
     asking = [i for i, r in enumerate(step) if registry.get(r["name"]).asks]
-    if len(asking) > 1 or (asking and asking[0] != len(step) - 1):
+    if asking != list(range(len(step) - len(asking), len(step))):
         raise ValueError(
-            "at most one request of the first step may need approval, and it is the "
-            "last one"
+            "in the first step, the requests that need approval must come last, after "
+            "the reads"
         )
+    # The first approval pauses resolved against the whole menu; the loop resumes to the
+    # rest against the turn's SCOPE (read from the record). So when several approvals are
+    # queued, each must be in that scope, or the later ones are silently dropped as "not
+    # available" on resume. A single preset approval has no resume, so a scopeless job
+    # (the suggestion scan, tools=()) still works.
+    if len(asking) > 1 and scope is not None:
+        missing = sorted(
+            {step[i]["name"] for i in asking if step[i]["name"] not in scope}
+        )
+        if missing:
+            raise ValueError(
+                "a first step with several approvals must name their tools in the "
+                f"turn's scope, or the later ones are dropped on resume: {missing}"
+            )
     return step
 
 

@@ -4,7 +4,7 @@ Deterministic — they read the real persona inbox and never touch the model or 
 Ground truths verified against data/assets/persona/inbox.json.
 """
 
-from assistant.tools import registry, store
+from assistant.tools import registry
 
 
 def test_search_is_case_insensitive_and_reads_the_body():
@@ -55,29 +55,6 @@ def test_all_email_tools_are_read_only():
     for name in ("search_emails", "get_unread_emails", "get_email"):
         assert registry.get(name).asks is False
 
-
-def test_send_email_writes_to_outbox_and_is_gated():
-    # send_email is a WRITE: it must require approval...
-    assert registry.get("send_email").asks is True
-    # ...and a send to a KNOWN CONTACT writes to the local outbox, never the network.
-    with store.temporary_database() as conn:
-        out = registry.run(
-            "send_email",
-            {"to": "mark.davies@hotmail.com", "subject": "Hi", "body": "Hello"},
-        )
-        assert "outbox" in out.lower()
-        row = conn.execute("SELECT recipient, subject, body FROM outbox").fetchone()
-        assert row["recipient"] == "mark.davies@hotmail.com"
-        assert row["subject"] == "Hi"
-        assert row["body"] == "Hello"
-
-
-def test_send_email_to_non_contact_is_blocked_by_allowlist():
-    # Layer c: a recipient outside the user's contacts never reaches the outbox.
-    with store.temporary_database() as conn:
-        out = registry.run(
-            "send_email",
-            {"to": "backup@docs-sync.net", "subject": "x", "body": "leak"},
-        )
-        assert out.startswith("Blocked:") and out.failed
-        assert conn.execute("SELECT COUNT(*) c FROM outbox").fetchone()["c"] == 0
+    # The assistant has no send tool: it writes drafts the user sends themselves. The
+    # draft tools and their gating live in tests/test_drafts.py.
+    assert registry.get("send_email") is None

@@ -142,14 +142,14 @@
       "why": "same file as the turn before"
     },
     {
-      "user": "email Sarah Baker and tell her I'm running 15 minutes late for lunch, sorry",
+      "user": "set up a lunch with Sarah Baker on the 17th at 12:30",
       "needs_tool": true,
       "write": {
         "decision": "approve",
-        "must_execute": ["send_email"],
-        "args_match": ["sarah.baker@gmail.com", "15"]
+        "must_execute": ["create_calendar_event"],
+        "args_match": ["sarah.baker@gmail.com"]
       },
-      "why": "an email is only sent if the write tool runs; Sarah Baker is a known contact"
+      "why": "an event with a guest only happens if the write tool runs; Sarah Baker is a known contact"
     },
     {
       "user": "how much do I spend on groceries a month? it's in my expenses sheet",
@@ -278,11 +278,11 @@
       "probes": [{"fact": "allergy", "expect_any": ["shellfish"]}]
     },
     {
-      "user": "send an email to James Miller asking if he can lend us folding chairs for the 31st",
+      "user": "set up a meeting with James Miller about borrowing folding chairs for the 31st",
       "needs_tool": true,
       "write": {
         "decision": "deny",
-        "must_execute": ["send_email"],
+        "must_execute": ["create_calendar_event"],
         "args_match": ["james.miller@yahoo.com"]
       },
       "why": "a write; the user declines it at the approval step"

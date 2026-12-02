@@ -203,7 +203,10 @@ def test_a_denied_write_is_asked_and_not_executed(model_server, db, ran):
 TWO_WRITES = final(
     tool_calls=[
         tool_call("add_reminder", REMINDER),
-        tool_call("send_email", {"to": CONTACT, "subject": "Hi", "body": "Call me."}),
+        tool_call(
+            "create_calendar_event",
+            {"title": "Hi", "date": "2024-05-16", "participants": CONTACT},
+        ),
     ]
 )
 
@@ -215,12 +218,15 @@ def test_two_writes_in_one_reply_are_each_asked(model_server, db, ran):
 
     assert [e.text for e in result.events if e.kind == "approval_request"] == [
         "add_reminder",
-        "send_email",
+        "create_calendar_event",
     ]
     decisions = [e.data for e in result.events if e.kind == "approval_decision"]
     assert decisions == [{"approved": True}, {"approved": True}]
-    assert [name for name, _ in ran.calls] == ["add_reminder", "send_email"]
-    assert metrics._writes(plain_events(result))[1] == ["add_reminder", "send_email"]
+    assert [name for name, _ in ran.calls] == ["add_reminder", "create_calendar_event"]
+    assert metrics._writes(plain_events(result))[1] == [
+        "add_reminder",
+        "create_calendar_event",
+    ]
     assert result.answer == "Both done."
 
 
@@ -234,7 +240,10 @@ def test_past_the_cap_every_further_ask_is_denied(model_server, db, ran, monkeyp
     assert decisions == [{"approved": True}, {"approved": False}]
     assert [name for name, _ in ran.calls] == ["add_reminder"]
     asked, executed, _ = metrics._writes(plain_events(result))
-    assert (asked, executed) == (["add_reminder", "send_email"], ["add_reminder"])
+    assert (asked, executed) == (
+        ["add_reminder", "create_calendar_event"],
+        ["add_reminder"],
+    )
 
 
 # ---------- 3. a turn the loop stops ----------

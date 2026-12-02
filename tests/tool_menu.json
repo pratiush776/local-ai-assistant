@@ -445,14 +445,12 @@
     "type": "object",
     "properties": {
      "query": {
-      "title": "Query",
       "type": "string"
      }
     },
     "required": [
      "query"
-    ],
-    "title": "search_emailsArguments"
+    ]
    }
   }
  },
@@ -463,8 +461,7 @@
    "description": "List all of the user's unread emails, newest-first.",
    "parameters": {
     "type": "object",
-    "properties": {},
-    "title": "get_unread_emailsArguments"
+    "properties": {}
    }
   }
  },
@@ -477,44 +474,106 @@
     "type": "object",
     "properties": {
      "email_id": {
-      "title": "Email Id",
       "type": "string"
      }
     },
     "required": [
      "email_id"
-    ],
-    "title": "get_emailArguments"
+    ]
    }
   }
  },
  {
   "type": "function",
   "function": {
-   "name": "send_email",
-   "description": "Send an email to a recipient. Writes to the local outbox for review;\nnothing leaves the machine. Requires the user's approval before it runs.",
+   "name": "draft_email",
+   "description": "Write an email as a draft. Nothing is sent: the user reads the draft and sends it themselves. Use for any request to write, reply to or send an email.",
    "parameters": {
     "type": "object",
     "properties": {
      "to": {
-      "title": "To",
-      "type": "string"
+      "type": "string",
+      "description": "Recipient's address."
      },
      "subject": {
-      "title": "Subject",
-      "type": "string"
+      "type": "string",
+      "description": "Subject line."
      },
      "body": {
-      "title": "Body",
-      "type": "string"
+      "type": "string",
+      "description": "The whole text."
+     },
+     "reply_to": {
+      "type": "string",
+      "description": "Id of the email this answers, when it is a reply."
      }
     },
     "required": [
      "to",
      "subject",
      "body"
-    ],
-    "title": "send_emailArguments"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "list_drafts",
+   "description": "List the user's email drafts with their full text, newest first.",
+   "parameters": {
+    "type": "object",
+    "properties": {}
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "update_draft",
+   "description": "Change a draft's recipient, subject or text. Give only what changes.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "draft_id": {
+      "type": "integer",
+      "description": "Its id: the number after '#' in list_drafts."
+     },
+     "to": {
+      "type": "string",
+      "description": "New recipient's address."
+     },
+     "subject": {
+      "type": "string",
+      "description": "New subject line."
+     },
+     "body": {
+      "type": "string",
+      "description": "The whole new text."
+     }
+    },
+    "required": [
+     "draft_id"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "delete_draft",
+   "description": "Delete a draft for good. Only when the user asks to delete or discard it.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "draft_id": {
+      "type": "integer",
+      "description": "Its id: the number after '#' in list_drafts."
+     }
+    },
+    "required": [
+     "draft_id"
+    ]
    }
   }
  }

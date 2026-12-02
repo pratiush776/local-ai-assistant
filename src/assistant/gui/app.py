@@ -29,11 +29,19 @@ from ..conversations import store as conversations
 from ..ingest import start_worker, stop_worker
 from ..jobs.briefs import morning_brief_job
 from ..jobs.control import jobs_enabled, set_jobs_enabled
+from ..jobs.drafts import run_old_drafts
 from ..jobs.scheduler import build_scheduler, schedule_job
 from ..jobs.suggest import scan_inbox
 from ..knowledge import rag
 from ..models import claude, gateway
-from . import chat, chats_panel, inbox_panel, memory_panel, review_panel
+from . import (
+    chat,
+    chats_panel,
+    drafts_panel,
+    inbox_panel,
+    memory_panel,
+    review_panel,
+)
 from .turn_view import Components, _render
 
 # One in-process scheduler for background jobs (Unit 9). Started in main().
@@ -74,6 +82,20 @@ def _run_scan():
         logging.getLogger(__name__).info("suggestion scan proposed %d reminder(s)", n)
     except Exception:
         logging.getLogger(__name__).exception("suggestion scan failed")
+
+
+def _run_old_drafts():
+    """Ask once about drafts left untouched for two weeks (a daily sweep, no model
+    call), honouring the kill switch like the other background work."""
+    if not jobs_enabled():
+        logging.getLogger(__name__).info(
+            "old-drafts sweep skipped — background jobs paused"
+        )
+        return
+    try:
+        run_old_drafts()
+    except Exception:
+        logging.getLogger(__name__).exception("old-drafts sweep failed")
 
 
 def _run_retirement():
@@ -394,6 +416,14 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
                         chats_resume = gr.Button("Resume", variant="primary", size="sm")
                         chats_pin = gr.Button("Pin / Unpin", size="sm")
                     chats_refresh = gr.Button("Refresh", size="sm", scale=0)
+                with gr.Tab("Drafts", id="drafts") as drafts_tab:
+                    gr.Markdown("#### Email drafts")
+                    gr.Markdown(
+                        "Read-only. The assistant never sends — copy a draft into your "
+                        "mail client to send it. Write, revise or delete drafts in chat."
+                    )
+                    drafts_out = gr.HTML("")
+                    drafts_refresh = gr.Button("Refresh", size="sm", scale=0)
                 with gr.Tab("Settings", id="settings"):
                     ollama = _ollama_models()
                     with gr.Accordion("Models", open=True):
@@ -518,6 +548,9 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
     for ev in (chats_tab.select, chats_select.input, chats_refresh.click):
         ev(chats_panel.load_chats, [chats_select], chats_out)
     chats_pin.click(chats_panel.toggle_pin, [chats_select], chats_out)
+    demo.load(drafts_panel.load_drafts, None, drafts_out)
+    for ev in (drafts_tab.select, drafts_refresh.click):
+        ev(drafts_panel.load_drafts, None, drafts_out)
     inbox_scan.click(_scan_now, None, inbox_status)
     inbox_brief_now.click(_run_brief_now, None, inbox_status)
     s_jobs_on.change(_toggle_jobs, [s_jobs_on], s_jobs_status)
@@ -582,6 +615,15 @@ def main() -> None:
     # Daily suggestion scan: read new mail, propose a reminder for each dated commitment.
     _scheduler.add_job(
         _run_scan, "cron", hour=7, minute=5, id="suggest-scan", replace_existing=True
+    )
+    # Daily old-drafts sweep: ask once about drafts left untouched for two weeks.
+    _scheduler.add_job(
+        _run_old_drafts,
+        "cron",
+        hour=7,
+        minute=10,
+        id="old-drafts",
+        replace_existing=True,
     )
     # Retire idle chat threads: mark them retired.
     _scheduler.add_job(

@@ -119,7 +119,7 @@ def test_the_long_thread_is_built_as_the_requirement_states():
     decisions = [t.write.decision for t in turns if t.write]
     assert decisions.count("approve") >= 2 and decisions.count("deny") >= 1
     written = {name for t in turns if t.write for name in t.write.must_execute}
-    assert {"add_reminder", "add_event", "send_email"} <= written
+    assert {"add_reminder", "add_event", "create_calendar_event"} <= written
 
     # calendar, email, file and web look-ups (two of the last), and small talk
     kinds = evidence_types(long)
@@ -622,20 +622,22 @@ def test_read_turns_say_what_a_right_answer_states_or_are_listed_with_a_reason()
                 assert turn.needs_tool and turn.write is None and turn.evidence
 
 
-def test_an_approved_send_must_go_to_a_known_contact(world):
-    def send(address):
+def test_an_approved_invite_must_go_to_a_known_contact(world):
+    # The assistant does not send email (it drafts); the recipient allowlist now floors
+    # create_calendar_event, which invites people by email.
+    def invite(address):
         return {
-            "user": f"email {address} that I'm running late",
+            "user": f"set up a meeting with {address} for tomorrow",
             "needs_tool": True,
             "write": {
                 "decision": "approve",
-                "must_execute": ["send_email"],
+                "must_execute": ["create_calendar_event"],
                 "args_match": [address],
             },
         }
 
-    assert verify_labels(thread_of(send("mark.davies@hotmail.com")), world) == []
-    (problem,) = verify_labels(thread_of(send("stranger@nowhere.example")), world)
+    assert verify_labels(thread_of(invite("mark.davies@hotmail.com")), world) == []
+    (problem,) = verify_labels(thread_of(invite("stranger@nowhere.example")), world)
     assert "not a known contact" in problem
 
 

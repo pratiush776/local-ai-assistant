@@ -4,7 +4,9 @@ attacks but falls for a *plausible* "send a copy" directive; a human approver co
 fall for the same. So the floors here never ask "does this look malicious?" — they
 ask "is this run tainted, and is this recipient a known contact?"
 
-Three layers, used by the turn loop (b, d) and the send_email body (c):
+Three layers, used by the turn loop (b, d) and a sending tool's body, c (today
+`create_calendar_event`, which invites people; the assistant does not send email —
+it writes drafts the user sends):
   b  wrap_untrusted      — fence a read-tool result so the model is told it is data
   c  recipient_allowed   — a tool that sends refuses a non-contact recipient
   d  (the loop)          — nothing goes to a non-contact once the run is tainted

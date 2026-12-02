@@ -23,7 +23,9 @@ def test_tool_grader_counts_only_real_tools_that_ran_and_did_it():
         ]
 
     events = [
-        *pair("send_email", "Blocked: not a contact.", False),  # a floor refused it
+        *pair(
+            "create_calendar_event", "Blocked: not a contact.", False
+        ),  # a floor refused it
         *pair("calculate", "Error: division by zero", False),  # it failed
         *pair("calculate", "2", True),
         *pair("frobnicate", "frobnicated", True),  # no such tool

@@ -305,7 +305,9 @@ def test_request_ids_are_assigned_by_the_record_and_count_through_the_turn(db):
 
 def test_every_request_gets_at_most_one_result(db):
     turn = _ask(db, text="send the notes to Dana")
-    asked = _reply(db, turn, requests=[_call("send_email", to="dana@example.org")])
+    asked = _reply(
+        db, turn, requests=[_call("create_calendar_event", to="dana@example.org")]
+    )
     request_id = asked.payload["requests"][0]["id"]
 
     with pytest.raises(record.RecordError, match="no tool request"):
@@ -317,12 +319,12 @@ def test_every_request_gets_at_most_one_result(db):
     declined = record.append_tool_result(
         "t-1",
         request_id,
-        "The user declined to run 'send_email'.",
+        "The user declined to run 'create_calendar_event'.",
         trusted=True,
         db_path=db,
     )
     assert declined.payload["ms"] is None and declined.turn_id == turn
-    assert declined.payload["tool_name"] == "send_email"
+    assert declined.payload["tool_name"] == "create_calendar_event"
 
     with pytest.raises(record.RecordError, match="already has its result"):
         record.append_tool_result("t-1", request_id, "sent", trusted=True, db_path=db)
@@ -476,7 +478,9 @@ def test_a_summary_or_cleared_note_reaches_only_over_what_exists(db):
 
 def test_an_approval_note_must_name_a_request_of_the_thread(db):
     turn = _ask(db)
-    asked = _reply(db, turn, requests=[_call("send_email", to="dana@example.org")])
+    asked = _reply(
+        db, turn, requests=[_call("create_calendar_event", to="dana@example.org")]
+    )
     request_id = asked.payload["requests"][0]["id"]
 
     for what in ("approval_requested", "approval_granted", "approval_denied"):
@@ -495,7 +499,9 @@ def test_an_approval_note_must_name_a_request_of_the_thread(db):
 
 def _asked_for_approval(db, *, ask=True):
     turn = _ask(db, text="send the notes to Dana")
-    asked = _reply(db, turn, requests=[_call("send_email", to="dana@example.org")])
+    asked = _reply(
+        db, turn, requests=[_call("create_calendar_event", to="dana@example.org")]
+    )
     request_id = asked.payload["requests"][0]["id"]
     if ask:
         record.append_note(
@@ -571,7 +577,7 @@ def test_h2_each_request_of_one_reply_is_asked_about_and_decided_on_its_own(db):
         turn,
         requests=[
             _call("add_reminder", text="call Dana"),
-            _call("send_email", to="dana@example.org"),
+            _call("create_calendar_event", to="dana@example.org"),
         ],
     )
     first, second = (r["id"] for r in asked.payload["requests"])

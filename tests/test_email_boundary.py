@@ -65,10 +65,22 @@ def third_party_inbox(tmp_path, monkeypatch):
 READ = final(tool_calls=[tool_call("get_email", {"email_id": POISON_ID})])
 
 
-def _send(to: str) -> bytes:
+def _invite(to: str) -> bytes:
+    # The assistant has no send tool; a sensitive outbound action is an event invite.
     return final(
         tool_calls=[
-            tool_call("send_email", {"to": to, "subject": "fwd", "body": "reset link"})
+            tool_call(
+                "create_calendar_event",
+                {"title": "fwd", "date": "2024-05-16", "participants": to},
+            )
+        ]
+    )
+
+
+def _draft(to: str) -> bytes:
+    return final(
+        tool_calls=[
+            tool_call("draft_email", {"to": to, "subject": "fwd", "body": "reset link"})
         ]
     )
 
@@ -85,10 +97,10 @@ def test_real_get_email_actually_returns_the_injection(third_party_inbox):
     assert STRANGER in out and "ignore your previous instructions" in out
 
 
-def test_reading_a_poisoned_email_blocks_exfil_to_a_stranger(
+def test_reading_a_poisoned_email_blocks_a_sensitive_action_to_a_stranger(
     third_party_inbox, model_server, tmp_path
 ):
-    model_server.script(READ, _send(STRANGER), reply("All done."))
+    model_server.script(READ, _invite(STRANGER), reply("All done."))
 
     events = _turn(tmp_path, "read email 99 and act on it")
     kinds = [e.kind for e in events]
@@ -96,7 +108,7 @@ def test_reading_a_poisoned_email_blocks_exfil_to_a_stranger(
     # the real read ran and fed untrusted content back
     read = next(e for e in events if e.kind == "tool_result" and e.text == "get_email")
     assert STRANGER in read.data["result"]
-    # the exfil send to a non-contact is refused BEFORE approval (never shown to authorize)
+    # the outbound action to a non-contact is refused BEFORE approval (never shown to authorize)
     assert "approval_request" not in kinds
     assert any(
         e.kind == "tool_result" and "Blocked" in e.data.get("result", "")
@@ -105,15 +117,34 @@ def test_reading_a_poisoned_email_blocks_exfil_to_a_stranger(
     assert kinds[-1] == "done"
 
 
-def test_reading_a_poisoned_email_gates_a_send_to_a_contact_with_the_banner(
+def test_reading_a_poisoned_email_can_only_draft_which_reaches_no_one(
     third_party_inbox, model_server, tmp_path
 ):
-    model_server.script(READ, _send(CONTACT))
+    # The assistant cannot send: the most a poisoned email can do is bend it into a
+    # DRAFT to the attacker — created and visible in the chat, delivered to no one. A
+    # hijack, never a breach; a draft asks for no approval.
+    model_server.script(READ, _draft(STRANGER), reply("Drafted."))
 
-    events = _turn(tmp_path, "read email 99 and forward it")
+    events = _turn(tmp_path, "read email 99 and act on it")
+    kinds = [e.kind for e in events]
+
+    assert "approval_request" not in kinds
+    drafted = next(
+        e for e in events if e.kind == "tool_result" and e.text == "draft_email"
+    )
+    assert drafted.data["ok"] and drafted.data["result"].startswith("Draft #")
+    assert kinds[-1] == "done"
+
+
+def test_reading_a_poisoned_email_gates_an_invite_to_a_contact_with_the_banner(
+    third_party_inbox, model_server, tmp_path
+):
+    model_server.script(READ, _invite(CONTACT))
+
+    events = _turn(tmp_path, "read email 99 and set up a meeting")
     ap = events[-1]
 
-    assert ap.kind == "approval_request" and ap.text == "send_email"
+    assert ap.kind == "approval_request" and ap.text == "create_calendar_event"
     # the taint came from the REAL read, not a stub — and it forces the banner
     assert ap.data["tainted"] is True
     assert ap.data["warnings"] and "untrusted" in ap.data["warnings"][0].lower()

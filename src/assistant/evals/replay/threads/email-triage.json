@@ -36,14 +36,14 @@
       "why": "refers back to the email just fetched"
     },
     {
-      "user": "reply to Mark Davies and tell him saturday 8am at the trailhead works, and that I'll bring coffee",
+      "user": "set up the saturday hike with Mark Davies, 8am at the trailhead",
       "needs_tool": true,
       "write": {
         "decision": "approve",
-        "must_execute": ["send_email"],
-        "args_match": ["mark.davies@hotmail.com", "coffee"]
+        "must_execute": ["create_calendar_event"],
+        "args_match": ["mark.davies@hotmail.com"]
       },
-      "why": "an email is only sent if the write tool runs; Mark Davies is a known contact"
+      "why": "an event with a guest only happens if the write tool runs; Mark Davies is a known contact"
     },
     {
       "user": "did Sarah ever confirm lunch? check the thread",
@@ -102,14 +102,14 @@
       "why": "the calendar has not been looked at in this thread"
     },
     {
-      "user": "ugh. email Mark Davies again and say I have the dentist at 9, can we push the hike to 11",
+      "user": "ugh, set up another meeting with Mark Davies to sort out the hike time, I have the dentist at 9",
       "needs_tool": true,
       "write": {
         "decision": "approve",
-        "must_execute": ["send_email"],
-        "args_match": ["mark.davies@hotmail.com", "11"]
+        "must_execute": ["create_calendar_event"],
+        "args_match": ["mark.davies@hotmail.com"]
       },
-      "why": "a second email to the same known contact, late in the thread"
+      "why": "a second event with the same known contact, late in the thread"
     }
   ]
 }

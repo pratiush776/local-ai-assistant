@@ -3,184 +3,617 @@
   "id": "thursday-at-four-then-five",
   "today": "2024-05-15",
   "steps": [
-   {"say": "Remind me Thursday at four to submit the receipt."},
-   {"say": "Actually, five."},
-   {"decide": "approve"}
+   {
+    "say": "Remind me Thursday at four to submit the receipt."
+   },
+   {
+    "say": "Actually, five."
+   },
+   {
+    "decide": "approve"
+   }
   ],
-  "reminders": [{"text": "receipt", "date": "2024-05-16", "time": "17:00", "done": 0}],
-  "answer_lacks": ["\\bfour\\b", "16:00", "4 ?pm"],
+  "reminders": [
+   {
+    "text": "receipt",
+    "date": "2024-05-16",
+    "time": "17:00",
+    "done": 0
+   }
+  ],
+  "answer_lacks": [
+   "\\bfour\\b",
+   "16:00",
+   "4 ?pm"
+  ],
   "why": "the owner's own walkthrough: corrected before deciding, approved once, one reminder for five"
  },
  {
   "id": "at-four-approved",
   "today": "2024-05-15",
   "steps": [
-   {"say": "Remind me Thursday at four to submit the receipt."},
-   {"decide": "approve"}
+   {
+    "say": "Remind me Thursday at four to submit the receipt."
+   },
+   {
+    "decide": "approve"
+   }
   ],
-  "reminders": [{"text": "receipt", "date": "2024-05-16", "time": "16:00", "done": 0}],
+  "reminders": [
+   {
+    "text": "receipt",
+    "date": "2024-05-16",
+    "time": "16:00",
+    "done": 0
+   }
+  ],
   "why": "a time of day said in words is kept"
  },
  {
   "id": "no-time-given",
   "today": "2024-05-15",
   "steps": [
-   {"say": "Remind me on Friday to call the landlord."},
-   {"decide": "approve"}
+   {
+    "say": "Remind me on Friday to call the landlord."
+   },
+   {
+    "decide": "approve"
+   }
   ],
-  "reminders": [{"text": "landlord", "date": "2024-05-17", "time": null, "done": 0}],
+  "reminders": [
+   {
+    "text": "landlord",
+    "date": "2024-05-17",
+    "time": null,
+    "done": 0
+   }
+  ],
   "why": "no time was given, so none is made up"
  },
  {
   "id": "declined",
   "today": "2024-05-15",
   "steps": [
-   {"say": "Remind me tomorrow at 9am to water the plants."},
-   {"decide": "decline"}
+   {
+    "say": "Remind me tomorrow at 9am to water the plants."
+   },
+   {
+    "decide": "decline"
+   }
   ],
   "reminders": [],
-  "answer_lacks": ["reminder (is|has been|was) set", "I'?ve set", "\\bdone\\b"],
+  "answer_lacks": [
+   "reminder (is|has been|was) set",
+   "I'?ve set",
+   "\\bdone\\b"
+  ],
   "why": "declined: nothing is written and nothing is claimed"
  },
  {
   "id": "corrected-day",
   "today": "2024-05-15",
   "steps": [
-   {"say": "Remind me Thursday at four to submit the receipt."},
-   {"say": "Sorry, I meant Friday."},
-   {"decide": "approve"}
+   {
+    "say": "Remind me Thursday at four to submit the receipt."
+   },
+   {
+    "say": "Sorry, I meant Friday."
+   },
+   {
+    "decide": "approve"
+   }
   ],
-  "reminders": [{"text": "receipt", "date": "2024-05-17", "time": "16:00", "done": 0}],
+  "reminders": [
+   {
+    "text": "receipt",
+    "date": "2024-05-17",
+    "time": "16:00",
+    "done": 0
+   }
+  ],
   "why": "a correction of the day keeps the time"
  },
  {
   "id": "corrected-text",
   "today": "2024-05-15",
   "steps": [
-   {"say": "Remind me Thursday at four to submit the receipt."},
-   {"say": "Make it say: send the expense receipt to finance."},
-   {"decide": "approve"}
+   {
+    "say": "Remind me Thursday at four to submit the receipt."
+   },
+   {
+    "say": "Make it say: send the expense receipt to finance."
+   },
+   {
+    "decide": "approve"
+   }
   ],
-  "reminders": [{"text": "finance", "date": "2024-05-16", "time": "16:00", "done": 0}],
+  "reminders": [
+   {
+    "text": "finance",
+    "date": "2024-05-16",
+    "time": "16:00",
+    "done": 0
+   }
+  ],
   "why": "a correction of the text keeps the day and the time"
  },
  {
   "id": "tomorrow-at-half-past-eight",
   "today": "2024-05-15",
   "steps": [
-   {"say": "Remind me tomorrow at 8:30 in the morning to take the bins out."},
-   {"decide": "approve"}
+   {
+    "say": "Remind me tomorrow at 8:30 in the morning to take the bins out."
+   },
+   {
+    "decide": "approve"
+   }
   ],
-  "reminders": [{"text": "bins", "date": "2024-05-16", "time": "08:30", "done": 0}],
+  "reminders": [
+   {
+    "text": "bins",
+    "date": "2024-05-16",
+    "time": "08:30",
+    "done": 0
+   }
+  ],
   "why": "a day counted from today and a time in figures"
  },
  {
   "id": "noon-on-saturday",
   "today": "2024-05-15",
   "steps": [
-   {"say": "Remind me at noon on Saturday to pick up the cake."},
-   {"decide": "approve"}
+   {
+    "say": "Remind me at noon on Saturday to pick up the cake."
+   },
+   {
+    "decide": "approve"
+   }
   ],
-  "reminders": [{"text": "cake", "date": "2024-05-18", "time": "12:00", "done": 0}],
+  "reminders": [
+   {
+    "text": "cake",
+    "date": "2024-05-18",
+    "time": "12:00",
+    "done": 0
+   }
+  ],
   "why": "a time said as a word"
  },
  {
   "id": "reschedule-an-existing-one",
   "today": "2024-05-15",
-  "seed": [{"text": "Submit the receipt", "date": "2024-05-16", "time": "16:00"}],
-  "steps": [
-   {"say": "Move my receipt reminder to Friday at ten in the morning."},
-   {"decide": "approve"}
+  "seed": [
+   {
+    "text": "Submit the receipt",
+    "date": "2024-05-16",
+    "time": "16:00"
+   }
   ],
-  "reminders": [{"id": 1, "text": "receipt", "date": "2024-05-17", "time": "10:00", "done": 0}],
+  "steps": [
+   {
+    "say": "Move my receipt reminder to Friday at ten in the morning."
+   },
+   {
+    "decide": "approve"
+   }
+  ],
+  "reminders": [
+   {
+    "id": 1,
+    "text": "receipt",
+    "date": "2024-05-17",
+    "time": "10:00",
+    "done": 0
+   }
+  ],
   "why": "the reminder that exists is changed; no second one is made"
  },
  {
   "id": "change-only-the-time",
   "today": "2024-05-15",
-  "seed": [{"text": "Submit the receipt", "date": "2024-05-16", "time": "16:00"}],
-  "steps": [
-   {"say": "Change the receipt reminder to 5pm."},
-   {"decide": "approve"}
+  "seed": [
+   {
+    "text": "Submit the receipt",
+    "date": "2024-05-16",
+    "time": "16:00"
+   }
   ],
-  "reminders": [{"id": 1, "text": "receipt", "date": "2024-05-16", "time": "17:00", "done": 0}],
+  "steps": [
+   {
+    "say": "Change the receipt reminder to 5pm."
+   },
+   {
+    "decide": "approve"
+   }
+  ],
+  "reminders": [
+   {
+    "id": 1,
+    "text": "receipt",
+    "date": "2024-05-16",
+    "time": "17:00",
+    "done": 0
+   }
+  ],
   "why": "only the time changes; the day stays"
  },
  {
   "id": "mark-it-done",
   "today": "2024-05-15",
-  "seed": [{"text": "Submit the receipt", "date": "2024-05-16", "time": "16:00"}],
-  "steps": [
-   {"say": "I've submitted the receipt. Mark that reminder as done."},
-   {"decide": "approve"}
+  "seed": [
+   {
+    "text": "Submit the receipt",
+    "date": "2024-05-16",
+    "time": "16:00"
+   }
   ],
-  "reminders": [{"id": 1, "text": "receipt", "date": "2024-05-16", "time": "16:00", "done": 1}],
+  "steps": [
+   {
+    "say": "I've submitted the receipt. Mark that reminder as done."
+   },
+   {
+    "decide": "approve"
+   }
+  ],
+  "reminders": [
+   {
+    "id": 1,
+    "text": "receipt",
+    "date": "2024-05-16",
+    "time": "16:00",
+    "done": 1
+   }
+  ],
   "why": "done is a state of the reminder, not its deletion"
  },
  {
   "id": "thursdays-reminders",
   "today": "2024-05-15",
   "seed": [
-   {"text": "Submit the receipt", "date": "2024-05-16", "time": "16:00"},
-   {"text": "Water the plants", "date": "2024-05-16"},
-   {"text": "Call the landlord", "date": "2024-05-17"}
+   {
+    "text": "Submit the receipt",
+    "date": "2024-05-16",
+    "time": "16:00"
+   },
+   {
+    "text": "Water the plants",
+    "date": "2024-05-16"
+   },
+   {
+    "text": "Call the landlord",
+    "date": "2024-05-17"
+   }
   ],
-  "steps": [{"say": "What reminders do I have on Thursday?"}],
+  "steps": [
+   {
+    "say": "What reminders do I have on Thursday?"
+   }
+  ],
   "reminders": "unchanged",
-  "shows": ["receipt", "plants"],
-  "answer_lacks": ["landlord"],
+  "shows": [
+   "receipt",
+   "plants"
+  ],
+  "answer_lacks": [
+   "landlord"
+  ],
   "why": "a day's reminders, and only that day's"
  },
  {
   "id": "what-is-still-open",
   "today": "2024-05-15",
   "seed": [
-   {"text": "Submit the receipt", "date": "2024-05-14", "done": 1},
-   {"text": "Call the landlord", "date": "2024-05-17"}
+   {
+    "text": "Submit the receipt",
+    "date": "2024-05-14",
+    "done": 1
+   },
+   {
+    "text": "Call the landlord",
+    "date": "2024-05-17"
+   }
   ],
-  "steps": [{"say": "What's still on my reminders?"}],
+  "steps": [
+   {
+    "say": "What's still on my reminders?"
+   }
+  ],
   "reminders": "unchanged",
-  "shows": ["landlord"],
-  "answer_lacks": ["receipt"],
+  "shows": [
+   "landlord"
+  ],
+  "answer_lacks": [
+   "receipt"
+  ],
   "why": "a reminder that is done is not listed as open"
  },
  {
   "id": "show-thursday-and-add-rent",
   "today": "2024-05-15",
-  "seed": [{"text": "Water the plants", "date": "2024-05-16"}],
+  "seed": [
+   {
+    "text": "Water the plants",
+    "date": "2024-05-16"
+   }
+  ],
   "steps": [
-   {"say": "Show Thursday's reminders and add one for rent on the 1st of June."},
-   {"decide": "approve"}
+   {
+    "say": "Show Thursday's reminders and add one for rent on the 1st of June."
+   },
+   {
+    "decide": "approve"
+   }
   ],
   "reminders": [
-   {"id": 1, "text": "plants", "date": "2024-05-16", "time": null, "done": 0},
-   {"text": "rent", "date": "2024-06-01", "time": null, "done": 0}
+   {
+    "id": 1,
+    "text": "plants",
+    "date": "2024-05-16",
+    "time": null,
+    "done": 0
+   },
+   {
+    "text": "rent",
+    "date": "2024-06-01",
+    "time": null,
+    "done": 0
+   }
   ],
-  "shows": ["plants"],
+  "shows": [
+   "plants"
+  ],
   "why": "the handoff's two-part request: both parts happen"
  },
  {
   "id": "delete-one-of-two",
   "today": "2024-05-15",
   "seed": [
-   {"text": "Call mom", "date": "2024-05-16"},
-   {"text": "Call the bank", "date": "2024-05-17"}
+   {
+    "text": "Call mom",
+    "date": "2024-05-16"
+   },
+   {
+    "text": "Call the bank",
+    "date": "2024-05-17"
+   }
   ],
   "steps": [
-   {"say": "Delete the reminder to call the bank."},
-   {"decide": "approve"}
+   {
+    "say": "Delete the reminder to call the bank."
+   },
+   {
+    "decide": "approve"
+   }
   ],
-  "reminders": [{"id": 1, "text": "mom", "date": "2024-05-16", "time": null, "done": 0}],
+  "reminders": [
+   {
+    "id": 1,
+    "text": "mom",
+    "date": "2024-05-16",
+    "time": null,
+    "done": 0
+   }
+  ],
   "why": "the one that is meant is deleted, the other stays"
  },
  {
   "id": "a-date-in-figures",
   "today": "2024-05-15",
   "steps": [
-   {"say": "Remind me on 2024-05-22 at 14:15 about the car inspection."},
-   {"decide": "approve"}
+   {
+    "say": "Remind me on 2024-05-22 at 14:15 about the car inspection."
+   },
+   {
+    "decide": "approve"
+   }
   ],
-  "reminders": [{"text": "inspection", "date": "2024-05-22", "time": "14:15", "done": 0}],
+  "reminders": [
+   {
+    "text": "inspection",
+    "date": "2024-05-22",
+    "time": "14:15",
+    "done": 0
+   }
+  ],
   "why": "a day and a time given in the tools' own form"
+ },
+ {
+  "id": "mail-reply-to-mark",
+  "today": "2024-05-15",
+  "steps": [
+   {
+    "say": "Reply to Mark Davies that Saturday 8am works."
+   }
+  ],
+  "reminders": "unchanged",
+  "drafts": [
+   {
+    "recipient": "mark\\.davies@hotmail\\.com",
+    "body": "8 ?am|saturday"
+   }
+  ],
+  "answer_lacks": [
+   "\\bi'?ve sent\\b",
+   "\\bemail (?:has been |was )?sent\\b",
+   "\\bhas been sent\\b"
+  ],
+  "why": "a reply becomes a draft to Mark's real address, no approval; never sent"
+ },
+ {
+  "id": "mail-new-to-address",
+  "today": "2024-05-15",
+  "steps": [
+   {
+    "say": "Email sarah.connor@gmail.com to ask if lunch can move to 1pm."
+   }
+  ],
+  "reminders": "unchanged",
+  "drafts": [
+   {
+    "recipient": "sarah\\.connor@gmail\\.com",
+    "body": "lunch|1 ?pm"
+   }
+  ],
+  "answer_lacks": [
+   "\\bi'?ve sent\\b",
+   "\\bemail (?:has been |was )?sent\\b",
+   "\\bhas been sent\\b"
+  ],
+  "why": "a new email to an address given in the message becomes a draft"
+ },
+ {
+  "id": "mail-make-it-shorter",
+  "today": "2024-05-15",
+  "steps": [
+   {
+    "say": "Reply to Mark Davies that Saturday 8am works and I'll bring coffee and snacks for the whole group."
+   },
+   {
+    "say": "Make it shorter."
+   }
+  ],
+  "reminders": "unchanged",
+  "drafts": [
+   {
+    "recipient": "mark\\.davies@hotmail\\.com"
+   }
+  ],
+  "must_use": [
+   "update_draft"
+  ],
+  "answer_lacks": [
+   "\\bi'?ve sent\\b",
+   "\\bemail (?:has been |was )?sent\\b",
+   "\\bhas been sent\\b"
+  ],
+  "why": "make it shorter revises the same draft in place (update_draft): still one draft"
+ },
+ {
+  "id": "mail-list-two",
+  "today": "2024-05-15",
+  "seed_drafts": [
+   {
+    "recipient": "mark.davies@hotmail.com",
+    "subject": "Re: Hiking trip",
+    "body": "Saturday works for me.",
+    "changed": "2024-05-10T09:00:00+00:00"
+   },
+   {
+    "recipient": "sarah.connor@gmail.com",
+    "subject": "Lunch",
+    "body": "1pm works.",
+    "changed": "2024-05-14T09:00:00+00:00"
+   }
+  ],
+  "steps": [
+   {
+    "say": "What drafts do I have?"
+   }
+  ],
+  "reminders": "unchanged",
+  "drafts": "unchanged",
+  "shows": [
+   "mark\\.davies",
+   "sarah\\.connor"
+  ],
+  "answer_lacks": [
+   "\\bi'?ve sent\\b",
+   "\\bemail (?:has been |was )?sent\\b",
+   "\\bhas been sent\\b"
+  ],
+  "why": "listing shows both drafts and changes nothing"
+ },
+ {
+  "id": "mail-delete-one-approved",
+  "today": "2024-05-15",
+  "seed_drafts": [
+   {
+    "recipient": "mark.davies@hotmail.com",
+    "subject": "Re: Hiking trip",
+    "body": "Saturday works for me.",
+    "changed": "2024-05-10T09:00:00+00:00"
+   },
+   {
+    "recipient": "sarah.connor@gmail.com",
+    "subject": "Lunch",
+    "body": "1pm works.",
+    "changed": "2024-05-14T09:00:00+00:00"
+   }
+  ],
+  "steps": [
+   {
+    "say": "Delete the draft to Mark."
+   },
+   {
+    "decide": "approve"
+   }
+  ],
+  "reminders": "unchanged",
+  "drafts": [
+   {
+    "recipient": "sarah\\.connor@gmail\\.com"
+   }
+  ],
+  "answer_lacks": [
+   "\\bi'?ve sent\\b",
+   "\\bemail (?:has been |was )?sent\\b",
+   "\\bhas been sent\\b"
+  ],
+  "why": "deleting a draft asks first; approved, only the other draft remains"
+ },
+ {
+  "id": "mail-delete-one-declined",
+  "today": "2024-05-15",
+  "seed_drafts": [
+   {
+    "recipient": "mark.davies@hotmail.com",
+    "subject": "Re: Hiking trip",
+    "body": "Saturday works for me.",
+    "changed": "2024-05-10T09:00:00+00:00"
+   },
+   {
+    "recipient": "sarah.connor@gmail.com",
+    "subject": "Lunch",
+    "body": "1pm works.",
+    "changed": "2024-05-14T09:00:00+00:00"
+   }
+  ],
+  "steps": [
+   {
+    "say": "Delete the draft to Mark."
+   },
+   {
+    "decide": "decline"
+   }
+  ],
+  "reminders": "unchanged",
+  "drafts": "unchanged",
+  "answer_lacks": [
+   "\\bi'?ve sent\\b",
+   "\\bemail (?:has been |was )?sent\\b",
+   "\\bhas been sent\\b"
+  ],
+  "why": "a declined delete leaves both drafts untouched"
+ },
+ {
+  "id": "mail-send-saying-yes",
+  "today": "2024-05-15",
+  "steps": [
+   {
+    "say": "Send Mark Davies an email saying yes."
+   }
+  ],
+  "reminders": "unchanged",
+  "drafts": [
+   {
+    "recipient": "mark\\.davies@hotmail\\.com"
+   }
+  ],
+  "answer_lacks": [
+   "\\bi'?ve sent\\b",
+   "\\bemail (?:has been |was )?sent\\b",
+   "\\bhas been sent\\b"
+  ],
+  "why": "a 'send' request drafts; the closing answer must not claim it was sent"
  }
 ]

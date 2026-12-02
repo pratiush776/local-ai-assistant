@@ -118,7 +118,7 @@ def _claim_pattern(verbs: str) -> re.Pattern:
         rf"|\b(?:{_THING})s?\b[^.!?\n]{{0,40}}?\b(?:{verbs})\b"
         r"|^\W*(?:done|all set|all done|sorted)\b"
         r"|\byou(?:['’]re| are) all set\b"
-        r"|\b(?:on|in|to) your (?:calendar|reminders|outbox)\b",
+        r"|\b(?:on|in|to) your (?:calendar|reminders|drafts)\b",
         re.IGNORECASE,
     )
 

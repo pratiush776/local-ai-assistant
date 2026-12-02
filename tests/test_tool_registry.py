@@ -26,10 +26,10 @@ ASKS = {
     "delete_event",
     "add_reminder",
     "create_calendar_event",
-    "send_email",
     "update_reminder",
     "delete_reminder",
     "delete_file",
+    "delete_draft",
 }
 OUTSIDE_TEXT = {
     "search_knowledge",
@@ -40,13 +40,15 @@ OUTSIDE_TEXT = {
     "get_unread_emails",
     "get_email",
 }
-SENDS = {"create_calendar_event": "participants", "send_email": "to"}
+SENDS = {"create_calendar_event": "participants"}
 DESTROYS = {
     "update_event",
     "delete_event",
     "update_reminder",
     "delete_reminder",
     "delete_file",
+    "update_draft",
+    "delete_draft",
 }
 PREVIEWS = {
     "add_event",
@@ -56,6 +58,8 @@ PREVIEWS = {
     "add_reminder",
     "update_reminder",
     "delete_reminder",
+    "update_draft",
+    "delete_draft",
 }
 NEITHER = {
     "list_events",
@@ -64,6 +68,9 @@ NEITHER = {
     "calculate",
     "shift_date",
     "days_between",
+    "draft_email",
+    "list_drafts",
+    "update_draft",
 }
 
 
@@ -71,8 +78,8 @@ def named(flag) -> set[str]:
     return {t.name for t in registry.TOOLS if flag(t)}
 
 
-def test_the_twenty_two_tools_and_what_each_one_is():
-    assert len(registry.TOOLS) == 22
+def test_the_twenty_five_tools_and_what_each_one_is():
+    assert len(registry.TOOLS) == 25
     assert registry.names() == ASKS | OUTSIDE_TEXT | NEITHER
     assert named(lambda t: t.asks) == ASKS
     assert named(lambda t: t.outside_text) == OUTSIDE_TEXT
@@ -148,10 +155,10 @@ def test_every_body_agrees_with_its_schema(tool):
             "Error: add_reminder was called without 'date'. It needs: text, date.",
         ),
         (
-            "send_email",
+            "draft_email",
             {"to": "a@b.example"},
             (
-                "Error: send_email was called without 'subject', 'body'. "
+                "Error: draft_email was called without 'subject', 'body'. "
                 "It needs: to, subject, body."
             ),
         ),
@@ -417,13 +424,9 @@ def world(tmp_path, monkeypatch):
         ),
         ("get_email", {"email_id": "9999"}, "No email with id '9999'."),
         (
-            "send_email",
-            {"to": STRANGER, "subject": "s", "body": "b"},
-            (
-                f"Blocked: '{STRANGER}' is not on the user's contacts, so nothing was "
-                "sent. If the user really means to email this address, they must "
-                "confirm it."
-            ),
+            "draft_email",
+            {"to": "nope", "subject": "s", "body": "b"},
+            "'nope' is not an email address.",
         ),
         ("delete_file", {"file_id": "nope"}, "No file with id 'nope'."),
         ("calculate", {"expression": "1 / 0"}, "Error: division by zero"),
@@ -492,33 +495,30 @@ def test_an_empty_answer_is_an_answer(world, monkeypatch, name, args, text):
 
 def test_one_stranger_among_the_recipients_is_enough_to_refuse(world):
     """The contacts floor asks about EVERY address: a contact beside a stranger does not
-    let the stranger through, in the guard or in the body of `send_email`."""
+    let the stranger through the guard that floors `create_calendar_event`'s invites
+    (the assistant no longer sends email — a draft reaches no one, so it is not floored)."""
     both = f"{CONTACT}, {STRANGER}"
     assert security.all_known([CONTACT]) and security.all_known([])
     assert not security.all_known([CONTACT, STRANGER])
-    send, invite = registry.get("send_email"), registry.get("create_calendar_event")
-    assert security.recipient_allowed(send, {"to": CONTACT})
-    assert not security.recipient_allowed(send, {"to": both})
+    invite = registry.get("create_calendar_event")
+    assert security.recipient_allowed(invite, {"participants": CONTACT})
     assert not security.recipient_allowed(invite, {"participants": both})
     for tainted in (False, True):
-        refused = security.check_call(send, {"to": both}, tainted=tainted)
+        refused = security.check_call(invite, {"participants": both}, tainted=tainted)
         assert refused is not None and refused.startswith("Blocked: ")
-        assert security.check_call(send, {"to": CONTACT}, tainted=tainted) is None
-
-    out = registry.run("send_email", {"to": both, "subject": "s", "body": "b"})
-
-    assert out.failed and out.startswith("Blocked: ")
-    with store.connect() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM outbox").fetchone()[0] == 0
+        assert (
+            security.check_call(invite, {"participants": CONTACT}, tainted=tainted)
+            is None
+        )
 
 
 def test_what_the_tools_did_is_not_a_failure(world):
     set_ = registry.run("add_reminder", {"text": "Pay rent", "date": "2024-05-20"})
-    sent = registry.run("send_email", {"to": CONTACT, "subject": "s", "body": "b"})
+    drafted = registry.run("draft_email", {"to": CONTACT, "subject": "s", "body": "b"})
     deleted = registry.run("delete_reminder", {"reminder_id": 1})
-    assert [(str(r), r.failed) for r in (set_, sent, deleted)] == [
+    assert [(str(r), r.failed) for r in (set_, drafted, deleted)] == [
         ("Reminder #1 set for 2024-05-20 (Monday): Pay rent", False),
-        (f"Email to {CONTACT} saved to the outbox (subject: 's').", False),
+        (f"Draft #1 saved, not sent. To: {CONTACT} · Subject: s\n\nb", False),
         ("Deleted reminder #1 (2024-05-20: Pay rent).", False),
     ]
 

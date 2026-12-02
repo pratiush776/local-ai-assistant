@@ -1,0 +1,461 @@
+"""Drafts in place of send: the four tools, the turn-loop gating, and the daily
+old-drafts sweep.
+
+The assistant never sends. draft_email and list_drafts ask for nothing; update_draft
+asks only after the turn has read someone else's text (its taint warning); delete_draft
+always asks. The old-drafts job offers, once, to delete a draft left untouched for two
+weeks.
+"""
+
+import sqlite3
+from datetime import datetime
+
+import pytest
+from fake_model_server import final, reply, tool_call
+
+from assistant import clock
+from assistant.agent import engine
+from assistant.jobs import drafts as drafts_job
+from assistant.tools import mail, registry, store
+
+PERSONA = "2024-05-16"
+
+
+def _seed(conn, rows):
+    """Seed drafts into the active (temporary or file) database, in order."""
+    for r in rows:
+        row = {"changed": clock.now().isoformat(), **r}
+        conn.execute(
+            f"INSERT INTO drafts ({','.join(row)}) VALUES ({','.join('?' * len(row))})",
+            tuple(row.values()),
+        )
+
+
+# ---------- the tools, on a temporary database (no model) ----------
+
+
+def test_draft_email_saves_the_row_and_echoes_it():
+    with clock.pinned(PERSONA), store.temporary_database():
+        out = registry.run(
+            "draft_email",
+            {
+                "to": "mark.davies@gmail.com",
+                "subject": "Re: Hiking",
+                "body": "Saturday 8am works.",
+                "reply_to": "20",
+            },
+        )
+    assert str(out) == (
+        "Draft #1 saved, not sent. To: mark.davies@gmail.com · Subject: Re: Hiking\n\n"
+        "Saturday 8am works."
+    )
+
+
+def test_a_saved_draft_is_exactly_the_row_the_table_holds():
+    with clock.pinned(PERSONA), store.temporary_database():
+        registry.run(
+            "draft_email",
+            {"to": "a@b.com", "subject": "s", "body": "b", "reply_to": "20"},
+        )
+        [row] = mail.drafts()
+        assert row == {
+            "id": 1,
+            "recipient": "a@b.com",
+            "subject": "s",
+            "body": "b",
+            "reply_to": "20",
+            "changed": clock.now().isoformat(),
+        }
+
+
+def test_list_drafts_is_newest_change_first_then_id():
+    with clock.pinned(PERSONA), store.temporary_database() as conn:
+        _seed(
+            conn,
+            [
+                {
+                    "recipient": "a@b.com",
+                    "subject": "s1",
+                    "body": "b1",
+                    "changed": "2024-05-01T00:00:00+00:00",
+                },
+                {
+                    "recipient": "c@d.com",
+                    "subject": "s2",
+                    "body": "b2",
+                    "changed": "2024-05-03T00:00:00+00:00",
+                },
+            ],
+        )
+        out = str(registry.run("list_drafts", {}))
+    assert out == (
+        "#2 · To: c@d.com · Subject: s2 · changed 2024-05-03\nb2\n\n"
+        "#1 · To: a@b.com · Subject: s1 · changed 2024-05-01\nb1"
+    )
+
+
+def test_no_drafts_says_so():
+    with clock.pinned(PERSONA), store.temporary_database():
+        assert str(registry.run("list_drafts", {})) == "No drafts."
+
+
+def test_the_twenty_first_draft_is_not_shown():
+    with clock.pinned(PERSONA), store.temporary_database() as conn:
+        _seed(
+            conn,
+            [
+                {
+                    "recipient": f"p{i}@b.com",
+                    "subject": f"s{i}",
+                    "body": f"b{i}",
+                    "changed": f"2024-05-{i + 1:02d}T00:00:00+00:00",
+                }
+                for i in range(21)
+            ],
+        )
+        out = str(registry.run("list_drafts", {}))
+    assert "#21" in out and "#1 " not in out  # the oldest (id 1) is the one cut
+    assert "[1 more not shown: delete the ones that are finished.]" in out
+
+
+def test_update_draft_changes_each_field_and_lists_the_changes():
+    with clock.pinned(PERSONA), store.temporary_database():
+        registry.run("draft_email", {"to": "a@b.com", "subject": "s", "body": "b"})
+        out = registry.run(
+            "update_draft",
+            {"draft_id": 1, "to": "c@d.com", "subject": "s2", "body": "b2"},
+        )
+    assert str(out) == (
+        "Draft #1 changed (recipient changed, subject changed, text changed), not sent. "
+        "To: c@d.com · Subject: s2\n\nb2"
+    )
+
+
+def test_update_draft_changes_one_field_alone():
+    with clock.pinned(PERSONA), store.temporary_database():
+        registry.run("draft_email", {"to": "a@b.com", "subject": "s", "body": "long"})
+        out = registry.run("update_draft", {"draft_id": 1, "body": "short"})
+    assert "changed (text changed)" in str(out) and str(out).endswith("short")
+
+
+def test_changed_moves_when_a_draft_is_changed():
+    with clock.pinned(PERSONA), store.temporary_database() as conn:
+        _seed(
+            conn,
+            [
+                {
+                    "recipient": "a@b.com",
+                    "subject": "s",
+                    "body": "b",
+                    "changed": "2020-01-01T00:00:00+00:00",
+                }
+            ],
+        )
+        registry.run("update_draft", {"draft_id": 1, "body": "new"})
+        assert mail.drafts()[0]["changed"] == clock.now().isoformat()
+
+
+def test_delete_draft_removes_it_and_names_it():
+    with clock.pinned(PERSONA), store.temporary_database():
+        registry.run("draft_email", {"to": "a@b.com", "subject": "s", "body": "b"})
+        out = registry.run("delete_draft", {"draft_id": 1})
+        assert str(out) == "Deleted draft #1 (To: a@b.com · Subject: s)."
+        assert mail.drafts() == []
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "said"),
+    [
+        (
+            "draft_email",
+            {"to": "nope", "subject": "s", "body": "b"},
+            "'nope' is not an email address.",
+        ),
+        (
+            "draft_email",
+            {"to": "a@b.com", "subject": " ", "body": "b"},
+            "A draft needs a subject and a text.",
+        ),
+        (
+            "draft_email",
+            {"to": "a@b.com", "subject": "s", "body": "  "},
+            "A draft needs a subject and a text.",
+        ),
+        ("update_draft", {"draft_id": 99, "body": "x"}, "No draft with id 99."),
+        ("delete_draft", {"draft_id": 99}, "No draft with id 99."),
+        (
+            "update_draft",
+            {"draft_id": 1},
+            "Nothing to change: give a new to, subject or body.",
+        ),
+        (
+            "update_draft",
+            {"draft_id": 1, "to": "nope"},
+            "'nope' is not an email address.",
+        ),
+    ],
+)
+def test_a_request_that_can_not_run_is_refused_before_anything_is_written(
+    name, args, said
+):
+    with clock.pinned(PERSONA), store.temporary_database():
+        registry.run("draft_email", {"to": "a@b.com", "subject": "s", "body": "b"})
+        assert registry.check(name, args) == said
+
+
+def test_an_update_that_changes_nothing_is_refused():
+    with clock.pinned(PERSONA), store.temporary_database():
+        registry.run("draft_email", {"to": "a@b.com", "subject": "s", "body": "b"})
+        assert (
+            registry.check("update_draft", {"draft_id": 1, "subject": "s", "body": "b"})
+            == "Draft #1 already reads that way."
+        )
+
+
+def test_the_previews_show_the_draft_as_it_is_now():
+    with clock.pinned(PERSONA), store.temporary_database():
+        registry.run("draft_email", {"to": "a@b.com", "subject": "s", "body": "b"})
+        want = "#1 To: a@b.com · Subject: s\n\nb"
+        assert mail.update_draft.preview({"draft_id": 1}) == want
+        assert mail.delete_draft.preview({"draft_id": 1}) == want
+        assert mail.update_draft.preview({"draft_id": 99}) is None
+
+
+# ---------- the turn loop: who asks, and when ----------
+
+
+def _run(tmp_path, text):
+    return list(engine.run_turn("t", text, surface="gui", db_path=tmp_path / "rec.db"))
+
+
+def test_draft_email_runs_with_no_card(tmp_path, model_server):
+    with clock.pinned(PERSONA), store.temporary_database():
+        model_server.script(
+            final(
+                tool_calls=[
+                    tool_call(
+                        "draft_email",
+                        {
+                            "to": "mark.davies@gmail.com",
+                            "subject": "Hi",
+                            "body": "Sat works.",
+                        },
+                    )
+                ]
+            ),
+            reply("Drafted it for you."),
+        )
+        events = _run(tmp_path, "reply to Mark that Saturday works")
+        kinds = [e.kind for e in events]
+        assert "approval_request" not in kinds and kinds[-1] == "done"
+        assert mail.drafts()[0]["recipient"] == "mark.davies@gmail.com"
+
+
+def test_update_draft_runs_with_no_card_in_a_clean_turn(tmp_path, model_server):
+    with clock.pinned(PERSONA), store.temporary_database() as conn:
+        _seed(
+            conn,
+            [
+                {
+                    "recipient": "mark.davies@gmail.com",
+                    "subject": "Hi",
+                    "body": "The long version.",
+                }
+            ],
+        )
+        model_server.script(
+            final(
+                tool_calls=[
+                    tool_call("update_draft", {"draft_id": 1, "body": "Short."})
+                ]
+            ),
+            reply("Shortened it."),
+        )
+        events = _run(tmp_path, "make the draft shorter")
+        assert "approval_request" not in [e.kind for e in events]
+        assert mail.drafts()[0]["body"] == "Short."
+
+
+def test_update_draft_asks_with_the_warning_after_a_mail_read(tmp_path, model_server):
+    with clock.pinned(PERSONA), store.temporary_database() as conn:
+        _seed(
+            conn,
+            [
+                {
+                    "recipient": "mark.davies@gmail.com",
+                    "subject": "Hi",
+                    "body": "The long version.",
+                }
+            ],
+        )
+        model_server.script(
+            final(tool_calls=[tool_call("get_email", {"email_id": "20"})]),
+            final(
+                tool_calls=[
+                    tool_call("update_draft", {"draft_id": 1, "body": "Short."})
+                ]
+            ),
+            reply("..."),
+        )
+        ap = _run(tmp_path, "read email 20 then shorten my draft")[-1]
+        assert ap.kind == "approval_request" and ap.text == "update_draft"
+        assert ap.data["tainted"] is True and ap.data["warnings"]
+
+
+def test_delete_draft_asks(tmp_path, model_server):
+    with clock.pinned(PERSONA), store.temporary_database() as conn:
+        _seed(
+            conn, [{"recipient": "mark.davies@gmail.com", "subject": "Hi", "body": "x"}]
+        )
+        model_server.script(
+            final(tool_calls=[tool_call("delete_draft", {"draft_id": 1})]),
+            reply("Deleted it."),
+        )
+        ap = _run(tmp_path, "delete the draft to Mark")[-1]
+        assert ap.kind == "approval_request" and ap.text == "delete_draft"
+
+
+# ---------- the old-drafts sweep ----------
+
+
+@pytest.fixture
+def job_db(tmp_path, monkeypatch):
+    """A file database the job's tools and record share (as they do in production),
+    with the tables made and no event seeding, under the persona's pinned clock."""
+    db = tmp_path / "assistant.db"
+    monkeypatch.setattr(store, "DB_PATH", db)
+    monkeypatch.setattr(store, "_db_ready", False)
+    monkeypatch.setattr(store, "CALENDAR_SEED", tmp_path / "no-seed.json")
+    with clock.pinned(PERSONA):
+        store.init_db()
+        yield db
+
+
+DAY_30 = datetime.fromisoformat("2024-05-30T00:00:00+00:00")
+
+
+def _old(recipient, changed):
+    return {"recipient": recipient, "subject": "s", "body": "b", "changed": changed}
+
+
+def _seed_file(db, rows):
+    with sqlite3.connect(db) as conn:
+        _seed(conn, rows)
+
+
+def test_nothing_old_opens_no_thread(job_db):
+    _seed_file(job_db, [_old("a@b.com", "2024-05-29T00:00:00+00:00")])  # one day old
+    assert drafts_job.run_old_drafts(path=job_db, now=DAY_30) is None
+
+
+def test_a_draft_changed_on_day_ten_is_not_old_on_day_fifteen(job_db):
+    _seed_file(job_db, [_old("a@b.com", "2024-05-10T00:00:00+00:00")])
+    day15 = datetime.fromisoformat("2024-05-15T00:00:00+00:00")
+    assert drafts_job.old_drafts(job_db, now=day15) == []
+    day25 = datetime.fromisoformat("2024-05-25T00:00:00+00:00")
+    assert [d["id"] for d in drafts_job.old_drafts(job_db, now=day25)] == [1]
+
+
+def test_two_old_drafts_open_one_thread_and_delete_on_approval(job_db, model_server):
+    _seed_file(
+        job_db,
+        [
+            _old("a@b.com", "2024-05-01T00:00:00+00:00"),  # oldest -> id 1, asked first
+            _old("c@d.com", "2024-05-02T00:00:00+00:00"),  # id 2
+            _old("e@f.com", "2024-05-29T00:00:00+00:00"),  # fresh -> left alone
+        ],
+    )
+    model_server.script(reply("Done with the old drafts."))
+
+    thread_id = drafts_job.run_old_drafts(path=job_db, now=DAY_30)
+    assert thread_id is not None
+
+    first = engine.pending_approval(thread_id, db_path=job_db)
+    assert first["name"] == "delete_draft" and first["args"]["draft_id"] == 1
+    list(engine.resolve_approval(thread_id, first["request_id"], True, db_path=job_db))
+
+    second = engine.pending_approval(thread_id, db_path=job_db)
+    assert second["name"] == "delete_draft" and second["args"]["draft_id"] == 2
+    list(engine.resolve_approval(thread_id, second["request_id"], True, db_path=job_db))
+
+    assert [d["id"] for d in mail.drafts()] == [3]  # only the fresh one is left
+
+
+def test_old_drafts_come_through_the_inbox_one_at_a_time(job_db):
+    import time
+
+    from assistant.jobs import inbox
+
+    _seed_file(
+        job_db,
+        [
+            _old("a@b.com", "2024-05-01T00:00:00+00:00"),
+            _old("c@d.com", "2024-05-02T00:00:00+00:00"),
+        ],
+    )
+    thread_id = drafts_job.run_old_drafts(path=job_db, now=DAY_30)
+
+    [item] = [i for i in inbox.items(db_path=job_db) if i.thread_id == thread_id]
+    assert item.waiting["name"] == "delete_draft"
+    assert item.waiting["args"]["draft_id"] == 1
+
+    # decide the first through the Inbox (as the user would); the second comes back
+    inbox.decide(thread_id, item.waiting["request_id"], True, db_path=job_db)
+    pending = None
+    for _ in range(100):
+        pending = engine.pending_approval(thread_id, db_path=job_db)
+        if pending is not None:
+            break
+        time.sleep(0.05)
+    assert pending["name"] == "delete_draft" and pending["args"]["draft_id"] == 2
+
+
+def test_a_kept_draft_stays_asked_on_its_own_row_after_its_thread_is_gone(job_db):
+    # Durability: the "asked" mark lives on the draft row, so the user's keep holds even
+    # once the Inbox thread is cleaned up (the 30-day TTL), standing in here as a wipe.
+    _seed_file(job_db, [_old("a@b.com", "2024-05-01T00:00:00+00:00")])
+    drafts_job.run_old_drafts(path=job_db, now=DAY_30)
+    with sqlite3.connect(job_db) as c:
+        assert c.execute("SELECT asked FROM drafts WHERE id = 1").fetchone()[0] == 1
+        c.execute("DELETE FROM thread_entries")
+        c.execute("DELETE FROM conversations")
+    later = datetime.fromisoformat("2024-06-30T00:00:00+00:00")
+    assert drafts_job.run_old_drafts(path=job_db, now=later) is None
+
+
+def test_editing_a_draft_clears_the_asked_mark_so_it_can_be_asked_afresh(job_db):
+    _seed_file(job_db, [_old("a@b.com", "2024-05-01T00:00:00+00:00")])
+    drafts_job.run_old_drafts(path=job_db, now=DAY_30)  # marks asked = 1
+    with clock.pinned(PERSONA):  # the user edits it: live again, changed = today
+        registry.run("update_draft", {"draft_id": 1, "body": "a reworked body"})
+    with sqlite3.connect(job_db) as c:
+        assert c.execute("SELECT asked FROM drafts WHERE id = 1").fetchone()[0] == 0
+    # two weeks past the edit it is old again, and asked once more
+    much_later = datetime.fromisoformat("2024-07-01T00:00:00+00:00")
+    assert [d["id"] for d in drafts_job.old_drafts(job_db, now=much_later)] == [1]
+
+
+@pytest.mark.parametrize("decide", ["approve", "deny", "leave"])
+def test_a_draft_asked_about_is_never_asked_about_again(job_db, model_server, decide):
+    _seed_file(job_db, [_old("a@b.com", "2024-05-01T00:00:00+00:00")])
+    model_server.script(reply("Asked about the old draft."))
+
+    thread_id = drafts_job.run_old_drafts(path=job_db, now=DAY_30)
+    pending = engine.pending_approval(thread_id, db_path=job_db)
+    if decide == "approve":
+        list(
+            engine.resolve_approval(
+                thread_id, pending["request_id"], True, db_path=job_db
+            )
+        )
+    elif decide == "deny":
+        list(
+            engine.resolve_approval(
+                thread_id, pending["request_id"], False, db_path=job_db
+            )
+        )
+    # "leave": the first run's question is still waiting, undecided
+
+    # a second sweep, a month later, opens no new thread: the draft was asked about once
+    later = datetime.fromisoformat("2024-06-30T00:00:00+00:00")
+    assert drafts_job.run_old_drafts(path=job_db, now=later) is None
