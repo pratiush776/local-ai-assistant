@@ -553,6 +553,17 @@ class _Turn:
     def tainted(self) -> bool:
         return _tainted(self.own_entries())
 
+    def trust_eligible(self) -> frozenset[str] | None:
+        """The trust list snapshotted at the turn's start (the ``trust_eligible`` note),
+        read from the record so it holds across an approval pause and a restart. The send
+        floors intersect the current trust list with this, so trust added later in the
+        turn does not count. None for a thread migrated from before the snapshot existed —
+        the floors then read the current trust list alone."""
+        for e in self.own_entries():
+            if e.kind == "note" and e.payload["what"] == "trust_eligible":
+                return frozenset(e.payload["data"]["addresses"])
+        return None
+
     def answered(self) -> set[tuple[str, str]]:
         """The (tool, arguments) of every request of this turn that has a result."""
         own = self.own_entries()
@@ -691,6 +702,11 @@ def run_turn(
         )
         if settings.tools is not None:
             turn.note("scope", {"tools": list(settings.tools)})
+        # The trust list as the turn begins. The send floors read this snapshot, so a
+        # contact added mid-turn (a tainted "add me, then send to me") can not be used to
+        # launder a send in the same turn. Written once, before any tool runs, and read
+        # back across an approval pause (even in another process).
+        turn.note("trust_eligible", {"addresses": sorted(security.known_contacts())})
         if first_step:
             return turn, _first_step(turn, first_step)
         return turn, _advance(turn)
@@ -1358,7 +1374,9 @@ def _resolve(
             continue
         tool = registry.get(name)
         tainted = turn.tainted()
-        blocked = security.check_call(tool, args, tainted=tainted)
+        blocked = security.check_call(
+            tool, args, tainted=tainted, eligible=turn.trust_eligible()
+        )
         if blocked is not None:
             yield from _result(turn, request, blocked, is_error=True)
             continue
@@ -1378,7 +1396,22 @@ def _run_tool(turn: _Turn, request: dict) -> Iterator[Event]:
     ``tool_call`` is handed out before the tool runs, so a surface can show a slow
     tool (a web search) while it works; ``tool_result`` after its result is recorded.
     A surface that closes the generator at ``tool_call`` stops the turn before the
-    tool runs: `_dropped` then gives the request its "not run" result."""
+    tool runs: `_dropped` then gives the request its "not run" result.
+
+    The guard floors are re-checked here, at the moment of execution — not only before
+    approval — so a send approved while its recipient was a contact is still refused if
+    that contact was removed during the pause (the trust list is read live)."""
+    tool = registry.get(request["name"])
+    if tool is not None:
+        blocked = security.check_call(
+            tool,
+            request["arguments"],
+            tainted=turn.tainted(),
+            eligible=turn.trust_eligible(),
+        )
+        if blocked is not None:
+            yield from _result(turn, request, blocked, is_error=True)
+            return
     yield _tool_call(request)
     started = time.perf_counter()
     result = registry.run(request["name"], request["arguments"])

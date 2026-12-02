@@ -4,8 +4,9 @@
 A person has a stable id (shown '#id'), the user's names and labels for them, their
 confirmed handles (the trust list), and dated notes. `find_people` reads only the
 assistant's own data, so it carries no outside text and never taints a turn. The writes
-ask for approval (a new contact, a detail change); the confidence-gated silent path, the
-durable proposal ids and the trust-change warning are added with the consent flow.
+ask for approval (a new contact, a detail change) and carry the trust-change warning after
+an outside read; an address added through `update_person` is confirmed by that approval.
+The confidence-gated silent path and the durable proposal ids arrive with the harvest flow.
 """
 
 from assistant.people import store as people
@@ -156,7 +157,10 @@ def _update_person(
     from assistant.tools import store
 
     if handle is not None and str(handle).strip():
-        people.add_handle(pid, str(handle).strip())
+        # An address the user adds here and approves is their vouch for it, so it is
+        # stored confirmed — it joins the trust list the security floors read. This write
+        # always asks (trust_changing), so a handle is never confirmed silently.
+        people.add_handle(pid, str(handle).strip(), confirmed=True)
     if label is not None and str(label).strip():
         people.add_name(pid, str(label).strip(), kind="label")
     if note is not None and str(note).strip():

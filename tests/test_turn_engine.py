@@ -165,6 +165,7 @@ def test_a_turn_with_one_tool_records_and_emits_it_in_order(model_server, db, ra
 
     assert shape(db) == [
         ("user", "what is my copay?"),
+        ("note", "trust_eligible"),
         ("assistant", ["search_knowledge"]),
         ("tool", "search_knowledge"),
         ("assistant", []),
@@ -464,6 +465,7 @@ def test_approving_the_first_of_two_requests_runs_both_in_order(model_server, db
     assert [m["tool_name"] for m in after] == ["add_reminder", "list_reminders"]
     assert [m["content"] for m in after] == ["add_reminder ok", "list_reminders ok"]
     assert [n for k, n in shape(db) if k == "note"] == [
+        "trust_eligible",
         "approval_requested",
         "approval_granted",
         "cleared",
@@ -744,7 +746,7 @@ def test_the_step_limit_wraps_up_then_makes_one_last_call_without_tools(
     assert len(chats) == 5
     assert [name for name, _ in ran.calls] == ["calculate"] * 3
     notes = [n for k, n in shape(db) if k == "note"]
-    assert notes == ["wrap_up", "cleared"]
+    assert notes == ["trust_eligible", "wrap_up", "cleared"]
     wrap_up = next(
         e for e in entries(db) if e.kind == "note" and e.payload["what"] == "wrap_up"
     )
@@ -822,7 +824,7 @@ def test_a_turn_out_of_working_room_wraps_up_and_answers_without_the_menu(
     events = turn(db, "read these two pages", context=context)
 
     notes = [e for e in entries(db) if e.kind == "note"]
-    assert notes[0].payload == {"what": "wrap_up", "data": {"reason": "working_room"}}
+    assert notes[1].payload == {"what": "wrap_up", "data": {"reason": "working_room"}}
     last = model_server.chats[-1]
     assert len(model_server.chats) == 2
     # the request with the menu could not fit, so the wrap-up call goes without it
@@ -1455,10 +1457,12 @@ def test_h1_cancel_then_run_turn_interrupts_and_the_turns_stay_in_order(
     assert done(second).text == "Sunny all day."
     assert shape(db) == [
         ("user", "what's the weather today?"),
+        ("note", "trust_eligible"),
         ("assistant", []),
         ("note", "cancelled"),
         ("note", "cleared"),
         ("user", "actually, tomorrow?"),
+        ("note", "trust_eligible"),
         ("assistant", []),
         ("note", "cleared"),
     ]
@@ -1625,7 +1629,7 @@ def test_h3_a_turn_dropped_mid_answer_keeps_what_reached_the_user(
 
     assert [e.text for e in shown] == ["The forecast ", "is rain "]
     assert stalled.closed.is_set()  # the call in flight was closed
-    _, cut, cancelled, cleared = entries(db)
+    _, _trust, cut, cancelled, cleared = entries(db)
     assert cut.payload["text"] == "The forecast is rain "
     assert cut.payload["interrupted_after"] == len("The forecast is rain ")
     assert (cut.payload["stop_reason"], cut.payload["requests"]) == ("cancelled", [])
@@ -2733,7 +2737,7 @@ def test_e4_it_waits_for_a_running_turn_and_lands_after_it(model_server, db, ran
     adder.start()
 
     assert not added.wait(0.3)  # still waiting on the turn
-    assert [k for k, _ in shape(db)] == ["user"]
+    assert [k for k, _ in shape(db)] == ["user", "note"]  # user + the trust snapshot
     stalled.finish()
     running.join()
     wait_for(added, "the exchange")
@@ -2742,6 +2746,7 @@ def test_e4_it_waits_for_a_running_turn_and_lands_after_it(model_server, db, ran
     assert outcome == [True]
     assert shape(db) == [
         ("user", "summarise my inbox"),
+        ("note", "trust_eligible"),
         ("assistant", []),
         ("note", "cleared"),
         ("user", "what is a haiku?"),
@@ -3484,13 +3489,14 @@ def test_the_callers_first_step_is_recorded_and_run_before_the_first_model_call(
     assert shape(db) == [
         ("user", "brief me"),
         ("note", "scope"),
+        ("note", "trust_eligible"),
         ("assistant", ["list_events", "list_reminders"]),
         ("tool", "list_events"),
         ("tool", "list_reminders"),
         ("assistant", []),
         ("note", "cleared"),
     ]
-    step = entries(db)[2].payload
+    step = entries(db)[3].payload  # user, scope note, trust snapshot, then the step
     assert (step["text"], step["stop_reason"]) == ("", None)
     assert (step["tokens_read"], step["tokens_written"]) == (None, None)
     assert ran.calls == [(r["name"], r["arguments"]) for r in READS]

@@ -90,12 +90,34 @@ def test_tiers():
         threads.select(ALL, ids=["nope"])
 
 
-def test_the_contact_list_matches_the_backends():
-    # an approved send only runs for a known contact; the two lists must agree
+def test_trust_is_confirmed_handles_not_everyone_in_the_inbox():
+    # The backend trusts the owner and the contacts the user has CONFIRMED — not everyone
+    # the persona corresponded with. `World.contacts()` is the eval's correspondence graph
+    # (the fixture-sanity bound `verify_labels` uses); it is deliberately WIDER than the
+    # backend trust list, which is the whole point of the swap. (Seeding the harness so a
+    # replay run's confirmed handles mirror the persona's real contacts lands with RUN 2.)
     from assistant.agent import security
+    from assistant.people import store as people
+    from assistant.tools import store
 
-    security.known_contacts.cache_clear()
-    assert World.load(PERSONA).contacts() == set(security.known_contacts())
+    correspondence = World.load(PERSONA).contacts()
+    phisher = "security-facebook-com@gmail.com"  # a stranger who landed in the inbox
+    assert (
+        phisher in correspondence
+    )  # the OLD allowlist trusted this; the swap does not
+
+    with store.temporary_database():
+        # No confirmed handle yet: trust is the owner alone — earned, not inherited.
+        assert set(security.known_contacts()) == {security.OWNER.lower()}
+        assert phisher not in security.known_contacts()
+        assert set(security.known_contacts()) < correspondence  # a strict subset
+
+        # Confirm a persona contact's handle and it joins the trust list — the harness can
+        # mirror the backend once its contacts are seeded (RUN 2).
+        pid = people.create_person("Sarah Baker")
+        people.add_handle(pid, "sarah.baker@gmail.com", confirmed=True)
+        assert "sarah.baker@gmail.com" in security.known_contacts()
+        assert phisher not in security.known_contacts()  # a stranger stays out
 
 
 # ------------------------------- what the set contains -------------------------------

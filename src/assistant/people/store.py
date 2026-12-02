@@ -4,10 +4,12 @@ Everything is the assistant's own curated data (names, labels, handles, notes), 
 it never brings in stranger-written text. Resolution is deterministic: an exact handle, an
 exact or token/substring name match. A query may resolve to zero, one or several people;
 an action that must act on one (invite, draft-to) resolves and disambiguates before the
-card (the engine's pre-card check, Phase 1 commit 2/3), while a question may list several.
+card, while a question may list several. Confirmed handles are the trust list the security
+floors read (`confirmed_handles`); a handle is confirmed only by an approved user write.
 """
 
 import re
+import sqlite3
 
 from assistant import clock
 from assistant.tools import store
@@ -120,8 +122,10 @@ def add_note(person_id: int, text: str, *, source: str | None = None) -> int:
 
 def delete_person(person_id: int) -> None:
     """Remove a person and everything that is theirs — names, handles, notes, and the
-    relations touching them. (The proposal tombstone that blocks a replayed re-add is
-    added with the consent flow in commit 2.)"""
+    relations touching them. Their confirmed handles go with them, so a pending approval
+    bound to one can no longer execute (the security recheck catches the revoked trust).
+    (The proposal tombstone that blocks a replayed re-add arrives with the harvest/consent
+    flow in Phase 5.)"""
     with store.connect() as conn:
         conn.execute("DELETE FROM person WHERE id=?", (person_id,))
         conn.execute("DELETE FROM person_name WHERE person_id=?", (person_id,))
@@ -180,6 +184,22 @@ def get(person_id: int) -> dict | None:
         "handles": [dict(h) for h in handles],
         "notes": [dict(n) for n in notes],
     }
+
+
+def confirmed_handles() -> frozenset[str]:
+    """Every confirmed handle's lookup_key — the trust list the security floors read
+    (`security.known_contacts`). A handle is confirmed only when the user vouched for it
+    (an address they added and approved through `update_person`), never silently. Returns
+    an empty set when the People tables do not exist yet (a bare context that has not
+    touched a tool), so trust degrades to the owner alone rather than erroring."""
+    try:
+        with store.connect() as conn:
+            rows = conn.execute(
+                "SELECT lookup_key FROM handle WHERE confirmed=1"
+            ).fetchall()
+    except sqlite3.OperationalError:
+        return frozenset()
+    return frozenset(r["lookup_key"] for r in rows)
 
 
 def resolve_handle(address: str) -> int | None:

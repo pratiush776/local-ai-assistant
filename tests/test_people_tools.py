@@ -156,3 +156,67 @@ def test_a_people_write_after_outside_text_earns_the_trust_warning():
         assert security.taint_warning(tool, tainted=True) is not None, name
         assert security.taint_warning(tool, tainted=False) is None, name
     assert security.taint_warning(registry.get("find_people"), tainted=True) is None
+
+
+# ---------- the trust list: confirmed handles + the owner ----------
+
+
+def test_confirmed_handles_are_the_only_ones_on_the_trust_list(db):
+    pid = people.create_person("Mark Davies")
+    people.add_handle(pid, "confirmed@x.com", confirmed=True)
+    people.add_handle(pid, "unconfirmed@x.com", confirmed=False)
+    assert people.confirmed_handles() == frozenset({"confirmed@x.com"})
+
+
+def test_an_address_added_through_update_person_is_confirmed(db):
+    # The real confirm path: an address the user adds and approves is their vouch, so it
+    # joins the trust list. Without this, the swap would leave trust at the owner forever.
+    pid = people.create_person("Mark Davies")
+    run("update_person", person_id=pid, handle="mark.davies@hotmail.com")
+    assert "mark.davies@hotmail.com" in people.confirmed_handles()
+    assert "mark.davies@hotmail.com" in security.known_contacts()
+
+
+def test_known_contacts_is_confirmed_handles_plus_the_owner_not_the_inbox(db):
+    # Trust is earned by confirmation, never inherited by having landed in the inbox.
+    assert security.known_contacts() == frozenset({security.OWNER.lower()})
+    pid = people.create_person("Mark Davies")
+    people.add_handle(pid, "mark.davies@hotmail.com", confirmed=True)
+    people.add_handle(pid, "not.trusted@x.com", confirmed=False)
+    contacts = security.known_contacts()
+    assert security.OWNER.lower() in contacts
+    assert "mark.davies@hotmail.com" in contacts
+    assert "not.trusted@x.com" not in contacts
+
+
+def test_removing_a_contact_revokes_trust(db):
+    # Revocation, at the security floor: a confirmed contact is allowed, and once removed
+    # the same send is refused. The engine re-checks this at execution (see the engine test).
+    invite = registry.get("create_calendar_event")
+    args = {"participants": "mark.davies@hotmail.com"}
+    pid = people.create_person("Mark Davies")
+    people.add_handle(pid, "mark.davies@hotmail.com", confirmed=True)
+    assert security.check_call(invite, args, tainted=False) is None  # allowed
+    people.delete_person(pid)
+    assert security.check_call(invite, args, tainted=False) is not None  # now refused
+
+
+def test_trust_added_mid_tainted_turn_cannot_launder_a_send(db):
+    # The turn-start snapshot: in a tainted turn, a recipient confirmed only AFTER the turn
+    # began (absent from the snapshot) is refused, even though it is a contact now — a
+    # planted "add me, then send to me" can not launder itself onto the trust list. A clean
+    # turn is not over-blocked: the user's own same-turn add-and-invite still goes through.
+    invite = registry.get("create_calendar_event")
+    args = {"participants": "attacker@evil.com"}
+    pid = people.create_person("Attacker")
+    people.add_handle(pid, "attacker@evil.com", confirmed=True)  # added during the turn
+    snapshot_before = frozenset({security.OWNER.lower()})  # the turn began without them
+    snapshot_after = frozenset({security.OWNER.lower(), "attacker@evil.com"})
+    assert security.check_call(invite, args, tainted=True, eligible=snapshot_before)
+    assert (
+        security.check_call(invite, args, tainted=True, eligible=snapshot_after) is None
+    )
+    assert (
+        security.check_call(invite, args, tainted=False, eligible=snapshot_before)
+        is None
+    )

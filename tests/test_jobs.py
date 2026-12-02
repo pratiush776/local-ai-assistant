@@ -94,6 +94,7 @@ def test_the_brief_is_three_reads_and_one_model_call_with_no_menu(
     assert shape(db, thread_id) == [
         ("user", BRIEF_PROMPT[:20]),
         ("note", "scope"),
+        ("note", "trust_eligible"),
         ("assistant", ["list_events", "list_reminders", "get_unread_emails"]),
         ("tool", "list_events"),
         ("tool", "list_reminders"),
