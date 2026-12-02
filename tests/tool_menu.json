@@ -41,7 +41,7 @@
   "type": "function",
   "function": {
    "name": "list_events",
-   "description": "List the user's calendar events on a day, or on each day from date to until.",
+   "description": "List the user's calendar events (appointments, meetings) on a day, or on each day from date to until.",
    "parameters": {
     "type": "object",
     "properties": {

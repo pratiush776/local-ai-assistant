@@ -372,10 +372,13 @@ _EVENT_ID = {
     "description": "Its id: the number after '#' in list_events or find_event.",
 }
 
+# "(appointments, meetings)" is measured: asked "How many appointments do I have today?"
+# the model took `list_reminders` first in 20 of 40 tries once that tool had a `date`
+# too, and `list_events` in 30 of 30 with these two words here.
 list_events = Tool(
     name="list_events",
-    description="List the user's calendar events on a day, or on each day from date "
-    "to until.",
+    description="List the user's calendar events (appointments, meetings) on a day, "
+    "or on each day from date to until.",
     parameters={
         "type": "object",
         "properties": {
