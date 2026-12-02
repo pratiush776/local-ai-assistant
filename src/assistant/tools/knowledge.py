@@ -41,8 +41,8 @@ def _deep_search(query: str) -> ToolResult:
 
 search_knowledge = Tool(
     name="search_knowledge",
-    description="Search the user's personal files and remembered facts. "
-    "Use for questions about the user's documents or saved data.",
+    description="Search the user's own documents and notes for what they say. "
+    "Not for email, people or contact details — the mailbox holds those.",
     parameters={
         "type": "object",
         "properties": {
