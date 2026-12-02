@@ -195,7 +195,7 @@ with its state readable.
 | Not yet | A real mailbox; sending; reply threading (L1, L2). |
 | Promise now | "Draft saved, not sent" — the user copies the draft into their own mail client. Drafts are on the Drafts tab. Label the mailbox as demo data. |
 | Survives reload | The drafts; and a card and its outcome. |
-| Replay | `06a-reading-mail` → `06b-reply-waits-for-approval` → `06c-reply-approved` |
+| Replay | `06a-reading-mail` → `06b-reply-saved-as-draft` → `06c-delete-draft-waits-for-approval` → `06d-delete-draft-approved` |
 
 ### Review a suggestion or approval
 

@@ -1,0 +1,15 @@
+{"t": 0.003, "kind": "tool_call", "text": "delete_draft", "data": {"args": {"draft_id": 1}}}
+{"t": 0.006, "kind": "tool_result", "text": "delete_draft", "data": {"result": "Deleted draft #1 (To: mark.davies@hotmail.com · Subject: Re: Hiking Trip).", "ms": 1, "ok": true, "untrusted": false}}
+{"t": 0.248, "kind": "delta", "text": "Done", "data": {}}
+{"t": 0.277, "kind": "delta", "text": " —", "data": {}}
+{"t": 0.304, "kind": "delta", "text": " draft", "data": {}}
+{"t": 0.331, "kind": "delta", "text": " #", "data": {}}
+{"t": 0.358, "kind": "delta", "text": "1", "data": {}}
+{"t": 0.385, "kind": "delta", "text": " to", "data": {}}
+{"t": 0.413, "kind": "delta", "text": " Mark", "data": {}}
+{"t": 0.44, "kind": "delta", "text": " Davies", "data": {}}
+{"t": 0.467, "kind": "delta", "text": " has", "data": {}}
+{"t": 0.494, "kind": "delta", "text": " been", "data": {}}
+{"t": 0.521, "kind": "delta", "text": " deleted", "data": {}}
+{"t": 0.548, "kind": "delta", "text": ".", "data": {}}
+{"t": 0.585, "kind": "done", "text": "Done — draft #1 to Mark Davies has been deleted.", "data": {"steps": 2, "model_ms": 2112, "tools_ms": 1, "input_tokens": 8032, "output_tokens": 27, "stop_reason": "stop", "cut_off": false}}
