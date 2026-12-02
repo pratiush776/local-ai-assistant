@@ -21,7 +21,7 @@ afterwards (`*.thread.json`: "what survived reload").
 | Review an approval | **Yes** | The decision card, taken once, surviving restarts: works. |
 | Manage reminders | **Partly** | Add with a time of day, list by day or range, change, mark done and delete, each write with approval; a correction before deciding is tied to the proposal it replaces (example `12`). No alert at the time, no time zone. |
 | Review a suggestion; receive a morning brief | **Yes, against section 6.3** | Inbox conversations, on the turn loop since 1 December. A suggestion's day is worked out from the email's own words on the calendar (L21 for what is left). |
-| Read and reply to email | **Partly** | Demo mailbox; a reply is a draft in a local outbox. |
+| Read and reply to email | **Partly** | Demo mailbox; a reply is a draft the user sends themselves; drafts can be listed, revised and deleted. |
 | Manage a calendar | **Partly** | Read by day, range or title; add, move and cancel with approval, each event named by its number. No invitations, no participants on an existing event. |
 | Attach, search, compare | **Partly** | A file can be added and searched. It is not tied to the question; no open, next passage or compare. |
 | Verify an answer | **Not yet as asked** | Sources are live only and list what was looked at. |
@@ -191,10 +191,10 @@ with its state readable.
 
 | | |
 |---|---|
-| Works | Search, unread, one email, on the demo mailbox. A reply is proposed as a card and, once approved, saved to a local outbox. A card proposed after mail was read in the same turn carries a warning that outside text was read. A recipient who is not a known contact is refused. |
-| Not yet | A real mailbox; listing, opening and revising a draft; sending (L1, L2, L3). |
-| Promise now | "Draft saved" (and say where drafts are, once a draft list exists). Label the mailbox as demo data. |
-| Survives reload | The card and the outcome. |
+| Works | Search, unread, one email, on the demo mailbox. A reply is written as a **draft** with no card — the assistant never sends. Drafts can be listed, revised and deleted; deleting one (or changing one in a turn that read outside text) shows a card, and the card after reading mail carries the outside-text warning. A draft left untouched for two weeks is asked about once in the Inbox. A read-only Drafts tab shows each draft in full to read and copy. |
+| Not yet | A real mailbox; sending; reply threading (L1, L2). |
+| Promise now | "Draft saved, not sent" — the user copies the draft into their own mail client. Drafts are on the Drafts tab. Label the mailbox as demo data. |
+| Survives reload | The drafts; and a card and its outcome. |
 | Replay | `06a-reading-mail` → `06b-reply-waits-for-approval` → `06c-reply-approved` |
 
 ### Review a suggestion or approval

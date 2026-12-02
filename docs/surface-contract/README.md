@@ -50,7 +50,7 @@ Every statement carries one of three marks:
    | # | Fact | Say this, not that |
    |---|---|---|
    | 1 | The mailbox, the calendar and the drive are demo data: a test persona's files, moved onto today's date. | Label them as demo data. Not "your inbox". |
-   | 2 | "Send email" writes a draft into a local outbox. Nothing leaves the machine. | "Draft saved". Never "Sent". |
+   | 2 | The assistant writes email **drafts** and never sends; the user copies a draft into their own mail client. Drafts can be listed, revised and deleted, and are shown in full on a Drafts tab. | "Draft saved, not sent". Never "Sent". |
    | 3 | A reminder is a dated list item: a date, no time of day, no alert, no edit or "done" (only add and delete). The handoff's own "Thursday at four… actually, five" goes wrong today (example `12`). | "Added to your reminders for Thursday". Not "I'll remind you at five". |
    | 4 | Sources shown under an answer are not kept. After a reload the answer has its text and no sources. They also list everything the search returned, not only what the answer used. | Show sources as "what I looked at", live only, until this is fixed. |
    | 5 | A dropped file is read in the background, and the backend does not tie a file to a question. A question sent with a file can run before the file is searchable, and it searches the whole library. | "Added to your library, reading…", then "Ready". Not "answering from this file". |
@@ -135,8 +135,9 @@ On 1 December, 2 of 258 scripted turns ended with a `stopped` value (both `repea
 ### 3.3 A decision
 
 Anything that changes something waits for the user: adding or deleting a reminder, adding a
-calendar entry, saving an email draft, deleting a file. So does an outbound or destructive
-action in a turn that has read text written by others. **Works.**
+calendar entry, deleting a draft or a file. Writing a draft does not wait (nothing is sent).
+So does an outbound or destructive action in a turn that has read text written by others —
+including changing a draft after reading mail. **Works.**
 
 `approval_request.data`, and the same object when the thread is read back later:
 
@@ -397,7 +398,7 @@ when the tools are consolidated; a surface shows a tool by its label (A3), not i
 | Library and memory | search; search through everything | delete a file | open a document; read the next passage; compare two; remember now |
 | Calendar (demo data plus the user's own entries) | events on a date; find an event by title | add an entry; create an event with participants (stored locally, **no invitation is sent**) | a date range; move; cancel; which of two matches |
 | Reminders | list all | add (text, date); delete by id | a time of day; filter by date; reschedule; mark done; an alert |
-| Mail (demo mailbox) | search; unread; one email | save a draft to the local outbox | a real mailbox; open and revise a draft; reply threading; send |
+| Mail (demo mailbox) | search; unread; one email; list drafts | write, revise and delete email drafts (never send) | a real mailbox; reply threading; send |
 | Outside world | web search; read a page | none | none for the basic job |
 | Exact answers | arithmetic; a date some days away; days between two dates | none | none |
 
@@ -444,8 +445,8 @@ layer).
 | # | Limit today | What the screen must do until it is gone | Owner |
 |---|---|---|---|
 | L1 | Mailbox, calendar and drive are demo data on today's date. | Label them. | product decision, then W5 |
-| L2 | An email is saved to a local outbox; nothing is sent. Drafts can not be listed, opened or revised through a tool. | "Draft saved". No "Sent", no "open draft" yet. | W5 |
-| L3 | An email to an address that is not in the demo contacts is refused, with no way to confirm a new recipient. | Show the refusal as the assistant words it. | W5 |
+| L2 | The assistant writes email drafts and never sends; the user copies a draft into their own mail client. Drafts can be listed, revised and deleted through tools and are shown on a Drafts tab; an old draft is asked about once. A real mailbox, reply threading and sending are not built. | "Draft saved, not sent". Never "Sent". | W5 |
+| L3 | A draft is written to any address with no contact check, since nothing is sent (a draft reaches no one until the user sends it). The contact allowlist now floors only an event invite (`create_calendar_event`), which refuses a non-contact participant. | Do not imply a draft was delivered. Show an invite refusal as the assistant words it. | W5 |
 | L4 | Reminders: nothing rings at a reminder's time, and it has no time zone (L19). A reminder has a day and an optional time of day, can be changed and marked done, and the list can be asked for a day or a range (since 1 December). | A day-and-time promise ("Thursday 16 May at 17:00"), never "you'll be notified". | W7 |
 | L5 | Calendar: participants are stored and no invitation is delivered; an event has no time zone (L19). An event with participants is created by a second tool. Since 1 December a listing covers a day or up to 31 days and shows each event's number, and an event can be moved or cancelled by that number; when two events match a name the model is told to ask which one, and the card shows the event that would change. | "Added to your calendar (local)". No invitation wording. | W5 |
 | L6 | Sources are sent live and not stored: gone after a reload. | Live only; do not promise "open this again tomorrow". | W6 |
