@@ -1,5 +1,5 @@
 {
-  "thread_id": "66164482b964",
+  "thread_id": "eecac892aecf",
   "messages": [
     {
       "role": "user",
@@ -7,7 +7,7 @@
     },
     {
       "role": "assistant",
-      "content": "## Today's schedule\n10:00–11:00 · Team Sync @ Conference Room B\n12:30–13:30 · Lunch with Sarah @ Central Park Cafe\n15:00–16:30 · Introductory meeting @ Meeting Room 2\n\n## Needs your attention\n## Reminders due today\nNothing due today."
+      "content": "## Today's schedule\n10:00–11:00 · Team Sync @ Conference Room B — with emma.johnson@bluesparrowtech.com, michael.smith@bluesparrowtech.com, sara.lee@bluesparrowtech.com\n12:30–13:30 · Lunch with Sarah @ Central Park Cafe — with emma.johnson@bluesparrowtech.com, sarah.connor@gmail.com\n15:00–16:30 · Introductory meeting @ Meeting Room 2 — with emma.johnson@bluesparrowtech.com, john.mitchell@gmail.com, martha.raynolds@gmail.com\n\n## Needs your attention\n2024-05-13 17:00 from mark.davies@hotmail.com — Hiking trip update: proposed trailhead meeting at island trailhead at 8 AM on Saturday 18th; they'll bring snacks.\n\n## Reminders due today\nNothing due today."
     }
   ],
   "waiting": null,

@@ -19,10 +19,10 @@ afterwards (`*.thread.json`: "what survived reload").
 | Chat, calculate, search the web | **Yes** | Works end to end. |
 | Continue a conversation | **Yes**, except re-joining live text | New chat, reload during a decision and reopening after a restart work. Re-joining a turn that is still streaming is planned. |
 | Review an approval | **Yes** | The decision card, taken once, surviving restarts: works. |
-| Manage reminders | **Partly** | Add, list, delete with approval. No time of day, alert, reschedule or "done"; the handoff's correction case goes wrong (example `12`). |
+| Manage reminders | **Partly** | Add with a time of day, list by day or range, change, mark done and delete, each write with approval; a correction before deciding is tied to the proposal it replaces (example `12`). No alert at the time, no time zone. |
 | Review a suggestion; receive a morning brief | **Yes, against section 6.3** | Inbox conversations, on the turn loop since 1 December. A suggestion's day is worked out from the email's own words on the calendar (L21 for what is left). |
 | Read and reply to email | **Partly** | Demo mailbox; a reply is a draft in a local outbox. |
-| Manage a calendar | **Partly** | Read by day or title, add. No move, cancel or range. |
+| Manage a calendar | **Partly** | Read by day, range or title; add, move and cancel with approval, each event named by its number. No invitations, no participants on an existing event. |
 | Attach, search, compare | **Partly** | A file can be added and searched. It is not tied to the question; no open, next passage or compare. |
 | Verify an answer | **Not yet as asked** | Sources are live only and list what was looked at. |
 | Review a revised file | **Partly** | A look-alike upload is held for a choice (keep both, replace, cancel). No "what changed". |
@@ -88,11 +88,12 @@ whether a notification will arrive; a timed delivery is actually received.
   of day ("16:00"); the card's `preview` gives the weekday the date falls on
   ("2024-05-16 (Thursday) at 16:00"). **Works.**
 - Correcting before approving: the new message cancels the open question, and the assistant
-  proposes again, now with the time changed. Approving once writes once, whatever is
-  clicked twice. After a reload or a restart the card, and later the outcome, are still
-  there. **Works, not every time:** in twelve runs of this exact case seven ended with
-  one reminder at five; in three the new proposal had moved the day, in two it kept
-  four (L20).
+  proposes again with only the time changed. The new card carries what differs from the
+  one it replaces (`replaces`: "time 16:00 → 17:00"), worked out by the backend from the
+  two requests. Approving once writes once, whatever is clicked twice. After a reload or
+  a restart the card, and later the outcome, are still there. **Works:** in 18 runs of
+  this exact case 17 ended with one reminder at five; in the other the new proposal kept
+  four, and its card said that nothing had changed (L20).
 - Changing it later ("move it to Friday at ten", "make it 5pm", "I've done it") is a
   decision card for `update_reminder` that shows the reminder as it is; the result says
   what changed ("time 16:00 → 17:00"). **Works** (3 of 3 runs each).
@@ -106,12 +107,11 @@ the card as it is read back after a reload); `05a` → `05b` for a decline.
 
 **The walkthrough itself, recorded**: `12a-reminder-asked` →
 `12b-corrected-before-deciding` → `12c-approved-once`, on the code of 1 December
-afternoon. Before that day "at four" was in neither proposal, the correction moved the
+evening. Before that day "at four" was in neither proposal, the correction moved the
 date, and the closing sentence said "at four" all the same.
 
-*Still to make it work as asked* (W5, W7): a new proposal tied to the one it replaces, so
-a correction can not change something else; a time zone; an alert that is really
-delivered, with its state readable.
+*Still to make it work as asked* (W7): a time zone; an alert that is really delivered,
+with its state readable.
 
 ---
 
@@ -171,11 +171,11 @@ delivered, with its state readable.
 
 | | |
 |---|---|
-| Works | List what is not done, one day, a range, or what is done; add (text, day, optional time of day); change one (day, time, text, done); delete one. Each write has a decision card: a new one shows the weekday its date falls on, a change shows the reminder as it is. A date or a time that can not be read is answered in a plain sentence and no card appears. In the test conversations: 47 of 48 runs right (12 of 48 before). |
-| Not yet | An alert at its time; a time zone (L4, L19). A correction sent instead of a decision can still change the wrong thing (L20). Two-part requests are not guaranteed (L12). |
+| Works | List what is not done, one day, a range, or what is done; add (text, day, optional time of day); change one (day, time, text, done); delete one. Each write has a decision card: a new one shows the weekday its date falls on, a change shows the reminder as it is. A date or a time that can not be read is answered in a plain sentence and no card appears. In the test conversations: 48 of 48 runs right (12 of 48 before 1 December). |
+| Not yet | An alert at its time; a time zone (L4, L19). A correction sent instead of a decision is right in 17 of 18 runs, and the card says what it changed (L20). Two-part requests are not guaranteed (L12). |
 | Promise now | "Reminder set for *day* at *time*", "changed", "marked done", "deleted". A dated list item, never a scheduled notification. |
 | Survives reload | The reminder, the card, the outcome. |
-| Replay | `04a` → `04b`, `05a` → `05b`, `11a-two-requests-in-one-message` → `11b-two-requests-approved` |
+| Replay | `04a` → `04b`, `05a` → `05b`, `11a-two-requests-in-one-message` → `11b-two-requests-approved`, `12a-reminder-asked` → `12b-corrected-before-deciding` → `12c-approved-once` |
 
 ### Manage a calendar
 

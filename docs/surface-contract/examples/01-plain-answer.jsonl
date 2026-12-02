@@ -1,35 +1,17 @@
-{"t": 0.226, "kind": "delta", "text": "Here", "data": {}}
-{"t": 0.255, "kind": "delta", "text": "'s", "data": {}}
-{"t": 0.282, "kind": "delta", "text": " one", "data": {}}
-{"t": 0.309, "kind": "delta", "text": ":", "data": {}}
-{"t": 0.336, "kind": "delta", "text": "\n", "data": {}}
-{"t": 0.363, "kind": "delta", "text": "\n", "data": {}}
-{"t": 0.39, "kind": "delta", "text": "**", "data": {}}
-{"t": 0.418, "kind": "delta", "text": "Why", "data": {}}
-{"t": 0.445, "kind": "delta", "text": " is", "data": {}}
-{"t": 0.472, "kind": "delta", "text": " a", "data": {}}
-{"t": 0.5, "kind": "delta", "text": " spreadsheet", "data": {}}
-{"t": 0.526, "kind": "delta", "text": " the", "data": {}}
-{"t": 0.553, "kind": "delta", "text": " office", "data": {}}
-{"t": 0.589, "kind": "delta", "text": " offic", "data": {}}
-{"t": 0.615, "kind": "delta", "text": "ier", "data": {}}
-{"t": 0.643, "kind": "delta", "text": " of", "data": {}}
-{"t": 0.669, "kind": "delta", "text": " data", "data": {}}
-{"t": 0.697, "kind": "delta", "text": "?**", "data": {}}
-{"t": 0.724, "kind": "delta", "text": "\n", "data": {}}
-{"t": 0.751, "kind": "delta", "text": "\n", "data": {}}
-{"t": 0.778, "kind": "delta", "text": "…", "data": {}}
-{"t": 0.805, "kind": "delta", "text": "because", "data": {}}
-{"t": 0.832, "kind": "delta", "text": " it", "data": {}}
-{"t": 0.86, "kind": "delta", "text": "'s", "data": {}}
-{"t": 0.887, "kind": "delta", "text": " **", "data": {}}
-{"t": 0.913, "kind": "delta", "text": "S", "data": {}}
-{"t": 0.94, "kind": "delta", "text": "**", "data": {}}
-{"t": 0.967, "kind": "delta", "text": "pread", "data": {}}
-{"t": 0.994, "kind": "delta", "text": " the", "data": {}}
-{"t": 1.021, "kind": "delta", "text": " **", "data": {}}
-{"t": 1.048, "kind": "delta", "text": "F", "data": {}}
-{"t": 1.075, "kind": "delta", "text": "**", "data": {}}
-{"t": 1.102, "kind": "delta", "text": "acts", "data": {}}
-{"t": 1.129, "kind": "delta", "text": "!", "data": {}}
-{"t": 1.164, "kind": "done", "text": "Here's one:\n\n**Why is a spreadsheet the office officier of data?**\n\n…because it's **S**pread the **F**acts!", "data": {"steps": 1, "model_ms": 1154, "tools_ms": 0, "input_tokens": 2723, "output_tokens": 35, "stop_reason": "stop", "cut_off": false}}
+{"t": 0.236, "kind": "delta", "text": "Why", "data": {}}
+{"t": 0.264, "kind": "delta", "text": " did", "data": {}}
+{"t": 0.291, "kind": "delta", "text": " the", "data": {}}
+{"t": 0.318, "kind": "delta", "text": " spreadsheet", "data": {}}
+{"t": 0.345, "kind": "delta", "text": " go", "data": {}}
+{"t": 0.371, "kind": "delta", "text": " to", "data": {}}
+{"t": 0.398, "kind": "delta", "text": " therapy", "data": {}}
+{"t": 0.425, "kind": "delta", "text": "?", "data": {}}
+{"t": 0.452, "kind": "delta", "text": " It", "data": {}}
+{"t": 0.478, "kind": "delta", "text": " had", "data": {}}
+{"t": 0.505, "kind": "delta", "text": " too", "data": {}}
+{"t": 0.532, "kind": "delta", "text": " many", "data": {}}
+{"t": 0.559, "kind": "delta", "text": " **", "data": {}}
+{"t": 0.585, "kind": "delta", "text": "cells", "data": {}}
+{"t": 0.612, "kind": "delta", "text": "**", "data": {}}
+{"t": 0.639, "kind": "delta", "text": "!", "data": {}}
+{"t": 0.673, "kind": "done", "text": "Why did the spreadsheet go to therapy? It had too many **cells**!", "data": {"steps": 1, "model_ms": 662, "tools_ms": 0, "input_tokens": 2723, "output_tokens": 17, "stop_reason": "stop", "cut_off": false}}

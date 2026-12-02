@@ -12,7 +12,7 @@
   ],
   "waiting": {
     "thread_id": "correction",
-    "request_id": "866337c91e18:1",
+    "request_id": "6768353a879a:1",
     "args": {
       "text": "Submit the receipt",
       "date": "2024-05-16",
@@ -21,6 +21,20 @@
     "preview": "2024-05-16 (Thursday) at 17:00",
     "warnings": [],
     "tainted": false,
+    "replaces": {
+      "request_id": "83fd59b2e2de:1",
+      "args": {
+        "text": "Submit the receipt",
+        "date": "2024-05-16",
+        "time": "16:00"
+      },
+      "changes": {
+        "time": {
+          "from": "16:00",
+          "to": "17:00"
+        }
+      }
+    },
     "name": "add_reminder"
   }
 }

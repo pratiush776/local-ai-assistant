@@ -1,7 +1,7 @@
 # Recorded examples
 
 Real event streams of the turn loop, recorded on the evening of 1 December 2026 (after the
-reminder and calendar changes of that day) with the local model, on
+reminder, calendar and correction changes of that day) with the local model, on
 the demo persona's data ("Emma"), with the date pinned to Wednesday 15 May 2024 and the web
 tools served from saved pages. Nothing in here is anyone's real mail, calendar or files.
 
@@ -33,18 +33,19 @@ of the recording; only the persona's own date is pinned.
 
 | File | Shows | Worth noticing |
 |---|---|---|
-| `00-first-message-nothing-read-ahead` | The first message when the model has not yet read the instructions and the tool menu. | 9.7 s before the first sign. The app reads ahead at start-up to avoid this; it still happens after the model was unloaded. |
+| `00-first-message-nothing-read-ahead` | The first message when the model has not yet read the instructions and the tool menu. Kept from the recording made earlier the same evening: the later run found the model already warm. | 9.7 s before the first sign. The app reads ahead at start-up to avoid this; it still happens after the model was unloaded. |
 | `01-plain-answer` | A reply with no tool. | First word after 0.2 s. Only `delta`s and `done`. |
 | `02-lookup-calendar` | One read tool, then the answer. | `tool_call` at 0.76 s is the first sign; the first word at 1.5 s. The result names the day with its weekday and gives each event its number (`#6`). `ok` true, `untrusted` false. |
 | `03-answer-with-sources` | A library search that misses, a search through everything that hits, an answer, sources. | Ten sources for an answer that used one file. The `.thread.json` has the text and no sources. |
 | `04a-write-waits-for-approval` → `04b-write-approved` | A reminder: the decision card, then the approved write and the closing sentence. | The card is the only event of the first part and arrives after 1 s; its `preview` is the weekday the date falls on. The result names the reminder (`#1`). `04a….thread.json` is the card as read back after a reload. |
 | `05a-write-waits-for-approval` → `05b-write-declined` | The same, declined. | `tool_result` with `"ms": null` and `"ok": false`: it did not run. |
-| `06a-reading-mail` → `06b-reply-waits-for-approval` → `06c-reply-approved` | Reading the unread mail; a reply proposed after mail was read in that turn; the draft saved. | Every mail result has `"untrusted": true`. `06b`: the model first opens an email by an id it made up: that result has `"ok": false` with `ms` set (the tool ran and failed); then `"tainted": true` and a warning on the card. `06c`: "saved to the outbox", and a blank-line `delta` before the closing sentence because the turn had already shown text. |
+| `06a-reading-mail` → `06b-reply-waits-for-approval` → `06c-reply-approved` | Reading the unread mail; a reply proposed after mail was read in that turn; the draft saved. | Every mail result has `"untrusted": true`. `06b`: two searches that find nothing, then the unread mail read again; then `"tainted": true` and a warning on the card. `06c`: "saved to the outbox", and a blank-line `delta` before the closing sentence because the turn had already shown text. |
 | `07-web-lookup` | A web search and an answer with page URLs as sources. | The pages are saved fixtures on `.example` addresses. |
 | `08-exact-calculation` | Two exact tools in one step. | Two `tool_call` / `tool_result` pairs back to back. |
-| `09-stopped-by-the-user` → `10-next-message-after-a-stop` | A long answer stopped after 40 pieces of text; then the next message in the same thread. | `done` with `"stopped": "cancelled"` came 9 ms after the stop was asked. The thread keeps the text that had arrived. The next message is answered normally. |
-| `11a-two-requests-in-one-message` → `11b-two-requests-approved` | "Show my reminders, and add one…": a read, text, then a card; then the approved write. | Both halves were carried out in this recording. Not guaranteed (limit L12). |
-| `12a-reminder-asked` → `12b-corrected-before-deciding` → `12c-approved-once` | The handoff's own case: "remind me Thursday at four…", then "actually, five" instead of a decision, then one approval. | **In this recording it goes right:** the first card has the time (`"time": "16:00"`), the correction changes only the time (`17:00`), one reminder is written, and the closing sentence says 17:00. It does not always: in twelve runs of this conversation seven ended like this, three with the day moved and two with the time unchanged (limit L20). The first card is settled as not run when the correction arrives; nothing ties the second card to it. |
+| `09-stopped-by-the-user` → `10-next-message-after-a-stop` | A long answer stopped after 40 pieces of text; then the next message in the same thread. | `done` with `"stopped": "cancelled"` came 7 ms after the stop was asked. The thread keeps the text that had arrived. The next message is answered normally. |
+| `11a-two-requests-in-one-message` → `11b-two-requests-approved` | "Show my reminders, and add one…": a read, text, then a card; then the approved write. | Both halves were carried out in this recording. The list is shown in `11a`, before the card: a surface that clears the text when the card is answered loses it. Not guaranteed (limit L12). |
+| `12a-reminder-asked` → `12b-corrected-before-deciding` → `12c-approved-once` | The handoff's own case: "remind me Thursday at four…", then "actually, five" instead of a decision, then one approval. | The first card has the time (`"time": "16:00"`) and `"replaces": null`. The first card is settled as not run when the correction arrives. The second card changes only the time, and says so itself: its `replaces` holds the first card's id and arguments and `"changes": {"time": {"from": "16:00", "to": "17:00"}}` (also in `12b….thread.json`, the card as read back). One reminder is written, and the closing sentence says 17:00. In 18 runs of this conversation 17 ended like this; in the other the second card kept 16:00 and its `changes` was empty (limit L20). |
+| `15-a-read-that-failed` | "Open the email with id 99999": a tool that ran and failed, and what the model does next. | The first `tool_result` has `"ok": false` with `ms` set: the tool ran and could not do what was asked (compare `05b`, where `ms` is null: it did not run). `untrusted` is true on it all the same: it says which tool answered, not what came back. The model then reads the unread mail and says the id does not exist. |
 
 ## The Inbox examples
 
@@ -53,7 +54,7 @@ of the recording; only the persona's own date is pinned.
 | `13a-inbox-with-a-suggestion-waiting` (`.inbox.json`, `.thread.json`) | The Inbox after the mail scan found one dated commitment: a suggestion waiting for a decision, and its thread. | `about` holds the email and the words the day was worked out from: "Saturday 18th", in an email sent on Monday 13 May 2024, is 18 May; the card's `preview` gives that day's weekday. `tainted` is true: the reminder comes from an email. The suggestion carries no time of day yet. |
 | `13b-inbox-suggestion-approved` | The decision: the write runs at once, then a closing sentence. | The `tool_result` arrives within milliseconds of the yes; the sentence a second later. |
 | `13c-inbox-after-the-decision` (`.inbox.json`) | The same item afterwards. | `decisions` holds what was approved and the action's own result, with `ok`. |
-| `14a-inbox-brief-run` | The morning brief's turn: three reads made by the job, then the model writes. | The three reads take 8 ms together; the first word comes at 3.9 s, the brief is done at 6.2 s. No tool is offered to the model in this turn. |
+| `14a-inbox-brief-run` | The morning brief's turn: three reads made by the job, then the model writes. | The three reads take 5 ms together; the first word comes at 3.0 s, the brief is done at 9.2 s. No tool is offered to the model in this turn. |
 | `14b-inbox-with-the-brief` (`.inbox.json`) | The Inbox with that brief as an item. | `answer` is the brief's text. |
 
 ## What they are not

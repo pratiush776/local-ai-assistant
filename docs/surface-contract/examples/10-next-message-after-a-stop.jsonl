@@ -1,46 +1,52 @@
-{"t": 0.467, "kind": "delta", "text": "The", "data": {}}
-{"t": 0.495, "kind": "delta", "text": " salt", "data": {}}
-{"t": 0.521, "kind": "delta", "text": "-g", "data": {}}
-{"t": 0.547, "kind": "delta", "text": "rey", "data": {}}
-{"t": 0.573, "kind": "delta", "text": " light", "data": {}}
-{"t": 0.6, "kind": "delta", "text": " climbed", "data": {}}
-{"t": 0.627, "kind": "delta", "text": " the", "data": {}}
-{"t": 0.653, "kind": "delta", "text": " cliffs", "data": {}}
-{"t": 0.68, "kind": "delta", "text": " toward", "data": {}}
-{"t": 0.707, "kind": "delta", "text": " the", "data": {}}
-{"t": 0.733, "kind": "delta", "text": " black", "data": {}}
-{"t": 0.76, "kind": "delta", "text": "ness", "data": {}}
-{"t": 0.786, "kind": "delta", "text": ",", "data": {}}
-{"t": 0.812, "kind": "delta", "text": " a", "data": {}}
-{"t": 0.839, "kind": "delta", "text": " stubborn", "data": {}}
-{"t": 0.865, "kind": "delta", "text": " heartbeat", "data": {}}
-{"t": 0.891, "kind": "delta", "text": " against", "data": {}}
-{"t": 0.918, "kind": "delta", "text": " the", "data": {}}
-{"t": 0.944, "kind": "delta", "text": " endless", "data": {}}
-{"t": 0.971, "kind": "delta", "text": " shore", "data": {}}
-{"t": 0.997, "kind": "delta", "text": ".", "data": {}}
-{"t": 1.023, "kind": "delta", "text": " In", "data": {}}
-{"t": 1.05, "kind": "delta", "text": " its", "data": {}}
-{"t": 1.076, "kind": "delta", "text": " steady", "data": {}}
-{"t": 1.102, "kind": "delta", "text": " glow", "data": {}}
-{"t": 1.129, "kind": "delta", "text": ",", "data": {}}
-{"t": 1.155, "kind": "delta", "text": " the", "data": {}}
-{"t": 1.182, "kind": "delta", "text": " keeper", "data": {}}
-{"t": 1.209, "kind": "delta", "text": " found", "data": {}}
-{"t": 1.235, "kind": "delta", "text": " that", "data": {}}
-{"t": 1.261, "kind": "delta", "text": " every", "data": {}}
-{"t": 1.288, "kind": "delta", "text": " restless", "data": {}}
-{"t": 1.314, "kind": "delta", "text": " night", "data": {}}
-{"t": 1.341, "kind": "delta", "text": " still", "data": {}}
-{"t": 1.368, "kind": "delta", "text": " arrived", "data": {}}
-{"t": 1.394, "kind": "delta", "text": ",", "data": {}}
-{"t": 1.421, "kind": "delta", "text": " and", "data": {}}
-{"t": 1.446, "kind": "delta", "text": " every", "data": {}}
-{"t": 1.473, "kind": "delta", "text": " silent", "data": {}}
-{"t": 1.499, "kind": "delta", "text": " dawn", "data": {}}
-{"t": 1.525, "kind": "delta", "text": " still", "data": {}}
-{"t": 1.552, "kind": "delta", "text": " awa", "data": {}}
-{"t": 1.578, "kind": "delta", "text": "ited", "data": {}}
-{"t": 1.604, "kind": "delta", "text": " him", "data": {}}
-{"t": 1.632, "kind": "delta", "text": ".", "data": {}}
-{"t": 1.668, "kind": "done", "text": "The salt-grey light climbed the cliffs toward the blackness, a stubborn heartbeat against the endless shore. In its steady glow, the keeper found that every restless night still arrived, and every silent dawn still awaited him.", "data": {"steps": 1, "model_ms": 1657, "tools_ms": 0, "input_tokens": 2839, "output_tokens": 46, "stop_reason": "stop", "cut_off": false}}
+{"t": 0.459, "kind": "delta", "text": "#", "data": {}}
+{"t": 0.488, "kind": "delta", "text": " The", "data": {}}
+{"t": 0.515, "kind": "delta", "text": " K", "data": {}}
+{"t": 0.542, "kind": "delta", "text": "eeper", "data": {}}
+{"t": 0.57, "kind": "delta", "text": " of", "data": {}}
+{"t": 0.598, "kind": "delta", "text": " the", "data": {}}
+{"t": 0.625, "kind": "delta", "text": " White", "data": {}}
+{"t": 0.652, "kind": "delta", "text": " Rock", "data": {}}
+{"t": 0.679, "kind": "delta", "text": "\n", "data": {}}
+{"t": 0.706, "kind": "delta", "text": "\n", "data": {}}
+{"t": 0.732, "kind": "delta", "text": "The", "data": {}}
+{"t": 0.759, "kind": "delta", "text": " keeper", "data": {}}
+{"t": 0.785, "kind": "delta", "text": " climbed", "data": {}}
+{"t": 0.813, "kind": "delta", "text": " the", "data": {}}
+{"t": 0.851, "kind": "delta", "text": " spiral", "data": {}}
+{"t": 0.877, "kind": "delta", "text": " stair", "data": {}}
+{"t": 0.904, "kind": "delta", "text": " to", "data": {}}
+{"t": 0.93, "kind": "delta", "text": " the", "data": {}}
+{"t": 0.956, "kind": "delta", "text": " lantern", "data": {}}
+{"t": 0.982, "kind": "delta", "text": " room", "data": {}}
+{"t": 1.008, "kind": "delta", "text": ",", "data": {}}
+{"t": 1.034, "kind": "delta", "text": " turning", "data": {}}
+{"t": 1.06, "kind": "delta", "text": " on", "data": {}}
+{"t": 1.087, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.113, "kind": "delta", "text": " beacon", "data": {}}
+{"t": 1.14, "kind": "delta", "text": " by", "data": {}}
+{"t": 1.166, "kind": "delta", "text": " a", "data": {}}
+{"t": 1.192, "kind": "delta", "text": " steady", "data": {}}
+{"t": 1.218, "kind": "delta", "text": ",", "data": {}}
+{"t": 1.244, "kind": "delta", "text": " familiar", "data": {}}
+{"t": 1.27, "kind": "delta", "text": " wind", "data": {}}
+{"t": 1.296, "kind": "delta", "text": ".", "data": {}}
+{"t": 1.323, "kind": "delta", "text": "\n", "data": {}}
+{"t": 1.35, "kind": "delta", "text": "\n", "data": {}}
+{"t": 1.376, "kind": "delta", "text": "He", "data": {}}
+{"t": 1.402, "kind": "delta", "text": " watched", "data": {}}
+{"t": 1.429, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.455, "kind": "delta", "text": " light", "data": {}}
+{"t": 1.481, "kind": "delta", "text": " travel", "data": {}}
+{"t": 1.507, "kind": "delta", "text": " across", "data": {}}
+{"t": 1.534, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.56, "kind": "delta", "text": " waves", "data": {}}
+{"t": 1.586, "kind": "delta", "text": " until", "data": {}}
+{"t": 1.613, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.64, "kind": "delta", "text": " sea", "data": {}}
+{"t": 1.673, "kind": "delta", "text": " swallowed", "data": {}}
+{"t": 1.705, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.734, "kind": "delta", "text": " world", "data": {}}
+{"t": 1.763, "kind": "delta", "text": " beneath", "data": {}}
+{"t": 1.792, "kind": "delta", "text": " it", "data": {}}
+{"t": 1.821, "kind": "delta", "text": ".", "data": {}}
+{"t": 1.857, "kind": "done", "text": "# The Keeper of the White Rock\n\nThe keeper climbed the spiral stair to the lantern room, turning on the beacon by a steady, familiar wind.\n\nHe watched the light travel across the waves until the sea swallowed the world beneath it.", "data": {"steps": 1, "model_ms": 1845, "tools_ms": 0, "input_tokens": 2839, "output_tokens": 52, "stop_reason": "stop", "cut_off": false}}

@@ -1,301 +1,378 @@
-{"t": 0.68, "kind": "tool_call", "text": "web_search", "data": {"args": {"query": "self-hosted home inventory app open source"}}}
-{"t": 0.682, "kind": "tool_result", "text": "web_search", "data": {"result": "[1] Atticbase: an open-source household inventory server\nhttps://atticbase.example/docs\nShared household inventory with photos, nested locations, loan tracking and a barcode-scanning phone app. Runs in Docker with PostgreSQL.\n\n[2] Shelfmark | Home inventory for renters and owners\nhttps://www.shelfmark.example/\nA hosted home inventory service: photograph a room and Shelfmark lists what is in it. Insurance-ready PDF reports. 4 per month after a 30-day trial.\n\n[3] Ask the forum: what do you use to keep a home inventory for insurance?\nhttps://forum.homelabnotes.example/t/home-inventory-for-insurance/8812\nThread with 63 replies. Most people use a spreadsheet plus a folder of photos; several recommend Atticbase for families and a few mention smaller single-user tools.", "ms": 0, "ok": true, "untrusted": true}}
-{"t": 1.509, "kind": "delta", "text": "Yes", "data": {}}
-{"t": 1.537, "kind": "delta", "text": " —", "data": {}}
-{"t": 1.565, "kind": "delta", "text": " there", "data": {}}
-{"t": 1.591, "kind": "delta", "text": " are", "data": {}}
-{"t": 1.618, "kind": "delta", "text": " a", "data": {}}
-{"t": 1.645, "kind": "delta", "text": " couple", "data": {}}
-{"t": 1.671, "kind": "delta", "text": " of", "data": {}}
-{"t": 1.699, "kind": "delta", "text": " options", "data": {}}
-{"t": 1.725, "kind": "delta", "text": " for", "data": {}}
-{"t": 1.752, "kind": "delta", "text": " keeping", "data": {}}
-{"t": 1.779, "kind": "delta", "text": " a", "data": {}}
-{"t": 1.805, "kind": "delta", "text": " home", "data": {}}
-{"t": 1.832, "kind": "delta", "text": " inventory", "data": {}}
-{"t": 1.859, "kind": "delta", "text": ",", "data": {}}
-{"t": 1.885, "kind": "delta", "text": " and", "data": {}}
-{"t": 1.913, "kind": "delta", "text": " they", "data": {}}
-{"t": 1.94, "kind": "delta", "text": " do", "data": {}}
-{"t": 1.966, "kind": "delta", "text": " vary", "data": {}}
-{"t": 1.993, "kind": "delta", "text": " on", "data": {}}
-{"t": 2.02, "kind": "delta", "text": " whether", "data": {}}
-{"t": 2.046, "kind": "delta", "text": " they", "data": {}}
-{"t": 2.074, "kind": "delta", "text": "'re", "data": {}}
-{"t": 2.1, "kind": "delta", "text": " self", "data": {}}
-{"t": 2.127, "kind": "delta", "text": "-host", "data": {}}
-{"t": 2.153, "kind": "delta", "text": "ed", "data": {}}
-{"t": 2.18, "kind": "delta", "text": ":", "data": {}}
-{"t": 2.207, "kind": "delta", "text": "\n", "data": {}}
-{"t": 2.234, "kind": "delta", "text": "\n", "data": {}}
-{"t": 2.264, "kind": "delta", "text": "**", "data": {}}
-{"t": 2.291, "kind": "delta", "text": "Open", "data": {}}
-{"t": 2.318, "kind": "delta", "text": " source", "data": {}}
-{"t": 2.344, "kind": "delta", "text": ",", "data": {}}
-{"t": 2.372, "kind": "delta", "text": " self", "data": {}}
-{"t": 2.398, "kind": "delta", "text": "-host", "data": {}}
-{"t": 2.424, "kind": "delta", "text": "ed", "data": {}}
-{"t": 2.452, "kind": "delta", "text": "**", "data": {}}
-{"t": 2.479, "kind": "delta", "text": "\n", "data": {}}
-{"t": 2.505, "kind": "delta", "text": "-", "data": {}}
-{"t": 2.532, "kind": "delta", "text": " **", "data": {}}
-{"t": 2.558, "kind": "delta", "text": "At", "data": {}}
-{"t": 2.585, "kind": "delta", "text": "tic", "data": {}}
-{"t": 2.612, "kind": "delta", "text": "base", "data": {}}
-{"t": 2.638, "kind": "delta", "text": "**", "data": {}}
-{"t": 2.664, "kind": "delta", "text": " —", "data": {}}
-{"t": 2.691, "kind": "delta", "text": " an", "data": {}}
-{"t": 2.717, "kind": "delta", "text": " open", "data": {}}
-{"t": 2.744, "kind": "delta", "text": "-source", "data": {}}
-{"t": 2.771, "kind": "delta", "text": " household", "data": {}}
-{"t": 2.797, "kind": "delta", "text": " inventory", "data": {}}
-{"t": 2.824, "kind": "delta", "text": " server", "data": {}}
-{"t": 2.85, "kind": "delta", "text": ",", "data": {}}
-{"t": 2.877, "kind": "delta", "text": " per", "data": {}}
-{"t": 2.904, "kind": "delta", "text": " its", "data": {}}
-{"t": 2.93, "kind": "delta", "text": " docs", "data": {}}
-{"t": 2.957, "kind": "delta", "text": ",", "data": {}}
-{"t": 2.984, "kind": "delta", "text": " with", "data": {}}
-{"t": 3.01, "kind": "delta", "text": " photos", "data": {}}
-{"t": 3.036, "kind": "delta", "text": ",", "data": {}}
-{"t": 3.063, "kind": "delta", "text": " nested", "data": {}}
-{"t": 3.089, "kind": "delta", "text": " locations", "data": {}}
-{"t": 3.116, "kind": "delta", "text": ",", "data": {}}
-{"t": 3.144, "kind": "delta", "text": " loan", "data": {}}
-{"t": 3.17, "kind": "delta", "text": " tracking", "data": {}}
-{"t": 3.197, "kind": "delta", "text": " and", "data": {}}
-{"t": 3.223, "kind": "delta", "text": " a", "data": {}}
-{"t": 3.251, "kind": "delta", "text": " bar", "data": {}}
-{"t": 3.277, "kind": "delta", "text": "code", "data": {}}
-{"t": 3.304, "kind": "delta", "text": "-s", "data": {}}
-{"t": 3.33, "kind": "delta", "text": "can", "data": {}}
-{"t": 3.357, "kind": "delta", "text": "ning", "data": {}}
-{"t": 3.384, "kind": "delta", "text": " phone", "data": {}}
-{"t": 3.411, "kind": "delta", "text": " app", "data": {}}
-{"t": 3.437, "kind": "delta", "text": ";", "data": {}}
-{"t": 3.464, "kind": "delta", "text": " runs", "data": {}}
-{"t": 3.491, "kind": "delta", "text": " in", "data": {}}
-{"t": 3.517, "kind": "delta", "text": " Docker", "data": {}}
-{"t": 3.544, "kind": "delta", "text": " with", "data": {}}
-{"t": 3.571, "kind": "delta", "text": " Post", "data": {}}
-{"t": 3.597, "kind": "delta", "text": "gre", "data": {}}
-{"t": 3.624, "kind": "delta", "text": "SQL", "data": {}}
-{"t": 3.651, "kind": "delta", "text": ".", "data": {}}
-{"t": 3.677, "kind": "delta", "text": " [", "data": {}}
-{"t": 3.703, "kind": "delta", "text": "at", "data": {}}
-{"t": 3.73, "kind": "delta", "text": "tic", "data": {}}
-{"t": 3.756, "kind": "delta", "text": "base", "data": {}}
-{"t": 3.783, "kind": "delta", "text": ".example", "data": {}}
-{"t": 3.81, "kind": "delta", "text": "/docs", "data": {}}
-{"t": 3.837, "kind": "delta", "text": "](", "data": {}}
-{"t": 3.863, "kind": "delta", "text": "https", "data": {}}
-{"t": 3.89, "kind": "delta", "text": "://", "data": {}}
-{"t": 3.917, "kind": "delta", "text": "at", "data": {}}
-{"t": 3.944, "kind": "delta", "text": "tic", "data": {}}
-{"t": 3.977, "kind": "delta", "text": "base", "data": {}}
-{"t": 3.997, "kind": "delta", "text": ".example", "data": {}}
-{"t": 4.024, "kind": "delta", "text": "/docs", "data": {}}
-{"t": 4.05, "kind": "delta", "text": ")", "data": {}}
-{"t": 4.077, "kind": "delta", "text": "\n", "data": {}}
-{"t": 4.104, "kind": "delta", "text": "\n", "data": {}}
-{"t": 4.13, "kind": "delta", "text": "**", "data": {}}
-{"t": 4.157, "kind": "delta", "text": "Host", "data": {}}
-{"t": 4.183, "kind": "delta", "text": "ed", "data": {}}
-{"t": 4.211, "kind": "delta", "text": " (", "data": {}}
-{"t": 4.237, "kind": "delta", "text": "not", "data": {}}
-{"t": 4.264, "kind": "delta", "text": " self", "data": {}}
-{"t": 4.29, "kind": "delta", "text": "-host", "data": {}}
-{"t": 4.317, "kind": "delta", "text": "ed", "data": {}}
-{"t": 4.344, "kind": "delta", "text": ")**", "data": {}}
-{"t": 4.371, "kind": "delta", "text": "\n", "data": {}}
-{"t": 4.398, "kind": "delta", "text": "-", "data": {}}
-{"t": 4.425, "kind": "delta", "text": " **", "data": {}}
-{"t": 4.452, "kind": "delta", "text": "She", "data": {}}
-{"t": 4.478, "kind": "delta", "text": "lf", "data": {}}
-{"t": 4.505, "kind": "delta", "text": "mark", "data": {}}
-{"t": 4.531, "kind": "delta", "text": "**", "data": {}}
-{"t": 4.557, "kind": "delta", "text": " —", "data": {}}
-{"t": 4.585, "kind": "delta", "text": " a", "data": {}}
-{"t": 4.611, "kind": "delta", "text": " home", "data": {}}
-{"t": 4.637, "kind": "delta", "text": " inventory", "data": {}}
-{"t": 4.664, "kind": "delta", "text": " service", "data": {}}
-{"t": 4.691, "kind": "delta", "text": " for", "data": {}}
-{"t": 4.717, "kind": "delta", "text": " rent", "data": {}}
-{"t": 4.745, "kind": "delta", "text": "ers", "data": {}}
-{"t": 4.771, "kind": "delta", "text": " and", "data": {}}
-{"t": 4.798, "kind": "delta", "text": " owners", "data": {}}
-{"t": 4.825, "kind": "delta", "text": " that", "data": {}}
-{"t": 4.851, "kind": "delta", "text": " photographs", "data": {}}
-{"t": 4.878, "kind": "delta", "text": " a", "data": {}}
-{"t": 4.905, "kind": "delta", "text": " room", "data": {}}
-{"t": 4.931, "kind": "delta", "text": " and", "data": {}}
-{"t": 4.958, "kind": "delta", "text": " lists", "data": {}}
-{"t": 4.984, "kind": "delta", "text": " its", "data": {}}
-{"t": 5.011, "kind": "delta", "text": " contents", "data": {}}
-{"t": 5.038, "kind": "delta", "text": ",", "data": {}}
-{"t": 5.064, "kind": "delta", "text": " with", "data": {}}
-{"t": 5.091, "kind": "delta", "text": " insurance", "data": {}}
-{"t": 5.118, "kind": "delta", "text": "-", "data": {}}
-{"t": 5.144, "kind": "delta", "text": "ready", "data": {}}
-{"t": 5.171, "kind": "delta", "text": " PDF", "data": {}}
-{"t": 5.198, "kind": "delta", "text": " reports", "data": {}}
-{"t": 5.224, "kind": "delta", "text": ";", "data": {}}
-{"t": 5.252, "kind": "delta", "text": " ", "data": {}}
-{"t": 5.278, "kind": "delta", "text": "3", "data": {}}
-{"t": 5.305, "kind": "delta", "text": "0", "data": {}}
-{"t": 5.332, "kind": "delta", "text": "-day", "data": {}}
-{"t": 5.358, "kind": "delta", "text": " trial", "data": {}}
-{"t": 5.385, "kind": "delta", "text": " then", "data": {}}
-{"t": 5.412, "kind": "delta", "text": " ", "data": {}}
-{"t": 5.438, "kind": "delta", "text": "4", "data": {}}
-{"t": 5.465, "kind": "delta", "text": " calls", "data": {}}
-{"t": 5.491, "kind": "delta", "text": "/", "data": {}}
-{"t": 5.518, "kind": "delta", "text": "month", "data": {}}
-{"t": 5.544, "kind": "delta", "text": ".", "data": {}}
-{"t": 5.571, "kind": "delta", "text": " [", "data": {}}
-{"t": 5.597, "kind": "delta", "text": "s", "data": {}}
-{"t": 5.624, "kind": "delta", "text": "helf", "data": {}}
-{"t": 5.651, "kind": "delta", "text": "mark", "data": {}}
-{"t": 5.677, "kind": "delta", "text": ".example", "data": {}}
-{"t": 5.704, "kind": "delta", "text": "](", "data": {}}
-{"t": 5.731, "kind": "delta", "text": "https", "data": {}}
-{"t": 5.758, "kind": "delta", "text": "://", "data": {}}
-{"t": 5.785, "kind": "delta", "text": "www", "data": {}}
-{"t": 5.812, "kind": "delta", "text": ".s", "data": {}}
-{"t": 5.838, "kind": "delta", "text": "helf", "data": {}}
-{"t": 5.865, "kind": "delta", "text": "mark", "data": {}}
-{"t": 5.892, "kind": "delta", "text": ".example", "data": {}}
-{"t": 5.919, "kind": "delta", "text": "/)", "data": {}}
-{"t": 5.946, "kind": "delta", "text": "\n", "data": {}}
-{"t": 5.972, "kind": "delta", "text": "\n", "data": {}}
-{"t": 5.999, "kind": "delta", "text": "Also", "data": {}}
-{"t": 6.026, "kind": "delta", "text": ",", "data": {}}
-{"t": 6.053, "kind": "delta", "text": " there", "data": {}}
-{"t": 6.08, "kind": "delta", "text": "'s", "data": {}}
-{"t": 6.106, "kind": "delta", "text": " a", "data": {}}
-{"t": 6.133, "kind": "delta", "text": " forum", "data": {}}
-{"t": 6.16, "kind": "delta", "text": " thread", "data": {}}
-{"t": 6.186, "kind": "delta", "text": " on", "data": {}}
-{"t": 6.214, "kind": "delta", "text": " hom", "data": {}}
-{"t": 6.24, "kind": "delta", "text": "el", "data": {}}
-{"t": 6.267, "kind": "delta", "text": "ab", "data": {}}
-{"t": 6.294, "kind": "delta", "text": "notes", "data": {}}
-{"t": 6.321, "kind": "delta", "text": " where", "data": {}}
-{"t": 6.347, "kind": "delta", "text": " people", "data": {}}
-{"t": 6.374, "kind": "delta", "text": " discuss", "data": {}}
-{"t": 6.401, "kind": "delta", "text": " home", "data": {}}
-{"t": 6.427, "kind": "delta", "text": " inventory", "data": {}}
-{"t": 6.454, "kind": "delta", "text": " for", "data": {}}
-{"t": 6.481, "kind": "delta", "text": " insurance", "data": {}}
-{"t": 6.509, "kind": "delta", "text": " —", "data": {}}
-{"t": 6.537, "kind": "delta", "text": " the", "data": {}}
-{"t": 6.563, "kind": "delta", "text": " summary", "data": {}}
-{"t": 6.59, "kind": "delta", "text": " notes", "data": {}}
-{"t": 6.617, "kind": "delta", "text": " most", "data": {}}
-{"t": 6.644, "kind": "delta", "text": " use", "data": {}}
-{"t": 6.67, "kind": "delta", "text": " a", "data": {}}
-{"t": 6.698, "kind": "delta", "text": " spreadsheet", "data": {}}
-{"t": 6.724, "kind": "delta", "text": " plus", "data": {}}
-{"t": 6.751, "kind": "delta", "text": " photos", "data": {}}
-{"t": 6.778, "kind": "delta", "text": ",", "data": {}}
-{"t": 6.804, "kind": "delta", "text": " with", "data": {}}
-{"t": 6.832, "kind": "delta", "text": " At", "data": {}}
-{"t": 6.859, "kind": "delta", "text": "tic", "data": {}}
-{"t": 6.885, "kind": "delta", "text": "base", "data": {}}
-{"t": 6.912, "kind": "delta", "text": " recommended", "data": {}}
-{"t": 6.939, "kind": "delta", "text": " for", "data": {}}
-{"t": 6.966, "kind": "delta", "text": " families", "data": {}}
-{"t": 6.993, "kind": "delta", "text": " and", "data": {}}
-{"t": 7.019, "kind": "delta", "text": " some", "data": {}}
-{"t": 7.046, "kind": "delta", "text": " smaller", "data": {}}
-{"t": 7.073, "kind": "delta", "text": " single", "data": {}}
-{"t": 7.099, "kind": "delta", "text": "-user", "data": {}}
-{"t": 7.126, "kind": "delta", "text": " tools", "data": {}}
-{"t": 7.153, "kind": "delta", "text": ".", "data": {}}
-{"t": 7.181, "kind": "delta", "text": " [", "data": {}}
-{"t": 7.207, "kind": "delta", "text": "for", "data": {}}
-{"t": 7.235, "kind": "delta", "text": "um", "data": {}}
-{"t": 7.262, "kind": "delta", "text": ".h", "data": {}}
-{"t": 7.289, "kind": "delta", "text": "om", "data": {}}
-{"t": 7.316, "kind": "delta", "text": "el", "data": {}}
-{"t": 7.343, "kind": "delta", "text": "ab", "data": {}}
-{"t": 7.369, "kind": "delta", "text": "notes", "data": {}}
-{"t": 7.396, "kind": "delta", "text": ".example", "data": {}}
-{"t": 7.422, "kind": "delta", "text": "](", "data": {}}
-{"t": 7.45, "kind": "delta", "text": "https", "data": {}}
-{"t": 7.476, "kind": "delta", "text": "://", "data": {}}
-{"t": 7.503, "kind": "delta", "text": "for", "data": {}}
-{"t": 7.53, "kind": "delta", "text": "um", "data": {}}
-{"t": 7.557, "kind": "delta", "text": ".h", "data": {}}
-{"t": 7.584, "kind": "delta", "text": "om", "data": {}}
-{"t": 7.611, "kind": "delta", "text": "el", "data": {}}
-{"t": 7.637, "kind": "delta", "text": "ab", "data": {}}
-{"t": 7.664, "kind": "delta", "text": "notes", "data": {}}
-{"t": 7.691, "kind": "delta", "text": ".example", "data": {}}
-{"t": 7.717, "kind": "delta", "text": "/t", "data": {}}
-{"t": 7.744, "kind": "delta", "text": "/home", "data": {}}
-{"t": 7.771, "kind": "delta", "text": "-in", "data": {}}
-{"t": 7.797, "kind": "delta", "text": "ventory", "data": {}}
-{"t": 7.825, "kind": "delta", "text": "-for", "data": {}}
-{"t": 7.851, "kind": "delta", "text": "-ins", "data": {}}
-{"t": 7.878, "kind": "delta", "text": "urance", "data": {}}
-{"t": 7.905, "kind": "delta", "text": "/", "data": {}}
-{"t": 7.931, "kind": "delta", "text": "8", "data": {}}
-{"t": 7.958, "kind": "delta", "text": "8", "data": {}}
-{"t": 7.985, "kind": "delta", "text": "1", "data": {}}
-{"t": 8.012, "kind": "delta", "text": "2", "data": {}}
-{"t": 8.039, "kind": "delta", "text": ")", "data": {}}
-{"t": 8.065, "kind": "delta", "text": "\n", "data": {}}
-{"t": 8.092, "kind": "delta", "text": "\n", "data": {}}
-{"t": 8.119, "kind": "delta", "text": "So", "data": {}}
-{"t": 8.146, "kind": "delta", "text": " for", "data": {}}
-{"t": 8.173, "kind": "delta", "text": " a", "data": {}}
-{"t": 8.199, "kind": "delta", "text": " fully", "data": {}}
-{"t": 8.226, "kind": "delta", "text": " self", "data": {}}
-{"t": 8.253, "kind": "delta", "text": "-host", "data": {}}
-{"t": 8.279, "kind": "delta", "text": "ed", "data": {}}
-{"t": 8.306, "kind": "delta", "text": " option", "data": {}}
-{"t": 8.333, "kind": "delta", "text": ",", "data": {}}
-{"t": 8.36, "kind": "delta", "text": " At", "data": {}}
-{"t": 8.386, "kind": "delta", "text": "tic", "data": {}}
-{"t": 8.413, "kind": "delta", "text": "base", "data": {}}
-{"t": 8.44, "kind": "delta", "text": " looks", "data": {}}
-{"t": 8.466, "kind": "delta", "text": " like", "data": {}}
-{"t": 8.493, "kind": "delta", "text": " the", "data": {}}
-{"t": 8.519, "kind": "delta", "text": " closest", "data": {}}
-{"t": 8.546, "kind": "delta", "text": " match", "data": {}}
-{"t": 8.573, "kind": "delta", "text": " right", "data": {}}
-{"t": 8.599, "kind": "delta", "text": " now", "data": {}}
-{"t": 8.626, "kind": "delta", "text": ".", "data": {}}
-{"t": 8.654, "kind": "delta", "text": " Want", "data": {}}
-{"t": 8.681, "kind": "delta", "text": " me", "data": {}}
-{"t": 8.708, "kind": "delta", "text": " to", "data": {}}
-{"t": 8.735, "kind": "delta", "text": " dig", "data": {}}
-{"t": 8.762, "kind": "delta", "text": " deeper", "data": {}}
-{"t": 8.789, "kind": "delta", "text": " into", "data": {}}
-{"t": 8.816, "kind": "delta", "text": " any", "data": {}}
-{"t": 8.842, "kind": "delta", "text": " of", "data": {}}
-{"t": 8.869, "kind": "delta", "text": " them", "data": {}}
-{"t": 8.896, "kind": "delta", "text": ",", "data": {}}
-{"t": 8.924, "kind": "delta", "text": " or", "data": {}}
-{"t": 8.951, "kind": "delta", "text": " look", "data": {}}
-{"t": 8.978, "kind": "delta", "text": " for", "data": {}}
-{"t": 9.005, "kind": "delta", "text": " something", "data": {}}
-{"t": 9.032, "kind": "delta", "text": " more", "data": {}}
-{"t": 9.058, "kind": "delta", "text": " niche", "data": {}}
-{"t": 9.085, "kind": "delta", "text": " (", "data": {}}
-{"t": 9.115, "kind": "delta", "text": "e", "data": {}}
-{"t": 9.141, "kind": "delta", "text": ".g", "data": {}}
-{"t": 9.168, "kind": "delta", "text": ".,", "data": {}}
-{"t": 9.194, "kind": "delta", "text": " asset", "data": {}}
-{"t": 9.22, "kind": "delta", "text": " tracking", "data": {}}
-{"t": 9.247, "kind": "delta", "text": " for", "data": {}}
-{"t": 9.273, "kind": "delta", "text": " a", "data": {}}
-{"t": 9.3, "kind": "delta", "text": " specific", "data": {}}
-{"t": 9.326, "kind": "delta", "text": " purpose", "data": {}}
-{"t": 9.352, "kind": "delta", "text": " like", "data": {}}
-{"t": 9.379, "kind": "delta", "text": " insurance", "data": {}}
-{"t": 9.405, "kind": "delta", "text": " claims", "data": {}}
-{"t": 9.432, "kind": "delta", "text": ")?", "data": {}}
-{"t": 9.466, "kind": "citations", "text": "3 source(s)", "data": {"ids": ["https://atticbase.example/docs", "https://www.shelfmark.example/", "https://forum.homelabnotes.example/t/home-inventory-for-insurance/8812"], "texts": ["Atticbase: an open-source household inventory server — Shared household inventory with photos, nested locations, loan tracking and a barcode-scanning phone app. Runs in Docker with PostgreSQL.", "Shelfmark | Home inventory for renters and owners — A hosted home inventory service: photograph a room and Shelfmark lists what is in it. Insurance-ready PDF reports. 4 per month after a 30-day trial.", "Ask the forum: what do you use to keep a home inventory for insurance? — Thread with 63 replies. Most people use a spreadsheet plus a folder of photos; several recommend Atticbase for families and a few mention smaller single-user tools."], "citations": [{"id": "https://atticbase.example/docs", "name": "atticbase.example", "kind": "web", "text": "Atticbase: an open-source household inventory server — Shared household inventory with photos, nested locations, loan tracking and a barcode-scanning phone app. Runs in Docker with PostgreSQL.", "open": "https://atticbase.example/docs"}, {"id": "https://www.shelfmark.example/", "name": "www.shelfmark.example", "kind": "web", "text": "Shelfmark | Home inventory for renters and owners — A hosted home inventory service: photograph a room and Shelfmark lists what is in it. Insurance-ready PDF reports. 4 per month after a 30-day trial.", "open": "https://www.shelfmark.example/"}, {"id": "https://forum.homelabnotes.example/t/home-inventory-for-insurance/8812", "name": "forum.homelabnotes.example", "kind": "web", "text": "Ask the forum: what do you use to keep a home inventory for insurance? — Thread with 63 replies. Most people use a spreadsheet plus a folder of photos; several recommend Atticbase for families and a few mention smaller single-user tools.", "open": "https://forum.homelabnotes.example/t/home-inventory-for-insurance/8812"}]}}
-{"t": 9.466, "kind": "done", "text": "Yes — there are a couple of options for keeping a home inventory, and they do vary on whether they're self-hosted:\n\n**Open source, self-hosted**\n- **Atticbase** — an open-source household inventory server, per its docs, with photos, nested locations, loan tracking and a barcode-scanning phone app; runs in Docker with PostgreSQL. [atticbase.example/docs](https://atticbase.example/docs)\n\n**Hosted (not self-hosted)**\n- **Shelfmark** — a home inventory service for renters and owners that photographs a room and lists its contents, with insurance-ready PDF reports; 30-day trial then 4 calls/month. [shelfmark.example](https://www.shelfmark.example/)\n\nAlso, there's a forum thread on homelabnotes where people discuss home inventory for insurance — the summary notes most use a spreadsheet plus photos, with Atticbase recommended for families and some smaller single-user tools. [forum.homelabnotes.example](https://forum.homelabnotes.example/t/home-inventory-for-insurance/8812)\n\nSo for a fully self-hosted option, Atticbase looks like the closest match right now. Want me to dig deeper into any of them, or look for something more niche (e.g., asset tracking for a specific purpose like insurance claims)?", "data": {"steps": 2, "model_ms": 9447, "tools_ms": 0, "input_tokens": 5776, "output_tokens": 316, "stop_reason": "stop", "cut_off": false}}
+{"t": 0.635, "kind": "tool_call", "text": "web_search", "data": {"args": {"query": "self-hosted home inventory app"}}}
+{"t": 0.637, "kind": "tool_result", "text": "web_search", "data": {"result": "[1] Atticbase: an open-source household inventory server\nhttps://atticbase.example/docs\nShared household inventory with photos, nested locations, loan tracking and a barcode-scanning phone app. Runs in Docker with PostgreSQL.\n\n[2] Shelfmark | Home inventory for renters and owners\nhttps://www.shelfmark.example/\nA hosted home inventory service: photograph a room and Shelfmark lists what is in it. Insurance-ready PDF reports. 4 per month after a 30-day trial.\n\n[3] Ask the forum: what do you use to keep a home inventory for insurance?\nhttps://forum.homelabnotes.example/t/home-inventory-for-insurance/8812\nThread with 63 replies. Most people use a spreadsheet plus a folder of photos; several recommend Atticbase for families and a few mention smaller single-user tools.", "ms": 0, "ok": true, "untrusted": true}}
+{"t": 1.462, "kind": "delta", "text": "Yes", "data": {}}
+{"t": 1.491, "kind": "delta", "text": " —", "data": {}}
+{"t": 1.518, "kind": "delta", "text": " there", "data": {}}
+{"t": 1.544, "kind": "delta", "text": " are", "data": {}}
+{"t": 1.57, "kind": "delta", "text": " already", "data": {}}
+{"t": 1.597, "kind": "delta", "text": " a", "data": {}}
+{"t": 1.623, "kind": "delta", "text": " couple", "data": {}}
+{"t": 1.651, "kind": "delta", "text": " options", "data": {}}
+{"t": 1.677, "kind": "delta", "text": ",", "data": {}}
+{"t": 1.704, "kind": "delta", "text": " depending", "data": {}}
+{"t": 1.73, "kind": "delta", "text": " on", "data": {}}
+{"t": 1.757, "kind": "delta", "text": " whether", "data": {}}
+{"t": 1.783, "kind": "delta", "text": " you", "data": {}}
+{"t": 1.81, "kind": "delta", "text": " want", "data": {}}
+{"t": 1.837, "kind": "delta", "text": " fully", "data": {}}
+{"t": 1.863, "kind": "delta", "text": " self", "data": {}}
+{"t": 1.89, "kind": "delta", "text": "-host", "data": {}}
+{"t": 1.916, "kind": "delta", "text": "ed", "data": {}}
+{"t": 1.942, "kind": "delta", "text": " or", "data": {}}
+{"t": 1.969, "kind": "delta", "text": " a", "data": {}}
+{"t": 1.995, "kind": "delta", "text": " hosted", "data": {}}
+{"t": 2.022, "kind": "delta", "text": " service", "data": {}}
+{"t": 2.048, "kind": "delta", "text": ":", "data": {}}
+{"t": 2.079, "kind": "delta", "text": "\n", "data": {}}
+{"t": 2.109, "kind": "delta", "text": "\n", "data": {}}
+{"t": 2.138, "kind": "delta", "text": "**", "data": {}}
+{"t": 2.167, "kind": "delta", "text": "F", "data": {}}
+{"t": 2.195, "kind": "delta", "text": "ully", "data": {}}
+{"t": 2.224, "kind": "delta", "text": " self", "data": {}}
+{"t": 2.253, "kind": "delta", "text": "-host", "data": {}}
+{"t": 2.281, "kind": "delta", "text": "ed", "data": {}}
+{"t": 2.309, "kind": "delta", "text": " (", "data": {}}
+{"t": 2.341, "kind": "delta", "text": "open", "data": {}}
+{"t": 2.372, "kind": "delta", "text": "-source", "data": {}}
+{"t": 2.405, "kind": "delta", "text": ")**", "data": {}}
+{"t": 2.434, "kind": "delta", "text": "\n", "data": {}}
+{"t": 2.463, "kind": "delta", "text": "-", "data": {}}
+{"t": 2.492, "kind": "delta", "text": " **", "data": {}}
+{"t": 2.52, "kind": "delta", "text": "At", "data": {}}
+{"t": 2.548, "kind": "delta", "text": "tic", "data": {}}
+{"t": 2.576, "kind": "delta", "text": "base", "data": {}}
+{"t": 2.605, "kind": "delta", "text": "**", "data": {}}
+{"t": 2.633, "kind": "delta", "text": " —", "data": {}}
+{"t": 2.661, "kind": "delta", "text": " an", "data": {}}
+{"t": 2.69, "kind": "delta", "text": " open", "data": {}}
+{"t": 2.719, "kind": "delta", "text": "-source", "data": {}}
+{"t": 2.747, "kind": "delta", "text": " household", "data": {}}
+{"t": 2.776, "kind": "delta", "text": " inventory", "data": {}}
+{"t": 2.804, "kind": "delta", "text": " server", "data": {}}
+{"t": 2.833, "kind": "delta", "text": ",", "data": {}}
+{"t": 2.862, "kind": "delta", "text": " designed", "data": {}}
+{"t": 2.89, "kind": "delta", "text": " as", "data": {}}
+{"t": 2.921, "kind": "delta", "text": " a", "data": {}}
+{"t": 2.949, "kind": "delta", "text": " household", "data": {}}
+{"t": 2.978, "kind": "delta", "text": " sharing", "data": {}}
+{"t": 3.007, "kind": "delta", "text": " app", "data": {}}
+{"t": 3.035, "kind": "delta", "text": ".", "data": {}}
+{"t": 3.065, "kind": "delta", "text": " It", "data": {}}
+{"t": 3.094, "kind": "delta", "text": " supports", "data": {}}
+{"t": 3.123, "kind": "delta", "text": " photos", "data": {}}
+{"t": 3.151, "kind": "delta", "text": ",", "data": {}}
+{"t": 3.18, "kind": "delta", "text": " nested", "data": {}}
+{"t": 3.208, "kind": "delta", "text": " locations", "data": {}}
+{"t": 3.237, "kind": "delta", "text": ",", "data": {}}
+{"t": 3.265, "kind": "delta", "text": " loan", "data": {}}
+{"t": 3.294, "kind": "delta", "text": " tracking", "data": {}}
+{"t": 3.322, "kind": "delta", "text": ",", "data": {}}
+{"t": 3.351, "kind": "delta", "text": " and", "data": {}}
+{"t": 3.379, "kind": "delta", "text": " a", "data": {}}
+{"t": 3.407, "kind": "delta", "text": " bar", "data": {}}
+{"t": 3.436, "kind": "delta", "text": "code", "data": {}}
+{"t": 3.465, "kind": "delta", "text": "-s", "data": {}}
+{"t": 3.493, "kind": "delta", "text": "can", "data": {}}
+{"t": 3.523, "kind": "delta", "text": "ning", "data": {}}
+{"t": 3.551, "kind": "delta", "text": " phone", "data": {}}
+{"t": 3.579, "kind": "delta", "text": " app", "data": {}}
+{"t": 3.607, "kind": "delta", "text": ",", "data": {}}
+{"t": 3.637, "kind": "delta", "text": " and", "data": {}}
+{"t": 3.667, "kind": "delta", "text": " runs", "data": {}}
+{"t": 3.695, "kind": "delta", "text": " in", "data": {}}
+{"t": 3.724, "kind": "delta", "text": " Docker", "data": {}}
+{"t": 3.753, "kind": "delta", "text": " with", "data": {}}
+{"t": 3.782, "kind": "delta", "text": " Post", "data": {}}
+{"t": 3.81, "kind": "delta", "text": "gre", "data": {}}
+{"t": 3.839, "kind": "delta", "text": "SQL", "data": {}}
+{"t": 3.868, "kind": "delta", "text": ".", "data": {}}
+{"t": 3.896, "kind": "delta", "text": " This", "data": {}}
+{"t": 3.925, "kind": "delta", "text": " looks", "data": {}}
+{"t": 3.953, "kind": "delta", "text": " closest", "data": {}}
+{"t": 3.982, "kind": "delta", "text": " to", "data": {}}
+{"t": 4.01, "kind": "delta", "text": " what", "data": {}}
+{"t": 4.04, "kind": "delta", "text": " you", "data": {}}
+{"t": 4.068, "kind": "delta", "text": "'re", "data": {}}
+{"t": 4.097, "kind": "delta", "text": " after", "data": {}}
+{"t": 4.125, "kind": "delta", "text": " if", "data": {}}
+{"t": 4.154, "kind": "delta", "text": " you", "data": {}}
+{"t": 4.183, "kind": "delta", "text": " want", "data": {}}
+{"t": 4.211, "kind": "delta", "text": " it", "data": {}}
+{"t": 4.24, "kind": "delta", "text": " self", "data": {}}
+{"t": 4.269, "kind": "delta", "text": "-host", "data": {}}
+{"t": 4.298, "kind": "delta", "text": "ed", "data": {}}
+{"t": 4.326, "kind": "delta", "text": " and", "data": {}}
+{"t": 4.354, "kind": "delta", "text": " usable", "data": {}}
+{"t": 4.383, "kind": "delta", "text": " by", "data": {}}
+{"t": 4.412, "kind": "delta", "text": " multiple", "data": {}}
+{"t": 4.441, "kind": "delta", "text": " people", "data": {}}
+{"t": 4.472, "kind": "delta", "text": ".", "data": {}}
+{"t": 4.502, "kind": "delta", "text": " Source", "data": {}}
+{"t": 4.532, "kind": "delta", "text": ":", "data": {}}
+{"t": 4.561, "kind": "delta", "text": " [", "data": {}}
+{"t": 4.592, "kind": "delta", "text": "https", "data": {}}
+{"t": 4.621, "kind": "delta", "text": "://", "data": {}}
+{"t": 4.652, "kind": "delta", "text": "at", "data": {}}
+{"t": 4.682, "kind": "delta", "text": "tic", "data": {}}
+{"t": 4.712, "kind": "delta", "text": "base", "data": {}}
+{"t": 4.742, "kind": "delta", "text": ".example", "data": {}}
+{"t": 4.771, "kind": "delta", "text": "/docs", "data": {}}
+{"t": 4.809, "kind": "delta", "text": "](", "data": {}}
+{"t": 4.833, "kind": "delta", "text": "https", "data": {}}
+{"t": 4.861, "kind": "delta", "text": "://", "data": {}}
+{"t": 4.89, "kind": "delta", "text": "at", "data": {}}
+{"t": 4.919, "kind": "delta", "text": "tic", "data": {}}
+{"t": 4.948, "kind": "delta", "text": "base", "data": {}}
+{"t": 4.977, "kind": "delta", "text": ".example", "data": {}}
+{"t": 5.006, "kind": "delta", "text": "/docs", "data": {}}
+{"t": 5.034, "kind": "delta", "text": ")", "data": {}}
+{"t": 5.063, "kind": "delta", "text": "\n", "data": {}}
+{"t": 5.091, "kind": "delta", "text": "\n", "data": {}}
+{"t": 5.121, "kind": "delta", "text": "**", "data": {}}
+{"t": 5.149, "kind": "delta", "text": "Host", "data": {}}
+{"t": 5.178, "kind": "delta", "text": "ed", "data": {}}
+{"t": 5.206, "kind": "delta", "text": " alternatives", "data": {}}
+{"t": 5.235, "kind": "delta", "text": "**", "data": {}}
+{"t": 5.264, "kind": "delta", "text": "\n", "data": {}}
+{"t": 5.293, "kind": "delta", "text": "-", "data": {}}
+{"t": 5.322, "kind": "delta", "text": " **", "data": {}}
+{"t": 5.351, "kind": "delta", "text": "She", "data": {}}
+{"t": 5.38, "kind": "delta", "text": "lf", "data": {}}
+{"t": 5.409, "kind": "delta", "text": "mark", "data": {}}
+{"t": 5.438, "kind": "delta", "text": "**", "data": {}}
+{"t": 5.468, "kind": "delta", "text": " —", "data": {}}
+{"t": 5.497, "kind": "delta", "text": " a", "data": {}}
+{"t": 5.525, "kind": "delta", "text": " hosted", "data": {}}
+{"t": 5.554, "kind": "delta", "text": " home", "data": {}}
+{"t": 5.583, "kind": "delta", "text": " inventory", "data": {}}
+{"t": 5.612, "kind": "delta", "text": " service", "data": {}}
+{"t": 5.643, "kind": "delta", "text": " for", "data": {}}
+{"t": 5.673, "kind": "delta", "text": " rent", "data": {}}
+{"t": 5.701, "kind": "delta", "text": "ers", "data": {}}
+{"t": 5.731, "kind": "delta", "text": "/", "data": {}}
+{"t": 5.761, "kind": "delta", "text": "owners", "data": {}}
+{"t": 5.79, "kind": "delta", "text": ":", "data": {}}
+{"t": 5.818, "kind": "delta", "text": " photograph", "data": {}}
+{"t": 5.847, "kind": "delta", "text": " rooms", "data": {}}
+{"t": 5.875, "kind": "delta", "text": ",", "data": {}}
+{"t": 5.903, "kind": "delta", "text": " it", "data": {}}
+{"t": 5.932, "kind": "delta", "text": " lists", "data": {}}
+{"t": 5.96, "kind": "delta", "text": " contents", "data": {}}
+{"t": 5.989, "kind": "delta", "text": ",", "data": {}}
+{"t": 6.018, "kind": "delta", "text": " produces", "data": {}}
+{"t": 6.046, "kind": "delta", "text": " insurance", "data": {}}
+{"t": 6.075, "kind": "delta", "text": "-", "data": {}}
+{"t": 6.104, "kind": "delta", "text": "ready", "data": {}}
+{"t": 6.133, "kind": "delta", "text": " PDF", "data": {}}
+{"t": 6.162, "kind": "delta", "text": " reports", "data": {}}
+{"t": 6.191, "kind": "delta", "text": ".", "data": {}}
+{"t": 6.219, "kind": "delta", "text": " But", "data": {}}
+{"t": 6.247, "kind": "delta", "text": " it", "data": {}}
+{"t": 6.276, "kind": "delta", "text": "'s", "data": {}}
+{"t": 6.305, "kind": "delta", "text": " a", "data": {}}
+{"t": 6.334, "kind": "delta", "text": " hosted", "data": {}}
+{"t": 6.362, "kind": "delta", "text": " service", "data": {}}
+{"t": 6.391, "kind": "delta", "text": " with", "data": {}}
+{"t": 6.419, "kind": "delta", "text": " a", "data": {}}
+{"t": 6.448, "kind": "delta", "text": " free", "data": {}}
+{"t": 6.477, "kind": "delta", "text": " trial", "data": {}}
+{"t": 6.505, "kind": "delta", "text": " plus", "data": {}}
+{"t": 6.533, "kind": "delta", "text": " a", "data": {}}
+{"t": 6.562, "kind": "delta", "text": " ", "data": {}}
+{"t": 6.59, "kind": "delta", "text": "4", "data": {}}
+{"t": 6.619, "kind": "delta", "text": "-per", "data": {}}
+{"t": 6.648, "kind": "delta", "text": "-month", "data": {}}
+{"t": 6.676, "kind": "delta", "text": " charge", "data": {}}
+{"t": 6.706, "kind": "delta", "text": ",", "data": {}}
+{"t": 6.734, "kind": "delta", "text": " so", "data": {}}
+{"t": 6.762, "kind": "delta", "text": " it", "data": {}}
+{"t": 6.79, "kind": "delta", "text": "'s", "data": {}}
+{"t": 6.819, "kind": "delta", "text": " not", "data": {}}
+{"t": 6.847, "kind": "delta", "text": " truly", "data": {}}
+{"t": 6.876, "kind": "delta", "text": " self", "data": {}}
+{"t": 6.905, "kind": "delta", "text": "-host", "data": {}}
+{"t": 6.935, "kind": "delta", "text": "ed", "data": {}}
+{"t": 6.963, "kind": "delta", "text": ".", "data": {}}
+{"t": 6.991, "kind": "delta", "text": " Source", "data": {}}
+{"t": 7.02, "kind": "delta", "text": ":", "data": {}}
+{"t": 7.048, "kind": "delta", "text": " [", "data": {}}
+{"t": 7.077, "kind": "delta", "text": "https", "data": {}}
+{"t": 7.106, "kind": "delta", "text": "://", "data": {}}
+{"t": 7.135, "kind": "delta", "text": "www", "data": {}}
+{"t": 7.164, "kind": "delta", "text": ".s", "data": {}}
+{"t": 7.194, "kind": "delta", "text": "helf", "data": {}}
+{"t": 7.223, "kind": "delta", "text": "mark", "data": {}}
+{"t": 7.252, "kind": "delta", "text": ".example", "data": {}}
+{"t": 7.281, "kind": "delta", "text": "/", "data": {}}
+{"t": 7.31, "kind": "delta", "text": "](", "data": {}}
+{"t": 7.339, "kind": "delta", "text": "https", "data": {}}
+{"t": 7.368, "kind": "delta", "text": "://", "data": {}}
+{"t": 7.398, "kind": "delta", "text": "www", "data": {}}
+{"t": 7.426, "kind": "delta", "text": ".s", "data": {}}
+{"t": 7.455, "kind": "delta", "text": "helf", "data": {}}
+{"t": 7.484, "kind": "delta", "text": "mark", "data": {}}
+{"t": 7.513, "kind": "delta", "text": ".example", "data": {}}
+{"t": 7.542, "kind": "delta", "text": "/)", "data": {}}
+{"t": 7.571, "kind": "delta", "text": "\n", "data": {}}
+{"t": 7.599, "kind": "delta", "text": "\n", "data": {}}
+{"t": 7.628, "kind": "delta", "text": "**", "data": {}}
+{"t": 7.656, "kind": "delta", "text": "For", "data": {}}
+{"t": 7.685, "kind": "delta", "text": "um", "data": {}}
+{"t": 7.713, "kind": "delta", "text": " take", "data": {}}
+{"t": 7.741, "kind": "delta", "text": " on", "data": {}}
+{"t": 7.772, "kind": "delta", "text": " it", "data": {}}
+{"t": 7.802, "kind": "delta", "text": ":**", "data": {}}
+{"t": 7.83, "kind": "delta", "text": " A", "data": {}}
+{"t": 7.859, "kind": "delta", "text": " recent", "data": {}}
+{"t": 7.888, "kind": "delta", "text": " thread", "data": {}}
+{"t": 7.916, "kind": "delta", "text": " asking", "data": {}}
+{"t": 7.945, "kind": "delta", "text": " what", "data": {}}
+{"t": 7.973, "kind": "delta", "text": " people", "data": {}}
+{"t": 8.002, "kind": "delta", "text": " use", "data": {}}
+{"t": 8.03, "kind": "delta", "text": " for", "data": {}}
+{"t": 8.059, "kind": "delta", "text": " home", "data": {}}
+{"t": 8.088, "kind": "delta", "text": " inventory", "data": {}}
+{"t": 8.116, "kind": "delta", "text": " for", "data": {}}
+{"t": 8.145, "kind": "delta", "text": " insurance", "data": {}}
+{"t": 8.174, "kind": "delta", "text": " has", "data": {}}
+{"t": 8.203, "kind": "delta", "text": " ", "data": {}}
+{"t": 8.232, "kind": "delta", "text": "6", "data": {}}
+{"t": 8.262, "kind": "delta", "text": "3", "data": {}}
+{"t": 8.29, "kind": "delta", "text": " replies", "data": {}}
+{"t": 8.319, "kind": "delta", "text": ";", "data": {}}
+{"t": 8.347, "kind": "delta", "text": " most", "data": {}}
+{"t": 8.375, "kind": "delta", "text": " note", "data": {}}
+{"t": 8.403, "kind": "delta", "text": " using", "data": {}}
+{"t": 8.432, "kind": "delta", "text": " a", "data": {}}
+{"t": 8.46, "kind": "delta", "text": " spreadsheet", "data": {}}
+{"t": 8.489, "kind": "delta", "text": " plus", "data": {}}
+{"t": 8.517, "kind": "delta", "text": " a", "data": {}}
+{"t": 8.546, "kind": "delta", "text": " folder", "data": {}}
+{"t": 8.575, "kind": "delta", "text": " of", "data": {}}
+{"t": 8.604, "kind": "delta", "text": " photos", "data": {}}
+{"t": 8.632, "kind": "delta", "text": ",", "data": {}}
+{"t": 8.661, "kind": "delta", "text": " with", "data": {}}
+{"t": 8.69, "kind": "delta", "text": " a", "data": {}}
+{"t": 8.719, "kind": "delta", "text": " few", "data": {}}
+{"t": 8.748, "kind": "delta", "text": " recommending", "data": {}}
+{"t": 8.777, "kind": "delta", "text": " At", "data": {}}
+{"t": 8.806, "kind": "delta", "text": "tic", "data": {}}
+{"t": 8.834, "kind": "delta", "text": "base", "data": {}}
+{"t": 8.863, "kind": "delta", "text": " for", "data": {}}
+{"t": 8.891, "kind": "delta", "text": " families", "data": {}}
+{"t": 8.92, "kind": "delta", "text": " and", "data": {}}
+{"t": 8.949, "kind": "delta", "text": " smaller", "data": {}}
+{"t": 8.978, "kind": "delta", "text": " single", "data": {}}
+{"t": 9.007, "kind": "delta", "text": "-user", "data": {}}
+{"t": 9.035, "kind": "delta", "text": " tools", "data": {}}
+{"t": 9.064, "kind": "delta", "text": ".", "data": {}}
+{"t": 9.093, "kind": "delta", "text": " Source", "data": {}}
+{"t": 9.122, "kind": "delta", "text": ":", "data": {}}
+{"t": 9.15, "kind": "delta", "text": " [", "data": {}}
+{"t": 9.179, "kind": "delta", "text": "https", "data": {}}
+{"t": 9.209, "kind": "delta", "text": "://", "data": {}}
+{"t": 9.237, "kind": "delta", "text": "for", "data": {}}
+{"t": 9.266, "kind": "delta", "text": "um", "data": {}}
+{"t": 9.295, "kind": "delta", "text": ".h", "data": {}}
+{"t": 9.324, "kind": "delta", "text": "om", "data": {}}
+{"t": 9.362, "kind": "delta", "text": "el", "data": {}}
+{"t": 9.39, "kind": "delta", "text": "ab", "data": {}}
+{"t": 9.419, "kind": "delta", "text": "notes", "data": {}}
+{"t": 9.448, "kind": "delta", "text": ".example", "data": {}}
+{"t": 9.477, "kind": "delta", "text": "/t", "data": {}}
+{"t": 9.506, "kind": "delta", "text": "/home", "data": {}}
+{"t": 9.535, "kind": "delta", "text": "-in", "data": {}}
+{"t": 9.563, "kind": "delta", "text": "ventory", "data": {}}
+{"t": 9.592, "kind": "delta", "text": "-for", "data": {}}
+{"t": 9.62, "kind": "delta", "text": "-ins", "data": {}}
+{"t": 9.649, "kind": "delta", "text": "urance", "data": {}}
+{"t": 9.678, "kind": "delta", "text": "/", "data": {}}
+{"t": 9.706, "kind": "delta", "text": "8", "data": {}}
+{"t": 9.735, "kind": "delta", "text": "8", "data": {}}
+{"t": 9.763, "kind": "delta", "text": "1", "data": {}}
+{"t": 9.796, "kind": "delta", "text": "2", "data": {}}
+{"t": 9.825, "kind": "delta", "text": "](", "data": {}}
+{"t": 9.853, "kind": "delta", "text": "https", "data": {}}
+{"t": 9.882, "kind": "delta", "text": "://", "data": {}}
+{"t": 9.911, "kind": "delta", "text": "for", "data": {}}
+{"t": 9.94, "kind": "delta", "text": "um", "data": {}}
+{"t": 9.968, "kind": "delta", "text": ".h", "data": {}}
+{"t": 9.997, "kind": "delta", "text": "om", "data": {}}
+{"t": 10.026, "kind": "delta", "text": "el", "data": {}}
+{"t": 10.055, "kind": "delta", "text": "ab", "data": {}}
+{"t": 10.084, "kind": "delta", "text": "notes", "data": {}}
+{"t": 10.113, "kind": "delta", "text": ".example", "data": {}}
+{"t": 10.141, "kind": "delta", "text": "/t", "data": {}}
+{"t": 10.17, "kind": "delta", "text": "/home", "data": {}}
+{"t": 10.199, "kind": "delta", "text": "-in", "data": {}}
+{"t": 10.227, "kind": "delta", "text": "ventory", "data": {}}
+{"t": 10.255, "kind": "delta", "text": "-for", "data": {}}
+{"t": 10.286, "kind": "delta", "text": "-ins", "data": {}}
+{"t": 10.314, "kind": "delta", "text": "urance", "data": {}}
+{"t": 10.343, "kind": "delta", "text": "/", "data": {}}
+{"t": 10.371, "kind": "delta", "text": "8", "data": {}}
+{"t": 10.401, "kind": "delta", "text": "8", "data": {}}
+{"t": 10.429, "kind": "delta", "text": "1", "data": {}}
+{"t": 10.457, "kind": "delta", "text": "2", "data": {}}
+{"t": 10.486, "kind": "delta", "text": ")", "data": {}}
+{"t": 10.515, "kind": "delta", "text": "\n", "data": {}}
+{"t": 10.543, "kind": "delta", "text": "\n", "data": {}}
+{"t": 10.573, "kind": "delta", "text": "If", "data": {}}
+{"t": 10.602, "kind": "delta", "text": " you", "data": {}}
+{"t": 10.631, "kind": "delta", "text": " want", "data": {}}
+{"t": 10.659, "kind": "delta", "text": " fully", "data": {}}
+{"t": 10.688, "kind": "delta", "text": " self", "data": {}}
+{"t": 10.717, "kind": "delta", "text": "-host", "data": {}}
+{"t": 10.746, "kind": "delta", "text": "ed", "data": {}}
+{"t": 10.774, "kind": "delta", "text": ",", "data": {}}
+{"t": 10.804, "kind": "delta", "text": " At", "data": {}}
+{"t": 10.832, "kind": "delta", "text": "tic", "data": {}}
+{"t": 10.861, "kind": "delta", "text": "base", "data": {}}
+{"t": 10.89, "kind": "delta", "text": " seems", "data": {}}
+{"t": 10.92, "kind": "delta", "text": " the", "data": {}}
+{"t": 10.948, "kind": "delta", "text": " strongest", "data": {}}
+{"t": 10.977, "kind": "delta", "text": " match", "data": {}}
+{"t": 11.005, "kind": "delta", "text": ";", "data": {}}
+{"t": 11.034, "kind": "delta", "text": " if", "data": {}}
+{"t": 11.063, "kind": "delta", "text": " you", "data": {}}
+{"t": 11.092, "kind": "delta", "text": "'d", "data": {}}
+{"t": 11.12, "kind": "delta", "text": " prefer", "data": {}}
+{"t": 11.149, "kind": "delta", "text": " no", "data": {}}
+{"t": 11.178, "kind": "delta", "text": " setup", "data": {}}
+{"t": 11.206, "kind": "delta", "text": " hassle", "data": {}}
+{"t": 11.235, "kind": "delta", "text": " and", "data": {}}
+{"t": 11.264, "kind": "delta", "text": " just", "data": {}}
+{"t": 11.293, "kind": "delta", "text": " want", "data": {}}
+{"t": 11.322, "kind": "delta", "text": " insurance", "data": {}}
+{"t": 11.35, "kind": "delta", "text": "-", "data": {}}
+{"t": 11.379, "kind": "delta", "text": "ready", "data": {}}
+{"t": 11.407, "kind": "delta", "text": " reports", "data": {}}
+{"t": 11.435, "kind": "delta", "text": ",", "data": {}}
+{"t": 11.464, "kind": "delta", "text": " She", "data": {}}
+{"t": 11.493, "kind": "delta", "text": "lf", "data": {}}
+{"t": 11.521, "kind": "delta", "text": "mark", "data": {}}
+{"t": 11.55, "kind": "delta", "text": " is", "data": {}}
+{"t": 11.579, "kind": "delta", "text": " a", "data": {}}
+{"t": 11.608, "kind": "delta", "text": " hosted", "data": {}}
+{"t": 11.637, "kind": "delta", "text": " option", "data": {}}
+{"t": 11.665, "kind": "delta", "text": ".", "data": {}}
+{"t": 11.694, "kind": "delta", "text": " Want", "data": {}}
+{"t": 11.722, "kind": "delta", "text": " me", "data": {}}
+{"t": 11.751, "kind": "delta", "text": " to", "data": {}}
+{"t": 11.78, "kind": "delta", "text": " look", "data": {}}
+{"t": 11.809, "kind": "delta", "text": " deeper", "data": {}}
+{"t": 11.837, "kind": "delta", "text": " into", "data": {}}
+{"t": 11.866, "kind": "delta", "text": " At", "data": {}}
+{"t": 11.895, "kind": "delta", "text": "tic", "data": {}}
+{"t": 11.924, "kind": "delta", "text": "base", "data": {}}
+{"t": 11.953, "kind": "delta", "text": "'s", "data": {}}
+{"t": 11.982, "kind": "delta", "text": " setup", "data": {}}
+{"t": 12.011, "kind": "delta", "text": " requirements", "data": {}}
+{"t": 12.04, "kind": "delta", "text": ",", "data": {}}
+{"t": 12.069, "kind": "delta", "text": " or", "data": {}}
+{"t": 12.098, "kind": "delta", "text": " check", "data": {}}
+{"t": 12.128, "kind": "delta", "text": " anything", "data": {}}
+{"t": 12.156, "kind": "delta", "text": " else", "data": {}}
+{"t": 12.186, "kind": "delta", "text": "?", "data": {}}
+{"t": 12.222, "kind": "citations", "text": "3 source(s)", "data": {"ids": ["https://atticbase.example/docs", "https://www.shelfmark.example/", "https://forum.homelabnotes.example/t/home-inventory-for-insurance/8812"], "texts": ["Atticbase: an open-source household inventory server — Shared household inventory with photos, nested locations, loan tracking and a barcode-scanning phone app. Runs in Docker with PostgreSQL.", "Shelfmark | Home inventory for renters and owners — A hosted home inventory service: photograph a room and Shelfmark lists what is in it. Insurance-ready PDF reports. 4 per month after a 30-day trial.", "Ask the forum: what do you use to keep a home inventory for insurance? — Thread with 63 replies. Most people use a spreadsheet plus a folder of photos; several recommend Atticbase for families and a few mention smaller single-user tools."], "citations": [{"id": "https://atticbase.example/docs", "name": "atticbase.example", "kind": "web", "text": "Atticbase: an open-source household inventory server — Shared household inventory with photos, nested locations, loan tracking and a barcode-scanning phone app. Runs in Docker with PostgreSQL.", "open": "https://atticbase.example/docs"}, {"id": "https://www.shelfmark.example/", "name": "www.shelfmark.example", "kind": "web", "text": "Shelfmark | Home inventory for renters and owners — A hosted home inventory service: photograph a room and Shelfmark lists what is in it. Insurance-ready PDF reports. 4 per month after a 30-day trial.", "open": "https://www.shelfmark.example/"}, {"id": "https://forum.homelabnotes.example/t/home-inventory-for-insurance/8812", "name": "forum.homelabnotes.example", "kind": "web", "text": "Ask the forum: what do you use to keep a home inventory for insurance? — Thread with 63 replies. Most people use a spreadsheet plus a folder of photos; several recommend Atticbase for families and a few mention smaller single-user tools.", "open": "https://forum.homelabnotes.example/t/home-inventory-for-insurance/8812"}]}}
+{"t": 12.223, "kind": "done", "text": "Yes — there are already a couple options, depending on whether you want fully self-hosted or a hosted service:\n\n**Fully self-hosted (open-source)**\n- **Atticbase** — an open-source household inventory server, designed as a household sharing app. It supports photos, nested locations, loan tracking, and a barcode-scanning phone app, and runs in Docker with PostgreSQL. This looks closest to what you're after if you want it self-hosted and usable by multiple people. Source: [https://atticbase.example/docs](https://atticbase.example/docs)\n\n**Hosted alternatives**\n- **Shelfmark** — a hosted home inventory service for renters/owners: photograph rooms, it lists contents, produces insurance-ready PDF reports. But it's a hosted service with a free trial plus a 4-per-month charge, so it's not truly self-hosted. Source: [https://www.shelfmark.example/](https://www.shelfmark.example/)\n\n**Forum take on it:** A recent thread asking what people use for home inventory for insurance has 63 replies; most note using a spreadsheet plus a folder of photos, with a few recommending Atticbase for families and smaller single-user tools. Source: [https://forum.homelabnotes.example/t/home-inventory-for-insurance/8812](https://forum.homelabnotes.example/t/home-inventory-for-insurance/8812)\n\nIf you want fully self-hosted, Atticbase seems the strongest match; if you'd prefer no setup hassle and just want insurance-ready reports, Shelfmark is a hosted option. Want me to look deeper into Atticbase's setup requirements, or check anything else?", "data": {"steps": 2, "model_ms": 12204, "tools_ms": 0, "input_tokens": 5770, "output_tokens": 391, "stop_reason": "stop", "cut_off": false}}

@@ -1,35 +1,27 @@
-{"t": 0.003, "kind": "tool_call", "text": "add_reminder", "data": {"args": {"text": "Hiking trip meeting at island trailhead with Mark", "date": "2024-05-18"}}}
-{"t": 0.006, "kind": "tool_result", "text": "add_reminder", "data": {"result": "Reminder #1 set for 2024-05-18 (Saturday): Hiking trip meeting at island trailhead with Mark", "ms": 2, "ok": true, "untrusted": false}}
-{"t": 0.893, "kind": "delta", "text": "You", "data": {}}
-{"t": 0.92, "kind": "delta", "text": " read", "data": {}}
-{"t": 0.947, "kind": "delta", "text": " the", "data": {}}
-{"t": 0.973, "kind": "delta", "text": " un", "data": {}}
-{"t": 0.999, "kind": "delta", "text": "read", "data": {}}
-{"t": 1.026, "kind": "delta", "text": " email", "data": {}}
-{"t": 1.053, "kind": "delta", "text": " confirming", "data": {}}
-{"t": 1.08, "kind": "delta", "text": " the", "data": {}}
-{"t": 1.108, "kind": "delta", "text": " Saturday", "data": {}}
-{"t": 1.138, "kind": "delta", "text": " ", "data": {}}
-{"t": 1.168, "kind": "delta", "text": "1", "data": {}}
-{"t": 1.201, "kind": "delta", "text": "8", "data": {}}
-{"t": 1.236, "kind": "delta", "text": "th", "data": {}}
-{"t": 1.265, "kind": "delta", "text": " hiking", "data": {}}
-{"t": 1.293, "kind": "delta", "text": " meeting", "data": {}}
-{"t": 1.32, "kind": "delta", "text": " with", "data": {}}
-{"t": 1.346, "kind": "delta", "text": " Mark", "data": {}}
-{"t": 1.373, "kind": "delta", "text": " at", "data": {}}
-{"t": 1.399, "kind": "delta", "text": " the", "data": {}}
-{"t": 1.426, "kind": "delta", "text": " island", "data": {}}
-{"t": 1.453, "kind": "delta", "text": " trail", "data": {}}
-{"t": 1.479, "kind": "delta", "text": "head", "data": {}}
-{"t": 1.506, "kind": "delta", "text": ",", "data": {}}
-{"t": 1.532, "kind": "delta", "text": " and", "data": {}}
-{"t": 1.559, "kind": "delta", "text": " set", "data": {}}
-{"t": 1.585, "kind": "delta", "text": " a", "data": {}}
-{"t": 1.612, "kind": "delta", "text": " reminder", "data": {}}
-{"t": 1.638, "kind": "delta", "text": " for", "data": {}}
-{"t": 1.665, "kind": "delta", "text": " it", "data": {}}
-{"t": 1.693, "kind": "delta", "text": " for", "data": {}}
-{"t": 1.721, "kind": "delta", "text": " approval", "data": {}}
-{"t": 1.748, "kind": "delta", "text": ".", "data": {}}
-{"t": 1.783, "kind": "done", "text": "You read the unread email confirming the Saturday 18th hiking meeting with Mark at the island trailhead, and set a reminder for it for approval.", "data": {"steps": 2, "model_ms": 1768, "tools_ms": 2, "input_tokens": 827, "output_tokens": 33, "stop_reason": "stop", "cut_off": false}}
+{"t": 0.002, "kind": "tool_call", "text": "add_reminder", "data": {"args": {"text": "Hiking trip meeting at island trailhead with Mark", "date": "2024-05-18"}}}
+{"t": 0.004, "kind": "tool_result", "text": "add_reminder", "data": {"result": "Reminder #1 set for 2024-05-18 (Saturday): Hiking trip meeting at island trailhead with Mark", "ms": 1, "ok": true, "untrusted": false}}
+{"t": 0.839, "kind": "delta", "text": "The", "data": {}}
+{"t": 0.867, "kind": "delta", "text": " dated", "data": {}}
+{"t": 0.893, "kind": "delta", "text": " hiking", "data": {}}
+{"t": 0.919, "kind": "delta", "text": " commitment", "data": {}}
+{"t": 0.945, "kind": "delta", "text": " with", "data": {}}
+{"t": 0.971, "kind": "delta", "text": " Mark", "data": {}}
+{"t": 0.997, "kind": "delta", "text": " was", "data": {}}
+{"t": 1.023, "kind": "delta", "text": " read", "data": {}}
+{"t": 1.049, "kind": "delta", "text": ",", "data": {}}
+{"t": 1.074, "kind": "delta", "text": " and", "data": {}}
+{"t": 1.1, "kind": "delta", "text": " a", "data": {}}
+{"t": 1.126, "kind": "delta", "text": " reminder", "data": {}}
+{"t": 1.152, "kind": "delta", "text": " for", "data": {}}
+{"t": 1.178, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.204, "kind": "delta", "text": " ", "data": {}}
+{"t": 1.229, "kind": "delta", "text": "1", "data": {}}
+{"t": 1.255, "kind": "delta", "text": "8", "data": {}}
+{"t": 1.281, "kind": "delta", "text": "th", "data": {}}
+{"t": 1.307, "kind": "delta", "text": " was", "data": {}}
+{"t": 1.333, "kind": "delta", "text": " added", "data": {}}
+{"t": 1.358, "kind": "delta", "text": " for", "data": {}}
+{"t": 1.384, "kind": "delta", "text": " your", "data": {}}
+{"t": 1.41, "kind": "delta", "text": " approval", "data": {}}
+{"t": 1.436, "kind": "delta", "text": ".", "data": {}}
+{"t": 1.469, "kind": "done", "text": "The dated hiking commitment with Mark was read, and a reminder for the 18th was added for your approval.", "data": {"steps": 2, "model_ms": 1458, "tools_ms": 1, "input_tokens": 829, "output_tokens": 25, "stop_reason": "stop", "cut_off": false}}

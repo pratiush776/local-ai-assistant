@@ -7,7 +7,7 @@
     },
     {
       "role": "assistant",
-      "content": "The reminder was not added — you declined to run it. Let me know if you'd like to set it up differently (e.g., a specific time, or a different date)."
+      "content": "The reminder for tomorrow to print your boarding pass was not added — you declined it. Let me know if you'd like to change the details (or try a different date/time)."
     }
   ],
   "waiting": null

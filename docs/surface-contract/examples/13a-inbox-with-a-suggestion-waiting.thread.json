@@ -1,5 +1,5 @@
 {
-  "thread_id": "9d08a1b22021",
+  "thread_id": "adbafa480d2a",
   "messages": [
     {
       "role": "user",
@@ -7,8 +7,8 @@
     }
   ],
   "waiting": {
-    "thread_id": "9d08a1b22021",
-    "request_id": "2c8bf28fa306:2",
+    "thread_id": "adbafa480d2a",
+    "request_id": "077b3c0dd29f:2",
     "args": {
       "text": "Hiking trip meeting at island trailhead with Mark",
       "date": "2024-05-18"
@@ -16,6 +16,7 @@
     "preview": "2024-05-18 (Saturday)",
     "warnings": [],
     "tainted": true,
+    "replaces": null,
     "name": "add_reminder"
   },
   "job_id": "suggest-reminders"

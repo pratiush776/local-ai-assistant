@@ -1,40 +1,40 @@
-{"t": 0.003, "kind": "tool_call", "text": "add_reminder", "data": {"args": {"text": "Print my boarding pass", "date": "2024-05-16"}}}
-{"t": 0.003, "kind": "tool_result", "text": "add_reminder", "data": {"result": "The user declined to run 'add_reminder'.", "ms": null, "ok": false, "untrusted": false}}
-{"t": 0.245, "kind": "delta", "text": "The", "data": {}}
-{"t": 0.273, "kind": "delta", "text": " reminder", "data": {}}
-{"t": 0.3, "kind": "delta", "text": " was", "data": {}}
-{"t": 0.327, "kind": "delta", "text": " not", "data": {}}
-{"t": 0.354, "kind": "delta", "text": " added", "data": {}}
-{"t": 0.382, "kind": "delta", "text": " —", "data": {}}
-{"t": 0.409, "kind": "delta", "text": " you", "data": {}}
-{"t": 0.436, "kind": "delta", "text": " declined", "data": {}}
-{"t": 0.464, "kind": "delta", "text": " to", "data": {}}
-{"t": 0.491, "kind": "delta", "text": " run", "data": {}}
-{"t": 0.518, "kind": "delta", "text": " it", "data": {}}
-{"t": 0.546, "kind": "delta", "text": ".", "data": {}}
-{"t": 0.573, "kind": "delta", "text": " Let", "data": {}}
-{"t": 0.6, "kind": "delta", "text": " me", "data": {}}
-{"t": 0.627, "kind": "delta", "text": " know", "data": {}}
-{"t": 0.654, "kind": "delta", "text": " if", "data": {}}
-{"t": 0.682, "kind": "delta", "text": " you", "data": {}}
-{"t": 0.709, "kind": "delta", "text": "'d", "data": {}}
-{"t": 0.736, "kind": "delta", "text": " like", "data": {}}
-{"t": 0.763, "kind": "delta", "text": " to", "data": {}}
-{"t": 0.791, "kind": "delta", "text": " set", "data": {}}
-{"t": 0.818, "kind": "delta", "text": " it", "data": {}}
-{"t": 0.845, "kind": "delta", "text": " up", "data": {}}
-{"t": 0.872, "kind": "delta", "text": " differently", "data": {}}
-{"t": 0.899, "kind": "delta", "text": " (", "data": {}}
-{"t": 0.927, "kind": "delta", "text": "e", "data": {}}
-{"t": 0.954, "kind": "delta", "text": ".g", "data": {}}
-{"t": 0.981, "kind": "delta", "text": ".,", "data": {}}
-{"t": 1.008, "kind": "delta", "text": " a", "data": {}}
-{"t": 1.035, "kind": "delta", "text": " specific", "data": {}}
-{"t": 1.062, "kind": "delta", "text": " time", "data": {}}
-{"t": 1.089, "kind": "delta", "text": ",", "data": {}}
-{"t": 1.116, "kind": "delta", "text": " or", "data": {}}
-{"t": 1.143, "kind": "delta", "text": " a", "data": {}}
-{"t": 1.171, "kind": "delta", "text": " different", "data": {}}
-{"t": 1.198, "kind": "delta", "text": " date", "data": {}}
-{"t": 1.225, "kind": "delta", "text": ").", "data": {}}
-{"t": 1.26, "kind": "done", "text": "The reminder was not added — you declined to run it. Let me know if you'd like to set it up differently (e.g., a specific time, or a different date).", "data": {"steps": 2, "model_ms": 2172, "tools_ms": 0, "input_tokens": 5494, "output_tokens": 68, "stop_reason": "stop", "cut_off": false}}
+{"t": 0.002, "kind": "tool_call", "text": "add_reminder", "data": {"args": {"text": "Print my boarding pass", "date": "2024-05-16"}}}
+{"t": 0.002, "kind": "tool_result", "text": "add_reminder", "data": {"result": "The user declined to run 'add_reminder'.", "ms": null, "ok": false, "untrusted": false}}
+{"t": 0.229, "kind": "delta", "text": "The", "data": {}}
+{"t": 0.258, "kind": "delta", "text": " reminder", "data": {}}
+{"t": 0.284, "kind": "delta", "text": " for", "data": {}}
+{"t": 0.312, "kind": "delta", "text": " tomorrow", "data": {}}
+{"t": 0.339, "kind": "delta", "text": " to", "data": {}}
+{"t": 0.365, "kind": "delta", "text": " print", "data": {}}
+{"t": 0.393, "kind": "delta", "text": " your", "data": {}}
+{"t": 0.42, "kind": "delta", "text": " boarding", "data": {}}
+{"t": 0.447, "kind": "delta", "text": " pass", "data": {}}
+{"t": 0.474, "kind": "delta", "text": " was", "data": {}}
+{"t": 0.501, "kind": "delta", "text": " not", "data": {}}
+{"t": 0.528, "kind": "delta", "text": " added", "data": {}}
+{"t": 0.555, "kind": "delta", "text": " —", "data": {}}
+{"t": 0.582, "kind": "delta", "text": " you", "data": {}}
+{"t": 0.609, "kind": "delta", "text": " declined", "data": {}}
+{"t": 0.636, "kind": "delta", "text": " it", "data": {}}
+{"t": 0.663, "kind": "delta", "text": ".", "data": {}}
+{"t": 0.691, "kind": "delta", "text": " Let", "data": {}}
+{"t": 0.718, "kind": "delta", "text": " me", "data": {}}
+{"t": 0.744, "kind": "delta", "text": " know", "data": {}}
+{"t": 0.772, "kind": "delta", "text": " if", "data": {}}
+{"t": 0.799, "kind": "delta", "text": " you", "data": {}}
+{"t": 0.826, "kind": "delta", "text": "'d", "data": {}}
+{"t": 0.853, "kind": "delta", "text": " like", "data": {}}
+{"t": 0.88, "kind": "delta", "text": " to", "data": {}}
+{"t": 0.906, "kind": "delta", "text": " change", "data": {}}
+{"t": 0.933, "kind": "delta", "text": " the", "data": {}}
+{"t": 0.96, "kind": "delta", "text": " details", "data": {}}
+{"t": 0.987, "kind": "delta", "text": " (", "data": {}}
+{"t": 1.014, "kind": "delta", "text": "or", "data": {}}
+{"t": 1.041, "kind": "delta", "text": " try", "data": {}}
+{"t": 1.068, "kind": "delta", "text": " a", "data": {}}
+{"t": 1.095, "kind": "delta", "text": " different", "data": {}}
+{"t": 1.121, "kind": "delta", "text": " date", "data": {}}
+{"t": 1.149, "kind": "delta", "text": "/", "data": {}}
+{"t": 1.175, "kind": "delta", "text": "time", "data": {}}
+{"t": 1.202, "kind": "delta", "text": ").", "data": {}}
+{"t": 1.236, "kind": "done", "text": "The reminder for tomorrow to print your boarding pass was not added — you declined it. Let me know if you'd like to change the details (or try a different date/time).", "data": {"steps": 2, "model_ms": 2132, "tools_ms": 0, "input_tokens": 5494, "output_tokens": 68, "stop_reason": "stop", "cut_off": false}}
