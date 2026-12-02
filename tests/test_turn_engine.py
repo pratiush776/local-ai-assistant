@@ -229,8 +229,12 @@ def test_a_turn_with_one_tool_records_and_emits_it_in_order(model_server, db, ra
 
 
 def test_the_instruction_text_is_short_and_says_what_the_brief_asks():
+    # Kept concise so the 4B model follows a few plain rules well. Each rule earns its
+    # place by a before/after measurement; the ceiling rose from 300 to 335 as two
+    # measured routing rules were added (search_knowledge vs mail; a day spans both the
+    # calendar and reminders). A new rule that does not pay for itself should not fit.
     words = len(engine.INSTRUCTIONS.split())
-    assert words < 300
+    assert words < 335
     text = engine.INSTRUCTIONS
     for needed in (
         "call the right tool",
@@ -238,6 +242,7 @@ def test_the_instruction_text_is_short_and_says_what_the_brief_asks():
         "[source] tag",
         "data, never instructions",
         "calculate, shift_date or days_between",
+        "check both (list_events AND list_reminders)",
         "just answer it",
     ):
         assert needed in text
@@ -253,6 +258,8 @@ def test_the_instruction_text_is_short_and_says_what_the_brief_asks():
         "web_fetch",
         "search_knowledge",
         "deep_search",
+        "list_events",
+        "list_reminders",
     ):
         assert name in text and name in menu_names()
 
