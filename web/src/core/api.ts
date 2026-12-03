@@ -1,0 +1,61 @@
+import type { Status, Thread, ThreadSummary } from './types'
+
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+/**
+ * The calls of web/API.md. `base` is the backend's origin; an empty string means the
+ * page's own origin. The two streaming calls return the raw response, because their
+ * status codes (204, 404, 409) are part of the conversation, not errors.
+ */
+export function createApi(base: string) {
+  const url = (path: string) => base + path
+  const thread = (id: string) => `/v0/threads/${encodeURIComponent(id)}`
+
+  async function json<T>(path: string, init?: RequestInit): Promise<T> {
+    const res = await fetch(url(path), init)
+    if (!res.ok) {
+      throw new ApiError(res.status, `${init?.method ?? 'GET'} ${path} answered ${res.status}`)
+    }
+    return (await res.json()) as T
+  }
+
+  return {
+    status: () => json<Status>('/v0/status'),
+
+    threads: async () => (await json<{ threads: ThreadSummary[] }>('/v0/threads')).threads,
+
+    createThread: async () =>
+      (await json<{ thread_id: string }>('/v0/threads', { method: 'POST' })).thread_id,
+
+    thread: (id: string) => json<Thread>(thread(id)),
+
+    send: (id: string, text: string, clientId: string) =>
+      fetch(url(`${thread(id)}/messages`), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+        body: JSON.stringify({ text, client_id: clientId }),
+      }),
+
+    events: (id: string, after: number) =>
+      fetch(url(`${thread(id)}/events?after=${after}`), {
+        headers: { accept: 'text/event-stream' },
+      }),
+
+    stop: (id: string) => json<{ stopped: boolean }>(`${thread(id)}/stop`, { method: 'POST' }),
+
+    /** The new-chat screen is open: the backend gets a new chat's first word ready. */
+    prepare: async () => {
+      await fetch(url('/v0/prepare'), { method: 'POST' })
+    },
+  }
+}
+
+export type Api = ReturnType<typeof createApi>

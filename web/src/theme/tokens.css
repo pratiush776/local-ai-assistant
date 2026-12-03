@@ -1,0 +1,38 @@
+/*
+ * Every colour in the app (web/DESIGN.md). Components name these tokens, never a value:
+ * a test fails if a colour value appears anywhere else in src/.
+ */
+
+:root {
+  --bone: #f0eeea;
+  --paper: #fbfaf8;
+  --tint: #efece6;
+  --rule: #dfdcd6;
+  --ink: #1a1a1a;
+  --ink-muted: #5f5c57;
+  --amber: #d4861a;
+  color-scheme: light;
+}
+
+[data-theme='dark'] {
+  --bone: #1c1b19;
+  --paper: #262522;
+  --tint: #302e2b;
+  --rule: #3b3936;
+  --ink: #ede8df;
+  --ink-muted: #a9a49b;
+  --amber: #e3a24c;
+  color-scheme: dark;
+}
+
+/* Tailwind's own palette is cleared, so only these seven names exist as colour utilities. */
+@theme inline {
+  --color-*: initial;
+  --color-bone: var(--bone);
+  --color-paper: var(--paper);
+  --color-tint: var(--tint);
+  --color-rule: var(--rule);
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-amber: var(--amber);
+}

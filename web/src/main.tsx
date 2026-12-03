@@ -1,0 +1,39 @@
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { RouterProvider } from 'react-router/dom'
+import '@fontsource-variable/figtree'
+import '@fontsource-variable/bricolage-grotesque/opsz.css'
+import './index.css'
+import { router } from './router'
+import { createApi } from './core/api'
+import { LiveTurns } from './core/live'
+import { retryUnlessMissing, ServicesContext, threadQuery, threadsQuery } from './services'
+import { startTheme } from './theme/theme'
+
+startTheme()
+
+const api = createApi(import.meta.env.VITE_API_BASE ?? '')
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: retryUnlessMissing } },
+})
+
+const live = new LiveTurns(api, {
+  // The chats list refreshes when a turn starts and when it ends.
+  turnStarted: () => void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey }),
+  turnEnded: async (threadId) => {
+    void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
+    await queryClient.fetchQuery({ ...threadQuery(api, threadId), staleTime: 0 })
+  },
+})
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <ServicesContext value={{ api, live }}>
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </ServicesContext>
+  </StrictMode>,
+)

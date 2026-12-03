@@ -1,0 +1,117 @@
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { SendIcon, StopIcon } from './Icons'
+
+const BUSY_NOTICE_MS = 4000
+
+interface Props {
+  /** A turn runs in this chat: the one button is Stop, and Enter does not send. */
+  running: boolean
+  /** Resolves false when the message was not taken; it then returns to the field. */
+  onSend: (text: string) => Promise<boolean>
+  onStop?: () => void
+}
+
+/** A paper pill: the message field and one filled circle, Send or Stop. */
+export function Composer({ running, onSend, onStop }: Props) {
+  const [text, setText] = useState('')
+  const [busyNotice, setBusyNotice] = useState(false)
+  const field = useRef<HTMLTextAreaElement>(null)
+  const empty = text.trim() === ''
+
+  // A desktop opens with the cursor in the field; a phone would open its keyboard.
+  useEffect(() => {
+    if (window.matchMedia('(min-width: 768px)').matches) field.current?.focus()
+  }, [])
+
+  // One line to start, growing to six (the CSS max height), then it scrolls.
+  useLayoutEffect(() => {
+    const el = field.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${el.scrollHeight}px`
+  }, [text])
+
+  useEffect(() => {
+    if (!busyNotice) return
+    const timer = setTimeout(() => setBusyNotice(false), BUSY_NOTICE_MS)
+    return () => clearTimeout(timer)
+  }, [busyNotice])
+
+  async function send() {
+    if (empty) return
+    if (running) {
+      setBusyNotice(true)
+      return
+    }
+    const message = text
+    setText('')
+    let taken: boolean
+    try {
+      taken = await onSend(message)
+    } catch {
+      // The backend can not be reached (the page says so): the message is not lost.
+      setText(message)
+      return
+    }
+    if (!taken) {
+      setText(message)
+      setBusyNotice(true)
+    }
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
+    event.preventDefault()
+    void send()
+  }
+
+  return (
+    <div className="flex flex-col">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          void send()
+        }}
+        className="flex min-h-15 items-end gap-1 rounded-[30px] border border-rule bg-paper p-1.5 pl-5 has-[textarea:focus]:border-ink md:gap-1.5 md:pl-5.5"
+      >
+        <label htmlFor="message" className="sr-only">
+          Message Dawn
+        </label>
+        <textarea
+          id="message"
+          ref={field}
+          rows={1}
+          value={text}
+          placeholder="Message Dawn"
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={onKeyDown}
+          className="max-h-[calc(6lh+22px)] min-w-0 flex-1 resize-none bg-transparent py-[11px] text-[16.5px] leading-[1.45] text-ink outline-none placeholder:text-ink-muted"
+        />
+        {running ? (
+          <button
+            type="button"
+            aria-label="Stop"
+            onClick={onStop}
+            className="flex size-11.5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-ink text-paper"
+          >
+            <StopIcon />
+          </button>
+        ) : (
+          <button
+            type="submit"
+            aria-label="Send"
+            disabled={empty}
+            className="flex size-11.5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-ink text-paper disabled:cursor-default disabled:bg-tint disabled:text-ink-muted"
+          >
+            <SendIcon />
+          </button>
+        )}
+      </form>
+      <div aria-live="polite" className="px-5.5 text-[14px] text-ink-muted">
+        {busyNotice && (
+          <p className="pt-2">Still working on your last message. Stop it to send another.</p>
+        )}
+      </div>
+    </div>
+  )
+}
