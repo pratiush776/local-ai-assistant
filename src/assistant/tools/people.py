@@ -300,7 +300,8 @@ find_people = Tool(
     name="find_people",
     description="Look up the people the user knows — by name, nickname, your label for "
     "them ('mom', 'my dentist') or their email/phone. Returns who matches, with their "
-    "saved address and notes. Use for who someone is or what the user knows about them.",
+    "saved address, notes and relationships. Use for who someone is, how they are "
+    "connected to others, or what the user knows about them.",
     parameters={
         "type": "object",
         "properties": {
@@ -343,8 +344,9 @@ add_person = Tool(
 
 update_person = Tool(
     name="update_person",
-    description="Change a saved person by their id: add an address/phone, a label or a "
-    "note, rename them, or remove one of their details. Give only what changes.",
+    description="Change a saved person by their id: add an address/phone, a label, a "
+    "note, or a relationship to another person ('Maya's husband is Sam'), rename them, or "
+    "remove one of their details. Give only what changes.",
     parameters={
         "type": "object",
         "properties": {
