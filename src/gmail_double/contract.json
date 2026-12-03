@@ -1,0 +1,558 @@
+{
+  "captured": "2026-12-03T17:36:17Z",
+  "endpoint": "https://gmailmcp.googleapis.com/mcp/v1",
+  "protocol_version": "2026-07-28",
+  "source": "live tools/list (unauthenticated)",
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Search email threads"
+      },
+      "description": "Lists email threads from the authenticated user's Gmail account.\n\nThis tool can filter threads based on a query string and supports pagination. It returns a list of threads, each with its thread `id`, `messageCount` (total messages in the thread), `viewUrl`, and a subset of up to 5 related messages (each with its own message `id`, `viewUrl`, `sender`, recipients, `date`, and `labelIds`). Use this tool to find thread `id`s matching a query before reading full threads or performing actions on matching emails or threads. The `view` parameter controls which additional fields are populated in the returned message subset. By default (or with `THREAD_VIEW_MINIMAL`), it includes `subject` and `snippet`. Use `THREAD_VIEW_METADATA_ONLY` to exclude `subject` and `snippet`, `THREAD_VIEW_SUMMARY` to return `THREAD_VIEW_MINIMAL` fields with only the most recent message per thread, or `THREAD_VIEW_IDS_ONLY` to return only `id` on each thread without fetching per-thread message metadata. Full message bodies, attachment metadata, and messages beyond the 5-message subset are not returned by this tool; use the 'get_thread' tool with a thread ID to retrieve all messages (and their message IDs) in a thread or to fetch full message bodies. Threads with excluded criteria may still appear in the results. This occurs because Gmail identifies matching messages first. For example, if you search for -is:starred, Gmail will find an entire thread if it contains at least one unstarred message, even if other emails in that same conversation are starred.\n\nTo list threads in a specific inbox category tab, use the `category:` operator with `primary`, `social`, `promotions`, `updates`, or `forums` (e.g. `in:inbox category:promotions`).\n\nWhen filtering by date, `after:` and `before:` both evaluate against midnight (00:00:00) of the specified date (`after:` is inclusive, `before:` is exclusive). To search through a specific day D (or for a date range), set `before:` to the day after (e.g. `after:2026/02/01 before:2026/02/02` for Feb 1, or `after:2026/02/01 before:2026/02/06` for Feb 1–5).\n\nWhen searching for numbers, a space or dash (`-`) separates numbers while a dot (`.`) is treated as a decimal (e.g., `01.2047-100` is parsed as two numbers: `01.2047` and `100`). To search for hyphenated or dotted identifiers (such as order numbers, tracking IDs, or invoice codes like `INV-12345`), enclose them in double quotes (e.g. \"INV-12345\" or \"01.2047-100\") so the dash is not interpreted as a negation operator.\n\nNote: An empty JSON object `{}` represents zero matching items, not an error.\n",
+      "inputSchema": {
+        "description": "Request message for SearchThreads RPC.",
+        "properties": {
+          "includeTrash": {
+            "description": "Optional. Include threads from TRASH in the results. Defaults to false.",
+            "type": "boolean"
+          },
+          "pageSize": {
+            "description": "Optional. The maximum number of threads to return. If unspecified, defaults to 20. The maximum allowed value is 50.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "pageToken": {
+            "description": "Optional. Page token to retrieve a specific page of results in the list. Leave empty to fetch the first page. This is primarily used for pagination to continue fetching results from where the previous `search_threads` call left off, especially when the number of threads matching the query exceeds the `pageSize` limit.",
+            "type": "string"
+          },
+          "query": {
+            "description": "Optional. A query string to filter the threads. Natural language queries must be pre-converted into Gmail syntax queries to use this tool. If omitted, all threads (excluding spam and trash by default) are listed. Supported Operators by Category: Sender & Recipient: - `from:EMAIL` - Sent from a specific person. - `to:EMAIL` - Sent to a specific person. - `cc:EMAIL` - Specific people in Cc. - `bcc:EMAIL` - Specific people in Bcc. - `deliveredto:EMAIL` - Delivered to a specific address. - `list:EMAIL` - From a specific mailing list. Time & Date: - `after:YYYY/MM/DD` / `newer:YYYY/MM/DD` - Received after a date (evaluates against midnight 00:00:00 of that day, inclusive). - `before:YYYY/MM/DD` / `older:YYYY/MM/DD` - Received before a date (evaluates against midnight 00:00:00 of that day, exclusive; excludes that day). To search through a specific day D (or for a single day D), set `before:` to the day after (for example, `after:2026/02/01 before:2026/02/02` for Feb 1, or `after:2026/02/01 before:2026/02/06` for Feb 1-5). - `older_than:DURATION` - Older than a duration (for example, `1y`, `2d`). - `newer_than:DURATION` - Newer than a duration. Content: - `subject:WORDS` - Words in the subject line. - `has:TYPE` - Has specific content types (attachment, drive, youtube, document). - `filename:NAME` - Attachment with a specific name or type. - `\"PHRASE\"` - Search for an exact word or phrase. (for example, `\"holiday\"`, `\"holiday vacation\"`). Note: Double quotes enforce strict contiguous phrase matching. For topic, discussion, or keyword queries, prefer unquoted keywords (e.g. `partner advertising` instead of `\"partner advertising\"`). - `+WORD` - Match a word exactly. (for example, `+holiday`, `+unicorn`) - `rfc822msgid:ID` - Specific message ID header. - `AROUND N` - Find words near each other (for example, `holiday AROUND 10 vacation`). Labels & Categories: - `label:NAME` - Under a specific label, matched by its display name (the `name` from `list_labels`), for example `label:wins`. Label IDs such as `Label_123` match nothing. Quote a name that contains spaces (`label:\"Board Prep\"`) or replace its spaces and `/` with `-` (`label:board-prep`). - `category:NAME` - In a category (primary, social, promotions, updates, forums, reservations, purchases). - `in:LABEL` - Search in specific labels (archive, snoozed, trash, sent, inbox). For example, `in:trash`, `in:inbox`. Note: Archived and sent messages are included by default; use `-in:archive` and `-in:sent` to exclude them. Drafts are always excluded. Use `in:inbox` to restrict search to the inbox only. - `has:userlabels` - Has any user labels. - `has:nouserlabels` - Does not have any user labels. - `has:*-star` - Specific star colors (if enabled, for example, `has:yellow-star`). - `in:sent` - Search in sent messages. - `in:anywhere` - Search across all folders, including Trash. Emails that are spam, confidential, encrypted, or suspicious are still filtered out for security. They are usually removed before the search runs and are then not counted in `omittedContent`, so a missing `omittedContent` does not mean that nothing was filtered. Status: - `is:STATUS` - Search by status (important, starred, unread, read, muted). Size: - `size:BYTES` - Specific size in bytes. - `larger:SIZE` / `smaller:SIZE` - Larger or smaller than a size (for example, `10M` for 10 MB). Logic & Grouping: - `AND` - Match all criteria (default behavior). - `OR` or `{ }` - Match one or more criteria (for example, `from:amy OR from:david`, `{from:amy from:david}`). - `-` (minus) - Exclude criteria (for example, `-movie`). - `( )` - Group multiple search terms (for example, `subject:(dinner film)`). Examples: - `subject:Project Update` - `from:user@example.com` - `to:user2@example.com AND newer_than:7d` - `project proposal has:attachment` - `is:unread -in:sent` A space or a dash (`-`) separates numbers, while a dot (`.`) is treated as a decimal. For example, `01.2047-100` is considered two numbers: `01.2047` and `100`. To search for hyphenated or dotted identifiers (such as order numbers, tracking IDs, or invoice codes like `INV-12345`), enclose them in double quotes (e.g., `\"INV-12345\"` or `\"01.2047-100\"`) so the dash is not interpreted as a negation operator and exact phrase matching is preserved. To prevent overly strict queries, favor concise, keyword-based queries over long subject strings or full sentences. Avoid copying overly detailed subjects from the user prompt verbatim, as this often leads to search misses. Instead, extract the most unique keywords (e.g., `subject:amazon \"delivery\" OR \"order\"` instead of `\"amazon order\"`). Use boolean operators to broaden your search coverage. Use OR to search for synonyms or multiple potential senders, and use ( ) for grouping criteria. Note that whitespace between terms acts as an implicit AND.",
+            "type": "string"
+          },
+          "view": {
+            "description": "Optional. Controls the fields populated for threads in the thread list. Defaults to `THREAD_VIEW_MINIMAL`. `THREAD_VIEW_MINIMAL` returns `id`, `snippet`, `subject`, `sender`, `toRecipients`, `ccRecipients`, `bccRecipients`, `addressDisplayNames`, `date`, `labelIds`, `viewUrl` (if applicable). `THREAD_VIEW_METADATA_ONLY` returns `id`, `sender`, `toRecipients`, `ccRecipients`, `bccRecipients`, `addressDisplayNames`, `date`, `labelIds`, `viewUrl` (if applicable). `THREAD_VIEW_IDS_ONLY` returns only `id` on each `Thread` without fetching per-thread message metadata. `THREAD_VIEW_SUMMARY` returns `THREAD_VIEW_MINIMAL` fields with only the most recent message per thread (`messages` has at most 1 entry), plus `messageCount` and `viewUrl` on the thread.",
+            "enum": [
+              "THREAD_VIEW_UNSPECIFIED",
+              "THREAD_VIEW_METADATA_ONLY",
+              "THREAD_VIEW_MINIMAL",
+              "THREAD_VIEW_IDS_ONLY",
+              "THREAD_VIEW_SUMMARY"
+            ],
+            "type": "string",
+            "x-google-enum-descriptions": [
+              "Maps to THREAD_VIEW_MINIMAL for backward compatibility.",
+              "Returns `id`, `sender`, `toRecipients`, `ccRecipients`, `bccRecipients`, `addressDisplayNames`, `date`, `labelIds`, `viewUrl` (if applicable).",
+              "Returns `id`, `snippet`, `subject`, `sender`, `toRecipients`, `ccRecipients`, `bccRecipients`, `addressDisplayNames`, `date`, `labelIds`, `viewUrl` (if applicable).",
+              "Returns only `id` on each `Thread` without fetching per-thread message metadata. Useful when collecting thread IDs for batch operations or counting matching threads across pages; counts can include threads that other views omit.",
+              "Returns `THREAD_VIEW_MINIMAL` fields with only the most recent message per thread (`messages` has at most 1 entry), plus `messageCount` and `viewUrl` (if applicable) on the thread."
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "search_threads",
+      "outputSchema": {
+        "$defs": {
+          "AddressDisplayName": {
+            "description": "Represents a display name parsed from an RFC 5322 address header, for example `Alice Smith` from a `From` header that pairs `Alice Smith` with the bracketed address `alice@example.com`.",
+            "properties": {
+              "displayName": {
+                "description": "Output only. Specifies the display name exactly as it appears in the header, for example `Alice Smith`.",
+                "readOnly": true,
+                "type": "string"
+              },
+              "emailAddress": {
+                "description": "Output only. Specifies the email address, matching a value in `sender`, `toRecipients`, `ccRecipients`, or `bccRecipients`.",
+                "readOnly": true,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "AttachmentMetadata": {
+            "description": "Represents an attachment associated with a message.",
+            "properties": {
+              "filename": {
+                "description": "The filename of the attachment.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Output only. The ID of the attachment.",
+                "readOnly": true,
+                "type": "string"
+              },
+              "mimeType": {
+                "description": "The MIME type of the attachment.",
+                "type": "string"
+              },
+              "partId": {
+                "description": "Output only. The MIME part ID of the attachment (e.g., \"1\", \"0.1\"). This represents the 0-indexed hierarchical position of the part within the email MIME tree. The root message container is omitted, so direct top-level parts are indexed as \"0\", \"1\", etc. (they do not start with a \"0.\" prefix). Nested multipart children append their sub-index (e.g., \"0.1\", \"0.2\").",
+                "readOnly": true,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "Message": {
+            "description": "Message within a thread.",
+            "properties": {
+              "addressDisplayNames": {
+                "description": "Output only. Contains display names from the `From`, `To`, `Cc`, and `Bcc` headers, with one entry for each address in `sender`, `toRecipients`, `ccRecipients`, or `bccRecipients` whose header includes a display name. Addresses whose header has no display name are omitted. Use these names verbatim when referring to people instead of inferring a name from an email address.",
+                "items": {
+                  "$ref": "#/$defs/AddressDisplayName"
+                },
+                "readOnly": true,
+                "type": "array"
+              },
+              "attachmentIds": {
+                "description": "Output only. The attachment ids, only populated if MessageFormat was FULL_CONTENT or PLAIN_TEXT.",
+                "items": {
+                  "type": "string"
+                },
+                "readOnly": true,
+                "type": "array"
+              },
+              "attachments": {
+                "description": "Output only. The attachments, only populated if MessageFormat was FULL_CONTENT or PLAIN_TEXT.",
+                "items": {
+                  "$ref": "#/$defs/AttachmentMetadata"
+                },
+                "readOnly": true,
+                "type": "array"
+              },
+              "bccRecipients": {
+                "description": "BCC recipient email addresses.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "ccRecipients": {
+                "description": "CC recipient email addresses.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "date": {
+                "description": "Date of the message in RFC 3339 UTC timestamp format (YYYY-MM-DDTHH:MM:SSZ).",
+                "type": "string"
+              },
+              "historyId": {
+                "description": "Output only. The ID of the last history record that modified this message.",
+                "readOnly": true,
+                "type": "string"
+              },
+              "htmlBody": {
+                "description": "The HTML content of the email, only populated if MessageFormat was FULL_CONTENT.",
+                "type": "string"
+              },
+              "id": {
+                "description": "The unique identifier of the message.",
+                "type": "string"
+              },
+              "internalDate": {
+                "description": "Output only. The internal message creation timestamp (epoch ms).",
+                "readOnly": true,
+                "type": "string"
+              },
+              "labelIds": {
+                "description": "The ids of the labels attached to the message. Includes ids of user labels and standard system labels limited to `INBOX`, `TRASH`, `UNREAD`, `STARRED`, `IMPORTANT`, `SENT`, `DRAFT`, `CHAT`, and the inbox category labels `CATEGORY_PERSONAL` (Primary tab), `CATEGORY_SOCIAL`, `CATEGORY_PROMOTIONS`, `CATEGORY_UPDATES`, `CATEGORY_FORUMS`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "originalMessageId": {
+                "description": "Optional. Output only. The unique identifier of the original message that was forwarded. Only populated for forwarded messages.",
+                "readOnly": true,
+                "type": "string"
+              },
+              "plaintextBody": {
+                "description": "Full body content, only populated if MessageFormat was FULL_CONTENT or PLAIN_TEXT.",
+                "type": "string"
+              },
+              "raw": {
+                "description": "The raw MIME message content, only populated if MessageFormat was RAW.",
+                "type": "string"
+              },
+              "sender": {
+                "description": "Sender email address.",
+                "type": "string"
+              },
+              "sizeEstimate": {
+                "description": "Output only. Estimated size in bytes of the message.",
+                "format": "int32",
+                "readOnly": true,
+                "type": "integer"
+              },
+              "snippet": {
+                "description": "Snippet of the message body.",
+                "type": "string"
+              },
+              "subject": {
+                "description": "The message subject extracted from headers.",
+                "type": "string"
+              },
+              "threadId": {
+                "description": "Output only. The ID of the thread this message belongs to.",
+                "readOnly": true,
+                "type": "string"
+              },
+              "toRecipients": {
+                "description": "To recipient email addresses.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "viewUrl": {
+                "description": "Output only. Web URL to view the message in the Gmail Web UI.",
+                "readOnly": true,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "OmittedContentSummary": {
+            "description": "Summary of content omitted from a retrieval response due to security or policy filtering.",
+            "properties": {
+              "omittedReasonCounts": {
+                "description": "Breakdown of the items omitted from this response due to security or policy filters, with one entry per reason. The total number of omitted items is the sum of `omittedCount` across all entries.",
+                "items": {
+                  "$ref": "#/$defs/OmittedReasonCount"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "OmittedReasonCount": {
+            "description": "Count of omitted items for a specific security or policy filter reason.",
+            "properties": {
+              "omittedCount": {
+                "description": "Number of items omitted for this reason.",
+                "format": "int32",
+                "type": "integer"
+              },
+              "reason": {
+                "description": "The reason the items were omitted.",
+                "enum": [
+                  "OMISSION_REASON_UNSPECIFIED",
+                  "SPAM",
+                  "CONFIDENTIAL",
+                  "ENCRYPTED",
+                  "SUSPICIOUS_SENDER",
+                  "SUSPICIOUS_CONTENT",
+                  "PROMPT_INJECTION_SUSPECTED",
+                  "DATA_PROTECTION_POLICY"
+                ],
+                "type": "string",
+                "x-google-enum-descriptions": [
+                  "Unspecified omission reason.",
+                  "Filtered because the thread or message is classified as spam.",
+                  "Filtered because the thread or message is in Confidential Mode / IRM.",
+                  "Filtered because the thread or message is client-side encrypted.",
+                  "Filtered because the sender is flagged as suspicious or spoofed.",
+                  "Filtered because the message content is flagged as phishing or suspicious.",
+                  "Filtered because live prompt-injection detection flagged content in the item.",
+                  "Filtered by an enterprise Data Loss Prevention (DLP) or admin data-access policy."
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "Thread": {
+            "description": "Thread containing a list of messages.",
+            "properties": {
+              "id": {
+                "description": "The unique identifier of the thread.",
+                "type": "string"
+              },
+              "messageCount": {
+                "description": "Output only. Total number of messages in this thread in Gmail.",
+                "format": "int32",
+                "readOnly": true,
+                "type": "integer"
+              },
+              "messages": {
+                "description": "A list of messages in the thread, ordered chronologically.",
+                "items": {
+                  "$ref": "#/$defs/Message"
+                },
+                "type": "array"
+              },
+              "viewUrl": {
+                "description": "Output only. Web URL to view the thread in the Gmail Web UI.",
+                "readOnly": true,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "description": "Response message for SearchThreads RPC.",
+        "properties": {
+          "nextPageToken": {
+            "description": "A token that can be used in a subsequent call to retrieve the next page of threads. Present only if there are more results. If the number of threads matching the query exceeds the `pageSize` limit, the response will contain a `nextPageToken`. To retrieve the next page of results, pass this token in the `pageToken` field of the next `SearchThreadsRequest`.",
+            "type": "string"
+          },
+          "omittedContent": {
+            "$ref": "#/$defs/OmittedContentSummary",
+            "description": "Summary of threads matching the query that were omitted from this page due to security or DLP policy filters. Present only when at least one thread was omitted; `omittedReasonCounts` gives the number of omitted threads per reason. The counts are a lower bound: emails that are spam, confidential, encrypted, or suspicious are usually removed before the search runs and are then not counted, so a missing `omittedContent` does not mean that nothing was filtered. Omitted threads cannot be retrieved by retrying, by broadening the query (for example with `in:anywhere`), or by fetching individual threads or messages. A page may contain fewer threads than `pageSize`, or no threads at all, while `nextPageToken` is still set: if `threads` is empty and `nextPageToken` is present, continue paginating to find more results. If `nextPageToken` is absent, there are no more results; tell the user how many threads were omitted and why."
+          },
+          "resultCountEstimate": {
+            "description": "The estimated result count for this query. It should be treated as a lower bound, so for example if it is 500, then the count can be reported to the user as \"500+\".",
+            "format": "int64",
+            "type": "string"
+          },
+          "threads": {
+            "description": "List of thread summaries.",
+            "items": {
+              "$ref": "#/$defs/Thread"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Get email thread"
+      },
+      "description": "Retrieves a specific email thread from the authenticated user's Gmail account, including its `viewUrl` and a list of its messages (each with their own `viewUrl`).\n\nNote: This tool does not support retrieving drafts. Any draft messages within a thread are omitted. To view drafts, use the `list_drafts` tool instead.\n\nThe optional `messageFormat` parameter controls the format of the messages returned. By default (or with `PLAIN_TEXT`), it returns the plain text body without the HTML body. Use `FULL_CONTENT` only when the HTML body is needed. Use `MINIMAL` to include only subject and snippet (excluding body). Use `METADATA_ONLY` to include only basic metadata (message ID, thread ID, sender, recipients, `addressDisplayNames`, `viewUrl`, labels, timestamp, and size estimate; excludes subject, snippet, and body).\n",
+      "inputSchema": {
+        "description": "Request message for GetThread RPC.",
+        "properties": {
+          "messageFormat": {
+            "description": "Optional. Specifies the format of the messages returned within the thread. Defaults to `PLAIN_TEXT`. Use `FULL_CONTENT` only when the HTML body is needed. Note: `MINIMAL` format returns `id`, `snippet`, `subject`, `sender`, `toRecipients`, `ccRecipients`, `bccRecipients`, `addressDisplayNames`, `date`, `labelIds`, `viewUrl` (if applicable). `METADATA_ONLY` format returns `id`, `sender`, `toRecipients`, `ccRecipients`, `bccRecipients`, `addressDisplayNames`, `date`, `labelIds`, `viewUrl` (if applicable). `FULL_CONTENT` returns `id`, `snippet`, `subject`, `sender`, `toRecipients`, `ccRecipients`, `bccRecipients`, `addressDisplayNames`, `date`, `labelIds`, `attachmentIds`, `plaintextBody`, `htmlBody`, `attachments`, `viewUrl` (if applicable). `PLAIN_TEXT` returns `id`, `snippet`, `subject`, `sender`, `toRecipients`, `ccRecipients`, `bccRecipients`, `addressDisplayNames`, `date`, `labelIds`, `attachmentIds`, `plaintextBody`, `attachments`, `viewUrl` (if applicable, without `htmlBody`).",
+            "enum": [
+              "MESSAGE_FORMAT_UNSPECIFIED",
+              "MINIMAL",
+              "FULL_CONTENT",
+              "METADATA_ONLY",
+              "PLAIN_TEXT"
+            ],
+            "type": "string",
+            "x-google-enum-descriptions": [
+              "Defaults to `PLAIN_TEXT`.",
+              "Returns `id`, `snippet`, `subject`, `sender`, `toRecipients`, `ccRecipients`, `bccRecipients`, `addressDisplayNames`, `date`, `labelIds`, `viewUrl` (if applicable). Omits `plaintextBody`, `htmlBody`, `attachmentIds`, `attachments`.",
+              "Returns all message fields (`id`, `snippet`, `subject`, `sender`, `toRecipients`, `ccRecipients`, `bccRecipients`, `addressDisplayNames`, `date`, `labelIds`, `attachmentIds`, `plaintextBody`, `htmlBody`, `attachments`, `viewUrl`) if applicable.",
+              "Returns `id`, `sender`, `toRecipients`, `ccRecipients`, `bccRecipients`, `addressDisplayNames`, `date`, `labelIds`, `viewUrl` (if applicable). Omits `subject`, `snippet`, `plaintextBody`, `htmlBody`, `attachmentIds`, `attachments`.",
+              "Returns all information in `MINIMAL` plus `plaintextBody`, `attachmentIds`, and `attachments` (if applicable). If plain text body is not available, converts the HTML body to plain text/markdown. Omits `htmlBody`."
+            ]
+          },
+          "threadId": {
+            "description": "Required. The unique identifier of the thread to fetch.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "threadId"
+        ],
+        "type": "object"
+      },
+      "name": "get_thread",
+      "outputSchema": {
+        "$defs": {
+          "AddressDisplayName": {
+            "description": "Represents a display name parsed from an RFC 5322 address header, for example `Alice Smith` from a `From` header that pairs `Alice Smith` with the bracketed address `alice@example.com`.",
+            "properties": {
+              "displayName": {
+                "description": "Output only. Specifies the display name exactly as it appears in the header, for example `Alice Smith`.",
+                "readOnly": true,
+                "type": "string"
+              },
+              "emailAddress": {
+                "description": "Output only. Specifies the email address, matching a value in `sender`, `toRecipients`, `ccRecipients`, or `bccRecipients`.",
+                "readOnly": true,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "AttachmentMetadata": {
+            "description": "Represents an attachment associated with a message.",
+            "properties": {
+              "filename": {
+                "description": "The filename of the attachment.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Output only. The ID of the attachment.",
+                "readOnly": true,
+                "type": "string"
+              },
+              "mimeType": {
+                "description": "The MIME type of the attachment.",
+                "type": "string"
+              },
+              "partId": {
+                "description": "Output only. The MIME part ID of the attachment (e.g., \"1\", \"0.1\"). This represents the 0-indexed hierarchical position of the part within the email MIME tree. The root message container is omitted, so direct top-level parts are indexed as \"0\", \"1\", etc. (they do not start with a \"0.\" prefix). Nested multipart children append their sub-index (e.g., \"0.1\", \"0.2\").",
+                "readOnly": true,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "Message": {
+            "description": "Message within a thread.",
+            "properties": {
+              "addressDisplayNames": {
+                "description": "Output only. Contains display names from the `From`, `To`, `Cc`, and `Bcc` headers, with one entry for each address in `sender`, `toRecipients`, `ccRecipients`, or `bccRecipients` whose header includes a display name. Addresses whose header has no display name are omitted. Use these names verbatim when referring to people instead of inferring a name from an email address.",
+                "items": {
+                  "$ref": "#/$defs/AddressDisplayName"
+                },
+                "readOnly": true,
+                "type": "array"
+              },
+              "attachmentIds": {
+                "description": "Output only. The attachment ids, only populated if MessageFormat was FULL_CONTENT or PLAIN_TEXT.",
+                "items": {
+                  "type": "string"
+                },
+                "readOnly": true,
+                "type": "array"
+              },
+              "attachments": {
+                "description": "Output only. The attachments, only populated if MessageFormat was FULL_CONTENT or PLAIN_TEXT.",
+                "items": {
+                  "$ref": "#/$defs/AttachmentMetadata"
+                },
+                "readOnly": true,
+                "type": "array"
+              },
+              "bccRecipients": {
+                "description": "BCC recipient email addresses.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "ccRecipients": {
+                "description": "CC recipient email addresses.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "date": {
+                "description": "Date of the message in RFC 3339 UTC timestamp format (YYYY-MM-DDTHH:MM:SSZ).",
+                "type": "string"
+              },
+              "historyId": {
+                "description": "Output only. The ID of the last history record that modified this message.",
+                "readOnly": true,
+                "type": "string"
+              },
+              "htmlBody": {
+                "description": "The HTML content of the email, only populated if MessageFormat was FULL_CONTENT.",
+                "type": "string"
+              },
+              "id": {
+                "description": "The unique identifier of the message.",
+                "type": "string"
+              },
+              "internalDate": {
+                "description": "Output only. The internal message creation timestamp (epoch ms).",
+                "readOnly": true,
+                "type": "string"
+              },
+              "labelIds": {
+                "description": "The ids of the labels attached to the message. Includes ids of user labels and standard system labels limited to `INBOX`, `TRASH`, `UNREAD`, `STARRED`, `IMPORTANT`, `SENT`, `DRAFT`, `CHAT`, and the inbox category labels `CATEGORY_PERSONAL` (Primary tab), `CATEGORY_SOCIAL`, `CATEGORY_PROMOTIONS`, `CATEGORY_UPDATES`, `CATEGORY_FORUMS`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "originalMessageId": {
+                "description": "Optional. Output only. The unique identifier of the original message that was forwarded. Only populated for forwarded messages.",
+                "readOnly": true,
+                "type": "string"
+              },
+              "plaintextBody": {
+                "description": "Full body content, only populated if MessageFormat was FULL_CONTENT or PLAIN_TEXT.",
+                "type": "string"
+              },
+              "raw": {
+                "description": "The raw MIME message content, only populated if MessageFormat was RAW.",
+                "type": "string"
+              },
+              "sender": {
+                "description": "Sender email address.",
+                "type": "string"
+              },
+              "sizeEstimate": {
+                "description": "Output only. Estimated size in bytes of the message.",
+                "format": "int32",
+                "readOnly": true,
+                "type": "integer"
+              },
+              "snippet": {
+                "description": "Snippet of the message body.",
+                "type": "string"
+              },
+              "subject": {
+                "description": "The message subject extracted from headers.",
+                "type": "string"
+              },
+              "threadId": {
+                "description": "Output only. The ID of the thread this message belongs to.",
+                "readOnly": true,
+                "type": "string"
+              },
+              "toRecipients": {
+                "description": "To recipient email addresses.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "viewUrl": {
+                "description": "Output only. Web URL to view the message in the Gmail Web UI.",
+                "readOnly": true,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "description": "Thread containing a list of messages.",
+        "properties": {
+          "id": {
+            "description": "The unique identifier of the thread.",
+            "type": "string"
+          },
+          "messageCount": {
+            "description": "Output only. Total number of messages in this thread in Gmail.",
+            "format": "int32",
+            "readOnly": true,
+            "type": "integer"
+          },
+          "messages": {
+            "description": "A list of messages in the thread, ordered chronologically.",
+            "items": {
+              "$ref": "#/$defs/Message"
+            },
+            "type": "array"
+          },
+          "viewUrl": {
+            "description": "Output only. Web URL to view the thread in the Gmail Web UI.",
+            "readOnly": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    }
+  ]
+}

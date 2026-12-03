@@ -347,7 +347,12 @@ _TOOLKIT_IMPORT = re.compile(
 
 
 def test_only_the_door_imports_the_toolkit():
-    allowed = (ROOT / "src" / "assistant" / "mcp", ROOT / "tests" / "mcp_servers")
+    allowed = (
+        ROOT / "src" / "assistant" / "mcp",
+        ROOT / "tests" / "mcp_servers",
+        ROOT / "src" / "gmail_double",
+        ROOT / "tests" / "gmail_double",
+    )
     importing = [
         path.relative_to(ROOT)
         for folder in (ROOT / "src", ROOT / "tests")

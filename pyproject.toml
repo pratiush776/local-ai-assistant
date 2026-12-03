@@ -38,6 +38,10 @@ evals = "assistant.evals.run:main"
 requires = ["uv_build>=0.12.23,<0.13.0"]
 build-backend = "uv_build"
 
+[tool.uv.build-backend]
+# The assistant, and a double of Google's Gmail tool server (`python -m gmail_double`).
+module-name = ["assistant", "gmail_double"]
+
 [dependency-groups]
 dev = [
     "datasets>=5.1.0",
