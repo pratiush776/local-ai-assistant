@@ -156,18 +156,32 @@ def add_handle(
     return hid
 
 
+def _insert_note(
+    conn: sqlite3.Connection,
+    person_id: int,
+    text: str,
+    *,
+    source: str | None,
+    embedding: bytes | None,
+) -> int:
+    """Insert one note on an OPEN connection and touch the person — the transaction-
+    composable core of `add_note`, so the harvest's silent path can write the note and its
+    consent-ledger row together (one connection, no nesting). The embedding is computed by
+    the caller, OUTSIDE the transaction, because it is a network call."""
+    now = clock.now().isoformat()
+    nid = conn.execute(
+        "INSERT INTO note (person_id, text, source, added, embedding) VALUES (?,?,?,?,?)",
+        (person_id, text, source, now, embedding),
+    ).lastrowid
+    _touch(conn, person_id)
+    return nid
+
+
 def add_note(person_id: int, text: str, *, source: str | None = None) -> int:
     text = text.strip()
     embedding = _embed_note(text)  # best-effort; None keeps the note keyword-only
-    now = clock.now().isoformat()
     with store.connect() as conn:
-        nid = conn.execute(
-            "INSERT INTO note (person_id, text, source, added, embedding) "
-            "VALUES (?,?,?,?,?)",
-            (person_id, text, source, now, embedding),
-        ).lastrowid
-        _touch(conn, person_id)
-    return nid
+        return _insert_note(conn, person_id, text, source=source, embedding=embedding)
 
 
 def supersede_note(note_id: int, person_id: int, new_text: str) -> int | None:
@@ -429,6 +443,15 @@ def proposals(
     return [dict(r) for r in rows]
 
 
+def delete_proposal(key: str) -> None:
+    """Remove a still-PENDING proposal row outright — only to compensate a half-made ask
+    (the row recorded, the Inbox thread then failing to open), so the fact is retried
+    cleanly on the next harvest rather than suppressed by an orphan row. A decided or
+    voided row is left untouched (it must persist as the record of what was handled)."""
+    with store.connect() as conn:
+        conn.execute("DELETE FROM proposal WHERE id=? AND state='pending'", (key,))
+
+
 def delete_person(person_id: int) -> None:
     """Remove a person and everything that is theirs — names, handles, notes, and the
     relations touching them. Their confirmed handles go with them, so a pending approval
@@ -657,6 +680,40 @@ def resolve_handle(address: str) -> int | None:
             (key,),
         ).fetchone()
     return row["person_id"] if row else None
+
+
+def resolve_confirmed(address: str) -> int | None:
+    """The one person a CONFIRMED handle belongs to, or None when no confirmed handle
+    matches the address or more than one person shares it. The harvest floor's trust check
+    — stricter than `resolve_handle`, which returns the first of several and ignores
+    confirmation; a silent write must never guess which of several people a handle means."""
+    key = norm_handle("email" if "@" in address else "phone", address)
+    with store.connect() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT person_id FROM handle WHERE lookup_key=? AND confirmed=1",
+            (key,),
+        ).fetchall()
+    return rows[0]["person_id"] if len(rows) == 1 else None
+
+
+def resolve_exact(name: str) -> int | None:
+    """The one person whose name matches `name` exactly or by the SAME set of whole tokens,
+    or None when none or several do. Stricter than `find`, which also matches a substring
+    ("Sam" inside "Mark Samson") and a token subset ("Sam" inside "Sam Rivera") — either of
+    which could aim a silent write at the wrong person. For the harvest floor's subject
+    check only; interactive resolution still uses `find`."""
+    q = norm_name(name)
+    if not q:
+        return None
+    q_tokens = set(q.split())
+    with store.connect() as conn:
+        rows = conn.execute("SELECT person_id, text FROM person_name").fetchall()
+    hits = {
+        r["person_id"]
+        for r in rows
+        if norm_name(r["text"]) == q or _tokens(r["text"]) == q_tokens
+    }
+    return next(iter(hits)) if len(hits) == 1 else None
 
 
 def find(query: str) -> list[tuple[int, str]]:

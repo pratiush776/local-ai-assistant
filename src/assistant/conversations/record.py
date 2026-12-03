@@ -205,6 +205,10 @@ _NOTE_DATA: dict[str, dict[str, _Check]] = {
     "cancelled": {},
     "scope": {"tools": _LIST},
     "suggestion": {"email_id": _NAME, "evidence": _TEXT},
+    # The origin cue of a harvested-note ask: which thread the fact came from, the person
+    # it is about, and the note proposed. The model never reads it (it is the floor's own
+    # distilled words), the Inbox shows it beside the approval.
+    "people_harvest": {"source_thread": _NAME, "subject": _TEXT, "note": _TEXT},
 }
 _APPROVAL_NOTES = ("approval_requested", "approval_granted", "approval_denied")
 

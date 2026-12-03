@@ -165,6 +165,65 @@ def test_distiller_grounds_takeaways_and_files_a_reference(monkeypatch):
     assert out["reference"] == "doc1" and out["takeaways"] == 1
 
 
+def test_distiller_routes_user_facts_to_memory_and_person_facts_to_the_floor(
+    tmp_path, monkeypatch
+):
+    # Phase 5 inc 2: a user-fact still goes to memory; a person-fact goes to the People
+    # floor; a person-fact the floor can't place (nobody curated) falls back to memory, so
+    # a takeaways-only thread loses nothing.
+    report = {
+        "takeaways": [
+            {
+                "essence": "The user prefers tea",
+                "evidence": "I prefer tea",
+                "subject": "user",
+            },
+            {"essence": "Sam got a dog", "evidence": "Sam got a dog", "subject": "Sam"},
+            {
+                "essence": "Jenny loves pottery",
+                "evidence": "Jenny loves pottery",
+                "subject": "Jenny",
+            },
+        ],
+        "reference": None,
+    }
+    monkeypatch.setattr(
+        distiller,
+        "structured_output",
+        lambda *a, **k: distiller.Distillation.model_validate(report),
+    )
+    consolidated = []
+    monkeypatch.setattr(
+        distiller.memory,
+        "consolidate",
+        lambda essence, **kw: consolidated.append(essence) or "ADD",
+    )
+    routed = []
+
+    def fake_floor(
+        thread, messages, entries, *, subject, essence, evidence, can_ask, db_path
+    ):
+        routed.append(subject)
+        return "fallback" if subject == "Jenny" else "asked"
+
+    monkeypatch.setattr(distiller.people_harvest, "harvest_fact", fake_floor)
+
+    messages = [
+        Message(
+            1, "th1", "user", "I prefer tea. Sam got a dog. Jenny loves pottery.", "t"
+        )
+    ]
+    out = distiller.distill_thread(
+        _thread(), messages, model="m", path=tmp_path / "a.db"
+    )
+
+    # only person-facts reach the floor; Sam is asked, Jenny falls back
+    assert routed == ["Sam", "Jenny"]
+    # memory holds the user-fact and the fallen-back person-fact, nothing else
+    assert consolidated == ["The user prefers tea", "Jenny loves pottery"]
+    assert out["people_asked"] == 1 and out["people_silent"] == 0
+
+
 def test_distiller_drops_a_takeaway_carrying_injection_scaffolding(monkeypatch):
     # C9 write-side hardening: a quoted takeaway whose text carries injection scaffolding (a
     # fake system/assistant directive) is refused outright — it never becomes durable memory,
@@ -304,7 +363,12 @@ def test_distiller_writes_nothing_for_chitchat(monkeypatch):
     )
     monkeypatch.setattr(distiller, "ingest_text", lambda *a, **k: calls.append(1))
     out = distiller.distill_thread(_thread(), _messages(), model="m")
-    assert calls == [] and out == {"takeaways": 0, "reference": None}
+    assert calls == [] and out == {
+        "takeaways": 0,
+        "reference": None,
+        "people_silent": 0,
+        "people_asked": 0,
+    }
 
 
 # ---------- the distiller's model call, as it goes on the wire ----------
@@ -316,7 +380,12 @@ def test_the_distiller_uses_the_shared_window_and_the_background_lane(model_serv
     model_server.script(reply('{"takeaways": [], "reference": null}'))
     out = distiller.distill_thread(_thread(), _messages())
 
-    assert out == {"takeaways": 0, "reference": None}
+    assert out == {
+        "takeaways": 0,
+        "reference": None,
+        "people_silent": 0,
+        "people_asked": 0,
+    }
     sent = model_server.chats[-1]
     assert (sent.purpose, sent.lane) == ("distill", "background")
     assert sent.json["options"]["num_ctx"] == gateway.DEFAULT_WINDOW
