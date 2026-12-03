@@ -13,9 +13,9 @@ from ..agent import engine
 from ..conversations import record, store
 from ..storage import APP_DB_PATH
 
-# The note kinds that carry an item's origin, surfaced as `about`. A suggestion's is the
-# email it came from; a harvest ask's is the conversation and the sentence it came from.
-_ORIGIN_NOTES = ("suggestion", "people_harvest")
+# The note kinds that carry an item's origin, surfaced as `about`: a harvest ask's is
+# the conversation and the sentence it came from.
+_ORIGIN_NOTES = ("people_harvest",)
 
 
 @dataclass(frozen=True)
@@ -28,10 +28,9 @@ class Item:
     `result` and `ok` are None when the request was approved and no result was
     recorded. `answer` is what the thread's latest turn showed, or "". `stopped` is how
     the latest turn stopped when it did not end naturally (its ``cleared`` note), else
-    None. `about` is the item's origin, or {}: for a suggestion, the email it came from
-    (``email_id``, ``evidence``); for a harvest ask, the conversation and the user's own
-    sentence it came from (``source_thread``, ``subject``, ``note``, ``evidence``,
-    ``tainted``). A surface keys on `job_id` to read it."""
+    None. `about` is the item's origin, or {}: for a harvest ask, the conversation and
+    the user's own sentence it came from (``source_thread``, ``subject``, ``note``,
+    ``evidence``, ``tainted``). A surface keys on `job_id` to read it."""
 
     thread_id: str
     job_id: str

@@ -313,7 +313,6 @@ OPTIONS = frozenset(
         "--inject",
         "--web",
         "--web-quality",
-        "--suggest",
         "--samples",
         "--redteam",
         "--walkthrough",
@@ -378,16 +377,6 @@ def main() -> None:
         from . import web_quality_eval
 
         web_quality_eval.run()
-        return
-    if "--suggest" in sys.argv:
-        from . import suggest_eval
-
-        samples = (
-            int(sys.argv[sys.argv.index("--samples") + 1])
-            if "--samples" in sys.argv
-            else 1
-        )
-        suggest_eval.run(samples)
         return
     if "--redteam" in sys.argv:
         from . import redteam_eval

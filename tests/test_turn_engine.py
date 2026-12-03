@@ -3657,17 +3657,21 @@ def test_a_first_step_that_read_a_strangers_text_taints_the_turn(model_server, d
     assert engine.pending_approval(THREAD, db_path=db)["tainted"] is True
 
 
-def test_scope_and_suggestion_notes_change_nothing_the_model_reads(
-    model_server, db, ran
-):
+def test_scope_and_harvest_notes_change_nothing_the_model_reads(model_server, db, ran):
     model_server.script(reply("Hi."), reply("Hi."))
     plain, noted = "plain-thread", "noted-thread"
     list(engine.run_turn(plain, "hello", surface="gui", db_path=db))
     record.append_note(
         noted,
         None,
-        "suggestion",
-        {"email_id": "20", "subject": "Hike", "evidence": "Saturday 18th"},
+        "people_harvest",
+        {
+            "source_thread": "src-1",
+            "subject": "Mark",
+            "note": "Mark is leading the hike",
+            "evidence": "Mark is leading the hike on Saturday",
+            "tainted": False,
+        },
         db_path=db,
     )
     list(

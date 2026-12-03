@@ -256,8 +256,7 @@ def test_with_silent_off_a_curated_person_fact_becomes_an_ask(
 def test_the_ask_surfaces_its_origin_to_the_inbox(db, tmp_path, monkeypatch):
     # The ask carries where the fact came from — the conversation, the person, the proposed
     # note and the user's own sentence — as the item's `about`, so the Inbox card can show
-    # its source the way a reminder suggestion does (PM, 2026-12-03). Not tainted here: the
-    # thread is clean.
+    # its source (PM, 2026-12-03). Not tainted here: the thread is clean.
     monkeypatch.setattr(ph, "SILENT_HARVEST_ENABLED", False)
     _seed_sam(db)
     conv = tmp_path / "conv.db"

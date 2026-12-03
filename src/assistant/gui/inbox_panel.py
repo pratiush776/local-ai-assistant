@@ -2,9 +2,9 @@
 
 One list, newest first, each with what it needs: a decision, or nothing (done, declined,
 stopped, approved with no result recorded). Selecting one shows what it was about (a
-suggestion's email subject and evidence phrase), the conversation as it was shown, and,
-when a write waits, its approval card with Approve and Deny (`inbox.decide`). Open in
-chat (wired by `chat.wire`) carries the thread on in the chat.
+harvest ask's sentence, the user's own words from a conversation), the conversation as
+it was shown, and, when a write waits, its approval card with Approve and Deny
+(`inbox.decide`). Open in chat (wired by `chat.wire`) carries the thread on in the chat.
 
 Everything shown comes from the record; a job's text can hold a stranger's words, so
 all of it is escaped.
@@ -64,8 +64,7 @@ def _detail(item: inbox.Item | None) -> str:
     parts = ["<div class='inbox-detail'>"]
     if item.about:
         parts.append(
-            "<div class='inbox-about'>From the email "
-            f"<b>{escape(str(item.about.get('subject', '')))}</b>: "
+            "<div class='inbox-about'>From your conversation: "
             f"“{escape(str(item.about.get('evidence', '')))}”</div>"
         )
     for message in engine.history(item.thread_id, db_path=DB_PATH):

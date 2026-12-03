@@ -753,7 +753,7 @@ def _checked_first_step(
     # rest against the turn's SCOPE (read from the record). So when several approvals are
     # queued, each must be in that scope, or the later ones are silently dropped as "not
     # available" on resume. A single preset approval has no resume, so a scopeless job
-    # (the suggestion scan, tools=()) still works.
+    # (a People harvest ask, tools=()) still works.
     if len(asking) > 1 and scope is not None:
         missing = sorted(
             {step[i]["name"] for i in asking if step[i]["name"] not in scope}

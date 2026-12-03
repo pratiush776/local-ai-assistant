@@ -12,10 +12,12 @@ import pytest
 from fake_model_server import reply
 
 from assistant.agent import engine
-from assistant.conversations import record
-from assistant.jobs import inbox, run_job, suggest
+from assistant.conversations import people_harvest, record
+from assistant.conversations import store as convstore
+from assistant.jobs import inbox, run_job
 from assistant.jobs.briefs import morning_brief_job
-from assistant.tools import registry
+from assistant.people import store as people
+from assistant.tools import registry, store
 from assistant.tools.tool import ToolResult
 
 
@@ -37,26 +39,60 @@ def ran(monkeypatch):
     return state
 
 
+@pytest.fixture
+def mark():
+    """Mark's id, a curated person in a scratch People store: the write an ask waits on
+    is checked against him, and its card names him."""
+    with store.temporary_database():
+        yield people.create_person("Mark")
+
+
 @pytest.fixture(autouse=True)
 def _no_traces(monkeypatch):
     monkeypatch.setattr("assistant.jobs.runner.write_trace", lambda record: None)
     monkeypatch.setattr("assistant.jobs.runner.notify", lambda title, body: None)
 
 
-HIKE = suggest.Proposal(what="Hiking with Mark", when="2024-05-18", evidence="Sat 18th")
-EMAIL = {
-    "id": "7",
-    "subject": "Hike?",
-    "body": "Sat 18th at 8",
-    "sender": "mark@example.org",
-    "read": False,
-    "timestamp": "2024-05-15T08:00:00",
-}
+NOTE = "Mark is leading the hike"
+EVIDENCE = "Mark is leading the hike on Saturday"
 
 
-def suggestion(db) -> str:
-    """A suggestion's job thread, waiting on its add_reminder."""
-    return suggest._propose(EMAIL, HIKE, db)
+def ask(db, person_id) -> str:
+    """A People harvest ask's job thread, opened the way the harvest opens one, waiting
+    on its update_person."""
+    return people_harvest._open_ask_thread(
+        "src-1",
+        "Mark",
+        NOTE,
+        person_id,
+        evidence=EVIDENCE,
+        tainted=False,
+        db_path=db,
+    )
+
+
+def read_then_write(db) -> str:
+    """A job thread whose first step reads an email (a stranger's text), then waits on
+    the add_reminder it proposes."""
+    thread_id = convstore.create_thread(
+        title="Reminder: Hiking with Mark", job_id="a-job", db_path=db
+    )
+    for _ in engine.run_turn(
+        thread_id,
+        "Read the email, then propose a reminder.",
+        surface="job:a-job",
+        settings=engine.Settings(tools=(), lane="background"),
+        requests=[
+            {"name": "get_email", "arguments": {"email_id": "7"}},
+            {
+                "name": "add_reminder",
+                "arguments": {"text": "Hiking with Mark", "date": "2024-05-18"},
+            },
+        ],
+        db_path=db,
+    ):
+        pass
+    return thread_id
 
 
 def waiting_id(db, thread_id) -> str:
@@ -79,66 +115,80 @@ def only(db) -> inbox.Item:
     return item
 
 
-def test_a_suggestion_waiting_for_a_decision(db, ran):
-    thread_id = suggestion(db)
+def test_an_ask_waiting_for_a_decision(db, ran, mark):
+    thread_id = ask(db, mark)
 
     item = only(db)
 
-    assert (item.thread_id, item.job_id) == (thread_id, suggest.SUGGEST_JOB_ID)
-    assert item.title == "Reminder: Hiking with Mark"
+    assert (item.thread_id, item.job_id) == (thread_id, people_harvest.HARVEST_JOB_ID)
+    assert item.title == "A note about Mark"
     assert item.created_at and item.last_at
-    assert item.waiting["name"] == "add_reminder"
-    assert item.waiting["tainted"] is True
+    assert item.waiting["name"] == "update_person"
+    assert item.waiting["tainted"] is False  # nothing was read before the write
     assert item.decisions == []
     assert (item.answer, item.stopped) == ("", None)
     assert item.about == {
-        "email_id": "7",
-        "subject": "Hike?",
-        "sender": "mark@example.org",
-        "evidence": "Sat 18th",
+        "source_thread": "src-1",
+        "subject": "Mark",
+        "note": NOTE,
+        "evidence": EVIDENCE,
+        "tainted": False,
     }
+    assert ran.calls == []
+
+
+def test_a_job_that_read_a_strangers_text_before_its_write(db, ran):
+    thread_id = read_then_write(db)
+
+    item = only(db)
+
+    assert (item.thread_id, item.job_id) == (thread_id, "a-job")
+    assert item.waiting["name"] == "add_reminder"
+    assert item.waiting["tainted"] is True
+    assert item.about == {}  # the thread holds no origin note
+    assert [name for name, _ in ran.calls] == ["get_email"]
 
 
 def test_decide_runs_the_write_once_and_the_turn_ends_without_the_caller(
-    model_server, db, ran
+    model_server, db, ran, mark
 ):
-    thread_id = suggestion(db)
+    thread_id = ask(db, mark)
     request_id = waiting_id(db, thread_id)
-    model_server.script(reply("I added the reminder."))
+    model_server.script(reply("I added the note."))
 
     outcome = inbox.decide(thread_id, request_id, True, db_path=db)
 
     assert outcome == {
-        "name": "add_reminder",
+        "name": "update_person",
         "approved": True,
-        "result": "add_reminder ok",
+        "result": "update_person ok",
         "ok": True,
     }
     ended(db, thread_id)
-    assert [name for name, _ in ran.calls] == ["get_email", "add_reminder"]
+    assert ran.calls == [("update_person", {"person_id": mark, "note": NOTE})]
     [sent] = model_server.chats
     assert "tools" not in sent.json  # the job's empty scope holds after the decision
     with pytest.raises(engine.ApprovalError):
         inbox.decide(thread_id, request_id, True, db_path=db)
-    assert [name for name, _ in ran.calls].count("add_reminder") == 1
+    assert [name for name, _ in ran.calls].count("update_person") == 1
 
     item = only(db)
     assert item.waiting is None
     assert item.decisions == [
         {
             "request_id": request_id,
-            "name": "add_reminder",
-            "args": {"text": "Hiking with Mark", "date": "2024-05-18"},
+            "name": "update_person",
+            "args": {"person_id": mark, "note": NOTE},
             "approved": True,
-            "result": "add_reminder ok",
+            "result": "update_person ok",
             "ok": True,
         }
     ]
-    assert (item.answer, item.stopped) == ("I added the reminder.", None)
+    assert (item.answer, item.stopped) == ("I added the note.", None)
 
 
-def test_a_decision_on_a_busy_thread_decides_nothing(db, ran):
-    thread_id = suggestion(db)
+def test_a_decision_on_a_busy_thread_decides_nothing(db, ran, mark):
+    thread_id = ask(db, mark)
     request_id = waiting_id(db, thread_id)
     held = engine._thread_lock(thread_id)  # another turn is running in the thread
     assert held.acquire(timeout=1)
@@ -156,15 +206,15 @@ def test_a_decision_on_a_busy_thread_decides_nothing(db, ran):
 
     assert outcome == {"busy": True}
     assert time.monotonic() - started < 5  # it waited as long as its settings say
-    assert [name for name, _ in ran.calls] == ["get_email"]  # the write did not run
+    assert ran.calls == []  # the write did not run
     assert waiting_id(db, thread_id) == request_id  # and still waits
 
 
-def test_a_write_that_failed_is_not_ok(model_server, db, ran):
-    ran.results["add_reminder"] = ToolResult(
-        "Error: the reminders store is locked", failed=True
+def test_a_write_that_failed_is_not_ok(model_server, db, ran, mark):
+    ran.results["update_person"] = ToolResult(
+        "Error: the people store is locked", failed=True
     )
-    thread_id = suggestion(db)
+    thread_id = ask(db, mark)
     model_server.script(reply("It failed."))
 
     outcome = inbox.decide(thread_id, waiting_id(db, thread_id), True, db_path=db)
@@ -174,24 +224,24 @@ def test_a_write_that_failed_is_not_ok(model_server, db, ran):
     assert only(db).decisions[0]["ok"] is False
 
 
-def test_a_declined_suggestion(model_server, db, ran):
-    thread_id = suggestion(db)
+def test_a_declined_ask(model_server, db, ran, mark):
+    thread_id = ask(db, mark)
     request_id = waiting_id(db, thread_id)
     model_server.script(reply("I left it."))
 
     outcome = inbox.decide(thread_id, request_id, False, db_path=db)
 
     assert outcome["approved"] is False
-    assert outcome["result"] == engine.DECLINED.format(name="add_reminder")
+    assert outcome["result"] == engine.DECLINED.format(name="update_person")
     ended(db, thread_id)
-    assert "add_reminder" not in [name for name, _ in ran.calls]
+    assert "update_person" not in [name for name, _ in ran.calls]
     [decision] = only(db).decisions
     assert decision["approved"] is False
-    assert decision["result"] == engine.DECLINED.format(name="add_reminder")
+    assert decision["result"] == engine.DECLINED.format(name="update_person")
 
 
-def test_an_approved_write_with_no_result_recorded(db, ran):
-    thread_id = suggestion(db)
+def test_an_approved_write_with_no_result_recorded(db, ran, mark):
+    thread_id = ask(db, mark)
     request_id = waiting_id(db, thread_id)
     # the decision was written, then the process stopped before the tool's result
     record.append_note(
@@ -222,9 +272,9 @@ def test_a_job_whose_turn_stopped(model_server, db, ran):
     assert (item.waiting, item.decisions, item.about) == (None, [], {})
 
 
-def test_items_lists_job_threads_only_newest_first(model_server, db, ran):
+def test_items_lists_job_threads_only_newest_first(model_server, db, ran, mark):
     model_server.script(reply("Brief."))
-    first = suggestion(db)
+    first = ask(db, mark)
     second = run_job(morning_brief_job(), db_path=db)
     list(engine.run_turn("a-chat", "hello", surface="gui", db_path=db))
 

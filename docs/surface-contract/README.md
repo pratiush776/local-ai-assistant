@@ -56,7 +56,7 @@ Every statement carries one of three marks:
    | 5 | A dropped file is read in the background, and the backend does not tie a file to a question. A question sent with a file can run before the file is searchable, and it searches the whole library. | "Added to your library, reading…", then "Ready". Not "answering from this file". |
    | 6 | "Remember this" is not immediate. Memory is written by a background step once a conversation has been idle for six hours. | Do not confirm "Saved" on the spot. |
    | 7 | The calendar can be read by day or by title and added to. An event can not be moved or cancelled, and there is no range view. | Offer add; do not offer move or cancel. |
-   | 8 | Background work (the morning brief, the mail scan) runs only while the app is open and the Mac is awake at that minute. A missed run is not made up later. | "Runs at 7:00 while the app is open". |
+   | 8 | Background work (the morning brief, the daily sweeps) runs only while the app is open and the Mac is awake at that minute. A missed run is not made up later. | "Runs at 7:00 while the app is open". |
 
 ---
 
@@ -249,12 +249,12 @@ Inbox is the list of those threads, newest first. Each item:
 
 | Field | Meaning |
 |---|---|
-| `thread_id`, `job_id`, `title`, `created_at`, `last_at` | Which run. `job_id` is `morning-brief`, `suggest-reminders` or `people-harvest` today. A suggestion's `title` is written by the model from a stranger's email: S3 applies to it too. A harvest ask's `title` is the backend's own ("A note about *name*", prefixed with a warning when the source read outside text). |
+| `thread_id`, `job_id`, `title`, `created_at`, `last_at` | Which run. `job_id` is `morning-brief` or `people-harvest` today. A harvest ask's `title` is the backend's own ("A note about *name*", prefixed with a warning when the source read outside text). |
 | `waiting` | The decision asked of the user (the object of section 3.3), or null. |
 | `decisions` | Each decision already taken in it: `{"request_id", "name", "args", "approved", "result", "ok"}`. `result` null and `ok` null mean: approved, but no result was recorded (the app stopped part-way). |
 | `answer` | What the run's latest turn showed (the brief's text), or "". |
 | `stopped` | How that turn stopped, when not normally (the keys of section 3.2), or null. |
-| `about` | The item's origin, or `{}`. For a suggestion: `{"email_id", "subject", "sender", "evidence"}`, the email and the sentence in it that prompted it (**stranger's text: S3 applies**). For a harvest ask: `{"source_thread", "subject", "note", "evidence", "tainted"}` — the conversation it came from, the person, the note it wants to add, the user's own sentence it was grounded in, and whether that source read outside text. Read which shape by `job_id`. |
+| `about` | The item's origin, or `{}`. For a harvest ask: `{"source_thread", "subject", "note", "evidence", "tainted"}` — the conversation it came from, the person, the note it wants to add, the user's own sentence it was grounded in, and whether that source read outside text. Read it by `job_id`. |
 
 The backend gives facts, not a status word. A surface words them: `waiting` → "needs your
 decision"; a decision with `approved: false` → "dismissed"; `ok: true` → "added";
@@ -268,12 +268,7 @@ decision"; a decision with `approved: false` → "dismissed"; `ok: true` → "ad
   line, or hide it.
 - **Replying** in a job thread is an ordinary turn with the full tool menu. A reply sent
   instead of a decision cancels the question (section 3.3).
-- **A dismissed suggestion is not proposed again** while its thread exists. Inbox threads
-  are deleted 30 days after their last activity.
-- **A suggestion's day** comes from the email's own words (`about.evidence`), worked out
-  on the calendar from the day the email was sent. The model's own arithmetic is not
-  used. Where the words allow more than one day ("next Friday"), the nearest is proposed
-  (limit L21).
+- **Inbox threads are deleted** 30 days after their last activity.
 - **The morning brief** reads the calendar, the reminders, the unread mail and the notes
   the harvest saved to People overnight, itself, then the model writes the brief with no
   tool at hand. A read that failed reaches the model as an error and the brief says
@@ -281,10 +276,9 @@ decision"; a decision with `approved: false` → "dismissed"; `ok: true` → "ad
   success or failure ([A5](#11-what-the-backend-lead-added-to-the-handoff)). The brief has a
   fourth section, "What I learned", that reproduces each silently-saved people note verbatim
   (section 6.6): it is the review surface for silent saves, so keep its wording as given.
-- **Schedules**: the brief at 07:00 and the mail scan at 07:05, local time, only while the
-  app is open and the Mac awake (limit 8). "Run now" starts one extra run and leaves the
-  daily schedule in place. A switch pauses all background work; it is on again after a
-  restart.
+- **Schedules**: the brief at 07:00, local time, only while the app is open and the Mac
+  awake (limit 8). "Run now" starts one extra run and leaves the daily schedule in place.
+  A switch pauses all background work; it is on again after a restart.
 - **While a job's model call is running, a chat message waits for that call to finish**
   (the model has one slot; waiting chat calls go before waiting background calls, but a
   running call is not interrupted). Seconds, at 07:00. **Not yet**: background work that
@@ -508,7 +502,6 @@ layer).
 | L18 | No voice path: nothing listens, nothing speaks, no "what the listener actually heard". | Text only. | after W8 |
 | L19 | Dates and times are the Mac's local time with no time zone attached. | Do not show a time zone as if it were known. | W5 |
 | L20 | A correction sent instead of a decision ("actually, five") cancels the open proposal. The model is given that proposal again and told to change only what was corrected, and the new card says what differs from it (`replaces`, section 3.3). It is still the model that writes the new proposal: in the test conversations the owner's own case ended with one reminder at five in 17 of 18 runs (7 of 12 before); in the other the new proposal kept four, and its card said so (`changes` was empty). A corrected day and a corrected text were right in 6 of 6 runs each. Not measured yet: a correction of a request with a very long value (an email's body), which is pointed at and not repeated to the model. | Show the difference from `replaces` on the new card, and say it plainly when nothing changed. Do not treat a correction as a small edit applied to the open card. | W5 (mail) |
-| L21 | A reminder suggestion's day is worked out from the email's own words by calendar rules, counted from the day the email was sent; nothing is suggested when those words name no day, contradict the calendar ("Saturday 17th" when the 17th is a Friday) or name a day that has passed. On 51 test emails, 36 of 37 suggestions were on a right day and none was made where none should be. What is left: when the day depends on words outside the sentence that was copied (a reply that says only "Wednesday" to a message about next week), the nearest such day is proposed, which can be a week early; only English date words are read; the reminder carries no time of day (L4). | Show the proposed date with its weekday beside the email's sentence (`about.evidence`): it is what the day was worked out from. | W5 |
 | L22 | A fact a conversation framed around the user, not the person — "my neighbour Priya is a vet", a contact's address read as the user's own — stays in memory and does not reach that person's card. It is a recall gap, not a wrong write: the fact is kept, just not filed under the person. | A person's profile may not hold every fact a conversation gave about them; the memory page can. Do not promise the People view is the whole of what is known about someone. | W6 |
 
 ---
@@ -543,9 +536,9 @@ in the backend.
 | Date | Change |
 |---|---|
 | 2026-12-01 | First version. |
-| 2026-12-01 | The background jobs and the Inbox moved onto the turn loop the same day: everything that was marked "Building" is "Works", and that mark is gone. Limit L21 (a suggestion's date) and the recorded Inbox examples 13 and 14 added. |
-| 2026-12-01 | A suggestion's day is worked out by calendar rules from the email's own words (section 6.3; L21 rewritten to what is left). Inbox examples 13 and 14 recorded again on that code: 13 now proposes the right day. |
+| 2026-12-01 | The background jobs and the Inbox moved onto the turn loop the same day: everything that was marked "Building" is "Works", and that mark is gone. The recorded Inbox example 14 added. |
 | 2026-12-01 | Every `tool_result` says whether the tool ran and did what was asked (`ok`) and whether its result holds outside text (`untrusted`): addition A4 works. A request with a missing or an unknown argument is refused in plain words before any decision is asked (G13). The recorded examples predate the two new fields; they are recorded again with the reminder and calendar changes. |
 | 2026-12-01 | Reminders have a time of day, can be changed and marked done, and are listed by day or range; the calendar lists a range, numbers its events, and can move and cancel one (L4, L5, L12, L20 rewritten to what is left; G13 widened). A write's result now names what it wrote ("Reminder #4 set for 2024-05-16 (Thursday) at 17:00: …"), and a decision card's `preview` shows the weekday a new entry falls on, or the entry as it is before a change. The examples are recorded again on this code. |
 | 2026-12-01 | A correction sent instead of a decision is tied to the proposal it replaces: the model is given the cancelled request again, and the new decision card carries `replaces`, the earlier request and what differs (section 3.3). L20 and L12 rewritten with the evening's measurements; the examples recorded again. |
-| 2026-12-03 | People added (section 6.6): the curated directory, profiles, notes with history, free-text links read from both ends, one approved write path, and the harvest-consent floor (saved silently only under a strict same-message rule, else an Inbox ask, else memory). A harvest ask is a third `job_id` (`people-harvest`) and carries its origin as `about` — the conversation and the user's own sentence — the way a suggestion carries its email (section 6.3). The brief gains a "What I learned" section listing every silent save. Removing a contact does not erase the conversation recap that names them (separate records, section 6.2). Limit L22 added (a fact framed around the user stays in memory, not the person's card). The People-specific streams (a harvest ask, a brief with "What I learned") are still to be recorded; until then a harvest ask is the same Inbox-card mechanism as the suggestion streams `13`, and the brief as `14`. |
+| 2026-12-03 | People added (section 6.6): the curated directory, profiles, notes with history, free-text links read from both ends, one approved write path, and the harvest-consent floor (saved silently only under a strict same-message rule, else an Inbox ask, else memory). A harvest ask has its own `job_id` (`people-harvest`) and carries its origin as `about` — the conversation and the user's own sentence (section 6.3). The brief gains a "What I learned" section listing every silent save. Removing a contact does not erase the conversation recap that names them (separate records, section 6.2). Limit L22 added (a fact framed around the user stays in memory, not the person's card). The People-specific streams (a harvest ask, a brief with "What I learned") are still to be recorded; until then the brief is built as `14`. |
+| 2026-12-03 | The nightly mail scan is retired: the morning brief lists the unread mail and the user asks from there. Its `suggest-reminders` Inbox items, their `about` (the email and its sentence) and limit L21 are gone, and so are examples 13. Example `16a-inbox-with-a-people-ask-waiting` records a People harvest ask waiting in the Inbox; the after-decision example for an Inbox ask is recorded with the mail work that follows. |

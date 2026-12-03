@@ -1,10 +1,10 @@
 """The honesty floor: a finished answer must not claim a write that did not happen.
 
 ``INSTRUCTIONS`` already tells the model never to say something was done unless a tool
-result shows it. This is the code floor under that rule — the same ceiling (prompt) /
-floor (code) split the suggestion scan uses, because a rule a prompt states is one a model
-breaks some of the time. The turn loop runs it at the end of a plain-answer turn: if no
-write ran this turn yet the answer says one did, the floor appends an honest correction.
+result shows it. This is the code floor under that rule — a ceiling (prompt) / floor
+(code) split, because a rule a prompt states is one a model breaks some of the time. The
+turn loop runs it at the end of a plain-answer turn: if no write ran this turn yet the
+answer says one did, the floor appends an honest correction.
 
 The claim detector is the one the replay eval validated against labelled replies: it reads
 first-person completion claims ("I've added the reminder", "Done, it's on your calendar")

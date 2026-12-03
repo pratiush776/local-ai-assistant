@@ -20,8 +20,8 @@ routing is DETERMINISTIC (principle 4 — never the model's judgement):
      The same-message, same-person rule is what stops a second contact's address elsewhere
      in the thread aiming the note at the wrong person.
   3. Else, when the subject still names exactly one person, propose the note as an ask the
-     user approves in the Inbox (the `jobs.suggest` pattern: a job thread paused on
-     `update_person`, with an origin cue; a tainted source is flagged, never silent).
+     user approves in the Inbox (a job thread paused on `update_person`, with an origin
+     cue; a tainted source is flagged, never silent).
   4. Else — the fact is about nobody the store curates — it falls back to memory, as it
      did before People, so a takeaways-only thread loses nothing. The ledger check in (1)
      comes first, so a deleted person's fact does not sneak back this way.
@@ -52,8 +52,7 @@ SILENT_HARVEST_ENABLED = True
 HARVEST_JOB_ID = "people-harvest"
 
 # At most this many asks per harvested thread, so one long conversation can't flood the
-# Inbox (as `jobs.suggest` caps reminder proposals). A person-fact past the cap falls back
-# to memory rather than being dropped.
+# Inbox. A person-fact past the cap falls back to memory rather than being dropped.
 ASK_CAP = 5
 
 # Lines that mark a message as quoting or pasting someone else's text rather than being the

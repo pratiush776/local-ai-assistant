@@ -51,11 +51,13 @@ of the recording; only the persona's own date is pinned.
 
 | File | Shows | Worth noticing |
 |---|---|---|
-| `13a-inbox-with-a-suggestion-waiting` (`.inbox.json`, `.thread.json`) | The Inbox after the mail scan found one dated commitment: a suggestion waiting for a decision, and its thread. | `about` holds the email and the words the day was worked out from: "Saturday 18th", in an email sent on Monday 13 May 2024, is 18 May; the card's `preview` gives that day's weekday. `tainted` is true: the reminder comes from an email. The suggestion carries no time of day yet. |
-| `13b-inbox-suggestion-approved` | The decision: the write runs at once, then a closing sentence. | The `tool_result` arrives within milliseconds of the yes; the sentence a second later. |
-| `13c-inbox-after-the-decision` (`.inbox.json`) | The same item afterwards. | `decisions` holds what was approved and the action's own result, with `ok`. |
 | `14a-inbox-brief-run` | The morning brief's turn: three reads made by the job, then the model writes. | The three reads take 5 ms together; the first word comes at 3.0 s, the brief is done at 9.2 s. No tool is offered to the model in this turn. |
 | `14b-inbox-with-the-brief` (`.inbox.json`) | The Inbox with that brief as an item. | `answer` is the brief's text. |
+| `16a-inbox-with-a-people-ask-waiting` (`.inbox.json`, `.thread.json`) | The Inbox with a People harvest ask waiting for a decision, and its thread: a fact about Mark Davies from one of the user's conversations, to be added as a note on his card. Recorded on 3 December 2026 from the harvest's own code against a scratch database; the ask is opened by code and pauses before any model call, so the Inbox holds this item alone. | `about` holds where the fact came from: the conversation (`source_thread`), the person, the note proposed and the user's own sentence (`evidence`). `tainted` is false on the card and in `about`: nothing was read from outside, and the user's message named Mark without his address, so the fact was asked about rather than saved silently. The card's `preview` names the person. |
+
+The decision on an Inbox ask (the approved write, then a closing sentence) and the item
+afterwards are recorded with the mail work that follows the mail scan's retirement.
+Deciding is the same call as deciding in a chat (`04a` → `04b`, `05a` → `05b`).
 
 ## What they are not
 

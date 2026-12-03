@@ -7,7 +7,7 @@ screen or aloud."
 
 This file does that for every journey in it, touched or not, so the frontend knows which
 ones it can build now. The marks (**Works**, **Planned**, **Not yet**) and the
-limit numbers (L1 to L21) are those of the [contract](README.md). The replays are the files
+limit numbers (L1 to L22) are those of the [contract](README.md). The replays are the files
 in [`examples/`](examples/): real event streams of the turn loop on the demo persona's data
 with the date pinned to 15 May 2024, and beside each the thread as a surface reads it back
 afterwards (`*.thread.json`: "what survived reload").
@@ -20,7 +20,7 @@ afterwards (`*.thread.json`: "what survived reload").
 | Continue a conversation | **Yes**, except re-joining live text | New chat, reload during a decision and reopening after a restart work. Re-joining a turn that is still streaming is planned. |
 | Review an approval | **Yes** | The decision card, taken once, surviving restarts: works. |
 | Manage reminders | **Partly** | Add with a time of day, list by day or range, change, mark done and delete, each write with approval; a correction before deciding is tied to the proposal it replaces (example `12`). No alert at the time, no time zone. |
-| Review a suggestion; receive a morning brief | **Yes, against section 6.3** | Inbox conversations, on the turn loop since 1 December. A suggestion's day is worked out from the email's own words on the calendar (L21 for what is left). |
+| Review a suggestion; receive a morning brief | **Yes, against section 6.3** | Inbox conversations, on the turn loop since 1 December. A suggestion is an Inbox ask (today a People harvest ask); nothing is suggested from mail: the brief lists the unread mail. |
 | Read and reply to email | **Partly** | Demo mailbox; a reply is a draft the user sends themselves; drafts can be listed, revised and deleted. |
 | Manage a calendar | **Partly** | Read by day, range or title; add, move and cancel with approval, each event named by its number. No invitations, no participants on an existing event. |
 | Attach, search, compare | **Partly** | A file can be added and searched. It is not tied to the question; no open, next passage or compare. |
@@ -204,12 +204,11 @@ with its state readable.
 | | |
 |---|---|
 | Works | The decision itself (contract section 3.3). |
-| Works | A suggestion is an Inbox conversation: the email that prompted it and the sentence in it (`about.evidence`) beside the proposed reminder; a dismissed one is not proposed again while its conversation exists (30 days); each decision listed with what actually happened, including "approved, result unknown" after an interruption. |
-| Works | The proposed day: worked out from the email's own words on the calendar, counted from the day the email was sent. Nothing is proposed when the words name no day, contradict the calendar, or name a day that has passed. |
-| Not yet | A day that depends on the rest of the conversation (a reply that says only "Wednesday"): the nearest one is proposed (L21). A time of day on the reminder (L4). |
-| Promise now | Build against contract section 6.3, and show the date with its weekday beside the email's sentence. |
-| Survives reload | The suggestion, the decision, the outcome. |
-| Replay | `13a-inbox-with-a-suggestion-waiting` → `13b-inbox-suggestion-approved` → `13c-inbox-after-the-decision` |
+| Works | A suggestion is an Inbox ask, an Inbox conversation paused on the write it proposes. Today that is a People harvest ask: where the fact came from (`about`: the conversation and the user's own sentence) beside the note it wants to add; each decision listed with what actually happened, including "approved, result unknown" after an interruption; the conversation is deleted 30 days after its last activity. |
+| Not yet | Suggestions from mail: nothing proposes a reminder from an email. The morning brief lists the unread mail, and the user asks from there. |
+| Promise now | Build against contract section 6.3, and show the ask's origin (`about.evidence`, the user's own sentence) beside the card. |
+| Survives reload | The ask, the decision, the outcome. |
+| Replay | `16a-inbox-with-a-people-ask-waiting`. The decision is the ordinary card (`04a` → `04b`); the Inbox's own after-decision example is recorded with the mail work that follows. |
 
 ### Receive a morning brief
 
@@ -230,7 +229,7 @@ with its state readable.
 | Not yet | The view itself (the frontend's to build) and any of it over HTTP (section 7 does not serve People). A wider directory searched but not trusted (Gmail connected). |
 | Promise now | A real, editable people list and profile, built against section 6.6. "Removed from People" — not "forgotten everywhere": a past conversation that named them is still searchable. |
 | Survives reload | Everything; it is all stored. |
-| Replay | A directory read or an edit is a tool call inside a chat turn, not a standalone stream; the approval shape is the ordinary decision card (`04a`/`04b`). A harvest ask's own stream is still to be recorded; it is the same card mechanism as the suggestion `13`. |
+| Replay | A directory read or an edit is a tool call inside a chat turn, not a standalone stream; the approval shape is the ordinary decision card (`04a`/`04b`). A harvest ask waiting in the Inbox is `16a-inbox-with-a-people-ask-waiting`. |
 
 ### Learn about people from conversations
 
@@ -240,7 +239,7 @@ with its state readable.
 | Not yet | A fact the conversation framed around the user, not the person, stays in memory and does not reach the card (L22). The wider untrusted directory. |
 | Promise now | Build the ask against section 6.3 — `about` carries the conversation (`source_thread`) and the user's sentence (`evidence`), with `tainted` when the source read outside text. Show "What I learned" in the brief exactly as given; it is where a wrong silent save is caught. |
 | Survives reload | The ask, its decision and outcome; a silent save as a People note. |
-| Replay | Still to record: a harvest ask (waiting → approved) and a brief whose fourth section lists a silent save. Until then build against the suggestion streams `13` (the ask is the same card with `about`) and the brief streams `14`. |
+| Replay | `16a-inbox-with-a-people-ask-waiting`: a harvest ask waiting, with its `about`. Still to record: the ask after its decision (with the mail work that follows) and a brief whose fourth section lists a silent save; until then build the brief against `14`. |
 
 ### Chat, calculate, search the web, or ask Claude
 

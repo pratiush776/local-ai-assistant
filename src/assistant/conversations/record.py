@@ -33,12 +33,13 @@ Four kinds of entry, the same four things a chat model's own conversation format
     and an object. Known today: ``summary`` (``text``, ``through``), ``cleared``
     (``through``), ``approval_requested`` / ``approval_granted`` / ``approval_denied``
     (``request_id``), ``cancelled``, ``scope`` (``tools``: the names the model may call
-    in its turn) and ``suggestion`` (``email_id``, ``evidence``: what a background job
-    proposed from, for the Inbox to show; never read by the model). A name this module
-    has never heard of is stored as it is, so a new note needs no change here. Entries
-    are checked when they are added, never when they are read: a note written under a
-    name or shape that is no longer listed (``migrated``, in threads carried over from
-    the old message table) reads back as it was stored.
+    in its turn) and ``people_harvest`` (``source_thread``, ``subject``, ``note``,
+    ``evidence``: where a harvest ask's fact came from, for the Inbox to show; never
+    read by the model). A name this module has never heard of is stored as it is, so a new
+    note needs no change here. Entries are checked when they are added, never when they
+    are read: a note written under a name or shape that is no longer listed
+    (``migrated``, in threads carried over from the old message table; ``suggestion``,
+    in Inbox threads the retired mail scan opened) reads back as it was stored.
 
 Three rules about order are checked when an entry is added, because the context builder's
 guarantees and the turn engine's approvals rest on them:
@@ -204,7 +205,6 @@ _NOTE_DATA: dict[str, dict[str, _Check]] = {
     "approval_denied": {"request_id": _NAME},
     "cancelled": {},
     "scope": {"tools": _LIST},
-    "suggestion": {"email_id": _NAME, "evidence": _TEXT},
     # The origin cue of a harvested-note ask: which thread the fact came from, the person
     # it is about, the note proposed (the floor's own distilled words), and the user's
     # verbatim sentence it was grounded in (`evidence`). The model never reads it; the

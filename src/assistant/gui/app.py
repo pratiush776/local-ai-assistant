@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta
 import gradio as gr
 import httpx
 
-from .. import clock, surface
+from .. import surface
 from ..conversations import harvest as conv_harvest
 from ..conversations import retirement as conv_retirement
 from ..conversations import store as conversations
@@ -31,7 +31,6 @@ from ..jobs.briefs import morning_brief_job
 from ..jobs.control import jobs_enabled, set_jobs_enabled
 from ..jobs.drafts import run_old_drafts
 from ..jobs.scheduler import build_scheduler, schedule_job
-from ..jobs.suggest import scan_inbox
 from ..knowledge import rag
 from ..models import claude, gateway
 from . import (
@@ -70,18 +69,6 @@ def _toggle_jobs(on: bool):
     return gr.update(
         value=f"<p class='inbox-status'>Background jobs are {state}.</p>", visible=True
     )
-
-
-def _run_scan():
-    """Scan unread email for dated commitments and propose reminders (Lesson 9.3)."""
-    if not jobs_enabled():
-        logging.getLogger(__name__).info("scan skipped — background jobs paused")
-        return
-    try:
-        n = scan_inbox(model=gateway.primary_model(), today=clock.today())
-        logging.getLogger(__name__).info("suggestion scan proposed %d reminder(s)", n)
-    except Exception:
-        logging.getLogger(__name__).exception("suggestion scan failed")
 
 
 def _run_old_drafts():
@@ -141,23 +128,6 @@ def _run_thread_delete():
             )
     except Exception:
         logging.getLogger(__name__).exception("conversation delete failed")
-
-
-def _scan_now():
-    """Run a suggestion scan on a background thread; each hit appears in the Inbox,
-    waiting for a decision. Runs headless like the other jobs so the UI never blocks on
-    the model."""
-    when = datetime.now(UTC) + timedelta(seconds=2)
-    _scheduler.add_job(
-        _run_scan, "date", run_date=when, id="suggest-scan-now", replace_existing=True
-    )
-    return gr.update(
-        value=(
-            "<p class='inbox-status'>Scanning unread email for commitments — "
-            "proposals will appear in the list above.</p>"
-        ),
-        visible=True,
-    )
 
 
 CSS = """
@@ -379,7 +349,6 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
                     inbox_status = gr.HTML("", visible=False)
                     with gr.Row():
                         inbox_refresh = gr.Button("Refresh", size="sm", scale=0)
-                        inbox_scan = gr.Button("🔎 Scan mail now", size="sm", scale=0)
                         inbox_brief_now = gr.Button(
                             "Run morning brief now", size="sm", scale=0
                         )
@@ -551,7 +520,6 @@ with gr.Blocks(title="assistant", fill_height=True, analytics_enabled=False) as 
     demo.load(drafts_panel.load_drafts, None, drafts_out)
     for ev in (drafts_tab.select, drafts_refresh.click):
         ev(drafts_panel.load_drafts, None, drafts_out)
-    inbox_scan.click(_scan_now, None, inbox_status)
     inbox_brief_now.click(_run_brief_now, None, inbox_status)
     s_jobs_on.change(_toggle_jobs, [s_jobs_on], s_jobs_status)
 
@@ -612,10 +580,6 @@ def main() -> None:
     # Register the real recurring jobs, then start the scheduler. (Jobs live in the
     # in-memory store, so they are re-registered on each launch — see 9.1 parking note.)
     schedule_job(_scheduler, morning_brief_job(), "cron", hour=7, minute=0)
-    # Daily suggestion scan: read new mail, propose a reminder for each dated commitment.
-    _scheduler.add_job(
-        _run_scan, "cron", hour=7, minute=5, id="suggest-scan", replace_existing=True
-    )
     # Daily old-drafts sweep: ask once about drafts left untouched for two weeks.
     _scheduler.add_job(
         _run_old_drafts,
