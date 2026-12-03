@@ -49,9 +49,13 @@ def norm_handle(kind: str, original: str) -> str:
 
 _EMBED_DOC = "search_document"
 _EMBED_QUERY = "search_query"
-# Provisional cosine-distance gate for the vector lane, mirroring memory's
-# RECALL_MAX_DISTANCE: a note joins the semantic lane only this close to the query, so a far
-# nearest-note can never defeat an honest "nobody". RUN 3 sets the real value.
+# Cosine-distance gate for the vector lane, MEASURED against real nomic on People-note
+# query/note pairs (2026-12-02): related pairs 0.31–0.49, clearly-unrelated 0.53–0.65
+# ("who is Einstein" vs a boat note = 0.65). 0.50 keeps every real match (recall-favouring,
+# like memory's recall cutoff and rag's rerank threshold) and rejects the clearly-unrelated,
+# so a random query still abstains. It is NOT a clean precision cutoff — a semantically
+# ADJACENT wrong pair ("food" vs a jazz note = 0.46) slips it and is caught downstream by
+# RRF rank + grounded generation. RUN 3 may tune it.
 _NOTE_MAX_DISTANCE = 0.50
 _RRF_K = 60  # reciprocal-rank fusion constant, as the files source uses
 
