@@ -15,11 +15,14 @@ from .runner import Job
 def brief_requests() -> list[dict]:
     """The brief's reads, made when the job runs. `get_unread_emails` returns full
     bodies, so `get_email` would add nothing; the brief lists the day by date, so
-    `find_event`'s title search is never needed."""
+    `find_event`'s title search is never needed. `recent_people_notes` is the harvest's
+    'what I learned' — the notes it saved on its own overnight, so every silent write is
+    surfaced to the user in the one place they already open."""
     return [
         {"name": "list_events", "arguments": {"date": clock.today()}},
         {"name": "list_reminders", "arguments": {}},
         {"name": "get_unread_emails", "arguments": {}},
+        {"name": "recent_people_notes", "arguments": {}},
     ]
 
 
@@ -27,17 +30,19 @@ def brief_requests() -> list[dict]:
 # A good brief prompt decides: what to include and in what order; what "needs my
 # attention" means for email (and what to SKIP); how to report nothing; grounding
 # (only tool data, never echo secrets); and format/length.
-BRIEF_PROMPT = """Today's calendar, reminders and unread email are read for you right \
-after this message (list_events, list_reminders, get_unread_emails). Using only what \
-those results say — never invent events, emails, attendees, or facts, and never rate \
-an email by how urgent its wording sounds — write Emma's morning brief.
+BRIEF_PROMPT = """Today's calendar, reminders and unread email, and the notes I saved to \
+People on my own overnight, are read for you right after this message (list_events, \
+list_reminders, get_unread_emails, recent_people_notes). Using only what those results \
+say — never invent events, emails, attendees, or facts, and never rate an email by how \
+urgent its wording sounds — write Emma's morning brief.
 
-Use exactly these three section headers, in this order, and print all three even when \
+Use exactly these four section headers, in this order, and print all four even when \
 a section is empty:
 
 ## Today's schedule
 ## Needs your attention
 ## Reminders due today
+## What I learned
 
 Fill each section from the tools:
 - Today's schedule — today's events in time order, one line each (time, title, location).
@@ -48,6 +53,9 @@ social-network notifications, security or verification codes, two-factor codes, 
 password-reset or other automated system email — do not mention them at all. When \
 unsure whether a real person's email needs a reply, include it.
 - Reminders due today — only reminders dated today.
+- What I learned — the notes from recent_people_notes, reproduced EXACTLY as given, one \
+per line, so Emma can catch anything I saved that she would not want kept. Do not reword, \
+add to, or judge them.
 
 Under an empty section write a single short line (for example "Nothing due today."). \
 If a result is an error, write "Couldn't check." under its section instead: "Nothing \

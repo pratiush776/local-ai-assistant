@@ -6,11 +6,19 @@ confirmed handles (the trust list), and dated notes. `find_people` reads only th
 assistant's own data, so it carries no outside text and never taints a turn. The writes
 ask for approval (a new contact, a detail change) and carry the trust-change warning after
 an outside read; an address added through `update_person` is confirmed by that approval.
-The confidence-gated silent path and the durable proposal ids arrive with the harvest flow.
+`recent_people_notes` lists what the background harvest saved on its own, for the morning
+brief; the harvest floor and its consent ledger live in `conversations.people_harvest`.
 """
 
+from datetime import timedelta
+
+from assistant import clock
 from assistant.people import store as people
 from assistant.tools.tool import Failure, Tool, listing
+
+# How far back the morning brief looks for notes the harvest added on its own. A touch over
+# a day so the daily brief overlaps rather than skips; People remains the full record.
+LEARNED_WINDOW = timedelta(hours=25)
 
 SHOWN = 20  # the longest list of matches given back whole
 # People evidence budget: a card shows at most this many of a person's most-recent notes,
@@ -348,6 +356,32 @@ find_people = Tool(
         "required": ["query"],
     },
     run=_find_people,
+    asks=False,
+)
+
+
+def _recent_people_notes() -> str:
+    """The notes the harvest added to People on its own in the last day — for the morning
+    brief's 'what I learned'. Reads only the assistant's own data, so it carries no outside
+    text and never taints a turn."""
+    cutoff = (clock.now() - LEARNED_WINDOW).isoformat()
+    rows = people.recent_silent_notes(since=cutoff)
+    if not rows:
+        return "No notes added on my own in the last day."
+    return listing(
+        [f"{r['person']}: {r['note']}" for r in rows],
+        SHOWN,
+        "open the People view for the rest",
+    )
+
+
+recent_people_notes = Tool(
+    name="recent_people_notes",
+    description="List the notes I saved to People on my own in the last day, from the "
+    "nightly harvest of the user's conversations — for the morning brief's 'what I "
+    "learned'. No arguments.",
+    parameters={"type": "object", "properties": {}},
+    run=_recent_people_notes,
     asks=False,
 )
 

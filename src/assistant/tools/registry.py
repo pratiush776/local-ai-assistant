@@ -52,6 +52,7 @@ TOOLS: tuple[Tool, ...] = (
     mail.update_draft,
     mail.delete_draft,
     people.find_people,
+    people.recent_people_notes,
     people.add_person,
     people.update_person,
     people.delete_person,

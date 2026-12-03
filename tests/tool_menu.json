@@ -599,6 +599,17 @@
  {
   "type": "function",
   "function": {
+   "name": "recent_people_notes",
+   "description": "List the notes I saved to People on my own in the last day, from the nightly harvest of the user's conversations — for the morning brief's 'what I learned'. No arguments.",
+   "parameters": {
+    "type": "object",
+    "properties": {}
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
    "name": "add_person",
    "description": "Save a new person to the user's People. A name alone is enough; an address is added and confirmed separately. Use on an explicit 'add so-and-so'.",
    "parameters": {

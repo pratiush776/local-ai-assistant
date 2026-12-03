@@ -76,7 +76,7 @@ def shape(db, thread_id):
 # ---------- the morning brief ----------
 
 
-def test_the_brief_is_three_reads_and_one_model_call_with_no_menu(
+def test_the_brief_is_four_reads_and_one_model_call_with_no_menu(
     model_server, db, ran, traces, notified
 ):
     model_server.script(reply("## Today's schedule\n09:00 standup"))
@@ -90,22 +90,32 @@ def test_the_brief_is_three_reads_and_one_model_call_with_no_menu(
         ("list_events", {"date": clock.today()}),
         ("list_reminders", {}),
         ("get_unread_emails", {}),
+        ("recent_people_notes", {}),
     ]
     assert shape(db, thread_id) == [
         ("user", BRIEF_PROMPT[:20]),
         ("note", "scope"),
         ("note", "trust_eligible"),
-        ("assistant", ["list_events", "list_reminders", "get_unread_emails"]),
+        (
+            "assistant",
+            [
+                "list_events",
+                "list_reminders",
+                "get_unread_emails",
+                "recent_people_notes",
+            ],
+        ),
         ("tool", "list_events"),
         ("tool", "list_reminders"),
         ("tool", "get_unread_emails"),
+        ("tool", "recent_people_notes"),
         ("assistant", []),
         ("note", "cleared"),
     ]
     [sent] = model_server.chats
     assert (sent.purpose, sent.lane) == ("agent_step", "background")
     assert "tools" not in sent.json
-    assert [m["role"] for m in sent.json["messages"]].count("tool") == 3
+    assert [m["role"] for m in sent.json["messages"]].count("tool") == 4
     # the trace is written, with the turn's model call
     [trace] = traces
     assert trace["query"] == BRIEF_PROMPT
@@ -114,6 +124,7 @@ def test_the_brief_is_three_reads_and_one_model_call_with_no_menu(
         "list_events",
         "list_reminders",
         "get_unread_emails",
+        "recent_people_notes",
     ]
 
 
@@ -126,9 +137,10 @@ def test_the_brief_reads_today_when_it_runs(monkeypatch):
 
 
 def test_the_brief_prompt_says_how_to_report_a_read_that_failed():
-    assert BRIEF_PROMPT.startswith(
-        "Today's calendar, reminders and unread email are read for you right after "
-        "this message (list_events, list_reminders, get_unread_emails)."
+    assert BRIEF_PROMPT.startswith("Today's calendar, reminders and unread email")
+    assert (
+        "(list_events, list_reminders, get_unread_emails, recent_people_notes)"
+        in BRIEF_PROMPT
     )
     assert 'If a result is an error, write "Couldn\'t check."' in BRIEF_PROMPT
 

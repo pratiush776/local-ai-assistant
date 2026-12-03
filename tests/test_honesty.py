@@ -27,6 +27,7 @@ READS = frozenset(
         "get_email",
         "list_drafts",
         "find_people",
+        "recent_people_notes",
     }
 )
 

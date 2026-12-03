@@ -79,6 +79,7 @@ NEITHER = {
     "list_drafts",
     "update_draft",
     "find_people",
+    "recent_people_notes",
 }
 # A People write changes who the user trusts — sensitive, so a tainted turn warns.
 TRUST_CHANGING = {"add_person", "update_person", "delete_person"}
@@ -89,7 +90,7 @@ def named(flag) -> set[str]:
 
 
 def test_the_tools_and_what_each_one_is():
-    assert len(registry.TOOLS) == 29
+    assert len(registry.TOOLS) == 30
     assert registry.names() == ASKS | OUTSIDE_TEXT | NEITHER
     assert named(lambda t: t.asks) == ASKS
     assert named(lambda t: t.outside_text) == OUTSIDE_TEXT

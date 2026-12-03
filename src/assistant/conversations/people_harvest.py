@@ -42,11 +42,12 @@ from . import store as convstore
 
 log = logging.getLogger(__name__)
 
-# The PM's switch for the silent branch (guard 2). Built and tested off; flipped on once
-# the brief safety net is in and RUN 4 has measured the residual (a header-less pasted
-# email quoting a real confirmed handle). Until then every person-fact routes to an ask
-# or to memory — nothing is ever written to a person without approval.
-SILENT_HARVEST_ENABLED = False
+# The silent branch (guard 2), ON per the PM's call (D2): a person-fact from the user's own
+# words about a confirmed contact, in a clean thread, is saved without asking, and surfaced
+# the next morning in the brief's "what I learned" (the safety net). The measured residual —
+# a header-less pasted email quoting a REAL confirmed handle — passes the guards; it shows in
+# that brief and is deletable. Everything else is still an ask or memory.
+SILENT_HARVEST_ENABLED = True
 
 HARVEST_JOB_ID = "people-harvest"
 

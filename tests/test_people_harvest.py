@@ -207,7 +207,9 @@ def test_a_fact_about_nobody_curated_falls_back_to_memory(db):
 
 
 def test_the_ask_cap_sends_an_overflow_fact_to_memory(db):
-    _seed_sam(db)
+    # An unconfirmed handle keeps this off the silent path (which the cap does not gate);
+    # it is a would-be ask, and with the cap reached (can_ask=False) it falls back to memory.
+    _seed_sam(db, confirmed=False)
     thread, msgs = _fact()
     out = ph.harvest_fact(
         thread,
@@ -222,7 +224,10 @@ def test_the_ask_cap_sends_an_overflow_fact_to_memory(db):
     assert out == "fallback"  # not lost — the caller writes it to memory
 
 
-def test_with_silent_off_a_curated_person_fact_becomes_an_ask(db, tmp_path):
+def test_with_silent_off_a_curated_person_fact_becomes_an_ask(
+    db, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(ph, "SILENT_HARVEST_ENABLED", False)
     pid = _seed_sam(db)
     conv = tmp_path / "conv.db"
     thread = SimpleNamespace(thread_id="src-9")
@@ -264,3 +269,24 @@ def test_with_silent_on_a_safe_fact_is_written_without_asking(db, monkeypatch):
     )
     assert out == "silent"
     assert people.note_count(pid) == 1
+
+
+def test_with_silent_on_an_unsafe_fact_still_asks(db, tmp_path):
+    # Silent is ON by default now. An unconfirmed handle fails the silent guard, so a
+    # curated-person fact still becomes an ask — never a silent write.
+    pid = _seed_sam(db, confirmed=False)
+    conv = tmp_path / "conv.db"
+    thread = SimpleNamespace(thread_id="src-11")
+    msgs = [_msg("user", "Sam (sam@work.com) has a dog.")]
+    out = ph.harvest_fact(
+        thread,
+        msgs,
+        [],
+        subject="Sam",
+        essence="Sam has a dog",
+        evidence="has a dog",
+        can_ask=True,
+        db_path=conv,
+    )
+    assert out == "asked"
+    assert people.note_count(pid) == 0  # nothing written silently

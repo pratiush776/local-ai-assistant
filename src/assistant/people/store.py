@@ -443,6 +443,32 @@ def proposals(
     return [dict(r) for r in rows]
 
 
+def recent_silent_notes(*, since: str) -> list[dict]:
+    """The notes the harvest added on its own — accepted proposals created since `since`
+    (an ISO stamp) — newest first, each resolved to the person's current display name and
+    the note text. The morning brief's "what I learned" reads this so every silent write is
+    surfaced to the user; a proposal whose person was since deleted is dropped (no name)."""
+    out: list[dict] = []
+    for r in proposals(state="accepted", since=since):
+        name = display_name(r["person_id"]) if r["person_id"] else None
+        note = None
+        if r["payload"]:
+            try:
+                note = json.loads(r["payload"]).get("note")
+            except (ValueError, TypeError):
+                note = None
+        if name and note:
+            out.append(
+                {
+                    "person": name,
+                    "note": note,
+                    "source": r["source"],
+                    "created": r["created"],
+                }
+            )
+    return out
+
+
 def delete_proposal(key: str) -> None:
     """Remove a still-PENDING proposal row outright — only to compensate a half-made ask
     (the row recorded, the Inbox thread then failing to open), so the fact is retried
