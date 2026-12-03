@@ -18,6 +18,8 @@ export interface LiveHooks {
   turnStarted(threadId: string): void
   /** The turn is over: read the chat again. The live turn is dropped once this resolves. */
   turnEnded(threadId: string): Promise<void>
+  /** The backend stopped answering in the middle of a turn. */
+  unreachable(threadId: string): void
 }
 
 /** Consecutive failed attempts to reach a turn's stream before it is given up. */
@@ -206,5 +208,6 @@ export class LiveTurns {
     if (!entry) return
     const turn = { ...entry.turn, label: null, ended: true, stopped: 'model_error' }
     this.put(threadId, { ...entry, turn })
+    this.hooks.unreachable(threadId)
   }
 }

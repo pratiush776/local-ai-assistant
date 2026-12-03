@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router'
 import { Composer } from '../components/Composer'
 import { greeting } from '../core/time'
 import type { Thread } from '../core/types'
-import { threadQuery, useServices } from '../services'
+import { threadQuery, threadsQuery, useServices } from '../services'
 
 const SUGGESTIONS = [
   "What's on my calendar today?",
@@ -37,6 +37,11 @@ export function NewChat() {
       // A fresh chat can be neither busy nor missing, so the result needs no handling here.
       void live.send(id, text, 0)
       return true
+    } catch (error) {
+      // The chat could not be made. Asking for the chats again is how the page finds out,
+      // and says, that the backend is not there (Shell).
+      void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
+      throw error
     } finally {
       starting.current = false
     }

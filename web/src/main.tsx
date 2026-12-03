@@ -26,6 +26,9 @@ const live = new LiveTurns(api, {
     void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
     await queryClient.fetchQuery({ ...threadQuery(api, threadId), staleTime: 0 })
   },
+  // Asking for the chats again is how the page finds out, and says, that the backend is
+  // not there (Shell).
+  unreachable: () => void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey }),
 })
 
 createRoot(document.getElementById('root')!).render(

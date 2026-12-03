@@ -26,7 +26,7 @@ function fakeApi(script: { send?: () => Response; events?: (after: number) => Re
 }
 
 function hooks() {
-  return { turnStarted: vi.fn(), turnEnded: vi.fn(async () => {}) }
+  return { turnStarted: vi.fn(), turnEnded: vi.fn(async () => {}), unreachable: vi.fn() }
 }
 
 /** Resolves once the chat's live turn is gone (the chat was read again). */
@@ -137,7 +137,7 @@ describe('LiveTurns', () => {
     const { api } = fakeApi({
       send: () => eventStream([sse(1, 'turn', { thread_id: 't', client_id: 'c' }), sse(2, 'done', { stopped: 'cut_off' })]),
     })
-    const h = { turnStarted: vi.fn(), turnEnded: vi.fn(async () => Promise.reject(new Error('offline'))) }
+    const h = { ...hooks(), turnEnded: vi.fn(async () => Promise.reject(new Error('offline'))) }
     const live = new LiveTurns(api, h)
     await live.send('t', 'Hi', 0)
     await vi.waitFor(() => expect(h.turnEnded).toHaveBeenCalled())
@@ -156,5 +156,14 @@ describe('LiveTurns', () => {
     await Promise.resolve()
     expect(live.get('t')?.turn).toMatchObject({ user: 'Hi', stopped: 'busy' })
     expect(h.turnEnded).not.toHaveBeenCalled()
+  })
+
+  it('ends a turn here, and says the backend is gone, when a refusal will not change', async () => {
+    const { api } = fakeApi({ send: () => Response.json({ error: 'forbidden' }, { status: 403 }) })
+    const h = hooks()
+    const live = new LiveTurns(api, h)
+    await live.send('t', 'Hi', 0)
+    expect(live.get('t')?.turn).toMatchObject({ user: 'Hi', ended: true, stopped: 'model_error' })
+    expect(h.unreachable).toHaveBeenCalledWith('t')
   })
 })

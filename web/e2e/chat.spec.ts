@@ -135,6 +135,27 @@ test('the theme switch turns the page dark, and the choice survives a reload', a
   await expect(page.getByRole('button', { name: 'Switch to light theme' })).toBeVisible()
 })
 
+test('when the backend is not there the page says so, keeps the message, and recovers', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
+  const line = page.getByText("Can't reach Dawn on this Mac. Is it running?")
+  await expect(line).toHaveCount(0)
+
+  await page.route('**/v0/**', (route) => route.abort())
+  const field = page.getByLabel('Message Dawn')
+  await field.fill('are you there?')
+  await field.press('Enter')
+  await expect(line).toBeVisible()
+  await expect(field).toHaveValue('are you there?')
+  await expect(page).toHaveURL(/\/$/)
+
+  await page.unroute('**/v0/**')
+  await expect(line).toHaveCount(0, { timeout: 15_000 })
+  await field.press('Enter')
+  await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  await expect(main(page).locator('.answer')).toContainText('short answer from the stand-in')
+})
+
 test.describe('at phone width', () => {
   test.use({ viewport: { width: 390, height: 844 } })
 
