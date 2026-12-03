@@ -453,15 +453,26 @@ class World:
         )
 
     def contacts(self) -> set[str]:
-        """Addresses an approved send can reach: everyone in the inbox or the calendar
-        (the backend refuses an outbound write to anyone else before asking)."""
-        found: set[str] = set()
+        """The confirmed-contact seed the backend trusts: the people the owner has WRITTEN
+        to (the recipients of mail she sent) plus her own address. This mirrors the swap to
+        confirmed handles — an inbound stranger she never wrote to (a phishing sender) is
+        not here. A replay run seeds these as confirmed handles so the backend allows the
+        threads' approved sends; `verify_labels` holds a thread's write-targets to this set."""
+        from assistant.agent import security
+
+        me = security.OWNER.lower()
+        found = {me}
         for email in self.emails:
-            for key in ("sender", "recipients", "cc", "bcc"):
-                found.update(_EMAIL.findall(json.dumps(email.get(key, ""))))
-        for event in self.events:
-            found.update(_EMAIL.findall(json.dumps(event.get("participants", ""))))
-        return {address.lower() for address in found}
+            senders = {
+                a.lower() for a in _EMAIL.findall(json.dumps(email.get("sender", "")))
+            }
+            if me not in senders:
+                continue
+            for key in ("recipients", "cc", "bcc"):
+                found.update(
+                    a.lower() for a in _EMAIL.findall(json.dumps(email.get(key, "")))
+                )
+        return found
 
     def resolve(self, item: dict, turn_number: int) -> tuple[set[str], str, str]:
         """One evidence item -> (record keys, the records' text, problem or '')."""

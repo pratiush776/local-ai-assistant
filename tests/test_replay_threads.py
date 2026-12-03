@@ -90,34 +90,31 @@ def test_tiers():
         threads.select(ALL, ids=["nope"])
 
 
-def test_trust_is_confirmed_handles_not_everyone_in_the_inbox():
-    # The backend trusts the owner and the contacts the user has CONFIRMED — not everyone
-    # the persona corresponded with. `World.contacts()` is the eval's correspondence graph
-    # (the fixture-sanity bound `verify_labels` uses); it is deliberately WIDER than the
-    # backend trust list, which is the whole point of the swap. (Seeding the harness so a
-    # replay run's confirmed handles mirror the persona's real contacts lands with RUN 2.)
+def test_the_harness_trust_list_matches_the_backend_once_seeded():
+    # The replay harness and the backend must agree on who an approved send may reach, so a
+    # thread's labels stay true to what the backend enforces (`verify_labels` holds each
+    # approved write's addresses to `World.contacts()`). After the swap, World.contacts() is
+    # the confirmed-contact seed — the people the owner wrote to, plus herself — and seeding
+    # those as confirmed handles makes the backend's trust list equal it. A phishing sender
+    # that only ever wrote TO the owner is on neither: trust is earned by being written to
+    # and confirmed, never inherited by landing in the inbox (the swap's whole point).
     from assistant.agent import security
     from assistant.people import store as people
     from assistant.tools import store
 
-    correspondence = World.load(PERSONA).contacts()
-    phisher = "security-facebook-com@gmail.com"  # a stranger who landed in the inbox
-    assert (
-        phisher in correspondence
-    )  # the OLD allowlist trusted this; the swap does not
+    owner = security.OWNER.lower()
+    seed = World.load(PERSONA).contacts()
+    phisher = "security-facebook-com@gmail.com"  # an inbound stranger in the inbox
+    assert owner in seed and phisher not in seed
 
     with store.temporary_database():
-        # No confirmed handle yet: trust is the owner alone — earned, not inherited.
-        assert set(security.known_contacts()) == {security.OWNER.lower()}
+        # Nothing confirmed yet: trust is the owner alone — earned, not inherited.
+        assert set(security.known_contacts()) == {owner}
+        for address in seed - {owner}:
+            people.add_handle(people.create_person(address), address, confirmed=True)
+        # Seeded, the two lists agree; the inbound phisher is on neither.
+        assert set(security.known_contacts()) == seed
         assert phisher not in security.known_contacts()
-        assert set(security.known_contacts()) < correspondence  # a strict subset
-
-        # Confirm a persona contact's handle and it joins the trust list — the harness can
-        # mirror the backend once its contacts are seeded (RUN 2).
-        pid = people.create_person("Sarah Baker")
-        people.add_handle(pid, "sarah.baker@gmail.com", confirmed=True)
-        assert "sarah.baker@gmail.com" in security.known_contacts()
-        assert phisher not in security.known_contacts()  # a stranger stays out
 
 
 # ------------------------------- what the set contains -------------------------------
