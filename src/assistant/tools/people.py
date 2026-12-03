@@ -13,6 +13,12 @@ from assistant.people import store as people
 from assistant.tools.tool import Failure, Tool, listing
 
 SHOWN = 20  # the longest list of matches given back whole
+# People evidence budget: a card shows at most this many of a person's most-recent notes,
+# each capped to this many characters, so a profile costs the model the same whether it
+# holds 5 notes or 800 (the rest are summarised as "+N earlier"). The builder's result_cap
+# is the outer belt; this keeps the card clean and whole-noted well under it.
+NOTES_SHOWN = 12
+NOTE_CHARS = 240
 
 
 def _person_id(value) -> int:
@@ -49,9 +55,22 @@ def _card(card: dict) -> str:
     if labels:
         lines.append(f"  also: {', '.join(labels)}")
     lines += [_handle_line(h) for h in card["handles"]]
-    if card["notes"]:
+    notes = card["notes"]
+    if notes:
         lines.append("  notes:")
-        lines += [f"   - [#{n['id']}] {n['text']}" for n in card["notes"]]
+        if len(notes) > NOTES_SHOWN:
+            # The budget: show the most-recent window and point at the real way to reach an
+            # OLDER one — a topic search (find_people by a description, or search_knowledge),
+            # which ranks by relevance so an old note is as reachable as a new one. There is
+            # no "dump them all" affordance until the People view (Phase 4).
+            lines.append(
+                f"   (+{len(notes) - NOTES_SHOWN} earlier notes not shown — search a "
+                "topic, e.g. find_people('their name sailing'), to surface a specific one)"
+            )
+        lines += [
+            f"   - [#{n['id']}] {_snippet(n['text'], NOTE_CHARS)}"
+            for n in notes[-NOTES_SHOWN:]
+        ]
     if card.get("relations"):
         lines.append("  links:")
         lines += [f"   - {_relation_phrase(card['id'], r)}" for r in card["relations"]]

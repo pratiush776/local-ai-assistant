@@ -406,38 +406,49 @@ def _note_terms(query: str) -> list[str]:
     ]
 
 
-def _keyword_hits(query: str, limit: int) -> list[tuple[int, int, str]]:
+def _keyword_hits(
+    query: str, limit: int, person_id: int | None = None
+) -> list[tuple[int, int, str]]:
     """The keyword lane: CURRENT notes matching the query's content words, bm25 best-first.
-    Content words only, so a function-word-only query matches nothing. Returns
-    (note_id, person_id, text); empty when the index is absent (a bare context)."""
+    Content words only, so a function-word-only query matches nothing. `person_id` scopes to
+    one person (reaching an old fact on a large profile). Returns (note_id, person_id, text);
+    empty when the index is absent (a bare context)."""
     terms = _note_terms(query)
     if not terms:
         return []
     match = " OR ".join(f'"{t}"' for t in terms)
+    scope_sql = " AND n.person_id = ?" if person_id is not None else ""
+    params = (match, person_id, limit) if person_id is not None else (match, limit)
     try:
         with store.connect() as conn:
             rows = conn.execute(
                 "SELECT n.id, n.person_id, n.text "
                 "FROM note_fts JOIN note n ON n.id = note_fts.rowid "
-                "WHERE note_fts MATCH ? AND n.superseded_by IS NULL "
-                "ORDER BY bm25(note_fts), n.id LIMIT ?",
-                (match, limit),
+                "WHERE note_fts MATCH ? AND n.superseded_by IS NULL"
+                f"{scope_sql} ORDER BY bm25(note_fts), n.id LIMIT ?",
+                params,
             ).fetchall()
     except sqlite3.OperationalError:
         return []
     return [(r["id"], r["person_id"], r["text"]) for r in rows]
 
 
-def _vector_hits(query: str, limit: int) -> list[tuple[int, int, str]]:
+def _vector_hits(
+    query: str, limit: int, person_id: int | None = None
+) -> list[tuple[int, int, str]]:
     """The semantic lane: CURRENT notes whose embedding is within `_NOTE_MAX_DISTANCE` of the
     query, nearest first. The gate is the abstention: an unrelated query leaves it empty
-    rather than returning whoever is merely nearest. Skips the embedder entirely when no
-    current note is embedded, so an empty or keyword-only store never calls it for nothing."""
+    rather than returning whoever is merely nearest. `person_id` scopes to one person. Skips
+    the embedder entirely when no current note is embedded, so an empty or keyword-only store
+    never calls it for nothing."""
+    scope_sql = " AND person_id = ?" if person_id is not None else ""
+    scope_params: tuple = (person_id,) if person_id is not None else ()
     try:
         with store.connect() as conn:
             rows = conn.execute(
                 "SELECT id, person_id, text, embedding FROM note "
-                "WHERE embedding IS NOT NULL AND superseded_by IS NULL"
+                f"WHERE embedding IS NOT NULL AND superseded_by IS NULL{scope_sql}",
+                scope_params,
             ).fetchall()
     except sqlite3.OperationalError:
         return []
@@ -479,14 +490,18 @@ def _rrf_fuse(
     return [(meta[nid][0], nid, meta[nid][1], score[nid]) for nid in ranked]
 
 
-def search_notes(query: str, *, limit: int = 20) -> list[tuple[int, int, str, float]]:
+def search_notes(
+    query: str, *, person_id: int | None = None, limit: int = 20
+) -> list[tuple[int, int, str, float]]:
     """Hybrid search over CURRENT note text — the description half of find_people. A keyword
     lane (FTS/bm25) and a semantic lane (cosine, distance-gated), fused by reciprocal rank.
-    Content words only, so a function-word query abstains; a query that matches no keyword
-    and sits far from every note returns nothing — an honest 'nobody'. Returns
-    (person_id, note_id, text, score) best-first; empty when the tables/index are absent."""
-    keyword = _keyword_hits(query, limit)
-    vector = _vector_hits(query, limit)
+    Content words only, so a function-word query abstains; a query that matches no keyword and
+    sits far from every note returns nothing — an honest 'nobody'. `person_id` scopes to one
+    person, so an OLD fact on a large profile is as reachable by topic as a new one (the card
+    shows only the recent window). Returns (person_id, note_id, text, score) best-first; empty
+    when the tables/index are absent."""
+    keyword = _keyword_hits(query, limit, person_id)
+    vector = _vector_hits(query, limit, person_id)
     if not keyword and not vector:
         return []
     return _rrf_fuse((keyword, vector), limit)
