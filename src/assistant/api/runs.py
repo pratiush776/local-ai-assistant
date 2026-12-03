@@ -1,0 +1,253 @@
+"""The turns the web app runs. A turn belongs to the backend, not to the request that
+started it.
+
+A turn's engine generator (`engine.run_turn`) is read on a worker thread of its own.
+Each event it yields becomes zero or one stream message (`_message`), numbered from 1
+and kept in the run's memory, and the readers waiting on the run are woken. A stream
+response is a reader of those messages from some index (`Run.read`): a reader that goes
+away changes nothing, and the turn runs to its end and is recorded. Only `Runs.stop`
+(`engine.cancel`) stops a turn: the engine's generator is never closed early, since a
+generator closed before ``done`` records the turn as stopped.
+
+At the engine's ``done`` the run publishes ``done``, ends, and its trace is captured;
+the worker then reads the generator to its end without publishing (the summary the loop
+writes after an answer). An ended run can still be joined for `KEEP_SECONDS`.
+"""
+
+import asyncio
+import contextlib
+import logging
+import threading
+import time
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from pathlib import Path
+
+from assistant import surface
+from assistant.agent import engine
+from assistant.api import labels
+from assistant.events import Event
+from assistant.trace import recorder
+
+log = logging.getLogger(__name__)
+
+KEEP_SECONDS = 60.0  # how long an ended run can still be joined
+HEARTBEAT_SECONDS = 10.0  # the longest silence on a stream before a comment line
+SHUTDOWN_SECONDS = 10.0  # how long shutdown waits for each stopped turn's record
+
+
+def settings() -> engine.Settings:
+    """A web turn's settings: every surface's (`surface.settings`), the whole menu.
+
+    Nothing the user owns changes without their decision: a tool that changes
+    something asks first, and step 1 has no way to answer, so the turn's stream ends
+    at the question (`_message`) and the question stays waiting in the record. A draft
+    is the one thing written without asking, and a draft is never sent. A menu cut down
+    to the tools that only read was tried first: the model, told nothing of it, kept
+    reaching for the missing tools and the turn ended as a repeat."""
+    return surface.settings()
+
+
+@dataclass(frozen=True)
+class Message:
+    """One message of a turn's stream: its number in the turn, its kind, its data."""
+
+    id: int
+    event: str
+    data: dict
+
+
+def _message(event: Event) -> tuple[str, dict] | None:
+    """The stream message an engine event becomes, or None for one the screen does not
+    get. A request for approval can not be shown in step 1: it ends the turn's stream,
+    and the request stays waiting in the record."""
+    if event.kind == "delta":
+        if event.data.get("ending"):
+            return None  # the screen says how a turn ended in its own words
+        return "delta", {"text": event.text}
+    if event.kind == "tool_call":
+        return "tool_call", {"name": event.text, "label": labels.label(event.text)}
+    if event.kind == "tool_result":
+        return "tool_result", {"name": event.text, "ok": event.data["ok"]}
+    if event.kind == "done":
+        return "done", {"stopped": event.data.get("stopped")}
+    if event.kind == "approval_request":
+        return "done", {"stopped": "needs_decision"}
+    return None  # model_call, citations, compaction, status
+
+
+class Run:
+    """One turn the web app started: the messages of its stream so far, and the readers
+    waiting for the next one. It ends with its ``done`` message."""
+
+    def __init__(self, thread_id: str, text: str, client_id: str) -> None:
+        self.thread_id = thread_id
+        self.text = text
+        self.client_id = client_id
+        self.stop_asked = False
+        self.ended_at: float | None = None
+        self.finished = threading.Event()
+        self._messages: list[Message] = []
+        self._waiting: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+        self._lock = threading.Lock()
+
+    @property
+    def ended(self) -> bool:
+        return self.finished.is_set()
+
+    def publish(self, event: str, data: dict) -> None:
+        """Add the next message, and wake every reader waiting for one. ``done`` ends
+        the run. Called from the worker thread: a reader is woken on its own event
+        loop."""
+        with self._lock:
+            self._messages.append(Message(len(self._messages) + 1, event, data))
+            if event == "done":
+                self.ended_at = time.monotonic()
+                self.finished.set()
+            waiting, self._waiting = self._waiting, []
+        for loop, woken in waiting:
+            with contextlib.suppress(RuntimeError):  # that reader's loop has closed
+                loop.call_soon_threadsafe(woken.set)
+
+    async def read(self, after: int) -> AsyncIterator[Message | None]:
+        """The messages after the first `after`, as they come, up to ``done``; None
+        after each `HEARTBEAT_SECONDS` without one. It waits without blocking the
+        event loop, and stopping it changes nothing in the run."""
+        loop = asyncio.get_running_loop()
+        index = after
+        while True:
+            woken = asyncio.Event()
+            with self._lock:
+                fresh = self._messages[index:]
+                ended = self.finished.is_set()
+                if not fresh and not ended:
+                    self._waiting.append((loop, woken))
+            if fresh:
+                index += len(fresh)
+                for message in fresh:
+                    yield message
+                continue
+            if ended:
+                return
+            try:
+                await asyncio.wait_for(woken.wait(), HEARTBEAT_SECONDS)
+            except TimeoutError:
+                yield None
+            finally:
+                with self._lock, contextlib.suppress(ValueError):
+                    self._waiting.remove((loop, woken))
+
+
+class Runs:
+    """The web app's turns by thread: at most one live run per thread, and the runs that
+    ended less than `KEEP_SECONDS` ago. One lock guards it."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self._runs: dict[str, Run] = {}
+        self._lock = threading.Lock()
+
+    def _get(self, thread_id: str) -> Run | None:
+        """Under the lock: drop the runs past their keep time, then the thread's."""
+        now = time.monotonic()
+        for kept, run in list(self._runs.items()):
+            if run.ended_at is not None and now - run.ended_at >= KEEP_SECONDS:
+                del self._runs[kept]
+        return self._runs.get(thread_id)
+
+    def get(self, thread_id: str) -> Run | None:
+        """The thread's run, live or still joinable, or None."""
+        with self._lock:
+            return self._get(thread_id)
+
+    def running(self, thread_id: str) -> bool:
+        run = self.get(thread_id)
+        return run is not None and not run.ended
+
+    def any_running(self) -> bool:
+        """True while a turn the web app started is running, in any thread."""
+        with self._lock:
+            return any(not run.ended for run in self._runs.values())
+
+    def start(self, thread_id: str, text: str, client_id: str) -> Run | None:
+        """The run a message belongs to: the one `client_id` started on this thread
+        (running, or still joinable), else a new turn answering `text`. None, with
+        nothing started, while another message's turn runs there."""
+        with self._lock:
+            run = self._get(thread_id)
+            if run is not None and run.client_id == client_id:
+                return run
+            if run is not None and not run.ended:
+                return None
+            run = Run(thread_id, text, client_id)
+            run.publish("turn", {"thread_id": thread_id, "client_id": client_id})
+            self._runs[thread_id] = run
+        worker = threading.Thread(
+            target=self._work, args=(run,), name=f"turn-{thread_id}", daemon=True
+        )
+        worker.start()
+        return run
+
+    def stop(self, thread_id: str) -> bool:
+        """Stop the thread's running turn (`engine.cancel`). False when none runs."""
+        with self._lock:
+            run = self._get(thread_id)
+            if run is None or run.ended:
+                return False
+            run.stop_asked = True
+        engine.cancel(thread_id)
+        return True
+
+    def stop_all(self) -> None:
+        """Stop every running turn, and wait for each to be recorded as stopped (at
+        most `SHUTDOWN_SECONDS` each)."""
+        with self._lock:
+            live = [run for run in self._runs.values() if not run.ended]
+            for run in live:
+                run.stop_asked = True
+        for run in live:
+            engine.cancel(run.thread_id)
+        for run in live:
+            if not run.finished.wait(SHUTDOWN_SECONDS):
+                log.warning("the turn in thread %s did not stop in time", run.thread_id)
+
+    def _work(self, run: Run) -> None:
+        """The worker: read the turn's events to the end of its generator."""
+        events: list[Event] = []
+        try:
+            stream = engine.run_turn(
+                run.thread_id,
+                run.text,
+                surface="web",
+                settings=settings(),
+                db_path=self.db_path,
+            )
+            for event in stream:
+                if run.ended:
+                    continue  # the loop's work after the answer: nobody is shown it
+                events.append(event)
+                if run.stop_asked:
+                    # again on every event: a stop that came before the turn held its
+                    # thread did not reach it
+                    engine.cancel(run.thread_id)
+                message = _message(event)
+                if message is not None:
+                    run.publish(*message)
+                if run.ended:
+                    self._trace(run, events)
+        except Exception:
+            if run.ended:
+                log.exception("the loop failed after the answer in %s", run.thread_id)
+            else:
+                log.exception("the turn in thread %s failed", run.thread_id)
+        if not run.ended:  # it raised, or ended without done: no reader waits forever
+            run.publish("done", {"stopped": "model_error"})
+
+    @staticmethod
+    def _trace(run: Run, events: list[Event]) -> None:
+        """Record the turn's trace. A trace is for looking back: one that can not be
+        written is logged, and the loop's work after the answer still runs."""
+        try:
+            recorder.capture(run.text, events)
+        except Exception:
+            log.exception("the trace of the turn in %s was not written", run.thread_id)

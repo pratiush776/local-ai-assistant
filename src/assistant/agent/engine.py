@@ -16,8 +16,9 @@ is due, a summary call, followed by a read-ahead of the next request (gateway pu
 ``read_ahead``, see `read_ahead`).
 
 What a surface reads besides the events, from the record alone: the conversation as it
-was shown (`history`) and the approval it is waiting on (`pending_approval`). A turn
-answered outside the loop is added to the record through it (`add_exchange`).
+was shown (`history`, or turn by turn with how each stopped: `turns`) and the approval
+it is waiting on (`pending_approval`). A turn answered outside the loop is added to the
+record through it (`add_exchange`).
 
 A turn, step by step (`run_turn` and `_advance`):
 
@@ -654,7 +655,9 @@ def run_turn(
     """Answer `text` in the thread `thread_id`, as events.
 
     The events are the kinds surfaces already know: ``delta`` (the answer as it
-    arrives), ``model_call`` (the gateway's record of each call, after its text),
+    arrives; the sentence of `ENDINGS` a turn ends with when it did not end normally
+    carries ``data={"ending": True}``), ``model_call`` (the gateway's record of each
+    call, after its text),
     ``tool_call`` and ``tool_result`` (one pair per request resolved; the result's
     data is ``{"result", "ms", "ok", "untrusted"}``, `ms` None when the request did
     not run, `ok` true only when the tool ran and did not fail, `untrusted` true for a
@@ -873,6 +876,28 @@ def history(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
     return shown
 
 
+def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
+    """The turns of the thread, oldest first, from the record alone, as ``{"turn_id",
+    "user", "answer", "stopped"}``: the user's message (empty for a reply with no
+    user message before it, which a migrated thread can have); what the turn showed
+    without the sentence it ended with (`_shown_text` before `_ending`); and how it
+    stopped (`_stopped`), None when it ended naturally or has not ended. `history` is
+    the same conversation with that sentence in place, in messages."""
+    by_turn: dict[str, list[record.Entry]] = {}
+    for entry in record.entries(thread_id, db_path=db_path):
+        if entry.turn_id is not None:
+            by_turn.setdefault(entry.turn_id, []).append(entry)
+    return [
+        {
+            "turn_id": turn_id,
+            "user": next((e.payload["text"] for e in own if e.kind == "user"), ""),
+            "answer": SHOWN_SEPARATOR.join(_shown_parts(own)),
+            "stopped": _stopped(own),
+        }
+        for turn_id, own in by_turn.items()
+    ]
+
+
 def pending_approval(thread_id: str, *, db_path: Path = APP_DB_PATH) -> dict | None:
     """The request of this thread that is waiting for the user's decision (approval
     asked, not given or refused, no result, its reply still the end of the
@@ -920,11 +945,9 @@ def _ending(sentence: str, *, shown: bool) -> str:
     return f"{SHOWN_SEPARATOR}⚠️ {sentence}" if shown else sentence
 
 
-def _shown_text(entries: list[record.Entry]) -> str:
-    """What one turn showed the user (`entries` are the turn's own): every reply text
-    that is not empty, in order, joined by a blank line; then, when the turn stopped
-    with a sentence of `ENDINGS`, that sentence (`_ending`)."""
-    text = SHOWN_SEPARATOR.join(_shown_parts(entries))
+def _stopped(entries: list[record.Entry]) -> str | None:
+    """How one turn stopped (`entries` are the turn's own): the ``stopped`` of its
+    last ``cleared`` note that names one, or None."""
     stopped = [
         e.payload["data"]["stopped"]
         for e in entries
@@ -932,7 +955,15 @@ def _shown_text(entries: list[record.Entry]) -> str:
         and e.payload["what"] == "cleared"
         and "stopped" in e.payload["data"]
     ]
-    sentence = ENDINGS.get(stopped[-1]) if stopped else None
+    return stopped[-1] if stopped else None
+
+
+def _shown_text(entries: list[record.Entry]) -> str:
+    """What one turn showed the user (`entries` are the turn's own): every reply text
+    that is not empty, in order, joined by a blank line; then, when the turn stopped
+    with a sentence of `ENDINGS`, that sentence (`_ending`)."""
+    text = SHOWN_SEPARATOR.join(_shown_parts(entries))
+    sentence = ENDINGS.get(_stopped(entries) or "")
     if sentence:
         text += _ending(sentence, shown=bool(text))
     return text
@@ -976,7 +1007,7 @@ def _busy() -> Iterator[Event]:
     recorded, not even the user's message: the surface keeps it and can send it
     again, and the record never holds two turns at once."""
     sentence = ENDINGS["busy"]
-    yield Event("delta", text=sentence)
+    yield Event("delta", text=sentence, data={"ending": True})
     yield Event(
         "done",
         text=sentence,
@@ -1732,7 +1763,9 @@ def _end(
     follow.
 
     The sentence's ``delta`` follows the turn's shown-text rule (`_shown_text`): set
-    off as a last part when the turn showed anything, bare when it showed nothing.
+    off as a last part when the turn showed anything, bare when it showed nothing. It
+    carries ``data={"ending": True}``; the honesty correction is part of the answer and
+    does not.
     ``done.text`` is the answer (the text since the last tool step) plus the sentence,
     set off only when that answer has text: the answer, not the transcript."""
     answer = "".join(turn.answer)
@@ -1777,7 +1810,7 @@ def _end(
     if corrected:
         yield Event("delta", text=SHOWN_SEPARATOR + honesty.CORRECTION)
     if tail:
-        yield Event("delta", text=tail)
+        yield Event("delta", text=tail, data={"ending": True})
     yield from _emit_citations(turn.evidence)
     correction = SHOWN_SEPARATOR + honesty.CORRECTION if corrected else ""
     yield Event("done", text=answer + correction + ending, data=data)
@@ -1857,13 +1890,17 @@ def read_ahead(
     here is not read again when the user's message comes.
 
     With no `thread_id`: the request an empty thread would send (the instruction text
-    with today's date line, and the whole tool menu), built exactly as a first turn's
+    with today's date line, and the tool menu), built exactly as a first turn's
     request is, minus the user's message. With a `thread_id`: that thread's next
-    request, menu included. If a summary of that thread's oldest turns is due (a long
-    conversation carried over from the old store has never had one; a summary can
-    have been stopped by a turn), it is written first, exactly as after a turn: the
-    next message would otherwise wait for it. Those summaries are recorded (as notes
-    that belong to no turn); the read-ahead itself records nothing.
+    request, menu included. The menu is the one a turn with `settings` sends
+    (`settings.tools`): a surface whose turns are limited to some tools reads ahead
+    with the same limit, or what is read here is not what its turns begin with.
+
+    If a summary of that thread's oldest turns is due (a long conversation carried
+    over from the old store has never had one; a summary can have been stopped by a
+    turn), it is written first, exactly as after a turn: the next message would
+    otherwise wait for it. Those summaries are recorded (as notes that belong to no
+    turn); the read-ahead itself records nothing.
 
     One call on the background lane, gateway purpose ``read_ahead``, `num_predict` 1,
     otherwise exactly an answering call with `settings`: its sampling options and its
@@ -1899,15 +1936,15 @@ def _read_ahead(
     thread_id: str | None, settings: Settings, db_path: Path, slot: _Running
 ) -> bool:
     """The body of `read_ahead`, under a slot already registered. The request is
-    built as a turn starting now builds its own (`_Turn.build`): the primary model of
-    now, the instruction text with today's date line, the whole menu; and it is sent
-    with the thinking setting a turn with `settings` sends."""
+    built as a turn starting now with `settings` builds its own (`_Turn.build`): the
+    primary model of now, the instruction text with today's date line, the menu of
+    `settings.tools`; and it is sent with the thinking setting such a turn sends."""
     model = gateway.primary_model()
     entries = record.entries(thread_id, db_path=db_path) if thread_id else []
     built = builder.build(
         entries,
         instructions=f"{INSTRUCTIONS}\n\n{clock.date_line()}",
-        tools=registry.menu(),
+        tools=registry.menu(settings.tools) or None,
         profile="",
         settings=settings.context or context_settings(model),
     )
