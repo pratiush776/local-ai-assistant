@@ -27,6 +27,8 @@ afterwards (`*.thread.json`: "what survived reload").
 | Verify an answer | **Not yet as asked** | Sources are live only and list what was looked at. |
 | Review a revised file | **Partly** | A look-alike upload is held for a choice (keep both, replace, cancel). No "what changed". |
 | Remember a preference | **Not yet as asked** | Memory is written hours later, with no confirmation. The memory list is real. |
+| Keep a directory of people | **Yes, backend; the view is the frontend's** | Directory, profiles, notes with history, free-text links, one approved write path. Built and test-pinned (section 6.6); no HTTP for it yet, and no wider untrusted directory. |
+| Learn about people from chats | **Yes, against section 6.6** | A fact about a curated contact is saved silently only under a strict same-message rule, else an Inbox ask that shows its source, else kept as memory. Every silent save is in the next brief. |
 | Ask Claude | **Yes, untested live** | Explicit, per message; what is sent is fixed and small. |
 | Voice on the Mac | **Not yet** | Nothing listens or speaks. The loop already has what voice needs for interruption. |
 
@@ -219,6 +221,26 @@ with its state readable.
 | History | The brief was not delivered on 29 and 30 November and 1 December: on the old loop the model wrote it without reading anything, and the guard withheld it. That is the reason for the rebuild. |
 | Rehearsed | On the demo data with the real model, the rebuilt brief was written from its three reads five times out of five, in 5 to 9 s, with the day's schedule right every time. The one unread email from a real person was listed under "Needs your attention" in two of the five: that section is the model's judgement, not a guarantee. On 1 December it also ran once in the real app, from its three reads, the first brief delivered since 28 November. |
 | Replay | `14a-inbox-brief-run`, `14b-inbox-with-the-brief` |
+
+### Keep a directory of people
+
+| | |
+|---|---|
+| Works | A paged directory (names in order, each with its labels and how many addresses and notes) and a full profile: every name and label, every address or number with a confirmed flag, notes newest-first with their history, and free-text links read from both ends in their stored words. One approved write path adds or removes a detail, renames, or links two people; a note correction keeps the old text; adding a contact or an address is a decision whose card says it changes who is trusted. Removing a contact clears their card, notes, addresses, links and any pending ask about them. |
+| Not yet | The view itself (the frontend's to build) and any of it over HTTP (section 7 does not serve People). A wider directory searched but not trusted (Gmail connected). |
+| Promise now | A real, editable people list and profile, built against section 6.6. "Removed from People" — not "forgotten everywhere": a past conversation that named them is still searchable. |
+| Survives reload | Everything; it is all stored. |
+| Replay | A directory read or an edit is a tool call inside a chat turn, not a standalone stream; the approval shape is the ordinary decision card (`04a`/`04b`). A harvest ask's own stream is still to be recorded; it is the same card mechanism as the suggestion `13`. |
+
+### Learn about people from conversations
+
+| | |
+|---|---|
+| Works | A fact about a person in a filed conversation is **saved silently** only when the conversation read no outside text, its exact sentence is in one of the user's own messages, the subject is exactly one curated person by whole name, and that person's confirmed address is in that same message; **otherwise asked** in the Inbox when the person is curated, with its origin (the conversation and the user's sentence) on the card; **otherwise kept as memory**, with no contact created or changed. Every silent save is in the next brief's "What I learned". |
+| Not yet | A fact the conversation framed around the user, not the person, stays in memory and does not reach the card (L22). The wider untrusted directory. |
+| Promise now | Build the ask against section 6.3 — `about` carries the conversation (`source_thread`) and the user's sentence (`evidence`), with `tainted` when the source read outside text. Show "What I learned" in the brief exactly as given; it is where a wrong silent save is caught. |
+| Survives reload | The ask, its decision and outcome; a silent save as a People note. |
+| Replay | Still to record: a harvest ask (waiting → approved) and a brief whose fourth section lists a silent save. Until then build against the suggestion streams `13` (the ask is the same card with `about`) and the brief streams `14`. |
 
 ### Chat, calculate, search the web, or ask Claude
 

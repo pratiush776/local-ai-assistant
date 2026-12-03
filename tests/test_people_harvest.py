@@ -18,6 +18,7 @@ import pytest
 from assistant.agent import engine
 from assistant.conversations import people_harvest as ph
 from assistant.conversations import store as convstore
+from assistant.jobs import inbox
 from assistant.knowledge import rag
 from assistant.people import schema
 from assistant.people import store as people
@@ -250,6 +251,37 @@ def test_with_silent_off_a_curated_person_fact_becomes_an_ask(
     assert waiting["args"]["person_id"] == pid
     key = people.proposal_key("thread:src-9", "has a dog", "Sam")
     assert people.proposal_state(key)["state"] == "pending"
+
+
+def test_the_ask_surfaces_its_origin_to_the_inbox(db, tmp_path, monkeypatch):
+    # The ask carries where the fact came from — the conversation, the person, the proposed
+    # note and the user's own sentence — as the item's `about`, so the Inbox card can show
+    # its source the way a reminder suggestion does (PM, 2026-12-03). Not tainted here: the
+    # thread is clean.
+    monkeypatch.setattr(ph, "SILENT_HARVEST_ENABLED", False)
+    _seed_sam(db)
+    conv = tmp_path / "conv.db"
+    thread = SimpleNamespace(thread_id="src-origin")
+    out = ph.harvest_fact(
+        thread,
+        [_msg("user", "Sam (sam@work.com) has a dog.")],
+        [],
+        subject="Sam",
+        essence="Sam has a dog",
+        evidence="has a dog",
+        can_ask=True,
+        db_path=conv,
+    )
+    assert out == "asked"
+    [item] = inbox.items(db_path=conv)
+    assert item.job_id == ph.HARVEST_JOB_ID
+    assert item.about == {
+        "source_thread": "src-origin",
+        "subject": "Sam",
+        "note": "Sam has a dog",
+        "evidence": "has a dog",
+        "tainted": False,
+    }
 
 
 def test_with_silent_on_a_safe_fact_is_written_without_asking(db, monkeypatch):

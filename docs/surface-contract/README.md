@@ -236,6 +236,8 @@ Break one of these and the guarantees above stop holding.
 | Using them | Found by the same search as files (`search_knowledge`). There is no always-present profile yet. | Works |
 | "Remember that I prefer morning flights" | No explicit save: it is answered conversationally and becomes a memory hours later, if the distiller keeps it. A fresh thread started right away does not know it. | Not yet |
 | Inbox threads | Never distilled into memory, whatever is said in them. | Works |
+| A fact about a person | Routed to People when it is safely about a curated contact (section 6.6); otherwise kept as ordinary memory like any other fact. | Works |
+| The conversation's recap | Besides the short facts, the filing step writes a plain-language recap of the whole conversation as a searchable document (it supersedes the thread's earlier recap). It can name people, and it is what lets an old conversation be found again later. It is a separate record from a person's People card (section 6.6, removing someone). | Works |
 
 ### 6.3 The Inbox
 
@@ -247,12 +249,12 @@ Inbox is the list of those threads, newest first. Each item:
 
 | Field | Meaning |
 |---|---|
-| `thread_id`, `job_id`, `title`, `created_at`, `last_at` | Which run. `job_id` is `morning-brief` or `suggest-reminders` today. A suggestion's `title` is written by the model from a stranger's email: S3 applies to it too. |
+| `thread_id`, `job_id`, `title`, `created_at`, `last_at` | Which run. `job_id` is `morning-brief`, `suggest-reminders` or `people-harvest` today. A suggestion's `title` is written by the model from a stranger's email: S3 applies to it too. A harvest ask's `title` is the backend's own ("A note about *name*", prefixed with a warning when the source read outside text). |
 | `waiting` | The decision asked of the user (the object of section 3.3), or null. |
 | `decisions` | Each decision already taken in it: `{"request_id", "name", "args", "approved", "result", "ok"}`. `result` null and `ok` null mean: approved, but no result was recorded (the app stopped part-way). |
 | `answer` | What the run's latest turn showed (the brief's text), or "". |
 | `stopped` | How that turn stopped, when not normally (the keys of section 3.2), or null. |
-| `about` | For a suggestion: `{"email_id", "subject", "sender", "evidence"}`, the email and the sentence in it that prompted the suggestion. **Stranger's text: S3 applies.** |
+| `about` | The item's origin, or `{}`. For a suggestion: `{"email_id", "subject", "sender", "evidence"}`, the email and the sentence in it that prompted it (**stranger's text: S3 applies**). For a harvest ask: `{"source_thread", "subject", "note", "evidence", "tainted"}` — the conversation it came from, the person, the note it wants to add, the user's own sentence it was grounded in, and whether that source read outside text. Read which shape by `job_id`. |
 
 The backend gives facts, not a status word. A surface words them: `waiting` → "needs your
 decision"; a decision with `approved: false` → "dismissed"; `ok: true` → "added";
@@ -272,10 +274,13 @@ decision"; a decision with `approved: false` → "dismissed"; `ok: true` → "ad
   on the calendar from the day the email was sent. The model's own arithmetic is not
   used. Where the words allow more than one day ("next Friday"), the nearest is proposed
   (limit L21).
-- **The morning brief** reads the calendar, the reminders and the unread mail itself, then
-  the model writes the brief with no tool at hand. A read that failed reaches the model as
-  an error and the brief says "Couldn't check." for that part. Each read is also in the
-  thread's record with its own success or failure ([A5](#11-what-the-backend-lead-added-to-the-handoff)).
+- **The morning brief** reads the calendar, the reminders, the unread mail and the notes
+  the harvest saved to People overnight, itself, then the model writes the brief with no
+  tool at hand. A read that failed reaches the model as an error and the brief says
+  "Couldn't check." for that part. Each read is also in the thread's record with its own
+  success or failure ([A5](#11-what-the-backend-lead-added-to-the-handoff)). The brief has a
+  fourth section, "What I learned", that reproduces each silently-saved people note verbatim
+  (section 6.6): it is the review surface for silent saves, so keep its wording as given.
 - **Schedules**: the brief at 07:00 and the mail scan at 07:05, local time, only while the
   app is open and the Mac awake (limit 8). "Run now" starts one extra run and leaves the
   daily schedule in place. A switch pauses all background work; it is on again after a
@@ -303,6 +308,45 @@ Thinking (`off`, `low`, `high`; default `off`, the owner's decision of 1 Decembe
 gets about five look-ups in a hundred more right and makes every answer start about four
 times later). Which local model answers. The switch for background work. All take effect on
 the next message. **Works** in-process; **Planned** over HTTP.
+
+### 6.6 People
+
+A curated list of the people the user keeps — their names and labels, addresses and phone
+numbers, free-text notes, and links between them. The design target is two tiers (section
+6 is built for Gmail connected): the curated people here, trusted; over a wider directory
+that is searched but never trusted by its mere presence. Only the curated tier is built
+today. **The backend is ready and test-pinned; the view itself is the frontend's to build.**
+
+| What | The backend gives | Mark |
+|---|---|---|
+| The directory | People in display-name order, paginated, a light row each — id, name, its labels, how many addresses and current notes — and a total, enough for a list screen without loading every profile. | Works |
+| One profile | A person's whole card: every name and label, every address or number with whether it is confirmed, every current note with where it came from and when, and the links touching them. | Works |
+| The notes pane | A person's notes, newest first, paged, current only or including the superseded ones, with a count to size it. | Works |
+| A link | One free-text relation ("Maya's husband is Sam"), stored once with a direction and read from **both** ends in the words it was stored in — never an invented inverse. | Works |
+| Editing | One write path: add an address, label, note or link, rename, or remove one detail. A correction to a note keeps the old text (superseded, still in history), never a silent overwrite. Each edit is a decision the user approves (section 3.3); adding an address changes who is trusted, so its card says so. | Works |
+| Adding someone | Always a decision the user approves. A contact is never created on its own, and never from an incoming email alone. | Works |
+| Removing someone | Deletes them from People — their card, notes, addresses, links, and any pending harvest ask about them. It does **not** erase the conversations they were part of: a filed conversation's recap (section 6.2) is a separate record and stays searchable. Removing a contact is not forgetting that a conversation happened. | Works |
+| Over HTTP | Section 7 does not serve People yet. | Planned |
+
+**Learning about people from conversations (harvest consent).** When a filed conversation
+(6.2) holds a fact about a person, a fixed rule — never the model's guess — decides what
+becomes of it:
+
+- **Saved silently** only when *all* of these hold: the conversation read no outside text;
+  the fact's exact sentence is in one of the user's **own** messages (not an assistant
+  line, not a pasted or quoted block); the subject is exactly one curated person by whole
+  name; and a **confirmed** address for that same person sits in that same message.
+- **Otherwise asked**, when the person is curated: a `people-harvest` item in the Inbox,
+  paused on the write, showing the note it wants to add and — as its `about` — where it
+  came from, the conversation and the user's own sentence (section 6.3). A source that read
+  outside text is marked on it.
+- **Otherwise** the fact is kept as ordinary memory, as before People, and no contact is
+  created or changed.
+
+Every silent save is listed next morning under "What I learned" in the brief (6.3), so a
+wrong one is caught and removed. **Works.** One known edge: a header-less email *pasted*
+into a message and quoting a real confirmed address can pass the silent rule; it is
+surfaced in the brief like any other silent save.
 
 ---
 
@@ -465,6 +509,7 @@ layer).
 | L19 | Dates and times are the Mac's local time with no time zone attached. | Do not show a time zone as if it were known. | W5 |
 | L20 | A correction sent instead of a decision ("actually, five") cancels the open proposal. The model is given that proposal again and told to change only what was corrected, and the new card says what differs from it (`replaces`, section 3.3). It is still the model that writes the new proposal: in the test conversations the owner's own case ended with one reminder at five in 17 of 18 runs (7 of 12 before); in the other the new proposal kept four, and its card said so (`changes` was empty). A corrected day and a corrected text were right in 6 of 6 runs each. Not measured yet: a correction of a request with a very long value (an email's body), which is pointed at and not repeated to the model. | Show the difference from `replaces` on the new card, and say it plainly when nothing changed. Do not treat a correction as a small edit applied to the open card. | W5 (mail) |
 | L21 | A reminder suggestion's day is worked out from the email's own words by calendar rules, counted from the day the email was sent; nothing is suggested when those words name no day, contradict the calendar ("Saturday 17th" when the 17th is a Friday) or name a day that has passed. On 51 test emails, 36 of 37 suggestions were on a right day and none was made where none should be. What is left: when the day depends on words outside the sentence that was copied (a reply that says only "Wednesday" to a message about next week), the nearest such day is proposed, which can be a week early; only English date words are read; the reminder carries no time of day (L4). | Show the proposed date with its weekday beside the email's sentence (`about.evidence`): it is what the day was worked out from. | W5 |
+| L22 | A fact a conversation framed around the user, not the person — "my neighbour Priya is a vet", a contact's address read as the user's own — stays in memory and does not reach that person's card. It is a recall gap, not a wrong write: the fact is kept, just not filed under the person. | A person's profile may not hold every fact a conversation gave about them; the memory page can. Do not promise the People view is the whole of what is known about someone. | W6 |
 
 ---
 
@@ -503,3 +548,4 @@ in the backend.
 | 2026-12-01 | Every `tool_result` says whether the tool ran and did what was asked (`ok`) and whether its result holds outside text (`untrusted`): addition A4 works. A request with a missing or an unknown argument is refused in plain words before any decision is asked (G13). The recorded examples predate the two new fields; they are recorded again with the reminder and calendar changes. |
 | 2026-12-01 | Reminders have a time of day, can be changed and marked done, and are listed by day or range; the calendar lists a range, numbers its events, and can move and cancel one (L4, L5, L12, L20 rewritten to what is left; G13 widened). A write's result now names what it wrote ("Reminder #4 set for 2024-05-16 (Thursday) at 17:00: …"), and a decision card's `preview` shows the weekday a new entry falls on, or the entry as it is before a change. The examples are recorded again on this code. |
 | 2026-12-01 | A correction sent instead of a decision is tied to the proposal it replaces: the model is given the cancelled request again, and the new decision card carries `replaces`, the earlier request and what differs (section 3.3). L20 and L12 rewritten with the evening's measurements; the examples recorded again. |
+| 2026-12-03 | People added (section 6.6): the curated directory, profiles, notes with history, free-text links read from both ends, one approved write path, and the harvest-consent floor (saved silently only under a strict same-message rule, else an Inbox ask, else memory). A harvest ask is a third `job_id` (`people-harvest`) and carries its origin as `about` — the conversation and the user's own sentence — the way a suggestion carries its email (section 6.3). The brief gains a "What I learned" section listing every silent save. Removing a contact does not erase the conversation recap that names them (separate records, section 6.2). Limit L22 added (a fact framed around the user stays in memory, not the person's card). The People-specific streams (a harvest ask, a brief with "What I learned") are still to be recorded; until then a harvest ask is the same Inbox-card mechanism as the suggestion streams `13`, and the brief as `14`. |

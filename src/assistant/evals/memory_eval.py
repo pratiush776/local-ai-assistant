@@ -85,6 +85,7 @@ def _replay_sqlite(
 
     from ..conversations import distiller as distiller_mod
     from ..conversations.store import Message, Thread
+    from ..tools import store as toolstore
 
     path = directory / "case.db"
     writes, ingestion_errors = [], []
@@ -101,7 +102,15 @@ def _replay_sqlite(
         ),
         key=lambda item: _parse_date(item[0]),
     )
-    with patch.object(distiller_mod, "ingest_text", lambda *a, **k: _Handle()):
+    # Since Phase 5 the distiller routes person-facts through the harvest floor, which
+    # reads and writes the People store through its contextvar connection — the live DB
+    # by default. Isolate it to a fresh in-memory People store so the eval never touches
+    # real contacts; with no curated people every person-fact falls back to memory, which
+    # is exactly what these fact/preference probes measure.
+    with (
+        patch.object(distiller_mod, "ingest_text", lambda *a, **k: _Handle()),
+        toolstore.temporary_database(),
+    ):
         for date, session_id, messages in sessions:
             observed = _parse_date(date).isoformat()
             thread = Thread(

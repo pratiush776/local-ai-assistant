@@ -161,13 +161,16 @@ def _open_ask_thread(
     essence: str,
     person_id: int,
     *,
+    evidence: str,
     tainted: bool,
     db_path,
 ) -> str:
     """Open the ask's job thread and run its turn to the pause: `update_person` adds the
     note and waits for the user's decision (its `asks` is True). No model call is made. The
-    origin cue — the source thread, the person, whether it is tainted — rides in a
-    `suggestion` note the Inbox reads and the model never does."""
+    origin cue — the source thread, the person, the user's own sentence the fact came from,
+    and whether that source was tainted — rides in a `people_harvest` note the Inbox
+    surfaces as the item's `about`, so the card can show where the fact came from. The
+    model never reads it."""
     from ..agent import engine  # lazy: the floor loads without the turn loop
 
     title = f"A note about {subject}"
@@ -184,6 +187,7 @@ def _open_ask_thread(
             "source_thread": source_thread_id,
             "subject": subject,
             "note": essence.strip(),
+            "evidence": evidence.strip(),
             "tainted": tainted,
         },
         db_path=db_path,
@@ -236,6 +240,7 @@ def _ask(
             subject,
             essence,
             person_id,
+            evidence=evidence,
             tainted=tainted,
             db_path=db_path,
         )
