@@ -8,11 +8,17 @@ card, while a question may list several. Confirmed handles are the trust list th
 floors read (`confirmed_handles`); a handle is confirmed only by an approved user write.
 """
 
+import logging
 import re
 import sqlite3
 
+import httpx
+import numpy as np
+
 from assistant import clock
 from assistant.tools import store
+
+log = logging.getLogger(__name__)
 
 # ---------- normalisation ----------
 
@@ -37,6 +43,41 @@ def norm_handle(kind: str, original: str) -> str:
     if kind == "phone":
         return re.sub(r"\D", "", original)
     return str(original).strip().lower()
+
+
+# ---------- note embeddings (the semantic lane) ----------
+
+_EMBED_DOC = "search_document"
+_EMBED_QUERY = "search_query"
+# Provisional cosine-distance gate for the vector lane, mirroring memory's
+# RECALL_MAX_DISTANCE: a note joins the semantic lane only this close to the query, so a far
+# nearest-note can never defeat an honest "nobody". RUN 3 sets the real value.
+_NOTE_MAX_DISTANCE = 0.50
+_RRF_K = 60  # reciprocal-rank fusion constant, as the files source uses
+
+
+def _embed(texts: list[str], prefix: str) -> np.ndarray | None:
+    """Best-effort embedding through the shared nomic embedder. Returns None on any model or
+    transport failure — embedding is enrichment, never a reason a note fails to save or a
+    search fails to run. The import is lazy so the People tools' startup stays light, and it
+    is the one place tests stub (`assistant.knowledge.rag.embed`)."""
+    try:
+        from assistant.knowledge.rag import embed
+        from assistant.models.gateway import ModelServerError
+
+        return embed(texts, prefix)
+    except (httpx.HTTPError, ModelServerError) as exc:
+        log.warning(
+            "note embedder unavailable (%s); keyword lane only", type(exc).__name__
+        )
+        return None
+
+
+def _embed_note(text: str) -> bytes | None:
+    """One note's stored vector as float32 bytes, or None when the embedder is unavailable
+    (the note still saves, keyword-searchable)."""
+    vecs = _embed([text], _EMBED_DOC)
+    return None if vecs is None else np.asarray(vecs[0], dtype=np.float32).tobytes()
 
 
 # ---------- writes ----------
@@ -110,11 +151,14 @@ def add_handle(
 
 
 def add_note(person_id: int, text: str, *, source: str | None = None) -> int:
+    text = text.strip()
+    embedding = _embed_note(text)  # best-effort; None keeps the note keyword-only
     now = clock.now().isoformat()
     with store.connect() as conn:
         nid = conn.execute(
-            "INSERT INTO note (person_id, text, source, added) VALUES (?,?,?,?)",
-            (person_id, text.strip(), source, now),
+            "INSERT INTO note (person_id, text, source, added, embedding) "
+            "VALUES (?,?,?,?,?)",
+            (person_id, text, source, now, embedding),
         ).lastrowid
         _touch(conn, person_id)
     return nid
@@ -362,12 +406,10 @@ def _note_terms(query: str) -> list[str]:
     ]
 
 
-def search_notes(query: str, *, limit: int = 20) -> list[tuple[int, int, str, float]]:
-    """Keyword search over CURRENT note text — the description-search half of find_people.
-    Returns (person_id, note_id, text, score) best-first (bm25, lower = better). Content
-    words only, so a query of only function words returns nothing (an honest abstain, not
-    everyone). Superseded notes are excluded. Returns an empty list when the People tables
-    or the index are absent (a bare context), like `confirmed_handles`."""
+def _keyword_hits(query: str, limit: int) -> list[tuple[int, int, str]]:
+    """The keyword lane: CURRENT notes matching the query's content words, bm25 best-first.
+    Content words only, so a function-word-only query matches nothing. Returns
+    (note_id, person_id, text); empty when the index is absent (a bare context)."""
     terms = _note_terms(query)
     if not terms:
         return []
@@ -375,12 +417,76 @@ def search_notes(query: str, *, limit: int = 20) -> list[tuple[int, int, str, fl
     try:
         with store.connect() as conn:
             rows = conn.execute(
-                "SELECT n.person_id, n.id AS note_id, n.text, bm25(note_fts) AS score "
+                "SELECT n.id, n.person_id, n.text "
                 "FROM note_fts JOIN note n ON n.id = note_fts.rowid "
                 "WHERE note_fts MATCH ? AND n.superseded_by IS NULL "
-                "ORDER BY score, n.id LIMIT ?",
+                "ORDER BY bm25(note_fts), n.id LIMIT ?",
                 (match, limit),
             ).fetchall()
     except sqlite3.OperationalError:
         return []
-    return [(r["person_id"], r["note_id"], r["text"], r["score"]) for r in rows]
+    return [(r["id"], r["person_id"], r["text"]) for r in rows]
+
+
+def _vector_hits(query: str, limit: int) -> list[tuple[int, int, str]]:
+    """The semantic lane: CURRENT notes whose embedding is within `_NOTE_MAX_DISTANCE` of the
+    query, nearest first. The gate is the abstention: an unrelated query leaves it empty
+    rather than returning whoever is merely nearest. Skips the embedder entirely when no
+    current note is embedded, so an empty or keyword-only store never calls it for nothing."""
+    try:
+        with store.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, person_id, text, embedding FROM note "
+                "WHERE embedding IS NOT NULL AND superseded_by IS NULL"
+            ).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    if not rows:
+        return []
+    embedded = _embed([query], _EMBED_QUERY)
+    if embedded is None:
+        return []
+    q = np.asarray(embedded[0], dtype=np.float32)
+    q_norm = float(np.linalg.norm(q))
+    if q_norm == 0.0:
+        return []
+    scored: list[tuple[float, int, int, str]] = []
+    for r in rows:
+        v = np.frombuffer(r["embedding"], dtype=np.float32)
+        v_norm = float(np.linalg.norm(v))
+        if v_norm == 0.0:
+            continue
+        distance = 1.0 - float(np.dot(q, v)) / (q_norm * v_norm)  # 0 == identical
+        if distance <= _NOTE_MAX_DISTANCE:
+            scored.append((distance, r["id"], r["person_id"], r["text"]))
+    scored.sort(key=lambda s: (s[0], s[1]))
+    return [(nid, pid, text) for _d, nid, pid, text in scored[:limit]]
+
+
+def _rrf_fuse(
+    lanes: tuple[list[tuple[int, int, str]], ...], limit: int
+) -> list[tuple[int, int, str, float]]:
+    """Reciprocal-rank fusion of the ranked lanes (how the files source fuses its two),
+    robust to the lanes' incomparable scores: a note in both lanes outranks one in either
+    alone. Returns (person_id, note_id, text, score) best-first."""
+    score: dict[int, float] = {}
+    meta: dict[int, tuple[int, str]] = {}
+    for lane in lanes:
+        for rank, (nid, pid, text) in enumerate(lane, start=1):
+            score[nid] = score.get(nid, 0.0) + 1.0 / (_RRF_K + rank)
+            meta.setdefault(nid, (pid, text))
+    ranked = sorted(score, key=lambda nid: (-score[nid], nid))[:limit]
+    return [(meta[nid][0], nid, meta[nid][1], score[nid]) for nid in ranked]
+
+
+def search_notes(query: str, *, limit: int = 20) -> list[tuple[int, int, str, float]]:
+    """Hybrid search over CURRENT note text — the description half of find_people. A keyword
+    lane (FTS/bm25) and a semantic lane (cosine, distance-gated), fused by reciprocal rank.
+    Content words only, so a function-word query abstains; a query that matches no keyword
+    and sits far from every note returns nothing — an honest 'nobody'. Returns
+    (person_id, note_id, text, score) best-first; empty when the tables/index are absent."""
+    keyword = _keyword_hits(query, limit)
+    vector = _vector_hits(query, limit)
+    if not keyword and not vector:
+        return []
+    return _rrf_fuse((keyword, vector), limit)

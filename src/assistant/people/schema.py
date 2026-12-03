@@ -56,7 +56,9 @@ CREATE TABLE IF NOT EXISTS note (
     text         TEXT NOT NULL,
     source       TEXT,
     added        TEXT,
-    superseded_by INTEGER                     -- NULL == current
+    superseded_by INTEGER,                    -- NULL == current
+    embedding    BLOB                         -- the note vector (nomic, float32); NULL when
+                                              -- the embedder was unavailable at write time
 );
 CREATE TABLE IF NOT EXISTS relation (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -111,6 +113,10 @@ def create(conn: sqlite3.Connection) -> None:
     Backfill `note_fts` for any note that predates the index, so a rebuild on an existing
     database reproduces every searchable row (a fresh database makes this a no-op)."""
     conn.executescript(_SCHEMA)
+    # Additive migration for a note table created before the semantic lane (Phase 3 inc 2):
+    # the vector column. Existing rows keep NULL (keyword-searchable) until re-embedded.
+    if "embedding" not in {r[1] for r in conn.execute("PRAGMA table_info(note)")}:
+        conn.execute("ALTER TABLE note ADD COLUMN embedding BLOB")
     conn.execute(
         "INSERT INTO note_fts(rowid, text) "
         "SELECT id, text FROM note WHERE id NOT IN (SELECT rowid FROM note_fts)"
