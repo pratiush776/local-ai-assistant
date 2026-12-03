@@ -15,7 +15,11 @@ same way. Ids are never reused.
                   traversed from both ends and phrased from the stored direction (Phase 2).
 - `proposal`      binds every assistant-initiated add/enrichment to a durable id; a replay returns
                   its prior outcome, and a `void` tombstone persists after removal so an old
-                  proposal can never re-add (Phase 1).
+                  proposal can never re-add. The id is a STABLE key — a hash of the source thread
+                  and the verbatim evidence quote, NOT the model's wording — so a re-harvest that
+                  rewords the same fact lands on the same row. `person_id` is a plain column (never
+                  in the key): removal voids a person's pending asks by it, and the key still finds
+                  its own tombstone after the person — and their id — are gone (Phase 1 / Phase 5).
 
 The keyword/semantic indexes over notes are derived and are built in the search phase (Phase 3),
 not here — this module lays only the base tables the store and the two-Marks walkthrough need.
@@ -69,13 +73,16 @@ CREATE TABLE IF NOT EXISTS relation (
     added          TEXT
 );
 CREATE TABLE IF NOT EXISTS proposal (
-    id      TEXT PRIMARY KEY,                 -- durable; a replay returns the prior outcome
-    kind    TEXT NOT NULL,
-    payload TEXT,
-    state   TEXT NOT NULL DEFAULT 'pending',  -- 'pending'|'accepted'|'declined'|'void'
-    outcome TEXT,
-    created TEXT,
-    updated TEXT
+    id        TEXT PRIMARY KEY,               -- stable key: hash(source + verbatim evidence)
+    kind      TEXT NOT NULL,
+    person_id INTEGER,                        -- the subject when resolved, else NULL; a column,
+                                              -- never in the key, so a tombstone outlives the person
+    source    TEXT,                           -- provenance: the thread the fact was harvested from
+    payload   TEXT,
+    state     TEXT NOT NULL DEFAULT 'pending',  -- 'pending'|'accepted'|'declined'|'void'
+    outcome   TEXT,
+    created   TEXT,
+    updated   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_person_name_person ON person_name(person_id);
 CREATE INDEX IF NOT EXISTS idx_person_name_text   ON person_name(text);
@@ -84,6 +91,7 @@ CREATE INDEX IF NOT EXISTS idx_handle_key         ON handle(lookup_key);
 CREATE INDEX IF NOT EXISTS idx_note_person        ON note(person_id);
 CREATE INDEX IF NOT EXISTS idx_relation_from      ON relation(from_person_id);
 CREATE INDEX IF NOT EXISTS idx_relation_to        ON relation(to_person_id);
+CREATE INDEX IF NOT EXISTS idx_proposal_person    ON proposal(person_id);
 
 -- Phase 3: a keyword index over note text (the description-search half of find_people).
 -- Kept in sync by TRIGGERS on `note`, so it stays correct through every write path —
@@ -117,6 +125,14 @@ def create(conn: sqlite3.Connection) -> None:
     # the vector column. Existing rows keep NULL (keyword-searchable) until re-embedded.
     if "embedding" not in {r[1] for r in conn.execute("PRAGMA table_info(note)")}:
         conn.execute("ALTER TABLE note ADD COLUMN embedding BLOB")
+    # Additive migration for a proposal table created before the harvest-consent ledger
+    # (Phase 5 inc 1): the subject and provenance columns. The key (id) is unchanged, so a
+    # pre-existing tombstone still blocks a replay; existing rows keep NULL for both.
+    proposal_cols = {r[1] for r in conn.execute("PRAGMA table_info(proposal)")}
+    if "person_id" not in proposal_cols:
+        conn.execute("ALTER TABLE proposal ADD COLUMN person_id INTEGER")
+    if "source" not in proposal_cols:
+        conn.execute("ALTER TABLE proposal ADD COLUMN source TEXT")
     conn.execute(
         "INSERT INTO note_fts(rowid, text) "
         "SELECT id, text FROM note WHERE id NOT IN (SELECT rowid FROM note_fts)"

@@ -8,6 +8,8 @@ card, while a question may list several. Confirmed handles are the trust list th
 floors read (`confirmed_handles`); a handle is confirmed only by an approved user write.
 """
 
+import hashlib
+import json
 import logging
 import re
 import sqlite3
@@ -273,13 +275,168 @@ def remove_relation(relation_id: int, person_id: int) -> bool:
         return cur.rowcount > 0
 
 
+# ---------- the harvest-consent ledger (Phase 5) ----------
+#
+# Every assistant-initiated person write — a silently added harvest note, or a proposed
+# one the user approves in the Inbox — is bound to a durable row here first, so the SAME
+# fact is acted on at most once however often it is re-harvested or reworded. The key is a
+# hash of the SOURCE thread, the subject's NAME, and the VERBATIM evidence quote — never
+# the model's essence (which rewords between harvests) and never the resolved person id
+# (which is gone after a delete, so a key holding it could not find its own tombstone).
+
+_KEY_SEP = "\x1f"  # unit separator — appears in no thread id, name or quote
+
+
+def _fold(text: str) -> str:
+    return re.sub(r"\s+", " ", str(text).strip())
+
+
+def proposal_key(source: str, evidence: str, subject: str = "") -> str:
+    """The durable id for one harvested fact: a hash of its source thread, the subject's
+    folded name, and the verbatim evidence quote. Stable across a re-harvest that rewords
+    the essence (the quote is copied verbatim); distinct for two people named in one
+    sentence (the subject differs); and independent of the resolved person id, so the key
+    still matches its tombstone after the person — and their id — are gone."""
+    raw = _KEY_SEP.join([_fold(source), _fold(subject).lower(), _fold(evidence)])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def record_proposal(
+    *,
+    source: str,
+    evidence: str,
+    kind: str,
+    subject: str = "",
+    person_id: int | None = None,
+    payload: dict | None = None,
+    state: str = "pending",
+    conn: sqlite3.Connection | None = None,
+) -> dict:
+    """Bind a harvested fact to its durable row, idempotently. Returns
+    ``{"id", "state", "person_id", "new"}``; `new` is True only when THIS call created the
+    row — the caller acts (asks, or writes the silent note) only then. A replay — the same
+    key in any state, a `void` tombstone included — returns ``new=False`` with the prior
+    state, so a reworded re-harvest neither re-asks a declined fact nor dupes a silent one.
+
+    Pass `conn` to enlist in the caller's transaction: the silent path writes this row and
+    the note together, so a crash cannot leave the note recorded but unbound (a duplicate
+    on the next harvest) or bound but unwritten."""
+    key = proposal_key(source, evidence, subject)
+    now = clock.now().isoformat()
+    body = json.dumps(payload) if payload is not None else None
+
+    def _run(c: sqlite3.Connection) -> dict:
+        before = c.total_changes
+        c.execute(
+            "INSERT OR IGNORE INTO proposal "
+            "(id, kind, person_id, source, payload, state, created, updated) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (key, kind, person_id, source, body, state, now, now),
+        )
+        new = c.total_changes > before
+        row = c.execute(
+            "SELECT state, person_id FROM proposal WHERE id=?", (key,)
+        ).fetchone()
+        return {
+            "id": key,
+            "state": row["state"],
+            "person_id": row["person_id"],
+            "new": new,
+        }
+
+    if conn is not None:
+        return _run(conn)
+    with store.connect() as c:
+        return _run(c)
+
+
+def resolve_proposal(key: str, *, state: str, outcome: str | None = None) -> bool:
+    """Move a PENDING proposal to its decided state ('accepted' | 'declined'). Only a
+    pending row moves — a decided or voided row is immutable here — so a late or repeated
+    decision is a no-op. Returns True when a row moved."""
+    now = clock.now().isoformat()
+    with store.connect() as conn:
+        return (
+            conn.execute(
+                "UPDATE proposal SET state=?, outcome=?, updated=? "
+                "WHERE id=? AND state='pending'",
+                (state, outcome, now, key),
+            ).rowcount
+            > 0
+        )
+
+
+def void_proposals_for(person_id: int, conn: sqlite3.Connection | None = None) -> int:
+    """Tombstone a person's still-pending asks when they are removed: an ask already
+    surfaced in the Inbox can then no longer execute, and a re-harvest of the same fact
+    finds a `void` row instead of re-offering it. Decided rows (accepted/declined) and a
+    silent write's accepted row stay as they are — each already blocks a replay by its key.
+    Returns how many were voided. Enlists in `conn` when given (delete_person's own
+    transaction)."""
+    now = clock.now().isoformat()
+
+    def _run(c: sqlite3.Connection) -> int:
+        return c.execute(
+            "UPDATE proposal SET state='void', updated=? "
+            "WHERE person_id=? AND state='pending'",
+            (now, person_id),
+        ).rowcount
+
+    if conn is not None:
+        return _run(conn)
+    with store.connect() as c:
+        return _run(c)
+
+
+def proposal_state(key: str) -> dict | None:
+    """One ledger row by key, or None."""
+    with store.connect() as conn:
+        row = conn.execute(
+            "SELECT id, kind, person_id, source, payload, state, outcome, created, updated "
+            "FROM proposal WHERE id=?",
+            (key,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def proposals(
+    *,
+    state: str | None = None,
+    person_id: int | None = None,
+    since: str | None = None,
+) -> list[dict]:
+    """Ledger rows, newest first, optionally filtered by state, person, or created-since
+    (an ISO stamp). The morning brief reads `state='accepted'` since the last brief for its
+    'what I learned' list."""
+    clauses: list[str] = []
+    params: list = []
+    if state is not None:
+        clauses.append("state=?")
+        params.append(state)
+    if person_id is not None:
+        clauses.append("person_id=?")
+        params.append(person_id)
+    if since is not None:
+        clauses.append("created >= ?")
+        params.append(since)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    with store.connect() as conn:
+        rows = conn.execute(
+            "SELECT id, kind, person_id, source, payload, state, outcome, created, updated "
+            "FROM proposal" + where + " ORDER BY created DESC, id",
+            params,
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def delete_person(person_id: int) -> None:
     """Remove a person and everything that is theirs — names, handles, notes, and the
     relations touching them. Their confirmed handles go with them, so a pending approval
-    bound to one can no longer execute (the security recheck catches the revoked trust).
-    (The proposal tombstone that blocks a replayed re-add arrives with the harvest/consent
-    flow in Phase 5.)"""
+    bound to one can no longer execute (the security recheck catches the revoked trust),
+    and their still-pending harvest asks are voided (`void_proposals_for`), so a surfaced
+    ask can no longer write and a re-harvest meets the tombstone instead of re-offering."""
     with store.connect() as conn:
+        void_proposals_for(person_id, conn)
         conn.execute("DELETE FROM person WHERE id=?", (person_id,))
         conn.execute("DELETE FROM person_name WHERE person_id=?", (person_id,))
         conn.execute("DELETE FROM handle WHERE person_id=?", (person_id,))
