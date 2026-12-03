@@ -34,6 +34,14 @@ def _handle_line(h: dict) -> str:
     return f"  {h['kind']}: {h['original']} ({mark})"
 
 
+def _relation_phrase(self_id: int, r: dict) -> str:
+    """One link, phrased from the card it shows on, in the link's stored direction — never
+    an invented inverse. The '[#id]' is the link's own id (for remove_relation_id)."""
+    if r["from_id"] == self_id:  # this person's <label> is the other person
+        return f"[#{r['id']}] {r['label']}: {r['to_name']} (#{r['to_id']})"
+    return f"[#{r['id']}] {r['from_name']}'s {r['label']} (#{r['from_id']})"
+
+
 def _card(card: dict) -> str:
     """One person's whole card as the model reads it."""
     lines = [f"#{card['id']} {card['display_name']}"]
@@ -44,6 +52,9 @@ def _card(card: dict) -> str:
     if card["notes"]:
         lines.append("  notes:")
         lines += [f"   - [#{n['id']}] {n['text']}" for n in card["notes"]]
+    if card.get("relations"):
+        lines.append("  links:")
+        lines += [f"   - {_relation_phrase(card['id'], r)}" for r in card["relations"]]
     if not card["handles"]:
         lines.append("  (no address or number saved)")
     return "\n".join(lines)
@@ -114,9 +125,14 @@ def _planned_update(
     new_name: str | None = None,
     remove_note_id=None,
     remove_handle_id=None,
+    relation: str | None = None,
+    related_to=None,
+    remove_relation_id=None,
 ) -> tuple[int, list[str]]:
     """The person and the changes an update asks for, in words — a `Failure` if nothing
-    was given or the person is gone (checked before anybody is asked)."""
+    was given or the person is gone (checked before anybody is asked). A relation is
+    validated here too: it needs both a label and a related_to id, that person must exist,
+    and nobody links to themselves — so the approval card is always a true full sentence."""
     pid = _person_id(person_id)
     changes = []
     if handle is not None and str(handle).strip():
@@ -127,13 +143,34 @@ def _planned_update(
         changes.append("add a note")
     if new_name is not None and str(new_name).strip():
         changes.append(f"rename to '{str(new_name).strip()}'")
+    if relation is not None and str(relation).strip():
+        if related_to is None:
+            raise Failure(
+                "To record a relationship, also give related_to — the id of the other "
+                "person (find or add them first)."
+            )
+        to_id = _person_id(related_to)
+        if to_id == pid:
+            raise Failure("A person can't be linked to themselves.")
+        # The stored direction: the related_to person is THIS person's <relation>.
+        changes.append(
+            f"record that {people.display_name(to_id)} (#{to_id}) is "
+            f"{people.display_name(pid)}'s {str(relation).strip()}"
+        )
+    elif related_to is not None:
+        raise Failure(
+            "related_to needs a relationship label too (e.g. relation='manager')."
+        )
     if remove_note_id is not None:
         changes.append(f"remove note #{remove_note_id}")
     if remove_handle_id is not None:
         changes.append(f"remove handle #{remove_handle_id}")
+    if remove_relation_id is not None:
+        changes.append(f"remove link #{remove_relation_id}")
     if not changes:
         raise Failure(
-            "Nothing to change: give a handle, label, note, new_name, or a detail to remove."
+            "Nothing to change: give a handle, label, note, new_name, a relation, or a "
+            "detail to remove."
         )
     return pid, changes
 
@@ -150,9 +187,21 @@ def _update_person(
     new_name: str | None = None,
     remove_note_id=None,
     remove_handle_id=None,
+    relation: str | None = None,
+    related_to=None,
+    remove_relation_id=None,
 ) -> str:
     pid, changes = _planned_update(
-        person_id, handle, label, note, new_name, remove_note_id, remove_handle_id
+        person_id,
+        handle,
+        label,
+        note,
+        new_name,
+        remove_note_id,
+        remove_handle_id,
+        relation,
+        related_to,
+        remove_relation_id,
     )
     from assistant.tools import store
 
@@ -183,6 +232,11 @@ def _update_person(
                 "DELETE FROM handle WHERE id=? AND person_id=?",
                 (int(remove_handle_id), pid),
             )
+    if relation is not None and str(relation).strip():
+        # Stored direction: related_to is THIS person's <relation> (validated above).
+        people.add_relation(pid, int(related_to), str(relation).strip())
+    if remove_relation_id is not None:
+        people.remove_relation(int(remove_relation_id), pid)
     return f"Updated #{pid}: {', '.join(changes)}."
 
 
@@ -196,6 +250,9 @@ def _preview_update(args: dict) -> str | None:
             args.get("new_name"),
             args.get("remove_note_id"),
             args.get("remove_handle_id"),
+            args.get("relation"),
+            args.get("related_to"),
+            args.get("remove_relation_id"),
         )
     except Failure:
         return None
@@ -299,6 +356,18 @@ update_person = Tool(
             "label": {"type": "string", "description": "A label/nickname to add."},
             "note": {"type": "string", "description": "A note to add."},
             "new_name": {"type": "string", "description": "A new display name."},
+            "relation": {
+                "type": "string",
+                "description": "A relationship to record in the user's words, read as "
+                "'<related_to> is <this person>'s <relation>'. E.g. relation='husband' with "
+                "related_to Sam's id records that Sam is this person's husband. Needs "
+                "related_to.",
+            },
+            "related_to": {
+                "type": "integer",
+                "description": "The id (from find_people) of the other person a relation is "
+                "to. Find or add that person first.",
+            },
             "remove_note_id": {
                 "type": "integer",
                 "description": "Id of a note to remove (from find_people).",
@@ -306,6 +375,10 @@ update_person = Tool(
             "remove_handle_id": {
                 "type": "integer",
                 "description": "Id of a handle to remove.",
+            },
+            "remove_relation_id": {
+                "type": "integer",
+                "description": "Id of a link to remove (the '[#id]' on a link line).",
             },
         },
         "required": ["person_id"],

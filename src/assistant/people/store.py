@@ -120,6 +120,42 @@ def add_note(person_id: int, text: str, *, source: str | None = None) -> int:
     return nid
 
 
+def add_relation(
+    from_person_id: int,
+    to_person_id: int,
+    label: str,
+    *,
+    source: str | None = None,
+) -> int:
+    """Record one directed relation: `to_person` is `from_person`'s `label` (free text, no
+    type enum). The row is kept in its stored direction and read from both ends — we never
+    synthesise an inverse label (no 'husband' -> 'wife'). The caller resolves both people to
+    ids first, so a link never silently attaches the wrong person."""
+    now = clock.now().isoformat()
+    with store.connect() as conn:
+        rid = conn.execute(
+            "INSERT INTO relation (from_person_id, to_person_id, label, source, added) "
+            "VALUES (?,?,?,?,?)",
+            (from_person_id, to_person_id, label.strip(), source, now),
+        ).lastrowid
+        _touch(conn, from_person_id)
+    return rid
+
+
+def remove_relation(relation_id: int, person_id: int) -> bool:
+    """Drop a link, but only one that touches `person_id` — removing a detail is scoped to
+    the person being edited, so an id from another card cannot reach across. False if no
+    such link touches them."""
+    with store.connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM relation WHERE id=? AND (from_person_id=? OR to_person_id=?)",
+            (relation_id, person_id, person_id),
+        )
+        if cur.rowcount:
+            _touch(conn, person_id)
+        return cur.rowcount > 0
+
+
 def delete_person(person_id: int) -> None:
     """Remove a person and everything that is theirs — names, handles, notes, and the
     relations touching them. Their confirmed handles go with them, so a pending approval
@@ -154,9 +190,53 @@ def exists(person_id: int) -> bool:
         )
 
 
+def _relations(conn, person_id: int) -> list[dict]:
+    """Every relation touching `person_id`, from either end, over the given connection (so a
+    caller that is already inside a transaction does not open a second one). Each carries the
+    link id, the free-text label, and both people's ids and display names; the caller phrases
+    it relative to whose card it shows on. Ordered by id — the order links were added."""
+    rows = conn.execute(
+        "SELECT r.id, r.from_person_id, r.to_person_id, r.label, "
+        "       f.display_name AS from_name, t.display_name AS to_name "
+        "FROM relation r "
+        "JOIN person f ON f.id = r.from_person_id "
+        "JOIN person t ON t.id = r.to_person_id "
+        "WHERE r.from_person_id=? OR r.to_person_id=? ORDER BY r.id",
+        (person_id, person_id),
+    ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "label": r["label"],
+            "from_id": r["from_person_id"],
+            "from_name": r["from_name"],
+            "to_id": r["to_person_id"],
+            "to_name": r["to_name"],
+        }
+        for r in rows
+    ]
+
+
+def relations_of(person_id: int) -> list[dict]:
+    """Every relation touching `person_id`, read from both ends (see `_relations`)."""
+    with store.connect() as conn:
+        return _relations(conn, person_id)
+
+
+def display_name(person_id: int) -> str | None:
+    """A person's display name, or None if gone — a cheap name for a sentence or a card
+    without loading their whole profile."""
+    with store.connect() as conn:
+        row = conn.execute(
+            "SELECT display_name FROM person WHERE id=?", (person_id,)
+        ).fetchone()
+    return row["display_name"] if row else None
+
+
 def get(person_id: int) -> dict | None:
     """A person's whole card as the assistant's own data: id, display name, every name and
-    label, every handle (with its confirmed flag), and every current note. None if gone."""
+    label, every handle (with its confirmed flag), every current note, and the relations
+    touching them (from both ends, in their stored direction). None if gone."""
     with store.connect() as conn:
         row = conn.execute(
             "SELECT id, display_name, is_business FROM person WHERE id=?", (person_id,)
@@ -176,6 +256,7 @@ def get(person_id: int) -> dict | None:
             "WHERE person_id=? AND superseded_by IS NULL ORDER BY id",
             (person_id,),
         ).fetchall()
+        relations = _relations(conn, person_id)
     return {
         "id": row["id"],
         "display_name": row["display_name"],
@@ -183,6 +264,7 @@ def get(person_id: int) -> dict | None:
         "names": [dict(n) for n in names],
         "handles": [dict(h) for h in handles],
         "notes": [dict(n) for n in notes],
+        "relations": relations,
     }
 
 

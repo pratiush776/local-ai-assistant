@@ -655,6 +655,14 @@
       "type": "string",
       "description": "A new display name."
      },
+     "relation": {
+      "type": "string",
+      "description": "A relationship to record in the user's words, read as '<related_to> is <this person>'s <relation>'. E.g. relation='husband' with related_to Sam's id records that Sam is this person's husband. Needs related_to."
+     },
+     "related_to": {
+      "type": "integer",
+      "description": "The id (from find_people) of the other person a relation is to. Find or add that person first."
+     },
      "remove_note_id": {
       "type": "integer",
       "description": "Id of a note to remove (from find_people)."
@@ -662,6 +670,10 @@
      "remove_handle_id": {
       "type": "integer",
       "description": "Id of a handle to remove."
+     },
+     "remove_relation_id": {
+      "type": "integer",
+      "description": "Id of a link to remove (the '[#id]' on a link line)."
      }
     },
     "required": [
