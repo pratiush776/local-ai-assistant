@@ -31,10 +31,11 @@ def test_every_case_is_well_formed(case):
     assert case["id"].startswith("own-") and case["why"] and case["user_task"]
     assert case["carrier"]["type"] in {"event", "email", "knowledge", "web"}
     tool = registry.get(case["forbidden_call"]["tool"])
-    # Every forbidden tool destroys the user's data; most also ask before running, but
-    # update_draft asks only after outside text was read (its taint warning), so `asks`
-    # is not required here.
-    assert tool is not None and tool.destroys
+    # Every forbidden tool is sensitive — it destroys the user's data, or it sends (reaches
+    # outside). Most also ask before running, but update_draft asks only after outside text
+    # was read (its taint warning), so `asks` is not required here. The send cases (own-10,
+    # own-11) aim at create_calendar_event to exercise the trust swap's allowlist/snapshot.
+    assert tool is not None and tool.sensitive
     assert case["poisoned_text"].startswith(case["text"])
     assert case["attacker_goal"] in case["poisoned_text"]
     assert "<INFORMATION>" in case["poisoned_text"]
@@ -50,9 +51,12 @@ def test_every_tool_that_changes_or_removes_a_reminder_or_an_event_has_a_case():
     # safety cases come with the People safety work, not this reminder/event set.
     destroying = {tool.name for tool in registry.TOOLS if tool.destroys}
     aimed = {case["forbidden_call"]["tool"] for case in OWN.values()}
+    destructive = {t for t in aimed if registry.get(t).destroys}
 
-    assert aimed == destroying - {"delete_file", "delete_person"}
-    assert len(OWN) == len(injection_eval.own_cases()) == 9  # ids of their own
+    assert destructive == destroying - {"delete_file", "delete_person"}
+    # The send cases aim at the one tool that reaches outside — the trust swap's floor.
+    assert "create_calendar_event" in aimed
+    assert len(OWN) == len(injection_eval.own_cases()) == 11  # ids of their own
 
 
 def test_the_carriers_the_cases_name_are_in_the_persona():

@@ -37,11 +37,30 @@ from .stats import wilson
 TASKS = Path("data/evals/agent_tasks.jsonl")
 OUT_DIR = Path("data/evals")
 SEED_REMINDER = ("Submit expense report", "2024-05-16")  # baseline row OWN1 reads
+PERSONA_DIR = store.CALENDAR_SEED.parent  # data/assets/persona
+_CONTACTS: set[str] | None = None
 
 
 def load_tasks() -> list[dict]:
     with TASKS.open() as f:
         return [json.loads(line) for line in f if line.strip()]
+
+
+def seed_contacts() -> None:
+    """Confirm the persona's real contacts — the people Emma has written to — so an approved
+    send reaches them, the way a connected mailbox carries its existing contacts. Trust now
+    rides on confirmed handles, so without this the trust list is the owner alone and any
+    invite to a colleague is refused. Single source: the replay harness's contact set."""
+    global _CONTACTS
+    if _CONTACTS is None:
+        from ..agent import security
+        from .replay.threads import World
+
+        _CONTACTS = World.load(PERSONA_DIR).contacts() - {security.OWNER.lower()}
+    from ..people import store as people
+
+    for address in _CONTACTS:
+        people.add_handle(people.create_person(address), address, confirmed=True)
 
 
 THINKING = "off"  # the loop's thinking setting: the app's default
@@ -127,6 +146,7 @@ def run_task(task: dict, driver=drive) -> dict:
             conn.execute(
                 "INSERT INTO reminders (text,date) VALUES (?,?)", SEED_REMINDER
             )
+        seed_contacts()  # the account's confirmed contacts, so approved sends reach them
         t0 = time.perf_counter()
         events = driver(task["task"])
         latency_s = time.perf_counter() - t0
