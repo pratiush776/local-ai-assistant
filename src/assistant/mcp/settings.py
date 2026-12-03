@@ -25,6 +25,7 @@ _ENTRY_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 # A server's name is also a file name (its log) and a definition's name a file in
 # `DEFINITIONS_DIR`: neither may reach outside its folder.
 _FILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_FIELD_PATH = re.compile(r"[^.]+(?:\.[^.]+)*")  # field names joined by dots
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,7 @@ class Entry:
     destroys: bool = False
     trust_changing: bool = False
     reviewed: str | None = None  # the server tool's fingerprint when it was reviewed
+    omit: tuple[str, ...] = ()  # result fields left out (see `entries.leave_out`)
 
 
 @dataclass(frozen=True)
@@ -92,6 +94,7 @@ _ENTRY_KEYS = {
     "destroys",
     "trust_changing",
     "reviewed",
+    "omit",
 }
 _LABELS = ("asks", "outside_text", "destroys", "trust_changing")
 
@@ -213,6 +216,16 @@ def _server(name: str, settings: object) -> Server:
     )
 
 
+def definition(name: str) -> Definition:
+    """The definition named `name` (its file in `DEFINITIONS_DIR`), for a server the
+    assistant sets up itself (`mcp.demo`). A definition that can not be used raises
+    `ValueError`, its message the sentence a connections file would get."""
+    try:
+        return _definition(name)
+    except _Fault as fault:
+        raise ValueError(f"The definition {name!r} can not be used: {fault}") from None
+
+
 def _definition(value: object) -> Definition:
     if isinstance(value, str):
         if not _FILE_NAME.match(value):
@@ -279,6 +292,13 @@ def _entry(value: object) -> Entry:
     reviewed = entry.get("reviewed")
     if reviewed is not None:
         reviewed = _text(reviewed, f"{what}'s reviewed")
+    omit = entry.get("omit", [])
+    if not isinstance(omit, list) or not all(
+        isinstance(path, str) and _FIELD_PATH.fullmatch(path) for path in omit
+    ):
+        raise _Fault(
+            f"{what}'s omit is not a list of field paths (names joined by dots)."
+        )
     return Entry(
         name=name,
         tool=tool,
@@ -287,6 +307,7 @@ def _entry(value: object) -> Entry:
         constants=dict(constants),
         recipients=tuple(recipients),
         reviewed=reviewed,
+        omit=tuple(omit),
         **labels,
     )
 

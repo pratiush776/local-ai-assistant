@@ -20,7 +20,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .. import mcp
 from ..knowledge import rag
+from ..mcp import demo
 from ..tools import store
 from ..trace import record_turn
 from . import agent_eval, checks
@@ -427,7 +429,8 @@ def main() -> None:
         limit = int(sys.argv[sys.argv.index("--limit") + 1])
     rows = load_golden(limit)
 
-    results, dur = run_golden(rows)
+    with mcp.connected([demo.gmail()]):  # mail through the door, on the demo mailbox
+        results, dur = run_golden(rows)
 
     s = score(results)
     median_lat = statistics.median(r["latency_s"] for r in results)

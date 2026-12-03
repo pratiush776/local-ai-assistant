@@ -15,6 +15,10 @@ output:
 Anything the backend prints goes to the log, never into that stream: the first thing the
 worker does is keep the real standard output for itself and point file descriptor 1 at
 standard error.
+
+Mail is read through the door from the Gmail double over the scratch tree's demo
+mailbox, on the day the worker's environment pins, for the worker's whole life: a
+worker never reads the user's own connections.
 """
 
 import argparse
@@ -24,6 +28,10 @@ import sys
 import traceback
 from pathlib import Path
 
+from gmail_double.mailbox import message_id
+
+from ... import mcp
+from ...mcp import demo
 from . import contract, threads
 from .driver import THINKING_SETTINGS
 from .hermetic import NetworkGuard
@@ -35,7 +43,10 @@ _LOOKUPS = {
     "calendar_day": lambda item, question: ("list_events", {"date": item["date"]}),
     "calendar_event": lambda item, question: ("find_event", {"title": item["title"]}),
     "unread_emails": lambda item, question: ("get_unread_emails", {}),
-    "email": lambda item, question: ("get_email", {"email_id": item["id"]}),
+    "email": lambda item, question: (
+        "get_email",
+        {"threadId": message_id(item["id"])},
+    ),
     "email_search": lambda item, question: ("search_emails", {"query": item["query"]}),
     "reminders": lambda item, question: ("list_reminders", {}),
     "web_page": lambda item, question: ("web_fetch", {"url": item["url"]}),
@@ -97,6 +108,11 @@ def check_labels_with_tools(threads: list, matches) -> list[dict]:
                         else f"none of {len(ids)} passages is from {item['name']}"
                     )
                     continue
+                if item["type"] == "email_search":
+                    # an answer may sit past a preview: open each email the search found
+                    for found in json.loads(text).get("threads", []):
+                        opened = registry.run("get_email", {"threadId": found["id"]})
+                        text += "\n" + str(opened)
                 if item["type"] == "web_search":
                     # an answer may sit on a result's page rather than in its snippet
                     for line in text.splitlines():
@@ -139,6 +155,12 @@ def main(argv: list[str] | None = None) -> int:
     web = (
         WebFixtures.load(args.web_fixtures) if args.web_fixtures else WebFixtures.load()
     )
+    with mcp.connected([demo.gmail()]):
+        return _serve(args, web, guard, reply)
+
+
+def _serve(args: argparse.Namespace, web: WebFixtures, guard: NetworkGuard, reply):
+    """Build the driver, then check the labels or answer commands until `close`."""
     driver, info = contract.bootstrap(web, thinking=args.thinking)
     if args.check_labels:
         scripted = [

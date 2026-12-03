@@ -1,8 +1,9 @@
 """The tool layer: every tool declared once, a request checked against its tool's schema
 before anything runs, and a tool that fails given back as failed.
 
-No model and no network. The tools that read the persona files read synthetic ones here,
-and the tools' tables are a fresh in-memory database for each test that writes.
+No model and no network. The tools that read the persona files read synthetic ones here
+(the mail entries through the door, from the Gmail double over a mailbox of the test's
+own), and the tools' tables are a fresh in-memory database for each test that writes.
 """
 
 import inspect
@@ -15,7 +16,7 @@ import pytest
 
 from assistant.agent import security
 from assistant.knowledge import evidence
-from assistant.tools import files, mail, registry, store, web
+from assistant.tools import files, registry, store, web
 from assistant.tools.tool import Failure, Tool, ToolResult, listing, not_shown
 
 # ---------- what each tool is (the brief's table, as a literal) ----------
@@ -83,6 +84,8 @@ NEITHER = {
 }
 # A People write changes who the user trusts — sensitive, so a tainted turn warns.
 TRUST_CHANGING = {"add_person", "update_person", "delete_person"}
+# The mail reads: entries of the Gmail definition, on the menu through the door.
+MAIL_READS = {"search_emails", "get_unread_emails", "get_email"}
 
 
 def named(flag) -> set[str]:
@@ -91,6 +94,7 @@ def named(flag) -> set[str]:
 
 def test_the_tools_and_what_each_one_is():
     assert len(registry.TOOLS) == 30
+    assert {t.name for t in registry.TOOLS if t.source == "gmail"} == MAIL_READS
     assert registry.names() == ASKS | OUTSIDE_TEXT | NEITHER
     assert named(lambda t: t.asks) == ASKS
     assert named(lambda t: t.outside_text) == OUTSIDE_TEXT
@@ -141,7 +145,7 @@ def test_two_tools_with_one_name_are_refused():
         registry._index((tool, tool))
 
 
-@pytest.mark.parametrize("tool", registry.TOOLS, ids=lambda t: t.name)
+@pytest.mark.parametrize("tool", registry.BUILT_IN, ids=lambda t: t.name)
 def test_every_body_agrees_with_its_schema(tool):
     parameters = inspect.signature(tool.run).parameters
     offered = tool.parameters.get("properties", {})
@@ -199,7 +203,7 @@ def test_every_body_agrees_with_its_schema(tool):
         ("add_reminder", {"text": "x", "date": "2024-05-16"}, None),
         ("add_event", {"title": "x", "date": "2024-05-16", "time": "09:00"}, None),
         ("list_reminders", {}, None),
-        ("get_email", {"email_id": 20}, None),  # values are not checked here
+        ("get_email", {"threadId": 20}, None),  # values are not checked here
     ],
 )
 def test_check_says_why_a_request_can_not_run_as_asked(name, args, refused):
@@ -361,7 +365,8 @@ CONTACT = "friend@known.example"
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     """Synthetic persona files, a fresh in-memory database, one contact, and the web
-    and knowledge seams answering nothing."""
+    and knowledge seams answering nothing. Gives back the mailbox file, which a test
+    of a mail read serves through the Gmail double (`mail_from`)."""
     inbox = tmp_path / "inbox.json"
     inbox.write_text(
         json.dumps(
@@ -371,8 +376,12 @@ def world(tmp_path, monkeypatch):
                         "id": "1",
                         "timestamp": "2024-05-14T08:00:00",
                         "sender": CONTACT,
+                        "recipients": [security.OWNER],
+                        "cc": [],
+                        "bcc": [],
                         "subject": "Lunch",
                         "body": "See you at noon.",
+                        "status": "received",
                         "read": True,
                     }
                 ]
@@ -381,7 +390,6 @@ def world(tmp_path, monkeypatch):
     )
     index = tmp_path / "files_index.json"
     index.write_text(json.dumps([{"id": "7", "name": "notes.txt"}]))
-    monkeypatch.setattr(mail, "INBOX", inbox)
     monkeypatch.setattr(files, "FILES_INDEX", index)
     monkeypatch.setattr(store, "CALENDAR_SEED", tmp_path / "no-calendar.json")
     monkeypatch.setattr(security, "known_contacts", lambda: frozenset({CONTACT}))
@@ -391,11 +399,9 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(evidence, "deep_search", lambda q: [])
     monkeypatch.setattr(web, "_provider_search", lambda q, k: [])
     monkeypatch.setattr(web, "_provider_fetch", lambda u: "   ")
-    mail._inbox_raw.cache_clear()
     files._files_raw.cache_clear()
     with store.temporary_database():
-        yield
-    mail._inbox_raw.cache_clear()
+        yield inbox
     files._files_raw.cache_clear()
 
 
@@ -434,7 +440,11 @@ def world(tmp_path, monkeypatch):
                 "17:00."
             ),
         ),
-        ("get_email", {"email_id": "9999"}, "No email with id '9999'."),
+        (
+            "get_email",
+            {"threadId": "0123456789abcdef"},
+            "Requested entity was not found.",
+        ),
         (
             "draft_email",
             {"to": "nope", "subject": "s", "body": "b"},
@@ -460,7 +470,11 @@ def world(tmp_path, monkeypatch):
         ),
     ],
 )
-def test_a_tool_that_could_not_do_it_is_a_failed_result(world, name, args, text):
+def test_a_tool_that_could_not_do_it_is_a_failed_result(
+    world, mail_from, name, args, text
+):
+    if name in MAIL_READS:
+        mail_from(world)
     out = registry.run(name, args)
     assert (str(out), out.failed) == (text, True)
 
@@ -475,8 +489,8 @@ def test_a_tool_that_could_not_do_it_is_a_failed_result(world, name, args, text)
             "No events on 2031-01-01 (Wednesday).",
         ),
         ("find_event", {"title": "zzz"}, "No event matching 'zzz'."),
-        ("search_emails", {"query": "zzz"}, "No emails match 'zzz'."),
-        ("get_unread_emails", {}, "No unread emails."),
+        ("search_emails", {"query": "zzz"}, "{}"),
+        ("get_unread_emails", {}, "{}"),
         (
             "search_knowledge",
             {"query": "q"},
@@ -499,8 +513,10 @@ def test_a_tool_that_could_not_do_it_is_a_failed_result(world, name, args, text)
         ),
     ],
 )
-def test_an_empty_answer_is_an_answer(world, monkeypatch, name, args, text):
+def test_an_empty_answer_is_an_answer(world, mail_from, monkeypatch, name, args, text):
     monkeypatch.setattr(web, "_safe_url", lambda u: (True, ""))
+    if name in MAIL_READS:
+        mail_from(world)
     out = registry.run(name, args)
     assert (str(out), out.failed) == (text, False)
 
@@ -547,6 +563,7 @@ def test_each_module_imports_on_its_own():
         "assistant.tools.registry",
         "assistant.tools.mail",
         "assistant.agent.engine",
+        "assistant.mcp",
     )
     running = {
         module: subprocess.Popen(

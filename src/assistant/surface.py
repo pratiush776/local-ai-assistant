@@ -2,7 +2,8 @@
 
 The turn loop (`agent/engine.py`) answers every message, and holds the conversation in
 the thread record. Around it: the loop's thinking setting for this process (`thinking`,
-`settings`), what a surface does when it starts (`start`), reading ahead while nobody
+`settings`), what a surface does when it starts (`start`: the door to the outside
+servers, then the start-up reading), reading ahead while nobody
 waits (`read_ahead_soon`), letting the loop finish its work after the answer without
 anybody waiting on it (`finish_in_background`), reading a turn's events so that Ctrl-C
 never lands inside the loop (`follow`), the text of the decision card a surface shows
@@ -22,6 +23,7 @@ from pathlib import Path
 import anthropic
 import httpx
 
+from . import mcp
 from .agent import engine
 from .events import MODEL_BUSY_TAIL, Event
 from .models import claude
@@ -56,12 +58,19 @@ def _in_background(target: Callable, *args) -> None:
 
 
 def start(thread_id: str | None = None, *, db_path: Path = APP_DB_PATH) -> None:
-    """Called once when a surface starts. Says where the conversations live, and has
-    the model read the part every request begins with and then `thread_id`'s next
-    request (`_read_ahead_at_start`) while the surface comes up. It never raises
-    because the model server is down: the reading runs on its own thread and fails
-    quietly."""
+    """Called once when a surface starts. Says where the conversations live, starts
+    the door to the outside servers (`mcp.start`; each problem of its settings is
+    logged), and then has the model read the part every request begins with and then
+    `thread_id`'s next request (`_read_ahead_at_start`) while the surface comes up: the
+    door comes first, so the menu read ahead holds its tools. It never raises: the
+    door returns at once and reports what is wrong, and the reading runs on its own
+    thread and fails quietly."""
     log.info("conversations in %s", db_path)
+    try:
+        for problem in mcp.start():
+            log.warning("%s", problem)
+    except Exception:
+        log.exception("the door to the outside servers could not start")
     _in_background(_read_ahead_at_start, thread_id, settings(), db_path)
 
 

@@ -1,6 +1,8 @@
 import os
 import sqlite3
 import tempfile
+import time
+from contextlib import ExitStack
 from pathlib import Path
 
 # ---------- the suite never touches the owner's data ----------
@@ -42,7 +44,8 @@ import httpx
 import pytest
 from fake_model_server import FakeModelServer
 
-from assistant import clock, storage
+from assistant import clock, mcp, storage
+from assistant.mcp import demo
 from assistant.models import gateway
 from assistant.retrieval import sqlite as retrieval_sqlite
 from assistant.trace import recorder
@@ -66,6 +69,70 @@ def _no_model_server(request: httpx.Request) -> httpx.Response:
 _OFFLINE = httpx.MockTransport(_no_model_server)
 gateway.use_transport(_OFFLINE)
 gateway.remove_listener(gateway.log_call)
+
+
+# ---------- the door: started, not connected ----------
+#
+# The suite runs with the door started as the app starts it, but not connected: the
+# menu holds the mail entries everywhere (the demo `gmail` server stands in, the
+# connections file above does not exist), no process is launched by accident, and a
+# call to an unconnected mail tool says the server is not connected. Started before
+# the tests are collected: a test module reads the tool list at collection.
+_SUITE_CONNECTIONS = _SCRATCH / "connections.json"
+
+
+def pytest_configure(config):
+    mcp.start(_SUITE_CONNECTIONS, connect=False)
+
+
+def pytest_unconfigure(config):
+    mcp.stop()
+
+
+@pytest.fixture
+def door_of_its_own():
+    """For a test that starts the door itself: the suite's door is stopped for the test
+    and started again after it, as it was."""
+    mcp.stop()
+    yield
+    mcp.stop()
+    mcp.start(_SUITE_CONNECTIONS, connect=False)
+
+
+def _settled(hub, server) -> None:
+    """Wait for the server's first connect to end (ready or down), at most its connect
+    deadline, so a test reads its state as settled."""
+    deadline = time.monotonic() + server.connect_seconds
+    while time.monotonic() < deadline and any(
+        s.state == "starting" for s in hub.status()
+    ):
+        time.sleep(0.02)
+
+
+@pytest.fixture(scope="module")
+def demo_mail():
+    """Mail served for the test module: the Gmail double over the demo mailbox, on the
+    persona's day, through the door. Its hub, connected."""
+    server = demo.gmail(today=clock.PERSONA_ANCHOR)
+    with mcp.connected([server]) as hub:
+        _settled(hub, server)
+        yield hub
+
+
+@pytest.fixture
+def mail_from():
+    """Mail served for one test from a mailbox file of its own: `mail_from(path)`
+    connects the Gmail double over `path`, on the persona's day, until the test ends,
+    and gives back its hub, connected."""
+    with ExitStack() as stack:
+
+        def connect(mailbox: Path):
+            server = demo.gmail(mailbox=mailbox, today=clock.PERSONA_ANCHOR)
+            hub = stack.enter_context(mcp.connected([server]))
+            _settled(hub, server)
+            return hub
+
+        yield connect
 
 
 @pytest.fixture(autouse=True)

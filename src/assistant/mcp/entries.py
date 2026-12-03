@@ -2,8 +2,9 @@
 server's result as the text the model reads (`render`).
 
 The entry rule is the whole of what an entry does to a server's tool: it renames it,
-hides optional parameters (by leaving them out of its own), and fixes constants. It
-never renames a parameter and never transforms a value or a result.
+hides optional parameters (by leaving them out of its own), fixes constants, and leaves
+named fields out of its results (`leave_out`). It never renames a parameter, never
+transforms a value, and never renames or adds a field of a result.
 """
 
 import functools
@@ -64,14 +65,41 @@ def _recipients(entry: Entry):
     return addresses
 
 
-def render(result: Any) -> ToolResult:
+def leave_out(value: Any, paths: tuple[str, ...]) -> Any:
+    """`value` without the fields `paths` name. A path is one or more field names
+    joined by dots, and names every field whose path from the top of `value` ends with
+    it, lists counting for nothing: `viewUrl` names a `viewUrl` at any depth, and
+    `messages.id` names `threads[].messages[].id` but not `threads[].id`."""
+    ends = [tuple(path.split(".")) for path in paths]
+
+    def named(at: tuple[str, ...]) -> bool:
+        return any(at[-len(end) :] == end for end in ends if len(end) <= len(at))
+
+    def kept(value: Any, above: tuple[str, ...]) -> Any:
+        if isinstance(value, dict):
+            return {
+                name: kept(inner, (*above, name))
+                for name, inner in value.items()
+                if not named((*above, name))
+            }
+        if isinstance(value, list):
+            return [kept(inner, above) for inner in value]
+        return value
+
+    return kept(value, ()) if ends else value
+
+
+def render(result: Any, omit: tuple[str, ...] = ()) -> ToolResult:
     """A server's result as the model reads it, one rule for every server: its
-    structured content as compact JSON when it has some, else its blocks one to a line.
-    A block the model can not read becomes one line saying so. A server's error is a
-    failed result. Text over `CEILING` is cut there, with a note of the full length."""
+    structured content as compact JSON when it has some, without the fields `omit`
+    names (`leave_out`), else its blocks one to a line. A block the model can not read
+    becomes one line saying so. A server's error is a failed result. Text over
+    `CEILING` is cut there, with a note of the full length."""
     if result.structured_content is not None:
         text = json.dumps(
-            result.structured_content, separators=(",", ":"), ensure_ascii=False
+            leave_out(result.structured_content, omit),
+            separators=(",", ":"),
+            ensure_ascii=False,
         )
     else:
         text = "\n".join(_block(block) for block in result.content)

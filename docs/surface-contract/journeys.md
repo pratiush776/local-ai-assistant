@@ -21,7 +21,7 @@ afterwards (`*.thread.json`: "what survived reload").
 | Review an approval | **Yes** | The decision card, taken once, surviving restarts: works. |
 | Manage reminders | **Partly** | Add with a time of day, list by day or range, change, mark done and delete, each write with approval; a correction before deciding is tied to the proposal it replaces (example `12`). No alert at the time, no time zone. |
 | Review a suggestion; receive a morning brief | **Yes, against section 6.3** | Inbox conversations, on the turn loop since 1 December. A suggestion is an Inbox ask (today a People harvest ask); nothing is suggested from mail: the brief lists the unread mail. |
-| Read and reply to email | **Partly** | Demo mailbox; a reply is a draft the user sends themselves; drafts can be listed, revised and deleted. |
+| Read and reply to email | **Partly** | Demo mailbox, read in two steps: previews, then one email by its id; a reply is a draft the user sends themselves; drafts can be listed, revised and deleted. |
 | Manage a calendar | **Partly** | Read by day, range or title; add, move and cancel with approval, each event named by its number. No invitations, no participants on an existing event. |
 | Attach, search, compare | **Partly** | A file can be added and searched. It is not tied to the question; no open, next passage or compare. |
 | Verify an answer | **Not yet as asked** | Sources are live only and list what was looked at. |
@@ -193,11 +193,11 @@ with its state readable.
 
 | | |
 |---|---|
-| Works | Search, unread, one email, on the demo mailbox. A reply is written as a **draft** with no card — the assistant never sends. Drafts can be listed, revised and deleted; deleting one (or changing one in a turn that read outside text) shows a card, and the card after reading mail carries the outside-text warning. A draft left untouched for two weeks is asked about once in the Inbox. A read-only Drafts tab shows each draft in full to read and copy. |
-| Not yet | A real mailbox; sending; reply threading (L1, L2). |
+| Works | Search and unread give a preview of each email (its id, the sender, subject and first lines); one email is opened by that id for its full text. The results are JSON. The demo mailbox is served by a stand-in for Google's Gmail server, a local process (contract section 3.4). A reply is written as a **draft** with no card — the assistant never sends. Drafts can be listed, revised and deleted; deleting one (or changing one in a turn that read outside text) shows a card, and the card after reading mail carries the outside-text warning. A draft left untouched for two weeks is asked about once in the Inbox. A read-only Drafts tab shows each draft in full to read and copy. |
+| Not yet | A real mailbox (a Gmail account, connected through the same door); sending; reply threading (L1, L2). |
 | Promise now | "Draft saved, not sent" — the user copies the draft into their own mail client. Drafts are on the Drafts tab. Label the mailbox as demo data. |
 | Survives reload | The drafts; and a card and its outcome. |
-| Replay | `06a-reading-mail` → `06b-reply-saved-as-draft` → `06c-delete-draft-waits-for-approval` → `06d-delete-draft-approved` |
+| Replay | `06a-reading-mail` → `06b-reply-saved-as-draft` → `06c-delete-draft-waits-for-approval` → `06d-delete-draft-approved` (`06a` and `06b` show the mail tools before the two-step reading; they are to be recorded again) |
 
 ### Review a suggestion or approval
 
@@ -214,7 +214,7 @@ with its state readable.
 
 | | |
 |---|---|
-| Works | The brief is an Inbox conversation. Calendar, reminders and unread mail are read by the job itself; a read that failed is given to the model as an error and the brief says "Couldn't check." for that part; "Run now" leaves the daily schedule in place. |
+| Works | The brief is an Inbox conversation. Calendar, reminders and unread mail are read by the job itself, the unread mail as previews (sender, subject, first lines: the brief can not open an email); a read that failed is given to the model as an error and the brief says "Couldn't check." for that part; "Run now" leaves the daily schedule in place. |
 | Planned | The Inbox item lists each of the three reads with its own success or failure (A5), so "nothing due" can be shown only beside a read that worked. The next run time and "the app must stay open" from `GET /v0/jobs`. |
 | Not yet | A brief missed because the Mac was asleep is not made up later (L13; proposed as A11). |
 | History | The brief was not delivered on 29 and 30 November and 1 December: on the old loop the model wrote it without reading anything, and the guard withheld it. That is the reason for the rebuild. |

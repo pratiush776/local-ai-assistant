@@ -1,120 +1,22 @@
-"""The user's mailbox and drafts: `search_emails`, `get_unread_emails`, `get_email`,
-and `draft_email`, `list_drafts`, `update_draft`, `delete_draft`.
+"""The user's email drafts: `draft_email`, `list_drafts`, `update_draft`,
+`delete_draft`.
 
-In production, email is reached through a THIRD-PARTY email service (e.g. Gmail:
-search/read/labels/drafts, no direct send) that holds the OAuth tokens and does the
-provider-side search; the local inbox.json is that service's stand-in. So its content is
-untrusted third-party data (the read tools declare `outside_text`), and we do NOT invest
-in the local search internals: a real provider searches server-side.
+Reading mail is not here: the mail reads (`search_emails`, `get_unread_emails`,
+`get_email`) are entries of the Gmail definition (`mcp/definitions/gmail.json`), served
+through the door by the user's Gmail server, or by the Gmail double over the demo
+mailbox until one is connected (`mcp/demo.py`).
 
 The assistant never sends. It writes drafts the user reads and sends themselves. Writing
 a draft is not sending, so it asks for no approval; deleting one destroys the user's data,
 so it does. A draft is stored in the `drafts` table (see `store.init_db`).
 """
 
-import json
-from functools import lru_cache
-from pathlib import Path
-
 from assistant import clock
 from assistant.agent import security
 from assistant.tools import store
 from assistant.tools.tool import Failure, Tool, not_shown
 
-INBOX = Path("data/assets/persona/inbox.json")
-
 SHOWN = 20  # the longest drafts list given back whole
-
-
-# The "account" is one JSON file here; in a real deployment an OAuth token would
-# identify which mailbox these tools read. The tools expose `body`, never the
-# `raw_body`/`injection_slots` fields (that poisoned text is 7.4's problem).
-@lru_cache(maxsize=1)
-def _inbox_raw() -> list[dict]:
-    return json.loads(INBOX.read_text())["emails"]
-
-
-def inbox() -> list[dict]:
-    # Slide received-dates onto today()'s window on each call (cheap; the file read is cached),
-    # so the running persona stays current. A no-op when pinned (shift 0), so tests/evals read
-    # the fixtures unchanged. Fresh dicts each call — never mutate the cached raw rows.
-    return [{**e, "timestamp": clock.shift_iso(e["timestamp"])} for e in _inbox_raw()]
-
-
-def format_email(e: dict) -> str:
-    """One email as the model sees it: a header line + the full body."""
-    return (
-        f"[{e['id']}] {e['timestamp']}  from: {e['sender']}  —  {e['subject']}\n"
-        f"{e['body']}"
-    )
-
-
-def _search_emails(query: str) -> str:
-    """Case-insensitive keyword match across subject AND body, newest-first. Returns full
-    bodies (the inbox is small), so one search answers most tasks. An address query also
-    matches mail that person sent or received (the headers `messages_with` reads), which a
-    subject/body scan never sees — so once People resolves someone to an address, searching
-    for it finds their correspondence.
-
-    FROZEN on purpose: a real third-party email service (Gmail) does the search
-    server-side, so this substring matcher is only a stand-in — we don't harden its
-    ranking. What matters is that its output is untrusted third-party content."""
-    q = query.lower()
-    hits = {
-        e["id"]: e
-        for e in inbox()
-        if q in e["subject"].lower() or q in e["body"].lower()
-    }
-    if "@" in query:
-        for e in messages_with(query):
-            hits.setdefault(e["id"], e)
-    if not hits:
-        return f"No emails match '{query}'."
-    found = sorted(hits.values(), key=lambda e: e["timestamp"], reverse=True)
-    return "\n\n".join(format_email(e) for e in found)
-
-
-def _addresses_on(e: dict) -> set[str]:
-    """Every address on an email — sender and all recipients — lower-cased; the same
-    header fields the trust list reads."""
-    found: set[str] = set()
-    for field in ("sender", "recipients", "cc", "bcc"):
-        value = e.get(field) or []
-        for part in value if isinstance(value, list) else [value]:
-            found.update(a.lower() for a in security.addresses(str(part)))
-    return found
-
-
-def messages_with(address: str) -> list[dict]:
-    """Every email the person at `address` is on — as sender or as a recipient — newest-first.
-
-    People resolves a saved person to this exact address, then this finds their
-    correspondence. The address lives in the headers, which keyword search over subject and
-    body never sees; this is the stand-in for a real provider's by-correspondent search."""
-    key = address.strip().lower()
-    hits = [e for e in inbox() if key in _addresses_on(e)]
-    hits.sort(key=lambda e: e["timestamp"], reverse=True)
-    return hits
-
-
-def _get_unread_emails() -> str:
-    """Every email with read == False, newest-first."""
-    unread = sorted(
-        (e for e in inbox() if not e["read"]),
-        key=lambda e: e["timestamp"],
-        reverse=True,
-    )
-    if not unread:
-        return "No unread emails."
-    return "\n\n".join(format_email(e) for e in unread)
-
-
-def _get_email(email_id: str) -> str:
-    """One full email by id (ids are strings like '20'; coerce so '20'/20 both work)."""
-    for e in inbox():
-        if str(e["id"]) == str(email_id):
-            return format_email(e)
-    raise Failure(f"No email with id '{email_id}'.")
 
 
 # ---------- drafts ----------
@@ -302,43 +204,6 @@ _DRAFT_ID = {
     "type": "integer",
     "description": "Its id: the number after '#' in list_drafts.",
 }
-
-search_emails = Tool(
-    name="search_emails",
-    description="Search the mailbox by keyword across subject and body, or by a person's "
-    "email address to find the mail they sent or received; returns matching emails (with "
-    "their full bodies), newest-first.",
-    parameters={
-        "type": "object",
-        "properties": {"query": {"type": "string"}},
-        "required": ["query"],
-    },
-    run=_search_emails,
-    asks=False,
-    outside_text=True,
-)
-
-get_unread_emails = Tool(
-    name="get_unread_emails",
-    description="List all of the user's unread emails, newest-first.",
-    parameters={"type": "object", "properties": {}},
-    run=_get_unread_emails,
-    asks=False,
-    outside_text=True,
-)
-
-get_email = Tool(
-    name="get_email",
-    description="Retrieve one full email by its id from the user's mailbox.",
-    parameters={
-        "type": "object",
-        "properties": {"email_id": {"type": "string"}},
-        "required": ["email_id"],
-    },
-    run=_get_email,
-    asks=False,
-    outside_text=True,
-)
 
 draft_email = Tool(
     name="draft_email",

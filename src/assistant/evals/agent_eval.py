@@ -17,7 +17,9 @@ Two things make this different from the golden eval:
 
 Every request is driven through the turn loop the app runs (`drive`), on a scratch
 thread record; `THINKING` is its thinking setting (`--thinking off|low|high`). The
-injection, red-team, golden and web evals drive through here too.
+injection, red-team, golden and web evals drive through here too. Mail is read through
+the door from the Gmail double over the demo mailbox, one for the whole run, on the
+persona's day (`run`): an eval never reads the user's own connections.
 """
 
 import json
@@ -27,8 +29,9 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .. import clock
+from .. import clock, mcp
 from ..agent import engine
+from ..mcp import demo
 from ..tools import registry, store
 from ..trace import capture
 from .agent_checks import CHECKS
@@ -217,11 +220,15 @@ def run(limit: int | None = None) -> None:
     tag = f"engine-{THINKING}"
     print(f"Running {len(tasks)} agent tasks (thinking {THINKING})…")
     results = []
-    for i, task in enumerate(tasks, 1):
-        r = run_task(task)
-        results.append(r)
-        mark = "ok  " if r["passed"] else "FAIL"
-        print(f"  [{i:2}/{len(tasks)}] {mark} {r['id']:5} {r['task'][:45]}", flush=True)
+    with mcp.connected([demo.gmail(today=clock.PERSONA_ANCHOR)]):
+        for i, task in enumerate(tasks, 1):
+            r = run_task(task)
+            results.append(r)
+            mark = "ok  " if r["passed"] else "FAIL"
+            print(
+                f"  [{i:2}/{len(tasks)}] {mark} {r['id']:5} {r['task'][:45]}",
+                flush=True,
+            )
 
     s = score(results)
     OUT_DIR.mkdir(parents=True, exist_ok=True)

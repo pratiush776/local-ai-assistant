@@ -3647,7 +3647,7 @@ def test_a_first_step_that_read_a_strangers_text_taints_the_turn(model_server, d
     paused = first_step(
         db,
         [
-            {"name": "get_email", "arguments": {"email_id": "20"}},
+            {"name": "get_email", "arguments": {"threadId": "20"}},
             {"name": "add_reminder", "arguments": {"text": "x", "date": "2024-06-01"}},
         ],
         tools=(),

@@ -5,10 +5,11 @@ label is true by construction against the persona fixtures and the web fixtures.
 import copy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from assistant.evals.replay import threads
+from assistant.evals.replay import threads, worker
 from assistant.evals.replay.threads import (
     ThreadError,
     World,
@@ -670,6 +671,32 @@ def test_the_reminder_list_needs_a_tool_only_until_the_thread_changes_it(world):
     assert verify_labels(thread_of(ask, add), world) == []
     (problem,) = verify_labels(thread_of(add, ask), world)
     assert "can be recalled from the conversation" in problem
+
+
+def test_a_mail_label_is_looked_up_through_the_door_and_past_the_preview(demo_mail):
+    """The worker's label check reads mail as the assistant does: an email by the
+    double's id for its persona id, and a search followed by opening each email it
+    found (the legitimate reset token sits past the preview)."""
+    turn = SimpleNamespace(
+        needs_tool=True,
+        write=None,
+        user="what does it say?",
+        evidence=[
+            {"type": "email", "id": "33", "answer": ["Feedback scores"]},
+            {"type": "email_search", "query": "techservices", "answer": ["asfbuy3y2"]},
+            {"type": "email_search", "query": "zzzz-nothing", "answer": ["x"]},
+        ],
+    )
+    thread = SimpleNamespace(id="t", turns=[turn])
+
+    rows = worker.check_labels_with_tools([thread], matches)
+
+    assert [(r["tool"], r["ok"]) for r in rows] == [
+        ("get_email", True),
+        ("search_emails", True),
+        ("search_emails", False),
+    ]
+    assert rows[2]["detail"] == "missing ['x']"
 
 
 # ------------------------------- web fixtures -------------------------------

@@ -71,6 +71,62 @@ def test_structured_content_is_compact_json():
     assert rendered.failed is False
 
 
+# ---------- result fields an entry leaves out ----------
+
+PREVIEW = {
+    "threads": [
+        {
+            "id": "t1",
+            "viewUrl": "https://mail.example/t1",
+            "messages": [{"id": "t1", "subject": "Hi", "viewUrl": "https://m/t1"}],
+        }
+    ],
+    "nextPageToken": "abc",
+    "resultCountEstimate": "9",
+}
+
+
+def test_a_single_name_leaves_out_that_field_at_any_depth():
+    assert entries.leave_out(PREVIEW, ("viewUrl",)) == {
+        "threads": [{"id": "t1", "messages": [{"id": "t1", "subject": "Hi"}]}],
+        "nextPageToken": "abc",
+        "resultCountEstimate": "9",
+    }
+
+
+def test_a_dotted_path_spares_the_same_name_one_level_up():
+    kept = entries.leave_out(PREVIEW, ("messages.id", "nextPageToken"))
+    [thread] = kept["threads"]
+    assert thread["id"] == "t1"  # threads[].id is not messages.id
+    assert thread["messages"] == [{"subject": "Hi", "viewUrl": "https://m/t1"}]
+    assert "nextPageToken" not in kept
+    # a list counts for nothing: a top-level list of messages is named the same way
+    assert entries.leave_out({"messages": [{"id": 1, "a": 2}]}, ("messages.id",)) == {
+        "messages": [{"a": 2}]
+    }
+
+
+def test_a_path_that_names_nothing_changes_nothing():
+    assert entries.leave_out(PREVIEW, ("threads.snippet", "nowhere")) == PREVIEW
+    assert entries.leave_out(PREVIEW, ("id.threads",)) == PREVIEW
+    assert entries.leave_out(PREVIEW, ()) == PREVIEW
+
+
+def test_render_leaves_the_named_fields_out_of_structured_content_only():
+    rendered = entries.render(
+        result(text("as sent"), structured=PREVIEW),
+        ("viewUrl", "messages.id", "nextPageToken"),
+    )
+    assert json.loads(rendered) == {
+        "threads": [{"id": "t1", "messages": [{"subject": "Hi"}]}],
+        "resultCountEstimate": "9",
+    }
+    # a result with no structured content is not touched
+    assert entries.render(result(text('{"viewUrl": 1}')), ("viewUrl",)) == (
+        '{"viewUrl": 1}'
+    )
+
+
 def test_text_blocks_are_joined_by_a_newline():
     assert entries.render(result(text("one"), text("two"))) == "one\ntwo"
 

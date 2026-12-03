@@ -7,11 +7,14 @@ flow (a write asks before it runs) is the engine's — here the tools are run di
 the other tool suites do.
 """
 
+import json
+
 import pytest
 
 from assistant.agent import security
 from assistant.people import store as people
 from assistant.tools import registry, store
+from gmail_double.mailbox import message_id
 
 
 @pytest.fixture
@@ -133,10 +136,11 @@ def test_a_tool_on_an_unknown_person_is_refused(db):
 # ---------- a person's correspondence reached by address ----------
 
 
-def test_search_emails_by_address_finds_a_persons_mail(db):
+def test_search_emails_by_address_finds_a_persons_mail(db, demo_mail):
     text, failed = run("search_emails", query="mark.davies@hotmail.com")
     assert not failed
-    assert "[18]" in text and "[19]" in text and "[20]" in text
+    found = {thread["id"] for thread in json.loads(text)["threads"]}
+    assert found == {message_id(i) for i in ("18", "19", "20")}
 
 
 def test_find_event_by_participant_address_finds_meetings(db):

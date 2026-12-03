@@ -173,6 +173,11 @@ def test_unreadable_json_is_one_problem(tmp_path):
             server(entry(recipients=["cc"])),
             "the recipient 'cc', which is neither a parameter nor a constant",
         ),
+        (server(entry(omit="viewUrl")), "s omit is not a list of field paths"),
+        (server(entry(omit=["messages..id"])), "s omit is not a list of field"),
+        (server(entry(omit=[".id"])), "s omit is not a list of field paths"),
+        (server(entry(omit=[""])), "s omit is not a list of field paths"),
+        (server(entry(omit=[3])), "s omit is not a list of field paths"),
     ],
 )
 def test_a_structural_fault_skips_the_whole_server(tmp_path, broken, said):
@@ -191,13 +196,42 @@ def test_an_unknown_key_at_the_top_skips_the_file(tmp_path):
 
 
 def test_a_clash_with_a_built_in_tool_drops_that_entry_alone(tmp_path):
-    path = write(tmp_path, {"gmail": server(entry(name="get_email"), entry())})
+    path = write(tmp_path, {"gmail": server(entry(name="draft_email"), entry())})
     [gmail], [problem] = settings.load(path)
     assert [e.name for e in gmail.definition.entries] == ["unread_mail"]
     assert problem == (
-        "The entry 'get_email' of the server 'gmail' was dropped: its name is taken "
+        "The entry 'draft_email' of the server 'gmail' was dropped: its name is taken "
         "by a built-in tool."
     )
+
+
+def test_an_entry_names_the_result_fields_it_leaves_out(tmp_path):
+    path = write(
+        tmp_path,
+        {"gmail": server(entry(omit=["viewUrl", "messages.id"]), entry(name="other"))},
+    )
+    [gmail], problems = settings.load(path)
+    assert problems == []
+    assert [e.omit for e in gmail.definition.entries] == [
+        ("viewUrl", "messages.id"),
+        (),
+    ]
+
+
+def test_the_gmail_definition_loads_by_name():
+    gmail = settings.definition("gmail")
+    assert gmail.service == "Gmail" and gmail.before == "draft_email"
+    assert [(e.name, e.tool) for e in gmail.entries] == [
+        ("search_emails", "search_threads"),
+        ("get_unread_emails", "search_threads"),
+        ("get_email", "get_thread"),
+    ]
+    for e in gmail.entries:
+        assert (e.asks, e.outside_text) == (False, True)
+        assert e.omit == ("viewUrl", "messages.id", "nextPageToken")
+        assert e.reviewed is not None
+    with pytest.raises(ValueError, match="The definition 'nowhere' can not be used"):
+        settings.definition("nowhere")
 
 
 def test_a_clash_between_two_servers_drops_the_later_entry(tmp_path):

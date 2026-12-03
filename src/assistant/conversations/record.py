@@ -383,9 +383,11 @@ _RESULT_GOES_HERE = "\x00the result goes here\x00"
 
 
 def fence_for(tool_name: str) -> list[str] | None:
-    """The opening and closing text `security.wrap_untrusted` puts around a result of
-    the tool `tool_name`, or None when it leaves such a result as it is. A name that is
-    no tool has no fence.
+    """The opening and closing text of the untrusted-data fence (`security.fence`)
+    around a result of the tool `tool_name`, or None when layer b is off. It depends on
+    the name only, not on the tool list: whether a result is trusted is settled by the
+    caller (the turn loop, when the tool ran), and a tool that has left the list since
+    still gets its untrusted result fenced.
 
     Why the fence is stored with the result and not made when the request for the
     model is built: the fence carries a random marker (so text inside it cannot fake
@@ -393,17 +395,14 @@ def fence_for(tool_name: str) -> list[str] | None:
     Making the fence once, when the result arrives, keeps both. It also means an old
     result keeps the fence it was first shown with if the wording changes later.
     """
-    tool = registry.get(tool_name)
-    if tool is None:
+    if not security.LAYER_B:
         return None
-    wrapped = security.wrap_untrusted(tool, _RESULT_GOES_HERE)
-    if wrapped == _RESULT_GOES_HERE:
-        return None
+    wrapped = security.fence(tool_name, _RESULT_GOES_HERE)
     opening, found, closing = wrapped.partition(_RESULT_GOES_HERE)
     if not found or _RESULT_GOES_HERE in closing:
         raise RecordError(
-            "security.wrap_untrusted no longer puts a result between one opening and "
-            "one closing text; fence_for has to change with it"
+            "security.fence no longer puts a result between one opening and one "
+            "closing text; fence_for has to change with it"
         )
     return [opening, closing]
 
@@ -456,7 +455,7 @@ def append_tool_result(
 
     The tool's name and the turn come from the request. `trusted` is False when the
     result holds text written by somebody other than the user (a web page, an email, a
-    document): such a result gets the fence `security.wrap_untrusted` gives it, made
+    document): such a result gets the fence `security.fence` gives it, made
     once, here (see `fence_for`). A tool that reads text written by others (its
     `outside_text`) can not be recorded as trusted.
 

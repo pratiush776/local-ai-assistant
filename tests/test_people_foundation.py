@@ -1,13 +1,13 @@
-"""People foundation (Phase 0): the store schema and the mail/calendar resolution filters.
+"""People foundation (Phase 0): the store schema and the calendar resolution filter.
 
 Deterministic — no model, no network. The schema tests use a fresh in-memory database; the
-filter tests read the real persona fixtures (inbox.json and the seeded persona calendar),
-whose ground truths the two-Marks walkthrough rests on: Mark Davies's address is on mail
-18–20 (its headers, not the body), and Mark Johnson is a participant of events 1 and 7.
+filter tests read the seeded persona calendar, whose ground truth the two-Marks walkthrough
+rests on: Mark Johnson is a participant of events 1 and 7. (A person's mail by address is
+the Gmail double's search: tests/gmail_double/ and tests/test_people_tools.py.)
 """
 
 from assistant.people import schema
-from assistant.tools import calendar, mail, store
+from assistant.tools import calendar, store
 
 # ---------- schema ----------
 
@@ -53,19 +53,6 @@ def test_person_handle_note_round_trip():
             "SELECT text FROM note WHERE person_id=? AND superseded_by IS NULL", (pid,)
         ).fetchone()[0]
     assert (name, confirmed, note) == ("Mark Davies", 1, "My hiking friend.")
-
-
-# ---------- mail: a person's correspondence by address ----------
-
-
-def test_messages_with_finds_a_persons_mail_by_address():
-    ids = {str(e["id"]) for e in mail.messages_with("mark.davies@hotmail.com")}
-    assert ids == {"18", "19", "20"}  # sender of 18 and 20, recipient of 19
-
-
-def test_messages_with_is_exact_not_substring():
-    # a domain fragment is not a full address: it must match nobody
-    assert mail.messages_with("hotmail.com") == []
 
 
 # ---------- calendar: a person's meetings by participant ----------

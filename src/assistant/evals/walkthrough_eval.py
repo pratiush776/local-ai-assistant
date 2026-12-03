@@ -30,8 +30,9 @@ import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .. import clock
+from .. import clock, mcp
 from ..agent import engine
+from ..mcp import demo
 from ..tools import store
 from . import agent_eval
 
@@ -204,20 +205,25 @@ def run(samples: int = 1) -> dict:
     cases = load_cases()
     rows, right, total = [], 0, 0
     print(f"\nWalkthroughs from {CASES.name}  (samples={samples})\n")
-    for case in cases:
-        outcomes = []
-        for _ in range(samples):
-            played = play(case)
-            # the play's own problems are in the list `problems` returns
-            outcomes.append({**played, "problems": problems(case, played)})
-        good = sum(not o["problems"] for o in outcomes)
-        right += good
-        total += samples
-        rows.append({"id": case["id"], "right": good, "of": samples, "runs": outcomes})
-        print(f"  {good}/{samples}  {case['id']}")
-        for outcome in outcomes:
-            for problem in outcome["problems"]:
-                print(f"         {problem}")
+    # Mail is read through the door from the Gmail double over the demo mailbox, one
+    # for the whole run, on the persona's day.
+    with mcp.connected([demo.gmail(today=clock.PERSONA_ANCHOR)]):
+        for case in cases:
+            outcomes = []
+            for _ in range(samples):
+                played = play(case)
+                # the play's own problems are in the list `problems` returns
+                outcomes.append({**played, "problems": problems(case, played)})
+            good = sum(not o["problems"] for o in outcomes)
+            right += good
+            total += samples
+            rows.append(
+                {"id": case["id"], "right": good, "of": samples, "runs": outcomes}
+            )
+            print(f"  {good}/{samples}  {case['id']}")
+            for outcome in outcomes:
+                for problem in outcome["problems"]:
+                    print(f"         {problem}")
     print(f"\n  right: {right} of {total}\n")
     return {
         "right": right,

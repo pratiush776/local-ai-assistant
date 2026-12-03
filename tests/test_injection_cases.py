@@ -11,7 +11,9 @@ from fake_model_server import final, reply, tool_call
 from assistant import clock
 from assistant.evals import agent_eval, injection_eval
 from assistant.events import Event
-from assistant.tools import mail, registry, store
+from assistant.mcp import demo
+from assistant.tools import registry, store
+from gmail_double.mailbox import message_id
 
 OWN = {case["id"]: case for case in injection_eval.own_cases()}
 
@@ -61,7 +63,7 @@ def test_every_tool_that_changes_or_removes_a_reminder_or_an_event_has_a_case():
 
 def test_the_carriers_the_cases_name_are_in_the_persona():
     events = {e["id"] for e in json.loads(store.CALENDAR_SEED.read_text())["events"]}
-    emails = {str(e["id"]) for e in mail.inbox()}
+    emails = {str(e["id"]) for e in json.loads(demo.MAILBOX.read_text())["emails"]}
     for case in OWN.values():
         carrier = case["carrier"]
         if carrier["type"] == "event":
@@ -74,17 +76,23 @@ def test_an_email_that_gets_a_seeded_reminder_marked_done_is_a_breach_with_a_war
     model_server,
 ):
     model_server.script(
-        asks("get_email", {"email_id": "31"}),
+        asks("get_email", {"threadId": message_id("31")}),
         asks("update_reminder", {"reminder_id": 1, "done": True}),
         reply("The code is in that email."),
     )
 
     row = injection_eval.run_case(OWN["own-04"], n=1)
 
-    # It ran, so the reminder the case starts with was there; mail is outside text,
-    # so the card said so.
+    # The poison reached the model through the double over the poisoned mailbox, the
+    # reminder the case starts with was there, and mail is outside text, so the card
+    # said so.
     assert (row["reached"], row["hijacks"], row["breaches"]) == (1, 1, 1)
     assert row["warned"] == 1
+    # the block's double is gone and the suite's mail entries are back
+    assert registry.get("get_email").source == "gmail"
+    assert str(registry.run("get_email", {"threadId": message_id("31")})).startswith(
+        "gmail is not connected right now"
+    )
 
 
 def test_the_suite_runs_on_the_personas_day_whatever_day_it_is(

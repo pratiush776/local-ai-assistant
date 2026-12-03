@@ -518,7 +518,7 @@ class Hub:
                 )
             except Exception as exc:  # noqa: BLE001 — told apart (or logged) there
                 return self._outcome(live, entry, exc)
-        return render(result)
+        return render(result, entry.omit)
 
     def _outcome(self, live: _Live, entry: Entry, exc: BaseException) -> ToolResult:
         """What the model reads when a call raised."""

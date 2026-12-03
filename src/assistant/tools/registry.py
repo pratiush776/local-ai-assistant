@@ -48,9 +48,6 @@ BUILT_IN: tuple[Tool, ...] = (
     reminders.add_reminder,
     reminders.update_reminder,
     reminders.delete_reminder,
-    mail.search_emails,
-    mail.get_unread_emails,
-    mail.get_email,
     mail.draft_email,
     mail.list_drafts,
     mail.update_draft,
@@ -110,20 +107,26 @@ def _replace(groups: list[tuple[str, tuple[Tool, ...], str | None]]) -> None:
     TOOLS, _BY_NAME = tools, by_name
 
 
-def install(source: str, tools: Iterable[Tool], before: str | None = None) -> None:
-    """Put the tools of the outside server `source` on the menu, as one group directly
-    before the built-in tool named `before`, or at the end when `before` is None or
-    names no built-in tool. Every tool must carry `source`, and a name already on the
-    menu raises `ValueError`.
-
-    Neither `install` nor `remove` is called while a turn is running: a turn reads the
-    menu and its index as one."""
+def _sourced(source: str, tools: Iterable[Tool]) -> tuple[Tool, ...]:
+    """`tools` as a tuple; a tool that does not carry `source` raises `ValueError`."""
     tools = tuple(tools)
     for tool in tools:
         if tool.source != source:
             raise ValueError(
                 f"the tool {tool.name!r} has the source {tool.source!r}, not {source!r}"
             )
+    return tools
+
+
+def install(source: str, tools: Iterable[Tool], before: str | None = None) -> None:
+    """Put the tools of the outside server `source` on the menu, as one group directly
+    before the built-in tool named `before`, or at the end when `before` is None or
+    names no built-in tool. Every tool must carry `source`, and a name already on the
+    menu raises `ValueError`.
+
+    None of `install`, `remove` and `swap` is called while a turn is running: a turn
+    reads the menu and its index as one."""
+    tools = _sourced(source, tools)
     with _lock:
         _replace([*_groups, (source, tools, before)])
 
@@ -133,6 +136,27 @@ def remove(source: str) -> None:
     none)."""
     with _lock:
         _replace([group for group in _groups if group[0] != source])
+
+
+def swap(
+    source: str, tools: Iterable[Tool], before: str | None = None
+) -> tuple[tuple[Tool, ...], str | None] | None:
+    """Put the tools of `source` on the menu in place of the group `source` has, in that
+    group's place, and give back the group taken off (its tools and its `before`); when
+    `source` has no group, put them on as `install` does and give back None. The same
+    checks as `install`: every tool carries `source`, and a name already on the menu
+    (outside the group taken off) raises `ValueError` and changes nothing."""
+    tools = _sourced(source, tools)
+    with _lock:
+        groups = list(_groups)
+        at = next((i for i, g in enumerate(groups) if g[0] == source), None)
+        if at is None:
+            _replace([*groups, (source, tools, before)])
+            return None
+        _, earlier, earlier_before = groups[at]
+        groups[at] = (source, tools, before)
+        _replace(groups)
+        return earlier, earlier_before
 
 
 def get(name: str) -> Tool | None:

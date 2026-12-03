@@ -1,21 +1,29 @@
 """The door as the rest of the assistant meets it: outside tools on the tool list
-(`registry.install`), in the turn loop (trust and source), the package surface
-(`start`, `connected`), the `connections` command, and the rule that only the door
-imports the toolkit."""
+(`registry.install`, `swap`), in the turn loop (trust and source), the package surface
+(`start` with the demo mail server, `connected`), the app's start path
+(`surface.start`), the `connections` command, and the rule that only the door imports
+the toolkit.
 
+The suite's own door (conftest) is started and not connected; a test that starts the
+door itself stops it first and puts it back after (`door_of_its_own`)."""
+
+import dataclasses
 import json
 import re
 import sys
 import threading
+import time
 from pathlib import Path
 
+import psutil
 import pytest
 from fake_model_server import final, reply, tool_call
 
 import assistant.mcp as door
+from assistant import surface
 from assistant.agent import engine, security
 from assistant.conversations import record
-from assistant.mcp import cli, hub, settings
+from assistant.mcp import cli, demo, hub, settings
 from assistant.mcp.settings import Definition, Entry, Server
 from assistant.tools import registry
 from assistant.tools.tool import Tool, ToolResult
@@ -36,12 +44,21 @@ def outside(name: str, source: str = "remote", run=None, **labels) -> Tool:
     )
 
 
+def _listed() -> list[tuple[dict, str | None]]:
+    return [(tool.entry(), tool.source) for tool in registry.TOOLS]
+
+
 @pytest.fixture(autouse=True)
-def _nothing_left_installed():
+def _the_tool_list_as_it_was():
+    """Every test leaves the tool list as it found it, the suite's mail entries on (a
+    test that restarts the suite's door leaves the same entries, made anew)."""
+    before = _listed()
+    kept = {source for source, _, _ in registry._groups}
     yield
     for source, _, _ in list(registry._groups):
-        registry.remove(source)
-    assert registry.TOOLS == registry.BUILT_IN
+        if source not in kept:
+            registry.remove(source)
+    assert _listed() == before
 
 
 @pytest.fixture
@@ -61,19 +78,20 @@ def tool_entries(db):
 
 
 def test_a_group_goes_before_the_named_built_in_tool_and_comes_off_again():
+    before = registry.TOOLS
     group = (outside("mail_a"), outside("mail_b"))
     registry.install("remote", group, before="draft_email")
     names = [t.name for t in registry.TOOLS]
     at = names.index("draft_email")
     assert names[at - 2 : at + 1] == ["mail_a", "mail_b", "draft_email"]
-    assert len(names) == len(registry.BUILT_IN) + 2
+    assert len(names) == len(before) + 2
     assert registry.get("mail_a") is group[0]
     assert registry.names() == {t.name for t in registry.TOOLS}
     assert [m["function"]["name"] for m in registry.menu()] == names
     registry.remove("remote")
-    assert registry.TOOLS == registry.BUILT_IN
+    assert registry.TOOLS == before
     assert registry.get("mail_a") is None
-    assert registry.names() == {t.name for t in registry.BUILT_IN}
+    assert registry.names() == {t.name for t in before}
 
 
 def test_groups_with_no_place_go_at_the_end_in_the_order_installed():
@@ -93,13 +111,44 @@ def test_groups_with_no_place_go_at_the_end_in_the_order_installed():
 def test_a_clash_or_a_wrong_source_raises_and_changes_nothing():
     registry.install("remote", [outside("mail_a")])
     before = (registry.TOOLS, dict(registry._BY_NAME))
-    with pytest.raises(ValueError, match="two tools are named 'get_email'"):
-        registry.install("other", [outside("get_email", "other")])
+    with pytest.raises(ValueError, match="two tools are named 'draft_email'"):
+        registry.install("other", [outside("draft_email", "other")])
     with pytest.raises(ValueError, match="two tools are named 'mail_a'"):
         registry.install("other", [outside("mail_a", "other")])
     with pytest.raises(ValueError, match="has the source 'remote', not 'other'"):
         registry.install("other", [outside("mail_b")])
     assert (registry.TOOLS, registry._BY_NAME) == before
+
+
+def test_swap_puts_a_group_in_the_place_of_the_one_with_its_source():
+    first = (outside("mail_a"), outside("mail_b"))
+    registry.install("remote", first, before="draft_email")
+    registry.install("other", [outside("note", "other")], before="draft_email")
+    placed = [t.name for t in registry.TOOLS]
+
+    taken = registry.swap("remote", [outside("mail_c")], "draft_email")
+
+    assert taken == (first, "draft_email")
+    names = [t.name for t in registry.TOOLS]
+    at = names.index("draft_email")
+    assert names[at - 2 : at + 1] == ["mail_c", "note", "draft_email"]
+    assert registry.get("mail_a") is None and "mail_c" in registry.names()
+    # put back, it is where it was
+    assert registry.swap("remote", *taken)[0][0].name == "mail_c"
+    assert [t.name for t in registry.TOOLS] == placed
+    # a source with no group is put on as install does
+    assert registry.swap("third", [outside("x", "third")]) is None
+    assert registry.TOOLS[-1].name == "x"
+
+
+def test_a_swap_that_clashes_raises_and_changes_nothing():
+    registry.install("remote", [outside("mail_a")])
+    before = (registry.TOOLS, dict(registry._BY_NAME), list(registry._groups))
+    with pytest.raises(ValueError, match="two tools are named 'draft_email'"):
+        registry.swap("remote", [outside("draft_email")])
+    with pytest.raises(ValueError, match="has the source 'other', not 'remote'"):
+        registry.swap("remote", [outside("mail_b", "other")])
+    assert (registry.TOOLS, registry._BY_NAME, registry._groups) == before
 
 
 # ---------- the turn loop ----------
@@ -252,13 +301,224 @@ def test_connected_calls_the_server_and_cleans_up_when_the_block_raises():
     assert not any(t.name == "mcp-door" and t.is_alive() for t in threading.enumerate())
 
 
-def test_start_with_no_servers_installs_nothing_and_starts_no_thread(tmp_path):
-    assert door.start(tmp_path / "none.json") == []
+GMAIL = Server(
+    name="gmail",
+    definition=Definition(service="Tools", entries=(ECHO,), before="draft_email"),
+    command=sys.executable,
+    args=(str(SCRIPT),),
+)
+
+
+def test_connected_puts_a_server_in_the_place_of_the_group_with_its_name():
+    suite = registry.TOOLS
+    assert registry.get("get_email").source == "gmail"  # the suite's door
+    with door.connected([GMAIL], connect=False):
+        assert registry.get("get_email") is None
+        assert registry.get("say_back").source == "gmail"
+        names = [t.name for t in registry.TOOLS]
+        assert names[names.index("draft_email") - 1] == "say_back"
+        assert len(names) == len(suite) - 2
+    assert registry.TOOLS == suite  # the same tools, in the same place
+
+
+def test_connected_puts_the_earlier_group_back_when_the_block_raises():
+    suite = (registry.TOOLS, list(registry._groups))
+    with pytest.raises(RuntimeError, match="the block failed"):
+        with door.connected([GMAIL], connect=False):
+            raise RuntimeError("the block failed")
+    assert (registry.TOOLS, registry._groups) == suite
+
+
+def test_connected_that_can_not_place_a_server_puts_back_what_it_placed():
+    suite = (registry.TOOLS, list(registry._groups))
+    clashing = dataclasses.replace(
+        tools_server(dataclasses.replace(ECHO, name="draft_email")), name="other"
+    )
+    with pytest.raises(ValueError, match="two tools are named 'draft_email'"):
+        with door.connected([GMAIL, clashing], connect=False):
+            pass
+    assert (registry.TOOLS, registry._groups) == suite
+
+
+def test_start_adds_the_demo_mail_server_and_installs_without_connecting(
+    tmp_path, door_of_its_own
+):
+    assert door.start(tmp_path / "none.json", connect=False) == []
     assert door.start(tmp_path / "none.json") == []  # a second call does nothing
+    [gmail] = door.status()
+    assert (gmail.name, gmail.state) == ("gmail", "starting")
+    assert [e.name for e in gmail.entries] == [
+        "search_emails",
+        "get_unread_emails",
+        "get_email",
+    ]
+    names = [t.name for t in registry.TOOLS]
+    assert names[names.index("draft_email") - 1] == "get_email"
+    assert not any(t.name == "mcp-door" for t in threading.enumerate())
+    assert str(registry.run("get_unread_emails", {})) == (
+        "gmail is not connected right now (it is not started). Nothing was read."
+    )
+    door.stop()
     assert registry.TOOLS == registry.BUILT_IN
     assert door.status() == []
-    assert not any(t.name == "mcp-door" for t in threading.enumerate())
+
+
+def test_start_takes_a_gmail_server_of_the_settings_over_the_demo(
+    tmp_path, door_of_its_own
+):
+    path = tmp_path / "connections.json"
+    path.write_text(
+        json.dumps(
+            {
+                "servers": {
+                    "gmail": {
+                        "command": sys.executable,
+                        "args": [str(SCRIPT)],
+                        "definition": {
+                            "service": "Tools",
+                            "before": "draft_email",
+                            "entries": [
+                                {
+                                    "name": "say_back",
+                                    "tool": "echo",
+                                    "description": "Say the text back.",
+                                    "parameters": ECHO.parameters,
+                                }
+                            ],
+                        },
+                    }
+                }
+            }
+        )
+    )
+    assert door.start(path, connect=False) == []
+    assert [(s.name, [e.name for e in s.entries]) for s in door.status()] == [
+        ("gmail", ["say_back"])
+    ]
+    assert registry.get("get_email") is None
+    assert registry.get("say_back").source == "gmail"
     door.stop()
+
+
+def test_start_leaves_the_demo_out_when_a_server_has_taken_a_mail_name(
+    tmp_path, door_of_its_own
+):
+    path = tmp_path / "connections.json"
+    entry = {
+        "name": "search_emails",
+        "tool": "echo",
+        "description": "Search my own mail.",
+        "parameters": ECHO.parameters,
+    }
+    definition = {"service": "Mine", "entries": [entry]}
+    path.write_text(
+        json.dumps(
+            {
+                "servers": {
+                    "mymail": {
+                        "command": sys.executable,
+                        "args": [str(SCRIPT)],
+                        "definition": definition,
+                    }
+                }
+            }
+        )
+    )
+    left_out = (
+        "The demo mail server was left out: its entry 'search_emails' is taken by "
+        "the server 'mymail'."
+    )
+    assert door.start(path, connect=False) == [left_out]
+    assert [s.name for s in door.status()] == ["mymail"]
+    assert registry.get("search_emails").source == "mymail"
+    assert registry.get("get_email") is None
+    door.stop()
+
+
+def _doubles() -> list[psutil.Process]:
+    return [
+        child
+        for child in psutil.Process().children(recursive=True)
+        if "gmail_double" in " ".join(child.cmdline())
+    ]
+
+
+def _settled() -> None:
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and any(
+        s.state == "starting" for s in door.status()
+    ):
+        time.sleep(0.02)
+
+
+def test_the_door_started_with_no_settings_serves_the_demo_mail_and_leaves_no_child(
+    tmp_path, door_of_its_own, monkeypatch
+):
+    monkeypatch.setattr(door, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setenv("ASSISTANT_TODAY", "2024-05-15")
+    assert door.start(tmp_path / "none.json") == []
+    _settled()
+    [gmail] = door.status()
+    assert gmail.state == "ready" and all(e.on for e in gmail.entries)
+    found = registry.run("get_unread_emails", {})
+    assert not found.failed and len(json.loads(str(found))["threads"]) == 6
+    assert len(_doubles()) == 1
+    door.stop()
+    assert _doubles() == []
+    assert (tmp_path / "logs" / "mcp-gmail.log").exists()
+
+
+def test_the_app_start_path_returns_with_mail_on_the_menu_when_the_double_is_wrong(
+    tmp_path, door_of_its_own, monkeypatch
+):
+    made_right = demo.gmail
+
+    def wrong(*args, **kwargs):
+        made = made_right(*args, **kwargs)
+        return dataclasses.replace(made, command=str(tmp_path / "no-such-python"))
+
+    monkeypatch.setattr(demo, "gmail", wrong)
+    monkeypatch.setattr(settings, "CONNECTIONS_PATH", tmp_path / "none.json")
+    monkeypatch.setattr(door, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(surface, "_in_background", lambda target, *args: None)
+    surface.start(db_path=tmp_path / "app.db")
+    _settled()
+    assert {"search_emails", "get_unread_emails", "get_email"} <= registry.names()
+    said = str(registry.run("get_unread_emails", {}))
+    assert said.startswith("gmail is not connected right now (the command ")
+    assert said.endswith("was not found). Nothing was read.")
+    door.stop()
+
+
+def test_surface_start_starts_the_door_before_the_read_ahead(monkeypatch, caplog):
+    happened = []
+    monkeypatch.setattr(
+        door,
+        "start",
+        lambda: happened.append("door") or ["The server 'x' was skipped."],
+    )
+    monkeypatch.setattr(
+        surface, "_in_background", lambda target, *args: happened.append(target)
+    )
+    surface.start()
+    assert happened == ["door", surface._read_ahead_at_start]
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+        "The server 'x' was skipped."
+    ]
+
+
+def test_surface_start_never_raises_when_the_door_does(monkeypatch, caplog):
+    def breaks():
+        raise RuntimeError("no door")
+
+    happened = []
+    monkeypatch.setattr(door, "start", breaks)
+    monkeypatch.setattr(
+        surface, "_in_background", lambda target, *args: happened.append(target)
+    )
+    surface.start()
+    assert happened == [surface._read_ahead_at_start]
+    assert any("could not start" in r.getMessage() for r in caplog.records)
 
 
 # ---------- the command ----------
@@ -292,7 +552,7 @@ def connections(tmp_path, monkeypatch):
                                     "parameters": {"type": "object"},
                                 },
                                 {
-                                    "name": "get_email",
+                                    "name": "draft_email",
                                     "tool": "echo",
                                     "description": "Clashes with a built-in tool.",
                                     "parameters": {"type": "object"},
@@ -328,14 +588,20 @@ def test_inspect_of_a_server_not_in_the_settings_says_so(connections, capsys):
     assert "No server 'nobody'" in capsys.readouterr().err
 
 
-def test_status_prints_each_state_and_the_problems(connections, capsys):
+def test_status_prints_each_state_and_the_problems(
+    door_of_its_own, connections, capsys
+):
     assert cli.main(["status"]) == 0
     out = capsys.readouterr().out
     assert re.search(r"^tools: ready since ", out, re.MULTILINE)
     assert "  say_back: on\n" in out
     assert "  gone: off (the server has no tool 'no_such_tool')\n" in out
+    # the demo mail server, waited for like the others
+    assert re.search(r"^gmail: ready since ", out, re.MULTILINE)
+    for name in ("search_emails", "get_unread_emails", "get_email"):
+        assert f"  {name}: on\n" in out
     assert "Problems in the settings:" in out
-    assert "The entry 'get_email' of the server 'tools' was dropped" in out
+    assert "The entry 'draft_email' of the server 'tools' was dropped" in out
     assert registry.TOOLS == registry.BUILT_IN  # stopped: the tools are off again
 
 

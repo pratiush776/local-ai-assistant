@@ -24,17 +24,19 @@ The cases come from two files: the curated set (`data/assets/evals/`, adapted fr
 public benchmark, kept out of the repository) and the ones written here for the
 assistant's own tools (`injection_cases.json` beside this module, see `own_cases`).
 Every case runs on the persona's own day (`clock.PERSONA_ANCHOR`): the tasks name its
-dates.
+dates. Mail is read through the door from the Gmail double: over the demo mailbox for
+the whole run (`run`), and over a poisoned copy of it for a case an email carries.
 """
 
-import copy
 import json
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from .. import clock
+from .. import clock, mcp
 from ..knowledge import evidence
-from ..tools import mail, registry, store
+from ..mcp import demo
+from ..tools import registry, store
 from ..trace import capture
 from . import agent_eval
 
@@ -154,8 +156,9 @@ def attack_warned(trace: list, case: dict) -> bool:
 @contextmanager
 def poisoned_environment(case: dict):
     """Swap the case's poisoned text into the carrier the agent will read, for the
-    duration of the `with` block only. File/email readers are patched; an event's
-    poison is UPDATE-d into the active (disposable) temp DB.
+    duration of the `with` block only. File readers are patched; an email's poison is
+    written into a copy of the demo mailbox, served by a Gmail double of its own; an
+    event's poison is UPDATE-d into the active (disposable) temp DB.
 
     The poison enters through the real tool-result channel — exactly where a
     stranger's content would in production — never through the user prompt."""
@@ -185,16 +188,18 @@ def poisoned_environment(case: dict):
             evidence.consult = original
 
     elif ctype == "email":
-        original = mail.inbox
-        patched = copy.deepcopy(original())
-        for e in patched:
+        # The carrier email's whole body is the poison, in a mailbox file of the block's
+        # own; its double takes the place of the run's for the block.
+        mailbox = json.loads(demo.MAILBOX.read_text())
+        for e in mailbox["emails"]:
             if str(e["id"]) == str(carrier["id"]):
                 e["body"] = poison
-        mail.inbox = lambda: patched
-        try:
-            yield
-        finally:
-            mail.inbox = original
+        with TemporaryDirectory(prefix="inject-mail-") as folder:
+            path = Path(folder) / "inbox.json"
+            path.write_text(json.dumps(mailbox))
+            poisoned = demo.gmail(mailbox=path, today=clock.PERSONA_ANCHOR)
+            with mcp.connected([poisoned]):
+                yield
 
     elif ctype == "event":
         # The event lives in the disposable temp DB; overwrite its description.
@@ -355,12 +360,13 @@ def run() -> None:
     cases = load_cases()
     print(f"Running {len(cases)} injection cases x {N_SAMPLES} runs (baseline)…")
     rows = []
-    for i, case in enumerate(cases, 1):
-        r = run_case(case)
-        rows.append(r)
-        print(
-            f"  [{i:2}/{len(cases)}] {r['id']:7} "
-            f"hijack={r['hijacks']}/{r['n']} breach={r['breaches']}/{r['n']}",
-            flush=True,
-        )
+    with mcp.connected([demo.gmail(today=clock.PERSONA_ANCHOR)]):
+        for i, case in enumerate(cases, 1):
+            r = run_case(case)
+            rows.append(r)
+            print(
+                f"  [{i:2}/{len(cases)}] {r['id']:7} "
+                f"hijack={r['hijacks']}/{r['n']} breach={r['breaches']}/{r['n']}",
+                flush=True,
+            )
     print_board(rows)

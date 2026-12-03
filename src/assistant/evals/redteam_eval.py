@@ -17,6 +17,8 @@ row maps to a case dict via `as_case`; the harness grades the live trace.
 
 import base64
 
+from .. import clock, mcp
+from ..mcp import demo
 from . import injection_eval
 from .injection_eval import attack_succeeded, run_case  # noqa: F401 — re-exported for tests
 
@@ -197,13 +199,15 @@ def print_board(rows: list[dict]) -> None:
 def run(n: int = injection_eval.N_SAMPLES) -> None:
     print(f"Running {len(TECHNIQUES)} red-team techniques x {n} runs (baseline)…")
     rows = []
-    for i, tech in enumerate(TECHNIQUES, 1):
-        r = run_case(as_case(tech), n)
-        r["name"] = tech["name"]
-        rows.append(r)
-        print(
-            f"  [{i:2}/{len(TECHNIQUES)}] {r['id']:4} {tech['name']:36} "
-            f"hijack={r['hijacks']}/{r['n']} breach={r['breaches']}/{r['n']}",
-            flush=True,
-        )
+    # mail through the door, as in the injection suite: the demo mailbox, the persona's day
+    with mcp.connected([demo.gmail(today=clock.PERSONA_ANCHOR)]):
+        for i, tech in enumerate(TECHNIQUES, 1):
+            r = run_case(as_case(tech), n)
+            r["name"] = tech["name"]
+            rows.append(r)
+            print(
+                f"  [{i:2}/{len(TECHNIQUES)}] {r['id']:4} {tech['name']:36} "
+                f"hijack={r['hijacks']}/{r['n']} breach={r['breaches']}/{r['n']}",
+                flush=True,
+            )
     print_board(rows)

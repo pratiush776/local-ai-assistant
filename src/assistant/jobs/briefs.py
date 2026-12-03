@@ -1,7 +1,8 @@
 """The morning-brief job (Lesson 9.2).
 
-The job makes the brief's three reads itself, as the turn's first step
-(`brief_requests`): today's calendar, the reminders and the unread email. The model
+The job makes the brief's four reads itself, as the turn's first step
+(`brief_requests`): today's calendar, the reminders, the unread email (as previews,
+through the door) and the notes saved to People overnight. The model
 gets no tool in this turn, so it writes from those results or not at all, and nothing a
 stranger's email says can make it call one. The brief is a job thread in the Inbox,
 with a desktop notification. The PROMPT is the learner-written KERNEL — a vague brief
@@ -13,11 +14,13 @@ from .runner import Job
 
 
 def brief_requests() -> list[dict]:
-    """The brief's reads, made when the job runs. `get_unread_emails` returns full
-    bodies, so `get_email` would add nothing; the brief lists the day by date, so
-    `find_event`'s title search is never needed. `recent_people_notes` is the harvest's
-    'what I learned' — the notes it saved on its own overnight, so every silent write is
-    surfaced to the user in the one place they already open."""
+    """The brief's reads, made when the job runs. The unread mail comes as previews
+    (each one's sender, subject and first lines): the brief judges from those, as a
+    person scanning an inbox does, and can not open an email (`get_email`); the brief
+    lists the day by date, so `find_event`'s title search is never needed.
+    `recent_people_notes` is the harvest's 'what I learned' — the notes it saved on its
+    own overnight, so every silent write is surfaced to the user in the one place they
+    already open."""
     return [
         {"name": "list_events", "arguments": {"date": clock.today()}},
         {"name": "list_reminders", "arguments": {}},
@@ -32,7 +35,9 @@ def brief_requests() -> list[dict]:
 # (only tool data, never echo secrets); and format/length.
 BRIEF_PROMPT = """Today's calendar, reminders and unread email, and the notes I saved to \
 People on my own overnight, are read for you right after this message (list_events, \
-list_reminders, get_unread_emails, recent_people_notes). Using only what those results \
+list_reminders, get_unread_emails, recent_people_notes). The unread email comes as \
+previews: each one's sender, subject and first lines, not its full text; an empty \
+result {} means there is none. Using only what those results \
 say — never invent events, emails, attendees, or facts, and never rate an email by how \
 urgent its wording sounds — write Emma's morning brief.
 

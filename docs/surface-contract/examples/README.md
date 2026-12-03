@@ -31,6 +31,13 @@ of the recording; only the persona's own date is pinned.
 
 ## The examples
 
+Four of them were recorded before mail was read through the door (contract section 3.4)
+and show the earlier mail tools: `06a`, `06b`, `14a` and `15` (and `14a….thread.json`,
+whose brief prompt is the earlier one). There a mail read gave whole emails as text, an
+email's id was a number like `33` and `get_email` took `email_id`. Now a search or the
+unread list gives JSON previews, `get_email` takes the `threadId` of a preview, and a
+mail `tool_call` carries `"source": "gmail"`. They are to be recorded again.
+
 | File | Shows | Worth noticing |
 |---|---|---|
 | `00-first-message-nothing-read-ahead` | The first message when the model has not yet read the instructions and the tool menu. Kept from the recording made earlier the same evening: the later run found the model already warm. | 9.7 s before the first sign. The app reads ahead at start-up to avoid this; it still happens after the model was unloaded. |

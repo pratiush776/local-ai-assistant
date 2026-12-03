@@ -94,9 +94,9 @@ events; the recorded examples hold real ones).
 | `kind` | When | `text` | `data` | What a surface does |
 |---|---|---|---|---|
 | `delta` | A piece of visible answer arrived. | The piece. | `{}` | Append it to the answer being shown. Glued together, the deltas of a turn are exactly what the thread shows for that turn later. |
-| `tool_call` | A tool is about to run (or was refused: then its result follows at once). | The tool's name. | `{"args": {…}}` | Show activity ("Checking your calendar…"). On a turn that uses a tool this is the first sign of life. |
+| `tool_call` | A tool is about to run (or was refused: then its result follows at once). | The tool's name. | `{"args": {…}}`, and `"source"` for a tool on an outside server ([section 3.4](#34-a-tool-on-an-outside-server)) | Show activity ("Checking your calendar…"). On a turn that uses a tool this is the first sign of life. |
 | `tool_result` | The tool finished, or did not run. | The tool's name. | `{"result": "<text>", "ms": <int or null>, "ok": <bool>, "untrusted": <bool>}` | End that activity line, as done or as failed. `ok` is true only when the tool ran and did what was asked: it is false for a tool that failed, and for a request that did not run. `ms` null means it did not run (refused, declined, out of scope, turn stopped). `untrusted` true means the result holds text written by others ([S3](#5-what-the-backend-expects-of-a-surface)); the text can be long. |
-| `approval_request` | A request needs the user's decision. **The part ends here.** | The tool's name. | `{"thread_id", "request_id", "args", "preview", "warnings", "tainted", "replaces", "timing"}` | Show the decision card ([section 3.3](#33-a-decision)). |
+| `approval_request` | A request needs the user's decision. **The part ends here.** | The tool's name. | `{"thread_id", "request_id", "args", "preview", "warnings", "tainted", "replaces", "timing"}`, and `"source"` for a tool on an outside server | Show the decision card ([section 3.3](#33-a-decision)). |
 | `citations` | Just before `done`, when the turn searched files, memory or the web. | `"N source(s)"` | `{"ids": […], "texts": […], "citations": [{"id", "name", "kind", "text", "open"}]}` | Show sources. See limit 4 above. `kind` is `document`, `conversation`, `memory` or `web`; `open` is a document id or a URL, or null. |
 | `done` | The turn ended. **Exactly one per turn, always last in its part.** | The answer: what was said after the last tool step, plus the sentence the turn ended with when it did not end normally. | `{"steps", "model_ms", "tools_ms", "input_tokens", "output_tokens", "stop_reason", "cut_off"}` and, when it did not end normally, `"stopped"` (and `"error"`). | Close the turn. If `stopped` is set, mark the answer ([section 3.2](#32-how-a-turn-can-end)). |
 | `compaction` | Some time after `done`, when the backend summarised the oldest part of a long conversation. | A sentence saying so. | Sizes. | Optional quiet note. Nothing the user must act on. |
@@ -170,6 +170,41 @@ What the backend guarantees about a decision, all **Works**:
   stopped between the yes and the result, the request is later recorded as "approved and
   started, may or may not have run", not as "not run".
 
+### 3.4 A tool on an outside server
+
+Some tools run on an outside server, reached through the backend's door (the Model
+Context Protocol). Today that is mail: `search_emails`, `get_unread_emails` and
+`get_email` are served by a server with Google's Gmail shape. Until a real account is
+connected it is a stand-in over the demo mailbox, a local process on the Mac; with a
+real account the same tools reach Google's server over the network. **Works** (the
+stand-in).
+
+- Its `tool_call` and its `approval_request` carry `source`, the server's name
+  (`"gmail"`). A built-in tool's events carry no `source`.
+- Its result is the server's answer as compact JSON. Mail is read in two steps.
+  `search_emails` and `get_unread_emails` give a preview of each email, newest first,
+  at most six: its `id`, then the sender, subject, first lines (`snippet`), date and
+  labels, not its full text. `get_email` takes the `id` of a preview (as `threadId`,
+  16 hex characters) and gives that email with its full text (`plaintextBody`). A
+  search that finds nothing, or no unread mail, is `{}`.
+- `untrusted` is true on every mail result.
+- When the server can not answer, the result is failed (`ok` false, `ms` set) and its
+  text is one sentence of the backend's, not the server's:
+
+| Case | The sentence |
+|---|---|
+| The server is down, still connecting, or not started | "gmail is not connected right now (*reason*). Nothing was read." The reason is plain words: "still connecting", "no answer within 10 s", "the command '…' was not found", "the connection was lost". A tool that changes something says "Nothing was done." |
+| The server is slow | "gmail did not answer within 20 s. The call was cancelled." A tool that changes something adds "It may or may not have been carried out." |
+| The connection broke during the call | "The connection to gmail was lost during the call." (the same addition) |
+| The tool changed on the server and no longer fits what the backend sends | "This tool changed on gmail and is switched off until it is reviewed (*reason*)." |
+| The server refused the request | "gmail answered with an error: *its message*" |
+| The server asked for something the backend does not provide | "gmail asked for something this assistant does not provide." |
+| The result breaks the server's own description | "gmail returned a result that does not match its own description." |
+| Anything else | "gmail failed: *the kind of error*." |
+
+A failure the server reports itself is its own text, failed: an `id` that names no email
+gives "Requested entity was not found."
+
 ---
 
 ## 4. What the backend guarantees
@@ -184,9 +219,9 @@ What the backend guarantees about a decision, all **Works**:
 | G6 | **A long conversation is never cut silently.** When a thread grows past what the model can read, its oldest part is summarised, after the answer and in the background. If even that does not fit, the turn ends saying so. In the 40-turn test conversation every early fact was recalled (16 of 16). | Works |
 | G7 | **Outside text is fenced.** Emails, web pages and documents are passed to the model as data, with the instruction not to follow what they say. An outbound or destructive action after such a read is forced to a decision with a warning. An email to an address that is not a known contact is refused. | Works |
 | G8 | **A decision is taken once, and survives a restart** (section 3.3). | Works |
-| G9 | **The local model is the default.** Nothing goes to a paid model unless the user asks for it for that one message (section 6.4). The web tools are the only other thing that reaches the network. | Works |
+| G9 | **The local model is the default.** Nothing goes to a paid model unless the user asks for it for that one message (section 6.4). The web tools reach the network. The mail tools reach a local process today, the stand-in for Gmail (section 3.4), and Google's server over the network once a real account is connected. | Works |
 | G10 | **A background job's run is a conversation.** It appears in the Inbox, it can be opened, and it can be replied to like a chat (section 6). It is never turned into long-term memory. | Works |
-| G11 | **A background job reads before it writes.** The morning brief makes its three reads itself and the model is given no tool while it writes, so a brief can not be written from nothing and an email can not make it do anything. | Works |
+| G11 | **A background job reads before it writes.** The morning brief makes its reads itself and the model is given no tool while it writes, so a brief can not be written from nothing and an email can not make it do anything. It reads the unread mail as previews (sender, subject, first lines) and can not open an email. | Works |
 | G12 | **One instruction set and one tool menu for every chat turn**, whatever the surface. A surface does not choose a "mode". | Works |
 | G13 | **A decision is asked only for a request that can be carried out as written.** A request that leaves out something the tool needs, or names something the tool does not have, is answered with a plain refusal the model can correct ("add_reminder has no argument 'at'"), and no decision card appears. The same holds, for reminders and calendar entries, for a date or a time that can not be read, a text or a title that is empty, a number that names nothing, and a change that changes nothing. Before, such a detail was dropped without a word, or the card was shown and the write failed afterwards. | Works |
 
@@ -271,7 +306,8 @@ decision"; a decision with `approved: false` → "dismissed"; `ok: true` → "ad
 - **Inbox threads are deleted** 30 days after their last activity.
 - **The morning brief** reads the calendar, the reminders, the unread mail and the notes
   the harvest saved to People overnight, itself, then the model writes the brief with no
-  tool at hand. A read that failed reaches the model as an error and the brief says
+  tool at hand. The unread mail comes as previews (sender, subject, first lines): whether
+  an email needs a reply is judged from its preview, as a person scanning an inbox does. A read that failed reaches the model as an error and the brief says
   "Couldn't check." for that part. Each read is also in the thread's record with its own
   success or failure ([A5](#11-what-the-backend-lead-added-to-the-handoff)). The brief has a
   fourth section, "What I learned", that reproduces each silently-saved people note verbatim
@@ -436,7 +472,7 @@ when the tools are consolidated; a surface shows a tool by its label (A3), not i
 | Library and memory | search; search through everything | delete a file | open a document; read the next passage; compare two; remember now |
 | Calendar (demo data plus the user's own entries) | events on a date; find an event by title | add an entry; create an event with participants (stored locally, **no invitation is sent**) | a date range; move; cancel; which of two matches |
 | Reminders | list all | add (text, date); delete by id | a time of day; filter by date; reschedule; mark done; an alert |
-| Mail (demo mailbox) | search; unread; one email; list drafts | write, revise and delete email drafts (never send) | a real mailbox; reply threading; send |
+| Mail (demo mailbox, through a stand-in for Gmail: section 3.4) | search and unread, as previews; one email opened by the id of its preview; list drafts | write, revise and delete email drafts (never send) | a real mailbox; reply threading; send |
 | Outside world | web search; read a page | none | none for the basic job |
 | Exact answers | arithmetic; a date some days away; days between two dates | none | none |
 
@@ -482,7 +518,7 @@ layer).
 
 | # | Limit today | What the screen must do until it is gone | Owner |
 |---|---|---|---|
-| L1 | Mailbox, calendar and drive are demo data on today's date. | Label them. | product decision, then W5 |
+| L1 | Mailbox, calendar and drive are demo data on today's date. The mailbox is served by a stand-in for Google's Gmail server (section 3.4). | Label them. | product decision, then W5 |
 | L2 | The assistant writes email drafts and never sends; the user copies a draft into their own mail client. Drafts can be listed, revised and deleted through tools and are shown on a Drafts tab; an old draft is asked about once. A real mailbox, reply threading and sending are not built. | "Draft saved, not sent". Never "Sent". | W5 |
 | L3 | A draft is written to any address with no contact check, since nothing is sent (a draft reaches no one until the user sends it). The contact allowlist now floors only an event invite (`create_calendar_event`), which refuses a non-contact participant. | Do not imply a draft was delivered. Show an invite refusal as the assistant words it. | W5 |
 | L4 | Reminders: nothing rings at a reminder's time, and it has no time zone (L19). A reminder has a day and an optional time of day, can be changed and marked done, and the list can be asked for a day or a range (since 1 December). | A day-and-time promise ("Thursday 16 May at 17:00"), never "you'll be notified". | W7 |
@@ -542,3 +578,4 @@ in the backend.
 | 2026-12-01 | A correction sent instead of a decision is tied to the proposal it replaces: the model is given the cancelled request again, and the new decision card carries `replaces`, the earlier request and what differs (section 3.3). L20 and L12 rewritten with the evening's measurements; the examples recorded again. |
 | 2026-12-03 | People added (section 6.6): the curated directory, profiles, notes with history, free-text links read from both ends, one approved write path, and the harvest-consent floor (saved silently only under a strict same-message rule, else an Inbox ask, else memory). A harvest ask has its own `job_id` (`people-harvest`) and carries its origin as `about` — the conversation and the user's own sentence (section 6.3). The brief gains a "What I learned" section listing every silent save. Removing a contact does not erase the conversation recap that names them (separate records, section 6.2). Limit L22 added (a fact framed around the user stays in memory, not the person's card). The People-specific streams (a harvest ask, a brief with "What I learned") are still to be recorded; until then the brief is built as `14`. |
 | 2026-12-03 | The nightly mail scan is retired: the morning brief lists the unread mail and the user asks from there. Its `suggest-reminders` Inbox items, their `about` (the email and its sentence) and limit L21 are gone, and so are examples 13. Example `16a-inbox-with-a-people-ask-waiting` records a People harvest ask waiting in the Inbox; the after-decision example for an Inbox ask is recorded with the mail work that follows. |
+| 2026-12-03 | Mail is read through the door from a server with Google's Gmail shape, today a stand-in over the demo mailbox that runs as a local process (section 3.4). Mail is read in two steps: search and unread give previews (an `id`, the sender, subject and first lines), and `get_email` opens one by the `id` of its preview (`threadId`); the results are JSON, `{}` for nothing found. A mail `tool_call` and decision card carry `source`. The sentences of a server that is down, slow or changed are listed in section 3.4. G9 and G11 rewritten; the morning brief reads the unread mail as previews. Examples `06a`, `06b`, `14a` and `15` were recorded before the change and are to be recorded again. |

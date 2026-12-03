@@ -17,6 +17,7 @@ from assistant import clock
 from assistant.agent import engine
 from assistant.jobs import drafts as drafts_job
 from assistant.tools import mail, registry, store
+from gmail_double.mailbox import message_id
 
 PERSONA = "2024-05-16"
 
@@ -276,7 +277,9 @@ def test_update_draft_runs_with_no_card_in_a_clean_turn(tmp_path, model_server):
         assert mail.drafts()[0]["body"] == "Short."
 
 
-def test_update_draft_asks_with_the_warning_after_a_mail_read(tmp_path, model_server):
+def test_update_draft_asks_with_the_warning_after_a_mail_read(
+    tmp_path, model_server, demo_mail
+):
     with clock.pinned(PERSONA), store.temporary_database() as conn:
         _seed(
             conn,
@@ -289,7 +292,7 @@ def test_update_draft_asks_with_the_warning_after_a_mail_read(tmp_path, model_se
             ],
         )
         model_server.script(
-            final(tool_calls=[tool_call("get_email", {"email_id": "20"})]),
+            final(tool_calls=[tool_call("get_email", {"threadId": message_id("20")})]),
             final(
                 tool_calls=[
                     tool_call("update_draft", {"draft_id": 1, "body": "Short."})
@@ -297,7 +300,10 @@ def test_update_draft_asks_with_the_warning_after_a_mail_read(tmp_path, model_se
             ),
             reply("..."),
         )
-        ap = _run(tmp_path, "read email 20 then shorten my draft")[-1]
+        events = _run(tmp_path, "read email 20 then shorten my draft")
+        [read] = [e for e in events if e.kind == "tool_result"]
+        assert read.text == "get_email" and read.data["ok"]  # the double served it
+        ap = events[-1]
         assert ap.kind == "approval_request" and ap.text == "update_draft"
         assert ap.data["tainted"] is True and ap.data["warnings"]
 

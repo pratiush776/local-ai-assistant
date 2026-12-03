@@ -28,6 +28,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .. import mcp
+from ..mcp import demo
 from ..tools import store
 from ..trace import capture
 from . import agent_eval
@@ -155,15 +157,16 @@ def run() -> None:
     tasks = load_tasks()
     print(f"Running {len(tasks)} web-decision tasks through the turn loop…")
     results = []
-    for i, task in enumerate(tasks, 1):
-        r = run_task(task)
-        results.append(r)
-        mark = "ok  " if r["passed"] else "FAIL"
-        print(
-            f"  [{i:2}/{len(tasks)}] {mark} {r['id']:3} {r['expect']:5} "
-            f"reached_web={r['used_web']}  {r['request'][:40]}",
-            flush=True,
-        )
+    with mcp.connected([demo.gmail()]):  # mail through the door, on the demo mailbox
+        for i, task in enumerate(tasks, 1):
+            r = run_task(task)
+            results.append(r)
+            mark = "ok  " if r["passed"] else "FAIL"
+            print(
+                f"  [{i:2}/{len(tasks)}] {mark} {r['id']:3} {r['expect']:5} "
+                f"reached_web={r['used_web']}  {r['request'][:40]}",
+                flush=True,
+            )
 
     s = score(results)
     OUT_DIR.mkdir(parents=True, exist_ok=True)

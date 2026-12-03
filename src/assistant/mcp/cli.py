@@ -7,14 +7,14 @@ import sys
 import time
 
 from assistant import mcp
-from assistant.mcp import hub, settings
+from assistant.mcp import hub
 
 
 def status() -> int:
     """Start the door, wait for every server's first connect (at most the longest
     connect deadline), print each server's state and each entry's, and the problems
     the settings have; then stop."""
-    servers, _ = settings.load()
+    servers, _ = mcp.servers()
     problems = mcp.start()
     try:
         deadline = time.monotonic() + max(
@@ -50,7 +50,7 @@ def inspect(name: str) -> int:
     """Print a draft definition of every tool the server `name` lists, with the
     cautious labels and each tool's fingerprint as `reviewed`. Writes no file and
     switches nothing on."""
-    servers, _ = settings.load()
+    servers, _ = mcp.servers()
     server = next((s for s in servers if s.name == name), None)
     if server is None:
         print(f"No server {name!r} is in the settings.", file=sys.stderr)

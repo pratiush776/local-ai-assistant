@@ -574,8 +574,9 @@ def main() -> None:
     # this the GUI never warmed the model, and the server dropped it after five idle
     # minutes — so the first message after start-up or after a pause paid the whole load.
     gateway.keep_loaded()
-    # Say where the conversations live, and have the model read the current thread's
-    # next request while the window comes up.
+    # Say where the conversations live, start the door to the outside servers (mail),
+    # and have the model read the current thread's next request while the window comes
+    # up.
     surface.start(conversations.current_thread_id())
     # Register the real recurring jobs, then start the scheduler. (Jobs live in the
     # in-memory store, so they are re-registered on each launch — see 9.1 parking note.)
