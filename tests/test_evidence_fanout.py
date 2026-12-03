@@ -8,11 +8,21 @@ retrieve_all fans out so the caller never picks a source.
 
 from datetime import UTC, datetime
 
+import pytest
+
 from assistant.knowledge import evidence, rag
 from assistant.memory import store
 from assistant.memory.store import MemoryMatch
+from assistant.people import store as people
 
 _OBSERVED = datetime(2024, 5, 10, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _no_people(monkeypatch):
+    # People is the third fuzzy source now; stub it empty so the files+memory contract tests
+    # below stay hermetic. The people source has its own test.
+    monkeypatch.setattr(people, "search_notes", lambda *a, **k: [])
 
 
 def _match(row: int, text: str, distance: float) -> MemoryMatch:
@@ -92,6 +102,33 @@ def test_scope_reaches_the_files_source_but_not_memory(monkeypatch):
     assert seen["scope"] == scope  # the files search was handed the scope
     assert memory_calls == ["q"]  # memory still ran, by query alone (no scope arg)
     assert [e.source for e in ev] == ["files", "memory"]
+
+
+def test_people_source_maps_to_named_note_keyed_evidence(monkeypatch):
+    # The people fuzzy source: each hit is one NOTE (id keyed on the note), the text NAMES
+    # the person, and it is tagged source="people" — trusted own data beside documents.
+    monkeypatch.setattr(
+        people, "search_notes", lambda q, **_: [(3, 17, "Restores old boats", 0.5)]
+    )
+    monkeypatch.setattr(
+        people, "display_name", lambda pid: "Dana" if pid == 3 else None
+    )
+
+    (hit,) = evidence.retrieve("boats", source="people")
+    assert hit.source == "people"
+    assert hit.id == "person:3:note:17"  # keyed on the note (two notes stay distinct)
+    assert hit.text == "Dana (#3): Restores old boats"  # names the person
+
+    # and retrieve_all fans it out beside files and memory, in registry order.
+    monkeypatch.setattr(rag, "rag_retrieve", lambda q, scope=None: [("c1", "f", 0.9)])
+    monkeypatch.setattr(
+        store, "rank_memories", lambda q, **_: [_match(7, "a fact", 0.15)]
+    )
+    assert [e.source for e in evidence.retrieve_all("q")] == [
+        "files",
+        "memory",
+        "people",
+    ]
 
 
 def test_unknown_source_is_an_explicit_error():

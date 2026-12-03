@@ -11,11 +11,22 @@ Ollama, the retrieval backend or the memory DB. We assert the router's contract:
 
 from datetime import UTC, datetime
 
+import pytest
+
 from assistant.knowledge import evidence, rag
 from assistant.memory import store
 from assistant.memory.store import MemoryMatch
+from assistant.people import store as people
 
 _OBSERVED = datetime(2024, 5, 10, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _no_people(monkeypatch):
+    # consult now also consults the People source (fork a); stub it empty so these router
+    # tests stay hermetic and assert the memory/document contract alone. A dedicated test
+    # below covers people surfacing.
+    monkeypatch.setattr(people, "search_notes", lambda *a, **k: [])
 
 
 def _match(row: int, text: str, distance: float, points_to=None) -> MemoryMatch:
@@ -113,6 +124,30 @@ def test_empty_L2_is_lean_and_never_sweeps_the_library(monkeypatch):
     assert result.lean is True
     assert result.evidence == []
     assert called["files"] is False  # a lean L2 does NOT fall through to a blind sweep
+
+
+def test_people_surface_beside_documents_but_do_not_flip_lean(monkeypatch):
+    # fork (a): a document/memory search also surfaces a relevant person. Memory finds
+    # nothing here, so `lean` stays True (defined by memory alone — a people hit must not
+    # claim the index found the topic), yet the person still shows as evidence.
+    monkeypatch.setattr(store, "rank_memories", lambda q, **_: [])
+    monkeypatch.setattr(rag, "rag_retrieve", lambda q, scope=None: [])
+    monkeypatch.setattr(
+        people, "search_notes", lambda *a, **k: [(3, 17, "Restores old boats", 0.5)]
+    )
+    monkeypatch.setattr(
+        people, "display_name", lambda pid: "Dana" if pid == 3 else None
+    )
+
+    result = evidence.consult("who restores boats")
+
+    assert [e.source for e in result.evidence] == ["people"]
+    (ev,) = result.evidence
+    assert ev.id == "person:3:note:17"  # keyed on the note, not the person
+    assert ev.text == "Dana (#3): Restores old boats"  # names the person, not a bare id
+    assert (
+        result.lean is True
+    )  # memory found nothing — the honest "I don't have that" holds
 
 
 def test_deep_search_is_the_unscoped_brute_force(monkeypatch):
