@@ -197,7 +197,7 @@ with its state readable.
 | Not yet | A real mailbox (a Gmail account, connected through the same door); sending; reply threading (L1, L2). |
 | Promise now | "Draft saved, not sent" — the user copies the draft into their own mail client. Drafts are on the Drafts tab. Label the mailbox as demo data. |
 | Survives reload | The drafts; and a card and its outcome. |
-| Replay | `06a-reading-mail` → `06b-reply-saved-as-draft` → `06c-delete-draft-waits-for-approval` → `06d-delete-draft-approved` (`06a` and `06b` show the mail tools before the two-step reading; they are to be recorded again) |
+| Replay | `06a-reading-mail` → `06b-reply-saved-as-draft` → `06c-delete-draft-waits-for-approval` → `06d-delete-draft-approved` (recorded again on 2026-12-03 with the two-step reading; `06b` writes its reply from a preview, and no recording yet shows an email being opened) |
 
 ### Review a suggestion or approval
 

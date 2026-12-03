@@ -182,11 +182,14 @@ stand-in).
 - Its `tool_call` and its `approval_request` carry `source`, the server's name
   (`"gmail"`). A built-in tool's events carry no `source`.
 - Its result is the server's answer as compact JSON. Mail is read in two steps.
-  `search_emails` and `get_unread_emails` give a preview of each email, newest first,
-  at most six: its `id`, then the sender, subject, first lines (`snippet`), date and
-  labels, not its full text. `get_email` takes the `id` of a preview (as `threadId`,
-  16 hex characters) and gives that email with its full text (`plaintextBody`). A
-  search that finds nothing, or no unread mail, is `{}`.
+  `search_emails` and `get_unread_emails` give previews, newest first, at most six, as
+  `{"threads": [{"id", "messageCount", "messages": [{"snippet", "subject", "sender",
+  "toRecipients", "date", "labelIds"}]}], "resultCountEstimate"}`: the email's `id` is
+  on the thread, what is shown of it sits in `messages[0]`, and `snippet` is its first
+  lines, not its full text (`06a`, `06b` and `14a` show real ones). `get_email` takes
+  the `id` of a preview (as `threadId`, 16 hex characters) and gives the same shape for
+  that one email, with its full text as `plaintextBody`. A search that finds nothing,
+  or no unread mail, is `{}`.
 - `untrusted` is true on every mail result.
 - When the server can not answer, the result is failed (`ok` false, `ms` set) and its
   text is one sentence of the backend's, not the server's:
@@ -578,4 +581,4 @@ in the backend.
 | 2026-12-01 | A correction sent instead of a decision is tied to the proposal it replaces: the model is given the cancelled request again, and the new decision card carries `replaces`, the earlier request and what differs (section 3.3). L20 and L12 rewritten with the evening's measurements; the examples recorded again. |
 | 2026-12-03 | People added (section 6.6): the curated directory, profiles, notes with history, free-text links read from both ends, one approved write path, and the harvest-consent floor (saved silently only under a strict same-message rule, else an Inbox ask, else memory). A harvest ask has its own `job_id` (`people-harvest`) and carries its origin as `about` — the conversation and the user's own sentence (section 6.3). The brief gains a "What I learned" section listing every silent save. Removing a contact does not erase the conversation recap that names them (separate records, section 6.2). Limit L22 added (a fact framed around the user stays in memory, not the person's card). The People-specific streams (a harvest ask, a brief with "What I learned") are still to be recorded; until then the brief is built as `14`. |
 | 2026-12-03 | The nightly mail scan is retired: the morning brief lists the unread mail and the user asks from there. Its `suggest-reminders` Inbox items, their `about` (the email and its sentence) and limit L21 are gone, and so are examples 13. Example `16a-inbox-with-a-people-ask-waiting` records a People harvest ask waiting in the Inbox; the after-decision example for an Inbox ask is recorded with the mail work that follows. |
-| 2026-12-03 | Mail is read through the door from a server with Google's Gmail shape, today a stand-in over the demo mailbox that runs as a local process (section 3.4). Mail is read in two steps: search and unread give previews (an `id`, the sender, subject and first lines), and `get_email` opens one by the `id` of its preview (`threadId`); the results are JSON, `{}` for nothing found. A mail `tool_call` and decision card carry `source`. The sentences of a server that is down, slow or changed are listed in section 3.4. G9 and G11 rewritten; the morning brief reads the unread mail as previews. Examples `06a`, `06b`, `14a` and `15` were recorded before the change and are to be recorded again. |
+| 2026-12-03 | Mail is read through the door from a server with Google's Gmail shape, today a stand-in over the demo mailbox that runs as a local process (section 3.4). Mail is read in two steps: search and unread give previews (an `id`, the sender, subject and first lines), and `get_email` opens one by the `id` of its preview (`threadId`); the results are JSON, `{}` for nothing found. A mail `tool_call` and decision card carry `source`. The sentences of a server that is down, slow or changed are listed in section 3.4. G9 and G11 rewritten; the morning brief reads the unread mail as previews. The mail examples (`06a` to `06d`, `14a`, `14b`, `15`) were recorded again on the same day and show the new shape. |

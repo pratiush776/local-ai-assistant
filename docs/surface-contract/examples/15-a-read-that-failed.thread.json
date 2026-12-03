@@ -7,7 +7,7 @@
     },
     {
       "role": "assistant",
-      "content": "I couldn't find an email with id 99999. Let me check whether it might be listed differently — perhaps the id format is different, or there are emails I haven't seen yet.\n\nThe email with id 99999 doesn't exist in the mailbox. The unread emails I can see are listed by their order numbers (e.g., [9], [26], [21], etc.), not by that id format. If you meant a specific email, let me know which one or what keyword to search with, and I can look it up."
+      "content": "I couldn't open email with id 99999 — no such email exists in the mailbox (the lookup returned \"Requested entity was not found\")."
     }
   ],
   "waiting": null
