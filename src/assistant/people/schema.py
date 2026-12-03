@@ -82,12 +82,36 @@ CREATE INDEX IF NOT EXISTS idx_handle_key         ON handle(lookup_key);
 CREATE INDEX IF NOT EXISTS idx_note_person        ON note(person_id);
 CREATE INDEX IF NOT EXISTS idx_relation_from      ON relation(from_person_id);
 CREATE INDEX IF NOT EXISTS idx_relation_to        ON relation(to_person_id);
+
+-- Phase 3: a keyword index over note text (the description-search half of find_people).
+-- Kept in sync by TRIGGERS on `note`, so it stays correct through every write path —
+-- including the raw-SQL deletes in delete_person and the remove_note_id branch, which
+-- never call the store's add_note. (The semantic lane is added in a later increment;
+-- superseded notes are filtered at query time, not deleted, so they keep their row here.)
+CREATE VIRTUAL TABLE IF NOT EXISTS note_fts USING fts5(text, tokenize='porter unicode61');
+CREATE TRIGGER IF NOT EXISTS note_fts_ai AFTER INSERT ON note BEGIN
+    INSERT INTO note_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS note_fts_ad AFTER DELETE ON note BEGIN
+    DELETE FROM note_fts WHERE rowid = old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS note_fts_au AFTER UPDATE ON note BEGIN
+    DELETE FROM note_fts WHERE rowid = old.id;
+    INSERT INTO note_fts(rowid, text) VALUES (new.id, new.text);
+END;
 """
 
-# The tables this module owns — for the schema test and for a rebuild check.
+# The base tables this module owns — for the schema test and a rebuild check. `note_fts`
+# (and its FTS5 shadow tables) is a derived index, not a base table, so it is not listed.
 TABLES = ("person", "person_name", "handle", "note", "relation", "proposal")
 
 
 def create(conn: sqlite3.Connection) -> None:
-    """Create the People tables and indexes on `conn` (idempotent)."""
+    """Create the People tables, indexes and the note keyword index on `conn` (idempotent).
+    Backfill `note_fts` for any note that predates the index, so a rebuild on an existing
+    database reproduces every searchable row (a fresh database makes this a no-op)."""
     conn.executescript(_SCHEMA)
+    conn.execute(
+        "INSERT INTO note_fts(rowid, text) "
+        "SELECT id, text FROM note WHERE id NOT IN (SELECT rowid FROM note_fts)"
+    )

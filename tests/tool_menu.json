@@ -581,13 +581,13 @@
   "type": "function",
   "function": {
    "name": "find_people",
-   "description": "Look up the people the user knows — by name, nickname, your label for them ('mom', 'my dentist') or their email/phone. Returns who matches, with their saved address, notes and relationships. Use for who someone is, how they are connected to others, or what the user knows about them.",
+   "description": "Look up the people the user knows — by name, nickname, your label for them ('mom', 'my dentist'), their email/phone, OR by what the user knows about them ('who restores boats', 'who works in design'). Returns who matches, with their saved address, notes and relationships. Use for who someone is, how they are connected to others, or what the user knows about them.",
    "parameters": {
     "type": "object",
     "properties": {
      "query": {
       "type": "string",
-      "description": "A name, nickname, label, email or phone."
+      "description": "A name, nickname, label, email or phone — or a short description of the person ('who does photography')."
      }
     },
     "required": [

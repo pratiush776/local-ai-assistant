@@ -70,10 +70,38 @@ def _candidate(card: dict) -> str:
 # ---------- find ----------
 
 
+def _snippet(text: str, width: int = 90) -> str:
+    """One note, collapsed to a single line and cut to `width` for a candidate row."""
+    text = " ".join(text.split())
+    return text if len(text) <= width else text[: width - 1].rstrip() + "…"
+
+
+def _by_notes(query: str) -> str:
+    """Nobody matched by name/label/handle — fall back to whose NOTES fit the query (the
+    description half: 'who do I know who restores boats?'). One line per person, best note
+    first. Kept separate from identity matching so an exact lookup is never diluted by a
+    stray note that happens to mention the name."""
+    hits = people.search_notes(query)
+    if not hits:
+        return f"No saved person matches '{query}'."
+    seen: dict[int, str] = {}  # person_id -> best matching note, in score order
+    for pid, _note_id, text, _score in hits:
+        seen.setdefault(pid, text)
+    lines = [
+        f'#{pid} {people.display_name(pid) or f"#{pid}"} — note: "{_snippet(text)}"'
+        for pid, text in seen.items()
+    ]
+    body = listing(lines, SHOWN, "open one with find_people by #id or name")
+    return (
+        f"No one matches '{query}' by name, but these people's notes do:\n{body}\n"
+        "If it is not clear which one the user means, ask before acting on one."
+    )
+
+
 def _find_people(query: str) -> str:
     matches = people.cards(query)
     if not matches:
-        return f"No saved person matches '{query}'."
+        return _by_notes(query)  # no identity match → the description-search half
     if len(matches) == 1:
         return _card(matches[0])
     lines = [_candidate(c) for c in matches]
@@ -299,15 +327,17 @@ _PERSON_ID = {
 find_people = Tool(
     name="find_people",
     description="Look up the people the user knows — by name, nickname, your label for "
-    "them ('mom', 'my dentist') or their email/phone. Returns who matches, with their "
-    "saved address, notes and relationships. Use for who someone is, how they are "
-    "connected to others, or what the user knows about them.",
+    "them ('mom', 'my dentist'), their email/phone, OR by what the user knows about them "
+    "('who restores boats', 'who works in design'). Returns who matches, with their saved "
+    "address, notes and relationships. Use for who someone is, how they are connected to "
+    "others, or what the user knows about them.",
     parameters={
         "type": "object",
         "properties": {
             "query": {
                 "type": "string",
-                "description": "A name, nickname, label, email or phone.",
+                "description": "A name, nickname, label, email or phone — or a short "
+                "description of the person ('who does photography').",
             }
         },
         "required": ["query"],

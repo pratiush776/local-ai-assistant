@@ -335,3 +335,52 @@ def cards(query: str) -> list[dict]:
             card["reason"] = reason
             out.append(card)
     return out
+
+
+# Common words carry no signal for a note search; dropping them keeps "who do I know …"
+# from matching every note through its function words (the keyword lane has no semantic
+# lane yet to rescue precision). A query left with no content word abstains — honest, not
+# everyone. Acronym/paraphrase queries ("in IT", "fixes up old boats") lean on the semantic
+# lane added in a later increment; this lane answers content-word queries.
+_STOPWORD_TEXT = (
+    "a an and or but the is are was were be been being am do does did to of in on at "
+    "for with my your our their his her its it i you he she we they me us them this "
+    "that these those who whom what which whose how when where why can could would "
+    "should will shall may might must have has had about as by from into out up over "
+    "under again"
+)
+_STOPWORDS = frozenset(_STOPWORD_TEXT.split())
+
+
+def _note_terms(query: str) -> list[str]:
+    """The content words of a note query: lower-cased word tokens, stopwords and single
+    characters dropped. Empty when the query is all function words (search then abstains)."""
+    return [
+        t
+        for t in re.findall(r"\w+", query.lower())
+        if t not in _STOPWORDS and len(t) > 1
+    ]
+
+
+def search_notes(query: str, *, limit: int = 20) -> list[tuple[int, int, str, float]]:
+    """Keyword search over CURRENT note text — the description-search half of find_people.
+    Returns (person_id, note_id, text, score) best-first (bm25, lower = better). Content
+    words only, so a query of only function words returns nothing (an honest abstain, not
+    everyone). Superseded notes are excluded. Returns an empty list when the People tables
+    or the index are absent (a bare context), like `confirmed_handles`."""
+    terms = _note_terms(query)
+    if not terms:
+        return []
+    match = " OR ".join(f'"{t}"' for t in terms)
+    try:
+        with store.connect() as conn:
+            rows = conn.execute(
+                "SELECT n.person_id, n.id AS note_id, n.text, bm25(note_fts) AS score "
+                "FROM note_fts JOIN note n ON n.id = note_fts.rowid "
+                "WHERE note_fts MATCH ? AND n.superseded_by IS NULL "
+                "ORDER BY score, n.id LIMIT ?",
+                (match, limit),
+            ).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [(r["person_id"], r["note_id"], r["text"], r["score"]) for r in rows]
