@@ -15,6 +15,7 @@ dependencies = [
     "docling>=2.148.0",
     "fastapi>=0.162.0",
     "httpx>=0.28.1",
+    "mcp==2.3.0",
     "pgvector>=0.5.1",
     "psutil>=7.2.2",
     "psycopg[binary]>=3.3.7",
@@ -30,6 +31,7 @@ dependencies = [
 assistant = "assistant:main"
 assistant-gui = "assistant.gui:main"
 assistant-review = "assistant.evals.review:main"
+connections = "assistant.mcp.cli:main"
 evals = "assistant.evals.run:main"
 
 [build-system]

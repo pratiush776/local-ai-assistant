@@ -878,8 +878,9 @@ def pending_approval(thread_id: str, *, db_path: Path = APP_DB_PATH) -> dict | N
     asked, not given or refused, no result, its reply still the end of the
     conversation), or None. Read from the record alone, so a surface that starts
     after the pause (or a restart) can show it again: ``{"thread_id", "request_id",
-    "name", "args", "preview", "warnings", "tainted", "replaces"}``, the data of the
-    ``approval_request`` event without ``timing``, plus the tool's ``name``."""
+    "name", "args", "preview", "warnings", "tainted", "replaces"}`` (and ``"source"``
+    for an outside tool), the data of the ``approval_request`` event without
+    ``timing``, plus the tool's ``name``."""
     for waiting in record.unanswered_requests(thread_id, db_path=db_path):
         if waiting.still_open and _undecided(thread_id, waiting, db_path):
             request = {
@@ -1400,8 +1401,12 @@ def _run_tool(turn: _Turn, request: dict) -> Iterator[Event]:
 
     The guard floors are re-checked here, at the moment of execution — not only before
     approval — so a send approved while its recipient was a contact is still refused if
-    that contact was removed during the pause (the trust list is read live)."""
+    that contact was removed during the pause (the trust list is read live).
+
+    Whether the result is trusted is settled from the tool as it is before it runs, so
+    a result the tool returned is never trusted because the tool left the list since."""
     tool = registry.get(request["name"])
+    trusted = _trusted(request["name"])
     if tool is not None:
         blocked = security.check_call(
             tool,
@@ -1418,10 +1423,12 @@ def _run_tool(turn: _Turn, request: dict) -> Iterator[Event]:
     ms = round((time.perf_counter() - started) * 1000)
     if result.data and result.data.get("evidence"):
         turn.evidence.extend(result.data["evidence"])
-    _record_result(turn, request, result, ms=ms, is_error=result.failed)
+    _record_result(
+        turn, request, result, trusted=trusted, ms=ms, is_error=result.failed
+    )
     if not result.failed and honesty.writes(request["name"]):
         turn.wrote = True  # a real write ran: the honesty floor won't fire this turn
-    yield _tool_result(request, result, ms, ok=not result.failed)
+    yield _tool_result(request, result, ms, ok=not result.failed, trusted=trusted)
 
 
 def _result(
@@ -1434,9 +1441,10 @@ def _result(
     """Record the result of a request that did not run (a guard refused it, it is
     not on the menu, the user declined it, the turn stopped first) and tell the
     surface: both events come together, after the result is recorded."""
-    _record_result(turn, request, text, is_error=is_error)
+    trusted = _trusted(request["name"])
+    _record_result(turn, request, text, trusted=trusted, is_error=is_error)
     yield _tool_call(request)
-    yield _tool_result(request, text, None, ok=False)
+    yield _tool_result(request, text, None, ok=False, trusted=trusted)
 
 
 def _trusted(name: str) -> bool:
@@ -1451,39 +1459,48 @@ def _record_result(
     request: dict,
     text: str,
     *,
+    trusted: bool,
     ms: int | None = None,
     is_error: bool = False,
 ) -> None:
-    """Record one request's result. `ms` is None when the tool did not run. A tool
-    that reads text written by others is never recorded as trusted, whatever its
-    result says."""
+    """Record one request's result. `ms` is None when the tool did not run. `trusted`
+    is `_trusted` of its tool: a tool that reads text written by others is never
+    recorded as trusted, whatever its result says."""
     record.append_tool_result(
         turn.thread_id,
         request["id"],
         text,
-        trusted=_trusted(request["name"]),
+        trusted=trusted,
         is_error=is_error,
         ms=ms,
         db_path=turn.db_path,
     )
 
 
+def _source(name: str) -> dict:
+    """``{"source": <server>}`` for a tool that runs on an outside server; empty for a
+    built-in tool, whose events carry no source."""
+    tool = registry.get(name)
+    return {"source": tool.source} if tool is not None and tool.source else {}
+
+
 def _tool_call(request: dict) -> Event:
-    return Event("tool_call", text=request["name"], data={"args": request["arguments"]})
+    return Event(
+        "tool_call",
+        text=request["name"],
+        data={"args": request["arguments"], **_source(request["name"])},
+    )
 
 
-def _tool_result(request: dict, text: str, ms: int | None, *, ok: bool) -> Event:
-    """`ok`: the tool ran and did not fail. `untrusted`: the tool reads text written
-    by others."""
+def _tool_result(
+    request: dict, text: str, ms: int | None, *, ok: bool, trusted: bool
+) -> Event:
+    """`ok`: the tool ran and did not fail. `untrusted`: the result is not trusted
+    (see `_trusted`)."""
     return Event(
         "tool_result",
         text=request["name"],
-        data={
-            "result": text,
-            "ms": ms,
-            "ok": ok,
-            "untrusted": not _trusted(request["name"]),
-        },
+        data={"result": text, "ms": ms, "ok": ok, "untrusted": not trusted},
     )
 
 
@@ -1521,8 +1538,9 @@ def _approval(
     """What the user is asked to decide on, from the record alone: the request, a
     read-only resolve of what it affects (beside the real args), the warning a
     sensitive tool carries once its turn (`own`, its entries) has read a stranger's
-    text, and the proposal it takes the place of (`_replaced`, from the thread's
-    `entries`). The same when the approval is asked and whenever it is read back."""
+    text, the proposal it takes the place of (`_replaced`, from the thread's
+    `entries`), and the outside server its tool runs on (`source`, absent for a
+    built-in tool). The same when the approval is asked and whenever it is read back."""
     tool, args = registry.get(request["name"]), request["arguments"]
     tainted = _tainted(own)
     # A waiting request read back from an older record may name a tool there is no
@@ -1533,6 +1551,7 @@ def _approval(
         "thread_id": thread_id,
         "request_id": request["id"],
         "args": args,
+        **_source(request["name"]),
         "preview": preview(args) if preview is not None else None,
         "warnings": [warning] if warning else [],
         "tainted": tainted,

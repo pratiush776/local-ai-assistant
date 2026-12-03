@@ -1,6 +1,9 @@
 """Every tool the model may ask for, in the order of its menu, and the one way to run
 one (`run`).
 
+The menu is the built-in tools (`BUILT_IN`) with the groups of outside tools that
+`install` puts among them, each group from one outside server (its `source`).
+
 A request is checked before anything runs, and before anybody is asked to approve it
 (`check`): a name that is no tool, a required argument left out, or an argument the tool
 does not take is refused in plain words, so the model can correct the request. Then the
@@ -8,7 +11,8 @@ tool's own `check`, when it has one, says whether the values can be carried out.
 """
 
 import logging
-from collections.abc import Collection
+import threading
+from collections.abc import Collection, Iterable
 
 from assistant.tools import (
     calendar,
@@ -25,7 +29,7 @@ from assistant.tools.tool import Failure, Tool, ToolResult
 
 log = logging.getLogger(__name__)
 
-TOOLS: tuple[Tool, ...] = (
+BUILT_IN: tuple[Tool, ...] = (
     knowledge.search_knowledge,
     knowledge.deep_search,
     calendar.list_events,
@@ -69,7 +73,66 @@ def _index(tools: tuple[Tool, ...]) -> dict[str, Tool]:
     return by_name
 
 
+TOOLS: tuple[Tool, ...] = BUILT_IN  # the whole menu, in order
 _BY_NAME = _index(TOOLS)
+
+# The installed groups of outside tools, in the order they were installed: the source,
+# its tools, and the built-in tool they sit before.
+_groups: list[tuple[str, tuple[Tool, ...], str | None]] = []
+_lock = threading.Lock()
+
+
+def _arranged(
+    groups: list[tuple[str, tuple[Tool, ...], str | None]],
+) -> tuple[Tool, ...]:
+    """The built-in tools with every group directly before the built-in tool it names,
+    and the groups that name none at the end, each place in the order installed."""
+    built_in = {tool.name for tool in BUILT_IN}
+    menu: list[Tool] = []
+    for tool in BUILT_IN:
+        for _, tools, before in groups:
+            if before == tool.name:
+                menu.extend(tools)
+        menu.append(tool)
+    for _, tools, before in groups:
+        if before not in built_in:
+            menu.extend(tools)
+    return tuple(menu)
+
+
+def _replace(groups: list[tuple[str, tuple[Tool, ...], str | None]]) -> None:
+    """Make `groups` the installed groups: the menu and its index are built first and
+    swapped in together, so a clash leaves both as they were."""
+    global TOOLS, _BY_NAME
+    tools = _arranged(groups)
+    by_name = _index(tools)
+    _groups[:] = groups
+    TOOLS, _BY_NAME = tools, by_name
+
+
+def install(source: str, tools: Iterable[Tool], before: str | None = None) -> None:
+    """Put the tools of the outside server `source` on the menu, as one group directly
+    before the built-in tool named `before`, or at the end when `before` is None or
+    names no built-in tool. Every tool must carry `source`, and a name already on the
+    menu raises `ValueError`.
+
+    Neither `install` nor `remove` is called while a turn is running: a turn reads the
+    menu and its index as one."""
+    tools = tuple(tools)
+    for tool in tools:
+        if tool.source != source:
+            raise ValueError(
+                f"the tool {tool.name!r} has the source {tool.source!r}, not {source!r}"
+            )
+    with _lock:
+        _replace([*_groups, (source, tools, before)])
+
+
+def remove(source: str) -> None:
+    """Take the group of the outside server `source` off the menu (nothing when it has
+    none)."""
+    with _lock:
+        _replace([group for group in _groups if group[0] != source])
 
 
 def get(name: str) -> Tool | None:

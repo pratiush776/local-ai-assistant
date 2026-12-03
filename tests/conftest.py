@@ -12,10 +12,12 @@ from pathlib import Path
 # a start-up step run with the default path migrated the live database).
 #
 # So, before anything of the package is imported (every module binds its default path
-# at import): the application database is a scratch file for the whole session, and
-# opening either live database through sqlite3 fails loudly instead of succeeding.
+# at import): the application database and the settings of the outside servers are
+# scratch files for the whole session, and opening either live database through
+# sqlite3 fails loudly instead of succeeding.
 _SCRATCH = Path(tempfile.mkdtemp(prefix="assistant-tests-"))
 os.environ["ASSISTANT_DB_PATH"] = str(_SCRATCH / "assistant.db")
+os.environ["ASSISTANT_CONNECTIONS"] = str(_SCRATCH / "connections.json")
 _LIVE_DATABASES = {
     (Path.cwd() / "data" / name).resolve() for name in ("assistant.db", "rag.db")
 }

@@ -1,0 +1,211 @@
+"""The door's settings (`assistant.mcp.settings`): what the connections file may say,
+and that every fault is one plain sentence, never an exception."""
+
+import json
+
+import pytest
+
+from assistant.mcp import settings
+from assistant.mcp.settings import Definition, Entry, Server
+
+
+def entry(**overrides) -> dict:
+    return {
+        "name": "unread_mail",
+        "tool": "search_threads",
+        "description": "The unread emails in the inbox.",
+        "parameters": {"type": "object", "properties": {}},
+        "constants": {"query": "is:unread in:inbox"},
+        **overrides,
+    }
+
+
+def write(tmp_path, servers: dict, **top) -> object:
+    path = tmp_path / "connections.json"
+    path.write_text(json.dumps({"servers": servers, **top}))
+    return path
+
+
+def server(*entries, **overrides) -> dict:
+    return {
+        "command": "mail-double",
+        "definition": {
+            "service": "Gmail",
+            "before": "draft_email",
+            "entries": list(entries),
+        },
+        **overrides,
+    }
+
+
+def test_the_suite_reads_a_scratch_connections_file():
+    assert "data" not in settings.CONNECTIONS_PATH.parts
+
+
+def test_a_valid_file_gives_its_servers(tmp_path):
+    path = write(
+        tmp_path,
+        {
+            "gmail": server(
+                entry(),
+                entry(
+                    name="draft_reply",
+                    tool="create_draft",
+                    description="Draft a reply.",
+                    parameters={
+                        "type": "object",
+                        "properties": {"to": {"type": "string"}},
+                        "required": ["to"],
+                    },
+                    constants={},
+                    recipients=["to"],
+                    outside_text=False,
+                    reviewed="ab" * 32,
+                ),
+                args=["--mailbox", "demo"],
+                env={"MAILBOX": "demo"},
+                cwd="/tmp",
+                call_seconds=5,
+            ),
+            "remote": {
+                "url": "https://example.org/mcp",
+                "definition": {"service": "Remote", "entries": []},
+            },
+        },
+    )
+    servers, problems = settings.load(path)
+    assert problems == []
+    gmail, remote = servers
+    assert gmail == Server(
+        name="gmail",
+        definition=Definition(
+            service="Gmail",
+            before="draft_email",
+            entries=(
+                Entry(
+                    name="unread_mail",
+                    tool="search_threads",
+                    description="The unread emails in the inbox.",
+                    parameters={"type": "object", "properties": {}},
+                    constants={"query": "is:unread in:inbox"},
+                ),
+                Entry(
+                    name="draft_reply",
+                    tool="create_draft",
+                    description="Draft a reply.",
+                    parameters={
+                        "type": "object",
+                        "properties": {"to": {"type": "string"}},
+                        "required": ["to"],
+                    },
+                    recipients=("to",),
+                    outside_text=False,
+                    reviewed="ab" * 32,
+                ),
+            ),
+        ),
+        command="mail-double",
+        args=("--mailbox", "demo"),
+        env={"MAILBOX": "demo"},
+        cwd="/tmp",
+        call_seconds=5.0,
+    )
+    assert (remote.url, remote.command, remote.connect_seconds) == (
+        "https://example.org/mcp",
+        None,
+        10.0,
+    )
+
+
+def test_the_labels_a_missing_setting_gives_are_the_cautious_ones():
+    plain = Entry(name="x", tool="x", description="x", parameters={"type": "object"})
+    assert plain.asks is True and plain.outside_text is True
+    assert (plain.destroys, plain.trust_changing, plain.recipients) == (
+        False,
+        False,
+        (),
+    )
+
+
+def test_a_definition_can_be_a_file_by_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "DEFINITIONS_DIR", tmp_path)
+    (tmp_path / "gmail.json").write_text(
+        json.dumps({"service": "Gmail", "entries": [entry()]})
+    )
+    path = write(tmp_path, {"gmail": {"command": "x", "definition": "gmail"}})
+    [gmail], problems = settings.load(path)
+    assert problems == []
+    assert [e.name for e in gmail.definition.entries] == ["unread_mail"]
+
+
+def test_a_missing_file_is_no_servers_and_no_problem(tmp_path):
+    assert settings.load(tmp_path / "none.json") == ([], [])
+
+
+def test_unreadable_json_is_one_problem(tmp_path):
+    path = tmp_path / "connections.json"
+    path.write_text("{not json")
+    servers, [problem] = settings.load(path)
+    assert servers == []
+    assert "is not valid JSON" in problem
+
+
+@pytest.mark.parametrize(
+    ("broken", "said"),
+    [
+        (server(entry(), colour="blue"), "its settings has an unknown key 'colour'"),
+        (server(entry(page=3)), "the entry 'unread_mail' has an unknown key 'page'"),
+        ({"command": "x"}, "its settings has no 'definition'"),
+        (server(entry(), url="https://x.example"), 'either a "command" or a "url"'),
+        ({"definition": {"service": "S", "entries": []}}, 'either a "command"'),
+        (server(entry(name="Get-Mail")), "lower-case letters"),
+        (server(entry(description="  ")), "has an empty description"),
+        (server(entry(parameters={"type": "string"})), "not the schema of an object"),
+        (
+            server(
+                entry(
+                    parameters={"type": "object", "properties": {"query": {}}},
+                )
+            ),
+            "'query' both as a parameter and as a constant",
+        ),
+        (
+            server(entry(recipients=["cc"])),
+            "the recipient 'cc', which is neither a parameter nor a constant",
+        ),
+    ],
+)
+def test_a_structural_fault_skips_the_whole_server(tmp_path, broken, said):
+    path = write(tmp_path, {"broken": broken, "fine": server(entry(name="other"))})
+    servers, [problem] = settings.load(path)
+    assert [s.name for s in servers] == ["fine"]
+    assert problem.startswith("The server 'broken' was skipped: ")
+    assert said in problem
+
+
+def test_an_unknown_key_at_the_top_skips_the_file(tmp_path):
+    path = write(tmp_path, {"fine": server(entry())}, extra=1)
+    servers, [problem] = settings.load(path)
+    assert servers == []
+    assert "unknown key 'extra'" in problem
+
+
+def test_a_clash_with_a_built_in_tool_drops_that_entry_alone(tmp_path):
+    path = write(tmp_path, {"gmail": server(entry(name="get_email"), entry())})
+    [gmail], [problem] = settings.load(path)
+    assert [e.name for e in gmail.definition.entries] == ["unread_mail"]
+    assert problem == (
+        "The entry 'get_email' of the server 'gmail' was dropped: its name is taken "
+        "by a built-in tool."
+    )
+
+
+def test_a_clash_between_two_servers_drops_the_later_entry(tmp_path):
+    path = write(
+        tmp_path,
+        {"first": server(entry()), "second": server(entry(), entry(name="other"))},
+    )
+    (first, second), [problem] = settings.load(path)
+    assert [e.name for e in first.definition.entries] == ["unread_mail"]
+    assert [e.name for e in second.definition.entries] == ["other"]
+    assert "taken by the server 'first'" in problem

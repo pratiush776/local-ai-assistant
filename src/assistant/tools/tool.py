@@ -27,6 +27,7 @@ class Tool:
     # the request can not be carried out as it stands (a date that is no date, an id
     # that names nothing).
     check: Callable[..., None] | None = None
+    source: str | None = None  # the outside server it runs on; None for a built-in
 
     @property
     def sends(self) -> bool:
