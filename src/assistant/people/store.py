@@ -168,6 +168,75 @@ def add_note(person_id: int, text: str, *, source: str | None = None) -> int:
     return nid
 
 
+def supersede_note(note_id: int, person_id: int, new_text: str) -> int | None:
+    """Correct a note: add `new_text` as the current note and point the old one's
+    `superseded_by` at it, so only the correction answers while the history is kept (the
+    view can show the chain). Scoped to `person_id`. Returns the new note's id, or None when
+    no such current note belongs to them."""
+    with store.connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM note WHERE id=? AND person_id=? AND superseded_by IS NULL",
+            (note_id, person_id),
+        ).fetchone()
+        if row is None:
+            return None
+    new_id = add_note(person_id, new_text)  # its own connection + embedding
+    with store.connect() as conn:
+        conn.execute(
+            "UPDATE note SET superseded_by=? WHERE id=? AND person_id=?",
+            (new_id, note_id, person_id),
+        )
+        _touch(conn, person_id)
+    return new_id
+
+
+def remove_note(note_id: int, person_id: int) -> bool:
+    """Delete a note outright (not a correction — that is `supersede_note`). Scoped to the
+    person, so an id from another card cannot reach across. False if no such note."""
+    with store.connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM note WHERE id=? AND person_id=?", (note_id, person_id)
+        )
+        if cur.rowcount:
+            _touch(conn, person_id)
+        return cur.rowcount > 0
+
+
+def remove_handle(handle_id: int, person_id: int) -> bool:
+    """Remove an email/phone from a person (scoped). A confirmed handle leaving here drops
+    off the trust list the security floors read. False if no such handle."""
+    with store.connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM handle WHERE id=? AND person_id=?", (handle_id, person_id)
+        )
+        if cur.rowcount:
+            _touch(conn, person_id)
+        return cur.rowcount > 0
+
+
+def remove_name(name_id: int, person_id: int) -> bool:
+    """Remove one alias/label (scoped). The display name is kept as its own column, so a
+    person always keeps a name even if every person_name row is removed. False if none."""
+    with store.connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM person_name WHERE id=? AND person_id=?", (name_id, person_id)
+        )
+        if cur.rowcount:
+            _touch(conn, person_id)
+        return cur.rowcount > 0
+
+
+def rename(person_id: int, display_name: str) -> bool:
+    """Change a person's display name (the headline). Existing aliases are unchanged; the
+    caller adds the new name as an alias too if it should also resolve. False if gone."""
+    with store.connect() as conn:
+        cur = conn.execute(
+            "UPDATE person SET display_name=?, updated=? WHERE id=?",
+            (display_name.strip(), clock.now().isoformat(), person_id),
+        )
+        return cur.rowcount > 0
+
+
 def add_relation(
     from_person_id: int,
     to_person_id: int,
@@ -292,7 +361,7 @@ def get(person_id: int) -> dict | None:
         if row is None:
             return None
         names = conn.execute(
-            "SELECT text, kind FROM person_name WHERE person_id=? ORDER BY id",
+            "SELECT id, text, kind FROM person_name WHERE person_id=? ORDER BY id",
             (person_id,),
         ).fetchall()
         handles = conn.execute(
@@ -314,6 +383,94 @@ def get(person_id: int) -> dict | None:
         "notes": [dict(n) for n in notes],
         "relations": relations,
     }
+
+
+def count_people() -> int:
+    """How many people are saved — the total for a paginated directory."""
+    with store.connect() as conn:
+        return conn.execute("SELECT COUNT(*) FROM person").fetchone()[0]
+
+
+def list_people(*, limit: int = 50, offset: int = 0) -> list[dict]:
+    """The directory: people in display-name order, a lightweight row each (id, name,
+    is_business, their labels, and how many handles / current notes they have) — enough for
+    a list screen without loading every profile. Paginated; pair with `count_people()`."""
+    with store.connect() as conn:
+        rows = conn.execute(
+            "SELECT id, display_name, is_business FROM person "
+            "ORDER BY display_name COLLATE NOCASE, id LIMIT ? OFFSET ?",
+            (limit, offset),
+        ).fetchall()
+        out = []
+        for r in rows:
+            pid = r["id"]
+            labels = [
+                n["text"]
+                for n in conn.execute(
+                    "SELECT text FROM person_name WHERE person_id=? AND kind='label' "
+                    "ORDER BY id",
+                    (pid,),
+                )
+            ]
+            handles = conn.execute(
+                "SELECT COUNT(*) FROM handle WHERE person_id=?", (pid,)
+            ).fetchone()[0]
+            notes = conn.execute(
+                "SELECT COUNT(*) FROM note WHERE person_id=? AND superseded_by IS NULL",
+                (pid,),
+            ).fetchone()[0]
+            out.append(
+                {
+                    "id": pid,
+                    "display_name": r["display_name"],
+                    "is_business": bool(r["is_business"]),
+                    "labels": labels,
+                    "handle_count": handles,
+                    "note_count": notes,
+                }
+            )
+    return out
+
+
+def note_count(person_id: int, *, include_history: bool = False) -> int:
+    """How many notes a person has — current only, or all (for paging the note pane)."""
+    with store.connect() as conn:
+        if include_history:
+            return conn.execute(
+                "SELECT COUNT(*) FROM note WHERE person_id=?", (person_id,)
+            ).fetchone()[0]
+        return conn.execute(
+            "SELECT COUNT(*) FROM note WHERE person_id=? AND superseded_by IS NULL",
+            (person_id,),
+        ).fetchone()[0]
+
+
+def notes_of(
+    person_id: int,
+    *,
+    include_history: bool = False,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict]:
+    """A person's notes, newest first, paginated — the profile's note pane without loading
+    all 800 at once. Current notes by default; `include_history=True` also returns superseded
+    ones (each with its `superseded_by`), so the view can show the correction chain. Pair
+    with `note_count()`."""
+    with store.connect() as conn:
+        if include_history:
+            rows = conn.execute(
+                "SELECT id, text, source, added, superseded_by FROM note "
+                "WHERE person_id=? ORDER BY id DESC LIMIT ? OFFSET ?",
+                (person_id, limit, offset),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, text, source, added, superseded_by FROM note "
+                "WHERE person_id=? AND superseded_by IS NULL ORDER BY id DESC "
+                "LIMIT ? OFFSET ?",
+                (person_id, limit, offset),
+            ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def confirmed_handles() -> frozenset[str]:

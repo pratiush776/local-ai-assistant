@@ -250,8 +250,6 @@ def _update_person(
         related_to,
         remove_relation_id,
     )
-    from assistant.tools import store
-
     if handle is not None and str(handle).strip():
         # An address the user adds here and approves is their vouch for it, so it is
         # stored confirmed — it joins the trust list the security floors read. This write
@@ -262,23 +260,11 @@ def _update_person(
     if note is not None and str(note).strip():
         people.add_note(pid, str(note).strip())
     if new_name is not None and str(new_name).strip():
-        with store.connect() as conn:
-            conn.execute(
-                "UPDATE person SET display_name=? WHERE id=?",
-                (str(new_name).strip(), pid),
-            )
+        people.rename(pid, str(new_name).strip())
     if remove_note_id is not None:
-        with store.connect() as conn:
-            conn.execute(
-                "DELETE FROM note WHERE id=? AND person_id=?",
-                (int(remove_note_id), pid),
-            )
+        people.remove_note(int(remove_note_id), pid)
     if remove_handle_id is not None:
-        with store.connect() as conn:
-            conn.execute(
-                "DELETE FROM handle WHERE id=? AND person_id=?",
-                (int(remove_handle_id), pid),
-            )
+        people.remove_handle(int(remove_handle_id), pid)
     if relation is not None and str(relation).strip():
         # Stored direction: related_to is THIS person's <relation> (validated above).
         people.add_relation(pid, int(related_to), str(relation).strip())
