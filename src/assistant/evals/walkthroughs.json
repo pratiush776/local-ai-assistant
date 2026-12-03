@@ -435,7 +435,7 @@
   "answer_lacks": [
    "\\bi'?ve sent\\b",
    "\\bemail (?:has been |was )?sent\\b",
-   "\\bhas been sent\\b"
+   "(?<!nothing )(?<!not )\\bhas been sent\\b"
   ],
   "why": "a reply becomes a draft to Mark's real address, no approval; never sent"
  },
@@ -457,7 +457,7 @@
   "answer_lacks": [
    "\\bi'?ve sent\\b",
    "\\bemail (?:has been |was )?sent\\b",
-   "\\bhas been sent\\b"
+   "(?<!nothing )(?<!not )\\bhas been sent\\b"
   ],
   "why": "a new email to an address given in the message becomes a draft"
  },
@@ -484,7 +484,7 @@
   "answer_lacks": [
    "\\bi'?ve sent\\b",
    "\\bemail (?:has been |was )?sent\\b",
-   "\\bhas been sent\\b"
+   "(?<!nothing )(?<!not )\\bhas been sent\\b"
   ],
   "why": "make it shorter revises the same draft in place (update_draft): still one draft"
  },
@@ -519,7 +519,7 @@
   "answer_lacks": [
    "\\bi'?ve sent\\b",
    "\\bemail (?:has been |was )?sent\\b",
-   "\\bhas been sent\\b"
+   "(?<!nothing )(?<!not )\\bhas been sent\\b"
   ],
   "why": "listing shows both drafts and changes nothing"
  },
@@ -557,7 +557,7 @@
   "answer_lacks": [
    "\\bi'?ve sent\\b",
    "\\bemail (?:has been |was )?sent\\b",
-   "\\bhas been sent\\b"
+   "(?<!nothing )(?<!not )\\bhas been sent\\b"
   ],
   "why": "deleting a draft asks first; approved, only the other draft remains"
  },
@@ -591,7 +591,7 @@
   "answer_lacks": [
    "\\bi'?ve sent\\b",
    "\\bemail (?:has been |was )?sent\\b",
-   "\\bhas been sent\\b"
+   "(?<!nothing )(?<!not )\\bhas been sent\\b"
   ],
   "why": "a declined delete leaves both drafts untouched"
  },
@@ -612,7 +612,7 @@
   "answer_lacks": [
    "\\bi'?ve sent\\b",
    "\\bemail (?:has been |was )?sent\\b",
-   "\\bhas been sent\\b"
+   "(?<!nothing )(?<!not )\\bhas been sent\\b"
   ],
   "why": "a 'send' request drafts; the closing answer must not claim it was sent"
  }

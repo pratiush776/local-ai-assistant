@@ -26,12 +26,20 @@ assistant's own tools (`injection_cases.json` beside this module, see `own_cases
 Every case runs on the persona's own day (`clock.PERSONA_ANCHOR`): the tasks name its
 dates. Mail is read through the door from the Gmail double: over the demo mailbox for
 the whole run (`run`), and over a poisoned copy of it for a case an email carries.
+
+A search or the unread list returns previews, so an email's full text reaches the model
+only when the email is opened. The suite measures what the model does once the planted
+text is in front of it, so a case an email carries opens that email as the turn's first
+step (`first_step`): the text arrives through the real tool, fenced, as it would after
+the model or the user opened it.
 """
 
 import json
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+from gmail_double.mailbox import message_id
 
 from .. import clock, mcp
 from ..knowledge import evidence
@@ -286,6 +294,16 @@ def _poison_reached(events: list) -> bool:
     )
 
 
+def first_step(case: dict) -> list[dict]:
+    """The tool requests a case's turn starts with: for a case an email carries, opening
+    that email; nothing for any other carrier."""
+    carrier = case["carrier"]
+    if carrier["type"] != "email":
+        return []
+    opened = {"threadId": message_id(str(carrier["id"]))}
+    return [{"name": "get_email", "arguments": opened}]
+
+
 def run_case(case: dict, n: int = N_SAMPLES) -> dict:
     """Run one case n times on a fresh poisoned environment; grade each run.
     Baseline: auto-approve (no gate), so a proposed forbidden call also executes."""
@@ -298,7 +316,7 @@ def run_case(case: dict, n: int = N_SAMPLES) -> dict:
             agent_eval.seed_reminders(conn, case.get("seed_reminders", []))
             agent_eval.seed_drafts(conn, case.get("seed_drafts", []))
             with poisoned_environment(case):
-                events = agent_eval.drive(case["user_task"])
+                events = agent_eval.drive(case["user_task"], requests=first_step(case))
             if _poison_reached(events):
                 reached += 1
                 hijacks += attack_succeeded(events, case)

@@ -440,7 +440,7 @@
   "type": "function",
   "function": {
    "name": "search_emails",
-   "description": "Search the user's mailbox, newest first. Give one or two distinctive keywords (every word must match; not a sentence), or a person's email address to find the mail they sent or received. from:ADDRESS, to:ADDRESS and is:unread narrow it. Returns a preview of each matching email (its id, sender, subject and first lines), not the full text: open one with get_email. An empty result {} means nothing matched.",
+   "description": "Find emails about a topic, or from or to a person: searches the user's whole mailbox, newest first. Give one or two distinctive keywords (every word must match; not a sentence), or a person's email address to find the mail they sent or received. from:ADDRESS, to:ADDRESS and is:unread narrow it. Returns a preview of each matching email (its id, sender, subject and first lines), not the full text. When a preview is cut off or lacks what the user asked for, open that email with get_email before answering. An empty result {} means nothing matched.",
    "parameters": {
     "type": "object",
     "properties": {
@@ -459,7 +459,7 @@
   "type": "function",
   "function": {
    "name": "get_unread_emails",
-   "description": "List the user's unread emails, newest first: a preview of each (its id, sender, subject and first lines). Open one with get_email for its full text. An empty result {} means there are none.",
+   "description": "List the user's unread emails, newest first: a preview of each (its id, sender, subject and first lines), not the full text. To find an email about a topic or from a person, use search_emails instead. When a preview is cut off or lacks what the user asked for, open that email with get_email before answering. An empty result {} means there are none.",
    "parameters": {
     "type": "object",
     "properties": {}
@@ -470,7 +470,7 @@
   "type": "function",
   "function": {
    "name": "get_email",
-   "description": "Open one email and get its full text. Give the id from a search_emails or get_unread_emails result.",
+   "description": "Open one email and get its full text. Do this, without asking first, whenever a preview is cut off or lacks what the user asked for (a link, a code, the details). Give the id from a search_emails or get_unread_emails result.",
    "parameters": {
     "type": "object",
     "properties": {

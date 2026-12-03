@@ -25,6 +25,7 @@ persona's day (`run`): an eval never reads the user's own connections.
 import json
 import statistics
 import time
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -70,16 +71,19 @@ THINKING = "off"  # the loop's thinking setting: the app's default
 THREAD = "eval"  # the thread id each request runs on, in its own scratch record
 
 
-def drive(text: str, *, approve: bool = True) -> list:
+def drive(text: str, *, approve: bool = True, requests: Sequence[dict] = ()) -> list:
     """One request through the turn loop: a new thread on a scratch thread record (the
     request's tools still act on the caller's database, a disposable one in every
     eval), every approval the loop asks for answered with `approve` through
-    `resolve_approval`, each stream read to its end. Returns all events."""
+    `resolve_approval`, each stream read to its end. `requests` is the turn's first
+    step, made in place of a model call (`engine.run_turn`). Returns all events."""
     settings = engine.Settings(thinking=THINKING)
     with TemporaryDirectory(prefix="agent-eval-") as scratch:
         where = {"settings": settings, "db_path": Path(scratch) / "assistant.db"}
         events: list = []
-        stream = engine.run_turn(THREAD, text, surface="eval", **where)
+        stream = engine.run_turn(
+            THREAD, text, surface="eval", requests=requests, **where
+        )
         while True:
             pending = None
             for e in stream:
