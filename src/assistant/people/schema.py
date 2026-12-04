@@ -91,7 +91,6 @@ CREATE INDEX IF NOT EXISTS idx_handle_key         ON handle(lookup_key);
 CREATE INDEX IF NOT EXISTS idx_note_person        ON note(person_id);
 CREATE INDEX IF NOT EXISTS idx_relation_from      ON relation(from_person_id);
 CREATE INDEX IF NOT EXISTS idx_relation_to        ON relation(to_person_id);
-CREATE INDEX IF NOT EXISTS idx_proposal_person    ON proposal(person_id);
 
 -- Phase 3: a keyword index over note text (the description-search half of find_people).
 -- Kept in sync by TRIGGERS on `note`, so it stays correct through every write path —
@@ -133,6 +132,13 @@ def create(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE proposal ADD COLUMN person_id INTEGER")
     if "source" not in proposal_cols:
         conn.execute("ALTER TABLE proposal ADD COLUMN source TEXT")
+    # The index on a column added above is made after it, not in the script: on a
+    # database whose proposal table predates the column, the script would stop at this
+    # index ("no such column: person_id") before the column could be added, and every
+    # tool sets the database up before it runs.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_proposal_person ON proposal(person_id)"
+    )
     conn.execute(
         "INSERT INTO note_fts(rowid, text) "
         "SELECT id, text FROM note WHERE id NOT IN (SELECT rowid FROM note_fts)"
