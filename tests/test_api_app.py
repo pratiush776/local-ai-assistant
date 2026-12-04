@@ -92,7 +92,7 @@ def names(model_server):
 
 def workers():
     """The app's worker threads still alive in this process: the turns', and the
-    saves before a delete."""
+    saves."""
     return [t for t in threading.enumerate() if t.name.startswith(("turn-", "save-"))]
 
 
@@ -1163,6 +1163,8 @@ def test_save_then_delete(saving_client, db):
     for unsaved in (None, "discard"):
         other = delete(client, thread_id, unsaved)
         assert other.status_code == 409 and other.json() == {"error": "saving"}
+    saved_now = save(client, thread_id)  # it is being deleted
+    assert saved_now.status_code == 409 and saved_now.json() == {"error": "busy"}
 
     distill.release()
 
@@ -1209,6 +1211,103 @@ def test_a_save_whose_harvest_is_not_won_keeps_the_chat(
     assert listed(client, thread_id)["memory"] == "pending"
     assert record.entries(thread_id, db_path=db)
     assert "was not saved" in caplog.text
+
+
+# ---------- saving a chat now ----------
+
+
+def save(client, thread_id):
+    return client.post(f"/v0/threads/{thread_id}/save")
+
+
+def test_save_now_keeps_the_chat(saving_client, db):
+    client, distill = saving_client
+    thread_id = chat_in(client, db, "pending")
+    entries = record.entries(thread_id, db_path=db)
+
+    answer = save(client, thread_id)
+
+    assert answer.status_code == 202
+    assert answer.json() == {"memory": "saving"}
+    shown = listed(client, thread_id)
+    assert (shown["memory"], shown["deleting"]) == ("saving", False)
+    chat = read_thread(client, thread_id)
+    assert (chat["memory"], chat["deleting"]) == ("saving", False)
+    until(lambda: distill.calls, "the distiller")
+    refused = client.post(
+        f"/v0/threads/{thread_id}/messages", json={"text": "wait", "client_id": "c9"}
+    )
+    assert refused.status_code == 409 and refused.json() == {"error": "busy"}
+    again = save(client, thread_id)
+    assert again.status_code == 202 and again.json() == {"memory": "saving"}
+    for unsaved in (None, "discard", "save"):
+        other = delete(client, thread_id, unsaved)
+        assert other.status_code == 409 and other.json() == {"error": "saving"}
+
+    distill.release()
+
+    until(lambda: listed(client, thread_id)["memory"] == "saved", "the save")
+    chat = read_thread(client, thread_id)
+    assert (chat["memory"], chat["deleting"]) == ("saved", False)
+    assert record.entries(thread_id, db_path=db) == entries
+    assert distill.calls == [(thread_id, "extracting", 2)]  # once
+    settled()
+
+
+@pytest.mark.parametrize("memory", ["saved", "none"])
+def test_saving_a_chat_with_nothing_unsaved_does_nothing(saving_client, db, memory):
+    client, distill = saving_client
+    thread_id = chat_in(client, db, memory)
+
+    answer = save(client, thread_id)
+
+    assert answer.status_code == 204 and answer.content == b""
+    shown = listed(client, thread_id)
+    assert (shown["memory"], shown["deleting"]) == (memory, False)
+    assert distill.calls == []
+    assert not workers()
+
+
+def test_a_save_now_that_fails_leaves_the_chat_pending(
+    db, start, model_server, names, ran, caplog
+):
+    distill = HeldDistiller(fails=True)
+    with serving(db, distill=distill) as client:
+        thread_id = chat_in(client, db, "pending")
+        entries = record.entries(thread_id, db_path=db)
+
+        assert save(client, thread_id).status_code == 202
+
+        until(lambda: listed(client, thread_id)["memory"] == "pending", "the failure")
+        settled()
+        chat = read_thread(client, thread_id)
+        assert (chat["memory"], chat["deleting"]) == ("pending", False)
+        row = conversations.get_thread(thread_id, db_path=db)
+        assert (row.status, row.extracted_at) == ("retired", None)  # claim released
+        assert record.entries(thread_id, db_path=db) == entries
+        assert distill.calls == [(thread_id, "extracting", 2)]
+    [failure] = [r for r in caplog.records if "saving the chat" in r.getMessage()]
+    assert failure.exc_info is not None  # with its traceback
+
+
+def test_a_chat_is_not_saved_while_a_turn_runs_in_it(saving_client, db, model_server):
+    client, distill = saving_client
+    stalled = Stalled(before=piece("Working "), after=piece("on it.") + final())
+    model_server.script(stalled)
+    thread_id = chat_in(client, db, "pending")
+    with send(client, thread_id, "summarise my week") as response:
+        stream = parse(response)
+        next(stream), next(stream)
+
+        refused = save(client, thread_id)
+
+        assert refused.status_code == 409
+        assert refused.json() == {"error": "busy"}
+        assert listed(client, thread_id)["memory"] == "pending"
+        stalled.finish()
+        list(stream)
+    settled()
+    assert distill.calls == []
 
 
 # ---------- the sweeps ----------

@@ -195,8 +195,8 @@ def _harvest_retired(
 ) -> None:
     """The harvest sweep (`harvest.harvest_pending`) with the app's distiller. Nothing
     while background jobs are paused, while a web turn runs (the model has one slot),
-    or while a chat is being saved before its delete (`harvesting`: the sweep begins
-    by releasing every harvest claim, that chat's included). A failure is logged."""
+    or while a chat is being saved on request (`harvesting`: the sweep begins by
+    releasing every harvest claim, that chat's included). A failure is logged."""
     if not control.jobs_enabled():
         log.info("harvest skipped: background jobs are paused")
         return
@@ -307,7 +307,8 @@ def create_app(
         ) -> None:
             distiller.distill_thread(thread, said, path=db_path)
 
-    # One harvest at a time in this app: the sweep, or a chat saved before its delete.
+    # One harvest at a time in this app: the sweep, or a chat saved on request (its
+    # save call, or its delete with unsaved=save).
     harvesting = threading.Lock()
 
     @asynccontextmanager
@@ -331,23 +332,46 @@ def create_app(
         return thread if thread is not None and thread.status != "deleted" else None
 
     def memory(thread_id: str, stored: str) -> str:
-        """The chat's `memory` as the screen reads it: a chat being saved before its
-        delete is ``saving`` from the delete's answer on, before the harvest has
-        claimed it."""
-        return "saving" if stored == "pending" and live.deleting(thread_id) else stored
+        """The chat's `memory` as the screen reads it: a chat held for its save or its
+        delete is ``saving`` from that call's answer on, before the harvest has claimed
+        it."""
+        return "saving" if stored == "pending" and live.held(thread_id) else stored
+
+    def in_background(work, thread_id: str) -> None:
+        """Start `work` on the chat on a worker thread of its own."""
+        threading.Thread(
+            target=work, args=(thread_id,), name=f"save-{thread_id}", daemon=True
+        ).start()
+
+    def harvested(thread_id: str) -> bool:
+        """Harvest the chat now (`harvest.harvest_chat`), one harvest at a time
+        (`harvesting`). False when the harvest is not won, which is logged; a failure
+        is raised."""
+        with harvesting:
+            saved = harvest.harvest_chat(
+                thread_id, datetime.now(UTC), distill=distill, db_path=db_path
+            )
+        if not saved:
+            log.warning("the chat %s was not saved (not claimed); kept", thread_id)
+        return saved
+
+    def save_now(thread_id: str) -> None:
+        """On a worker thread: harvest the chat (`harvested`). The chat stays; a
+        failure is logged. The chat's hold ends either way."""
+        try:
+            harvested(thread_id)
+        except Exception:
+            log.exception("saving the chat %s failed", thread_id)
+        finally:
+            live.release(thread_id, gone=False)
 
     def save_then_delete(thread_id: str) -> None:
-        """On a worker thread: harvest the chat now (`harvest.harvest_chat`), then
-        delete it. If the harvest fails or is not won, the chat is kept and the failure
-        is logged. The chat's hold ends either way."""
+        """On a worker thread: harvest the chat (`harvested`), and delete it if it was
+        saved. If the harvest fails or is not won, the chat is kept and the failure is
+        logged. The chat's hold ends either way."""
         gone = False
         try:
-            with harvesting:
-                saved = harvest.harvest_chat(
-                    thread_id, datetime.now(UTC), distill=distill, db_path=db_path
-                )
-            if not saved:
-                log.warning("the chat %s was not saved (not claimed); kept", thread_id)
+            if not harvested(thread_id):
                 return
             outcome = conversations.delete_chat(
                 thread_id, discard=False, db_path=db_path
@@ -360,7 +384,7 @@ def create_app(
                 "saving the chat %s before its delete failed; kept", thread_id
             )
         finally:
-            live.release_delete(thread_id, gone=gone)
+            live.release(thread_id, gone=gone)
 
     def turns(thread_id: str) -> list[dict]:
         """The thread's turns as the screen reads them back (`engine.turns`). A turn
@@ -434,12 +458,12 @@ def create_app(
         thread = chat(thread_id)
         if thread is None or thread.job_id is not None:
             return _not_found()
-        held = live.hold_for_delete(thread_id)
+        held = live.hold(thread_id, "deleting")
         if held == "busy":
             return JSONResponse({"error": "busy"}, status_code=409)
-        if held == "deleting":
-            if unsaved == "save":
-                return JSONResponse({"memory": "saving"}, status_code=202)
+        if held == "deleting" and unsaved == "save":
+            return JSONResponse({"memory": "saving"}, status_code=202)
+        if held in ("deleting", "saving"):
             return JSONResponse({"error": "saving"}, status_code=409)
         gone = handed_over = False
         try:
@@ -448,12 +472,7 @@ def create_app(
                 return _not_found()
             stored = conversations.memory_states([thread], db_path=db_path)[thread_id]
             if unsaved == "save" and stored == "pending":
-                threading.Thread(
-                    target=save_then_delete,
-                    args=(thread_id,),
-                    name=f"save-{thread_id}",
-                    daemon=True,
-                ).start()
+                in_background(save_then_delete, thread_id)
                 handed_over = True  # the worker ends the hold
                 return JSONResponse({"memory": "saving"}, status_code=202)
             outcome = conversations.delete_chat(
@@ -467,7 +486,36 @@ def create_app(
             return JSONResponse({"error": outcome}, status_code=409)
         finally:
             if not handed_over:
-                live.release_delete(thread_id, gone=gone)
+                live.release(thread_id, gone=gone)
+
+    @app.post(f"{API}/threads/{{thread_id}}/save")
+    def save(thread_id: str) -> Response:
+        """Save a chat to memory now; the chat stays (web/API.md, "Saving a chat to
+        memory now"). A chat with something unsaved is held for its save (no turn
+        starts in it, and it is not deleted) until the harvest ends."""
+        thread = chat(thread_id)
+        if thread is None or thread.job_id is not None:
+            return _not_found()
+        held = live.hold(thread_id, "saving")
+        if held in ("busy", "deleting"):
+            return JSONResponse({"error": "busy"}, status_code=409)
+        if held == "saving":
+            return JSONResponse({"memory": "saving"}, status_code=202)
+        handed_over = False
+        try:
+            thread = chat(thread_id)  # as it is now that it is held
+            if thread is None:
+                return _not_found()
+            stored = conversations.memory_states([thread], db_path=db_path)[thread_id]
+            if stored == "pending":
+                in_background(save_now, thread_id)
+                handed_over = True  # the worker ends the hold
+            if stored in ("pending", "saving"):
+                return JSONResponse({"memory": "saving"}, status_code=202)
+            return Response(status_code=204)
+        finally:
+            if not handed_over:
+                live.release(thread_id, gone=False)
 
     @app.post(f"{API}/threads/{{thread_id}}/messages")
     def send(thread_id: str, message: NewMessage):

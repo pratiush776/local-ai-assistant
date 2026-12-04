@@ -18,7 +18,7 @@ A turn that gave its chat the first reply with text also gives the chat a writte
 after the generator's end; then the chat is read ahead again, since the naming call
 had the model read something else.
 
-A chat held for its delete (`hold_for_delete`) starts no turn until it is released.
+A chat held for its delete or its save (`hold`) starts no turn until it is released.
 """
 
 import asyncio
@@ -155,7 +155,8 @@ class Runs:
         self.db_path = db_path
         self._runs: dict[str, Run] = {}
         self._naming: set[str] = set()  # chats whose written name is on its way
-        self._deleting: set[str] = set()  # chats held for a delete under way
+        # chats held for a delete or a save under way, with why: "deleting" or "saving"
+        self._held: dict[str, str] = {}
         self._lock = threading.Lock()
 
     def _get(self, thread_id: str) -> Run | None:
@@ -185,29 +186,34 @@ class Runs:
         with self._lock:
             return thread_id in self._naming
 
-    def deleting(self, thread_id: str) -> bool:
-        """True while a delete of the chat is under way (`hold_for_delete`)."""
+    def held(self, thread_id: str) -> str | None:
+        """Why the chat is held (`hold`): ``"deleting"`` or ``"saving"``; None when it
+        is not."""
         with self._lock:
-            return thread_id in self._deleting
+            return self._held.get(thread_id)
 
-    def hold_for_delete(self, thread_id: str) -> str:
-        """Hold the chat for its delete, so no turn starts in it meanwhile: ``"held"``.
-        Nothing is held when a turn runs there (``"busy"``) or a delete of it is
-        already under way (``"deleting"``)."""
+    def deleting(self, thread_id: str) -> bool:
+        """True while a delete of the chat is under way."""
+        return self.held(thread_id) == "deleting"
+
+    def hold(self, thread_id: str, reason: str) -> str:
+        """Hold the chat for its delete or its save (`reason`: ``"deleting"`` or
+        ``"saving"``), so no turn starts in it meanwhile: ``"held"``. Nothing is held
+        when a turn runs there (``"busy"``) or it is held already (why it is)."""
         with self._lock:
             run = self._get(thread_id)
             if run is not None and not run.ended:
                 return "busy"
-            if thread_id in self._deleting:
-                return "deleting"
-            self._deleting.add(thread_id)
+            if thread_id in self._held:
+                return self._held[thread_id]
+            self._held[thread_id] = reason
             return "held"
 
-    def release_delete(self, thread_id: str, *, gone: bool) -> None:
+    def release(self, thread_id: str, *, gone: bool) -> None:
         """End the chat's hold. When the chat is `gone`, its run kept for joining is
         dropped too: there is nothing left to join."""
         with self._lock:
-            self._deleting.discard(thread_id)
+            self._held.pop(thread_id, None)
             if gone:
                 self._runs.pop(thread_id, None)
 
@@ -215,9 +221,9 @@ class Runs:
         """The run a message belongs to: the one `client_id` started on this thread
         (running, or still joinable), else a new turn answering `text`. None, with
         nothing started, while another message's turn runs there or the chat is held
-        for its delete."""
+        for its delete or its save."""
         with self._lock:
-            if thread_id in self._deleting:
+            if thread_id in self._held:
                 return None
             run = self._get(thread_id)
             if run is not None and run.client_id == client_id:
