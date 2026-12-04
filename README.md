@@ -1,6 +1,6 @@
 # Splash
 
-**A private AI assistant that runs on your Mac.** You talk to it; it looks things up in your own mail, calendar, reminders and files; it changes nothing until you say yes; and it remembers you across chats. The model is a 4B one running on the laptop. Claude is used only when you explicitly hand it a question.
+**A private AI assistant that runs on your Mac.** You talk or type to it; it looks things up in your own mail, calendar, reminders and files; it changes nothing until you say yes; and it remembers you across chats. The model is a 4B one running on the laptop. Claude is used only when you explicitly hand it a question.
 
 Every capability ships with a measured number and the command that reproduces it.
 
@@ -8,6 +8,8 @@ Every capability ships with a measured number and the command that reproduces it
 
 - **Answers from your own data.** Hybrid search (BM25 + vectors, reciprocal rank fusion) over your files and memory, plus look-ups in your mail, calendar, reminders and people, with citations. It answers "not found" when the answer isn't there.
 - **Acts only after a yes.** Adding a reminder, moving a meeting or writing an email draft shows a plain-language card first. You approve it, say no, or type a correction, and the card updates. Afterwards it leaves a one-line receipt taken from the change itself, never from the model's own claims. Email is drafted, never sent.
+- **Talks, on-device.** Hold the mic to speak. Speech is transcribed on the Mac and runs as an ordinary message, so "actually, five" corrects a pending reminder just as typing does. Answers to spoken turns are read aloud sentence by sentence while the model is still writing, and holding the mic again interrupts. Typed turns stay silent.
+- **Fits any screen.** The web app installs as an app (PWA), and its layout adapts from a full display to a half-screen window to phone width.
 - **Remembers you.** A background distiller turns conversations into long-term memory and a people directory, and you can see what it knows and make it forget.
 - **Connects to real services over MCP.** Gmail through Google's MCP server, with OAuth tokens kept in the macOS Keychain.
 - **Works in the background.** Scheduled jobs include a morning brief written from your calendar, reminders and mail.
@@ -30,6 +32,7 @@ Before → after compares the previous turn loop with the rebuilt one, on the sa
 | Answers from files: hit@5 / valid citations / correct "not found" | 94% / **100%** / 92.5% | 40 questions (Nov 2026 pipeline) | `uv run evals` |
 | Retrieval backend, SQLite vs ParadeDB (Postgres) | 21 ms vs 43 ms per query; ~0 vs 127 MiB idle | 34 queries | `RETRIEVAL_BACKEND=paradedb uv run evals` |
 | Model size, Spark-X2.6 4B vs qwen3.5 9B | equal on agent tasks at about half the memory (3.5 vs 6.6 GB) | agent tasks | `uv run evals --agent` |
+| Voice, on-device | speech in ~0.1 s per short command; speech out ~4× faster than real time, first words in about a second | Parakeet 0.6B · Libra-TTS 0.3B on MLX | engine bake-off on this Mac |
 
 The safety suites run each case three times and are noisy; an earlier run of the same red-team suite let 1 of 27 through. Some eval fixtures (the persona's files and the golden question sets) live in a local `data/` directory that isn't in this repository.
 
@@ -40,6 +43,7 @@ flowchart LR
   subgraph mac["Your Mac"]
     web["Splash web app<br/>React · TypeScript · PWA"] -- "SSE events, decisions" --> api["FastAPI"]
     api --> loop["Turn loop<br/>tool calls · approval cards"]
+    voice["Voice, on-device<br/>Parakeet in · Libra-TTS out"] <--> loop
     loop --> model["Local model<br/>Spark-X2.6 4B on Ollama"]
     loop --> tools["Tools<br/>calendar · reminders · files<br/>people · drafts · web"]
     tools --> db[("SQLite<br/>FTS5 + sqlite-vec")]
@@ -55,6 +59,7 @@ The decisions behind it:
 - **Text from other people is treated as data.** Mail, web pages and documents are line-quoted and fenced before the model reads them, and reading them marks the run as tainted. A tainted run cannot address anyone outside your contacts, and a destructive action needs approval with a warning. In the web app, others' text renders inert: no raw HTML, no remote images, and links show their real target.
 - **SQLite over Postgres.** FTS5 plus sqlite-vec matched ParadeDB on retrieval quality at half the latency and no idle memory: one file, no server. The backend sits behind a small interface, so ParadeDB remains an option for scale.
 - **A 4B model over a 9B.** It is equal on agent tasks, uses half the memory and runs faster. Thinking is off by default: a "low" thinking setting gained 5.5 points on look-ups, which wasn't significant (p = 0.10), and slowed the first response from 0.8 s to 3.2 s.
+- **Voice as its own module.** Speech in and out live in a separate package with two narrow edges: audio for the screen, and one spoken-style instruction for the backend. The turn loop knows nothing about voice. Both engines share one MLX worker thread, so a new utterance cuts in between spoken sentences. The engines won a bake-off on this Mac: Parakeet for speed and accuracy, and Libra-TTS for natural delivery over Kokoro (flat), Qwen3-TTS (slower) and Dia (70–98 s a line).
 - **Every claim has a number.** The replay suite grades replies deterministically, not with a judge model. Comparisons use paired tests and Wilson intervals, and each figure above comes from the command next to it.
 
 ## Run it
