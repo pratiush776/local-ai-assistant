@@ -45,9 +45,14 @@ def _consume(stream, events: list, state: dict):
 
 
 def _ask(pause) -> bool:
-    return input(
-        f"\n{DIM}approve {pause.text}({pause.data['args']})? [y/N] › {RESET}"
-    ).strip().lower() in ("y", "yes")
+    """Show the question the paused turn asks (`surface.format_approval`), then ask
+    for the answer with the words of its yes."""
+    decision = pause.data["decision"]
+    print(f"\n{surface.format_approval(decision)}")
+    return input(f"{DIM}{decision['action']}? [y/N] › {RESET}").strip().lower() in (
+        "y",
+        "yes",
+    )
 
 
 def chat() -> None:

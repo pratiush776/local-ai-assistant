@@ -182,6 +182,13 @@ def glued(messages):
     return "".join(m["data"]["text"] for m in messages if m["event"] == "delta")
 
 
+def text_of(turn):
+    """The text a turn read back showed: its text parts, one after another."""
+    return engine.SHOWN_SEPARATOR.join(
+        part["text"] for part in turn["parts"] if part["type"] == "text"
+    )
+
+
 def user_messages(db, thread_id):
     return [
         e.payload["text"]
@@ -313,8 +320,9 @@ def test_threads_are_created_listed_newest_first_and_read(client, db, model_serv
     assert listed[0]["last_message_at"].endswith("+00:00")  # ISO 8601, UTC
     shown = read_thread(client, first)
     [only] = shown["turns"]
-    assert set(only) == {"turn_id", "user", "answer", "stopped"}
-    assert (only["user"], only["answer"], only["stopped"]) == (
+    assert set(only) == {"turn_id", "user", "parts", "stopped"}
+    assert only["parts"] == [{"type": "text", "text": "Hello there."}]
+    assert (only["user"], text_of(only), only["stopped"]) == (
         "Say hello to me",
         "Hello there.",
         None,
@@ -380,7 +388,7 @@ def test_a_plain_turn_streams_turn_deltas_and_done(client, model_server):
     assert [m["event"] for m in messages] == ["turn", "delta", "delta", "done"]
     assert messages[-1]["data"] == {"stopped": None}
     [only] = read_thread(client, thread_id)["turns"]
-    assert glued(messages) == only["answer"] == "Hello there."
+    assert glued(messages) == text_of(only) == "Hello there."
     assert only["user"] == "hi"  # stripped
 
 
@@ -456,17 +464,35 @@ def test_a_change_stops_at_the_question_and_nothing_is_changed(
     offered = [s["function"]["name"] for s in model_server.chats[0].json["tools"]]
     assert offered == [entry["function"]["name"] for entry in registry.menu()]
     assert "add_reminder" in offered
-    # the turn's stream ends at the question, which step 1 can not show
-    assert [m["event"] for m in messages] == ["turn", "delta", "done"]
+    # the turn's stream ends at the question, in the tool's words, then done
+    assert [m["event"] for m in messages] == ["turn", "delta", "decision", "done"]
+    asked = messages[2]["data"]
+    assert asked == {
+        "request_id": asked["request_id"],
+        "kind": "reminder",
+        "title": "Add this reminder?",
+        "action": "Add reminder",
+        "rows": [
+            {"label": "Reminder", "value": "buy milk", "was": None},
+            {"label": "When", "value": "Thursday 16 May", "was": None},
+        ],
+        "note": None,
+        "warning": None,
+        "done": "Reminder added",
+        "not_done": "Not added",
+        "failed": "Couldn't add the reminder",
+        "replaces": None,
+    }
     assert messages[-1]["data"] == {"stopped": "needs_decision"}
     assert ran.calls == []
-    # read back, the turn says the same while the question waits
+    # read back, the turn shows the card while the question waits
     idle(client, thread_id)
     [only] = read_thread(client, thread_id)["turns"]
-    assert (only["answer"], only["stopped"]) == (
-        "I'll set that reminder.",
-        "needs_decision",
-    )
+    assert only["parts"] == [
+        {"type": "text", "text": "I'll set that reminder."},
+        {"type": "decision", "decision": asked, "outcome": "waiting"},
+    ]
+    assert only["stopped"] == "needs_decision"
     assert engine.pending_approval(thread_id, db_path=db) is not None
 
     after = whole_turn(client, thread_id, "never mind. what's on today?", "c2")
@@ -475,9 +501,201 @@ def test_a_change_stops_at_the_question_and_nothing_is_changed(
     assert after[-1]["data"] == {"stopped": None}
     earlier, latest = read_thread(client, thread_id)["turns"]
     assert earlier["stopped"] is None
-    assert (latest["answer"], latest["stopped"]) == ("Your day is free.", None)
+    assert earlier["parts"][1] == {
+        "type": "decision",
+        "decision": asked,
+        "outcome": "left",
+    }
+    assert (text_of(latest), latest["stopped"]) == ("Your day is free.", None)
     assert engine.pending_approval(thread_id, db_path=db) is None
     assert ran.calls == []
+
+
+REMINDER = {"text": "buy milk", "date": "2024-05-16"}
+
+
+def asking(client, model_server, *after):
+    """A chat whose turn waits on the question before adding a reminder: the chat and
+    the question's request id. `after` is what the model says once it is answered."""
+    model_server.script(
+        final(tool_calls=[tool_call("add_reminder", REMINDER)]),
+        *after,
+    )
+    thread_id = new_thread(client)
+    messages = whole_turn(client, thread_id, "remind me to buy milk")
+    assert messages[-1]["data"] == {"stopped": "needs_decision"}
+    idle(client, thread_id)
+    return thread_id, messages[-2]["data"]["request_id"]
+
+
+def decide(client, thread_id, request_id, answer):
+    return client.stream(
+        "POST",
+        f"/v0/threads/{thread_id}/decisions/{request_id}",
+        json={"answer": answer},
+    )
+
+
+def answered(client, thread_id, request_id, answer):
+    with decide(client, thread_id, request_id, answer) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        return list(parse(response))
+
+
+def test_a_yes_makes_the_change_and_the_turn_goes_on(client, model_server, ran, db):
+    thread_id, request_id = asking(
+        client, model_server, reply("Done. I'll remind you.")
+    )
+
+    messages = answered(client, thread_id, request_id, "yes")
+
+    # no turn message: the stream is the rest of the turn
+    assert [m["id"] for m in messages] == list(range(1, len(messages) + 1))
+    assert [(m["event"], m["data"]) for m in messages if m["event"] != "delta"] == [
+        ("tool_call", {"name": "add_reminder", "label": "Adding the reminder…"}),
+        ("outcome", {"request_id": request_id, "outcome": "done"}),
+        ("done", {"stopped": None}),
+    ]
+    assert glued(messages) == "Done. I'll remind you."
+    assert ran.calls == [("add_reminder", REMINDER)]
+    idle(client, thread_id)
+    [only] = read_thread(client, thread_id)["turns"]
+    assert [p["type"] for p in only["parts"]] == ["decision", "text"]
+    assert only["parts"][0]["outcome"] == "done"
+    assert text_of(only) == "Done. I'll remind you."
+    assert only["stopped"] is None
+
+    # a second answer (two clicks, two tabs) changes nothing
+    again = client.post(
+        f"/v0/threads/{thread_id}/decisions/{request_id}", json={"answer": "yes"}
+    )
+    assert again.status_code == 409 and again.json() == {"error": "decided"}
+    assert ran.calls == [("add_reminder", REMINDER)]
+
+
+def test_a_no_is_declined_at_once_and_nothing_changes(client, model_server, ran):
+    thread_id, request_id = asking(client, model_server, reply("Okay, I won't."))
+
+    messages = answered(client, thread_id, request_id, "no")
+
+    assert [(m["event"], m["data"]) for m in messages if m["event"] != "delta"] == [
+        ("outcome", {"request_id": request_id, "outcome": "declined"}),
+        ("done", {"stopped": None}),
+    ]
+    assert messages[0]["event"] == "outcome"
+    assert glued(messages) == "Okay, I won't."
+    assert ran.calls == []
+    idle(client, thread_id)
+    [only] = read_thread(client, thread_id)["turns"]
+    assert only["parts"][0]["outcome"] == "declined"
+
+
+def test_an_answer_that_is_not_yes_or_no_is_422(client, model_server, ran):
+    thread_id, request_id = asking(client, model_server)
+    path = f"/v0/threads/{thread_id}/decisions/{request_id}"
+
+    for body in ({"answer": "maybe"}, {"answer": "YES"}, {"answer": True}, {}):
+        refused = client.post(path, json=body)
+        assert refused.status_code == 422
+        assert refused.json() == {"error": "answer"}
+    assert (
+        client.post(
+            f"/v0/threads/no-such-chat/decisions/{request_id}", json={"answer": "yes"}
+        ).status_code
+        == 404
+    )
+    unknown = client.post(
+        f"/v0/threads/{thread_id}/decisions/x:9", json={"answer": "no"}
+    )
+    assert unknown.status_code == 409 and unknown.json() == {"error": "decided"}
+    assert ran.calls == []
+    assert read_thread(client, thread_id)["turns"][0]["stopped"] == "needs_decision"
+
+
+def test_an_answer_while_the_chat_is_held_is_busy(saving_client, db, model_server):
+    client, distill = saving_client
+    thread_id, request_id = asking(client, model_server, reply("Done."))
+    assert save(client, thread_id).status_code == 202
+    until(lambda: distill.calls, "the distiller")
+
+    refused = client.post(
+        f"/v0/threads/{thread_id}/decisions/{request_id}", json={"answer": "yes"}
+    )
+
+    assert refused.status_code == 409 and refused.json() == {"error": "busy"}
+    distill.release()
+    until(lambda: listed(client, thread_id)["memory"] == "saved", "the save")
+    assert answered(client, thread_id, request_id, "yes")[-1]["data"] == {
+        "stopped": None
+    }
+
+
+def test_an_answers_run_belongs_to_the_backend_and_can_be_joined(
+    client, model_server, ran
+):
+    stalled = Stalled(before=piece("Done. "), after=piece("Thursday it is.") + final())
+    thread_id, request_id = asking(client, model_server, stalled)
+
+    with decide(client, thread_id, request_id, "yes") as response:
+        stream = parse(response)
+        assert next(stream)["event"] == "tool_call"
+        assert next(stream)["event"] == "outcome"
+        until(lambda: read_thread(client, thread_id)["running"], "the run")
+        # while the answer's run is making its reply, the change is done
+        [only] = read_thread(client, thread_id)["turns"]
+        assert only["parts"][0]["outcome"] == "done"
+        again = client.post(
+            f"/v0/threads/{thread_id}/decisions/{request_id}", json={"answer": "no"}
+        )
+        assert again.status_code == 409 and again.json() == {"error": "decided"}
+
+        # a join from the start is the answer's run alone, from just after the
+        # answer: never the turn's part before the question
+        with client.stream("GET", f"/v0/threads/{thread_id}/events?after=0") as joined:
+            got = parse(joined)
+            assert next(got) == {
+                "id": 1,
+                "event": "tool_call",
+                "data": {"name": "add_reminder", "label": "Adding the reminder…"},
+            }
+            assert next(got) == {
+                "id": 2,
+                "event": "outcome",
+                "data": {"request_id": request_id, "outcome": "done"},
+            }
+            stalled.finish()
+            rest = list(got)
+        assert rest[-1] == {
+            "id": rest[-1]["id"],
+            "event": "done",
+            "data": {"stopped": None},
+        }
+        list(stream)
+    # once it has ended, a join replays the same run, and only it
+    with client.stream("GET", f"/v0/threads/{thread_id}/events?after=0") as ended:
+        replayed = list(parse(ended))
+    assert [m["id"] for m in replayed] == list(range(1, len(replayed) + 1))
+    assert [m["event"] for m in replayed[:2]] == ["tool_call", "outcome"]
+    assert not {"turn", "decision"} & {m["event"] for m in replayed}
+    assert replayed[-1]["data"] == {"stopped": None}
+    assert ran.calls == [("add_reminder", REMINDER)]
+
+
+def test_a_change_said_yes_to_and_never_finished_reads_uncertain(
+    client, model_server, ran, db
+):
+    thread_id, request_id = asking(client, model_server)
+    # the process stopped between the yes and the change's result
+    turn_id = request_id.split(":")[0]
+    record.append_note(
+        thread_id, turn_id, "approval_granted", {"request_id": request_id}, db_path=db
+    )
+
+    [only] = read_thread(client, thread_id)["turns"]
+
+    assert only["parts"][0]["outcome"] == "uncertain"
+    assert engine.turns(thread_id, db_path=db)[0]["parts"][0]["outcome"] == "doing"
 
 
 def test_a_draft_is_written_without_asking(client, model_server, ran):
@@ -554,7 +772,7 @@ def test_a_reader_that_goes_away_does_not_stop_the_turn(client, model_server):
     idle(client, thread_id)
 
     [only] = read_thread(client, thread_id)["turns"]
-    assert (only["answer"], only["stopped"]) == ("Part one, part two.", None)
+    assert (text_of(only), only["stopped"]) == ("Part one, part two.", None)
 
 
 # ---------- 7. rejoin ----------
@@ -620,7 +838,7 @@ def test_stop_ends_the_turn_as_cancelled_and_the_next_message_is_answered(
     assert rest[-1] == {"id": 3, "event": "done", "data": {"stopped": "cancelled"}}
     assert client.post(f"/v0/threads/{thread_id}/stop").json() == {"stopped": False}
     [only] = read_thread(client, thread_id)["turns"]
-    assert (only["answer"], only["stopped"]) == ("Rain until noon, ", "cancelled")
+    assert (text_of(only), only["stopped"]) == ("Rain until noon, ", "cancelled")
 
     after = whole_turn(client, thread_id, "and tomorrow?", client_id="c2")
 
@@ -692,7 +910,7 @@ def test_a_cut_off_turn_streams_no_closing_sentence(client, model_server, db):
     assert glued(messages) == "The three steps are: one, two"
     assert messages[-1]["data"] == {"stopped": "cut_off"}
     [only] = read_thread(client, thread_id)["turns"]
-    assert (only["answer"], only["stopped"]) == (
+    assert (text_of(only), only["stopped"]) == (
         "The three steps are: one, two",
         "cut_off",
     )
@@ -813,7 +1031,7 @@ def test_shutdown_stops_a_running_turn_and_it_is_recorded_as_stopped(
     # the client has left, the app has shut down: the turn ended as stopped
     assert stalled.closed.is_set()
     [only] = engine.turns(thread_id, db_path=db)
-    assert (only["answer"], only["stopped"]) == ("Half an answer", "cancelled")
+    assert (text_of(only), only["stopped"]) == ("Half an answer", "cancelled")
 
 
 # ---------- only this Mac's own pages ----------
@@ -1474,7 +1692,7 @@ def test_without_a_usable_name_the_first_title_stays(
     shown = listed(client, thread_id)
     assert (shown["naming"], shown["title"]) == (False, "When is the boiler service?")
     [only] = read_thread(client, thread_id)["turns"]
-    assert (only["answer"], only["stopped"]) == ("It is booked for Tuesday.", None)
+    assert (text_of(only), only["stopped"]) == ("It is booked for Tuesday.", None)
     assert len(names.chats) == 1
     if answer == "model down":
         assert "the name of the chat" in caplog.text

@@ -12,7 +12,7 @@ from fake_model_server import final, reply, tool_call
 from assistant import surface
 from assistant.agent import engine
 from assistant.tools import registry, store
-from assistant.tools.tool import Failure
+from assistant.tools.tool import Card, Failure, Row
 
 NOT_A_DATE = (
     "'next thursday' is not a date. Give it as YYYY-MM-DD, for example 2024-05-15."
@@ -381,31 +381,81 @@ def test_delete_takes_the_id_as_the_model_writes_it(db):
 # ---------- the decision card ----------
 
 
-def test_each_card_shows_what_the_request_affects(db):
+def card(name, **args):
+    return registry.card(name, args)
+
+
+def test_the_card_of_a_new_reminder_shows_it_as_it_will_be_saved(db):
+    assert card(
+        "add_reminder", text=" Submit the receipt ", date="2024-05-16", time="9:05"
+    ) == Card(
+        kind="reminder",
+        title="Add this reminder?",
+        action="Add reminder",
+        rows=(
+            Row("Reminder", "Submit the receipt"),
+            Row("When", "Thursday 16 May at 09:05"),
+        ),
+        note=None,
+        done="Reminder added",
+        not_done="Not added",
+        failed="Couldn't add the reminder",
+    )
+    assert card("add_reminder", text="x", date="2024-05-16").rows[1] == Row(
+        "When", "Thursday 16 May"
+    )
+    # the year only when it is not this year (the clock is pinned to 2024)
+    assert card("add_reminder", text="x", date="2025-12-10", time="16:00").rows[
+        1
+    ] == Row("When", "Wednesday 10 December 2025 at 16:00")
+
+
+def test_the_card_of_a_change_shows_each_change_with_what_it_is_now(db):
     add("Pay rent", "2024-05-20", time="16:00")
-    preview = {name: registry.get(name).preview for name in registry.names()}
 
-    assert preview["add_reminder"]({"text": "x", "date": "2024-05-16"}) == (
-        "2024-05-16 (Thursday)"
+    assert card(
+        "update_reminder",
+        reminder_id=1,
+        text="Pay the rent",
+        date="2024-05-21",
+        time="17:00",
+        done=True,
+    ) == Card(
+        kind="reminder",
+        title="Change this reminder?",
+        action="Change reminder",
+        rows=(
+            Row("Reminder", "Pay the rent", "Pay rent"),
+            Row("When", "Tuesday 21 May at 17:00", "Monday 20 May at 16:00"),
+            Row("Status", "Done", "Not done"),
+        ),
+        note=None,
+        done="Reminder changed",
+        not_done="Not changed",
+        failed="Couldn't change the reminder",
     )
-    assert preview["add_reminder"](
-        {"text": "x", "date": "2024-05-16", "time": "9:05"}
-    ) == ("2024-05-16 (Thursday) at 09:05")
-    assert preview["add_reminder"]({"text": "x", "date": "soon"}) is None
-    assert preview["update_reminder"]({"reminder_id": 1, "time": "17:00"}) == (
-        "#1 2024-05-20 (Monday) at 16:00: Pay rent"
+    # named by its number, it shows as what it is; what does not change has no was
+    assert card("update_reminder", reminder_id=1, time="").rows == (
+        Row("Reminder", "Pay rent"),
+        Row("When", "Monday 20 May", "Monday 20 May at 16:00"),
     )
-    assert preview["update_reminder"]({"reminder_id": 99}) is None
-    assert preview["delete_reminder"]({"reminder_id": 1}) == "2024-05-20: Pay rent"
-    assert preview["delete_reminder"]({"reminder_id": 99}) is None
 
 
-def test_format_approval_shows_target_without_dropping_args():
-    out = surface.format_approval(
-        "delete_reminder", {"reminder_id": 1}, preview="2024-05-20: Pay rent"
+def test_the_card_of_a_delete_names_the_reminder(db):
+    add("Pay rent", "2024-05-20")
+
+    assert card("delete_reminder", reminder_id=1) == Card(
+        kind="reminder",
+        title="Delete this reminder?",
+        action="Delete reminder",
+        rows=(Row("Reminder", "Pay rent"), Row("When", "Monday 20 May")),
+        note="This can't be undone.",
+        done="Reminder deleted",
+        not_done="Not deleted",
+        failed="Couldn't delete the reminder",
     )
-    assert "reminder_id: 1" in out  # the real authorized arg, shown verbatim
-    assert "target: 2024-05-20: Pay rent" in out  # the legible resolve, alongside
+    # a number that names no reminder (the check refuses it before anybody is asked)
+    assert card("delete_reminder", reminder_id=99).kind == "other"
 
 
 # ---------- in the turn loop ----------
@@ -456,9 +506,10 @@ def test_the_turn_waits_on_an_update_with_the_reminder_as_it_is(
 
     pause = events[-1]
     assert (pause.kind, pause.text) == ("approval_request", "update_reminder")
-    assert (
-        pause.data["preview"] == "#1 2024-05-16 (Thursday) at 16:00: Submit the receipt"
-    )
+    assert pause.data["decision"]["rows"] == [
+        {"label": "Reminder", "value": "Submit the receipt", "was": None},
+        {"label": "When", "value": "Thursday 16 May at 17:00", "was": "16:00"},
+    ]
     assert stored() == [(1, "Submit the receipt", "2024-05-16", "16:00", 0)]
 
 
@@ -481,10 +532,11 @@ def test_the_turn_waits_on_a_delete_with_the_reminder_it_names(
 
     pause = events[-1]
     assert (pause.kind, pause.text) == ("approval_request", "delete_reminder")
-    assert pause.data["preview"] == "2024-05-20: Pay rent"
-    card = surface.format_approval(
-        pause.text, pause.data["args"], preview=pause.data["preview"]
-    )
-    assert "reminder_id: 1" in card and "target: 2024-05-20: Pay rent" in card
+    assert surface.format_approval(pause.data["decision"]).splitlines() == [
+        "Delete this reminder?",
+        "  Reminder: Pay rent",
+        "  When: Monday 20 May",
+        "This can't be undone.",
+    ]
     # the turn waits BEFORE the delete runs, so the row is still there until approved
     assert stored() == [(1, "Pay rent", "2024-05-20", None, 0)]

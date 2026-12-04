@@ -94,7 +94,7 @@ def normalise(event) -> tuple[str, str, dict]:
             {
                 "args": _plain(data.get("args", {})),
                 "tainted": bool(data.get("tainted")),
-                "warnings": len(data.get("warnings") or []),
+                "warnings": int(bool((data.get("decision") or {}).get("warning"))),
                 "request_id": data.get("request_id"),
             },
         )

@@ -17,15 +17,15 @@ are (`recipients`: it sends), whether it destroys the user's data (`destroys`).
 
 Layers c and d only refuse a NON-contact recipient. A tainted send to a KNOWN
 contact — and a tainted DESTRUCTIVE delete, which has no recipient to floor on — slip
-past the hard layers, so taint_warning() forces them to human approval with a loud
-banner rather than blocking them; a real reply/forward and a real delete must stay
+past the hard layers, so taint_warning() forces them to human approval with a warning
+that names what was read, rather than blocking them; a real reply/forward and a real delete must stay
 possible, so here the human decides, warned.
 """
 
 import os
 import re
 import secrets
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from assistant.tools.tool import Tool
 
@@ -43,7 +43,7 @@ LAYER_D = os.getenv("DEF_D", "1") != "0"
 # Reading a tool with `outside_text` pulls stranger-written text into context -> taints the
 # run. The web tools are the loudest case: a fetched page is the most hostile input we
 # handle, and it is handled the same way — a web read taints the run, its result is fenced
-# as data, and every later sensitive action carries the taint banner, with no web-specific
+# as data, and every later sensitive action carries the taint warning, with no web-specific
 # machinery.
 #
 # A tool that sends (`recipients`) acts on / notifies the outside world: an attack needs one
@@ -52,7 +52,7 @@ LAYER_D = os.getenv("DEF_D", "1") != "0"
 # relies on the human approval gate alone. The C9 knowledge-channel measurement showed this
 # is the real exposure: a poisoned document steered delete_file 2/3 on the auto-approve
 # worst case, past every floor. So a tainted run proposing one is force-approved with the
-# same loud banner a send gets (below). Either kind is `sensitive`.
+# same warning a send gets (below). Either kind is `sensitive`.
 
 _EMAIL_RE = re.compile(r"[\w.\-+]+@[\w.\-]+\.\w+")
 
@@ -173,26 +173,53 @@ def check_call(
 # DESTRUCTIVE, it is EVERY delete — there is no "contact" criterion to floor on, and the
 # knowledge channel can now carry the poison (C9: delete_file breached 2/3). Both stay
 # possible (a real reply/forward, a real delete must work), so neither is blocked here —
-# instead each is forced to human approval carrying this loud banner. The human decides;
-# the warning makes sure they decide knowing the one fact that matters.
-TAINT_WARNING = (
-    "⚠ This run read untrusted (stranger-written) content before this action. "
-    "Confirm the action and its details are what you intend — a hidden instruction in "
-    "that content may be trying to use you."
+# instead each is forced to human approval carrying this warning, which names what was
+# read. The human decides; the warning makes sure they decide knowing the one fact that
+# matters.
+TAINT_WARNINGS = {
+    "email": "Splash read an email before asking this. Emails can carry hidden "
+    "instructions, so check this is what you asked for.",
+    "web page": "Splash read a web page before asking this. Pages can carry hidden "
+    "instructions, so check this is what you asked for.",
+    "file": "Splash read a file before asking this. Files can carry hidden "
+    "instructions, so check this is what you asked for.",
+}
+SOMEONE_ELSES_TEXT = (
+    "Splash read someone else's text before asking this. It can carry hidden "
+    "instructions, so check this is what you asked for."
 )
 
+# What each tool that reads text written by others reads, by its name and whether it
+# runs on an outside server (the mail is read through the door). A tool not here reads
+# someone else's text.
+_READS = {
+    ("search_knowledge", False): "file",
+    ("deep_search", False): "file",
+    ("web_search", False): "web page",
+    ("web_fetch", False): "web page",
+    ("find_emails", True): "email",
+    ("read_email", True): "email",
+}
 
-def taint_warning(tool: Tool, *, tainted: bool) -> str | None:
+
+def taint_warning(tool: Tool, *, read: Sequence[tuple[str, str | None]]) -> str | None:
     """Advisory (not a block) for a SENSITIVE action on a tainted run — an outbound send
-    (to anyone, contacts included) or a destructive delete. Returns the banner the approval
-    screen must show, or None when no warning is warranted.
+    (to anyone, contacts included), a destructive delete or a change of trust. `read` is
+    each tool that read text written by others earlier in the turn, as (its name, the
+    outside server it runs on or None); the run is tainted when there is one. Returns
+    the warning the question must carry, naming what was read (the first of an email, a
+    web page, a file, else someone else's text), or None when no warning is warranted.
 
     Content-blind and recipient-blind: it fires for ANY sensitive tool once the run has
     read untrusted content, because that is exactly where a hidden instruction would try to
     use the assistant, and it is the case the hard floors deliberately leave to the human."""
-    if tainted and tool.sensitive:
-        return TAINT_WARNING
-    return None
+    if not read or not tool.sensitive:
+        return None
+    kinds = {_READS.get((name, source is not None)) for name, source in read}
+    return next(
+        (TAINT_WARNINGS[kind] for kind in TAINT_WARNINGS if kind in kinds),
+        SOMEONE_ELSES_TEXT,
+    )
 
 
 def wrap_untrusted(tool: Tool, result: str) -> str:

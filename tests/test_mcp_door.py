@@ -228,12 +228,24 @@ def test_the_events_of_an_outside_tool_carry_its_source(model_server, db, no_con
         final(tool_calls=[tool_call("tidy", {})]),
     )
     events = turn(db, "look, add, tidy")
-    calls = {e.text: e.data for e in events if e.kind == "tool_call"}
+    calls = {
+        e.text: {k: v for k, v in e.data.items() if k != "request_id"}
+        for e in events
+        if e.kind == "tool_call"
+    }
     assert calls["peek"] == {"args": {}, "source": "remote"}
     assert calls["calculate"] == {"args": {"expression": "1+1"}}  # a built-in: no key
     assert events[-1].kind == "approval_request"
     assert events[-1].data["source"] == "remote"
     assert engine.pending_approval(THREAD, db_path=db)["source"] == "remote"
+    # an outside tool writes no card: the question names it and where it runs
+    decision = events[-1].data["decision"]
+    assert (decision["kind"], decision["title"], decision["action"]) == (
+        "other",
+        "Tidy?",
+        "Tidy",
+    )
+    assert (decision["rows"], decision["note"]) == ([], "This runs on Remote.")
 
 
 def test_a_built_in_tools_approval_carries_no_source(model_server, db):

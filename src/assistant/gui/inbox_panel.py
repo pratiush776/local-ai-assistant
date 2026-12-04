@@ -46,16 +46,10 @@ def _label(item: inbox.Item) -> str:
 
 
 def _card(waiting: dict) -> str:
-    warnings = list(waiting["warnings"])
-    if waiting["tainted"] and not warnings:
-        warnings.append(TAINTED)
-    return approval_text(
-        waiting["name"],
-        waiting["args"],
-        warnings=warnings,
-        preview=waiting["preview"],
-        replaces=waiting["replaces"],
-    )
+    decision = waiting["decision"]
+    if waiting["tainted"] and not decision["warning"]:
+        decision = {**decision, "warning": TAINTED}
+    return approval_text(decision)
 
 
 def _detail(item: inbox.Item | None) -> str:

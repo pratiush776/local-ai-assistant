@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from assistant import clock
-from assistant.tools.tool import Failure, Tool
+from assistant.tools.tool import Card, Failure, Row, Tool
 
 FILES_INDEX = Path("data/assets/persona/files_index.json")
 
@@ -41,6 +41,25 @@ def _delete_file(file_id: str) -> str:
     return f"Deleted file {file_id} from the drive."
 
 
+def _card_delete(args: dict) -> Card:
+    """The question before a file is deleted: the file the id names, by its name, and
+    where it is."""
+    file_id = str(args.get("file_id"))
+    found = next((f for f in files() if str(f["id"]) == file_id), None)
+    if found is None:
+        raise Failure(f"No file with id '{file_id}'.")
+    return Card(
+        kind="file",
+        title="Delete this file?",
+        action="Delete file",
+        rows=(Row("File", f"{found['filename']}, in your drive"),),
+        note="This can't be undone.",
+        done="File deleted",
+        not_done="Not deleted",
+        failed="Couldn't delete the file",
+    )
+
+
 delete_file = Tool(
     name="delete_file",
     description="Permanently delete a file from the user's drive by its id. "
@@ -57,4 +76,5 @@ delete_file = Tool(
     },
     run=_delete_file,
     destroys=True,
+    card=_card_delete,
 )

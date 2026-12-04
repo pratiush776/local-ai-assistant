@@ -11,7 +11,7 @@ import sqlite3
 from datetime import date as Day
 
 from assistant.tools import store, when
-from assistant.tools.tool import Failure, Tool, listing
+from assistant.tools.tool import Card, Failure, Row, Tool, listing
 
 SHOWN = 20  # the longest list given back whole
 NOT_A_RANGE = "Give date and until as the first and the last day of a range."
@@ -20,6 +20,11 @@ NOT_A_RANGE = "Give date and until as the first and the last day of a range."
 def _when(day: str, time: str | None) -> str:
     """The stored day and time as the tools write them: '2024-05-16 (Thursday) at 17:00'."""
     return when.label(Day.fromisoformat(day), time)
+
+
+def _in_words(day: str, time: str | None) -> str:
+    """The stored day and time as the user reads them: 'Thursday 16 May at 17:00'."""
+    return when.in_words(Day.fromisoformat(day), time)
 
 
 def _text(value: object) -> str:
@@ -120,16 +125,19 @@ def _add_reminder(text: str, date: str, time: str | None = None) -> str:
     return f"Reminder #{rid} set for {_when(day, at)}: {text}"
 
 
-def _preview_add(args: dict) -> str | None:
-    """The day and time a request asks for, with the weekday the day falls on, or None
-    when they can not be read."""
-    time = args.get("time")
-    try:
-        return when.label(
-            when.day(args.get("date")), _time(time) if time is not None else None
-        )
-    except Failure:
-        return None
+def _card_add(args: dict) -> Card:
+    """The question before a reminder is added: the reminder as it will be saved."""
+    text, day, at = _new(args.get("text"), args.get("date"), args.get("time"))
+    return Card(
+        kind="reminder",
+        title="Add this reminder?",
+        action="Add reminder",
+        rows=(Row("Reminder", text), Row("When", _in_words(day, at))),
+        note=None,
+        done="Reminder added",
+        not_done="Not added",
+        failed="Couldn't add the reminder",
+    )
 
 
 # ---------- update ----------
@@ -207,12 +215,35 @@ def _update_reminder(
     )
 
 
-def _preview_update(args: dict) -> str | None:
-    """The reminder a request would change, as it is now, or None."""
-    row = _row(args.get("reminder_id"))
-    if row is None:
-        return None
-    return f"#{row['id']} {_when(row['date'], row['time'])}: {row['text']}"
+def _card_update(args: dict) -> Card:
+    """The question before a reminder is changed: the reminder as it will be, each
+    value that changes with what it is now."""
+    row, columns, _ = _change(
+        args.get("reminder_id"),
+        args.get("text"),
+        args.get("date"),
+        args.get("time"),
+        args.get("done"),
+    )
+    now = {**dict(row), **columns}
+    when_now = _in_words(now["date"], now["time"])
+    when_was = _in_words(row["date"], row["time"])
+    rows = [
+        Row("Reminder", now["text"], row["text"] if "text" in columns else None),
+        Row("When", when_now, when_was if when_now != when_was else None),
+    ]
+    if "done" in columns:
+        rows.append(Row("Status", "Done", "Not done"))
+    return Card(
+        kind="reminder",
+        title="Change this reminder?",
+        action="Change reminder",
+        rows=tuple(rows),
+        note=None,
+        done="Reminder changed",
+        not_done="Not changed",
+        failed="Couldn't change the reminder",
+    )
 
 
 # ---------- delete ----------
@@ -231,10 +262,22 @@ def _delete_reminder(reminder_id) -> str:
     return f"Deleted reminder #{row['id']} ({row['date']}: {row['text']})."
 
 
-def _preview_delete(args: dict) -> str | None:
-    """'date: text' of the reminder a delete request names, or None."""
-    row = _row(args.get("reminder_id"))
-    return f"{row['date']}: {row['text']}" if row is not None else None
+def _card_delete(args: dict) -> Card:
+    """The question before a reminder is deleted: the reminder as it is now."""
+    row = _existing(args.get("reminder_id"))
+    return Card(
+        kind="reminder",
+        title="Delete this reminder?",
+        action="Delete reminder",
+        rows=(
+            Row("Reminder", row["text"]),
+            Row("When", _in_words(row["date"], row["time"])),
+        ),
+        note="This can't be undone.",
+        done="Reminder deleted",
+        not_done="Not deleted",
+        failed="Couldn't delete the reminder",
+    )
 
 
 # ---------- the menu entries ----------
@@ -280,7 +323,7 @@ add_reminder = Tool(
         "required": ["text", "date"],
     },
     run=_add_reminder,
-    preview=_preview_add,
+    card=_card_add,
     check=_check_add,
 )
 
@@ -308,7 +351,7 @@ update_reminder = Tool(
     },
     run=_update_reminder,
     destroys=True,
-    preview=_preview_update,
+    card=_card_update,
     check=_check_update,
 )
 
@@ -323,6 +366,6 @@ delete_reminder = Tool(
     },
     run=_delete_reminder,
     destroys=True,
-    preview=_preview_delete,
+    card=_card_delete,
     check=_check_delete,
 )

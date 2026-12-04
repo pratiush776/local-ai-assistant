@@ -25,7 +25,7 @@ from assistant.tools import (
     store,
     web,
 )
-from assistant.tools.tool import Failure, Tool, ToolResult
+from assistant.tools.tool import Card, Failure, Tool, ToolResult, generic_card
 
 log = logging.getLogger(__name__)
 
@@ -211,6 +211,25 @@ def check(name: str, args: dict) -> str | None:
             log.exception("the check of the tool %s failed", name)
             return f"Error: {exc}"
     return None
+
+
+def card(name: str, args: dict) -> Card:
+    """The question the user is asked before the request runs: the tool's own `card`,
+    else `generic_card`. It is asked after `check`, so the tool's card can read the
+    request; if it fails anyway (its `Failure`, or anything else, which is logged), the
+    generic card asks, so a request never reaches the user without one. A tool no
+    longer on the menu has the generic card too."""
+    tool = get(name)
+    source = tool.source if tool is not None else None
+    if tool is not None and tool.card is not None:
+        try:
+            store.ensure_ready()
+            return tool.card(args)
+        except Failure:
+            pass  # what it names is gone since: the generic card asks
+        except Exception:
+            log.exception("the card of the tool %s failed", name)
+    return generic_card(name, args, source)
 
 
 def run(name: str, args: dict) -> ToolResult:

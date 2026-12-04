@@ -13,7 +13,7 @@ from fake_model_server import Stalled, final, overflow, piece, reply, tool_call
 
 from assistant.agent import engine, honesty, security
 from assistant.conversations import record
-from assistant.tools import registry
+from assistant.tools import registry, store
 from assistant.tools.tool import ToolResult
 
 THREAD = "thread-web"
@@ -76,13 +76,18 @@ def done(events):
     return ending
 
 
+def text_of(each):
+    """The text a turn read back showed: its text parts, one after another."""
+    return SEP.join(part["text"] for part in each["parts"] if part["type"] == "text")
+
+
 def history_from_turns(db):
     """`history` rebuilt from `turns` by the engine's own rule for the closing
     sentence: the two must always agree."""
     messages = []
     for each in engine.turns(THREAD, db_path=db):
         messages.append({"role": "user", "content": each["user"]})
-        text = each["answer"]
+        text = text_of(each)
         sentence = engine.ENDINGS.get(each["stopped"] or "")
         if sentence:
             text += engine._ending(sentence, shown=bool(text))
@@ -109,15 +114,18 @@ def test_turns_reads_each_turn_with_its_answer_and_how_it_stopped(model_server, 
     assert first == {
         "turn_id": entries[0].turn_id,
         "user": "hi",
-        "answer": "Hello there.",
+        "parts": [{"type": "text", "text": "Hello there."}],
         "stopped": None,
     }
     assert second["user"] == "2+2?" and second["stopped"] == "cut_off"
-    assert second["answer"] == f"Let me work it out.{SEP}Four, and then"
+    # replies that follow one another, a look-up between them, are one text part
+    assert second["parts"] == [
+        {"type": "text", "text": f"Let me work it out.{SEP}Four, and then"}
+    ]
     assert second["turn_id"] != first["turn_id"]
     # the deltas the screen keeps, glued, are exactly the answer read back
-    assert shown(plain) == first["answer"]
-    assert shown(cut) == second["answer"]
+    assert shown(plain) == text_of(first)
+    assert shown(cut) == text_of(second)
     # history is unchanged: the sentence is still in it
     assert engine.history(THREAD, db_path=db) == [
         {"role": "user", "content": "hi"},
@@ -146,7 +154,7 @@ def test_a_turn_stopped_by_the_user_reads_back_as_cancelled(model_server, db):
 
     assert done(rest).data["stopped"] == "cancelled"
     [only] = engine.turns(THREAD, db_path=db)
-    assert (only["answer"], only["stopped"]) == ("Rain until noon, ", "cancelled")
+    assert (text_of(only), only["stopped"]) == ("Rain until noon, ", "cancelled")
     assert history_from_turns(db) == engine.history(THREAD, db_path=db)
 
 
@@ -161,8 +169,8 @@ def test_turns_and_history_agree_for_every_ending(model_server, db, stopped, lea
     assert done(events).data["stopped"] == stopped
     [only] = engine.turns(THREAD, db_path=db)
     assert only["stopped"] == stopped
-    assert only["answer"] == shown(events)
-    assert engine.ENDINGS[stopped] not in only["answer"]
+    assert text_of(only) == shown(events)
+    assert engine.ENDINGS[stopped] not in text_of(only)
     assert history_from_turns(db) == engine.history(THREAD, db_path=db)
 
 
@@ -217,9 +225,195 @@ def test_the_honesty_correction_is_part_of_the_answer_not_a_closing_sentence(
     assert correction.text == SEP + honesty.CORRECTION
     assert correction.data == {}
     [only] = engine.turns(THREAD, db_path=db)
-    assert only["answer"] == f"Done! Reminder set.{SEP}{honesty.CORRECTION}"
-    assert only["answer"] == shown(events)
+    assert text_of(only) == f"Done! Reminder set.{SEP}{honesty.CORRECTION}"
+    assert text_of(only) == shown(events)
     assert only["stopped"] is None
+
+
+# ---------- a question read back, and what became of it ----------
+
+
+def add(time):
+    return tool_call(
+        "add_reminder",
+        {"text": "Submit the receipt", "date": "2024-05-16", "time": time},
+    )
+
+
+def decisions(db):
+    """Each question of the thread read back, in order, as (its outcome, its
+    request id)."""
+    return [
+        (part["outcome"], part["decision"]["request_id"])
+        for each in engine.turns(THREAD, db_path=db)
+        for part in each["parts"]
+        if part["type"] == "decision"
+    ]
+
+
+def outcomes(db):
+    return [outcome for outcome, _ in decisions(db)]
+
+
+def answer(db, approved):
+    request_id = engine.pending_approval(THREAD, db_path=db)["request_id"]
+    return list(engine.resolve_approval(THREAD, request_id, approved, db_path=db))
+
+
+def test_a_question_reads_back_in_place_between_the_texts_around_it(model_server, db):
+    model_server.script(
+        piece("Let me add it.") + final(tool_calls=[add("16:00")]),
+        reply("Added for Thursday."),
+    )
+    paused = turn(db, "Remind me Thursday at four to submit the receipt.")
+    decision = paused[-1].data["decision"]
+
+    [waiting] = engine.turns(THREAD, db_path=db)
+    assert waiting["parts"] == [
+        {"type": "text", "text": "Let me add it."},
+        {"type": "decision", "decision": decision, "outcome": "waiting"},
+    ]
+    assert waiting["stopped"] is None  # the app reads it as needs_decision
+
+    answer(db, True)
+
+    [done_turn] = engine.turns(THREAD, db_path=db)
+    assert done_turn["parts"] == [
+        {"type": "text", "text": "Let me add it."},
+        {"type": "decision", "decision": decision, "outcome": "done"},
+        {"type": "text", "text": "Added for Thursday."},
+    ]
+    assert decision["rows"] == [
+        {"label": "Reminder", "value": "Submit the receipt", "was": None},
+        {"label": "When", "value": "Thursday 16 May at 16:00", "was": None},
+    ]
+
+
+def test_a_no_reads_back_declined(model_server, db):
+    model_server.script(final(tool_calls=[add("16:00")]), reply("Okay."))
+    turn(db, "Remind me Thursday at four.")
+
+    answer(db, False)
+
+    assert outcomes(db) == ["declined"]
+
+
+def test_a_change_that_failed_reads_back_failed(model_server, db, monkeypatch):
+    monkeypatch.setattr(
+        registry, "run", lambda name, args: ToolResult("Error: disk full", failed=True)
+    )
+    model_server.script(final(tool_calls=[add("16:00")]), reply("It failed."))
+    turn(db, "Remind me Thursday at four.")
+
+    answer(db, True)
+
+    assert outcomes(db) == ["failed"]
+
+
+def test_a_yes_with_no_result_is_doing_then_uncertain_once_the_chat_moves_on(
+    model_server, db
+):
+    model_server.script(final(tool_calls=[add("16:00")]), reply("Hello."))
+    turn(db, "Remind me Thursday at four.")
+    waiting = engine.pending_approval(THREAD, db_path=db)
+    # the process stopped between the yes and the change's result
+    record.append_note(
+        THREAD,
+        waiting["request_id"].split(":")[0],
+        "approval_granted",
+        {"request_id": waiting["request_id"]},
+        db_path=db,
+    )
+    assert outcomes(db) == ["doing"]
+
+    turn(db, "hello")
+
+    assert outcomes(db) == ["uncertain"]
+
+
+def test_a_message_instead_of_an_answer_leaves_it_or_replaces_it(model_server, db):
+    model_server.script(
+        final(tool_calls=[add("16:00")]),
+        reply("Your day is free."),  # a message about something else
+        final(tool_calls=[add("16:00")]),
+        final(tool_calls=[add("17:00")]),  # a correction: asked again
+    )
+    turn(db, "Remind me Thursday at four to submit the receipt.")
+    turn(db, "what's on today?")
+    assert outcomes(db) == ["left"]
+
+    turn(db, "Remind me Thursday at four to submit the receipt.")
+    turn(db, "Actually, make it five.")
+
+    (_, left), (replaced, first), (waiting, second) = decisions(db)
+    assert (replaced, waiting) == ("replaced", "waiting")
+    [latest] = [
+        part["decision"]
+        for part in engine.turns(THREAD, db_path=db)[-1]["parts"]
+        if part["type"] == "decision"
+    ]
+    assert latest["replaces"] == first and latest["request_id"] == second
+    assert left != first
+
+
+def test_a_question_reads_back_as_it_was_asked_when_what_it_names_has_gone(
+    model_server, db
+):
+    with store.temporary_database() as conn:
+        conn.execute(
+            "INSERT INTO reminders (text,date,time) VALUES ('Pay rent','2024-05-20',NULL)"
+        )
+        model_server.script(
+            final(tool_calls=[tool_call("delete_reminder", {"reminder_id": 1})])
+        )
+        asked = turn(db, "delete my rent reminder")[-1].data["decision"]
+        conn.execute("DELETE FROM reminders")
+
+        [only] = engine.turns(THREAD, db_path=db)
+
+    assert asked["rows"] == [
+        {"label": "Reminder", "value": "Pay rent", "was": None},
+        {"label": "When", "value": "Monday 20 May", "was": None},
+    ]
+    assert only["parts"] == [
+        {"type": "decision", "decision": asked, "outcome": "waiting"}
+    ]
+    assert engine.pending_approval(THREAD, db_path=db)["decision"] == asked
+
+
+def test_a_question_kept_without_its_words_reads_back_with_them(db):
+    turn_id = record.new_turn_id()
+    record.append_user(THREAD, turn_id, "remind me", surface="web", db_path=db)
+    reply_entry = record.append_assistant(
+        THREAD,
+        turn_id,
+        "",
+        requests=[
+            {
+                "name": "add_reminder",
+                "arguments": {"text": "Pay rent", "date": "2024-05-20"},
+            }
+        ],
+        stop_reason="stop",
+        db_path=db,
+    )
+    request_id = reply_entry.payload["requests"][0]["id"]
+    record.append_note(
+        THREAD, turn_id, "approval_requested", {"request_id": request_id}, db_path=db
+    )
+
+    [only] = engine.turns(THREAD, db_path=db)
+
+    [part] = only["parts"]
+    assert part["outcome"] == "waiting"
+    assert part["decision"]["request_id"] == request_id
+    assert part["decision"]["title"] == "Add this reminder?"
+    assert part["decision"]["rows"][1] == {
+        "label": "When",
+        "value": "Monday 20 May",
+        "was": None,
+    }
+    assert engine.pending_approval(THREAD, db_path=db)["decision"] == part["decision"]
 
 
 # ---------- reading ahead what a web turn sends ----------

@@ -176,60 +176,31 @@ def follow(stream: Iterator[Event], thread_id: str) -> Iterator[Event]:
             reader.join(5)
 
 
-def _difference(replaces: dict) -> str:
-    """What differs from the proposal a request takes the place of, in a few words:
-    a short value as it was and as it is, a long one only named."""
+def format_approval(decision: dict) -> str:
+    """The question a request waiting for approval asks, as text: the decision the
+    turn loop keeps with the request (`engine.pending_approval`, web/API.md
+    "Decision"), written by the tool from the values it will run with. The warning
+    comes first, so the risk is read before the request; then the question; each value
+    with what it was, when it was something else; then the note.
 
-    def short(value) -> str | None:
-        text = "nothing" if value is None else str(value)
-        return text if len(text) <= 40 and "\n" not in text else None
+    A value that is long or runs over several lines (a draft's text) is shown in full
+    on its own indented lines; a short one sits after its label."""
 
-    parts = []
-    for key, change in replaces["changes"].items():
-        was, now = short(change["from"]), short(change["to"])
-        parts.append(f"{key} changed" if None in (was, now) else f"{key} {was} → {now}")
-    return ", ".join(parts) or "nothing changed"
-
-
-def format_approval(
-    name: str,
-    args: dict,
-    description: str | None = None,
-    warnings: list[str] | None = None,
-    preview: str | None = None,
-    replaces: dict | None = None,
-) -> str:
-    """The decision card's text for a request waiting for approval: the real argument
-    values, never a paraphrase. What it shows is what the user authorizes.
-
-    It walks whatever arguments the request carries, whatever the tool. A value that is
-    long or runs over several lines (an email's body, a file's content) is shown in full
-    on its own indented lines; a short one sits after its name.
-
-    `description` is the tool's own menu description, shown as a line under the action.
-    It is context only: the arguments are what is authorized. `warnings` (the warning a
-    sensitive tool carries after a stranger's text was read) come first, above the
-    action, so the risk is read before the request. `preview` is a read-only resolve of
-    what the request affects (the reminder behind a reminder id), shown beside the
-    arguments, never in their place. `replaces` is the proposal this one takes the
-    place of (the user answered it with a new message): one line says what differs
-    from it, so a correction can be checked at a glance."""
-    lines: list[str] = list(warnings or [])
-    if lines:
-        lines.append("")  # a blank line between the warnings and the request
-    lines.append(f"Action: {name}")
-    if description:
-        lines.append(f"  ({description.strip()})")
-    if preview:
-        lines.append(f"  target: {preview}")
-    if replaces is not None:
-        lines.append(f"  instead of the request before it: {_difference(replaces)}")
-    for key, value in args.items():
-        value = str(value)
+    def shown(label: str, value: str, indent: str) -> str:
         if "\n" in value or len(value) > 60:
-            lines.append(f"  {key}:\n{textwrap.indent(value, '    ')}")
-        else:
-            lines.append(f"  {key}: {value}")
+            return f"{indent}{label}:\n{textwrap.indent(value, indent + '  ')}"
+        return f"{indent}{label}: {value}"
+
+    lines: list[str] = []
+    if decision["warning"]:
+        lines += [decision["warning"], ""]  # a blank line between it and the question
+    lines.append(decision["title"])
+    for row in decision["rows"]:
+        lines.append(shown(row["label"], row["value"], "  "))
+        if row["was"] is not None:
+            lines.append(shown("was", row["was"], "    "))
+    if decision["note"]:
+        lines.append(decision["note"])
     return "\n".join(lines)
 
 

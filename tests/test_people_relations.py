@@ -16,6 +16,7 @@ import pytest
 from assistant.people import store as people
 from assistant.tools import people as people_tools
 from assistant.tools import registry, store
+from assistant.tools.tool import Row
 
 
 @pytest.fixture
@@ -86,16 +87,17 @@ def test_the_tool_records_a_relation_in_the_stored_direction(db):
     assert "husband: Sam" in run("find_people", query="Maya")[0]
 
 
-def test_the_approval_preview_is_a_full_sentence_with_both_names(db):
-    # Guards the positional thread through _preview_update: a relation-only change must not
+def test_the_card_of_a_link_is_a_full_sentence_with_both_names(db):
+    # Guards the positional thread through _card_update: a relation-only change must not
     # fall through to "nothing to change", and the card must name both people so the user
     # can catch a flipped direction.
     maya = people.create_person("Maya")
     sam = people.create_person("Sam")
-    preview = people_tools._preview_update(
+    card = people_tools._card_update(
         {"person_id": maya, "relation": "husband", "related_to": sam}
     )
-    assert preview == f"Maya: record that Sam (#{sam}) is Maya's husband."
+    assert card.title == "Change Maya in People?"
+    assert card.rows == (Row("Person", "Maya"), Row("Link", "Sam is Maya's husband"))
 
 
 def test_a_link_is_removed_by_id_and_only_from_a_person_it_touches(db):

@@ -1,9 +1,40 @@
 """What a tool is (`Tool`), what it gives back (`ToolResult`), how its body says it
-could not do what was asked (`Failure`), and how a long list is given back (`listing`)."""
+could not do what was asked (`Failure`), how a long list is given back (`listing`), and
+the question the user is asked before it changes something (`Card`)."""
 
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Self
+
+
+@dataclass(frozen=True)
+class Row:
+    """One value of a card: what it is (`label`), as it will be saved (`value`), and
+    what it was before (`was`), or None when it is new or unchanged."""
+
+    label: str
+    value: str
+    was: str | None = None
+
+
+@dataclass(frozen=True)
+class Card:
+    """The question asked before a tool changes something, in plain words, written by
+    the tool from the values it will run with: what the change is (`kind`: "reminder",
+    "event", "person", "draft", "file" or "other"), the question (`title`), the words
+    of the yes button (`action`), the change (`rows`), one sentence about its
+    consequence (`note`), and the receipt's words for each way it can end (`done`,
+    `not_done`, `failed`)."""
+
+    kind: str
+    title: str
+    action: str
+    rows: tuple[Row, ...]
+    note: str | None
+    done: str
+    not_done: str
+    failed: str
 
 
 @dataclass(frozen=True)
@@ -22,7 +53,9 @@ class Tool:
     # a destroy, this earns the warning after a stranger's text was read, because planted
     # text could try to add itself as a trusted contact.
     trust_changing: bool = False
-    preview: Callable[[dict], str | None] | None = None  # what a request would affect
+    # The question asked before a request runs, from its arguments; it raises `Failure`
+    # when they can not be read. None: `generic_card` asks.
+    card: Callable[[dict], Card] | None = None
     # Called like `run`, before anybody is asked to approve: it raises `Failure` when
     # the request can not be carried out as it stands (a date that is no date, an id
     # that names nothing).
@@ -50,6 +83,35 @@ class Tool:
                 "parameters": self.parameters,
             },
         }
+
+
+def in_words(name: str) -> str:
+    """A name written for the user: 'file_id' as 'File id'."""
+    words = name.replace("_", " ").strip()
+    return words[:1].upper() + words[1:]
+
+
+def generic_card(name: str, args: dict, source: str | None) -> Card:
+    """The question for a tool that writes no card of its own (a tool of an outside
+    service): its name in words, and each argument as given, a value that is not text
+    as JSON. `source` is the outside server it runs on, None for a built-in."""
+    rows = tuple(
+        Row(
+            in_words(key),
+            value if isinstance(value, str) else json.dumps(value, ensure_ascii=False),
+        )
+        for key, value in args.items()
+    )
+    return Card(
+        kind="other",
+        title=f"{in_words(name)}?",
+        action=in_words(name),
+        rows=rows,
+        note=f"This runs on {in_words(source)}." if source else None,
+        done="Done",
+        not_done="Not done",
+        failed="Couldn't do it",
+    )
 
 
 class Failure(Exception):

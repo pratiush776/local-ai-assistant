@@ -109,16 +109,7 @@ def thread_view(thread_id: str) -> tuple[list[dict], dict | None]:
     waiting = engine.pending_approval(thread_id, db_path=DB_PATH)
     if waiting is None:
         return display, None
-    card = {
-        "role": "assistant",
-        "content": approval_text(
-            waiting["name"],
-            waiting["args"],
-            warnings=waiting["warnings"],
-            preview=waiting["preview"],
-            replaces=waiting["replaces"],
-        ),
-    }
+    card = {"role": "assistant", "content": approval_text(waiting["decision"])}
     if display and display[-1]["role"] == "assistant":
         display[-1] = card  # the paused turn's text so far: the latest turn's
     else:
@@ -287,13 +278,7 @@ def _ask_frame(ctx: dict, pause, turn_cites):
     """The turn paused on a write: the approval card and the buttons. What the window
     keeps while it waits is the thread and request ids, and nothing of the run."""
     ctx["flow"].append(f"**⏸ approve `{pause.text}`?**")
-    ctx["display"][-1]["content"] = approval_text(
-        pause.text,
-        pause.data.get("args", {}),
-        warnings=pause.data.get("warnings"),
-        preview=pause.data.get("preview"),
-        replaces=pause.data.get("replaces"),
-    )
+    ctx["display"][-1]["content"] = approval_text(pause.data["decision"])
     pending = {
         "thread_id": pause.data["thread_id"],
         "request_id": pause.data["request_id"],

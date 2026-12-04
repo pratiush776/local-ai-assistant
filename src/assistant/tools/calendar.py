@@ -9,7 +9,7 @@ import datetime as dt
 import re
 
 from assistant.tools import store, when
-from assistant.tools.tool import Failure, Tool, not_shown
+from assistant.tools.tool import Card, Failure, Row, Tool, not_shown
 
 SHOWN = 20  # events in one listing; the ones after it are counted on its last line
 LONGEST_RANGE = 31  # days one list_events request may cover
@@ -153,19 +153,6 @@ def _listing(rows: list, more: str) -> str:
     if len(rows) > SHOWN:
         text += "\n" + not_shown(len(rows) - SHOWN, more)
     return text
-
-
-def _participants(row) -> int:
-    return sum(1 for p in (row["participants"] or "").split(",") if p.strip())
-
-
-def _as_it_is(row) -> str:
-    """'#12 2024-05-18 (Saturday) 09:00–10:00: Dentist' and how many are invited."""
-    text = f"#{row['id']} {when.span(*_span_of(row))}: {row['title']}"
-    invited = _participants(row)
-    if not invited:
-        return text
-    return f"{text} (with {invited} participant{'' if invited == 1 else 's'})"
 
 
 # ---------- the tools' bodies ----------
@@ -376,23 +363,97 @@ def _check_event(event_id: int) -> None:
     _event(event_id)
 
 
-def _new_preview(args: dict) -> str | None:
-    """The span a request to add an event works out to (its weekday and end), or None
-    when its day, time or length can not be read."""
-    try:
-        start, end = _new_span(
-            args.get("date"), args.get("time", "09:00"), args.get("duration_min", 60)
-        )
-    except Failure:
-        return None
-    return when.span(start, end)
+def _new_event(args: dict) -> tuple[str, dt.datetime, dt.datetime]:
+    """(title, start, end) of the event a request to add one makes, with the tools'
+    own defaults for a time and a length not given."""
+    title = _title(args.get("title"))
+    start, end = _new_span(
+        args.get("date"), args.get("time", "09:00"), args.get("duration_min", 60)
+    )
+    return title, start, end
 
 
-def _event_preview(args: dict) -> str | None:
-    """The event a request to change or cancel names, as it is now, or None when there
-    is no such event."""
-    row = _stored(args.get("event_id"))
-    return _as_it_is(row) if row is not None else None
+def _card_add(args: dict) -> Card:
+    """The question before an event is added: the event as it will be saved."""
+    title, start, end = _new_event(args)
+    return Card(
+        kind="event",
+        title="Add this event?",
+        action="Add event",
+        rows=(Row("Event", title), Row("When", when.span_in_words(start, end))),
+        note=None,
+        done="Event added",
+        not_done="Not added",
+        failed="Couldn't add the event",
+    )
+
+
+def _card_invite(args: dict) -> Card:
+    """The question before an event is added and its invitations sent: the event as it
+    will be saved and each address invited, one to a line."""
+    title, start, end = _new_event(args)
+    participants = args.get("participants", "")
+    if isinstance(participants, list):
+        participants = ", ".join(participants)
+    invited = [p.strip() for p in str(participants).split(",") if p.strip()]
+    rows = [Row("Event", title), Row("When", when.span_in_words(start, end))]
+    if invited:
+        rows.append(Row("Invite", "\n".join(invited)))
+    return Card(
+        kind="event",
+        title="Add this event and send invitations?",
+        action="Add and invite",
+        rows=tuple(rows),
+        note="The invitations go out by email when you say yes.",
+        done="Event added, invitations sent",
+        not_done="Not added",
+        failed="Couldn't add the event",
+    )
+
+
+def _card_update(args: dict) -> Card:
+    """The question before an event is changed: the event as it will be, each value
+    that changes with what it is now."""
+    row, start, end, title, _ = _planned_change(
+        args.get("event_id"),
+        args.get("title"),
+        args.get("date"),
+        args.get("time"),
+        args.get("duration_min"),
+    )
+    span_now = when.span_in_words(start, end)
+    span_was = when.span_in_words(*_span_of(row))
+    return Card(
+        kind="event",
+        title="Change this event?",
+        action="Change event",
+        rows=(
+            Row("Event", title, row["title"] if title != row["title"] else None),
+            Row("When", span_now, span_was if span_now != span_was else None),
+        ),
+        note=None,
+        done="Event changed",
+        not_done="Not changed",
+        failed="Couldn't change the event",
+    )
+
+
+def _card_delete(args: dict) -> Card:
+    """The question before an event is cancelled: the event as it is now."""
+    row = _event(args.get("event_id"))
+    return Card(
+        kind="event",
+        title="Delete this event?",
+        action="Delete event",
+        rows=(
+            Row("Event", row["title"]),
+            Row("When", when.span_in_words(*_span_of(row))),
+        ),
+        note="This can't be undone.",
+        done="Event deleted",
+        not_done="Not deleted",
+        failed="Couldn't delete the event",
+    )
 
 
 # ---------- the menu ----------
@@ -461,7 +522,7 @@ add_event = Tool(
         "required": ["title", "date"],
     },
     run=_add_event,
-    preview=_new_preview,
+    card=_card_add,
     check=_check_new,
 )
 
@@ -486,7 +547,7 @@ update_event = Tool(
     },
     run=_update_event,
     destroys=True,
-    preview=_event_preview,
+    card=_card_update,
     check=_check_change,
 )
 
@@ -501,7 +562,7 @@ delete_event = Tool(
     },
     run=_delete_event,
     destroys=True,
-    preview=_event_preview,
+    card=_card_delete,
     check=_check_event,
 )
 
@@ -532,6 +593,6 @@ create_calendar_event = Tool(
     },
     run=_create_calendar_event,
     recipients=lambda args: str(args.get("participants", "")),
-    preview=_new_preview,
+    card=_card_invite,
     check=_check_new,
 )

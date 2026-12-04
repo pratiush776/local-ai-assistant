@@ -6,7 +6,7 @@ and NOT about the user's own files:
   web_fetch(url)    -> one page's main text, cleaned and length-capped
 
 Both pull STRANGER-WRITTEN text into context, so they declare `outside_text`: a read
-taints the run (every later sensitive action then carries the human the taint banner) and
+taints the run (every later sensitive action then carries the taint warning) and
 the result is fenced as data at the model boundary. No new security machinery — the
 email and knowledge channels already proved that boundary holds; the web is the same
 shape, louder.

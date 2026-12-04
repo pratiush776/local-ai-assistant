@@ -14,6 +14,7 @@ import pytest
 from assistant.agent import security
 from assistant.people import store as people
 from assistant.tools import registry, store
+from assistant.tools.tool import Card, Row
 from gmail_double.mailbox import message_id
 
 
@@ -155,11 +156,174 @@ def test_a_people_write_after_outside_text_earns_the_trust_warning():
     # A People write changes who the user trusts, so in a turn that read a stranger's text
     # it must carry the warning banner (a planted line could try to add itself as trusted);
     # in a clean turn it does not. A plain look-up (find_people) never warns.
+    read = [("read_email", "gmail")]
     for name in ("add_person", "update_person", "delete_person"):
         tool = registry.get(name)
-        assert security.taint_warning(tool, tainted=True) is not None, name
-        assert security.taint_warning(tool, tainted=False) is None, name
-    assert security.taint_warning(registry.get("find_people"), tainted=True) is None
+        assert security.taint_warning(tool, read=read) is not None, name
+        assert security.taint_warning(tool, read=[]) is None, name
+    assert security.taint_warning(registry.get("find_people"), read=read) is None
+
+
+def test_the_warning_names_what_was_read():
+    tool = registry.get("delete_person")
+
+    def warning(*read):
+        return security.taint_warning(tool, read=list(read))
+
+    email, page, file = (
+        security.TAINT_WARNINGS[kind] for kind in ("email", "web page", "file")
+    )
+    assert email == (
+        "Splash read an email before asking this. Emails can carry hidden "
+        "instructions, so check this is what you asked for."
+    )
+    assert page == (
+        "Splash read a web page before asking this. Pages can carry hidden "
+        "instructions, so check this is what you asked for."
+    )
+    assert file == (
+        "Splash read a file before asking this. Files can carry hidden "
+        "instructions, so check this is what you asked for."
+    )
+    for name in ("find_emails", "read_email"):
+        assert warning((name, "gmail")) == email
+    for name in ("web_search", "web_fetch"):
+        assert warning((name, None)) == page
+    for name in ("search_knowledge", "deep_search"):
+        assert warning((name, None)) == file
+    assert (
+        warning(("read_page", "notion"))
+        == security.SOMEONE_ELSES_TEXT
+        == (
+            "Splash read someone else's text before asking this. It can carry hidden "
+            "instructions, so check this is what you asked for."
+        )
+    )
+    # with several, the first of an email, a web page, a file
+    assert warning(("search_knowledge", None), ("web_fetch", None)) == page
+    assert warning(("web_fetch", None), ("read_email", "gmail")) == email
+    assert warning(("read_page", "notion"), ("deep_search", None)) == file
+    # not a sensitive tool: no warning, whatever was read
+    assert (
+        security.taint_warning(
+            registry.get("add_reminder"), read=[("read_email", "gmail")]
+        )
+        is None
+    )
+
+
+# ---------- the question before a People change ----------
+
+
+def card(tool, **args):
+    return registry.card(tool, args)
+
+
+def test_the_card_of_a_new_person_shows_every_detail_given(db):
+    assert card(
+        "add_person",
+        name=" Maya Chen ",
+        label="my hiking friend",
+        note="Loves sailing",
+        is_business=True,
+    ) == Card(
+        kind="person",
+        title="Add Maya Chen to People?",
+        action="Add to People",
+        rows=(
+            Row("Name", "Maya Chen"),
+            Row("Label", "my hiking friend"),
+            Row("Note", "Loves sailing"),
+            Row("Kind", "A business or shared inbox"),
+        ),
+        note=None,
+        done="Added to People",
+        not_done="Not added",
+        failed="Couldn't add them to People",
+    )
+    assert card("add_person", name="Sam").rows == (Row("Name", "Sam"),)
+
+
+def test_saving_an_address_says_whose_mail_it_will_count_as(db):
+    maya = people.create_person("Maya Chen")
+
+    assert card(
+        "update_person", person_id=maya, handle="maya.chen@example.com"
+    ) == Card(
+        kind="person",
+        title="Save this address for Maya Chen?",
+        action="Save address",
+        rows=(Row("Person", "Maya Chen"), Row("Email", "maya.chen@example.com")),
+        note="Mail from this address will count as Maya Chen's.",
+        done="Address saved",
+        not_done="Not saved",
+        failed="Couldn't save the address",
+    )
+    assert card("update_person", person_id=maya, handle="+44 20 7946 0958").rows[
+        1
+    ] == Row("Phone", "+44 20 7946 0958")
+
+
+def test_the_card_of_a_change_has_a_row_for_each_change_in_words(db):
+    maya = people.create_person("Maya")
+    sam = people.create_person("Sam")
+    note = people.add_note(maya, "Allergic to peanuts")
+    handle = people.add_handle(maya, "old@example.com", confirmed=True)
+    link = people.add_relation(maya, sam, "brother")
+
+    assert card(
+        "update_person",
+        person_id=maya,
+        handle="maya@example.com",
+        label="my sister",
+        note="Moved to Lisbon",
+        new_name="Maya Chen",
+        relation="husband",
+        related_to=sam,
+        remove_note_id=note,
+        remove_handle_id=handle,
+        remove_relation_id=link,
+    ) == Card(
+        kind="person",
+        title="Change Maya in People?",
+        action="Save changes",
+        rows=(
+            Row("Person", "Maya"),
+            Row("Email", "maya@example.com"),
+            Row("Label", "my sister"),
+            Row("Note", "Moved to Lisbon"),
+            Row("Name", "Maya Chen", "Maya"),
+            Row("Link", "Sam is Maya's husband"),
+            Row("Remove note", "Allergic to peanuts"),
+            Row("Remove email", "old@example.com"),
+            Row("Remove link", "Sam is Maya's brother"),
+        ),
+        note=None,
+        done="People updated",
+        not_done="Not changed",
+        failed="Couldn't change People",
+    )
+    # a detail of someone else is not theirs to remove: said so, never as its number
+    nadia = people.create_person("Nadia")
+    assert card("update_person", person_id=nadia, remove_note_id=note).rows == (
+        Row("Person", "Nadia"),
+        Row("Remove note", "Not on their card"),
+    )
+
+
+def test_the_card_of_a_removal_names_the_person(db):
+    maya = people.create_person("Maya Chen")
+
+    assert card("delete_person", person_id=maya) == Card(
+        kind="person",
+        title="Remove Maya Chen from People?",
+        action="Remove from People",
+        rows=(Row("Person", "Maya Chen"),),
+        note="Their notes, addresses and links go too. This can't be undone.",
+        done="Removed from People",
+        not_done="Not removed",
+        failed="Couldn't remove them from People",
+    )
 
 
 # ---------- the trust list: confirmed handles + the owner ----------

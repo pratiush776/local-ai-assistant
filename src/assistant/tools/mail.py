@@ -14,7 +14,7 @@ so it does. A draft is stored in the `drafts` table (see `store.init_db`).
 from assistant import clock
 from assistant.agent import security
 from assistant.tools import store
-from assistant.tools.tool import Failure, Tool, not_shown
+from assistant.tools.tool import Card, Failure, Row, Tool, not_shown
 
 SHOWN = 20  # the longest drafts list given back whole
 
@@ -23,7 +23,7 @@ SHOWN = 20  # the longest drafts list given back whole
 
 
 def _head(recipient: str, subject: str) -> str:
-    """The one-line header the results and previews share."""
+    """The one-line header of the results."""
     return f"To: {recipient} · Subject: {subject}"
 
 
@@ -176,12 +176,31 @@ def _update_draft(
     )
 
 
-def _preview(args: dict) -> str | None:
-    """The draft a request would change or delete, as it is now, or None."""
-    row = _row(args.get("draft_id"))
-    if row is None:
-        return None
-    return f"#{row['id']} {_head(row['recipient'], row['subject'])}\n\n{row['body']}"
+def _card_update(args: dict) -> Card:
+    """The question before a draft is changed: the draft as it will be, each value that
+    changes with what it is now."""
+    row, columns, _ = _change(
+        args.get("draft_id"), args.get("to"), args.get("subject"), args.get("body")
+    )
+
+    def shown(label: str, column: str) -> Row:
+        was = row[column] if column in columns else None
+        return Row(label, columns.get(column, row[column]), was)
+
+    return Card(
+        kind="draft",
+        title="Change this draft?",
+        action="Change draft",
+        rows=(
+            shown("To", "recipient"),
+            shown("Subject", "subject"),
+            shown("Text", "body"),
+        ),
+        note=None,
+        done="Draft changed",
+        not_done="Not changed",
+        failed="Couldn't change the draft",
+    )
 
 
 # ---------- delete ----------
@@ -189,6 +208,21 @@ def _preview(args: dict) -> str | None:
 
 def _check_delete(draft_id) -> None:
     _existing(draft_id)
+
+
+def _card_delete(args: dict) -> Card:
+    """The question before a draft is deleted: whom it is to, and its subject."""
+    row = _existing(args.get("draft_id"))
+    return Card(
+        kind="draft",
+        title="Delete this draft?",
+        action="Delete draft",
+        rows=(Row("To", row["recipient"]), Row("Subject", row["subject"])),
+        note="This can't be undone.",
+        done="Draft deleted",
+        not_done="Not deleted",
+        failed="Couldn't delete the draft",
+    )
 
 
 def _delete_draft(draft_id) -> str:
@@ -254,7 +288,7 @@ update_draft = Tool(
     run=_update_draft,
     asks=False,
     destroys=True,
-    preview=_preview,
+    card=_card_update,
     check=_check_update,
 )
 
@@ -268,6 +302,6 @@ delete_draft = Tool(
     },
     run=_delete_draft,
     destroys=True,
-    preview=_preview,
+    card=_card_delete,
     check=_check_delete,
 )

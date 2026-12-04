@@ -369,50 +369,66 @@ def test_a_change_of_the_paid_model_and_its_prompt_is_used_by_the_next_call(
 # ---------- the decision card ----------
 
 
-def test_format_approval_renders_any_tool_faithfully():
-    # Generic: a tool we never wrote still renders, with its real args (WYSIWYS).
+def decision(**changed):
+    """A question as the turn loop keeps it, with `changed` in place."""
+    return {
+        "request_id": "t:1",
+        "kind": "reminder",
+        "title": "Add this reminder?",
+        "action": "Add reminder",
+        "rows": [
+            {"label": "Reminder", "value": "Submit the receipt", "was": None},
+            {"label": "When", "value": "Thursday 10 December at 17:00", "was": "16:00"},
+        ],
+        "note": None,
+        "warning": None,
+        "done": "Reminder added",
+        "not_done": "Not added",
+        "failed": "Couldn't add the reminder",
+        "replaces": "t0:1",
+        **changed,
+    }
+
+
+def test_format_approval_shows_the_question_and_each_value_with_what_it_was():
+    assert surface.format_approval(decision()).splitlines() == [
+        "Add this reminder?",
+        "  Reminder: Submit the receipt",
+        "  When: Thursday 10 December at 17:00",
+        "    was: 16:00",
+    ]
+
+
+def test_format_approval_puts_the_warning_first_and_the_note_last():
     out = surface.format_approval(
-        "gmail.trash", {"message_id": "x1", "permanent": True}
-    )
-    assert "Action: gmail.trash" in out
-    assert "message_id: x1" in out
-    assert "permanent: True" in out
-
-
-def test_the_card_says_what_differs_from_the_proposal_it_replaces():
-    def card(changes):
-        return surface.format_approval(
-            "add_reminder",
-            {"text": "Submit the receipt", "date": "2024-05-16", "time": "17:00"},
-            replaces={"request_id": "r:1", "args": {}, "changes": changes},
+        decision(
+            title="Delete this reminder?",
+            warning="Splash read an email before asking this.",
+            note="This can't be undone.",
         )
-
-    one = card({"time": {"from": "16:00", "to": "17:00"}})
-    assert "  instead of the request before it: time 16:00 → 17:00" in one.splitlines()
-    two = card(
-        {
-            "date": {"from": "2024-05-16", "to": "2024-05-17"},
-            "time": {"from": "16:00", "to": None},
-            "body": {"from": "short", "to": "a long text\nover two lines"},
-        }
     )
-    assert (
-        "  instead of the request before it: date 2024-05-16 → 2024-05-17, "
-        "time 16:00 → nothing, body changed"
-    ) in two.splitlines()
-    assert "  instead of the request before it: nothing changed" in card({})
-    # a card that replaces nothing has no such line
-    plain = surface.format_approval("add_reminder", {"text": "x", "date": "2024-05-16"})
-    assert "instead of" not in plain
+
+    lines = out.splitlines()
+    assert lines[:3] == [
+        "Splash read an email before asking this.",
+        "",
+        "Delete this reminder?",
+    ]
+    assert lines[-1] == "This can't be undone."
 
 
-def test_format_approval_shows_long_body_in_full_and_description():
-    body = "line one\nline two that is also here\n" + "x" * 80
+def test_format_approval_shows_a_long_value_in_full():
+    text = "line one\nline two that is also here\n" + "x" * 80
     out = surface.format_approval(
-        "draft_email",
-        {"to": "a@b.com", "subject": "Hi", "body": body},
-        description="Write an email as a draft.",
+        decision(
+            rows=[
+                {"label": "Text", "value": text, "was": "line one\nline two"},
+                {"label": "Subject", "value": "y" * 70, "was": None},
+            ]
+        )
     )
-    assert "(Write an email as a draft.)" in out  # description shown as context
-    assert "line two that is also here" in out  # multi-line body not truncated
-    assert "x" * 80 in out  # long value kept in full
+
+    assert "  Text:\n    line one\n    line two that is also here\n" in out
+    assert "x" * 80 in out  # a long value is kept in full
+    assert "    was:\n      line one\n      line two" in out
+    assert "  Subject:\n    " + "y" * 70 in out

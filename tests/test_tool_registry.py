@@ -17,7 +17,16 @@ import pytest
 from assistant.agent import security
 from assistant.knowledge import evidence
 from assistant.tools import files, registry, store, web
-from assistant.tools.tool import Failure, Tool, ToolResult, listing, not_shown
+from assistant.tools.tool import (
+    Card,
+    Failure,
+    Row,
+    Tool,
+    ToolResult,
+    generic_card,
+    listing,
+    not_shown,
+)
 
 # ---------- what each tool is (the brief's table, as a literal) ----------
 
@@ -54,11 +63,13 @@ DESTROYS = {
     "delete_draft",
     "delete_person",
 }
-PREVIEWS = {
+# Every built-in tool that can be asked about writes its own card.
+CARDS = {
     "add_event",
     "update_event",
     "delete_event",
     "create_calendar_event",
+    "delete_file",
     "add_reminder",
     "update_reminder",
     "delete_reminder",
@@ -101,7 +112,8 @@ def test_the_tools_and_what_each_one_is():
     assert named(lambda t: t.destroys) == DESTROYS
     assert named(lambda t: t.trust_changing) == TRUST_CHANGING
     assert named(lambda t: t.sensitive) == set(SENDS) | DESTROYS | TRUST_CHANGING
-    assert named(lambda t: t.preview is not None) == PREVIEWS
+    assert named(lambda t: t.card is not None) == CARDS
+    assert CARDS == named(lambda t: t.source is None and (t.asks or t.sensitive))
 
 
 @pytest.mark.parametrize(("name", "field"), sorted(SENDS.items()))
@@ -351,6 +363,73 @@ def test_a_check_that_breaks_is_logged_and_given_as_an_error(
     assert refused == "Error: the disk is full"
     [logged] = [r for r in caplog.records if r.name == registry.__name__]
     assert logged.exc_info is not None and "add_reminder" in logged.getMessage()
+
+
+# ---------- the question before a change ----------
+
+
+def test_a_tool_with_no_card_of_its_own_asks_with_its_arguments_as_given(monkeypatch):
+    outside = Tool(
+        name="trash_message",
+        description="Move a message to the trash.",
+        parameters={"type": "object", "properties": {}},
+        run=lambda **args: "trashed",
+        source="gmail",
+    )
+    monkeypatch.setitem(registry._BY_NAME, "trash_message", outside)
+
+    card = registry.card(
+        "trash_message", {"message_id": "x1", "permanent": True, "labels": ["a"]}
+    )
+
+    assert card == Card(
+        kind="other",
+        title="Trash message?",
+        action="Trash message",
+        rows=(
+            Row("Message id", "x1"),
+            Row("Permanent", "true"),
+            Row("Labels", '["a"]'),
+        ),
+        note="This runs on Gmail.",
+        done="Done",
+        not_done="Not done",
+        failed="Couldn't do it",
+    )
+    # a tool no longer on the menu (a question read back from an older record)
+    assert registry.card("gone_tool", {"x": "1"}) == generic_card(
+        "gone_tool", {"x": "1"}, None
+    )
+    assert registry.card("gone_tool", {}).note is None
+
+
+def test_a_card_that_breaks_is_logged_and_the_generic_card_asks(monkeypatch, caplog):
+    def breaks(args):
+        raise RuntimeError("the disk is full")
+
+    tool = replace(registry.get("add_reminder"), card=breaks)
+    monkeypatch.setitem(registry._BY_NAME, "add_reminder", tool)
+    args = {"text": "x", "date": "2024-05-16"}
+
+    assert registry.card("add_reminder", args) == generic_card(
+        "add_reminder", args, None
+    )
+    [logged] = [r for r in caplog.records if r.name == registry.__name__]
+    assert logged.exc_info is not None and "add_reminder" in logged.getMessage()
+
+
+def test_the_card_of_a_file_delete_names_the_file_and_where_it_is():
+    assert registry.card("delete_file", {"file_id": "13"}) == Card(
+        kind="file",
+        title="Delete this file?",
+        action="Delete file",
+        rows=(Row("File", f"{files.files()[13]['filename']}, in your drive"),),
+        note="This can't be undone.",
+        done="File deleted",
+        not_done="Not deleted",
+        failed="Couldn't delete the file",
+    )
+    assert registry.card("delete_file", {"file_id": "999"}).kind == "other"
 
 
 # ---------- a list that is too long ----------

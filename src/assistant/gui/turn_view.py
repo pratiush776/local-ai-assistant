@@ -12,7 +12,6 @@ from ..ingest import documents as ingest_docs
 from ..ingest import ingest as enqueue_ingest
 from ..knowledge import rag
 from ..surface import format_approval
-from ..tools import registry
 
 
 @dataclass(frozen=True)
@@ -131,28 +130,13 @@ def _meta(answered_by: str, total_ms: int, has_cites: bool) -> str:
 _BLANK = {"text": "", "files": []}
 
 
-def approval_text(
-    name: str,
-    args: dict,
-    *,
-    warnings: list | None,
-    preview: str | None,
-    replaces: dict | None = None,
-) -> str:
-    """The approval card: the bubble that shows the exact pending write."""
-    # The faithful payload the user authorizes (WYSIWYS): real args + the tool's own
-    # description as subordinate context. A monospace block wraps/scrolls inside the
-    # chat; the Approve/Deny buttons sit in a separate fixed row, so a long body
-    # can't push them off-screen.
-    tool = registry.get(name)
-    payload = format_approval(
-        name,
-        args,
-        tool.description if tool else "",
-        warnings=warnings,
-        preview=preview,
-        replaces=replaces,
-    )
+def approval_text(decision: dict) -> str:
+    """The approval card: the bubble that shows the question a pending write asks
+    (`decision`, as the turn loop keeps it)."""
+    # The question in the tool's own words, from the values it will run with. A
+    # monospace block wraps/scrolls inside the chat; the Approve/Deny buttons sit in a
+    # separate fixed row, so a long text can't push them off-screen.
+    payload = format_approval(decision)
     # Signal the pause in the chat itself, not just the Flow tab: the bubble
     # otherwise stays on "Working on it…" and reads as stuck.
     return (

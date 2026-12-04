@@ -1,9 +1,11 @@
 """The turns the web app runs. A turn belongs to the backend, not to the request that
 started it.
 
-A turn's engine generator (`engine.run_turn`) is read on a worker thread of its own.
-Each event it yields becomes zero or one stream message (`_message`), numbered from 1
-and kept in the run's memory, and the readers waiting on the run are woken. A stream
+A run is a turn started by a message (`Runs.start`, `engine.run_turn`), or the rest of a
+turn that waited on a question, continued by its answer (`Runs.answer`,
+`engine.resolve_approval`). Its engine generator is read on a worker thread of its own.
+Each event it yields becomes zero, one or two stream messages (`_messages`), numbered
+from 1 and kept in the run's memory, and the readers waiting on the run are woken. A stream
 response is a reader of those messages from some index (`Run.read`): a reader that goes
 away changes nothing, and the turn runs to its end and is recorded. Only `Runs.stop`
 (`engine.cancel`) stops a turn: the engine's generator is never closed early, since a
@@ -13,7 +15,7 @@ At the engine's ``done`` the run publishes ``done``, ends, and its trace is capt
 the worker then reads the generator to its end without publishing (the summary the loop
 writes after an answer). An ended run can still be joined for `KEEP_SECONDS`.
 
-A turn that gave its chat the first reply with text also gives the chat a written name
+A run that gave its chat the first reply with text also gives the chat a written name
 (`titles`): the chat is `naming` from that turn's ``done`` until the name is written,
 after the generator's end; then the chat is read ahead again, since the naming call
 had the model read something else.
@@ -26,7 +28,7 @@ import contextlib
 import logging
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,9 +51,10 @@ def settings() -> engine.Settings:
     """A web turn's settings: every surface's (`surface.settings`), the whole menu.
 
     Nothing the user owns changes without their decision: a tool that changes
-    something asks first, and step 1 has no way to answer, so the turn's stream ends
-    at the question (`_message`) and the question stays waiting in the record. A draft
-    is the one thing written without asking, and a draft is never sent. A menu cut down
+    something asks first, the turn's stream ends at the question (`_messages`), and the
+    question waits in the record until it is answered (`Runs.answer`) or a message is
+    sent instead. A draft is the one thing written without asking, and a draft is never
+    sent. A menu cut down
     to the tools that only read was tried first: the model, told nothing of it, kept
     reaching for the missing tools and the turn ended as a repeat."""
     return surface.settings()
@@ -66,33 +69,65 @@ class Message:
     data: dict
 
 
-def _message(event: Event) -> tuple[str, dict] | None:
-    """The stream message an engine event becomes, or None for one the screen does not
-    get. A request for approval can not be shown in step 1: it ends the turn's stream,
-    and the request stays waiting in the record."""
+@dataclass(frozen=True)
+class Answer:
+    """The answer a run continues its turn with: the question's request id, and yes or
+    no."""
+
+    request_id: str
+    yes: bool
+
+
+def _messages(event: Event, answer: Answer | None = None) -> list[tuple[str, dict]]:
+    """The stream messages an engine event becomes, none for one the screen does not
+    get. A question ends the turn's stream: its ``decision``, then ``done`` with
+    ``needs_decision``. In the run of an `answer`, the answered request's events say
+    what became of it: its ``tool_call`` is shown for a yes only (the change being
+    made), and its ``tool_result`` becomes its ``outcome``."""
+    answered = answer is not None and event.data.get("request_id") == answer.request_id
     if event.kind == "delta":
         if event.data.get("ending"):
-            return None  # the screen says how a turn ended in its own words
-        return "delta", {"text": event.text}
+            return []  # the screen says how a turn ended in its own words
+        return [("delta", {"text": event.text})]
     if event.kind == "tool_call":
-        return "tool_call", {"name": event.text, "label": labels.label(event.text)}
+        if answered and not answer.yes:
+            return []
+        return [("tool_call", {"name": event.text, "label": labels.label(event.text)})]
     if event.kind == "tool_result":
-        return "tool_result", {"name": event.text, "ok": event.data["ok"]}
+        if answered:
+            outcome = (
+                ("done" if event.data["ok"] else "failed") if answer.yes else "declined"
+            )
+            return [("outcome", {"request_id": answer.request_id, "outcome": outcome})]
+        return [("tool_result", {"name": event.text, "ok": event.data["ok"]})]
     if event.kind == "done":
-        return "done", {"stopped": event.data.get("stopped")}
+        return [("done", {"stopped": event.data.get("stopped")})]
     if event.kind == "approval_request":
-        return "done", {"stopped": "needs_decision"}
-    return None  # model_call, citations, compaction, status
+        return [
+            ("decision", event.data["decision"]),
+            ("done", {"stopped": "needs_decision"}),
+        ]
+    return []  # model_call, citations, compaction, status
 
 
 class Run:
-    """One turn the web app started: the messages of its stream so far, and the readers
-    waiting for the next one. It ends with its ``done`` message."""
+    """One run of a turn the web app started: the messages of its stream so far, and
+    the readers waiting for the next one. It ends with its ``done`` message. `text` is
+    the message it answers, or the answer it continues its turn with; `client_id` is
+    the message's (None for an answer's run); `answer` is the answer (None for a
+    message's run)."""
 
-    def __init__(self, thread_id: str, text: str, client_id: str) -> None:
+    def __init__(
+        self,
+        thread_id: str,
+        text: str,
+        client_id: str | None,
+        answer: Answer | None = None,
+    ) -> None:
         self.thread_id = thread_id
         self.text = text
         self.client_id = client_id
+        self.answer = answer
         self.stop_asked = False
         self.ended_at: float | None = None
         self.finished = threading.Event()
@@ -233,11 +268,55 @@ class Runs:
             run = Run(thread_id, text, client_id)
             run.publish("turn", {"thread_id": thread_id, "client_id": client_id})
             self._runs[thread_id] = run
+        stream = engine.run_turn(
+            thread_id, text, surface="web", settings=settings(), db_path=self.db_path
+        )
+        self._begin(run, stream)
+        return run
+
+    def answer(self, thread_id: str, request_id: str, yes: bool) -> Run | str:
+        """The run that continues the turn waiting on the question `request_id` with
+        its answer (`engine.resolve_approval`): no ``turn`` message, the rest of the
+        turn as a message's run has it. ``"decided"`` when that question is not waiting
+        (answered already, or never asked); ``"busy"`` while a turn runs in the chat
+        or it is held for its delete or its save. Nothing is started for either."""
+        with self._lock:
+            if thread_id in self._held:
+                return "busy"
+            try:
+                stream = engine.resolve_approval(
+                    thread_id,
+                    request_id,
+                    yes,
+                    settings=settings(),
+                    db_path=self.db_path,
+                )
+            except engine.ApprovalError:
+                return "decided"
+            run = self._get(thread_id)
+            if run is not None and not run.ended:
+                return (
+                    "busy"  # the unread stream holds nothing yet: dropping it is safe
+                )
+            run = Run(
+                thread_id,
+                "yes" if yes else "no",
+                None,
+                answer=Answer(request_id, yes),
+            )
+            self._runs[thread_id] = run
+        self._begin(run, stream)
+        return run
+
+    def _begin(self, run: Run, stream: Iterator[Event]) -> None:
+        """Read `stream`, the run's engine generator, on a worker thread (`_work`)."""
         worker = threading.Thread(
-            target=self._work, args=(run,), name=f"turn-{thread_id}", daemon=True
+            target=self._work,
+            args=(run, stream),
+            name=f"turn-{run.thread_id}",
+            daemon=True,
         )
         worker.start()
-        return run
 
     def stop(self, thread_id: str) -> bool:
         """Stop the thread's running turn (`engine.cancel`). False when none runs."""
@@ -262,20 +341,13 @@ class Runs:
             if not run.finished.wait(SHUTDOWN_SECONDS):
                 log.warning("the turn in thread %s did not stop in time", run.thread_id)
 
-    def _work(self, run: Run) -> None:
-        """The worker: read the turn's events to the end of its generator, then name
-        the chat when this turn gave it its first reply with text."""
+    def _work(self, run: Run, stream: Iterator[Event]) -> None:
+        """The worker: read the run's events to the end of its generator, then name
+        the chat when this run gave it its first reply with text."""
         events: list[Event] = []
-        answered = self._replied(run.thread_id, otherwise=True)  # by an earlier turn
+        answered = self._replied(run.thread_id, otherwise=True)  # by an earlier run
         naming = False
         try:
-            stream = engine.run_turn(
-                run.thread_id,
-                run.text,
-                surface="web",
-                settings=settings(),
-                db_path=self.db_path,
-            )
             for event in stream:
                 if run.ended:
                     continue  # the loop's work after the answer: nobody is shown it
@@ -284,8 +356,7 @@ class Runs:
                     # again on every event: a stop that came before the turn held its
                     # thread did not reach it
                     engine.cancel(run.thread_id)
-                message = _message(event)
-                if message is not None:
+                for message in _messages(event, run.answer):
                     if message[0] == "done" and not answered:
                         # before done is published, so the screen's read of the list
                         # at the turn's end already says a name is on its way

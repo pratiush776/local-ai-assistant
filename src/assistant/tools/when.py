@@ -2,7 +2,8 @@
 
 One reading and one wording for every tool that takes a date or a time, so the model meets
 the same form everywhere: a day is 'YYYY-MM-DD'; a time of day is 'HH:MM' on the 24-hour
-clock, in the computer's local time.
+clock, in the computer's local time. The user reads them in words (`in_words`,
+`span_in_words`): 'Thursday 10 December at 16:00'.
 """
 
 import re
@@ -55,4 +56,31 @@ def span(start: datetime, end: datetime) -> str:
         return f"{label(start.date())} {start:%H:%M}–{end:%H:%M}"
     return (
         f"{label(start.date(), f'{start:%H:%M}')} – {label(end.date(), f'{end:%H:%M}')}"
+    )
+
+
+def _day_in_words(day: date) -> str:
+    """'Thursday 10 December', with the year after it when it is not this year (the
+    app's clock)."""
+    text = f"{day:%A} {day.day} {day:%B}"  # %A, %B are English: no locale is set
+    if day.year != date.fromisoformat(clock.today()).year:
+        text += f" {day.year}"
+    return text
+
+
+def in_words(day: date, at: str | None = None) -> str:
+    """A day as the user reads it: 'Monday 7 December', with ' at 16:00' when there is
+    a time of day."""
+    text = _day_in_words(day)
+    return f"{text} at {at}" if at else text
+
+
+def span_in_words(start: datetime, end: datetime) -> str:
+    """'Tuesday 8 December, 12:30–13:30'. An end on a later day is written out with
+    its own day: 'Tuesday 8 December at 23:00 – Wednesday 9 December at 01:00'."""
+    if start.date() == end.date():
+        return f"{_day_in_words(start.date())}, {start:%H:%M}–{end:%H:%M}"
+    return (
+        f"{in_words(start.date(), f'{start:%H:%M}')} – "
+        f"{in_words(end.date(), f'{end:%H:%M}')}"
     )

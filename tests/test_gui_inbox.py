@@ -140,7 +140,7 @@ def test_load_lists_the_job_threads_and_shows_the_selected_one(db, panel, mark):
         shown.detail
     )
     assert "Approval needed" in shown.detail
-    assert "update_person" in shown.detail
+    assert "Change Mark in People?" in shown.detail  # the question in its own words
     assert inbox_panel.TAINTED not in shown.detail  # nothing was read before it
 
 
@@ -149,7 +149,7 @@ def test_a_write_after_a_strangers_text_carries_the_banner(db, panel):
 
     shown = unpack(inbox_panel.load_inbox(thread_id))
 
-    assert "add_reminder" in shown.detail
+    assert "Add this reminder?\n  Reminder: Hiking with Mark" in shown.detail
     assert inbox_panel.TAINTED in shown.detail
     assert "From your conversation" not in shown.detail  # no origin note
 

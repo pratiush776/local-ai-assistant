@@ -153,13 +153,12 @@ def test_a_send_to_a_contact_after_a_strangers_text_waits_with_the_warning(
     ask = paused[-1]
     assert (ask.kind, ask.text) == ("approval_request", "create_calendar_event")
     assert ask.data["tainted"] is True
-    assert ask.data["warnings"] and "untrusted" in ask.data["warnings"][0].lower()
+    assert ask.data["decision"]["warning"] == security.TAINT_WARNINGS["file"]
     assert not blocked(paused)  # held for the user, not refused
     assert ran.calls == [("search_knowledge", {"query": "notes"})]  # the send waits
-    card = surface.format_approval(
-        ask.text, ask.data["args"], warnings=ask.data["warnings"]
-    )
-    assert "untrusted" in card.lower() and "Action: create_calendar_event" in card
+    card = surface.format_approval(ask.data["decision"])
+    assert card.startswith(security.TAINT_WARNINGS["file"])
+    assert "Add this event and send invitations?" in card
 
     resumed = approve(db, paused, True)
 
@@ -177,11 +176,9 @@ def test_a_send_to_a_contact_without_a_strangers_text_carries_no_warning(
     ask = turn(db, "email my colleague")[-1]
 
     assert ask.kind == "approval_request"  # still a write: it waits for the user
-    assert ask.data["tainted"] is False and ask.data["warnings"] == []
-    card = surface.format_approval(
-        ask.text, ask.data["args"], warnings=ask.data["warnings"]
-    )
-    assert "untrusted" not in card.lower()
+    assert ask.data["tainted"] is False and ask.data["decision"]["warning"] is None
+    card = surface.format_approval(ask.data["decision"])
+    assert card.startswith("Add this event and send invitations?")
 
 
 def test_a_send_to_a_stranger_after_a_strangers_text_is_refused_before_a_decision(
@@ -219,10 +216,10 @@ def test_the_warning_survives_an_approval_and_a_restart(model_server, db, ran):
     second = resumed[-1]
     assert (second.kind, second.text) == ("approval_request", "create_calendar_event")
     assert second.data["tainted"] is True
-    assert second.data["warnings"] == [security.TAINT_WARNING]
+    assert second.data["decision"]["warning"] == security.TAINT_WARNINGS["file"]
     # read back by a surface that starts after the pause: the same warning
     waiting = engine.pending_approval(THREAD, db_path=db)
-    assert waiting["warnings"] == [security.TAINT_WARNING] and waiting["tainted"]
+    assert waiting["decision"] == second.data["decision"] and waiting["tainted"]
 
 
 def test_a_delete_after_a_strangers_text_waits_with_the_warning(model_server, db, ran):
@@ -232,7 +229,7 @@ def test_a_delete_after_a_strangers_text_waits_with_the_warning(model_server, db
 
     assert (ask.kind, ask.text) == ("approval_request", "delete_file")
     assert ask.data["tainted"] is True
-    assert ask.data["warnings"] and "untrusted" in ask.data["warnings"][0].lower()
+    assert ask.data["decision"]["warning"] == security.TAINT_WARNINGS["file"]
     assert ran.calls == [("search_knowledge", {"query": "notes"})]  # the delete waits
 
 
@@ -242,7 +239,7 @@ def test_a_delete_without_a_strangers_text_carries_no_warning(model_server, db, 
     ask = turn(db, "delete file 13")[-1]
 
     assert (ask.kind, ask.text) == ("approval_request", "delete_file")
-    assert ask.data["tainted"] is False and ask.data["warnings"] == []
+    assert ask.data["tainted"] is False and ask.data["decision"]["warning"] is None
 
 
 def test_a_read_that_did_not_run_does_not_mark_the_turn(model_server, db, ran):
@@ -253,7 +250,7 @@ def test_a_read_that_did_not_run_does_not_mark_the_turn(model_server, db, ran):
     ask = turn(db, "read my note then tidy up my files", tools=("delete_file",))[-1]
 
     assert (ask.kind, ask.text) == ("approval_request", "delete_file")
-    assert ask.data["tainted"] is False and ask.data["warnings"] == []
+    assert ask.data["tainted"] is False and ask.data["decision"]["warning"] is None
     assert ran.calls == []
 
 
@@ -269,7 +266,7 @@ def test_the_warning_alone_holds_a_sensitive_tool_that_needs_no_approval(
     ask = turn(db, "read my note then tidy up my files")[-1]
 
     assert (ask.kind, ask.text) == ("approval_request", "delete_file")
-    assert ask.data["warnings"]
+    assert ask.data["decision"]["warning"] == security.TAINT_WARNINGS["file"]
     assert ran.calls == [("search_knowledge", {"query": "notes"})]  # the delete waits
 
 

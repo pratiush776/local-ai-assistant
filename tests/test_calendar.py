@@ -14,6 +14,7 @@ from fake_model_server import final, reply, tool_call
 
 from assistant.agent import engine
 from assistant.tools import registry, store
+from assistant.tools.tool import Card, Row
 
 SEED = [
     {
@@ -529,24 +530,54 @@ def test_a_bad_date_ends_with_the_sentence_and_no_approval_is_asked(
 # ---------- the decision card ----------
 
 
-def preview(name, **args):
-    return registry.get(name).preview(args)
+def card(name, **args):
+    return registry.card(name, args)
 
 
-def test_the_card_of_a_change_or_a_cancel_shows_the_event_as_it_is(calendar):
-    assert preview("update_event", event_id=10, time="11:00") == (
-        f"#10 {DENTIST} (with 2 participants)"
+def test_the_card_of_a_change_shows_the_event_as_it_will_be_and_as_it_is(calendar):
+    assert card(
+        "update_event",
+        event_id=10,
+        title="Dentist",
+        date="2024-05-21",
+        time="11:30",
+        duration_min=30,
+    ) == Card(
+        kind="event",
+        title="Change this event?",
+        action="Change event",
+        rows=(
+            Row("Event", "Dentist", "Dentist Appointment"),
+            Row("When", "Tuesday 21 May, 11:30–12:00", "Saturday 18 May, 09:00–10:00"),
+        ),
+        note=None,
+        done="Event changed",
+        not_done="Not changed",
+        failed="Couldn't change the event",
     )
-    assert preview("delete_event", event_id=10) == (
-        f"#10 {DENTIST} (with 2 participants)"
+    # what does not change has no was; the event is named by its title, not its number
+    assert card("update_event", event_id=10, time="11:00").rows == (
+        Row("Event", "Dentist Appointment"),
+        Row("When", "Saturday 18 May, 11:00–12:00", "Saturday 18 May, 09:00–10:00"),
     )
-    assert preview("delete_event", event_id="9") == (
-        "#9 2024-05-18 (Saturday) 09:00–09:30: Coffee with Sam"
+
+
+def test_the_card_of_a_cancel_names_the_event(calendar):
+    assert card("delete_event", event_id="9") == Card(
+        kind="event",
+        title="Delete this event?",
+        action="Delete event",
+        rows=(
+            Row("Event", "Coffee with Sam"),
+            Row("When", "Saturday 18 May, 09:00–09:30"),
+        ),
+        note="This can't be undone.",
+        done="Event deleted",
+        not_done="Not deleted",
+        failed="Couldn't delete the event",
     )
-    assert preview("delete_event", event_id=5) == (
-        "#5 2024-05-20 (Monday) 10:00–11:00: Team Sync (with 1 participant)"
-    )
-    assert preview("delete_event", event_id=99) is None
+    # a number that names no event (the check refuses it before anybody is asked)
+    assert card("delete_event", event_id=99).kind == "other"
 
 
 @pytest.mark.parametrize(
@@ -576,15 +607,57 @@ def test_a_title_is_stored_without_the_spaces_at_its_ends(calendar):
     assert renamed.endswith("09:00–10:00: Call the bank again")
 
 
-def test_the_card_of_a_new_event_shows_its_span(calendar):
-    assert preview("add_event", title="x", date="2024-05-21", time="12:00") == (
-        "2024-05-21 (Tuesday) 12:00–13:00"
-    )
-    assert preview(
-        "create_calendar_event",
-        title="x",
+def test_the_card_of_a_new_event_shows_it_as_it_will_be_saved(calendar):
+    assert card(
+        "add_event",
+        title=" Lunch with Maya ",
         date="2024-05-21",
-        duration_min=30,
-        participants="a@b.example",
-    ) == ("2024-05-21 (Tuesday) 09:00–09:30")
-    assert preview("add_event", title="x", date="soon") is None
+        time="12:30",
+        duration_min=60,
+    ) == Card(
+        kind="event",
+        title="Add this event?",
+        action="Add event",
+        rows=(
+            Row("Event", "Lunch with Maya"),
+            Row("When", "Tuesday 21 May, 12:30–13:30"),
+        ),
+        note=None,
+        done="Event added",
+        not_done="Not added",
+        failed="Couldn't add the event",
+    )
+    # the time and length the tool takes when none is given
+    assert card("add_event", title="x", date="2024-05-21").rows[1] == Row(
+        "When", "Tuesday 21 May, 09:00–10:00"
+    )
+    # an end on another day is written out; the year only when it is not this year
+    assert card(
+        "add_event", title="x", date="2025-01-03", time="23:30", duration_min=90
+    ).rows[1] == Row(
+        "When", "Friday 3 January 2025 at 23:30 – Saturday 4 January 2025 at 01:00"
+    )
+
+
+def test_the_card_of_an_invitation_names_everyone_it_goes_to(calendar):
+    assert card(
+        "create_calendar_event",
+        title="Lunch with Maya",
+        date="2024-05-21",
+        time="12:30",
+        duration_min=45,
+        participants="maya.chen@example.com, sam@example.org",
+    ) == Card(
+        kind="event",
+        title="Add this event and send invitations?",
+        action="Add and invite",
+        rows=(
+            Row("Event", "Lunch with Maya"),
+            Row("When", "Tuesday 21 May, 12:30–13:15"),
+            Row("Invite", "maya.chen@example.com\nsam@example.org"),
+        ),
+        note="The invitations go out by email when you say yes.",
+        done="Event added, invitations sent",
+        not_done="Not added",
+        failed="Couldn't add the event",
+    )

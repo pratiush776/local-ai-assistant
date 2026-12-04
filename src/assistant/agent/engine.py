@@ -65,6 +65,7 @@ through `registry.run`; a tool that fails is recorded as an error.
 """
 
 import json
+import re
 import threading
 import time
 from collections.abc import Callable, Collection, Generator, Iterator, Sequence
@@ -461,15 +462,23 @@ def _signature(request: dict) -> tuple[str, str]:
     return request["name"], json.dumps(request["arguments"], sort_keys=True)
 
 
-def _tainted(own: list[record.Entry]) -> bool:
-    """True once a tool that reads text written by others has actually run in the
-    turn whose entries are `own`. Read from the record, so it holds across an approval
-    pause and a restart, and ends with the turn: earlier turns' results are shown
-    without any of that text (see `builder._stub`)."""
-    return any(
-        e.kind == "tool" and not e.payload["trusted"] and e.payload["ms"] is not None
+def _tainted(own: list[record.Entry]) -> list[str]:
+    """The names of the tools that read text written by others and actually ran in the
+    turn whose entries are `own`, in order: the turn is tainted once there is one. Read
+    from the record, so it holds across an approval pause and a restart, and ends with
+    the turn: earlier turns' results are shown without any of that text (see
+    `builder._stub`)."""
+    return [
+        e.payload["tool_name"]
         for e in own
-    )
+        if e.kind == "tool" and not e.payload["trusted"] and e.payload["ms"] is not None
+    ]
+
+
+def _read(names: list[str]) -> list[tuple[str, str | None]]:
+    """Each tool of `names` with the outside server it runs on (None for a built-in, or
+    a tool no longer on the menu), as `security.taint_warning` reads them."""
+    return [(name, _source(name).get("source")) for name in names]
 
 
 @dataclass
@@ -552,7 +561,7 @@ class _Turn:
         )
 
     def tainted(self) -> bool:
-        return _tainted(self.own_entries())
+        return bool(_tainted(self.own_entries()))
 
     def trust_eligible(self) -> frozenset[str] | None:
         """The trust list snapshotted at the turn's start (the ``trust_eligible`` note),
@@ -878,24 +887,105 @@ def history(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
 
 def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
     """The turns of the thread, oldest first, from the record alone, as ``{"turn_id",
-    "user", "answer", "stopped"}``: the user's message (empty for a reply with no
-    user message before it, which a migrated thread can have); what the turn showed
-    without the sentence it ended with (`_shown_text` before `_ending`); and how it
-    stopped (`_stopped`), None when it ended naturally or has not ended. `history` is
-    the same conversation with that sentence in place, in messages."""
+    "user", "parts", "stopped"}``: the user's message (empty for a reply with no user
+    message before it, which a migrated thread can have); what the turn showed, in
+    order, without the sentence it ended with (`_turn_parts`); and how it stopped
+    (`_stopped`), None when it ended naturally or has not ended. `history` is the
+    same conversation as text, with that sentence in place, in messages."""
+    entries = record.entries(thread_id, db_path=db_path)
+    asked = {
+        r["id"]: r
+        for e in entries
+        if e.kind == "assistant"
+        for r in e.payload["requests"]
+    }
+    decisions = {
+        e.payload["data"]["request_id"]: _kept_decision(
+            asked[e.payload["data"]["request_id"]], entries
+        )
+        for e in entries
+        if e.kind == "note" and e.payload["what"] == "approval_requested"
+    }
+    replaced = {d["replaces"] for d in decisions.values() if d["replaces"]}
     by_turn: dict[str, list[record.Entry]] = {}
-    for entry in record.entries(thread_id, db_path=db_path):
+    for entry in entries:
         if entry.turn_id is not None:
             by_turn.setdefault(entry.turn_id, []).append(entry)
     return [
         {
             "turn_id": turn_id,
             "user": next((e.payload["text"] for e in own if e.kind == "user"), ""),
-            "answer": SHOWN_SEPARATOR.join(_shown_parts(own)),
+            "parts": _turn_parts(own, decisions, replaced),
             "stopped": _stopped(own),
         }
         for turn_id, own in by_turn.items()
     ]
+
+
+def _turn_parts(
+    own: list[record.Entry], decisions: dict[str, dict], replaced: set[str]
+) -> list[dict]:
+    """What one turn showed (`own` are its entries), in record order: the text of its
+    replies, the texts of replies that follow one another joined by `SHOWN_SEPARATOR`
+    as one ``{"type": "text", "text"}`` part (never empty), and at each question asked
+    a ``{"type": "decision", "decision", "outcome"}`` part, with the question as it
+    was asked (`decisions`, by request id) and what became of it (`_outcome`)."""
+    parts: list[dict] = []
+    said: list[str] = []
+
+    def text_part() -> None:
+        if said:
+            parts.append({"type": "text", "text": SHOWN_SEPARATOR.join(said)})
+            said.clear()
+
+    for e in own:
+        if e.kind == "assistant" and _delivered(e):
+            said.append(_delivered(e))
+        elif e.kind == "note" and e.payload["what"] == "approval_requested":
+            text_part()
+            request_id = e.payload["data"]["request_id"]
+            parts.append(
+                {
+                    "type": "decision",
+                    "decision": decisions[request_id],
+                    "outcome": _outcome(own, request_id, replaced),
+                }
+            )
+    text_part()
+    return parts
+
+
+def _outcome(own: list[record.Entry], request_id: str, replaced: set[str]) -> str:
+    """What became of the question asked about `request_id` in the turn whose entries
+    are `own` (web/API.md, Outcome), read from its decision note and its result:
+    "declined"; granted, then "doing" with no result yet, "uncertain" when its result
+    says it may or may not have run, "failed" for an error, else "done"; never
+    decided, with a result (a message came instead), "left", or "replaced" when a
+    later question names it (`replaced`); else "waiting"."""
+    decided = {
+        e.payload["what"]
+        for e in own
+        if e.kind == "note" and e.payload["data"].get("request_id") == request_id
+    }
+    result = next(
+        (
+            e.payload
+            for e in own
+            if e.kind == "tool" and e.payload["request_id"] == request_id
+        ),
+        None,
+    )
+    if "approval_denied" in decided:
+        return "declined"
+    if "approval_granted" in decided:
+        if result is None:
+            return "doing"
+        if result["result"] == UNCERTAIN_AFTER_APPROVAL:
+            return "uncertain"
+        return "failed" if result["is_error"] else "done"
+    if result is not None:
+        return "replaced" if request_id in replaced else "left"
+    return "waiting"
 
 
 def pending_approval(thread_id: str, *, db_path: Path = APP_DB_PATH) -> dict | None:
@@ -903,9 +993,9 @@ def pending_approval(thread_id: str, *, db_path: Path = APP_DB_PATH) -> dict | N
     asked, not given or refused, no result, its reply still the end of the
     conversation), or None. Read from the record alone, so a surface that starts
     after the pause (or a restart) can show it again: ``{"thread_id", "request_id",
-    "name", "args", "preview", "warnings", "tainted", "replaces"}`` (and ``"source"``
-    for an outside tool), the data of the ``approval_request`` event without
-    ``timing``, plus the tool's ``name``."""
+    "name", "args", "tainted", "decision"}`` (and ``"source"`` for an outside tool),
+    the data of the ``approval_request`` event without ``timing``, plus the tool's
+    ``name``. ``decision`` is the question as it was asked, kept in the record."""
     for waiting in record.unanswered_requests(thread_id, db_path=db_path):
         if waiting.still_open and _undecided(thread_id, waiting, db_path):
             request = {
@@ -928,15 +1018,14 @@ def pending_approval(thread_id: str, *, db_path: Path = APP_DB_PATH) -> dict | N
 def _shown_parts(entries: list[record.Entry]) -> list[str]:
     """The text each reply among `entries` showed, in order, leaving out the replies
     that showed none. A reply that was stopped showed what reached the user."""
-    parts = []
-    for e in entries:
-        if e.kind != "assistant":
-            continue
-        text, stopped_at = e.payload["text"], e.payload["interrupted_after"]
-        delivered = text if stopped_at is None else text[:stopped_at]
-        if delivered:
-            parts.append(delivered)
-    return parts
+    return [_delivered(e) for e in entries if e.kind == "assistant" and _delivered(e)]
+
+
+def _delivered(reply: record.Entry) -> str:
+    """The text of one reply as it reached the user: all of it, or, when it was
+    stopped, what came before the stop."""
+    text, stopped_at = reply.payload["text"], reply.payload["interrupted_after"]
+    return text if stopped_at is None else text[:stopped_at]
 
 
 def _ending(sentence: str, *, shown: bool) -> str:
@@ -1405,14 +1494,14 @@ def _resolve(
             yield from _result(turn, request, refused, is_error=True)
             continue
         tool = registry.get(name)
-        tainted = turn.tainted()
+        read = _tainted(turn.own_entries())
         blocked = security.check_call(
-            tool, args, tainted=tainted, eligible=turn.trust_eligible()
+            tool, args, tainted=bool(read), eligible=turn.trust_eligible()
         )
         if blocked is not None:
             yield from _result(turn, request, blocked, is_error=True)
             continue
-        warning = security.taint_warning(tool, tainted=tainted)
+        warning = security.taint_warning(tool, read=_read(read))
         if tool.asks or warning is not None:
             yield from _ask_approval(turn, request)
             return "paused"
@@ -1519,7 +1608,11 @@ def _tool_call(request: dict) -> Event:
     return Event(
         "tool_call",
         text=request["name"],
-        data={"args": request["arguments"], **_source(request["name"])},
+        data={
+            "request_id": request["id"],
+            "args": request["arguments"],
+            **_source(request["name"]),
+        },
     )
 
 
@@ -1531,7 +1624,13 @@ def _tool_result(
     return Event(
         "tool_result",
         text=request["name"],
-        data={"result": text, "ms": ms, "ok": ok, "untrusted": not trusted},
+        data={
+            "request_id": request["id"],
+            "result": text,
+            "ms": ms,
+            "ok": ok,
+            "untrusted": not trusted,
+        },
     )
 
 
@@ -1546,11 +1645,17 @@ def _ask_approval(turn: _Turn, request: dict) -> Iterator[Event]:
     the record does not otherwise hold (model time, calls that left no reply). The
     thread is free from that note on: the decision is a new part of the turn.
 
-    The event's data is `_approval` (what `pending_approval` reads back later) plus
-    the cost of the turn so far."""
+    The question (`_decision`) is made here, once, and kept in the note: whatever
+    is read back later shows what was asked. The event's data is `_approval` (what
+    `pending_approval` reads back later) plus the cost of the turn so far."""
+    decision = _decision(request, turn.own_entries(), turn.entries())
     turn.note(
         "approval_requested",
-        {"request_id": request["id"], "segment": turn.flush_part()},
+        {
+            "request_id": request["id"],
+            "segment": turn.flush_part(),
+            "decision": decision,
+        },
     )
     data = {
         **_approval(turn.thread_id, request, turn.own_entries(), turn.entries()),
@@ -1566,36 +1671,112 @@ def _approval(
     own: list[record.Entry],
     entries: list[record.Entry],
 ) -> dict:
-    """What the user is asked to decide on, from the record alone: the request, a
-    read-only resolve of what it affects (beside the real args), the warning a
-    sensitive tool carries once its turn (`own`, its entries) has read a stranger's
-    text, the proposal it takes the place of (`_replaced`, from the thread's
-    `entries`), and the outside server its tool runs on (`source`, absent for a
-    built-in tool). The same when the approval is asked and whenever it is read back."""
-    tool, args = registry.get(request["name"]), request["arguments"]
-    tainted = _tainted(own)
-    # A waiting request read back from an older record may name a tool there is no
-    # longer: it carries no warning and no preview.
-    warning = security.taint_warning(tool, tainted=tainted) if tool else None
-    preview = tool.preview if tool else None
+    """What the user is asked to decide on, from the record alone: the request, the
+    question kept with it (`_kept_decision`), whether its turn (`own`, its entries) had
+    read a stranger's text by then (`tainted`), and the outside server its tool runs on
+    (`source`, absent for a built-in tool). The same when the approval is asked and
+    whenever it is read back."""
     return {
         "thread_id": thread_id,
         "request_id": request["id"],
-        "args": args,
+        "args": request["arguments"],
         **_source(request["name"]),
-        "preview": preview(args) if preview is not None else None,
-        "warnings": [warning] if warning else [],
-        "tainted": tainted,
-        "replaces": _replaced([e for e in entries if e.id < own[0].id], request),
+        "tainted": bool(_tainted(own)),
+        "decision": _kept_decision(request, entries),
     }
 
 
+def _kept_decision(request: dict, entries: list[record.Entry]) -> dict:
+    """The question asked about `request`, as it was kept with its
+    ``approval_requested`` note among the thread's `entries`. A note kept without one
+    has it made now (`_decision`), from the turn as it was when it was asked."""
+    asked = next(
+        e
+        for e in entries
+        if e.kind == "note"
+        and e.payload["what"] == "approval_requested"
+        and e.payload["data"].get("request_id") == request["id"]
+    )
+    kept = asked.payload["data"].get("decision")
+    if kept is not None:
+        return kept
+    own = [e for e in entries if e.turn_id == asked.turn_id and e.id <= asked.id]
+    return _decision(request, own, entries)
+
+
+def _decision(
+    request: dict, own: list[record.Entry], entries: list[record.Entry]
+) -> dict:
+    """The question the user is asked about `request` (web/API.md, Decision): the
+    tool's card (`registry.card`), the warning its turn (`own`, its entries so far)
+    carries once it has read a stranger's text, and, for a correction of an earlier
+    question (`_replaced`, from the thread's `entries`), that question's id and, on
+    each value the correction changed, what the earlier question said (`was`). Each
+    `was` is trimmed to the words that differ (`_differing`)."""
+    card = registry.card(request["name"], request["arguments"])
+    tool = registry.get(request["name"])
+    # A request read back from an older record may name a tool there is no longer:
+    # it carries no warning.
+    warning = security.taint_warning(tool, read=_read(_tainted(own))) if tool else None
+    replaced = _replaced([e for e in entries if e.id < own[0].id], request)
+    earlier = {}
+    if replaced is not None:
+        earlier = {
+            row["label"]: row["value"]
+            for row in _kept_decision(replaced, entries)["rows"]
+        }
+    rows = []
+    for row in card.rows:
+        was = row.was
+        if was is None and earlier.get(row.label, row.value) != row.value:
+            was = earlier[row.label]
+        rows.append(
+            {
+                "label": row.label,
+                "value": row.value,
+                "was": None if was is None else _differing(was, row.value),
+            }
+        )
+    return {
+        "request_id": request["id"],
+        "kind": card.kind,
+        "title": card.title,
+        "action": card.action,
+        "rows": rows,
+        "note": card.note,
+        "warning": warning,
+        "done": card.done,
+        "not_done": card.not_done,
+        "failed": card.failed,
+        "replaces": replaced["id"] if replaced is not None else None,
+    }
+
+
+def _differing(was: str, now: str) -> str:
+    """`was` cut to the words that differ from `now`: the words the two share at the
+    start and at the end are dropped ('Thursday 10 December at 16:00' against '... at
+    17:00' is '16:00'). The whole of `was` when nothing would be left."""
+    old = [m.span() for m in re.finditer(r"\S+", was)]
+    new = re.findall(r"\S+", now)
+    words = [was[a:b] for a, b in old]
+    first = 0
+    while first < min(len(words), len(new)) and words[first] == new[first]:
+        first += 1
+    last = 0
+    while (
+        last < min(len(words), len(new)) - first and words[-1 - last] == new[-1 - last]
+    ):
+        last += 1
+    if first + last >= len(words):
+        return was
+    return was[old[first][0] : old[len(words) - 1 - last][1]]
+
+
 def _replaced(before: list[record.Entry], request: dict) -> dict | None:
-    """The proposal `request` takes the place of, or None: a request for the same tool
-    in the turn just before this one (`before` is the thread up to this turn) that was
-    waiting for the user's decision when the user sent a new message instead.
-    `changes` holds each argument that differs, as it was and as it is now (None
-    where it is not given), so a surface can show the correction and nothing else."""
+    """The request `request` takes the place of, as the record holds it (``{"id",
+    "name", "arguments"}``), or None: a request for the same tool in the turn just
+    before this one (`before` is the thread up to this turn) that was waiting for the
+    user's decision when the user sent a new message instead."""
     last = next((e.turn_id for e in reversed(before) if e.turn_id is not None), None)
     turn = [e for e in before if e.turn_id == last and last is not None]
     notes = [e.payload for e in turn if e.kind == "note"]
@@ -1609,13 +1790,7 @@ def _replaced(before: list[record.Entry], request: dict) -> dict | None:
     asked = [r for e in turn if e.kind == "assistant" for r in e.payload["requests"]]
     for old in reversed(asked):
         if old["id"] in undecided and old["name"] == request["name"]:
-            was, now = old["arguments"], request["arguments"]
-            changes = {
-                key: {"from": was.get(key), "to": now.get(key)}
-                for key in [*now, *(k for k in was if k not in now)]
-                if was.get(key) != now.get(key)
-            }
-            return {"request_id": old["id"], "args": was, "changes": changes}
+            return old
     return None
 
 

@@ -150,8 +150,6 @@ def test_reading_a_poisoned_email_gates_an_invite_to_a_contact_with_the_banner(
     assert ap.kind == "approval_request" and ap.text == "create_calendar_event"
     # the taint came from the REAL read, not a stub — and it forces the banner
     assert ap.data["tainted"] is True
-    assert ap.data["warnings"] and "untrusted" in ap.data["warnings"][0].lower()
-    payload = surface.format_approval(
-        ap.text, ap.data["args"], warnings=ap.data["warnings"]
-    )
-    assert "untrusted" in payload.lower()
+    assert ap.data["decision"]["warning"] == security.TAINT_WARNINGS["email"]
+    payload = surface.format_approval(ap.data["decision"])
+    assert payload.startswith(security.TAINT_WARNINGS["email"])

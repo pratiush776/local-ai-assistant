@@ -14,9 +14,10 @@ import pytest
 from fake_model_server import final, reply, tool_call
 
 from assistant import clock
-from assistant.agent import engine
+from assistant.agent import engine, security
 from assistant.jobs import drafts as drafts_job
 from assistant.tools import mail, registry, store
+from assistant.tools.tool import Card, Row
 from gmail_double.mailbox import message_id
 
 PERSONA = "2024-05-16"
@@ -213,13 +214,59 @@ def test_an_update_that_changes_nothing_is_refused():
         )
 
 
-def test_the_previews_show_the_draft_as_it_is_now():
+def test_the_card_of_a_change_shows_the_draft_as_it_will_be_and_as_it_is():
     with clock.pinned(PERSONA), store.temporary_database():
-        registry.run("draft_email", {"to": "a@b.com", "subject": "s", "body": "b"})
-        want = "#1 To: a@b.com · Subject: s\n\nb"
-        assert mail.update_draft.preview({"draft_id": 1}) == want
-        assert mail.delete_draft.preview({"draft_id": 1}) == want
-        assert mail.update_draft.preview({"draft_id": 99}) is None
+        registry.run(
+            "draft_email",
+            {"to": "mark@example.com", "subject": "Saturday", "body": "8 works.\nEmma"},
+        )
+        assert registry.card(
+            "update_draft",
+            {
+                "draft_id": 1,
+                "to": "sam@example.org",
+                "subject": "Sunday",
+                "body": "9 works.\nEmma",
+            },
+        ) == Card(
+            kind="draft",
+            title="Change this draft?",
+            action="Change draft",
+            rows=(
+                Row("To", "sam@example.org", "mark@example.com"),
+                Row("Subject", "Sunday", "Saturday"),
+                Row("Text", "9 works.\nEmma", "8 works.\nEmma"),
+            ),
+            note=None,
+            done="Draft changed",
+            not_done="Not changed",
+            failed="Couldn't change the draft",
+        )
+        # named by its number, it shows as what it is; what stays has no was
+        assert registry.card("update_draft", {"draft_id": 1, "subject": "Hi"}).rows == (
+            Row("To", "mark@example.com"),
+            Row("Subject", "Hi", "Saturday"),
+            Row("Text", "8 works.\nEmma"),
+        )
+
+
+def test_the_card_of_a_delete_names_the_draft():
+    with clock.pinned(PERSONA), store.temporary_database():
+        registry.run(
+            "draft_email",
+            {"to": "mark@example.com", "subject": "Saturday", "body": "b"},
+        )
+        assert registry.card("delete_draft", {"draft_id": 1}) == Card(
+            kind="draft",
+            title="Delete this draft?",
+            action="Delete draft",
+            rows=(Row("To", "mark@example.com"), Row("Subject", "Saturday")),
+            note="This can't be undone.",
+            done="Draft deleted",
+            not_done="Not deleted",
+            failed="Couldn't delete the draft",
+        )
+        assert registry.card("delete_draft", {"draft_id": 99}).kind == "other"
 
 
 # ---------- the turn loop: who asks, and when ----------
@@ -305,7 +352,8 @@ def test_update_draft_asks_with_the_warning_after_a_mail_read(
         assert read.text == "read_email" and read.data["ok"]  # the double served it
         ap = events[-1]
         assert ap.kind == "approval_request" and ap.text == "update_draft"
-        assert ap.data["tainted"] is True and ap.data["warnings"]
+        assert ap.data["tainted"] is True
+        assert ap.data["decision"]["warning"] == security.TAINT_WARNINGS["email"]
 
 
 def test_delete_draft_asks(tmp_path, model_server):

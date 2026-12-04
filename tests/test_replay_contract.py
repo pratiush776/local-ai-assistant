@@ -315,7 +315,7 @@ def test_bulky_and_private_payloads_are_reduced_to_what_the_metrics_read():
                 "args": REMINDER,
                 "request_id": "t:1",
                 "tainted": True,
-                "warnings": ["careful"],
+                "decision": {"title": "Add this reminder?", "warning": "careful"},
                 "state": [{"role": "system", "content": "working state"}],
             },
         )

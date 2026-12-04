@@ -286,6 +286,10 @@ class NewMessage(BaseModel):
     client_id: str
 
 
+class Answer(BaseModel):
+    answer: object = None  # checked by the call: anything but "yes" or "no" is a 422
+
+
 def create_app(
     *,
     db_path: Path = APP_DB_PATH,
@@ -386,14 +390,21 @@ def create_app(
         finally:
             live.release(thread_id, gone=gone)
 
-    def turns(thread_id: str) -> list[dict]:
+    def turns(thread_id: str, running: bool) -> list[dict]:
         """The thread's turns as the screen reads them back (`engine.turns`). A turn
         that is waiting on a question (a tool that asks before it changes something)
-        reads as stopped with ``needs_decision``, as its stream ended: step 1 can not
-        show the question. It is the thread's last turn, until the next message."""
+        reads as stopped with ``needs_decision``, as its stream ended; it is the
+        thread's last turn, until the question is answered or the next message is
+        sent. A change that was said yes to and has no result while no turn is
+        `running` in the chat reads ``uncertain``: Splash stopped while making it."""
         found = engine.turns(thread_id, db_path=db_path)
         if found and engine.pending_approval(thread_id, db_path=db_path) is not None:
             found[-1]["stopped"] = "needs_decision"
+        if not running:
+            for turn in found:
+                for part in turn["parts"]:
+                    if part["type"] == "decision" and part["outcome"] == "doing":
+                        part["outcome"] = "uncertain"
         return found
 
     @app.get(f"{API}/status")
@@ -435,7 +446,7 @@ def create_app(
         return {
             "thread_id": thread_id,
             "title": thread.title,
-            "turns": turns(thread_id),
+            "turns": turns(thread_id, running),
             "running": running,
             "naming": live.naming(thread_id),
             "memory": memory(thread_id, stored),
@@ -527,6 +538,19 @@ def create_app(
         run = live.start(thread_id, text, message.client_id)
         if run is None:
             return JSONResponse({"error": "busy"}, status_code=409)
+        return _stream(run, 0)
+
+    @app.post(f"{API}/threads/{{thread_id}}/decisions/{{request_id}}")
+    def decide(thread_id: str, request_id: str, body: Answer):
+        """Answer the question a turn waits on (web/API.md, "Answering"): the rest of
+        that turn, run like a message's turn (`runs.Runs.answer`)."""
+        if body.answer not in ("yes", "no"):
+            return JSONResponse({"error": "answer"}, status_code=422)
+        if chat(thread_id) is None:
+            return _not_found()
+        run = live.answer(thread_id, request_id, body.answer == "yes")
+        if isinstance(run, str):
+            return JSONResponse({"error": run}, status_code=409)
         return _stream(run, 0)
 
     @app.get(f"{API}/threads/{{thread_id}}/events")

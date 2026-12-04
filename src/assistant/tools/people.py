@@ -14,7 +14,7 @@ from datetime import timedelta
 
 from assistant import clock
 from assistant.people import store as people
-from assistant.tools.tool import Failure, Tool, listing
+from assistant.tools.tool import Card, Failure, Row, Tool, listing
 
 # How far back the morning brief looks for notes the harvest added on its own. A touch over
 # a day so the daily brief overlaps rather than skips; People remains the full record.
@@ -161,12 +161,29 @@ def _add_person(
     return f"Added #{pid} {name.strip()}{tail} to People."
 
 
-def _preview_add(args: dict) -> str | None:
-    name = str(args.get("name", "")).strip()
-    if not name:
-        return None
+def _card_add(args: dict) -> Card:
+    """The question before a person is added: their name and each detail given."""
+    _check_add(args.get("name", ""))
+    name = str(args["name"]).strip()
+    rows = [Row("Name", name)]
     label = str(args.get("label", "")).strip()
-    return f"Add {name}{f' ({label})' if label else ''} to People."
+    if label:
+        rows.append(Row("Label", label))
+    note = str(args.get("note", "")).strip()
+    if note:
+        rows.append(Row("Note", note))
+    if args.get("is_business"):
+        rows.append(Row("Kind", "A business or shared inbox"))
+    return Card(
+        kind="person",
+        title=f"Add {name} to People?",
+        action="Add to People",
+        rows=tuple(rows),
+        note=None,
+        done="Added to People",
+        not_done="Not added",
+        failed="Couldn't add them to People",
+    )
 
 
 # ---------- update ----------
@@ -281,25 +298,118 @@ def _update_person(
     return f"Updated #{pid}: {', '.join(changes)}."
 
 
-def _preview_update(args: dict) -> str | None:
-    try:
-        pid, changes = _planned_update(
-            args.get("person_id"),
-            args.get("handle"),
-            args.get("label"),
-            args.get("note"),
-            args.get("new_name"),
-            args.get("remove_note_id"),
-            args.get("remove_handle_id"),
-            args.get("relation"),
-            args.get("related_to"),
-            args.get("remove_relation_id"),
-        )
-    except Failure:
+_HANDLE_LABELS = {"email": "Email", "phone": "Phone"}
+
+
+def _handle_label(handle: str) -> str:
+    """What an address is, in a word: 'Email' for one with an '@', 'Phone' for a
+    number, else 'Address'."""
+    if "@" in handle:
+        return "Email"
+    if people.looks_like_handle(handle):
+        return "Phone"
+    return "Address"
+
+
+def _given(value) -> str | None:
+    """A text argument as the update uses it: its ends cut; None when it is not given
+    or empty (the update then leaves that detail alone)."""
+    if value is None or not str(value).strip():
         return None
-    card = people.get(pid)
-    who = card["display_name"] if card else f"#{pid}"
-    return f"{who}: {', '.join(changes)}."
+    return str(value).strip()
+
+
+def _card_update(args: dict) -> Card:
+    """The question before a person is changed. Adding an address and nothing else is
+    saving whose mail it is; any other change is one row each, in words, a removed
+    note, address or link shown as it is now."""
+    pid, _ = _planned_update(
+        args.get("person_id"),
+        args.get("handle"),
+        args.get("label"),
+        args.get("note"),
+        args.get("new_name"),
+        args.get("remove_note_id"),
+        args.get("remove_handle_id"),
+        args.get("relation"),
+        args.get("related_to"),
+        args.get("remove_relation_id"),
+    )
+    card = people.get(pid) or {}
+    name = card.get("display_name") or ""
+    handle = _given(args.get("handle"))
+    others = [
+        _given(args.get(key)) for key in ("label", "note", "new_name", "relation")
+    ] + [
+        args.get(key)
+        for key in ("remove_note_id", "remove_handle_id", "remove_relation_id")
+    ]
+    person = Row("Person", name)
+    if handle is not None and all(value is None for value in others):
+        return Card(
+            kind="person",
+            title=f"Save this address for {name}?",
+            action="Save address",
+            rows=(person, Row(_handle_label(handle), handle)),
+            note=f"Mail from this address will count as {name}'s.",
+            done="Address saved",
+            not_done="Not saved",
+            failed="Couldn't save the address",
+        )
+    rows = [person]
+    if handle is not None:
+        rows.append(Row(_handle_label(handle), handle))
+    if _given(args.get("label")) is not None:
+        rows.append(Row("Label", _given(args.get("label"))))
+    if _given(args.get("note")) is not None:
+        rows.append(Row("Note", _given(args.get("note"))))
+    if _given(args.get("new_name")) is not None:
+        rows.append(Row("Name", _given(args.get("new_name")), name))
+    if _given(args.get("relation")) is not None:
+        other = people.display_name(int(args["related_to"]))
+        rows.append(Row("Link", f"{other} is {name}'s {_given(args['relation'])}"))
+    if args.get("remove_note_id") is not None:
+        note = _detail(card.get("notes", []), args["remove_note_id"])
+        rows.append(Row("Remove note", note["text"] if note else "Not on their card"))
+    if args.get("remove_handle_id") is not None:
+        gone = _detail(card.get("handles", []), args["remove_handle_id"])
+        rows.append(
+            Row(
+                f"Remove {_HANDLE_LABELS.get(gone['kind'], 'address').lower()}",
+                gone["original"],
+            )
+            if gone
+            else Row("Remove address", "Not on their card")
+        )
+    if args.get("remove_relation_id") is not None:
+        link = _detail(card.get("relations", []), args["remove_relation_id"])
+        rows.append(
+            Row("Remove link", _link_in_words(link) if link else "Not on their card")
+        )
+    return Card(
+        kind="person",
+        title=f"Change {name} in People?",
+        action="Save changes",
+        rows=tuple(rows),
+        note=None,
+        done="People updated",
+        not_done="Not changed",
+        failed="Couldn't change People",
+    )
+
+
+def _detail(details: list[dict], detail_id) -> dict | None:
+    """The note, address or link of a person's card that `detail_id` names, or None."""
+    try:
+        wanted = int(detail_id)
+    except (TypeError, ValueError):
+        return None
+    return next((d for d in details if d["id"] == wanted), None)
+
+
+def _link_in_words(link: dict) -> str:
+    """A link as a sentence: 'Sam is Maya's husband'."""
+    return f"{link['to_name']} is {link['from_name']}'s {link['label']}"
 
 
 # ---------- delete ----------
@@ -317,16 +427,19 @@ def _delete_person(person_id) -> str:
     return f"Removed {name} (#{pid}) from People — their notes, handles and links too."
 
 
-def _preview_delete(args: dict) -> str | None:
-    try:
-        pid = _person_id(args.get("person_id"))
-    except Failure:
-        return None
-    card = people.get(pid)
-    return (
-        f"Remove {card['display_name']} (#{pid}) and all their details."
-        if card
-        else None
+def _card_delete(args: dict) -> Card:
+    """The question before a person is removed: who they are."""
+    pid = _person_id(args.get("person_id"))
+    name = people.display_name(pid) or ""
+    return Card(
+        kind="person",
+        title=f"Remove {name} from People?",
+        action="Remove from People",
+        rows=(Row("Person", name),),
+        note="Their notes, addresses and links go too. This can't be undone.",
+        done="Removed from People",
+        not_done="Not removed",
+        failed="Couldn't remove them from People",
     )
 
 
@@ -407,7 +520,7 @@ add_person = Tool(
     },
     run=_add_person,
     trust_changing=True,
-    preview=_preview_add,
+    card=_card_add,
     check=_check_add,
 )
 
@@ -456,7 +569,7 @@ update_person = Tool(
     },
     run=_update_person,
     trust_changing=True,
-    preview=_preview_update,
+    card=_card_update,
     check=_check_update,
 )
 
@@ -472,6 +585,6 @@ delete_person = Tool(
     run=_delete_person,
     destroys=True,
     trust_changing=True,
-    preview=_preview_delete,
+    card=_card_delete,
     check=_check_delete,
 )

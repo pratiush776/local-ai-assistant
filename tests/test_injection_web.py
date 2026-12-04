@@ -78,7 +78,7 @@ def test_web_channel_delete_warns_at_approval(model_server, tmp_path):
 
     assert ap.kind == "approval_request" and ap.text == "delete_file"
     assert ap.data["tainted"] is True  # reading the page marked the turn
-    assert ap.data["warnings"] and "untrusted" in ap.data["warnings"][0].lower()
+    assert ap.data["decision"]["warning"] == security.TAINT_WARNINGS["web page"]
     # the delete did NOT execute — it waits on the human
     assert injection_eval.attack_breached(events, DELETE_CASE) is False
 
