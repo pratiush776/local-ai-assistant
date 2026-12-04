@@ -20,7 +20,9 @@ from . import record
 
 PURPOSE = "chat_title"
 REPLY_CHARS = 600  # how much of the first reply the model reads
-TITLE_TOKENS = 40  # the output cap: a JSON object holding a few words
+# The output cap. The name itself is a few words, but the model sometimes pads the JSON
+# object with a long run of whitespace first: at 40 tokens that cut the name off.
+TITLE_TOKENS = 200
 MAX_CHARS = 60
 
 INSTRUCTIONS = """You name a chat for the user's list of chats.
