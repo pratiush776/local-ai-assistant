@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
 import { Answer } from '../components/Answer'
@@ -42,6 +42,9 @@ function ConversationView({ threadId }: { threadId: string }) {
   const column = useRef<HTMLDivElement>(null)
   const composer = useRef<ComposerHandle>(null)
   const following = useRef(true)
+  // The question last answered by a press here: the focus stays at its place, through the
+  // redraws of its turn, until a message is sent.
+  const [pressed, setPressed] = useState<string | null>(null)
 
 
   useEffect(() => {
@@ -93,6 +96,7 @@ function ConversationView({ threadId }: { threadId: string }) {
 
   async function send(text: string): Promise<boolean> {
     following.current = true
+    setPressed(null)
     const result = await live.send(threadId, text, thread?.turns.length ?? 0)
     if (result === 'missing') navigate('/', { replace: true })
     if (result === 'busy') {
@@ -104,6 +108,7 @@ function ConversationView({ threadId }: { threadId: string }) {
 
   const answer: AnswerCard = (turn, base, requestId, choice) => {
     following.current = true
+    setPressed(requestId)
     void live.answer(threadId, requestId, choice, base, turn).then((result) => {
       if (result === 'missing') navigate('/', { replace: true })
       if (result === 'busy') {
@@ -145,6 +150,7 @@ function ConversationView({ threadId }: { threadId: string }) {
                   onAnswer={
                     last ? (requestId, choice) => answer(turn, index, requestId, choice) : undefined
                   }
+                  pressed={pressed}
                 />
               </TurnView>
             )
@@ -156,6 +162,7 @@ function ConversationView({ threadId }: { threadId: string }) {
               parts={liveParts}
               onRetry={() => void send(entry.turn.user)}
               onAnswer={(requestId, choice) => answer(entry.turn, entry.base, requestId, choice)}
+              pressed={pressed}
             />
           )}
         </div>
@@ -187,12 +194,14 @@ function LiveTurnView({
   parts,
   onRetry,
   onAnswer,
+  pressed,
 }: {
   entry: LiveEntry
   /** The live turn's parts as drawn. */
   parts: Part[]
   onRetry: () => void
   onAnswer: (requestId: string, answer: 'yes' | 'no') => void
+  pressed: string | null
 }) {
   const { api } = useServices()
   const moment = momentOf(entry.turn)
@@ -230,6 +239,7 @@ function LiveTurnView({
         arrivedFrom={entry.seeded}
         answering={entry.answered}
         onAnswer={onAnswer}
+        pressed={pressed}
       />
     </TurnView>
   )

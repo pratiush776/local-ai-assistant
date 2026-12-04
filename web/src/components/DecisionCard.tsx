@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { receiptOf, type Receipt } from '../core/decisions'
 import type { Decision, Outcome } from '../core/types'
 import { AlertIcon, DoneIcon, KindIcon, ShieldIcon } from './Icons'
@@ -23,6 +23,11 @@ interface Props {
   /** Answered no and waiting for its outcome: both buttons are off. */
   answering: boolean
   onAnswer?: (answer: 'yes' | 'no') => void
+  /**
+   * Its Yes or No was pressed on this screen: the keyboard focus stays at its place (the
+   * working line while the change is made, the card while a no is taken, then the receipt).
+   */
+  holdsFocus?: boolean
 }
 
 /**
@@ -30,9 +35,31 @@ interface Props {
  * the one-line receipt that takes its place. When a card is answered on screen, it fades
  * out over its receipt.
  */
-export function DecisionCard({ decision, outcome, arriving, working, answering, onAnswer }: Props) {
+export function DecisionCard({
+  decision,
+  outcome,
+  arriving,
+  working,
+  answering,
+  onAnswer,
+  holdsFocus = false,
+}: Props) {
   const receipt = receiptOf(decision, outcome)
   const isCard = receipt === null
+  const place = useRef<HTMLDivElement>(null)
+  const focusTarget = useRef<HTMLElement>(null)
+  const doing = (isCard ? outcome : null) === 'doing'
+
+  // The press happened inside the card, and what was pressed is gone (the buttons give way
+  // to the working line, the card to its receipt, a redrawn turn to the recorded one): the
+  // focus follows to what stands there now. Never when the person has moved on elsewhere.
+  useEffect(() => {
+    if (!holdsFocus) return
+    const active = document.activeElement
+    const lost = active === null || active === document.body
+    if (!lost && !place.current?.contains(active)) return
+    focusTarget.current?.focus({ preventScroll: true })
+  }, [holdsFocus, isCard, doing])
   // The card as it was last drawn, kept while it fades out once answered on screen.
   const [drawn, setDrawn] = useState({ isCard, outcome })
   const [leaving, setLeaving] = useState(false)
@@ -52,7 +79,7 @@ export function DecisionCard({ decision, outcome, arriving, working, answering, 
   }, [leaving])
 
   return (
-    <div className="grid">
+    <div ref={place} className="grid">
       {(isCard || leaving) && (
         <Card
           decision={decision}
@@ -61,9 +88,16 @@ export function DecisionCard({ decision, outcome, arriving, working, answering, 
           answering={answering}
           onAnswer={onAnswer}
           motion={isCard ? (arriving ? 'arriving' : 'still') : 'leaving'}
+          focusTarget={holdsFocus && isCard ? focusTarget : undefined}
         />
       )}
-      {receipt && <ReceiptLine receipt={receipt} fadeIn={answeredHere} />}
+      {receipt && (
+        <ReceiptLine
+          receipt={receipt}
+          fadeIn={answeredHere}
+          focusTarget={holdsFocus ? focusTarget : undefined}
+        />
+      )}
     </div>
   )
 }
@@ -83,6 +117,7 @@ function Card({
   answering,
   onAnswer,
   motion,
+  focusTarget,
 }: {
   decision: Decision
   doing: boolean
@@ -90,6 +125,8 @@ function Card({
   answering: boolean
   onAnswer?: (answer: 'yes' | 'no') => void
   motion: keyof typeof MOTION
+  /** Where the focus goes after a press: the working line while doing, else the card. */
+  focusTarget?: RefObject<HTMLElement | null>
 }) {
   const titleId = useId()
   const leaving = motion === 'leaving'
@@ -104,6 +141,8 @@ function Card({
 
   return (
     <section
+      ref={focusTarget && !doing ? focusTarget : undefined}
+      tabIndex={focusTarget && !doing ? -1 : undefined}
       role="group"
       aria-labelledby={titleId}
       inert={leaving}
@@ -150,7 +189,11 @@ function Card({
         </div>
       )}
 
-      <div className="mt-5">
+      <div
+        ref={focusTarget && doing ? (focusTarget as RefObject<HTMLDivElement | null>) : undefined}
+        tabIndex={focusTarget && doing ? -1 : undefined}
+        className={doing ? 'mt-5 w-fit rounded-full' : 'mt-5'}
+      >
         {doing ? (
           // The working line where the buttons were, while the change is under way. A card
           // fading out, or one whose turn is no longer running, keeps only its room: the
@@ -186,16 +229,34 @@ function Card({
 }
 
 /** What stays of an answered card (DESIGN.md, "A receipt"). */
-function ReceiptLine({ receipt, fadeIn }: { receipt: Receipt; fadeIn: boolean }) {
+function ReceiptLine({
+  receipt,
+  fadeIn,
+  focusTarget,
+}: {
+  receipt: Receipt
+  fadeIn: boolean
+  /** Its card was answered on this screen: the focus comes here once it stands in its place. */
+  focusTarget?: RefObject<HTMLElement | null>
+}) {
   const motion = fadeIn
     ? 'transition-opacity duration-(--motion-fast) ease-out starting:opacity-0'
     : ''
   const place = `col-start-1 row-start-1 self-start ${motion}`
+  const focus = {
+    ref: focusTarget as RefObject<HTMLDivElement | null> | undefined,
+    tabIndex: focusTarget ? -1 : undefined,
+  }
   if (receipt.look === 'quiet') {
-    return <p className={`${place} py-0.5 text-meta wrap-anywhere text-ink-muted`}>{receipt.words}</p>
+    return (
+      <div {...focus} className={`${place} py-0.5 text-meta wrap-anywhere text-ink-muted`}>
+        {receipt.words}
+      </div>
+    )
   }
   return (
     <div
+      {...focus}
       className={`${place} flex items-start gap-2.5 text-status leading-[1.45] font-normal wrap-anywhere text-ink`}
     >
       {receipt.look === 'done' ? <DoneIcon /> : <AlertIcon />}

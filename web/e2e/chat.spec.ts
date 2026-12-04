@@ -224,6 +224,32 @@ test.describe('asking before a change', () => {
     )
   })
 
+  test('Yes from the keyboard: the focus stays at the card’s place, then on its receipt, never on the page', async ({ page }) => {
+    await asked(page)
+    const add = card(page).getByRole('button', { name: 'Add reminder' })
+    // Back from the field: No, then the action.
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Shift+Tab')
+    await expect(add).toBeFocused()
+    await page.keyboard.press('Enter')
+
+    const focused = page.locator(':focus')
+    const onBody = () => page.evaluate(() => document.activeElement === document.body)
+    await expect(focused).toHaveText('Adding the reminder…')
+    expect(await onBody()).toBe(false)
+    const words = 'Reminder added · Submit the receipt, Thursday 10 December at 16:00'
+    await expect(focused).toHaveText(words)
+    // The turn ends and the chat is read again: the receipt is drawn anew, the focus stays on it.
+    await expect(main(page).locator('.answer')).toHaveText(
+      "Done. I'll remind you on Thursday at four to submit the receipt.",
+    )
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
+    await expect(focused).toHaveText(words)
+    expect(await onBody()).toBe(false)
+    // Reached by keyboard, so its ring shows.
+    expect(await page.evaluate(() => document.activeElement?.matches(':focus-visible'))).toBe(true)
+  })
+
   test('No: "Not added." and the answer after it', async ({ page }) => {
     await asked(page)
     await card(page).getByRole('button', { name: 'No' }).click()

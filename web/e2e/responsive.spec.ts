@@ -302,7 +302,7 @@ test('the question card fits every width in both themes; screenshots of the appr
   const screens = join(test.info().project.outputDir, 'screens')
   for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: scheme })
-    for (const width of [320, 390, 720, 1440]) {
+    for (const width of WIDTHS) {
       await page.setViewportSize({ width, height: HEIGHT })
       for (const [name, address] of Object.entries(states)) {
         await page.goto(address)
@@ -325,6 +325,26 @@ test('the question card fits every width in both themes; screenshots of the appr
       }
     }
   }
+})
+
+test.describe('the question card at 1440 wide and 200% zoom', () => {
+  // Page zoom halves the CSS pixels a window holds: a 1440 by 900 window at 200% lays the
+  // page out in 720 by 450 CSS pixels, each drawn with two device pixels. The fluid root
+  // reads that 720 too, as the browser's own zoom does.
+  test.use({ viewport: { width: 720, height: 450 }, deviceScaleFactor: 2 })
+
+  test('the approved states fit, with no sideways scroll', async ({ page }) => {
+    test.setTimeout(90_000)
+    const states = await approvedStates(page)
+    expect(await rootFontSize(page)).toBeCloseTo(14.5, 1)
+    for (const [name, address] of Object.entries(states)) {
+      await page.goto(address)
+      await expect(
+        name === 'S2Done' ? main(page).getByText('Reminder added') : main(page).getByRole('group'),
+      ).toBeVisible()
+      expect(await sidewaysScrollers(page), `${name} at 1440, 200%`).toEqual([])
+    }
+  })
 })
 
 test.describe('the question card on a touch phone', () => {

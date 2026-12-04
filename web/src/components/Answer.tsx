@@ -27,6 +27,8 @@ interface Props {
   answering?: string | null
   /** Answers a waiting question; given on the chat's last turn only. */
   onAnswer?: (requestId: string, answer: 'yes' | 'no') => void
+  /** The question answered by a press on this screen: the focus stays at its place. */
+  pressed?: string | null
 }
 
 /**
@@ -43,6 +45,7 @@ export function Answer({
   arrivedFrom = Infinity,
   answering = null,
   onAnswer,
+  pressed = null,
 }: Props) {
   const doing = parts.some((part) => part.type === 'decision' && part.outcome === 'doing')
   const copy = copyText(parts)
@@ -73,6 +76,7 @@ export function Answer({
                 working={working}
                 answering={answering === decision.request_id}
                 onAnswer={onAnswer && ((answer) => onAnswer(decision.request_id, answer))}
+                holdsFocus={pressed === decision.request_id}
               />
             )
           })}
