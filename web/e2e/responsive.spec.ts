@@ -1,0 +1,235 @@
+import type { Page } from '@playwright/test'
+import { expect, test } from './fixtures'
+
+// The Responsive section of web/DESIGN.md, against the stand-in backend (mock/server.mjs).
+
+const WIDTHS = [320, 390, 720, 864, 1024, 1440, 1920]
+const HEIGHT = 900
+
+/**
+ * One 120-letter word that holds "policy", so the stand-in answers with its long Markdown
+ * answer and the chat is named by the unbroken word.
+ */
+const LONG_WORD = `policy${'x'.repeat(114)}`
+
+const main = (page: Page) => page.getByRole('main')
+
+/** Starts a chat holding the long answer and the 120-letter word, and waits for its end. */
+async function longConversation(page: Page): Promise<string> {
+  await page.goto('/')
+  const field = page.getByLabel('Message Splash')
+  await field.fill(LONG_WORD)
+  await field.press('Enter')
+  await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  await expect(main(page).getByText('Everything else, including who approves a trip')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+  return page.url()
+}
+
+/** What scrolls sideways: the page itself, or any box but a table's or a code block's. */
+async function sidewaysScrollers(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const found: string[] = []
+    const root = document.documentElement
+    if (root.scrollWidth > root.clientWidth) found.push(`the page: ${root.scrollWidth} > ${root.clientWidth}`)
+    for (const el of document.querySelectorAll<HTMLElement>('body *')) {
+      if (el.closest('.table-box, pre')) continue
+      const overflow = getComputedStyle(el).overflowX
+      if (overflow !== 'auto' && overflow !== 'scroll') continue
+      if (el.scrollWidth > el.clientWidth) {
+        found.push(`${el.tagName.toLowerCase()}.${el.className}: ${el.scrollWidth} > ${el.clientWidth}`)
+      }
+    }
+    return found
+  })
+}
+
+const px = (value: string) => Number.parseFloat(value)
+
+async function rootFontSize(page: Page): Promise<number> {
+  return px(await page.locator('html').evaluate((el) => getComputedStyle(el).fontSize))
+}
+
+/** The smallest font size of any visible element that holds text of its own. */
+async function smallestText(page: Page): Promise<{ size: number; text: string }> {
+  return page.evaluate(() => {
+    let smallest = { size: Infinity, text: '' }
+    for (const el of document.querySelectorAll<HTMLElement>('body *')) {
+      const ownText = [...el.childNodes]
+        .filter((node) => node.nodeType === Node.TEXT_NODE)
+        .map((node) => node.textContent?.trim() ?? '')
+        .join('')
+      if (!ownText || el.getClientRects().length === 0) continue
+      const size = Number.parseFloat(getComputedStyle(el).fontSize)
+      if (size < smallest.size) smallest = { size, text: ownText.slice(0, 40) }
+    }
+    return smallest
+  })
+}
+
+test('nothing scrolls sideways at any width, on a new chat and in a long conversation', async ({ page }) => {
+  const address = await longConversation(page)
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ width, height: HEIGHT })
+    await page.goto('/')
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
+    expect(await sidewaysScrollers(page), `new chat at ${width}`).toEqual([])
+
+    await page.goto(address)
+    await expect(main(page).getByText(LONG_WORD, { exact: true })).toBeVisible()
+    expect(await sidewaysScrollers(page), `conversation at ${width}`).toEqual([])
+  }
+})
+
+test('the root follows the window, answers stay at 15px or more, and no text is under 12px', async ({ page }) => {
+  const address = await longConversation(page)
+  const expected: Record<number, number> = { 720: 14.5, 1440: 16, 1920: 17 }
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ width, height: HEIGHT })
+    await page.goto(address)
+    const answer = main(page).locator('.answer').first()
+    await expect(answer).toBeVisible()
+
+    if (width in expected) expect(await rootFontSize(page)).toBeCloseTo(expected[width], 1)
+    const answerSize = px(await answer.evaluate((el) => getComputedStyle(el).fontSize))
+    expect(answerSize, `the answer at ${width}`).toBeGreaterThanOrEqual(14.9)
+    const conversation = await smallestText(page)
+    expect(conversation.size, `"${conversation.text}" at ${width}`).toBeGreaterThanOrEqual(12)
+
+    await page.goto('/')
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
+    const newChat = await smallestText(page)
+    expect(newChat.size, `"${newChat.text}" on a new chat at ${width}`).toBeGreaterThanOrEqual(12)
+  }
+})
+
+test.describe('on a touch phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('text keeps its full size, the field is 16px or more, and every button is 44 by 44', async ({ page }) => {
+    const address = await longConversation(page)
+    for (const screen of ['/', address]) {
+      await page.goto(screen)
+      await expect(page.getByLabel('Message Splash')).toBeVisible()
+      expect(await rootFontSize(page)).toBeGreaterThanOrEqual(16)
+      const field = px(await page.getByLabel('Message Splash').evaluate((el) => getComputedStyle(el).fontSize))
+      expect(field).toBeGreaterThanOrEqual(16)
+
+      const buttons = page.getByRole('button')
+      expect(await buttons.count()).toBeGreaterThan(2)
+      for (const button of await buttons.all()) {
+        const box = await button.boundingBox()
+        const name = (await button.getAttribute('aria-label')) ?? (await button.innerText())
+        expect(box, `${name} on ${screen}`).not.toBeNull()
+        expect(box!.width, `${name}'s width on ${screen}`).toBeGreaterThanOrEqual(44)
+        expect(box!.height, `${name}'s height on ${screen}`).toBeGreaterThanOrEqual(44)
+      }
+    }
+    // Hover is an extra: with no hover, the copy button shows under every finished answer.
+    await expect(page.getByRole('button', { name: 'Copy answer' })).toBeVisible()
+  })
+})
+
+test('the panel is a sheet under 56rem and docked from it', async ({ page }) => {
+  const panel = page.getByRole('navigation', { name: 'Conversations' })
+  const chats = page.getByRole('button', { name: 'Chats', exact: true })
+
+  await page.setViewportSize({ width: 864, height: HEIGHT })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
+  await expect(panel).toBeHidden()
+  await expect(chats).toBeVisible()
+
+  await page.setViewportSize({ width: 1024, height: HEIGHT })
+  await expect(panel).toBeVisible()
+  await expect(chats).toBeHidden()
+})
+
+test('at 1440 the panel closes, stays closed after a reload, and docks again', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: HEIGHT })
+  await longConversation(page)
+  const panel = page.getByRole('navigation', { name: 'Conversations' })
+  const chats = page.getByRole('button', { name: 'Chats', exact: true })
+  const columnLeft = async () => (await main(page).getByText(LONG_WORD, { exact: true }).boundingBox())!.x
+  const answerLeft = async () => (await main(page).locator('.answer').first().boundingBox())!.x
+
+  await expect(panel).toBeVisible()
+  await expect(chats).toBeHidden()
+  const before = await answerLeft()
+  const bubbleBefore = await columnLeft()
+
+  await page.getByRole('button', { name: 'Close chats' }).click()
+  await expect(panel).toHaveCount(0)
+  await expect(chats).toBeVisible()
+  await expect(page.getByRole('banner').getByRole('button', { name: 'New chat' })).toBeVisible()
+  expect(await answerLeft()).toBeLessThan(before)
+  expect(await columnLeft()).toBeLessThan(bubbleBefore)
+
+  await page.reload()
+  await expect(main(page).locator('.answer').first()).toBeVisible()
+  await expect(panel).toHaveCount(0)
+  await expect(chats).toBeVisible()
+
+  await chats.click()
+  await expect(panel).toBeVisible()
+  await expect(chats).toBeHidden()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(await answerLeft()).toBeCloseTo(before, 0)
+})
+
+test('the top bar has a hairline only once the conversation has scrolled', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 520 })
+  await longConversation(page)
+  const bar = page.getByRole('banner')
+  // The conversation's scrolling box: the parent of the column that holds the turns.
+  const scroller = main(page).locator('.turn').first().locator('xpath=../..')
+  const line = () => bar.evaluate((el) => getComputedStyle(el).borderBottomColor)
+
+  await expect(bar.getByRole('heading', { level: 1 })).toHaveText(LONG_WORD)
+  await scroller.evaluate((el) => el.scrollTo(0, 0))
+  await expect.poll(line).toBe('rgba(0, 0, 0, 0)')
+
+  await scroller.hover()
+  await page.mouse.wheel(0, 300)
+  await expect.poll(line).toBe('rgb(223, 220, 214)') // `rule`, light
+})
+
+test('copy writes the answer\'s Markdown to the clipboard and says "Copied"', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.setViewportSize({ width: 1440, height: HEIGHT })
+  await longConversation(page)
+  const field = page.getByLabel('Message Splash')
+  await field.fill('and one short one')
+  await field.press('Enter')
+  await expect(main(page).locator('.answer')).toHaveCount(2)
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+  await expect(main(page).getByRole('button', { name: 'Copy answer' })).toHaveCount(2)
+
+  // Where the device can hover: hidden under an earlier answer until its turn is hovered,
+  // always shown under the last one.
+  const turns = main(page).locator('.turn')
+  const opacity = (index: number) =>
+    turns.nth(index).locator('.copy-answer').evaluate((el) => getComputedStyle(el).opacity)
+  await page.mouse.move(0, 0)
+  await expect.poll(() => opacity(0)).toBe('0')
+  expect(await opacity(1)).toBe('1')
+  await turns.nth(0).locator('.answer').hover()
+  await expect.poll(() => opacity(0)).toBe('1')
+
+  await turns.nth(0).getByRole('button', { name: 'Copy answer' }).click()
+  await expect(turns.nth(0).getByRole('button', { name: 'Copied' })).toBeVisible()
+  await expect(turns.nth(0).getByText('Copied', { exact: true })).toBeAttached()
+  const copied = await page.evaluate(() => navigator.clipboard.readText())
+  expect(copied.startsWith('Three things changed between the old policy and the new one.')).toBe(true)
+  expect(copied).toContain('- **Meals.** The daily allowance') // the Markdown, not the shown text
+  await expect(turns.nth(0).getByRole('button', { name: 'Copy answer' })).toBeVisible({ timeout: 3_000 })
+})
+
+test('in the dark theme your bubble takes the bubble token, not ink', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await longConversation(page)
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  const bubble = main(page).getByText(LONG_WORD, { exact: true })
+  await expect(bubble).toHaveCSS('background-color', 'rgb(51, 49, 45)') // #33312D
+  await expect(bubble).toHaveCSS('color', 'rgb(237, 232, 223)') // on-bubble #EDE8DF
+})

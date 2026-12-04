@@ -20,6 +20,14 @@
           ? 'dark'
           : 'light'
       }
+      // The chats panel before first paint, by the rule in src/theme/panel.ts: the
+      // remembered choice, else open.
+      try {
+        document.documentElement.dataset.panel =
+          localStorage.getItem('splash-panel') === 'closed' ? 'closed' : 'open'
+      } catch (error) {
+        document.documentElement.dataset.panel = 'open'
+      }
     </script>
   </head>
   <body>

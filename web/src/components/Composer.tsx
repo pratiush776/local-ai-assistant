@@ -18,9 +18,10 @@ export function Composer({ running, onSend, onStop }: Props) {
   const field = useRef<HTMLTextAreaElement>(null)
   const empty = text.trim() === ''
 
-  // A desktop opens with the cursor in the field; a phone would open its keyboard.
+  // Where the pointer is fine (a mouse or trackpad, so a keyboard too) the screen opens
+  // with the cursor in the field, at any width; a touch screen would open its keyboard.
   useEffect(() => {
-    if (window.matchMedia('(min-width: 768px)').matches) field.current?.focus()
+    if (window.matchMedia('(pointer: fine)').matches) field.current?.focus()
   }, [])
 
   // One line to start, growing to six (the CSS max height), then it scrolls.
@@ -72,7 +73,7 @@ export function Composer({ running, onSend, onStop }: Props) {
           event.preventDefault()
           void send()
         }}
-        className="flex min-h-15 items-end gap-1 rounded-[30px] border border-rule bg-paper p-1.5 pl-5 has-[textarea:focus]:border-ink md:gap-1.5 md:pl-5.5"
+        className="flex min-h-15 items-end gap-1 rounded-[1.875rem] border border-rule bg-paper p-1.5 pl-5 has-[textarea:focus]:border-ink-muted wide:gap-1.5 wide:pl-5.5"
       >
         <label htmlFor="message" className="sr-only">
           Message Splash
@@ -85,7 +86,7 @@ export function Composer({ running, onSend, onStop }: Props) {
           placeholder="Message Splash"
           onChange={(event) => setText(event.target.value)}
           onKeyDown={onKeyDown}
-          className="max-h-[calc(6lh+22px)] min-w-0 flex-1 resize-none bg-transparent py-[11px] text-[16.5px] leading-[1.45] text-ink outline-none placeholder:text-ink-muted"
+          className="max-h-[calc(6lh+1.375rem)] min-w-0 flex-1 resize-none bg-transparent py-[0.6875rem] text-body leading-[1.45] text-ink outline-none placeholder:text-ink-muted"
         />
         {running ? (
           <button
@@ -107,7 +108,7 @@ export function Composer({ running, onSend, onStop }: Props) {
           </button>
         )}
       </form>
-      <div aria-live="polite" className="px-5.5 text-[14px] text-ink-muted">
+      <div aria-live="polite" className="px-5.5 text-[0.875rem] text-ink-muted">
         {busyNotice && (
           <p className="pt-2">Still working on your last message. Stop it to send another.</p>
         )}

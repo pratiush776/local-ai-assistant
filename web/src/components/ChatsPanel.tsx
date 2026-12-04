@@ -4,12 +4,16 @@ import { Link, useMatch, useNavigate } from 'react-router'
 import { chatTitle, groupThreads } from '../core/time'
 import type { ThreadSummary } from '../core/types'
 import { threadsQuery, usePendingMessage, useServices } from '../services'
-import { LockIcon, PlusIcon } from './Icons'
+import { choosePanel } from '../theme/panel'
+import { LockIcon, PanelIcon, PlusIcon } from './Icons'
 import { ThemeSwitch } from './ThemeSwitch'
 import { Wordmark } from './Wordmark'
 
 interface Props {
-  /** `sheet`: the full-screen phone version, with larger rows. */
+  /**
+   * `panel`: docked at the side of a wide window, with a button that closes it. `sheet`:
+   * the full-screen version of a narrow window, with larger rows.
+   */
   variant: 'panel' | 'sheet'
   /** Shown after the new-chat button (the sheet's close button). */
   extra?: ReactNode
@@ -35,6 +39,16 @@ export function ChatsPanel({ variant, extra, onChoose }: Props) {
       <div className="flex items-center justify-between gap-3 pl-3">
         <Wordmark />
         <div className="flex items-center gap-2">
+          {!sheet && (
+            <button
+              type="button"
+              aria-label="Close chats"
+              onClick={() => choosePanel('closed')}
+              className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink"
+            >
+              <PanelIcon />
+            </button>
+          )}
           <button
             type="button"
             aria-label="New chat"
@@ -97,7 +111,7 @@ function ChatRow({ thread, selected, sheet, onChoose }: RowProps) {
       aria-current={selected ? 'page' : undefined}
       onClick={onChoose}
       className={`flex items-center rounded-row px-3 hover:text-ink-muted ${
-        sheet ? 'min-h-12 text-[16px]' : 'min-h-11 text-row'
+        sheet ? 'min-h-12 text-[1rem]' : 'min-h-11 text-row'
       } ${selected ? 'bg-tint font-semibold' : 'font-medium'}`}
     >
       <span className="truncate">{chatTitle(thread.title, pending)}</span>

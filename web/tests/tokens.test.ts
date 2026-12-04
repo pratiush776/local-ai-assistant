@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 const SRC = join(import.meta.dirname, '..', 'src')
 const TOKENS = join(SRC, 'theme', 'tokens.css')
-const NAMES = ['bone', 'paper', 'tint', 'rule', 'ink', 'ink-muted', 'amber']
+const NAMES = ['bone', 'paper', 'tint', 'rule', 'ink', 'ink-muted', 'amber', 'bubble', 'on-bubble']
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -37,7 +37,7 @@ describe('the Token Rule', () => {
     expect(offences).toEqual([])
   })
 
-  it('tokens.css gives the seven tokens a value in both themes', () => {
+  it('tokens.css gives the nine tokens a value in both themes', () => {
     const css = readFileSync(TOKENS, 'utf8')
     const block = (selector: string) => {
       const start = css.indexOf(selector)
@@ -47,5 +47,56 @@ describe('the Token Rule', () => {
       const defined = [...block(selector).matchAll(/--([a-z-]+):\s*#[0-9a-f]{6};/gi)].map((m) => m[1])
       expect(defined, selector).toEqual(NAMES)
     }
+  })
+})
+
+/** A length written in pixels: `12px`, `0.5px`, `calc(1rem+22px)`. */
+const PX_LENGTH = /(?<![\w.])(\d*\.?\d+)px\b/g
+
+/** The pixel lengths in `text` that the Rem Rule does not allow, as "line: text". */
+function remOffences(text: string): string[] {
+  const offences: string[] = []
+  let inFocusRing = false
+  text.split('\n').forEach((line, index) => {
+    if (/:focus-visible\s*\{/.test(line)) inFocusRing = true
+    for (const [, value] of line.matchAll(PX_LENGTH)) {
+      // A hairline anywhere; the focus ring's 2px only inside its own rule.
+      if (Number(value) === 1 || (Number(value) === 2 && inFocusRing)) continue
+      offences.push(`${index + 1}: ${line.trim()}`)
+    }
+    if (line.includes('}')) inFocusRing = false
+  })
+  return offences
+}
+
+describe('the Rem Rule', () => {
+  it('no pixel length appears in src/ but a 1px hairline and the 2px focus ring', () => {
+    const offences = files(SRC).flatMap((path) =>
+      remOffences(readFileSync(path, 'utf8')).map((offence) => `${relative(SRC, path)}:${offence}`),
+    )
+    expect(offences).toEqual([])
+  })
+
+  it('catches a pixel length in a class, a token, a calc and a 2px outside the focus ring', () => {
+    expect(remOffences('<div className="w-[280px] text-[16.5px]" />')).toHaveLength(2)
+    expect(remOffences('  --text-body: 16.5px;')).toHaveLength(1)
+    expect(remOffences('max-h-[calc(6lh+22px)]')).toHaveLength(1)
+    expect(remOffences('.caret {\n  width: 2px;\n}')).toEqual(['2: width: 2px;'])
+    expect(remOffences('  border: 0.5px solid var(--color-rule);')).toHaveLength(1)
+  })
+
+  it('allows a hairline, the focus ring, and rem and em', () => {
+    const css = [
+      ':focus-visible {',
+      '  outline: 2px solid var(--color-ink);',
+      '  outline-offset: 2px;',
+      '}',
+      '.box {',
+      '  border: 1px solid var(--color-rule);',
+      '  padding: 0.75rem 1em;',
+      '}',
+    ].join('\n')
+    expect(remOffences(css)).toEqual([])
+    expect(remOffences('<p className="px-4 max-w-[84%]" />')).toEqual([])
   })
 })

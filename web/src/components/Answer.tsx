@@ -1,4 +1,5 @@
 import type { Ending } from '../core/endings'
+import { CopyAnswer } from './CopyAnswer'
 import { EndingLine } from './EndingLine'
 import { Markdown } from './Markdown'
 import { WorkingLine } from './WorkingLine'
@@ -12,15 +13,17 @@ interface Props {
   working?: string | null
   ending: Ending | null
   onRetry?: () => void
+  /** The answer is finished: a copy button sits under it, if it has text. */
+  finished: boolean
 }
 
 /** The assistant's answer: plain text on the page, no bubble, no avatar, no name. */
-export function Answer({ text, live = false, working, ending, onRetry }: Props) {
+export function Answer({ text, live = false, working, ending, onRetry, finished }: Props) {
   const hasText = text !== ''
   return (
-    <div className="flex max-w-measure flex-col items-start">
+    <div className="flex max-w-measure flex-col">
       {live ? (
-        <div aria-live="polite" className="self-stretch">
+        <div aria-live="polite">
           {hasText && <Markdown text={text} live={working === undefined && !ending} />}
         </div>
       ) : (
@@ -36,6 +39,7 @@ export function Answer({ text, live = false, working, ending, onRetry }: Props) 
           <EndingLine ending={ending} onRetry={onRetry} />
         </div>
       )}
+      {finished && hasText && <CopyAnswer text={text} />}
     </div>
   )
 }

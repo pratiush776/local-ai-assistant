@@ -9,10 +9,13 @@ import { threadQuery, threadsQuery, useServices } from '../services'
 const SUGGESTIONS = [
   "What's on my calendar today?",
   'Any unread mail?',
-  'What did Mark say about the hike?',
+  "What's due this week?",
 ]
 
-/** `/`: the greeting, the composer and three suggestions, centred together. */
+/**
+ * `/`: the greeting, the composer and three suggestions, centred together. The greeting, its
+ * line, the composer's outer edge and the first suggestion share one left edge.
+ */
 export function NewChat() {
   const { api, live } = useServices()
   const navigate = useNavigate()
@@ -48,24 +51,24 @@ export function NewChat() {
   }
 
   return (
-    <div className="flex flex-1 flex-col justify-center overflow-y-auto px-2 pt-6 pb-24 max-md:px-3">
+    <div className="flex flex-1 flex-col justify-center overflow-y-auto px-side pt-6 pb-24">
       <div className="mx-auto flex w-full max-w-column flex-col gap-7">
-        <div className="flex flex-col gap-2.5 px-2">
+        <div className="flex flex-col gap-2.5">
           <h1 className="font-display text-display">{hello}</h1>
-          <p className="text-[17px] leading-normal text-ink-muted">
+          <p className="text-[1.0625rem] leading-normal text-ink-muted">
             Ask about your mail, calendar, reminders or files.
           </p>
         </div>
 
         <Composer running={false} onSend={start} />
 
-        <div className="flex flex-wrap gap-2 px-0.5">
+        <div className="flex flex-wrap gap-2">
           {SUGGESTIONS.map((suggestion) => (
             <button
               key={suggestion}
               type="button"
               onClick={() => void start(suggestion).catch(() => {})}
-              className="min-h-11 cursor-pointer rounded-full border border-rule px-4.5 text-[15px] font-medium text-ink"
+              className="min-h-11 cursor-pointer rounded-full border border-rule px-4.5 text-[0.9375rem] font-medium text-ink"
             >
               {suggestion}
             </button>

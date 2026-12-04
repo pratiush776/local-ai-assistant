@@ -9,9 +9,11 @@ import { router } from './router'
 import { createApi } from './core/api'
 import { LiveTurns } from './core/live'
 import { retryUnlessMissing, ServicesContext, threadQuery, threadsQuery } from './services'
+import { startPanel } from './theme/panel'
 import { startTheme } from './theme/theme'
 
 startTheme()
+startPanel()
 
 const api = createApi(import.meta.env.VITE_API_BASE ?? '')
 

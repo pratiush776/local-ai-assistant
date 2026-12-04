@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
 import { Answer } from '../components/Answer'
@@ -7,8 +7,8 @@ import { UserMessage } from '../components/UserMessage'
 import { ApiError } from '../core/api'
 import { endingFor } from '../core/endings'
 import type { LiveEntry } from '../core/live'
-import { chatTitle } from '../core/time'
 import { momentOf } from '../core/turn'
+import { useScreenContext } from '../screen'
 import { statusQuery, threadQuery, useLiveTurn, useServices } from '../services'
 
 const WAKING = 'Waking up. The first message takes a few seconds.'
@@ -31,6 +31,10 @@ function ConversationView({ threadId }: { threadId: string }) {
   const scroller = useRef<HTMLDivElement>(null)
   const column = useRef<HTMLDivElement>(null)
   const following = useRef(true)
+  const { setScrolled } = useScreenContext()
+
+  // The top bar's hairline belongs to this conversation's scrolling.
+  useEffect(() => () => setScrolled(false), [setScrolled])
 
   useEffect(() => {
     if (error instanceof ApiError && error.status === 404) navigate('/', { replace: true })
@@ -77,34 +81,32 @@ function ConversationView({ threadId }: { threadId: string }) {
 
   return (
     <>
-      <header className="hidden w-full max-w-column self-center px-2 pt-5 pb-1 md:block">
-        <h1 className="truncate font-display text-title">{chatTitle(thread.title, entry?.turn.user)}</h1>
-      </header>
-
       <div
         ref={scroller}
         onScroll={(event) => {
           const box = event.currentTarget
           following.current =
             box.scrollHeight - box.scrollTop - box.clientHeight < FOLLOW_SLACK_PX
+          setScrolled(box.scrollTop > 0)
         }}
-        className="min-h-0 flex-1 overflow-y-auto"
+        className="min-h-0 flex-1 overflow-y-auto px-side"
       >
         <div
           ref={column}
-          className="mx-auto flex w-full max-w-column flex-col gap-5 px-4 pt-4 pb-2 md:gap-5.5 md:px-2 md:py-6"
+          className="mx-auto flex w-full max-w-column flex-col gap-5 pt-4 pb-2 wide:gap-5.5 wide:py-6"
         >
           {recorded.map((turn, index) => {
             const last = !entry && index === recorded.length - 1
             return (
-              <Fragment key={turn.turn_id}>
+              <TurnView key={turn.turn_id}>
                 <UserMessage text={turn.user} />
                 <Answer
                   text={turn.answer}
                   ending={endingFor(turn.stopped)}
                   onRetry={last && !running ? () => void send(turn.user) : undefined}
+                  finished
                 />
-              </Fragment>
+              </TurnView>
             )
           })}
           {entry && (
@@ -113,11 +115,18 @@ function ConversationView({ threadId }: { threadId: string }) {
         </div>
       </div>
 
-      <div className="mx-3 mt-2 mb-4 md:mx-0 md:mb-3 md:w-full md:max-w-column md:self-center">
-        <Composer running={running} onSend={send} onStop={() => void live.stop(threadId)} />
+      <div className="mt-2 mb-4 px-side wide:mb-3">
+        <div className="mx-auto w-full max-w-column">
+          <Composer running={running} onSend={send} onStop={() => void live.stop(threadId)} />
+        </div>
       </div>
     </>
   )
+}
+
+/** One turn: your message and its answer. Hovering it, or focus inside it, shows its copy button. */
+function TurnView({ children }: { children: ReactNode }) {
+  return <div className="turn flex flex-col gap-5 wide:gap-5.5">{children}</div>
 }
 
 function LiveTurnView({ entry, onRetry }: { entry: LiveEntry; onRetry: () => void }) {
@@ -143,7 +152,7 @@ function LiveTurnView({ entry, onRetry }: { entry: LiveEntry; onRetry: () => voi
         : undefined
 
   return (
-    <>
+    <TurnView>
       <UserMessage text={entry.turn.user} />
       <Answer
         text={entry.turn.text}
@@ -151,7 +160,8 @@ function LiveTurnView({ entry, onRetry }: { entry: LiveEntry; onRetry: () => voi
         working={working}
         ending={entry.turn.ended ? endingFor(entry.turn.stopped) : null}
         onRetry={onRetry}
+        finished={entry.turn.ended}
       />
-    </>
+    </TurnView>
   )
 }

@@ -14,7 +14,7 @@ export function EndingLine({ ending, onRetry }: Props) {
         <button
           type="button"
           onClick={onRetry}
-          className="min-h-11 cursor-pointer font-semibold text-ink underline underline-offset-3"
+          className="min-h-11 cursor-pointer font-semibold text-ink underline underline-offset-[0.1875rem]"
         >
           Try again
         </button>

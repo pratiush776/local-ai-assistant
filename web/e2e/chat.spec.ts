@@ -156,8 +156,8 @@ test('when the backend is not there the page says so, keeps the message, and rec
   await expect(main(page).locator('.answer')).toContainText('short answer from the stand-in')
 })
 
-test.describe('at phone width', () => {
-  test.use({ viewport: { width: 390, height: 844 } })
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
   test('the panel hides behind the Chats button; choosing a chat closes the sheet and opens it', async ({ page }) => {
     await page.goto('/')
