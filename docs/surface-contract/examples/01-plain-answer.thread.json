@@ -1,0 +1,14 @@
+{
+  "thread_id": "chat-plain",
+  "messages": [
+    {
+      "role": "user",
+      "content": "tell me a short joke about spreadsheets"
+    },
+    {
+      "role": "assistant",
+      "content": "Why did the spreadsheet go to therapy? It had too many **cells**!"
+    }
+  ],
+  "waiting": null
+}

@@ -1,0 +1,439 @@
+"""What the two tools answer, as Google's published contract describes it and as
+Google's server was seen to answer on 2026-12-04.
+
+`Double.search_threads` and `Double.get_thread` take a call's arguments and return its
+structured result, or raise `Refused` with the text of an error result. A conversation
+(a thread) has the id of its first message. A search matches messages and gives back
+their conversations, the one with the newest message first. Conversations a call is to
+hold back (until the user allows them, `server`) are left out of its result and
+counted in `omittedContent`, as Google does.
+"""
+
+import hashlib
+import json
+import textwrap
+from collections.abc import Callable, Collection
+from dataclasses import dataclass
+from datetime import datetime
+from importlib import resources
+from typing import Any
+
+from gmail_double import query as search
+from gmail_double.mailbox import Dates, Email, Mailbox
+
+# Google's own tool list (name, description, input format, output format and
+# annotations), pinned from a capture of the live server.
+CONTRACT: dict[str, Any] = json.loads(
+    resources.files("gmail_double").joinpath("contract.json").read_text("utf-8")
+)
+
+# Observed 2026-12-04: the address of a conversation in Gmail's web view, and of one
+# message in it; the decimals are another numbering of the hex ids.
+THREAD_URL = "https://mail.google.com/mail/?authuser={owner}#all/thread-f:{thread}"
+MESSAGE_URL = THREAD_URL + "|msg-f:{message}"
+# Gmail's number for the first signed-in account, for a mailbox file that names no
+# owner.
+NO_OWNER = "0"
+# Observed 2026-12-04: a snippet is the start of the readable text, white space
+# squeezed, cut at a word's end to at most this many characters before its escapes,
+# with no mark where it was cut.
+SNIPPET_CHARACTERS = 200
+# Observed 2026-12-04: the escapes in a snippet.
+ESCAPES = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}
+# Observed 2026-12-04: Google's text of an HTML email breaks its lines about here.
+LINE_CHARACTERS = 75
+# Observed 2026-12-04: the summary view of a search gives only a conversation's newest
+# message; Google's description says a search gives at most this many.
+SEARCH_MESSAGES_MOST = 5
+ATTACHMENT_ID_CHARACTERS = 404  # observed 2026-12-04
+# A rough size for `sizeEstimate`: the headers, and an HTML email's markup beside its
+# text. Attachments, whose contents the mailbox does not hold, add nothing.
+HEADER_BYTES = 1000
+HTML_BYTES_PER_TEXT_BYTE = 3
+
+PAGE_SIZE_DEFAULT = 20
+PAGE_SIZE_MOST = 50
+NOT_FOUND = "Requested entity was not found."
+WITHHELD = "DATA_PROTECTION_POLICY"  # the reason given for mail held back
+
+# The fields each view of `search_threads` and each format of `get_thread` returns,
+# as Google's descriptions state them, with the four every message carried on
+# 2026-12-04 though the descriptions do not name them (`threadId`, `internalDate`,
+# `historyId`, `sizeEstimate`): (on the conversation, on each message). The live check
+# against Gmail corrects this table, here and nowhere else.
+_THREAD = ("id", "messageCount", "viewUrl", "messages")
+_MINIMAL = (
+    "id",
+    "snippet",
+    "subject",
+    "sender",
+    "toRecipients",
+    "ccRecipients",
+    "bccRecipients",
+    "addressDisplayNames",
+    "date",
+    "labelIds",
+    "viewUrl",
+    "threadId",
+    "internalDate",
+    "historyId",
+    "sizeEstimate",
+)
+_METADATA = tuple(f for f in _MINIMAL if f not in ("snippet", "subject"))
+_PLAIN_TEXT = (*_MINIMAL, "plaintextBody", "attachmentIds", "attachments")
+FIELDS: dict[tuple[str, str | None], tuple[tuple[str, ...], tuple[str, ...]]] = {
+    ("search_threads", None): (_THREAD, _MINIMAL),
+    ("search_threads", "THREAD_VIEW_UNSPECIFIED"): (_THREAD, _MINIMAL),
+    ("search_threads", "THREAD_VIEW_MINIMAL"): (_THREAD, _MINIMAL),
+    ("search_threads", "THREAD_VIEW_SUMMARY"): (_THREAD, _MINIMAL),
+    ("search_threads", "THREAD_VIEW_METADATA_ONLY"): (_THREAD, _METADATA),
+    ("search_threads", "THREAD_VIEW_IDS_ONLY"): (("id",), ()),
+    ("get_thread", None): (_THREAD, _PLAIN_TEXT),
+    ("get_thread", "MESSAGE_FORMAT_UNSPECIFIED"): (_THREAD, _PLAIN_TEXT),
+    ("get_thread", "PLAIN_TEXT"): (_THREAD, _PLAIN_TEXT),
+    ("get_thread", "MINIMAL"): (_THREAD, _MINIMAL),
+    ("get_thread", "METADATA_ONLY"): (_THREAD, _METADATA),
+}
+SUMMARY = "THREAD_VIEW_SUMMARY"
+NOT_SERVED_FORMATS = ("FULL_CONTENT", "RAW")
+
+
+class Refused(Exception):
+    """The call is answered with an error result; the message is its text."""
+
+
+@dataclass(frozen=True)
+class Thread:
+    """One conversation: its messages, oldest first."""
+
+    messages: tuple[Email, ...]
+
+    @property
+    def id(self) -> str:
+        return self.messages[0].id
+
+    @property
+    def subject(self) -> str:
+        return self.messages[0].subject
+
+    @property
+    def received(self) -> bool:
+        """Whether it holds mail the owner did not send."""
+        return any(m.received for m in self.messages)
+
+
+@dataclass(frozen=True)
+class _Page:
+    threads: list[Thread]  # the page's conversations, newest first
+    found: int  # how many conversations the query matches in all
+    next_token: str | None  # the next page's token, when there is one
+    view: str | None
+
+
+class Double:
+    def __init__(self, mailbox: Mailbox, dates: Dates | None = None):
+        self.owner = mailbox.owner or NO_OWNER
+        self.emails = mailbox.emails  # newest first
+        self.dates = dates or Dates()
+        conversations: dict[str, list[Email]] = {}
+        for email in self.emails:
+            conversations.setdefault(email.conversation, []).append(email)
+        # the conversation with the newest message first, each one's messages oldest
+        # first
+        self.threads = [Thread(tuple(reversed(m))) for m in conversations.values()]
+        self._by_id = {thread.id: thread for thread in self.threads}
+
+    def call(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        withhold: Collection[str] = frozenset(),
+    ) -> dict[str, Any]:
+        """The call's result, the conversations whose ids are in `withhold` held
+        back."""
+        tool: Callable[[dict[str, Any], Collection[str]], dict[str, Any]] = {
+            "search_threads": self.search_threads,
+            "get_thread": self.get_thread,
+        }[name]
+        return tool(arguments, withhold)
+
+    def touched(self, name: str, arguments: dict[str, Any]) -> list[Thread]:
+        """The conversations the call would give back. Raises `Refused` as the call
+        would."""
+        if name == "search_threads":
+            return self._page(arguments).threads
+        return [self._opened(arguments)[0]]
+
+    def search_threads(
+        self, arguments: dict[str, Any], withhold: Collection[str] = frozenset()
+    ) -> dict[str, Any]:
+        page = self._page(arguments)
+        if not page.found:
+            return {}
+        thread_fields, message_fields = FIELDS["search_threads", page.view]
+        shown = [t for t in page.threads if t.id not in withhold]
+        result: dict[str, Any] = {}
+        if shown:
+            most = 1 if page.view == SUMMARY else SEARCH_MESSAGES_MOST
+            result["threads"] = [
+                self._thread(t, thread_fields, message_fields, t.messages[-most:])
+                for t in shown
+            ]
+        if page.next_token is not None:
+            result["nextPageToken"] = page.next_token
+        if len(shown) < len(page.threads):
+            result["omittedContent"] = _omitted(len(page.threads) - len(shown))
+        result["resultCountEstimate"] = str(page.found)
+        return result
+
+    def get_thread(
+        self, arguments: dict[str, Any], withhold: Collection[str] = frozenset()
+    ) -> dict[str, Any]:
+        thread, form = self._opened(arguments)
+        thread_fields, message_fields = FIELDS["get_thread", form]
+        if thread.id in withhold:
+            # The thread without its messages, what was held back counted in the field
+            # a search counts it in.
+            fields = tuple(f for f in thread_fields if f != "messages")
+            return {
+                **self._thread(thread, fields, (), ()),
+                "omittedContent": _omitted(1),
+            }
+        return self._thread(thread, thread_fields, message_fields, thread.messages)
+
+    def _page(self, arguments: dict[str, Any]) -> _Page:
+        _only(arguments, ("query", "view", "pageSize", "pageToken", "includeTrash"))
+        text = _text(arguments, "query") or ""
+        view = _text(arguments, "view")
+        if ("search_threads", view) not in FIELDS:
+            raise Refused(f"Unknown view: {view}.")
+        page_size = arguments.get("pageSize", PAGE_SIZE_DEFAULT)
+        if not isinstance(page_size, int) or isinstance(page_size, bool):
+            raise Refused("pageSize must be a whole number.")
+        if not 1 <= page_size <= PAGE_SIZE_MOST:
+            raise Refused(
+                f"pageSize must be from 1 to {PAGE_SIZE_MOST}; it was {page_size}."
+            )
+        token = _text(arguments, "pageToken")
+        if not isinstance(arguments.get("includeTrash", False), bool):
+            raise Refused("includeTrash must be true or false.")
+        # includeTrash changes nothing: the mailbox has no trash.
+        try:
+            matches = search.parse(text, self._mailbox_now)
+        except search.Unsupported as exc:
+            raise Refused(str(exc)) from None
+        found = [t for t in self.threads if any(matches(m) for m in t.messages)]
+        start = _page_start(text, token, len(found)) if token else 0
+        more = start + page_size < len(found)
+        return _Page(
+            threads=found[start : start + page_size],
+            found=len(found),
+            next_token=_page_token(text, start + page_size) if more else None,
+            view=view,
+        )
+
+    def _mailbox_now(self) -> datetime:
+        """The present moment on the clock the mailbox's dates are written in."""
+        return self.dates.now() - self.dates.shift()
+
+    def _opened(self, arguments: dict[str, Any]) -> tuple[Thread, str | None]:
+        """The conversation `get_thread` opens, and the format asked for."""
+        _only(arguments, ("threadId", "messageFormat"))
+        thread_id = _text(arguments, "threadId")
+        if thread_id is None:
+            raise Refused("threadId is required.")
+        form = _text(arguments, "messageFormat")
+        if form in NOT_SERVED_FORMATS:
+            raise Refused(
+                f"This double does not serve the {form} format; use PLAIN_TEXT, "
+                "MINIMAL or METADATA_ONLY."
+            )
+        if ("get_thread", form) not in FIELDS:
+            raise Refused(f"Unknown messageFormat: {form}.")
+        thread = self._by_id.get(thread_id)
+        if thread is None:
+            raise Refused(NOT_FOUND)
+        return thread, form
+
+    def _thread(
+        self,
+        thread: Thread,
+        thread_fields: tuple[str, ...],
+        message_fields: tuple[str, ...],
+        messages: tuple[Email, ...],
+    ) -> dict[str, Any]:
+        result = {
+            "id": thread.id,
+            "messageCount": len(thread.messages),
+            "viewUrl": self._url(thread.id),
+            "messages": [self._message(thread, m, message_fields) for m in messages],
+        }
+        return {field: result[field] for field in thread_fields}
+
+    def _url(self, thread_id: str, message_id: str | None = None) -> str:
+        if message_id is None:
+            return THREAD_URL.format(owner=self.owner, thread=int(thread_id, 16))
+        return MESSAGE_URL.format(
+            owner=self.owner, thread=int(thread_id, 16), message=int(message_id, 16)
+        )
+
+    def _message(
+        self, thread: Thread, email: Email, fields: tuple[str, ...]
+    ) -> dict[str, Any]:
+        named = []
+        for a in email.addresses:
+            pair = {"displayName": a.name, "emailAddress": a.address}
+            if a.name is not None and pair not in named:
+                named.append(pair)
+        labels = ["INBOX"] if email.received else ["SENT"]
+        if email.unread:
+            labels.append("UNREAD")
+        if email.starred:
+            labels.append("STARRED")
+        if email.category is not None:
+            labels.append(f"CATEGORY_{email.category.upper()}")
+        date = email.timestamp + self.dates.shift()
+        body = plaintext(email)
+        attachment_ids = [
+            _attachment_id(email.id, n) for n in range(len(email.attachments))
+        ]
+        message = {
+            "id": email.id,
+            "snippet": snippet(email.body),
+            "subject": email.subject,
+            "sender": email.sender.address,
+            "toRecipients": [a.address for a in email.to],
+            "ccRecipients": [a.address for a in email.cc],
+            "bccRecipients": [a.address for a in email.bcc],
+            "addressDisplayNames": named,
+            "date": date.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "labelIds": labels,
+            "viewUrl": self._url(thread.id, email.id),
+            "threadId": thread.id,
+            "internalDate": str(int(date.timestamp()) * 1000),
+            "historyId": _history_id(email.id),
+            "sizeEstimate": _size(email, body),
+            "plaintextBody": body,
+            "attachmentIds": attachment_ids,
+            "attachments": [
+                {
+                    "filename": a.filename,
+                    "id": attachment_id,
+                    "mimeType": a.mime_type,
+                    # part 0 is the text; the attachments follow it
+                    "partId": str(n + 1),
+                }
+                for n, (a, attachment_id) in enumerate(
+                    zip(email.attachments, attachment_ids, strict=True)
+                )
+            ],
+        }
+        # a field with nothing in it is left out, as in Google's JSON
+        return {f: message[f] for f in fields if message[f] not in ("", [])}
+
+
+def snippet(text: str) -> str:
+    """Google's snippet of `text`, an email's readable text."""
+    squeezed = " ".join(text.split())
+    if len(squeezed) > SNIPPET_CHARACTERS:
+        head = squeezed[: SNIPPET_CHARACTERS + 1]
+        squeezed = (
+            head[: head.rindex(" ")] if " " in head else squeezed[:SNIPPET_CHARACTERS]
+        )
+    return "".join(ESCAPES.get(char, char) for char in squeezed)
+
+
+def plaintext(email: Email) -> str:
+    """The `plaintextBody` of an email: a plain email's text as written; an HTML
+    email's text as Google converts it, each link written out in angle brackets after
+    its words, each image as `[image: Alt text]`, lines broken near 75 characters."""
+    if not email.html:
+        return email.body
+    paragraphs = []
+    for part in email.html:
+        words = f"[image: {part.text}]" if part.image else part.text
+        if part.link is not None:
+            words += f" <{part.link}>"
+        paragraphs.append(
+            textwrap.fill(
+                words,
+                LINE_CHARACTERS,
+                break_long_words=False,
+                break_on_hyphens=False,
+            )
+        )
+    return "\n\n".join(paragraphs)
+
+
+def _size(email: Email, body: str) -> int:
+    size = HEADER_BYTES + len(email.subject.encode()) + len(body.encode())
+    size += sum(len(a.address.encode()) for a in email.addresses)
+    if email.html:
+        size += HTML_BYTES_PER_TEXT_BYTE * len(body.encode())
+    return size
+
+
+def _history_id(message_id: str) -> str:
+    """A six-digit decimal, fixed for a message."""
+    return str(100000 + int(message_id, 16) % 900000)
+
+
+def _attachment_id(message_id: str, n: int) -> str:
+    """An opaque id of 404 URL-safe characters, fixed for a message's n-th
+    attachment."""
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    chars: list[str] = []
+    block = 0
+    while len(chars) < ATTACHMENT_ID_CHARACTERS:
+        digest = hashlib.sha256(f"gmail-double:{message_id}:{n}:{block}".encode())
+        chars += [alphabet[byte % 64] for byte in digest.digest()]
+        block += 1
+    return "".join(chars[:ATTACHMENT_ID_CHARACTERS])
+
+
+def _omitted(count: int) -> dict[str, Any]:
+    """Google's summary of `count` threads held back until the user allows them."""
+    return {"omittedReasonCounts": [{"omittedCount": count, "reason": WITHHELD}]}
+
+
+def _only(arguments: dict[str, Any], known: tuple[str, ...]) -> None:
+    unknown = [name for name in arguments if name not in known]
+    if unknown:
+        raise Refused(f"Unknown argument: {', '.join(unknown)}.")
+
+
+def _text(arguments: dict[str, Any], name: str) -> str | None:
+    value = arguments.get(name)
+    if value is not None and not isinstance(value, str):
+        raise Refused(f"{name} must be a string.")
+    return value
+
+
+# Observed 2026-12-04: a page token is a 20-digit decimal. Here: a 1, the page's start
+# in five digits, and fourteen digits of a digest of the query and the start.
+_TOKEN_START_DIGITS = 5
+_TOKEN_DIGEST_DIGITS = 14
+
+
+def _digest(text: str, start: int) -> str:
+    raw = hashlib.sha256(f"gmail-double\n{text}\n{start}".encode()).hexdigest()
+    return f"{int(raw, 16) % 10**_TOKEN_DIGEST_DIGITS:0{_TOKEN_DIGEST_DIGITS}d}"
+
+
+def _page_token(text: str, start: int) -> str:
+    """A token for the page of `text`'s matches that begins at `start`."""
+    return f"1{start:0{_TOKEN_START_DIGITS}d}{_digest(text, start)}"
+
+
+def _page_start(text: str, token: str, found: int) -> int:
+    """Where the page of `token` begins. Raises `Refused` for a token this double did
+    not issue for this query."""
+    length = 1 + _TOKEN_START_DIGITS + _TOKEN_DIGEST_DIGITS
+    start = None
+    if len(token) == length and token.isascii() and token.isdigit():
+        start = int(token[1 : 1 + _TOKEN_START_DIGITS])
+        if token != _page_token(text, start):
+            start = None
+    if start is None or not 0 < start < found:
+        raise Refused(f"Invalid page token: {token}.")
+    return start

@@ -1,0 +1,468 @@
+"""The hub (`assistant.mcp.hub`): connections to outside servers on a thread of their
+own, and calls that never raise and never hang. Every test here runs over a real child
+process (tests/mcp_servers/tools_server.py), so the protocol goes over the wire."""
+
+import dataclasses
+import json
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import psutil
+import pytest
+
+from assistant.mcp import demo, hub, settings
+from assistant.mcp.hub import Hub
+from assistant.mcp.settings import Definition, Entry, Server
+from gmail_double.mailbox import message_id
+
+SCRIPT = Path(__file__).with_name("mcp_servers") / "tools_server.py"
+TEXT = {"text": {"type": "string"}}
+
+
+def entry(name, tool=None, properties=None, required=(), **labels) -> Entry:
+    labels.setdefault("asks", False)
+    return Entry(
+        name=name,
+        tool=tool or name,
+        description=f"The {name} tool.",
+        parameters={
+            "type": "object",
+            "properties": properties or {},
+            "required": list(required),
+        },
+        **labels,
+    )
+
+
+ECHO = entry("echo", properties=TEXT, required=["text"])
+SLOW = entry("slow", properties={"seconds": {"type": "number"}}, required=["seconds"])
+PID = entry("pid")
+
+
+def local(*entries, **overrides) -> Server:
+    settings = {"command": sys.executable, "args": (str(SCRIPT),), **overrides}
+    return Server(
+        name="tools",
+        definition=Definition(service="Tools", entries=entries),
+        **settings,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _quick_retries(monkeypatch):
+    monkeypatch.setattr(hub, "RETRY_FIRST_SECONDS", 0.05)
+    monkeypatch.setattr(hub, "RETRY_MOST_SECONDS", 0.2)
+
+
+@pytest.fixture
+def started():
+    """Start a hub over the given servers; every hub is stopped after the test."""
+    hubs: list[Hub] = []
+
+    def start(*servers, **options) -> Hub:
+        made = Hub(list(servers), **options)
+        hubs.append(made)
+        made.start()
+        return made
+
+    yield start
+    for made in hubs:
+        made.stop()
+
+
+def until(check, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        found = check()
+        if found:
+            return found
+        time.sleep(0.02)
+    raise AssertionError("it did not happen in time")
+
+
+def state(h: Hub) -> str:
+    [server] = h.status()
+    return server.state
+
+
+def test_a_call_that_works_and_the_status_is_ready(started):
+    h = started(local(ECHO))
+    result = h.call("tools", ECHO, {"text": "hello"})  # waits for the first connect
+    assert result == '{"result":"hello"}'
+    assert result.failed is False
+    [status] = h.status()
+    assert (status.name, status.state, status.reason) == ("tools", "ready", None)
+    assert [(e.name, e.on, e.reason) for e in status.entries] == [("echo", True, None)]
+
+
+def test_the_servers_own_error_is_its_text_failed(started):
+    oops = entry("oops")
+    result = started(local(oops)).call("tools", oops, {})
+    assert result == "Error executing tool oops: the mailbox is locked"
+    assert result.failed is True
+
+
+def test_a_slow_tool_times_out_and_a_later_call_works(started):
+    asking = entry(
+        "slow_write",
+        tool="slow",
+        properties=SLOW.parameters["properties"],
+        required=["seconds"],
+        asks=True,
+    )
+    h = started(local(SLOW, ECHO, asking, call_seconds=0.4))
+    late = h.call("tools", SLOW, {"seconds": 1.5})
+    assert late == "tools did not answer within 0.4 s. The call was cancelled."
+    assert late.failed is True
+    assert h.call("tools", asking, {"seconds": 1.5}) == (
+        "tools did not answer within 0.4 s. The call was cancelled. "
+        "It may or may not have been carried out."
+    )
+    assert h.call("tools", ECHO, {"text": "still here"}) == '{"result":"still here"}'
+
+
+def test_a_server_that_dies_during_a_call_is_reconnected(started):
+    die = entry("die")
+    h = started(local(die, ECHO))
+    assert h.call("tools", ECHO, {"text": "one"}).failed is False
+    [before] = h.status()
+    lost = h.call("tools", die, {})
+    assert lost == "The connection to tools was lost during the call."
+    assert lost.failed is True
+    until(lambda: h.status()[0].state == "ready" and h.status()[0].since > before.since)
+    assert h.call("tools", ECHO, {"text": "two"}) == '{"result":"two"}'
+
+
+def test_a_command_that_does_not_exist_is_down_and_calls_say_so(started):
+    began = time.monotonic()
+    h = started(local(ECHO, command="no-such-command-for-the-door"))
+    assert time.monotonic() - began < 0.5  # `start` returned at once
+    result = h.call("tools", ECHO, {"text": "x"})
+    assert result == (
+        "tools is not connected right now (the command "
+        "'no-such-command-for-the-door' was not found). Nothing was read."
+    )
+    assert result.failed is True
+    asking = entry("echo", properties=TEXT, required=["text"], asks=True)
+    assert h.call("tools", asking, {"text": "x"}).endswith("Nothing was done.")
+    [status] = h.status()
+    assert status.state in {"down", "starting"}  # it keeps trying
+    until(lambda: h.status()[0].state == "down")
+    assert (
+        h.status()[0].reason
+        == "the command 'no-such-command-for-the-door' was not found"
+    )
+
+
+def test_an_entry_that_does_not_fit_is_switched_off_and_the_others_work(started):
+    loud = entry(
+        "loud_echo",
+        tool="echo",
+        properties={**TEXT, "loud": {"type": "boolean"}},
+        required=["text"],
+    )
+    h = started(local(loud, ECHO))
+    assert h.call("tools", loud, {"text": "x"}) == (
+        "This tool changed on tools and is switched off until it is reviewed "
+        "(the server's 'echo' takes no argument 'loud')."
+    )
+    assert h.call("tools", ECHO, {"text": "x"}) == '{"result":"x"}'
+    [status] = h.status()
+    assert [(e.name, e.on) for e in status.entries] == [
+        ("loud_echo", False),
+        ("echo", True),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("the_entry", "reason"),
+    [
+        (entry("x", tool="gone"), "the server has no tool 'gone'"),
+        (
+            entry(
+                "x",
+                tool="search",
+                properties={"query": {"type": "string"}},
+                required=["query"],
+                constants={"size": 3},
+            ),
+            "the server's 'search' takes no argument 'size'",
+        ),
+        (
+            entry(
+                "x",
+                tool="search",
+                properties={"query": {"type": "integer"}},
+                constants={"page_size": 3},
+            ),
+            "the argument 'query' has another type on the server",
+        ),
+        (
+            entry(
+                "x",
+                tool="search",
+                properties={"query": {"type": "string"}},
+                constants={"page_size": 3},
+            ),
+            "the server requires an argument this entry may leave out",
+        ),
+        (
+            entry(
+                "x",
+                tool="search",
+                properties={"query": {}},
+                required=["query"],
+                constants={"page_size": 3},
+            ),
+            None,
+        ),
+    ],
+)
+def test_the_fit_of_an_entry(the_entry, reason):
+    search = SimpleNamespace(
+        name="search",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "page_size": {"type": "integer"},
+            },
+            "required": ["query", "page_size"],
+        },
+    )
+    assert hub.fit(the_entry, None if the_entry.tool == "gone" else search) == reason
+
+
+def test_a_result_that_breaks_its_declared_format(started):
+    broken = entry("broken")
+    result = started(local(broken)).call("tools", broken, {})
+    assert result == "tools returned a result that does not match its own description."
+    assert result.failed is True
+
+
+def test_a_server_that_asks_for_the_model_is_refused(started):
+    ask = entry("ask_model")
+    result = started(local(ask)).call("tools", ask, {})
+    assert result == "tools asked for something this assistant does not provide."
+    assert result.failed is True
+
+
+def test_an_error_of_the_protocol_gives_the_servers_message_cut_short():
+    h = Hub([local(ECHO)])
+    live = h._live["tools"]
+    refused = hub.MCPError(-32602, "Invalid  query:\n" + "x" * 400)
+
+    result = h._outcome(live, ECHO, refused)
+
+    assert result.failed is True
+    assert result.startswith("tools answered with an error: Invalid query: xxx")
+    assert len(result) == len("tools answered with an error: ") + hub.ERROR_MOST
+
+
+@pytest.mark.parametrize("gone", [hub.ClosedResourceError(), hub.BrokenResourceError()])
+def test_a_stream_that_closed_under_a_call_is_a_lost_connection(gone):
+    h = Hub([local(ECHO)])
+    live = h._live["tools"]
+
+    result = h._outcome(live, ECHO, gone)
+
+    assert result == "The connection to tools was lost during the call."
+    assert result.failed is True
+    assert live.wake.is_set()  # the supervisor is told to connect again
+
+
+def test_calls_from_several_threads_run_at_most_four_at_once(started):
+    h = started(local(SLOW))
+    assert h.call("tools", SLOW, {"seconds": 0}) == '{"result":"late"}'
+    results = []
+    began = time.monotonic()
+    threads = [
+        threading.Thread(
+            target=lambda: results.append(h.call("tools", SLOW, {"seconds": 0.4}))
+        )
+        for _ in range(5)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    took = time.monotonic() - began
+    assert results == ['{"result":"late"}'] * 5
+    assert 0.8 <= took < 1.6  # four at once, then the fifth
+
+
+def test_after_stop_no_child_process_is_left(started):
+    h = started(local(PID))
+    pid = int(h.call("tools", PID, {}).removeprefix('{"result":').removesuffix("}"))
+    assert psutil.pid_exists(pid)
+    began = time.monotonic()
+    h.stop()
+    assert time.monotonic() - began < hub.STOP_SECONDS
+    gone = (
+        not psutil.pid_exists(pid)
+        or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    )
+    assert gone
+    assert not any(t.name == "mcp-door" and t.is_alive() for t in threading.enumerate())
+    assert h.call("tools", PID, {}) == (
+        "tools is not connected right now (it is stopped). Nothing was read."
+    )
+
+
+def test_a_changed_fingerprint_is_reported_and_the_entry_still_works(started):
+    [listed] = [t for t in hub.list_tools(local()) if t.name == "echo"]
+    reviewed = entry(
+        "echo", properties=TEXT, required=["text"], reviewed=hub.fingerprint(listed)
+    )
+    changed = entry(
+        "echo_again", tool="echo", properties=TEXT, required=["text"], reviewed="0" * 64
+    )
+    h = started(local(reviewed, changed))
+    assert h.call("tools", changed, {"text": "x"}) == '{"result":"x"}'
+    [status] = h.status()
+    assert [(e.name, e.on, e.changed_since_review) for e in status.entries] == [
+        ("echo", True, False),
+        ("echo_again", True, True),
+    ]
+
+
+def test_a_child_writes_its_error_output_to_its_log(started, tmp_path):
+    h = started(local(ECHO), log_dir=tmp_path / "logs")
+    assert h.call("tools", ECHO, {"text": "x"}).failed is False
+    assert (tmp_path / "logs" / "mcp-tools.log").exists()
+
+
+@pytest.fixture
+def http_server():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    child = subprocess.Popen(
+        [sys.executable, str(SCRIPT), "http", str(port)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        until(lambda: _listening(port), seconds=10)
+        yield f"http://127.0.0.1:{port}/mcp"
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
+
+
+def _listening(port: int) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=0.1).close()
+    except OSError:
+        return False
+    return True
+
+
+def test_a_call_over_streamable_http(started, http_server):
+    remote = Server(
+        name="remote",
+        definition=Definition(service="Remote", entries=(ECHO,)),
+        url=http_server,
+    )
+    h = started(remote)
+    assert h.call("remote", ECHO, {"text": "over http"}) == '{"result":"over http"}'
+    assert h.status()[0].state == "ready"
+
+
+# ---------- mail the server holds back ----------
+
+
+def _asking_gmail(tmp_path) -> Server:
+    """The Gmail double with the gmail definition, holding back mail from other people
+    until the user allows it: seven received emails, newest first."""
+    emails = [
+        {
+            "id": str(n),
+            "timestamp": f"2024-05-1{n}T09:00:00",
+            "sender": "Ann Example <ann@example.com>",
+            "recipients": ["owner@example.com"],
+            "cc": [],
+            "bcc": [],
+            "subject": f"Note {n}",
+            "body": "Hello there.",
+            "status": "received",
+            "read": False,
+        }
+        for n in range(1, 8)
+    ]
+    mailbox = tmp_path / "mailbox.json"
+    mailbox.write_text(
+        json.dumps({"account_email": "owner@example.com", "emails": emails})
+    )
+    return Server(
+        name="gmail",
+        definition=settings.definition("gmail"),
+        command=sys.executable,
+        args=("-m", "gmail_double", "--mailbox", str(mailbox), "--approval", "ask"),
+        env={"PYTHONPATH": str(demo.SOURCE)},
+    )
+
+
+def test_a_page_held_back_reads_as_the_count_and_the_sentence_not_failed(
+    started, tmp_path
+):
+    gmail = _asking_gmail(tmp_path)
+    search, opening = (
+        dataclasses.replace(e, omit=("viewUrl", "nextPageToken"))
+        for e in gmail.definition.entries
+    )
+    said = gmail.definition.withheld.say
+    h = started(gmail)
+    # the hub can be asked and always declines, so the server holds the mail back
+    found = h.call("gmail", search, {"query": "in:inbox", "pageSize": 7})
+    assert found == f'{{"resultCountEstimate":"7"}}\n{said}'
+    assert found.failed is False
+    thread = message_id("7")
+    opened = h.call("gmail", opening, {"threadId": thread})
+    assert opened == f'{{"id":"{thread}","messageCount":1}}\n{said}'
+    assert opened.failed is False
+
+
+def test_fetch_gives_the_structured_content_held_back_or_not(started, tmp_path):
+    gmail = _asking_gmail(tmp_path)
+    search, opening = gmail.definition.entries
+    h = started(gmail)
+    assert h.fetch("gmail", search, {"query": "in:inbox", "pageSize": 7}) == {
+        "omittedContent": {
+            "omittedReasonCounts": [
+                {"omittedCount": 7, "reason": "DATA_PROTECTION_POLICY"}
+            ]
+        },
+        "resultCountEstimate": "7",
+    }
+    missing = h.fetch("gmail", opening, {"threadId": "0123456789abcdef"})
+    assert (missing, missing.failed) == ("Requested entity was not found.", True)
+
+
+def test_fetch_fails_as_call_does(started):
+    oops = entry("oops")
+    h = started(local(ECHO, oops))
+    assert h.fetch("tools", ECHO, {"text": "hello"}) == {"result": "hello"}
+    failed = h.fetch("tools", oops, {})
+    assert failed == "Error executing tool oops: the mailbox is locked"
+    assert failed.failed is True
+    down = started(local(ECHO, command="no-such-command-for-the-door"))
+    assert down.fetch("tools", ECHO, {"text": "x"}) == down.call(
+        "tools", ECHO, {"text": "x"}
+    )
+    assert Hub([local(ECHO)]).fetch("tools", ECHO, {"text": "x"}) == (
+        "tools is not connected right now (it is not started). Nothing was read."
+    )
+
+
+def test_a_bare_http_error_reads_as_try_again_in_a_moment():
+    server = SimpleNamespace(name="gmail")
+    busy = hub._refused(server, hub.MCPError(hub.INTERNAL_ERROR, hub.NO_REASON))
+    assert busy.failed and busy.startswith("gmail did not accept the call just now")
+    other = hub._refused(server, hub.MCPError(-32602, "query is too long"))
+    assert other == "gmail answered with an error: query is too long"

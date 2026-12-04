@@ -13,6 +13,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, Field
 
+from ..models import gateway
 from ..models.local import structured_output
 
 
@@ -66,8 +67,11 @@ def decide_write(
     *,
     observed_at: datetime,
     model: str,
+    lane: gateway.Lane = "foreground",
 ) -> WriteDecision:
-    """Choose a write for one confirmed fact; application code performs the write."""
+    """Choose a write for one confirmed fact; application code performs the write.
+    `lane` says whether someone is waiting on this decision: the batch distiller passes
+    "background"."""
     if fact.status != "confirmed":
         return WriteDecision(action="NOOP")
     if observed_at.utcoffset() is None:
@@ -99,6 +103,8 @@ def decide_write(
         WriteDecision.model_validate,
         tool_name="report_write_decision",
         description="Propose a memory operation and an existing row ID for an update.",
+        purpose="memory_decision",
+        lane=lane,
         num_predict=128,
         attempts=3,  # ride out an occasional flaky tool-call roll (as the distiller does)
     )

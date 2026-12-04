@@ -1,0 +1,14 @@
+{
+  "thread_id": "stopped",
+  "messages": [
+    {
+      "role": "user",
+      "content": "write me a 600-word story about a lighthouse keeper"
+    },
+    {
+      "role": "assistant",
+      "content": "No files or saved notes contain a lighthouse-keeper story yet, so here is a written one from scratch:\n\n# The Keeper of the White Rock\n\nThe light at the eastern"
+    }
+  ],
+  "waiting": null
+}

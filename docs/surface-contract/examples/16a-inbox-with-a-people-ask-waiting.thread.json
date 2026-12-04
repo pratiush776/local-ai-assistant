@@ -1,0 +1,23 @@
+{
+  "thread_id": "6e3a748b0364",
+  "messages": [
+    {
+      "role": "user",
+      "content": "A fact about a person came up in an earlier conversation. Adding it to their People profile waits for your approval below. After the decision, say in one short sentence what happened."
+    }
+  ],
+  "waiting": {
+    "thread_id": "6e3a748b0364",
+    "request_id": "d1350460ba64:1",
+    "args": {
+      "person_id": 1,
+      "note": "Mark Davies is bringing the snacks for the Saturday hike."
+    },
+    "preview": "Mark Davies: add a note.",
+    "warnings": [],
+    "tainted": false,
+    "replaces": null,
+    "name": "update_person"
+  },
+  "job_id": "people-harvest"
+}

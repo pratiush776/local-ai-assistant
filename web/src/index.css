@@ -1,0 +1,325 @@
+@import 'tailwindcss';
+@import './theme/tokens.css';
+
+/* The type, shapes, layout and motion of web/DESIGN.md. Every size is in rem (the Rem Rule). */
+@theme {
+  --font-*: initial;
+  --font-sans: 'Figtree Variable', system-ui, sans-serif;
+  --font-display: 'Bricolage Grotesque Variable', system-ui, sans-serif;
+
+  --text-display: clamp(2rem, 1.5rem + 2vw, 2.75rem);
+  --text-display--line-height: 1.05;
+  --text-display--letter-spacing: -0.03em;
+  --text-display--font-weight: 700;
+  --text-title: 1.125rem;
+  --text-title--letter-spacing: -0.01em;
+  --text-title--font-weight: 700;
+  --text-panel-title: 1.25rem;
+  --text-panel-title--letter-spacing: -0.01em;
+  --text-panel-title--font-weight: 700;
+  --text-wordmark: 1.375rem;
+  --text-wordmark--letter-spacing: -0.02em;
+  --text-wordmark--font-weight: 700;
+  --text-body: 1.03125rem;
+  --text-body--line-height: 1.6;
+  --text-message: 1rem;
+  --text-message--line-height: 1.45;
+  --text-status: 0.96875rem;
+  --text-status--font-weight: 500;
+  --text-row: 0.9375rem;
+  --text-label: 0.84375rem;
+  --text-label--font-weight: 600;
+  --text-meta: 0.84375rem;
+
+  --radius-panel: 1.5rem;
+  --radius-bubble: 1.25rem;
+  --radius-card: 1.25rem;
+  --radius-tail: 0.375rem;
+  --radius-row: 0.75rem;
+
+  --container-column: 45rem;
+  --container-measure: 40rem;
+  --container-panel: clamp(15rem, 24vw, 17.5rem);
+
+  /* The side padding of the conversation column (and of everything that lines up with it). */
+  --spacing-side: clamp(1rem, 4vw, 2rem);
+
+  /* The one switch between the two layouts: under it the chats panel is a sheet, from it
+     the panel is docked. A media query reads rem at the browser's own text size, so that
+     setting moves the switch too. src/theme/panel.ts asks the same question in TypeScript. */
+  --breakpoint-*: initial;
+  --breakpoint-wide: 56rem;
+
+  /* Motion: one curve for everything that enters, leaves or gives under a press, and three
+     durations (a press, a small popup, a dialog or the panel). */
+  --ease-*: initial;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-press: 100ms;
+  --motion-fast: 140ms;
+  --motion-base: 200ms;
+
+  --animate-breathe: breathe 1.6s ease-in-out infinite;
+  --animate-blink: blink 1.1s steps(1) infinite;
+  /* A chat row while the chat is being saved to memory or deleted. */
+  --animate-ebb: ebb 1.8s ease-in-out infinite;
+
+  @keyframes breathe {
+    0%,
+    100% {
+      transform: scale(1);
+    }
+    50% {
+      transform: scale(1.5);
+    }
+  }
+  @keyframes blink {
+    0%,
+    49% {
+      opacity: 1;
+    }
+    50%,
+    100% {
+      opacity: 0;
+    }
+  }
+  @keyframes ebb {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.45;
+    }
+  }
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  /* The fluid root: 1rem is 14.5 pixels in a window up to 720 wide, 16 at 1440, 17 from 1920. */
+  html {
+    font-size: clamp(0.90625rem, 0.8125rem + 0.2083vw, 1.0625rem);
+  }
+  /* Where a finger is the pointer, text and targets keep their full size. */
+  @media (pointer: coarse) {
+    html {
+      font-size: clamp(1rem, 0.8125rem + 0.2083vw, 1.0625rem);
+    }
+  }
+
+  body {
+    background: var(--color-bone);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+
+  /* A press: a button, or a chat's row when its link is pressed, gives a little under it.
+     Scale moves nothing around it. The theme switch never moves. */
+  button:not(.theme-switch),
+  .chat-row {
+    transition: scale var(--motion-press) var(--ease-out);
+  }
+  button:not(:disabled, [data-disabled], .theme-switch):active,
+  .chat-row:has(> a:active) {
+    scale: 0.97;
+  }
+  /* A hover colour eases in. Only the element under the pointer takes it, so switching the
+     theme still changes every colour at once. */
+  @media (hover: hover) {
+    button:not(.theme-switch):hover,
+    .chat-row > a:hover {
+      transition:
+        color var(--motion-fast) ease,
+        background-color var(--motion-fast) ease,
+        scale var(--motion-press) var(--ease-out);
+    }
+  }
+
+  /* Where motion is reduced nothing moves: every transition is instant. The working dot,
+     the caret and a busy row are stilled where they are drawn. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      transition: none !important;
+    }
+  }
+}
+
+/*
+ * The answer: Markdown written by the model, which can quote mail and web pages. Only what
+ * Markdown produces is styled here; raw HTML never reaches the page (see Markdown.tsx).
+ */
+@layer components {
+  .answer {
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
+    text-wrap: pretty;
+    overflow-wrap: anywhere;
+  }
+  .answer > * {
+    margin: 0;
+  }
+  .answer > * + * {
+    margin-top: 0.875rem;
+  }
+  .answer :is(ul, ol) {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
+    padding-left: 1.375rem;
+  }
+  .answer ul {
+    list-style: disc;
+  }
+  .answer ol {
+    list-style: decimal;
+  }
+  .answer li {
+    padding-left: 0.25rem;
+  }
+  .answer li > :is(ul, ol) {
+    margin-top: 0.625rem;
+  }
+  .answer :is(strong, b, h1, h2, h3, h4, h5, h6) {
+    font-weight: 600;
+  }
+  .answer :is(h1, h2, h3, h4, h5, h6) {
+    font-size: inherit;
+  }
+  .answer a {
+    text-decoration: underline;
+    text-underline-offset: 0.1875rem;
+  }
+  .answer a:hover {
+    color: var(--color-ink-muted);
+  }
+  /* Code sits on paper inside a hairline: the answer is on bone, where tint can not be told
+     apart in the light theme. */
+  .answer code {
+    padding: 0.0625em 0.375em;
+    border: 1px solid var(--color-rule);
+    border-radius: var(--radius-tail);
+    background: var(--color-paper);
+    font-size: 0.9em;
+  }
+  .answer pre {
+    overflow-x: auto;
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--color-rule);
+    border-radius: var(--radius-row);
+    background: var(--color-paper);
+    line-height: 1.45;
+  }
+  .answer pre code {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+  }
+  .answer blockquote {
+    padding-left: 0.875rem;
+    border-left: 1px solid var(--color-rule);
+    color: var(--color-ink-muted);
+  }
+  .answer hr {
+    border: 0;
+    border-top: 1px solid var(--color-rule);
+  }
+  .answer .table-box {
+    overflow-x: auto;
+    border: 1px solid var(--color-rule);
+    border-radius: var(--radius-row);
+  }
+  .answer table {
+    border-collapse: collapse;
+    min-width: 100%;
+  }
+  .answer :is(th, td) {
+    padding: 0.375rem 0.75rem;
+    border-bottom: 1px solid var(--color-rule);
+    text-align: left;
+    vertical-align: top;
+  }
+  .answer tr:last-child > td {
+    border-bottom: 0;
+  }
+  .answer th {
+    font-weight: 600;
+  }
+
+  /* The thin ink caret after the last words of an answer still being written. */
+  .answer-live > :last-child:not(ul, ol, pre, .table-box)::after,
+  .answer-live > :is(ul, ol):last-child > li:last-child::after {
+    content: '';
+    display: inline-block;
+    width: 0.125rem;
+    height: 1.2em;
+    margin-left: 0.1875rem;
+    vertical-align: -0.2em;
+    background: var(--color-ink);
+    animation: var(--animate-blink);
+  }
+
+  /* The docked chats panel closing and docking (Shell). The panel slides and fades while the
+     column beside it takes or gives the room, the two moving as one. Closing, the panel
+     leaves the flow at once, so the column has its new place and slides into it. */
+  .chats-dock,
+  .chats-side {
+    transition:
+      translate var(--motion-base) var(--ease-out),
+      opacity var(--motion-base) var(--ease-out);
+  }
+  .chats-dock[data-leaving] {
+    position: absolute;
+    inset-block: 0.75rem;
+    inset-inline-start: 0.75rem;
+    translate: calc(-100% - 0.75rem) 0;
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .answer-live > *::after,
+    .answer-live li::after {
+      animation: none !important;
+    }
+  }
+
+  /* The conversation leaves at the top through a short, smooth fade, not a hard edge. It
+     is a mask on the scrolling box, so it works on any ground and paints no colour; the
+     column's own top padding keeps the first message clear of it. */
+  .fade-top {
+    mask-image: linear-gradient(to bottom, transparent, black 1rem);
+  }
+
+  /* Hover is an extra: only where the device can hover is the copy button hidden until its
+     turn is hovered or holds focus, and never under the chat's last answer. Hidden, it can
+     still take keyboard focus. There it sits in the space between two turns and adds no
+     height, so the conversation keeps one rhythm with it and without it; it is raised
+     above the next turn's box so the pointer on it is still inside its own turn. */
+  @media (hover: hover) {
+    .turn:not(:last-child) .copy-answer {
+      position: relative;
+      z-index: 1;
+      margin-bottom: -2.75rem;
+    }
+    .turn:not(:last-child, :hover, :focus-within) .copy-answer {
+      opacity: 0;
+    }
+    /* A chat's menu button: shown on hover of its row, on keyboard focus inside it, and
+       while its menu is open. */
+    .chat-row:not(:hover, :has(:focus-visible)) .chat-options:not([data-popup-open]) {
+      opacity: 0;
+    }
+  }
+}

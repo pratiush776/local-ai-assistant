@@ -5,6 +5,9 @@ Blobs/documents hit tmp storage. The `ingest()` orchestration is checked with sp
 so it stays model-free and doesn't touch the real app DB.
 """
 
+import httpx
+from fake_model_server import reply
+
 from assistant.ingest import blobs, contextual, documents, titling
 
 
@@ -101,31 +104,40 @@ def test_set_title_roundtrips(tmp_path):
     )
 
 
-def test_make_title_cleans_the_model_output(monkeypatch):
-    monkeypatch.setattr(
-        "assistant.ingest.titling.ask_without_stream",
-        lambda *a, **k: '  "Resume — Jane Doe, engineer."\nextra line\n',
-    )
+def test_make_title_cleans_the_model_output(model_server):
+    model_server.script(reply('  "Resume — Jane Doe, engineer."\nextra line\n'))
     # strips quotes, trailing period, and keeps only the first line
     assert titling.make_title("some document text") == "Resume — Jane Doe, engineer"
 
+    # the model call, as it goes on the wire: background work, a short greedy reply
+    sent = model_server.chats[-1]
+    assert (sent.purpose, sent.lane) == ("ingest_title", "background")
+    assert sent.json["model"] == titling.GEN_MODEL
+    assert sent.json["options"]["temperature"] == 0
+    assert sent.json["options"]["num_predict"] == 40
+    assert sent.json["messages"][1]["content"] == "some document text"
 
-def test_make_title_empty_text_skips_the_model(monkeypatch):
-    called = {"n": 0}
-    monkeypatch.setattr(
-        "assistant.ingest.titling.ask_without_stream",
-        lambda *a, **k: called.update(n=called["n"] + 1) or "x",
-    )
+
+def test_make_title_drops_a_stray_think_tag(model_server):
+    # With thinking off this model sometimes leaks a bare `</think>` into its reply; it
+    # used to become part of the stored title.
+    model_server.script(reply("</think>Geico auto insurance policy for 2024"))
+    assert titling.make_title("policy text") == "Geico auto insurance policy for 2024"
+
+
+def test_make_title_empty_text_skips_the_model(model_server):
     assert titling.make_title("   ") == ""
-    assert called["n"] == 0  # no model call on empty text
+    assert model_server.requests == []  # no model call on empty text
 
 
-def test_make_title_never_raises_on_model_error(monkeypatch):
-    def boom(*a, **k):
-        raise RuntimeError("ollama down")
-
-    monkeypatch.setattr("assistant.ingest.titling.ask_without_stream", boom)
-    assert titling.make_title("text") == ""  # titling must never fail an ingest
+def test_make_title_never_raises_on_model_error(model_server):
+    model_server.script(
+        httpx.ConnectError("model server down"),
+        httpx.Response(500, json={"error": "boom"}),
+        RuntimeError("anything at all"),
+    )
+    for _ in range(3):
+        assert titling.make_title("text") == ""  # titling must never fail an ingest
 
 
 # ---- K1 facet: content_date (the one date the doc is *about*) ----

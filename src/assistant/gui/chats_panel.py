@@ -12,7 +12,7 @@ from ..conversations import store as conversations
 
 def _label(thread) -> str:
     mark = "📌 " if thread.pinned else ""
-    state = "" if thread.status == "active" else " · compacted"
+    state = "" if thread.status == "active" else " · retired"
     title = thread.title or "(untitled chat)"
     return f"{mark}{title}{state}"
 

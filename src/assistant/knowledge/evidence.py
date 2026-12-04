@@ -24,7 +24,13 @@ from assistant.knowledge import rag
 from assistant.memory import store
 
 # The live fuzzy sources, in the order retrieve_all fans them out.
-FUZZY_SOURCES = ("files", "memory")
+FUZZY_SOURCES = ("files", "memory", "people")
+
+# People fuzzy-source caps (the description-search half): the most notes one search surfaces
+# beside documents, and the per-note excerpt length — so a person's evidence can't crowd out
+# the documents, mirroring the card budget.
+PEOPLE_LIMIT = 5
+PEOPLE_NOTE_CHARS = 240
 
 
 @dataclass(frozen=True)
@@ -76,6 +82,31 @@ def retrieve(
             for m in store.rank_memories(query)
             if store.within_recall(m.distance)
         ]
+    if source == "people":
+        # People is a peer fuzzy source — the assistant's OWN curated notes, so this evidence
+        # is trusted (it carries no outside text and does not taint). Each hit is ONE note:
+        # the id is keyed on the note (two notes of one person stay distinct), and the text
+        # NAMES the person, so the model reads "Name (#id): note", never a bare `person:3`.
+        # Count and per-note length are capped here so people can't crowd out documents.
+        from assistant.people import store as people
+
+        out = []
+        for pid, nid, text, score in people.search_notes(query, limit=PEOPLE_LIMIT):
+            name = people.display_name(pid) or f"#{pid}"
+            excerpt = (
+                text
+                if len(text) <= PEOPLE_NOTE_CHARS
+                else text[: PEOPLE_NOTE_CHARS - 1].rstrip() + "…"
+            )
+            out.append(
+                Evidence(
+                    id=f"person:{pid}:note:{nid}",
+                    text=f"{name} (#{pid}): {excerpt}",
+                    score=float(score),
+                    source="people",
+                )
+            )
+        return out
     raise ValueError(f"unknown retrieval source: {source!r}")
 
 
@@ -136,14 +167,21 @@ def consult(query: str, *, follow: bool = True) -> Consultation:
     user as light conversational flavour, not a document pulled into a casual reply. Same
     front door, shallower reach; flipping chat to full depth is this one argument."""
     l2 = retrieve(query, "memory")  # kept memory cards, carrying any points_to
+    # People is a peer source (fork a, 2026-12-02): a document/memory search also surfaces a
+    # relevant person beside the files. `lean` stays defined by MEMORY ALONE — a people hit
+    # must never claim the index found the topic — so the honest "I don't have that" still
+    # fires when memory is empty; the people hit, if any, just shows beside it.
+    people_ev = retrieve(query, "people")
     if not l2:
-        return Consultation(evidence=[], lean=True)
+        return Consultation(evidence=people_ev, lean=True)
     scope: set[str] = set()
     if follow:
         for card in l2:
             scope.update(card.points_to)  # union the pointer cards' document scopes
     l3 = retrieve(query, "files", scope) if scope else []
-    return Consultation(evidence=l2 + l3, lean=False, followed=tuple(sorted(scope)))
+    return Consultation(
+        evidence=l2 + l3 + people_ev, lean=False, followed=tuple(sorted(scope))
+    )
 
 
 def deep_search(query: str) -> list[Evidence]:

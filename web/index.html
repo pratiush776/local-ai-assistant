@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="" />
+    <title>Splash</title>
+    <script>
+      // The theme before first paint, by the rule in src/theme/theme.ts: the remembered
+      // choice, else the system's setting. theme.ts takes over once the app starts.
+      try {
+        var theme = localStorage.getItem('splash-theme')
+        if (theme !== 'light' && theme !== 'dark') {
+          theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+        }
+        document.documentElement.dataset.theme = theme
+      } catch (error) {
+        document.documentElement.dataset.theme = matchMedia('(prefers-color-scheme: dark)')
+          .matches
+          ? 'dark'
+          : 'light'
+      }
+      // The chats panel before first paint, by the rule in src/theme/panel.ts: the
+      // remembered choice, else open.
+      try {
+        document.documentElement.dataset.panel =
+          localStorage.getItem('splash-panel') === 'closed' ? 'closed' : 'open'
+      } catch (error) {
+        document.documentElement.dataset.panel = 'open'
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

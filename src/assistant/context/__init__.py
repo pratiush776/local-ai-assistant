@@ -1,9 +1,2 @@
-"""Context-window management: token estimation and history trimming."""
-
-from .budget import (  # noqa: F401
-    LOCAL_HISTORY_BUDGET,
-    compact,
-    estimate_tokens,
-    messages_to_text,
-    trim_history,
-)
+"""What goes into a request: the context builder (`builder.py`) that the turn loop packs
+each request with."""

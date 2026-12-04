@@ -14,6 +14,10 @@ Two numbers:
   citation rate   : of the answers that used the web, how many cite a URL, so the user can
                     check the source. Grounding, not a lucky guess.
 
+Each task is one request through the turn loop the app runs (agent_eval.drive), with the
+whole tool menu on every call, on a disposable tools database; every write it proposes is
+declined.
+
 Live web + local model + local judge => free, but it needs the network + Ollama, so it is a
 manual dev eval, never offline CI.
 """
@@ -24,8 +28,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from ..respond import respond
+from .. import mcp
+from ..mcp import demo
+from ..tools import store
 from ..trace import capture
+from . import agent_eval
 from .judge import LOCAL_JUDGE, judge_one
 from .stats import wilson
 from .web_eval import WEB_TOOLS
@@ -51,9 +58,10 @@ def _cited_url(events: list, answer: str) -> bool:
 
 
 def run_task(task: dict) -> dict:
-    t0 = time.perf_counter()
-    events = list(respond(task["request"], []))
-    latency_s = time.perf_counter() - t0
+    with store.temporary_database():
+        t0 = time.perf_counter()
+        events = agent_eval.drive(task["request"], approve=False)
+        latency_s = time.perf_counter() - t0
 
     answer = next((e.text for e in reversed(events) if e.kind == "done"), "")
     used_web = any(e.text in WEB_TOOLS for e in events if e.kind == "tool_call")
@@ -118,17 +126,18 @@ def print_scoreboard(s: dict, results: list[dict]) -> None:
 
 def run() -> None:
     tasks = load_tasks()
-    print(f"Running {len(tasks)} web-quality tasks through respond() + judge…")
+    print(f"Running {len(tasks)} web-quality tasks through the turn loop + judge…")
     results = []
-    for i, task in enumerate(tasks, 1):
-        r = run_task(task)
-        results.append(r)
-        mark = "ok  " if r["correct"] else "FAIL"
-        print(
-            f"  [{i:2}/{len(tasks)}] {mark} {r['id']:3} web={r['used_web']} cite={r['cited']}"
-            f"  {r['request'][:38]}",
-            flush=True,
-        )
+    with mcp.connected([demo.gmail()]):  # mail through the door, on the demo mailbox
+        for i, task in enumerate(tasks, 1):
+            r = run_task(task)
+            results.append(r)
+            mark = "ok  " if r["correct"] else "FAIL"
+            print(
+                f"  [{i:2}/{len(tasks)}] {mark} {r['id']:3} web={r['used_web']} "
+                f"cite={r['cited']}  {r['request'][:38]}",
+                flush=True,
+            )
 
     s = score(results)
     OUT_DIR.mkdir(parents=True, exist_ok=True)

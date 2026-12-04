@@ -1,0 +1,190 @@
+import { describe, expect, it } from 'vitest'
+import { answerStart, applyEvent, joinStart, momentOf, startTurn, type LiveTurn } from '../src/core/turn'
+import type { StopCode, TurnEvent } from '../src/core/types'
+import { asked, reminder, text } from './helpers'
+
+function run(events: TurnEvent[], turn: LiveTurn = startTurn('Hi')): LiveTurn {
+  return events.reduce(applyEvent, turn)
+}
+
+const turnEvent: TurnEvent = { id: 1, event: 'turn', data: { thread_id: 't', client_id: 'c' } }
+
+describe('the live turn', () => {
+  it('starts waiting, with your message and nothing back', () => {
+    const turn = startTurn('What is on today?')
+    expect(turn).toEqual({ user: 'What is on today?', parts: [], label: null, lastId: 0, ended: false, stopped: null })
+    expect(momentOf(turn)).toEqual({ kind: 'waiting' })
+  })
+
+  it('stays waiting after `turn`: the backend has the message, nothing is back yet', () => {
+    const turn = run([turnEvent])
+    expect(turn.lastId).toBe(1)
+    expect(momentOf(turn)).toEqual({ kind: 'waiting' })
+  })
+
+  it('shows the label of a `tool_call` until text arrives', () => {
+    const label = 'Checking your calendar…'
+    const working = run([turnEvent, { id: 2, event: 'tool_call', data: { name: 'calendar', label } }])
+    expect(momentOf(working)).toEqual({ kind: 'working', label })
+
+    const afterResult = applyEvent(working, { id: 3, event: 'tool_result', data: { name: 'calendar', ok: true } })
+    expect(momentOf(afterResult)).toEqual({ kind: 'working', label })
+
+    const answering = applyEvent(afterResult, { id: 4, event: 'delta', data: { text: 'Saturday' } })
+    expect(momentOf(answering)).toEqual({ kind: 'answering' })
+    expect(answering.label).toBeNull()
+  })
+
+  it('lets a second `tool_call` replace the first label', () => {
+    const turn = run([
+      turnEvent,
+      { id: 2, event: 'tool_call', data: { name: 'calendar', label: 'Checking your calendar…' } },
+      { id: 3, event: 'tool_call', data: { name: 'mail', label: 'Reading your mail…' } },
+    ])
+    expect(momentOf(turn)).toEqual({ kind: 'working', label: 'Reading your mail…' })
+  })
+
+  it('glues the deltas into the answer', () => {
+    const turn = run([
+      turnEvent,
+      { id: 2, event: 'delta', data: { text: 'Saturday is' } },
+      { id: 3, event: 'delta', data: { text: ' mostly open.' } },
+    ])
+    expect(turn.parts).toEqual([{ type: 'text', text: 'Saturday is mostly open.' }])
+  })
+
+  it('ignores an event at or below the last id, so a replay never doubles text', () => {
+    const first: TurnEvent[] = [
+      turnEvent,
+      { id: 2, event: 'delta', data: { text: 'one ' } },
+      { id: 3, event: 'delta', data: { text: 'two ' } },
+    ]
+    const turn = run(first)
+    // Joining again from 0 replays everything, then goes on.
+    const replayed = run([...first, { id: 4, event: 'delta', data: { text: 'three' } }], turn)
+    expect(replayed.parts).toEqual([{ type: 'text', text: 'one two three' }])
+    expect(replayed.lastId).toBe(4)
+    expect(applyEvent(replayed, { id: 3, event: 'delta', data: { text: 'two ' } })).toBe(replayed)
+  })
+
+  it('ends on `done` and keeps the text that arrived', () => {
+    const turn = run([
+      turnEvent,
+      { id: 2, event: 'delta', data: { text: 'Saturday is' } },
+      { id: 3, event: 'done', data: { stopped: 'cancelled' } },
+    ])
+    expect(turn).toMatchObject({
+      ended: true,
+      stopped: 'cancelled',
+      parts: [{ type: 'text', text: 'Saturday is' }],
+      label: null,
+    })
+    expect(momentOf(turn)).toEqual({ kind: 'ended' })
+  })
+
+  it('takes nothing after `done`', () => {
+    const ended = run([turnEvent, { id: 2, event: 'done', data: { stopped: null } }])
+    expect(applyEvent(ended, { id: 3, event: 'delta', data: { text: 'late' } })).toBe(ended)
+  })
+
+  const codes: (StopCode | null)[] = [
+    null,
+    'cancelled',
+    'cut_off',
+    'time',
+    'repeat',
+    'empty',
+    'model_error',
+    'context_overflow',
+    'max_steps',
+    'working_room',
+    'needs_decision',
+  ]
+  it.each(codes)('ends with `%s`, the code its ending line is chosen by', (stopped) => {
+    const turn = run([turnEvent, { id: 2, event: 'delta', data: { text: 'a' } }, { id: 3, event: 'done', data: { stopped } }])
+    expect(turn).toMatchObject({ ended: true, stopped, label: null })
+    expect(momentOf(turn)).toEqual({ kind: 'ended' })
+  })
+})
+
+describe('a live turn that asks before a change', () => {
+  const question = reminder('call_1')
+
+  it('adds a question as a waiting card after the text before it, and ends needing a decision', () => {
+    const turn = run([
+      turnEvent,
+      { id: 2, event: 'delta', data: { text: 'I can add that.' } },
+      { id: 3, event: 'decision', data: question },
+    ])
+    expect(turn.parts).toEqual([text('I can add that.'), asked(question)])
+    expect(momentOf(turn)).toEqual({ kind: 'asking' })
+
+    const ended = applyEvent(turn, { id: 4, event: 'done', data: { stopped: 'needs_decision' } })
+    expect(ended).toMatchObject({ ended: true, stopped: 'needs_decision' })
+  })
+
+  it('after a yes: the card shows the dot, then the label, then its outcome; the text after it is a new part', () => {
+    let turn = startTurn('Remind me', answerStart([asked(question)], 'call_1', 'yes')!)
+    expect(momentOf(turn)).toEqual({ kind: 'doing', label: null })
+
+    turn = applyEvent(turn, { id: 1, event: 'tool_call', data: { name: 'reminder_add', label: 'Adding the reminder…' } })
+    expect(momentOf(turn)).toEqual({ kind: 'doing', label: 'Adding the reminder…' })
+
+    turn = applyEvent(turn, { id: 2, event: 'outcome', data: { request_id: 'call_1', outcome: 'done' } })
+    expect(turn.parts).toEqual([asked(question, 'done')])
+    // The change's sentence goes with it: no working line under the receipt.
+    expect(turn.label).toBeNull()
+    expect(momentOf(turn)).toEqual({ kind: 'waiting' })
+
+    turn = run(
+      [
+        { id: 3, event: 'delta', data: { text: 'Done. ' } },
+        { id: 4, event: 'delta', data: { text: "I'll remind you." } },
+      ],
+      turn,
+    )
+    expect(turn.parts).toEqual([asked(question, 'done'), text("Done. I'll remind you.")])
+  })
+
+  it('sets an outcome once: a replayed outcome changes nothing, a later one for another question only that one', () => {
+    const other = reminder('call_2')
+    const turn = run(
+      [{ id: 1, event: 'outcome', data: { request_id: 'call_1', outcome: 'declined' } }],
+      startTurn('Remind me', [asked(question), asked(other)]),
+    )
+    expect(turn.parts).toEqual([asked(question, 'declined'), asked(other)])
+    expect(applyEvent(turn, { id: 1, event: 'outcome', data: { request_id: 'call_1', outcome: 'declined' } })).toBe(turn)
+    const again = applyEvent(turn, { id: 2, event: 'outcome', data: { request_id: 'call_1', outcome: 'declined' } })
+    expect(again.parts).toEqual(turn.parts)
+  })
+
+  it('ignores an outcome for a question it does not hold', () => {
+    const turn = run(
+      [{ id: 1, event: 'outcome', data: { request_id: 'call_9', outcome: 'done' } }],
+      startTurn('Remind me', [asked(question)]),
+    )
+    expect(turn.parts).toEqual([asked(question)])
+  })
+})
+
+describe('where a live turn starts', () => {
+  const first = reminder('call_1')
+  const second = reminder('call_2')
+
+  it('joins a running turn from its last question that is no longer waiting, or from nothing', () => {
+    expect(joinStart([])).toEqual([])
+    expect(joinStart([text('Looking.')])).toEqual([])
+    expect(joinStart([text('Sure.'), asked(first)])).toEqual([])
+    expect(joinStart([text('Sure.'), asked(first, 'doing')])).toEqual([text('Sure.'), asked(first, 'doing')])
+    expect(
+      joinStart([asked(first, 'done'), text('Done.'), asked(second, 'declined'), text('Okay.')]),
+    ).toEqual([asked(first, 'done'), text('Done.'), asked(second, 'declined')])
+  })
+
+  it('answers a question from the recorded parts up to it: doing after a yes, as it was after a no', () => {
+    const parts = [text('Sure.'), asked(first), text('ignored')]
+    expect(answerStart(parts, 'call_1', 'yes')).toEqual([text('Sure.'), asked(first, 'doing')])
+    expect(answerStart(parts, 'call_1', 'no')).toEqual([text('Sure.'), asked(first)])
+    expect(answerStart(parts, 'call_9', 'yes')).toBeNull()
+  })
+})

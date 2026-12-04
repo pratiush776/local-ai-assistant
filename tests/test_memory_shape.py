@@ -26,7 +26,7 @@ DIM = 768
 def db(tmp_path, monkeypatch):
     vec = np.ones(DIM, dtype="float32")
     monkeypatch.setattr(
-        store, "embed", lambda texts, prefix: np.array([vec for _ in texts])
+        store, "embed", lambda texts, prefix, **_: np.array([vec for _ in texts])
     )
     return tmp_path / "app.db"
 

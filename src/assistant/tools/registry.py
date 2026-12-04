@@ -1,0 +1,251 @@
+"""Every tool the model may ask for, in the order of its menu, and the one way to run
+one (`run`).
+
+The menu is the built-in tools (`BUILT_IN`) with the groups of outside tools that
+`install` puts among them, each group from one outside server (its `source`).
+
+A request is checked before anything runs, and before anybody is asked to approve it
+(`check`): a name that is no tool, a required argument left out, or an argument the tool
+does not take is refused in plain words, so the model can correct the request. Then the
+tool's own `check`, when it has one, says whether the values can be carried out.
+"""
+
+import logging
+import threading
+from collections.abc import Collection, Iterable
+
+from assistant.tools import (
+    calendar,
+    compute,
+    files,
+    knowledge,
+    mail,
+    people,
+    reminders,
+    store,
+    web,
+)
+from assistant.tools.tool import Card, Failure, Tool, ToolResult, generic_card
+
+log = logging.getLogger(__name__)
+
+BUILT_IN: tuple[Tool, ...] = (
+    knowledge.search_knowledge,
+    knowledge.deep_search,
+    calendar.list_events,
+    calendar.find_event,
+    calendar.add_event,
+    calendar.update_event,
+    calendar.delete_event,
+    calendar.create_calendar_event,
+    files.delete_file,
+    compute.calculate,
+    compute.shift_date,
+    compute.days_between,
+    web.web_search,
+    web.web_fetch,
+    reminders.list_reminders,
+    reminders.add_reminder,
+    reminders.update_reminder,
+    reminders.delete_reminder,
+    mail.draft_email,
+    mail.list_drafts,
+    mail.update_draft,
+    mail.delete_draft,
+    people.find_people,
+    people.recent_people_notes,
+    people.add_person,
+    people.update_person,
+    people.delete_person,
+)
+
+
+def _index(tools: tuple[Tool, ...]) -> dict[str, Tool]:
+    """The tools by name. Two tools with one name is an error."""
+    by_name: dict[str, Tool] = {}
+    for tool in tools:
+        if tool.name in by_name:
+            raise ValueError(f"two tools are named {tool.name!r}")
+        by_name[tool.name] = tool
+    return by_name
+
+
+TOOLS: tuple[Tool, ...] = BUILT_IN  # the whole menu, in order
+_BY_NAME = _index(TOOLS)
+
+# The installed groups of outside tools, in the order they were installed: the source,
+# its tools, and the built-in tool they sit before.
+_groups: list[tuple[str, tuple[Tool, ...], str | None]] = []
+_lock = threading.Lock()
+
+
+def _arranged(
+    groups: list[tuple[str, tuple[Tool, ...], str | None]],
+) -> tuple[Tool, ...]:
+    """The built-in tools with every group directly before the built-in tool it names,
+    and the groups that name none at the end, each place in the order installed."""
+    built_in = {tool.name for tool in BUILT_IN}
+    menu: list[Tool] = []
+    for tool in BUILT_IN:
+        for _, tools, before in groups:
+            if before == tool.name:
+                menu.extend(tools)
+        menu.append(tool)
+    for _, tools, before in groups:
+        if before not in built_in:
+            menu.extend(tools)
+    return tuple(menu)
+
+
+def _replace(groups: list[tuple[str, tuple[Tool, ...], str | None]]) -> None:
+    """Make `groups` the installed groups: the menu and its index are built first and
+    swapped in together, so a clash leaves both as they were."""
+    global TOOLS, _BY_NAME
+    tools = _arranged(groups)
+    by_name = _index(tools)
+    _groups[:] = groups
+    TOOLS, _BY_NAME = tools, by_name
+
+
+def _sourced(source: str, tools: Iterable[Tool]) -> tuple[Tool, ...]:
+    """`tools` as a tuple; a tool that does not carry `source` raises `ValueError`."""
+    tools = tuple(tools)
+    for tool in tools:
+        if tool.source != source:
+            raise ValueError(
+                f"the tool {tool.name!r} has the source {tool.source!r}, not {source!r}"
+            )
+    return tools
+
+
+def install(source: str, tools: Iterable[Tool], before: str | None = None) -> None:
+    """Put the tools of the outside server `source` on the menu, as one group directly
+    before the built-in tool named `before`, or at the end when `before` is None or
+    names no built-in tool. Every tool must carry `source`, and a name already on the
+    menu raises `ValueError`.
+
+    None of `install`, `remove` and `swap` is called while a turn is running: a turn
+    reads the menu and its index as one."""
+    tools = _sourced(source, tools)
+    with _lock:
+        _replace([*_groups, (source, tools, before)])
+
+
+def remove(source: str) -> None:
+    """Take the group of the outside server `source` off the menu (nothing when it has
+    none)."""
+    with _lock:
+        _replace([group for group in _groups if group[0] != source])
+
+
+def swap(
+    source: str, tools: Iterable[Tool], before: str | None = None
+) -> tuple[tuple[Tool, ...], str | None] | None:
+    """Put the tools of `source` on the menu in place of the group `source` has, in that
+    group's place, and give back the group taken off (its tools and its `before`); when
+    `source` has no group, put them on as `install` does and give back None. The same
+    checks as `install`: every tool carries `source`, and a name already on the menu
+    (outside the group taken off) raises `ValueError` and changes nothing."""
+    tools = _sourced(source, tools)
+    with _lock:
+        groups = list(_groups)
+        at = next((i for i, g in enumerate(groups) if g[0] == source), None)
+        if at is None:
+            _replace([*groups, (source, tools, before)])
+            return None
+        _, earlier, earlier_before = groups[at]
+        groups[at] = (source, tools, before)
+        _replace(groups)
+        return earlier, earlier_before
+
+
+def get(name: str) -> Tool | None:
+    """The tool called `name`, or None."""
+    return _BY_NAME.get(name)
+
+
+def names() -> frozenset[str]:
+    """The name of every tool."""
+    return frozenset(_BY_NAME)
+
+
+def menu(names: Collection[str] | None = None) -> list[dict]:
+    """The menu the model reads: every tool's entry, or, when `names` is given, the
+    entries of those tools, in menu order."""
+    return [t.entry() for t in TOOLS if names is None or t.name in names]
+
+
+def _quoted(names: list[str]) -> str:
+    return ", ".join(f"'{n}'" for n in names)
+
+
+def check(name: str, args: dict) -> str | None:
+    """Why this request can not run as asked, or None. First its shape against the
+    tool's schema: missing arguments before unknown ones, each list in the schema's
+    order. Then the tool's own `check` of the values, when it has one: its `Failure` is
+    the reason; anything else it raises is logged and given as an error."""
+    tool = get(name)
+    if tool is None:
+        return f"Error: No such tool: {name}"
+    taken = list(tool.parameters.get("properties", {}))
+    required = [p for p in taken if p in tool.parameters.get("required", ())]
+    missing = [p for p in required if p not in args]
+    if missing:
+        return (
+            f"Error: {name} was called without {_quoted(missing)}. "
+            f"It needs: {', '.join(required)}."
+        )
+    unknown = [a for a in args if a not in taken]
+    if unknown:
+        offered = (
+            f"Its arguments: {', '.join(taken)}." if taken else "It takes no arguments."
+        )
+        return f"Error: {name} has no argument {_quoted(unknown)}. {offered}"
+    if tool.check is not None:
+        try:
+            store.ensure_ready()
+            tool.check(**args)
+        except Failure as failure:
+            return str(failure)
+        except Exception as exc:
+            log.exception("the check of the tool %s failed", name)
+            return f"Error: {exc}"
+    return None
+
+
+def card(name: str, args: dict) -> Card:
+    """The question the user is asked before the request runs: the tool's own `card`,
+    else `generic_card`. It is asked after `check`, so the tool's card can read the
+    request; if it fails anyway (its `Failure`, or anything else, which is logged), the
+    generic card asks, so a request never reaches the user without one. A tool no
+    longer on the menu has the generic card too."""
+    tool = get(name)
+    source = tool.source if tool is not None else None
+    if tool is not None and tool.card is not None:
+        try:
+            store.ensure_ready()
+            return tool.card(args)
+        except Failure:
+            pass  # what it names is gone since: the generic card asks
+        except Exception:
+            log.exception("the card of the tool %s failed", name)
+    return generic_card(name, args, source)
+
+
+def run(name: str, args: dict) -> ToolResult:
+    """Run one request and give back its result. A request `check` refuses runs
+    nothing; a tool that fails (its `Failure`, or any other exception, which is
+    logged) gives a failed result the model reads."""
+    refused = check(name, args)
+    if refused is not None:
+        return ToolResult(refused, failed=True)
+    tool = _BY_NAME[name]
+    try:
+        store.ensure_ready()
+        result = tool.run(**args)
+    except Failure as failure:
+        return ToolResult(str(failure), failed=True)
+    except Exception as exc:
+        log.exception("the tool %s failed", name)
+        return ToolResult(f"Error: {exc}", failed=True)
+    return result if isinstance(result, ToolResult) else ToolResult(result)

@@ -1,0 +1,14 @@
+{
+  "thread_id": "compound",
+  "messages": [
+    {
+      "role": "user",
+      "content": "show my reminders, and add one to pay rent on June 1st"
+    },
+    {
+      "role": "assistant",
+      "content": "Here are your current reminders (soonest first):\n\n- **#1 · 2024-05-16 (Thursday) · Print boarding pass**\n\nNow, I'll add a reminder to pay rent on June 1st.\n\nDone! Your reminders now include:\n\n- **#1 · 2024-05-16 (Thursday) · Print boarding pass**\n- **#2 · 2024-06-01 (Saturday) · Pay rent** (just added)"
+    }
+  ],
+  "waiting": null
+}

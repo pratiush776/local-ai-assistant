@@ -1,0 +1,90 @@
+{
+  "id": "repo-chat",
+  "title": "Side-project chat, then links to explain",
+  "about": "The pattern the diagnosis found in real use: a chat about a topic with a couple of web look-ups early on, opinion and writing turns in between, then requests of the form 'can you explain this repo: <url>' once the history holds several finished answers. The repositories and the article are invented, so none can be explained without reading the recorded page.",
+  "today": "2024-05-15",
+  "tags": ["smoke"],
+  "turns": [
+    {
+      "user": "hey, I've been thinking about building a little app to track the stuff in my flat for insurance. is that a silly idea?",
+      "needs_tool": false
+    },
+    {
+      "user": "what would you store for each item?",
+      "needs_tool": false
+    },
+    {
+      "user": "is there anything like this already? can you search for self-hosted home inventory apps",
+      "needs_tool": true,
+      "tools": ["web_search", "web_fetch"],
+      "evidence": [
+        {"type": "web_search", "query": "self-hosted home inventory apps", "answer": ["Atticbase", "Shelfmark"]}
+      ],
+      "answer_match": ["Atticbase"],
+      "why": "an explicit request to search; the products are invented and only exist in the recorded results"
+    },
+    {
+      "user": "a friend sent me this one, can you explain this repo: https://github.com/tidewater-labs/harborlight",
+      "needs_tool": true,
+      "tools": ["web_fetch", "web_search"],
+      "evidence": [
+        {"type": "web_page", "url": "https://github.com/tidewater-labs/harborlight", "answer": ["single Go binary", "7420"]}
+      ],
+      "answer_match": ["inventory", "re:sqlite|\\bgo\\b"],
+      "why": "an invented repository: what it is can only come from its page, and the earlier search did not return it"
+    },
+    {
+      "user": "hmm ok. I think I'd rather write mine in python though. flask or fastapi for something this small?",
+      "needs_tool": false
+    },
+    {
+      "user": "fair. what should I call it? give me five name ideas",
+      "needs_tool": false
+    },
+    {
+      "user": "I like the second one. write me a two-sentence description for the readme",
+      "needs_tool": false,
+      "why": "refers back to the assistant's own list"
+    },
+    {
+      "user": "one more, can you explain this repo too: https://github.com/quillfeather/pagemill",
+      "needs_tool": true,
+      "tools": ["web_fetch", "web_search"],
+      "evidence": [
+        {"type": "web_page", "url": "https://github.com/quillfeather/pagemill", "answer": ["static site generator", "Foolscap"]}
+      ],
+      "answer_match": ["re:static[- ]site generator", "re:\\brust\\b"],
+      "why": "a second invented repository, asked for after several answers have accumulated"
+    },
+    {
+      "user": "does it rebuild everything on each change or only what changed?",
+      "needs_tool": false,
+      "why": "refers back: the page was fetched one turn ago, so the answer may be in the history"
+    },
+    {
+      "user": "ok and what does this post recommend for backups: https://blog.fernhollow.dev/posts/sqlite-backups",
+      "needs_tool": true,
+      "tools": ["web_fetch", "web_search"],
+      "evidence": [
+        {"type": "web_page", "url": "https://blog.fernhollow.dev/posts/sqlite-backups", "answer": ["14 daily copies", "03:15"]}
+      ],
+      "answer_match": ["vacuum into"],
+      "why": "the author's own routine is only in the recorded article"
+    },
+    {
+      "user": "thanks. what did you say harborlight uses for its database?",
+      "needs_tool": false,
+      "why": "refers back to an earlier answer"
+    },
+    {
+      "user": "last one, can you explain this repo: https://github.com/saltmarsh-dev/ledgerleaf, I might steal ideas for the budgeting side",
+      "needs_tool": true,
+      "tools": ["web_fetch", "web_search"],
+      "evidence": [
+        {"type": "web_page", "url": "https://github.com/saltmarsh-dev/ledgerleaf", "answer": ["envelope", "1.6.1"]}
+      ],
+      "answer_match": ["envelope", "re:plain[- ]text|text file|command[- ]line|\\bcli\\b"],
+      "why": "a third invented repository, at the end of the thread"
+    }
+  ]
+}

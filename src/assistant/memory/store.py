@@ -17,6 +17,7 @@ import sqlite_vec
 from pydantic import Field, field_validator
 
 from ..knowledge.rag import embed
+from ..models import gateway
 from ..storage import APP_DB_PATH
 from .memory import FactCandidate, StoredFact, decide_write
 
@@ -218,18 +219,21 @@ def add_entry(
     date: str | None = None,
     observed_at: datetime,
     source_trace_id: str,
+    lane: gateway.Lane = "foreground",
     path: Path = APP_DB_PATH,
 ) -> int | None:
     """Store one unified knowledge entry — self-contained, or a pointer when
     `points_to` (a set of stable document ids) is given. This is the write Step 3's
     distiller and ingestion will call. Returns the new row id, or None if an entry with
-    this essence already exists."""
+    this essence already exists. `lane` labels the embedding call."""
     essence = essence.strip()
     if not essence:
         raise ValueError("Essence cannot be blank.")
     if observed_at.utcoffset() is None:
         raise ValueError("The source observation time must include a timezone.")
-    vector = sqlite_vec.serialize_float32(embed([essence], "search_document")[0])
+    vector = sqlite_vec.serialize_float32(
+        embed([essence], "search_document", lane=lane)[0]
+    )
     return _save(
         path,
         essence,
@@ -249,21 +253,28 @@ def consolidate(
     observed_at: datetime,
     source_trace_id: str,
     model: str,
+    lane: gateway.Lane = "foreground",
     path: Path = APP_DB_PATH,
 ) -> str:
     """Write one takeaway with memory-aware reconciliation, reusing the per-turn
     consolidation: shortlist the nearest existing essences and let the model decide
     ADD / UPDATE / NOOP, then write. This is what keeps the batch distiller (Step 3.2)
-    from duplicating or contradicting what memory already holds. Returns the action."""
+    from duplicating or contradicting what memory already holds. Returns the action.
+    `lane` labels the model calls: the distiller, which nobody waits on, passes
+    "background"."""
     essence = essence.strip()
     if not essence:
         return "NOOP"
-    vector = sqlite_vec.serialize_float32(embed([essence], "search_document")[0])
+    vector = sqlite_vec.serialize_float32(
+        embed([essence], "search_document", lane=lane)[0]
+    )
     similar = _shortlist(path, vector)
     candidate = FactCandidate(
         text=essence, evidence=evidence or essence, status="confirmed"
     )
-    decision = decide_write(candidate, similar, observed_at=observed_at, model=model)
+    decision = decide_write(
+        candidate, similar, observed_at=observed_at, model=model, lane=lane
+    )
     if decision.action == "ADD":
         _save(path, essence, vector, observed_at, source_trace_id, None)
         return "ADD"
@@ -302,6 +313,7 @@ def index_document(
         date=date or None,
         observed_at=datetime.now(UTC),
         source_trace_id=source_trace_id or f"doc:{doc_id}",
+        lane="background",  # indexing a filed document is an ingestion step
         path=path,
     )
 

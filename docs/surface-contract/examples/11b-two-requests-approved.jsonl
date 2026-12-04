@@ -1,0 +1,65 @@
+{"t": 0.001, "kind": "tool_call", "text": "add_reminder", "data": {"args": {"text": "Pay rent", "date": "2024-06-01"}}}
+{"t": 0.002, "kind": "tool_result", "text": "add_reminder", "data": {"result": "Reminder #2 set for 2024-06-01 (Saturday): Pay rent", "ms": 1, "ok": true, "untrusted": false}}
+{"t": 0.227, "kind": "delta", "text": "\n\n", "data": {}}
+{"t": 0.227, "kind": "delta", "text": "Done", "data": {}}
+{"t": 0.254, "kind": "delta", "text": "!", "data": {}}
+{"t": 0.281, "kind": "delta", "text": " Your", "data": {}}
+{"t": 0.307, "kind": "delta", "text": " reminders", "data": {}}
+{"t": 0.333, "kind": "delta", "text": " now", "data": {}}
+{"t": 0.36, "kind": "delta", "text": " include", "data": {}}
+{"t": 0.386, "kind": "delta", "text": ":", "data": {}}
+{"t": 0.412, "kind": "delta", "text": "\n", "data": {}}
+{"t": 0.439, "kind": "delta", "text": "\n", "data": {}}
+{"t": 0.465, "kind": "delta", "text": "-", "data": {}}
+{"t": 0.492, "kind": "delta", "text": " **", "data": {}}
+{"t": 0.518, "kind": "delta", "text": "#", "data": {}}
+{"t": 0.545, "kind": "delta", "text": "1", "data": {}}
+{"t": 0.571, "kind": "delta", "text": " ·", "data": {}}
+{"t": 0.597, "kind": "delta", "text": " ", "data": {}}
+{"t": 0.624, "kind": "delta", "text": "2", "data": {}}
+{"t": 0.651, "kind": "delta", "text": "0", "data": {}}
+{"t": 0.676, "kind": "delta", "text": "2", "data": {}}
+{"t": 0.703, "kind": "delta", "text": "4", "data": {}}
+{"t": 0.729, "kind": "delta", "text": "-", "data": {}}
+{"t": 0.755, "kind": "delta", "text": "0", "data": {}}
+{"t": 0.782, "kind": "delta", "text": "5", "data": {}}
+{"t": 0.808, "kind": "delta", "text": "-", "data": {}}
+{"t": 0.834, "kind": "delta", "text": "1", "data": {}}
+{"t": 0.86, "kind": "delta", "text": "6", "data": {}}
+{"t": 0.887, "kind": "delta", "text": " (", "data": {}}
+{"t": 0.913, "kind": "delta", "text": "Thursday", "data": {}}
+{"t": 0.94, "kind": "delta", "text": ")", "data": {}}
+{"t": 0.966, "kind": "delta", "text": " ·", "data": {}}
+{"t": 0.992, "kind": "delta", "text": " Print", "data": {}}
+{"t": 1.018, "kind": "delta", "text": " boarding", "data": {}}
+{"t": 1.045, "kind": "delta", "text": " pass", "data": {}}
+{"t": 1.072, "kind": "delta", "text": "**", "data": {}}
+{"t": 1.098, "kind": "delta", "text": "\n", "data": {}}
+{"t": 1.126, "kind": "delta", "text": "-", "data": {}}
+{"t": 1.155, "kind": "delta", "text": " **", "data": {}}
+{"t": 1.184, "kind": "delta", "text": "#", "data": {}}
+{"t": 1.213, "kind": "delta", "text": "2", "data": {}}
+{"t": 1.24, "kind": "delta", "text": " ·", "data": {}}
+{"t": 1.266, "kind": "delta", "text": " ", "data": {}}
+{"t": 1.293, "kind": "delta", "text": "2", "data": {}}
+{"t": 1.319, "kind": "delta", "text": "0", "data": {}}
+{"t": 1.345, "kind": "delta", "text": "2", "data": {}}
+{"t": 1.373, "kind": "delta", "text": "4", "data": {}}
+{"t": 1.399, "kind": "delta", "text": "-", "data": {}}
+{"t": 1.425, "kind": "delta", "text": "0", "data": {}}
+{"t": 1.452, "kind": "delta", "text": "6", "data": {}}
+{"t": 1.478, "kind": "delta", "text": "-", "data": {}}
+{"t": 1.506, "kind": "delta", "text": "0", "data": {}}
+{"t": 1.532, "kind": "delta", "text": "1", "data": {}}
+{"t": 1.558, "kind": "delta", "text": " (", "data": {}}
+{"t": 1.585, "kind": "delta", "text": "Saturday", "data": {}}
+{"t": 1.613, "kind": "delta", "text": ")", "data": {}}
+{"t": 1.639, "kind": "delta", "text": " ·", "data": {}}
+{"t": 1.666, "kind": "delta", "text": " Pay", "data": {}}
+{"t": 1.692, "kind": "delta", "text": " rent", "data": {}}
+{"t": 1.719, "kind": "delta", "text": "**", "data": {}}
+{"t": 1.746, "kind": "delta", "text": " (", "data": {}}
+{"t": 1.772, "kind": "delta", "text": "just", "data": {}}
+{"t": 1.798, "kind": "delta", "text": " added", "data": {}}
+{"t": 1.824, "kind": "delta", "text": ")", "data": {}}
+{"t": 1.859, "kind": "done", "text": "Done! Your reminders now include:\n\n- **#1 · 2024-05-16 (Thursday) · Print boarding pass**\n- **#2 · 2024-06-01 (Saturday) · Pay rent** (just added)", "data": {"steps": 3, "model_ms": 4751, "tools_ms": 2, "input_tokens": 8368, "output_tokens": 151, "stop_reason": "stop", "cut_off": false}}

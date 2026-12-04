@@ -1,0 +1,36 @@
+{"t": 0.674, "kind": "tool_call", "text": "get_email", "data": {"args": {"threadId": "99999"}, "source": "gmail"}}
+{"t": 0.704, "kind": "tool_result", "text": "get_email", "data": {"result": "Requested entity was not found.", "ms": 29, "ok": false, "untrusted": true}}
+{"t": 1.167, "kind": "delta", "text": "I", "data": {}}
+{"t": 1.197, "kind": "delta", "text": " couldn", "data": {}}
+{"t": 1.224, "kind": "delta", "text": "'t", "data": {}}
+{"t": 1.253, "kind": "delta", "text": " open", "data": {}}
+{"t": 1.28, "kind": "delta", "text": " email", "data": {}}
+{"t": 1.308, "kind": "delta", "text": " with", "data": {}}
+{"t": 1.337, "kind": "delta", "text": " id", "data": {}}
+{"t": 1.366, "kind": "delta", "text": " ", "data": {}}
+{"t": 1.393, "kind": "delta", "text": "9", "data": {}}
+{"t": 1.421, "kind": "delta", "text": "9", "data": {}}
+{"t": 1.449, "kind": "delta", "text": "9", "data": {}}
+{"t": 1.476, "kind": "delta", "text": "9", "data": {}}
+{"t": 1.504, "kind": "delta", "text": "9", "data": {}}
+{"t": 1.532, "kind": "delta", "text": " —", "data": {}}
+{"t": 1.56, "kind": "delta", "text": " no", "data": {}}
+{"t": 1.589, "kind": "delta", "text": " such", "data": {}}
+{"t": 1.617, "kind": "delta", "text": " email", "data": {}}
+{"t": 1.645, "kind": "delta", "text": " exists", "data": {}}
+{"t": 1.672, "kind": "delta", "text": " in", "data": {}}
+{"t": 1.7, "kind": "delta", "text": " the", "data": {}}
+{"t": 1.727, "kind": "delta", "text": " mail", "data": {}}
+{"t": 1.755, "kind": "delta", "text": "box", "data": {}}
+{"t": 1.784, "kind": "delta", "text": " (", "data": {}}
+{"t": 1.839, "kind": "delta", "text": "the", "data": {}}
+{"t": 1.859, "kind": "delta", "text": " lookup", "data": {}}
+{"t": 1.887, "kind": "delta", "text": " returned", "data": {}}
+{"t": 1.914, "kind": "delta", "text": " \"", "data": {}}
+{"t": 1.943, "kind": "delta", "text": "Requested", "data": {}}
+{"t": 1.97, "kind": "delta", "text": " entity", "data": {}}
+{"t": 1.998, "kind": "delta", "text": " was", "data": {}}
+{"t": 2.024, "kind": "delta", "text": " not", "data": {}}
+{"t": 2.053, "kind": "delta", "text": " found", "data": {}}
+{"t": 2.08, "kind": "delta", "text": "\").", "data": {}}
+{"t": 2.117, "kind": "done", "text": "I couldn't open email with id 99999 — no such email exists in the mailbox (the lookup returned \"Requested entity was not found\").", "data": {"steps": 2, "model_ms": 2066, "tools_ms": 29, "input_tokens": 8392, "output_tokens": 50, "stop_reason": "stop", "cut_off": false}}

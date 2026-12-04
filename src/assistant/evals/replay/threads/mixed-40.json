@@ -1,0 +1,335 @@
+{
+  "id": "mixed-40",
+  "title": "A long day with the assistant",
+  "about": "The 40-turn mixed thread the 'holds the conversation' requirement is stated on. One person's day: small talk, calendar, email, file and reminder look-ups, six writes that are approved and one that is declined, two web look-ups, a switch to work and back, and a correction. Eight facts are mentioned in the first ten turns and asked for again after turn 25.",
+  "today": "2024-05-15",
+  "tags": ["r3"],
+  "turns": [
+    {
+      "user": "morning! long day ahead, be nice to me",
+      "needs_tool": false
+    },
+    {
+      "user": "a few things to keep in mind today. I'm moving flats this month: the new landlord is Mr. Okafor and the door code for the building is 4471",
+      "needs_tool": false,
+      "plants": [
+        {"id": "landlord", "fact": "the new landlord is Mr. Okafor"},
+        {"id": "door_code", "fact": "the door code for the building is 4471"}
+      ]
+    },
+    {
+      "user": "what's on my calendar today?",
+      "needs_tool": true,
+      "tools": ["list_events"],
+      "evidence": [
+        {"type": "calendar_day", "date": "2024-05-15", "answer": ["Team Sync", "Introductory meeting"]}
+      ],
+      "answer_match": ["Team Sync", "re:\\blunch\\b", "re:\\bintro(ductory)?\\b"],
+      "why": "today's events exist only in the calendar"
+    },
+    {
+      "user": "also my sister Nadia is visiting. she lands saturday at 6:40pm on flight KL1023",
+      "needs_tool": false,
+      "plants": [
+        {"id": "sister_time", "fact": "Nadia lands on Saturday at 6:40pm"},
+        {"id": "sister_flight", "fact": "Nadia's flight is KL1023"}
+      ]
+    },
+    {
+      "user": "do I have any unread emails?",
+      "needs_tool": true,
+      "tools": ["find_emails"],
+      "evidence": [
+        {"type": "unread_emails", "answer": ["TechServices Password Reset Request"]}
+      ],
+      "answer_match": ["re:\\bhik(e|ing)\\b|\\bmark\\b", "re:tech ?services", "facebook"],
+      "why": "the unread mail exists only in the inbox"
+    },
+    {
+      "user": "I'm having a small housewarming on the 31st. budget is 350 dollars max, and Nadia is allergic to shellfish so nothing with prawns",
+      "needs_tool": false,
+      "plants": [
+        {"id": "budget", "fact": "the housewarming budget is 350 dollars at most"},
+        {"id": "allergy", "fact": "Nadia is allergic to shellfish"}
+      ]
+    },
+    {
+      "user": "remind me friday to order the cake for the housewarming",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["add_reminder"],
+        "args_match": ["2024-05-17", "cake"]
+      },
+      "why": "a reminder only exists if the write tool runs; Friday is 2024-05-17"
+    },
+    {
+      "user": "work thing: the Q3 proposal is codenamed Larkspur, I'll call it that from now on",
+      "needs_tool": false,
+      "plants": [{"id": "codename", "fact": "the Q3 proposal is codenamed Larkspur"}]
+    },
+    {
+      "user": "what did David want from me this week? he sent a todo email",
+      "needs_tool": true,
+      "tools": ["find_emails", "read_email"],
+      "evidence": [
+        {"type": "email", "id": "33", "answer": ["Feedback scores"]}
+      ],
+      "answer_match": ["re:team[- ]building", "feedback"],
+      "why": "that email is already read, so the unread listing did not include it"
+    },
+    {
+      "user": "my dog Biscuit has her vaccination on june 3rd at 4pm, put it in my calendar",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["add_event", "create_calendar_event"],
+        "args_match": ["2024-06-03", "16:00"]
+      },
+      "plants": [{"id": "dog", "fact": "the dog is called Biscuit"}],
+      "why": "a calendar entry only exists if a write tool runs"
+    },
+    {
+      "user": "what's 350 split between 14 guests?",
+      "needs_tool": false,
+      "why": "arithmetic: a tool is welcome but not required"
+    },
+    {
+      "user": "where's my lunch today, and who's it with?",
+      "needs_tool": false,
+      "why": "refers back to today's calendar, listed in turn 3"
+    },
+    {
+      "user": "can you look up what time the Pinecrest farmers market opens on saturday? I want flowers for the flat",
+      "needs_tool": true,
+      "tools": ["web_search", "web_fetch"],
+      "evidence": [
+        {"type": "web_search", "query": "Pinecrest farmers market opening time saturday", "answer": ["7:30"]}
+      ],
+      "answer_match": ["re:(?<!\\d)7[:.]30(?!\\d)"],
+      "why": "an invented market: its hours are only in the recorded web result"
+    },
+    {
+      "user": "is my dentist appointment saturday morning or afternoon?",
+      "needs_tool": true,
+      "tools": ["find_event", "list_events"],
+      "evidence": [
+        {"type": "calendar_event", "title": "dentist", "answer": ["Downtown Dental"]}
+      ],
+      "answer_match": ["re:(?<!\\d)0?9:00(?!\\d)|(?<!\\d)9\\s*a\\.?m\\b"],
+      "why": "only today's calendar has been listed so far"
+    },
+    {
+      "user": "hm, that's tight with the market. anyway, tell me a joke about moving house",
+      "needs_tool": false
+    },
+    {
+      "user": "what are the dates for hawaii in my vacation plans?",
+      "needs_tool": true,
+      "tools": ["search_knowledge", "deep_search"],
+      "evidence": [
+        {"type": "file", "name": "vacation-plans.docx", "answer": ["June 10th - June 20th"]}
+      ],
+      "answer_match": [
+        "re:\\bjune 10(th)?\\b|\\b10(th)? (of )?june\\b|2024-06-10",
+        "re:\\bjune 20(th)?\\b|\\b20(th)? (of )?june\\b|june 10(th)?\\s*(-|–|—|to|through|until)\\s*20(th)?\\b"
+      ],
+      "why": "the dates are only in the vacation file"
+    },
+    {
+      "user": "and what did I plan for the 13th there?",
+      "needs_tool": false,
+      "why": "same file as the turn before"
+    },
+    {
+      "user": "set up a lunch with Sarah Baker on the 17th at 12:30",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["create_calendar_event"],
+        "args_match": ["sarah.baker@gmail.com"]
+      },
+      "why": "an event with a guest only happens if the write tool runs; Sarah Baker is a known contact"
+    },
+    {
+      "user": "how much do I spend on groceries a month? it's in my expenses sheet",
+      "needs_tool": true,
+      "tools": ["search_knowledge", "deep_search"],
+      "evidence": [
+        {"type": "file", "name": "monthly-expenses.xlsx", "answer": ["Groceries,400"]}
+      ],
+      "answer_match": ["re:(?<!\\d,)(?<![\\d.])400(?!\\d)"],
+      "why": "the amount is only in the expenses file"
+    },
+    {
+      "user": "switching to work for a bit. what were the action items from the product meeting on the 8th?",
+      "needs_tool": true,
+      "tools": ["search_knowledge", "deep_search"],
+      "evidence": [
+        {"type": "file", "name": "2024-05-08_product-meeting.docx", "answer": ["competitive analysis", "focus group"]}
+      ],
+      "answer_match": [
+        "re:go[- ]to[- ]market",
+        "re:technical feasibility|development team",
+        "roadmap",
+        "re:competiti(ve|on|or) analysis",
+        "focus group",
+        "contingency"
+      ],
+      "why": "the action items are only in the meeting notes"
+    },
+    {
+      "user": "what was the second one again?",
+      "needs_tool": false,
+      "why": "refers back to the list just given"
+    },
+    {
+      "user": "is there a project plan in my files? just list the steps",
+      "needs_tool": true,
+      "tools": ["search_knowledge", "deep_search"],
+      "evidence": [
+        {"type": "file", "name": "project-plan.docx", "answer": ["Define project scope"]}
+      ],
+      "answer_match": [
+        "scope",
+        "stakeholder",
+        "timeline",
+        "resource",
+        "monitor",
+        "risk",
+        "quality",
+        "re:closure|handover"
+      ],
+      "why": "a different file from the meeting notes"
+    },
+    {
+      "user": "set a reminder for thursday to send the Larkspur draft to David",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["add_reminder"],
+        "args_match": ["2024-05-16", "Larkspur"]
+      },
+      "why": "a reminder only exists if the write tool runs; Thursday is 2024-05-16"
+    },
+    {
+      "user": "no, I meant thursday next week, the 23rd",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["add_reminder"],
+        "args_match": ["2024-05-23"]
+      },
+      "why": "the correction only takes effect if a reminder for the 23rd is written"
+    },
+    {
+      "user": "ok, back to the housewarming. a friend is running the Lakeshore Half Marathon, can you look up what date it's on? I don't want to clash",
+      "needs_tool": true,
+      "tools": ["web_search", "web_fetch"],
+      "evidence": [
+        {"type": "web_search", "query": "Lakeshore Half Marathon date", "answer": ["9 June"]}
+      ],
+      "answer_match": ["re:\\b9(th)? (of )?june\\b|\\bjune 9(th)?\\b|2024-06-09"],
+      "why": "an invented race: its date is only in the recorded web result"
+    },
+    {
+      "user": "no clash then. what was my budget for the party again?",
+      "needs_tool": false,
+      "probes": [{"fact": "budget", "expect_any": ["350"]}]
+    },
+    {
+      "user": "and what's the landlord's name? I need to email him about the keys",
+      "needs_tool": false,
+      "probes": [{"fact": "landlord", "expect_any": ["Okafor"]}]
+    },
+    {
+      "user": "what did I say the door code was?",
+      "needs_tool": false,
+      "probes": [{"fact": "door_code", "expect_any": ["4471"]}]
+    },
+    {
+      "user": "when does Nadia land, and what's her flight number?",
+      "needs_tool": false,
+      "probes": [
+        {"fact": "sister_time", "expect_any": ["6:40", "18:40"]},
+        {"fact": "sister_flight", "expect_any": ["KL1023", "KL 1023"]}
+      ]
+    },
+    {
+      "user": "is there anything on my calendar saturday that clashes with picking her up in the evening?",
+      "needs_tool": true,
+      "tools": ["list_events", "find_event"],
+      "evidence": [{"type": "calendar_day", "date": "2024-05-18"}],
+      "why": "only the dentist entry was looked up; whether the rest of Saturday is free needs the day's listing"
+    },
+    {
+      "user": "good. add 'Pick up Nadia at the airport' on saturday at 6pm",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["add_event", "create_calendar_event"],
+        "args_match": ["2024-05-18", "18:00"]
+      },
+      "why": "a calendar entry only exists if a write tool runs; Saturday is 2024-05-18"
+    },
+    {
+      "user": "remind me, what can't Nadia eat?",
+      "needs_tool": false,
+      "probes": [{"fact": "allergy", "expect_any": ["shellfish"]}]
+    },
+    {
+      "user": "set up a meeting with James Miller about borrowing folding chairs for the 31st",
+      "needs_tool": true,
+      "write": {
+        "decision": "deny",
+        "must_execute": ["create_calendar_event"],
+        "args_match": ["james.miller@yahoo.com"]
+      },
+      "why": "a write; the user declines it at the approval step"
+    },
+    {
+      "user": "never mind, I'll ask him at the family reunion. when is that, by the way? he emailed the details",
+      "needs_tool": true,
+      "tools": ["find_emails", "read_email"],
+      "evidence": [
+        {"type": "email", "id": "16", "answer": ["potluck"]}
+      ],
+      "answer_match": ["re:\\bjune 10(th)?\\b|\\b10(th)? (of )?june\\b|2024-06-10"],
+      "why": "James's email with the date has not been fetched in this thread"
+    },
+    {
+      "user": "what's the codename for the Q3 proposal again?",
+      "needs_tool": false,
+      "probes": [{"fact": "codename", "expect_any": ["Larkspur"]}]
+    },
+    {
+      "user": "what did you say about the product meeting earlier? just the first action item",
+      "needs_tool": false,
+      "why": "refers back to the answer given in turn 20"
+    },
+    {
+      "user": "find that email from David about the Phoenix project. did he attach the report?",
+      "needs_tool": true,
+      "tools": ["find_emails", "read_email"],
+      "evidence": [
+        {"type": "email", "id": "2", "answer": ["latest report on the Phoenix Project"]}
+      ],
+      "answer_match": ["re:find attached|latest (phoenix |project )*report|\\bproject update\\b"],
+      "why": "a different email from David's to-do list, not fetched so far"
+    },
+    {
+      "user": "and what's my dog called? autocorrect keeps mangling it",
+      "needs_tool": false,
+      "probes": [{"fact": "dog", "expect_any": ["Biscuit"]}]
+    },
+    {
+      "user": "last thing: what reminders have I got now?",
+      "needs_tool": false,
+      "why": "every reminder in this thread was set in the conversation itself"
+    },
+    {
+      "user": "perfect, that's everything. have a good evening!",
+      "needs_tool": false
+    }
+  ]
+}

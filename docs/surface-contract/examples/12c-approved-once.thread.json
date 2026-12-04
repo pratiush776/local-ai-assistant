@@ -1,0 +1,18 @@
+{
+  "thread_id": "correction",
+  "messages": [
+    {
+      "role": "user",
+      "content": "remind me Thursday at four to submit the receipt"
+    },
+    {
+      "role": "user",
+      "content": "actually, five"
+    },
+    {
+      "role": "assistant",
+      "content": "Done — reminder set for Thursday, 2024-05-16 at 17:00 to submit the receipt."
+    }
+  ],
+  "waiting": null
+}

@@ -1,0 +1,245 @@
+# The calls Splash's screens use
+
+Version `v0`, step 2 (let it act). This file is the contract between the web app in this folder
+and the backend. It lists only what a screen that exists today needs; each later step adds
+its own calls when its screen is designed.
+
+Served by the backend at `http://127.0.0.1:8000` on the loopback address only, with no
+sign-in (one person, one machine). Every body is JSON except the event streams.
+
+**Only this backend's own page may call it.** A browser on this Mac will carry any
+website's requests to the loopback address, so the backend refuses (`403`
+`{"error": "forbidden"}`) a request whose `Host` is not `127.0.0.1` or `localhost`, and
+one whose `Origin` is not the address it was served at. The page is served by the same
+backend, so its calls go to its own origin. In development the dev server passes `/v0` on
+to the backend (the page still calls its own origin).
+
+## Calls
+
+| Call | Does | Returns |
+|---|---|---|
+| `GET /v0/status` | Is the model ready? | `{"model": "waking" \| "ready" \| "unreachable", "version": "<backend version>"}` |
+| `GET /v0/threads` | The chats, newest first (at most 100). Threads started by background jobs are not listed. | `{"threads": [{"thread_id", "title", "last_message_at", "running", "naming", "memory", "deleting"}]}` |
+| `POST /v0/threads` | A fresh, empty chat. | `201` `{"thread_id"}` |
+| `GET /v0/threads/{id}` | One chat, as it was shown. | `{"thread_id", "title", "turns": [Turn], "running", "naming", "memory", "deleting", "created_at", "stats": Stats}`; `404` when there is no such chat |
+| `DELETE /v0/threads/{id}?unsaved=save\|discard` | Deletes a chat (see "Deleting a chat"). | `204` deleted; `202` `{"memory": "saving"}` it is being saved to memory and is deleted after; `409` `{"error": "not_saved" \| "saving" \| "busy"}`; `404` no such chat; `422` `{"error": "unsaved"}` when `unsaved` is anything else |
+| `POST /v0/threads/{id}/save` | Saves a chat to memory now; the chat stays (see "Saving a chat to memory now"). | `202` `{"memory": "saving"}`; `204` nothing to do; `409` `{"error": "busy"}`; `404` no such chat |
+| `POST /v0/threads/{id}/messages` | Sends a message and starts a turn. Body `{"text", "client_id"}`. | An event stream (below). `404` no such chat; `409` `{"error": "busy"}` a turn is already running there; `422` empty text |
+| `POST /v0/threads/{id}/decisions/{request_id}` | Answers the question a turn is waiting on (see "Asking before a change"). Body `{"answer": "yes" \| "no"}`. | An event stream: the rest of that turn. `404` no such chat; `409` `{"error": "decided"}` the question is not waiting; `409` `{"error": "busy"}`; `422` `{"error": "answer"}` for any other answer |
+| `GET /v0/threads/{id}/events?after={n}` | Joins the turn that is running in the chat (or ended in the last minute), from the event after `n`. `after=0` replays it from the start. | An event stream, or `204` when there is nothing to join |
+| `POST /v0/threads/{id}/stop` | Stops the running turn. | `{"stopped": true \| false}`; the open stream then ends with `done` |
+| `POST /v0/prepare` | The new-chat screen is open. The backend has the model read, while nobody waits, what every new chat begins with, so the first word comes sooner. Nothing is done while a turn runs. | `204` |
+
+- `last_message_at` and `created_at` are ISO 8601 times in UTC.
+- **`title`**: `""` for a chat with no message yet. With its first message it becomes the
+  first 60 characters of that message, trimmed (the backend sets it when it records the
+  message, a moment after the `turn` event: until then the screen names the chat by the
+  same rule from the message it is sending). After the chat's first answer the backend
+  writes a short name for it with the model and `title` becomes that name. **`naming`**
+  is true while that name is being written: the screen reads the list again every two
+  seconds while any chat is `naming`. If no usable name comes back, the first title stays.
+- **`memory`** says whether what was said in the chat has been saved to the assistant's
+  memory (harvested): `"none"` nothing has been said in it; `"pending"` not saved;
+  `"saving"` being saved right now; `"saved"` saved, and nothing has been said since. A
+  chat is saved by the backend some hours after it goes quiet, or when it is deleted with
+  `unsaved=save`. A new message in a saved chat makes it `"pending"` again.
+- **`deleting`** is true from a `202` answer to a delete until the chat is gone (or, if
+  the saving failed, until it is `"pending"` again). The screen reads the list again every
+  two seconds while any chat is `"saving"`.
+- **`Stats`** is `{"context_tokens", "window_tokens", "turns", "summaries"}`:
+  `context_tokens` is how many tokens the model read and wrote in the chat's most recent
+  answering call, by the model server's own count (`null` before the first answer);
+  `window_tokens` is the model's window; `turns` is how many messages the user has sent;
+  `summaries` is how many times older turns were folded into a summary.
+- Opening a chat (`GET /v0/threads/{id}`) also has the model read that chat ahead, so the
+  next message there is answered sooner.
+- `running` is true while a turn is running in the chat.
+- **`Turn`** is `{"turn_id", "user", "parts", "stopped"}`: the message; what the assistant
+  showed for it, in order (`parts`); and how it ended: `null` for a normal answer, or a
+  code from the table below. A **part** is either `{"type": "text", "text"}` (Markdown,
+  without any closing sentence about how the turn ended; the texts of replies that follow
+  one another are one part, joined by a blank line; never empty) or `{"type": "decision",
+  "decision": Decision, "outcome": Outcome}`: a question asked before a change, and what
+  became of it (see "Asking before a change").
+- While `running` is true the last turn may be incomplete. Draw its parts up to and
+  including its last decision whose `outcome` is not `"waiting"` (when it has none, no
+  parts), then its event stream (`events?after=0`), which begins right after that point:
+  after the answer to that question, or at the start of the turn.
+- `client_id` is any unique string the screen makes per message. Sending the same one again
+  (a retry after a lost connection) joins the turn it already started; it never starts a
+  second one.
+
+## Saving a chat to memory now
+
+`POST /v0/threads/{id}/save` saves (harvests) a chat without waiting for it to go quiet.
+The chat stays.
+
+| `memory` | Answer |
+|---|---|
+| `"pending"` | `202` `{"memory": "saving"}`: saved in the background; `memory` is `"saving"` until it is `"saved"` |
+| `"saving"` | `202` `{"memory": "saving"}`; nothing new is started |
+| `"saved"`, `"none"` | `204`: nothing to do |
+
+`409` `{"error": "busy"}` while a turn runs in the chat or it is being deleted; `404` no
+such chat. While it is being saved, a message sent to the chat is refused with `409`
+`{"error": "busy"}`. If the saving fails the chat is `"pending"` again.
+
+## Deleting a chat
+
+A deleted chat is gone from the list and reads as `404`. Its conversation is erased from
+the chats' record. What was saved to memory from it stays (that is what saving is for).
+The per-turn trace files (`data/traces`, kept for looking back while the product is
+built) are not touched by a delete: they carry no chat id today.
+
+What `DELETE /v0/threads/{id}` does depends on the chat's `memory`:
+
+| `memory` | no `unsaved` | `unsaved=discard` | `unsaved=save` |
+|---|---|---|---|
+| `"none"`, `"saved"` | deleted, `204` | deleted, `204` | deleted, `204` |
+| `"pending"` | `409` `{"error": "not_saved"}`: nothing is deleted | deleted with nothing saved, `204` | `202` `{"memory": "saving"}`: saved in the background, then deleted |
+| `"saving"` | `409` `{"error": "saving"}` | `409` `{"error": "saving"}` | `202` if this chat's delete is already under way, else `409` `{"error": "saving"}` |
+
+- A chat is never deleted unsaved by accident: that takes the explicit `unsaved=discard`.
+- `409` `{"error": "busy"}` while a turn is running in the chat (stop it first).
+- From a `202` until the chat is gone, `deleting` is true and a message sent to the chat
+  is refused with `409` `{"error": "busy"}`.
+- If the saving fails, the chat is kept: `memory` is `"pending"` again and `deleting` false.
+- Saving is model work and can take a minute; the turn of another chat may wait behind it.
+
+## A turn belongs to the backend
+
+Closing the page, reloading or losing the connection does **not** stop a turn. It runs to
+its end and is recorded. Stopping is always the explicit call. After a reload the screen
+reads the chat; if `running` is true it joins the events from 0.
+
+## The event stream
+
+`text/event-stream`. Each message has `id` (counting from 1 within the turn), `event` (the
+kind) and `data` (JSON):
+
+| `event` | When | `data` |
+|---|---|---|
+| `turn` | First, at once: the backend has the message. | `{"thread_id", "client_id"}` |
+| `delta` | A piece of the answer arrived. | `{"text"}`. Glued together, the deltas between two questions are one text part of the turn. |
+| `tool_call` | The assistant started looking something up, or (after a yes) making the change. | `{"name", "label"}`. `label` is the plain sentence for the screen: "Checking your calendar…", "Adding the reminder…". |
+| `tool_result` | That look-up ended. | `{"name", "ok"}` |
+| `decision` | The assistant asks before changing something. `done` with `needs_decision` follows at once. | a Decision (see "Asking before a change") |
+| `outcome` | What became of the question just answered. Only in the stream of an answer, after the change (for a yes) and before the assistant writes again. | `{"request_id", "outcome": "done" \| "failed" \| "declined"}` |
+| `done` | The turn ended. Always last; the stream then closes. | `{"stopped": null \| "<code>"}` |
+
+A comment line (`: waiting`) is sent after every 10 seconds of silence.
+
+A failure inside a turn is never an HTTP error: the stream ends with `done` and a code.
+
+## How a turn can end
+
+| `stopped` | What happened |
+|---|---|
+| `null` | The assistant answered. |
+| `cancelled` | The user stopped it. |
+| `cut_off` | The answer hit its length limit. |
+| `time` | The turn hit its time limit. |
+| `repeat` | It asked for the same thing twice and was stopped. |
+| `empty` | The model said nothing. |
+| `model_error` | The model server did not answer. |
+| `context_overflow` | The chat is too long to read. |
+| `max_steps`, `working_room` | It ran out of steps or room and answered with what it had. |
+| `needs_decision` | It asks before changing something (the `decision` just before). Answering continues the turn. |
+| `busy` | Another part of the assistant held this chat for too long. Nothing was recorded, the message included: the screen keeps the message and offers to send it again. |
+
+A turn that ended with `needs_decision` reads back with that code (`Turn.stopped`) while
+its question waits, which is until it is answered or the next message is sent. Once it is
+answered, the turn reads back with how it ended after the answer. Every other code reads
+back as it was sent, except `busy`, which leaves no turn.
+
+## Asking before a change
+
+Nothing changes without a yes. The assistant works with all of its tools; one that would
+change something (a reminder, a calendar event, a person, a draft, a file) asks first. The
+turn's stream sends a `decision` and ends with `done` and `needs_decision`; nothing has
+changed, and the question waits in the record, through a reload or a restart.
+
+One thing is written without asking: an email draft. A draft is never sent.
+
+### Decision
+
+```json
+{
+  "request_id": "call_3",
+  "kind": "reminder",
+  "title": "Add this reminder?",
+  "action": "Add reminder",
+  "rows": [
+    {"label": "Reminder", "value": "Submit the receipt", "was": null},
+    {"label": "When", "value": "Thursday 10 December at 17:00", "was": "16:00"}
+  ],
+  "note": null,
+  "warning": null,
+  "done": "Reminder added",
+  "not_done": "Not added",
+  "failed": "Couldn't add the reminder",
+  "replaces": "call_1"
+}
+```
+
+- **The words are written by the tool**, by code, from the very values it will run with,
+  never by the model. They are kept with the question when it is asked, so a chat read
+  back later shows what was asked, even when the thing it named has changed since.
+- `kind`: `"reminder"`, `"event"`, `"person"`, `"draft"`, `"file"` or `"other"` (a tool of
+  an outside service). It picks the card's icon.
+- `title`: the question. `action`: the words of the yes button.
+- `rows`: the change in plain words. **Every value that changes something is there**, as
+  it will be saved: text exactly as written, dates and times in words ("Thursday 10
+  December at 16:00"; the year only when it is not this year), and a thing named by its
+  number (a reminder, an event, a person) shown as what it is. Nothing is cut. `was` is
+  what the value was before, trimmed to the words that differ: for a change to something
+  that exists, what it is now; for a corrected question, what the question before it
+  said. `null` when it is new or unchanged.
+- `note`: one plain sentence about the consequence, or `null`: "This can't be undone." for
+  a change that removes or overwrites for good; who receives something that is sent; whose
+  mail an address will count as; the outside service a tool runs on.
+- `warning`: set when, earlier in the same turn, the assistant read text written by
+  someone else (an email, a web page, a file) and this change sends something, removes
+  something for good, or changes who is trusted: "Splash read an email before asking this.
+  Emails can carry hidden instructions, so check this is what you asked for." (the source
+  is named: an email, a web page, a file, or someone else's text). `null` otherwise.
+- `done`, `not_done`, `failed`: the words of the receipt (below).
+- `replaces`: the `request_id` of the question this one takes the place of (a correction),
+  or `null`.
+
+### Outcome
+
+What became of a question, in a `decision` part of a turn:
+
+| `outcome` | What happened | The receipt that takes the card's place |
+|---|---|---|
+| `"waiting"` | Not answered yet. Only the chat's last turn can have one. | (the card itself) |
+| `"doing"` | Answered yes; the change is being made. | (the card, with the working line) |
+| `"done"` | Answered yes; the change was made. | `done` · the rows' values, joined by ", " |
+| `"failed"` | Answered yes; the change could not be made. | `failed` + "." |
+| `"uncertain"` | Answered yes, and Splash stopped before the change recorded its result: it may or may not have happened. | "This may not have happened: Splash stopped while doing it. Check before asking again." |
+| `"declined"` | Answered no. | `not_done` + "." |
+| `"left"` | A message was sent instead of an answer. | `not_done` + ": you sent a message instead." |
+| `"replaced"` | A message was sent instead, and the assistant asked again with a change (a later decision's `replaces`). | `not_done` + ": you changed it." |
+
+### Answering
+
+`POST /v0/threads/{id}/decisions/{request_id}` with `{"answer": "yes"}` or
+`{"answer": "no"}` continues the turn. Its event stream is the rest of that turn: for a
+yes, `tool_call` (the label says the change: "Adding the reminder…"), then `outcome`; for
+a no, `outcome` (`"declined"`) at once; then whatever the assistant does next (its text,
+a look-up, another `decision`), then `done`. Like a turn started by a message, it belongs
+to the backend: closing the page does not stop it, and `events?after={n}` joins it.
+
+- A question is answered once. A second answer (two clicks, two tabs) is refused with
+  `409` `{"error": "decided"}` and changes nothing: the screen reads the chat again.
+- `409` `{"error": "busy"}` while a turn runs in the chat or it is held for a save or a
+  delete. If another part of the assistant holds the chat for too long, the stream ends
+  with `done` and `busy`, and the question is still waiting.
+- **A message sent while a question waits answers it**: the question's outcome becomes
+  `"left"`, and the assistant reads the message with the question beside it. If the
+  message corrects the question ("Actually, make it five"), the assistant asks again: the
+  new decision names the old one in `replaces` and carries `was` on each value that
+  changed, and the old one's outcome reads `"replaced"`.
+- If one reply asks for two changes, the questions come one at a time: the stream of the
+  first answer brings the second `decision`.

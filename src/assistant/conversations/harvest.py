@@ -1,9 +1,11 @@
 """Step 3 harvest + delete sweeps over the conversations table.
 
 Two more status-driven sweeps alongside retirement (Step 1). A retired thread not yet
-harvested (`compacted` + `extracted_at IS NULL`) is the harvest queue; a harvested
+harvested (`retired` + `extracted_at IS NULL`) is the harvest queue; a harvested
 thread idle past the long TTL is the delete queue. No separate queue table — the
-thread's status IS the signal, durable and restart-safe.
+thread's status IS the signal, durable and restart-safe. Both are for chats; a thread a
+background job started is never harvested and is deleted whole once idle past its own
+TTL (`expire_job_threads`).
 
 The distiller itself — the deliberate model work that writes conclusions to memory and
 the reasoning to the detail store — lands in Step 3.2 and is injected here as `distill`.
@@ -16,13 +18,16 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..storage import APP_DB_PATH
-from . import store
+from . import record, store
 
 log = logging.getLogger(__name__)
 
 # Provisional — how long a harvested thread's raw messages linger before deletion.
 # Config/calibration (deferred); pinned threads are exempt.
 LONG_TTL = timedelta(days=30)
+# How long a thread a background job started is kept after its last activity. It is
+# never harvested into memory, so it is deleted outright, row and record.
+JOB_THREAD_TTL = timedelta(days=30)
 
 Distill = Callable[[store.Thread, list[store.Message]], None]
 
@@ -43,7 +48,7 @@ def harvest_pending(
             continue  # another sweep got it
         try:
             thread = store.get_thread(thread_id, db_path=db_path)
-            messages = store.messages_for(thread_id, db_path=db_path)
+            messages = record.messages(thread_id, db_path=db_path)
             distill(thread, messages)
         except Exception:  # one bad thread must not stop the sweep
             log.exception("harvest: distilling %s failed; releasing", thread_id)
@@ -52,6 +57,30 @@ def harvest_pending(
         store.mark_extracted(thread_id, now=now.isoformat(), db_path=db_path)
         harvested.append(thread_id)
     return harvested
+
+
+def harvest_chat(
+    thread_id: str, now: datetime, *, distill: Distill, db_path: Path = APP_DB_PATH
+) -> bool:
+    """Harvest one chat now, as `harvest_pending` harvests each (a chat the user saves
+    before deleting it): retire it if it is active, claim it, run `distill`, mark it
+    extracted. False, with nothing done, when the claim is not won (it is being
+    harvested, already harvested, or has nothing said in it). When `distill` raises,
+    this chat's claim alone is released, so a later harvest retries it, and the error
+    is raised to the caller."""
+    stamp = now.isoformat()
+    store.retire_chat(thread_id, stamp, db_path=db_path)
+    if not store.claim_for_extraction(thread_id, db_path=db_path):
+        return False
+    try:
+        thread = store.get_thread(thread_id, db_path=db_path)
+        messages = record.messages(thread_id, db_path=db_path)
+        distill(thread, messages)
+    except Exception:
+        store.release_claim(thread_id, db_path=db_path)
+        raise
+    store.mark_extracted(thread_id, now=stamp, db_path=db_path)
+    return True
 
 
 def delete_expired(
@@ -73,6 +102,19 @@ def delete_expired(
     return cleared
 
 
+def expire_job_threads(
+    now: datetime, *, ttl: timedelta = JOB_THREAD_TTL, db_path: Path = APP_DB_PATH
+) -> list[str]:
+    """Delete every job thread idle past `ttl`: its index row and all its entries, no
+    tombstone. Returns the ids deleted."""
+    cutoff = (now - ttl).isoformat()
+    return [
+        thread_id
+        for thread_id in store.expired_job_thread_ids(cutoff, db_path=db_path)
+        if store.delete_job_thread(thread_id, cutoff=cutoff, db_path=db_path)
+    ]
+
+
 def run_harvest(*, db_path: Path = APP_DB_PATH) -> list[str]:
     """Scheduler entry point: harvest retired threads with the real distiller (Step 3.2).
     Lazy import avoids an import cycle with the ingest/memory layers the distiller uses."""
@@ -86,5 +128,9 @@ def run_harvest(*, db_path: Path = APP_DB_PATH) -> list[str]:
 
 
 def run_delete(*, db_path: Path = APP_DB_PATH) -> list[str]:
-    """Scheduler entry point for the long-TTL delete sweep."""
-    return delete_expired(datetime.now(UTC), db_path=db_path)
+    """Scheduler entry point for the delete sweeps: the long-TTL delete of harvested
+    chats, then the expiry of job threads. Returns the ids of both."""
+    now = datetime.now(UTC)
+    return delete_expired(now, db_path=db_path) + expire_job_threads(
+        now, db_path=db_path
+    )

@@ -29,6 +29,35 @@ def test_memory_fact_cites_as_memory_with_no_handle(monkeypatch):
     assert c.text == "the user's copay is $35"
 
 
+def test_person_note_cites_as_a_contact(monkeypatch):
+    # A "person:<pid>:note:<nid>" id is a saved contact — NOT a file (it must never reach the
+    # chunk->document map). It names the contact and opens their profile.
+    from assistant.people import store as people
+
+    monkeypatch.setattr(rag, "sources_for_chunks", lambda cids: {})
+    monkeypatch.setattr(
+        people, "display_name", lambda pid: "Dana Okafor" if pid == 3 else None
+    )
+    (c,) = citations.resolve(
+        ["person:3:note:17"], ["Dana Okafor (#3): Restores old boats"]
+    )
+    assert c.kind == "person"
+    assert c.name == "Dana Okafor"  # the contact's name, never the bare id
+    assert c.open == "3"  # opens their profile
+    assert c.text == "Dana Okafor (#3): Restores old boats"
+
+
+def test_a_person_citation_falls_back_when_the_contact_is_gone(monkeypatch):
+    from assistant.people import store as people
+
+    monkeypatch.setattr(rag, "sources_for_chunks", lambda cids: {})
+    monkeypatch.setattr(
+        people, "display_name", lambda pid: None
+    )  # removed since the search
+    (c,) = citations.resolve(["person:9:note:1"], ["Gone (#9): a note"])
+    assert c.kind == "person" and c.name == "a saved contact" and c.open == "9"
+
+
 def test_uploaded_document_cites_by_human_name_and_opens_by_doc_id(monkeypatch):
     monkeypatch.setattr(rag, "sources_for_chunks", lambda cids: {"doc-1#c0": "doc-1"})
     monkeypatch.setattr(

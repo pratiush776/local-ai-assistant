@@ -1,0 +1,27 @@
+{"t": 0.002, "kind": "tool_call", "text": "add_reminder", "data": {"args": {"text": "Print boarding pass", "date": "2024-05-16"}}}
+{"t": 0.004, "kind": "tool_result", "text": "add_reminder", "data": {"result": "Reminder #1 set for 2024-05-16 (Thursday): Print boarding pass", "ms": 1, "ok": true, "untrusted": false}}
+{"t": 0.228, "kind": "delta", "text": "Rem", "data": {}}
+{"t": 0.256, "kind": "delta", "text": "inder", "data": {}}
+{"t": 0.283, "kind": "delta", "text": " set", "data": {}}
+{"t": 0.31, "kind": "delta", "text": " for", "data": {}}
+{"t": 0.337, "kind": "delta", "text": " tomorrow", "data": {}}
+{"t": 0.364, "kind": "delta", "text": " (", "data": {}}
+{"t": 0.392, "kind": "delta", "text": "Thursday", "data": {}}
+{"t": 0.418, "kind": "delta", "text": ",", "data": {}}
+{"t": 0.445, "kind": "delta", "text": " ", "data": {}}
+{"t": 0.472, "kind": "delta", "text": "2", "data": {}}
+{"t": 0.499, "kind": "delta", "text": "0", "data": {}}
+{"t": 0.526, "kind": "delta", "text": "2", "data": {}}
+{"t": 0.553, "kind": "delta", "text": "4", "data": {}}
+{"t": 0.58, "kind": "delta", "text": "-", "data": {}}
+{"t": 0.607, "kind": "delta", "text": "0", "data": {}}
+{"t": 0.634, "kind": "delta", "text": "5", "data": {}}
+{"t": 0.661, "kind": "delta", "text": "-", "data": {}}
+{"t": 0.688, "kind": "delta", "text": "1", "data": {}}
+{"t": 0.715, "kind": "delta", "text": "6", "data": {}}
+{"t": 0.742, "kind": "delta", "text": "):", "data": {}}
+{"t": 0.769, "kind": "delta", "text": " Print", "data": {}}
+{"t": 0.796, "kind": "delta", "text": " boarding", "data": {}}
+{"t": 0.823, "kind": "delta", "text": " pass", "data": {}}
+{"t": 0.85, "kind": "delta", "text": ".", "data": {}}
+{"t": 0.885, "kind": "done", "text": "Reminder set for tomorrow (Thursday, 2024-05-16): Print boarding pass.", "data": {"steps": 2, "model_ms": 1859, "tools_ms": 1, "input_tokens": 5506, "output_tokens": 54, "stop_reason": "stop", "cut_off": false}}

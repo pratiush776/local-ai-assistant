@@ -1,0 +1,14 @@
+{
+  "thread_id": "math",
+  "messages": [
+    {
+      "role": "user",
+      "content": "what's 18% of 2,340? and what date is 45 days after May 15?"
+    },
+    {
+      "role": "assistant",
+      "content": "- **18% of 2,340** = 421.2\n- **45 days after May 15, 2024** = Saturday, June 29, 2024"
+    }
+  ],
+  "waiting": null
+}

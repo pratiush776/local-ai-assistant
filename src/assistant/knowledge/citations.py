@@ -48,16 +48,35 @@ def resolve(
     def _is_web(cid: str) -> bool:
         return cid.startswith(("http://", "https://"))
 
-    file_ids = [i for i in ids if not i.startswith("memory:") and not _is_web(i)]
+    def _person_name(cid: str) -> str:
+        # "person:<pid>:note:<nid>" — name the contact so a citation never shows a bare id.
+        from assistant.people import store as people
+
+        parts = cid.split(":")
+        try:
+            return people.display_name(int(parts[1])) or "a saved contact"
+        except (IndexError, ValueError, TypeError):
+            return "a saved contact"
+
+    file_ids = [
+        i for i in ids if not i.startswith(("memory:", "person:")) and not _is_web(i)
+    ]
     srcmap = rag.sources_for_chunks(file_ids) if file_ids else {}
     out: list[Citation] = []
     for cid, text in zip(ids, texts):
         if cid.startswith("memory:"):
             out.append(Citation(cid, "saved memory", "memory", text, None))
             continue
+        if cid.startswith("person:"):
+            # A saved contact: the name reads as the source, their id opens the profile. Own
+            # curated data, so (unlike web) nothing untrusted rides along.
+            out.append(
+                Citation(cid, _person_name(cid), "person", text, cid.split(":")[1])
+            )
+            continue
         if _is_web(cid):
             # A web page cites by its address: the domain reads as the name, the full URL
-            # opens it. The page is untrusted content (see agent/websearch.py), but a
+            # opens it. The page is untrusted content (see assistant/tools/web.py), but a
             # citation only points AT it — the read-time fence already governs its text.
             out.append(Citation(cid, urlparse(cid).netloc or cid, "web", text, cid))
             continue

@@ -4,23 +4,23 @@ This module owns everything that is the same no matter where chunks live:
 embedding, the cross-encoder reranker, the kept-set thresholds, RRF_K, and the
 grounding prompt. The actual storage + hybrid query live behind a
 `RetrievalBackend` (see `retrieval/`), chosen by the RETRIEVAL_BACKEND env var.
-The six functions at the bottom just delegate to the active backend, so swapping
-ParadeDB <-> SQLite never touches the callers (respond, tools, gui, trace, evals).
+The functions at the bottom just delegate to the active backend, so swapping
+ParadeDB <-> SQLite never touches the callers (the look-up tools, ingestion, the
+window's Memory rail, the evals).
 """
 
 import re
 from collections.abc import Callable
 from typing import Literal
 
-import httpx
 import numpy as np
 from sentence_transformers import CrossEncoder
 
+from assistant.models import gateway
 from assistant.models.local import DEFAULT_LOCAL_MODEL
 from assistant.retrieval import get_backend
 
 # --- config (single source of truth, backend-agnostic) ---
-OLLAMA_URL = "http://localhost:11434/api/"
 EMBED_MODEL = "nomic-embed-text"
 GEN_MODEL = DEFAULT_LOCAL_MODEL  # title/date at ingest; validated == qwen on 14 docs
 RERANKER_NAME = "BAAI/bge-reranker-v2-m3"
@@ -40,21 +40,24 @@ TOP_K = 10
 # generation. Lesson 5.5 measures whether it earns its memory and may flip this.
 RERANK_ENABLED = False
 _RERANKER = None  # module-level cache, starts empty
-RAG_SYSTEM_PROMPT = """Answer using ONLY the numbered context below. Cite the source number [n] with exact text used from the context to create the response
-for reference so that the user can trace it back for every fact respectively.
-If the context does not contain the answer, say you don't have it truthfully."""
 
 
 def embed(
-    texts: list[str], task_prefix: Literal["search_query", "search_document"]
+    texts: list[str],
+    task_prefix: Literal["search_query", "search_document"],
+    *,
+    lane: gateway.Lane = "foreground",
 ) -> np.ndarray:
-    payload = {
-        "model": EMBED_MODEL,
-        "input": [f"{task_prefix}: {text}" for text in texts],
-    }
-    r = httpx.post(OLLAMA_URL + "embed", json=payload, timeout=120)
-    r.raise_for_status()
-    return np.array(r.json()["embeddings"])
+    """One vector per text, from the embedding model (through the model gateway).
+    `lane` only labels the call: "background" when nobody is waiting on it (ingestion,
+    the distiller's writes), "foreground" for a lookup a user is waiting on."""
+    vectors = gateway.embed(
+        [f"{task_prefix}: {text}" for text in texts],
+        model=EMBED_MODEL,
+        purpose="embed",
+        lane=lane,
+    )
+    return np.array(vectors)
 
 
 # ---------------------------- relevance focusing (embedding-based) ----------------------------
@@ -162,12 +165,6 @@ def rag_search(question: str, scope: set[str] | None = None) -> list[tuple[str, 
     ]
 
 
-def format_context(hits: list[tuple[str, str]]) -> str:
-    return "".join(
-        [f"[{i + 1}] (source={cid}) {text}\n" for i, (cid, text) in enumerate(hits)]
-    )
-
-
 # ---------------------------- backend delegation ----------------------------
 # These six + wipe are the only storage-specific calls; the active backend
 # (ParadeDB or SQLite) implements them. Kept as module-level names so tests can
@@ -228,7 +225,3 @@ def chunks_for_source(source: str) -> list[tuple[str, str]]:
 
 def sources_for_chunks(cids: list[str]) -> dict[str, str]:
     return get_backend().sources_for_chunks(cids)
-
-
-def texts_for_chunks(cids: list[str]) -> dict[str, str]:
-    return get_backend().texts_for_chunks(cids)

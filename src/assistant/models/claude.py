@@ -1,49 +1,39 @@
-import time
+"""The paid model (Claude), asked only when the user says so (``/claude`` in the window,
+``/escalate`` on the command line; see `surface.ask_paid_model`).
+
+What leaves the machine is the system prompt, the conversation as the user was shown it
+and the new message, to the model named in `MODEL`: no tools, no files, no memory, no
+ids. Settings in the window changes `MODEL` and `SYSTEM_PROMPT`; `stream` reads both when
+it is called, so a change takes effect on the next call.
+"""
+
+from collections.abc import Iterator
 
 import anthropic
 
 client = anthropic.Anthropic()  # reads api key from env
 
+MODEL = "claude-haiku-5-5"
+SYSTEM_PROMPT = "You are a helpful assistant whose main job is to help users ethically."
+MAX_TOKENS = 1024
 
-def claude_chat(
-    messages: list,
-    system: str,
-    model: str,
-    max_tokens: int = 1024,
-) -> tuple[str, dict]:
-    reply = ""
 
-    start_time = time.perf_counter()
-    first_token_time = None
+def stream(messages: list[dict]) -> Iterator[tuple[str, object]]:
+    """Ask the paid model to answer `messages` (``{"role", "content"}`` each, oldest
+    first, the new message last). Yields ``("delta", piece)`` for each piece of the
+    answer as it arrives, then one ``("stats", {"input_tokens", "output_tokens"})``.
+    A timeout or a dropped connection raises (`httpx.HTTPError`, `anthropic.APIError`),
+    possibly after some pieces."""
     with client.messages.stream(
-        model=model,
-        max_tokens=max_tokens,
-        messages=messages,
-        system=system,
-    ) as stream:
-        for text in stream.text_stream:
-            print(text, end="", flush=True)
-            if not first_token_time:
-                first_token_time = time.perf_counter()
-            reply += text
-        final = stream.get_final_message()
-    end_time = time.perf_counter()
-    # stats build
-    output_tokens = final.usage.output_tokens
-    input_tokens = final.usage.input_tokens
-
-    tokens_per_sec = (
-        round(output_tokens / (end_time - first_token_time), 1)
-        if first_token_time
-        else None
+        model=MODEL, max_tokens=MAX_TOKENS, messages=messages, system=SYSTEM_PROMPT
+    ) as answer:
+        for text in answer.text_stream:
+            yield "delta", text
+        final = answer.get_final_message()
+    yield (
+        "stats",
+        {
+            "input_tokens": final.usage.input_tokens,
+            "output_tokens": final.usage.output_tokens,
+        },
     )
-    context = output_tokens + input_tokens
-    ttft = round(first_token_time - start_time, 1) if first_token_time else None
-
-    return reply, {
-        "context": context,
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "tokens_per_sec": tokens_per_sec,
-        "ttft": ttft,
-    }

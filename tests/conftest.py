@@ -1,6 +1,187 @@
-import pytest
+import os
+import sqlite3
+import tempfile
+import time
+from contextlib import ExitStack
+from pathlib import Path
 
-from assistant import clock, deliberation
+# ---------- the suite never touches the owner's data ----------
+#
+# The code's data paths default to files under ./data, and tests run from the repository
+# root: in the owner's checkout those defaults are the LIVE application database, the
+# live knowledge index, the real traces and the stored files. Passing `db_path` in each
+# test is not a guarantee: one call that forgets it writes into live data (it happened:
+# a start-up step run with the default path migrated the live database).
+#
+# So, before anything of the package is imported (every module binds its default path
+# at import): the application database and the settings of the outside servers are
+# scratch files for the whole session, and opening either live database through
+# sqlite3 fails loudly instead of succeeding.
+_SCRATCH = Path(tempfile.mkdtemp(prefix="assistant-tests-"))
+os.environ["ASSISTANT_DB_PATH"] = str(_SCRATCH / "assistant.db")
+os.environ["ASSISTANT_CONNECTIONS"] = str(_SCRATCH / "connections.json")
+_LIVE_DATABASES = {
+    (Path.cwd() / "data" / name).resolve() for name in ("assistant.db", "rag.db")
+}
+_real_connect = sqlite3.connect
+
+
+def _never_the_live_data(database, *args, **kwargs):
+    target = os.fsdecode(database) if not isinstance(database, str) else database
+    if target.startswith("file:"):
+        target = target[len("file:") :].split("?", 1)[0]
+    if target != ":memory:" and Path(target).resolve() in _LIVE_DATABASES:
+        raise RuntimeError(
+            f"a test tried to open the owner's live database ({target}): pass a "
+            "scratch path, or rely on the session's scratch default"
+        )
+    return _real_connect(database, *args, **kwargs)
+
+
+sqlite3.connect = _never_the_live_data
+
+# ---------- the suite never touches the real Keychain ----------
+#
+# A server's sign-in is kept in the macOS Keychain. In the suite every Keychain call
+# fails, in this process and in any child process, unless a test asks for the
+# in-memory one (`memory_keychain`); `_no_real_keychain` checks that before each test.
+os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring"
+
+import keyring
+from keyring.backend import KeyringBackend
+from keyring.backends import fail
+from keyring.errors import PasswordDeleteError
+
+keyring.set_keyring(fail.Keyring())
+
+import httpx
+import pytest
+from fake_model_server import FakeModelServer
+
+from assistant import clock, mcp, storage
+from assistant.mcp import demo
+from assistant.models import gateway
+from assistant.retrieval import sqlite as retrieval_sqlite
+from assistant.trace import recorder
+
+# The other places the code writes by default: the knowledge index and the per-turn
+# traces. Module variables read at each call, so setting them here moves them for the
+# whole session.
+assert storage.APP_DB_PATH == _SCRATCH / "assistant.db", storage.APP_DB_PATH
+retrieval_sqlite.DB_PATH = _SCRATCH / "rag.db"
+recorder.TRACE_DIR = _SCRATCH / "traces"
+
+
+def _no_model_server(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("tests run without a model server", request=request)
+
+
+# Set once, at import — before any test module (and anything it imports) can make a call:
+# the suite never reaches a real model server, whether or not one is running on this
+# machine, and never writes into the real per-call log. A test that wants the model to
+# answer asks for the `model_server` fixture.
+_OFFLINE = httpx.MockTransport(_no_model_server)
+gateway.use_transport(_OFFLINE)
+gateway.remove_listener(gateway.log_call)
+
+
+# ---------- the door: started, not connected ----------
+#
+# The suite runs with the door started as the app starts it, but not connected: the
+# menu holds the mail entries everywhere (the demo `gmail` server stands in, the
+# connections file above does not exist), no process is launched by accident, and a
+# call to an unconnected mail tool says the server is not connected. Started before
+# the tests are collected: a test module reads the tool list at collection.
+_SUITE_CONNECTIONS = _SCRATCH / "connections.json"
+
+
+def pytest_configure(config):
+    mcp.start(_SUITE_CONNECTIONS, connect=False)
+
+
+def pytest_unconfigure(config):
+    mcp.stop()
+
+
+@pytest.fixture
+def door_of_its_own():
+    """For a test that starts the door itself: the suite's door is stopped for the test
+    and started again after it, as it was."""
+    mcp.stop()
+    yield
+    mcp.stop()
+    mcp.start(_SUITE_CONNECTIONS, connect=False)
+
+
+def _settled(hub, server) -> None:
+    """Wait for the server's first connect to end (ready or down), at most its connect
+    deadline, so a test reads its state as settled."""
+    deadline = time.monotonic() + server.connect_seconds
+    while time.monotonic() < deadline and any(
+        s.state == "starting" for s in hub.status()
+    ):
+        time.sleep(0.02)
+
+
+@pytest.fixture(scope="module")
+def demo_mail():
+    """Mail served for the test module: the Gmail double over the demo mailbox, on the
+    persona's day, through the door. Its hub, connected."""
+    server = demo.gmail(today=clock.PERSONA_ANCHOR)
+    with mcp.connected([server]) as hub:
+        _settled(hub, server)
+        yield hub
+
+
+@pytest.fixture
+def mail_from():
+    """Mail served for one test from a mailbox file of its own: `mail_from(path)`
+    connects the Gmail double over `path`, on the persona's day, until the test ends,
+    and gives back its hub, connected."""
+    with ExitStack() as stack:
+
+        def connect(mailbox: Path):
+            server = demo.gmail(mailbox=mailbox, today=clock.PERSONA_ANCHOR)
+            hub = stack.enter_context(mcp.connected([server]))
+            _settled(hub, server)
+            return hub
+
+        yield connect
+
+
+class MemoryKeychain(KeyringBackend):
+    """A Keychain held in memory, for one test (`memory_keychain`)."""
+
+    priority = 0
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.items: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service, username):
+        return self.items.get((service, username))
+
+    def set_password(self, service, username, password):
+        self.items[(service, username)] = password
+
+    def delete_password(self, service, username):
+        if self.items.pop((service, username), None) is None:
+            raise PasswordDeleteError("no such item")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_keychain():
+    """Every test starts with the Keychain that always fails."""
+    assert isinstance(keyring.get_keyring(), fail.Keyring), keyring.get_keyring()
+
+
+@pytest.fixture
+def memory_keychain():
+    """An in-memory Keychain for the test; the failing one is put back after it."""
+    kept = MemoryKeychain()
+    keyring.set_keyring(kept)
+    yield kept
+    keyring.set_keyring(fail.Keyring())
 
 
 @pytest.fixture(autouse=True)
@@ -12,9 +193,37 @@ def _persona_clock(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _offline_difficulty(monkeypatch):
-    """Keep the deliberation layer offline and deterministic in tests: the difficulty
-    classifier otherwise makes a model call. Default it to "low" and reset the human
-    toggle; tests that exercise the classifier or the toggle override these."""
-    monkeypatch.setattr(deliberation, "_difficulty", lambda request: "low")
-    monkeypatch.setattr(deliberation, "FORCED", None)
+def _fresh_gateway(monkeypatch):
+    """Every test starts with the gateway's process-wide state as a new process has it:
+    the default model, the finite keep-alive, nothing loaded, no call holding a gate."""
+    monkeypatch.setattr(gateway, "_primary_model", gateway.DEFAULT_MODEL)
+    monkeypatch.setattr(gateway, "_keep_alive", gateway.KEEP_ALIVE_DEFAULT)
+    monkeypatch.setattr(gateway, "_loaded", set())
+    monkeypatch.setattr(gateway, "_gates", {})
+
+
+@pytest.fixture
+def model_server():
+    """A scripted model server as the gateway's transport (see fake_model_server.py)."""
+    server = FakeModelServer()
+    gateway.use_transport(httpx.MockTransport(server.handle))
+    yield server
+    gateway.use_transport(_OFFLINE)
+
+
+@pytest.fixture
+def real_http():
+    """Let the gateway use real sockets for one test (against a listener the test owns
+    on localhost — still no model server)."""
+    gateway.use_transport(None)
+    yield
+    gateway.use_transport(_OFFLINE)
+
+
+@pytest.fixture
+def model_calls():
+    """The per-call records the gateway emits during the test, in order."""
+    records: list[dict] = []
+    gateway.add_listener(records.append)
+    yield records
+    gateway.remove_listener(records.append)

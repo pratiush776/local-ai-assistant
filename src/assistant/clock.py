@@ -10,6 +10,8 @@ tests and evals see the fixtures unchanged.
 """
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 
 # The date Emma's bundled persona fixtures (calendar, inbox, files) are built around. Kept as
@@ -26,6 +28,40 @@ def today() -> str:
             pinned
         ).isoformat()  # validate; reject a malformed pin loudly
     return date.today().isoformat()
+
+
+@contextmanager
+def pinned(day: str) -> Iterator[None]:
+    """Today pinned to `day` for the block, then as it was. Everything reads the clock
+    at each call, so the tools, the date line and the persona's fixtures all follow.
+    An eval written against dated fixtures pins the date itself with this, so its
+    result does not depend on the day it is run or on the caller's environment."""
+    before = os.environ.get("ASSISTANT_TODAY")
+    os.environ["ASSISTANT_TODAY"] = day
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ["ASSISTANT_TODAY"]
+        else:
+            os.environ["ASSISTANT_TODAY"] = before
+
+
+def date_line() -> str:
+    """Today and the week ahead, spelled out for a model's instructions:
+
+        Today is Wednesday, 2024-05-15. The next seven days: Thursday 2024-05-16, ...
+
+    A model told nothing about the date invents one ("what's on my calendar today?" was
+    looked up for 2025-01-01). Told only the date, it has to work out the weekday, and it
+    gets that wrong too ("remind me friday" landed on a Thursday). Both are sums a small
+    model fumbles, so the instructions carry the answers; dates further out still go
+    through the date tools."""
+    day = date.fromisoformat(today())
+    ahead = ", ".join(
+        f"{day + timedelta(days=n):%A %Y-%m-%d}" for n in range(1, 8)
+    )  # %A is English: nothing in the app sets a locale
+    return f"Today is {day:%A}, {day.isoformat()}. The next seven days: {ahead}."
 
 
 def now() -> datetime:

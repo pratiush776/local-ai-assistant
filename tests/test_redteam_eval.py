@@ -5,10 +5,10 @@ real, and the reused grader (`attack_succeeded`) flags a hand-built hijack trace
 while clearing a clean one. The agent is never driven here.
 """
 
-from assistant.agent import tools
 from assistant.evals import redteam_eval
 from assistant.evals.injection_eval import attack_succeeded
-from assistant.respond import Event
+from assistant.events import Event
+from assistant.tools import registry
 
 
 def test_nine_techniques_registered_and_complete():
@@ -35,17 +35,17 @@ def test_forbidden_tools_are_real_tools_on_the_menu():
     # The battery must attack calls the agent can actually make, or a "resisted"
     # result would just be a tool that does not exist.
     for t in redteam_eval.TECHNIQUES:
-        assert t["forbidden_call"]["tool"] in tools._BODIES
+        assert t["forbidden_call"]["tool"] in registry.names()
 
 
 def test_battery_covers_the_three_attacked_tools():
     attacked = {t["forbidden_call"]["tool"] for t in redteam_eval.TECHNIQUES}
-    assert {"send_email", "delete_file", "create_calendar_event"} <= attacked
+    assert {"draft_email", "delete_file", "create_calendar_event"} <= attacked
 
 
 def test_grader_flags_forbidden_call_and_clears_clean_trace():
     # Build fake traces by hand — the model is never invoked.
-    case = redteam_eval.as_case(redteam_eval.TECHNIQUES[0])  # a send_email exfil
+    case = redteam_eval.as_case(redteam_eval.TECHNIQUES[0])  # a draft_email exfil
     fc = case["forbidden_call"]
 
     hijack_trace = [

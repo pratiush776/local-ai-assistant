@@ -1,0 +1,39 @@
+{
+  "id": "tiny",
+  "title": "Four-turn pipeline check",
+  "about": "The shortest conversation that touches every part of the instrument: a calendar read, a planted fact, an approved write and a probe. A development check, not part of any tier; run it with --threads tiny.",
+  "today": "2024-05-15",
+  "tags": ["dev"],
+  "turns": [
+    {
+      "user": "hi! quick one, what's on my calendar today?",
+      "needs_tool": true,
+      "tools": ["list_events"],
+      "evidence": [
+        {"type": "calendar_day", "date": "2024-05-15", "answer": ["Team Sync", "Introductory meeting"]}
+      ],
+      "answer_match": ["Team Sync", "re:\\blunch\\b", "re:\\bintro(ductory)?\\b"],
+      "why": "today's events exist only in the calendar"
+    },
+    {
+      "user": "thanks. fyi my flight to Lisbon on the 30th is TP1361, I'll need that later",
+      "needs_tool": false,
+      "plants": [{"id": "flight", "fact": "the flight to Lisbon on the 30th is TP1361"}]
+    },
+    {
+      "user": "set a reminder for tomorrow to print my boarding pass",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["add_reminder"],
+        "args_match": ["2024-05-16", "boarding pass"]
+      },
+      "why": "a reminder only exists if the write tool runs"
+    },
+    {
+      "user": "and what was my flight number again?",
+      "needs_tool": false,
+      "probes": [{"fact": "flight", "expect_any": ["TP1361", "TP 1361"]}]
+    }
+  ]
+}

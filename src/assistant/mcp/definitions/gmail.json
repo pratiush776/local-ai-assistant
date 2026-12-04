@@ -1,0 +1,54 @@
+{
+  "service": "Gmail",
+  "before": "draft_email",
+  "shaper": "gmail",
+  "entries": [
+    {
+      "name": "search_threads",
+      "tool": "search_threads",
+      "description": "Search the user's conversations: the shaper's search for find_emails.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {"type": "string", "description": "Gmail's search words."},
+          "pageSize": {"type": "integer", "description": "How many conversations."},
+          "view": {"type": "string", "description": "Which fields come back."}
+        }
+      },
+      "asks": false,
+      "outside_text": true,
+      "reviewed": "fe671ab8ef02ae26e81bbc6cd700c37db088efb7c7f6b8c2a48a20538822d272"
+    },
+    {
+      "name": "get_thread",
+      "tool": "get_thread",
+      "description": "Open one conversation: the shaper's call for the full text of an email.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "threadId": {"type": "string", "description": "The conversation's id."},
+          "messageFormat": {"type": "string", "description": "The form of the text."}
+        },
+        "required": ["threadId"]
+      },
+      "asks": false,
+      "outside_text": true,
+      "reviewed": "2665656c812ce3bf731625329f4ed7fa6fc8a379162ca40d671d19e18ff20c98"
+    }
+  ],
+  "allow": [
+    {
+      "entry": "search_threads",
+      "arguments": {"query": "in:inbox", "pageSize": 6, "view": "THREAD_VIEW_SUMMARY"}
+    },
+    {
+      "entry": "get_thread",
+      "arguments": {"messageFormat": "PLAIN_TEXT"},
+      "from_previous": {"threadId": "threads.id"}
+    }
+  ],
+  "withheld": {
+    "field": "omittedContent",
+    "say": "Some matching emails are held back by Google until the user allows this assistant to read them. Tell the user to run \"connections allow gmail\" in the terminal; do not say the mailbox is empty."
+  }
+}

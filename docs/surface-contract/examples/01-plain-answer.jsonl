@@ -1,0 +1,17 @@
+{"t": 0.236, "kind": "delta", "text": "Why", "data": {}}
+{"t": 0.264, "kind": "delta", "text": " did", "data": {}}
+{"t": 0.291, "kind": "delta", "text": " the", "data": {}}
+{"t": 0.318, "kind": "delta", "text": " spreadsheet", "data": {}}
+{"t": 0.345, "kind": "delta", "text": " go", "data": {}}
+{"t": 0.371, "kind": "delta", "text": " to", "data": {}}
+{"t": 0.398, "kind": "delta", "text": " therapy", "data": {}}
+{"t": 0.425, "kind": "delta", "text": "?", "data": {}}
+{"t": 0.452, "kind": "delta", "text": " It", "data": {}}
+{"t": 0.478, "kind": "delta", "text": " had", "data": {}}
+{"t": 0.505, "kind": "delta", "text": " too", "data": {}}
+{"t": 0.532, "kind": "delta", "text": " many", "data": {}}
+{"t": 0.559, "kind": "delta", "text": " **", "data": {}}
+{"t": 0.585, "kind": "delta", "text": "cells", "data": {}}
+{"t": 0.612, "kind": "delta", "text": "**", "data": {}}
+{"t": 0.639, "kind": "delta", "text": "!", "data": {}}
+{"t": 0.673, "kind": "done", "text": "Why did the spreadsheet go to therapy? It had too many **cells**!", "data": {"steps": 1, "model_ms": 662, "tools_ms": 0, "input_tokens": 2723, "output_tokens": 17, "stop_reason": "stop", "cut_off": false}}

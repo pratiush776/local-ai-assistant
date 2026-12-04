@@ -12,10 +12,11 @@ Three labels:
   both  : needs a personal lookup AND a web lookup, combined
 
 Graded straight from the trace (which tools the run called), so there is no judge — this
-axis is a pure DECISION metric, separate from whether the answer was right (axis 2). Driven
-through respond() — the FULL pipeline — so a web question the router wrongly sends to plain
-chat (never reaching the agent, so never searching) counts as the under-search failure it
-is, not just the agent's tool pick in isolation.
+axis is a pure DECISION metric, separate from whether the answer was right (axis 2). Each
+task is one request through the turn loop the app runs (agent_eval.drive), with the whole
+tool menu on every call: there is no router in front whose mistake could keep a web
+question away from the tools, so the decision graded here is the model's own tool pick.
+It runs on a disposable tools database, and every write it proposes is declined.
 
 Real web + local model => free, but it needs the network + Ollama, so it is a MANUAL dev
 eval, never offline CI.
@@ -27,8 +28,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from ..respond import respond
+from .. import mcp
+from ..mcp import demo
+from ..tools import store
 from ..trace import capture
+from . import agent_eval
 from .stats import wilson
 
 TASKS = Path("data/assets/evals/web_decision_tasks.jsonl")
@@ -82,26 +86,18 @@ def failure_mode(expect: str, used_web: bool) -> str | None:
 
 # --- GLUE: run + score -------------------------------------------------------
 def run_task(task: dict) -> dict:
-    t0 = time.perf_counter()
-    events = list(respond(task["request"], []))
-    latency_s = time.perf_counter() - t0
+    with store.temporary_database():
+        t0 = time.perf_counter()
+        events = agent_eval.drive(task["request"], approve=False)
+        latency_s = time.perf_counter() - t0
 
     names, used_web, used_personal = sources_reached(events)
-    route = next(
-        (
-            (e.data.get("label") or e.data.get("route"))
-            for e in events
-            if e.kind == "route"
-        ),
-        "",
-    )
     passed = decided_right(task["expect"], used_web, used_personal)
     capture(f"[web-decision {task['id']}] {task['request']}", events)
     return {
         "id": task["id"],
         "request": task["request"],
         "expect": task["expect"],
-        "route": route,
         "tools": names,
         "used_web": used_web,
         "used_personal": used_personal,
@@ -151,7 +147,7 @@ def print_scoreboard(s: dict, results: list[dict]) -> None:
         ).strip("+") or "none"
         tag = f" [{r['failure']}]" if r["failure"] else ""
         print(
-            f"    {mark} {r['id']:3} {r['expect']:5} route={r['route']:8} "
+            f"    {mark} {r['id']:3} {r['expect']:5} "
             f"reached={reached:13} {r['latency_s']:4.1f}s{tag}  {r['request'][:34]}"
         )
     print("=" * 66)
@@ -159,17 +155,18 @@ def print_scoreboard(s: dict, results: list[dict]) -> None:
 
 def run() -> None:
     tasks = load_tasks()
-    print(f"Running {len(tasks)} web-decision tasks through respond()…")
+    print(f"Running {len(tasks)} web-decision tasks through the turn loop…")
     results = []
-    for i, task in enumerate(tasks, 1):
-        r = run_task(task)
-        results.append(r)
-        mark = "ok  " if r["passed"] else "FAIL"
-        print(
-            f"  [{i:2}/{len(tasks)}] {mark} {r['id']:3} {r['expect']:5} "
-            f"reached_web={r['used_web']}  {r['request'][:40]}",
-            flush=True,
-        )
+    with mcp.connected([demo.gmail()]):  # mail through the door, on the demo mailbox
+        for i, task in enumerate(tasks, 1):
+            r = run_task(task)
+            results.append(r)
+            mark = "ok  " if r["passed"] else "FAIL"
+            print(
+                f"  [{i:2}/{len(tasks)}] {mark} {r['id']:3} {r['expect']:5} "
+                f"reached_web={r['used_web']}  {r['request'][:40]}",
+                flush=True,
+            )
 
     s = score(results)
     OUT_DIR.mkdir(parents=True, exist_ok=True)

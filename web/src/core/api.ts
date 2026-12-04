@@ -1,0 +1,108 @@
+import type { DeleteResult, SaveResult, Status, Thread, ThreadSummary } from './types'
+
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+/**
+ * The calls of web/API.md. `base` is the backend's origin; an empty string means the
+ * page's own origin. The three streaming calls return the raw response, because their
+ * status codes (204, 404, 409) are part of the conversation, not errors.
+ */
+export function createApi(base: string) {
+  const url = (path: string) => base + path
+  const thread = (id: string) => `/v0/threads/${encodeURIComponent(id)}`
+
+  async function json<T>(path: string, init?: RequestInit): Promise<T> {
+    const res = await fetch(url(path), init)
+    if (!res.ok) {
+      throw new ApiError(res.status, `${init?.method ?? 'GET'} ${path} answered ${res.status}`)
+    }
+    return (await res.json()) as T
+  }
+
+  return {
+    status: () => json<Status>('/v0/status'),
+
+    threads: async () => (await json<{ threads: ThreadSummary[] }>('/v0/threads')).threads,
+
+    createThread: async () =>
+      (await json<{ thread_id: string }>('/v0/threads', { method: 'POST' })).thread_id,
+
+    thread: (id: string) => json<Thread>(thread(id)),
+
+    /**
+     * Deletes a chat. A chat not yet in memory is deleted only with an explicit `unsaved`:
+     * `save` saves it first (the backend answers 202 and deletes it after), `discard`
+     * deletes it with nothing saved. Throws when the backend can not be reached or answers
+     * outside the contract.
+     */
+    deleteThread: async (id: string, unsaved?: 'save' | 'discard'): Promise<DeleteResult> => {
+      const path = thread(id) + (unsaved ? `?unsaved=${unsaved}` : '')
+      const res = await fetch(url(path), { method: 'DELETE' })
+      if (res.status === 204) return { kind: 'deleted' }
+      if (res.status === 202) return { kind: 'saving' }
+      if (res.status === 404) return { kind: 'missing' }
+      if (res.status === 409) {
+        const body: unknown = await res.json().catch(() => null)
+        const reason = (body as { error?: unknown } | null)?.error
+        if (reason === 'not_saved' || reason === 'saving' || reason === 'busy') {
+          return { kind: 'refused', reason }
+        }
+      }
+      throw new ApiError(res.status, `DELETE ${path} answered ${res.status}`)
+    },
+
+    /**
+     * Saves a chat to memory now; the chat stays. Throws when the backend can not be reached
+     * or answers outside the contract.
+     */
+    saveThread: async (id: string): Promise<SaveResult> => {
+      const path = `${thread(id)}/save`
+      const res = await fetch(url(path), { method: 'POST' })
+      if (res.status === 202) return 'saving'
+      if (res.status === 204) return 'nothing'
+      if (res.status === 404) return 'missing'
+      if (res.status === 409) {
+        const body: unknown = await res.json().catch(() => null)
+        if ((body as { error?: unknown } | null)?.error === 'busy') return 'busy'
+      }
+      throw new ApiError(res.status, `POST ${path} answered ${res.status}`)
+    },
+
+    send: (id: string, text: string, clientId: string) =>
+      fetch(url(`${thread(id)}/messages`), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+        body: JSON.stringify({ text, client_id: clientId }),
+      }),
+
+    /** Answers the question a turn waits on; the stream is the rest of that turn. */
+    answer: (id: string, requestId: string, answer: 'yes' | 'no') =>
+      fetch(url(`${thread(id)}/decisions/${encodeURIComponent(requestId)}`), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+        body: JSON.stringify({ answer }),
+      }),
+
+    events: (id: string, after: number) =>
+      fetch(url(`${thread(id)}/events?after=${after}`), {
+        headers: { accept: 'text/event-stream' },
+      }),
+
+    stop: (id: string) => json<{ stopped: boolean }>(`${thread(id)}/stop`, { method: 'POST' }),
+
+    /** The new-chat screen is open: the backend gets a new chat's first word ready. */
+    prepare: async () => {
+      await fetch(url('/v0/prepare'), { method: 'POST' })
+    },
+  }
+}
+
+export type Api = ReturnType<typeof createApi>

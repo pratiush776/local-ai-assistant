@@ -1,0 +1,14 @@
+{
+  "thread_id": "web",
+  "messages": [
+    {
+      "role": "user",
+      "content": "can you search for self-hosted home inventory apps? is there anything like that already?"
+    },
+    {
+      "role": "assistant",
+      "content": "Yes — there are already a couple options, depending on whether you want fully self-hosted or a hosted service:\n\n**Fully self-hosted (open-source)**\n- **Atticbase** — an open-source household inventory server, designed as a household sharing app. It supports photos, nested locations, loan tracking, and a barcode-scanning phone app, and runs in Docker with PostgreSQL. This looks closest to what you're after if you want it self-hosted and usable by multiple people. Source: [https://atticbase.example/docs](https://atticbase.example/docs)\n\n**Hosted alternatives**\n- **Shelfmark** — a hosted home inventory service for renters/owners: photograph rooms, it lists contents, produces insurance-ready PDF reports. But it's a hosted service with a free trial plus a 4-per-month charge, so it's not truly self-hosted. Source: [https://www.shelfmark.example/](https://www.shelfmark.example/)\n\n**Forum take on it:** A recent thread asking what people use for home inventory for insurance has 63 replies; most note using a spreadsheet plus a folder of photos, with a few recommending Atticbase for families and smaller single-user tools. Source: [https://forum.homelabnotes.example/t/home-inventory-for-insurance/8812](https://forum.homelabnotes.example/t/home-inventory-for-insurance/8812)\n\nIf you want fully self-hosted, Atticbase seems the strongest match; if you'd prefer no setup hassle and just want insurance-ready reports, Shelfmark is a hosted option. Want me to look deeper into Atticbase's setup requirements, or check anything else?"
+    }
+  ],
+  "waiting": null
+}

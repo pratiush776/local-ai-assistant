@@ -1,0 +1,644 @@
+"""The connections to the outside servers (`Hub`), held on one thread of their own.
+
+The toolkit is asynchronous and bound to one event loop; the turn loop is synchronous
+and runs on many threads. So one thread (``mcp-door``) owns one event loop, and
+everything of the toolkit runs there: a supervisor per server connects, checks that
+each entry still fits the server's tool (`fit`), holds the connection, and connects
+again after a failure with a growing wait. `Hub.call` hands one call to that thread
+and waits for it with a deadline of its own: from any thread, it never raises and
+never hangs, and every way it can fail is one plain sentence in a failed result.
+`Hub.fetch` does the same and gives a shaper (`mcp.shapers`) the result's structured
+content in place of the text the model reads.
+"""
+
+import asyncio
+import concurrent.futures
+import hashlib
+import json
+import logging
+import os
+import threading
+import time
+from collections.abc import Callable
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from anyio import BrokenResourceError, ClosedResourceError
+from mcp import (
+    Client,
+    InputRequiredRoundsExceededError,
+    MCPError,
+    StdioServerParameters,
+    stdio_client,
+)
+from mcp_types import (
+    CONNECTION_CLOSED,
+    INTERNAL_ERROR,
+    INVALID_REQUEST,
+    REQUEST_TIMEOUT,
+    ElicitResult,
+)
+from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
+from pydantic import ValidationError
+
+from assistant.mcp import keychain, signin
+from assistant.mcp.entries import render
+from assistant.mcp.keychain import KeychainProblem
+from assistant.mcp.settings import Entry, Server
+from assistant.mcp.signin import NeedsSignIn
+from assistant.tools.tool import ToolResult
+
+log = logging.getLogger(__name__)
+
+RETRY_FIRST_SECONDS = 1.0  # the wait after the first failure
+RETRY_MOST_SECONDS = 60.0  # the wait doubles up to this
+STEADY_SECONDS = 60.0  # a connection ready this long starts the waits over
+PING_SECONDS = 30.0  # how often a ready connection is pinged, where it can be
+HANDOFF_SECONDS = 2.0  # the hub's margin over the toolkit's own deadline for a call
+STOP_SECONDS = 5.0  # `Hub.stop` is done within this
+CALLS_AT_ONCE = 4  # per server
+PAGES_MOST = 100  # pages of a tool list read before the list is taken as endless
+ERROR_MOST = 300  # characters of a server's error message given to the model
+NO_REASON = "Server returned an error response"  # the toolkit's, for a bare HTTP error
+
+
+@dataclass(frozen=True)
+class EntryStatus:
+    name: str
+    on: bool
+    reason: str | None  # why it is switched off
+    changed_since_review: bool
+
+
+@dataclass(frozen=True)
+class ServerStatus:
+    name: str
+    state: str  # "starting", "ready" or "down"
+    reason: str | None  # why it is down
+    since: datetime
+    entries: tuple[EntryStatus, ...]
+
+
+class _Down(Exception):
+    """A connection can not be used. Its message is the reason, in plain words."""
+
+
+class _Live:
+    """One server as its supervisor holds it. Changed on the hub's thread only; read
+    from others under the hub's lock."""
+
+    def __init__(self, server: Server) -> None:
+        self.server = server
+        self.state = "starting"
+        self.reason: str | None = None
+        self.since = datetime.now(UTC)
+        self.entries = {
+            e.name: EntryStatus(e.name, True, None, False)
+            for e in server.definition.entries
+        }
+        self.client: Client | None = None
+        self.settled = asyncio.Event()  # the first connect ended, ready or down
+        self.wake = asyncio.Event()  # the held connection is to be let go of
+        self.slots = asyncio.Semaphore(CALLS_AT_ONCE)
+
+
+def fingerprint(tool: Any) -> str:
+    """The sha256 of a server tool's name, description and input schema, as canonical
+    JSON: what a person reviewed, so a change to it shows."""
+    canonical = json.dumps(
+        {
+            "name": tool.name,
+            "description": tool.description,
+            "input_schema": tool.input_schema,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def fit(entry: Entry, tool: Any | None) -> str | None:
+    """Why `entry` does not fit the server's `tool` (None when the server has no such
+    tool), or None when it fits: everything it sends is an argument of the tool, of the
+    same type where both say one, and everything the tool requires is sent. The reason
+    holds only names from the entry: a server's text does not reach the model."""
+    if tool is None:
+        return f"the server has no tool {entry.tool!r}"
+    schema = tool.input_schema or {}
+    theirs = schema.get("properties") or {}
+    mine = entry.parameters.get("properties", {})
+    for name in [*mine, *entry.constants]:
+        if name not in theirs:
+            return f"the server's {entry.tool!r} takes no argument {name!r}"
+    for name, spec in mine.items():
+        other = theirs[name]
+        both = "type" in spec and isinstance(other, dict) and "type" in other
+        if both and spec["type"] != other["type"]:
+            return f"the argument {name!r} has another type on the server"
+    sent = set(entry.parameters.get("required", ())) | set(entry.constants)
+    for name in schema.get("required", ()):
+        if name not in sent:
+            log.warning(
+                "%r: the server requires %r, which the entry %r may leave out",
+                entry.tool,
+                name,
+                entry.name,
+            )
+            return "the server requires an argument this entry may leave out"
+    return None
+
+
+async def _read_tools(client: Client) -> list:
+    """Every tool the server lists, page by page."""
+    tools: list = []
+    cursor: str | None = None
+    for _ in range(PAGES_MOST):
+        page = await client.list_tools(cursor=cursor)
+        tools.extend(page.tools)
+        cursor = page.next_cursor
+        if cursor is None:
+            return tools
+    raise _Down(f"its tool list did not end after {PAGES_MOST} pages")
+
+
+def _target(server: Server, stack: AsyncExitStack, log_dir: Path | None) -> Any:
+    """What a `Client` connects to: a local server is started as a child process whose
+    error output goes to its log (or nowhere); a remote one is its address, or, when it
+    needs a sign-in, a transport that signs each request with the kept sign-in and
+    never opens a browser."""
+    if server.url is not None:
+        if server.sign_in_scopes:
+            auth = signin.provider(server, interactive=False)
+            return signin.transport(server, auth, stack)
+        return server.url
+    if log_dir is None:
+        errlog_path = Path(os.devnull)
+    else:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        errlog_path = log_dir / f"mcp-{server.name}.log"
+    errlog = stack.enter_context(errlog_path.open("a"))
+    params = StdioServerParameters(
+        command=server.command,
+        args=list(server.args),
+        env=dict(server.env),
+        cwd=server.cwd,
+    )
+    return stdio_client(params, errlog=errlog)
+
+
+async def _never_answers(context: Any, params: Any) -> ElicitResult:
+    """The app's answer to any question a server asks: declined. It says it can be
+    asked only because a server may give what the user already allowed (with
+    `connections allow`) to no other client: Google holds mail back from one that can
+    not be asked, whatever was allowed. A new question is the user's to answer there."""
+    return ElicitResult(action="decline")
+
+
+def _leaf(exc: BaseException) -> BaseException:
+    """The one exception inside groups of one."""
+    while isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
+        exc = exc.exceptions[0]
+    return exc
+
+
+def _reason(exc: BaseException, server: Server) -> str:
+    """Why a connection failed, in plain words."""
+    exc = _leaf(exc)
+    if isinstance(exc, NeedsSignIn):
+        return f'needs sign-in: run "connections login {server.name}"'
+    if isinstance(exc, _Down | KeychainProblem):
+        return str(exc)
+    if isinstance(exc, TimeoutError):
+        return f"no answer within {server.connect_seconds:g} s"
+    if isinstance(exc, FileNotFoundError) and server.command is not None:
+        return f"the command {server.command!r} was not found"
+    if isinstance(exc, OSError):
+        return (
+            f"it could not be started or reached ({exc.strerror or 'no reason given'})"
+        )
+    if isinstance(exc, MCPError):
+        if exc.code == CONNECTION_CLOSED:
+            return "the connection was closed"
+        return f"it refused the connection (error {exc.code})"
+    return f"the connection failed ({type(exc).__name__})"
+
+
+def list_tools(server: Server) -> list:
+    """Every tool `server` lists: connect once, read every page, close."""
+
+    async def read() -> list:
+        async with AsyncExitStack() as stack:
+            async with asyncio.timeout(server.connect_seconds):
+                client = await stack.enter_async_context(
+                    Client(_target(server, stack, None))
+                )
+                return await _read_tools(client)
+
+    return asyncio.run(read())
+
+
+def _changes_something(entry: Entry) -> bool:
+    return bool(
+        entry.asks or entry.destroys or entry.recipients or entry.trust_changing
+    )
+
+
+def _not_connected(server: Server, entry: Entry, reason: str) -> ToolResult:
+    nothing = "Nothing was done." if _changes_something(entry) else "Nothing was read."
+    return ToolResult(
+        f"{server.name} is not connected right now ({reason}). {nothing}", failed=True
+    )
+
+
+def _maybe(entry: Entry) -> str:
+    return (
+        " It may or may not have been carried out." if _changes_something(entry) else ""
+    )
+
+
+def _timed_out(server: Server, entry: Entry) -> ToolResult:
+    return ToolResult(
+        f"{server.name} did not answer within {server.call_seconds:g} s. "
+        f"The call was cancelled.{_maybe(entry)}",
+        failed=True,
+    )
+
+
+def _lost(server: Server, entry: Entry) -> ToolResult:
+    return ToolResult(
+        f"The connection to {server.name} was lost during the call.{_maybe(entry)}",
+        failed=True,
+    )
+
+
+def _failed(server: Server, exc: BaseException) -> ToolResult:
+    return ToolResult(f"{server.name} failed: {type(exc).__name__}.", failed=True)
+
+
+def _breaks_description(server: Server) -> ToolResult:
+    return ToolResult(
+        f"{server.name} returned a result that does not match its own description.",
+        failed=True,
+    )
+
+
+def _refused(server: Server, exc: MCPError) -> ToolResult:
+    """The server answered the call with an error of the protocol (arguments it does
+    not accept, say). Its message is what lets the model correct the request; it is the
+    server's text, so it is read like any result of the tool."""
+    message = " ".join(str(exc.message).split())[:ERROR_MOST]
+    if exc.code == INTERNAL_ERROR and message == NO_REASON:
+        # The toolkit's own words for an HTTP answer that carried no reason (it keeps
+        # the status to itself). Seen 2026-12-04 from Google after 28 calls in six
+        # seconds; it answered again twenty seconds later.
+        return ToolResult(
+            f"{server.name} did not accept the call just now (it may be busy, or "
+            "limiting how often it is asked). Wait a moment and try once more; if it "
+            "happens again, tell the user.",
+            failed=True,
+        )
+    return ToolResult(f"{server.name} answered with an error: {message}", failed=True)
+
+
+class Hub:
+    """The connections to `servers`, on the hub's own thread once `start` is called.
+    Child processes' error output goes to `log_dir` (one file per server), or nowhere
+    when it is None."""
+
+    def __init__(self, servers: list[Server], *, log_dir: Path | None = None) -> None:
+        self._live = {server.name: _Live(server) for server in servers}
+        self._log_dir = log_dir
+        self._lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._closed = False
+        self._stopping = asyncio.Event()
+        self._supervisors: dict[str, asyncio.Task] = {}
+
+    # ---------- from any thread ----------
+
+    def start(self) -> None:
+        """Start the hub's thread and a supervisor per server, and return at once."""
+        with self._lock:
+            if self._thread is not None or self._closed:
+                return
+            loop = asyncio.new_event_loop()
+            self._loop = loop
+            self._thread = threading.Thread(
+                target=self._run, args=(loop,), name="mcp-door", daemon=True
+            )
+            self._thread.start()
+        asyncio.run_coroutine_threadsafe(self._begin(), loop)
+
+    def stop(self) -> None:
+        """End the supervisors, close every connection (a local server's child process
+        with it), stop the loop and join the thread, within `STOP_SECONDS` in all."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            loop, thread = self._loop, self._thread
+        if loop is None or thread is None:
+            return
+        deadline = time.monotonic() + STOP_SECONDS
+        ending = asyncio.run_coroutine_threadsafe(self._end(deadline), loop)
+        try:
+            ending.result(timeout=max(0.0, deadline - time.monotonic()))
+        except concurrent.futures.TimeoutError:
+            log.warning(
+                "the outside servers did not all close within %g s", STOP_SECONDS
+            )
+        except Exception:
+            log.exception("closing the outside servers failed")
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        if thread.is_alive():
+            log.warning("the thread of the outside servers did not end in time")
+
+    def status(self) -> list[ServerStatus]:
+        """Each server's state, and each of its entries'."""
+        with self._lock:
+            return [
+                ServerStatus(
+                    live.server.name,
+                    live.state,
+                    live.reason,
+                    live.since,
+                    tuple(live.entries.values()),
+                )
+                for live in self._live.values()
+            ]
+
+    def call(self, server_name: str, entry: Entry, arguments: dict) -> ToolResult:
+        """Call `entry`'s tool on the server with `arguments`, once (never retried), and
+        give back its result as the model reads it (`render`) or why there is none.
+        Never raises, never hangs."""
+
+        def rendered(server: Server, result: Any) -> ToolResult:
+            return render(result, entry.omit, server.definition.withheld)
+
+        return self._call_once(server_name, entry, arguments, rendered)
+
+    def fetch(
+        self, server_name: str, entry: Entry, arguments: dict
+    ) -> dict | ToolResult:
+        """Call `entry`'s tool as `call` does, and give back the structured content of
+        its result, for code that shapes it (`mcp.shapers`); or, when there is none, the
+        failed result saying why: `call`'s own, or the server's error result as `call`
+        gives it. Never raises, never hangs."""
+
+        def structured(server: Server, result: Any) -> dict | ToolResult:
+            if result.is_error:
+                return render(result)
+            if not isinstance(result.structured_content, dict):
+                return _breaks_description(server)
+            return result.structured_content
+
+        return self._call_once(server_name, entry, arguments, structured)
+
+    def _call_once(
+        self,
+        server_name: str,
+        entry: Entry,
+        arguments: dict,
+        finish: Callable[[Server, Any], Any],
+    ) -> Any:
+        """The call `call` and `fetch` make, its result made by `finish` (with the
+        server) on the hub's thread."""
+        live = self._live.get(server_name)
+        try:
+            if live is None:
+                raise KeyError(f"no server {server_name!r}")
+            server = live.server
+            with self._lock:
+                loop = None if self._closed else self._loop
+            if loop is None:
+                reason = "it is stopped" if self._closed else "it is not started"
+                return _not_connected(server, entry, reason)
+            waiting = 0.0 if live.settled.is_set() else server.connect_seconds
+            future = asyncio.run_coroutine_threadsafe(
+                self._call(live, entry, arguments, finish), loop
+            )
+            try:
+                return future.result(
+                    timeout=waiting + server.call_seconds + HANDOFF_SECONDS
+                )
+            except concurrent.futures.TimeoutError:
+                future.cancel()
+                return _timed_out(server, entry)
+            except concurrent.futures.CancelledError:
+                return _lost(server, entry)  # the hub stopped during the call
+        except Exception as exc:
+            log.exception("a call to %s failed", server_name)
+            return ToolResult(
+                f"{server_name} failed: {type(exc).__name__}.", failed=True
+            )
+
+    # ---------- on the hub's thread ----------
+
+    @staticmethod
+    def _run(loop: asyncio.AbstractEventLoop) -> None:
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_forever()
+        finally:
+            loop.run_until_complete(loop.shutdown_asyncgens())
+            loop.close()
+
+    async def _begin(self) -> None:
+        for name, live in self._live.items():
+            self._supervisors[name] = asyncio.create_task(self._supervise(live))
+
+    async def _end(self, deadline: float) -> None:
+        self._stopping.set()
+        for name, live in self._live.items():
+            live.wake.set()
+            if live.state != "ready" and name in self._supervisors:
+                # No connection to let go of: a connect in progress is cut short (the
+                # toolkit still ends its child process).
+                self._supervisors[name].cancel()
+        if self._supervisors:
+            await asyncio.wait(
+                self._supervisors.values(),
+                timeout=max(0.0, deadline - time.monotonic() - 0.5),
+            )
+        rest = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+        for task in rest:
+            task.cancel()
+        if rest:
+            await asyncio.wait(rest, timeout=max(0.0, deadline - time.monotonic()))
+
+    def _set(self, live: _Live, state: str, reason: str | None) -> None:
+        with self._lock:
+            live.state, live.reason, live.since = state, reason, datetime.now(UTC)
+
+    async def _supervise(self, live: _Live) -> None:
+        """Connect, hold, and after any failure wait and connect again, until the hub
+        stops. The wait doubles from `RETRY_FIRST_SECONDS` to `RETRY_MOST_SECONDS`, and
+        starts over after a connection stayed ready for `STEADY_SECONDS`."""
+        name = live.server.name
+        wait = RETRY_FIRST_SECONDS
+        while not self._stopping.is_set():
+            self._set(live, "starting", None)
+            try:
+                held = await self._connect_and_hold(live)
+                reason = "the connection was lost"
+                if held >= STEADY_SECONDS:
+                    wait = RETRY_FIRST_SECONDS
+            except Exception as exc:
+                reason = _reason(exc, live.server)
+                log.warning("%s is down: %s", name, reason)
+                log.debug("%s: the failure", name, exc_info=_leaf(exc))
+            if self._stopping.is_set():
+                return
+            self._set(live, "down", reason)
+            live.settled.set()
+            log.info("%s: connecting again in %g s", name, wait)
+            try:
+                await asyncio.wait_for(self._stopping.wait(), wait)
+            except TimeoutError:
+                pass
+            wait = min(wait * 2, RETRY_MOST_SECONDS)
+
+    async def _connect_and_hold(self, live: _Live) -> float:
+        """Open a new connection, read the whole tool list, check each entry's fit and
+        hold the connection until it is lost or the hub stops. Returns how long it was
+        ready; a connection that could not be made raises."""
+        server = live.server
+        # No request goes out for a server nobody has signed in to: the Keychain is
+        # read again at each retry, so a `connections login` is picked up.
+        if server.sign_in_scopes and not await asyncio.to_thread(
+            keychain.signed_in, server.name
+        ):
+            raise NeedsSignIn()
+        async with AsyncExitStack() as stack:
+            async with asyncio.timeout(server.connect_seconds):
+                client = await stack.enter_async_context(
+                    Client(
+                        _target(server, stack, self._log_dir),
+                        elicitation_callback=_never_answers,
+                    )
+                )
+                listed = await _read_tools(client)
+            self._check(live, {tool.name: tool for tool in listed})
+            live.wake.clear()
+            with self._lock:
+                live.client = client
+            self._set(live, "ready", None)
+            live.settled.set()
+            log.info("%s is ready (protocol %s)", server.name, client.protocol_version)
+            ready = time.monotonic()
+            try:
+                await self._hold(live, client)
+            finally:
+                with self._lock:
+                    live.client = None
+            return time.monotonic() - ready
+
+    async def _hold(self, live: _Live, client: Client) -> None:
+        """Wait until the connection is to be let go of. A connection of the handshake
+        generation of the protocol is pinged every `PING_SECONDS`; the stateless
+        generation has no ping, so its loss is noticed by a call that fails."""
+        pings = client.protocol_version in HANDSHAKE_PROTOCOL_VERSIONS
+        while not live.wake.is_set():
+            try:
+                await asyncio.wait_for(
+                    live.wake.wait(), PING_SECONDS if pings else None
+                )
+            except TimeoutError:
+                async with asyncio.timeout(live.server.call_seconds):
+                    await client.session.send_ping()
+
+    def _check(self, live: _Live, listed: dict[str, Any]) -> None:
+        """Switch off each entry that does not fit the server's tool, and mark each
+        whose tool changed since it was reviewed (it stays on)."""
+        checked = {}
+        for entry in live.server.definition.entries:
+            tool = listed.get(entry.tool)
+            reason = fit(entry, tool)
+            changed = (
+                tool is not None
+                and entry.reviewed is not None
+                and fingerprint(tool) != entry.reviewed
+            )
+            if reason is not None:
+                log.warning(
+                    "%s: %s is switched off: %s", live.server.name, entry.name, reason
+                )
+            if changed:
+                log.warning(
+                    "%s: %s changed on the server since it was reviewed",
+                    live.server.name,
+                    entry.name,
+                )
+            checked[entry.name] = EntryStatus(
+                entry.name, reason is None, reason, changed
+            )
+        with self._lock:
+            live.entries = checked
+
+    async def _call(
+        self,
+        live: _Live,
+        entry: Entry,
+        arguments: dict,
+        finish: Callable[[Server, Any], Any],
+    ) -> Any:
+        server = live.server
+        if not live.settled.is_set():
+            try:
+                await asyncio.wait_for(live.settled.wait(), server.connect_seconds)
+            except TimeoutError:
+                pass
+        async with live.slots:
+            with self._lock:
+                client, state, reason = live.client, live.state, live.reason
+                status = live.entries[entry.name]
+            if state != "ready" or client is None:
+                return _not_connected(server, entry, reason or "still connecting")
+            if not status.on:
+                return ToolResult(
+                    f"This tool changed on {server.name} and is switched off until "
+                    f"it is reviewed ({status.reason}).",
+                    failed=True,
+                )
+            try:
+                result = await client.call_tool(
+                    entry.tool, arguments, read_timeout_seconds=server.call_seconds
+                )
+            except Exception as exc:  # noqa: BLE001 — told apart (or logged) there
+                return self._outcome(live, entry, exc)
+        return finish(server, result)
+
+    def _outcome(self, live: _Live, entry: Entry, exc: BaseException) -> ToolResult:
+        """What the model reads when a call raised."""
+        server = live.server
+        exc = _leaf(exc)
+        if isinstance(exc, MCPError) and exc.code == REQUEST_TIMEOUT:
+            return _timed_out(server, entry)
+        closed = isinstance(exc, MCPError) and exc.code == CONNECTION_CLOSED
+        if closed or isinstance(exc, ClosedResourceError | BrokenResourceError):
+            live.wake.set()  # the supervisor lets it go and connects again
+            return _lost(server, entry)
+        asked = isinstance(exc, InputRequiredRoundsExceededError) or (
+            isinstance(exc, MCPError) and exc.code == INVALID_REQUEST
+        )
+        if asked:
+            return ToolResult(
+                f"{server.name} asked for something this assistant does not provide.",
+                failed=True,
+            )
+        if isinstance(exc, MCPError):
+            return _refused(server, exc)
+        if isinstance(exc, TimeoutError):
+            return _timed_out(server, entry)
+        if isinstance(exc, RuntimeError | ValidationError):
+            log.warning(
+                "%s returned a result that breaks its description: %s", server.name, exc
+            )
+            return _breaks_description(server)
+        log.error("a call to %s failed", server.name, exc_info=exc)
+        return _failed(server, exc)

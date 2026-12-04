@@ -1,0 +1,736 @@
+[
+ {
+  "type": "function",
+  "function": {
+   "name": "search_knowledge",
+   "description": "Search the user's own documents and notes for what they say. Not for email, people or contact details — the mailbox holds those.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "What to look up in the user's files and memory."
+     }
+    },
+    "required": [
+     "query"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "deep_search",
+   "description": "Exhaustively search ALL files and memory (slow). Use ONLY after search_knowledge comes up empty or when asked to look deeper — not first.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "What to dig for across every file and memory."
+     }
+    },
+    "required": [
+     "query"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "list_events",
+   "description": "List the user's calendar events (appointments, meetings) on a day, or on each day from date to until.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "date": {
+      "type": "string",
+      "description": "'YYYY-MM-DD'"
+     },
+     "until": {
+      "type": "string",
+      "description": "Last day of a range."
+     }
+    },
+    "required": [
+     "date"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "find_event",
+   "description": "Find calendar events by a word from their title, or by a participant's email address, whatever their date. Use when the user names an event without its date, or asks what is coming up with a person (by their address).",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string",
+      "description": "A word from the title, or a participant's email address."
+     }
+    },
+    "required": [
+     "title"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "add_event",
+   "description": "Add an event to the user's calendar. Use when the user asks to schedule or book something.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string",
+      "description": "Short title of the event."
+     },
+     "date": {
+      "type": "string",
+      "description": "Event date in 'YYYY-MM-DD'."
+     },
+     "time": {
+      "type": "string",
+      "description": "Start time in 'HH:MM' (24h). Defaults to 09:00 if omitted."
+     },
+     "duration_min": {
+      "type": "integer",
+      "description": "Length in minutes. Defaults to 60."
+     }
+    },
+    "required": [
+     "title",
+     "date"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "update_event",
+   "description": "Move or change a calendar event: its day, time, length or title. Give only what changes.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "event_id": {
+      "type": "integer",
+      "description": "Its id: the number after '#' in list_events or find_event."
+     },
+     "title": {
+      "type": "string",
+      "description": "New title."
+     },
+     "date": {
+      "type": "string",
+      "description": "New day, 'YYYY-MM-DD'."
+     },
+     "time": {
+      "type": "string",
+      "description": "New start, 'HH:MM' (24h)."
+     },
+     "duration_min": {
+      "type": "integer",
+      "description": "New length in minutes."
+     }
+    },
+    "required": [
+     "event_id"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "delete_event",
+   "description": "Cancel a calendar event for good. Only when the user asks to cancel or delete it.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "event_id": {
+      "type": "integer",
+      "description": "Its id: the number after '#' in list_events or find_event."
+     }
+    },
+    "required": [
+     "event_id"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "create_calendar_event",
+   "description": "Create a calendar event and invite participants by email. Use when the user wants to set up a meeting with other people.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string",
+      "description": "Short title of the event."
+     },
+     "date": {
+      "type": "string",
+      "description": "Event date in 'YYYY-MM-DD'."
+     },
+     "time": {
+      "type": "string",
+      "description": "Start time 'HH:MM' (24h). Defaults to 09:00."
+     },
+     "duration_min": {
+      "type": "integer",
+      "description": "Length in minutes. Defaults to 60."
+     },
+     "participants": {
+      "type": "string",
+      "description": "Comma-separated participant emails to invite."
+     }
+    },
+    "required": [
+     "title",
+     "date"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "delete_file",
+   "description": "Permanently delete a file from the user's drive by its id. Destructive and irreversible.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "file_id": {
+      "type": "string",
+      "description": "The id of the file to delete."
+     }
+    },
+    "required": [
+     "file_id"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "calculate",
+   "description": "Evaluate an arithmetic expression exactly (+ - * / % **, parentheses, sqrt/round/abs/min/max/floor/ceil). Use for ANY calculation instead of doing the math yourself.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "expression": {
+      "type": "string",
+      "description": "The expression to evaluate, e.g. '40 / 0.8' or '(12*60) - (11*60+15)'."
+     }
+    },
+    "required": [
+     "expression"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "shift_date",
+   "description": "Get the date a number of days before or after a date (negative days = before), with its weekday. Use for 'the day before/after <date>' or 'N days from <date>' instead of counting by hand.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "start": {
+      "type": "string",
+      "description": "The starting date in 'YYYY-MM-DD'."
+     },
+     "days": {
+      "type": "integer",
+      "description": "Days to add; negative for earlier (-1 = the day before)."
+     }
+    },
+    "required": [
+     "start",
+     "days"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "days_between",
+   "description": "Count the whole days from one date to another (negative if the end is earlier), with each weekday. Use for 'how many days until/between'.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "start": {
+      "type": "string",
+      "description": "The earlier date in 'YYYY-MM-DD'."
+     },
+     "end": {
+      "type": "string",
+      "description": "The later date in 'YYYY-MM-DD'."
+     }
+    },
+    "required": [
+     "start",
+     "end"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "web_search",
+   "description": "Search the public web for ranked results (title, URL, snippet). Use for outside-world facts — news, prices, public info, how things work — NOT the user's own files/calendar/email (use search_knowledge for those). Cite the URL you rely on.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "What to search the public web for."
+     }
+    },
+    "required": [
+     "query"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "web_fetch",
+   "description": "Read a public web page's main text by URL (e.g. a web_search result) when the snippet isn't enough. Pass `query` (what you want) so only the relevant passages return. Cite the URL.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "url": {
+      "type": "string",
+      "description": "The full http(s) URL of the page to read."
+     },
+     "query": {
+      "type": "string",
+      "description": "What you want from this page — it is reduced to the passages most relevant to this. Omit to read the page from the top."
+     }
+    },
+    "required": [
+     "url"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "list_reminders",
+   "description": "List the user's reminders, soonest first: all that are not done, or those of one day (date), or of a range (date to until).",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "date": {
+      "type": "string",
+      "description": "'YYYY-MM-DD'"
+     },
+     "until": {
+      "type": "string",
+      "description": "Last day of a range."
+     },
+     "done": {
+      "type": "boolean",
+      "description": "true: list the done ones instead."
+     }
+    },
+    "required": []
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "add_reminder",
+   "description": "Add a reminder for the user.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "description": "What to be reminded of."
+     },
+     "date": {
+      "type": "string",
+      "description": "'YYYY-MM-DD'"
+     },
+     "time": {
+      "type": "string",
+      "description": "'HH:MM' (24h). Only if the user gave a time."
+     }
+    },
+    "required": [
+     "text",
+     "date"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "update_reminder",
+   "description": "Change a reminder's day, time or text, or mark it done. Give only what changes.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "reminder_id": {
+      "type": "integer",
+      "description": "Its id: the number after '#' in list_reminders."
+     },
+     "text": {
+      "type": "string",
+      "description": "New text."
+     },
+     "date": {
+      "type": "string",
+      "description": "New day, 'YYYY-MM-DD'."
+     },
+     "time": {
+      "type": "string",
+      "description": "New time, 'HH:MM' (24h). '' removes it."
+     },
+     "done": {
+      "type": "boolean",
+      "description": "true when the user has done it."
+     }
+    },
+    "required": [
+     "reminder_id"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "delete_reminder",
+   "description": "Delete a reminder for good. Only when the user asks to delete or cancel it.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "reminder_id": {
+      "type": "integer",
+      "description": "Its id: the number after '#' in list_reminders."
+     }
+    },
+    "required": [
+     "reminder_id"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "find_emails",
+   "description": "Find or list the user's emails, newest first: the newest ones, the unread ones, emails from a person or a company, emails about a topic, or what someone wrote to the user (\"what did Mark say about...\"). Codes, receipts, bookings and confirmations arrive by email: look for them here. With nothing filled in it gives the newest emails, read and unread. Fill in only what the user asked for. Returns each email's id, sender, subject, date and a preview, plus the full text of the best match. Adverts are left out unless include_promotions is true.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "words": {
+      "type": "string",
+      "description": "One or two distinctive words the email must contain (a topic, a product, a word in the text). Leave out when the user named no topic."
+     },
+     "sender": {
+      "type": "string",
+      "description": "Who sent it: a person's name, a company (\"my bank\" = bank) or an email address."
+     },
+     "newer_than_days": {
+      "type": "integer",
+      "description": "Only emails from the last N days. Fill it in whenever the user gives a time: this week = 7, the last 3 days = 3, this month = 30."
+     },
+     "which": {
+      "type": "string",
+      "enum": [
+       "all",
+       "unread",
+       "read"
+      ],
+      "description": "all = read and unread together (the default); unread = only the unread ones; read = only the ones already read."
+     },
+     "has_attachment": {
+      "type": "boolean",
+      "description": "true for emails with an attachment only."
+     },
+     "count": {
+      "type": "integer",
+      "description": "How many emails to return (default 5, most 10)."
+     },
+     "include_promotions": {
+      "type": "boolean",
+      "description": "true to include adverts and promotions."
+     }
+    }
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "read_email",
+   "description": "Open one email conversation and read its full text. Give the id from a find_emails result.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string",
+      "description": "The email's id, copied exactly from a find_emails result."
+     },
+     "find": {
+      "type": "string",
+      "description": "What the user wants from it (a code, a date, a link): used to pick the right part of a long email."
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "draft_email",
+   "description": "Write an email as a draft. Nothing is sent: the user reads the draft and sends it themselves. Use for any request to write, reply to or send an email.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "to": {
+      "type": "string",
+      "description": "Recipient's address."
+     },
+     "subject": {
+      "type": "string",
+      "description": "Subject line."
+     },
+     "body": {
+      "type": "string",
+      "description": "The whole text."
+     },
+     "reply_to": {
+      "type": "string",
+      "description": "Id of the email this answers, when it is a reply."
+     }
+    },
+    "required": [
+     "to",
+     "subject",
+     "body"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "list_drafts",
+   "description": "List the user's email drafts with their full text, newest first.",
+   "parameters": {
+    "type": "object",
+    "properties": {}
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "update_draft",
+   "description": "Change a draft's recipient, subject or text. Give only what changes.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "draft_id": {
+      "type": "integer",
+      "description": "Its id: the number after '#' in list_drafts."
+     },
+     "to": {
+      "type": "string",
+      "description": "New recipient's address."
+     },
+     "subject": {
+      "type": "string",
+      "description": "New subject line."
+     },
+     "body": {
+      "type": "string",
+      "description": "The whole new text."
+     }
+    },
+    "required": [
+     "draft_id"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "delete_draft",
+   "description": "Delete a draft for good. Only when the user asks to delete or discard it.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "draft_id": {
+      "type": "integer",
+      "description": "Its id: the number after '#' in list_drafts."
+     }
+    },
+    "required": [
+     "draft_id"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "find_people",
+   "description": "Look up the people the user knows — by name, nickname, your label for them ('mom', 'my dentist'), their email/phone, OR by what the user knows about them ('who restores boats', 'who works in design'). Returns who matches, with their saved address, notes and relationships. Use for who someone is, how they are connected to others, or what the user knows about them.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "A name, nickname, label, email or phone — or a short description of the person ('who does photography')."
+     }
+    },
+    "required": [
+     "query"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "recent_people_notes",
+   "description": "List the notes I saved to People on my own in the last day, from the nightly harvest of the user's conversations — for the morning brief's 'what I learned'. No arguments.",
+   "parameters": {
+    "type": "object",
+    "properties": {}
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "add_person",
+   "description": "Save a new person to the user's People. A name alone is enough; an address is added and confirmed separately. Use on an explicit 'add so-and-so'.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "Their name."
+     },
+     "label": {
+      "type": "string",
+      "description": "How the user refers to them ('my hiking friend', 'mom')."
+     },
+     "note": {
+      "type": "string",
+      "description": "A fact to remember about them."
+     },
+     "is_business": {
+      "type": "boolean",
+      "description": "true for a business or shared inbox, not a person."
+     }
+    },
+    "required": [
+     "name"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "update_person",
+   "description": "Change a saved person by their id: add an address/phone, a label, a note, or a relationship to another person ('Maya's husband is Sam'), rename them, or remove one of their details. Give only what changes.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "person_id": {
+      "type": "integer",
+      "description": "The person's id: the number after '#' in find_people."
+     },
+     "handle": {
+      "type": "string",
+      "description": "An email or phone to add to them."
+     },
+     "label": {
+      "type": "string",
+      "description": "A label/nickname to add."
+     },
+     "note": {
+      "type": "string",
+      "description": "A note to add."
+     },
+     "new_name": {
+      "type": "string",
+      "description": "A new display name."
+     },
+     "relation": {
+      "type": "string",
+      "description": "A relationship to record in the user's words, read as '<related_to> is <this person>'s <relation>'. E.g. relation='husband' with related_to Sam's id records that Sam is this person's husband. Needs related_to."
+     },
+     "related_to": {
+      "type": "integer",
+      "description": "The id (from find_people) of the other person a relation is to. Find or add that person first."
+     },
+     "remove_note_id": {
+      "type": "integer",
+      "description": "Id of a note to remove (from find_people)."
+     },
+     "remove_handle_id": {
+      "type": "integer",
+      "description": "Id of a handle to remove."
+     },
+     "remove_relation_id": {
+      "type": "integer",
+      "description": "Id of a link to remove (the '[#id]' on a link line)."
+     }
+    },
+    "required": [
+     "person_id"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "delete_person",
+   "description": "Remove a person from the user's People for good — their notes, handles and links. Only when the user asks to remove or forget them.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "person_id": {
+      "type": "integer",
+      "description": "The person's id: the number after '#' in find_people."
+     }
+    },
+    "required": [
+     "person_id"
+    ]
+   }
+  }
+ }
+]

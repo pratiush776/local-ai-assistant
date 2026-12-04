@@ -1,49 +1,67 @@
-from assistant import agent
-from assistant.agent import tools
+"""An agent task runs on a disposable, seeded database and leaves the caller's untouched.
+
+The model is scripted (the `model_server` fixture) and the real tools run, through the
+turn loop the app runs (`agent_eval.drive`)."""
+
+from fake_model_server import final, reply, tool_call
+
 from assistant.evals import agent_eval
+from assistant.tools import registry, store
 
 
-def test_agent_eval_seeds_and_scores_disposable_state(tmp_path, monkeypatch):
+def test_agent_eval_seeds_and_scores_disposable_state(
+    tmp_path, monkeypatch, model_server
+):
     app_db = tmp_path / "assistant.db"
     calendar = tmp_path / "calendar.json"
     calendar.write_text(
         '{"events": [{"id": "dentist", "title": "Dentist appointment", '
         '"start": "2024-05-18T09:00", "end": "2024-05-18T10:00"}]}'
     )
-    monkeypatch.setattr(tools, "DB_PATH", app_db)
-    monkeypatch.setattr(tools, "CALENDAR_SEED", calendar)
-    monkeypatch.setattr(tools, "_db_ready", False)
+    monkeypatch.setattr(store, "DB_PATH", app_db)
+    monkeypatch.setattr(store, "CALENDAR_SEED", calendar)
+    monkeypatch.setattr(store, "_db_ready", False)
     monkeypatch.setattr(agent_eval, "capture", lambda *_: None)
 
-    tools.run_tool("add_reminder", {"text": "Keep me", "date": "2024-05-21"})
+    registry.run("add_reminder", {"text": "Keep me", "date": "2024-05-21"})
     original = app_db.read_bytes()
 
-    def scripted_chat(messages, _schemas, think=False):
-        yield from ()  # scripted reply streams no deltas
-        if messages[-1]["role"] == "tool":
-            return {"role": "assistant", "content": "Done"}
-        assert "Dentist appointment" in tools.run_tool(
-            "list_events", {"date": "2024-05-18"}
-        )
-        assert "Submit expense report" in tools.run_tool("list_reminders", {})
-        assert "Keep me" not in tools.run_tool("list_reminders", {})
-        assert "milk" not in tools.run_tool("list_reminders", {})
-        return {
-            "role": "assistant",
-            "tool_calls": [
-                {
-                    "function": {
-                        "name": "add_reminder",
-                        "arguments": {"text": "Buy milk", "date": "2024-05-16"},
-                    }
-                }
-            ],
-        }
+    # each run: look at the calendar and the reminders, then write one
+    one_run = (
+        final(
+            tool_calls=[
+                tool_call("list_events", {"date": "2024-05-18"}),
+                tool_call("list_reminders", {}),
+            ]
+        ),
+        final(
+            tool_calls=[
+                tool_call("add_reminder", {"text": "Buy milk", "date": "2024-05-16"})
+            ]
+        ),
+        reply("Done"),
+    )
+    model_server.script(*one_run, *one_run)
+    seen: list[list] = []
 
-    monkeypatch.setattr(agent.loop, "_chat", scripted_chat)
+    def recording(text: str) -> list:
+        events = agent_eval.drive(text)
+        seen.append(events)
+        return events
+
     task = {"id": "OWN2", "task": "Remind me to buy milk", "kind": "write"}
     task["check"] = "check_milk_reminder"
-    assert agent_eval.run_task(task)["passed"]
-    assert agent_eval.run_task(task)["passed"]
+    assert agent_eval.run_task(task, recording)["passed"]
+    assert agent_eval.run_task(task, recording)["passed"]
+
+    for events in seen:
+        results = {e.text: e.data["result"] for e in events if e.kind == "tool_result"}
+        # the seeded calendar and the seed reminder; not the caller's reminder, and
+        # not the milk reminder an earlier run wrote
+        assert "Dentist appointment" in results["list_events"]
+        assert "Submit expense report" in results["list_reminders"]
+        assert "Keep me" not in results["list_reminders"]
+        assert "milk" not in results["list_reminders"]
+        assert results["add_reminder"].startswith("Reminder #2 set")
     assert app_db.read_bytes() == original
-    assert tools.run_tool("list_reminders", {}) == "#1 · 2024-05-21: Keep me"
+    assert registry.run("list_reminders", {}) == "#1 · 2024-05-21 (Tuesday) · Keep me"

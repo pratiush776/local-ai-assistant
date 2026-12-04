@@ -1,0 +1,165 @@
+// The backend contract, written by hand from web/API.md (v0, step 2, let it act).
+
+export type ModelState = 'waking' | 'ready' | 'unreachable'
+
+export interface Status {
+  model: ModelState
+  version: string
+}
+
+/**
+ * Whether what was said in a chat is in the assistant's memory: `none` nothing has been
+ * said, `pending` not saved, `saving` being saved now, `saved` saved and nothing said since.
+ */
+export type Memory = 'none' | 'pending' | 'saving' | 'saved'
+
+export interface ThreadSummary {
+  thread_id: string
+  title: string
+  /** ISO 8601, UTC. */
+  last_message_at: string
+  running: boolean
+  /** The backend is writing the chat's name: the list is read again until it is done. */
+  naming: boolean
+  memory: Memory
+  /** Being saved to memory, then deleted. */
+  deleting: boolean
+}
+
+export interface Stats {
+  /** What the model read and wrote in the chat's latest answer; `null` before the first. */
+  context_tokens: number | null
+  window_tokens: number
+  /** How many messages the user has sent. */
+  turns: number
+  /** How many times older turns were folded into a summary. */
+  summaries: number
+}
+
+/** Why the backend refused a delete (409). */
+export type DeleteRefusal = 'not_saved' | 'saving' | 'busy'
+
+export type DeleteResult =
+  | { kind: 'deleted' }
+  /** The 202: the chat is being saved to memory and is deleted after. */
+  | { kind: 'saving' }
+  | { kind: 'refused'; reason: DeleteRefusal }
+  /** The 404: there is no such chat, which the screen treats as deleted. */
+  | { kind: 'missing' }
+
+/**
+ * How the backend took a save to memory: `saving` the 202 (saved in the background),
+ * `nothing` the 204 (saved already, or nothing said), `busy` the 409 (a turn runs in the
+ * chat or it is being deleted), `missing` the 404.
+ */
+export type SaveResult = 'saving' | 'nothing' | 'busy' | 'missing'
+
+/** How a turn ended; `null` on a turn means it answered normally. */
+export type StopCode =
+  | 'cancelled'
+  | 'cut_off'
+  | 'time'
+  | 'repeat'
+  | 'empty'
+  | 'model_error'
+  | 'context_overflow'
+  | 'max_steps'
+  | 'working_room'
+  | 'needs_decision'
+  | 'busy'
+
+/** What a question is about; it picks the card's icon. `other` is a tool of an outside service. */
+export type DecisionKind = 'reminder' | 'event' | 'person' | 'draft' | 'file' | 'other'
+
+/** One value the change saves, in plain words. */
+export interface DecisionRow {
+  label: string
+  value: string
+  /** What the value was before, trimmed to the words that differ; `null` when new or unchanged. */
+  was: string | null
+}
+
+/**
+ * A question asked before a change (web/API.md, "Asking before a change"). Every word on it
+ * is written by the tool, never by the model; the screen writes none of its own.
+ */
+export interface Decision {
+  request_id: string
+  kind: DecisionKind
+  /** The question. */
+  title: string
+  /** The words of the yes button. */
+  action: string
+  rows: DecisionRow[]
+  /** One plain sentence about the consequence. */
+  note: string | null
+  /** Set when text written by someone else was read before this was asked. */
+  warning: string | null
+  /** The receipt's words, by how it ended. */
+  done: string
+  not_done: string
+  failed: string
+  /** The `request_id` of the question this one corrects. */
+  replaces: string | null
+}
+
+/** What became of a question (web/API.md, the Outcome table). */
+export type Outcome =
+  | 'waiting'
+  | 'doing'
+  | 'done'
+  | 'failed'
+  | 'uncertain'
+  | 'declined'
+  | 'left'
+  | 'replaced'
+
+export interface TextPart {
+  type: 'text'
+  /** Markdown, without any closing sentence about how the turn ended; never empty. */
+  text: string
+}
+
+export interface DecisionPart {
+  type: 'decision'
+  decision: Decision
+  outcome: Outcome
+}
+
+/** Something the assistant showed for a message; a turn's parts are in the order shown. */
+export type Part = TextPart | DecisionPart
+
+export interface Turn {
+  turn_id: string
+  user: string
+  parts: Part[]
+  stopped: StopCode | null
+}
+
+export interface Thread {
+  thread_id: string
+  title: string
+  turns: Turn[]
+  running: boolean
+  naming: boolean
+  memory: Memory
+  deleting: boolean
+  /** ISO 8601, UTC. */
+  created_at: string
+  stats: Stats
+}
+
+export type TurnEvent =
+  | { id: number; event: 'turn'; data: { thread_id: string; client_id: string } }
+  | { id: number; event: 'delta'; data: { text: string } }
+  | { id: number; event: 'tool_call'; data: { name: string; label: string } }
+  | { id: number; event: 'tool_result'; data: { name: string; ok: boolean } }
+  | { id: number; event: 'decision'; data: Decision }
+  | {
+      id: number
+      event: 'outcome'
+      data: { request_id: string; outcome: 'done' | 'failed' | 'declined' }
+    }
+  | { id: number; event: 'done'; data: { stopped: StopCode | null } }
+
+export type TurnEventKind = TurnEvent['event']

@@ -1,0 +1,588 @@
+"""The calls the web app's screens use (`web/API.md`, version v0), and the web app
+itself.
+
+`create_app` makes the app; `python -m assistant.api` serves it. At start-up it keeps
+the model loaded, warms it up for the status call (`ModelStatus`), starts the door to
+the outside servers (mail is read through it), has the model read ahead the part every
+request begins with, and starts the two sweeps that save chats to memory: idle chats
+are retired, retired chats are harvested (`_sweeps`). At shutdown it stops the sweeps
+and the turns still running, so each turn is recorded as stopped. The background jobs,
+the long-TTL delete and the file reader are not started here: a chat is deleted by its
+user only.
+
+When the built web app is there (`web_dist`), its files are served at `/`, and any
+other `GET` outside `/v0` gets its `index.html`: the app routes in the browser.
+
+Only pages this server served reach it (`LocalOnly`): the conversations hold the
+user's mail and calendar, and a browser on this Mac carries any website's requests to
+the loopback address.
+"""
+
+import asyncio
+import importlib.metadata
+import json
+import logging
+import os
+import threading
+import time
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Annotated
+
+import httpx
+from apscheduler.schedulers.background import BackgroundScheduler
+from fastapi import FastAPI, Query, Request, Response
+from fastapi.exception_handlers import http_exception_handler
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.sse import EventSourceResponse, format_sse_event
+from pydantic import BaseModel
+from starlette.datastructures import Headers
+from starlette.exceptions import HTTPException
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from assistant import mcp
+from assistant.agent import engine
+from assistant.api import runs
+from assistant.conversations import distiller, harvest, record, retirement
+from assistant.conversations import store as conversations
+from assistant.jobs import control
+from assistant.jobs.scheduler import build_scheduler
+from assistant.models import gateway
+from assistant.storage import APP_DB_PATH
+
+log = logging.getLogger(__name__)
+
+VERSION = importlib.metadata.version("assistant")
+API = "/v0"
+WEB_DIST_ENV = "ASSISTANT_WEB_DIST"
+# The least time between two warm-ups while the model is unreachable.
+HEAL_SECONDS = 10.0
+# The names a browser on this Mac reaches the server by.
+LOCAL_HOSTS = ("127.0.0.1", "localhost")
+
+
+def _default_dist() -> Path:
+    """`ASSISTANT_WEB_DIST`, else the repository's `web/dist`."""
+    named = os.environ.get(WEB_DIST_ENV)
+    return Path(named) if named else Path(__file__).resolve().parents[3] / "web/dist"
+
+
+class ModelStatus:
+    """Is the model ready: "waking" while the start-up warm-up runs, then "ready" or
+    "unreachable" by how it went. While it is unreachable, reading it starts one more
+    warm-up in the background, at most one every `HEAL_SECONDS`, so it heals by
+    itself."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._state = "waking"
+        self._warming = False
+        self._tried_at = 0.0
+
+    def warm_up(self) -> None:
+        """Start a warm-up on a thread of its own."""
+        with self._lock:
+            self._warming, self._tried_at = True, time.monotonic()
+        self._start()
+
+    def _start(self) -> None:
+        threading.Thread(target=self._warm, name="model-status", daemon=True).start()
+
+    def _warm(self) -> None:
+        state = "ready"
+        try:
+            gateway.warm()
+        except (httpx.HTTPError, ValueError) as exc:
+            log.warning("the model did not load: %s", exc)
+            state = "unreachable"
+        except Exception:
+            log.exception("the model warm-up failed")
+            state = "unreachable"
+        with self._lock:
+            self._state, self._warming = state, False
+
+    def read(self) -> str:
+        with self._lock:
+            state = self._state
+            heal = (
+                state == "unreachable"
+                and not self._warming
+                and time.monotonic() - self._tried_at >= HEAL_SECONDS
+            )
+            if heal:  # decided and claimed at once: two calls never start two
+                self._warming, self._tried_at = True, time.monotonic()
+        if heal:
+            self._start()
+        return state
+
+
+class LocalOnly:
+    """Refuse (403) a request that a page of another website sent through the user's
+    browser. Listening on the loopback address keeps other machines out, not other
+    websites: a browser on this Mac sends there whatever a page asks it to.
+
+    Two checks, on every request. Its `Host` names this Mac (`LOCAL_HOSTS`): a
+    website that points a name of its own at 127.0.0.1, to be read as if it were this
+    app, is turned away. And when the browser says which page sent it (`Origin`, on
+    every request that changes something), that page is one this server served: the
+    origin is the host the request came to. A request with no `Origin` (the address
+    bar, a command line) passes the second check."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and not _local(Headers(scope=scope)):
+            refused = JSONResponse({"error": "forbidden"}, status_code=403)
+            await refused(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+def _local(headers: Headers) -> bool:
+    host = headers.get("host", "")
+    return host.split(":")[0] in LOCAL_HOSTS and headers.get("origin") in (
+        None,
+        f"http://{host}",
+    )
+
+
+def _open_door() -> None:
+    """Start the door to the outside servers (`mcp.start`), as every surface does when
+    it starts: mail is read through it. Each problem of its settings is logged. It
+    returns at once and never raises."""
+    try:
+        for problem in mcp.start():
+            log.warning("%s", problem)
+    except Exception:
+        log.exception("the door to the outside servers could not start")
+
+
+def _read_ahead(thread_id: str | None, db_path: Path) -> None:
+    """Have the model read ahead, on a thread of its own, with a web turn's settings:
+    the part every request begins with (`thread_id` None), or that thread's next
+    request. A failure is logged."""
+
+    def read() -> None:
+        try:
+            engine.read_ahead(thread_id, settings=runs.settings(), db_path=db_path)
+        except Exception:
+            log.exception("reading ahead failed")
+
+    threading.Thread(target=read, name="read-ahead", daemon=True).start()
+
+
+def _retire_idle(db_path: Path) -> None:
+    """The retirement sweep (`retirement.run_sweep`): a state change, no model call.
+    Nothing while background jobs are paused; a failure is logged."""
+    if not control.jobs_enabled():
+        log.info("retirement skipped: background jobs are paused")
+        return
+    try:
+        retired = retirement.run_sweep(db_path=db_path)
+        if retired:
+            log.info("retired %d idle chat(s)", len(retired))
+    except Exception:
+        log.exception("retiring idle chats failed")
+
+
+def _harvest_retired(
+    db_path: Path,
+    distill: harvest.Distill,
+    live: runs.Runs,
+    harvesting: threading.Lock,
+) -> None:
+    """The harvest sweep (`harvest.harvest_pending`) with the app's distiller. Nothing
+    while background jobs are paused, while a web turn runs (the model has one slot),
+    or while a chat is being saved on request (`harvesting`: the sweep begins by
+    releasing every harvest claim, that chat's included). A failure is logged."""
+    if not control.jobs_enabled():
+        log.info("harvest skipped: background jobs are paused")
+        return
+    if live.any_running():
+        log.info("harvest skipped: a turn is running")
+        return
+    if not harvesting.acquire(blocking=False):
+        log.info("harvest skipped: a chat is being saved")
+        return
+    try:
+        harvested = harvest.harvest_pending(
+            datetime.now(UTC), distill=distill, db_path=db_path
+        )
+        if harvested:
+            log.info("harvested %d chat(s)", len(harvested))
+    except Exception:
+        log.exception("harvesting retired chats failed")
+    finally:
+        harvesting.release()
+
+
+def _sweeps(
+    db_path: Path,
+    distill: harvest.Distill,
+    live: runs.Runs,
+    harvesting: threading.Lock,
+) -> BackgroundScheduler:
+    """A scheduler, not started, that runs the two sweeps every
+    `retirement.SWEEP_INTERVAL_MINUTES`."""
+    sweeps = build_scheduler()
+    sweeps.add_job(
+        _retire_idle,
+        "interval",
+        minutes=retirement.SWEEP_INTERVAL_MINUTES,
+        args=[db_path],
+        id="conversation-retirement",
+    )
+    sweeps.add_job(
+        _harvest_retired,
+        "interval",
+        minutes=retirement.SWEEP_INTERVAL_MINUTES,
+        args=[db_path, distill, live, harvesting],
+        id="conversation-harvest",
+    )
+    return sweeps
+
+
+def _page(dist: Path, path: str) -> Path | None:
+    """The file of the built web app at `path`, else its `index.html`; None when there
+    is no built web app."""
+    if not dist.is_dir():
+        return None
+    root = dist.resolve()
+    wanted = (root / path.lstrip("/")).resolve()
+    if wanted.is_relative_to(root) and wanted.is_file():
+        return wanted
+    index = root / "index.html"
+    return index if index.is_file() else None
+
+
+def _not_found() -> JSONResponse:
+    return JSONResponse({"error": "not_found"}, status_code=404)
+
+
+def _stream(run: runs.Run, after: int) -> EventSourceResponse:
+    """A turn's stream from the message after the first `after`, with a comment line
+    after each silence."""
+
+    async def lines():
+        async for message in run.read(after):
+            if message is None:
+                yield format_sse_event(comment="waiting")
+            else:
+                yield format_sse_event(
+                    data_str=json.dumps(message.data, ensure_ascii=False),
+                    event=message.event,
+                    id=str(message.id),
+                )
+
+    return EventSourceResponse(
+        lines(), headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    )
+
+
+class NewMessage(BaseModel):
+    text: str
+    client_id: str
+
+
+class Answer(BaseModel):
+    answer: object = None  # checked by the call: anything but "yes" or "no" is a 422
+
+
+def create_app(
+    *,
+    db_path: Path = APP_DB_PATH,
+    web_dist: Path | None = None,
+    distill: harvest.Distill | None = None,
+) -> FastAPI:
+    """The app. Every call that reads or writes conversations uses `db_path`; the
+    built web app is served from `web_dist` (default: `_default_dist`) when that
+    folder exists. `distill` writes a chat's meaning into memory when it is harvested
+    (default: the distiller, `distiller.distill_thread`). The scheduler of the sweeps
+    is `app.state.sweeps` while the app runs."""
+    dist = web_dist if web_dist is not None else _default_dist()
+    live = runs.Runs(db_path)
+    status = ModelStatus()
+    if distill is None:
+
+        def distill(
+            thread: conversations.Thread, said: list[conversations.Message]
+        ) -> None:
+            distiller.distill_thread(thread, said, path=db_path)
+
+    # One harvest at a time in this app: the sweep, or a chat saved on request (its
+    # save call, or its delete with unsaved=save).
+    harvesting = threading.Lock()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        gateway.keep_loaded()
+        status.warm_up()
+        _open_door()  # before the read-ahead: the menu read ahead holds its tools
+        _read_ahead(None, db_path)
+        app.state.sweeps = _sweeps(db_path, distill, live, harvesting)
+        app.state.sweeps.start()
+        yield
+        app.state.sweeps.shutdown(wait=False)
+        await asyncio.to_thread(live.stop_all)
+
+    app = FastAPI(title="assistant", version=VERSION, lifespan=lifespan)
+    app.add_middleware(LocalOnly)
+
+    def chat(thread_id: str) -> conversations.Thread | None:
+        """The thread, when it exists and is not deleted."""
+        thread = conversations.get_thread(thread_id, db_path=db_path)
+        return thread if thread is not None and thread.status != "deleted" else None
+
+    def memory(thread_id: str, stored: str) -> str:
+        """The chat's `memory` as the screen reads it: a chat held for its save or its
+        delete is ``saving`` from that call's answer on, before the harvest has claimed
+        it."""
+        return "saving" if stored == "pending" and live.held(thread_id) else stored
+
+    def in_background(work, thread_id: str) -> None:
+        """Start `work` on the chat on a worker thread of its own."""
+        threading.Thread(
+            target=work, args=(thread_id,), name=f"save-{thread_id}", daemon=True
+        ).start()
+
+    def harvested(thread_id: str) -> bool:
+        """Harvest the chat now (`harvest.harvest_chat`), one harvest at a time
+        (`harvesting`). False when the harvest is not won, which is logged; a failure
+        is raised."""
+        with harvesting:
+            saved = harvest.harvest_chat(
+                thread_id, datetime.now(UTC), distill=distill, db_path=db_path
+            )
+        if not saved:
+            log.warning("the chat %s was not saved (not claimed); kept", thread_id)
+        return saved
+
+    def save_now(thread_id: str) -> None:
+        """On a worker thread: harvest the chat (`harvested`). The chat stays; a
+        failure is logged. The chat's hold ends either way."""
+        try:
+            harvested(thread_id)
+        except Exception:
+            log.exception("saving the chat %s failed", thread_id)
+        finally:
+            live.release(thread_id, gone=False)
+
+    def save_then_delete(thread_id: str) -> None:
+        """On a worker thread: harvest the chat (`harvested`), and delete it if it was
+        saved. If the harvest fails or is not won, the chat is kept and the failure is
+        logged. The chat's hold ends either way."""
+        gone = False
+        try:
+            if not harvested(thread_id):
+                return
+            outcome = conversations.delete_chat(
+                thread_id, discard=False, db_path=db_path
+            )
+            gone = outcome == "deleted"
+            if not gone:
+                log.warning("the saved chat %s was not deleted: %s", thread_id, outcome)
+        except Exception:
+            log.exception(
+                "saving the chat %s before its delete failed; kept", thread_id
+            )
+        finally:
+            live.release(thread_id, gone=gone)
+
+    def turns(thread_id: str, running: bool) -> list[dict]:
+        """The thread's turns as the screen reads them back (`engine.turns`). A turn
+        that is waiting on a question (a tool that asks before it changes something)
+        reads as stopped with ``needs_decision``, as its stream ended; it is the
+        thread's last turn, until the question is answered or the next message is
+        sent. A change that was said yes to and has no result while no turn is
+        `running` in the chat reads ``uncertain``: Splash stopped while making it."""
+        found = engine.turns(thread_id, db_path=db_path)
+        if found and engine.pending_approval(thread_id, db_path=db_path) is not None:
+            found[-1]["stopped"] = "needs_decision"
+        if not running:
+            for turn in found:
+                for part in turn["parts"]:
+                    if part["type"] == "decision" and part["outcome"] == "doing":
+                        part["outcome"] = "uncertain"
+        return found
+
+    @app.get(f"{API}/status")
+    def get_status() -> dict:
+        return {"model": status.read(), "version": VERSION}
+
+    @app.get(f"{API}/threads")
+    def list_threads() -> dict:
+        threads = conversations.list_threads(db_path=db_path)
+        stored = conversations.memory_states(threads, db_path=db_path)
+        return {
+            "threads": [
+                {
+                    "thread_id": thread.thread_id,
+                    "title": thread.title,
+                    "last_message_at": thread.last_message_at,
+                    "running": live.running(thread.thread_id),
+                    "naming": live.naming(thread.thread_id),
+                    "memory": memory(thread.thread_id, stored[thread.thread_id]),
+                    "deleting": live.deleting(thread.thread_id),
+                }
+                for thread in threads
+            ]
+        }
+
+    @app.post(f"{API}/threads", status_code=201)
+    def new_thread() -> dict:
+        return {"thread_id": conversations.create_thread(db_path=db_path)}
+
+    @app.get(f"{API}/threads/{{thread_id}}")
+    def get_thread(thread_id: str):
+        thread = chat(thread_id)
+        if thread is None:
+            return _not_found()
+        running = live.running(thread_id)
+        if not running:  # a read-ahead would wait on the turn's own calls
+            _read_ahead(thread_id, db_path)
+        stored = conversations.memory_states([thread], db_path=db_path)[thread_id]
+        return {
+            "thread_id": thread_id,
+            "title": thread.title,
+            "turns": turns(thread_id, running),
+            "running": running,
+            "naming": live.naming(thread_id),
+            "memory": memory(thread_id, stored),
+            "deleting": live.deleting(thread_id),
+            "created_at": thread.created_at,
+            "stats": {
+                **record.stats(thread_id, db_path=db_path),
+                "window_tokens": gateway.window_for(gateway.primary_model()),
+            },
+        }
+
+    @app.delete(f"{API}/threads/{{thread_id}}")
+    def delete(thread_id: str, unsaved: str | None = None) -> Response:
+        """Delete a chat; what it does follows the chat's `memory` and `unsaved`
+        (web/API.md, "Deleting a chat"). The chat is held for its delete (no turn starts
+        in it) until it is gone or kept. A chat with something unsaved is never deleted
+        unsaved without ``unsaved=discard``: `conversations.delete_chat` refuses it."""
+        if unsaved not in (None, "save", "discard"):
+            return JSONResponse({"error": "unsaved"}, status_code=422)
+        thread = chat(thread_id)
+        if thread is None or thread.job_id is not None:
+            return _not_found()
+        held = live.hold(thread_id, "deleting")
+        if held == "busy":
+            return JSONResponse({"error": "busy"}, status_code=409)
+        if held == "deleting" and unsaved == "save":
+            return JSONResponse({"memory": "saving"}, status_code=202)
+        if held in ("deleting", "saving"):
+            return JSONResponse({"error": "saving"}, status_code=409)
+        gone = handed_over = False
+        try:
+            thread = chat(thread_id)  # as it is now that it is held
+            if thread is None:
+                return _not_found()
+            stored = conversations.memory_states([thread], db_path=db_path)[thread_id]
+            if unsaved == "save" and stored == "pending":
+                in_background(save_then_delete, thread_id)
+                handed_over = True  # the worker ends the hold
+                return JSONResponse({"memory": "saving"}, status_code=202)
+            outcome = conversations.delete_chat(
+                thread_id, discard=unsaved == "discard", db_path=db_path
+            )
+            gone = outcome == "deleted"
+            if gone:
+                return Response(status_code=204)
+            if outcome == "missing":
+                return _not_found()
+            return JSONResponse({"error": outcome}, status_code=409)
+        finally:
+            if not handed_over:
+                live.release(thread_id, gone=gone)
+
+    @app.post(f"{API}/threads/{{thread_id}}/save")
+    def save(thread_id: str) -> Response:
+        """Save a chat to memory now; the chat stays (web/API.md, "Saving a chat to
+        memory now"). A chat with something unsaved is held for its save (no turn
+        starts in it, and it is not deleted) until the harvest ends."""
+        thread = chat(thread_id)
+        if thread is None or thread.job_id is not None:
+            return _not_found()
+        held = live.hold(thread_id, "saving")
+        if held in ("busy", "deleting"):
+            return JSONResponse({"error": "busy"}, status_code=409)
+        if held == "saving":
+            return JSONResponse({"memory": "saving"}, status_code=202)
+        handed_over = False
+        try:
+            thread = chat(thread_id)  # as it is now that it is held
+            if thread is None:
+                return _not_found()
+            stored = conversations.memory_states([thread], db_path=db_path)[thread_id]
+            if stored == "pending":
+                in_background(save_now, thread_id)
+                handed_over = True  # the worker ends the hold
+            if stored in ("pending", "saving"):
+                return JSONResponse({"memory": "saving"}, status_code=202)
+            return Response(status_code=204)
+        finally:
+            if not handed_over:
+                live.release(thread_id, gone=False)
+
+    @app.post(f"{API}/threads/{{thread_id}}/messages")
+    def send(thread_id: str, message: NewMessage):
+        text = message.text.strip()
+        if not text:
+            return JSONResponse({"error": "empty"}, status_code=422)
+        if chat(thread_id) is None:
+            return _not_found()
+        run = live.start(thread_id, text, message.client_id)
+        if run is None:
+            return JSONResponse({"error": "busy"}, status_code=409)
+        return _stream(run, 0)
+
+    @app.post(f"{API}/threads/{{thread_id}}/decisions/{{request_id}}")
+    def decide(thread_id: str, request_id: str, body: Answer):
+        """Answer the question a turn waits on (web/API.md, "Answering"): the rest of
+        that turn, run like a message's turn (`runs.Runs.answer`)."""
+        if body.answer not in ("yes", "no"):
+            return JSONResponse({"error": "answer"}, status_code=422)
+        if chat(thread_id) is None:
+            return _not_found()
+        run = live.answer(thread_id, request_id, body.answer == "yes")
+        if isinstance(run, str):
+            return JSONResponse({"error": run}, status_code=409)
+        return _stream(run, 0)
+
+    @app.get(f"{API}/threads/{{thread_id}}/events")
+    def join(thread_id: str, after: Annotated[int, Query(ge=0)] = 0):
+        run = live.get(thread_id)
+        if run is None:
+            return Response(status_code=204)
+        return _stream(run, after)
+
+    @app.post(f"{API}/prepare", status_code=204)
+    def prepare() -> None:
+        """The new-chat screen is open: have the model read, while nobody waits, what
+        a new chat begins with, so its first word comes sooner. Not while a turn runs:
+        the model answers one thing at a time."""
+        if not live.any_running():
+            _read_ahead(None, db_path)
+
+    @app.post(f"{API}/threads/{{thread_id}}/stop")
+    def stop(thread_id: str) -> dict:
+        return {"stopped": live.stop(thread_id)}
+
+    @app.exception_handler(HTTPException)
+    async def page_or_error(request: Request, exc: HTTPException) -> Response:
+        """A `GET` outside the calls that matches no route gets the web app's page.
+        The browser asks again before it reuses a copy, so a new build is seen at
+        once."""
+        path = request.url.path
+        outside = path != API and not path.startswith(f"{API}/")
+        if exc.status_code == 404 and request.method == "GET" and outside:
+            page = _page(dist, path)
+            if page is not None:
+                return FileResponse(page, headers={"Cache-Control": "no-cache"})
+        return await http_exception_handler(request, exc)
+
+    return app

@@ -1,0 +1,14 @@
+{
+  "thread_id": "reminder-no",
+  "messages": [
+    {
+      "role": "user",
+      "content": "set a reminder for tomorrow to print my boarding pass"
+    },
+    {
+      "role": "assistant",
+      "content": "The reminder for tomorrow to print your boarding pass was not added — you declined it. Let me know if you'd like to change the details (or try a different date/time)."
+    }
+  ],
+  "waiting": null
+}

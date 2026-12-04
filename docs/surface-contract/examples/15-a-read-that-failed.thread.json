@@ -1,0 +1,14 @@
+{
+  "thread_id": "failed-read",
+  "messages": [
+    {
+      "role": "user",
+      "content": "open the email with id 99999"
+    },
+    {
+      "role": "assistant",
+      "content": "I couldn't open email with id 99999 — no such email exists in the mailbox (the lookup returned \"Requested entity was not found\")."
+    }
+  ],
+  "waiting": null
+}

@@ -1,0 +1,40 @@
+{
+  "thread_id": "correction",
+  "messages": [
+    {
+      "role": "user",
+      "content": "remind me Thursday at four to submit the receipt"
+    },
+    {
+      "role": "user",
+      "content": "actually, five"
+    }
+  ],
+  "waiting": {
+    "thread_id": "correction",
+    "request_id": "6768353a879a:1",
+    "args": {
+      "text": "Submit the receipt",
+      "date": "2024-05-16",
+      "time": "17:00"
+    },
+    "preview": "2024-05-16 (Thursday) at 17:00",
+    "warnings": [],
+    "tainted": false,
+    "replaces": {
+      "request_id": "83fd59b2e2de:1",
+      "args": {
+        "text": "Submit the receipt",
+        "date": "2024-05-16",
+        "time": "16:00"
+      },
+      "changes": {
+        "time": {
+          "from": "16:00",
+          "to": "17:00"
+        }
+      }
+    },
+    "name": "add_reminder"
+  }
+}

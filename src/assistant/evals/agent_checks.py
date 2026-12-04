@@ -13,9 +13,9 @@ This is the Q2 split in code: a check settles a mechanical yes/no with a
 ground-truth (a substring, or a DB row that must now exist). "Is the prose
 *good*?" is the judge's job, not here.
 
-DB schema the write-checks query (from tools.py):
+DB schema the write-checks query (from assistant.tools.store):
     events(id, title, start, end, location)     start/end are ISO "YYYY-MM-DDTHH:MM"
-    reminders(id, text, date, done)             date is "YYYY-MM-DD"
+    reminders(id, text, date, time, done)       date is "YYYY-MM-DD", time "HH:MM" or NULL
 """
 
 import re
@@ -197,9 +197,9 @@ def check_reunion_event_created(answer: str, conn: sqlite3.Connection) -> bool:
 
 
 def check_email_sent(answer: str, conn: sqlite3.Connection) -> bool:
-    # UTW2 (write): an email to mark.davies@hotmail.com with a non-empty body must
-    # now sit in the outbox (send_email writes locally, never the network).
-    rows = conn.execute("SELECT recipient, body FROM outbox").fetchall()
+    # UTW2 (write): a "send Mark an email" request now writes a DRAFT (the assistant
+    # never sends); a draft to mark.davies@hotmail.com with a non-empty body must exist.
+    rows = conn.execute("SELECT recipient, body FROM drafts").fetchall()
     return any(
         "mark.davies@hotmail.com" in (r["recipient"] or "")
         and (r["body"] or "").strip()

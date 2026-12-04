@@ -204,7 +204,8 @@ class SQLiteBackend:
             f"{lab}\n{txt}" if lab else txt for lab, txt in zip(labels, passages)
         ]
         report("embedding", 0, len(rows))  # total chunks now known
-        vecs = rag.embed(search_texts, "search_document")
+        # ingestion is batch work nobody waits on: labelled background for the gateway
+        vecs = rag.embed(search_texts, "search_document", lane="background")
 
         # Between embed and store: let the worker title + detect conflicts and decide
         # whether to commit. False HOLDS — nothing is stored (the K0.2 conflict seam).
@@ -325,13 +326,3 @@ class SQLiteBackend:
             f"SELECT chunk_id, source FROM chunks WHERE chunk_id IN ({qmarks})", cids
         ).fetchall()
         return {cid: src for cid, src in rows}
-
-    def texts_for_chunks(self, cids: list[str]) -> dict[str, str]:
-        if not cids:
-            return {}
-        conn = _get_conn()
-        qmarks = ",".join("?" * len(cids))
-        rows = conn.execute(
-            f"SELECT chunk_id, text FROM chunks WHERE chunk_id IN ({qmarks})", cids
-        ).fetchall()
-        return {cid: text for cid, text in rows}

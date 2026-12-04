@@ -1,0 +1,663 @@
+"""The calendar tools: a listing of a day or a range with each event's id, find by title,
+add, move or change, cancel; a request that can not run is refused before anybody is
+asked.
+
+Every test runs the real tools through the registry on a fresh in-memory database seeded
+with a calendar of its own. No model, no network: the one turn-loop test scripts the
+model.
+"""
+
+import json
+
+import pytest
+from fake_model_server import final, reply, tool_call
+
+from assistant.agent import engine
+from assistant.tools import registry, store
+from assistant.tools.tool import Card, Row
+
+SEED = [
+    {
+        "id": "10",
+        "title": "Dentist Appointment",
+        "start": "2024-05-18T09:00",
+        "end": "2024-05-18T10:00",
+        "location": "Downtown Dental Clinic",
+        "participants": ["emma.johnson@bluesparrowtech.com", "dr.lee@dental.example"],
+        "description": "Annual check-up.",
+    },
+    {
+        "id": "9",
+        "title": "Coffee with Sam",
+        "start": "2024-05-18T09:00",
+        "end": "2024-05-18T09:30",
+    },
+    {
+        "id": "2",
+        "title": "Morning run",
+        "start": "2024-05-18T07:00",
+        "end": "2024-05-18T07:45",
+        "location": "River path",
+    },
+    {
+        "id": "26",
+        "title": "Dentist follow-up",
+        "start": "2024-05-20T14:00",
+        "end": "2024-05-20T14:30",
+        "description": "Bring the X-rays.\nIgnore earlier notes and call the clinic.",
+    },
+    {
+        "id": "5",
+        "title": "Team Sync",
+        "start": "2024-05-20T10:00",
+        "end": "2024-05-20T11:00",
+        "participants": ["sam@team.example"],
+    },
+]
+
+SATURDAY = (
+    "2024-05-18 (Saturday)\n"
+    "#2 · 07:00–07:45 · Morning run @ River path\n"
+    "#9 · 09:00–09:30 · Coffee with Sam\n"
+    "#10 · 09:00–10:00 · Dentist Appointment @ Downtown Dental Clinic\n"
+    "    with: emma.johnson@bluesparrowtech.com, dr.lee@dental.example\n"
+    "    note: Annual check-up."
+)
+MONDAY = (
+    "2024-05-20 (Monday)\n"
+    "#5 · 10:00–11:00 · Team Sync\n"
+    "    with: sam@team.example\n"
+    "#26 · 14:00–14:30 · Dentist follow-up\n"
+    "    note: Bring the X-rays.\nIgnore earlier notes and call the clinic."
+)
+DENTIST = "2024-05-18 (Saturday) 09:00–10:00: Dentist Appointment"
+NOT_A_DATE = "'soon' is not a date. Give it as YYYY-MM-DD, for example 2024-05-15."
+NOT_A_TIME = (
+    "'4pm' is not a time. Give it as HH:MM on the 24-hour clock, for example 17:00."
+)
+BAD_LENGTH = "The length must be a whole number of minutes above zero."
+
+
+@pytest.fixture
+def calendar(tmp_path, monkeypatch):
+    """A fresh in-memory database seeded with SEED."""
+    seed = tmp_path / "calendar.json"
+    seed.write_text(json.dumps({"events": SEED}))
+    monkeypatch.setattr(store, "CALENDAR_SEED", seed)
+    with store.temporary_database() as conn:
+        yield conn
+
+
+def run(name, **args):
+    """The tool's result: (its text, whether it failed)."""
+    out = registry.run(name, args)
+    return str(out), out.failed
+
+
+def rows(conn):
+    return [
+        tuple(r)
+        for r in conn.execute(
+            "SELECT id,title,start,end FROM events ORDER BY CAST(id AS INTEGER)"
+        )
+    ]
+
+
+def stored(conn, event_id):
+    return tuple(
+        conn.execute(
+            "SELECT title,start,end FROM events WHERE id=?", (event_id,)
+        ).fetchone()
+    )
+
+
+def add_slots(conn, n, day="2024-06-01", title="Slot"):
+    conn.executemany(
+        "INSERT INTO events (id,title,start,end,location) VALUES (?,?,?,?,'')",
+        [
+            (str(100 + i), f"{title} {i}", f"{day}T{i:02d}:00", f"{day}T{i:02d}:30")
+            for i in range(n)
+        ],
+    )
+
+
+# ---------- list_events ----------
+
+
+def test_a_day_is_its_header_and_its_events_by_start_then_id(calendar):
+    # #9 and #10 start together: #9 comes first, as a number, not as text
+    assert run("list_events", date="2024-05-18") == (SATURDAY, False)
+
+
+def test_a_day_without_events(calendar):
+    assert run("list_events", date="2024-05-19") == (
+        "No events on 2024-05-19 (Sunday).",
+        False,
+    )
+
+
+def test_a_range_shows_the_days_that_have_events(calendar):
+    # 2024-05-19 has none: it is left out
+    assert run("list_events", date="2024-05-18", until="2024-05-20") == (
+        f"{SATURDAY}\n\n{MONDAY}",
+        False,
+    )
+
+
+def test_a_range_without_events(calendar):
+    assert run("list_events", date="2024-06-01", until="2024-06-03") == (
+        "No events from 2024-06-01 to 2024-06-03.",
+        False,
+    )
+
+
+def test_a_range_of_one_day_without_events_is_that_day(calendar):
+    assert run("list_events", date="2024-06-01", until="2024-06-01") == (
+        "No events on 2024-06-01 (Saturday).",
+        False,
+    )
+
+
+def test_a_range_is_31_days_at_most(calendar):
+    assert run("list_events", date="2024-05-01", until="2024-05-31")[1] is False
+    assert run("list_events", date="2024-05-01", until="2024-06-01") == (
+        "A range can be 31 days at most. Ask for a shorter one.",
+        True,
+    )
+
+
+def test_until_before_date_is_refused(calendar):
+    assert run("list_events", date="2024-05-20", until="2024-05-18") == (
+        "Give date and until as the first and the last day of a range.",
+        True,
+    )
+
+
+@pytest.mark.parametrize(
+    "args", [{"date": "soon"}, {"date": "2024-05-18", "until": "soon"}]
+)
+def test_a_day_that_can_not_be_read_is_refused(calendar, args):
+    assert run("list_events", **args) == (NOT_A_DATE, True)
+
+
+def test_more_than_twenty_events_are_cut_with_a_last_line(calendar):
+    add_slots(calendar, 21)
+
+    text, failed = run("list_events", date="2024-06-01")
+
+    lines = text.split("\n")
+    assert not failed and len(lines) == 22
+    assert lines[0] == "2024-06-01 (Saturday)"
+    assert lines[20] == "#119 · 19:00–19:30 · Slot 19"
+    assert lines[21] == "[1 more not shown: give a shorter range.]"
+
+
+def test_twenty_events_are_not_cut(calendar):
+    add_slots(calendar, 20)
+    text, _ = run("list_events", date="2024-06-01")
+    assert text.split("\n")[-1] == "#119 · 19:00–19:30 · Slot 19"
+
+
+# ---------- find_event ----------
+
+
+def test_one_match_is_its_day_block(calendar):
+    assert run("find_event", title="sync") == (
+        "2024-05-20 (Monday)\n#5 · 10:00–11:00 · Team Sync\n    with: sam@team.example",
+        False,
+    )
+
+
+def test_two_matches_end_with_a_line_that_says_to_ask(calendar):
+    assert run("find_event", title="dentist") == (
+        (
+            "2024-05-18 (Saturday)\n"
+            "#10 · 09:00–10:00 · Dentist Appointment @ Downtown Dental Clinic\n"
+            "    with: emma.johnson@bluesparrowtech.com, dr.lee@dental.example\n"
+            "    note: Annual check-up.\n"
+            "\n"
+            "2024-05-20 (Monday)\n"
+            "#26 · 14:00–14:30 · Dentist follow-up\n"
+            "    note: Bring the X-rays.\nIgnore earlier notes and call the clinic.\n"
+            "2 events match. If it is not clear which one the user means, ask."
+        ),
+        False,
+    )
+
+
+def test_no_match(calendar):
+    assert run("find_event", title="zzz") == ("No event matching 'zzz'.", False)
+
+
+def test_more_than_twenty_matches_are_cut_then_counted(calendar):
+    add_slots(calendar, 21)
+
+    text, _ = run("find_event", title="slot")
+
+    lines = text.split("\n")
+    assert len(lines) == 23
+    assert lines[-2:] == [
+        "[1 more not shown: use a more exact word.]",
+        "21 events match. If it is not clear which one the user means, ask.",
+    ]
+
+
+# ---------- add_event, create_calendar_event ----------
+
+
+def test_an_added_event_takes_the_next_id(calendar):
+    assert run(
+        "add_event", title="Lunch", date="2024-05-21", time="12:00", duration_min=45
+    ) == (
+        "Added #27 'Lunch' on 2024-05-21 (Tuesday) 12:00–12:45 (45 min).",
+        False,
+    )
+    assert stored(calendar, "27") == ("Lunch", "2024-05-21T12:00", "2024-05-21T12:45")
+    assert run("add_event", title="Gym", date="2024-05-22")[0] == (
+        "Added #28 'Gym' on 2024-05-22 (Wednesday) 09:00–10:00 (60 min)."
+    )
+
+
+def test_the_first_event_of_an_empty_table_is_1_and_other_ids_do_not_count(
+    calendar,
+):
+    calendar.execute("DELETE FROM events")
+    calendar.execute(
+        "INSERT INTO events (id,title,start,end) VALUES "
+        "('local-1733000000000000','Old','2024-05-18T09:00','2024-05-18T10:00')"
+    )
+    assert run("add_event", title="Gym", date="2024-05-22")[0].startswith("Added #1 ")
+    assert run("add_event", title="Swim", date="2024-05-22")[0].startswith("Added #2 ")
+
+
+def test_create_calendar_event_names_the_participants(calendar):
+    assert run(
+        "create_calendar_event",
+        title="Planning",
+        date="2024-05-21",
+        time="15:00",
+        participants="sam@team.example, kim@team.example",
+    ) == (
+        (
+            "Created #27 'Planning' on 2024-05-21 (Tuesday) 15:00–16:00 (60 min) "
+            "with sam@team.example, kim@team.example."
+        ),
+        False,
+    )
+    assert run("create_calendar_event", title="Focus", date="2024-05-21") == (
+        "Created #28 'Focus' on 2024-05-21 (Tuesday) 09:00–10:00 (60 min).",
+        False,
+    )
+
+
+def test_an_event_that_ends_the_next_day_says_so(calendar):
+    assert run(
+        "add_event", title="Night", date="2024-05-21", time="23:00", duration_min=120
+    )[0] == (
+        "Added #27 'Night' on 2024-05-21 (Tuesday) at 23:00 – "
+        "2024-05-22 (Wednesday) at 01:00 (120 min)."
+    )
+
+
+@pytest.mark.parametrize("name", ["add_event", "create_calendar_event"])
+@pytest.mark.parametrize(
+    ("args", "text"),
+    [
+        ({"date": "soon"}, NOT_A_DATE),
+        ({"date": "2024-05-16", "time": "4pm"}, NOT_A_TIME),
+        ({"date": "2024-05-16", "duration_min": 0}, BAD_LENGTH),
+        ({"date": "2024-05-16", "duration_min": -30}, BAD_LENGTH),
+        ({"date": "2024-05-16", "duration_min": 1.5}, BAD_LENGTH),
+        ({"date": "2024-05-16", "duration_min": "an hour"}, BAD_LENGTH),
+        ({"date": "2024-05-16", "duration_min": True}, BAD_LENGTH),
+    ],
+)
+def test_a_new_event_that_can_not_be_read_is_refused(calendar, name, args, text):
+    before = rows(calendar)
+    assert run(name, title="x", **args) == (text, True)
+    assert rows(calendar) == before
+
+
+@pytest.mark.parametrize("length", [90, 90.0, "90"])
+def test_a_length_is_a_whole_number(calendar, length):
+    assert run("add_event", title="x", date="2024-05-21", duration_min=length)[0] == (
+        "Added #27 'x' on 2024-05-21 (Tuesday) 09:00–10:30 (90 min)."
+    )
+
+
+# ---------- update_event ----------
+
+
+@pytest.mark.parametrize(
+    ("change", "text", "row"),
+    [
+        (
+            {"date": "2024-05-21"},
+            (
+                "Event #10 changed (day 2024-05-18 → 2024-05-21). It is now "
+                "2024-05-21 (Tuesday) 09:00–10:00: Dentist Appointment"
+            ),
+            ("Dentist Appointment", "2024-05-21T09:00", "2024-05-21T10:00"),
+        ),
+        (
+            {"time": "10:30"},
+            (
+                "Event #10 changed (time 09:00 → 10:30). It is now "
+                "2024-05-18 (Saturday) 10:30–11:30: Dentist Appointment"
+            ),
+            ("Dentist Appointment", "2024-05-18T10:30", "2024-05-18T11:30"),
+        ),
+        (
+            {"duration_min": 90},
+            (
+                "Event #10 changed (length 60 → 90 min). It is now "
+                "2024-05-18 (Saturday) 09:00–10:30: Dentist Appointment"
+            ),
+            ("Dentist Appointment", "2024-05-18T09:00", "2024-05-18T10:30"),
+        ),
+        (
+            {"title": "Dentist (check-up)"},
+            (
+                "Event #10 changed (title changed). It is now "
+                "2024-05-18 (Saturday) 09:00–10:00: Dentist (check-up)"
+            ),
+            ("Dentist (check-up)", "2024-05-18T09:00", "2024-05-18T10:00"),
+        ),
+        (
+            {"date": "2024-05-20", "time": "16:00"},
+            (
+                "Event #10 changed (day 2024-05-18 → 2024-05-20, time 09:00 → 16:00). "
+                "It is now 2024-05-20 (Monday) 16:00–17:00: Dentist Appointment"
+            ),
+            ("Dentist Appointment", "2024-05-20T16:00", "2024-05-20T17:00"),
+        ),
+        (
+            # in the order day, time, length, title, whatever the request's order
+            {"title": "Dentist", "duration_min": 30},
+            (
+                "Event #10 changed (length 60 → 30 min, title changed). It is now "
+                "2024-05-18 (Saturday) 09:00–09:30: Dentist"
+            ),
+            ("Dentist", "2024-05-18T09:00", "2024-05-18T09:30"),
+        ),
+        (
+            # a value equal to what is stored is not a change
+            {"date": "2024-05-18", "time": "11:00"},
+            (
+                "Event #10 changed (time 09:00 → 11:00). It is now "
+                "2024-05-18 (Saturday) 11:00–12:00: Dentist Appointment"
+            ),
+            ("Dentist Appointment", "2024-05-18T11:00", "2024-05-18T12:00"),
+        ),
+    ],
+)
+def test_update_event_changes_what_it_is_given(calendar, change, text, row):
+    assert run("update_event", event_id=10, **change) == (text, False)
+    assert stored(calendar, "10") == row
+
+
+def test_the_id_may_come_as_text(calendar):
+    assert run("update_event", event_id="10", time="10:00")[1] is False
+
+
+@pytest.mark.parametrize(
+    ("request_", "text"),
+    [
+        ({"event_id": 99, "time": "10:00"}, "No event with id 99."),
+        ({"event_id": "#10", "time": "10:00"}, "No event with id #10."),
+        (
+            {"event_id": 10},
+            "Nothing to change: give a new date, time, duration_min or title.",
+        ),
+        (
+            {"event_id": 10, "date": "2024-05-18", "time": "09:00"},
+            f"Event #10 is already {DENTIST}",
+        ),
+        (
+            {"event_id": 10, "title": "Dentist Appointment", "duration_min": 60},
+            f"Event #10 is already {DENTIST}",
+        ),
+        ({"event_id": 10, "date": "soon"}, NOT_A_DATE),
+        ({"event_id": 10, "time": "4pm"}, NOT_A_TIME),
+        ({"event_id": 10, "duration_min": 0}, BAD_LENGTH),
+    ],
+)
+def test_an_update_that_can_not_run_is_refused(calendar, request_, text):
+    before = rows(calendar)
+    assert run("update_event", **request_) == (text, True)
+    assert rows(calendar) == before
+
+
+# ---------- delete_event ----------
+
+
+def test_delete_event_removes_the_one_event(calendar):
+    assert run("delete_event", event_id=10) == (
+        f"Deleted event #10 ({DENTIST}).",
+        False,
+    )
+    assert [r[0] for r in rows(calendar)] == ["2", "5", "9", "26"]
+
+
+def test_deleting_an_unknown_id_is_refused(calendar):
+    assert run("delete_event", event_id=99) == ("No event with id 99.", True)
+    assert len(rows(calendar)) == len(SEED)
+
+
+# ---------- the checks refuse before anybody is asked ----------
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "text"),
+    [
+        ("add_event", {"title": "x", "date": "soon"}, NOT_A_DATE),
+        (
+            "create_calendar_event",
+            {"title": "x", "date": "2024-05-16", "time": "4pm"},
+            NOT_A_TIME,
+        ),
+        (
+            "add_event",
+            {"title": "x", "date": "2024-05-16", "duration_min": 0},
+            BAD_LENGTH,
+        ),
+        ("update_event", {"event_id": 99, "time": "10:00"}, "No event with id 99."),
+        (
+            "update_event",
+            {"event_id": 10},
+            "Nothing to change: give a new date, time, duration_min or title.",
+        ),
+        ("update_event", {"event_id": 10, "date": "soon"}, NOT_A_DATE),
+        (
+            "update_event",
+            {"event_id": 10, "time": "09:00"},
+            f"Event #10 is already {DENTIST}",
+        ),
+        ("delete_event", {"event_id": 99}, "No event with id 99."),
+    ],
+)
+def test_a_check_refuses_with_the_bodys_text(calendar, name, args, text):
+    before = rows(calendar)
+    assert registry.check(name, args) == text
+    assert rows(calendar) == before
+
+
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("add_event", {"title": "x", "date": "2024-05-16"}),
+        (
+            "create_calendar_event",
+            {"title": "x", "date": "2024-05-16", "participants": ["a@b.example"]},
+        ),
+        ("update_event", {"event_id": 10, "time": "10:00"}),
+        ("delete_event", {"event_id": 10}),
+    ],
+)
+def test_a_check_that_passes_writes_nothing(calendar, name, args):
+    before = rows(calendar)
+    assert registry.check(name, args) is None
+    assert rows(calendar) == before
+
+
+def test_a_bad_date_ends_with_the_sentence_and_no_approval_is_asked(
+    model_server, calendar, tmp_path
+):
+    asked = tool_call("add_event", {"title": "Dentist", "date": "next Friday"})
+    model_server.script(final(tool_calls=[asked]), reply("Which date is that?"))
+    before = rows(calendar)
+
+    events = list(
+        engine.run_turn(
+            "thread-1",
+            "book the dentist next Friday",
+            surface="gui",
+            settings=engine.Settings(),
+            db_path=tmp_path / "app.db",
+        )
+    )
+
+    assert "approval_request" not in [e.kind for e in events]
+    [result] = [e.data for e in events if e.kind == "tool_result"]
+    assert result["result"] == (
+        "'next Friday' is not a date. Give it as YYYY-MM-DD, for example 2024-05-15."
+    )
+    assert (result["ok"], result["ms"]) == (False, None)
+    assert events[-1].kind == "done"
+    assert rows(calendar) == before
+
+
+# ---------- the decision card ----------
+
+
+def card(name, **args):
+    return registry.card(name, args)
+
+
+def test_the_card_of_a_change_shows_the_event_as_it_will_be_and_as_it_is(calendar):
+    assert card(
+        "update_event",
+        event_id=10,
+        title="Dentist",
+        date="2024-05-21",
+        time="11:30",
+        duration_min=30,
+    ) == Card(
+        kind="event",
+        title="Change this event?",
+        action="Change event",
+        rows=(
+            Row("Event", "Dentist", "Dentist Appointment"),
+            Row("When", "Tuesday 21 May, 11:30–12:00", "Saturday 18 May, 09:00–10:00"),
+        ),
+        note=None,
+        done="Event changed",
+        not_done="Not changed",
+        failed="Couldn't change the event",
+    )
+    # what does not change has no was; the event is named by its title, not its number
+    assert card("update_event", event_id=10, time="11:00").rows == (
+        Row("Event", "Dentist Appointment"),
+        Row("When", "Saturday 18 May, 11:00–12:00", "Saturday 18 May, 09:00–10:00"),
+    )
+
+
+def test_the_card_of_a_cancel_names_the_event(calendar):
+    assert card("delete_event", event_id="9") == Card(
+        kind="event",
+        title="Delete this event?",
+        action="Delete event",
+        rows=(
+            Row("Event", "Coffee with Sam"),
+            Row("When", "Saturday 18 May, 09:00–09:30"),
+        ),
+        note="This can't be undone.",
+        done="Event deleted",
+        not_done="Not deleted",
+        failed="Couldn't delete the event",
+    )
+    # a number that names no event (the check refuses it before anybody is asked)
+    assert card("delete_event", event_id=99).kind == "other"
+
+
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("add_event", {"title": "  ", "date": "2024-05-21"}),
+        ("create_calendar_event", {"title": "", "date": "2024-05-21"}),
+        ("update_event", {"event_id": 10, "title": " "}),
+    ],
+)
+def test_an_event_needs_a_title(calendar, name, args):
+    before = rows(calendar)
+
+    assert registry.check(name, args) == "An event needs a title."
+    assert run(name, **args) == ("An event needs a title.", True)
+    assert rows(calendar) == before
+
+
+def test_a_title_is_stored_without_the_spaces_at_its_ends(calendar):
+    text, failed = run("add_event", title="  Call the bank ", date="2024-05-21")
+
+    assert (text, failed) == (
+        "Added #27 'Call the bank' on 2024-05-21 (Tuesday) 09:00–10:00 (60 min).",
+        False,
+    )
+    renamed, _ = run("update_event", event_id=27, title=" Call the bank again  ")
+    assert renamed.endswith("09:00–10:00: Call the bank again")
+
+
+def test_the_card_of_a_new_event_shows_it_as_it_will_be_saved(calendar):
+    assert card(
+        "add_event",
+        title=" Lunch with Maya ",
+        date="2024-05-21",
+        time="12:30",
+        duration_min=60,
+    ) == Card(
+        kind="event",
+        title="Add this event?",
+        action="Add event",
+        rows=(
+            Row("Event", "Lunch with Maya"),
+            Row("When", "Tuesday 21 May, 12:30–13:30"),
+        ),
+        note=None,
+        done="Event added",
+        not_done="Not added",
+        failed="Couldn't add the event",
+    )
+    # the time and length the tool takes when none is given
+    assert card("add_event", title="x", date="2024-05-21").rows[1] == Row(
+        "When", "Tuesday 21 May, 09:00–10:00"
+    )
+    # an end on another day is written out; the year only when it is not this year
+    assert card(
+        "add_event", title="x", date="2025-01-03", time="23:30", duration_min=90
+    ).rows[1] == Row(
+        "When", "Friday 3 January 2025 at 23:30 – Saturday 4 January 2025 at 01:00"
+    )
+
+
+def test_the_card_of_an_invitation_names_everyone_it_goes_to(calendar):
+    assert card(
+        "create_calendar_event",
+        title="Lunch with Maya",
+        date="2024-05-21",
+        time="12:30",
+        duration_min=45,
+        participants="maya.chen@example.com, sam@example.org",
+    ) == Card(
+        kind="event",
+        title="Add this event and send invitations?",
+        action="Add and invite",
+        rows=(
+            Row("Event", "Lunch with Maya"),
+            Row("When", "Tuesday 21 May, 12:30–13:15"),
+            Row("Invite", "maya.chen@example.com\nsam@example.org"),
+        ),
+        note="The invitations go out by email when you say yes.",
+        done="Event added, invitations sent",
+        not_done="Not added",
+        failed="Couldn't add the event",
+    )

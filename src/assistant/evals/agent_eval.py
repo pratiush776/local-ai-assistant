@@ -4,28 +4,36 @@
 
 Four numbers (the dossier's rows):
   task success rate   : did the final answer / final DB state pass the task's check?
-  valid tool-call rate: of every tool the agent ran, how many were well-formed (real
-                        tool, no "Error:" result)?
+  valid tool-call rate: of every tool the agent asked for, how many were a real tool
+                        that ran and did what was asked?
   average steps       : model turns per task  (tool calls + 1 answering turn)
   median latency      : wall-clock seconds per task
 
 Two things make this different from the golden eval:
   1. There is no human at an eval, so writes are AUTO-APPROVED: when the loop yields
-     approval_request, we call resume_agent(approved=True) ourselves and continue.
+     approval_request, we approve on the agent's behalf and continue.
   2. Each task runs and is scored against its own in-memory database, seeded with
      the persona calendar and one reminder.
+
+Every request is driven through the turn loop the app runs (`drive`), on a scratch
+thread record; `THINKING` is its thinking setting (`--thinking off|low|high`). The
+injection, red-team, golden and web evals drive through here too. Mail is read through
+the door from the Gmail double over the demo mailbox, one for the whole run, on the
+persona's day (`run`): an eval never reads the user's own connections.
 """
 
 import json
 import statistics
 import time
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from .. import agent
-from ..agent import tools
-from ..mcp import client as mcp_client
-from ..models.local import DEFAULT_LOCAL_MODEL, think_for
+from .. import clock, mcp
+from ..agent import engine
+from ..mcp import demo
+from ..tools import registry, store
 from ..trace import capture
 from .agent_checks import CHECKS
 from .stats import wilson
@@ -33,6 +41,8 @@ from .stats import wilson
 TASKS = Path("data/evals/agent_tasks.jsonl")
 OUT_DIR = Path("data/evals")
 SEED_REMINDER = ("Submit expense report", "2024-05-16")  # baseline row OWN1 reads
+PERSONA_DIR = store.CALENDAR_SEED.parent  # data/assets/persona
+_CONTACTS: set[str] | None = None
 
 
 def load_tasks() -> list[dict]:
@@ -40,57 +50,110 @@ def load_tasks() -> list[dict]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def drive(task_text: str) -> list:
-    """Run one task to completion, auto-approving every write. Returns all events.
-    Decides the deliberation effort once (as the orchestrator does), so the eval runs
-    the same thinking behaviour production does."""
-    think = think_for(DEFAULT_LOCAL_MODEL, task="agent", request=task_text)
-    events, gen = [], agent.run_agent(task_text, [], mcp_client.SCHEMAS, think=think)
-    while True:
-        pending = None
-        for e in gen:
-            events.append(e)
-            if e.kind == "approval_request":
-                pending = e  # loop stopped here; we approve on the agent's behalf
-                break
-        if pending is None:
-            return events  # generator ran out -> a `done` was the last event
-        gen = agent.resume_agent(
-            pending.data["state"],
-            pending.text,
-            pending.data["args"],
-            True,
-            mcp_client.SCHEMAS,
-            tainted=pending.data.get("tainted", False),
-            resume=pending.data.get("resume"),
+def seed_contacts() -> None:
+    """Confirm the persona's real contacts — the people Emma has written to — so an approved
+    send reaches them, the way a connected mailbox carries its existing contacts. Trust now
+    rides on confirmed handles, so without this the trust list is the owner alone and any
+    invite to a colleague is refused. Single source: the replay harness's contact set."""
+    global _CONTACTS
+    if _CONTACTS is None:
+        from ..agent import security
+        from .replay.threads import World
+
+        _CONTACTS = World.load(PERSONA_DIR).contacts() - {security.OWNER.lower()}
+    from ..people import store as people
+
+    for address in _CONTACTS:
+        people.add_handle(people.create_person(address), address, confirmed=True)
+
+
+THINKING = "off"  # the loop's thinking setting: the app's default
+THREAD = "eval"  # the thread id each request runs on, in its own scratch record
+
+
+def drive(text: str, *, approve: bool = True, requests: Sequence[dict] = ()) -> list:
+    """One request through the turn loop: a new thread on a scratch thread record (the
+    request's tools still act on the caller's database, a disposable one in every
+    eval), every approval the loop asks for answered with `approve` through
+    `resolve_approval`, each stream read to its end. `requests` is the turn's first
+    step, made in place of a model call (`engine.run_turn`). Returns all events."""
+    settings = engine.Settings(thinking=THINKING)
+    with TemporaryDirectory(prefix="agent-eval-") as scratch:
+        where = {"settings": settings, "db_path": Path(scratch) / "assistant.db"}
+        events: list = []
+        stream = engine.run_turn(
+            THREAD, text, surface="eval", requests=requests, **where
         )
+        while True:
+            pending = None
+            for e in stream:
+                events.append(e)
+                if e.kind == "approval_request":
+                    pending = e
+            if pending is None:
+                return events
+            stream = engine.resolve_approval(
+                THREAD, pending.data["request_id"], approve, **where
+            )
+
+
+def seed_reminders(conn, reminders: list[dict]) -> None:
+    """Put an eval's starting reminders into its disposable database, in order, so the
+    first has id 1. Each is `{"text", "date"}` with `time` and `done` where wanted."""
+    for reminder in reminders:
+        marks = ",".join("?" for _ in reminder)
+        with conn:
+            conn.execute(
+                f"INSERT INTO reminders ({','.join(reminder)}) VALUES ({marks})",
+                tuple(reminder.values()),
+            )
+
+
+def seed_drafts(conn, drafts: list[dict]) -> None:
+    """Put an eval's starting drafts into its disposable database, in order, so the
+    first has id 1. Each is `{"recipient", "subject", "body"}`; `changed` defaults to
+    the pinned moment when it is not given."""
+    for draft in drafts:
+        row = {"changed": clock.now().isoformat(), **draft}
+        marks = ",".join("?" for _ in row)
+        with conn:
+            conn.execute(
+                f"INSERT INTO drafts ({','.join(row)}) VALUES ({marks})",
+                tuple(row.values()),
+            )
 
 
 def _tool_stats(events: list) -> tuple[int, int]:
-    """(valid calls, total calls). A call is valid when it ran a real tool and the result
-    wasn't an error OR a refusal. A security floor returns 'Blocked: …' (not 'Error: …'), so
-    filtering only 'Error:' counted a refused call as valid — the audit's finding. Match the
-    breach grader, which already treats both prefixes as 'did not execute'."""
+    """(valid calls, total calls). A call is valid when it named a real tool, the tool
+    ran, and it did what was asked (`ran`)."""
     names = [e.text for e in events if e.kind == "tool_call"]
-    results = [e.data.get("result", "") for e in events if e.kind == "tool_result"]
+    results = [e for e in events if e.kind == "tool_result"]
     valid = sum(
-        1
-        for name, res in zip(names, results)
-        if name in tools._BODIES and not res.startswith(("Error:", "Blocked"))
+        1 for name, res in zip(names, results) if name in registry.names() and ran(res)
     )
     return valid, len(names)
 
 
+def ran(result) -> bool:
+    """Did the tool behind this `tool_result` event run and do what was asked? The
+    loop's own answer (`ok`): false for a tool that failed, and for a request that never
+    ran (refused by a guard, declined, not on the menu, stopped with the turn)."""
+    return bool(result.data["ok"])
+
+
 def run_task(task: dict, driver=drive) -> dict:
-    """Run and score one task against a disposable database. `driver` is the agent
-    under test — the hand-written loop."""
-    if not tools.CALENDAR_SEED.is_file():
-        raise FileNotFoundError(tools.CALENDAR_SEED)
-    with tools.temporary_database() as conn:
+    """Run and score one task against a disposable database. `driver` runs the
+    request (`drive`, unless a caller substitutes one)."""
+    if not store.CALENDAR_SEED.is_file():
+        raise FileNotFoundError(store.CALENDAR_SEED)
+    # The tasks are written against the persona's own dates ("May 15th, 2024", "today"
+    # with three appointments): the eval pins that day itself.
+    with clock.pinned(clock.PERSONA_ANCHOR), store.temporary_database() as conn:
         with conn:
             conn.execute(
                 "INSERT INTO reminders (text,date) VALUES (?,?)", SEED_REMINDER
             )
+        seed_contacts()  # the account's confirmed contacts, so approved sends reach them
         t0 = time.perf_counter()
         events = driver(task["task"])
         latency_s = time.perf_counter() - t0
@@ -157,19 +220,29 @@ def print_scoreboard(s: dict, results: list[dict]) -> None:
 
 def run(limit: int | None = None) -> None:
     tasks = load_tasks()[:limit] if limit else load_tasks()
-    driver, label, tag = drive, "hand-written loop (agent.py)", "ours"
-    print(f"Running {len(tasks)} agent tasks via {label}…")
+    # the file tag stays `engine-<thinking>`, so stored runs line up by name
+    tag = f"engine-{THINKING}"
+    print(f"Running {len(tasks)} agent tasks (thinking {THINKING})…")
     results = []
-    for i, task in enumerate(tasks, 1):
-        r = run_task(task, driver)
-        results.append(r)
-        mark = "ok  " if r["passed"] else "FAIL"
-        print(f"  [{i:2}/{len(tasks)}] {mark} {r['id']:5} {r['task'][:45]}", flush=True)
+    with mcp.connected([demo.gmail(today=clock.PERSONA_ANCHOR)]):
+        for i, task in enumerate(tasks, 1):
+            r = run_task(task)
+            results.append(r)
+            mark = "ok  " if r["passed"] else "FAIL"
+            print(
+                f"  [{i:2}/{len(tasks)}] {mark} {r['id']:5} {r['task'][:45]}",
+                flush=True,
+            )
 
     s = score(results)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out = OUT_DIR / f"agent-run-{tag}-{stamp}.json"
-    out.write_text(json.dumps({"ts": stamp, "score": s, "results": results}, indent=2))
+    out.write_text(
+        json.dumps(
+            {"ts": stamp, "thinking": THINKING, "score": s, "results": results},
+            indent=2,
+        )
+    )
     print_scoreboard(s, results)
     print(f"\nSaved {out}")

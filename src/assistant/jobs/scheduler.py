@@ -1,9 +1,8 @@
-"""Run jobs in-process on a schedule (Lesson 9.1 glue).
+"""Run jobs in-process on a schedule.
 
-Tool check at unit start chose APScheduler 3.11 BackgroundScheduler, living inside
-the app process (fallback was plain `cron` calling a CLI; in-process is simpler and
-keeps one source of truth for the DB and traces). The scheduler owns the *when*;
-`run_job` owns the *what* and the safety (reads run, writes queue, cloud unreachable).
+APScheduler's BackgroundScheduler, living inside the app process: one source of truth
+for the database and the traces. The scheduler owns the *when*; `run_job` owns the
+*what*.
 """
 
 import logging
@@ -22,19 +21,26 @@ def build_scheduler() -> BackgroundScheduler:
 
 
 def schedule_job(
-    scheduler: BackgroundScheduler, job: Job, trigger: str = "cron", **trigger_args
+    scheduler: BackgroundScheduler,
+    job: Job,
+    trigger: str = "cron",
+    *,
+    schedule_id: str | None = None,
+    **trigger_args,
 ) -> None:
-    """Register `job` to fire on `trigger`. Examples:
-    schedule_job(s, brief, "cron", hour=6)            -> every day at 06:00
-    schedule_job(s, brief, "date", run_date=when)     -> once, at a moment
-    schedule_job(s, brief, "interval", minutes=1)     -> every minute
+    """Register `job` to fire on `trigger`, under the scheduler id `schedule_id` (the
+    job's own id by default). Registering the same id again replaces it, so a one-off
+    run passes an id of its own and leaves the job's regular schedule in place.
+
+    schedule_job(s, brief, "cron", hour=6)                       -> every day at 06:00
+    schedule_job(s, brief, "date", schedule_id="brief-now", run_date=when) -> once
     """
     scheduler.add_job(
         _run_safely,
         trigger,
         args=[job],
-        id=job.id,
-        replace_existing=True,  # re-registering the same id updates it, not duplicates
+        id=schedule_id or job.id,
+        replace_existing=True,
         **trigger_args,
     )
 
@@ -42,12 +48,12 @@ def schedule_job(
 def _run_safely(job: Job) -> None:
     """Run one job, catching failures so a bad job logs instead of killing the
     scheduler thread. The kill switch is checked here, so a paused system's jobs
-    stay registered but no-op. (The per-job budget lives on the Job itself.)"""
+    stay registered but do nothing."""
     if not jobs_enabled():
         log.info("job %s skipped — background jobs are paused (kill switch)", job.id)
         return
     try:
-        pending_id = run_job(job)
-        log.info("job %s ran; pending=%s", job.id, pending_id)
+        thread_id = run_job(job)
+        log.info("job %s ran in thread %s", job.id, thread_id)
     except Exception:
         log.exception("job %s failed", job.id)

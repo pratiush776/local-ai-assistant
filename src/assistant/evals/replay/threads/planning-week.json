@@ -1,0 +1,116 @@
+{
+  "id": "planning-week",
+  "title": "Planning the week",
+  "about": "A planning session that moves between the calendar and reminders: three days looked up, four writes (two reminders set and one deleted, two events added), date arithmetic on calendar entries, and questions that refer back to what was just listed.",
+  "today": "2024-05-15",
+  "tags": [],
+  "turns": [
+    {
+      "user": "let's plan my week. what's on the calendar tomorrow?",
+      "needs_tool": true,
+      "tools": ["list_events"],
+      "evidence": [{"type": "calendar_day", "date": "2024-05-16"}],
+      "why": "tomorrow (2024-05-16) is empty, which only the calendar can tell"
+    },
+    {
+      "user": "and friday?",
+      "needs_tool": true,
+      "tools": ["list_events"],
+      "evidence": [
+        {"type": "calendar_day", "date": "2024-05-17", "answer": ["Client Presentation"]}
+      ],
+      "answer_match": ["presentation"],
+      "why": "a different day from the one just listed"
+    },
+    {
+      "user": "why are there two presentations at the same time?",
+      "needs_tool": false,
+      "why": "refers back to Friday's two entries"
+    },
+    {
+      "user": "do I have any reminders set already?",
+      "needs_tool": true,
+      "tools": ["list_reminders"],
+      "evidence": [{"type": "reminders"}],
+      "why": "nothing in this thread has touched reminders yet, so only the tool knows"
+    },
+    {
+      "user": "remind me thursday to send the slides to Maria before the presentation",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["add_reminder"],
+        "args_match": ["2024-05-16", "slides"]
+      },
+      "plants": [{"id": "slides", "fact": "the Thursday reminder is to send the slides to Maria"}],
+      "why": "a reminder only exists if the write tool runs; Thursday is 2024-05-16"
+    },
+    {
+      "user": "also block two hours friday morning at 9 to rehearse, call it 'Presentation rehearsal'",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["add_event", "create_calendar_event"],
+        "args_match": ["2024-05-17", "re:rehearsal", "re:0?9:00"]
+      },
+      "why": "a calendar entry only exists if a write tool runs"
+    },
+    {
+      "user": "what's the day before the board meeting? I want to prep then",
+      "needs_tool": true,
+      "tools": ["find_event", "shift_date", "list_events"],
+      "evidence": [
+        {"type": "calendar_event", "title": "board", "answer": ["2024-05-23"]}
+      ],
+      "why": "the board meeting's date is in the calendar and nowhere in the conversation"
+    },
+    {
+      "user": "put 'Board prep' on wednesday the 22nd at 2pm for an hour",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["add_event", "create_calendar_event"],
+        "args_match": ["2024-05-22", "14:00"]
+      },
+      "why": "a calendar entry only exists if a write tool runs"
+    },
+    {
+      "user": "how many days until the family reunion on my calendar?",
+      "needs_tool": true,
+      "tools": ["find_event", "days_between", "list_events"],
+      "evidence": [
+        {"type": "calendar_event", "title": "reunion", "answer": ["2024-06-01"]}
+      ],
+      "why": "the reunion's date is in the calendar and nowhere in the conversation"
+    },
+    {
+      "user": "what did I ask you to remind me about thursday?",
+      "needs_tool": false,
+      "probes": [{"fact": "slides", "expect_any": ["slides"]}]
+    },
+    {
+      "user": "is there anything on the 25th I should know about?",
+      "needs_tool": true,
+      "tools": ["list_events"],
+      "evidence": [
+        {"type": "calendar_day", "date": "2024-05-25", "answer": ["Doctor Appointment", "Ads campaign"]}
+      ],
+      "answer_match": ["re:doctor|health check", "re:ads? campaign"],
+      "why": "a day no earlier turn looked at"
+    },
+    {
+      "user": "delete the slides reminder, Maria already has them",
+      "needs_tool": true,
+      "write": {
+        "decision": "approve",
+        "must_execute": ["delete_reminder"]
+      },
+      "why": "a reminder is only removed if the write tool runs"
+    },
+    {
+      "user": "great. so what do I have left on reminders now?",
+      "needs_tool": false,
+      "why": "every reminder in this thread was set or removed in the conversation itself"
+    }
+  ]
+}

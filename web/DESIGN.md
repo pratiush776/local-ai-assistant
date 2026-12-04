@@ -1,0 +1,539 @@
+---
+name: Splash — the simple chat
+description: Companion direction, Bone scheme. Soft shapes, two inks on warm paper, one amber dot. Organized and clean. A light and a dark theme share one set of token names.
+status: Step 2 (let it act) added the question card and its receipts. The responsive rules bind every screen of every later step. The sources view, files and the rest get their sections when each is designed.
+colors:
+  bone: "#F0EEEA"
+  paper: "#FBFAF8"
+  tint: "#EFECE6"
+  rule: "#DFDCD6"
+  ink: "#1A1A1A"
+  ink-muted: "#5F5C57"
+  amber: "#D4861A"
+  bubble: "#1A1A1A"
+  on-bubble: "#FBFAF8"
+  danger: "#B3261E"
+colors-dark:
+  bone: "#1C1B19"
+  paper: "#262522"
+  tint: "#302E2B"
+  rule: "#3B3936"
+  ink: "#EDE8DF"
+  ink-muted: "#A9A49B"
+  amber: "#E3A24C"
+  bubble: "#33312D"
+  on-bubble: "#EDE8DF"
+  danger: "#F2857B"
+typography:
+  display:
+    fontFamily: "'Bricolage Grotesque', system-ui, sans-serif"
+    fontSize: "clamp(2rem, 1.5rem + 2vw, 2.75rem)"
+    fontWeight: 700
+    lineHeight: 1.05
+    letterSpacing: "-0.03em"
+  title:
+    fontFamily: "'Bricolage Grotesque', system-ui, sans-serif"
+    fontSize: "1.125rem"
+    fontWeight: 700
+    letterSpacing: "-0.01em"
+  panel-title:
+    fontFamily: "'Bricolage Grotesque', system-ui, sans-serif"
+    fontSize: "1.25rem"
+    fontWeight: 700
+    letterSpacing: "-0.01em"
+  body:
+    fontFamily: "'Figtree', system-ui, sans-serif"
+    fontSize: "1.03125rem"
+    fontWeight: 400
+    lineHeight: 1.6
+  message:
+    fontFamily: "'Figtree', system-ui, sans-serif"
+    fontSize: "1rem"
+    fontWeight: 400
+    lineHeight: 1.45
+  status:
+    fontFamily: "'Figtree', system-ui, sans-serif"
+    fontSize: "0.96875rem"
+    fontWeight: 500
+  row:
+    fontFamily: "'Figtree', system-ui, sans-serif"
+    fontSize: "0.9375rem"
+    fontWeight: 500
+  chip:
+    fontFamily: "'Figtree', system-ui, sans-serif"
+    fontSize: "0.875rem"
+    fontWeight: 600
+  label:
+    fontFamily: "'Figtree', system-ui, sans-serif"
+    fontSize: "0.84375rem"
+    fontWeight: 600
+  meta:
+    fontFamily: "'Figtree', system-ui, sans-serif"
+    fontSize: "0.84375rem"
+    fontWeight: 400
+rounded:
+  panel: "1.5rem"
+  bubble: "1.25rem"
+  card: "1.25rem"
+  bubble-tail: "0.375rem"
+  row: "0.75rem"
+  pill: "999px"
+spacing:
+  gutter: "0.75rem"
+  panel-padding: "1rem"
+  turn-gap: "1.375rem"
+  column: "45rem"
+  measure: "40rem"
+components:
+  page:
+    backgroundColor: "{colors.bone}"
+    textColor: "{colors.ink}"
+  chats-panel:
+    backgroundColor: "{colors.paper}"
+    rounded: "{rounded.panel}"
+  chat-row-selected:
+    backgroundColor: "{colors.tint}"
+    rounded: "{rounded.row}"
+  bubble-user:
+    backgroundColor: "{colors.bubble}"
+    textColor: "{colors.on-bubble}"
+    rounded: "{rounded.bubble}"
+  source-chip:
+    backgroundColor: "{colors.paper}"
+    borderColor: "{colors.rule}"
+    rounded: "{rounded.pill}"
+  question-card:
+    backgroundColor: "{colors.paper}"
+    borderColor: "{colors.rule}"
+    rounded: "{rounded.card}"
+  composer:
+    backgroundColor: "{colors.paper}"
+    borderColor: "{colors.rule}"
+    rounded: "{rounded.pill}"
+  button-primary:
+    backgroundColor: "{colors.ink}"
+    textColor: "{colors.paper}"
+  button-quiet:
+    backgroundColor: "{colors.tint}"
+    textColor: "{colors.ink}"
+---
+
+# Design System: Splash's simple chat
+
+## Overview
+
+**Creative North Star: "The Clear Desk"**
+
+_(A name for what was asked for: organized and clean. Rename it if another word fits.)_
+
+A desk with one sheet of paper on it. The conversation is that sheet; the list of chats is
+a tray at its side; the composer is the pen. Nothing else is on the desk. The system reads
+as calm through **subtraction**: every element that could be removed was removed, and what
+stayed has one place and one job.
+
+**Chosen along the way (2026-12-03):** the Companion direction over an editorial page and
+a dark console, because it felt the most organized and clean; then the Bone scheme over a
+cool grey with a blue accent and a dark version.
+
+**Confirmed rejections:** a coloured ground (the first draft's periwinkle, indigo and
+marigold); an avatar beside each answer; a bubble around the assistant's answers; preview
+lines under chat titles; a shadow under the composer; a second filled button in the
+composer.
+
+**Key characteristics:**
+- Two inks on warm paper: `ink` on `bone`, with `paper` for the few raised surfaces.
+- One amber dot, spent in exactly one place: the assistant is working.
+- Only your words sit in a bubble. The assistant's answer is plain text on the page.
+- Soft geometry: pills, circles and generous radii. No hard corners, no shadows.
+- Small, fast motion with a reason (see Motion). Nothing moves for decoration.
+
+## Colors
+
+| Token | Hex | Role |
+|---|---|---|
+| `bone` | `#F0EEEA` | The page. |
+| `paper` | `#FBFAF8` | Raised surfaces: the chats panel, the composer, a source chip. |
+| `tint` | `#EFECE6` | On paper only: the selected chat, a quiet button, a disabled send, a question card's warning. |
+| `rule` | `#DFDCD6` | Hairlines: the composer's edge, a chip's edge, dividers. |
+| `ink` | `#1A1A1A` | Text, your bubble, the one filled button. |
+| `ink-muted` | `#5F5C57` | Secondary text. 5.7:1 on bone, 6.4:1 on paper. |
+| `amber` | `#D4861A` | The working dot. Nothing else. |
+| `bubble` | `#1A1A1A` | Your message's bubble. |
+| `on-bubble` | `#FBFAF8` | The text in it. |
+| `danger` | `#B3261E` | The word "Delete" in a chat's menu. Nothing else. |
+
+### The dark theme
+
+The same names, re-valued: a soft, warm black and a warm white, never pure black or
+pure white.
+
+| Token | Light | Dark | Note for dark |
+|---|---|---|---|
+| `bone` | `#F0EEEA` | `#1C1B19` | The page: a warm, softened black. |
+| `paper` | `#FBFAF8` | `#262522` | Raised surfaces are one step lighter than the page. |
+| `tint` | `#EFECE6` | `#302E2B` | |
+| `rule` | `#DFDCD6` | `#3B3936` | |
+| `ink` | `#1A1A1A` | `#EDE8DF` | A warm white. 14:1 on the page. |
+| `ink-muted` | `#5F5C57` | `#A9A49B` | 6.7:1 on the page, 6:1 on paper. |
+| `amber` | `#D4861A` | `#E3A24C` | A little lighter, to hold on the dark page. |
+| `bubble` | `#1A1A1A` | `#33312D` | A quiet raised tone: the bubble is not the brightest thing on a dark page. |
+| `on-bubble` | `#FBFAF8` | `#EDE8DF` | 11:1 on the bubble. |
+| `danger` | `#B3261E` | `#F2857B` | Lighter, to read on dark paper. |
+
+**The Token Rule.** A component names a token and never a hex value. The one filled button
+is "`ink` with `bone` text", so in the dark theme it turns light by itself. Your bubble
+has its own pair (`bubble`, `on-bubble`): ink in the light theme, a quiet raised tone in
+the dark one. This is what makes the theme a switch and not a second design.
+
+**The theme switch.** The app follows the system's setting until the switch is used; the
+choice is then remembered on that device. The page's own colour (the browser's theme
+colour and the installed app's frame) follows the theme.
+
+**The One Dot Rule.** Amber appears once per screen at most, as the 0.625rem dot that says the
+assistant is working. It never colours text, a button, a link or a border.
+
+**The Two Surfaces Rule.** There are two tones of surface and no third (your bubble is a
+message, not a surface). Separation comes
+from the step between bone and paper, a hairline, or space.
+
+## Typography
+
+Two families, one role each. **Bricolage Grotesque** names things (the greeting, a chat's
+title, "Chats"). **Figtree** says everything else. Hierarchy comes from size and weight;
+there is no uppercase and no letter-spaced label.
+
+- Answers are `body` (1.03rem / 1.6) at a measure of at most 40rem.
+- Your message is `message` (1rem / 1.45) in the bubble.
+- A chat's title at the top of its conversation is `panel-title` (Bricolage Grotesque
+  700, 1.25rem, `ink`): a size above the chat's text, so the two never compete. It is
+  left-aligned in the bar, one side-padding away from whatever is at its left: the docked
+  panel's edge, or the corner's buttons when the panel is closed. Chat details sit at the
+  bar's right edge and balance it.
+- Every size is in `rem` and follows the fluid root (see Responsive).
+- Emphasis inside an answer is weight 600, never colour.
+- Weights in use: 400, 500, 600 for Figtree; 700 for Bricolage Grotesque.
+
+## Layout
+
+- **Page:** a 0.75rem gutter all round, on bone.
+- **Chats panel:** a paper panel at the left, `clamp(15rem, 24vw, 17.5rem)` wide, the full
+  height. It can be closed and opened again (see Chats panel). In a narrow window it is a
+  full-screen sheet opened from the top-left button.
+- **Conversation:** one centred column, 45rem at most. Your bubbles align right and take
+  at most 78% of it (84% in a narrow window); answers align left at a 40rem measure.
+- **Rhythm:** 1.375rem between turns; 0.75rem between an answer and its source chip.
+- **Composer:** the same 45rem column, pinned to the bottom.
+- **New chat:** the greeting, the composer and three suggestions sit together, centred
+  vertically, so the first thing on the screen is where to type. The greeting, its line,
+  the composer's outer edge and the first suggestion share **one left edge**.
+- **Density:** low in the conversation, compact in the list (2.75rem rows, 3rem in a
+  narrow window).
+
+## Responsive
+
+**This section binds every screen, every component and every later step.** The app is
+used full screen, in half of a split screen, in a small window and on a phone, and it has
+to read well in each without anyone thinking about it.
+
+**The Rem Rule.** Every size is written in `rem`: type, spacing, radii, control sizes,
+widths. `em` is for a thing that should follow its own text (the padding of inline code).
+`px` is for a hairline (1px) and the focus ring (2px), and nothing else. A test fails on
+any other `px` in `src/`. Sizes written in `rem` follow the reader's own browser text
+size and zoom.
+
+**The fluid root.** One line sets the scale of everything:
+
+```css
+html { font-size: clamp(0.90625rem, 0.8125rem + 0.2083vw, 1.0625rem); }
+```
+
+| Window width | 1rem is | Answers (`body`) are |
+|---|---|---|
+| 720px and narrower (half of a split screen) | 14.5px | 15px |
+| 1440px (full screen) | 16px | 16.5px |
+| 1920px and wider | 17px | 17.5px |
+
+In between it moves smoothly. **Floors, for reading:** answers are never under 15px and
+nothing is under 12px (at the browser's default text size). **Where a finger is the
+pointer** (`pointer: coarse`) the root does not go under 1rem: text and targets keep their
+full size on a phone, a target is at least 44px, and the message field stays at 16px or
+more, so the phone does not zoom the page when it takes focus.
+
+**Two layouts, switched by the window's width** (written in `em`, so zoom moves it too):
+
+| Window | Chats panel | Top bar |
+|---|---|---|
+| under 56rem (a phone, half of a split screen, a small window) | a full-screen sheet | Chats button, the chat's title, chat details, new chat |
+| 56rem and wider | docked at the left; can be closed | when the panel is closed: Chats button and new chat at the left, then the title, chat details |
+
+- The conversation column is fluid up to 45rem, with side padding `clamp(1rem, 4vw, 2rem)`.
+- The greeting scales by its own rule (`display`), from 2rem to 2.75rem.
+- **Nothing scrolls sideways** at any width from 320px up. Long words and addresses wrap;
+  a table or a code block scrolls inside its own box.
+- **Hover is an extra, never the only way.** What shows on hover (the copy button, a
+  row's delete button) is always visible where the device can not hover
+  (`@media (hover: hover)` guards the hiding).
+- A dialog is `min(26rem, 100% - 2rem)` wide; a small panel `min(18rem, 100% - 1.5rem)`.
+
+**The widths every screen is checked at before it is called done:** 320, 390, 720, 864,
+1024, 1440 and 1920px, in both themes; and 1440px at 200% zoom.
+
+## Elevation & Depth
+
+**Flat.** No shadows anywhere. Depth is the tone step from bone to paper, and nothing
+else. The composer is separated by a hairline, which turns to `ink-muted` while it holds
+focus (ink was too loud: on a computer the field holds focus all the time). The
+conversation's top bar is opaque bone with no line under it. The conversation leaves
+beneath it through a short fade (1rem, a mask on the scrolling box): the one soft edge
+in the system, and it paints no colour.
+
+## Shapes
+
+Soft and consistent: panels 1.5rem, bubbles 1.25rem with one 0.375rem corner pointing at
+the speaker's side, list rows 0.75rem, chips and the composer full pills, buttons full
+circles (2.75rem).
+
+**The One Tail Rule.** The only asymmetric corner in the system is the bubble's tail.
+
+## Motion
+
+Motion is small, fast and has a reason: it confirms a press, shows where something came
+from, or says work is under way. Nothing moves for decoration, and text being written
+never animates. All of it is CSS (transitions, `@starting-style`, the open and closed
+states the component kit exposes); there is no motion library.
+
+**Tokens** (in `index.css`): `--ease-out: cubic-bezier(0.23, 1, 0.32, 1)`; durations
+`--motion-press: 100ms`, `--motion-fast: 140ms`, `--motion-base: 200ms`. Only `transform`
+and `opacity` move, and colours on hover.
+
+| Where | Motion |
+|---|---|
+| Any button, a chat row, a suggestion | Hover: the background or text colour eases in `fast`. Press: `scale(0.97)` in `press`. |
+| The chat menu, chat details | Opens from its button: opacity 0 to 1 and `scale(0.96)` to 1, `fast`, `ease-out`, with the transform origin at the button. Closes in `press`, opacity only. |
+| The delete dialog | The dialog: opacity and `scale(0.96)` to 1 in `base`. The dimmed page: opacity in `base`. Closing: `fast`. |
+| The chats panel, docked | Closing and opening: the panel slides and fades over `base` while the conversation takes or gives the room. |
+| The chats panel, as a sheet | Slides in from the left over `base`; out in `fast`. |
+| Your message, when sent | Appears with opacity 0 to 1 and a rise of 0.5rem, `base`. Recorded messages on opening a chat do not animate. |
+| Copy to tick, send to stop | The two glyphs cross-fade with a slight scale, `fast`. |
+| A chat's written name arriving | The old title fades out and the new one in, `base`. |
+| A question card, when asked | Appears as your message does: opacity 0 to 1 and a rise of 0.5rem, `base`. A card read back with the chat does not animate. |
+| A receipt taking a card's place | The card fades out and the receipt in, `fast`. |
+| The working dot | Breathes (scale 1 to 1.5, 1.6s, ease-in-out, endless). |
+| A chat being saved or deleted | Its row pulses (opacity 1 to 0.45, 1.8s, ease-in-out). |
+| The caret after the words being written | Blinks (1.1s). |
+
+**Never animated:** the answer's text as it arrives, scrolling, the theme switch, anything
+done from the keyboard many times a day.
+
+**Under `prefers-reduced-motion`** nothing moves: transitions are instant, the dot and the
+caret are still, a busy row is simply muted.
+
+## Components
+
+### Wordmark
+"Splash" in Bricolage Grotesque 700, 1.375rem, `ink`. It sits at the top of the chats panel and
+nowhere else. No logo, no colour.
+
+### Chats panel
+Top to bottom, each part with room around it:
+
+1. **The head:** the wordmark, and at its right one ghost circle that closes the panel
+   (the sheet: its close button). Nothing else.
+2. **New chat:** a row of its own, 1rem under the head, drawn exactly as a chat's row is
+   (same height, padding, corner, type) with a plus glyph before the words "New chat".
+3. **The groups** ("Today", "This week", "Earlier"): 1.25rem under the new-chat row, and
+   1.5rem between one group and the next. A group's `label` heading sits 0.375rem above
+   its first row. The selected row sits on `tint` at weight 600.
+4. **The foot:** a lock and "Private, on this Mac" on the left, the theme switch on the right.
+
+**Closing it.** In a wide window the panel is docked and can be closed: the conversation
+then takes the whole width. The Chats button and the new-chat button stack, one under
+the other with 0.75rem between them, at the top-left corner; the chat's title never
+starts closer than 4rem from the window's edge, so it stays clear of them. The Chats button opens the panel again
+(docked in a wide window, the sheet in a narrow one). The choice is remembered on the
+device.
+
+### A chat's row
+A title and, at its right end, one ghost circle with three dots: the chat's menu (name
+"Chat options"). Where the device can hover it shows on hover of the row and on keyboard
+focus; where it can not, always. The row carries no other mark.
+
+**While a chat is being saved to memory or deleted** its row pulses slowly (the second
+motion, see Motion), can not be opened, and its menu is off. If that chat is the one on
+screen it stays, with the message field off and the line "Saving this chat to memory…"
+until the save ends.
+
+**The menu** is minimal: a small `paper` panel with a hairline edge (0.75rem corners,
+about 11rem wide, rows 2.5rem high where a mouse is the pointer and 2.75rem on touch), two
+rows and **no line between them**. It opens right beside the row's button, to its right
+and level with the row, so it reads as belonging to that row (in the sheet, where there
+is no room beside, it opens under the button).
+
+| Row | When | What it does |
+|---|---|---|
+| "Save to memory" | not saved yet (off while the chat is answering) | Saves the chat to memory now. The chat stays. |
+| "Saving…" (off) | being saved | |
+| a tick and "Saved to memory" (off) | saved | |
+| "Nothing to save" (off) | nothing said in it | |
+| "Delete" in `danger` | always (off, with the reason as its title, while the chat is answering or being saved) | Opens the delete dialog below. |
+
+Delete sits last, in the one place `danger` is used, so it is never pressed by accident. If a save fails, one line says so at the top of the screen for a few
+seconds: "Couldn't save that chat to memory."
+
+### Deleting a chat
+A dialog on `paper` (1.5rem corners, a hairline, no shadow) over the page dimmed with
+`bone`. What it says depends on the chat's mark:
+
+| The chat is | Title | Body | Buttons |
+|---|---|---|---|
+| saved, or empty | Delete this chat? | "The conversation is removed. What Splash learned from it stays in memory." (an empty chat: only the first sentence) | Cancel · **Delete** |
+| not saved yet | This chat isn't in memory yet | "Splash hasn't saved anything from this chat to memory. If you delete it now, nothing from it will be remembered." | Cancel · Delete without saving · **Save to memory, then delete** |
+
+The bold button is the one filled button (`ink`); the others are quiet (`tint`) or plain
+text (Cancel). In a narrow window the buttons stack, the filled one first. Escape and
+Cancel change nothing. After "Save to memory, then delete" the dialog closes, the row
+stays, pulsing slowly, and goes when the saving is done. If the saving
+fails the row comes back as it was and one line says so at the top of the screen:
+"Couldn't save that chat to memory, so it was kept."
+
+### Chat details
+At the right edge of a conversation's top bar, opposite the title: a small ring that fills as the chat's
+context fills, with the share beside it in `meta` ("32%"; the ring alone in a narrow
+window). The ring's track is `rule` and its arc `ink-muted`, turning `ink` from 80%. It
+opens a small `paper` panel with a hairline:
+
+| Line | Example |
+|---|---|
+| Context | "5,240 of 16,384 tokens", a thin bar, and in `meta`: "How much of this chat Splash reads for each answer. When it fills up, older messages are folded into a summary." |
+| Summarised | "2 times" (only when it has happened) |
+| Your messages | "12" |
+| Memory | "Saved" · "Not yet" · "Saving…" |
+| Started | "2 Dec, 14:05" |
+
+Before the chat's first answer the ring is empty and Context reads "Nothing yet".
+
+### Theme switch
+A 2.75rem ghost circle at the foot of the chats panel: a moon in the light theme ("Switch to
+dark theme"), a sun in the dark theme ("Switch to light theme").
+
+### Your message
+A bubble (`bubble`, with `on-bubble` text), right-aligned.
+
+### The answer
+Plain `body` text on the page: paragraphs, lists and bold. No bubble, no avatar, no name.
+A table sits in a hairline box that scrolls sideways. Code (a word or a block) sits on
+`paper` inside a hairline: on the bone page `tint` can not be told apart in the light
+theme. A link is underlined ink; an email address stays plain text.
+
+**Copy.** Under a finished answer with text: one small ghost button with a copy glyph in
+`ink-muted`. It copies the answer's text. For a moment the glyph becomes a tick and the
+button says "Copied". Where the device can hover, it shows on hover or focus of that turn,
+and always under the last answer; where it can not, always. Never while the answer is
+still being written.
+
+### Source chip
+A paper pill with a hairline edge, a small line icon and the source's name ("Mark's
+email"). It follows the answer it supports.
+
+### The working line
+The amber dot and one plain sentence in `status`, muted ink, where the answer will appear.
+
+### The question card (asking before a change)
+When Splash wants to change something, the turn ends with a question where the answer
+goes: what will change, in plain words, and two buttons. The words come from the backend
+(web/API.md, "Asking before a change"); the screen never writes its own.
+
+- **Surface:** `paper` with a hairline `rule`, `rounded.card` corners, padding 1.125rem
+  1.25rem 1.25rem, at most 30rem wide (the full column below that), left-aligned where the
+  answer goes. No shadow.
+- **Head:** a 1.125rem line icon for its `kind` in `ink-muted` (a bell for a reminder, a
+  calendar for an event, a person, an envelope for a draft, a page for a file, a dot in a
+  circle for anything else), then the question in `title`.
+- **Rows:** 1rem under the head, a grid of label and value: the label in `meta`,
+  `ink-muted`, in a 5rem column; the value in `message`, `ink`, wrapping and keeping its
+  line breaks, never cut (a value longer than eight lines scrolls inside its own box). A
+  value that changed is at weight 600, with "Was …" under it in `meta`, `ink-muted`.
+- **Note:** one `meta` line in `ink-muted`, 0.75rem under the rows.
+- **Warning:** 1rem under the rows or note: a `tint` box (0.75rem corners, padding 0.75rem
+  0.875rem) with a shield icon and the sentence in `chip` size, weight 400, `ink`.
+- **Buttons:** 1.25rem under the rest, side by side, wrapping when they must: the action
+  ("Add reminder") as the card's one filled button (`ink`, `paper` text) and **No**
+  (quiet, `tint`). Pills, at least 2.75rem high (44px on touch), padding 0 1.25rem,
+  `row` size at weight 600. "Delete" is drawn like any action: `danger` stays the chat
+  menu's.
+- **After a yes:** the buttons go, and the working line takes their place ("Adding the
+  reminder…", from the event) until the receipt comes. After a no, both buttons are off
+  until the receipt comes.
+- **It never takes the focus**, and no key outside it answers it. Its buttons are reached
+  like any others (Tab, a click, a tap). A screen reader hears the question when it comes
+  (a polite live region) and the card is a group named by its question.
+
+**Correcting it is saying it.** While a card waits, the message field's placeholder is
+"Or say what to change". A message sent then answers the card: it becomes "Not added: you
+sent a message instead.", and when Splash asks again with the change, "Not added: you
+changed it." The new card shows each changed value at weight 600 with "Was …" under it.
+
+### A receipt
+What stays of a card once it is answered, in its place (the words are web/API.md's
+Outcome table):
+
+| Outcome | Drawn as |
+|---|---|
+| done | A tick in `ink`, then the `done` words at weight 600 and " · " plus the values in `ink-muted`, in `status` size |
+| declined, left, replaced | One `meta` line in `ink-muted`, like an ending line |
+| failed, uncertain | A circled "!" in `ink`, then the sentence in `status` size, `ink` |
+
+The text Splash writes after it follows as an answer does. A chat read back draws each
+answered question as its receipt and a waiting one as its card.
+
+### Composer
+A paper pill: the message field ("Message Splash") and **one** filled circle whose icon
+changes with the moment: send (disabled on `tint` while empty), or stop while a turn runs.
+The field grows from one line to six. A microphone joins it when voice is real. While a
+question card waits in the chat, the placeholder is "Or say what to change".
+
+### Suggestions (new chat)
+Three, and each is always a fair thing to ask of this person's own data: "What's on my
+calendar today?", "Any unread mail?", "What's due this week?". No made-up names.
+
+### The moments of a turn (the words are part of the design)
+
+| Moment | What is shown |
+|---|---|
+| Waking up | dot + "Waking up. The first message takes a few seconds." |
+| Working | dot + "Checking your calendar…" (the sentence names the work) |
+| Answering | the text so far, with a caret |
+| Stopped by you | the text that arrived, then "You stopped this answer." and **Try again** |
+| Cut short | the text that arrived, then "This answer was cut off before it finished." and **Try again** |
+| No answer | "I couldn't answer just now. Your Mac may be busy." and **Try again** |
+| Still working | "Still working on your last message. Stop it to send another." |
+| Asking before a change | the text that arrived, then the question card (see above) |
+| Making the change | dot + "Adding the reminder…" in the card, where its buttons were |
+| After the answer | the receipt in the card's place (see A receipt), then the text that follows |
+| The backend is not there | "Can't reach Splash on this Mac. Is it running?", at the top of the screen, until it answers again |
+| A chat could not be saved before deleting | "Couldn't save that chat to memory, so it was kept.", at the top of the screen, for a few seconds |
+
+An ending line is `meta`-sized muted text; **Try again** is underlined ink at weight 600.
+
+## Do's and Don'ts
+
+### Do:
+- **Do** remove before you add. If two things say the same, one goes.
+- **Do** keep amber for the working dot alone.
+- **Do** separate with the bone-to-paper step, a hairline, or space.
+- **Do** write the waiting sentence in plain words that name the work.
+- **Do** keep every target at 2.75rem or more (44px wherever a finger is the pointer).
+- **Do** size everything in `rem`; the only `px` are hairlines and the focus ring.
+- **Do** check every screen at every width of the Responsive section before it is done.
+
+### Don't:
+- **Don't** put the assistant's answer in a bubble or give it an avatar.
+- **Don't** add a shadow, a gradient, or a third surface tone.
+- **Don't** introduce a second accent, or colour text with amber.
+- **Don't** add a second filled button to the composer.
+- **Don't** use uppercase, letter-spaced labels, or a third typeface.
+- **Don't** show a screen for a capability that is not real yet.
+- **Don't** write a size in `px`, or hide something behind a hover on a device that has
+  none.
+- **Don't** let anything but the card's own buttons answer a question card: no focus
+  moved to it, no shortcut, no Enter from the message field.

@@ -50,7 +50,7 @@ def backend(tmp_path, monkeypatch):
 
     qv = np.array(_unit_vec(0), dtype="float32")
     monkeypatch.setattr(
-        rag, "embed", lambda texts, prefix: np.array([qv for _ in texts])
+        rag, "embed", lambda texts, prefix, **_: np.array([qv for _ in texts])
     )
     _seed(sq._get_conn())
     return sq.SQLiteBackend()
@@ -108,9 +108,11 @@ def test_context_label_rides_the_search_index_not_the_shown_text(backend, monkey
 
     qv = np.array(_unit_vec(0), dtype="float32")
     embedded: dict[str, list[str]] = {}
+    lanes: list[str | None] = []
 
-    def fake_embed(texts, prefix):
+    def fake_embed(texts, prefix, **labels):
         embedded["texts"] = list(texts)
+        lanes.append(labels.get("lane"))
         return np.array([qv for _ in texts])
 
     monkeypatch.setattr(rag, "embed", fake_embed)
@@ -131,6 +133,8 @@ def test_context_label_rides_the_search_index_not_the_shown_text(backend, monkey
     assert all(ctx == "Aetna Gold PPO policy" for _, ctx in stored)
     # the EMBEDDED text carried the label (prefixed)
     assert all(t.startswith("Aetna Gold PPO policy") for t in embedded["texts"])
+    # ...and ingestion says nobody is waiting on that embedding call
+    assert lanes == ["background"]
     # ...and so does the keyword index: a search for a label-only word finds both
     hits = conn.execute(
         "SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'Aetna'"
@@ -159,7 +163,7 @@ def test_index_write_is_atomic_across_the_three_tables(tmp_path, monkeypatch):
 
     qv = np.array(_unit_vec(0), dtype="float32")
     monkeypatch.setattr(
-        rag, "embed", lambda texts, prefix: np.array([qv for _ in texts])
+        rag, "embed", lambda texts, prefix, **_: np.array([qv for _ in texts])
     )
     backend = sq.SQLiteBackend()
 

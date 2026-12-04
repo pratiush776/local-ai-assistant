@@ -17,7 +17,7 @@ import re
 from datetime import date
 
 from ..knowledge.rag import GEN_MODEL
-from ..models.ollama import ask_without_stream
+from ..models import gateway
 
 _SAMPLE_CHARS = 4000  # the opening of the document carries the date it is dated with
 
@@ -64,14 +64,16 @@ def extract_date(text: str, *, model: str = GEN_MODEL) -> str:
     if not sample:
         return ""
     try:
-        out = ask_without_stream(
+        out = gateway.chat(
             [
                 {"role": "system", "content": _DATE_SYSTEM},
                 {"role": "user", "content": sample},
             ],
-            model,
+            model=model,
+            purpose="ingest_date",
+            lane="background",  # the ingestion worker: nobody is waiting on a date
             options={"temperature": 0, "num_predict": 16},
-        )
+        ).content
     except Exception:  # noqa: BLE001 — dating must never fail an ingest; empty is fine
         return ""
     return _normalize(out)

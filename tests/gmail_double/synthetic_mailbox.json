@@ -1,0 +1,201 @@
+{
+  "account_email": "owner@example.com",
+  "emails": [
+    {
+      "id": "trip-1",
+      "thread": "trip",
+      "timestamp": "2026-11-20T09:00:00",
+      "sender": "Mara Lind <mara@example.org>",
+      "recipients": [
+        "Owen Owner <owner@example.com>"
+      ],
+      "cc": [],
+      "bcc": [],
+      "subject": "Trip to the coast",
+      "body": "Hi Owen,\n\nShall we drive to the coast on the 6th? I can book the cabin.\n\nMara",
+      "status": "received",
+      "read": true
+    },
+    {
+      "id": "trip-2",
+      "thread": "trip",
+      "timestamp": "2026-11-21T10:00:00",
+      "sender": "owner@example.com",
+      "recipients": [
+        "Mara Lind <mara@example.org>"
+      ],
+      "cc": [],
+      "bcc": [],
+      "subject": "Re: Trip to the coast",
+      "body": "Yes, book it. I will bring the maps.\n\nOwen",
+      "status": "sent",
+      "read": true
+    },
+    {
+      "id": "sale",
+      "timestamp": "2026-11-25T07:30:00",
+      "sender": "Shoply <deals@shoply.example.com>",
+      "recipients": [
+        "owner@example.com"
+      ],
+      "cc": [],
+      "bcc": [],
+      "subject": "Winter sale starts now",
+      "html": [
+        {
+          "image": "Shoply",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.1adfa92793af616f56e68c9d68bd45f4034e6a0e347b9b0d3e703df1f3c2e1f5ee36327d6c82ad721905bee7754bad857af708695303186c678ad9fea243ebff55bcef66b6ea4c463229196a3c974869e4b6e387353f246e7aa5f5afecc867c25a240c9e8c6cb8272674d5e908f74e8eecda26c359ca33e8e2612f16e81b97410b4c0254c63dc4008c409ff5c165c6ec50ad329880cbe992bc415f23cba3b2298e3326a04b57cd3404ec"
+        },
+        {
+          "text": "Winter sale: up to 60% off coats and boots",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.3121537cfa10464618607a32fcf153fc7d9a10d03ca020d741417028fe68a3605531b765df02ba64afacc3a8e5d04352b3f9d822a74e24c5985ba4e6714ede3e101e8e8343e74a63a4795ff49a2300372044215d75ef40df40fbabd9a7c1636b694ceeb1f2f143f5e9743b0d403daabfb08d9eb329f6e84c61f268b792a6f5ad139de21acab098eacd8c1d16f032268104a6293692f9ae08b881ceb5b20e1909a96a5fd2bfdf3c419d79"
+        },
+        {
+          "text": "Shop women's coats",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.7bfbb65a555ad944cbf5d2dc89a6fb9d46b928f90a0a3f1672395a0abec485733b106e8a9e96d2bf824ee05200db82e3a7607f8eb3e14d34faedfe797b89bf7af1d57c2fdafa3b2e99b2de2910ded5168a1eb169cbcb80b7643fefe54ae8c5bfa5748038b52d054c319c0fad6f7f4a139f36e84586690d637806353eac791a3355756c8b13abecedb7fb5d7ca474020e46d7ae0a0e3326db77b44410473c7c6651f793e7baeb130853ff"
+        },
+        {
+          "text": "Shop men's coats",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.634059627ac7c73992bc1659218e95e666e73b2db20ff705f6f97f2987ca980f4c506663ea96314190a3deaf817dd0bf7ace3835598a83b155ca49c76491743d81516bd24ce914138245d677e3817b7a81e67e6af7bf5fb73e2f2a002bd64a550587ffca9c94b1c4f09971cf1b4e3e83f691b43f5996c046233e109453d7ddc4e35542092de5d46b9ab5ed6969195ec11af40aac7c26cc3608bfb6c4773cd807864781984a72bdeb4e38"
+        },
+        {
+          "text": "Boots for every trail",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.35465268edf89847858537fbe8ac8136e26327004ba9fe844fd4091a292d00c0ede32906a30c014b4ce479fb73208bdef15740106b6dcd29c37726d494e79c4253306f703f4f488001c61247523685825a509cd1ff9c5705c796d389c55fa99988d0ff9dfb90a8029ba39f448aa387e207c2f08b2adb9a27efe4043d73e426d038a8d62b2d366386a958b08d2fdcdcffd1814163478e6d636e18e29bc35da5a27fe2ed5c0e9d8296c260"
+        },
+        {
+          "image": "Boots for every trail",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.509c4d1e87168396d1c4aae9a9f1ac2f95efd2c81e1bbbc043ce08f2ad2d94a71c24cd79e29712589eaebf70956bfdc4285d0e13aec31fbcc530327881f7b96e33ce1f3c3d4cb8fe1864ef3b70b269be648b1cf2ada9c17851dda64c433f3d8205bec9ca44251d7e47e55fd9dd519f472c6bc5aee02e10c617e46f52ffe3c339413466844a6b1dadfd429b9b3c211e57540c9a9f61be2376104fbd7c766a2939a0ccd9dd6250bf4a035a"
+        },
+        {
+          "text": "Scarves and gloves from 9 dollars",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.f8d66a6e4a1139de11dd8059859f0a39010283bc01fc8b135b622f0cde4a4d722a5608f90ad4473b4c37ef7e9318484062263fecad8d716b1ab6101f7a578aaf1c1ee997d553f60ffcc9471de0465e3599c4df518fed5bb9864843af473ce5b3d3f695176f9fce87b5d105b56d65d1882477bd6611f4b770fa3850ea0642800db44bdebecdaa9a9c0bd518815642300a4a521c4b885c9c410ff9932f7080f03d78da52741c8e59408301"
+        },
+        {
+          "text": "New this week: the alpine collection",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.a31924d16a05f1757d3e3e81ac78265b7e9e65e692f82655278d49ba5af3b796755c89caaf0fb5c2195ad8c5428c03f72809e9e33789f8f596110751c07559e03575b150099f2ced511646545effe8da76871e52165db57ce518bcab60007f7a3c5e2affe395d43f52d19441e2e5c9eb353afa7c61de3f02ec4f461f52397ba071d80bea7da379ba7a11902ee8cfba6bd2656fd9272c8cdc4ed70a12f75fc515ab45a9cada5f3b939684"
+        },
+        {
+          "text": "Free delivery on orders over 50 dollars",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.32e791f688e9622be849e5d714c24689f40b851301615ac35765223d66e8a0d865fa0b653f6ba5b9e0c71e02470fe1fc6bceab401ae5fe674cef3a311da6eabfc54854f9b949fcc7b0ac3fa70f1b071b91ba45e7841e6bbf47249722381a142d0d8e17858c128da0d080a864b7af104bf6589adf79b588e850c9b898fc36e6fdb4edcd391e9cdb1022c47e4f30c86f83877d958df742e7090e76ec979f42ddcf48fd478c0fc289ddd2ab"
+        },
+        {
+          "text": "Members get an extra 10% off",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.361e3f7e0847f1165b11b4914f1aefeba301a22a70573845475a045501a0264232de60d2f7e66796119dab5a5bf366bd93af5d5e56906854ff75eca87b51f0adfe0112b795b559805f83d1b557c2c94c7238791f4f3adc8f008014f704411be2dc165233c338c79bebb401d16b5786deabeb50216ac3c67f7e55da5fe6367fff65c1a1134d403a6e3e4925edc6fc1562c9dd852a47355980d1d206c2d690a4571decb86230372b73bc16"
+        },
+        {
+          "image": "Members get an extra 10% off",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.c54a400ffda9871ca59a3f328e955e30108ba546ea19ae9ee13e88a0e02206285bbe15bdf5835e21cec102751bf2a59aec9caf3e462871b957d897d469d19d2e94c09b12e4619a96517023da25afd0bfe3f6715c37eb527fab316471b30dd6639397fc26698a7ee4bf265c523c944bc52a9570bf3bd98b0042ef1f67ba961320edd3724b74ea9db484d726702926014b580ef09955bfb8f7b024469f4aeb0371dabcbc7e6b36c7a15afd"
+        },
+        {
+          "text": "Find a store near you",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.21188c542bbf2c79df936910c1fd1d2e8fd0770ed21eac438c81fac7a53b388b40921edd1d93ec601ff4b07d39d40c85a30b0b6613a050dacde0f4d44e109fb5c655154b750c08971516417698a09be39d4da12d3956630bf2ddfcc66ee9c37391b5f446877a72629448bb4049757121eff119be8ed0435323643dc24c801e073530274ab004a9b4722c3e53bd0bc312a6f65a2aeb63e05cbdef5d2e629f30ec7737ce647077f9f145de"
+        },
+        {
+          "text": "Gift cards for the holidays",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.aedc49d623e265662f0b986f07c14964e73bb184992553c23b0c86f45b6f83ef7f246f0517821d7b5cb7889d6e94dd2074ddffcf26aebaf06bea9e083565cfa476a6d40ce6d716631abd1b4d051ef0dc4372c90a0f4818a21bc82879b311e2cff9aae815c0fd205807e4587a9780c5b284b2d45104692e13886e3a1384d57d6705288ec5ecddbc3f621b8ef4d219e8e71ec1c24aed15113c782cced562b729a3decba9708b7268c0e24e"
+        },
+        {
+          "text": "Rated 4.8 by 12,000 shoppers",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.8bdea3a7cb3172a4f7f83efa3e05b33050a129475fd07a5a79aeb0927dd0ced9cbf80e3e3802a93d0aaa4f2ada7ee094bdc7a6a88818504c4fe5af67693a0bbf3d35539ce3e9ebf4cefe61857c461909d3274f8f3e30a89a547cb8dd3d7a31acbd9c817bc83bb70523277e04ef7301c7c665aff88ad509976888e0c42930ad52c10a0a540eeaf5b85d8f8e25242a96ff1e35083b8072ba7b6a0ba466b2ca9d7f7c5aca182f9aa1249730"
+        },
+        {
+          "text": "Wool socks, three for two",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.17004ddc10736fcceeed6feaee662e31bc106d5f31e9fd4577f860d3dbe265c242d0dcb6b398a55ead18159ecf21f105f904c355eaa119207dcb18815f6c31665c129e2779e4032c9c13cad65511aa46c3ae1de11bc2dfb38bc01ea56c6ffa5eb483924a99bafd4869bfa3cd9bf107cf4ee7ab3d169524e9e65caa4d3dc40eb6caf417095fcbdc72e01146b028f5d274882d096e6a97c2ec8d946291f46c096ae1b5571933a27ef92fc0"
+        },
+        {
+          "image": "Wool socks, three for two",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.56fbfb7c985c1d0f2f10e022b8c11f925845d45a053721407f4b0124dd9584ade857651d80ede625b235f29f1bccdf32bf4296cd1bca7d1dc1f61938029bac69bd45a11226eefc61d9acd4b771426040ad56c9aec3429692018f569041b8d9347b4eefbfef50fa3eab4ff8099ccc657fe02d4734a95744a642d37deea99db194dd6293f41d9a12624c118b13c8c8d3bf71f69b8ec3df23d280233f5665aaacb4b479fcef40b1ba050a78"
+        },
+        {
+          "text": "Rain jackets that pack small",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.9b769712b90f8024c1664a4a897d8cfb01f6760caae05f78ba459011d0d09fc8ffb5bc962a9bccc668c0a3dd4728e745768764abf9e5a48214e40546d492d9f1890b74344a9bd1f4740040e889dcd77ac917012853b00306305b7a2e17592c328dfe3dd8fa637e87f0b6bb673ebcff61ac82b4b6505567bf90c62cb7c2c13871d5fbe74beabf562334cae2ba4785f47370f13cf1c57568f83ad268823031a9398a9d71c39fdd785d3da1"
+        },
+        {
+          "text": "Kids' snow gear",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.fe4667cd00dcd1d3fd136f18b11076563190ded000cc837684d212348e714bb8c54ae0ab530eb1ea46c9994d5b4fe51d3af0cda052eb8677e40363ca368a64938198066fc7994e9ff9b51acb6fe12fe7f3f11c3dd00cc811c9357fb9f8ebd9ecc125046c46285e5aea8add595f4f5e86bc71999512adffa050b1d25c2b022f47223adb188328c2187039c87d719788b8540b412b0ef1385c7c4d7154d39aa11694caa1f16b90bcf76cad"
+        },
+        {
+          "text": "Sleeping bags for cold nights",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.2eb34a51f5b5561f30d3105ba43c3618edc68217d7f29922628d6dc5276406253ac184fba777ecf8cb3593bba1ebf2aa3b3252971b7931810decddc9dc682ee05fb49514c8f99a4613924fa7ab96867c727ed12b15e7c6343f6db94f1912aec3a9378963b08e64cce5f702c52008408ef3ddcc945054f1576b7a599122d7fbc99c300c52b28f5f65c7c1290ea241e7dfcd60c39cb6d6fe2ae0582eb22dd41e865c376125016f9cfffe93"
+        },
+        {
+          "text": "Last chance: ends Sunday",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.34cd2b47ef27b786f5f3b3effb706cc2925dfde7336ade6721e3174a90d5521f49f23e2d758b9bf7a31bf2f732ff62be7369156b9700803d4344f1ae7ea9ecd53c7e92c8cfd18c795ccb0fa08558b8581ee953348745320e5838f592e95072914c2b5a5fb6aa82ae5a4be3190353a28c3fa9fe70fdd950207458eadef4f3d351c0080bdbb0b65aaa2c7bb6b343311dac592e91d0dae8d667dca122836375a410c6ba3ede73198138f058"
+        },
+        {
+          "image": "Last chance: ends Sunday",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.2b88b9a718c0950eb236fb9454f4d83806969b8395dc9a99e7fb7ed141a5a351000b13b3da8b0e308edbf19fc5c6dab858410db89f4285ce10911a390b9199e07008b773e3547dafea0ca660b8500a59e6fa240128dbd5e4ee6b8033f00df764f792c9c71d7a0821d239421b9fb1c909639a114b775b316aceb39b10cdd1fdbde9b3dc1ce2e767e48c980f79b7d701d1cfa97130e3ec06dd44e03eb8ff45cc343f44367b74e3093268de"
+        },
+        {
+          "text": "Download our app",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.17befde0bc4f0211fd8e08e1b5a04296328dbabd6b1feec92ff508c193ccc2164ec0470dbe773a1df8485abcb22f7bb8e750422f5f564df6583a65f92fd377d1d7636aa2a36aa33028bac11b2ce772ea20b8a7c3d5e5af78ba715d848f886e3de037149038be7d2af12f5e2f06f7b44327603e2f293eb79c4bacbe51dfdac9bba60e9a8aad50e1642adb516c11ec8c21662fe5f2a4f805797480430ab02ffb0cc114ade36f1b8672f290"
+        },
+        {
+          "text": "Follow us",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.916d7f3833a28fc1aa6daecb91bd8c1ddcb56e7cf35cc613bcc88c78fffe0c49e96bfe3675ef5a9bab26eaacef3e945b1be97599167a07c43343d6fe87a8714552165b40db6a43c46de18e91eb09f8e0bab2baf863fe7a3c9356d0800c4ae81cce7b170c090d756cd9f475d2e0af237012cf46de19084e5340735be4e332c3aec2283a844e73bd477957a463413bb87ba685d0edf9d5e951a9125103dfd8d58dbac87fdc2ad9fd5f80bf"
+        },
+        {
+          "text": "View this email in your browser",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.785546c3f47f1e12bffd0567e041e48e0fd4f63325a8565fd366fc9c6cf02f3269d01bc3be34b283ef42b53dbef7cfd1d200f647b9019b273e027f6ce2c0fb7b1e63e1089382c51c9fa0892aaedee88f9d213ae6447669879de7a03e70d73825ee349d1cb9883f2ed988cabacdae4f29da3b784e35fd8d892b0a9ba56b1ffdbb2d36d2a20bd5a3f199db46772dd5b42b392f4693d9c13548df9e472c97a9d2cf7df47af6e240503d03bb"
+        },
+        {
+          "text": "Update your preferences",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.9005f336e818e6cdca598ce2fbd4b64e15118370bbff4c7d487d14d9176c3b6f9dee64dafe027faa025213c6bb7f75c6a46200b0f46c19ed6fce9ec85433e54e608422c9e786df92615c49a761c97b0f8d19b1296719019ce9ed652ca746eac966084121837edd3c1d55540a385a9a405c11af8c0ec7363315c3420773958f346e2d1ce603248a17d2b0de4d6050a65e3690609f96451ab9eaf57f1acaee0c52cafb859b6f042afa0697"
+        },
+        {
+          "image": "Update your preferences",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.adfdf4a26616448c9c3944e57b2ad6c16bb3f4917d059bfc5aa075985b1a6ec0d2da3c657b0f2731f3d0a9a51630c209bf9553fddb9535d75031b2692a3b8b478b8bb8b010a0edb2f7cfa7be4aa6e3169d7bf97bbcfc4eb50f2c9065370da733388f8d36849e19261eb1a362f34661b5ec443f923c119bad4b13e2e4367d187a7722d57b9103a77dcafa3f11895e7437fb6d9055c3a9d3fce45510ea864f5bc0bf9a817d0b9cd6439af0"
+        },
+        {
+          "text": "Unsubscribe",
+          "link": "https://click.shoply.example.com/ls/click?upn=u001.f77ad318443f62922c0bd8b205dbc0684972550e802f138bf74b0a06bea71c9095fe51fbe77a082730f71293a14f19e0d87f0b5bdad15e8330f33038d9a9b9806482773bd4aa8e3a0d0795a33ced94ebf3fe693d2c100eff416838b30d6798fe293657bd92e98b71c5b99288ef322e7b485139dc333f4153c916d66864cbc228c23bf758e6c59992a2fea1202ed85e6430cecfb76ca54a005b723fd26445832bc38612749a46a3e206ea"
+        },
+        {
+          "text": "Shoply, 1 Market Street, Springfield. You get this email because you signed up at shoply.example.com."
+        }
+      ],
+      "status": "received",
+      "read": false,
+      "category": "promotions"
+    },
+    {
+      "id": "party",
+      "timestamp": "2026-11-26T18:15:00",
+      "sender": "Tom Reyes <tom@example.net>",
+      "recipients": [
+        "owner@example.com"
+      ],
+      "cc": [
+        "jerry@example.net"
+      ],
+      "bcc": [],
+      "subject": "Tom & Jerry's party",
+      "body": "Here's the plan for Tom & Jerry's party: bring \"snacks\" and <nothing> else.\nWe start at 7.",
+      "status": "received",
+      "read": false,
+      "starred": true,
+      "category": "personal"
+    },
+    {
+      "id": "invoice",
+      "timestamp": "2026-11-28T12:00:00",
+      "sender": "billing@utility.example.net",
+      "recipients": [
+        "owner@example.com"
+      ],
+      "cc": [],
+      "bcc": [],
+      "subject": "Your November invoice",
+      "body": "Your invoice for November is attached. The amount due is 42.10, payable by 15 December.",
+      "status": "received",
+      "read": true,
+      "category": "updates",
+      "attachments": [
+        {
+          "filename": "invoice-november.pdf",
+          "mimeType": "application/pdf"
+        }
+      ]
+    }
+  ]
+}

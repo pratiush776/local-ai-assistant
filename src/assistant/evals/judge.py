@@ -4,15 +4,14 @@ Validated before it is trusted: agreement() scores the judge against my own hand
 labels (method 5.4). Local model first; escalate to Haiku only if TPR or TNR < 0.80.
 """
 
-import httpx
-
+from ..models import gateway
 from ..models.claude import client as claude_client
-from ..models.ollama import LOCAL_CONTEXT_WINDOW
 
+# The local judge has its own window entry in the gateway's table (gateway.WINDOW_BY_MODEL):
+# it keeps the allocation it was validated with.
 LOCAL_JUDGE = "qwen3.5:9b"
 HAIKU_JUDGE = "claude-haiku-5-5"
 JUDGE_MODEL = LOCAL_JUDGE  # default; validation may escalate to HAIKU_JUDGE
-OLLAMA_CHAT_URL = "http://localhost:11434/api/chat"
 
 
 # ---------- glue (Claude wrote this): one non-streaming completion ----------
@@ -25,19 +24,17 @@ def _complete(system: str, user: str, model: str = JUDGE_MODEL) -> str:
             messages=[{"role": "user", "content": user}],
         )
         return "".join(b.text for b in reply.content if b.type == "text")
-    payload = {
-        "model": model,
-        "messages": [
+    return gateway.chat(
+        [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
-        "think": False,
-        "stream": False,
-        "options": {"num_ctx": LOCAL_CONTEXT_WINDOW, "temperature": 0},
-    }
-    r = httpx.post(OLLAMA_CHAT_URL, json=payload, timeout=120)
-    r.raise_for_status()
-    return r.json()["message"]["content"]
+        model=model,
+        purpose="eval",
+        think=False,
+        options={"temperature": 0},
+        timeout=120,
+    ).content
 
 
 # ======================= KERNEL — you type below =======================

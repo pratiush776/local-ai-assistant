@@ -111,7 +111,8 @@ ORDER BY rrf DESC LIMIT %(k)s;
                 embedding vector(768)
                 )
         """)
-            vecs = rag.embed(search_texts, "search_document")
+            # ingestion is batch work nobody waits on: labelled background
+            vecs = rag.embed(search_texts, "search_document", lane="background")
             if on_prepared is not None:
                 prepared = PreparedDoc(
                     rows=rows, vecs=vecs, text="\n\n".join(t for _, _, t in rows)
@@ -200,12 +201,3 @@ ORDER BY rrf DESC LIMIT %(k)s;
                 "SELECT chunk_id, source FROM chunks WHERE chunk_id = ANY(%s)", (cids,)
             ).fetchall()
         return {cid: src for cid, src in rows}
-
-    def texts_for_chunks(self, cids: list[str]) -> dict[str, str]:
-        if not cids:
-            return {}
-        with psycopg.connect(DSN) as conn:
-            rows = conn.execute(
-                "SELECT chunk_id, text FROM chunks WHERE chunk_id = ANY(%s)", (cids,)
-            ).fetchall()
-        return {cid: text for cid, text in rows}

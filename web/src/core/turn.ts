@@ -1,0 +1,109 @@
+import type { DecisionPart, Part, TurnEvent } from './types'
+
+/** A turn as it is being drawn from its event stream. */
+export interface LiveTurn {
+  /** Your message. */
+  user: string
+  /** What the assistant has shown so far, in order: text and questions. */
+  parts: Part[]
+  /** The sentence of the look-up (or change) in progress, until it is over or another replaces it. */
+  label: string | null
+  /** The id of the last event applied. Events at or below it are replays and are ignored. */
+  lastId: number
+  ended: boolean
+  /** How it ended, once `ended`: `null` for a normal answer, else the code. */
+  stopped: string | null
+}
+
+/** A turn drawn live from `parts` on: nothing (a message just sent) or what was recorded. */
+export function startTurn(user: string, parts: Part[] = []): LiveTurn {
+  return { user, parts, label: null, lastId: 0, ended: false, stopped: null }
+}
+
+export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
+  if (turn.ended || event.id <= turn.lastId) return turn
+  const next = { ...turn, lastId: event.id }
+  switch (event.event) {
+    case 'turn':
+    case 'tool_result':
+      return next
+    case 'delta': {
+      const last = turn.parts.at(-1)
+      const parts: Part[] =
+        last?.type === 'text'
+          ? [...turn.parts.slice(0, -1), { type: 'text', text: last.text + event.data.text }]
+          : [...turn.parts, { type: 'text', text: event.data.text }]
+      return { ...next, parts, label: null }
+    }
+    case 'tool_call':
+      return { ...next, label: event.data.label }
+    case 'decision':
+      return {
+        ...next,
+        parts: [...turn.parts, { type: 'decision', decision: event.data, outcome: 'waiting' }],
+        label: null,
+      }
+    case 'outcome': {
+      // The change it named is over: its sentence goes with it.
+      const { request_id, outcome } = event.data
+      const parts = turn.parts.map((part) =>
+        part.type === 'decision' && part.decision.request_id === request_id
+          ? { ...part, outcome }
+          : part,
+      )
+      return { ...next, parts, label: null }
+    }
+    case 'done':
+      return { ...next, label: null, ended: true, stopped: event.data.stopped }
+  }
+}
+
+/** What the screen shows for a turn that has not ended. */
+export type Moment =
+  | { kind: 'waiting' }
+  | { kind: 'working'; label: string }
+  /** A yes is being carried out: the card shows the dot, and the sentence once it comes. */
+  | { kind: 'doing'; label: string | null }
+  | { kind: 'answering' }
+  /** A question was just asked: the card says it, and the turn ends at once. */
+  | { kind: 'asking' }
+  | { kind: 'ended' }
+
+export function momentOf(turn: LiveTurn): Moment {
+  if (turn.ended) return { kind: 'ended' }
+  const last = turn.parts.at(-1)
+  if (last?.type === 'decision' && last.outcome === 'doing') return { kind: 'doing', label: turn.label }
+  if (turn.label !== null) return { kind: 'working', label: turn.label }
+  if (last?.type === 'text') return { kind: 'answering' }
+  if (last?.type === 'decision' && last.outcome === 'waiting') return { kind: 'asking' }
+  return { kind: 'waiting' }
+}
+
+/**
+ * Where a running turn that is joined is drawn from (web/API.md): its recorded parts up to
+ * and including its last question that is no longer waiting; with none, nothing. Its event
+ * stream from 0 begins right after that point.
+ */
+export function joinStart(parts: Part[]): Part[] {
+  const index = parts.findLastIndex(
+    (part) => part.type === 'decision' && part.outcome !== 'waiting',
+  )
+  return parts.slice(0, index + 1)
+}
+
+/**
+ * Where the turn that answers a question is drawn from: the recorded parts up to and
+ * including that question, which reads `doing` after a yes and stays as it is after a no
+ * until its outcome comes. `null` when the parts hold no such question.
+ */
+export function answerStart(parts: Part[], requestId: string, answer: 'yes' | 'no'): Part[] | null {
+  const index = parts.findIndex(
+    (part) => part.type === 'decision' && part.decision.request_id === requestId,
+  )
+  if (index < 0) return null
+  const asked = parts[index] as DecisionPart
+  return [
+    ...parts.slice(0, index),
+    answer === 'yes' ? { ...asked, outcome: 'doing' } : asked,
+  ]
+}

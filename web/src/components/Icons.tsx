@@ -1,0 +1,191 @@
+import type { ReactNode } from 'react'
+import type { DecisionKind } from '../core/types'
+
+// The line icons of the approved screens, drawn in currentColor and sized in rem.
+
+/**
+ * One of two glyphs stacked in the one cell of a button's grid: the one in use shows, and
+ * a change cross-fades the two with a slight scale.
+ */
+export function Glyph({ shown, children }: { shown: boolean; children: ReactNode }) {
+  return (
+    <span
+      className={`col-start-1 row-start-1 transition-[opacity,scale] duration-(--motion-fast) ease-out ${
+        shown ? '' : 'scale-80 opacity-0'
+      }`}
+    >
+      {children}
+    </span>
+  )
+}
+
+export function PlusIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+      <path d="M8 2.5v11M2.5 8h11" />
+    </svg>
+  )
+}
+
+export function LockIcon() {
+  return (
+    <svg aria-hidden="true" className="size-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="2.5" y="6" width="9" height="6.5" rx="1.5" />
+      <path d="M4.5 6V4.2a2.5 2.5 0 0 1 5 0V6" />
+    </svg>
+  )
+}
+
+export function MoonIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4.5" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M15 10.5A6.5 6.5 0 0 1 7.5 3a6.5 6.5 0 1 0 7.5 7.5z" />
+    </svg>
+  )
+}
+
+export function SunIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4.5" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+      <circle cx="9" cy="9" r="3.2" />
+      <path d="M9 1.8v1.8M9 14.4v1.8M1.8 9h1.8M14.4 9h1.8M3.9 3.9l1.3 1.3M12.8 12.8l1.3 1.3M3.9 14.1l1.3-1.3M12.8 5.2l1.3-1.3" />
+    </svg>
+  )
+}
+
+export function SendIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" />
+    </svg>
+  )
+}
+
+export function StopIcon() {
+  return (
+    <svg aria-hidden="true" className="size-3" viewBox="0 0 12 12">
+      <rect width="12" height="12" rx="2" fill="currentColor" />
+    </svg>
+  )
+}
+
+/** The chats panel at the side of a window: on the Chats button and on the panel's close. */
+export function PanelIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4.5" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="2.5" y="3.5" width="13" height="11" rx="2.5" />
+      <path d="M7 3.5v11" />
+    </svg>
+  )
+}
+
+export function CloseIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+      <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+    </svg>
+  )
+}
+
+export function CopyIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.75" />
+      <path d="M10.5 5.5V4.25A1.75 1.75 0 0 0 8.75 2.5h-4.5A1.75 1.75 0 0 0 2.5 4.25v4.5c0 .97.78 1.75 1.75 1.75H5.5" />
+    </svg>
+  )
+}
+
+/** On a chat's menu button. */
+export function DotsIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="currentColor">
+      <circle cx="3.25" cy="8" r="1.25" />
+      <circle cx="8" cy="8" r="1.25" />
+      <circle cx="12.75" cy="8" r="1.25" />
+    </svg>
+  )
+}
+
+export function TickIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 8.5l3.2 3.2L13 4.8" />
+    </svg>
+  )
+}
+
+// The question card and its receipts: 1.125rem line icons on an 18-unit grid.
+
+/** A question card's icon, by what the change is about; a kind it does not know reads as `other`. */
+export function KindIcon({ kind }: { kind: DecisionKind }) {
+  return (
+    <svg aria-hidden="true" className="size-4.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      {kind === 'reminder' ? (
+        // A bell.
+        <>
+          <path d="M4.5 12.5V8a4.5 4.5 0 0 1 9 0v4.5l1.5 1.5H3z" />
+          <path d="M7.5 16a1.5 1.5 0 0 0 3 0" />
+        </>
+      ) : kind === 'event' ? (
+        // A calendar.
+        <>
+          <rect x="2.5" y="3.5" width="13" height="12" rx="2.5" />
+          <path d="M2.5 7.5h13M6 2v3M12 2v3" />
+        </>
+      ) : kind === 'person' ? (
+        <>
+          <circle cx="9" cy="6.5" r="3" />
+          <path d="M3.5 15.5a5.5 5.5 0 0 1 11 0" />
+        </>
+      ) : kind === 'draft' ? (
+        // An envelope.
+        <>
+          <rect x="2.5" y="4" width="13" height="10" rx="2" />
+          <path d="M3 5l6 4.5L15 5" />
+        </>
+      ) : kind === 'file' ? (
+        // A page with a folded corner.
+        <>
+          <path d="M10.5 2.5H5.5a1.5 1.5 0 0 0-1.5 1.5v10a1.5 1.5 0 0 0 1.5 1.5h7a1.5 1.5 0 0 0 1.5-1.5V6z" />
+          <path d="M10.5 2.5V6H14" />
+        </>
+      ) : (
+        // Anything else (a tool of an outside service): a dot in a circle.
+        <>
+          <circle cx="9" cy="9" r="6.5" />
+          <circle cx="9" cy="9" r="1.5" fill="currentColor" />
+        </>
+      )}
+    </svg>
+  )
+}
+
+/** Before a question card's warning. */
+export function ShieldIcon() {
+  return (
+    <svg aria-hidden="true" className="mt-[0.0625rem] size-4.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9 2 3.5 4.2v4.3c0 3.3 2.3 5.9 5.5 7.5 3.2-1.6 5.5-4.2 5.5-7.5V4.2z" />
+      <path d="M9 6v3.6M9 11.9v.1" />
+    </svg>
+  )
+}
+
+/** Before a done receipt. */
+export function DoneIcon() {
+  return (
+    <svg aria-hidden="true" className="mt-0.5 size-4.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3.5 9.5 7 13l7.5-8" />
+    </svg>
+  )
+}
+
+/** A circled "!": before a receipt for a change that failed or may not have happened. */
+export function AlertIcon() {
+  return (
+    <svg aria-hidden="true" className="mt-0.5 size-4.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+      <circle cx="9" cy="9" r="6.75" />
+      <path d="M9 5.5v4M9 12.4v.1" />
+    </svg>
+  )
+}

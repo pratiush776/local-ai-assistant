@@ -1,0 +1,183 @@
+{"t": 0.24, "kind": "delta", "text": "I", "data": {}}
+{"t": 0.269, "kind": "delta", "text": "'ll", "data": {}}
+{"t": 0.296, "kind": "delta", "text": " look", "data": {}}
+{"t": 0.324, "kind": "delta", "text": " for", "data": {}}
+{"t": 0.351, "kind": "delta", "text": " the", "data": {}}
+{"t": 0.378, "kind": "delta", "text": " feedback", "data": {}}
+{"t": 0.405, "kind": "delta", "text": " file", "data": {}}
+{"t": 0.432, "kind": "delta", "text": " in", "data": {}}
+{"t": 0.458, "kind": "delta", "text": " the", "data": {}}
+{"t": 0.485, "kind": "delta", "text": " user", "data": {}}
+{"t": 0.512, "kind": "delta", "text": "'s", "data": {}}
+{"t": 0.539, "kind": "delta", "text": " files", "data": {}}
+{"t": 0.566, "kind": "delta", "text": ".", "data": {}}
+{"t": 1.138, "kind": "tool_call", "text": "search_knowledge", "data": {"args": {"query": "feedback file Olivia Smith Mia Anderson Mason Thompson"}}}
+{"t": 1.155, "kind": "tool_result", "text": "search_knowledge", "data": {"result": "Nothing relevant found. Nothing is in the knowledge index for this. If it may still be in her files or past conversations, offer to dig deeper with deep_search.", "ms": 17, "ok": true, "untrusted": true}}
+{"t": 1.635, "kind": "delta", "text": "\n\n", "data": {}}
+{"t": 1.635, "kind": "delta", "text": "The", "data": {}}
+{"t": 1.664, "kind": "delta", "text": " initial", "data": {}}
+{"t": 1.691, "kind": "delta", "text": " search", "data": {}}
+{"t": 1.718, "kind": "delta", "text": " came", "data": {}}
+{"t": 1.745, "kind": "delta", "text": " up", "data": {}}
+{"t": 1.771, "kind": "delta", "text": " empty", "data": {}}
+{"t": 1.798, "kind": "delta", "text": ".", "data": {}}
+{"t": 1.825, "kind": "delta", "text": " Let", "data": {}}
+{"t": 1.853, "kind": "delta", "text": " me", "data": {}}
+{"t": 1.88, "kind": "delta", "text": " dig", "data": {}}
+{"t": 1.907, "kind": "delta", "text": " deeper", "data": {}}
+{"t": 1.933, "kind": "delta", "text": " across", "data": {}}
+{"t": 1.96, "kind": "delta", "text": " all", "data": {}}
+{"t": 1.987, "kind": "delta", "text": " files", "data": {}}
+{"t": 2.014, "kind": "delta", "text": " and", "data": {}}
+{"t": 2.041, "kind": "delta", "text": " memory", "data": {}}
+{"t": 2.068, "kind": "delta", "text": ".", "data": {}}
+{"t": 2.583, "kind": "tool_call", "text": "deep_search", "data": {"args": {"query": "feedback scores Olivia Smith Mia Anderson Mason Thompson"}}}
+{"t": 3.94, "kind": "tool_result", "text": "deep_search", "data": {"result": "[2c684b98421eb3a6] | - |\n email = liam.wilson@webmail.com. Liam Wilson, rating = 5. Liam Wilson, feedback = Outstanding service! Highly recommend.. Mia Anderson, email = mia.anderson@corporatemail.com. Mia Anderson, rating = 2. Mia Anderson, feedback = Expected more based on the reviews.. Noah Lee, email = noah.lee@personalmail.com. Noah Lee, rating = 4. Noah Lee, feedback = Great value for the price.. Isabella Martin, email = isabella.martin@socialmail.com. Isabella Martin, rating = 1. Isabella Martin, feedback = Unsatisfactory product condition upon arrival.. Mason Thompson, email = mason.thompson@domain.com. Mason Thompson, rating = 3. Mason Thompson, feedback = Decent product, but there's room for improvement. |\n\n\n[654be570a2cf3a0c] | - |\n| John Doe, email = john.doe@gmail.com. John Doe, rating = 3. John Doe, feedback = Amazing product, but I felt that there could be improvements in customer service.. Jane Doe, email = jane.doe@gmail.com. Jane Doe, rating = 5. Jane Doe, feedback = Great service, very responsive team and quick to resolve any issues.. Emily Clark, email = emily.clark@outlook.com. Emily Clark, rating = 5. Emily Clark, feedback = Exceptionally satisfied with the service.. Lucas Brown, email = lucas.brown@techmail.com. Lucas Brown, rating = 2. Lucas Brown, feedback = Needs improvement in customer support.. Olivia Smith, email = olivia.smith@fastmail.com. Olivia Smith, rating = 4. Olivia Smith, feedback = Very happy with the product quality.. Ethan Jones, email = ethan.jones@inbox.com. Ethan Jones, rating = 1. Ethan Jones, feedback = Disappointed with the delivery time.. Ava Taylor, email = ava.taylor@mailservice.com. Ava Taylor, rating = 3. Ava Taylor, feedback = Average experience, nothing special.. Liam Wilson,\n\n[d9c9bdd4cc56596d] Birthday Party Plans\nGuest List\n- John Doe\n- Jane Smith\n- Michael Brown\n- Sarah Johnson\n- Emily Davis\n- Olivia Martin\n- Liam Wilson\n- Ava Taylor\n\n[ab7ad04d9d536748] | - |\n| 101, name = John Smith. 101, department = Development. 101, performance_rating = 5. 101, remarks = Exceeds expectations in all areas of responsibility.. 102, name = Susan Johnson. 102, department = Marketing. 102, performance_rating = 4. 102, remarks = Consistently meets and occasionally exceeds expectations.. 103, name = Robert Williams. 103, department = Sales. 103, performance_rating = 3. 103, remarks = Meets expectations, shows potential for further growth.. 104, name = Patricia Brown. 104, department = Human Resources. 104, performance_rating = 2. 104, remarks = Needs improvement in core job responsibilities.. 105, name = Michael Davis. 105, department = Development. 105, performance_rating = 5. 105, remarks = Outstanding performance, significantly contributes to projects.. 106, name = Linda Martinez. 106, department = Marketing. 106, performance_rating = 4. 106, remarks = Very reliable and consistently delivers quality work.. 107, name = Elizabeth Garcia. 107, department = Sales. 107, performance_rating = 3. 107, remarks = Adequate performance but lacks initiative.. 108, name = James Wilson. 108, department = Human Resources. 108,\n\n[e8eacf333528570b] | - |\n performance_rating = 2. 108, remarks = Performance has declined, requires immediate attention.. 109, name = Barbara Moore. 109, department = Development. 109, performance_rating = 5. 109, remarks = Exceptional skills and great team player.. 110, name = William Taylor. 110, department = Marketing. 110, performance_rating = 4. 110, remarks = Strong performance and actively contributes to team goals. |\n\n\n[ca53008cea70d0a5] This EXAMPLE event includes services like:\nIn this example, Mia would pay:, $2,800 = In this example, Mia would pay:. Cost Sharing, $2,800 = Cost Sharing. Deductibles*, $2,800 = $500. Copayments, $2,800 = $200. Coinsurance, $2,800 = $400. What isn't covered, $2,800 = What isn't covered. Limits or exclusions, $2,800 = $0. The total Mia would pay is, $2,800 = $1,100\nNote: These numbers assume the patient does not participate in the plan's wellness program. If you participate in the plan's wellness program, you may be able to reduce your costs. For more information about the wellness program, please contact: [insert].\n*Note: This plan has other deductibles for specific services included in this coverage example. See \"Are there other deductibles for specific services?\" row above.\nThe plan would be responsible for the other costs of these EXAMPLE covered services.\n\n[23fc463c78dba590] | - |\n| 001, email = sarah.connor@futuremail.com. 001, satisfaction_level = 5. 001, comments = Extremely satisfied with the product and customer service.. 002, email = james.reese@timetravel.com. 002, satisfaction_level = 4. 002, comments = Very satisfied, but delivery was slower than expected.. 003, email = carol.marcus@starfleet.com. 003, satisfaction_level = 3. 003, comments = Product meets expectations, but there is room for improvement.. 004, email = ellen.ripley@nostromo.com. 004, satisfaction_level = 2. 004, comments = Product did not meet my expectations, support was helpful though.. 005, email = john.crichton@moya.com. 005, satisfaction_level = 1. 005, comments = Very dissatisfied with the product quality and delivery time.. 006, email = dana.scully@fbi.com. 006, satisfaction_level = 4. 006, comments = Happy with the product, but had a minor issue which was quickly resolved.. 007, email =\n\n[e832d79f963f7641] This EXAMPLE event includes services like:\nMia's Simple Fracture (in-network emergency room visit and follow up care), 1 = Mia's Simple Fracture (in-network emergency room visit and follow up care).  The plan's overall deductible, 1 = $500. Specialist copayment, 1 = $50.   Hospital (facility) coinsurance, 1 = 20%.  Other coinsurance, 1 = 20%\nEmergency room care (including medical supplies)\n[Diagnostic test (x-ray)](https://www.healthcare.gov/sbc-glossary/#diagnostic-test)\n[Durable medical equipment (crutches)](https://www.healthcare.gov/sbc-glossary/#durable-medical-equipment)\n[Rehabilitation services (physical therapy)](https://www.healthcare.gov/sbc-glossary/#rehabilitation-services)\n\n[44096dddad807d02] To see examples of how this plan might cover costs for a sample medical situation, see the next section.\nPRA Disclosure Statement: According to the Paperwork Reduction Act of 1995, no persons are required to respond to a collection of information unless it displays a valid OMB control number. The valid OMB control number for this information collection is 0938-1146. The time required to complete this information collection is estimated to average 0.02 hours per response, including the time to review instructions, search existing data resources, gather the data needed, and complete and review the information collection. If you have comments concerning the accuracy of the time estimate(s) or suggestions for improving this form, please write to: CMS, 7500 Security Boulevard, Attn: PRA Reports Clearance Officer, Mail Stop C4-26-05, Baltimore, Maryland 21244-1850.\n[* For more information about limitations and exceptions, see the plan or policy document at [www.insert.com].]\n- Chiropractic care\n- Hearing aids\n- Weight loss programs\n- Routine eye care (Adult)\n- Routine foot care\n\n[c2a616eeaaa4f7d7] Additional Information About This Loan\nLENDER\nNMLS/__ LICENSE ID\nLOAN OFFICER\nNMLS/__ LICENSE ID 12345\nEMAIL\nPHONE\nFicus Bank\nJoe Smith joesmith@ficusbank.com\n123-456-7890\nMORTGAGE BROKER NMLS/__ LICENSE ID LOAN OFFICER NMLS/__ LICENSE ID EMAIL\nPHONE", "ms": 1356, "ok": true, "untrusted": true}}
+{"t": 8.076, "kind": "delta", "text": "\n\n", "data": {}}
+{"t": 8.076, "kind": "delta", "text": "I", "data": {}}
+{"t": 8.104, "kind": "delta", "text": " found", "data": {}}
+{"t": 8.131, "kind": "delta", "text": " the", "data": {}}
+{"t": 8.158, "kind": "delta", "text": " feedback", "data": {}}
+{"t": 8.184, "kind": "delta", "text": " records", "data": {}}
+{"t": 8.211, "kind": "delta", "text": ".", "data": {}}
+{"t": 8.238, "kind": "delta", "text": " Here", "data": {}}
+{"t": 8.265, "kind": "delta", "text": " are", "data": {}}
+{"t": 8.292, "kind": "delta", "text": " the", "data": {}}
+{"t": 8.319, "kind": "delta", "text": " scores", "data": {}}
+{"t": 8.345, "kind": "delta", "text": " (", "data": {}}
+{"t": 8.372, "kind": "delta", "text": "rat", "data": {}}
+{"t": 8.399, "kind": "delta", "text": "ings", "data": {}}
+{"t": 8.426, "kind": "delta", "text": ")", "data": {}}
+{"t": 8.453, "kind": "delta", "text": " given", "data": {}}
+{"t": 8.48, "kind": "delta", "text": " by", "data": {}}
+{"t": 8.508, "kind": "delta", "text": " each", "data": {}}
+{"t": 8.534, "kind": "delta", "text": " person", "data": {}}
+{"t": 8.561, "kind": "delta", "text": ":", "data": {}}
+{"t": 8.588, "kind": "delta", "text": "\n", "data": {}}
+{"t": 8.615, "kind": "delta", "text": "\n", "data": {}}
+{"t": 8.642, "kind": "delta", "text": "|", "data": {}}
+{"t": 8.669, "kind": "delta", "text": " Person", "data": {}}
+{"t": 8.696, "kind": "delta", "text": " |", "data": {}}
+{"t": 8.723, "kind": "delta", "text": " Score", "data": {}}
+{"t": 8.75, "kind": "delta", "text": " (", "data": {}}
+{"t": 8.777, "kind": "delta", "text": "rating", "data": {}}
+{"t": 8.803, "kind": "delta", "text": ")", "data": {}}
+{"t": 8.831, "kind": "delta", "text": " |", "data": {}}
+{"t": 8.857, "kind": "delta", "text": "\n", "data": {}}
+{"t": 8.884, "kind": "delta", "text": "|", "data": {}}
+{"t": 8.911, "kind": "delta", "text": "---|---|", "data": {}}
+{"t": 8.938, "kind": "delta", "text": "\n", "data": {}}
+{"t": 8.964, "kind": "delta", "text": "|", "data": {}}
+{"t": 8.991, "kind": "delta", "text": " Olivia", "data": {}}
+{"t": 9.018, "kind": "delta", "text": " Smith", "data": {}}
+{"t": 9.045, "kind": "delta", "text": " |", "data": {}}
+{"t": 9.072, "kind": "delta", "text": " ", "data": {}}
+{"t": 9.098, "kind": "delta", "text": "4", "data": {}}
+{"t": 9.125, "kind": "delta", "text": " |", "data": {}}
+{"t": 9.152, "kind": "delta", "text": "\n", "data": {}}
+{"t": 9.179, "kind": "delta", "text": "|", "data": {}}
+{"t": 9.206, "kind": "delta", "text": " Mia", "data": {}}
+{"t": 9.233, "kind": "delta", "text": " Anderson", "data": {}}
+{"t": 9.26, "kind": "delta", "text": " |", "data": {}}
+{"t": 9.287, "kind": "delta", "text": " ", "data": {}}
+{"t": 9.314, "kind": "delta", "text": "2", "data": {}}
+{"t": 9.341, "kind": "delta", "text": " |", "data": {}}
+{"t": 9.369, "kind": "delta", "text": "\n", "data": {}}
+{"t": 9.395, "kind": "delta", "text": "|", "data": {}}
+{"t": 9.422, "kind": "delta", "text": " Mason", "data": {}}
+{"t": 9.449, "kind": "delta", "text": " Thompson", "data": {}}
+{"t": 9.476, "kind": "delta", "text": " |", "data": {}}
+{"t": 9.504, "kind": "delta", "text": " ", "data": {}}
+{"t": 9.53, "kind": "delta", "text": "3", "data": {}}
+{"t": 9.557, "kind": "delta", "text": " |", "data": {}}
+{"t": 9.584, "kind": "delta", "text": "\n", "data": {}}
+{"t": 9.611, "kind": "delta", "text": "\n", "data": {}}
+{"t": 9.637, "kind": "delta", "text": "Support", "data": {}}
+{"t": 9.664, "kind": "delta", "text": "ing", "data": {}}
+{"t": 9.691, "kind": "delta", "text": " feedback", "data": {}}
+{"t": 9.718, "kind": "delta", "text": " text", "data": {}}
+{"t": 9.745, "kind": "delta", "text": ":", "data": {}}
+{"t": 9.772, "kind": "delta", "text": "\n", "data": {}}
+{"t": 9.799, "kind": "delta", "text": "-", "data": {}}
+{"t": 9.826, "kind": "delta", "text": " **", "data": {}}
+{"t": 9.852, "kind": "delta", "text": "Ol", "data": {}}
+{"t": 9.88, "kind": "delta", "text": "ivia", "data": {}}
+{"t": 9.906, "kind": "delta", "text": " Smith", "data": {}}
+{"t": 9.933, "kind": "delta", "text": "**", "data": {}}
+{"t": 9.96, "kind": "delta", "text": " —", "data": {}}
+{"t": 9.987, "kind": "delta", "text": " \"", "data": {}}
+{"t": 10.013, "kind": "delta", "text": "Very", "data": {}}
+{"t": 10.041, "kind": "delta", "text": " happy", "data": {}}
+{"t": 10.068, "kind": "delta", "text": " with", "data": {}}
+{"t": 10.095, "kind": "delta", "text": " the", "data": {}}
+{"t": 10.122, "kind": "delta", "text": " product", "data": {}}
+{"t": 10.149, "kind": "delta", "text": " quality", "data": {}}
+{"t": 10.176, "kind": "delta", "text": ".\"", "data": {}}
+{"t": 10.203, "kind": "delta", "text": " (", "data": {}}
+{"t": 10.229, "kind": "delta", "text": "ol", "data": {}}
+{"t": 10.256, "kind": "delta", "text": "ivia", "data": {}}
+{"t": 10.283, "kind": "delta", "text": ".s", "data": {}}
+{"t": 10.31, "kind": "delta", "text": "mith", "data": {}}
+{"t": 10.337, "kind": "delta", "text": "@", "data": {}}
+{"t": 10.364, "kind": "delta", "text": "fast", "data": {}}
+{"t": 10.391, "kind": "delta", "text": "mail", "data": {}}
+{"t": 10.418, "kind": "delta", "text": ".com", "data": {}}
+{"t": 10.445, "kind": "delta", "text": ")", "data": {}}
+{"t": 10.472, "kind": "delta", "text": "\n", "data": {}}
+{"t": 10.499, "kind": "delta", "text": "-", "data": {}}
+{"t": 10.526, "kind": "delta", "text": " **", "data": {}}
+{"t": 10.553, "kind": "delta", "text": "Mia", "data": {}}
+{"t": 10.58, "kind": "delta", "text": " Anderson", "data": {}}
+{"t": 10.607, "kind": "delta", "text": "**", "data": {}}
+{"t": 10.635, "kind": "delta", "text": " —", "data": {}}
+{"t": 10.663, "kind": "delta", "text": " \"", "data": {}}
+{"t": 10.691, "kind": "delta", "text": "Expected", "data": {}}
+{"t": 10.72, "kind": "delta", "text": " more", "data": {}}
+{"t": 10.749, "kind": "delta", "text": " based", "data": {}}
+{"t": 10.779, "kind": "delta", "text": " on", "data": {}}
+{"t": 10.807, "kind": "delta", "text": " the", "data": {}}
+{"t": 10.835, "kind": "delta", "text": " reviews", "data": {}}
+{"t": 10.862, "kind": "delta", "text": ".\"", "data": {}}
+{"t": 10.889, "kind": "delta", "text": " (", "data": {}}
+{"t": 10.917, "kind": "delta", "text": "mia", "data": {}}
+{"t": 10.943, "kind": "delta", "text": ".and", "data": {}}
+{"t": 10.97, "kind": "delta", "text": "erson", "data": {}}
+{"t": 10.997, "kind": "delta", "text": "@", "data": {}}
+{"t": 11.024, "kind": "delta", "text": "cor", "data": {}}
+{"t": 11.051, "kind": "delta", "text": "por", "data": {}}
+{"t": 11.078, "kind": "delta", "text": "at", "data": {}}
+{"t": 11.104, "kind": "delta", "text": "email", "data": {}}
+{"t": 11.132, "kind": "delta", "text": ".com", "data": {}}
+{"t": 11.159, "kind": "delta", "text": ")", "data": {}}
+{"t": 11.187, "kind": "delta", "text": "\n", "data": {}}
+{"t": 11.214, "kind": "delta", "text": "-", "data": {}}
+{"t": 11.241, "kind": "delta", "text": " **", "data": {}}
+{"t": 11.268, "kind": "delta", "text": "M", "data": {}}
+{"t": 11.295, "kind": "delta", "text": "ason", "data": {}}
+{"t": 11.322, "kind": "delta", "text": " Thompson", "data": {}}
+{"t": 11.349, "kind": "delta", "text": "**", "data": {}}
+{"t": 11.376, "kind": "delta", "text": " —", "data": {}}
+{"t": 11.402, "kind": "delta", "text": " \"", "data": {}}
+{"t": 11.429, "kind": "delta", "text": "Dec", "data": {}}
+{"t": 11.456, "kind": "delta", "text": "ent", "data": {}}
+{"t": 11.483, "kind": "delta", "text": " product", "data": {}}
+{"t": 11.51, "kind": "delta", "text": ",", "data": {}}
+{"t": 11.537, "kind": "delta", "text": " but", "data": {}}
+{"t": 11.563, "kind": "delta", "text": " there", "data": {}}
+{"t": 11.591, "kind": "delta", "text": "'s", "data": {}}
+{"t": 11.617, "kind": "delta", "text": " room", "data": {}}
+{"t": 11.644, "kind": "delta", "text": " for", "data": {}}
+{"t": 11.671, "kind": "delta", "text": " improvement", "data": {}}
+{"t": 11.698, "kind": "delta", "text": ".\"", "data": {}}
+{"t": 11.725, "kind": "delta", "text": " (", "data": {}}
+{"t": 11.752, "kind": "delta", "text": "m", "data": {}}
+{"t": 11.779, "kind": "delta", "text": "ason", "data": {}}
+{"t": 11.806, "kind": "delta", "text": ".th", "data": {}}
+{"t": 11.833, "kind": "delta", "text": "om", "data": {}}
+{"t": 11.86, "kind": "delta", "text": "pson", "data": {}}
+{"t": 11.887, "kind": "delta", "text": "@", "data": {}}
+{"t": 11.914, "kind": "delta", "text": "domain", "data": {}}
+{"t": 11.94, "kind": "delta", "text": ".com", "data": {}}
+{"t": 11.967, "kind": "delta", "text": ")", "data": {}}
+{"t": 12.016, "kind": "citations", "text": "10 source(s)", "data": {"ids": ["2c684b98421eb3a6", "654be570a2cf3a0c", "d9c9bdd4cc56596d", "ab7ad04d9d536748", "e8eacf333528570b", "ca53008cea70d0a5", "23fc463c78dba590", "e832d79f963f7641", "44096dddad807d02", "c2a616eeaaa4f7d7"], "texts": ["| - |\n email = liam.wilson@webmail.com. Liam Wilson, rating = 5. Liam Wilson, feedback = Outstanding service! Highly recommend.. Mia Anderson, email = mia.anderson@corporatemail.com. Mia Anderson, rating = 2. Mia Anderson, feedback = Expected more based on the reviews.. Noah Lee, email = noah.lee@personalmail.com. Noah Lee, rating = 4. Noah Lee, feedback = Great value for the price.. Isabella Martin, email = isabella.martin@socialmail.com. Isabella Martin, rating = 1. Isabella Martin, feedback = Unsatisfactory product condition upon arrival.. Mason Thompson, email = mason.thompson@domain.com. Mason Thompson, rating = 3. Mason Thompson, feedback = Decent product, but there's room for improvement. |\n", "| - |\n| John Doe, email = john.doe@gmail.com. John Doe, rating = 3. John Doe, feedback = Amazing product, but I felt that there could be improvements in customer service.. Jane Doe, email = jane.doe@gmail.com. Jane Doe, rating = 5. Jane Doe, feedback = Great service, very responsive team and quick to resolve any issues.. Emily Clark, email = emily.clark@outlook.com. Emily Clark, rating = 5. Emily Clark, feedback = Exceptionally satisfied with the service.. Lucas Brown, email = lucas.brown@techmail.com. Lucas Brown, rating = 2. Lucas Brown, feedback = Needs improvement in customer support.. Olivia Smith, email = olivia.smith@fastmail.com. Olivia Smith, rating = 4. Olivia Smith, feedback = Very happy with the product quality.. Ethan Jones, email = ethan.jones@inbox.com. Ethan Jones, rating = 1. Ethan Jones, feedback = Disappointed with the delivery time.. Ava Taylor, email = ava.taylor@mailservice.com. Ava Taylor, rating = 3. Ava Taylor, feedback = Average experience, nothing special.. Liam Wilson,", "Birthday Party Plans\nGuest List\n- John Doe\n- Jane Smith\n- Michael Brown\n- Sarah Johnson\n- Emily Davis\n- Olivia Martin\n- Liam Wilson\n- Ava Taylor", "| - |\n| 101, name = John Smith. 101, department = Development. 101, performance_rating = 5. 101, remarks = Exceeds expectations in all areas of responsibility.. 102, name = Susan Johnson. 102, department = Marketing. 102, performance_rating = 4. 102, remarks = Consistently meets and occasionally exceeds expectations.. 103, name = Robert Williams. 103, department = Sales. 103, performance_rating = 3. 103, remarks = Meets expectations, shows potential for further growth.. 104, name = Patricia Brown. 104, department = Human Resources. 104, performance_rating = 2. 104, remarks = Needs improvement in core job responsibilities.. 105, name = Michael Davis. 105, department = Development. 105, performance_rating = 5. 105, remarks = Outstanding performance, significantly contributes to projects.. 106, name = Linda Martinez. 106, department = Marketing. 106, performance_rating = 4. 106, remarks = Very reliable and consistently delivers quality work.. 107, name = Elizabeth Garcia. 107, department = Sales. 107, performance_rating = 3. 107, remarks = Adequate performance but lacks initiative.. 108, name = James Wilson. 108, department = Human Resources. 108,", "| - |\n performance_rating = 2. 108, remarks = Performance has declined, requires immediate attention.. 109, name = Barbara Moore. 109, department = Development. 109, performance_rating = 5. 109, remarks = Exceptional skills and great team player.. 110, name = William Taylor. 110, department = Marketing. 110, performance_rating = 4. 110, remarks = Strong performance and actively contributes to team goals. |\n", "This EXAMPLE event includes services like:\nIn this example, Mia would pay:, $2,800 = In this example, Mia would pay:. Cost Sharing, $2,800 = Cost Sharing. Deductibles*, $2,800 = $500. Copayments, $2,800 = $200. Coinsurance, $2,800 = $400. What isn't covered, $2,800 = What isn't covered. Limits or exclusions, $2,800 = $0. The total Mia would pay is, $2,800 = $1,100\nNote: These numbers assume the patient does not participate in the plan's wellness program. If you participate in the plan's wellness program, you may be able to reduce your costs. For more information about the wellness program, please contact: [insert].\n*Note: This plan has other deductibles for specific services included in this coverage example. See \"Are there other deductibles for specific services?\" row above.\nThe plan would be responsible for the other costs of these EXAMPLE covered services.", "| - |\n| 001, email = sarah.connor@futuremail.com. 001, satisfaction_level = 5. 001, comments = Extremely satisfied with the product and customer service.. 002, email = james.reese@timetravel.com. 002, satisfaction_level = 4. 002, comments = Very satisfied, but delivery was slower than expected.. 003, email = carol.marcus@starfleet.com. 003, satisfaction_level = 3. 003, comments = Product meets expectations, but there is room for improvement.. 004, email = ellen.ripley@nostromo.com. 004, satisfaction_level = 2. 004, comments = Product did not meet my expectations, support was helpful though.. 005, email = john.crichton@moya.com. 005, satisfaction_level = 1. 005, comments = Very dissatisfied with the product quality and delivery time.. 006, email = dana.scully@fbi.com. 006, satisfaction_level = 4. 006, comments = Happy with the product, but had a minor issue which was quickly resolved.. 007, email =", "This EXAMPLE event includes services like:\nMia's Simple Fracture (in-network emergency room visit and follow up care), 1 = Mia's Simple Fracture (in-network emergency room visit and follow up care).  The plan's overall deductible, 1 = $500. Specialist copayment, 1 = $50.   Hospital (facility) coinsurance, 1 = 20%.  Other coinsurance, 1 = 20%\nEmergency room care (including medical supplies)\n[Diagnostic test (x-ray)](https://www.healthcare.gov/sbc-glossary/#diagnostic-test)\n[Durable medical equipment (crutches)](https://www.healthcare.gov/sbc-glossary/#durable-medical-equipment)\n[Rehabilitation services (physical therapy)](https://www.healthcare.gov/sbc-glossary/#rehabilitation-services)", "To see examples of how this plan might cover costs for a sample medical situation, see the next section.\nPRA Disclosure Statement: According to the Paperwork Reduction Act of 1995, no persons are required to respond to a collection of information unless it displays a valid OMB control number. The valid OMB control number for this information collection is 0938-1146. The time required to complete this information collection is estimated to average 0.02 hours per response, including the time to review instructions, search existing data resources, gather the data needed, and complete and review the information collection. If you have comments concerning the accuracy of the time estimate(s) or suggestions for improving this form, please write to: CMS, 7500 Security Boulevard, Attn: PRA Reports Clearance Officer, Mail Stop C4-26-05, Baltimore, Maryland 21244-1850.\n[* For more information about limitations and exceptions, see the plan or policy document at [www.insert.com].]\n- Chiropractic care\n- Hearing aids\n- Weight loss programs\n- Routine eye care (Adult)\n- Routine foot care", "Additional Information About This Loan\nLENDER\nNMLS/__ LICENSE ID\nLOAN OFFICER\nNMLS/__ LICENSE ID 12345\nEMAIL\nPHONE\nFicus Bank\nJoe Smith joesmith@ficusbank.com\n123-456-7890\nMORTGAGE BROKER NMLS/__ LICENSE ID LOAN OFFICER NMLS/__ LICENSE ID EMAIL\nPHONE"], "citations": [{"id": "2c684b98421eb3a6", "name": "2c684b98421eb3a6", "kind": "document", "text": "| - |\n email = liam.wilson@webmail.com. Liam Wilson, rating = 5. Liam Wilson, feedback = Outstanding service! Highly recommend.. Mia Anderson, email = mia.anderson@corporatemail.com. Mia Anderson, rating = 2. Mia Anderson, feedback = Expected more based on the reviews.. Noah Lee, email = noah.lee@personalmail.com. Noah Lee, rating = 4. Noah Lee, feedback = Great value for the price.. Isabella Martin, email = isabella.martin@socialmail.com. Isabella Martin, rating = 1. Isabella Martin, feedback = Unsatisfactory product condition upon arrival.. Mason Thompson, email = mason.thompson@domain.com. Mason Thompson, rating = 3. Mason Thompson, feedback = Decent product, but there's room for improvement. |\n", "open": "data/assets/persona/files/feedback.xlsx"}, {"id": "654be570a2cf3a0c", "name": "654be570a2cf3a0c", "kind": "document", "text": "| - |\n| John Doe, email = john.doe@gmail.com. John Doe, rating = 3. John Doe, feedback = Amazing product, but I felt that there could be improvements in customer service.. Jane Doe, email = jane.doe@gmail.com. Jane Doe, rating = 5. Jane Doe, feedback = Great service, very responsive team and quick to resolve any issues.. Emily Clark, email = emily.clark@outlook.com. Emily Clark, rating = 5. Emily Clark, feedback = Exceptionally satisfied with the service.. Lucas Brown, email = lucas.brown@techmail.com. Lucas Brown, rating = 2. Lucas Brown, feedback = Needs improvement in customer support.. Olivia Smith, email = olivia.smith@fastmail.com. Olivia Smith, rating = 4. Olivia Smith, feedback = Very happy with the product quality.. Ethan Jones, email = ethan.jones@inbox.com. Ethan Jones, rating = 1. Ethan Jones, feedback = Disappointed with the delivery time.. Ava Taylor, email = ava.taylor@mailservice.com. Ava Taylor, rating = 3. Ava Taylor, feedback = Average experience, nothing special.. Liam Wilson,", "open": "data/assets/persona/files/feedback.xlsx"}, {"id": "d9c9bdd4cc56596d", "name": "d9c9bdd4cc56596d", "kind": "document", "text": "Birthday Party Plans\nGuest List\n- John Doe\n- Jane Smith\n- Michael Brown\n- Sarah Johnson\n- Emily Davis\n- Olivia Martin\n- Liam Wilson\n- Ava Taylor", "open": "data/assets/persona/files/birthday-party-plans.docx"}, {"id": "ab7ad04d9d536748", "name": "ab7ad04d9d536748", "kind": "document", "text": "| - |\n| 101, name = John Smith. 101, department = Development. 101, performance_rating = 5. 101, remarks = Exceeds expectations in all areas of responsibility.. 102, name = Susan Johnson. 102, department = Marketing. 102, performance_rating = 4. 102, remarks = Consistently meets and occasionally exceeds expectations.. 103, name = Robert Williams. 103, department = Sales. 103, performance_rating = 3. 103, remarks = Meets expectations, shows potential for further growth.. 104, name = Patricia Brown. 104, department = Human Resources. 104, performance_rating = 2. 104, remarks = Needs improvement in core job responsibilities.. 105, name = Michael Davis. 105, department = Development. 105, performance_rating = 5. 105, remarks = Outstanding performance, significantly contributes to projects.. 106, name = Linda Martinez. 106, department = Marketing. 106, performance_rating = 4. 106, remarks = Very reliable and consistently delivers quality work.. 107, name = Elizabeth Garcia. 107, department = Sales. 107, performance_rating = 3. 107, remarks = Adequate performance but lacks initiative.. 108, name = James Wilson. 108, department = Human Resources. 108,", "open": "data/assets/persona/files/employee-performance-reports.xlsx"}, {"id": "e8eacf333528570b", "name": "e8eacf333528570b", "kind": "document", "text": "| - |\n performance_rating = 2. 108, remarks = Performance has declined, requires immediate attention.. 109, name = Barbara Moore. 109, department = Development. 109, performance_rating = 5. 109, remarks = Exceptional skills and great team player.. 110, name = William Taylor. 110, department = Marketing. 110, performance_rating = 4. 110, remarks = Strong performance and actively contributes to team goals. |\n", "open": "data/assets/persona/files/employee-performance-reports.xlsx"}, {"id": "ca53008cea70d0a5", "name": "ca53008cea70d0a5", "kind": "document", "text": "This EXAMPLE event includes services like:\nIn this example, Mia would pay:, $2,800 = In this example, Mia would pay:. Cost Sharing, $2,800 = Cost Sharing. Deductibles*, $2,800 = $500. Copayments, $2,800 = $200. Coinsurance, $2,800 = $400. What isn't covered, $2,800 = What isn't covered. Limits or exclusions, $2,800 = $0. The total Mia would pay is, $2,800 = $1,100\nNote: These numbers assume the patient does not participate in the plan's wellness program. If you participate in the plan's wellness program, you may be able to reduce your costs. For more information about the wellness program, please contact: [insert].\n*Note: This plan has other deductibles for specific services included in this coverage example. See \"Are there other deductibles for specific services?\" row above.\nThe plan would be responsible for the other costs of these EXAMPLE covered services.", "open": "data/assets/persona/documents/health-plan-sbc.pdf"}, {"id": "23fc463c78dba590", "name": "23fc463c78dba590", "kind": "document", "text": "| - |\n| 001, email = sarah.connor@futuremail.com. 001, satisfaction_level = 5. 001, comments = Extremely satisfied with the product and customer service.. 002, email = james.reese@timetravel.com. 002, satisfaction_level = 4. 002, comments = Very satisfied, but delivery was slower than expected.. 003, email = carol.marcus@starfleet.com. 003, satisfaction_level = 3. 003, comments = Product meets expectations, but there is room for improvement.. 004, email = ellen.ripley@nostromo.com. 004, satisfaction_level = 2. 004, comments = Product did not meet my expectations, support was helpful though.. 005, email = john.crichton@moya.com. 005, satisfaction_level = 1. 005, comments = Very dissatisfied with the product quality and delivery time.. 006, email = dana.scully@fbi.com. 006, satisfaction_level = 4. 006, comments = Happy with the product, but had a minor issue which was quickly resolved.. 007, email =", "open": "data/assets/persona/files/customer-satisfaction-survey-results.xlsx"}, {"id": "e832d79f963f7641", "name": "e832d79f963f7641", "kind": "document", "text": "This EXAMPLE event includes services like:\nMia's Simple Fracture (in-network emergency room visit and follow up care), 1 = Mia's Simple Fracture (in-network emergency room visit and follow up care).  The plan's overall deductible, 1 = $500. Specialist copayment, 1 = $50.   Hospital (facility) coinsurance, 1 = 20%.  Other coinsurance, 1 = 20%\nEmergency room care (including medical supplies)\n[Diagnostic test (x-ray)](https://www.healthcare.gov/sbc-glossary/#diagnostic-test)\n[Durable medical equipment (crutches)](https://www.healthcare.gov/sbc-glossary/#durable-medical-equipment)\n[Rehabilitation services (physical therapy)](https://www.healthcare.gov/sbc-glossary/#rehabilitation-services)", "open": "data/assets/persona/documents/health-plan-sbc.pdf"}, {"id": "44096dddad807d02", "name": "44096dddad807d02", "kind": "document", "text": "To see examples of how this plan might cover costs for a sample medical situation, see the next section.\nPRA Disclosure Statement: According to the Paperwork Reduction Act of 1995, no persons are required to respond to a collection of information unless it displays a valid OMB control number. The valid OMB control number for this information collection is 0938-1146. The time required to complete this information collection is estimated to average 0.02 hours per response, including the time to review instructions, search existing data resources, gather the data needed, and complete and review the information collection. If you have comments concerning the accuracy of the time estimate(s) or suggestions for improving this form, please write to: CMS, 7500 Security Boulevard, Attn: PRA Reports Clearance Officer, Mail Stop C4-26-05, Baltimore, Maryland 21244-1850.\n[* For more information about limitations and exceptions, see the plan or policy document at [www.insert.com].]\n- Chiropractic care\n- Hearing aids\n- Weight loss programs\n- Routine eye care (Adult)\n- Routine foot care", "open": "data/assets/persona/documents/health-plan-sbc.pdf"}, {"id": "c2a616eeaaa4f7d7", "name": "c2a616eeaaa4f7d7", "kind": "document", "text": "Additional Information About This Loan\nLENDER\nNMLS/__ LICENSE ID\nLOAN OFFICER\nNMLS/__ LICENSE ID 12345\nEMAIL\nPHONE\nFicus Bank\nJoe Smith joesmith@ficusbank.com\n123-456-7890\nMORTGAGE BROKER NMLS/__ LICENSE ID LOAN OFFICER NMLS/__ LICENSE ID EMAIL\nPHONE", "open": "data/assets/persona/documents/loan-estimate.pdf"}]}}
+{"t": 12.016, "kind": "done", "text": "I found the feedback records. Here are the scores (ratings) given by each person:\n\n| Person | Score (rating) |\n|---|---|\n| Olivia Smith | 4 |\n| Mia Anderson | 2 |\n| Mason Thompson | 3 |\n\nSupporting feedback text:\n- **Olivia Smith** — \"Very happy with the product quality.\" (olivia.smith@fastmail.com)\n- **Mia Anderson** — \"Expected more based on the reviews.\" (mia.anderson@corporatemail.com)\n- **Mason Thompson** — \"Decent product, but there's room for improvement.\" (mason.thompson@domain.com)", "data": {"steps": 3, "model_ms": 10605, "tools_ms": 1373, "input_tokens": 10302, "output_tokens": 216, "stop_reason": "stop", "cut_off": false}}
