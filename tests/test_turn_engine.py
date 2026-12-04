@@ -2543,6 +2543,17 @@ def test_a_correction_carries_what_each_changed_value_was(model_server, db, ran)
     assert [row["was"] for row in again.data["decision"]["rows"]] == [None, None]
 
 
+def test_was_is_matched_only_by_a_label_on_one_row():
+    # "Archive the two Amazon emails" corrected to "just the first one": the kept row
+    # must not read as having been the other email
+    two = [
+        {"label": "Amazon", "value": "Your order has shipped"},
+        {"label": "Amazon", "value": "Delivered: your package"},
+        {"label": "Mark Davies", "value": "Re: Hiking trip Saturday"},
+    ]
+    assert engine._by_label(two) == {"Mark Davies": "Re: Hiking trip Saturday"}
+
+
 def test_was_is_trimmed_to_the_words_that_differ():
     assert (
         engine._differing(

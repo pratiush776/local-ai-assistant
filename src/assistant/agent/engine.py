@@ -1721,14 +1721,16 @@ def _decision(
     replaced = _replaced([e for e in entries if e.id < own[0].id], request)
     earlier = {}
     if replaced is not None:
-        earlier = {
-            row["label"]: row["value"]
-            for row in _kept_decision(replaced, entries)["rows"]
-        }
+        earlier = _by_label(_kept_decision(replaced, entries)["rows"])
+    now = _by_label([{"label": row.label, "value": row.value} for row in card.rows])
     rows = []
     for row in card.rows:
         was = row.was
-        if was is None and earlier.get(row.label, row.value) != row.value:
+        if (
+            was is None
+            and row.label in now
+            and earlier.get(row.label, row.value) != row.value
+        ):
             was = earlier[row.label]
         rows.append(
             {
@@ -1749,6 +1751,16 @@ def _decision(
         "not_done": card.not_done,
         "failed": card.failed,
         "replaces": replaced["id"] if replaced is not None else None,
+    }
+
+
+def _by_label(rows: list[dict]) -> dict[str, str]:
+    """Each row's value by its label, for the labels that name one row only: a label
+    on several rows (two emails from one sender) does not say which row is which, so
+    no `was` is matched by it."""
+    labels = [row["label"] for row in rows]
+    return {
+        row["label"]: row["value"] for row in rows if labels.count(row["label"]) == 1
     }
 
 
