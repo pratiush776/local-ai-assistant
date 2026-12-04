@@ -389,7 +389,7 @@ def test_a_marketing_email_is_read_without_its_link_addresses(synthetic):
     assert all(len(url) <= shaper.LINK_MOST for url in URL.findall(result))
     assert "[image:" not in result and "<https://" not in result
     assert "[link: click.shoply.example.com]" in result
-    assert "\n[link: click.shoply.example.com]\n\n[link: click.shoply" in result
+    assert "\n> [link: click.shoply.example.com]\n>\n> [link: click.shoply" in result
     assert "Shop women's coats" in result and "Unsubscribe" in result
 
 
@@ -409,7 +409,7 @@ def test_too_long_with_find_is_focused_on_what_was_asked(synthetic, monkeypatch)
     assert str(result) == (
         "Winter sale starts now\n\n"
         "From: Shoply <deals@shoply.example.com> | Wed 07:30 | to: owner@example.com\n"
-        "Members get an extra 10% off\n" + shaper.LEFT_OUT
+        "> Members get an extra 10% off\n" + shaper.LEFT_OUT
     )
 
 
@@ -489,12 +489,12 @@ def test_a_conversation_reads_each_message_without_the_quoted_ones(mailbox):
     assert str(result) == (
         "Hiking trip on Saturday (2 messages)\n\n"
         "From: Mark Davies <mark@example.com> | yesterday 14:10 | to: owner@example.com\n"
-        "Are you up for the hike on Saturday?\n\n"
-        "Mark\n"
+        "> Are you up for the hike on Saturday?\n>\n"
+        "> Mark\n"
         "Attachments: route.pdf (PDF), photo.jpg (image)\n\n"
         "From: owner@example.com | today 09:27 | to: mark@example.com | "
         "cc: ann@example.com\n"
-        "Yes, count me in."
+        "> Yes, count me in."
     )
 
 
@@ -507,8 +507,10 @@ def test_too_long_without_find_cuts_the_older_messages_and_keeps_the_newest(
     result = str(registry.run("read_email", {"id": message_id("ask")}))
     assert len(result) <= 700
     older = result.split("to: owner@example.com\n")[1].split("\nAttachments:")[0]
-    assert older == ("Plan: " + "walk on, " * 200)[: shaper.OLDER_MESSAGE_CHARS]
-    assert result.endswith(f"cc: ann@example.com\nYes, count me in.\n{shaper.LEFT_OUT}")
+    assert older == "> " + ("Plan: " + "walk on, " * 200)[: shaper.OLDER_MESSAGE_CHARS]
+    assert result.endswith(
+        f"cc: ann@example.com\n> Yes, count me in.\n{shaper.LEFT_OUT}"
+    )
 
 
 def test_too_long_with_words_is_focused_on_them(synthetic, monkeypatch):
@@ -523,7 +525,7 @@ def test_too_long_with_words_is_focused_on_them(synthetic, monkeypatch):
     text = str(find(words="socks", include_promotions=True))
     assert asked == ["socks"]
     assert len(text) <= 900
-    assert text.endswith(f"\nWool socks, three for two\n{shaper.LEFT_OUT}")
+    assert text.endswith(f"\n> Wool socks, three for two\n{shaper.LEFT_OUT}")
 
 
 def test_two_opened_emails_share_what_is_left(synthetic, monkeypatch):
