@@ -37,6 +37,7 @@ class OAuthServer:
         self.access_seconds = access_seconds
         self.advertised_scopes = ["mail.read", "mail.send"]
         self.deny = False  # the person declines on the sign-in page
+        self.open_unsigned = False  # a request with no sign-in at all is served
         self.revoke_fails = False
         self.requests: list[tuple[str, str]] = []  # (method, path) of each request
         self.authorize_queries: list[dict] = []
@@ -95,7 +96,8 @@ class OAuthServer:
         path = request.url.path
         self.requests.append((request.method, path))
         if path.startswith("/mcp"):
-            if self._bearer_ok(request):
+            unsigned = "authorization" not in request.headers
+            if self._bearer_ok(request) or (self.open_unsigned and unsigned):
                 await self._mcp(scope, receive, send)
                 return
             metadata = f"{self.url}/.well-known/oauth-protected-resource/mcp"

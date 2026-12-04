@@ -211,6 +211,18 @@ def test_login_keeps_the_client_and_tokens_and_shows_no_secret(
         assert secret not in shown
 
 
+def test_login_signs_in_at_a_server_that_answers_unsigned_requests(
+    service, browser, memory_keychain
+):
+    # Google's server lists its tools to anyone: no 401 ever starts the sign-in.
+    service.open_unsigned = True
+    signed_in(service, browser)
+
+    kept = keychain.read("remote")
+    assert kept.tokens.access_token in service.access_tokens
+    assert len(browser.pages) == 1
+
+
 def test_declining_on_the_sign_in_page_keeps_the_client_and_no_tokens(
     service, browser, memory_keychain
 ):

@@ -108,6 +108,26 @@ class _Provider(OAuthClientProvider):
         self.context.client_metadata.scope = self.scope
         return await super()._perform_authorization()
 
+    async def _auth_flow(self, request: httpx2.Request) -> Any:
+        """The toolkit signs in only when the server answers 401, and a server may
+        answer some requests without a sign-in (Google's lists its tools to anyone).
+        So in `login`, a request that would go out unsigned is answered 401 here, not
+        sent: the sign-in runs first, and the request then goes out signed."""
+        flow = super()._auth_flow(request)
+        try:
+            outgoing = await anext(flow)
+            while True:
+                unsigned = (
+                    outgoing is request and "Authorization" not in request.headers
+                )
+                if self.callback is not None and unsigned:
+                    answer = httpx2.Response(401, request=request)
+                else:
+                    answer = yield outgoing
+                outgoing = await flow.asend(answer)
+        except StopAsyncIteration:
+            return
+
 
 async def _no_browser(url: str) -> None:
     raise NeedsSignIn()
