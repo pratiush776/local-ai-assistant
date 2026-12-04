@@ -52,6 +52,7 @@ OUTSIDE_TEXT = {
     "web_fetch",
     "find_emails",
     "read_email",
+    "mark_emails",  # it names the emails it changed
 }
 SENDS = {"create_calendar_event": "participants"}
 DESTROYS = {

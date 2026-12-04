@@ -68,7 +68,8 @@ def test_the_raw_calls_fit_the_double_and_only_the_shaped_tools_are_on_the_menu(
         assert (tool.asks, tool.outside_text) == (False, True)
     marks = registry.get("mark_emails")
     assert marks.source == "gmail"
-    assert (marks.asks, marks.outside_text, marks.sensitive) == (True, False, False)
+    # it names the emails it changed: their senders and subjects are outside text
+    assert (marks.asks, marks.outside_text, marks.sensitive) == (True, True, False)
 
 
 def test_a_search_lists_previews_with_thread_ids_and_opens_the_best_match():

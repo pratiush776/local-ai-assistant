@@ -461,9 +461,10 @@
       "enum": [
        "all",
        "unread",
-       "read"
+       "read",
+       "starred"
       ],
-      "description": "all = read and unread together (the default); unread = only the unread ones; read = only the ones already read."
+      "description": "all = read and unread together (the default); unread = only the unread ones; read = only the ones already read; starred = only the starred ones."
      },
      "has_attachment": {
       "type": "boolean",
@@ -512,16 +513,42 @@
   "type": "function",
   "function": {
    "name": "mark_emails",
-   "description": "Change emails in Gmail: mark them read or unread, star or unstar them, archive them (out of the inbox, kept in All Mail), move them back to the inbox, or add or remove one of the user's labels. Give the ids from a find_emails result. Acts on the whole conversation.",
+   "description": "Change emails in Gmail: mark them read or unread, star or unstar them, archive them (out of the inbox, kept in All Mail), move them back to the inbox, or add or remove one of the user's labels. Say which emails the way the user did: who sent them, words they contain (\"the invoice\" = words: invoice), unread or not; it finds them itself, newest first. Acts on the whole conversation and says which emails it changed.",
    "parameters": {
     "type": "object",
     "properties": {
+     "sender": {
+      "type": "string",
+      "description": "Who sent the emails: a person's name, a company or an address."
+     },
+     "words": {
+      "type": "string",
+      "description": "One or two distinctive words the emails contain (a topic, a product, a word of the subject)."
+     },
+     "which": {
+      "type": "string",
+      "enum": [
+       "all",
+       "unread",
+       "read",
+       "starred"
+      ],
+      "description": "all (the default), unread, read or starred emails only."
+     },
+     "newer_than_days": {
+      "type": "integer",
+      "description": "Only emails from the last N days."
+     },
+     "count": {
+      "type": "integer",
+      "description": "How many of the matching emails, newest first: 1 for \"the email\" (the default), 2 for \"the two\", 10 for \"all of them\"."
+     },
      "ids": {
       "type": "array",
       "items": {
        "type": "string"
       },
-      "description": "The emails' ids, copied exactly from a find_emails result (1 to 10)."
+      "description": "Instead of describing them: the emails' ids from a find_emails result of this turn."
      },
      "action": {
       "type": "string",
@@ -543,7 +570,6 @@
      }
     },
     "required": [
-     "ids",
      "action"
     ]
    }

@@ -199,6 +199,7 @@ _READS = {
     ("web_fetch", False): "web page",
     ("find_emails", True): "email",
     ("read_email", True): "email",
+    ("mark_emails", True): "email",
 }
 
 
