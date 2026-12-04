@@ -140,7 +140,7 @@ composer.
 - One amber dot, spent in exactly one place: the assistant is working.
 - Only your words sit in a bubble. The assistant's answer is plain text on the page.
 - Soft geometry: pills, circles and generous radii. No hard corners, no shadows.
-- Motion only where work is under way: the dot breathes, a busy chat's row pulses.
+- Small, fast motion with a reason (see Motion). Nothing moves for decoration.
 
 ## Colors
 
@@ -288,11 +288,34 @@ circles (2.75rem).
 
 ## Motion
 
-Two motions, both meaning "work is under way". The amber dot breathes (scale 1 to 1.5, 1.6s, ease-in-out, endless) while the
-assistant works. Text arrives as it is written, with a thin ink caret that blinks (1.1s)
-and no fade or slide. A chat's row pulses (opacity 1 to 0.45, 1.8s, ease-in-out) while
-the chat is being saved to memory or deleted. Under `prefers-reduced-motion` the dot and
-the caret are still and the row is simply muted.
+Motion is small, fast and has a reason: it confirms a press, shows where something came
+from, or says work is under way. Nothing moves for decoration, and text being written
+never animates. All of it is CSS (transitions, `@starting-style`, the open and closed
+states the component kit exposes); there is no motion library.
+
+**Tokens** (in `index.css`): `--ease-out: cubic-bezier(0.23, 1, 0.32, 1)`; durations
+`--motion-press: 100ms`, `--motion-fast: 140ms`, `--motion-base: 200ms`. Only `transform`
+and `opacity` move, and colours on hover.
+
+| Where | Motion |
+|---|---|
+| Any button, a chat row, a suggestion | Hover: the background or text colour eases in `fast`. Press: `scale(0.97)` in `press`. |
+| The chat menu, chat details | Opens from its button: opacity 0 to 1 and `scale(0.96)` to 1, `fast`, `ease-out`, with the transform origin at the button. Closes in `press`, opacity only. |
+| The delete dialog | The dialog: opacity and `scale(0.96)` to 1 in `base`. The dimmed page: opacity in `base`. Closing: `fast`. |
+| The chats panel, docked | Closing and opening: the panel slides and fades over `base` while the conversation takes or gives the room. |
+| The chats panel, as a sheet | Slides in from the left over `base`; out in `fast`. |
+| Your message, when sent | Appears with opacity 0 to 1 and a rise of 0.5rem, `base`. Recorded messages on opening a chat do not animate. |
+| Copy to tick, send to stop | The two glyphs cross-fade with a slight scale, `fast`. |
+| A chat's written name arriving | The old title fades out and the new one in, `base`. |
+| The working dot | Breathes (scale 1 to 1.5, 1.6s, ease-in-out, endless). |
+| A chat being saved or deleted | Its row pulses (opacity 1 to 0.45, 1.8s, ease-in-out). |
+| The caret after the words being written | Blinks (1.1s). |
+
+**Never animated:** the answer's text as it arrives, scrolling, the theme switch, anything
+done from the keyboard many times a day.
+
+**Under `prefers-reduced-motion`** nothing moves: transitions are instant, the dot and the
+caret are still, a busy row is simply muted.
 
 ## Components
 
@@ -316,7 +339,7 @@ Top to bottom, each part with room around it:
 then takes the whole width, and the top bar shows the Chats button and the new-chat
 button at its left, as it does in a narrow window. The Chats button opens the panel again
 (docked in a wide window, the sheet in a narrow one). The choice is remembered on the
-device. Opening and closing are instant.
+device.
 
 ### A chat's row
 A title and, at its right end, one ghost circle with three dots: the chat's menu (name
@@ -328,8 +351,11 @@ motion, see Motion), can not be opened, and its menu is off. If that chat is the
 screen it stays, with the message field off and the line "Saving this chat to memory…"
 until the save ends.
 
-**The menu** is a small `paper` panel with a hairline (0.75rem corners, at least 12rem
-wide, rows 2.75rem high):
+**The menu** is minimal: a small `paper` panel with a hairline edge (0.75rem corners,
+about 11rem wide, rows 2.5rem high where a mouse is the pointer and 2.75rem on touch), two
+rows and **no line between them**. It opens beside the chats panel, to the right of the
+row's button and a little clear of the panel's edge, level with the row, so it never
+covers the list (in the sheet, where there is no room beside, it opens under the button).
 
 | Row | When | What it does |
 |---|---|---|
@@ -337,11 +363,9 @@ wide, rows 2.75rem high):
 | "Saving…" (off) | being saved | |
 | a tick and "Saved to memory" (off) | saved | |
 | "Nothing to save" (off) | nothing said in it | |
-| — a hairline — | | |
 | "Delete" in `danger` | always (off, with the reason as its title, while the chat is answering or being saved) | Opens the delete dialog below. |
 
-Delete sits last and under a line, in the one place `danger` is used, so it is never
-pressed by accident. If a save fails, one line says so at the top of the screen for a few
+Delete sits last, in the one place `danger` is used, so it is never pressed by accident. If a save fails, one line says so at the top of the screen for a few
 seconds: "Couldn't save that chat to memory."
 
 ### Deleting a chat
