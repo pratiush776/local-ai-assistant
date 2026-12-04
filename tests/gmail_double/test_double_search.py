@@ -94,8 +94,10 @@ def test_search(mail, query, subjects):
 @pytest.mark.parametrize(
     ("query", "named"),
     [
-        ("newer_than:7d", "`newer_than:`"),
-        ("project has:attachment", "`has:`"),
+        ("older_than:7d", "`older_than:`"),
+        ("newer_than:2m", "only a number of days"),
+        ("project has:drive", "`has:drive`"),
+        ("category:inbox", "`category:inbox`"),
         ("label:wins", "`label:`"),
         ("after:2024/05/01", "`after:`"),
         ("from:amy OR from:david", "`OR`"),
@@ -105,7 +107,7 @@ def test_search(mail, query, subjects):
         ("{from:amy from:david}", "`( )` or `{ }`"),
         ("+holiday", "`+word`"),
         ("holiday AROUND 10 vacation", "`AROUND`"),
-        ("is:starred", "`is:starred`"),
+        ("is:important", "`is:important`"),
         ("in:trash", "`in:trash`"),
         ('"unclosed phrase', "an unclosed quote"),
         ("from:", "with nothing after it"),

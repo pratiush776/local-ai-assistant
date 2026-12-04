@@ -78,7 +78,7 @@ def test_one_search_and_one_open_succeed_over_the_wire(tmp_path):
         )
         thread_id = found.structured_content["threads"][0]["id"]
         opened = await client.call_tool("get_thread", {"threadId": thread_id})
-        refused = await client.call_tool("search_threads", {"query": "newer_than:7d"})
+        refused = await client.call_tool("search_threads", {"query": "label:wins"})
         return found, opened, refused
 
     # the toolkit checks each result against Google's output format and raises
@@ -90,7 +90,7 @@ def test_one_search_and_one_open_succeed_over_the_wire(tmp_path):
     assert len(found.structured_content["threads"]) == 3
     assert "plaintextBody" in opened.structured_content["messages"][0]
     assert refused.is_error and refused.structured_content is None
-    assert "`newer_than:`" in refused.content[0].text
+    assert "`label:`" in refused.content[0].text
     assert _doubles() == []
 
 
@@ -172,7 +172,8 @@ def test_without_the_option_a_client_that_can_not_be_asked_gets_mail_held_back(
     assert held.structured_content == {
         "id": message_id("7"),
         "messageCount": 1,
-        "viewUrl": f"https://mail.google.com/mail/u/0/#all/{message_id('7')}",
+        "viewUrl": "https://mail.google.com/mail/?authuser=owner@example.com"
+        f"#all/thread-f:{int(message_id('7'), 16)}",
         "omittedContent": _omitted(1),
     }
 

@@ -49,11 +49,11 @@ def main(argv: list[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
     try:
-        emails = load(args.mailbox)
+        mailbox = load(args.mailbox)
     except MailboxError as exc:
         print(exc, file=sys.stderr)
         sys.exit(1)
-    serve(Double(emails, Dates(anchor=args.anchor, today=args.today)), args.approval)
+    serve(Double(mailbox, Dates(anchor=args.anchor, today=args.today)), args.approval)
 
 
 if __name__ == "__main__":

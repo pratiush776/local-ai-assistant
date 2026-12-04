@@ -9,6 +9,8 @@ from gmail_double.tools import Double
 DEMO = (
     Path(__file__).resolve().parents[2] / "data" / "assets" / "persona" / "inbox.json"
 )
+# A small mailbox of the kinds of mail Google's server was seen serving.
+SYNTHETIC = Path(__file__).resolve().parent / "synthetic_mailbox.json"
 OWNER = "owner@example.com"
 
 

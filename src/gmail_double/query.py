@@ -8,6 +8,7 @@ to see what the assistant's model writes.
 
 import re
 from collections.abc import Callable
+from datetime import datetime, timedelta
 
 from gmail_double.mailbox import Address, Email
 
@@ -15,8 +16,19 @@ Match = Callable[[Email], bool]
 
 UNDERSTOOD = (
     'plain words, "quoted phrases", from:, to:, subject:, is:read, is:unread, '
-    "in:inbox, in:sent and AND"
+    "is:starred, in:inbox, in:sent, category:primary, category:social, "
+    "category:promotions, category:updates, category:forums, newer_than:Nd, "
+    "has:attachment and AND"
 )
+# `category:` words and the categories they find (primary: personal, or none)
+_CATEGORY = {
+    "primary": ("personal", None),
+    "social": ("social",),
+    "promotions": ("promotions",),
+    "updates": ("updates",),
+    "forums": ("forums",),
+}
+_DAYS = re.compile(r"^(?P<days>[0-9]+)d$")
 _WORD = re.compile(r"\w+")
 _OPERATOR = re.compile(r"^(?P<name>[A-Za-z_]+):(?P<value>.*)$", re.DOTALL)
 _EMAIL_ADDRESS = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -31,9 +43,10 @@ def words(text: str) -> list[str]:
     return _WORD.findall(text.lower())
 
 
-def parse(query: str) -> Match:
-    """One test of an email for the whole query. Raises `Unsupported`, naming every
-    form it does not understand."""
+def parse(query: str, now: Callable[[], datetime]) -> Match:
+    """One test of an email for the whole query. `now` gives the present moment on
+    the clock the mailbox's dates are written in (read once, for `newer_than:`).
+    Raises `Unsupported`, naming every form it does not understand."""
     tests: list[Match] = []
     refused: list[str] = []
     try:
@@ -42,7 +55,7 @@ def parse(query: str) -> Match:
         tokens, refused = [], [str(exc)]
     for token in tokens:
         try:
-            test = _term(token)
+            test = _term(token, now)
         except Unsupported as exc:
             refused.append(str(exc))
             continue
@@ -79,7 +92,7 @@ def _unquoted(token: str) -> str:
     return "".join(part for i, part in enumerate(token.split('"')) if i % 2 == 0)
 
 
-def _term(token: str) -> Match | None:
+def _term(token: str, now: Callable[[], datetime]) -> Match | None:
     """The test for one term, or None for the `AND` between terms."""
     if token == "AND":
         return None
@@ -93,7 +106,7 @@ def _term(token: str) -> Match | None:
         raise Unsupported(f"`( )` or `{{ }}` (`{token}`)")
     operator = _OPERATOR.match(token)
     if operator is not None:
-        return _operator(token, operator["name"].lower(), operator["value"])
+        return _operator(token, operator["name"].lower(), operator["value"], now)
     if token.startswith('"') and token.endswith('"') and len(token) > 1:
         phrase = _needle(token, token[1:-1])
         return lambda email: _in(phrase, email.subject) or _in(phrase, email.body)
@@ -107,17 +120,30 @@ def _term(token: str) -> Match | None:
     )
 
 
-def _operator(token: str, name: str, value: str) -> Match:
-    if name in ("is", "in"):
+def _operator(token: str, name: str, value: str, now: Callable[[], datetime]) -> Match:
+    if name in ("is", "in", "has"):
         test = {
             "is:unread": lambda email: email.unread,
             "is:read": lambda email: not email.unread,
+            "is:starred": lambda email: email.starred,
             "in:inbox": lambda email: email.received,
             "in:sent": lambda email: not email.received,
+            "has:attachment": lambda email: bool(email.attachments),
         }.get(f"{name}:{value.lower()}")
         if test is None:
             raise Unsupported(f"`{token}`")
         return test
+    if name == "category":
+        categories = _CATEGORY.get(value.lower())
+        if categories is None:
+            raise Unsupported(f"`{token}`")
+        return lambda email: email.category in categories
+    if name == "newer_than":
+        days = _DAYS.match(value.lower())
+        if days is None:
+            raise Unsupported(f"`{token}` (only a number of days, such as 7d)")
+        since = now() - timedelta(days=int(days["days"]))
+        return lambda email: email.timestamp > since
     if name not in ("from", "to", "subject"):
         raise Unsupported(f"`{name}:` (`{token}`)")
     if not value:

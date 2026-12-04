@@ -6,7 +6,7 @@ import re
 from datetime import date
 
 import pytest
-from double_mailboxes import DEMO, OWNER, double, raw
+from double_mailboxes import DEMO, OWNER, SYNTHETIC, double, raw
 
 from gmail_double import mailbox
 from gmail_double.mailbox import Dates, load
@@ -47,9 +47,9 @@ BARE = raw(
 
 def _every_result(d: Double) -> list[dict]:
     results = [d.search_threads({"view": v, "pageSize": 50}) for v in VIEWS]
-    for email in d.emails:
+    for thread in d.threads:
         for f in FORMATS:
-            results.append(d.get_thread({"threadId": email.id, "messageFormat": f}))
+            results.append(d.get_thread({"threadId": thread.id, "messageFormat": f}))
     return results
 
 
@@ -83,7 +83,11 @@ def _unnamed_keys(value, schema: dict, defs: dict, where: str = "") -> list[str]
 
 def test_every_key_of_every_result_is_named_by_googles_output_format(tmp_path):
     search, thread = _schema("search_threads"), _schema("get_thread")
-    for d in (Double(load(DEMO)), double(tmp_path, [FULL, BARE])):
+    for d in (
+        Double(load(DEMO)),
+        Double(load(SYNTHETIC)),
+        double(tmp_path, [FULL, BARE]),
+    ):
         results = _every_result(d)
         searches = results[: len(VIEWS)]
         for result in searches:
@@ -110,6 +114,10 @@ MINIMAL = {
     "date",
     "labelIds",
     "viewUrl",
+    "threadId",
+    "internalDate",
+    "historyId",
+    "sizeEstimate",
 }
 METADATA = MINIMAL - {"snippet", "subject"}
 THREAD = {"id", "messageCount", "viewUrl", "messages"}
@@ -150,8 +158,12 @@ def test_the_values_of_the_fields(tmp_path):
     message = full["messages"][0]
     the_id = full["id"]
     assert message["id"] == the_id
-    assert full["viewUrl"] == message["viewUrl"]
-    assert message["viewUrl"] == f"https://mail.google.com/mail/u/0/#all/{the_id}"
+    assert message["threadId"] == the_id
+    view = (
+        f"https://mail.google.com/mail/?authuser={OWNER}#all/thread-f:{int(the_id, 16)}"
+    )
+    assert full["viewUrl"] == view
+    assert message["viewUrl"] == f"{view}|msg-f:{int(the_id, 16)}"
     assert message["sender"] == "ann@example.com"
     assert message["toRecipients"] == [OWNER, "bob@example.org"]
     assert message["ccRecipients"] == ["carol@example.net"]
@@ -163,8 +175,9 @@ def test_the_values_of_the_fields(tmp_path):
     ]
     assert message["date"] == "2024-05-10T09:00:00Z"
     assert message["labelIds"] == ["INBOX", "UNREAD"]
-    assert message["snippet"] == " ".join(LONG_BODY.split())[:200]
-    assert len(message["snippet"]) == 200
+    # cut at the end of the last whole word that fits in 200 characters
+    assert message["snippet"] == " ".join(LONG_BODY.split())[:196]
+    assert message["snippet"].endswith(" word")
     assert message["plaintextBody"] == LONG_BODY
     # a field with nothing in it is left out
     assert bare["messages"][0] == {
@@ -173,7 +186,11 @@ def test_the_values_of_the_fields(tmp_path):
         "toRecipients": ["bob@example.org"],
         "date": "2024-05-01T08:00:00Z",
         "labelIds": ["SENT"],
-        "viewUrl": bare["viewUrl"],
+        "viewUrl": f"{bare['viewUrl']}|msg-f:{int(bare['id'], 16)}",
+        "threadId": bare["id"],
+        "internalDate": "1714550400000",
+        "historyId": bare["messages"][0]["historyId"],
+        "sizeEstimate": bare["messages"][0]["sizeEstimate"],
     }
 
 
@@ -206,10 +223,10 @@ def test_opening_an_id_from_a_search_gives_the_full_body_and_nothing_hidden(tmp_
 
 def test_ids_are_sixteen_hex_characters_unique_and_stable():
     first, second = load(DEMO), load(DEMO)
-    ids = [e.id for e in first]
+    ids = [e.id for e in first.emails]
     assert all(re.fullmatch(r"[0-9a-f]{16}", i) for i in ids)
     assert len(set(ids)) == len(ids) == len(json.loads(DEMO.read_text())["emails"])
-    assert sorted(ids) == sorted(e.id for e in second)
+    assert sorted(ids) == sorted(e.id for e in second.emails)
     assert (
         mailbox.message_id("32") == mailbox.message_id("32") != mailbox.message_id("31")
     )
