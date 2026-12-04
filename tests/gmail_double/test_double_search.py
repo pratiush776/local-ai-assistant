@@ -98,7 +98,7 @@ def test_search(mail, query, subjects):
         ("newer_than:2m", "only a number of days"),
         ("project has:drive", "`has:drive`"),
         ("category:inbox", "`category:inbox`"),
-        ("label:wins", "`label:`"),
+        ("before:2024/05/01", "`before:`"),
         ("after:2024/05/01", "`after:`"),
         ("from:amy OR from:david", "`OR`"),
         ("-movie", "a leading `-`"),

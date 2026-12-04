@@ -169,6 +169,22 @@ def names() -> frozenset[str]:
     return frozenset(_BY_NAME)
 
 
+def asks(name: str, args: dict) -> bool:
+    """Whether this request waits for the user's decision before it runs: its tool asks
+    and the request is not one the tool lets run at once (`Tool.free`). A name that is
+    no tool, or a `free` that raises (logged), asks."""
+    tool = get(name)
+    if tool is None:
+        return True
+    if not tool.asks or tool.free is None:
+        return tool.asks
+    try:
+        return not tool.free(args)
+    except Exception:
+        log.exception("whether the tool %s asks could not be read", name)
+        return True
+
+
 def menu(names: Collection[str] | None = None) -> list[dict]:
     """The menu the model reads: every tool's entry, or, when `names` is given, the
     entries of those tools, in menu order."""

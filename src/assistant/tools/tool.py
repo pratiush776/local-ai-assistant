@@ -22,8 +22,8 @@ class Row:
 class Card:
     """The question asked before a tool changes something, in plain words, written by
     the tool from the values it will run with: what the change is (`kind`: "reminder",
-    "event", "person", "draft", "file" or "other"), the question (`title`), the words
-    of the yes button (`action`), the change (`rows`), one sentence about its
+    "event", "person", "draft", "file", "email" or "other"), the question (`title`), the
+    words of the yes button (`action`), the change (`rows`), one sentence about its
     consequence (`note`), and the receipt's words for each way it can end (`done`,
     `not_done`, `failed`)."""
 
@@ -46,6 +46,9 @@ class Tool:
     parameters: dict  # the JSON schema of its arguments, as the model reads it
     run: Callable[..., str]  # called with the request's arguments as keywords
     asks: bool = True  # the user decides before it runs
+    # For a tool that asks: a request for which it returns True runs without asking.
+    # None: every request asks. Read through `registry.asks`.
+    free: Callable[[dict], bool] | None = None
     outside_text: bool = False  # its result holds text written by others
     recipients: Callable[[dict], str] | None = None  # where a request's addresses are
     destroys: bool = False  # it removes or overwrites the user's data for good

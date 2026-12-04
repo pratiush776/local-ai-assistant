@@ -1,7 +1,9 @@
 """The Gmail shaper (`mcp/shapers/gmail.py`): the Google search words `find_emails`
 writes from its arguments, the plain lines the model reads, the best match opened, the
 cleaned conversation `read_email` gives within `RESULT_CHARS`, and the sources the app
-cites. The definition naming a shaper, in the settings.
+cites. `mark_emails`: each action on the double's labels, which ask and which run at
+once, its card, Gmail's own labels refused, the permission check, and what is opened
+and kept. The definition naming a shaper, in the settings.
 
 Against the Gmail double over stdio, on `tests/gmail_double/synthetic_mailbox.json` (its
 dates as written, today pinned to 2026-11-28) and on mailboxes written per test. Local
@@ -14,17 +16,20 @@ import sys
 import time
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from fake_model_server import final, reply, tool_call
 
 from assistant import mcp
 from assistant.agent import engine
 from assistant.knowledge import rag
 from assistant.mcp import demo, settings
+from assistant.mcp.keychain import KeychainProblem
 from assistant.mcp.settings import Server
 from assistant.mcp.shapers import gmail as shaper
 from assistant.tools import registry
-from assistant.tools.tool import ToolResult
+from assistant.tools.tool import Card, Row, ToolResult
 from gmail_double.mailbox import message_id
 
 SYNTHETIC = Path(__file__).with_name("gmail_double") / "synthetic_mailbox.json"
@@ -624,6 +629,537 @@ def test_a_mail_source_reaches_the_app_as_a_citation_of_its_gmail_address(synthe
     }
 
 
+# ---------- (i) marking: mark_emails ----------
+
+
+def _email(file_id: str, **fields) -> dict:
+    return {
+        "id": file_id,
+        "timestamp": "2026-11-27T10:00:00",
+        "sender": "Mark Davies <mark@example.com>",
+        "recipients": ["owner@example.com"],
+        "cc": [],
+        "bcc": [],
+        "subject": "Hello",
+        "body": "Hello.",
+        "status": "received",
+        "read": True,
+        **fields,
+    }
+
+
+MARKING = [
+    _email("ask", subject="Hiking trip", read=False, thread="trip"),
+    _email(
+        "reply",
+        timestamp="2026-11-27T12:00:00",
+        sender="owner@example.com",
+        recipients=["mark@example.com"],
+        subject="Re: Hiking trip",
+        status="sent",
+        thread="trip",
+    ),
+    _email(
+        "bill",
+        timestamp="2026-11-26T10:00:00",
+        sender="billing@power.example",
+        subject="Your bill",
+    ),
+    _email(
+        "sale",
+        timestamp="2026-11-25T10:00:00",
+        sender="Shop <shop@example.com>",
+        subject="Sale",
+        read=False,
+        category="promotions",
+    ),
+]
+HIKE, BILL, SHOP = (message_id(i) for i in ("ask", "bill", "sale"))
+UNKNOWN = "0123456789abcdef"
+READONLY = "https://www.googleapis.com/auth/gmail.readonly"
+MESSAGES_MODIFY = "https://www.googleapis.com/auth/gmail.messages.modify"
+LABELS_CREATE = "https://www.googleapis.com/auth/gmail.labels.create"
+WIDER = (
+    'Changing emails needs a wider Gmail sign-in. Tell the user to run "connections '
+    'login gmail" in the terminal. Nothing was changed.'
+)
+
+
+@pytest.fixture
+def marking(mailbox, monkeypatch):
+    """The double over `MARKING`, connected for the test: `.hub`, and `.calls`, each
+    call the shaper makes through the hub (entry, arguments)."""
+    hub = mailbox(MARKING)
+    made = []
+    real = hub.fetch
+
+    def fetch(server_name, entry, arguments):
+        made.append((entry.name, arguments))
+        return real(server_name, entry, arguments)
+
+    monkeypatch.setattr(hub, "fetch", fetch)
+    return SimpleNamespace(hub=hub, calls=made, real=real)
+
+
+def mark(ids, action, label=None) -> ToolResult:
+    arguments = {"ids": ids, "action": action}
+    if label is not None:
+        arguments["label"] = label
+    return registry.run("mark_emails", arguments)
+
+
+def labels_now(marking, thread_id: str) -> list[list[str]]:
+    """Each message's labels in the double, as Google reports them."""
+    entry = next(
+        e for e in settings.definition("gmail").entries if e.name == "get_thread"
+    )
+    opened = marking.real(
+        "gmail", entry, {"threadId": thread_id, "messageFormat": "MINIMAL"}
+    )
+    return [m.get("labelIds", []) for m in opened["messages"]]  # none: left out
+
+
+def sent(marking) -> list[str]:
+    """The names of the calls that change something."""
+    changes = ("label_thread", "unlabel_thread", "create_label")
+    return [name for name, _ in marking.calls if name in changes]
+
+
+@pytest.mark.parametrize(
+    ("action", "said", "before", "after"),
+    [
+        ("read", "Marked read", ["INBOX", "UNREAD"], ["INBOX"]),
+        ("unread", "Marked unread", ["INBOX"], ["INBOX", "UNREAD"]),
+        ("star", "Starred", ["INBOX"], ["INBOX", "STARRED"]),
+        ("archive", "Archived", ["INBOX"], []),
+    ],
+)
+def test_each_action_changes_the_labels_the_double_then_reports(
+    marking, action, said, before, after
+):
+    thread = HIKE if action == "read" else BILL
+    assert labels_now(marking, thread)[0] == before
+    result = mark([thread], action)
+    assert not result.failed, str(result)
+    assert str(result) == f"{said}: 1 email (id {thread})."
+    assert labels_now(marking, thread)[0] == after
+
+
+def test_the_undoing_actions_change_the_labels_back(marking):
+    mark([BILL], "star")
+    assert str(mark([BILL], "unstar")) == f"Unstarred: 1 email (id {BILL})."
+    assert labels_now(marking, BILL) == [["INBOX"]]
+    mark([BILL], "archive")
+    assert (
+        str(mark([BILL], "inbox")) == f"Moved back to the inbox: 1 email (id {BILL})."
+    )
+    assert labels_now(marking, BILL) == [["INBOX"]]
+
+
+def test_a_change_reaches_every_message_and_the_next_search(marking):
+    assert str(mark([HIKE, SHOP], "read")) == (
+        f"Marked read: 2 emails (ids {HIKE}, {SHOP})."
+    )
+    assert labels_now(marking, HIKE) == [["INBOX"], ["SENT"]]
+    assert "No emails matched" in str(find(which="unread"))
+    mark([HIKE], "archive")
+    assert labels_now(marking, HIKE) == [[], ["SENT"]]
+    assert listed(str(find())) == [BILL]
+
+
+@pytest.mark.parametrize(
+    ("action", "asks"),
+    [
+        ("read", False),
+        ("unread", False),
+        ("star", False),
+        ("unstar", False),
+        ("inbox", False),
+        (" READ ", False),
+        ("archive", True),
+        ("label", True),
+        ("unlabel", True),
+        ("delete", True),
+        ("", True),
+        (None, True),
+        (5, True),
+        (["read"], True),
+    ],
+)
+def test_only_the_free_actions_run_without_asking(action, asks):
+    assert registry.asks("mark_emails", {"ids": [HIKE], "action": action}) is asks
+    assert registry.asks("mark_emails", {"ids": [HIKE]}) is True
+
+
+def test_in_a_turn_a_free_action_runs_at_once_and_archive_asks(
+    marking, model_server, tmp_path
+):
+    db = tmp_path / "app.db"
+    model_server.script(
+        final(tool_calls=[tool_call("mark_emails", {"ids": [HIKE], "action": "read"})]),
+        reply("Marked it read."),
+        final(
+            tool_calls=[tool_call("mark_emails", {"ids": [BILL], "action": "archive"})]
+        ),
+        reply("Left it in the inbox."),
+    )
+
+    read = list(engine.run_turn("t", "mark it read", surface="gui", db_path=db))
+    archive = list(engine.run_turn("t", "archive the bill", surface="gui", db_path=db))
+
+    assert "approval_request" not in [e.kind for e in read]
+    assert labels_now(marking, HIKE)[0] == ["INBOX"]
+    pause = archive[-1]
+    assert (pause.kind, pause.text) == ("approval_request", "mark_emails")
+    assert pause.data["decision"]["kind"] == "email"
+    assert pause.data["decision"]["title"] == "Archive this email?"
+    assert labels_now(marking, BILL)[0] == ["INBOX"]  # nothing sent before the yes
+
+    declined = list(
+        engine.resolve_approval("t", pause.data["request_id"], False, db_path=db)
+    )
+    assert declined[-1].kind == "done"
+    assert labels_now(marking, BILL)[0] == ["INBOX"]
+
+    model_server.script(
+        final(
+            tool_calls=[tool_call("mark_emails", {"ids": [BILL], "action": "archive"})]
+        ),
+        reply("Archived."),
+    )
+    again = list(
+        engine.run_turn("t", "archive it after all", surface="gui", db_path=db)
+    )
+    approved = list(
+        engine.resolve_approval("t", again[-1].data["request_id"], True, db_path=db)
+    )
+    [result] = [e for e in approved if e.kind == "tool_result"]
+    assert result.data["ok"] and result.data["result"] == (
+        f"Archived: 1 email (id {BILL})."
+    )
+    assert labels_now(marking, BILL)[0] == []
+
+
+def test_the_archive_card_names_each_email_by_sender_and_subject(marking):
+    one = registry.card("mark_emails", {"ids": [BILL], "action": "archive"})
+    assert one == Card(
+        kind="email",
+        title="Archive this email?",
+        action="Archive",
+        rows=(Row("billing@power.example", "Your bill"),),
+        note=(
+            'It leaves the inbox and stays in All Mail. "Move it back to the inbox" '
+            "undoes it."
+        ),
+        done="Archived",
+        not_done="Not archived",
+        failed="Couldn't archive",
+    )
+    two = registry.card("mark_emails", {"ids": f"{HIKE}, {SHOP}", "action": "archive"})
+    assert two.title == "Archive 2 emails?"
+    # a conversation is named by its newest message
+    assert two.rows == (
+        Row("owner@example.com", "Re: Hiking trip"),
+        Row("Shop", "Sale"),
+    )
+    assert two.note == (
+        'They leave the inbox and stay in All Mail. "Move them back to the inbox" '
+        "undoes it."
+    )
+
+
+def test_label_creates_a_missing_label_once_and_says_so(marking):
+    card = registry.card(
+        "mark_emails", {"ids": [HIKE, BILL], "action": "label", "label": "Taxes"}
+    )
+    assert (card.kind, card.title, card.action) == (
+        "email",
+        'Label 2 emails "Taxes"?',
+        "Label",
+    )
+    assert card.note == '"Taxes" is a new label.'
+    assert (card.done, card.not_done, card.failed) == (
+        "Labelled",
+        "Not labelled",
+        "Couldn't label",
+    )
+
+    result = mark([HIKE, BILL], "label", "Taxes")
+    assert (
+        str(result) == f'Labelled "Taxes" (a new label): 2 emails (ids {HIKE}, {BILL}).'
+    )
+    assert sent(marking) == ["create_label", "label_thread", "label_thread"]
+    assert labels_now(marking, HIKE) == [
+        ["INBOX", "UNREAD", "Label_1"],
+        ["SENT", "Label_1"],
+    ]
+    assert listed(str(find(words="label"))) == []  # a label is not a word of the text
+
+    # the label exists now: found by name in any case, never made again
+    again = registry.card(
+        "mark_emails", {"ids": [SHOP], "action": "label", "label": "taxes"}
+    )
+    assert (again.title, again.note) == ('Label this email "Taxes"?', None)
+    marking.calls.clear()
+    assert (
+        str(mark([SHOP], "label", "taxes")) == f'Labelled "Taxes": 1 email (id {SHOP}).'
+    )
+    assert sent(marking) == ["label_thread"]
+
+
+def test_unlabel_removes_the_users_label_and_names_their_labels_when_missing(marking):
+    assert registry.check(
+        "mark_emails", {"ids": [HIKE], "action": "unlabel", "label": "Taxes"}
+    ) == (
+        'No label "Taxes" among the user\'s labels. The user has no labels of their own.'
+    )
+    mark([HIKE], "label", "Taxes")
+    assert registry.check(
+        "mark_emails", {"ids": [HIKE], "action": "unlabel", "label": "Bills"}
+    ) == ('No label "Bills" among the user\'s labels. Their labels: Taxes.')
+    card = registry.card(
+        "mark_emails", {"ids": [HIKE], "action": "unlabel", "label": "TAXES"}
+    )
+    assert card == Card(
+        kind="email",
+        title='Remove the label "Taxes" from this email?',
+        action="Remove label",
+        rows=(Row("owner@example.com", "Re: Hiking trip"),),
+        note=None,
+        done="Label removed",
+        not_done="Label kept",
+        failed="Couldn't remove the label",
+    )
+    assert str(mark([HIKE], "unlabel", "TAXES")) == (
+        f'Removed the label "Taxes": 1 email (id {HIKE}).'
+    )
+    assert labels_now(marking, HIKE) == [["INBOX", "UNREAD"], ["SENT"]]
+
+
+@pytest.mark.parametrize(
+    ("action", "name", "said"),
+    [
+        ("label", "Trash", "mark_emails can not label it. Nothing was changed."),
+        ("label", "SPAM", "mark_emails can not label it. Nothing was changed."),
+        ("label", "all mail", "mark_emails can not label it. Nothing was changed."),
+        (
+            "label",
+            "Category_Social",
+            "mark_emails can not label it. Nothing was changed.",
+        ),
+        (
+            "unlabel",
+            "important",
+            "mark_emails can not unlabel it. Nothing was changed.",
+        ),
+        ("label", "Inbox", 'Use the action "inbox" instead.'),
+        ("unlabel", "INBOX", 'Use the action "archive" instead.'),
+        ("label", "starred", 'Use the action "star" instead.'),
+        ("unlabel", "Starred", 'Use the action "unstar" instead.'),
+        ("label", "unread", 'Use the action "unread" instead.'),
+        ("unlabel", "Un read", 'Use the action "read" instead.'),
+    ],
+)
+def test_gmails_own_labels_are_never_reachable_by_name(marking, action, name, said):
+    result = mark([HIKE], action, name)
+    assert result.failed
+    assert (
+        str(result)
+        == f"\"{name}\" is one of Gmail's own labels, not one of the user's. {said}"
+    )
+    assert sent(marking) == []
+    assert marking.calls == []  # refused before anything is asked of Google
+
+
+def test_a_system_label_google_lists_is_refused_by_its_name_too(marking, monkeypatch):
+    monkeypatch.setattr(shaper, "RESERVED", frozenset())
+    result = mark([HIKE], "label", "Chat")
+    assert str(result) == (
+        "\"Chat\" is one of Gmail's own labels, not one of the user's. mark_emails "
+        "can not label it. Nothing was changed."
+    )
+    assert [name for name, _ in marking.calls] == ["list_labels"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "said"),
+    [
+        (
+            {"ids": [], "action": "read"},
+            "mark_emails needs the ids of emails from a find_emails result.",
+        ),
+        (
+            {"ids": " ", "action": "read"},
+            "mark_emails needs the ids of emails from a find_emails result.",
+        ),
+        (
+            {"ids": [f"{n:016x}" for n in range(11)], "action": "read"},
+            "mark_emails changes at most 10 emails at a time; it was given 11.",
+        ),
+        (
+            {"ids": [HIKE], "action": "delete"},
+            "action is one of read, unread, star, unstar, archive, inbox, label, unlabel.",
+        ),
+        (
+            {"ids": [HIKE], "action": "label"},
+            'The action "label" needs label: the name of the label.',
+        ),
+        (
+            {"ids": [HIKE], "action": "unlabel", "label": " "},
+            'The action "unlabel" needs label: the name of the label.',
+        ),
+    ],
+)
+def test_arguments_that_can_not_be_read_are_refused_before_anything_is_sent(
+    marking, arguments, said
+):
+    assert registry.check("mark_emails", arguments) == said
+    assert marking.calls == []
+
+
+def test_ids_are_forgiven_their_form(marking):
+    result = mark(f"id {HIKE}, {BILL} {HIKE}", "star")
+    assert str(result) == f"Starred: 2 emails (ids {HIKE}, {BILL})."
+
+
+def test_an_unknown_id_is_refused_in_check_for_an_asking_action(marking):
+    result = mark([BILL, UNKNOWN], "archive")
+    assert result.failed
+    assert str(result) == (
+        f"No email has the id {UNKNOWN}. Copy the id exactly from a find_emails result."
+    )
+    assert sent(marking) == []
+    assert labels_now(marking, BILL) == [["INBOX"]]
+
+
+def test_an_unknown_id_in_a_free_action_is_named_and_the_rest_are_changed(marking):
+    result = mark([HIKE, UNKNOWN], "read")
+    assert result.failed
+    assert str(result) == (
+        f"Marked read: 1 email (id {HIKE}).\n"
+        f"Not changed: id {UNKNOWN} (no email has this id)."
+    )
+    alone = mark([UNKNOWN], "star")
+    assert alone.failed
+    assert str(alone) == f"Not changed: id {UNKNOWN} (no email has this id)."
+
+
+def test_a_lost_call_is_said_as_the_hub_says_it(marking, monkeypatch):
+    lost = ToolResult(
+        "The connection to gmail was lost during the call. It may or may not have been carried out.",
+        failed=True,
+    )
+    real = marking.hub.fetch
+
+    def fetch(server_name, entry, arguments):
+        if entry.name == "label_thread" and arguments["threadId"] == BILL:
+            return lost
+        return real(server_name, entry, arguments)
+
+    monkeypatch.setattr(marking.hub, "fetch", fetch)
+    result = mark([HIKE, BILL], "star")
+    assert result.failed
+    assert str(result) == f"Starred: 1 email (id {HIKE}).\nId {BILL}: {lost}"
+
+
+def test_without_the_permission_nothing_is_asked_or_sent(marking, monkeypatch):
+    monkeypatch.setattr(marking.hub, "granted", lambda name: frozenset({READONLY}))
+    for action in ("read", "archive"):
+        result = mark([HIKE], action)
+        assert result.failed and str(result) == WIDER
+    assert registry.check("mark_emails", {"ids": [HIKE], "action": "archive"}) == WIDER
+    assert marking.calls == []
+    assert labels_now(marking, HIKE)[0] == ["INBOX", "UNREAD"]
+
+
+def test_making_a_label_needs_its_own_permission(marking, monkeypatch):
+    monkeypatch.setattr(
+        marking.hub, "granted", lambda name: frozenset({READONLY, MESSAGES_MODIFY})
+    )
+    assert str(mark([HIKE], "star")) == f"Starred: 1 email (id {HIKE})."
+    marking.calls.clear()
+    result = mark([HIKE], "label", "Taxes")
+    assert result.failed and str(result) == WIDER
+    assert [name for name, _ in marking.calls] == ["list_labels"]
+
+    monkeypatch.setattr(
+        marking.hub,
+        "granted",
+        lambda name: frozenset({READONLY, MESSAGES_MODIFY, LABELS_CREATE}),
+    )
+    assert not mark([HIKE], "label", "Taxes").failed
+    # the label exists now: labelling with it needs no permission to make one
+    monkeypatch.setattr(
+        marking.hub, "granted", lambda name: frozenset({READONLY, MESSAGES_MODIFY})
+    )
+    assert not mark([BILL], "label", "Taxes").failed
+
+
+def test_an_unreadable_keychain_refuses_in_plain_words(marking, monkeypatch):
+    def locked(name):
+        raise KeychainProblem("the Keychain is locked")
+
+    monkeypatch.setattr(marking.hub, "granted", locked)
+    assert str(mark([HIKE], "read")) == (
+        "The gmail sign-in could not be read (the Keychain is locked). Nothing was "
+        "changed."
+    )
+    assert marking.calls == []
+
+
+def test_an_opened_email_is_kept_for_the_card_and_the_second_check(
+    marking, monkeypatch
+):
+    arguments = {"ids": [HIKE, BILL], "action": "archive"}
+    assert registry.check("mark_emails", arguments) is None
+    registry.card("mark_emails", arguments)
+    assert not registry.run("mark_emails", arguments).failed  # checks again, then runs
+    assert [name for name, _ in marking.calls] == [
+        "get_thread",
+        "get_thread",
+        "unlabel_thread",
+        "unlabel_thread",
+    ]
+
+    marking.calls.clear()
+    monkeypatch.setattr(shaper, "OPENED_SECONDS", 0.0)  # kept no longer
+    assert registry.check("mark_emails", arguments) is None
+    assert [name for name, _ in marking.calls] == ["get_thread", "get_thread"]
+
+
+def test_a_label_gmail_gives_no_id_for_is_never_sent(marking, monkeypatch):
+    real = marking.hub.fetch
+
+    def fetch(server_name, entry, arguments):
+        if entry.name == "create_label":
+            return {"name": arguments["displayName"], "labelType": "USER"}
+        return real(server_name, entry, arguments)
+
+    monkeypatch.setattr(marking.hub, "fetch", fetch)
+    result = mark([HIKE, BILL], "label", "Taxes")
+    assert result.failed
+    assert str(result) == 'Gmail gave no id for the label "Taxes". Nothing was changed.'
+    assert sent(marking) == []  # no label_thread; create_label was answered here
+
+
+def test_mail_held_back_can_not_be_asked_about_and_free_changes_still_run(mailbox):
+    mailbox(MARKING, approval="ask")
+    result = mark([BILL], "archive")
+    assert result.failed
+    assert str(result) == (
+        f"Google holds the email {BILL} back until the user allows this assistant to "
+        "read it, so the user can not be asked about it. Tell the user to run "
+        '"connections allow gmail" in the terminal. Nothing was changed.'
+    )
+    # a change is never held back: a free action needs no reading
+    assert str(mark([BILL], "star")) == f"Starred: 1 email (id {BILL})."
+
+
+def test_a_free_action_opens_nothing(marking):
+    mark([HIKE, BILL], "star")
+    assert [name for name, _ in marking.calls] == ["label_thread", "label_thread"]
+
+
 # ---------- (h) the settings ----------
 
 
@@ -670,5 +1206,5 @@ def test_a_shaped_tool_whose_name_is_taken_skips_its_server(tmp_path, monkeypatc
 def test_the_menu_holds_the_shaped_tools_where_the_entries_were():
     names = [tool.name for tool in registry.TOOLS]
     at = names.index("draft_email")
-    assert names[at - 2 : at] == ["find_emails", "read_email"]
-    assert not {"search_threads", "get_thread"} & set(names)
+    assert names[at - 3 : at] == ["find_emails", "read_email", "mark_emails"]
+    assert not set(shaper.CALLS) & set(names)

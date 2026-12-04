@@ -507,6 +507,47 @@
  {
   "type": "function",
   "function": {
+   "name": "mark_emails",
+   "description": "Change emails in Gmail: mark them read or unread, star or unstar them, archive them (out of the inbox, kept in All Mail), move them back to the inbox, or add or remove one of the user's labels. Give the ids from a find_emails result. Acts on the whole conversation.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "ids": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "The emails' ids, copied exactly from a find_emails result (1 to 10)."
+     },
+     "action": {
+      "type": "string",
+      "enum": [
+       "read",
+       "unread",
+       "star",
+       "unstar",
+       "archive",
+       "inbox",
+       "label",
+       "unlabel"
+      ],
+      "description": "What to do: read, unread, star, unstar, archive, inbox (back to the inbox), label (add the label) or unlabel (remove it)."
+     },
+     "label": {
+      "type": "string",
+      "description": "The name of the user's label, for label and unlabel."
+     }
+    },
+    "required": [
+     "ids",
+     "action"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
    "name": "draft_email",
    "description": "Write an email as a draft. Nothing is sent: the user reads the draft and sends it themselves. Use for any request to write, reply to or send an email.",
    "parameters": {

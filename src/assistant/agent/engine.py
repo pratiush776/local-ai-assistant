@@ -58,8 +58,8 @@ What a real surface may do to a turn, and what the loop guarantees:
   on the summary.
 
 The safety checks: the turn's menu as its scope, the request's shape against the
-tool's schema (`registry.check`), `security.check_call`, approval for the tools that ask
-(`Tool.asks`) and for sensitive tools after a stranger's text was read
+tool's schema (`registry.check`), `security.check_call`, approval for the requests
+that ask (`registry.asks`) and for sensitive tools after a stranger's text was read
 (`security.taint_warning`), the fence around such text, and the repeat guard. Tools run
 through `registry.run`; a tool that fails is recorded as an error.
 """
@@ -755,7 +755,7 @@ def _checked_first_step(
     # resumes to the next, so a caller may queue several (the old-drafts job asks about
     # each old draft in one thread). A read after an approval would not run until that
     # approval was resolved, so it is refused here.
-    asking = [i for i, r in enumerate(step) if registry.get(r["name"]).asks]
+    asking = [i for i, r in enumerate(step) if registry.asks(r["name"], r["arguments"])]
     if asking != list(range(len(step) - len(asking), len(step))):
         raise ValueError(
             "in the first step, the requests that need approval must come last, after "
@@ -1502,7 +1502,7 @@ def _resolve(
             yield from _result(turn, request, blocked, is_error=True)
             continue
         warning = security.taint_warning(tool, read=_read(read))
-        if tool.asks or warning is not None:
+        if registry.asks(name, args) or warning is not None:
             yield from _ask_approval(turn, request)
             return "paused"
         yield from _run_tool(turn, request)

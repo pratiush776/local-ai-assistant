@@ -43,6 +43,7 @@ ASKS = {
     "add_person",
     "update_person",
     "delete_person",
+    "mark_emails",
 }
 OUTSIDE_TEXT = {
     "search_knowledge",
@@ -94,8 +95,11 @@ NEITHER = {
 }
 # A People write changes who the user trusts — sensitive, so a tainted turn warns.
 TRUST_CHANGING = {"add_person", "update_person", "delete_person"}
-# The mail reads: made by the Gmail shaper, on the menu through the door.
+# The mail tools: made by the Gmail shaper, on the menu through the door. Marking
+# asks (per request: archive and labels ask, the rest run at once) and writes its own
+# card.
 MAIL_READS = {"find_emails", "read_email"}
+MAIL_CARDS = {"mark_emails"}
 
 
 def named(flag) -> set[str]:
@@ -103,8 +107,10 @@ def named(flag) -> set[str]:
 
 
 def test_the_tools_and_what_each_one_is():
-    assert len(registry.TOOLS) == 29
-    assert {t.name for t in registry.TOOLS if t.source == "gmail"} == MAIL_READS
+    assert len(registry.TOOLS) == 30
+    assert {t.name for t in registry.TOOLS if t.source == "gmail"} == (
+        MAIL_READS | MAIL_CARDS
+    )
     assert registry.names() == ASKS | OUTSIDE_TEXT | NEITHER
     assert named(lambda t: t.asks) == ASKS
     assert named(lambda t: t.outside_text) == OUTSIDE_TEXT
@@ -112,7 +118,7 @@ def test_the_tools_and_what_each_one_is():
     assert named(lambda t: t.destroys) == DESTROYS
     assert named(lambda t: t.trust_changing) == TRUST_CHANGING
     assert named(lambda t: t.sensitive) == set(SENDS) | DESTROYS | TRUST_CHANGING
-    assert named(lambda t: t.card is not None) == CARDS
+    assert named(lambda t: t.card is not None) == CARDS | MAIL_CARDS
     assert CARDS == named(lambda t: t.source is None and (t.asks or t.sensitive))
 
 

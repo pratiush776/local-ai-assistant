@@ -1,18 +1,27 @@
 """Gmail's tools for the model, made here in the door from Google's own results:
-`find_emails` (a search, newest first, with the full text of the best match) and
-`read_email` (one conversation in full).
+`find_emails` (a search, newest first, with the full text of the best match),
+`read_email` (one conversation in full) and `mark_emails` (read or unread, starred or
+not, archived or back in the inbox, or one of the user's labels added or removed, on
+whole conversations).
 
 The model reads plain lines, never Google's JSON: each email's thread id, sender, subject,
 local date and preview, and a conversation's messages cleaned of what the model can not
 use (long link addresses, image markers, quoted earlier messages, invisible characters),
 the whole within `RESULT_CHARS`. Google's search words are written here from the
 arguments, so the model never writes them.
+
+`mark_emails` asks the user first to archive and to add or remove a label, and runs at
+once otherwise (`Tool.free`). Its result is in our words only. The only Gmail labels it
+ever sends are its own (`UNREAD`, `STARRED`, `INBOX`) and the user's own labels, found by
+name; and it sends no change the kept sign-in does not permit.
 """
 
 import html
 import logging
 import re
-from dataclasses import dataclass
+import threading
+import time
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -20,7 +29,8 @@ from urllib.parse import urlparse
 from assistant import clock
 from assistant.knowledge import rag
 from assistant.knowledge.evidence import Evidence
-from assistant.tools.tool import Failure, Tool, ToolResult
+from assistant.mcp.keychain import KeychainProblem
+from assistant.tools.tool import Card, Failure, Row, Tool, ToolResult
 
 if TYPE_CHECKING:
     from assistant.mcp.hub import Hub
@@ -28,8 +38,16 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-NAMES = ("find_emails", "read_email")  # the tools made
-CALLS = ("search_threads", "get_thread")  # the entries called, never on the menu
+NAMES = ("find_emails", "read_email", "mark_emails")  # the tools made
+# the entries called, never on the menu
+CALLS = (
+    "search_threads",
+    "get_thread",
+    "list_labels",
+    "label_thread",
+    "unlabel_thread",
+    "create_label",
+)
 
 # One result as a whole, in characters: it fits the share of the model's context a
 # tool result is given (`Settings.result_cap`, 1,500 tokens, in `context/builder.py`).
@@ -116,12 +134,141 @@ READ_PARAMETERS = {
     },
     "required": ["id"],
 }
+MARK_DESCRIPTION = (
+    "Change emails in Gmail: mark them read or unread, star or unstar them, archive "
+    "them (out of the inbox, kept in All Mail), move them back to the inbox, or add or "
+    "remove one of the user's labels. Give the ids from a find_emails result. Acts on "
+    "the whole conversation."
+)
+MARK_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "ids": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "The emails' ids, copied exactly from a find_emails result "
+            "(1 to 10).",
+        },
+        "action": {
+            "type": "string",
+            "enum": [
+                "read",
+                "unread",
+                "star",
+                "unstar",
+                "archive",
+                "inbox",
+                "label",
+                "unlabel",
+            ],
+            "description": "What to do: read, unread, star, unstar, archive, inbox "
+            "(back to the inbox), label (add the label) or unlabel (remove it).",
+        },
+        "label": {
+            "type": "string",
+            "description": "The name of the user's label, for label and unlabel.",
+        },
+    },
+    "required": ["ids", "action"],
+}
+
+# ---------- marking: the constants ----------
+
+MINIMAL = "MINIMAL"  # a conversation's sender, subject and labels, without the text
+IDS_MOST = 10
+OPENED_SECONDS = 120.0  # how long an email opened for a question is kept
+LABEL_NOT_FOUND = "labelId not found"  # Google's answer for an unknown label id
+USER = "USER"  # the `labelType` of a label the user made
+_AUTH = "https://www.googleapis.com/auth/"
+# The scopes Google accepts for a change to a conversation's labels, and for making a
+# label (its tool pages, read 2026-12-04).
+CHANGE_SCOPES = frozenset(
+    {
+        "https://mail.google.com/",
+        f"{_AUTH}gmail.modify",
+        f"{_AUTH}gmail.messages",
+        f"{_AUTH}gmail.messages.modify",
+    }
+)
+CREATE_SCOPES = frozenset(
+    {
+        "https://mail.google.com/",
+        f"{_AUTH}gmail.modify",
+        f"{_AUTH}gmail.labels",
+        f"{_AUTH}gmail.labels.create",
+    }
+)
+# Gmail's own label names, written without case, spaces or underscores, and with any
+# `category` start: never a label of the user's. A request with one of these is
+# refused, so "label it Trash" can not become a delete.
+RESERVED = frozenset(
+    {
+        "inbox",
+        "spam",
+        "trash",
+        "sent",
+        "draft",
+        "drafts",
+        "starred",
+        "unread",
+        "important",
+        "chat",
+        "chats",
+        "allmail",
+        "scheduled",
+        "snoozed",
+        "primary",
+        "social",
+        "promotions",
+        "updates",
+        "forums",
+    }
+)
+# The action to use in place of adding (or removing) one of Gmail's own labels.
+INSTEAD = {
+    ("label", "inbox"): "inbox",
+    ("unlabel", "inbox"): "archive",
+    ("label", "starred"): "star",
+    ("unlabel", "starred"): "unstar",
+    ("label", "unread"): "unread",
+    ("unlabel", "unread"): "read",
+}
+
+
+@dataclass(frozen=True)
+class _Action:
+    call: str  # "add" (label_thread) or "remove" (unlabel_thread)
+    label: str | None  # the Gmail label it sends; None: the user's label named
+    asks: bool  # the user is asked first
+    done: str  # how the result says it, before the emails
+
+
+ACTIONS = {
+    "read": _Action("remove", "UNREAD", False, "Marked read"),
+    "unread": _Action("add", "UNREAD", False, "Marked unread"),
+    "star": _Action("add", "STARRED", False, "Starred"),
+    "unstar": _Action("remove", "STARRED", False, "Unstarred"),
+    "archive": _Action("remove", "INBOX", True, "Archived"),
+    "inbox": _Action("add", "INBOX", False, "Moved back to the inbox"),
+    "label": _Action("add", None, True, "Labelled"),
+    "unlabel": _Action("remove", None, True, "Removed the label"),
+}
 
 
 def tools(server: "Server", hub: "Hub") -> tuple[Tool, ...]:
-    """`find_emails` and `read_email` over the server's entries `CALLS`."""
+    """`find_emails`, `read_email` and `mark_emails` over the server's entries
+    `CALLS`."""
     entries = {entry.name: entry for entry in server.definition.entries}
     gmail = _Gmail(hub, server.name, entries["search_threads"], entries["get_thread"])
+    marks = _Marks(
+        hub,
+        server.name,
+        opening=entries["get_thread"],
+        labels=entries["list_labels"],
+        add=entries["label_thread"],
+        remove=entries["unlabel_thread"],
+        create=entries["create_label"],
+    )
     return (
         Tool(
             name="find_emails",
@@ -139,6 +286,18 @@ def tools(server: "Server", hub: "Hub") -> tuple[Tool, ...]:
             run=gmail.read,
             asks=False,
             outside_text=True,
+            source=server.name,
+        ),
+        Tool(
+            name="mark_emails",
+            description=MARK_DESCRIPTION,
+            parameters=MARK_PARAMETERS,
+            run=marks.run,
+            asks=True,
+            free=_free,
+            outside_text=False,
+            card=marks.card,
+            check=marks.check,
             source=server.name,
         ),
     )
@@ -385,6 +544,350 @@ def _thread_id(value: Any) -> str:
     return said
 
 
+# ---------- marking ----------
+
+
+def _action(value: Any) -> str | None:
+    """The action asked for, stripped and in lower case; None when it is none of
+    `ACTIONS`."""
+    if not isinstance(value, str):
+        return None
+    said = value.strip().lower()
+    return said if said in ACTIONS else None
+
+
+def _free(arguments: dict) -> bool:
+    """A request of `mark_emails` that runs without asking: its action is one that
+    does not ask. Anything that can not be read asks."""
+    action = _action(arguments.get("action"))
+    return action is not None and not ACTIONS[action].asks
+
+
+def _ids(value: Any) -> tuple[str, ...]:
+    """The ids the model gave: a list, one id, or ids separated by commas or spaces;
+    a leading "id " forgiven, each id once, in order."""
+    given = value if isinstance(value, list) else [value]
+    found: list[str] = []
+    for item in given:
+        if item is None:
+            continue
+        for word in re.split(r"[,\s]+", str(item)):
+            if word and word.lower() != "id" and word not in found:
+                found.append(word)
+    return tuple(found)
+
+
+def _reserved(name: str) -> bool:
+    """Whether `name` is one of Gmail's own labels (`RESERVED`)."""
+    plain = _plain(name)
+    return plain in RESERVED or plain.startswith("category")
+
+
+def _plain(name: str) -> str:
+    return name.lower().replace(" ", "").replace("_", "")
+
+
+def _emails(ids: tuple[str, ...]) -> str:
+    """`2 emails (ids A, B)`."""
+    if len(ids) == 1:
+        return f"1 email (id {ids[0]})"
+    return f"{len(ids)} emails (ids {', '.join(ids)})"
+
+
+@dataclass(frozen=True)
+class _Mark:
+    """What `mark_emails` was asked, its arguments made plain."""
+
+    ids: tuple[str, ...]
+    action: str
+    label: str | None  # the label's name, for label and unlabel
+
+    @classmethod
+    def of(cls, ids: Any = None, action: Any = None, label: Any = None) -> "_Mark":
+        found = _ids(ids)
+        if not found:
+            raise Failure(
+                "mark_emails needs the ids of emails from a find_emails result."
+            )
+        if len(found) > IDS_MOST:
+            raise Failure(
+                f"mark_emails changes at most {IDS_MOST} emails at a time; it was "
+                f"given {len(found)}."
+            )
+        chosen = _action(action)
+        if chosen is None:
+            raise Failure(f"action is one of {', '.join(ACTIONS)}.")
+        if ACTIONS[chosen].label is not None:
+            return cls(found, chosen, None)
+        name = _text(label)
+        if name is None:
+            raise Failure(f'The action "{chosen}" needs label: the name of the label.')
+        if _reserved(name):
+            raise Failure(_not_the_users(chosen, name))
+        return cls(found, chosen, name)
+
+    @property
+    def asks(self) -> bool:
+        return ACTIONS[self.action].asks
+
+
+def _not_the_users(action: str, name: str) -> str:
+    """The refusal of one of Gmail's own labels, with the action to use instead."""
+    said = f"\"{name}\" is one of Gmail's own labels, not one of the user's."
+    instead = INSTEAD.get((action, _plain(name)))
+    if instead is not None:
+        return f'{said} Use the action "{instead}" instead.'
+    return f"{said} mark_emails can not {action} it. Nothing was changed."
+
+
+class _Opened:
+    """The conversations opened for a question, by id, each kept `OPENED_SECONDS`:
+    the question and the check before running read them again without asking Google
+    (Google refuses after about 28 calls in six seconds). A failed open is not kept."""
+
+    def __init__(self) -> None:
+        self._kept: dict[str, tuple[float, dict]] = {}
+        self._lock = threading.Lock()
+
+    def get(self, thread_id: str) -> dict | None:
+        now = time.monotonic()
+        with self._lock:
+            kept = self._kept.get(thread_id)
+            if kept is None or now - kept[0] >= OPENED_SECONDS:
+                return None
+            return kept[1]
+
+    def keep(self, thread_id: str, content: dict) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._kept = {
+                k: v for k, v in self._kept.items() if now - v[0] < OPENED_SECONDS
+            }
+            self._kept[thread_id] = (now, content)
+
+
+@dataclass(frozen=True)
+class _Marks:
+    hub: "Hub"
+    server: str
+    opening: "Entry"
+    labels: "Entry"
+    add: "Entry"
+    remove: "Entry"
+    create: "Entry"
+    opened: _Opened = field(default_factory=_Opened)
+
+    def check(self, ids: Any = None, action: Any = None, label: Any = None) -> None:
+        """Raise `Failure` when the request can not be carried out: its arguments,
+        the permission of the kept sign-in, and, for a request that asks, each email
+        and the label it names. Sends nothing."""
+        mark = _Mark.of(ids, action, label)
+        self._permitted(CHANGE_SCOPES)
+        if mark.label is not None:
+            labels = self._labels(mark)
+            if _named(labels, mark.label) is None:
+                if mark.action == "unlabel":
+                    raise Failure(_no_label(labels, mark.label))
+                self._permitted(CREATE_SCOPES)
+        if mark.asks:
+            for thread_id in mark.ids:
+                self._open(thread_id)
+
+    def card(self, arguments: dict) -> Card:
+        """The question before archiving or labelling: one row per email, its
+        sender and subject."""
+        mark = _Mark.of(**arguments)
+        if not mark.asks:
+            raise Failure(f'"{mark.action}" runs without asking.')
+        rows = []
+        for thread_id in mark.ids:
+            opened = self._open(thread_id).get("messages") or []
+            messages = [m for m in opened if isinstance(m, dict)]
+            newest = messages[-1] if messages else {}
+            rows.append(Row(_sender(newest), _subject(newest)))
+        one = len(mark.ids) == 1
+        emails = "this email" if one else f"{len(mark.ids)} emails"
+        if mark.action == "archive":
+            return Card(
+                kind="email",
+                title=f"Archive {emails}?",
+                action="Archive",
+                rows=tuple(rows),
+                note=(
+                    'It leaves the inbox and stays in All Mail. "Move it back to the '
+                    'inbox" undoes it.'
+                    if one
+                    else 'They leave the inbox and stay in All Mail. "Move them back '
+                    'to the inbox" undoes it.'
+                ),
+                done="Archived",
+                not_done="Not archived",
+                failed="Couldn't archive",
+            )
+        named = str(mark.label)  # label and unlabel always name one
+        found = _named(self._labels(mark), named)
+        name = named if found is None else str(found.get("name") or named)
+        if mark.action == "label":
+            return Card(
+                kind="email",
+                title=f'Label {emails} "{name}"?',
+                action="Label",
+                rows=tuple(rows),
+                note=f'"{name}" is a new label.' if found is None else None,
+                done="Labelled",
+                not_done="Not labelled",
+                failed="Couldn't label",
+            )
+        return Card(
+            kind="email",
+            title=f'Remove the label "{name}" from {emails}?',
+            action="Remove label",
+            rows=tuple(rows),
+            note=None,
+            done="Label removed",
+            not_done="Label kept",
+            failed="Couldn't remove the label",
+        )
+
+    def run(self, ids: Any = None, action: Any = None, label: Any = None) -> ToolResult:
+        """One change per conversation, in order. The result names what changed and
+        what did not, in our words."""
+        mark = _Mark.of(ids, action, label)
+        what = ACTIONS[mark.action]
+        done, made = what.done, None
+        label_id = what.label
+        if mark.label is not None:
+            labels = self._labels(mark)
+            found = _named(labels, mark.label)
+            if found is None and mark.action == "unlabel":
+                return ToolResult(_no_label(labels, mark.label), failed=True)
+            if found is None:
+                made = self.hub.fetch(
+                    self.server, self.create, {"displayName": mark.label}
+                )
+                if isinstance(made, ToolResult):
+                    return ToolResult(
+                        f'The label "{mark.label}" could not be made: {made} Nothing '
+                        "was changed.",
+                        failed=True,
+                    )
+                found = made
+            label_id = str(found.get("labelId") or "")
+            name = str(found.get("name") or mark.label)
+            if not label_id:
+                return ToolResult(
+                    f'Gmail gave no id for the label "{name}". Nothing was changed.',
+                    failed=True,
+                )
+            done = f'{done} "{name}"' + (" (a new label)" if made is not None else "")
+        entry = self.add if what.call == "add" else self.remove
+        changed, lines = [], []
+        for thread_id in mark.ids:
+            answer = self.hub.fetch(
+                self.server, entry, {"threadId": thread_id, "labelIds": [label_id]}
+            )
+            if not isinstance(answer, ToolResult):
+                changed.append(thread_id)
+            elif NOT_FOUND in answer:
+                lines.append(f"Not changed: id {thread_id} (no email has this id).")
+            elif LABEL_NOT_FOUND in answer:
+                lines.append(
+                    f"Not changed: id {thread_id} (the label is not in Gmail any more)."
+                )
+            else:  # the hub's sentence, which says whether it may have run
+                lines.append(f"Id {thread_id}: {answer}")
+        if changed:
+            lines.insert(0, f"{done}: {_emails(tuple(changed))}.")
+        elif made is not None:
+            lines.insert(0, f'The new label "{mark.label}" was made.')
+        return ToolResult("\n".join(lines), failed=len(changed) < len(mark.ids))
+
+    def _permitted(self, scopes: frozenset[str]) -> None:
+        """Raise `Failure` when the kept sign-in grants none of `scopes`: a change
+        sent without the permission makes Google ask for a stronger sign-in, which
+        the app can not give, and the connection find and read use would drop."""
+        try:
+            granted = self.hub.granted(self.server)
+        except KeychainProblem as exc:
+            raise Failure(
+                f"The {self.server} sign-in could not be read ({exc}). Nothing was "
+                "changed."
+            ) from None
+        if granted is not None and not granted & scopes:
+            raise Failure(
+                "Changing emails needs a wider Gmail sign-in. Tell the user to run "
+                f'"connections login {self.server}" in the terminal. Nothing was '
+                "changed."
+            )
+
+    def _open(self, thread_id: str) -> dict:
+        """The conversation's sender, subject and labels (`MINIMAL`), kept for a
+        while; `Failure` when it can not be opened, or when Google holds its messages
+        back (the question could not name it)."""
+        content = self.opened.get(thread_id)
+        if content is not None:
+            return content
+        found = self.hub.fetch(
+            self.server, self.opening, {"threadId": thread_id, "messageFormat": MINIMAL}
+        )
+        if isinstance(found, ToolResult):
+            if NOT_FOUND in found:
+                raise Failure(
+                    f"No email has the id {thread_id}. Copy the id exactly from a "
+                    "find_emails result."
+                )
+            raise Failure(str(found))
+        if not found.get("messages"):
+            raise Failure(
+                f"Google holds the email {thread_id} back until the user allows this "
+                "assistant to read it, so the user can not be asked about it. Tell the "
+                f'user to run "connections allow {self.server}" in the terminal. '
+                "Nothing was changed."
+            )
+        self.opened.keep(thread_id, found)
+        return found
+
+    def _labels(self, mark: _Mark) -> list[dict]:
+        """The mailbox's labels. Raises `Failure` when they can not be listed, or when
+        the label `mark` names is one of Gmail's own (a label not of type USER)."""
+        listed = self.hub.fetch(self.server, self.labels, {})
+        if isinstance(listed, ToolResult):
+            raise Failure(str(listed))
+        labels = [x for x in listed.get("labels") or [] if isinstance(x, dict)]
+        gmails = {
+            _plain(str(x.get("name") or ""))
+            for x in labels
+            if x.get("labelType") != USER
+        }
+        if mark.label is not None and _plain(mark.label) in gmails:
+            raise Failure(_not_the_users(mark.action, mark.label))
+        return labels
+
+
+def _named(labels: list[dict], name: str) -> dict | None:
+    """The user's label called `name` (any case) among `labels`, or None."""
+    wanted = name.lower()
+    return next(
+        (
+            x
+            for x in labels
+            if x.get("labelType") == USER and str(x.get("name") or "").lower() == wanted
+        ),
+        None,
+    )
+
+
+def _no_label(labels: list[dict], name: str) -> str:
+    """The refusal of a label to remove that the user does not have."""
+    said = f'No label "{name}" among the user\'s labels.'
+    mine = [
+        str(x["name"]) for x in labels if x.get("labelType") == USER and x.get("name")
+    ]
+    if not mine:
+        return f"{said} The user has no labels of their own."
+    return f"{said} Their labels: {', '.join(mine)}."
+
+
 # ---------- the listing ----------
 
 
@@ -479,8 +982,8 @@ def _withheld(content: dict, server: str) -> list[str]:
 # ---------- one message's fields ----------
 
 
-def _who(message: dict) -> str:
-    """The sender: `Name <address>`, or the address alone when it has no name."""
+def _sender_name(message: dict) -> str | None:
+    """The display name of the message's sender, or None when it has none."""
     address = str(message.get("sender") or "")
     for pair in message.get("addressDisplayNames") or []:
         if not isinstance(pair, dict):
@@ -488,8 +991,22 @@ def _who(message: dict) -> str:
         if str(pair.get("emailAddress", "")).lower() == address.lower():
             name = " ".join(str(pair.get("displayName") or "").split())
             if name:
-                return f"{name} <{address}>"
+                return name
+    return None
+
+
+def _who(message: dict) -> str:
+    """The sender: `Name <address>`, or the address alone when it has no name."""
+    address = str(message.get("sender") or "")
+    name = _sender_name(message)
+    if name is not None:
+        return f"{name} <{address}>"
     return address or "(no sender)"
+
+
+def _sender(message: dict) -> str:
+    """The sender's name, else the address alone."""
+    return _sender_name(message) or str(message.get("sender") or "") or "(no sender)"
 
 
 def _subject(message: dict) -> str:

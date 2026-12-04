@@ -185,8 +185,10 @@ One thing is written without asking: an email draft. A draft is never sent.
 - **The words are written by the tool**, by code, from the very values it will run with,
   never by the model. They are kept with the question when it is asked, so a chat read
   back later shows what was asked, even when the thing it named has changed since.
-- `kind`: `"reminder"`, `"event"`, `"person"`, `"draft"`, `"file"` or `"other"` (a tool of
-  an outside service). It picks the card's icon.
+- `kind`: `"reminder"`, `"event"`, `"person"`, `"draft"`, `"file"`, `"email"` (a change to
+  the user's mail in Gmail: archive, add or remove a label) or `"other"` (another tool of
+  an outside service). It picks the card's icon; a kind the page does not know yet shows
+  the generic icon.
 - `title`: the question. `action`: the words of the yes button.
 - `rows`: the change in plain words. **Every value that changes something is there**, as
   it will be saved: text exactly as written, dates and times in words ("Thursday 10

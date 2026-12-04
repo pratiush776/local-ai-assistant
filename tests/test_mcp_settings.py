@@ -222,17 +222,35 @@ def test_the_gmail_definition_loads_by_name():
     gmail = settings.definition("gmail")
     assert gmail.service == "Gmail" and gmail.before == "draft_email"
     assert gmail.shaper == "gmail"
-    assert settings.menu_names(gmail) == ("find_emails", "read_email")
-    assert [(e.name, e.tool) for e in gmail.entries] == [
-        ("search_threads", "search_threads"),
-        ("get_thread", "get_thread"),
-    ]
+    assert settings.menu_names(gmail) == ("find_emails", "read_email", "mark_emails")
+    calls = (
+        "search_threads",
+        "get_thread",
+        "list_labels",
+        "label_thread",
+        "unlabel_thread",
+        "create_label",
+    )
+    assert [(e.name, e.tool) for e in gmail.entries] == [(c, c) for c in calls]
+    # the fingerprints of Google's tools as captured on 2026-12-04
     assert [e.reviewed for e in gmail.entries] == [
         "fe671ab8ef02ae26e81bbc6cd700c37db088efb7c7f6b8c2a48a20538822d272",
         "2665656c812ce3bf731625329f4ed7fa6fc8a379162ca40d671d19e18ff20c98",
+        "dc1be955424f0bc78ba09ca4ba51b655d022da97679a624366fc35f08226eafe",
+        "4b3e07fabde69389818fcad73de9fcc5a5a0084f67497d5e4f7ee673bb9ae56f",
+        "c8d62524f4b0c8191fd9a507dcb07d55402f4cc7d140f1102020b1bb772f6b04",
+        "3645792d8697f050e1c4fde8f874ea550948a9336836bb579c70e092c37fd7fc",
+    ]
+    # the reads take text written by others; the label calls change, and read none
+    assert [(e.asks, e.outside_text, e.destroys) for e in gmail.entries] == [
+        (False, True, False),
+        (False, True, False),
+        (False, False, False),
+        (True, False, False),
+        (True, False, False),
+        (True, False, False),
     ]
     for e in gmail.entries:
-        assert (e.asks, e.outside_text) == (False, True)
         assert (e.constants, e.omit) == ({}, ())
     with pytest.raises(ValueError, match="The definition 'nowhere' can not be used"):
         settings.definition("nowhere")
