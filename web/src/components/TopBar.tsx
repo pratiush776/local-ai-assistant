@@ -69,7 +69,7 @@ export function TopBar({ title, details }: Props) {
     // wide window the title starts a step to the left of the conversation's column and
     // chat details end a step to its right (as far as the window's margin allows): near
     // the chat, but out of its flow. The buttons keep to the window's corner.
-    <header className="@container relative flex min-h-11 items-center gap-2 bg-bone px-side pt-3 pb-2 wide:pt-2">
+    <header className="@container relative flex min-h-11 items-center gap-2 bg-bone px-side pt-4 pb-4 wide:pt-3 wide:pb-5">
       <div
         className={
           wide
@@ -81,7 +81,7 @@ export function TopBar({ title, details }: Props) {
       >
         {wide ? (
           !docked && (
-            <div className="absolute top-2 left-(--spacing-side) z-10 flex flex-col gap-3">
+            <div className="absolute top-3 left-(--spacing-side) z-10 flex flex-col gap-3">
               <button
                 type="button"
                 id={OPEN_CHATS_ID}
@@ -179,7 +179,7 @@ function ChatTitle({ title }: { title: string }) {
     <div className="grid min-w-0 grid-cols-1">
       <h1
         key={shown}
-        className={`col-start-1 row-start-1 min-w-0 truncate text-message font-semibold text-ink ${
+        className={`col-start-1 row-start-1 min-w-0 truncate font-display text-panel-title text-ink ${
           old === null ? '' : `${fade} starting:opacity-0`
         }`}
       >
@@ -190,7 +190,7 @@ function ChatTitle({ title }: { title: string }) {
           ref={leaving}
           key={old}
           aria-hidden="true"
-          className={`pointer-events-none col-start-1 row-start-1 min-w-0 truncate text-message font-semibold text-ink opacity-0 ${fade} starting:opacity-100`}
+          className={`pointer-events-none col-start-1 row-start-1 min-w-0 truncate font-display text-panel-title text-ink opacity-0 ${fade} starting:opacity-100`}
         >
           {old}
         </span>

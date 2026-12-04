@@ -199,8 +199,9 @@ there is no uppercase and no letter-spaced label.
 
 - Answers are `body` (1.03rem / 1.6) at a measure of at most 40rem.
 - Your message is `message` (1rem / 1.45) in the bubble.
-- A chat's title at the top of its conversation is `message` size (1rem), weight 600,
-  `ink`. In a wide window it starts 4rem to the left of the conversation's column (less
+- A chat's title at the top of its conversation is `panel-title` (Bricolage Grotesque
+  700, 1.25rem, `ink`): a size above the chat's text, so the two never compete, with
+  1rem to 1.25rem of room under it. In a wide window it starts 4rem to the left of the conversation's column (less
   when the window's margin is smaller): near the chat it names, but out of its flow.
   Chat details mirror it, ending 4rem to the right of the column.
 - Every size is in `rem` and follows the fluid root (see Responsive).
