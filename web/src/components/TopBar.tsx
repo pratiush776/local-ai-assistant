@@ -65,21 +65,23 @@ export function TopBar({ title, details }: Props) {
   )
 
   return (
-    // Opaque, so the conversation disappears under it and never runs into the title. The
-    // title starts at the left edge and chat details end at the right edge.
-    <header className="flex min-h-11 items-center gap-2 bg-bone px-side pt-3 pb-2 wide:pt-2">
+    // Opaque, so the conversation disappears under it and never runs into the title. In a
+    // wide window the title starts a step to the left of the conversation's column and
+    // chat details end a step to its right (as far as the window's margin allows): near
+    // the chat, but out of its flow. The buttons keep to the window's corner.
+    <header className="@container relative flex min-h-11 items-center gap-2 bg-bone px-side pt-3 pb-2 wide:pt-2">
       <div
         className={
           wide
             ? // The panel is closed: its two buttons stack at the corner, the second hanging
               // below the bar in the page's margin, and the title keeps clear of them.
-              'relative me-4 size-11 shrink-0 empty:hidden'
+              'contents'
             : 'flex shrink-0 items-center gap-2'
         }
       >
         {wide ? (
           !docked && (
-            <div className="absolute top-0 left-0 z-10 flex flex-col gap-2">
+            <div className="absolute top-2 left-(--spacing-side) z-10 flex flex-col gap-3">
               <button
                 type="button"
                 id={OPEN_CHATS_ID}
@@ -122,12 +124,27 @@ export function TopBar({ title, details }: Props) {
       </div>
 
       {/* Another chat's title is not a change of name: it is drawn at once. */}
-      {title !== null && <ChatTitle key={chatId} title={title} />}
-
-      <div className="ms-auto flex shrink-0 items-center gap-2">
-        {details && <ChatDetails details={details} wide={wide} />}
-        {!wide && newChat}
-      </div>
+      {wide ? (
+        // The margin beside the column, less the step; never under the corner's buttons.
+        <div
+          className={`flex min-w-0 flex-1 items-center justify-between gap-3 me-[max(0rem,calc((100cqw-var(--container-column))/2-4rem))] ${
+            docked
+              ? 'ms-[max(0rem,calc((100cqw-var(--container-column))/2-4rem))]'
+              : 'ms-[max(4rem,calc((100cqw-var(--container-column))/2-4rem))]'
+          }`}
+        >
+          {title !== null && <ChatTitle key={chatId} title={title} />}
+          {details && <ChatDetails details={details} wide />}
+        </div>
+      ) : (
+        <>
+          {title !== null && <ChatTitle key={chatId} title={title} />}
+          <div className="ms-auto flex shrink-0 items-center gap-2">
+            {details && <ChatDetails details={details} wide={false} />}
+            {newChat}
+          </div>
+        </>
+      )}
     </header>
   )
 }
