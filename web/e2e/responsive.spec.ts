@@ -174,7 +174,8 @@ test('at 1440 the panel closes, stays closed after a reload, and docks again', a
   await expect(panel).toBeVisible()
   await expect(chats).toBeHidden()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  expect(await answerLeft()).toBeCloseTo(before, 0)
+  // The conversation slides back into the room the panel takes.
+  await expect.poll(answerLeft).toBeCloseTo(before, 0)
 })
 
 test('closing and docking the panel hands keyboard focus to the button that takes its place', async ({ page }) => {

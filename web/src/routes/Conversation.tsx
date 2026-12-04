@@ -159,7 +159,8 @@ function LiveTurnView({ entry, onRetry }: { entry: LiveEntry; onRetry: () => voi
 
   return (
     <TurnView>
-      <UserMessage text={entry.turn.user} />
+      {/* The live turn's message rises in; recorded ones are drawn at once. */}
+      <UserMessage text={entry.turn.user} arriving />
       <Answer
         text={entry.turn.text}
         live

@@ -49,6 +49,14 @@
   --breakpoint-*: initial;
   --breakpoint-wide: 56rem;
 
+  /* Motion: one curve for everything that enters, leaves or gives under a press, and three
+     durations (a press, a small popup, a dialog or the panel). */
+  --ease-*: initial;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-press: 100ms;
+  --motion-fast: 140ms;
+  --motion-base: 200ms;
+
   --animate-breathe: breathe 1.6s ease-in-out infinite;
   --animate-blink: blink 1.1s steps(1) infinite;
   /* A chat row while the chat is being saved to memory or deleted. */
@@ -112,6 +120,38 @@
   :focus-visible {
     outline: 2px solid var(--color-ink);
     outline-offset: 2px;
+  }
+
+  /* A press: a button, or a chat's row when its link is pressed, gives a little under it.
+     Scale moves nothing around it. The theme switch never moves. */
+  button:not(.theme-switch),
+  .chat-row {
+    transition: scale var(--motion-press) var(--ease-out);
+  }
+  button:not(:disabled, [data-disabled], .theme-switch):active,
+  .chat-row:has(> a:active) {
+    scale: 0.97;
+  }
+  /* A hover colour eases in. Only the element under the pointer takes it, so switching the
+     theme still changes every colour at once. */
+  @media (hover: hover) {
+    button:not(.theme-switch):hover,
+    .chat-row > a:hover {
+      transition:
+        color var(--motion-fast) ease,
+        background-color var(--motion-fast) ease,
+        scale var(--motion-press) var(--ease-out);
+    }
+  }
+
+  /* Where motion is reduced nothing moves: every transition is instant. The working dot,
+     the caret and a busy row are stilled where they are drawn. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      transition: none !important;
+    }
   }
 }
 
@@ -228,6 +268,23 @@
     vertical-align: -0.2em;
     background: var(--color-ink);
     animation: var(--animate-blink);
+  }
+
+  /* The docked chats panel closing and docking (Shell). The panel slides and fades while the
+     column beside it takes or gives the room, the two moving as one. Closing, the panel
+     leaves the flow at once, so the column has its new place and slides into it. */
+  .chats-dock,
+  .chats-side {
+    transition:
+      translate var(--motion-base) var(--ease-out),
+      opacity var(--motion-base) var(--ease-out);
+  }
+  .chats-dock[data-leaving] {
+    position: absolute;
+    inset-block: 0.75rem;
+    inset-inline-start: 0.75rem;
+    translate: calc(-100% - 0.75rem) 0;
+    opacity: 0;
   }
 
   @media (prefers-reduced-motion: reduce) {

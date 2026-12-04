@@ -97,10 +97,14 @@ export function DeleteChat({ thread, isOpen, open, onOpenChange, returnFocus }: 
       <AlertDialog.Portal>
         {/* Opened from the chats sheet the dialog is nested, and a nested backdrop is only
             drawn when forced. */}
-        <AlertDialog.Backdrop forceRender className="fixed inset-0 bg-bone/80" />
+        <AlertDialog.Backdrop
+          forceRender
+          className="fixed inset-0 bg-bone/80 transition-opacity duration-(--motion-base) ease-out data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:opacity-0"
+        />
+        {/* Grows into place as it fades in, from its own centre; leaves the same way, faster. */}
         <AlertDialog.Popup
           finalFocus={returnFocus}
-          className="fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-2rem)] w-[min(26rem,100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-5 overflow-y-auto rounded-panel border border-rule bg-paper p-6 text-ink"
+          className="fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-2rem)] w-[min(26rem,100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-5 overflow-y-auto rounded-panel border border-rule bg-paper p-6 text-ink transition-[opacity,scale] duration-(--motion-base) ease-out data-ending-style:scale-96 data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:scale-96 data-starting-style:opacity-0"
         >
           <div className="flex flex-col gap-2">
             <AlertDialog.Title className="font-display text-panel-title">

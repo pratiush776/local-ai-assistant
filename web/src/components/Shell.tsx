@@ -1,10 +1,11 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Outlet, useMatch } from 'react-router'
 import { listRefetchInterval, type SaveAfter } from '../core/chats'
 import { chatTitle } from '../core/time'
 import type { ThreadSummary } from '../core/types'
 import { threadsQuery, useLatestThread, usePendingMessage, useServices } from '../services'
+import { afterTransitions, slideFrom } from '../theme/motion'
 import { currentPanel, subscribePanel } from '../theme/panel'
 import { ChatsPanel } from './ChatsPanel'
 import { TopBar } from './TopBar'
@@ -14,7 +15,8 @@ const SAVE_FAILED_MS = 6000
 /**
  * The page: in a wide window the chats panel docked at the left (unless it is closed) and
  * the screen beside it; in a narrow one the screen alone. The top bar sits above the
- * screen in both.
+ * screen in both. Closing and docking the panel slide it and the screen together (the
+ * `chats-dock` rules of index.css).
  */
 export function Shell() {
   const { api, saves } = useServices()
@@ -24,6 +26,52 @@ export function Shell() {
   const { thread, latest } = useLatestThread(threadId)
   const pending = usePendingMessage(threadId)
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
+  // A closed panel stays in the page, out of the flow, while it slides out.
+  const [leaving, setLeaving] = useState(false)
+  const dock = useRef<HTMLDivElement>(null)
+  const side = useRef<HTMLDivElement>(null)
+  // Where the screen beside the panel was, and whether the panel was in the page, at the
+  // moment the panel was closed or docked: read before the page changes.
+  const before = useRef<{ left: number; dock: boolean } | null>(null)
+
+  useEffect(
+    () =>
+      subscribePanel(() => {
+        if (side.current) {
+          before.current = {
+            left: side.current.getBoundingClientRect().left,
+            dock: dock.current !== null,
+          }
+        }
+        setLeaving(currentPanel() === 'closed')
+      }),
+    [],
+  )
+
+  // The screen is drawn in its new place; it slides there from where it was, and a panel
+  // that docks comes in with it.
+  useLayoutEffect(() => {
+    const from = before.current
+    before.current = null
+    if (!from || !side.current) return
+    const shift = from.left - side.current.getBoundingClientRect().left
+    if (shift === 0) return // a narrow window: there is no docked panel to make room for
+    slideFrom(side.current, shift)
+    // A panel still sliding out turns back from where it is by its own transition.
+    if (docked && !from.dock && dock.current) slideFrom(dock.current, shift, true)
+  }, [docked])
+
+  // The panel goes once it has slid out (at once where motion is reduced).
+  useLayoutEffect(() => {
+    if (!leaving || !dock.current) return
+    let current = true
+    void afterTransitions(dock.current).then(() => {
+      if (current) setLeaving(false)
+    })
+    return () => {
+      current = false
+    }
+  }, [leaving])
   // The chats list is the page's standing question to the backend. While it fails, the
   // page says so and asks again every few seconds, so the line goes by itself. While a
   // chat is being named or saved, it is read every two seconds until that is done.
@@ -60,13 +108,19 @@ export function Shell() {
   }, [saveFailed])
 
   return (
-    <div className="flex h-full wide:gap-3 wide:p-3">
-      {docked && (
-        <div className="hidden w-panel shrink-0 wide:flex">
+    // Clipped sideways: the screen sliding into its place never makes the page scroll.
+    <div className="relative flex h-full overflow-x-clip wide:gap-3 wide:p-3">
+      {(docked || leaving) && (
+        <div
+          ref={dock}
+          inert={leaving}
+          data-leaving={leaving ? '' : undefined}
+          className="chats-dock hidden w-panel shrink-0 wide:flex"
+        >
           <ChatsPanel variant="panel" />
         </div>
       )}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div ref={side} className="chats-side flex min-h-0 min-w-0 flex-1 flex-col">
         <TopBar title={title} details={details} />
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           {unreachable && (

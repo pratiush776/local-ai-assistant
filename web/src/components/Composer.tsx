@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { SendIcon, StopIcon } from './Icons'
+import { Glyph, SendIcon, StopIcon } from './Icons'
 
 const BUSY_NOTICE_MS = 4000
 
@@ -91,25 +91,21 @@ export function Composer({ running, saving = false, onSend, onStop }: Props) {
           onKeyDown={onKeyDown}
           className="max-h-[calc(6lh+1.375rem)] min-w-0 flex-1 resize-none bg-transparent py-[0.6875rem] text-body leading-[1.45] text-ink outline-none placeholder:text-ink-muted disabled:cursor-default"
         />
-        {running ? (
-          <button
-            type="button"
-            aria-label="Stop"
-            onClick={onStop}
-            className="flex size-11.5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-ink text-paper"
-          >
-            <StopIcon />
-          </button>
-        ) : (
-          <button
-            type="submit"
-            aria-label="Send"
-            disabled={empty || saving}
-            className="flex size-11.5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-ink text-paper disabled:cursor-default disabled:bg-tint disabled:text-ink-muted"
-          >
+        {/* One button, Send or Stop: its two glyphs cross-fade as a turn starts and ends. */}
+        <button
+          type={running ? 'button' : 'submit'}
+          aria-label={running ? 'Stop' : 'Send'}
+          onClick={running ? onStop : undefined}
+          disabled={!running && (empty || saving)}
+          className="grid size-11.5 shrink-0 cursor-pointer place-items-center rounded-full bg-ink text-paper disabled:cursor-default disabled:bg-tint disabled:text-ink-muted"
+        >
+          <Glyph shown={!running}>
             <SendIcon />
-          </button>
-        )}
+          </Glyph>
+          <Glyph shown={running}>
+            <StopIcon />
+          </Glyph>
+        </button>
       </form>
       <div aria-live="polite" className="px-5.5 text-[0.875rem] text-ink-muted">
         {saving ? (

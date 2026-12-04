@@ -10,7 +10,8 @@ export function ThemeSwitch() {
       type="button"
       aria-label={`Switch to ${next} theme`}
       onClick={() => chooseTheme(next)}
-      className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink"
+      // `theme-switch`: the one button that never moves (index.css).
+      className="theme-switch flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink"
     >
       {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
     </button>

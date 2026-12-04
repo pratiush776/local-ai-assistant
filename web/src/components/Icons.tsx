@@ -1,4 +1,22 @@
+import type { ReactNode } from 'react'
+
 // The line icons of the approved screens, drawn in currentColor and sized in rem.
+
+/**
+ * One of two glyphs stacked in the one cell of a button's grid: the one in use shows, and
+ * a change cross-fades the two with a slight scale.
+ */
+export function Glyph({ shown, children }: { shown: boolean; children: ReactNode }) {
+  return (
+    <span
+      className={`col-start-1 row-start-1 transition-[opacity,scale] duration-(--motion-fast) ease-out ${
+        shown ? '' : 'scale-80 opacity-0'
+      }`}
+    >
+      {children}
+    </span>
+  )
+}
 
 export function PlusIcon() {
   return (

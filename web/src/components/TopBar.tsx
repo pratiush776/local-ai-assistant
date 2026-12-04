@@ -1,6 +1,7 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
-import { useNavigate } from 'react-router'
+import { useMatch, useNavigate } from 'react-router'
+import { afterTransitions } from '../theme/motion'
 import {
   choosePanel,
   CLOSE_CHATS_ID,
@@ -38,6 +39,7 @@ export function TopBar({ title, details }: Props) {
   const navigate = useNavigate()
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
   const wide = useSyncExternalStore(subscribeWide, isWide)
+  const chatId = useMatch('/c/:threadId')?.params.threadId
 
   // The sheet belongs to the narrow layout: widening the window closes it for good.
   useEffect(
@@ -91,7 +93,11 @@ export function TopBar({ title, details }: Props) {
               <PanelIcon />
             </Dialog.Trigger>
             <Dialog.Portal>
-              <Dialog.Popup aria-label="Chats" className="fixed inset-0 flex bg-bone p-3 text-ink">
+              {/* Slides in from the left, and out the same way, faster. */}
+              <Dialog.Popup
+                aria-label="Chats"
+                className="fixed inset-0 flex bg-bone p-3 text-ink transition-[translate] duration-(--motion-base) ease-out data-ending-style:-translate-x-full data-ending-style:duration-(--motion-fast) data-starting-style:-translate-x-full"
+              >
                 <ChatsPanel
                   variant="sheet"
                   onChoose={() => setSheet(false)}
@@ -107,14 +113,63 @@ export function TopBar({ title, details }: Props) {
         )}
       </div>
 
-      {title !== null && (
-        <h1 className="min-w-0 truncate text-message font-semibold text-ink">{title}</h1>
-      )}
+      {/* Another chat's title is not a change of name: it is drawn at once. */}
+      {title !== null && <ChatTitle key={chatId} title={title} />}
 
       <div className="ms-auto flex shrink-0 items-center gap-2">
         {details && <ChatDetails details={details} wide={wide} />}
         {!wide && newChat}
       </div>
     </header>
+  )
+}
+
+/**
+ * The chat's title. When it changes in the same chat (its written name arriving), the old
+ * title fades out where it stood as the new one fades in.
+ */
+function ChatTitle({ title }: { title: string }) {
+  const [shown, setShown] = useState(title)
+  const [old, setOld] = useState<string | null>(null)
+  const leaving = useRef<HTMLSpanElement>(null)
+  if (title !== shown) {
+    setOld(shown)
+    setShown(title)
+  }
+
+  // The old title goes once it has faded (at once where motion is reduced).
+  useLayoutEffect(() => {
+    if (old === null || !leaving.current) return
+    let current = true
+    void afterTransitions(leaving.current).then(() => {
+      if (current) setOld(null)
+    })
+    return () => {
+      current = false
+    }
+  }, [old])
+
+  const fade = 'transition-opacity duration-(--motion-base) ease-out'
+  return (
+    <div className="grid min-w-0 grid-cols-1">
+      <h1
+        key={shown}
+        className={`col-start-1 row-start-1 min-w-0 truncate text-message font-semibold text-ink ${
+          old === null ? '' : `${fade} starting:opacity-0`
+        }`}
+      >
+        {shown}
+      </h1>
+      {old !== null && (
+        <span
+          ref={leaving}
+          key={old}
+          aria-hidden="true"
+          className={`pointer-events-none col-start-1 row-start-1 min-w-0 truncate text-message font-semibold text-ink opacity-0 ${fade} starting:opacity-100`}
+        >
+          {old}
+        </span>
+      )}
+    </div>
   )
 }

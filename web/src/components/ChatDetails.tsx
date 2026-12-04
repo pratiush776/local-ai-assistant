@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { contextShare, formatCount, formatStarted, formatTimes, MEMORY_WORDS } from '../core/details'
 import type { Memory, Stats } from '../core/types'
+import { POPUP_MOTION } from '../theme/motion'
 import { rem } from '../theme/rem'
 
 /** From this share the ring and the bar turn from muted ink to ink. */
@@ -43,7 +44,7 @@ export function ChatDetails({ details, wide }: Props) {
         <Popover.Positioner side="bottom" align="end" sideOffset={() => rem(0.25)} collisionPadding={rem(0.75)}>
           <Popover.Popup
             aria-label="Chat details"
-            className="flex w-[min(18rem,100vw-1.5rem)] flex-col gap-4 rounded-panel border border-rule bg-paper p-5 text-ink"
+            className={`flex w-[min(18rem,100vw-1.5rem)] flex-col gap-4 rounded-panel border border-rule bg-paper p-5 text-ink ${POPUP_MOTION}`}
           >
             <Line label="Context">
               {stats.context_tokens === null || share === null ? (

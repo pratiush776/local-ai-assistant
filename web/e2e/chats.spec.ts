@@ -126,6 +126,22 @@ test.describe('in a wide window', () => {
     await expect(page).toHaveURL(new RegExp(`${href}$`))
   })
 
+  test('where motion is reduced the chat menu opens with no transition', async ({ page }) => {
+    const row = rowByTitle(page, 'Travel policy changes')
+    const durations = (menu: Locator) =>
+      menu.evaluate((el) => getComputedStyle(el).transitionDuration.split(', '))
+
+    await page.goto('/')
+    let menu = await openMenu(page, row)
+    expect(await durations(menu)).toContain('0.14s')
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    menu = await openMenu(page, row)
+    expect(await durations(menu)).toEqual(['0s'])
+  })
+
   test("a new chat's title becomes its written name, in the list and in the top bar", async ({ page }) => {
     const id = unique()
     const href = await answeredChat(page, `${id} picnic plans for Sunday`)

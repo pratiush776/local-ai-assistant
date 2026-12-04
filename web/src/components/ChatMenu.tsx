@@ -3,6 +3,7 @@ import { Menu } from '@base-ui/react/menu'
 import { useQueryClient } from '@tanstack/react-query'
 import type { SaveResult, ThreadSummary } from '../core/types'
 import { threadsQuery, useServices } from '../services'
+import { POPUP_MOTION } from '../theme/motion'
 import { rem } from '../theme/rem'
 import { DeleteChat } from './DeleteChat'
 import { DotsIcon, TickIcon } from './Icons'
@@ -11,7 +12,7 @@ const STILL_ANSWERING = 'This chat is still answering'
 const BEING_SAVED = 'Saving this chat to memory'
 
 const item =
-  'flex min-h-11 cursor-pointer items-center gap-2 px-4 text-row font-medium focus-visible:-outline-offset-2 data-disabled:cursor-default data-highlighted:bg-tint'
+  'flex min-h-10 cursor-pointer items-center gap-2 px-4 text-row font-medium pointer-coarse:min-h-11 focus-visible:-outline-offset-2 data-disabled:cursor-default data-highlighted:bg-tint'
 
 interface Props {
   thread: ThreadSummary
@@ -19,14 +20,17 @@ interface Props {
   isOpen: boolean
   /** A turn runs in the chat. */
   answering: boolean
+  /** The row is in the chats sheet, where there is no room beside the panel. */
+  sheet: boolean
 }
 
 /**
- * A chat row's menu button and its menu: the chat's memory (saving it now), then, under a
- * line, Delete, which opens the delete dialog. The button is off while the chat is being
- * saved to memory or deleted.
+ * A chat row's menu button and its menu: the chat's memory (saving it now), then Delete,
+ * which opens the delete dialog. The menu opens beside the chats panel, level with the row,
+ * so it never covers the list; in the sheet, under the button. The button is off while the
+ * chat is being saved to memory or deleted.
  */
-export function ChatMenu({ thread, isOpen, answering }: Props) {
+export function ChatMenu({ thread, isOpen, answering, sheet }: Props) {
   const { api, saves } = useServices()
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
@@ -71,13 +75,17 @@ export function ChatMenu({ thread, isOpen, answering }: Props) {
           <DotsIcon />
         </Menu.Trigger>
         <Menu.Portal>
+          {/* Beside the panel: past the panel's 1rem padding, and half a rem clear of its
+              edge. In the sheet: just under the button. */}
           <Menu.Positioner
-            side="bottom"
-            align="end"
-            sideOffset={() => rem(0.25)}
+            side={sheet ? 'bottom' : 'right'}
+            align={sheet ? 'end' : 'start'}
+            sideOffset={() => rem(sheet ? 0.25 : 1.5)}
             collisionPadding={rem(0.75)}
           >
-            <Menu.Popup className="flex min-w-48 flex-col overflow-hidden rounded-row border border-rule bg-paper py-1 text-ink">
+            <Menu.Popup
+              className={`flex w-44 flex-col overflow-hidden rounded-row border border-rule bg-paper py-1 text-ink ${POPUP_MOTION}`}
+            >
               {thread.memory === 'pending' ? (
                 <Menu.Item
                   disabled={answering}
@@ -97,7 +105,6 @@ export function ChatMenu({ thread, isOpen, answering }: Props) {
                       : 'Nothing to save'}
                 </Menu.Item>
               )}
-              <Menu.Separator className="my-1 border-t border-rule" />
               <Menu.Item
                 disabled={deleteOff !== null}
                 title={deleteOff ?? undefined}

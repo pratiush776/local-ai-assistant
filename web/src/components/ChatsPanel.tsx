@@ -84,6 +84,7 @@ export function ChatsPanel({ variant, extra, onChoose }: Props) {
                 thread={thread}
                 selected={thread.thread_id === openId}
                 size={rowSize}
+                sheet={sheet}
                 onChoose={onChoose}
               />
             ))}
@@ -107,6 +108,8 @@ interface RowProps {
   selected: boolean
   /** The row's height and type, shared with the new-chat row. */
   size: string
+  /** The row is in the chats sheet. */
+  sheet: boolean
   onChoose?: () => void
 }
 
@@ -115,7 +118,7 @@ interface RowProps {
  * to memory or deleted the row ebbs (where motion is reduced it is muted instead) and does
  * not open.
  */
-function ChatRow({ thread, selected, size, onChoose }: RowProps) {
+function ChatRow({ thread, selected, size, sheet, onChoose }: RowProps) {
   const pending = usePendingMessage(thread.thread_id)
   const answering = useAnswering(thread.thread_id) || thread.running
   const saving = thread.memory === 'saving' || thread.deleting
@@ -141,7 +144,7 @@ function ChatRow({ thread, selected, size, onChoose }: RowProps) {
           {title}
         </Link>
       )}
-      <ChatMenu thread={thread} isOpen={selected} answering={answering} />
+      <ChatMenu thread={thread} isOpen={selected} answering={answering} sheet={sheet} />
     </div>
   )
 }

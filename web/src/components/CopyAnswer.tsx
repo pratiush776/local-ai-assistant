@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { CopyIcon, TickIcon } from './Icons'
+import { CopyIcon, Glyph, TickIcon } from './Icons'
 
 const COPIED_MS = 1500
 
@@ -33,9 +33,14 @@ export function CopyAnswer({ text }: { text: string }) {
         type="button"
         aria-label={copied ? 'Copied' : 'Copy answer'}
         onClick={() => void copy()}
-        className="-ms-3.5 flex size-11 cursor-pointer items-center justify-center rounded-full text-ink-muted"
+        className="-ms-3.5 grid size-11 cursor-pointer place-items-center rounded-full text-ink-muted"
       >
-        {copied ? <TickIcon /> : <CopyIcon />}
+        <Glyph shown={!copied}>
+          <CopyIcon />
+        </Glyph>
+        <Glyph shown={copied}>
+          <TickIcon />
+        </Glyph>
       </button>
       <span aria-live="polite" className="sr-only">
         {copied ? 'Copied' : ''}
