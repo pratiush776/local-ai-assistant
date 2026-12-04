@@ -131,7 +131,7 @@ class OAuthServer:
                 {
                     "issuer": self.url,
                     "authorization_endpoint": f"{self.url}/authorize",
-                    "token_endpoint": f"{self.url}/token",
+                    "token_endpoint": f"{self.url}/signin/token",
                     "revocation_endpoint": f"{self.url}/revoke",
                     "response_types_supported": ["code"],
                     "code_challenge_methods_supported": ["S256"],
@@ -141,7 +141,9 @@ class OAuthServer:
             )
         if path == "/authorize" and request.method == "GET":
             return self._authorize(dict(request.query_params))
-        if path == "/token" and request.method == "POST":
+        # Not at "/token": a client that guesses the address instead of reading it from
+        # the metadata finds nothing, as at Google, whose service is on another host.
+        if path == "/signin/token" and request.method == "POST":
             return self._token(dict(await request.form()))
         if path == "/revoke" and request.method == "POST":
             return self._revoke(dict(await request.form()))

@@ -103,6 +103,13 @@ class _Provider(OAuthClientProvider):
         if self.context.client_info is None:
             raise NeedsSignIn()
         self.context.token_expiry_time = await self.storage.expires_at()
+        # The toolkit learns where the sign-in service renews a token only when a
+        # server answers 401; until then it guesses "/token" at the server's own
+        # address, which is wrong wherever the service is another host (Google's is).
+        # A kept sign-in is renewed without a 401, so the address is read here.
+        tokens = self.context.current_tokens
+        if tokens is not None and tokens.refresh_token:
+            self.context.oauth_metadata = await _service(self.context.server_url)
 
     async def _perform_authorization(self) -> Any:
         self.context.client_metadata.scope = self.scope
@@ -393,29 +400,40 @@ def _revoke(server: Server, kept: keychain.SignIn) -> str:
     return "it was revoked at the service too"
 
 
+async def _service(url: str, http: httpx2.AsyncClient | None = None) -> Any:
+    """What the service that signs in for the server at `url` publishes about itself
+    (its token and revocation addresses), found the way the toolkit's provider finds
+    that service; None when it publishes nothing."""
+    if http is None:
+        timeout = httpx2.Timeout(REQUEST_SECONDS)
+        async with create_mcp_http_client(timeout=timeout) as own:
+            return await _service(url, own)
+    service = None
+    for address in build_protected_resource_metadata_discovery_urls(None, url):
+        answer = await http.send(create_oauth_metadata_request(address))
+        found = await handle_protected_resource_response(answer)
+        if found is not None:
+            service = str(found.authorization_servers[0])
+            break
+    for address in build_oauth_authorization_server_metadata_discovery_urls(
+        service, url
+    ):
+        answer = await http.send(create_oauth_metadata_request(address))
+        go_on, metadata = await handle_auth_metadata_response(answer)
+        if not go_on:
+            return None
+        if metadata is not None:
+            return metadata
+    return None
+
+
 async def _post_revocation(url: str, data: dict[str, str]) -> int | None:
     """Send `data` to the revocation address of the service that signs in for the
-    server at `url`, found the way the toolkit's provider finds that service; the
-    answer's status, or None when the service publishes no such address."""
+    server at `url`; the answer's status, or None when the service publishes no such
+    address."""
     async with create_mcp_http_client(timeout=httpx2.Timeout(REQUEST_SECONDS)) as http:
-        service = None
-        for address in build_protected_resource_metadata_discovery_urls(None, url):
-            answer = await http.send(create_oauth_metadata_request(address))
-            found = await handle_protected_resource_response(answer)
-            if found is not None:
-                service = str(found.authorization_servers[0])
-                break
-        endpoint = None
-        for address in build_oauth_authorization_server_metadata_discovery_urls(
-            service, url
-        ):
-            answer = await http.send(create_oauth_metadata_request(address))
-            go_on, metadata = await handle_auth_metadata_response(answer)
-            if not go_on:
-                break
-            if metadata is not None:
-                endpoint = metadata.revocation_endpoint
-                break
+        metadata = await _service(url, http)
+        endpoint = None if metadata is None else metadata.revocation_endpoint
         if endpoint is None:
             return None
         answer = await http.post(str(endpoint), data=data)
