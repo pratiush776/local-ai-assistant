@@ -127,7 +127,7 @@ export function TopBar({ title, details }: Props) {
         // at the right edge.
         <div
           className={`flex min-w-0 flex-1 items-center justify-between gap-3 ${
-            docked ? '' : 'ms-[calc(2.75rem+var(--spacing-side))]'
+            docked ? 'ms-4' : 'ms-[calc(3.75rem+var(--spacing-side))]'
           }`}
         >
           {title !== null && <ChatTitle key={chatId} title={title} />}
