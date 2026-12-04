@@ -1,4 +1,4 @@
-import type { Status, Thread, ThreadSummary } from './types'
+import type { DeleteResult, Status, Thread, ThreadSummary } from './types'
 
 export class ApiError extends Error {
   readonly status: number
@@ -36,6 +36,28 @@ export function createApi(base: string) {
       (await json<{ thread_id: string }>('/v0/threads', { method: 'POST' })).thread_id,
 
     thread: (id: string) => json<Thread>(thread(id)),
+
+    /**
+     * Deletes a chat. A chat not yet in memory is deleted only with an explicit `unsaved`:
+     * `save` saves it first (the backend answers 202 and deletes it after), `discard`
+     * deletes it with nothing saved. Throws when the backend can not be reached or answers
+     * outside the contract.
+     */
+    deleteThread: async (id: string, unsaved?: 'save' | 'discard'): Promise<DeleteResult> => {
+      const path = thread(id) + (unsaved ? `?unsaved=${unsaved}` : '')
+      const res = await fetch(url(path), { method: 'DELETE' })
+      if (res.status === 204) return { kind: 'deleted' }
+      if (res.status === 202) return { kind: 'saving' }
+      if (res.status === 404) return { kind: 'missing' }
+      if (res.status === 409) {
+        const body: unknown = await res.json().catch(() => null)
+        const reason = (body as { error?: unknown } | null)?.error
+        if (reason === 'not_saved' || reason === 'saving' || reason === 'busy') {
+          return { kind: 'refused', reason }
+        }
+      }
+      throw new ApiError(res.status, `DELETE ${path} answered ${res.status}`)
+    },
 
     send: (id: string, text: string, clientId: string) =>
       fetch(url(`${thread(id)}/messages`), {

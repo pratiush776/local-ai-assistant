@@ -14,6 +14,9 @@
   --text-title: 1.125rem;
   --text-title--letter-spacing: -0.01em;
   --text-title--font-weight: 700;
+  --text-panel-title: 1.25rem;
+  --text-panel-title--letter-spacing: -0.01em;
+  --text-panel-title--font-weight: 700;
   --text-wordmark: 1.375rem;
   --text-wordmark--letter-spacing: -0.02em;
   --text-wordmark--font-weight: 700;
@@ -235,6 +238,10 @@
       margin-bottom: -2.75rem;
     }
     .turn:not(:last-child, :hover, :focus-within) .copy-answer {
+      opacity: 0;
+    }
+    /* A chat's delete button: shown on hover of its row and on keyboard focus inside it. */
+    .chat-row:not(:hover, :has(:focus-visible)) .delete-chat {
       opacity: 0;
     }
   }

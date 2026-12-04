@@ -34,7 +34,18 @@ export function NewChat() {
     starting.current = true
     try {
       const id = await api.createThread()
-      const empty: Thread = { thread_id: id, title: '', turns: [], running: false }
+      // The fresh chat as the backend has it, drawn at once until the chat is read.
+      const empty: Thread = {
+        thread_id: id,
+        title: '',
+        turns: [],
+        running: false,
+        naming: false,
+        memory: 'none',
+        deleting: false,
+        created_at: new Date().toISOString(),
+        stats: { context_tokens: null, window_tokens: 0, turns: 0, summaries: 0 },
+      }
       queryClient.setQueryData(threadQuery(api, id).queryKey, empty)
       navigate(`/c/${encodeURIComponent(id)}`)
       // A fresh chat can be neither busy nor missing, so the result needs no handling here.

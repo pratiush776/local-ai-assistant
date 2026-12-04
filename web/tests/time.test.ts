@@ -21,7 +21,15 @@ describe('greeting', () => {
 })
 
 function chat(id: string, when: Date, title = id): ThreadSummary {
-  return { thread_id: id, title, last_message_at: when.toISOString(), running: false }
+  return {
+    thread_id: id,
+    title,
+    last_message_at: when.toISOString(),
+    running: false,
+    naming: false,
+    memory: 'none',
+    deleting: false,
+  }
 }
 
 describe('groupThreads', () => {

@@ -77,6 +77,44 @@ export function CopyIcon() {
   )
 }
 
+/** On a chat's delete button. */
+export function BinIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.75 4.25h10.5" />
+      <path d="M6.25 4.25V3.1c0-.33.27-.6.6-.6h2.3c.33 0 .6.27.6.6v1.15" />
+      <path d="M4.25 4.25l.6 8.35c.05.66.6 1.15 1.25 1.15h3.8c.66 0 1.2-.5 1.25-1.15l.6-8.35" />
+    </svg>
+  )
+}
+
+// The memory marks of a chat's row: saved, not saved yet, being saved.
+
+export function SavedMarkIcon() {
+  return (
+    <svg aria-hidden="true" className="size-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.75 7.5l2.75 2.75L11.25 4" />
+    </svg>
+  )
+}
+
+export function PendingMarkIcon() {
+  return (
+    <svg aria-hidden="true" className="size-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <circle cx="7" cy="7" r="4.75" />
+    </svg>
+  )
+}
+
+export function SavingMarkIcon() {
+  return (
+    <svg aria-hidden="true" className="size-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <circle cx="7" cy="7" r="4.75" />
+      <path d="M7 2.25a4.75 4.75 0 0 1 0 9.5z" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
 export function TickIcon() {
   return (
     <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">

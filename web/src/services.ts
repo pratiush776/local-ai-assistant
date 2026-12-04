@@ -1,11 +1,14 @@
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import { queryOptions } from '@tanstack/react-query'
 import { ApiError, type Api } from './core/api'
+import type { SaveWatch } from './core/chats'
 import type { LiveEntry, LiveTurns } from './core/live'
 
 export interface Services {
   api: Api
   live: LiveTurns
+  /** The chats this page asked to save to memory and then delete. */
+  saves: SaveWatch
 }
 
 export const ServicesContext = createContext<Services | null>(null)
@@ -20,6 +23,15 @@ export function useServices(): Services {
 export function useLiveTurn(threadId: string | undefined): LiveEntry | undefined {
   const { live } = useServices()
   return useSyncExternalStore(live.subscribe, () => (threadId ? live.get(threadId) : undefined))
+}
+
+/** True while a turn this page is drawing runs in the chat. */
+export function useAnswering(threadId: string): boolean {
+  const { live } = useServices()
+  return useSyncExternalStore(live.subscribe, () => {
+    const entry = live.get(threadId)
+    return entry !== undefined && !entry.turn.ended
+  })
 }
 
 /** The message a chat's live turn is answering, if it has one. */

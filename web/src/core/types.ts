@@ -1,4 +1,4 @@
-// The backend contract, written by hand from web/API.md (v0, step 1).
+// The backend contract, written by hand from web/API.md (v0, step 1, polished).
 
 export type ModelState = 'waking' | 'ready' | 'unreachable'
 
@@ -7,13 +7,45 @@ export interface Status {
   version: string
 }
 
+/**
+ * Whether what was said in a chat is in the assistant's memory: `none` nothing has been
+ * said, `pending` not saved, `saving` being saved now, `saved` saved and nothing said since.
+ */
+export type Memory = 'none' | 'pending' | 'saving' | 'saved'
+
 export interface ThreadSummary {
   thread_id: string
   title: string
   /** ISO 8601, UTC. */
   last_message_at: string
   running: boolean
+  /** The backend is writing the chat's name: the list is read again until it is done. */
+  naming: boolean
+  memory: Memory
+  /** Being saved to memory, then deleted. */
+  deleting: boolean
 }
+
+export interface Stats {
+  /** What the model read and wrote in the chat's latest answer; `null` before the first. */
+  context_tokens: number | null
+  window_tokens: number
+  /** How many messages the user has sent. */
+  turns: number
+  /** How many times older turns were folded into a summary. */
+  summaries: number
+}
+
+/** Why the backend refused a delete (409). */
+export type DeleteRefusal = 'not_saved' | 'saving' | 'busy'
+
+export type DeleteResult =
+  | { kind: 'deleted' }
+  /** The 202: the chat is being saved to memory and is deleted after. */
+  | { kind: 'saving' }
+  | { kind: 'refused'; reason: DeleteRefusal }
+  /** The 404: there is no such chat, which the screen treats as deleted. */
+  | { kind: 'missing' }
 
 /** How a turn ended; `null` on a turn means it answered normally. */
 export type StopCode =
@@ -42,6 +74,12 @@ export interface Thread {
   title: string
   turns: Turn[]
   running: boolean
+  naming: boolean
+  memory: Memory
+  deleting: boolean
+  /** ISO 8601, UTC. */
+  created_at: string
+  stats: Stats
 }
 
 export type TurnEvent =

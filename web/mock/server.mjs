@@ -10,6 +10,10 @@
 //   "wake"      the model is waking: status says so and the first sign takes 3 s
 //   otherwise   a short answer
 // A turn outlives its reader: it can be joined (events?after=n) and stopped.
+// After a chat's first answer it is named (for about two seconds; the name is the first
+// three words of its first message, so a chat keeps the start of its title). A chat is
+// deleted by the table of web/API.md; saving one before deleting takes about three
+// seconds, and fails for a chat whose title holds "stubborn", which is then kept.
 
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -22,6 +26,13 @@ const LOOKUP_MS = 1200
 const JOINABLE_AFTER_END_MS = 60_000
 const QUIET_MS = 10_000
 const LIST_LIMIT = 100
+const NAMING_MS = 2000
+const SAVING_MS = 3000
+const WINDOW_TOKENS = 16384
+/** What every chat begins with (the instructions and the tools), in tokens. */
+const START_TOKENS = 2600
+/** Older turns are folded into a summary once a chat has more turns than this. */
+const TURNS_BEFORE_SUMMARY = 4
 
 const CALENDAR_ANSWER =
   'Saturday is mostly open. You have the hike with Mark at **8:00 am** at the island trailhead, and nothing else until dinner with Maya at 7:30 pm.'
@@ -46,7 +57,13 @@ const CUT_ANSWER =
 const SHORT_ANSWER = 'Here is a short answer from the stand-in backend. Nothing was looked up.'
 
 /** @typedef {{ turn_id: string, user: string, answer: string, stopped: string | null }} Turn */
-/** @typedef {{ thread_id: string, title: string, last_message_at: string, turns: Turn[], run: Run | null }} Thread */
+/**
+ * @typedef {{
+ *   thread_id: string, title: string, last_message_at: string, created_at: string,
+ *   turns: Turn[], run: Run | null, naming: boolean,
+ *   memory: 'none' | 'pending' | 'saving' | 'saved', deleting: boolean
+ * }} Thread
+ */
 
 /** @type {Map<string, Thread>} */
 const threads = new Map()
@@ -135,6 +152,7 @@ class Run {
       this.turn.stopped = data.stopped
       this.thread.last_message_at = new Date().toISOString()
       for (const timer of this.timers) clearTimeout(timer)
+      if (data.stopped === null && this.thread.turns.length === 1) name(this.thread)
     }
     for (const reader of [...this.readers]) {
       reader.send(message)
@@ -165,14 +183,63 @@ function titleOf(message) {
   return title
 }
 
-function newThread(title = '', lastMessageAt = new Date()) {
+/** The short name "written" after a chat's first answer: the first three words of its message. */
+function nameOf(message) {
+  return message.trim().split(/\s+/).slice(0, 3).join(' ').replace(/[.,:;!?]+$/, '')
+}
+
+/** Names a chat after its first answer, about two seconds later. */
+function name(thread) {
+  thread.naming = true
+  setTimeout(() => {
+    thread.naming = false
+    thread.title = nameOf(thread.turns[0].user)
+  }, NAMING_MS)
+}
+
+/** Saves a chat to memory and then deletes it; a "stubborn" chat fails and is kept. */
+function saveThenDelete(thread) {
+  thread.memory = 'saving'
+  thread.deleting = true
+  setTimeout(() => {
+    if (threads.get(thread.thread_id) !== thread) return
+    if (thread.title.toLowerCase().includes('stubborn')) {
+      thread.memory = 'pending'
+      thread.deleting = false
+    } else {
+      threads.delete(thread.thread_id)
+    }
+  }, SAVING_MS)
+}
+
+/** The chat's size, by a rule that grows with each answered turn. */
+function stats(thread) {
+  const answered = thread.turns.filter((turn) => turn !== thread.run?.turn || thread.run.ended)
+  const words = answered.reduce((sum, turn) => sum + pieces(turn.user + ' ' + turn.answer).length, 0)
+  const turns = thread.turns.length
+  return {
+    context_tokens:
+      answered.length === 0
+        ? null
+        : Math.min(WINDOW_TOKENS, START_TOKENS + answered.length * 180 + Math.round(words * 1.4)),
+    window_tokens: WINDOW_TOKENS,
+    turns,
+    summaries: turns > TURNS_BEFORE_SUMMARY ? Math.floor((turns - 1) / TURNS_BEFORE_SUMMARY) : 0,
+  }
+}
+
+function newThread(title = '', lastMessageAt = new Date(), memory = 'none', createdAt = lastMessageAt) {
   /** @type {Thread} */
   const thread = {
     thread_id: randomUUID(),
     title,
     last_message_at: lastMessageAt.toISOString(),
+    created_at: createdAt.toISOString(),
     turns: [],
     run: null,
+    naming: false,
+    memory,
+    deleting: false,
   }
   threads.set(thread.thread_id, thread)
   return thread
@@ -181,6 +248,7 @@ function newThread(title = '', lastMessageAt = new Date()) {
 /** The example chats of the approved screens, so the panel is not empty at first. */
 function seed() {
   const minutesAgo = (minutes) => new Date(Date.now() - minutes * 60_000)
+  // Chats of the last hours are not in memory yet; older ones are.
   const examples = [
     [
       "Saturday's hike",
@@ -214,8 +282,27 @@ function seed() {
     ],
   ]
   for (const [title, minutes, user, answer] of examples) {
-    const thread = newThread(title, minutesAgo(minutes))
+    const thread = newThread(title, minutesAgo(minutes), minutes < 60 ? 'pending' : 'saved')
     thread.turns.push({ turn_id: randomUUID(), user, answer, stopped: null })
+  }
+
+  // A longer chat, long enough to have been folded into a summary once.
+  const longChat = newThread(
+    'Planning the garden',
+    minutesAgo(5 * 24 * 60),
+    'saved',
+    minutesAgo(5 * 24 * 60 + 40),
+  )
+  const garden = [
+    ['What did the nursery say about the roses?', 'They said the climbing roses arrive in March and should go in the sunny bed by the fence.'],
+    ['And the soil?', 'They suggested adding compost before planting and checking the drainage first.'],
+    ['When should I order the compost?', 'Two weeks before the roses arrive, so the end of February.'],
+    ['Any reminder for that?', 'You have no reminder for it yet.'],
+    ['What about the herbs?', 'The nursery mentioned basil and thyme do well in pots on the terrace.'],
+    ['Thanks, that is all.', 'You are welcome.'],
+  ]
+  for (const [user, answer] of garden) {
+    longChat.turns.push({ turn_id: randomUUID(), user, answer, stopped: null })
   }
 }
 
@@ -225,6 +312,9 @@ function summary(thread) {
     title: thread.title,
     last_message_at: thread.last_message_at,
     running: running(thread),
+    naming: thread.naming,
+    memory: thread.memory,
+    deleting: thread.deleting,
   }
 }
 
@@ -313,7 +403,34 @@ async function handle(req, res) {
       title: thread.title,
       turns: thread.turns,
       running: running(thread),
+      naming: thread.naming,
+      memory: thread.memory,
+      deleting: thread.deleting,
+      created_at: thread.created_at,
+      stats: stats(thread),
     })
+  }
+
+  if (!action && method === 'DELETE') {
+    const unsaved = url.searchParams.get('unsaved')
+    if (unsaved !== null && unsaved !== 'save' && unsaved !== 'discard') {
+      return json(res, 422, { error: 'unsaved' })
+    }
+    if (running(thread)) return json(res, 409, { error: 'busy' })
+    if (thread.memory === 'saving') {
+      if (unsaved === 'save' && thread.deleting) return json(res, 202, { memory: 'saving' })
+      return json(res, 409, { error: 'saving' })
+    }
+    if (thread.memory === 'pending') {
+      if (unsaved === null) return json(res, 409, { error: 'not_saved' })
+      if (unsaved === 'save') {
+        saveThenDelete(thread)
+        return json(res, 202, { memory: 'saving' })
+      }
+    }
+    threads.delete(thread.thread_id)
+    res.writeHead(204)
+    return res.end()
   }
 
   if (action === 'messages' && method === 'POST') {
@@ -321,6 +438,7 @@ async function handle(req, res) {
     const text = typeof body.text === 'string' ? body.text.trim() : ''
     const clientId = typeof body.client_id === 'string' ? body.client_id : ''
     if (!text) return json(res, 422, { error: 'empty' })
+    if (thread.deleting) return json(res, 409, { error: 'busy' })
     // The same client_id again (a retry after a lost connection) joins its turn.
     if (thread.run && thread.run.clientId === clientId && thread.run.joinable()) {
       return stream(res, thread.run, 0)
@@ -328,6 +446,7 @@ async function handle(req, res) {
     if (running(thread)) return json(res, 409, { error: 'busy' })
     if (thread.turns.length === 0) thread.title = titleOf(text)
     thread.last_message_at = new Date().toISOString()
+    thread.memory = 'pending'
     /** @type {Turn} */
     const turn = { turn_id: randomUUID(), user: text, answer: '', stopped: null }
     thread.turns.push(turn)

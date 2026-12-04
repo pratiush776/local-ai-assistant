@@ -7,6 +7,7 @@ import '@fontsource-variable/bricolage-grotesque/opsz.css'
 import './index.css'
 import { router } from './router'
 import { createApi } from './core/api'
+import { SaveWatch } from './core/chats'
 import { LiveTurns } from './core/live'
 import { retryUnlessMissing, ServicesContext, threadQuery, threadsQuery } from './services'
 import { startPanel } from './theme/panel'
@@ -33,9 +34,11 @@ const live = new LiveTurns(api, {
   unreachable: () => void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey }),
 })
 
+const saves = new SaveWatch()
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ServicesContext value={{ api, live }}>
+    <ServicesContext value={{ api, live, saves }}>
       <QueryClientProvider client={queryClient}>
         <RouterProvider router={router} />
       </QueryClientProvider>

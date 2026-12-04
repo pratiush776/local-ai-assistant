@@ -2,10 +2,18 @@ import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useMatch, useNavigate } from 'react-router'
 import { chatTitle, groupThreads } from '../core/time'
-import type { ThreadSummary } from '../core/types'
-import { threadsQuery, usePendingMessage, useServices } from '../services'
+import type { Memory, ThreadSummary } from '../core/types'
+import { threadsQuery, useAnswering, usePendingMessage, useServices } from '../services'
 import { choosePanel, CLOSE_CHATS_ID, handFocusTo, OPEN_CHATS_ID } from '../theme/panel'
-import { LockIcon, PanelIcon, PlusIcon } from './Icons'
+import { DeleteChat } from './DeleteChat'
+import {
+  LockIcon,
+  PanelIcon,
+  PendingMarkIcon,
+  PlusIcon,
+  SavedMarkIcon,
+  SavingMarkIcon,
+} from './Icons'
 import { ThemeSwitch } from './ThemeSwitch'
 import { Wordmark } from './Wordmark'
 
@@ -107,18 +115,47 @@ interface RowProps {
   onChoose?: () => void
 }
 
+/**
+ * A chat: its title, then at the right end its memory mark and its delete button. A chat
+ * being saved and then deleted is muted, and still opens.
+ */
 function ChatRow({ thread, selected, sheet, onChoose }: RowProps) {
   const pending = usePendingMessage(thread.thread_id)
+  const answering = useAnswering(thread.thread_id) || thread.running
   return (
-    <Link
-      to={`/c/${encodeURIComponent(thread.thread_id)}`}
-      aria-current={selected ? 'page' : undefined}
-      onClick={onChoose}
-      className={`flex items-center rounded-row px-3 hover:text-ink-muted ${
+    <div
+      className={`chat-row flex items-center rounded-row ${
         sheet ? 'min-h-12 text-message' : 'min-h-11 text-row'
-      } ${selected ? 'bg-tint font-semibold' : 'font-medium'}`}
+      } ${selected ? 'bg-tint font-semibold' : 'font-medium'} ${thread.deleting ? 'text-ink-muted' : ''}`}
     >
-      <span className="truncate">{chatTitle(thread.title, pending)}</span>
-    </Link>
+      <Link
+        to={`/c/${encodeURIComponent(thread.thread_id)}`}
+        aria-current={selected ? 'page' : undefined}
+        onClick={onChoose}
+        className="flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-row ps-3 pe-1 hover:text-ink-muted"
+      >
+        <span className="min-w-0 flex-1 truncate">{chatTitle(thread.title, pending)}</span>
+        <MemoryMark memory={thread.memory} />
+      </Link>
+      <DeleteChat thread={thread} isOpen={selected} answering={answering} />
+    </div>
+  )
+}
+
+const MARKS: Record<Memory, { label: string; icon: ReactNode } | null> = {
+  none: null,
+  pending: { label: 'Not in memory yet', icon: <PendingMarkIcon /> },
+  saving: { label: 'Saving to memory', icon: <SavingMarkIcon /> },
+  saved: { label: 'Saved to memory', icon: <SavedMarkIcon /> },
+}
+
+/** Whether what was said in the chat is in memory; nothing for a chat with nothing said. */
+function MemoryMark({ memory }: { memory: Memory }) {
+  const mark = MARKS[memory]
+  if (!mark) return null
+  return (
+    <span role="img" aria-label={mark.label} title={mark.label} className="shrink-0 text-ink-muted">
+      {mark.icon}
+    </span>
   )
 }

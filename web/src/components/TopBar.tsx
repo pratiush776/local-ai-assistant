@@ -11,6 +11,7 @@ import {
   subscribePanel,
   subscribeWide,
 } from '../theme/panel'
+import { ChatDetails, type Details } from './ChatDetails'
 import { ChatsPanel } from './ChatsPanel'
 import { CloseIcon, PanelIcon, PlusIcon } from './Icons'
 
@@ -20,18 +21,21 @@ const roundButton =
 interface Props {
   /** The open chat's title; `null` on the new-chat screen. */
   title: string | null
+  /** The open chat's details; `null` on the new-chat screen. */
+  details: Details | null
   /** The conversation below has scrolled: a hairline sits under the bar. */
   scrolled: boolean
 }
 
 /**
  * The bar above the screen, in both layouts. In a narrow window: the Chats button (it opens
- * the chats panel as a full-screen sheet), the chat's title, the new-chat button. In a wide
- * window with the panel docked: the title alone, at the conversation column's left edge;
- * with the panel closed, the Chats button (it docks the panel again) and the new-chat
- * button at the left, then the title.
+ * the chats panel as a full-screen sheet), the chat's title, chat details, the new-chat
+ * button. In a wide window with the panel docked: the title, at the conversation column's
+ * left edge, and chat details at the right end; with the panel closed, the Chats button
+ * (it docks the panel again) and the new-chat button at the left, then the title, then
+ * chat details.
  */
-export function TopBar({ title, scrolled }: Props) {
+export function TopBar({ title, details, scrolled }: Props) {
   const [sheet, setSheet] = useState(false)
   const navigate = useNavigate()
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
@@ -113,7 +117,10 @@ export function TopBar({ title, scrolled }: Props) {
         <h1 className="col-start-2 min-w-0 truncate font-display text-title">{title}</h1>
       )}
 
-      {!wide && <div className="col-start-3 flex justify-end ps-2">{newChat}</div>}
+      <div className="col-start-3 flex items-center justify-end gap-2 ps-2">
+        {details && <ChatDetails details={details} wide={wide} />}
+        {!wide && newChat}
+      </div>
     </header>
   )
 }
