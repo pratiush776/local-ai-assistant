@@ -31,7 +31,8 @@ def gmail(mailbox: Path | None = None, *, today: str | None = None) -> Server:
     path = (MAILBOX if mailbox is None else mailbox).resolve()
     if today is None and os.environ.get("ASSISTANT_TODAY"):
         today = clock.today()
-    args = ["-m", "gmail_double", "--mailbox", str(path)]
+    # The demo's mail is all readable: no approval question is asked for it.
+    args = ["-m", "gmail_double", "--mailbox", str(path), "--approval", "allowed"]
     args += ["--anchor", clock.PERSONA_ANCHOR]
     if today is not None:
         args += ["--today", today]

@@ -9,7 +9,7 @@ import pytest
 
 from assistant.agent import security
 from assistant.mcp import entries
-from assistant.mcp.settings import Definition, Entry, Server
+from assistant.mcp.settings import Definition, Entry, Server, Withheld
 from assistant.tools.tool import ToolResult
 
 
@@ -125,6 +125,40 @@ def test_render_leaves_the_named_fields_out_of_structured_content_only():
     assert entries.render(result(text('{"viewUrl": 1}')), ("viewUrl",)) == (
         '{"viewUrl": 1}'
     )
+
+
+HELD = Withheld(field="omittedContent", say="Some emails are held back.")
+OMITTED = {"omittedReasonCounts": [{"omittedCount": 6, "reason": "DATA_PROTECTION"}]}
+
+
+def test_a_withheld_field_becomes_the_definitions_sentence_on_a_line_of_its_own():
+    page = {
+        "nextPageToken": "x" * 20,
+        "omittedContent": OMITTED,
+        "resultCountEstimate": "201",
+    }
+    rendered = entries.render(
+        result(text("as sent"), structured=page), ("nextPageToken",), HELD
+    )
+    assert rendered == '{"resultCountEstimate":"201"}\nSome emails are held back.'
+    assert rendered.failed is False
+    # a mixed page keeps what came back
+    mixed = entries.render(
+        result(structured={"threads": [{"id": "t1"}], "omittedContent": OMITTED}),
+        (),
+        HELD,
+    )
+    assert mixed == '{"threads":[{"id":"t1"}]}\nSome emails are held back.'
+
+
+def test_a_withheld_field_with_nothing_else_left_is_the_sentence_alone():
+    rendered = entries.render(result(structured={"omittedContent": OMITTED}), (), HELD)
+    assert rendered == "Some emails are held back."
+    # without the field, or without a withheld of the definition, nothing is added
+    assert entries.render(result(structured={}), (), HELD) == "{}"
+    assert json.loads(
+        entries.render(result(structured={"omittedContent": OMITTED}))
+    ) == {"omittedContent": OMITTED}
 
 
 def test_text_blocks_are_joined_by_a_newline():

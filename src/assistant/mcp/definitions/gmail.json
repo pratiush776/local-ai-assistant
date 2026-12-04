@@ -47,5 +47,13 @@
       "outside_text": true,
       "reviewed": "2665656c812ce3bf731625329f4ed7fa6fc8a379162ca40d671d19e18ff20c98"
     }
-  ]
+  ],
+  "allow": [
+    {"entry": "search_emails", "arguments": {"query": "in:inbox"}},
+    {"entry": "get_email", "from_previous": {"threadId": "threads.id"}}
+  ],
+  "withheld": {
+    "field": "omittedContent",
+    "say": "Some matching emails are held back by Google until the user allows this assistant to read them. Tell the user to run \"connections allow gmail\" in the terminal; do not say the mailbox is empty."
+  }
 }

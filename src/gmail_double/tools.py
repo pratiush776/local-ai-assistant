@@ -3,14 +3,17 @@
 `Double.search_threads` and `Double.get_thread` take a call's arguments and return its
 structured result, or raise `Refused` with the text of an error result. Each email is a
 conversation of one message, and both carry the same id (in Gmail a conversation has
-the id of its first message).
+the id of its first message). Emails a call is to hold back (until the user allows
+them, `server`) are left out of its result and counted in `omittedContent`, as Google
+does.
 """
 
 import base64
 import binascii
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from importlib import resources
 from typing import Any
 
@@ -31,6 +34,7 @@ SNIPPET_CHARACTERS = 200
 PAGE_SIZE_DEFAULT = 20
 PAGE_SIZE_MOST = 50
 NOT_FOUND = "Requested entity was not found."
+WITHHELD = "DATA_PROTECTION_POLICY"  # the reason given for mail held back
 
 # The fields each view of `search_threads` and each format of `get_thread` returns,
 # as Google's descriptions state them: (on the conversation, on each message). The
@@ -73,20 +77,72 @@ class Refused(Exception):
     """The call is answered with an error result; the message is its text."""
 
 
+@dataclass(frozen=True)
+class _Page:
+    emails: list[Email]  # the page's emails, newest first
+    found: int  # how many emails the query matches in all
+    next_token: str | None  # the next page's token, when there is one
+    view: str | None
+
+
 class Double:
     def __init__(self, emails: list[Email], dates: Dates | None = None):
         self.emails = emails  # newest first
         self.dates = dates or Dates()
         self._by_id = {email.id: email for email in emails}
 
-    def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        tool: Callable[[dict[str, Any]], dict[str, Any]] = {
+    def call(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        withhold: Collection[str] = frozenset(),
+    ) -> dict[str, Any]:
+        """The call's result, the emails whose ids are in `withhold` held back."""
+        tool: Callable[[dict[str, Any], Collection[str]], dict[str, Any]] = {
             "search_threads": self.search_threads,
             "get_thread": self.get_thread,
         }[name]
-        return tool(arguments)
+        return tool(arguments, withhold)
 
-    def search_threads(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def touched(self, name: str, arguments: dict[str, Any]) -> list[Email]:
+        """The emails the call would give back. Raises `Refused` as the call would."""
+        if name == "search_threads":
+            return self._page(arguments).emails
+        return [self._opened(arguments)[0]]
+
+    def search_threads(
+        self, arguments: dict[str, Any], withhold: Collection[str] = frozenset()
+    ) -> dict[str, Any]:
+        page = self._page(arguments)
+        if not page.found:
+            return {}
+        thread_fields, message_fields = FIELDS["search_threads", page.view]
+        shown = [e for e in page.emails if e.id not in withhold]
+        result: dict[str, Any] = {}
+        if shown:
+            result["threads"] = [
+                self._thread(e, thread_fields, message_fields) for e in shown
+            ]
+        if page.next_token is not None:
+            result["nextPageToken"] = page.next_token
+        if len(shown) < len(page.emails):
+            result["omittedContent"] = _omitted(len(page.emails) - len(shown))
+        result["resultCountEstimate"] = str(page.found)
+        return result
+
+    def get_thread(
+        self, arguments: dict[str, Any], withhold: Collection[str] = frozenset()
+    ) -> dict[str, Any]:
+        email, form = self._opened(arguments)
+        thread_fields, message_fields = FIELDS["get_thread", form]
+        if email.id in withhold:
+            # The thread without its messages, what was held back counted in the field
+            # a search counts it in.
+            fields = tuple(f for f in thread_fields if f != "messages")
+            return {**self._thread(email, fields, ()), "omittedContent": _omitted(1)}
+        return self._thread(email, thread_fields, message_fields)
+
+    def _page(self, arguments: dict[str, Any]) -> _Page:
         _only(arguments, ("query", "view", "pageSize", "pageToken", "includeTrash"))
         text = _text(arguments, "query") or ""
         view = _text(arguments, "view")
@@ -109,19 +165,16 @@ class Double:
             raise Refused(str(exc)) from None
         found = [email for email in self.emails if matches(email)]
         start = _page_start(text, token, len(found)) if token else 0
-        if not found:
-            return {}
-        page = found[start : start + page_size]
-        thread_fields, message_fields = FIELDS["search_threads", view]
-        result: dict[str, Any] = {
-            "threads": [self._thread(e, thread_fields, message_fields) for e in page]
-        }
-        if start + page_size < len(found):
-            result["nextPageToken"] = _page_token(text, start + page_size)
-        result["resultCountEstimate"] = str(len(found))
-        return result
+        more = start + page_size < len(found)
+        return _Page(
+            emails=found[start : start + page_size],
+            found=len(found),
+            next_token=_page_token(text, start + page_size) if more else None,
+            view=view,
+        )
 
-    def get_thread(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def _opened(self, arguments: dict[str, Any]) -> tuple[Email, str | None]:
+        """The email `get_thread` opens, and the format asked for."""
         _only(arguments, ("threadId", "messageFormat"))
         thread_id = _text(arguments, "threadId")
         if thread_id is None:
@@ -137,7 +190,7 @@ class Double:
         email = self._by_id.get(thread_id)
         if email is None:
             raise Refused(NOT_FOUND)
-        return self._thread(email, *FIELDS["get_thread", form])
+        return email, form
 
     def _thread(
         self,
@@ -179,6 +232,11 @@ class Double:
         }
         # a field with nothing in it is left out, as in Google's JSON
         return {f: message[f] for f in fields if message[f] not in ("", [])}
+
+
+def _omitted(count: int) -> dict[str, Any]:
+    """Google's summary of `count` threads held back until the user allows them."""
+    return {"omittedReasonCounts": [{"omittedCount": count, "reason": WITHHELD}]}
 
 
 def _only(arguments: dict[str, Any], known: tuple[str, ...]) -> None:

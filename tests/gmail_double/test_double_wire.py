@@ -1,6 +1,7 @@
 """The double as the door meets it: a child process speaking the protocol, started
-with the door's environment from another working folder; and how it ends when the
-mailbox can not be served."""
+with the door's environment from another working folder; how it holds mail from other
+people back until the user allows it, as Google does; and how it ends when the mailbox
+can not be served."""
 
 import asyncio
 import json
@@ -8,10 +9,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+import mcp_types as types
 import psutil
 import pytest
-from double_mailboxes import DEMO, raw
+from double_mailboxes import DEMO, OWNER, raw, write
 from mcp import Client, StdioServerParameters, stdio_client
+
+from gmail_double.mailbox import message_id
 
 CONTRACT = (
     Path(__file__).resolve().parents[2] / "src" / "gmail_double" / "contract.json"
@@ -31,7 +35,16 @@ def _talk(tmp_path, steps):
     what the steps gave and the doubles that were running while they ran."""
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "gmail_double", "--mailbox", str(DEMO), "--anchor", "2024-05-15"],
+        args=[
+            "-m",
+            "gmail_double",
+            "--mailbox",
+            str(DEMO),
+            "--anchor",
+            "2024-05-15",
+            "--approval",
+            "allowed",
+        ],
         cwd=tmp_path,  # another working folder; the environment is the door's own
     )
 
@@ -79,6 +92,156 @@ def test_one_search_and_one_open_succeed_over_the_wire(tmp_path):
     assert refused.is_error and refused.structured_content is None
     assert "`newer_than:`" in refused.content[0].text
     assert _doubles() == []
+
+
+# ---------- mail from other people waits for the user's approval ----------
+
+WITHHELD = "DATA_PROTECTION_POLICY"
+
+
+def _asking_mailbox(tmp_path) -> Path:
+    """Seven emails received, newest first, and one the owner sent, the oldest."""
+    received = [
+        raw(str(n), timestamp=f"2024-05-1{n}T09:00:00", subject=f"Note {n}")
+        for n in range(1, 8)
+    ]
+    sent = raw("sent", timestamp="2024-05-01T09:00:00", sender=OWNER, status="sent")
+    return write(tmp_path, [*received, sent])
+
+
+def _talk_asking(tmp_path, steps, answers=None, option=("--approval", "ask")):
+    """Start the double over `_asking_mailbox` with `option`, as a client that can be
+    asked when `answers` is given (each question is recorded and answered with the
+    next of them), run `steps(client)`; give back what they gave and the questions."""
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "gmail_double", "--mailbox", str(_asking_mailbox(tmp_path))]
+        + list(option),
+    )
+    asked = []
+
+    async def answer(context, params):
+        asked.append(params)
+        return answers.pop(0)
+
+    async def run():
+        callback = {} if answers is None else {"elicitation_callback": answer}
+        async with Client(stdio_client(params), **callback) as client:
+            return await steps(client)
+
+    return asyncio.run(run()), asked
+
+
+async def _search(client, query="in:inbox", size=6):
+    found = await client.call_tool(
+        "search_threads",
+        {"query": query, "view": "THREAD_VIEW_SUMMARY", "pageSize": size},
+    )
+    return found.structured_content
+
+
+def _omitted(count):
+    return {"omittedReasonCounts": [{"omittedCount": count, "reason": WITHHELD}]}
+
+
+def test_without_the_option_a_client_that_can_not_be_asked_gets_mail_held_back(
+    tmp_path,
+):
+    async def steps(client):
+        inbox = await _search(client)
+        mixed = await _search(client, query="", size=8)
+        opened = await client.call_tool(
+            "get_thread", {"threadId": mixed["threads"][0]["id"]}
+        )
+        held = await client.call_tool(
+            "get_thread", {"threadId": message_id("7"), "messageFormat": "PLAIN_TEXT"}
+        )
+        return inbox, mixed, opened, held
+
+    (inbox, mixed, opened, held), _ = _talk_asking(tmp_path, steps, option=())
+    # every email of the page held back: no threads at all, the rest as Google sends
+    assert set(inbox) == {"nextPageToken", "omittedContent", "resultCountEstimate"}
+    assert inbox["omittedContent"] == _omitted(6)
+    assert inbox["resultCountEstimate"] == "7"
+    # the owner's own mail is served; the others' are counted
+    assert [t["id"] for t in mixed["threads"]] == [message_id("sent")]
+    assert mixed["omittedContent"] == _omitted(7)
+    assert "plaintextBody" in opened.structured_content["messages"][0]
+    # a thread held back: its id and count, no messages, and what was held back
+    assert not held.is_error
+    assert held.structured_content == {
+        "id": message_id("7"),
+        "messageCount": 1,
+        "viewUrl": f"https://mail.google.com/mail/u/0/#all/{message_id('7')}",
+        "omittedContent": _omitted(1),
+    }
+
+
+def test_a_client_that_can_be_asked_is_asked_googles_question_and_the_answer_holds(
+    tmp_path,
+):
+    async def steps(client):
+        return [
+            await _search(client),  # allowed once
+            await _search(client),  # asked again: not allowed
+            await _search(client),  # declined
+            await _search(client),  # allowed for the tool, then never asked again
+            await _search(client),
+            (
+                await client.call_tool("get_thread", {"threadId": message_id("7")})
+            ).structured_content,  # another tool: asked
+        ]
+
+    def accept(choice):
+        return types.ElicitResult(action="accept", content={"approval_choice": choice})
+
+    answers = [
+        accept("ALLOW_ONCE"),
+        accept("DENY_ONCE"),
+        types.ElicitResult(action="decline"),
+        accept("ALLOW_TOOL_ALWAYS"),
+        types.ElicitResult(action="cancel"),
+    ]
+    results, asked = _talk_asking(tmp_path, steps, answers)
+    once, denied, declined, always, still, thread = results
+    assert len(once["threads"]) == 6 and "omittedContent" not in once
+    assert "threads" not in denied and denied["omittedContent"] == _omitted(6)
+    assert declined == denied
+    assert always == once and still == once
+    assert thread["omittedContent"] == _omitted(1) and "messages" not in thread
+    assert len(asked) == 5  # the search allowed always was not asked about again
+    first = asked[0]
+    assert first.mode == "form"
+    assert first.message == (
+        "search_threads wants to read 6 emails you received from other people: "
+        '"Note 7", "Note 6", "Note 5" and 3 more.'
+    )
+    assert first.requested_schema == {
+        "properties": {
+            "approval_choice": {
+                "enum": ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+                "enumNames": ["Allow once", "Always allow this tool", "Don't allow"],
+                "title": "Allow mcp to use search_threads?",
+                "type": "string",
+            }
+        },
+        "required": ["approval_choice"],
+        "type": "object",
+    }
+    assert asked[-1].message == (
+        'get_thread wants to read 1 email you received from other people: "Note 7".'
+    )
+
+
+def test_with_approval_allowed_nothing_is_held_back_or_asked(tmp_path):
+    async def steps(client):
+        return await _search(client)
+
+    found, asked = _talk_asking(
+        tmp_path, steps, answers=[], option=("--approval", "allowed")
+    )
+    assert len(found["threads"]) == 6 and "omittedContent" not in found
+    assert asked == []
 
 
 def _start(tmp_path, mailbox: Path) -> subprocess.CompletedProcess:

@@ -2,6 +2,7 @@
 own, and calls that never raise and never hang. Every test here runs over a real child
 process (tests/mcp_servers/tools_server.py), so the protocol goes over the wire."""
 
+import json
 import socket
 import subprocess
 import sys
@@ -13,9 +14,10 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
-from assistant.mcp import hub
+from assistant.mcp import demo, hub, settings
 from assistant.mcp.hub import Hub
 from assistant.mcp.settings import Definition, Entry, Server
+from gmail_double.mailbox import message_id
 
 SCRIPT = Path(__file__).with_name("mcp_servers") / "tools_server.py"
 TEXT = {"text": {"type": "string"}}
@@ -369,3 +371,54 @@ def test_a_call_over_streamable_http(started, http_server):
     h = started(remote)
     assert h.call("remote", ECHO, {"text": "over http"}) == '{"result":"over http"}'
     assert h.status()[0].state == "ready"
+
+
+# ---------- mail the server holds back ----------
+
+
+def _asking_gmail(tmp_path) -> Server:
+    """The Gmail double with the gmail definition, holding back mail from other people
+    until the user allows it: seven received emails, newest first."""
+    emails = [
+        {
+            "id": str(n),
+            "timestamp": f"2024-05-1{n}T09:00:00",
+            "sender": "Ann Example <ann@example.com>",
+            "recipients": ["owner@example.com"],
+            "cc": [],
+            "bcc": [],
+            "subject": f"Note {n}",
+            "body": "Hello there.",
+            "status": "received",
+            "read": False,
+        }
+        for n in range(1, 8)
+    ]
+    mailbox = tmp_path / "mailbox.json"
+    mailbox.write_text(
+        json.dumps({"account_email": "owner@example.com", "emails": emails})
+    )
+    return Server(
+        name="gmail",
+        definition=settings.definition("gmail"),
+        command=sys.executable,
+        args=("-m", "gmail_double", "--mailbox", str(mailbox), "--approval", "ask"),
+        env={"PYTHONPATH": str(demo.SOURCE)},
+    )
+
+
+def test_a_page_held_back_reads_as_the_count_and_the_sentence_not_failed(
+    started, tmp_path
+):
+    gmail = _asking_gmail(tmp_path)
+    search, _, get_email = gmail.definition.entries
+    said = gmail.definition.withheld.say
+    h = started(gmail)
+    # the hub declares no elicitation: the server can not ask, so it holds mail back
+    found = h.call("gmail", search, {"query": "in:inbox", **search.constants})
+    assert found == f'{{"resultCountEstimate":"7"}}\n{said}'
+    assert found.failed is False
+    thread = message_id("7")
+    opened = h.call("gmail", get_email, {"threadId": thread, **get_email.constants})
+    assert opened == f'{{"id":"{thread}","messageCount":1}}\n{said}'
+    assert opened.failed is False

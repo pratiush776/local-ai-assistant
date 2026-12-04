@@ -6,7 +6,7 @@ import json
 import pytest
 
 from assistant.mcp import settings
-from assistant.mcp.settings import Definition, Entry, Server
+from assistant.mcp.settings import Definition, Entry, Server, Step, Withheld
 
 
 def entry(**overrides) -> dict:
@@ -232,6 +232,117 @@ def test_the_gmail_definition_loads_by_name():
         assert e.reviewed is not None
     with pytest.raises(ValueError, match="The definition 'nowhere' can not be used"):
         settings.definition("nowhere")
+
+
+def test_the_gmail_definition_says_what_to_allow_and_where_mail_is_held_back():
+    gmail = settings.definition("gmail")
+    assert gmail.allow == (
+        Step("search_emails", arguments={"query": "in:inbox"}),
+        Step("get_email", from_previous={"threadId": "threads.id"}),
+    )
+    assert gmail.withheld == Withheld(
+        "omittedContent",
+        "Some matching emails are held back by Google until the user allows this "
+        'assistant to read them. Tell the user to run "connections allow gmail" in '
+        "the terminal; do not say the mailbox is empty.",
+    )
+
+
+SEARCH = entry(
+    name="search_mail",
+    parameters={
+        "type": "object",
+        "properties": {"query": {"type": "string"}, "label": {"type": "string"}},
+        "required": ["query"],
+    },
+    constants={},
+)
+
+
+def allowing(allow=None, withheld=None) -> dict:
+    made = server(SEARCH)
+    if allow is not None:
+        made["definition"]["allow"] = allow
+    if withheld is not None:
+        made["definition"]["withheld"] = withheld
+    return made
+
+
+@pytest.mark.parametrize(
+    ("broken", "said"),
+    [
+        (allowing(allow={"entry": "search_mail"}), "its definition's allow is not a"),
+        (allowing(allow=["search_mail"]), "step 1 of its allow is not an object."),
+        (allowing(allow=[{"query": "x"}]), "step 1 of its allow has an unknown key"),
+        (allowing(allow=[{}]), "step 1 of its allow has no 'entry'."),
+        (
+            allowing(allow=[{"entry": "nowhere"}]),
+            "step 1 of its allow names the entry 'nowhere', which the definition lacks",
+        ),
+        (
+            allowing(allow=[{"entry": "search_mail", "arguments": ["x"]}]),
+            "step 1 of its allow's arguments is not an object.",
+        ),
+        (
+            allowing(allow=[{"entry": "search_mail", "arguments": {"page": 1}}]),
+            "gives 'page', which is not a parameter of it.",
+        ),
+        (
+            allowing(allow=[{"entry": "search_mail", "arguments": {"label": "x"}}]),
+            "does not give 'query', which its entry requires.",
+        ),
+        (
+            allowing(
+                allow=[
+                    {"entry": "search_mail", "arguments": {"query": "x"}},
+                    {"entry": "search_mail", "from_previous": {"query": "a..b"}},
+                ]
+            ),
+            "step 2 of its allow's from_previous holds a value that is not a field",
+        ),
+        (
+            allowing(
+                allow=[
+                    {
+                        "entry": "search_mail",
+                        "arguments": {"query": "x"},
+                        "from_previous": {"query": "threads.id"},
+                    }
+                ]
+            ),
+            "gives 'query' both in arguments and from_previous.",
+        ),
+        (allowing(withheld="omittedContent"), "its definition's withheld is not an"),
+        (allowing(withheld={"field": "x"}), "its definition's withheld has no 'say'."),
+        (
+            allowing(withheld={"field": "x", "say": "y", "count": 1}),
+            "its definition's withheld has an unknown key 'count'.",
+        ),
+        (
+            allowing(withheld={"field": "a.b", "say": "y"}),
+            "its definition's withheld field is not the name of one field.",
+        ),
+        (
+            allowing(withheld={"field": "x", "say": " "}),
+            "its definition's withheld say is empty.",
+        ),
+    ],
+)
+def test_an_allow_or_withheld_that_can_not_be_used_skips_the_server(
+    tmp_path, broken, said
+):
+    path = write(tmp_path, {"broken": broken, "fine": server(entry(name="other"))})
+    servers, [problem] = settings.load(path)
+    assert [s.name for s in servers] == ["fine"]
+    assert problem.startswith("The server 'broken' was skipped: ")
+    assert said in problem
+
+
+def test_a_definition_without_allow_or_withheld_has_neither(tmp_path):
+    path = write(tmp_path, {"gmail": server(entry())})
+    [gmail], problems = settings.load(path)
+    assert problems == []
+    assert (gmail.definition.allow, gmail.definition.withheld) == ((), None)
 
 
 def test_a_clash_between_two_servers_drops_the_later_entry(tmp_path):

@@ -1,4 +1,5 @@
-"""`python -m gmail_double --mailbox <file> [--anchor <YYYY-MM-DD>] [--today <YYYY-MM-DD>]`
+"""`python -m gmail_double --mailbox <file> [--anchor <YYYY-MM-DD>] [--today <YYYY-MM-DD>]
+[--approval allowed|ask]`
 
 Serves the two tools over standard input and output. Everything comes in through the
 arguments: nothing is read from the environment. Problems go to standard error.
@@ -10,7 +11,7 @@ from datetime import date
 from pathlib import Path
 
 from gmail_double.mailbox import Dates, MailboxError, load
-from gmail_double.server import serve
+from gmail_double.server import APPROVALS, serve
 from gmail_double.tools import Double
 
 
@@ -37,13 +38,22 @@ def main(argv: list[str] | None = None) -> None:
         type=_day,
         help="pin today (default: the wall clock, read at each call)",
     )
+    parser.add_argument(
+        "--approval",
+        choices=APPROVALS,
+        default="ask",
+        help=(
+            "ask: mail from other people is held back until the user allows it, as "
+            "Google does (the default); allowed: every email is readable"
+        ),
+    )
     args = parser.parse_args(argv)
     try:
         emails = load(args.mailbox)
     except MailboxError as exc:
         print(exc, file=sys.stderr)
         sys.exit(1)
-    serve(Double(emails, Dates(anchor=args.anchor, today=args.today)))
+    serve(Double(emails, Dates(anchor=args.anchor, today=args.today)), args.approval)
 
 
 if __name__ == "__main__":

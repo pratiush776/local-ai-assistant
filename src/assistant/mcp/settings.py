@@ -47,12 +47,34 @@ class Entry:
 
 
 @dataclass(frozen=True)
+class Step:
+    """One call `connections allow` makes, with an entry's tool, so the server asks
+    the user its approval question there."""
+
+    entry: str  # the entry whose tool is called, with its constants
+    arguments: dict = field(default_factory=dict)
+    # argument -> the field path whose value in the previous step's result it takes
+    from_previous: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Withheld:
+    """Where a server's result says it held something back, and the sentence the model
+    reads in that field's place."""
+
+    field: str  # a top-level field of a result
+    say: str
+
+
+@dataclass(frozen=True)
 class Definition:
     """For one service, the entries the model is offered."""
 
     service: str
     entries: tuple[Entry, ...]
     before: str | None = None  # the built-in tool the entries sit before on the menu
+    allow: tuple[Step, ...] = ()  # the calls `connections allow` makes, in order
+    withheld: Withheld | None = None
 
 
 @dataclass(frozen=True)
@@ -85,7 +107,9 @@ _SERVER_KEYS = {
     "connect_seconds",
     "sign_in",
 }
-_DEFINITION_KEYS = {"service", "before", "entries"}
+_DEFINITION_KEYS = {"service", "before", "entries", "allow", "withheld"}
+_STEP_KEYS = {"entry", "arguments", "from_previous"}
+_WITHHELD_KEYS = {"field", "say"}
 _ENTRY_KEYS = {
     "name",
     "tool",
@@ -274,7 +298,63 @@ def _definition(value: object) -> Definition:
     entries = definition["entries"]
     if not isinstance(entries, list):
         raise _Fault("its definition's entries are not a list.")
-    return Definition(service, tuple(_entry(e) for e in entries), before)
+    entries = tuple(_entry(e) for e in entries)
+    allow = definition.get("allow", [])
+    if not isinstance(allow, list):
+        raise _Fault("its definition's allow is not a list.")
+    steps = tuple(_step(s, n, entries) for n, s in enumerate(allow, start=1))
+    withheld = definition.get("withheld")
+    if withheld is not None:
+        withheld = _withheld(withheld)
+    return Definition(service, entries, before, steps, withheld)
+
+
+def _step(value: object, number: int, entries: tuple[Entry, ...]) -> Step:
+    """Step `number` of a definition's `allow`: an entry of the definition, and values
+    for its parameters (given, or taken from the previous step's result) that hold
+    every parameter it requires."""
+    what = f"step {number} of its allow"
+    step = _object(value, what)
+    _keys(step, _STEP_KEYS, {"entry"}, what)
+    name = _text(step["entry"], f"{what}'s entry")
+    entry = next((e for e in entries if e.name == name), None)
+    if entry is None:
+        raise _Fault(f"{what} names the entry {name!r}, which the definition lacks.")
+    arguments = _object(step.get("arguments", {}), f"{what}'s arguments")
+    from_previous = _object(step.get("from_previous", {}), f"{what}'s from_previous")
+    if not all(
+        isinstance(path, str) and _FIELD_PATH.fullmatch(path)
+        for path in from_previous.values()
+    ):
+        raise _Fault(
+            f"{what}'s from_previous holds a value that is not a field path (names "
+            "joined by dots)."
+        )
+    both = sorted(set(arguments) & set(from_previous))
+    if both:
+        raise _Fault(f"{what} gives {both[0]!r} both in arguments and from_previous.")
+    properties = entry.parameters.get("properties", {})
+    for argument in [*arguments, *from_previous]:
+        if argument not in properties:
+            raise _Fault(f"{what} gives {argument!r}, which is not a parameter of it.")
+    for required in entry.parameters.get("required", []):
+        if required not in arguments and required not in from_previous:
+            raise _Fault(
+                f"{what} does not give {required!r}, which its entry requires."
+            )
+    return Step(name, dict(arguments), dict(from_previous))
+
+
+def _withheld(value: object) -> Withheld:
+    withheld = _object(value, "its definition's withheld")
+    _keys(withheld, _WITHHELD_KEYS, _WITHHELD_KEYS, "its definition's withheld")
+    name = _text(withheld["field"], "its definition's withheld field")
+    if not name or "." in name:
+        raise _Fault("its definition's withheld field is not the name of one field.")
+    say = _text(withheld["say"], "its definition's withheld say")
+    if not say.strip():
+        raise _Fault("its definition's withheld say is empty.")
+    return Withheld(name, say)
 
 
 def _entry(value: object) -> Entry:

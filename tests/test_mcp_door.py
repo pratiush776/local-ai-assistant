@@ -8,6 +8,7 @@ The suite's own door (conftest) is started and not connected; a test that starts
 door itself stops it first and puts it back after (`door_of_its_own`)."""
 
 import dataclasses
+import io
 import json
 import re
 import sys
@@ -603,6 +604,119 @@ def test_status_prints_each_state_and_the_problems(
     assert "Problems in the settings:" in out
     assert "The entry 'draft_email' of the server 'tools' was dropped" in out
     assert registry.TOOLS == registry.BUILT_IN  # stopped: the tools are off again
+
+
+class Terminal(io.StringIO):
+    """Standard input as a person at a terminal types it."""
+
+    def isatty(self) -> bool:
+        return True
+
+
+@pytest.fixture
+def asking_gmail(tmp_path, monkeypatch):
+    """A connections file whose `gmail` is the Gmail double with the gmail definition,
+    holding back mail from other people until the user allows it: seven received
+    emails, newest first, and one the owner sent."""
+    emails = [
+        {
+            "id": str(n),
+            "timestamp": f"2024-05-1{n}T09:00:00",
+            "sender": "Ann Example <ann@example.com>",
+            "recipients": ["owner@example.com"],
+            "cc": [],
+            "bcc": [],
+            "subject": f"Note {n}",
+            "body": "Hello there.",
+            "status": "received",
+            "read": True,
+        }
+        for n in range(1, 8)
+    ]
+    sent = {**emails[0], "id": "sent", "timestamp": "2024-05-01T09:00:00"}
+    emails.append({**sent, "sender": "owner@example.com", "status": "sent"})
+    mailbox = tmp_path / "mailbox.json"
+    mailbox.write_text(
+        json.dumps({"account_email": "owner@example.com", "emails": emails})
+    )
+    path = tmp_path / "connections.json"
+    double = ["-m", "gmail_double", "--mailbox", str(mailbox), "--approval", "ask"]
+    gmail = {
+        "command": sys.executable,
+        "args": double,
+        "env": {"PYTHONPATH": str(demo.SOURCE)},
+        "definition": "gmail",
+    }
+    path.write_text(json.dumps({"servers": {"gmail": gmail}}))
+    monkeypatch.setattr(settings, "CONNECTIONS_PATH", path)
+
+
+QUESTION = (
+    'search_threads wants to read 6 emails you received from other people: "Note 7", '
+    '"Note 6", "Note 5" and 3 more.'
+)
+CHOICES = "  1. Allow once\n  2. Always allow this tool\n  3. Don't allow\n"
+
+
+def test_allow_puts_the_servers_question_to_the_user_and_says_what_came_back(
+    asking_gmail, monkeypatch, capsys, caplog
+):
+    caplog.set_level("DEBUG")
+    monkeypatch.setattr(sys, "stdin", Terminal("2\n2\n"))
+    assert cli.main(["allow", "gmail"]) == 0
+    out = capsys.readouterr().out
+    assert f"Gmail asks:\n{QUESTION}\n{CHOICES}Your choice (1-3): " in out
+    assert "search_emails: 6 items came back and none is withheld.\n" in out
+    # the email opened is the first the search gave back, asked about in its turn
+    assert (
+        'get_thread wants to read 1 email you received from other people: "Note 7".'
+    ) in out
+    assert "get_email: 1 item came back and none is withheld.\n" in out
+    assert out.count("Gmail asks:") == 2
+    # neither the question nor the choice is kept in the log
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "Note 7" not in logged and "ALLOW_TOOL_ALWAYS" not in logged
+
+
+@pytest.mark.parametrize(
+    ("typed", "declined"),
+    [("3\n", False), ("", True), ("9\nyes\n0\n", True)],
+    ids=["don't allow", "end of input", "no valid choice"],
+)
+def test_allow_not_allowed_leaves_the_mail_held_back_and_says_so(
+    asking_gmail, monkeypatch, capsys, typed, declined
+):
+    monkeypatch.setattr(sys, "stdin", Terminal(typed))
+    assert cli.main(["allow", "gmail"]) == 0
+    out = capsys.readouterr().out
+    assert f"Gmail asks:\n{QUESTION}\n{CHOICES}" in out
+    said = "The question could not be answered here; it was declined.\n"
+    assert (said in out) is declined
+    assert "search_emails: no items came back and 6 are still withheld.\n" in out
+    assert "get_email was skipped: nothing came back for its threadId.\n" in out
+
+
+def test_allow_declines_without_a_terminal_to_answer_in(
+    asking_gmail, monkeypatch, capsys
+):
+    monkeypatch.setattr(sys, "stdin", io.StringIO("1\n"))  # not a terminal
+    assert cli.main(["allow", "gmail"]) == 0
+    out = capsys.readouterr().out
+    assert "Gmail asks:" not in out and "Note 7" not in out
+    assert out == (
+        "Gmail asked a question that could not be answered here; it was declined.\n"
+        "search_emails: no items came back and 6 are still withheld.\n"
+        "get_email was skipped: nothing came back for its threadId.\n"
+    )
+
+
+def test_allow_of_a_server_with_nothing_to_allow_or_not_in_the_settings_says_so(
+    connections, capsys
+):
+    assert cli.main(["allow", "tools"]) == 1
+    assert capsys.readouterr().err == "tools has nothing to allow.\n"
+    assert cli.main(["allow", "nobody"]) == 1
+    assert "No server 'nobody'" in capsys.readouterr().err
 
 
 # ---------- self-containment ----------

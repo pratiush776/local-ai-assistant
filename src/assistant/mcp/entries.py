@@ -11,7 +11,7 @@ import functools
 import json
 from typing import TYPE_CHECKING, Any
 
-from assistant.mcp.settings import Entry, Server
+from assistant.mcp.settings import Entry, Server, Withheld
 from assistant.tools.tool import Tool, ToolResult
 
 if TYPE_CHECKING:
@@ -89,22 +89,39 @@ def leave_out(value: Any, paths: tuple[str, ...]) -> Any:
     return kept(value, ()) if ends else value
 
 
-def render(result: Any, omit: tuple[str, ...] = ()) -> ToolResult:
+def render(
+    result: Any, omit: tuple[str, ...] = (), withheld: Withheld | None = None
+) -> ToolResult:
     """A server's result as the model reads it, one rule for every server: its
     structured content as compact JSON when it has some, without the fields `omit`
     names (`leave_out`), else its blocks one to a line. A block the model can not read
     becomes one line saying so. A server's error is a failed result. Text over
-    `CEILING` is cut there, with a note of the full length."""
+    `CEILING` is cut there, with a note of the full length.
+
+    When the structured content has the top-level field `withheld` names (the server
+    held something back), that field is left out too and `withheld.say` follows on a
+    line of its own; it stands alone when nothing else is left."""
+    said = None
     if result.structured_content is not None:
-        text = json.dumps(
-            leave_out(result.structured_content, omit),
-            separators=(",", ":"),
-            ensure_ascii=False,
-        )
+        content = result.structured_content
+        if (
+            withheld is not None
+            and isinstance(content, dict)
+            and withheld.field in content
+        ):
+            content = {k: v for k, v in content.items() if k != withheld.field}
+            said = withheld.say
+        content = leave_out(content, omit)
+        if said is not None and content == {}:
+            text = ""
+        else:
+            text = json.dumps(content, separators=(",", ":"), ensure_ascii=False)
     else:
         text = "\n".join(_block(block) for block in result.content)
     if len(text) > CEILING:
         text = f"{text[:CEILING]}\n[cut: the result was {len(text)} characters]"
+    if said is not None:
+        text = f"{text}\n{said}" if text else said
     return ToolResult(text, failed=bool(result.is_error))
 
 
