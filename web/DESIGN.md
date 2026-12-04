@@ -278,8 +278,9 @@ more, so the phone does not zoom the page when it takes focus.
 **Flat.** No shadows anywhere. Depth is the tone step from bone to paper, and nothing
 else. The composer is separated by a hairline, which turns to `ink-muted` while it holds
 focus (ink was too loud: on a computer the field holds focus all the time). The
-conversation's top bar is opaque bone with no line under it: the conversation disappears
-beneath it and never runs into the title.
+conversation's top bar is opaque bone with no line under it. The conversation leaves
+beneath it through a short fade (1rem, a mask on the scrolling box): the one soft edge
+in the system, and it paints no colour.
 
 ## Shapes
 

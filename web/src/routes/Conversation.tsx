@@ -90,7 +90,7 @@ function ConversationView({ threadId }: { threadId: string }) {
         }}
         // `relative`: the labels for screen readers inside are placed out of the flow; held
         // here, they scroll with the conversation instead of making the page itself taller.
-        className="relative min-h-0 flex-1 overflow-y-auto px-side"
+        className="fade-top relative min-h-0 flex-1 overflow-y-auto px-side"
       >
         <div
           ref={column}

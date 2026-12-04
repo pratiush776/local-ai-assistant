@@ -294,6 +294,13 @@
     }
   }
 
+  /* The conversation leaves at the top through a short, smooth fade, not a hard edge. It
+     is a mask on the scrolling box, so it works on any ground and paints no colour; the
+     column's own top padding keeps the first message clear of it. */
+  .fade-top {
+    mask-image: linear-gradient(to bottom, transparent, black 1rem);
+  }
+
   /* Hover is an extra: only where the device can hover is the copy button hidden until its
      turn is hovered or holds focus, and never under the chat's last answer. Hidden, it can
      still take keyboard focus. There it sits in the space between two turns and adds no
