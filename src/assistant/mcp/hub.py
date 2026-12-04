@@ -35,8 +35,11 @@ from mcp_types import CONNECTION_CLOSED, INVALID_REQUEST, REQUEST_TIMEOUT
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from pydantic import ValidationError
 
+from assistant.mcp import keychain, signin
 from assistant.mcp.entries import render
+from assistant.mcp.keychain import KeychainProblem
 from assistant.mcp.settings import Entry, Server
+from assistant.mcp.signin import NeedsSignIn
 from assistant.tools.tool import ToolResult
 
 log = logging.getLogger(__name__)
@@ -153,8 +156,13 @@ async def _read_tools(client: Client) -> list:
 
 def _target(server: Server, stack: AsyncExitStack, log_dir: Path | None) -> Any:
     """What a `Client` connects to: a local server is started as a child process whose
-    error output goes to its log (or nowhere); a remote one is its address."""
+    error output goes to its log (or nowhere); a remote one is its address, or, when it
+    needs a sign-in, a transport that signs each request with the kept sign-in and
+    never opens a browser."""
     if server.url is not None:
+        if server.sign_in_scopes:
+            auth = signin.provider(server, interactive=False)
+            return signin.transport(server, auth, stack)
         return server.url
     if log_dir is None:
         errlog_path = Path(os.devnull)
@@ -181,7 +189,9 @@ def _leaf(exc: BaseException) -> BaseException:
 def _reason(exc: BaseException, server: Server) -> str:
     """Why a connection failed, in plain words."""
     exc = _leaf(exc)
-    if isinstance(exc, _Down):
+    if isinstance(exc, NeedsSignIn):
+        return f'needs sign-in: run "connections login {server.name}"'
+    if isinstance(exc, _Down | KeychainProblem):
         return str(exc)
     if isinstance(exc, TimeoutError):
         return f"no answer within {server.connect_seconds:g} s"
@@ -430,6 +440,12 @@ class Hub:
         hold the connection until it is lost or the hub stops. Returns how long it was
         ready; a connection that could not be made raises."""
         server = live.server
+        # No request goes out for a server nobody has signed in to: the Keychain is
+        # read again at each retry, so a `connections login` is picked up.
+        if server.sign_in_scopes and not await asyncio.to_thread(
+            keychain.signed_in, server.name
+        ):
+            raise NeedsSignIn()
         async with AsyncExitStack() as stack:
             async with asyncio.timeout(server.connect_seconds):
                 client = await stack.enter_async_context(

@@ -243,3 +243,53 @@ def test_a_clash_between_two_servers_drops_the_later_entry(tmp_path):
     assert [e.name for e in first.definition.entries] == ["unread_mail"]
     assert [e.name for e in second.definition.entries] == ["other"]
     assert "taken by the server 'first'" in problem
+
+
+def remote(**overrides) -> dict:
+    return {
+        "url": "https://mail.example/mcp",
+        "definition": {"service": "Remote", "entries": []},
+        **overrides,
+    }
+
+
+def test_a_remote_server_may_need_a_sign_in(tmp_path):
+    path = write(
+        tmp_path,
+        {
+            "signed": remote(sign_in={"scopes": ["mail.read", "openid"]}),
+            "open": remote(),
+        },
+    )
+    (signed, unsigned), problems = settings.load(path)
+    assert problems == []
+    assert signed.sign_in_scopes == ("mail.read", "openid")
+    assert unsigned.sign_in_scopes == ()
+
+
+@pytest.mark.parametrize(
+    ("broken", "said"),
+    [
+        (
+            server(entry(), sign_in={"scopes": ["mail.read"]}),
+            'its "sign_in" is only for a server with a "url".',
+        ),
+        (remote(sign_in={"scopes": []}), "its sign_in scopes are not a list of one"),
+        (remote(sign_in={"scopes": "mail.read"}), "its sign_in scopes are not a list"),
+        (remote(sign_in={"scopes": ["mail.read", 3]}), "its sign_in scopes are not"),
+        (remote(sign_in={"scopes": ["mail read"]}), "its sign_in scopes are not"),
+        (remote(sign_in={"scopes": [""]}), "its sign_in scopes are not"),
+        (remote(sign_in={}), "its sign_in has no 'scopes'."),
+        (
+            remote(sign_in={"scopes": ["a"], "client_id": "x"}),
+            "its sign_in has an unknown key 'client_id'.",
+        ),
+        (remote(sign_in=["mail.read"]), "its sign_in is not an object."),
+    ],
+)
+def test_a_sign_in_that_can_not_be_used_skips_the_server(tmp_path, broken, said):
+    path = write(tmp_path, {"broken": broken, "fine": remote()})
+    servers, [problem] = settings.load(path)
+    assert [s.name for s in servers] == ["fine"]
+    assert problem.startswith("The server 'broken' was skipped: ")
+    assert said in problem

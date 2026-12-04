@@ -31,6 +31,15 @@ Conversations live in the backend now, in the thread record in `data/assistant.d
 
 The turn loop (`agent/engine.py`) answers on both surfaces. `/claude` sends Claude the conversation as shown plus the message, nothing else (`models/claude.py`), and the exchange lands in the same thread.
 
+A remote MCP server that needs OAuth (Google's Gmail one) gets `"sign_in": {"scopes": [...]}` next to its `url` in `data/connections.json`. Then sign in once:
+
+```sh
+uv run connections login gmail    # asks for the OAuth client id + secret the first time, opens the browser
+uv run connections logout gmail   # revokes at Google (if it can), forgets it
+```
+
+Client and tokens live in the macOS Keychain (service `assistant-connections`), never in the settings. The app never opens a browser by itself: no sign-in, or one it can't renew, shows as `needs sign-in` in `connections status`.
+
 ## Earlier project notes
 
 project 0: simple api call to local model running in Ollama

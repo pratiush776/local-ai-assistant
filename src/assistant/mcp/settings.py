@@ -58,7 +58,9 @@ class Definition:
 @dataclass(frozen=True)
 class Server:
     """How to reach one server that implements a definition: a local child process
-    (`command`) or a remote address (`url`), never both."""
+    (`command`) or a remote address (`url`), never both. A remote server with
+    `sign_in_scopes` needs an OAuth sign-in (`mcp.signin`) for those scopes; what the
+    sign-in holds is kept in the Keychain, never here."""
 
     name: str
     definition: Definition
@@ -69,6 +71,7 @@ class Server:
     url: str | None = None
     call_seconds: float = 20.0
     connect_seconds: float = 10.0
+    sign_in_scopes: tuple[str, ...] = ()
 
 
 _SERVER_KEYS = {
@@ -80,6 +83,7 @@ _SERVER_KEYS = {
     "url",
     "call_seconds",
     "connect_seconds",
+    "sign_in",
 }
 _DEFINITION_KEYS = {"service", "before", "entries"}
 _ENTRY_KEYS = {
@@ -201,6 +205,11 @@ def _server(name: str, settings: object) -> Server:
         raise _Fault("its env holds a value that is not text.")
     if "cwd" in settings:
         cwd = _text(settings["cwd"], "its cwd")
+    scopes = ()
+    if "sign_in" in settings:
+        if url is None:
+            raise _Fault('its "sign_in" is only for a server with a "url".')
+        scopes = _scopes(settings["sign_in"])
     return Server(
         name=name,
         definition=_definition(settings["definition"]),
@@ -213,7 +222,24 @@ def _server(name: str, settings: object) -> Server:
         connect_seconds=_seconds(
             settings.get("connect_seconds", 10.0), "its connect_seconds"
         ),
+        sign_in_scopes=scopes,
     )
+
+
+def _scopes(value: object) -> tuple[str, ...]:
+    """The scopes of a server's `sign_in`: one or more, each text without spaces."""
+    sign_in = _object(value, "its sign_in")
+    _keys(sign_in, {"scopes"}, {"scopes"}, "its sign_in")
+    scopes = sign_in["scopes"]
+    whole = isinstance(scopes, list) and all(
+        isinstance(s, str) and s and not any(c.isspace() for c in s) for s in scopes
+    )
+    if not whole or not scopes:
+        raise _Fault(
+            "its sign_in scopes are not a list of one or more scopes (text without "
+            "spaces)."
+        )
+    return tuple(scopes)
 
 
 def definition(name: str) -> Definition:

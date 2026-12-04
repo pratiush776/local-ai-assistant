@@ -40,6 +40,20 @@ def _never_the_live_data(database, *args, **kwargs):
 
 sqlite3.connect = _never_the_live_data
 
+# ---------- the suite never touches the real Keychain ----------
+#
+# A server's sign-in is kept in the macOS Keychain. In the suite every Keychain call
+# fails, in this process and in any child process, unless a test asks for the
+# in-memory one (`memory_keychain`); `_no_real_keychain` checks that before each test.
+os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring"
+
+import keyring
+from keyring.backend import KeyringBackend
+from keyring.backends import fail
+from keyring.errors import PasswordDeleteError
+
+keyring.set_keyring(fail.Keyring())
+
 import httpx
 import pytest
 from fake_model_server import FakeModelServer
@@ -133,6 +147,41 @@ def mail_from():
             return hub
 
         yield connect
+
+
+class MemoryKeychain(KeyringBackend):
+    """A Keychain held in memory, for one test (`memory_keychain`)."""
+
+    priority = 0
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.items: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service, username):
+        return self.items.get((service, username))
+
+    def set_password(self, service, username, password):
+        self.items[(service, username)] = password
+
+    def delete_password(self, service, username):
+        if self.items.pop((service, username), None) is None:
+            raise PasswordDeleteError("no such item")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_keychain():
+    """Every test starts with the Keychain that always fails."""
+    assert isinstance(keyring.get_keyring(), fail.Keyring), keyring.get_keyring()
+
+
+@pytest.fixture
+def memory_keychain():
+    """An in-memory Keychain for the test; the failing one is put back after it."""
+    kept = MemoryKeychain()
+    keyring.set_keyring(kept)
+    yield kept
+    keyring.set_keyring(fail.Keyring())
 
 
 @pytest.fixture(autouse=True)
