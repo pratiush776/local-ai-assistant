@@ -1,7 +1,7 @@
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 
-// A chat's memory mark, its delete, its written name and its details, against the stand-in
+// A chat's menu (save to memory, delete), its written name and its details, against the stand-in
 // backend (mock/server.mjs). The fixture fails any test whose page asked another origin.
 
 const unique = () => `${Date.now()}`
@@ -14,6 +14,23 @@ const rowByHref = (page: Page, href: string) =>
 
 const rowByTitle = (page: Page, title: string) =>
   panel(page).locator('.chat-row', { has: page.getByRole('link', { name: title }) })
+
+/**
+ * The row of the chat at `href` once it is named `name`, found by its text: while the chat
+ * is being saved the row has no link.
+ */
+async function namedRow(page: Page, href: string, name: string): Promise<Locator> {
+  await expect(rowByHref(page, href).getByRole('link')).toHaveText(name, { timeout: 10_000 })
+  return panel(page).locator('.chat-row', { hasText: new RegExp(`^${name}$`) })
+}
+
+/** Opens a row's menu and returns it. */
+async function openMenu(page: Page, row: Locator) {
+  await row.getByRole('button', { name: 'Chat options' }).click()
+  const menu = page.getByRole('menu')
+  await expect(menu).toBeVisible()
+  return menu
+}
 
 /** Starts a chat, waits for its answer to end, and returns the address of its row's link. */
 async function answeredChat(page: Page, message: string): Promise<string> {
@@ -29,18 +46,18 @@ async function answeredChat(page: Page, message: string): Promise<string> {
 test.describe('in a wide window', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
-  test('each row shows its memory mark, and a saved chat deletes after its warning', async ({ page }) => {
+  test("a saved chat's menu says so, and it deletes from the menu after its warning", async ({ page }) => {
     await page.goto('/')
     const saved = rowByTitle(page, "Ideas for Maya's birthday")
-    const pending = rowByTitle(page, "Saturday's hike")
-    await expect(saved.getByRole('img', { name: 'Saved to memory' })).toHaveAttribute('title', 'Saved to memory')
-    await expect(pending.getByRole('img', { name: 'Not in memory yet' })).toBeVisible()
 
     // Open it, so deleting it leaves for the new-chat screen.
     await saved.getByRole('link').click()
     await expect(page.getByRole('banner').getByRole('heading', { level: 1 })).toHaveText("Ideas for Maya's birthday")
 
-    await saved.getByRole('button', { name: 'Delete chat' }).click()
+    const menu = await openMenu(page, saved)
+    await expect(menu.getByRole('menuitem')).toHaveText(['Saved to memory', 'Delete'])
+    await expect(menu.getByRole('menuitem', { name: 'Saved to memory' })).toHaveAttribute('aria-disabled', 'true')
+    await menu.getByRole('menuitem', { name: 'Delete' }).click()
     const dialog = page.getByRole('alertdialog')
     await expect(dialog.getByRole('heading')).toHaveText('Delete this chat?')
     await expect(dialog).toContainText(
@@ -54,19 +71,22 @@ test.describe('in a wide window', () => {
     await expect(saved).toBeVisible()
     await expect(page).toHaveURL(/\/c\/[^/]+$/)
 
-    await saved.getByRole('button', { name: 'Delete chat' }).click()
+    await expect(saved.getByRole('button', { name: 'Chat options' })).toBeFocused()
+
+    await (await openMenu(page, saved)).getByRole('menuitem', { name: 'Delete' }).click()
     await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
     await expect(saved).toHaveCount(0)
     await expect(page).toHaveURL(/\/$/)
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
   })
 
-  test('a chat not in memory offers three buttons; saving first keeps the row muted until it goes', async ({ page }) => {
+  test('a chat not in memory offers three buttons; saving first keeps the row, ebbing, until it goes', async ({ page }) => {
     const href = await answeredChat(page, `Keep this one for later ${unique()}`)
-    const row = rowByHref(page, href)
-    await expect(row.getByRole('img', { name: 'Not in memory yet' })).toBeVisible()
+    const row = await namedRow(page, href, 'Keep this one')
 
-    await row.getByRole('button', { name: 'Delete chat' }).click()
+    const menu = await openMenu(page, row)
+    await expect(menu.getByRole('menuitem')).toHaveText(['Save to memory', 'Delete'])
+    await menu.getByRole('menuitem', { name: 'Delete' }).click()
     const dialog = page.getByRole('alertdialog')
     await expect(dialog.getByRole('heading')).toHaveText("This chat isn't in memory yet")
     await expect(dialog).toContainText(
@@ -81,10 +101,29 @@ test.describe('in a wide window', () => {
     await dialog.getByRole('button', { name: 'Save to memory, then delete' }).click()
     await expect(dialog).toHaveCount(0)
     await expect(page).toHaveURL(/\/$/) // it was the open chat
-    await expect(row.getByRole('img', { name: 'Saving to memory' })).toBeVisible()
-    await expect(row.getByRole('button', { name: 'Saving this chat to memory' })).toBeDisabled()
-    await expect(row).toHaveCSS('color', 'rgb(95, 92, 87)') // `ink-muted`, light
+    const options = row.getByRole('button', { name: 'Chat options' })
+    await expect(options).toBeDisabled()
+    await expect(options).toHaveAttribute('title', 'Saving this chat to memory')
+    await expect(row).toHaveCSS('animation-name', 'ebb')
     await expect(row).toHaveCount(0, { timeout: 10_000 })
+  })
+
+  test('"Save to memory" turns into the ticked "Saved to memory", and the chat stays', async ({ page }) => {
+    const href = await answeredChat(page, `Remember this one ${unique()}`)
+    const row = await namedRow(page, href, 'Remember this one')
+    await (await openMenu(page, row)).getByRole('menuitem', { name: 'Save to memory' }).click()
+
+    // While it is being saved the row does not open.
+    await expect(row.locator('[aria-disabled="true"]')).toHaveText('Remember this one')
+
+    await expect(row.getByRole('link')).toBeVisible({ timeout: 10_000 })
+    const menu = await openMenu(page, row)
+    const saved = menu.getByRole('menuitem', { name: 'Saved to memory' })
+    await expect(saved).toHaveAttribute('aria-disabled', 'true')
+    await expect(saved.locator('svg')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+    await expect(page).toHaveURL(new RegExp(`${href}$`))
   })
 
   test("a new chat's title becomes its written name, in the list and in the top bar", async ({ page }) => {
@@ -131,7 +170,8 @@ test.describe('on a 320 touch screen', () => {
     await page.getByRole('button', { name: 'Chats' }).click()
     const sheet = page.getByRole('dialog', { name: 'Chats' })
     const row = sheet.locator('.chat-row', { has: page.getByRole('link', { name: "Saturday's hike" }) })
-    await row.getByRole('button', { name: 'Delete chat' }).click()
+    await row.getByRole('button', { name: 'Chat options' }).click()
+    await page.getByRole('menuitem', { name: 'Delete' }).click()
     const dialog = page.getByRole('alertdialog')
     await expect(dialog.getByRole('heading')).toHaveText("This chat isn't in memory yet")
 

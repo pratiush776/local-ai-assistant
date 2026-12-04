@@ -13,6 +13,7 @@
   --amber: #d4861a;
   --bubble: #1a1a1a;
   --on-bubble: #fbfaf8;
+  --danger: #b3261e;
   color-scheme: light;
 }
 
@@ -26,10 +27,11 @@
   --amber: #e3a24c;
   --bubble: #33312d;
   --on-bubble: #ede8df;
+  --danger: #f2857b;
   color-scheme: dark;
 }
 
-/* Tailwind's own palette is cleared, so only these nine names exist as colour utilities. */
+/* Tailwind's own palette is cleared, so only these ten names exist as colour utilities. */
 @theme inline {
   --color-*: initial;
   --color-bone: var(--bone);
@@ -41,4 +43,5 @@
   --color-amber: var(--amber);
   --color-bubble: var(--bubble);
   --color-on-bubble: var(--on-bubble);
+  --color-danger: var(--danger);
 }

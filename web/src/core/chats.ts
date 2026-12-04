@@ -16,32 +16,36 @@ export function listRefetchInterval(failed: boolean, threads: ThreadSummary[] | 
   return underWay ? UNDER_WAY_MS : false
 }
 
+/** What the page asked for after a save to memory: keep the chat, or delete it. */
+export type SaveAfter = 'keep' | 'delete'
+
 /**
- * The chats this page asked to save to memory and then delete, for the page's life. A chat
- * that comes back in the list not saved and no longer deleting is one whose saving failed:
- * the backend kept it.
+ * The chats this page asked to save to memory, for the page's life. A chat that comes back
+ * in the list not saved and not being deleted is one whose saving failed (or was refused):
+ * the backend kept it as it was.
  */
 export class SaveWatch {
-  private readonly asked = new Set<string>()
+  private readonly asked = new Map<string, SaveAfter>()
 
-  watch(threadId: string): void {
-    this.asked.add(threadId)
+  watch(threadId: string, after: SaveAfter): void {
+    this.asked.set(threadId, after)
   }
 
   /**
-   * Reads a fresh list: forgets the chats that are gone (deleted) and the ones whose saving
-   * failed, and returns how many failed. Only a list read after the backend's 202 may be
-   * given here; an older one still shows the chat as it was before.
+   * Reads a fresh list: forgets the chats that are gone (deleted), the kept ones that are
+   * saved, and the ones whose saving failed, and returns what was asked for each that
+   * failed. Only a list read after the backend's answer may be given here; an older one
+   * still shows the chat as it was before.
    */
-  failures(threads: ThreadSummary[]): number {
-    let failed = 0
-    for (const id of this.asked) {
+  failures(threads: ThreadSummary[]): SaveAfter[] {
+    const failed: SaveAfter[] = []
+    for (const [id, after] of this.asked) {
       const thread = threads.find((t) => t.thread_id === id)
-      if (!thread) {
+      if (!thread || (after === 'keep' && thread.memory === 'saved')) {
         this.asked.delete(id)
       } else if (thread.memory === 'pending' && !thread.deleting) {
         this.asked.delete(id)
-        failed += 1
+        failed.push(after)
       }
     }
     return failed

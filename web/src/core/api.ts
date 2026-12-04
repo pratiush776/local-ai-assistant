@@ -1,4 +1,4 @@
-import type { DeleteResult, Status, Thread, ThreadSummary } from './types'
+import type { DeleteResult, SaveResult, Status, Thread, ThreadSummary } from './types'
 
 export class ApiError extends Error {
   readonly status: number
@@ -57,6 +57,23 @@ export function createApi(base: string) {
         }
       }
       throw new ApiError(res.status, `DELETE ${path} answered ${res.status}`)
+    },
+
+    /**
+     * Saves a chat to memory now; the chat stays. Throws when the backend can not be reached
+     * or answers outside the contract.
+     */
+    saveThread: async (id: string): Promise<SaveResult> => {
+      const path = `${thread(id)}/save`
+      const res = await fetch(url(path), { method: 'POST' })
+      if (res.status === 202) return 'saving'
+      if (res.status === 204) return 'nothing'
+      if (res.status === 404) return 'missing'
+      if (res.status === 409) {
+        const body: unknown = await res.json().catch(() => null)
+        if ((body as { error?: unknown } | null)?.error === 'busy') return 'busy'
+      }
+      throw new ApiError(res.status, `POST ${path} answered ${res.status}`)
     },
 
     send: (id: string, text: string, clientId: string) =>

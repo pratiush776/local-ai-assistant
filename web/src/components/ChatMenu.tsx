@@ -1,0 +1,122 @@
+import { useRef, useState } from 'react'
+import { Menu } from '@base-ui/react/menu'
+import { useQueryClient } from '@tanstack/react-query'
+import type { SaveResult, ThreadSummary } from '../core/types'
+import { threadsQuery, useServices } from '../services'
+import { rem } from '../theme/rem'
+import { DeleteChat } from './DeleteChat'
+import { DotsIcon, TickIcon } from './Icons'
+
+const STILL_ANSWERING = 'This chat is still answering'
+const BEING_SAVED = 'Saving this chat to memory'
+
+const item =
+  'flex min-h-11 cursor-pointer items-center gap-2 px-4 text-row font-medium focus-visible:-outline-offset-2 data-disabled:cursor-default data-highlighted:bg-tint'
+
+interface Props {
+  thread: ThreadSummary
+  /** The chat is the one on the screen: deleting it goes to the new-chat screen. */
+  isOpen: boolean
+  /** A turn runs in the chat. */
+  answering: boolean
+}
+
+/**
+ * A chat row's menu button and its menu: the chat's memory (saving it now), then, under a
+ * line, Delete, which opens the delete dialog. The button is off while the chat is being
+ * saved to memory or deleted.
+ */
+export function ChatMenu({ thread, isOpen, answering }: Props) {
+  const { api, saves } = useServices()
+  const queryClient = useQueryClient()
+  const [confirming, setConfirming] = useState(false)
+  const button = useRef<HTMLButtonElement>(null)
+  const id = thread.thread_id
+  const listKey = threadsQuery(api).queryKey
+  const saving = thread.memory === 'saving' || thread.deleting
+
+  const deleteOff = answering ? STILL_ANSWERING : saving ? BEING_SAVED : null
+
+  async function save() {
+    let result: SaveResult | null
+    try {
+      result = await api.saveThread(id)
+    } catch {
+      result = null // the backend is not there, or answered outside the contract
+    }
+    if (result === 'saving') {
+      // As the delete's 202: the row shows it at once, and a read of the list already on
+      // its way (it would show the chat as not saved, a failure) is called off first.
+      await queryClient.cancelQueries({ queryKey: listKey })
+      queryClient.setQueryData<ThreadSummary[]>(listKey, (list) =>
+        list?.map((t) => (t.thread_id === id ? { ...t, memory: 'saving' } : t)),
+      )
+    }
+    // A save refused or not reached leaves the chat not saved: the watch finds it so in the
+    // next list, and the line says so.
+    if (result !== 'nothing' && result !== 'missing') saves.watch(id, 'keep')
+    void queryClient.invalidateQueries({ queryKey: listKey })
+  }
+
+  return (
+    <>
+      <Menu.Root>
+        <Menu.Trigger
+          ref={button}
+          aria-label="Chat options"
+          disabled={saving}
+          title={saving ? BEING_SAVED : undefined}
+          className="chat-options flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted disabled:cursor-default"
+        >
+          <DotsIcon />
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner
+            side="bottom"
+            align="end"
+            sideOffset={() => rem(0.25)}
+            collisionPadding={rem(0.75)}
+          >
+            <Menu.Popup className="flex min-w-48 flex-col overflow-hidden rounded-row border border-rule bg-paper py-1 text-ink">
+              {thread.memory === 'pending' ? (
+                <Menu.Item
+                  disabled={answering}
+                  title={answering ? STILL_ANSWERING : undefined}
+                  onClick={() => void save()}
+                  className={`${item} data-disabled:text-ink-muted`}
+                >
+                  Save to memory
+                </Menu.Item>
+              ) : (
+                <Menu.Item disabled className={`${item} text-ink-muted`}>
+                  {thread.memory === 'saved' && <TickIcon />}
+                  {thread.memory === 'saving'
+                    ? 'Saving…'
+                    : thread.memory === 'saved'
+                      ? 'Saved to memory'
+                      : 'Nothing to save'}
+                </Menu.Item>
+              )}
+              <Menu.Separator className="my-1 border-t border-rule" />
+              <Menu.Item
+                disabled={deleteOff !== null}
+                title={deleteOff ?? undefined}
+                onClick={() => setConfirming(true)}
+                className={`${item} text-danger data-disabled:opacity-60`}
+              >
+                Delete
+              </Menu.Item>
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
+      <DeleteChat
+        thread={thread}
+        isOpen={isOpen}
+        open={confirming}
+        onOpenChange={setConfirming}
+        returnFocus={button}
+      />
+    </>
+  )
+}

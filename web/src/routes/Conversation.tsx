@@ -8,7 +8,7 @@ import { ApiError } from '../core/api'
 import { endingFor } from '../core/endings'
 import type { LiveEntry } from '../core/live'
 import { momentOf } from '../core/turn'
-import { statusQuery, threadQuery, useLiveTurn, useServices } from '../services'
+import { statusQuery, threadQuery, useLatestThread, useLiveTurn, useServices } from '../services'
 
 const WAKING = 'Waking up. The first message takes a few seconds.'
 
@@ -26,6 +26,7 @@ function ConversationView({ threadId }: { threadId: string }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { data: thread, error } = useQuery(threadQuery(api, threadId))
+  const { latest } = useLatestThread(threadId)
   const entry = useLiveTurn(threadId)
   const scroller = useRef<HTMLDivElement>(null)
   const column = useRef<HTMLDivElement>(null)
@@ -63,6 +64,9 @@ function ConversationView({ threadId }: { threadId: string }) {
 
   const recorded = entry ? thread.turns.slice(0, entry.base) : thread.turns
   const running = entry ? !entry.turn.ended : thread.running
+  // Being saved to memory (or deleted, from another window): the backend refuses a message
+  // until that ends.
+  const saving = latest?.memory === 'saving' || latest?.deleting === true
 
   async function send(text: string): Promise<boolean> {
     following.current = true
@@ -114,7 +118,12 @@ function ConversationView({ threadId }: { threadId: string }) {
 
       <div className="mt-2 mb-4 px-side wide:mb-3">
         <div className="mx-auto w-full max-w-column">
-          <Composer running={running} onSend={send} onStop={() => void live.stop(threadId)} />
+          <Composer
+            running={running}
+            saving={saving}
+            onSend={send}
+            onStop={() => void live.stop(threadId)}
+          />
         </div>
       </div>
     </>

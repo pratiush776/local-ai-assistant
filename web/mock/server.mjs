@@ -12,8 +12,9 @@
 // A turn outlives its reader: it can be joined (events?after=n) and stopped.
 // After a chat's first answer it is named (for about two seconds; the name is the first
 // three words of its first message, so a chat keeps the start of its title). A chat is
-// deleted by the table of web/API.md; saving one before deleting takes about three
-// seconds, and fails for a chat whose title holds "stubborn", which is then kept.
+// saved to memory and deleted by the tables of web/API.md; saving one (on its own or
+// before deleting it) takes about three seconds, and fails for a chat whose title holds
+// "stubborn", which is then kept as it was.
 
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -197,17 +198,22 @@ function name(thread) {
   }, NAMING_MS)
 }
 
-/** Saves a chat to memory and then deletes it; a "stubborn" chat fails and is kept. */
-function saveThenDelete(thread) {
+/**
+ * Saves a chat to memory, then deletes it when `deleteAfter`; a "stubborn" chat fails and
+ * is kept, not saved.
+ */
+function save(thread, deleteAfter) {
   thread.memory = 'saving'
-  thread.deleting = true
+  thread.deleting = deleteAfter
   setTimeout(() => {
     if (threads.get(thread.thread_id) !== thread) return
     if (thread.title.toLowerCase().includes('stubborn')) {
       thread.memory = 'pending'
       thread.deleting = false
-    } else {
+    } else if (deleteAfter) {
       threads.delete(thread.thread_id)
+    } else {
+      thread.memory = 'saved'
     }
   }, SAVING_MS)
 }
@@ -424,11 +430,19 @@ async function handle(req, res) {
     if (thread.memory === 'pending') {
       if (unsaved === null) return json(res, 409, { error: 'not_saved' })
       if (unsaved === 'save') {
-        saveThenDelete(thread)
+        save(thread, true)
         return json(res, 202, { memory: 'saving' })
       }
     }
     threads.delete(thread.thread_id)
+    res.writeHead(204)
+    return res.end()
+  }
+
+  if (action === 'save' && method === 'POST') {
+    if (running(thread) || thread.deleting) return json(res, 409, { error: 'busy' })
+    if (thread.memory === 'pending') save(thread, false)
+    if (thread.memory === 'saving') return json(res, 202, { memory: 'saving' })
     res.writeHead(204)
     return res.end()
   }
@@ -438,7 +452,7 @@ async function handle(req, res) {
     const text = typeof body.text === 'string' ? body.text.trim() : ''
     const clientId = typeof body.client_id === 'string' ? body.client_id : ''
     if (!text) return json(res, 422, { error: 'empty' })
-    if (thread.deleting) return json(res, 409, { error: 'busy' })
+    if (thread.deleting || thread.memory === 'saving') return json(res, 409, { error: 'busy' })
     // The same client_id again (a retry after a lost connection) joins its turn.
     if (thread.run && thread.run.clientId === clientId && thread.run.joinable()) {
       return stream(res, thread.run, 0)

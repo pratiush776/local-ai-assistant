@@ -1,10 +1,10 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Outlet, useMatch } from 'react-router'
-import { listRefetchInterval } from '../core/chats'
+import { listRefetchInterval, type SaveAfter } from '../core/chats'
 import { chatTitle } from '../core/time'
 import type { ThreadSummary } from '../core/types'
-import { threadQuery, threadsQuery, usePendingMessage, useServices } from '../services'
+import { threadsQuery, useLatestThread, usePendingMessage, useServices } from '../services'
 import { currentPanel, subscribePanel } from '../theme/panel'
 import { ChatsPanel } from './ChatsPanel'
 import { TopBar } from './TopBar'
@@ -21,10 +21,7 @@ export function Shell() {
   const queryClient = useQueryClient()
   const listHash = hashKey(threadsQuery(api).queryKey)
   const threadId = useMatch('/c/:threadId')?.params.threadId
-  const { data: thread, dataUpdatedAt: threadReadAt } = useQuery({
-    ...threadQuery(api, threadId ?? ''),
-    enabled: !!threadId,
-  })
+  const { thread, latest } = useLatestThread(threadId)
   const pending = usePendingMessage(threadId)
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
   // The chats list is the page's standing question to the backend. While it fails, the
@@ -36,32 +33,29 @@ export function Shell() {
   })
   const unreachable = chats.isError || chats.failureCount > 0
 
-  // The chat's name and memory come from whichever was read last, the chat or the list:
-  // the list is read again while the name is written, the chat only after a turn.
-  const listed = chats.data?.find((t) => t.thread_id === threadId)
-  const latest = listed && thread && chats.dataUpdatedAt > threadReadAt ? listed : thread
   const title = threadId === undefined ? null : latest ? chatTitle(latest.title, pending) : ''
   const details =
     thread && latest
       ? { stats: thread.stats, memory: latest.memory, created_at: thread.created_at }
       : null
 
-  // A chat this page asked to save and then delete that comes back not saved: its saving
-  // failed and it was kept. One line says so, for a few seconds.
-  const [saveFailed, setSaveFailed] = useState(false)
+  // A chat this page asked to save that comes back not saved: its saving failed and it was
+  // kept as it was. One line says so, for a few seconds.
+  const [saveFailed, setSaveFailed] = useState<SaveAfter | null>(null)
   useEffect(
     () =>
       queryClient.getQueryCache().subscribe((event) => {
         if (event.type !== 'updated' || event.action.type !== 'success') return
         if (event.query.queryHash !== listHash) return
         const list = event.query.state.data as ThreadSummary[] | undefined
-        if (list && saves.failures(list) > 0) setSaveFailed(true)
+        const failed = list ? saves.failures(list) : []
+        if (failed.length > 0) setSaveFailed(failed.includes('delete') ? 'delete' : 'keep')
       }),
     [queryClient, saves, listHash],
   )
   useEffect(() => {
     if (!saveFailed) return
-    const timer = setTimeout(() => setSaveFailed(false), SAVE_FAILED_MS)
+    const timer = setTimeout(() => setSaveFailed(null), SAVE_FAILED_MS)
     return () => clearTimeout(timer)
   }, [saveFailed])
 
@@ -82,7 +76,9 @@ export function Shell() {
           )}
           {saveFailed && (
             <p role="status" className="px-4 pt-3 text-center text-meta text-ink-muted">
-              Couldn't save that chat to memory, so it was kept.
+              {saveFailed === 'delete'
+                ? "Couldn't save that chat to memory, so it was kept."
+                : "Couldn't save that chat to memory."}
             </p>
           )}
           <Outlet />

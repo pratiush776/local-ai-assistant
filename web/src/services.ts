@@ -1,13 +1,14 @@
 import { createContext, useContext, useSyncExternalStore } from 'react'
-import { queryOptions } from '@tanstack/react-query'
+import { queryOptions, useQuery } from '@tanstack/react-query'
 import { ApiError, type Api } from './core/api'
 import type { SaveWatch } from './core/chats'
 import type { LiveEntry, LiveTurns } from './core/live'
+import type { Thread, ThreadSummary } from './core/types'
 
 export interface Services {
   api: Api
   live: LiveTurns
-  /** The chats this page asked to save to memory and then delete. */
+  /** The chats this page asked to save to memory, to spot a saving that failed. */
   saves: SaveWatch
 }
 
@@ -49,6 +50,25 @@ export const threadQuery = (api: Api, id: string) =>
   queryOptions({ queryKey: ['thread', id], queryFn: () => api.thread(id) })
 
 export const statusQuery = (api: Api) => queryOptions({ queryKey: ['status'], queryFn: api.status })
+
+/**
+ * A chat as the page read it: `thread` its own read, and `latest` whichever was read last,
+ * the chat or its row in the list. The list is read again while a chat is named or saved,
+ * the chat itself only after a turn, so its name and memory come from `latest`.
+ */
+export function useLatestThread(threadId: string | undefined): {
+  thread: Thread | undefined
+  latest: Thread | ThreadSummary | undefined
+} {
+  const { api } = useServices()
+  const { data: thread, dataUpdatedAt: threadReadAt } = useQuery({
+    ...threadQuery(api, threadId ?? ''),
+    enabled: !!threadId,
+  })
+  const { data: list, dataUpdatedAt: listReadAt } = useQuery(threadsQuery(api))
+  const listed = list?.find((t) => t.thread_id === threadId)
+  return { thread, latest: listed && thread && listReadAt > threadReadAt ? listed : thread }
+}
 
 /** A missing chat is an answer, not a hiccup: asking again will not bring it back. */
 export function retryUnlessMissing(failureCount: number, error: Error): boolean {

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { Popover } from '@base-ui/react/popover'
 import { contextShare, formatCount, formatStarted, formatTimes, MEMORY_WORDS } from '../core/details'
 import type { Memory, Stats } from '../core/types'
+import { rem } from '../theme/rem'
 
 /** From this share the ring and the bar turn from muted ink to ink. */
 const FULL_FROM = 80
@@ -17,11 +18,6 @@ interface Props {
   details: Details
   /** The wide layout: the share is written beside the ring. */
   wide: boolean
-}
-
-/** Positioning takes pixels: this many rem, at the page's root size now. */
-function rem(count: number): number {
-  return count * Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
 }
 
 /**

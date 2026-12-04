@@ -140,7 +140,7 @@ composer.
 - One amber dot, spent in exactly one place: the assistant is working.
 - Only your words sit in a bubble. The assistant's answer is plain text on the page.
 - Soft geometry: pills, circles and generous radii. No hard corners, no shadows.
-- One motion: the dot breathes.
+- Motion only where work is under way: the dot breathes, a busy chat's row pulses.
 
 ## Colors
 
@@ -288,9 +288,11 @@ circles (2.75rem).
 
 ## Motion
 
-One motion: the amber dot breathes (scale 1 to 1.5, 1.6s, ease-in-out, endless) while the
+Two motions, both meaning "work is under way". The amber dot breathes (scale 1 to 1.5, 1.6s, ease-in-out, endless) while the
 assistant works. Text arrives as it is written, with a thin ink caret that blinks (1.1s)
-and no fade or slide. Under `prefers-reduced-motion` the dot and the caret are still.
+and no fade or slide. A chat's row pulses (opacity 1 to 0.45, 1.8s, ease-in-out) while
+the chat is being saved to memory or deleted. Under `prefers-reduced-motion` the dot and
+the caret are still and the row is simply muted.
 
 ## Components
 
@@ -319,15 +321,19 @@ device. Opening and closing are instant.
 ### A chat's row
 A title and, at its right end, one ghost circle with three dots: the chat's menu (name
 "Chat options"). Where the device can hover it shows on hover of the row and on keyboard
-focus; where it can not, always. The row carries no other mark. A chat being deleted is
-muted.
+focus; where it can not, always. The row carries no other mark.
+
+**While a chat is being saved to memory or deleted** its row pulses slowly (the second
+motion, see Motion), can not be opened, and its menu is off. If that chat is the one on
+screen it stays, with the message field off and the line "Saving this chat to memory…"
+until the save ends.
 
 **The menu** is a small `paper` panel with a hairline (0.75rem corners, at least 12rem
 wide, rows 2.75rem high):
 
 | Row | When | What it does |
 |---|---|---|
-| "Save to memory" | not saved yet | Saves the chat to memory now. The chat stays. |
+| "Save to memory" | not saved yet (off while the chat is answering) | Saves the chat to memory now. The chat stays. |
 | "Saving…" (off) | being saved | |
 | a tick and "Saved to memory" (off) | saved | |
 | "Nothing to save" (off) | nothing said in it | |
@@ -350,7 +356,7 @@ A dialog on `paper` (1.5rem corners, a hairline, no shadow) over the page dimmed
 The bold button is the one filled button (`ink`); the others are quiet (`tint`) or plain
 text (Cancel). In a narrow window the buttons stack, the filled one first. Escape and
 Cancel change nothing. After "Save to memory, then delete" the dialog closes, the row
-stays, muted, with the half-filled ring, and goes when the saving is done. If the saving
+stays, pulsing slowly, and goes when the saving is done. If the saving
 fails the row comes back as it was and one line says so at the top of the screen:
 "Couldn't save that chat to memory, so it was kept."
 

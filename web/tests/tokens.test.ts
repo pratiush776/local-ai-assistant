@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 const SRC = join(import.meta.dirname, '..', 'src')
 const TOKENS = join(SRC, 'theme', 'tokens.css')
-const NAMES = ['bone', 'paper', 'tint', 'rule', 'ink', 'ink-muted', 'amber', 'bubble', 'on-bubble']
+const NAMES = ['bone', 'paper', 'tint', 'rule', 'ink', 'ink-muted', 'amber', 'bubble', 'on-bubble', 'danger']
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -37,7 +37,7 @@ describe('the Token Rule', () => {
     expect(offences).toEqual([])
   })
 
-  it('tokens.css gives the nine tokens a value in both themes', () => {
+  it('tokens.css gives the ten tokens a value in both themes', () => {
     const css = readFileSync(TOKENS, 'utf8')
     const block = (selector: string) => {
       const start = css.indexOf(selector)

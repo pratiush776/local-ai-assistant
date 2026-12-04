@@ -6,13 +6,15 @@ const BUSY_NOTICE_MS = 4000
 interface Props {
   /** A turn runs in this chat: the one button is Stop, and Enter does not send. */
   running: boolean
+  /** The chat is being saved to memory: the field and Send are off, and the line says so. */
+  saving?: boolean
   /** Resolves false when the message was not taken; it then returns to the field. */
   onSend: (text: string) => Promise<boolean>
   onStop?: () => void
 }
 
 /** A paper pill: the message field and one filled circle, Send or Stop. */
-export function Composer({ running, onSend, onStop }: Props) {
+export function Composer({ running, saving = false, onSend, onStop }: Props) {
   const [text, setText] = useState('')
   const [busyNotice, setBusyNotice] = useState(false)
   const field = useRef<HTMLTextAreaElement>(null)
@@ -39,7 +41,7 @@ export function Composer({ running, onSend, onStop }: Props) {
   }, [busyNotice])
 
   async function send() {
-    if (empty) return
+    if (empty || saving) return
     if (running) {
       setBusyNotice(true)
       return
@@ -83,10 +85,11 @@ export function Composer({ running, onSend, onStop }: Props) {
           ref={field}
           rows={1}
           value={text}
+          disabled={saving}
           placeholder="Message Splash"
           onChange={(event) => setText(event.target.value)}
           onKeyDown={onKeyDown}
-          className="max-h-[calc(6lh+1.375rem)] min-w-0 flex-1 resize-none bg-transparent py-[0.6875rem] text-body leading-[1.45] text-ink outline-none placeholder:text-ink-muted"
+          className="max-h-[calc(6lh+1.375rem)] min-w-0 flex-1 resize-none bg-transparent py-[0.6875rem] text-body leading-[1.45] text-ink outline-none placeholder:text-ink-muted disabled:cursor-default"
         />
         {running ? (
           <button
@@ -101,7 +104,7 @@ export function Composer({ running, onSend, onStop }: Props) {
           <button
             type="submit"
             aria-label="Send"
-            disabled={empty}
+            disabled={empty || saving}
             className="flex size-11.5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-ink text-paper disabled:cursor-default disabled:bg-tint disabled:text-ink-muted"
           >
             <SendIcon />
@@ -109,8 +112,12 @@ export function Composer({ running, onSend, onStop }: Props) {
         )}
       </form>
       <div aria-live="polite" className="px-5.5 text-[0.875rem] text-ink-muted">
-        {busyNotice && (
-          <p className="pt-2">Still working on your last message. Stop it to send another.</p>
+        {saving ? (
+          <p className="pt-2">Saving this chat to memory…</p>
+        ) : (
+          busyNotice && (
+            <p className="pt-2">Still working on your last message. Stop it to send another.</p>
+          )
         )}
       </div>
     </div>

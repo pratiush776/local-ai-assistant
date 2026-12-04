@@ -47,6 +47,13 @@ export type DeleteResult =
   /** The 404: there is no such chat, which the screen treats as deleted. */
   | { kind: 'missing' }
 
+/**
+ * How the backend took a save to memory: `saving` the 202 (saved in the background),
+ * `nothing` the 204 (saved already, or nothing said), `busy` the 409 (a turn runs in the
+ * chat or it is being deleted), `missing` the 404.
+ */
+export type SaveResult = 'saving' | 'nothing' | 'busy' | 'missing'
+
 /** How a turn ended; `null` on a turn means it answered normally. */
 export type StopCode =
   | 'cancelled'

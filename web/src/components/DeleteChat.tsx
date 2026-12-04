@@ -1,13 +1,9 @@
-import { useState } from 'react'
+import { useState, type RefObject } from 'react'
 import { AlertDialog } from '@base-ui/react/alert-dialog'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
 import type { DeleteResult, ThreadSummary } from '../core/types'
 import { threadQuery, threadsQuery, useServices } from '../services'
-import { BinIcon } from './Icons'
-
-const STILL_ANSWERING = 'This chat is still answering'
-const BEING_SAVED = 'Saving this chat to memory'
 
 const button =
   'min-h-11 cursor-pointer rounded-full px-5 text-row font-semibold disabled:cursor-default disabled:opacity-60'
@@ -16,30 +12,26 @@ interface Props {
   thread: ThreadSummary
   /** The chat is the one on the screen: deleting it goes to the new-chat screen. */
   isOpen: boolean
-  /** A turn runs in the chat. */
-  answering: boolean
+  /** Whether the dialog shows; the chat's menu opens it. */
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  /** Where focus goes when the dialog closes: the chat's menu button. */
+  returnFocus: RefObject<HTMLElement | null>
 }
 
 /**
- * A chat row's delete button and its dialog. What the dialog says follows the chat's
- * memory as the list last read it: a chat not yet in memory warns, and offers to save it
- * first.
+ * A chat's delete dialog. What it says follows the chat's memory as the list last read it:
+ * a chat not yet in memory warns, and offers to save it first.
  */
-export function DeleteChat({ thread, isOpen, answering }: Props) {
+export function DeleteChat({ thread, isOpen, open, onOpenChange, returnFocus }: Props) {
   const { api, saves } = useServices()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  const [open, setOpen] = useState(false)
   const [sending, setSending] = useState(false)
   const [failed, setFailed] = useState(false)
   const id = thread.thread_id
   const listKey = threadsQuery(api).queryKey
 
-  const off = answering
-    ? STILL_ANSWERING
-    : thread.memory === 'saving' || thread.deleting
-      ? BEING_SAVED
-      : null
   const unsaved = thread.memory === 'pending'
 
   function readList() {
@@ -61,21 +53,21 @@ export function DeleteChat({ thread, isOpen, answering }: Props) {
     switch (result.kind) {
       case 'deleted':
       case 'missing':
-        setOpen(false)
+        onOpenChange(false)
         if (isOpen) navigate('/')
         queryClient.removeQueries({ queryKey: threadQuery(api, id).queryKey })
         void readList()
         break
       case 'saving':
-        // The backend took it: the row shows it at once, muted with the half ring. A read of
-        // the list already on its way would still show the chat as it was (and as a failed
-        // saving), so it is called off before the list is read again.
+        // The backend took it: the row shows it at once, as being saved. A read of the list
+        // already on its way would still show the chat as it was (and as a failed saving),
+        // so it is called off before the list is read again.
         await queryClient.cancelQueries({ queryKey: listKey })
         queryClient.setQueryData<ThreadSummary[]>(listKey, (list) =>
           list?.map((t) => (t.thread_id === id ? { ...t, memory: 'saving', deleting: true } : t)),
         )
-        saves.watch(id)
-        setOpen(false)
+        saves.watch(id, 'delete')
+        onOpenChange(false)
         if (isOpen) navigate('/')
         void readList()
         break
@@ -85,7 +77,7 @@ export function DeleteChat({ thread, isOpen, answering }: Props) {
           // it is now.
           await readList()
         } else {
-          setOpen(false)
+          onOpenChange(false)
           void readList()
         }
         break
@@ -97,23 +89,19 @@ export function DeleteChat({ thread, isOpen, answering }: Props) {
     <AlertDialog.Root
       open={open}
       onOpenChange={(next) => {
-        if (next) setFailed(false)
-        if (next || !sending) setOpen(next)
+        if (!next && sending) return
+        if (!next) setFailed(false)
+        onOpenChange(next)
       }}
     >
-      <AlertDialog.Trigger
-        disabled={off !== null}
-        aria-label={off ?? 'Delete chat'}
-        title={off ?? 'Delete chat'}
-        className="delete-chat flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted disabled:cursor-default"
-      >
-        <BinIcon />
-      </AlertDialog.Trigger>
       <AlertDialog.Portal>
         {/* Opened from the chats sheet the dialog is nested, and a nested backdrop is only
             drawn when forced. */}
         <AlertDialog.Backdrop forceRender className="fixed inset-0 bg-bone/80" />
-        <AlertDialog.Popup className="fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-2rem)] w-[min(26rem,100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-5 overflow-y-auto rounded-panel border border-rule bg-paper p-6 text-ink">
+        <AlertDialog.Popup
+          finalFocus={returnFocus}
+          className="fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-2rem)] w-[min(26rem,100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-5 overflow-y-auto rounded-panel border border-rule bg-paper p-6 text-ink"
+        >
           <div className="flex flex-col gap-2">
             <AlertDialog.Title className="font-display text-panel-title">
               {unsaved ? "This chat isn't in memory yet" : 'Delete this chat?'}

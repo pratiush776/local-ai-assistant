@@ -108,7 +108,7 @@ export function TopBar({ title, details }: Props) {
       </div>
 
       {title !== null && (
-        <h1 className="min-w-0 truncate text-row font-medium text-ink-muted">{title}</h1>
+        <h1 className="min-w-0 truncate text-message font-semibold text-ink">{title}</h1>
       )}
 
       <div className="ms-auto flex shrink-0 items-center gap-2">
