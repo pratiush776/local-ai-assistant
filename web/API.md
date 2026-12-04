@@ -1,6 +1,6 @@
 # The calls Splash's screens use
 
-Version `v0`, step 1 (talk). This file is the contract between the web app in this folder
+Version `v0`, step 1 (talk), polished. This file is the contract between the web app in this folder
 and the backend. It lists only what a screen that exists today needs; each later step adds
 its own calls when its screen is designed.
 
@@ -19,18 +19,36 @@ to the backend (the page still calls its own origin).
 | Call | Does | Returns |
 |---|---|---|
 | `GET /v0/status` | Is the model ready? | `{"model": "waking" \| "ready" \| "unreachable", "version": "<backend version>"}` |
-| `GET /v0/threads` | The chats, newest first (at most 100). Threads started by background jobs are not listed. | `{"threads": [{"thread_id", "title", "last_message_at", "running"}]}` |
+| `GET /v0/threads` | The chats, newest first (at most 100). Threads started by background jobs are not listed. | `{"threads": [{"thread_id", "title", "last_message_at", "running", "naming", "memory", "deleting"}]}` |
 | `POST /v0/threads` | A fresh, empty chat. | `201` `{"thread_id"}` |
-| `GET /v0/threads/{id}` | One chat, as it was shown. | `{"thread_id", "title", "turns": [Turn], "running"}`; `404` when there is no such chat |
+| `GET /v0/threads/{id}` | One chat, as it was shown. | `{"thread_id", "title", "turns": [Turn], "running", "naming", "memory", "deleting", "created_at", "stats": Stats}`; `404` when there is no such chat |
+| `DELETE /v0/threads/{id}?unsaved=save\|discard` | Deletes a chat (see "Deleting a chat"). | `204` deleted; `202` `{"memory": "saving"}` it is being saved to memory and is deleted after; `409` `{"error": "not_saved" \| "saving" \| "busy"}`; `404` no such chat |
 | `POST /v0/threads/{id}/messages` | Sends a message and starts a turn. Body `{"text", "client_id"}`. | An event stream (below). `404` no such chat; `409` `{"error": "busy"}` a turn is already running there; `422` empty text |
 | `GET /v0/threads/{id}/events?after={n}` | Joins the turn that is running in the chat (or ended in the last minute), from the event after `n`. `after=0` replays it from the start. | An event stream, or `204` when there is nothing to join |
 | `POST /v0/threads/{id}/stop` | Stops the running turn. | `{"stopped": true \| false}`; the open stream then ends with `done` |
 | `POST /v0/prepare` | The new-chat screen is open. The backend has the model read, while nobody waits, what every new chat begins with, so the first word comes sooner. Nothing is done while a turn runs. | `204` |
 
-- `last_message_at` is an ISO 8601 time in UTC. `title` is the first 60 characters of the
-  chat's first message, trimmed, or `""` for a chat with no message yet. The backend sets
-  it when it records that message, a moment after the `turn` event: until then the screen
-  names the chat by the same rule from the message it is sending.
+- `last_message_at` and `created_at` are ISO 8601 times in UTC.
+- **`title`**: `""` for a chat with no message yet. With its first message it becomes the
+  first 60 characters of that message, trimmed (the backend sets it when it records the
+  message, a moment after the `turn` event: until then the screen names the chat by the
+  same rule from the message it is sending). After the chat's first answer the backend
+  writes a short name for it with the model and `title` becomes that name. **`naming`**
+  is true while that name is being written: the screen reads the list again every two
+  seconds while any chat is `naming`. If no usable name comes back, the first title stays.
+- **`memory`** says whether what was said in the chat has been saved to the assistant's
+  memory (harvested): `"none"` nothing has been said in it; `"pending"` not saved;
+  `"saving"` being saved right now; `"saved"` saved, and nothing has been said since. A
+  chat is saved by the backend some hours after it goes quiet, or when it is deleted with
+  `unsaved=save`. A new message in a saved chat makes it `"pending"` again.
+- **`deleting`** is true from a `202` answer to a delete until the chat is gone (or, if
+  the saving failed, until it is `"pending"` again). The screen reads the list again every
+  two seconds while any chat is `"saving"`.
+- **`Stats`** is `{"context_tokens", "window_tokens", "turns", "summaries"}`:
+  `context_tokens` is how many tokens the model read and wrote in the chat's most recent
+  answering call, by the model server's own count (`null` before the first answer);
+  `window_tokens` is the model's window; `turns` is how many messages the user has sent;
+  `summaries` is how many times older turns were folded into a summary.
 - Opening a chat (`GET /v0/threads/{id}`) also has the model read that chat ahead, so the
   next message there is answered sooner.
 - `running` is true while a turn is running in the chat.
@@ -42,6 +60,26 @@ to the backend (the page still calls its own origin).
 - `client_id` is any unique string the screen makes per message. Sending the same one again
   (a retry after a lost connection) joins the turn it already started; it never starts a
   second one.
+
+## Deleting a chat
+
+A deleted chat is gone from the list and reads as `404`. Its conversation is erased for
+good. What was saved to memory from it stays (that is what saving is for).
+
+What `DELETE /v0/threads/{id}` does depends on the chat's `memory`:
+
+| `memory` | no `unsaved` | `unsaved=discard` | `unsaved=save` |
+|---|---|---|---|
+| `"none"`, `"saved"` | deleted, `204` | deleted, `204` | deleted, `204` |
+| `"pending"` | `409` `{"error": "not_saved"}`: nothing is deleted | deleted with nothing saved, `204` | `202` `{"memory": "saving"}`: saved in the background, then deleted |
+| `"saving"` | `409` `{"error": "saving"}` | `409` `{"error": "saving"}` | `202` if this chat's delete is already under way, else `409` `{"error": "saving"}` |
+
+- A chat is never deleted unsaved by accident: that takes the explicit `unsaved=discard`.
+- `409` `{"error": "busy"}` while a turn is running in the chat (stop it first).
+- From a `202` until the chat is gone, `deleting` is true and a message sent to the chat
+  is refused with `409` `{"error": "busy"}`.
+- If the saving fails, the chat is kept: `memory` is `"pending"` again and `deleting` false.
+- Saving is model work and can take a minute; the turn of another chat may wait behind it.
 
 ## A turn belongs to the backend
 

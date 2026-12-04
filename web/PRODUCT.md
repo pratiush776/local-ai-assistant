@@ -40,6 +40,13 @@ happen. Nothing changes without a yes.
 - **Built in steps, each one designed first:** talk, let it act, show its work, your day,
   files, memory and people, while you were away, voice. A screen exists only when the
   capability behind it is real.
+- **It fits its window.** Full screen, half of a split screen, a small window, a phone:
+  type and layout follow the room they have, with floors for reading. This holds for
+  every screen of every step ([DESIGN.md](DESIGN.md), Responsive).
+- **A chat is yours to delete.** Each chat shows whether what was said in it has been
+  saved to memory. Deleting one that has not been saved warns first, and offers to save
+  it to memory and then delete it.
+- **A chat shows how full it is.** Its context size is one glance away.
 - **In step 1 (talk) nothing changes.** The assistant looks things up. When asked to
   change something it stops and says it can't yet, until the decision moment is designed
   (step 2). The one thing it writes is an email draft, which is never sent.
@@ -77,7 +84,10 @@ happen. Nothing changes without a yes.
 
 - **WCAG AA contrast** is the bar. Ink on bone is 15:1; muted ink is 5.7:1 on bone and
   6.4:1 on paper. Nothing lighter than muted ink carries text.
-- **Targets are at least 44px** on every screen, since the same screens run on a phone.
+- **Targets are at least 2.75rem**, and at least 44px wherever a finger is the pointer,
+  since the same screens run on a phone.
+- **Sizes follow the reader.** Everything is in `rem`, so the browser's text size and
+  zoom are respected.
 - **Reduced motion is respected:** the working dot stops breathing; nothing else moves.
 - **Real elements:** buttons are buttons, links are links, the message field has a label;
   focus is always visible.
