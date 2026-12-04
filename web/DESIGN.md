@@ -180,7 +180,7 @@ the dark one. This is what makes the theme a switch and not a second design.
 choice is then remembered on that device. The page's own colour (the browser's theme
 colour and the installed app's frame) follows the theme.
 
-**The One Dot Rule.** Amber appears once per screen at most, as the 10px dot that says the
+**The One Dot Rule.** Amber appears once per screen at most, as the 0.625rem dot that says the
 assistant is working. It never colours text, a button, a link or a border.
 
 **The Two Surfaces Rule.** There are two tones of surface and no third (your bubble is a
@@ -355,7 +355,7 @@ opens a small `paper` panel with a hairline:
 Before the chat's first answer the ring is empty and Context reads "Nothing yet".
 
 ### Theme switch
-A 44px ghost circle at the foot of the chats panel: a moon in the light theme ("Switch to
+A 2.75rem ghost circle at the foot of the chats panel: a moon in the light theme ("Switch to
 dark theme"), a sun in the dark theme ("Switch to light theme").
 
 ### Your message
