@@ -218,7 +218,7 @@ def test_every_body_agrees_with_its_schema(tool):
             {"query": "x"},
             (
                 "Error: find_emails has no argument 'query'. Its arguments: words, "
-                "sender, newer_than_days, which, has_attachment, count, "
+                "sender, newer_than_days, which, has_attachment, label, count, "
                 "include_promotions."
             ),
         ),

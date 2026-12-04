@@ -1208,3 +1208,84 @@ def test_the_menu_holds_the_shaped_tools_where_the_entries_were():
     at = names.index("draft_email")
     assert names[at - 3 : at] == ["find_emails", "read_email", "mark_emails"]
     assert not set(shaper.CALLS) & set(names)
+
+
+# ---------- finding by label, and the labels a listing shows ----------
+
+
+def searched(marking) -> list[str]:
+    return [a["query"] for name, a in marking.calls if name == "search_threads"]
+
+
+def test_a_label_finds_its_emails_in_all_mail_adverts_too(marking):
+    mark([HIKE, SHOP], "label", "Taxes")
+    mark([HIKE], "archive")  # out of the inbox: still filed under Taxes
+    marking.calls.clear()
+
+    result = str(find(label="taxes"))
+
+    assert searched(marking) == ["label:taxes"]  # no inbox, no adverts left out
+    assert listed(result) == [HIKE, SHOP]
+    assert result.count("| labels: Taxes") == 2
+
+
+def test_starred_is_found_like_a_label(marking):
+    mark([BILL], "star")
+    marking.calls.clear()
+
+    result = str(find(label="Starred"))
+
+    assert searched(marking) == ["is:starred"]
+    assert listed(result) == [BILL]
+
+
+def test_a_listing_names_the_users_labels_asking_for_them_only_when_carried(marking):
+    marking.calls.clear()
+    assert "labels:" not in str(find())
+    assert "list_labels" not in [name for name, _ in marking.calls]
+
+    mark([BILL], "label", "Projects/Alpha")  # its parent "Projects" is made too
+    marking.calls.clear()
+    listing = str(find())
+
+    assert "| Your bill | Thu 10:00 | labels: Projects/Alpha" in listing
+    assert [name for name, _ in marking.calls].count("list_labels") == 1
+    marking.calls.clear()
+    assert listed(str(find(label="Projects/Alpha"))) == [BILL]
+    assert searched(marking) == ["label:projects-alpha"]
+
+
+def test_a_label_the_user_does_not_have_names_their_labels(marking):
+    mark([BILL], "label", "Taxes")
+
+    result = find(label="Taxis")
+
+    assert (
+        str(result) == 'No label "Taxis" among the user\'s labels. Their labels: Taxes.'
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "said"),
+    [
+        ("unread", 'For unread emails use which: "unread", not label.'),
+        (
+            "Inbox",
+            "find_emails looks in the inbox when no label is given: leave label out.",
+        ),
+        (
+            "Trash",
+            (
+                "\"Trash\" is one of Gmail's own labels. label is one of the user's "
+                'own labels, or "starred".'
+            ),
+        ),
+    ],
+)
+def test_gmails_own_labels_are_refused_as_a_search_label(marking, name, said):
+    marking.calls.clear()
+
+    result = find(label=name)
+
+    assert (str(result), result.failed) == (said, True)
+    assert marking.calls == []

@@ -69,12 +69,13 @@ LEFT_OUT = (
 
 FIND_DESCRIPTION = (
     "Find or list the user's emails, newest first: the newest ones, the unread ones, "
-    "emails from a person or a company, emails about a topic, or what someone wrote to "
-    'the user ("what did Mark say about..."). Codes, receipts, bookings and '
-    "confirmations arrive by email: look for them here. With nothing filled in it gives "
-    "the newest emails, read and unread. Fill in only what the user asked for. Returns "
-    "each email's id, sender, subject, date and a preview, plus the full text of the "
-    "best match. Adverts are left out unless include_promotions is true."
+    "emails from a person or a company, emails about a topic, emails with one of the "
+    "user's labels or starred, or what someone wrote to the user (\"what did Mark say "
+    'about..."). Codes, receipts, bookings and confirmations arrive by email: look for '
+    "them here. With nothing filled in it gives the newest emails, read and unread. "
+    "Fill in only what the user asked for. Returns each email's id, sender, subject, "
+    "date, labels and a preview, plus the full text of the best match. Adverts are left "
+    "out unless include_promotions is true."
 )
 FIND_PARAMETERS = {
     "type": "object",
@@ -104,6 +105,12 @@ FIND_PARAMETERS = {
         "has_attachment": {
             "type": "boolean",
             "description": "true for emails with an attachment only.",
+        },
+        "label": {
+            "type": "string",
+            "description": 'One of the user\'s own labels (such as "Taxes"), or '
+            '"starred": only the emails that have it, from all mail, not only the '
+            "inbox.",
         },
         "count": {
             "type": "integer",
@@ -179,6 +186,21 @@ IDS_MOST = 10
 OPENED_SECONDS = 120.0  # how long an email opened for a question is kept
 LABEL_NOT_FOUND = "labelId not found"  # Google's answer for an unknown label id
 USER = "USER"  # the `labelType` of a label the user made
+# Gmail's own label ids besides the CATEGORY_ ones (the mailbox's label list,
+# 2026-12-04): any other id on a message is one of the user's labels.
+GMAIL_LABEL_IDS = frozenset(
+    {
+        "CHAT",
+        "DRAFT",
+        "IMPORTANT",
+        "INBOX",
+        "SENT",
+        "SPAM",
+        "STARRED",
+        "TRASH",
+        "UNREAD",
+    }
+)
 _AUTH = "https://www.googleapis.com/auth/"
 # The scopes Google accepts for a change to a conversation's labels, and for making a
 # label (its tool pages, read 2026-12-04).
@@ -259,7 +281,13 @@ def tools(server: "Server", hub: "Hub") -> tuple[Tool, ...]:
     """`find_emails`, `read_email` and `mark_emails` over the server's entries
     `CALLS`."""
     entries = {entry.name: entry for entry in server.definition.entries}
-    gmail = _Gmail(hub, server.name, entries["search_threads"], entries["get_thread"])
+    gmail = _Gmail(
+        hub,
+        server.name,
+        entries["search_threads"],
+        entries["get_thread"],
+        entries["list_labels"],
+    )
     marks = _Marks(
         hub,
         server.name,
@@ -359,6 +387,8 @@ class _Ask:
     attachment: bool
     count: int
     promotions: bool
+    label: str | None = None  # one of the user's own labels, by name
+    starred: bool = False
 
     @classmethod
     def of(
@@ -368,6 +398,7 @@ class _Ask:
         newer_than_days: Any = None,
         which: Any = None,
         has_attachment: Any = None,
+        label: Any = None,
         count: Any = None,
         include_promotions: Any = None,
     ) -> "_Ask":
@@ -379,6 +410,12 @@ class _Ask:
         if which not in ("all", "unread", "read"):
             raise Failure("which is all, unread or read.")
         number = _whole(count, "count")
+        named = _text(label)
+        if named is not None:
+            named = named.strip("\"'") or None
+        starred = named is not None and _plain(named) in ("starred", "star")
+        if named is not None and not starred and _reserved(named):
+            raise Failure(_not_a_search_label(named))
         return cls(
             words=_text(words),
             sender=who,
@@ -388,6 +425,8 @@ class _Ask:
             attachment=_yes(has_attachment, "has_attachment"),
             count=COUNT_DEFAULT if number is None else min(max(number, 1), COUNT_MOST),
             promotions=_yes(include_promotions, "include_promotions"),
+            label=None if starred else named,
+            starred=starred,
         )
 
     @property
@@ -396,17 +435,36 @@ class _Ask:
         return self.words is not None or self.sender is not None
 
     @property
+    def filed(self) -> bool:
+        """It asks for the emails the user filed (a label, or starred): those are
+        looked for in all mail, adverts too."""
+        return self.label is not None or self.starred
+
+    @property
+    def hides_adverts(self) -> bool:
+        return not (self.promotions or self.filed)
+
+    @property
     def plain(self) -> bool:
         """Nothing at all was filled in that narrows the newest emails."""
         return not (
-            self.filtered or self.days or self.unread or self.read or self.attachment
+            self.filtered
+            or self.filed
+            or self.days
+            or self.unread
+            or self.read
+            or self.attachment
         )
 
     def filters(self) -> str:
         """Google's search words for what was asked, adverts aside."""
         terms = []
-        if not self.filtered:
+        if not (self.filtered or self.filed):
             terms.append("in:inbox")
+        if self.label is not None:
+            terms.append(f"label:{_label_word(self.label)}")
+        if self.starred:
+            terms.append("is:starred")
         if self.sender is not None:
             who = f'"{self.sender}"' if " " in self.sender else self.sender
             terms.append(f"from:{who}")
@@ -423,13 +481,17 @@ class _Ask:
         return " ".join(terms)
 
     def query(self) -> str:
-        if self.promotions:
+        if not self.hides_adverts:
             return self.filters()
         return f"{self.filters()} -category:promotions"
 
     def said(self) -> str:
         """What was asked, for the sentence saying nothing matched."""
         parts = []
+        if self.label is not None:
+            parts.append(f"label: {self.label}")
+        if self.starred:
+            parts.append("starred")
         if self.sender is not None:
             parts.append(f"sender: {self.sender}")
         if self.words is not None:
@@ -454,6 +516,7 @@ class _Gmail:
     server: str
     search: "Entry"
     opening: "Entry"
+    labels: "Entry"
 
     def find(self, **arguments: Any) -> ToolResult:
         ask = _Ask.of(**arguments)
@@ -465,10 +528,16 @@ class _Gmail:
         if isinstance(found, ToolResult):
             return found
         threads = [t for t in found.get("threads") or [] if isinstance(t, dict)]
-        adverts = None if ask.promotions else self._adverts(ask)
         held = _withheld(found, self.server)
+        if not threads and not held and ask.label is not None:
+            missing = self._missing(ask.label)
+            if missing is not None:
+                return ToolResult(missing)
+        adverts = self._adverts(ask) if ask.hides_adverts else None
+        names = self._names(threads)
         if threads or not held:
-            lines = _listing(ask, threads, "nextPageToken" in found, adverts)
+            more = "nextPageToken" in found
+            lines = _listing(ask, threads, more, adverts, names)
         else:  # all of it held back: not "no emails", which would contradict it
             lines = [_adverts_sentence(adverts).strip()] if adverts else []
         listed = "\n".join(lines + held)
@@ -533,6 +602,44 @@ class _Gmail:
             return ADVERTS_MOST
         return min(len(counted.get("threads") or []), ADVERTS_MOST)
 
+    def _listed_labels(self) -> list[dict] | None:
+        """The mailbox's labels, or None when they could not be listed."""
+        listed = self.hub.fetch(self.server, self.labels, {})
+        if isinstance(listed, ToolResult):
+            log.info("the labels could not be listed: %s", listed)
+            return None
+        return [x for x in listed.get("labels") or [] if isinstance(x, dict)]
+
+    def _names(self, threads: list[dict]) -> dict[str, str]:
+        """The names of the user's labels the listed emails carry, by id. Google is
+        asked only when one carries a label that is not Gmail's own."""
+        carried = {
+            label
+            for thread in threads
+            for message in thread.get("messages") or []
+            if isinstance(message, dict)
+            for label in message.get("labelIds") or []
+            if _users_label(str(label))
+        }
+        if not carried:
+            return {}
+        labels = self._listed_labels() or []
+        return {
+            str(x["labelId"]): str(x["name"])
+            for x in labels
+            if x.get("labelType") == USER
+            and x.get("labelId") in carried
+            and x.get("name")
+        }
+
+    def _missing(self, name: str) -> str | None:
+        """The sentence for a label the user does not have, or None when they have it
+        (or the labels could not be listed)."""
+        labels = self._listed_labels()
+        if labels is None or _named(labels, name) is not None:
+            return None
+        return _no_label(labels, name)
+
 
 def _thread_id(value: Any) -> str:
     """The id the model gave, its surrounding spaces and a leading "id " forgiven."""
@@ -585,6 +692,30 @@ def _reserved(name: str) -> bool:
 
 def _plain(name: str) -> str:
     return name.lower().replace(" ", "").replace("_", "")
+
+
+def _users_label(label_id: str) -> bool:
+    """Whether a label id on a message is one of the user's labels, not Gmail's own."""
+    return label_id not in GMAIL_LABEL_IDS and not label_id.startswith("CATEGORY_")
+
+
+def _label_word(name: str) -> str:
+    """A label's name as Gmail's search writes it after `label:`: lower case, a space
+    or a `/` (a label inside another) as `-`."""
+    return "-".join(name.lower().replace("/", " ").split())
+
+
+def _not_a_search_label(name: str) -> str:
+    """The refusal of one of Gmail's own labels as `find_emails`'s label."""
+    plain = _plain(name)
+    if plain == "unread":
+        return 'For unread emails use which: "unread", not label.'
+    if plain == "inbox":
+        return "find_emails looks in the inbox when no label is given: leave label out."
+    return (
+        f"\"{name}\" is one of Gmail's own labels. label is one of the user's own "
+        'labels, or "starred".'
+    )
 
 
 def _emails(ids: tuple[str, ...]) -> str:
@@ -892,9 +1023,14 @@ def _no_label(labels: list[dict], name: str) -> str:
 
 
 def _listing(
-    ask: _Ask, threads: list[dict], more: bool, adverts: int | None
+    ask: _Ask,
+    threads: list[dict],
+    more: bool,
+    adverts: int | None,
+    names: dict[str, str],
 ) -> list[str]:
-    """The lines of a search's result: how many, then each email."""
+    """The lines of a search's result: how many, then each email (`names`: the user's
+    labels the emails carry, by id)."""
     held = _adverts_sentence(adverts)
     if not threads:
         if ask.plain:
@@ -905,7 +1041,7 @@ def _listing(
         head += " More match; raise count or narrow the search."
     lines = [head + held]
     for number, thread in enumerate(threads, start=1):
-        lines += _entry(number, thread)
+        lines += _entry(number, thread, names)
     return lines
 
 
@@ -919,8 +1055,9 @@ def _adverts_sentence(adverts: int | None) -> str:
     return f" {many} not shown (include_promotions shows them)."
 
 
-def _entry(number: int, thread: dict) -> list[str]:
-    """One email of a search: a line of what it is, and its preview under it."""
+def _entry(number: int, thread: dict, names: dict[str, str]) -> list[str]:
+    """One email of a search: a line of what it is, and its preview under it. Its
+    labels are the user's labels on any of its messages (`names`, by id)."""
     messages = [m for m in thread.get("messages") or [] if isinstance(m, dict)]
     newest = messages[-1] if messages else {}
     parts = [
@@ -936,6 +1073,14 @@ def _entry(number: int, thread: dict) -> list[str]:
         parts.append("unread")
     if "STARRED" in labels:
         parts.append("starred")
+    mine = []
+    for message in messages:
+        for label in message.get("labelIds") or []:
+            name = names.get(str(label))
+            if name is not None and name not in mine:
+                mine.append(name)
+    if mine:
+        parts.append(f"labels: {', '.join(mine)}")
     count = thread.get("messageCount")
     if isinstance(count, int) and count > 1:
         parts.append(f"{count} messages")

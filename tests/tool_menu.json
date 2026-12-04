@@ -440,7 +440,7 @@
   "type": "function",
   "function": {
    "name": "find_emails",
-   "description": "Find or list the user's emails, newest first: the newest ones, the unread ones, emails from a person or a company, emails about a topic, or what someone wrote to the user (\"what did Mark say about...\"). Codes, receipts, bookings and confirmations arrive by email: look for them here. With nothing filled in it gives the newest emails, read and unread. Fill in only what the user asked for. Returns each email's id, sender, subject, date and a preview, plus the full text of the best match. Adverts are left out unless include_promotions is true.",
+   "description": "Find or list the user's emails, newest first: the newest ones, the unread ones, emails from a person or a company, emails about a topic, emails with one of the user's labels or starred, or what someone wrote to the user (\"what did Mark say about...\"). Codes, receipts, bookings and confirmations arrive by email: look for them here. With nothing filled in it gives the newest emails, read and unread. Fill in only what the user asked for. Returns each email's id, sender, subject, date, labels and a preview, plus the full text of the best match. Adverts are left out unless include_promotions is true.",
    "parameters": {
     "type": "object",
     "properties": {
@@ -468,6 +468,10 @@
      "has_attachment": {
       "type": "boolean",
       "description": "true for emails with an attachment only."
+     },
+     "label": {
+      "type": "string",
+      "description": "One of the user's own labels (such as \"Taxes\"), or \"starred\": only the emails that have it, from all mail, not only the inbox."
      },
      "count": {
       "type": "integer",
