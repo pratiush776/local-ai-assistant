@@ -11,19 +11,22 @@ import json
 import threading
 import time
 from contextlib import contextmanager
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
-from fake_model_server import Stalled, final, piece, reply, tool_call
+from fake_model_server import FakeModelServer, Stalled, final, piece, reply, tool_call
 from fastapi.testclient import TestClient
 
 from assistant import mcp
 from assistant.agent import engine, security
 from assistant.api import app as api
 from assistant.api import labels, runs
-from assistant.conversations import record
+from assistant.conversations import record, retirement, titles
 from assistant.conversations import store as conversations
+from assistant.jobs import control
 from assistant.models import gateway
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult
@@ -71,15 +74,45 @@ def ran(monkeypatch):
     return state
 
 
+@pytest.fixture
+def names(model_server):
+    """The model's answers to the calls that name a chat, scripted apart from the
+    turns' (`model_server`): a scripted server of their own. Unscripted, it answers
+    "ok", which is not a name, so the chat keeps its first title."""
+    namer = FakeModelServer()
+
+    def route(request):
+        if request.headers.get("x-assistant-purpose") == titles.PURPOSE:
+            return namer.handle(request)
+        return model_server.handle(request)
+
+    gateway.use_transport(httpx.MockTransport(route))
+    return namer  # the `model_server` fixture puts the offline transport back
+
+
+def workers():
+    """The app's worker threads still alive in this process: the turns', and the
+    saves before a delete."""
+    return [t for t in threading.enumerate() if t.name.startswith(("turn-", "save-"))]
+
+
 @contextmanager
-def serving(db, web_dist=None):
-    app = api.create_app(db_path=db, web_dist=web_dist or db.parent / "no-dist")
+def serving(db, web_dist=None, **options):
+    """The app, served to a test client. After it has stopped, its workers are waited
+    for: a turn's worker names the chat and reads it ahead after the turn, and one
+    left running would make those calls in the next test."""
+    app = api.create_app(
+        db_path=db, web_dist=web_dist or db.parent / "no-dist", **options
+    )
     with TestClient(app, base_url=HERE) as client:
         yield client
+    for worker in workers():
+        worker.join(5)
+        assert not worker.is_alive(), f"{worker.name} did not end"
 
 
 @pytest.fixture
-def client(db, start, model_server, ran):
+def client(db, start, model_server, names, ran):
     with serving(db) as client:
         yield client
 
@@ -245,11 +278,22 @@ def test_a_door_that_can_not_start_does_not_stop_the_app(db, start, monkeypatch)
 def test_threads_are_created_listed_newest_first_and_read(client, db, model_server):
     first = new_thread(client)
     second = new_thread(client)
-    assert read_thread(client, first) == {
+    fresh = read_thread(client, first)
+    assert fresh == {
         "thread_id": first,
         "title": "",
         "turns": [],
         "running": False,
+        "naming": False,
+        "memory": "none",
+        "deleting": False,
+        "created_at": conversations.get_thread(first, db_path=db).created_at,
+        "stats": {
+            "context_tokens": None,
+            "window_tokens": gateway.window_for(gateway.primary_model()),
+            "turns": 0,
+            "summaries": 0,
+        },
     }
     model_server.script(reply("Hello there."))
     whole_turn(client, first, "Say hello to me")
@@ -257,7 +301,15 @@ def test_threads_are_created_listed_newest_first_and_read(client, db, model_serv
     listed = client.get("/v0/threads").json()["threads"]
     assert [t["thread_id"] for t in listed] == [first, second]
     assert listed[0]["title"] == "Say hello to me"
-    assert set(listed[0]) == {"thread_id", "title", "last_message_at", "running"}
+    assert set(listed[0]) == {
+        "thread_id",
+        "title",
+        "last_message_at",
+        "running",
+        "naming",
+        "memory",
+        "deleting",
+    }
     assert listed[0]["last_message_at"].endswith("+00:00")  # ISO 8601, UTC
     shown = read_thread(client, first)
     [only] = shown["turns"]
@@ -827,3 +879,534 @@ def test_a_trace_that_fails_is_logged_and_the_turn_is_whole(
     assert (glued(first), glued(second)) == ("One.", "Two.")
     assert "the trace of the turn" in caplog.text
     assert "the loop failed after the answer" not in caplog.text
+
+
+# ---------- helpers for a chat's memory, its delete and its name ----------
+
+EARLIER = "2026-01-01T00:00:00+00:00"  # long before any idle limit
+MEMORIES = ("none", "pending", "saving", "saved")
+
+
+def said(db, thread_id, now=None):
+    """Something said in the chat: a user message and a reply, as a turn records them."""
+    turn = record.new_turn_id()
+    record.append_user(
+        thread_id, turn, "the boiler", surface="web", now=now, db_path=db
+    )
+    record.append_assistant(
+        thread_id, turn, "booked for Tuesday", stop_reason="stop", now=now, db_path=db
+    )
+
+
+def chat_in(client, db, memory):
+    """A chat whose `memory` is `memory`."""
+    thread_id = new_thread(client)
+    if memory == "none":
+        return thread_id
+    said(db, thread_id)
+    if memory != "pending":
+        conversations.retire_chat(thread_id, EARLIER, db_path=db)
+        conversations.claim_for_extraction(thread_id, db_path=db)
+    if memory == "saved":
+        conversations.mark_extracted(thread_id, db_path=db)
+    return thread_id
+
+
+def listed(client, thread_id):
+    """The chat as the list shows it, or None when it is not listed."""
+    found = [
+        t
+        for t in client.get("/v0/threads").json()["threads"]
+        if t["thread_id"] == thread_id
+    ]
+    return found[0] if found else None
+
+
+def delete(client, thread_id, unsaved=None):
+    params = {} if unsaved is None else {"unsaved": unsaved}
+    return client.delete(f"/v0/threads/{thread_id}", params=params)
+
+
+def gone(client, db, thread_id):
+    """The chat reads as 404 and is not listed, and its record holds nothing."""
+    assert client.get(f"/v0/threads/{thread_id}").status_code == 404
+    assert listed(client, thread_id) is None
+    assert record.entries(thread_id, db_path=db) == []
+    return True
+
+
+def settled():
+    """Wait for every worker of the app (a turn's, after its turn: the name and the
+    read-ahead; a save's) to end."""
+    until(lambda: not workers(), "the workers to end")
+
+
+def named(title) -> bytes:
+    return reply(json.dumps({"title": title}))
+
+
+# ---------- the chat's memory ----------
+
+
+def test_memory_is_shown_in_the_list_and_in_the_chat(client, db, model_server):
+    chats = {memory: chat_in(client, db, memory) for memory in MEMORIES}
+
+    for memory, thread_id in chats.items():
+        assert listed(client, thread_id)["memory"] == memory
+        assert read_thread(client, thread_id)["memory"] == memory
+    assert all(not listed(client, t)["deleting"] for t in chats.values())
+
+    model_server.script(reply("Noted."))
+    whole_turn(client, chats["saved"], "one more thing")
+    assert listed(client, chats["saved"])["memory"] == "pending"
+    assert read_thread(client, chats["saved"])["memory"] == "pending"
+
+
+# ---------- the chat's size ----------
+
+
+def test_stats_are_the_servers_counts_of_the_latest_answer(client, db, model_server):
+    thread_id = new_thread(client)
+    window = gateway.window_for(gateway.primary_model())
+    assert read_thread(client, thread_id)["stats"] == {
+        "context_tokens": None,
+        "window_tokens": window,
+        "turns": 0,
+        "summaries": 0,
+    }
+    model_server.script(reply("Hello.", prompt_tokens=120, output_tokens=7))
+    whole_turn(client, thread_id, "hi")
+
+    chat = read_thread(client, thread_id)
+    assert chat["stats"] == {
+        "context_tokens": 127,
+        "window_tokens": window,
+        "turns": 1,
+        "summaries": 0,
+    }
+    assert chat["created_at"] == (
+        conversations.get_thread(thread_id, db_path=db).created_at
+    )
+    first = record.entries(thread_id, db_path=db)[0]
+    record.append_note(
+        thread_id, None, "summary", {"text": "hi", "through": first.id}, db_path=db
+    )
+    assert read_thread(client, thread_id)["stats"]["summaries"] == 1
+
+
+def test_the_window_is_the_answering_models_at_each_call(client, monkeypatch):
+    thread_id = new_thread(client)
+    monkeypatch.setattr(gateway, "_primary_model", "qwen3.5:9b")
+    assert read_thread(client, thread_id)["stats"]["window_tokens"] == (
+        gateway.window_for("qwen3.5:9b")
+    )
+
+
+# ---------- deleting a chat: the contract's table, cell by cell ----------
+
+
+@pytest.mark.parametrize("memory", ["none", "saved"])
+@pytest.mark.parametrize("unsaved", [None, "discard", "save"])
+def test_a_chat_with_nothing_unsaved_is_deleted(client, db, memory, unsaved):
+    thread_id = chat_in(client, db, memory)
+
+    answer = delete(client, thread_id, unsaved)
+
+    assert answer.status_code == 204 and answer.content == b""
+    assert gone(client, db, thread_id)
+    row = conversations.get_thread(thread_id, db_path=db)
+    if memory == "saved":  # the tombstone memory's citations resolve to
+        assert row.status == "deleted" and row.extracted_at is not None
+    else:
+        assert row is None
+
+
+def test_a_chat_not_saved_is_kept_unless_it_is_discarded(client, db):
+    thread_id = chat_in(client, db, "pending")
+    entries = record.entries(thread_id, db_path=db)
+
+    refused = delete(client, thread_id)
+
+    assert refused.status_code == 409
+    assert refused.json() == {"error": "not_saved"}
+    assert read_thread(client, thread_id)["memory"] == "pending"
+    assert record.entries(thread_id, db_path=db) == entries
+
+    assert delete(client, thread_id, "discard").status_code == 204
+    assert gone(client, db, thread_id)
+    assert conversations.get_thread(thread_id, db_path=db) is None
+
+
+@pytest.mark.parametrize("unsaved", [None, "discard", "save"])
+def test_a_chat_being_saved_by_the_sweep_is_not_deleted(client, db, unsaved):
+    thread_id = chat_in(client, db, "saving")
+    entries = record.entries(thread_id, db_path=db)
+
+    refused = delete(client, thread_id, unsaved)
+
+    assert refused.status_code == 409
+    assert refused.json() == {"error": "saving"}
+    assert record.entries(thread_id, db_path=db) == entries
+    assert listed(client, thread_id)["deleting"] is False
+
+
+@pytest.mark.parametrize("unsaved", [None, "discard", "save"])
+def test_a_chat_is_not_deleted_while_a_turn_runs_in_it(
+    client, db, model_server, unsaved
+):
+    stalled = Stalled(before=piece("Working "), after=piece("on it.") + final())
+    model_server.script(stalled)
+    thread_id = new_thread(client)
+    with send(client, thread_id, "summarise my week") as response:
+        stream = parse(response)
+        next(stream), next(stream)
+
+        refused = delete(client, thread_id, unsaved)
+
+        assert refused.status_code == 409
+        assert refused.json() == {"error": "busy"}
+        assert listed(client, thread_id)["deleting"] is False
+        stalled.finish()
+        list(stream)
+    settled()
+    assert user_messages(db, thread_id) == ["summarise my week"]
+
+
+def test_an_unknown_unsaved_is_422_and_deletes_nothing(client, db):
+    thread_id = chat_in(client, db, "none")
+    for unsaved in ("keep", "", "SAVE"):
+        refused = delete(client, thread_id, unsaved)
+        assert refused.status_code == 422
+        assert refused.json() == {"error": "unsaved"}
+    assert read_thread(client, thread_id)["memory"] == "none"
+
+
+def test_what_is_not_a_chat_is_404(client, db):
+    job = conversations.create_thread(job_id="morning-brief", db_path=db)
+    said(db, job)
+    assert delete(client, job, "discard").status_code == 404
+    assert record.entries(job, db_path=db)
+    assert delete(client, "nope").status_code == 404
+    assert delete(client, "nope").json() == {"error": "not_found"}
+    saved = chat_in(client, db, "saved")
+    assert delete(client, saved).status_code == 204
+    assert delete(client, saved).status_code == 404  # deleted: as if never there
+
+
+def test_a_deleted_chat_can_not_be_joined_or_written_to(client, db, model_server):
+    model_server.script(reply("Hello."))
+    thread_id = new_thread(client)
+    whole_turn(client, thread_id, "hi")
+    settled()
+    events = f"/v0/threads/{thread_id}/events?after=0"
+    assert client.get(events).status_code == 200  # still kept for joining
+
+    assert delete(client, thread_id, "discard").status_code == 204
+
+    assert client.get(events).status_code == 204
+    after = client.post(
+        f"/v0/threads/{thread_id}/messages", json={"text": "hi", "client_id": "c2"}
+    )
+    assert after.status_code == 404
+    assert gone(client, db, thread_id)
+
+
+# ---------- save, then delete ----------
+
+
+class HeldDistiller:
+    """A distiller the test holds open until `release`, or one that raises."""
+
+    def __init__(self, fails=False):
+        self.calls = []
+        self.fails = fails
+        self.released = threading.Event()
+
+    def __call__(self, thread, said):
+        self.calls.append((thread.thread_id, thread.status, len(said)))
+        if self.fails:
+            raise RuntimeError("the model is down")
+        assert self.released.wait(5)
+
+    def release(self):
+        self.released.set()
+
+
+@pytest.fixture
+def saving_client(db, start, model_server, names, ran):
+    distill = HeldDistiller()
+    with serving(db, distill=distill) as client:
+        yield client, distill
+        distill.release()
+
+
+def test_save_then_delete(saving_client, db):
+    client, distill = saving_client
+    thread_id = chat_in(client, db, "pending")
+
+    answer = delete(client, thread_id, "save")
+
+    assert answer.status_code == 202
+    assert answer.json() == {"memory": "saving"}
+    shown = listed(client, thread_id)
+    assert (shown["deleting"], shown["memory"]) == (True, "saving")
+    chat = read_thread(client, thread_id)
+    assert (chat["deleting"], chat["memory"]) == (True, "saving")
+    until(lambda: distill.calls, "the distiller")
+    assert conversations.get_thread(thread_id, db_path=db).status == "extracting"
+    refused = client.post(
+        f"/v0/threads/{thread_id}/messages", json={"text": "wait", "client_id": "c9"}
+    )
+    assert refused.status_code == 409 and refused.json() == {"error": "busy"}
+    again = delete(client, thread_id, "save")
+    assert again.status_code == 202 and again.json() == {"memory": "saving"}
+    for unsaved in (None, "discard"):
+        other = delete(client, thread_id, unsaved)
+        assert other.status_code == 409 and other.json() == {"error": "saving"}
+
+    distill.release()
+
+    until(lambda: listed(client, thread_id) is None, "the delete")
+    assert gone(client, db, thread_id)
+    tombstone = conversations.get_thread(thread_id, db_path=db)
+    assert tombstone.status == "deleted" and tombstone.extracted_at is not None
+    assert distill.calls == [(thread_id, "extracting", 2)]  # once
+    assert user_messages(db, thread_id) == []
+
+
+def test_a_save_that_fails_keeps_the_chat(db, start, model_server, names, ran, caplog):
+    distill = HeldDistiller(fails=True)
+    with serving(db, distill=distill) as client:
+        other = chat_in(client, db, "saving")  # the sweep is harvesting it
+        thread_id = chat_in(client, db, "pending")
+        entries = record.entries(thread_id, db_path=db)
+
+        assert delete(client, thread_id, "save").status_code == 202
+
+        until(lambda: not listed(client, thread_id)["deleting"], "the failed save")
+        chat = read_thread(client, thread_id)
+        assert (chat["memory"], chat["deleting"]) == ("pending", False)
+        row = conversations.get_thread(thread_id, db_path=db)
+        assert (row.status, row.extracted_at) == ("retired", None)  # claim released
+        assert conversations.get_thread(other, db_path=db).status == "extracting"
+        assert record.entries(thread_id, db_path=db) == entries
+        assert distill.calls == [(thread_id, "extracting", 2)]
+    [failure] = [
+        r for r in caplog.records if "before its delete failed" in r.getMessage()
+    ]
+    assert failure.exc_info is not None  # with its traceback
+
+
+def test_a_save_whose_harvest_is_not_won_keeps_the_chat(
+    client, db, monkeypatch, caplog
+):
+    monkeypatch.setattr(api.harvest, "harvest_chat", lambda *a, **k: False)
+    thread_id = chat_in(client, db, "pending")
+
+    assert delete(client, thread_id, "save").status_code == 202
+
+    until(lambda: not listed(client, thread_id)["deleting"], "the save to end")
+    assert listed(client, thread_id)["memory"] == "pending"
+    assert record.entries(thread_id, db_path=db)
+    assert "was not saved" in caplog.text
+
+
+# ---------- the sweeps ----------
+
+
+def run(sweeps, job_id):
+    job = sweeps.get_job(job_id)
+    job.func(*job.args)
+
+
+@pytest.fixture
+def paused(monkeypatch):
+    """Pause the background jobs for one test (the switch is the process's)."""
+
+    def pause(on=True):
+        monkeypatch.setattr(control, "_ENABLED", not on)
+
+    return pause
+
+
+def test_the_sweeps_run_while_the_app_is_up(db, start, model_server, names, ran):
+    with serving(db) as client:
+        sweeps = client.app.state.sweeps
+        assert sweeps.running
+        jobs = {job.id: job for job in sweeps.get_jobs()}
+        every = timedelta(minutes=retirement.SWEEP_INTERVAL_MINUTES)
+        assert {
+            name: (job.func, job.trigger.interval) for name, job in jobs.items()
+        } == {
+            "conversation-retirement": (api._retire_idle, every),
+            "conversation-harvest": (api._harvest_retired, every),
+        }  # the long-TTL delete is not scheduled: a chat is deleted by its user only
+    assert not sweeps.running  # stopped with the app
+
+
+def test_the_retirement_sweep_retires_idle_chats_unless_paused(client, db, paused):
+    sweeps = client.app.state.sweeps
+    idle_chat = new_thread(client)
+    said(db, idle_chat, now=EARLIER)
+
+    paused()
+    run(sweeps, "conversation-retirement")
+    assert conversations.get_thread(idle_chat, db_path=db).status == "active"
+
+    paused(False)
+    run(sweeps, "conversation-retirement")
+    assert conversations.get_thread(idle_chat, db_path=db).status == "retired"
+
+
+def test_the_harvest_sweep_waits_for_turns_saves_and_the_pause(
+    saving_client, db, model_server, paused
+):
+    client, distill = saving_client
+    sweeps = client.app.state.sweeps
+    retired = chat_in(client, db, "pending")
+    conversations.retire_chat(retired, EARLIER, db_path=db)
+
+    paused()
+    run(sweeps, "conversation-harvest")
+    paused(False)
+    stalled = Stalled(before=piece("Working "), after=piece("on it.") + final())
+    model_server.script(stalled)
+    busy = new_thread(client)
+    with send(client, busy, "summarise my week") as response:
+        stream = parse(response)
+        next(stream), next(stream)
+        run(sweeps, "conversation-harvest")  # the model has one slot
+        stalled.finish()
+        list(stream)
+    settled()
+    saved_first = chat_in(client, db, "pending")
+    assert delete(client, saved_first, "save").status_code == 202
+    until(lambda: distill.calls, "the save's harvest")
+    run(sweeps, "conversation-harvest")  # one harvest at a time
+    assert listed(client, retired)["memory"] == "pending"
+    assert [call[0] for call in distill.calls] == [saved_first]
+
+    distill.release()
+    until(lambda: listed(client, saved_first) is None, "the save's delete")
+    run(sweeps, "conversation-harvest")
+
+    assert listed(client, retired)["memory"] == "saved"
+    assert [call[0] for call in distill.calls] == [saved_first, retired]
+
+
+def test_a_sweep_that_fails_is_logged(client, monkeypatch, caplog):
+    def broken(*args, **kwargs):
+        raise RuntimeError("disk gone")
+
+    monkeypatch.setattr(api.retirement, "run_sweep", broken)
+    monkeypatch.setattr(api.harvest, "harvest_pending", broken)
+    sweeps = client.app.state.sweeps
+
+    run(sweeps, "conversation-retirement")
+    run(sweeps, "conversation-harvest")
+
+    assert "retiring idle chats failed" in caplog.text
+    assert "harvesting retired chats failed" in caplog.text
+
+
+# ---------- a written name ----------
+
+
+def test_a_chat_is_named_after_its_first_answer(client, db, model_server, names):
+    model_server.script(reply("It is booked for Tuesday."))
+    writing = Stalled(after=named("Boiler service"))
+    names.script(writing)
+    thread_id = new_thread(client)
+
+    whole_turn(client, thread_id, "When is the boiler service?")
+
+    # the turn's done is out: the list read at the turn's end says a name is coming
+    shown = listed(client, thread_id)
+    assert (shown["naming"], shown["title"]) == (True, "When is the boiler service?")
+    assert read_thread(client, thread_id)["naming"] is True
+    writing.finish()
+    until(lambda: not listed(client, thread_id)["naming"], "the name")
+    assert listed(client, thread_id)["title"] == "Boiler service"
+    [call] = names.chats
+    assert call.json["think"] is False
+    assert call.json["format"] == titles.SCHEMA
+
+
+def test_the_chat_is_read_ahead_after_its_name_is_written(
+    client, db, model_server, names, monkeypatch
+):
+    seen = []
+
+    def read_ahead(thread_id=None, *, settings, db_path):
+        if thread_id is not None:
+            seen.append(conversations.get_thread(thread_id, db_path=db_path).title)
+        return True
+
+    monkeypatch.setattr(engine, "read_ahead", read_ahead)
+    model_server.script(reply("It is booked for Tuesday."))
+    writing = Stalled(after=named("Boiler service"))
+    names.script(writing)
+    thread_id = new_thread(client)
+
+    whole_turn(client, thread_id, "When is the boiler service?")
+    time.sleep(0.1)
+    assert seen == []  # not while the name is being written
+    writing.finish()
+    settled()
+
+    assert seen == ["Boiler service"]
+    assert listed(client, thread_id)["naming"] is False
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [named("x" * 61), named("two\nlines"), reply("Boiler service"), "model down"],
+)
+def test_without_a_usable_name_the_first_title_stays(
+    client, db, model_server, names, answer, caplog
+):
+    model_server.script(reply("It is booked for Tuesday."))
+    names.script(httpx.ReadTimeout("slow") if answer == "model down" else answer)
+    thread_id = new_thread(client)
+
+    whole_turn(client, thread_id, "When is the boiler service?")
+    settled()
+
+    shown = listed(client, thread_id)
+    assert (shown["naming"], shown["title"]) == (False, "When is the boiler service?")
+    [only] = read_thread(client, thread_id)["turns"]
+    assert (only["answer"], only["stopped"]) == ("It is booked for Tuesday.", None)
+    assert len(names.chats) == 1
+    if answer == "model down":
+        assert "the name of the chat" in caplog.text
+
+
+def test_a_chat_is_named_once(client, db, model_server, names):
+    model_server.script(reply("Tuesday."), reply("At nine."))
+    names.script(named("Boiler service"), named("Another name"))
+    thread_id = new_thread(client)
+
+    whole_turn(client, thread_id, "When is the boiler service?")
+    settled()
+    whole_turn(client, thread_id, "And what time?", client_id="c2")
+    settled()
+
+    assert listed(client, thread_id)["title"] == "Boiler service"
+    assert len(names.chats) == 1
+
+
+def test_a_turn_with_no_text_does_not_name_the_chat(client, db, model_server, names):
+    model_server.script(httpx.ReadTimeout("slow"), reply("Tuesday."))
+    names.script(named("Boiler service"))
+    thread_id = new_thread(client)
+
+    failed = whole_turn(client, thread_id, "When is the boiler service?")
+
+    assert failed[-1]["data"] == {"stopped": "model_error"}
+    assert listed(client, thread_id)["naming"] is False
+    settled()
+    assert names.chats == []
+
+    whole_turn(client, thread_id, "When is the boiler service?", client_id="c2")
+    settled()  # its first reply with text: named now
+    assert listed(client, thread_id)["title"] == "Boiler service"

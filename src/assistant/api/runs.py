@@ -12,6 +12,13 @@ generator closed before ``done`` records the turn as stopped.
 At the engine's ``done`` the run publishes ``done``, ends, and its trace is captured;
 the worker then reads the generator to its end without publishing (the summary the loop
 writes after an answer). An ended run can still be joined for `KEEP_SECONDS`.
+
+A turn that gave its chat the first reply with text also gives the chat a written name
+(`titles`): the chat is `naming` from that turn's ``done`` until the name is written,
+after the generator's end; then the chat is read ahead again, since the naming call
+had the model read something else.
+
+A chat held for its delete (`hold_for_delete`) starts no turn until it is released.
 """
 
 import asyncio
@@ -26,6 +33,8 @@ from pathlib import Path
 from assistant import surface
 from assistant.agent import engine
 from assistant.api import labels
+from assistant.conversations import record, titles
+from assistant.conversations import store as conversations
 from assistant.events import Event
 from assistant.trace import recorder
 
@@ -145,6 +154,8 @@ class Runs:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self._runs: dict[str, Run] = {}
+        self._naming: set[str] = set()  # chats whose written name is on its way
+        self._deleting: set[str] = set()  # chats held for a delete under way
         self._lock = threading.Lock()
 
     def _get(self, thread_id: str) -> Run | None:
@@ -169,11 +180,45 @@ class Runs:
         with self._lock:
             return any(not run.ended for run in self._runs.values())
 
+    def naming(self, thread_id: str) -> bool:
+        """True while the chat's written name is on its way."""
+        with self._lock:
+            return thread_id in self._naming
+
+    def deleting(self, thread_id: str) -> bool:
+        """True while a delete of the chat is under way (`hold_for_delete`)."""
+        with self._lock:
+            return thread_id in self._deleting
+
+    def hold_for_delete(self, thread_id: str) -> str:
+        """Hold the chat for its delete, so no turn starts in it meanwhile: ``"held"``.
+        Nothing is held when a turn runs there (``"busy"``) or a delete of it is
+        already under way (``"deleting"``)."""
+        with self._lock:
+            run = self._get(thread_id)
+            if run is not None and not run.ended:
+                return "busy"
+            if thread_id in self._deleting:
+                return "deleting"
+            self._deleting.add(thread_id)
+            return "held"
+
+    def release_delete(self, thread_id: str, *, gone: bool) -> None:
+        """End the chat's hold. When the chat is `gone`, its run kept for joining is
+        dropped too: there is nothing left to join."""
+        with self._lock:
+            self._deleting.discard(thread_id)
+            if gone:
+                self._runs.pop(thread_id, None)
+
     def start(self, thread_id: str, text: str, client_id: str) -> Run | None:
         """The run a message belongs to: the one `client_id` started on this thread
         (running, or still joinable), else a new turn answering `text`. None, with
-        nothing started, while another message's turn runs there."""
+        nothing started, while another message's turn runs there or the chat is held
+        for its delete."""
         with self._lock:
+            if thread_id in self._deleting:
+                return None
             run = self._get(thread_id)
             if run is not None and run.client_id == client_id:
                 return run
@@ -212,8 +257,11 @@ class Runs:
                 log.warning("the turn in thread %s did not stop in time", run.thread_id)
 
     def _work(self, run: Run) -> None:
-        """The worker: read the turn's events to the end of its generator."""
+        """The worker: read the turn's events to the end of its generator, then name
+        the chat when this turn gave it its first reply with text."""
         events: list[Event] = []
+        answered = self._replied(run.thread_id, otherwise=True)  # by an earlier turn
+        naming = False
         try:
             stream = engine.run_turn(
                 run.thread_id,
@@ -232,6 +280,10 @@ class Runs:
                     engine.cancel(run.thread_id)
                 message = _message(event)
                 if message is not None:
+                    if message[0] == "done" and not answered:
+                        # before done is published, so the screen's read of the list
+                        # at the turn's end already says a name is on its way
+                        naming = self._begin_naming(run.thread_id)
                     run.publish(*message)
                 if run.ended:
                     self._trace(run, events)
@@ -242,6 +294,48 @@ class Runs:
                 log.exception("the turn in thread %s failed", run.thread_id)
         if not run.ended:  # it raised, or ended without done: no reader waits forever
             run.publish("done", {"stopped": "model_error"})
+        if naming:
+            self._name(run.thread_id)
+
+    def _replied(self, thread_id: str, *, otherwise: bool) -> bool:
+        """True when the chat holds a reply with text (`record.messages`); `otherwise`
+        when the record could not be read, which is logged."""
+        try:
+            said = record.messages(thread_id, db_path=self.db_path)
+        except Exception:
+            log.exception("the replies of the chat %s could not be read", thread_id)
+            return otherwise
+        return any(message.role == "assistant" for message in said)
+
+    def _begin_naming(self, thread_id: str) -> bool:
+        """At the done of a turn that began with no reply in the chat: when the chat
+        holds one now, this turn gave it its first, and the chat is `naming` from here.
+        True when it is."""
+        if not self._replied(thread_id, otherwise=False):
+            return False
+        with self._lock:
+            self._naming.add(thread_id)
+        return True
+
+    def _name(self, thread_id: str) -> None:
+        """Write the chat's name (`titles.name`), end `naming`, then read the chat ahead
+        again, unless a turn runs in it by then. A failure is logged: the title it has
+        stays, and the turn and its record are as they were."""
+        try:
+            title = titles.name(thread_id, db_path=self.db_path)
+            if title is not None:
+                conversations.set_title(thread_id, title, db_path=self.db_path)
+        except Exception:
+            log.exception("the name of the chat %s was not written", thread_id)
+        finally:
+            with self._lock:
+                self._naming.discard(thread_id)
+        if self.running(thread_id):
+            return  # a read-ahead would wait on the turn's own calls
+        try:
+            engine.read_ahead(thread_id, settings=settings(), db_path=self.db_path)
+        except Exception:
+            log.exception("reading ahead the chat %s failed", thread_id)
 
     @staticmethod
     def _trace(run: Run, events: list[Event]) -> None:

@@ -59,6 +59,30 @@ def harvest_pending(
     return harvested
 
 
+def harvest_chat(
+    thread_id: str, now: datetime, *, distill: Distill, db_path: Path = APP_DB_PATH
+) -> bool:
+    """Harvest one chat now, as `harvest_pending` harvests each (a chat the user saves
+    before deleting it): retire it if it is active, claim it, run `distill`, mark it
+    extracted. False, with nothing done, when the claim is not won (it is being
+    harvested, already harvested, or has nothing said in it). When `distill` raises,
+    this chat's claim alone is released, so a later harvest retries it, and the error
+    is raised to the caller."""
+    stamp = now.isoformat()
+    store.retire_chat(thread_id, stamp, db_path=db_path)
+    if not store.claim_for_extraction(thread_id, db_path=db_path):
+        return False
+    try:
+        thread = store.get_thread(thread_id, db_path=db_path)
+        messages = record.messages(thread_id, db_path=db_path)
+        distill(thread, messages)
+    except Exception:
+        store.release_claim(thread_id, db_path=db_path)
+        raise
+    store.mark_extracted(thread_id, now=stamp, db_path=db_path)
+    return True
+
+
 def delete_expired(
     now: datetime, *, long_ttl: timedelta = LONG_TTL, db_path: Path = APP_DB_PATH
 ) -> list[str]:

@@ -668,6 +668,36 @@ def messages(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[store.Messa
     return said
 
 
+def stats(thread_id: str, *, db_path: Path = APP_DB_PATH) -> dict:
+    """How big the thread is, as ``{"context_tokens", "turns", "summaries"}``:
+    `context_tokens` is ``tokens_read + tokens_written`` of its most recent reply that
+    carries the model server's counts (None when none does), `turns` how many messages
+    the user has sent, `summaries` how many ``summary`` notes it holds."""
+    with store.connect(db_path) as db:
+        latest = db.execute(
+            "SELECT json_extract(payload, '$.tokens_read') AS read, "
+            "json_extract(payload, '$.tokens_written') AS written "
+            "FROM thread_entries WHERE thread_id = ? AND kind = 'assistant' "
+            "AND json_extract(payload, '$.tokens_read') IS NOT NULL "
+            "ORDER BY id DESC LIMIT 1",
+            (thread_id,),
+        ).fetchone()
+        counts = db.execute(
+            "SELECT COUNT(*) FILTER (WHERE kind = 'user') AS turns, "
+            "COUNT(*) FILTER (WHERE kind = 'note' "
+            "AND json_extract(payload, '$.what') = 'summary') AS summaries "
+            "FROM thread_entries WHERE thread_id = ?",
+            (thread_id,),
+        ).fetchone()
+    return {
+        "context_tokens": (
+            None if latest is None else latest["read"] + (latest["written"] or 0)
+        ),
+        "turns": counts["turns"],
+        "summaries": counts["summaries"],
+    }
+
+
 def _latest_note(db: sqlite3.Connection, thread_id: str, what: str) -> Entry | None:
     row = db.execute(
         "SELECT * FROM thread_entries WHERE thread_id = ? AND kind = 'note' "
@@ -722,9 +752,10 @@ def unanswered_requests(
 
 def delete_thread(thread_id: str, *, db_path: Path = APP_DB_PATH) -> int:
     """Remove every entry of one thread, and nothing else. Returns how many there
-    were. Entries leave the record only a whole thread at a time: here, and when the
-    owner's delete rule expires a thread's text (`store.delete_thread_content`). A
-    single entry can be neither changed nor removed."""
+    were. Entries leave the record only a whole thread at a time: here, when the
+    owner's delete rule expires a thread's text (`store.delete_thread_content`), and
+    when the user deletes a chat (`store.delete_chat`). A single entry can be neither
+    changed nor removed."""
     with store.connect(db_path) as db:
         cur = db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
         return cur.rowcount

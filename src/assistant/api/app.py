@@ -3,10 +3,12 @@ itself.
 
 `create_app` makes the app; `python -m assistant.api` serves it. At start-up it keeps
 the model loaded, warms it up for the status call (`ModelStatus`), starts the door to
-the outside servers (mail is read through it), and has the model read ahead the part
-every request begins with. At shutdown it stops the turns still running, so each is
-recorded as stopped. The scheduler, the background jobs and the file reader are not
-started here.
+the outside servers (mail is read through it), has the model read ahead the part every
+request begins with, and starts the two sweeps that save chats to memory: idle chats
+are retired, retired chats are harvested (`_sweeps`). At shutdown it stops the sweeps
+and the turns still running, so each turn is recorded as stopped. The background jobs,
+the long-TTL delete and the file reader are not started here: a chat is deleted by its
+user only.
 
 When the built web app is there (`web_dist`), its files are served at `/`, and any
 other `GET` outside `/v0` gets its `index.html`: the app routes in the browser.
@@ -24,10 +26,12 @@ import os
 import threading
 import time
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
 import httpx
+from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, JSONResponse
@@ -40,7 +44,10 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from assistant import mcp
 from assistant.agent import engine
 from assistant.api import runs
+from assistant.conversations import distiller, harvest, record, retirement
 from assistant.conversations import store as conversations
+from assistant.jobs import control
+from assistant.jobs.scheduler import build_scheduler
 from assistant.models import gateway
 from assistant.storage import APP_DB_PATH
 
@@ -166,6 +173,77 @@ def _read_ahead(thread_id: str | None, db_path: Path) -> None:
     threading.Thread(target=read, name="read-ahead", daemon=True).start()
 
 
+def _retire_idle(db_path: Path) -> None:
+    """The retirement sweep (`retirement.run_sweep`): a state change, no model call.
+    Nothing while background jobs are paused; a failure is logged."""
+    if not control.jobs_enabled():
+        log.info("retirement skipped: background jobs are paused")
+        return
+    try:
+        retired = retirement.run_sweep(db_path=db_path)
+        if retired:
+            log.info("retired %d idle chat(s)", len(retired))
+    except Exception:
+        log.exception("retiring idle chats failed")
+
+
+def _harvest_retired(
+    db_path: Path,
+    distill: harvest.Distill,
+    live: runs.Runs,
+    harvesting: threading.Lock,
+) -> None:
+    """The harvest sweep (`harvest.harvest_pending`) with the app's distiller. Nothing
+    while background jobs are paused, while a web turn runs (the model has one slot),
+    or while a chat is being saved before its delete (`harvesting`: the sweep begins
+    by releasing every harvest claim, that chat's included). A failure is logged."""
+    if not control.jobs_enabled():
+        log.info("harvest skipped: background jobs are paused")
+        return
+    if live.any_running():
+        log.info("harvest skipped: a turn is running")
+        return
+    if not harvesting.acquire(blocking=False):
+        log.info("harvest skipped: a chat is being saved")
+        return
+    try:
+        harvested = harvest.harvest_pending(
+            datetime.now(UTC), distill=distill, db_path=db_path
+        )
+        if harvested:
+            log.info("harvested %d chat(s)", len(harvested))
+    except Exception:
+        log.exception("harvesting retired chats failed")
+    finally:
+        harvesting.release()
+
+
+def _sweeps(
+    db_path: Path,
+    distill: harvest.Distill,
+    live: runs.Runs,
+    harvesting: threading.Lock,
+) -> BackgroundScheduler:
+    """A scheduler, not started, that runs the two sweeps every
+    `retirement.SWEEP_INTERVAL_MINUTES`."""
+    sweeps = build_scheduler()
+    sweeps.add_job(
+        _retire_idle,
+        "interval",
+        minutes=retirement.SWEEP_INTERVAL_MINUTES,
+        args=[db_path],
+        id="conversation-retirement",
+    )
+    sweeps.add_job(
+        _harvest_retired,
+        "interval",
+        minutes=retirement.SWEEP_INTERVAL_MINUTES,
+        args=[db_path, distill, live, harvesting],
+        id="conversation-harvest",
+    )
+    return sweeps
+
+
 def _page(dist: Path, path: str) -> Path | None:
     """The file of the built web app at `path`, else its `index.html`; None when there
     is no built web app."""
@@ -208,21 +286,40 @@ class NewMessage(BaseModel):
     client_id: str
 
 
-def create_app(*, db_path: Path = APP_DB_PATH, web_dist: Path | None = None) -> FastAPI:
+def create_app(
+    *,
+    db_path: Path = APP_DB_PATH,
+    web_dist: Path | None = None,
+    distill: harvest.Distill | None = None,
+) -> FastAPI:
     """The app. Every call that reads or writes conversations uses `db_path`; the
     built web app is served from `web_dist` (default: `_default_dist`) when that
-    folder exists."""
+    folder exists. `distill` writes a chat's meaning into memory when it is harvested
+    (default: the distiller, `distiller.distill_thread`). The scheduler of the sweeps
+    is `app.state.sweeps` while the app runs."""
     dist = web_dist if web_dist is not None else _default_dist()
     live = runs.Runs(db_path)
     status = ModelStatus()
+    if distill is None:
+
+        def distill(
+            thread: conversations.Thread, said: list[conversations.Message]
+        ) -> None:
+            distiller.distill_thread(thread, said, path=db_path)
+
+    # One harvest at a time in this app: the sweep, or a chat saved before its delete.
+    harvesting = threading.Lock()
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI):
+    async def lifespan(app: FastAPI):
         gateway.keep_loaded()
         status.warm_up()
         _open_door()  # before the read-ahead: the menu read ahead holds its tools
         _read_ahead(None, db_path)
+        app.state.sweeps = _sweeps(db_path, distill, live, harvesting)
+        app.state.sweeps.start()
         yield
+        app.state.sweeps.shutdown(wait=False)
         await asyncio.to_thread(live.stop_all)
 
     app = FastAPI(title="assistant", version=VERSION, lifespan=lifespan)
@@ -232,6 +329,38 @@ def create_app(*, db_path: Path = APP_DB_PATH, web_dist: Path | None = None) -> 
         """The thread, when it exists and is not deleted."""
         thread = conversations.get_thread(thread_id, db_path=db_path)
         return thread if thread is not None and thread.status != "deleted" else None
+
+    def memory(thread_id: str, stored: str) -> str:
+        """The chat's `memory` as the screen reads it: a chat being saved before its
+        delete is ``saving`` from the delete's answer on, before the harvest has
+        claimed it."""
+        return "saving" if stored == "pending" and live.deleting(thread_id) else stored
+
+    def save_then_delete(thread_id: str) -> None:
+        """On a worker thread: harvest the chat now (`harvest.harvest_chat`), then
+        delete it. If the harvest fails or is not won, the chat is kept and the failure
+        is logged. The chat's hold ends either way."""
+        gone = False
+        try:
+            with harvesting:
+                saved = harvest.harvest_chat(
+                    thread_id, datetime.now(UTC), distill=distill, db_path=db_path
+                )
+            if not saved:
+                log.warning("the chat %s was not saved (not claimed); kept", thread_id)
+                return
+            outcome = conversations.delete_chat(
+                thread_id, discard=False, db_path=db_path
+            )
+            gone = outcome == "deleted"
+            if not gone:
+                log.warning("the saved chat %s was not deleted: %s", thread_id, outcome)
+        except Exception:
+            log.exception(
+                "saving the chat %s before its delete failed; kept", thread_id
+            )
+        finally:
+            live.release_delete(thread_id, gone=gone)
 
     def turns(thread_id: str) -> list[dict]:
         """The thread's turns as the screen reads them back (`engine.turns`). A turn
@@ -249,6 +378,8 @@ def create_app(*, db_path: Path = APP_DB_PATH, web_dist: Path | None = None) -> 
 
     @app.get(f"{API}/threads")
     def list_threads() -> dict:
+        threads = conversations.list_threads(db_path=db_path)
+        stored = conversations.memory_states(threads, db_path=db_path)
         return {
             "threads": [
                 {
@@ -256,8 +387,11 @@ def create_app(*, db_path: Path = APP_DB_PATH, web_dist: Path | None = None) -> 
                     "title": thread.title,
                     "last_message_at": thread.last_message_at,
                     "running": live.running(thread.thread_id),
+                    "naming": live.naming(thread.thread_id),
+                    "memory": memory(thread.thread_id, stored[thread.thread_id]),
+                    "deleting": live.deleting(thread.thread_id),
                 }
-                for thread in conversations.list_threads(db_path=db_path)
+                for thread in threads
             ]
         }
 
@@ -273,12 +407,67 @@ def create_app(*, db_path: Path = APP_DB_PATH, web_dist: Path | None = None) -> 
         running = live.running(thread_id)
         if not running:  # a read-ahead would wait on the turn's own calls
             _read_ahead(thread_id, db_path)
+        stored = conversations.memory_states([thread], db_path=db_path)[thread_id]
         return {
             "thread_id": thread_id,
             "title": thread.title,
             "turns": turns(thread_id),
             "running": running,
+            "naming": live.naming(thread_id),
+            "memory": memory(thread_id, stored),
+            "deleting": live.deleting(thread_id),
+            "created_at": thread.created_at,
+            "stats": {
+                **record.stats(thread_id, db_path=db_path),
+                "window_tokens": gateway.window_for(gateway.primary_model()),
+            },
         }
+
+    @app.delete(f"{API}/threads/{{thread_id}}")
+    def delete(thread_id: str, unsaved: str | None = None) -> Response:
+        """Delete a chat; what it does follows the chat's `memory` and `unsaved`
+        (web/API.md, "Deleting a chat"). The chat is held for its delete (no turn starts
+        in it) until it is gone or kept. A chat with something unsaved is never deleted
+        unsaved without ``unsaved=discard``: `conversations.delete_chat` refuses it."""
+        if unsaved not in (None, "save", "discard"):
+            return JSONResponse({"error": "unsaved"}, status_code=422)
+        thread = chat(thread_id)
+        if thread is None or thread.job_id is not None:
+            return _not_found()
+        held = live.hold_for_delete(thread_id)
+        if held == "busy":
+            return JSONResponse({"error": "busy"}, status_code=409)
+        if held == "deleting":
+            if unsaved == "save":
+                return JSONResponse({"memory": "saving"}, status_code=202)
+            return JSONResponse({"error": "saving"}, status_code=409)
+        gone = handed_over = False
+        try:
+            thread = chat(thread_id)  # as it is now that it is held
+            if thread is None:
+                return _not_found()
+            stored = conversations.memory_states([thread], db_path=db_path)[thread_id]
+            if unsaved == "save" and stored == "pending":
+                threading.Thread(
+                    target=save_then_delete,
+                    args=(thread_id,),
+                    name=f"save-{thread_id}",
+                    daemon=True,
+                ).start()
+                handed_over = True  # the worker ends the hold
+                return JSONResponse({"memory": "saving"}, status_code=202)
+            outcome = conversations.delete_chat(
+                thread_id, discard=unsaved == "discard", db_path=db_path
+            )
+            gone = outcome == "deleted"
+            if gone:
+                return Response(status_code=204)
+            if outcome == "missing":
+                return _not_found()
+            return JSONResponse({"error": outcome}, status_code=409)
+        finally:
+            if not handed_over:
+                live.release_delete(thread_id, gone=gone)
 
     @app.post(f"{API}/threads/{{thread_id}}/messages")
     def send(thread_id: str, message: NewMessage):

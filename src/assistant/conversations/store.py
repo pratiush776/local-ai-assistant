@@ -11,7 +11,8 @@ live-chat cursor. The record keeps the row current as it is written
 
 Two kinds of thread share the index: a chat the user started (`job_id` NULL), and a
 thread a background job started (`job_id` names the job). The chat lifecycle below
-(retirement, harvest into memory, the long-TTL delete) is for chats only; a job thread
+(retirement, harvest into memory, the long-TTL delete, the user's own delete with
+`delete_chat`) is for chats only; a job thread
 is listed apart (`list_threads(jobs=True)`) and deleted outright once it has been idle
 for its own TTL (`expired_job_thread_ids`, `delete_job_thread`), also after the user
 has replied in it.
@@ -22,7 +23,7 @@ state: a retired thread being harvested right now (see the harvest lifecycle bel
 
 import sqlite3
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -205,6 +206,107 @@ def set_pinned(thread_id: str, pinned: bool, *, db_path: Path = APP_DB_PATH) -> 
         return cur.rowcount > 0
 
 
+def set_title(thread_id: str, title: str, *, db_path: Path = APP_DB_PATH) -> bool:
+    """Give a thread the name written for it (`titles.py`). A deleted thread keeps the
+    title it has. True when it was written."""
+    with connect(db_path) as db:
+        cur = db.execute(
+            "UPDATE conversations SET title = ? "
+            "WHERE thread_id = ? AND status != 'deleted'",
+            (title, thread_id),
+        )
+        return cur.rowcount > 0
+
+
+# ---------- is a chat saved to memory ----------
+
+# What a chat's `memory` is (web/API.md): "saving" while the harvest holds it, "saved"
+# once its meaning is in memory, "pending" when something was said in it since, "none"
+# when nothing was ever said in it.
+_SAID = "kind IN ('user', 'assistant')"
+
+
+def _memory(status: str, extracted_at: str | None, said: bool) -> str:
+    if status == "extracting":
+        return "saving"
+    if extracted_at is not None:
+        return "saved"
+    return "pending" if said else "none"
+
+
+def memory_states(
+    threads: Sequence[Thread], *, db_path: Path = APP_DB_PATH
+) -> dict[str, str]:
+    """Each thread's `memory`, by id: from its row, and from one query over the record
+    for all of them (which ones hold a user message or a reply)."""
+    ids = [thread.thread_id for thread in threads]
+    said: set[str] = set()
+    if ids:
+        with connect(db_path) as db:
+            rows = db.execute(
+                "SELECT DISTINCT thread_id FROM thread_entries "
+                f"WHERE {_SAID} AND thread_id IN ({','.join('?' * len(ids))})",
+                ids,
+            ).fetchall()
+        said = {row["thread_id"] for row in rows}
+    return {
+        thread.thread_id: _memory(
+            thread.status, thread.extracted_at, thread.thread_id in said
+        )
+        for thread in threads
+    }
+
+
+def delete_chat(
+    thread_id: str,
+    *,
+    discard: bool,
+    now: str | None = None,
+    db_path: Path = APP_DB_PATH,
+) -> str:
+    """The user deletes a chat, in one transaction. What it does follows the chat's
+    `memory`, read inside the same transaction:
+
+    - ``saved``: its record is erased and the row stays as the tombstone memory's
+      citations resolve to (status ``deleted``, `retired_at` kept or set), as the
+      long-TTL delete leaves it (`delete_thread_content`), whatever its age or pin.
+    - ``none``, or ``pending`` with `discard`: the row and the record are erased
+      outright. Nothing cites a chat that was never harvested.
+
+    Returns ``"deleted"``, or why nothing was deleted: ``"not_saved"`` (``pending``
+    without `discard`: what was said would be lost), ``"saving"`` (the harvest holds
+    it), ``"missing"`` (no such chat: none, already deleted, or a job thread)."""
+    stamp = now or _now()
+    with connect(db_path) as db:
+        db.execute("BEGIN IMMEDIATE")  # read the state and delete as one step
+        row = db.execute(
+            "SELECT status, extracted_at, job_id FROM conversations "
+            "WHERE thread_id = ?",
+            (thread_id,),
+        ).fetchone()
+        if row is None or row["status"] == "deleted" or row["job_id"] is not None:
+            return "missing"
+        said = db.execute(
+            f"SELECT 1 FROM thread_entries WHERE thread_id = ? AND {_SAID} LIMIT 1",
+            (thread_id,),
+        ).fetchone()
+        memory = _memory(row["status"], row["extracted_at"], said is not None)
+        if memory == "saving":
+            return "saving"
+        if memory == "pending" and not discard:
+            return "not_saved"
+        if memory == "saved":
+            db.execute(
+                "UPDATE conversations SET status = 'deleted', "
+                "retired_at = COALESCE(retired_at, ?) WHERE thread_id = ?",
+                (stamp, thread_id),
+            )
+        else:
+            db.execute("DELETE FROM conversations WHERE thread_id = ?", (thread_id,))
+        db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
+        return "deleted"
+
+
 # ---------- the index follows the record ----------
 
 
@@ -305,6 +407,22 @@ def retire_idle(cutoff: str, now: str, *, db_path: Path = APP_DB_PATH) -> list[s
     return [r["thread_id"] for r in rows]
 
 
+def retire_chat(thread_id: str, now: str, *, db_path: Path = APP_DB_PATH) -> bool:
+    """Retire one chat now, whatever its idle time, so it can be harvested at once (a
+    chat the user saves before deleting it): guarded as `retire_idle` is, on an active
+    chat with messages. True when it was retired."""
+    with connect(db_path) as db:
+        cur = db.execute(
+            "UPDATE conversations SET status = 'retired', retired_at = ? "
+            "WHERE thread_id = ? AND status = 'active' AND job_id IS NULL "
+            "AND EXISTS (SELECT 1 FROM thread_entries e "
+            "            WHERE e.thread_id = conversations.thread_id "
+            "            AND e.kind IN ('user', 'assistant'))",
+            (now, thread_id),
+        )
+        return cur.rowcount > 0
+
+
 # ---------- harvest lifecycle (driven by harvest.py — Step 3) ----------
 # A retired thread that hasn't been harvested is `status='retired'` with
 # `extracted_at IS NULL`. That queryable state IS the harvest queue — no separate
@@ -355,6 +473,19 @@ def recover_extracting(*, db_path: Path = APP_DB_PATH) -> int:
             "UPDATE conversations SET status = 'retired' WHERE status = 'extracting'"
         )
         return cur.rowcount
+
+
+def release_claim(thread_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
+    """Give back one thread's harvest claim (extracting -> retired), leaving every
+    other thread's as it is: its harvest failed and a later one retries it. True when
+    it held one."""
+    with connect(db_path) as db:
+        cur = db.execute(
+            "UPDATE conversations SET status = 'retired' "
+            "WHERE thread_id = ? AND status = 'extracting'",
+            (thread_id,),
+        )
+        return cur.rowcount > 0
 
 
 # ---------- the long-TTL delete (D4 — harvested threads only) ----------
