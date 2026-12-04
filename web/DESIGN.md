@@ -12,6 +12,7 @@ colors:
   amber: "#D4861A"
   bubble: "#1A1A1A"
   on-bubble: "#FBFAF8"
+  danger: "#B3261E"
 colors-dark:
   bone: "#1C1B19"
   paper: "#262522"
@@ -22,6 +23,7 @@ colors-dark:
   amber: "#E3A24C"
   bubble: "#33312D"
   on-bubble: "#EDE8DF"
+  danger: "#F2857B"
 typography:
   display:
     fontFamily: "'Bricolage Grotesque', system-ui, sans-serif"
@@ -153,6 +155,7 @@ composer.
 | `amber` | `#D4861A` | The working dot. Nothing else. |
 | `bubble` | `#1A1A1A` | Your message's bubble. |
 | `on-bubble` | `#FBFAF8` | The text in it. |
+| `danger` | `#B3261E` | The word "Delete" in a chat's menu. Nothing else. |
 
 ### The dark theme
 
@@ -170,6 +173,7 @@ pure white.
 | `amber` | `#D4861A` | `#E3A24C` | A little lighter, to hold on the dark page. |
 | `bubble` | `#1A1A1A` | `#33312D` | A quiet raised tone: the bubble is not the brightest thing on a dark page. |
 | `on-bubble` | `#FBFAF8` | `#EDE8DF` | 11:1 on the bubble. |
+| `danger` | `#B3261E` | `#F2857B` | Lighter, to read on dark paper. |
 
 **The Token Rule.** A component names a token and never a hex value. The one filled button
 is "`ink` with `bone` text", so in the dark theme it turns light by itself. Your bubble
@@ -195,8 +199,8 @@ there is no uppercase and no letter-spaced label.
 
 - Answers are `body` (1.03rem / 1.6) at a measure of at most 40rem.
 - Your message is `message` (1rem / 1.45) in the bubble.
-- A chat's title at the top of its conversation is `row` size, weight 500, `ink-muted`,
-  at the bar's left edge: where people expect it, and no louder than a label.
+- A chat's title at the top of its conversation is `message` size (1rem), weight 600,
+  `ink`, at the bar's left edge: where people expect it, and clearly a title.
 - Every size is in `rem` and follows the fluid root (see Responsive).
 - Emphasis inside an answer is weight 600, never colour.
 - Weights in use: 400, 500, 600 for Figtree; 700 for Bricolage Grotesque.
@@ -295,32 +299,44 @@ and no fade or slide. Under `prefers-reduced-motion` the dot and the caret are s
 nowhere else. No logo, no colour.
 
 ### Chats panel
-The wordmark, then a ghost circle that closes the panel and the quiet circular new-chat
-button. Chats grouped by time ("Today", "This week") under `label` headings. The selected
-row sits on `tint` at weight 600. At the foot: a lock and "Private, on this Mac" on the
-left, the theme switch on the right.
+Top to bottom, each part with room around it:
+
+1. **The head:** the wordmark, and at its right one ghost circle that closes the panel
+   (the sheet: its close button). Nothing else.
+2. **New chat:** a row of its own, 1rem under the head, drawn exactly as a chat's row is
+   (same height, padding, corner, type) with a plus glyph before the words "New chat".
+3. **The groups** ("Today", "This week", "Earlier"): 1.25rem under the new-chat row, and
+   1.5rem between one group and the next. A group's `label` heading sits 0.375rem above
+   its first row. The selected row sits on `tint` at weight 600.
+4. **The foot:** a lock and "Private, on this Mac" on the left, the theme switch on the right.
 
 **Closing it.** In a wide window the panel is docked and can be closed: the conversation
 then takes the whole width, and the top bar shows the Chats button and the new-chat
 button at its left, as it does in a narrow window. The Chats button opens the panel again
 (docked in a wide window, the sheet in a narrow one). The choice is remembered on the
-device. Opening and closing are instant: the system has one motion, and this is not it.
+device. Opening and closing are instant.
 
 ### A chat's row
-A title, then at its right end a small mark that says whether the chat is in memory, and
-a delete button.
+A title and, at its right end, one ghost circle with three dots: the chat's menu (name
+"Chat options"). Where the device can hover it shows on hover of the row and on keyboard
+focus; where it can not, always. The row carries no other mark. A chat being deleted is
+muted.
 
-| Mark | Meaning | Its label |
+**The menu** is a small `paper` panel with a hairline (0.75rem corners, at least 12rem
+wide, rows 2.75rem high):
+
+| Row | When | What it does |
 |---|---|---|
-| a small tick | Splash has saved what it learned from this chat. | "Saved to memory" |
-| a small open ring | Not saved yet (a chat is saved some hours after it goes quiet). | "Not in memory yet" |
-| a half-filled ring | Being saved right now. | "Saving to memory" |
-| none | Nothing has been said in the chat. | |
+| "Save to memory" | not saved yet | Saves the chat to memory now. The chat stays. |
+| "Saving…" (off) | being saved | |
+| a tick and "Saved to memory" (off) | saved | |
+| "Nothing to save" (off) | nothing said in it | |
+| — a hairline — | | |
+| "Delete" in `danger` | always (off, with the reason as its title, while the chat is answering or being saved) | Opens the delete dialog below. |
 
-The mark is `ink-muted`, about 0.875rem, and never amber. The delete button is a ghost
-circle with a bin: where the device can hover it shows on hover and on keyboard focus;
-where it can not, it is always there. It is off (with the reason as its label) while the
-chat is answering or being saved.
+Delete sits last and under a line, in the one place `danger` is used, so it is never
+pressed by accident. If a save fails, one line says so at the top of the screen for a few
+seconds: "Couldn't save that chat to memory."
 
 ### Deleting a chat
 A dialog on `paper` (1.5rem corners, a hairline, no shadow) over the page dimmed with

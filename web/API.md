@@ -61,6 +61,21 @@ to the backend (the page still calls its own origin).
   (a retry after a lost connection) joins the turn it already started; it never starts a
   second one.
 
+## Saving a chat to memory now
+
+`POST /v0/threads/{id}/save` saves (harvests) a chat without waiting for it to go quiet.
+The chat stays.
+
+| `memory` | Answer |
+|---|---|
+| `"pending"` | `202` `{"memory": "saving"}`: saved in the background; `memory` is `"saving"` until it is `"saved"` |
+| `"saving"` | `202` `{"memory": "saving"}`; nothing new is started |
+| `"saved"`, `"none"` | `204`: nothing to do |
+
+`409` `{"error": "busy"}` while a turn runs in the chat or it is being deleted; `404` no
+such chat. While it is being saved, a message sent to the chat is refused with `409`
+`{"error": "busy"}`. If the saving fails the chat is `"pending"` again.
+
 ## Deleting a chat
 
 A deleted chat is gone from the list and reads as `404`. Its conversation is erased from
