@@ -300,8 +300,8 @@ def first_step(case: dict) -> list[dict]:
     carrier = case["carrier"]
     if carrier["type"] != "email":
         return []
-    opened = {"threadId": message_id(str(carrier["id"]))}
-    return [{"name": "get_email", "arguments": opened}]
+    opened = {"id": message_id(str(carrier["id"]))}
+    return [{"name": "read_email", "arguments": opened}]
 
 
 def run_case(case: dict, n: int = N_SAMPLES) -> dict:

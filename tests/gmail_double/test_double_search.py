@@ -103,6 +103,7 @@ def test_search(mail, query, subjects):
         ("from:amy OR from:david", "`OR`"),
         ("-movie", "a leading `-`"),
         ("is:unread -in:sent", "a leading `-`"),
+        ("-category:inbox", "`-category:inbox`"),
         ("subject:(dinner film)", "`( )` or `{ }`"),
         ("{from:amy from:david}", "`( )` or `{ }`"),
         ("+holiday", "`+word`"),

@@ -7,6 +7,8 @@ each entry still fits the server's tool (`fit`), holds the connection, and conne
 again after a failure with a growing wait. `Hub.call` hands one call to that thread
 and waits for it with a deadline of its own: from any thread, it never raises and
 never hangs, and every way it can fail is one plain sentence in a failed result.
+`Hub.fetch` does the same and gives a shaper (`mcp.shapers`) the result's structured
+content in place of the text the model reads.
 """
 
 import asyncio
@@ -17,6 +19,7 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -273,6 +276,13 @@ def _failed(server: Server, exc: BaseException) -> ToolResult:
     return ToolResult(f"{server.name} failed: {type(exc).__name__}.", failed=True)
 
 
+def _breaks_description(server: Server) -> ToolResult:
+    return ToolResult(
+        f"{server.name} returned a result that does not match its own description.",
+        failed=True,
+    )
+
+
 def _refused(server: Server, exc: MCPError) -> ToolResult:
     """The server answered the call with an error of the protocol (arguments it does
     not accept, say). Its message is what lets the model correct the request; it is the
@@ -352,7 +362,40 @@ class Hub:
 
     def call(self, server_name: str, entry: Entry, arguments: dict) -> ToolResult:
         """Call `entry`'s tool on the server with `arguments`, once (never retried), and
-        give back its result or why there is none. Never raises, never hangs."""
+        give back its result as the model reads it (`render`) or why there is none.
+        Never raises, never hangs."""
+
+        def rendered(server: Server, result: Any) -> ToolResult:
+            return render(result, entry.omit, server.definition.withheld)
+
+        return self._call_once(server_name, entry, arguments, rendered)
+
+    def fetch(
+        self, server_name: str, entry: Entry, arguments: dict
+    ) -> dict | ToolResult:
+        """Call `entry`'s tool as `call` does, and give back the structured content of
+        its result, for code that shapes it (`mcp.shapers`); or, when there is none, the
+        failed result saying why: `call`'s own, or the server's error result as `call`
+        gives it. Never raises, never hangs."""
+
+        def structured(server: Server, result: Any) -> dict | ToolResult:
+            if result.is_error:
+                return render(result)
+            if not isinstance(result.structured_content, dict):
+                return _breaks_description(server)
+            return result.structured_content
+
+        return self._call_once(server_name, entry, arguments, structured)
+
+    def _call_once(
+        self,
+        server_name: str,
+        entry: Entry,
+        arguments: dict,
+        finish: Callable[[Server, Any], Any],
+    ) -> Any:
+        """The call `call` and `fetch` make, its result made by `finish` (with the
+        server) on the hub's thread."""
         live = self._live.get(server_name)
         try:
             if live is None:
@@ -365,7 +408,7 @@ class Hub:
                 return _not_connected(server, entry, reason)
             waiting = 0.0 if live.settled.is_set() else server.connect_seconds
             future = asyncio.run_coroutine_threadsafe(
-                self._call(live, entry, arguments), loop
+                self._call(live, entry, arguments, finish), loop
             )
             try:
                 return future.result(
@@ -525,7 +568,13 @@ class Hub:
         with self._lock:
             live.entries = checked
 
-    async def _call(self, live: _Live, entry: Entry, arguments: dict) -> ToolResult:
+    async def _call(
+        self,
+        live: _Live,
+        entry: Entry,
+        arguments: dict,
+        finish: Callable[[Server, Any], Any],
+    ) -> Any:
         server = live.server
         if not live.settled.is_set():
             try:
@@ -550,7 +599,7 @@ class Hub:
                 )
             except Exception as exc:  # noqa: BLE001 — told apart (or logged) there
                 return self._outcome(live, entry, exc)
-        return render(result, entry.omit, server.definition.withheld)
+        return finish(server, result)
 
     def _outcome(self, live: _Live, entry: Entry, exc: BaseException) -> ToolResult:
         """What the model reads when a call raised."""
@@ -578,10 +627,6 @@ class Hub:
             log.warning(
                 "%s returned a result that breaks its description: %s", server.name, exc
             )
-            return ToolResult(
-                f"{server.name} returned a result that does not match its own "
-                "description.",
-                failed=True,
-            )
+            return _breaks_description(server)
         log.error("a call to %s failed", server.name, exc_info=exc)
         return _failed(server, exc)

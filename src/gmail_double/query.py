@@ -17,8 +17,8 @@ Match = Callable[[Email], bool]
 UNDERSTOOD = (
     'plain words, "quoted phrases", from:, to:, subject:, is:read, is:unread, '
     "is:starred, in:inbox, in:sent, category:primary, category:social, "
-    "category:promotions, category:updates, category:forums, newer_than:Nd, "
-    "has:attachment and AND"
+    "category:promotions, category:updates, category:forums, each category: with a "
+    "leading - (not in it), newer_than:Nd, has:attachment and AND"
 )
 # `category:` words and the categories they find (primary: personal, or none)
 _CATEGORY = {
@@ -98,6 +98,9 @@ def _term(token: str, now: Callable[[], datetime]) -> Match | None:
         return None
     if token in ("OR", "AROUND"):
         raise Unsupported(f"`{token}`")
+    if token.lower().startswith("-category:"):
+        test = _operator(token, "category", token[len("-category:") :], now)
+        return lambda email: not test(email)
     if token.startswith("-"):
         raise Unsupported(f"a leading `-` (`{token}`)")
     if token.startswith("+"):

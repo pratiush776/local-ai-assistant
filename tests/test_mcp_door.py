@@ -312,13 +312,13 @@ GMAIL = Server(
 
 def test_connected_puts_a_server_in_the_place_of_the_group_with_its_name():
     suite = registry.TOOLS
-    assert registry.get("get_email").source == "gmail"  # the suite's door
+    assert registry.get("read_email").source == "gmail"  # the suite's door
     with door.connected([GMAIL], connect=False):
-        assert registry.get("get_email") is None
+        assert registry.get("read_email") is None
         assert registry.get("say_back").source == "gmail"
         names = [t.name for t in registry.TOOLS]
         assert names[names.index("draft_email") - 1] == "say_back"
-        assert len(names) == len(suite) - 2
+        assert len(names) == len(suite) - 1
     assert registry.TOOLS == suite  # the same tools, in the same place
 
 
@@ -348,15 +348,11 @@ def test_start_adds_the_demo_mail_server_and_installs_without_connecting(
     assert door.start(tmp_path / "none.json") == []  # a second call does nothing
     [gmail] = door.status()
     assert (gmail.name, gmail.state) == ("gmail", "starting")
-    assert [e.name for e in gmail.entries] == [
-        "search_emails",
-        "get_unread_emails",
-        "get_email",
-    ]
+    assert [e.name for e in gmail.entries] == ["search_threads", "get_thread"]
     names = [t.name for t in registry.TOOLS]
-    assert names[names.index("draft_email") - 1] == "get_email"
+    assert names[names.index("draft_email") - 2 :][:2] == ["find_emails", "read_email"]
     assert not any(t.name == "mcp-door" for t in threading.enumerate())
-    assert str(registry.run("get_unread_emails", {})) == (
+    assert str(registry.run("find_emails", {})) == (
         "gmail is not connected right now (it is not started). Nothing was read."
     )
     door.stop()
@@ -396,7 +392,7 @@ def test_start_takes_a_gmail_server_of_the_settings_over_the_demo(
     assert [(s.name, [e.name for e in s.entries]) for s in door.status()] == [
         ("gmail", ["say_back"])
     ]
-    assert registry.get("get_email") is None
+    assert registry.get("read_email") is None
     assert registry.get("say_back").source == "gmail"
     door.stop()
 
@@ -406,7 +402,7 @@ def test_start_leaves_the_demo_out_when_a_server_has_taken_a_mail_name(
 ):
     path = tmp_path / "connections.json"
     entry = {
-        "name": "search_emails",
+        "name": "find_emails",
         "tool": "echo",
         "description": "Search my own mail.",
         "parameters": ECHO.parameters,
@@ -426,13 +422,13 @@ def test_start_leaves_the_demo_out_when_a_server_has_taken_a_mail_name(
         )
     )
     left_out = (
-        "The demo mail server was left out: its entry 'search_emails' is taken by "
+        "The demo mail server was left out: its tool 'find_emails' is taken by "
         "the server 'mymail'."
     )
     assert door.start(path, connect=False) == [left_out]
     assert [s.name for s in door.status()] == ["mymail"]
-    assert registry.get("search_emails").source == "mymail"
-    assert registry.get("get_email") is None
+    assert registry.get("find_emails").source == "mymail"
+    assert registry.get("read_email") is None
     door.stop()
 
 
@@ -461,8 +457,8 @@ def test_the_door_started_with_no_settings_serves_the_demo_mail_and_leaves_no_ch
     _settled()
     [gmail] = door.status()
     assert gmail.state == "ready" and all(e.on for e in gmail.entries)
-    found = registry.run("get_unread_emails", {})
-    assert not found.failed and len(json.loads(str(found))["threads"]) == 6
+    found = registry.run("find_emails", {"which": "unread", "count": 10})
+    assert not found.failed and str(found).startswith("6 emails, newest first.\n")
     assert len(_doubles()) == 1
     door.stop()
     assert _doubles() == []
@@ -484,8 +480,8 @@ def test_the_app_start_path_returns_with_mail_on_the_menu_when_the_double_is_wro
     monkeypatch.setattr(surface, "_in_background", lambda target, *args: None)
     surface.start(db_path=tmp_path / "app.db")
     _settled()
-    assert {"search_emails", "get_unread_emails", "get_email"} <= registry.names()
-    said = str(registry.run("get_unread_emails", {}))
+    assert {"find_emails", "read_email"} <= registry.names()
+    said = str(registry.run("find_emails", {}))
     assert said.startswith("gmail is not connected right now (the command ")
     assert said.endswith("was not found). Nothing was read.")
     door.stop()
@@ -599,7 +595,7 @@ def test_status_prints_each_state_and_the_problems(
     assert "  gone: off (the server has no tool 'no_such_tool')\n" in out
     # the demo mail server, waited for like the others
     assert re.search(r"^gmail: ready since ", out, re.MULTILINE)
-    for name in ("search_emails", "get_unread_emails", "get_email"):
+    for name in ("search_threads", "get_thread"):
         assert f"  {name}: on\n" in out
     assert "Problems in the settings:" in out
     assert "The entry 'draft_email' of the server 'tools' was dropped" in out
@@ -666,12 +662,12 @@ def test_allow_puts_the_servers_question_to_the_user_and_says_what_came_back(
     assert cli.main(["allow", "gmail"]) == 0
     out = capsys.readouterr().out
     assert f"Gmail asks:\n{QUESTION}\n{CHOICES}Your choice (1-3): " in out
-    assert "search_emails: 6 items came back and none is withheld.\n" in out
+    assert "search_threads: 6 items came back and none is withheld.\n" in out
     # the email opened is the first the search gave back, asked about in its turn
     assert (
         'get_thread wants to read 1 email you received from other people: "Note 7".'
     ) in out
-    assert "get_email: 1 item came back and none is withheld.\n" in out
+    assert "get_thread: 1 item came back and none is withheld.\n" in out
     assert out.count("Gmail asks:") == 2
     # neither the question nor the choice is kept in the log
     logged = "\n".join(r.getMessage() for r in caplog.records)
@@ -692,8 +688,8 @@ def test_allow_not_allowed_leaves_the_mail_held_back_and_says_so(
     assert f"Gmail asks:\n{QUESTION}\n{CHOICES}" in out
     said = "The question could not be answered here; it was declined.\n"
     assert (said in out) is declined
-    assert "search_emails: no items came back and 6 are still withheld.\n" in out
-    assert "get_email was skipped: nothing came back for its threadId.\n" in out
+    assert "search_threads: no items came back and 6 are still withheld.\n" in out
+    assert "get_thread was skipped: nothing came back for its threadId.\n" in out
 
 
 def test_allow_declines_without_a_terminal_to_answer_in(
@@ -705,8 +701,8 @@ def test_allow_declines_without_a_terminal_to_answer_in(
     assert "Gmail asks:" not in out and "Note 7" not in out
     assert out == (
         "Gmail asked a question that could not be answered here; it was declined.\n"
-        "search_emails: no items came back and 6 are still withheld.\n"
-        "get_email was skipped: nothing came back for its threadId.\n"
+        "search_threads: no items came back and 6 are still withheld.\n"
+        "get_thread was skipped: nothing came back for its threadId.\n"
     )
 
 

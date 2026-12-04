@@ -15,16 +15,17 @@ from .runner import Job
 
 def brief_requests() -> list[dict]:
     """The brief's reads, made when the job runs. The unread mail comes as previews
-    (each one's sender, subject and first lines): the brief judges from those, as a
-    person scanning an inbox does, and can not open an email (`get_email`); the brief
-    lists the day by date, so `find_event`'s title search is never needed.
+    (each one's sender, subject, date and first lines; the newest of the inbox, adverts
+    left out): the brief judges from those, as a person scanning an inbox does, and can
+    not open an email (`read_email`); the brief lists the day by date, so `find_event`'s
+    title search is never needed.
     `recent_people_notes` is the harvest's 'what I learned' — the notes it saved on its
     own overnight, so every silent write is surfaced to the user in the one place they
     already open."""
     return [
         {"name": "list_events", "arguments": {"date": clock.today()}},
         {"name": "list_reminders", "arguments": {}},
-        {"name": "get_unread_emails", "arguments": {}},
+        {"name": "find_emails", "arguments": {"which": "unread", "count": 6}},
         {"name": "recent_people_notes", "arguments": {}},
     ]
 
@@ -35,9 +36,9 @@ def brief_requests() -> list[dict]:
 # (only tool data, never echo secrets); and format/length.
 BRIEF_PROMPT = """Today's calendar, reminders and unread email, and the notes I saved to \
 People on my own overnight, are read for you right after this message (list_events, \
-list_reminders, get_unread_emails, recent_people_notes). The unread email comes as \
-previews: each one's sender, subject and first lines, not its full text; an empty \
-result {} means there is none. Using only what those results \
+list_reminders, find_emails, recent_people_notes). The unread email comes as \
+previews: each one's sender, subject, date and first lines, not its full text; "No \
+emails matched" means there is none. Using only what those results \
 say — never invent events, emails, attendees, or facts, and never rate an email by how \
 urgent its wording sounds — write Emma's morning brief.
 

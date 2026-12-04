@@ -8,7 +8,7 @@
     {
       "user": "David sent me some todos for the week, can you find that email and tell me what he wants?",
       "needs_tool": true,
-      "tools": ["search_emails", "get_email", "get_unread_emails"],
+      "tools": ["find_emails", "read_email"],
       "evidence": [
         {"type": "email", "id": "33", "answer": ["Feedback scores", "team-building-activities.docx"]}
       ],

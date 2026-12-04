@@ -11,6 +11,7 @@ import functools
 import json
 from typing import TYPE_CHECKING, Any
 
+from assistant.mcp import shapers
 from assistant.mcp.settings import Entry, Server, Withheld
 from assistant.tools.tool import Tool, ToolResult
 
@@ -26,8 +27,11 @@ _NOT_SHOWN = {
 
 
 def tools(server: Server, hub: "Hub") -> tuple[Tool, ...]:
-    """One tool per entry of `server`, built from the settings alone: no connection is
-    needed, so the menu does not depend on whether the server is up."""
+    """The tools `server` puts on the menu: its shaper's (`mcp.shapers`) when its
+    definition names one, else one per entry. Built from the settings alone: no
+    connection is needed, so the menu does not depend on whether the server is up."""
+    if server.definition.shaper is not None:
+        return shapers.SHAPERS[server.definition.shaper].tools(server, hub)
     return tuple(_tool(server, entry, hub) for entry in server.definition.entries)
 
 

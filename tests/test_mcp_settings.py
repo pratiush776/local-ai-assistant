@@ -221,15 +221,19 @@ def test_an_entry_names_the_result_fields_it_leaves_out(tmp_path):
 def test_the_gmail_definition_loads_by_name():
     gmail = settings.definition("gmail")
     assert gmail.service == "Gmail" and gmail.before == "draft_email"
+    assert gmail.shaper == "gmail"
+    assert settings.menu_names(gmail) == ("find_emails", "read_email")
     assert [(e.name, e.tool) for e in gmail.entries] == [
-        ("search_emails", "search_threads"),
-        ("get_unread_emails", "search_threads"),
-        ("get_email", "get_thread"),
+        ("search_threads", "search_threads"),
+        ("get_thread", "get_thread"),
+    ]
+    assert [e.reviewed for e in gmail.entries] == [
+        "fe671ab8ef02ae26e81bbc6cd700c37db088efb7c7f6b8c2a48a20538822d272",
+        "2665656c812ce3bf731625329f4ed7fa6fc8a379162ca40d671d19e18ff20c98",
     ]
     for e in gmail.entries:
         assert (e.asks, e.outside_text) == (False, True)
-        assert e.omit == ("viewUrl", "messages.id", "nextPageToken")
-        assert e.reviewed is not None
+        assert (e.constants, e.omit) == ({}, ())
     with pytest.raises(ValueError, match="The definition 'nowhere' can not be used"):
         settings.definition("nowhere")
 
@@ -237,8 +241,19 @@ def test_the_gmail_definition_loads_by_name():
 def test_the_gmail_definition_says_what_to_allow_and_where_mail_is_held_back():
     gmail = settings.definition("gmail")
     assert gmail.allow == (
-        Step("search_emails", arguments={"query": "in:inbox"}),
-        Step("get_email", from_previous={"threadId": "threads.id"}),
+        Step(
+            "search_threads",
+            arguments={
+                "query": "in:inbox",
+                "pageSize": 6,
+                "view": "THREAD_VIEW_SUMMARY",
+            },
+        ),
+        Step(
+            "get_thread",
+            arguments={"messageFormat": "PLAIN_TEXT"},
+            from_previous={"threadId": "threads.id"},
+        ),
     )
     assert gmail.withheld == Withheld(
         "omittedContent",

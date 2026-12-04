@@ -402,7 +402,7 @@ def test_an_untrusted_result_gets_its_fence_once_and_keeps_it(db):
 
 def test_a_reader_of_other_peoples_text_can_not_be_recorded_as_trusted(db):
     turn = _ask(db)
-    asked = _reply(db, turn, requests=[_call("get_unread_emails")])
+    asked = _reply(db, turn, requests=[_call("find_emails")])
     request_id = asked.payload["requests"][0]["id"]
 
     with pytest.raises(record.RecordError, match="can not be recorded as trusted"):

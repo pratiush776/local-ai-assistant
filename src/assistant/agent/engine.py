@@ -107,7 +107,7 @@ INSTRUCTIONS = (
     # to ask; told to search again and widen, it found these.
     "The user's own documents and notes (a budget sheet, a manual, meeting notes) are "
     "found with search_knowledge. A person is in find_people; their emails in the mailbox "
-    "(search_emails); neither in search_knowledge. If the first place you look does not have "
+    "(find_emails); neither in search_knowledge. If the first place you look does not have "
     "the answer, do not stop there and do not ask whether to look further: search again "
     "with other words, look in the other places it could be (people, files, mail, calendar), "
     "and use deep_search, which goes through all the files. Only then say plainly "

@@ -1,0 +1,770 @@
+"""Gmail's tools for the model, made here in the door from Google's own results:
+`find_emails` (a search, newest first, with the full text of the best match) and
+`read_email` (one conversation in full).
+
+The model reads plain lines, never Google's JSON: each email's thread id, sender, subject,
+local date and preview, and a conversation's messages cleaned of what the model can not
+use (long link addresses, image markers, quoted earlier messages, invisible characters),
+the whole within `RESULT_CHARS`. Google's search words are written here from the
+arguments, so the model never writes them.
+"""
+
+import html
+import logging
+import re
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
+
+from assistant import clock
+from assistant.knowledge import rag
+from assistant.knowledge.evidence import Evidence
+from assistant.tools.tool import Failure, Tool, ToolResult
+
+if TYPE_CHECKING:
+    from assistant.mcp.hub import Hub
+    from assistant.mcp.settings import Entry, Server
+
+log = logging.getLogger(__name__)
+
+NAMES = ("find_emails", "read_email")  # the tools made
+CALLS = ("search_threads", "get_thread")  # the entries called, never on the menu
+
+# One result as a whole, in characters: it fits the share of the model's context a
+# tool result is given (`Settings.result_cap`, 1,500 tokens, in `context/builder.py`).
+RESULT_CHARS = 5000
+COUNT_DEFAULT = 5
+COUNT_MOST = 10
+ADVERTS_MOST = 50  # adverts counted at most; a full page is said as "50 or more"
+LINK_MOST = 80  # a longer link address is shown as its host
+OLDER_MESSAGE_CHARS = 300  # what an older message keeps when a conversation is too long
+SUMMARY = "THREAD_VIEW_SUMMARY"  # each conversation with its newest message
+IDS_ONLY = "THREAD_VIEW_IDS_ONLY"  # each conversation's id alone
+PLAIN_TEXT = "PLAIN_TEXT"
+NOT_FOUND = "Requested entity was not found."  # Google's answer for an unknown id
+UNTIL_ALLOWED = "DATA_PROTECTION_POLICY"  # held back until the user allows it
+LEFT_OUT = (
+    "[Part of this email is not shown. Call read_email with the id and "
+    '"find": what you are looking for.]'
+)
+
+FIND_DESCRIPTION = (
+    "Find or list the user's emails, newest first: the newest ones, the unread ones, "
+    "emails from a person or a company, emails about a topic, or what someone wrote to "
+    'the user ("what did Mark say about..."). Codes, receipts, bookings and '
+    "confirmations arrive by email: look for them here. With nothing filled in it gives "
+    "the newest emails, read and unread. Fill in only what the user asked for. Returns "
+    "each email's id, sender, subject, date and a preview, plus the full text of the "
+    "best match. Adverts are left out unless include_promotions is true."
+)
+FIND_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "words": {
+            "type": "string",
+            "description": "One or two distinctive words the email must contain (a "
+            "topic, a product, a word in the text). Leave out when the user named no "
+            "topic.",
+        },
+        "sender": {
+            "type": "string",
+            "description": 'Who sent it: a person\'s name, a company ("my bank" = '
+            "bank) or an email address.",
+        },
+        "newer_than_days": {
+            "type": "integer",
+            "description": "Only emails from the last N days. Fill it in whenever the "
+            "user gives a time: this week = 7, the last 3 days = 3, this month = 30.",
+        },
+        "which": {
+            "type": "string",
+            "enum": ["all", "unread", "read"],
+            "description": "all = read and unread together (the default); unread = "
+            "only the unread ones; read = only the ones already read.",
+        },
+        "has_attachment": {
+            "type": "boolean",
+            "description": "true for emails with an attachment only.",
+        },
+        "count": {
+            "type": "integer",
+            "description": "How many emails to return (default 5, most 10).",
+        },
+        "include_promotions": {
+            "type": "boolean",
+            "description": "true to include adverts and promotions.",
+        },
+    },
+}
+READ_DESCRIPTION = (
+    "Open one email conversation and read its full text. Give the id from a "
+    "find_emails result."
+)
+READ_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "string",
+            "description": "The email's id, copied exactly from a find_emails result.",
+        },
+        "find": {
+            "type": "string",
+            "description": "What the user wants from it (a code, a date, a link): used "
+            "to pick the right part of a long email.",
+        },
+    },
+    "required": ["id"],
+}
+
+
+def tools(server: "Server", hub: "Hub") -> tuple[Tool, ...]:
+    """`find_emails` and `read_email` over the server's entries `CALLS`."""
+    entries = {entry.name: entry for entry in server.definition.entries}
+    gmail = _Gmail(hub, server.name, entries["search_threads"], entries["get_thread"])
+    return (
+        Tool(
+            name="find_emails",
+            description=FIND_DESCRIPTION,
+            parameters=FIND_PARAMETERS,
+            run=gmail.find,
+            asks=False,
+            outside_text=True,
+            source=server.name,
+        ),
+        Tool(
+            name="read_email",
+            description=READ_DESCRIPTION,
+            parameters=READ_PARAMETERS,
+            run=gmail.read,
+            asks=False,
+            outside_text=True,
+            source=server.name,
+        ),
+    )
+
+
+# ---------- the arguments ----------
+
+
+def _text(value: Any) -> str | None:
+    """A text argument, its white space squeezed; None when empty."""
+    if value is None:
+        return None
+    text = " ".join(str(value).split())
+    return text or None
+
+
+def _whole(value: Any, name: str) -> int | None:
+    """A whole-number argument, also when written as text ("5"); None when empty."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        raise Failure(f"{name} is a whole number, such as 5.")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and re.fullmatch(r"-?[0-9]+", value.strip()):
+        return int(value.strip())
+    raise Failure(f"{name} is a whole number, such as 5.")
+
+
+def _yes(value: Any, name: str) -> bool:
+    """A true-or-false argument, also when written as text ("true"); false when
+    empty."""
+    if value is None or isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    said = str(value).strip().lower()
+    if said in ("", "false", "no", "0"):
+        return False
+    if said in ("true", "yes", "1"):
+        return True
+    raise Failure(f"{name} is true or false.")
+
+
+_POSSESSIVE = re.compile(r"^(?:my|the)\s+", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class _Ask:
+    """What `find_emails` was asked, its arguments made plain."""
+
+    words: str | None
+    sender: str | None
+    days: int | None
+    unread: bool
+    read: bool
+    attachment: bool
+    count: int
+    promotions: bool
+
+    @classmethod
+    def of(
+        cls,
+        words: Any = None,
+        sender: Any = None,
+        newer_than_days: Any = None,
+        which: Any = None,
+        has_attachment: Any = None,
+        count: Any = None,
+        include_promotions: Any = None,
+    ) -> "_Ask":
+        who = _text(sender)
+        if who is not None:
+            who = _POSSESSIVE.sub("", who.replace('"', "")).strip() or None
+        days = _whole(newer_than_days, "newer_than_days")
+        which = (_text(which) or "all").lower()
+        if which not in ("all", "unread", "read"):
+            raise Failure("which is all, unread or read.")
+        number = _whole(count, "count")
+        return cls(
+            words=_text(words),
+            sender=who,
+            days=None if days is None else max(days, 1),
+            unread=which == "unread",
+            read=which == "read",
+            attachment=_yes(has_attachment, "has_attachment"),
+            count=COUNT_DEFAULT if number is None else min(max(number, 1), COUNT_MOST),
+            promotions=_yes(include_promotions, "include_promotions"),
+        )
+
+    @property
+    def filtered(self) -> bool:
+        """It names what to look for (a topic or a sender), not only which emails."""
+        return self.words is not None or self.sender is not None
+
+    @property
+    def plain(self) -> bool:
+        """Nothing at all was filled in that narrows the newest emails."""
+        return not (
+            self.filtered or self.days or self.unread or self.read or self.attachment
+        )
+
+    def filters(self) -> str:
+        """Google's search words for what was asked, adverts aside."""
+        terms = []
+        if not self.filtered:
+            terms.append("in:inbox")
+        if self.sender is not None:
+            who = f'"{self.sender}"' if " " in self.sender else self.sender
+            terms.append(f"from:{who}")
+        if self.words is not None:
+            terms.append(self.words)
+        if self.days is not None:
+            terms.append(f"newer_than:{self.days}d")
+        if self.unread:
+            terms.append("is:unread")
+        if self.read:
+            terms.append("is:read")
+        if self.attachment:
+            terms.append("has:attachment")
+        return " ".join(terms)
+
+    def query(self) -> str:
+        if self.promotions:
+            return self.filters()
+        return f"{self.filters()} -category:promotions"
+
+    def said(self) -> str:
+        """What was asked, for the sentence saying nothing matched."""
+        parts = []
+        if self.sender is not None:
+            parts.append(f"sender: {self.sender}")
+        if self.words is not None:
+            parts.append(f"words: {self.words}")
+        if self.days is not None:
+            parts.append(f"last {self.days} day{'' if self.days == 1 else 's'}")
+        if self.unread:
+            parts.append("unread only")
+        if self.read:
+            parts.append("read only")
+        if self.attachment:
+            parts.append("with an attachment")
+        return "; ".join(parts)
+
+
+# ---------- the tools ----------
+
+
+@dataclass(frozen=True)
+class _Gmail:
+    hub: "Hub"
+    server: str
+    search: "Entry"
+    opening: "Entry"
+
+    def find(self, **arguments: Any) -> ToolResult:
+        ask = _Ask.of(**arguments)
+        found = self.hub.fetch(
+            self.server,
+            self.search,
+            {"query": ask.query(), "pageSize": ask.count, "view": SUMMARY},
+        )
+        if isinstance(found, ToolResult):
+            return found
+        threads = [t for t in found.get("threads") or [] if isinstance(t, dict)]
+        adverts = None if ask.promotions else self._adverts(ask)
+        held = _withheld(found, self.server)
+        if threads or not held:
+            lines = _listing(ask, threads, "nextPageToken" in found, adverts)
+        else:  # all of it held back: not "no emails", which would contradict it
+            lines = [_adverts_sentence(adverts).strip()] if adverts else []
+        listed = "\n".join(lines + held)
+        if not ask.filtered or not threads:
+            return ToolResult(listed)
+        opened = threads[:2] if len(threads) == 2 else threads[:1]
+        titles = [f"Full text of email {n}:" for n in range(1, len(opened) + 1)]
+        room = RESULT_CHARS - len(listed) - sum(len(t) + 3 for t in titles)
+        share = max(room // len(opened), 0)
+        parts, evidence = [listed], []
+        for title, thread in zip(titles, opened, strict=True):
+            content = self._open(str(thread.get("id", "")))
+            if isinstance(content, ToolResult):
+                reason = " ".join(str(content).split())
+                number = title.removeprefix("Full text of ").removesuffix(":")
+                parts.append(f"\nThe text of {number} could not be opened: {reason}")
+                continue
+            text = _conversation_text(content, share, ask.words, self.server)
+            parts.append(f"\n{title}\n{text}")
+            evidence += _evidence(content, text, thread)
+        result = "\n".join(parts)
+        return ToolResult(result, data={"evidence": evidence} if evidence else None)
+
+    def read(self, id: Any, find: Any = None) -> ToolResult:
+        thread_id = _thread_id(id)
+        content = self._open(thread_id)
+        if isinstance(content, ToolResult):
+            if NOT_FOUND in content:
+                return ToolResult(
+                    f"No email has the id {thread_id}. Copy the id exactly from a "
+                    "find_emails result.",
+                    failed=True,
+                )
+            return content
+        text = _conversation_text(content, RESULT_CHARS, _text(find), self.server)
+        evidence = _evidence(content, text, {})
+        return ToolResult(text, data={"evidence": evidence} if evidence else None)
+
+    def _open(self, thread_id: str) -> dict | ToolResult:
+        return self.hub.fetch(
+            self.server,
+            self.opening,
+            {"threadId": thread_id, "messageFormat": PLAIN_TEXT},
+        )
+
+    def _adverts(self, ask: _Ask) -> int | None:
+        """How many adverts match what was asked (`ADVERTS_MOST` at most), or None when
+        they could not be counted."""
+        counted = self.hub.fetch(
+            self.server,
+            self.search,
+            {
+                "query": f"{ask.filters()} category:promotions",
+                "pageSize": ADVERTS_MOST,
+                "view": IDS_ONLY,
+            },
+        )
+        if isinstance(counted, ToolResult):
+            log.info("the adverts could not be counted: %s", counted)
+            return None
+        if "nextPageToken" in counted:
+            return ADVERTS_MOST
+        return min(len(counted.get("threads") or []), ADVERTS_MOST)
+
+
+def _thread_id(value: Any) -> str:
+    """The id the model gave, its surrounding spaces and a leading "id " forgiven."""
+    said = str(value).strip()
+    if said[:3].lower() == "id ":
+        said = said[3:].strip()
+    if not said:
+        raise Failure("read_email needs the id of an email from a find_emails result.")
+    return said
+
+
+# ---------- the listing ----------
+
+
+def _listing(
+    ask: _Ask, threads: list[dict], more: bool, adverts: int | None
+) -> list[str]:
+    """The lines of a search's result: how many, then each email."""
+    held = _adverts_sentence(adverts)
+    if not threads:
+        if ask.plain:
+            return [f"No emails in the inbox.{held}"]
+        return [f"No emails matched ({ask.said()}). Try other or fewer words.{held}"]
+    head = "1 email." if len(threads) == 1 else f"{len(threads)} emails, newest first."
+    if more:
+        head += " More match; raise count or narrow the search."
+    lines = [head + held]
+    for number, thread in enumerate(threads, start=1):
+        lines += _entry(number, thread)
+    return lines
+
+
+def _adverts_sentence(adverts: int | None) -> str:
+    if not adverts:
+        return ""
+    if adverts >= ADVERTS_MOST:
+        many = f"{ADVERTS_MOST} or more adverts"
+    else:
+        many = "1 advert" if adverts == 1 else f"{adverts} adverts"
+    return f" {many} not shown (include_promotions shows them)."
+
+
+def _entry(number: int, thread: dict) -> list[str]:
+    """One email of a search: a line of what it is, and its preview under it."""
+    messages = [m for m in thread.get("messages") or [] if isinstance(m, dict)]
+    newest = messages[-1] if messages else {}
+    parts = [
+        f"{number}. id {thread.get('id', '')}",
+        _who(newest),
+        _subject(newest),
+    ]
+    when = _when(newest)
+    if when:
+        parts.append(when)
+    labels = newest.get("labelIds") or []
+    if "UNREAD" in labels:
+        parts.append("unread")
+    if "STARRED" in labels:
+        parts.append("starred")
+    count = thread.get("messageCount")
+    if isinstance(count, int) and count > 1:
+        parts.append(f"{count} messages")
+    lines = [" | ".join(parts)]
+    preview = " ".join(html.unescape(str(newest.get("snippet", ""))).split())
+    if preview:
+        lines.append(f"   {preview}")
+    return lines
+
+
+def _withheld(content: dict, server: str) -> list[str]:
+    """A line for each reason Google gives for what it held back."""
+    omitted = content.get("omittedContent")
+    if not isinstance(omitted, dict):
+        return []
+    counts: dict[str, int] = {}
+    for item in omitted.get("omittedReasonCounts") or []:
+        if not isinstance(item, dict):
+            continue
+        count = item.get("omittedCount")
+        if isinstance(count, str) and count.isdigit():
+            count = int(count)
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+            continue
+        reason = str(item.get("reason") or "no reason given")
+        counts[reason] = counts.get(reason, 0) + count
+    lines = []
+    for reason, count in counts.items():
+        if reason == UNTIL_ALLOWED:
+            lines.append(
+                f"{count} more are held back by Google until the user allows this "
+                f'assistant to read them. Tell the user to run "connections allow '
+                f'{server}" in the terminal; do not say there are no more.'
+            )
+        else:
+            words = reason.replace("_", " ").lower()
+            lines.append(
+                f"{count} more were held back by Google ({words}); they can not be "
+                "shown."
+            )
+    return lines
+
+
+# ---------- one message's fields ----------
+
+
+def _who(message: dict) -> str:
+    """The sender: `Name <address>`, or the address alone when it has no name."""
+    address = str(message.get("sender") or "")
+    for pair in message.get("addressDisplayNames") or []:
+        if not isinstance(pair, dict):
+            continue
+        if str(pair.get("emailAddress", "")).lower() == address.lower():
+            name = " ".join(str(pair.get("displayName") or "").split())
+            if name:
+                return f"{name} <{address}>"
+    return address or "(no sender)"
+
+
+def _subject(message: dict) -> str:
+    return " ".join(str(message.get("subject") or "").split()) or "(no subject)"
+
+
+def _instant(message: dict) -> datetime | None:
+    """When the message was sent: its `date`, else its `internalDate`."""
+    raw = message.get("date")
+    if isinstance(raw, str):
+        try:
+            instant = datetime.fromisoformat(raw)
+        except ValueError:
+            instant = None
+        if instant is not None:
+            return instant if instant.tzinfo else instant.replace(tzinfo=UTC)
+    try:
+        return datetime.fromtimestamp(int(message["internalDate"]) / 1000, UTC)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def _when(message: dict) -> str:
+    """The message's date in the assistant's local time, as a person says it:
+    `today 09:27`, `yesterday 18:02`, `Mon 14:10` within the week, else `12 Nov` (with
+    the year when it is not this year's). Today is the assistant's day (`clock`)."""
+    instant = _instant(message)
+    if instant is None:
+        return ""
+    local = instant.astimezone()  # the local zone of the machine the assistant is on
+    today = date.fromisoformat(clock.today())
+    days = (today - local.date()).days
+    if days == 0:
+        return f"today {local:%H:%M}"
+    if days == 1:
+        return f"yesterday {local:%H:%M}"
+    if 1 < days < 7:
+        return f"{local:%a %H:%M}"  # %a is English: nothing in the app sets a locale
+    if local.year == today.year:
+        return f"{local.day} {local:%b}"
+    return f"{local.day} {local:%b %Y}"
+
+
+_KINDS = {
+    "application/pdf": "PDF",
+    "text/calendar": "calendar invite",
+    "application/ics": "calendar invite",
+    "text/csv": "spreadsheet",
+    "application/vnd.ms-excel": "spreadsheet",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "spreadsheet",
+    "application/vnd.oasis.opendocument.spreadsheet": "spreadsheet",
+    "application/msword": "document",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "document",
+    "application/vnd.oasis.opendocument.text": "document",
+    "application/rtf": "document",
+    "application/zip": "archive",
+    "application/x-zip-compressed": "archive",
+    "application/gzip": "archive",
+    "application/x-tar": "archive",
+    "application/x-7z-compressed": "archive",
+    "application/x-rar-compressed": "archive",
+    "application/vnd.rar": "archive",
+}
+
+
+def _kind(mime_type: str) -> str:
+    """A plain word for a file's type."""
+    mime_type = mime_type.lower()
+    if mime_type in _KINDS:
+        return _KINDS[mime_type]
+    if mime_type.startswith("image/"):
+        return "image"
+    return mime_type.rpartition("/")[2] or "file"
+
+
+def _attachments(message: dict) -> str | None:
+    files = [a for a in message.get("attachments") or [] if isinstance(a, dict)]
+    if not files:
+        return None
+    named = [
+        f"{a.get('filename') or '(no name)'} ({_kind(str(a.get('mimeType', '')))})"
+        for a in files
+    ]
+    return f"Attachments: {', '.join(named)}"
+
+
+# ---------- cleaning a message's text ----------
+
+_LINK = re.compile(r"<(https?://[^<>\s]+)>|(https?://[^<>\s]+)")
+_LINK_END = ".,;:!?)]'\""  # left at the end of a bare link by the sentence around it
+_IMAGE = re.compile(r"\[image: [^\]]*\]")
+_ATTRIBUTION = re.compile(r"^On .+ wrote:$")
+_INVISIBLE = re.compile("[\u200b\u200c\u200d\u2060\ufeff\u00ad]")
+_SPACES = re.compile(r"[^\S\n]+")
+_BREAKS = re.compile(r"\n{3,}")
+
+
+def _host(url: str) -> str:
+    host = urlparse(url).hostname or "link"
+    return host.removeprefix("www.")
+
+
+def _links(text: str) -> str:
+    """Each link address of 80 characters or fewer as it is (without angle brackets),
+    each longer one as `[link: host]`; the same long link right after itself once."""
+    out: list[str] = []
+    at = 0
+    previous_long = None
+    for match in _LINK.finditer(text):
+        url, tail = match.group(1), ""
+        if url is None:
+            url = match.group(2).rstrip(_LINK_END)
+            tail = match.group(2)[len(url) :]
+        between = text[at : match.start()]
+        long = len(url) > LINK_MOST
+        if long and url == previous_long and not between.strip():
+            out.append(tail)
+        else:
+            out += [between, f"[link: {_host(url)}]" if long else url, tail]
+        previous_long = url if long else None
+        at = match.end()
+    out.append(text[at:])
+    return "".join(out)
+
+
+def _unquoted(text: str) -> str:
+    """`text` without the earlier messages it quotes: every line starting with `>`, and
+    the `On … wrote:` line before them (also over two lines)."""
+    lines = text.split("\n")
+    quoted = [line.startswith(">") for line in lines]
+    dropped = {n for n, q in enumerate(quoted) if q}
+    for n, line in enumerate(lines):
+        if _ATTRIBUTION.match(line.strip()):
+            end = n
+        elif (
+            line.strip().startswith("On ")
+            and n + 1 < len(lines)
+            and lines[n + 1].strip().endswith("wrote:")
+        ):
+            end = n + 1
+        else:
+            continue
+        after = next((k for k in range(end + 1, len(lines)) if lines[k].strip()), None)
+        if after is not None and quoted[after]:
+            dropped.update(range(n, end + 1))
+    return "\n".join(line for n, line in enumerate(lines) if n not in dropped)
+
+
+def clean(text: str, *, in_conversation: bool) -> str:
+    """A message's text as the model reads it: link addresses shortened, image markers
+    removed, quoted earlier messages cut (in a conversation of more than one message,
+    unless nothing would be left), invisible characters removed and white space
+    squeezed."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _IMAGE.sub("", _links(text))
+    if in_conversation:
+        unquoted = _unquoted(text)
+        if unquoted.strip():
+            text = unquoted
+    text = _SPACES.sub(" ", _INVISIBLE.sub("", text))
+    text = "\n".join(line.rstrip() for line in text.split("\n"))
+    return _BREAKS.sub("\n\n", text).strip()
+
+
+# ---------- a conversation ----------
+
+
+@dataclass(frozen=True)
+class _Message:
+    head: str  # From, date and recipients
+    body: str  # the cleaned text
+    attachments: str | None
+
+
+def _message(message: dict, in_conversation: bool) -> _Message:
+    parts = [f"From: {_who(message)}"]
+    when = _when(message)
+    if when:
+        parts.append(when)
+    to = [str(a) for a in message.get("toRecipients") or []]
+    if to:
+        parts.append(f"to: {', '.join(to)}")
+    cc = [str(a) for a in message.get("ccRecipients") or []]
+    if cc:
+        parts.append(f"cc: {', '.join(cc)}")
+    body = clean(
+        str(message.get("plaintextBody") or ""), in_conversation=in_conversation
+    )
+    return _Message(" | ".join(parts), body, _attachments(message))
+
+
+def _written(title: str, messages: list[_Message], bodies: list[str]) -> str:
+    blocks = [title]
+    for message, body in zip(messages, bodies, strict=True):
+        lines = [message.head]
+        if body:
+            lines.append(body)
+        if message.attachments:
+            lines.append(message.attachments)
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def _conversation_text(
+    content: dict, budget: int, query: str | None, server: str
+) -> str:
+    """A conversation of `get_thread` as the model reads it, within `budget`
+    characters, and what Google held back of it."""
+    raw = [m for m in content.get("messages") or [] if isinstance(m, dict)]
+    held = "\n".join(_withheld(content, server))
+    if not raw:
+        return held or "This conversation has no messages."
+    if held:
+        budget -= len(held) + 1
+    several = len(raw) > 1
+    title = _subject(raw[0])
+    if several:
+        title += f" ({len(raw)} messages)"
+    messages = [_message(m, several) for m in raw]
+    text = _fitted(title, messages, budget, query)
+    return f"{text}\n{held}" if held else text
+
+
+def _fitted(
+    title: str, messages: list[_Message], budget: int, query: str | None
+) -> str:
+    """The conversation within `budget` characters. Too long, with a `query`: its
+    longest message is reduced to the passages that best answer the query. Without one
+    (or when that can not be done): the newest message whole, the older ones each cut to
+    their start, the rest cut at the end. `LEFT_OUT` ends a text from which anything was
+    left out."""
+    bodies = [m.body for m in messages]
+    whole = _written(title, messages, bodies)
+    if len(whole) <= budget:
+        return whole
+    room = budget - len(LEFT_OUT) - 1
+    if room <= 0:
+        return LEFT_OUT
+    if query:
+        focused = _focused(title, messages, bodies, room, query)
+        if focused is not None:
+            return f"{focused}\n{LEFT_OUT}"
+    newest = len(bodies) - 1
+    bodies = [
+        b if n == newest else b[:OLDER_MESSAGE_CHARS] for n, b in enumerate(bodies)
+    ]
+    return f"{_written(title, messages, bodies)[:room].rstrip()}\n{LEFT_OUT}"
+
+
+def _focused(
+    title: str, messages: list[_Message], bodies: list[str], room: int, query: str
+) -> str | None:
+    """The conversation with its longest message reduced to the passages that best
+    answer `query` (`rag.focus`), within `room`; None when that can not be done."""
+    longest = max(range(len(bodies)), key=lambda n: len(bodies[n]))
+    rest = [("" if n == longest else b) for n, b in enumerate(bodies)]
+    share = room - len(_written(title, messages, rest)) - 1
+    if share <= 0:
+        return None
+    try:
+        reduced = rag.focus(query, bodies[longest], budget_chars=share)
+    except Exception:  # focusing is best-effort: the plain cut follows
+        log.warning("an email could not be focused on its query", exc_info=True)
+        return None
+    if not reduced:
+        return None
+    rest[longest] = reduced
+    # the passages are joined with line breaks the budget does not count
+    return _written(title, messages, rest)[:room].rstrip()
+
+
+def _evidence(content: dict, text: str, listed: dict) -> list[Evidence]:
+    """The opened conversation as a source the answer can cite: its address in Gmail,
+    and the text the model read."""
+    url = content.get("viewUrl") or listed.get("viewUrl")
+    if not url or not content.get("messages"):
+        return []
+    return [Evidence(id=str(url), text=text, score=1.0, source="mail")]

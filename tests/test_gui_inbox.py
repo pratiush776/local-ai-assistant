@@ -82,7 +82,7 @@ def read_then_write(db) -> str:
         surface="job:a-job",
         settings=engine.Settings(tools=(), lane="background"),
         requests=[
-            {"name": "get_email", "arguments": {"threadId": "7"}},
+            {"name": "read_email", "arguments": {"id": "7"}},
             {
                 "name": "add_reminder",
                 "arguments": {"text": "Hiking with Mark", "date": "2024-05-18"},

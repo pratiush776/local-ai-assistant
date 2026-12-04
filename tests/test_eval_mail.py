@@ -1,14 +1,14 @@
 """Every eval suite that drives the turn loop reads mail through the door, from the
 Gmail double over the demo mailbox, for its whole run, and never from the user's own
 connections; the suites written against the persona's dates serve its mail on the
-persona's day, whatever day it is. After the run the suite's mail entries are as they
+persona's day, whatever day it is. After the run the suite's mail tools are as they
 were.
 
 No model: each suite's per-item step is replaced by one that reads the unread mail
-through the tool list, as a turn would."""
+through the tool list, as a turn would. Local time is UTC for these tests."""
 
-import json
-from datetime import datetime, timedelta
+import re
+import time
 
 import pytest
 
@@ -22,27 +22,29 @@ from assistant.evals import (
     web_eval,
     web_quality_eval,
 )
-from assistant.mcp import demo
 from assistant.tools import registry
 from gmail_double.mailbox import message_id
 
-# the persona's raw date of one unread email (id 26), as the mailbox file holds it
-RAW_26 = next(
-    e["timestamp"]
-    for e in json.loads(demo.MAILBOX.read_text())["emails"]
-    if e["id"] == "26"
-)
+
+@pytest.fixture(autouse=True)
+def _utc(monkeypatch):
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
 
 
 def _served() -> dict:
     """What a turn reading the unread mail now would get: 'unread' (the number of
-    previews) and 'date' (email 26's), or 'failed' (the sentence)."""
-    result = registry.run("get_unread_emails", {})
+    emails listed) and 'date' (email 26's, as the model reads it: the persona wrote it
+    at 18:00 on its anchor day), or 'failed' (the sentence)."""
+    result = registry.run("find_emails", {"which": "unread", "count": 10})
     if result.failed:
         return {"failed": str(result)}
-    threads = json.loads(str(result))["threads"]
-    [email] = [t for t in threads if t["id"] == message_id("26")]
-    return {"unread": len(threads), "date": email["messages"][0]["date"]}
+    listed = re.findall(r"^[0-9]+\. id .*$", str(result), re.MULTILINE)
+    [email] = [line for line in listed if f" id {message_id('26')} | " in line]
+    return {"unread": len(listed), "date": email.split(" | ")[3]}
 
 
 def _agent(monkeypatch, seen, tmp_path):
@@ -156,10 +158,10 @@ def test_a_suite_on_the_personas_dates_serves_the_demo_mail_on_the_personas_day(
 
     suite(monkeypatch, seen, tmp_path)
 
-    # served on the anchor: the date as the file has it, whatever the process's day
-    assert seen == [{"unread": 6, "date": f"{RAW_26}Z"}]
+    # served on the anchor, whatever the process's day: the date as the file has it
+    assert seen == [{"unread": 6, "date": "15 May 2024"}]
     assert [(t.entry(), t.source) for t in registry.TOOLS] == before
-    assert str(registry.run("get_unread_emails", {})).startswith(
+    assert str(registry.run("find_emails", {})).startswith(
         "gmail is not connected right now"
     )
     assert clock.today() == "2026-12-01"
@@ -176,5 +178,5 @@ def test_a_suite_on_todays_dates_serves_the_demo_mail_on_the_process_day(
 
     suite(monkeypatch, seen, tmp_path)
 
-    later = datetime.fromisoformat(RAW_26) + timedelta(days=5)
-    assert seen == [{"unread": 6, "date": f"{later.isoformat()}Z"}]
+    # slid five days on, to the process's day
+    assert seen == [{"unread": 6, "date": "today 18:00"}]

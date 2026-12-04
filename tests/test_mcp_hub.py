@@ -2,6 +2,7 @@
 own, and calls that never raise and never hang. Every test here runs over a real child
 process (tests/mcp_servers/tools_server.py), so the protocol goes over the wire."""
 
+import dataclasses
 import json
 import socket
 import subprocess
@@ -411,14 +412,49 @@ def test_a_page_held_back_reads_as_the_count_and_the_sentence_not_failed(
     started, tmp_path
 ):
     gmail = _asking_gmail(tmp_path)
-    search, _, get_email = gmail.definition.entries
+    search, opening = (
+        dataclasses.replace(e, omit=("viewUrl", "nextPageToken"))
+        for e in gmail.definition.entries
+    )
     said = gmail.definition.withheld.say
     h = started(gmail)
     # the hub can be asked and always declines, so the server holds the mail back
-    found = h.call("gmail", search, {"query": "in:inbox", **search.constants})
+    found = h.call("gmail", search, {"query": "in:inbox", "pageSize": 7})
     assert found == f'{{"resultCountEstimate":"7"}}\n{said}'
     assert found.failed is False
     thread = message_id("7")
-    opened = h.call("gmail", get_email, {"threadId": thread, **get_email.constants})
+    opened = h.call("gmail", opening, {"threadId": thread})
     assert opened == f'{{"id":"{thread}","messageCount":1}}\n{said}'
     assert opened.failed is False
+
+
+def test_fetch_gives_the_structured_content_held_back_or_not(started, tmp_path):
+    gmail = _asking_gmail(tmp_path)
+    search, opening = gmail.definition.entries
+    h = started(gmail)
+    assert h.fetch("gmail", search, {"query": "in:inbox", "pageSize": 7}) == {
+        "omittedContent": {
+            "omittedReasonCounts": [
+                {"omittedCount": 7, "reason": "DATA_PROTECTION_POLICY"}
+            ]
+        },
+        "resultCountEstimate": "7",
+    }
+    missing = h.fetch("gmail", opening, {"threadId": "0123456789abcdef"})
+    assert (missing, missing.failed) == ("Requested entity was not found.", True)
+
+
+def test_fetch_fails_as_call_does(started):
+    oops = entry("oops")
+    h = started(local(ECHO, oops))
+    assert h.fetch("tools", ECHO, {"text": "hello"}) == {"result": "hello"}
+    failed = h.fetch("tools", oops, {})
+    assert failed == "Error executing tool oops: the mailbox is locked"
+    assert failed.failed is True
+    down = started(local(ECHO, command="no-such-command-for-the-door"))
+    assert down.fetch("tools", ECHO, {"text": "x"}) == down.call(
+        "tools", ECHO, {"text": "x"}
+    )
+    assert Hub([local(ECHO)]).fetch("tools", ECHO, {"text": "x"}) == (
+        "tools is not connected right now (it is not started). Nothing was read."
+    )

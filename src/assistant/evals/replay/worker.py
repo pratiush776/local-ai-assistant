@@ -24,6 +24,7 @@ worker never reads the user's own connections.
 import argparse
 import json
 import os
+import re
 import sys
 import traceback
 from pathlib import Path
@@ -42,12 +43,15 @@ from .webfixtures import WebFixtures
 _LOOKUPS = {
     "calendar_day": lambda item, question: ("list_events", {"date": item["date"]}),
     "calendar_event": lambda item, question: ("find_event", {"title": item["title"]}),
-    "unread_emails": lambda item, question: ("get_unread_emails", {}),
-    "email": lambda item, question: (
-        "get_email",
-        {"threadId": message_id(item["id"])},
+    "unread_emails": lambda item, question: (
+        "find_emails",
+        {"which": "unread", "count": 10},
     ),
-    "email_search": lambda item, question: ("search_emails", {"query": item["query"]}),
+    "email": lambda item, question: ("read_email", {"id": message_id(item["id"])}),
+    "email_search": lambda item, question: (
+        "find_emails",
+        {"words": item["query"], "count": 10},
+    ),
     "reminders": lambda item, question: ("list_reminders", {}),
     "web_page": lambda item, question: ("web_fetch", {"url": item["url"]}),
     "web_search": lambda item, question: ("web_search", {"query": item["query"]}),
@@ -55,6 +59,8 @@ _LOOKUPS = {
     "file": lambda item, question: ("deep_search", {"query": question}),
     "document": lambda item, question: ("deep_search", {"query": question}),
 }
+# the id on each email's line of a find_emails result ("1. id 4f65b29b5113314f | ...")
+_LISTED_ID = re.compile(r"^[0-9]+\. id (\S+) \|", re.MULTILINE)
 
 
 def check_labels_with_tools(threads: list, matches) -> list[dict]:
@@ -110,8 +116,8 @@ def check_labels_with_tools(threads: list, matches) -> list[dict]:
                     continue
                 if item["type"] == "email_search":
                     # an answer may sit past a preview: open each email the search found
-                    for found in json.loads(text).get("threads", []):
-                        opened = registry.run("get_email", {"threadId": found["id"]})
+                    for found in _LISTED_ID.findall(text):
+                        opened = registry.run("read_email", {"id": found})
                         text += "\n" + str(opened)
                 if item["type"] == "web_search":
                     # an answer may sit on a result's page rather than in its snippet

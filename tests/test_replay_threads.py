@@ -692,9 +692,9 @@ def test_a_mail_label_is_looked_up_through_the_door_and_past_the_preview(demo_ma
     rows = worker.check_labels_with_tools([thread], matches)
 
     assert [(r["tool"], r["ok"]) for r in rows] == [
-        ("get_email", True),
-        ("search_emails", True),
-        ("search_emails", False),
+        ("read_email", True),
+        ("find_emails", True),
+        ("find_emails", False),
     ]
     assert rows[2]["detail"] == "missing ['x']"
 

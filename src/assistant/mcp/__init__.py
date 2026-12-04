@@ -34,24 +34,24 @@ _at_exit = False
 def servers(path: Path | None = None) -> tuple[list[Server], list[str]]:
     """The servers of the settings at `path` (`settings.CONNECTIONS_PATH` when None),
     with the demo mail server (`demo.gmail`) added when none is named `gmail`, and the
-    problems the settings have. When a server of the settings already has an entry of
+    problems the settings have. When a server of the settings already has a tool of
     the demo's name, the demo is left out whole, and that is one more problem: demo mail
     beside the user's own mail would mix the two."""
     found, problems = settings.load(path)
     if any(server.name == "gmail" for server in found):
         return found, problems
     mail = demo.gmail()
-    names = {entry.name for entry in mail.definition.entries}
+    names = set(settings.menu_names(mail.definition))
     taken = [
-        (entry.name, server.name)
+        (name, server.name)
         for server in found
-        for entry in server.definition.entries
-        if entry.name in names
+        for name in settings.menu_names(server.definition)
+        if name in names
     ]
     if taken:
         name, owner = taken[0]
         problems.append(
-            f"The demo mail server was left out: its entry {name!r} is taken by the "
+            f"The demo mail server was left out: its tool {name!r} is taken by the "
             f"server {owner!r}."
         )
     else:

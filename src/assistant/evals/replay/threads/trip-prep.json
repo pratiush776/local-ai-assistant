@@ -8,7 +8,7 @@
     {
       "user": "Mark emailed about a hike, can you find it and tell me the plan?",
       "needs_tool": true,
-      "tools": ["search_emails", "get_unread_emails", "get_email"],
+      "tools": ["find_emails", "read_email"],
       "evidence": [
         {"type": "email", "id": "20", "answer": ["island trailhead", "8 AM"]}
       ],

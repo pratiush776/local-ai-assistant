@@ -5,6 +5,10 @@ An entry is ours, not the server's: the name and description the model reads, th
 arguments it may fill, the values always sent, and the labels the safety rules read. The
 labels a missing setting gives are the cautious ones: the user is asked first, and the
 result is text written by others.
+
+A definition may name a shaper (`mcp.shapers`) instead: code that builds the model's
+tools itself. Its entries are then the server's calls the shaper may make, checked at
+connect like any entry and never on the menu.
 """
 
 import dataclasses
@@ -14,6 +18,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from assistant.mcp import shapers
 from assistant.tools import registry
 
 CONNECTIONS_PATH = Path(
@@ -68,13 +73,22 @@ class Withheld:
 
 @dataclass(frozen=True)
 class Definition:
-    """For one service, the entries the model is offered."""
+    """For one service, the entries the model is offered, or, with a `shaper`, the
+    entries its shaper calls to make the tools the model is offered."""
 
     service: str
     entries: tuple[Entry, ...]
     before: str | None = None  # the built-in tool the entries sit before on the menu
     allow: tuple[Step, ...] = ()  # the calls `connections allow` makes, in order
     withheld: Withheld | None = None
+    shaper: str | None = None  # the name of a shaper of `mcp.shapers`
+
+
+def menu_names(definition: Definition) -> tuple[str, ...]:
+    """The names `definition` puts on the menu: its shaper's tools, or its entries."""
+    if definition.shaper is not None:
+        return shapers.SHAPERS[definition.shaper].NAMES
+    return tuple(entry.name for entry in definition.entries)
 
 
 @dataclass(frozen=True)
@@ -107,7 +121,7 @@ _SERVER_KEYS = {
     "connect_seconds",
     "sign_in",
 }
-_DEFINITION_KEYS = {"service", "before", "entries", "allow", "withheld"}
+_DEFINITION_KEYS = {"service", "before", "entries", "allow", "withheld", "shaper"}
 _STEP_KEYS = {"entry", "arguments", "from_previous"}
 _WITHHELD_KEYS = {"field", "say"}
 _ENTRY_KEYS = {
@@ -137,7 +151,9 @@ def load(path: Path | None = None) -> tuple[list[Server], list[str]]:
 
     A missing file is no servers and no problem. A structural fault skips its whole
     server (the file, when the fault is the file's). An entry whose name clashes, with
-    a built-in tool or with an entry of a server earlier in the file, is dropped alone.
+    a built-in tool or with a tool of a server earlier in the file, is dropped alone. A
+    shaper's tools stand together: when one of their names clashes, the whole server is
+    skipped.
     """
     path = CONNECTIONS_PATH if path is None else path
     try:
@@ -166,6 +182,18 @@ def load(path: Path | None = None) -> tuple[list[Server], list[str]]:
             server = _server(name, settings)
         except _Fault as fault:
             problems.append(f"The server {name!r} was skipped: {fault}")
+            continue
+        if server.definition.shaper is not None:
+            made = menu_names(server.definition)
+            clash = next((tool for tool in made if tool in taken), None)
+            if clash is not None:
+                problems.append(
+                    f"The server {name!r} was skipped: its tool {clash!r} is taken by "
+                    f"{taken[clash]}."
+                )
+                continue
+            taken.update({tool: f"the server {name!r}" for tool in made})
+            servers.append(server)
             continue
         kept = []
         for entry in server.definition.entries:
@@ -306,7 +334,26 @@ def _definition(value: object) -> Definition:
     withheld = definition.get("withheld")
     if withheld is not None:
         withheld = _withheld(withheld)
-    return Definition(service, entries, before, steps, withheld)
+    shaper = definition.get("shaper")
+    if shaper is not None:
+        shaper = _shaper(shaper, entries)
+    return Definition(service, entries, before, steps, withheld, shaper)
+
+
+def _shaper(value: object, entries: tuple[Entry, ...]) -> str:
+    """A definition's shaper: one of `shapers.SHAPERS`, each of whose calls is an entry
+    of the definition."""
+    name = _text(value, "its definition's shaper")
+    if name not in shapers.SHAPERS:
+        raise _Fault(f"its definition's shaper {name!r} is not a shaper.")
+    have = {entry.name for entry in entries}
+    for needed in shapers.SHAPERS[name].CALLS:
+        if needed not in have:
+            raise _Fault(
+                f"its definition's shaper {name!r} calls the entry {needed!r}, which "
+                "the definition lacks."
+            )
+    return name
 
 
 def _step(value: object, number: int, entries: tuple[Entry, ...]) -> Step:

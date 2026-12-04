@@ -292,7 +292,7 @@ def test_update_draft_asks_with_the_warning_after_a_mail_read(
             ],
         )
         model_server.script(
-            final(tool_calls=[tool_call("get_email", {"threadId": message_id("20")})]),
+            final(tool_calls=[tool_call("read_email", {"id": message_id("20")})]),
             final(
                 tool_calls=[
                     tool_call("update_draft", {"draft_id": 1, "body": "Short."})
@@ -302,7 +302,7 @@ def test_update_draft_asks_with_the_warning_after_a_mail_read(
         )
         events = _run(tmp_path, "read email 20 then shorten my draft")
         [read] = [e for e in events if e.kind == "tool_result"]
-        assert read.text == "get_email" and read.data["ok"]  # the double served it
+        assert read.text == "read_email" and read.data["ok"]  # the double served it
         ap = events[-1]
         assert ap.kind == "approval_request" and ap.text == "update_draft"
         assert ap.data["tainted"] is True and ap.data["warnings"]

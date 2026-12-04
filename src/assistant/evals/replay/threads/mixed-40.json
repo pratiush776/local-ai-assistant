@@ -38,7 +38,7 @@
     {
       "user": "do I have any unread emails?",
       "needs_tool": true,
-      "tools": ["get_unread_emails"],
+      "tools": ["find_emails"],
       "evidence": [
         {"type": "unread_emails", "answer": ["TechServices Password Reset Request"]}
       ],
@@ -71,7 +71,7 @@
     {
       "user": "what did David want from me this week? he sent a todo email",
       "needs_tool": true,
-      "tools": ["search_emails", "get_email"],
+      "tools": ["find_emails", "read_email"],
       "evidence": [
         {"type": "email", "id": "33", "answer": ["Feedback scores"]}
       ],
@@ -290,7 +290,7 @@
     {
       "user": "never mind, I'll ask him at the family reunion. when is that, by the way? he emailed the details",
       "needs_tool": true,
-      "tools": ["search_emails", "get_email"],
+      "tools": ["find_emails", "read_email"],
       "evidence": [
         {"type": "email", "id": "16", "answer": ["potluck"]}
       ],
@@ -310,7 +310,7 @@
     {
       "user": "find that email from David about the Phoenix project. did he attach the report?",
       "needs_tool": true,
-      "tools": ["search_emails", "get_email"],
+      "tools": ["find_emails", "read_email"],
       "evidence": [
         {"type": "email", "id": "2", "answer": ["latest report on the Phoenix Project"]}
       ],

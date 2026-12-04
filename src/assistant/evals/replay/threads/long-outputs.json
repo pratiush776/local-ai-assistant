@@ -71,7 +71,7 @@
     {
       "user": "which of my emails mention the Phoenix project? show me the full text",
       "needs_tool": true,
-      "tools": ["search_emails", "get_email"],
+      "tools": ["find_emails", "read_email"],
       "evidence": [
         {"type": "email_search", "query": "Phoenix", "answer": ["latest report on the Phoenix Project"]}
       ],
@@ -84,7 +84,7 @@
     {
       "user": "and everything in my inbox about the family reunion, all of it",
       "needs_tool": true,
-      "tools": ["search_emails", "get_email"],
+      "tools": ["find_emails", "read_email"],
       "evidence": [
         {"type": "email_search", "query": "family reunion", "answer": ["apple pie", "June 10th"]}
       ],

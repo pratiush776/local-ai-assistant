@@ -40,9 +40,8 @@ OUTSIDE_TEXT = {
     "deep_search",
     "web_search",
     "web_fetch",
-    "search_emails",
-    "get_unread_emails",
-    "get_email",
+    "find_emails",
+    "read_email",
 }
 SENDS = {"create_calendar_event": "participants"}
 DESTROYS = {
@@ -84,8 +83,8 @@ NEITHER = {
 }
 # A People write changes who the user trusts — sensitive, so a tainted turn warns.
 TRUST_CHANGING = {"add_person", "update_person", "delete_person"}
-# The mail reads: entries of the Gmail definition, on the menu through the door.
-MAIL_READS = {"search_emails", "get_unread_emails", "get_email"}
+# The mail reads: made by the Gmail shaper, on the menu through the door.
+MAIL_READS = {"find_emails", "read_email"}
 
 
 def named(flag) -> set[str]:
@@ -93,7 +92,7 @@ def named(flag) -> set[str]:
 
 
 def test_the_tools_and_what_each_one_is():
-    assert len(registry.TOOLS) == 30
+    assert len(registry.TOOLS) == 29
     assert {t.name for t in registry.TOOLS if t.source == "gmail"} == MAIL_READS
     assert registry.names() == ASKS | OUTSIDE_TEXT | NEITHER
     assert named(lambda t: t.asks) == ASKS
@@ -187,9 +186,23 @@ def test_every_body_agrees_with_its_schema(tool):
             ),
         ),
         (
-            "get_unread_emails",
+            "list_drafts",
             {"extra": 1},
-            "Error: get_unread_emails has no argument 'extra'. It takes no arguments.",
+            "Error: list_drafts has no argument 'extra'. It takes no arguments.",
+        ),
+        (
+            "read_email",
+            {"threadId": "x"},
+            ("Error: read_email was called without 'id'. It needs: id."),
+        ),
+        (
+            "find_emails",
+            {"query": "x"},
+            (
+                "Error: find_emails has no argument 'query'. Its arguments: words, "
+                "sender, newer_than_days, which, has_attachment, count, "
+                "include_promotions."
+            ),
         ),
         (
             # missing comes before unknown
@@ -203,7 +216,7 @@ def test_every_body_agrees_with_its_schema(tool):
         ("add_reminder", {"text": "x", "date": "2024-05-16"}, None),
         ("add_event", {"title": "x", "date": "2024-05-16", "time": "09:00"}, None),
         ("list_reminders", {}, None),
-        ("get_email", {"threadId": 20}, None),  # values are not checked here
+        ("read_email", {"id": 20}, None),  # values are not checked here
     ],
 )
 def test_check_says_why_a_request_can_not_run_as_asked(name, args, refused):
@@ -441,9 +454,12 @@ def world(tmp_path, monkeypatch):
             ),
         ),
         (
-            "get_email",
-            {"threadId": "0123456789abcdef"},
-            "Requested entity was not found.",
+            "read_email",
+            {"id": "0123456789abcdef"},
+            (
+                "No email has the id 0123456789abcdef. Copy the id exactly from a "
+                "find_emails result."
+            ),
         ),
         (
             "draft_email",
@@ -489,8 +505,16 @@ def test_a_tool_that_could_not_do_it_is_a_failed_result(
             "No events on 2031-01-01 (Wednesday).",
         ),
         ("find_event", {"title": "zzz"}, "No event matching 'zzz'."),
-        ("search_emails", {"query": "zzz"}, "{}"),
-        ("get_unread_emails", {}, "{}"),
+        (
+            "find_emails",
+            {"words": "zzz"},
+            "No emails matched (words: zzz). Try other or fewer words.",
+        ),
+        (
+            "find_emails",
+            {"which": "unread"},
+            "No emails matched (unread only). Try other or fewer words.",
+        ),
         (
             "search_knowledge",
             {"query": "q"},

@@ -51,7 +51,7 @@ TOOL_KINDS = {
     "search_knowledge": (True, "medium"),
     "web_search": (True, "medium"),
     "web_fetch": (True, "long"),
-    "get_unread_emails": (True, "long"),
+    "find_emails": (True, "long"),
 }
 NEEDS_APPROVAL = ("send_email", "delete_file", "create_reminder")
 TOOLS = [
@@ -1396,7 +1396,7 @@ def cleared_thread(monkeypatch):
     asked = thread.reply(
         "t0",
         "",
-        [call("get_unread_emails"), call("create_reminder", text="reply to Dana")],
+        [call("find_emails"), call("create_reminder", text="reply to Dana")],
     )
     inbox, reminder = ids_of(asked)
     mail = "From Dana: are we still on for Friday? " * 40
@@ -1419,9 +1419,9 @@ def test_a_cleared_result_is_shown_as_a_stub_with_tool_arguments_size_and_start(
     # no fence either (a trusted result keeps its start: see the D9 tests below)
     assert after.messages[3] == {
         "role": "tool",
-        "tool_name": "get_unread_emails",
+        "tool_name": "find_emails",
         "content": (
-            "[Short form of an earlier result. get_unread_emails({}) returned "
+            "[Short form of an earlier result. find_emails({}) returned "
             f"{len(mail):,} characters, no longer shown.]"
         ),
     }
@@ -1463,7 +1463,7 @@ def test_clearing_reaches_only_as_far_as_the_note_says(monkeypatch):
     # a stub can also keep nothing of the text (then it needs no fence)
     bare = make(thread.entries, replace(ROOMY, stub_chars=0))
     assert bare.messages[3]["content"] == (
-        "[Short form of an earlier result. get_unread_emails({}) returned 1,560 "
+        "[Short form of an earlier result. find_emails({}) returned 1,560 "
         "characters, no longer shown.]"
     )
     # long arguments are not repeated in full

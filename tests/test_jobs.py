@@ -89,7 +89,7 @@ def test_the_brief_is_four_reads_and_one_model_call_with_no_menu(
     assert ran.calls == [
         ("list_events", {"date": clock.today()}),
         ("list_reminders", {}),
-        ("get_unread_emails", {}),
+        ("find_emails", {"which": "unread", "count": 6}),
         ("recent_people_notes", {}),
     ]
     assert shape(db, thread_id) == [
@@ -101,13 +101,13 @@ def test_the_brief_is_four_reads_and_one_model_call_with_no_menu(
             [
                 "list_events",
                 "list_reminders",
-                "get_unread_emails",
+                "find_emails",
                 "recent_people_notes",
             ],
         ),
         ("tool", "list_events"),
         ("tool", "list_reminders"),
-        ("tool", "get_unread_emails"),
+        ("tool", "find_emails"),
         ("tool", "recent_people_notes"),
         ("assistant", []),
         ("note", "cleared"),
@@ -123,7 +123,7 @@ def test_the_brief_is_four_reads_and_one_model_call_with_no_menu(
     assert [s["tool"] for s in trace["steps"] if s["type"] == "call"] == [
         "list_events",
         "list_reminders",
-        "get_unread_emails",
+        "find_emails",
         "recent_people_notes",
     ]
 
@@ -139,7 +139,7 @@ def test_the_brief_reads_today_when_it_runs(monkeypatch):
 def test_the_brief_prompt_says_how_to_report_a_read_that_failed():
     assert BRIEF_PROMPT.startswith("Today's calendar, reminders and unread email")
     assert (
-        "(list_events, list_reminders, get_unread_emails, recent_people_notes)"
+        "(list_events, list_reminders, find_emails, recent_people_notes)"
         in BRIEF_PROMPT
     )
     assert 'If a result is an error, write "Couldn\'t check."' in BRIEF_PROMPT
@@ -157,7 +157,7 @@ def test_a_read_that_fails_reaches_the_model_as_an_error_result(
     bodies = {
         "list_events": answers("list_events"),
         "list_reminders": locked,
-        "get_unread_emails": answers("get_unread_emails"),
+        "find_emails": answers("find_emails"),
     }
     for name, body in bodies.items():
         monkeypatch.setitem(

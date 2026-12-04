@@ -18,7 +18,7 @@
     {
       "user": "ok. and do I have any unread emails?",
       "needs_tool": true,
-      "tools": ["get_unread_emails"],
+      "tools": ["find_emails"],
       "evidence": [
         {"type": "unread_emails", "answer": ["TechServices Password Reset Request", "island trailhead"]}
       ],

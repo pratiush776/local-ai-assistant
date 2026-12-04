@@ -205,6 +205,8 @@ def test_nothing_matched_is_an_empty_object(d):
         ("category:primary", [PARTY, TRIP]),  # personal, or no category
         ("category:social", []),
         ("in:inbox category:promotions", [SALE]),
+        ("in:inbox -category:promotions", [INVOICE, PARTY, TRIP]),
+        ("-category:updates", [PARTY, SALE, TRIP]),
         ("is:starred", [PARTY]),
         ("is:read", [INVOICE, TRIP]),
         ("is:unread", [PARTY, SALE]),

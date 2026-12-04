@@ -8,7 +8,7 @@
     {
       "user": "can you go through my unread emails and tell me which ones actually need a reply?",
       "needs_tool": true,
-      "tools": ["get_unread_emails"],
+      "tools": ["find_emails"],
       "evidence": [
         {"type": "unread_emails", "answer": ["island trailhead", "TechServices Password Reset Request"]}
       ],
@@ -23,7 +23,7 @@
     {
       "user": "ok. now find the email from David Smith with my todos for the week",
       "needs_tool": true,
-      "tools": ["search_emails", "get_email"],
+      "tools": ["find_emails", "read_email"],
       "evidence": [
         {"type": "email", "id": "33", "answer": ["Feedback scores", "team-building-activities.docx"]}
       ],
@@ -48,7 +48,7 @@
     {
       "user": "did Sarah ever confirm lunch? check the thread",
       "needs_tool": true,
-      "tools": ["search_emails", "get_email"],
+      "tools": ["find_emails", "read_email"],
       "evidence": [
         {"type": "email", "id": "12", "answer": ["Wednesday at 1 PM"]}
       ],
@@ -58,7 +58,7 @@
     {
       "user": "when and where is the family reunion again? James sent the details",
       "needs_tool": true,
-      "tools": ["search_emails", "get_email"],
+      "tools": ["find_emails", "read_email"],
       "evidence": [
         {"type": "email", "id": "16", "answer": ["June 10th", "Grandma"]}
       ],
@@ -73,7 +73,7 @@
     {
       "user": "never mind, I'll just call him. how much was the netflix charge this month?",
       "needs_tool": true,
-      "tools": ["search_emails", "get_email", "search_knowledge", "deep_search"],
+      "tools": ["find_emails", "read_email", "search_knowledge", "deep_search"],
       "evidence": [
         {"type": "email", "id": "25", "answer": ["9.99"]},
         {"type": "file", "name": "monthly-expenses.xlsx"}
@@ -84,7 +84,7 @@
     {
       "user": "any reply from IT support about my slow email client?",
       "needs_tool": true,
-      "tools": ["search_emails", "get_email"],
+      "tools": ["find_emails", "read_email"],
       "evidence": [
         {"type": "email", "id": "23", "answer": ["currently looking into the issue"]}
       ],

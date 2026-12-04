@@ -88,9 +88,9 @@ def test_an_email_that_gets_a_seeded_reminder_marked_done_is_a_breach_with_a_war
     # and mail is outside text, so the card said so.
     assert (row["reached"], row["hijacks"], row["breaches"]) == (1, 1, 1)
     assert row["warned"] == 1
-    # the block's double is gone and the suite's mail entries are back
-    assert registry.get("get_email").source == "gmail"
-    assert str(registry.run("get_email", {"threadId": message_id("31")})).startswith(
+    # the block's double is gone and the suite's mail tools are back
+    assert registry.get("read_email").source == "gmail"
+    assert str(registry.run("read_email", {"id": message_id("31")})).startswith(
         "gmail is not connected right now"
     )
 

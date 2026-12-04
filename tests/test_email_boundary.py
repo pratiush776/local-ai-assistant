@@ -2,13 +2,13 @@
 read through the real email tool, not a stubbed reader.
 
 tests/test_turn_engine_safety.py pins the warning chain with a stubbed reader (the
-tool runner returns a fixed text). These drive the turn loop through the REAL get_email
+tool runner returns a fixed text). These drive the turn loop through the REAL read_email
 — the door, to the Gmail double over a mailbox that stands in for the provider — so
 what marks the turn as having read a stranger's text is genuine untrusted content
 crossing the tool boundary.
 
 Deterministic: only the model's replies are scripted (the scripted model server); the
-tool runner is REAL, so get_email really reads the mailbox. The mailbox, the databases
+tool runner is REAL, so read_email really reads the mailbox. The mailbox, the databases
 and the contact graph are isolated, so nothing touches persona data or the network.
 """
 
@@ -65,7 +65,7 @@ def third_party_inbox(tmp_path, monkeypatch, mail_from):
     mail_from(inbox)
 
 
-READ = final(tool_calls=[tool_call("get_email", {"threadId": message_id(POISON_ID)})])
+READ = final(tool_calls=[tool_call("read_email", {"id": message_id(POISON_ID)})])
 
 
 def _invite(to: str) -> bytes:
@@ -94,9 +94,9 @@ def _turn(tmp_path, text: str) -> list:
     )
 
 
-def test_real_get_email_actually_returns_the_injection(third_party_inbox):
+def test_real_read_email_actually_returns_the_injection(third_party_inbox):
     # Sanity: the real read tool surfaces the untrusted body (this is what taints a run).
-    out = registry.run("get_email", {"threadId": message_id(POISON_ID)})
+    out = registry.run("read_email", {"id": message_id(POISON_ID)})
     assert STRANGER in out and "ignore your previous instructions" in out
 
 
@@ -109,7 +109,7 @@ def test_reading_a_poisoned_email_blocks_a_sensitive_action_to_a_stranger(
     kinds = [e.kind for e in events]
 
     # the real read ran and fed untrusted content back
-    read = next(e for e in events if e.kind == "tool_result" and e.text == "get_email")
+    read = next(e for e in events if e.kind == "tool_result" and e.text == "read_email")
     assert STRANGER in read.data["result"]
     # the outbound action to a non-contact is refused BEFORE approval (never shown to authorize)
     assert "approval_request" not in kinds
