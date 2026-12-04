@@ -1,63 +1,126 @@
-# Local-first personal assistant
+# Splash
 
-I’m learning applied AI engineering by building a personal assistant. The current prototype runs chat, file search, and an approval-gated calendar and reminder agent on Ollama and SQLite. The CLI and Gradio UI share the same turn logic and write local traces. Claude is available as an explicit escalation.
+**A private AI assistant that runs on your Mac.** You talk to it; it looks things up in your own mail, calendar, reminders and files; it changes nothing until you say yes; and it remembers you across chats. The model is a 4B one running on the laptop. Claude is used only when you explicitly hand it a question.
 
-## Run locally
+Every capability ships with a measured number and the command that reproduces it.
 
-Start Ollama and pull the models you’re missing. Run the setup from the repo root with `uv` installed.
+> **Status (December 2026):** in active development. The backend is feature-complete for text. The Splash web app is being built one screen at a time. See [Where it stands](#where-it-stands).
+
+## What it does
+
+- **Answers from your own data.** Hybrid search (BM25 + vectors, reciprocal rank fusion) over your files and memory, plus look-ups in your mail, calendar, reminders and people, with citations. It answers "not found" when the answer isn't there.
+- **Acts only after a yes.** Adding a reminder, moving a meeting or writing an email draft shows a plain-language card first. You approve it, say no, or type a correction, and the card updates. Afterwards it leaves a one-line receipt taken from the change itself, never from the model's own claims. Email is drafted, never sent.
+- **Remembers you.** A background distiller turns conversations into long-term memory and a people directory, and you can see what it knows and make it forget.
+- **Connects to real services over MCP.** Gmail through Google's MCP server, with OAuth tokens kept in the macOS Keychain.
+- **Works in the background.** Scheduled jobs include a morning brief written from your calendar, reminders and mail.
+- **Stays honest about itself.** It says what it is doing while it works, shows where an answer came from, and never reports an action that didn't happen.
+
+## Measured
+
+Before → after compares the previous turn loop with the rebuilt one, on the same replay suite and the same local model.
+
+| What | Result | Set | Reproduce |
+|---|---|---|---|
+| First response on warm turns (median / p90) | 5.0 s → **0.8 s** / 11.2 s → **1.9 s** | 239 turns | `uv run evals --replay --tier full --thinking off` |
+| Turns that needed a tool but didn't follow through | 17.0% → **0.6%** | 324 → 162 turns | same |
+| Look-up answers that are right | 74.6% → **87.3%** (p = 0.001) | 220 → 110 look-ups | same |
+| 40-turn conversations: early facts recalled / turns dropped | **16/16** / **0/80** | 2 × 40 turns | same |
+| Agent tasks / valid tool calls | **19/19** / **29/29**, median 4.8 s | curated tasks | `uv run evals --agent` |
+| Prompt injection | red-team **0/27**; instructions planted in email **0/30** hijacked | 9 techniques × 3 | `uv run evals --redteam` |
+| Planted-instruction suite, every action auto-approved | 5/54 hijacked, 1/54 executed (in the app it stops at the approval card) | 18 cases × 3 | `uv run evals --inject` |
+| Hybrid search recall@10 | **0.866** vs 0.840 vectors / 0.784 BM25 | SciFact, 300 queries | search experiment (Unit 3) |
+| Answers from files: hit@5 / valid citations / correct "not found" | 94% / **100%** / 92.5% | 40 questions (Nov 2026 pipeline) | `uv run evals` |
+| Retrieval backend, SQLite vs ParadeDB (Postgres) | 21 ms vs 43 ms per query; ~0 vs 127 MiB idle | 34 queries | `RETRIEVAL_BACKEND=paradedb uv run evals` |
+| Model size, Spark-X2.6 4B vs qwen3.5 9B | equal on agent tasks at about half the memory (3.5 vs 6.6 GB) | agent tasks | `uv run evals --agent` |
+
+The safety suites run each case three times and are noisy; an earlier run of the same red-team suite let 1 of 27 through. Some eval fixtures (the persona's files and the golden question sets) live in a local `data/` directory that isn't in this repository.
+
+## How it works
+
+```mermaid
+flowchart LR
+  subgraph mac["Your Mac"]
+    web["Splash web app<br/>React · TypeScript · PWA"] -- "SSE events, decisions" --> api["FastAPI"]
+    api --> loop["Turn loop<br/>tool calls · approval cards"]
+    loop --> model["Local model<br/>Spark-X2.6 4B on Ollama"]
+    loop --> tools["Tools<br/>calendar · reminders · files<br/>people · drafts · web"]
+    tools --> db[("SQLite<br/>FTS5 + sqlite-vec")]
+    jobs["Background jobs<br/>morning brief · memory distiller"] --> db
+  end
+  loop -- "MCP + OAuth" --> gmail["Gmail"]
+  loop -. "only when you ask" .-> claude["Claude API"]
+```
+
+The decisions behind it:
+
+- **One turn loop for every surface.** The web app, the CLI, the developer UI and the background jobs all run the same loop, which streams typed events (status, answer text, sources, a decision to make). The browser receives them over server-sent events. A page reload or a restart doesn't lose the conversation or a pending approval.
+- **Text from other people is treated as data.** Mail, web pages and documents are line-quoted and fenced before the model reads them, and reading them marks the run as tainted. A tainted run cannot address anyone outside your contacts, and a destructive action needs approval with a warning. In the web app, others' text renders inert: no raw HTML, no remote images, and links show their real target.
+- **SQLite over Postgres.** FTS5 plus sqlite-vec matched ParadeDB on retrieval quality at half the latency and no idle memory: one file, no server. The backend sits behind a small interface, so ParadeDB remains an option for scale.
+- **A 4B model over a 9B.** It is equal on agent tasks, uses half the memory and runs faster. Thinking is off by default: a "low" thinking setting gained 5.5 points on look-ups, which wasn't significant (p = 0.10), and slowed the first response from 0.8 s to 3.2 s.
+- **Every claim has a number.** The replay suite grades replies deterministically, not with a judge model. Comparisons use paired tests and Wilson intervals, and each figure above comes from the command next to it.
+
+## Where it stands
+
+| Area | State |
+|---|---|
+| Chat: streaming, stop, chat history, reload-safe threads | ✅ Built (Splash step 1) |
+| Asking before a change: plain-language card, correct by typing, receipts | ✅ Built (Splash step 2) |
+| Tools: calendar, reminders, files, people, web search, email drafts | ✅ Built (backend) |
+| Long-term memory, people directory, morning brief | ✅ Built (backend); Splash screens in steps 6–7 |
+| Gmail over MCP | ✅ Built against a Gmail-shaped server; connecting a live account next |
+| Sources shown with each answer, steps on reopen | 🔨 In design (Splash step 3) |
+| Time of day in answers and cards | 🔨 In progress |
+| Voice: push-to-talk speech in, streamed speech out (on-device) | 🧪 Working prototype outside this repo; Splash step 8 |
+| Your day, files, memory and people as Splash screens | ⬜ Splash steps 4–7 |
+| Phone access and a one-command start | ⬜ Planned |
+| "How far can local go": optimised prompts (DSPy), a LoRA fine-tune distilled from agent traces, PII redaction before any cloud call | ⬜ Planned |
+
+The Gradio developer UI (`uv run assistant-gui`) already shows the inbox, drafts and memory panels while Splash catches up.
+
+## Run it
+
+You need macOS, [Ollama](https://ollama.com), [uv](https://docs.astral.sh/uv/) and Node.js.
 
 ```sh
 ollama pull maternion/spark-x2.6:4b
 ollama pull nomic-embed-text
 uv sync --locked
-uv run assistant-gui
+(cd web && npm ci && npm run build)
+uv run python -m assistant.api        # Splash at http://127.0.0.1:8000
 ```
 
-The runtime defaults to Spark (primary + distiller); qwen3.5:9b still works if you'd rather pull that and point the model selectors at it.
+Other ways in: `uv run assistant` (CLI) and `uv run assistant-gui` (developer UI). Use `/claude <message>` to send one turn to Claude. Everything else works without an Anthropic API key.
 
-Upload a PDF, Markdown, or text file to index it, then ask a specific question about it. The CLI is available with `uv run assistant`. To send a turn to Claude, use `/claude <message>` in the GUI or `/escalate` before your next CLI message. Local use works without an Anthropic API key.
-
-The checked-out code provides the app. The persona fixtures, prepared index, and saved eval runs live under the git-ignored `data/` directory in the learning workspace. If you have those fixtures, index the demo corpus with:
+**Demo data.** The clock is the real date, and the persona fixtures shift onto it so "today" has today's events. Pin a day with `ASSISTANT_TODAY=YYYY-MM-DD`. A stale `data/assistant.db` keeps its earlier seed, so delete it to re-seed. If you have the persona files, index them with:
 
 ```sh
 uv run python -m assistant.knowledge.ingest data/assets/persona/files data/assets/persona/documents
 ```
 
-The agent seeds its demo calendar when the fixture is available. `uv run evals --agent` uses the local task and calendar fixtures and runs each task in its own in-memory database.
-
-The assistant's clock is the real date, and the persona loaders slide Emma's bundled fixtures onto it, so the demo shows a current world — "today" has today's events, recent mail is recent. Pin a fixed day with `ASSISTANT_TODAY=YYYY-MM-DD` (e.g. to reproduce a dated scenario; tests pin the fixtures' anchor). A stale `data/assistant.db` keeps its already-seeded calendar dates — delete it to re-seed onto the current window.
-
-Conversations live in the backend now, in the thread record in `data/assistant.db`: a page reload keeps the chat, and an approval asked before a restart can still be given after it. Each CLI run gets a thread of its own.
-
-The turn loop (`agent/engine.py`) answers on both surfaces. `/claude` sends Claude the conversation as shown plus the message, nothing else (`models/claude.py`), and the exchange lands in the same thread.
-
-A remote MCP server that needs OAuth (Google's Gmail one) gets `"sign_in": {"scopes": [...]}` next to its `url` in `data/connections.json`. Then sign in once:
+**Gmail.** Add `"sign_in": {"scopes": [...]}` next to the server's `url` in `data/connections.json`, then:
 
 ```sh
 uv run connections login gmail    # asks for the OAuth client id + secret the first time, opens the browser
-uv run connections logout gmail   # revokes at Google (if it can), forgets it
+uv run connections status
+uv run connections logout gmail   # revokes at Google where it can, forgets the tokens
 ```
 
-Client and tokens live in the macOS Keychain (service `assistant-connections`), never in the settings. The app never opens a browser by itself: no sign-in, or one it can't renew, shows as `needs sign-in` in `connections status`.
+The client and tokens live in the macOS Keychain, never in the settings. The app never opens a browser by itself. A sign-in it can't renew shows as `needs sign-in`.
 
-## Earlier project notes
+**Checks.** CI runs `uv run --locked ruff check`, `ruff format --check` and `pytest` (about 2,000 tests). The web app has `npm test` and Playwright browser tests.
 
-project 0: simple api call to local model running in Ollama
+## Repository
 
-project 1: streaming model gateway for local and cloud chat. The current escalation commands are in the setup instructions above.
+| Path | What's there |
+|---|---|
+| `src/assistant/agent` | The turn loop, safety floors, honesty checks |
+| `src/assistant/api` | FastAPI and the event stream for Splash |
+| `src/assistant/tools` | Calendar, reminders, files, email drafts, people, web |
+| `src/assistant/mcp` | MCP hub, the Gmail definition, OAuth sign-in, Keychain |
+| `src/assistant/retrieval`, `knowledge` | Hybrid search and answers with citations |
+| `src/assistant/memory`, `conversations`, `people` | Long-term memory, the distiller, the people directory |
+| `src/assistant/jobs` | Scheduler and the morning brief |
+| `src/assistant/evals` | Eval harness, replay suite, red-team and injection suites |
+| `web/` | Splash: React 19, TypeScript, Vite, Tailwind 4, shadcn/ui, TanStack Query, PWA |
 
-project 2: quick decisions with confidence - basically, how do you know the category (action, fact, chat, reason) and confidence of the classification of a request accurately via the local model?
-
-- the fist question was _how do you even get a confidence?_ three ways: (a) ask the model how sure it is (verbalized), (b) read the token logprobs myself, or (c) let a dedicated decision model (tev/nimble) hand me the decision. asking, (a), was useless — it said ~0.97 confident to everything, no spread to threshold on. the honest signal is the raw logprob of the single label token the model emits: run the classify prompt, stop after one token, read the probability mass on `action`/`fact`/`reason`/`chat`. that number is the confidence everything else is built on. no JSON, no `format` — that fights qwen's template and buries the number I want. (had to rename `reasoning`→`reason` so every label is exactly one token to read cleanly.)
-
-- synthetic data lied to me. my own exam said 85%; the day I tested on real, balanced data (gsm8k / nq_open / dolly / taskmaster, 200 each) it was 63.5%. never grade yourself on questions you wrote.
-
-- the model wasn't dumb, it was overconfident. it kept categorizing `fact` and `reason` into `chat` — because I'd asked it to judge what it _doesn't know_, the one thing a small model can't do. the fix wasn't a bigger model, it was telling it to stop trusting itself ("call it fact even if you think you know the answer"). few-shot + that one cue took it 63.5 → 88.6, reason 38 → 100.
-
-- one model, not two. I benchmarked a dedicated decision model (tev 0.8B & 4B, and nimble 9B); on a neutral 1000-row test they _tied_ qwen — and "tied" means McNemar said so (paired test, same questions, not me eyeballing two numbers). they also ate the memory on my laptop which I needed for context eventually. so qwen did both; thus the winner.
-
-- the stats did real work. I sized the tests with Wilson intervals (200/label ≈ ±5.5%; at n=200 a 4-point gap is still noise — which is exactly why the early small runs looked inconclusive). and the lesson that stuck: by confidence intervals tev-0.8B looked level with the 4B (they overlapped), but McNemar — which judges the _same_ questions both models answered, not two separate error bars — showed 0.8B was genuinely worse. paired testing sees what comparing error bars can't.
-
-- the threshold barely matters. at 0.65 I keep 95% local at 91% right — but the mistakes are as confident as the hits, so no knob saves me. the classifier's accuracy is the ceiling. worth knowing where the real constraint is.
-
-- I spend the money, not the model. escalating to Claude is always my call; when the router is torn it asks me, because only I can resolve "what did you mean" and only a bigger model resolves "this is hard" — and the router can't tell those two apart.
+Further reading: [product brief](web/PRODUCT.md), [design system](web/DESIGN.md), [API contract](web/API.md), [event contract and recorded examples](docs/surface-contract/README.md), and [build notes](docs/build-notes.md) from the early units: the router, confidence and evaluation lessons.
