@@ -31,7 +31,12 @@ from mcp import (
     StdioServerParameters,
     stdio_client,
 )
-from mcp_types import CONNECTION_CLOSED, INVALID_REQUEST, REQUEST_TIMEOUT
+from mcp_types import (
+    CONNECTION_CLOSED,
+    INVALID_REQUEST,
+    REQUEST_TIMEOUT,
+    ElicitResult,
+)
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from pydantic import ValidationError
 
@@ -177,6 +182,14 @@ def _target(server: Server, stack: AsyncExitStack, log_dir: Path | None) -> Any:
         cwd=server.cwd,
     )
     return stdio_client(params, errlog=errlog)
+
+
+async def _never_answers(context: Any, params: Any) -> ElicitResult:
+    """The app's answer to any question a server asks: declined. It says it can be
+    asked only because a server may give what the user already allowed (with
+    `connections allow`) to no other client: Google holds mail back from one that can
+    not be asked, whatever was allowed. A new question is the user's to answer there."""
+    return ElicitResult(action="decline")
 
 
 def _leaf(exc: BaseException) -> BaseException:
@@ -449,7 +462,10 @@ class Hub:
         async with AsyncExitStack() as stack:
             async with asyncio.timeout(server.connect_seconds):
                 client = await stack.enter_async_context(
-                    Client(_target(server, stack, self._log_dir))
+                    Client(
+                        _target(server, stack, self._log_dir),
+                        elicitation_callback=_never_answers,
+                    )
                 )
                 listed = await _read_tools(client)
             self._check(live, {tool.name: tool for tool in listed})

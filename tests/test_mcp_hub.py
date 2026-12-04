@@ -414,7 +414,7 @@ def test_a_page_held_back_reads_as_the_count_and_the_sentence_not_failed(
     search, _, get_email = gmail.definition.entries
     said = gmail.definition.withheld.say
     h = started(gmail)
-    # the hub declares no elicitation: the server can not ask, so it holds mail back
+    # the hub can be asked and always declines, so the server holds the mail back
     found = h.call("gmail", search, {"query": "in:inbox", **search.constants})
     assert found == f'{{"resultCountEstimate":"7"}}\n{said}'
     assert found.failed is False
