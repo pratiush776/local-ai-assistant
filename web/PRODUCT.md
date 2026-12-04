@@ -15,7 +15,7 @@ runs on. One person, one machine. Phone and voice come later and use the same sc
 
 ## Product Purpose
 
-**Dawn** is a private assistant that lives on your Mac. You talk to it, it looks things up in your own
+**Splash** is a private assistant that lives on your Mac. You talk to it, it looks things up in your own
 mail, calendar, reminders and files, it acts only after you say yes, and it remembers you.
 
 Success for the owner: they ask it instead of opening the mail client or the calendar.
@@ -55,8 +55,8 @@ happen. Nothing changes without a yes.
 
 ## Brand Commitments
 
-- **Name:** **Dawn.** It appears once, as the wordmark at the top of the chats panel, and
-  in the message field ("Message Dawn").
+- **Name:** **Splash.** It appears once, as the wordmark at the top of the chats panel, and
+  in the message field ("Message Splash").
 - **Voice:** first person, plain, short. It says what it did and what it could not do.
   "Draft saved", never "Sent". "Checking your calendar…", never "Processing".
 - **Visual:** the Bone scheme of the Companion direction. Its home is

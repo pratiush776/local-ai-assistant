@@ -75,14 +75,14 @@ export function Composer({ running, onSend, onStop }: Props) {
         className="flex min-h-15 items-end gap-1 rounded-[30px] border border-rule bg-paper p-1.5 pl-5 has-[textarea:focus]:border-ink md:gap-1.5 md:pl-5.5"
       >
         <label htmlFor="message" className="sr-only">
-          Message Dawn
+          Message Splash
         </label>
         <textarea
           id="message"
           ref={field}
           rows={1}
           value={text}
-          placeholder="Message Dawn"
+          placeholder="Message Splash"
           onChange={(event) => setText(event.target.value)}
           onKeyDown={onKeyDown}
           className="max-h-[calc(6lh+22px)] min-w-0 flex-1 resize-none bg-transparent py-[11px] text-[16.5px] leading-[1.45] text-ink outline-none placeholder:text-ink-muted"

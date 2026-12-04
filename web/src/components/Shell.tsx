@@ -29,7 +29,7 @@ export function Shell() {
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         {unreachable && (
           <p role="status" className="px-4 pt-3 text-center text-meta text-ink-muted">
-            Can't reach Dawn on this Mac. Is it running?
+            Can't reach Splash on this Mac. Is it running?
           </p>
         )}
         <Outlet />

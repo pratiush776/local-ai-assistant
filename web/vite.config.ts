@@ -28,8 +28,8 @@ export default defineConfig({
         injectThemeColor: false,
       },
       manifest: {
-        name: 'Dawn',
-        short_name: 'Dawn',
+        name: 'Splash',
+        short_name: 'Splash',
         display: 'standalone',
         start_url: '/',
         theme_color: lightToken('bone'),
@@ -49,6 +49,6 @@ export default defineConfig({
   server: {
     // In development the page and the calls share the dev server's origin; the calls are
     // passed on to the backend (`npm run dev:mock` points this at the stand-in).
-    proxy: { '/v0': { target: process.env.DAWN_BACKEND ?? 'http://127.0.0.1:8000' } },
+    proxy: { '/v0': { target: process.env.SPLASH_BACKEND ?? 'http://127.0.0.1:8000' } },
   },
 })

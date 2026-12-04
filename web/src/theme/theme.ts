@@ -6,7 +6,7 @@
 
 export type Theme = 'light' | 'dark'
 
-const STORAGE_KEY = 'dawn-theme'
+const STORAGE_KEY = 'splash-theme'
 const darkQuery = () => window.matchMedia('(prefers-color-scheme: dark)')
 const listeners = new Set<() => void>()
 

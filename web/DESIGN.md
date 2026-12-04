@@ -1,5 +1,5 @@
 ---
-name: Dawn — the simple chat
+name: Splash — the simple chat
 description: Companion direction, Bone scheme. Soft shapes, two inks on warm paper, one amber dot. Organized and clean. A light and a dark theme share one set of token names.
 status: Step 1 (talk) only. The decision card, sources view, files and the rest get their sections when each is designed.
 colors:
@@ -107,7 +107,7 @@ components:
     textColor: "{colors.ink}"
 ---
 
-# Design System: Dawn's simple chat
+# Design System: Splash's simple chat
 
 ## Overview
 
@@ -224,7 +224,7 @@ and no fade or slide. Under `prefers-reduced-motion` the dot and the caret are s
 ## Components
 
 ### Wordmark
-"Dawn" in Bricolage Grotesque 700, 22px, `ink`. It sits at the top of the chats panel and
+"Splash" in Bricolage Grotesque 700, 22px, `ink`. It sits at the top of the chats panel and
 nowhere else. No logo, no colour.
 
 ### Chats panel
@@ -254,7 +254,7 @@ email"). It follows the answer it supports.
 The amber dot and one plain sentence in `status`, muted ink, where the answer will appear.
 
 ### Composer
-A paper pill: the message field ("Message Dawn") and **one** filled circle whose icon
+A paper pill: the message field ("Message Splash") and **one** filled circle whose icon
 changes with the moment: send (disabled on `tint` while empty), or stop while a turn runs.
 The field grows from one line to six. A microphone joins it when voice is real.
 
@@ -270,7 +270,7 @@ The field grows from one line to six. A microphone joins it when voice is real.
 | No answer | "I couldn't answer just now. Your Mac may be busy." and **Try again** |
 | Still working | "Still working on your last message. Stop it to send another." |
 | Asked to change something | the text that arrived, then "I can't change things yet, only look them up." |
-| The backend is not there | "Can't reach Dawn on this Mac. Is it running?", at the top of the screen, until it answers again |
+| The backend is not there | "Can't reach Splash on this Mac. Is it running?", at the top of the screen, until it answers again |
 
 An ending line is `meta`-sized muted text; **Try again** is underlined ink at weight 600.
 

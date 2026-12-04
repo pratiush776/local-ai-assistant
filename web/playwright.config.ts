@@ -20,7 +20,7 @@ export default defineConfig({
   webServer: {
     command: 'node mock/dev.mjs',
     url: `http://127.0.0.1:${WEB_PORT}`,
-    env: { DAWN_WEB_PORT: String(WEB_PORT), DAWN_MOCK_PORT: String(MOCK_PORT) },
+    env: { SPLASH_WEB_PORT: String(WEB_PORT), SPLASH_MOCK_PORT: String(MOCK_PORT) },
     reuseExistingServer: false,
     timeout: 60_000,
   },

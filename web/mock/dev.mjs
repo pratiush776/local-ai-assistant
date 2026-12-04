@@ -4,13 +4,13 @@
 import { createServer } from 'vite'
 import { startMockServer } from './server.mjs'
 
-const mockPort = Number(process.env.DAWN_MOCK_PORT ?? 8787)
-const webPort = Number(process.env.DAWN_WEB_PORT ?? 5173)
+const mockPort = Number(process.env.SPLASH_MOCK_PORT ?? 8787)
+const webPort = Number(process.env.SPLASH_WEB_PORT ?? 5173)
 
 await startMockServer(mockPort)
 console.log(`Stand-in backend on http://127.0.0.1:${mockPort}`)
 
-process.env.DAWN_BACKEND = `http://127.0.0.1:${mockPort}`
+process.env.SPLASH_BACKEND = `http://127.0.0.1:${mockPort}`
 const vite = await createServer({ server: { host: '127.0.0.1', port: webPort, strictPort: true } })
 await vite.listen()
 vite.printUrls()

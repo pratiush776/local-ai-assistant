@@ -1,4 +1,4 @@
-# The calls Dawn's screens use
+# The calls Splash's screens use
 
 Version `v0`, step 1 (talk). This file is the contract between the web app in this folder
 and the backend. It lists only what a screen that exists today needs; each later step adds

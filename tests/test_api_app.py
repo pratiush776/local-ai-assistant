@@ -691,17 +691,17 @@ def test_empty_text_is_422_and_an_unknown_thread_is_404(client, db):
 def test_the_built_web_app_is_served_outside_the_calls(db, start, tmp_path):
     dist = tmp_path / "dist"
     (dist / "assets").mkdir(parents=True)
-    (dist / "index.html").write_text("<p>Dawn</p>")
-    (dist / "assets" / "app.js").write_text("console.log('dawn')")
+    (dist / "index.html").write_text("<p>Splash</p>")
+    (dist / "assets" / "app.js").write_text("console.log('splash')")
     (tmp_path / "secret.txt").write_text("not served")
 
     with serving(db, web_dist=dist) as client:
         for path in ("/", "/c/abc"):
             page = client.get(path)
-            assert page.status_code == 200 and page.text == "<p>Dawn</p>"
+            assert page.status_code == 200 and page.text == "<p>Splash</p>"
             assert page.headers["cache-control"] == "no-cache"
         script = client.get("/assets/app.js")
-        assert script.text == "console.log('dawn')"
+        assert script.text == "console.log('splash')"
         nope = client.get("/v0/nope")
         assert nope.status_code == 404
         assert nope.headers["content-type"] == "application/json"

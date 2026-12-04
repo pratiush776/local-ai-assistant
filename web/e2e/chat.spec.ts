@@ -8,7 +8,7 @@ const unique = () => `${Date.now()}`
 
 async function startChat(page: Page, message: string) {
   await page.goto('/')
-  const field = page.getByLabel('Message Dawn')
+  const field = page.getByLabel('Message Splash')
   await field.fill(message)
   await field.press('Enter')
   await expect(page).toHaveURL(/\/c\/[^/]+$/)
@@ -22,7 +22,7 @@ test('a new chat: greeting, send, the look-up, the streamed answer, listed under
     /^Good (morning|afternoon|evening)\.$/,
   )
   await expect(page.getByText('Ask about your mail, calendar, reminders or files.')).toBeVisible()
-  const field = page.getByLabel('Message Dawn')
+  const field = page.getByLabel('Message Splash')
   await expect(field).toBeFocused()
   await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
 
@@ -60,7 +60,7 @@ test('stopping a slow turn keeps what arrived, says so, and offers Try again', a
   await expect(main(page).getByText('Part 1.')).toBeVisible()
 
   // Enter while the turn runs does not send; the line says why, for four seconds.
-  const field = page.getByLabel('Message Dawn')
+  const field = page.getByLabel('Message Splash')
   await field.fill('one more')
   await field.press('Enter')
   const notice = page.getByText('Still working on your last message. Stop it to send another.')
@@ -138,11 +138,11 @@ test('the theme switch turns the page dark, and the choice survives a reload', a
 test('when the backend is not there the page says so, keeps the message, and recovers', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
-  const line = page.getByText("Can't reach Dawn on this Mac. Is it running?")
+  const line = page.getByText("Can't reach Splash on this Mac. Is it running?")
   await expect(line).toHaveCount(0)
 
   await page.route('**/v0/**', (route) => route.abort())
-  const field = page.getByLabel('Message Dawn')
+  const field = page.getByLabel('Message Splash')
   await field.fill('are you there?')
   await field.press('Enter')
   await expect(line).toBeVisible()

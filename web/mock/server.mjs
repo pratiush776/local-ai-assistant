@@ -369,7 +369,7 @@ export function startMockServer(port) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const port = Number(process.env.DAWN_MOCK_PORT ?? 8787)
+  const port = Number(process.env.SPLASH_MOCK_PORT ?? 8787)
   await startMockServer(port)
   console.log(`Stand-in backend on http://127.0.0.1:${port}`)
 }

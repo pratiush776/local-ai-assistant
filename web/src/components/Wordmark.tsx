@@ -1,3 +1,3 @@
 export function Wordmark() {
-  return <div className="font-display text-wordmark">Dawn</div>
+  return <div className="font-display text-wordmark">Splash</div>
 }
