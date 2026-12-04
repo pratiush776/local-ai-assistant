@@ -108,6 +108,16 @@ class _Provider(OAuthClientProvider):
         self.context.client_metadata.scope = self.scope
         return await super()._perform_authorization()
 
+    def _select_authorization_server(self, advertised: list[str]) -> str:
+        """The first service listed, a root address without its closing slash: Google
+        lists `https://accounts.google.com/` and the service names itself without the
+        slash, which the toolkit compares letter by letter."""
+        chosen = super()._select_authorization_server(advertised)
+        parts = urlsplit(chosen)
+        if parts.path == "/" and not parts.query and not parts.fragment:
+            return chosen[:-1]
+        return chosen
+
     async def _auth_flow(self, request: httpx2.Request) -> Any:
         """The toolkit signs in only when the server answers 401, and a server may
         answer some requests without a sign-in (Google's lists its tools to anyone).

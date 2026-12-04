@@ -216,6 +216,7 @@ def test_login_signs_in_at_a_server_that_answers_unsigned_requests(
 ):
     # Google's server lists its tools to anyone: no 401 ever starts the sign-in.
     service.open_unsigned = True
+    service.slash = "/"  # and lists its sign-in service with a closing slash
     signed_in(service, browser)
 
     kept = keychain.read("remote")

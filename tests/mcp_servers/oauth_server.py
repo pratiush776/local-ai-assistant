@@ -38,6 +38,7 @@ class OAuthServer:
         self.advertised_scopes = ["mail.read", "mail.send"]
         self.deny = False  # the person declines on the sign-in page
         self.open_unsigned = False  # a request with no sign-in at all is served
+        self.slash = ""  # "/": the service is listed with a closing slash
         self.revoke_fails = False
         self.requests: list[tuple[str, str]] = []  # (method, path) of each request
         self.authorize_queries: list[dict] = []
@@ -121,7 +122,7 @@ class OAuthServer:
             return JSONResponse(
                 {
                     "resource": f"{self.url}/mcp",
-                    "authorization_servers": [self.url],
+                    "authorization_servers": [self.url + self.slash],
                     "scopes_supported": self.advertised_scopes,
                 }
             )
