@@ -534,7 +534,6 @@ def test_a_reader_rejoins_a_running_turn_from_any_point(client, model_server):
 def test_events_is_204_when_nothing_runs_and_after_the_keep_time(
     client, model_server, monkeypatch
 ):
-    monkeypatch.setattr(runs, "KEEP_SECONDS", 0.3)
     thread_id = new_thread(client)
     events = f"/v0/threads/{thread_id}/events?after=0"
     assert client.get(events).status_code == 204
@@ -542,10 +541,12 @@ def test_events_is_204_when_nothing_runs_and_after_the_keep_time(
 
     model_server.script(reply("I thought about it."))
     whole_turn(client, thread_id, "think")
-    with client.stream("GET", events) as joined:
+    with client.stream("GET", events) as joined:  # inside the keep time (a minute)
         assert joined.status_code == 200
         assert [m["event"] for m in parse(joined)] == ["turn", "delta", "done"]
-    time.sleep(0.35)
+    # The keep time is read at each call, so the test moves it, not the clock: a short
+    # real wait made this fail on a busy machine.
+    monkeypatch.setattr(runs, "KEEP_SECONDS", 0)
     assert client.get(events).status_code == 204
 
 
