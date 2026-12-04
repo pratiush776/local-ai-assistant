@@ -1,3 +1,5 @@
+import type { Decision, Outcome, Part } from '../src/core/types'
+
 /** A byte stream that delivers `chunks` one read at a time, then closes (or breaks). */
 export function streamOf(chunks: string[], options: { breakAtEnd?: boolean } = {}) {
   const encoder = new TextEncoder()
@@ -16,3 +18,32 @@ export function streamOf(chunks: string[], options: { breakAtEnd?: boolean } = {
 export function sse(id: number, event: string, data: unknown): string {
   return `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`
 }
+
+/** The reminder question of web/API.md, with its id and any field changed. */
+export function reminder(requestId: string, changes: Partial<Decision> = {}): Decision {
+  return {
+    request_id: requestId,
+    kind: 'reminder',
+    title: 'Add this reminder?',
+    action: 'Add reminder',
+    rows: [
+      { label: 'Reminder', value: 'Submit the receipt', was: null },
+      { label: 'When', value: 'Thursday 10 December at 16:00', was: null },
+    ],
+    note: null,
+    warning: null,
+    done: 'Reminder added',
+    not_done: 'Not added',
+    failed: "Couldn't add the reminder",
+    replaces: null,
+    ...changes,
+  }
+}
+
+export const text = (value: string): Part => ({ type: 'text', text: value })
+
+export const asked = (decision: Decision, outcome: Outcome = 'waiting'): Part => ({
+  type: 'decision',
+  decision,
+  outcome,
+})

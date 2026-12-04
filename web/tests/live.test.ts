@@ -1,19 +1,30 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Api } from '../src/core/api'
+import { copyText } from '../src/core/decisions'
 import { LiveTurns } from '../src/core/live'
-import { sse, streamOf } from './helpers'
+import type { Part } from '../src/core/types'
+import { asked, reminder, sse, streamOf, text } from './helpers'
 
 const eventStream = (chunks: string[], options?: { breakAtEnd?: boolean }) =>
   new Response(streamOf(chunks, options), { headers: { 'content-type': 'text/event-stream' } })
 
-/** An Api whose two streaming calls answer from scripts, recording how they were called. */
-function fakeApi(script: { send?: () => Response; events?: (after: number) => Response }) {
+/** An Api whose streaming calls answer from scripts, recording how they were called. */
+function fakeApi(script: {
+  send?: () => Response
+  answer?: () => Response
+  events?: (after: number) => Response
+}) {
   const calls: string[] = []
   const api = {
     send: async (_id: string, _text: string, clientId: string) => {
       calls.push(`send ${clientId}`)
       if (!script.send) throw new Error('no send script')
       return script.send()
+    },
+    answer: async (_id: string, requestId: string, answer: string) => {
+      calls.push(`answer ${requestId} ${answer}`)
+      if (!script.answer) throw new Error('no answer script')
+      return script.answer()
     },
     events: async (_id: string, after: number) => {
       calls.push(`events after=${after}`)
@@ -56,7 +67,7 @@ describe('LiveTurns', () => {
     const seen: string[] = []
     live.subscribe(() => {
       const entry = live.get('t')
-      if (entry) seen.push(entry.turn.text)
+      if (entry) seen.push(copyText(entry.turn.parts))
     })
     const gone = settled(live, 't')
 
@@ -81,7 +92,8 @@ describe('LiveTurns', () => {
     const live = new LiveTurns(api, hooks())
     let last = ''
     live.subscribe(() => {
-      last = live.get('t')?.turn.text ?? last
+      const entry = live.get('t')
+      if (entry) last = copyText(entry.turn.parts)
     })
     const gone = settled(live, 't')
     await live.send('t', 'Hi', 0)
@@ -113,7 +125,7 @@ describe('LiveTurns', () => {
     const h = hooks()
     const live = new LiveTurns(api, h)
     const gone = settled(live, 't')
-    live.join('t', 'Hi', 0)
+    live.join('t', { user: 'Hi', parts: [] }, 0)
     expect(live.get('t')?.turn.user).toBe('Hi')
     await gone
     expect(h.turnEnded).toHaveBeenCalledWith('t')
@@ -165,5 +177,138 @@ describe('LiveTurns', () => {
     await live.send('t', 'Hi', 0)
     expect(live.get('t')?.turn).toMatchObject({ user: 'Hi', ended: true, stopped: 'model_error' })
     expect(h.unreachable).toHaveBeenCalledWith('t')
+  })
+})
+
+describe('LiveTurns answering a question', () => {
+  const question = reminder('call_1')
+  const recorded = { user: 'Remind me Thursday at four', parts: [text('Sure.'), asked(question)] }
+
+  /** Every state of the chat's live entry, as its parts and whether its card is being answered. */
+  function watch(live: LiveTurns) {
+    const states: { parts: Part[]; answered: string | null; seeded: number }[] = []
+    live.subscribe(() => {
+      const entry = live.get('t')
+      if (entry) states.push({ parts: entry.turn.parts, answered: entry.answered, seeded: entry.seeded })
+    })
+    return states
+  }
+
+  it('a yes: the card reads doing at once, then its outcome, the text after it, and the chat is read again', async () => {
+    const { api, calls } = fakeApi({
+      answer: () =>
+        eventStream([
+          sse(1, 'tool_call', { name: 'reminder_add', label: 'Adding the reminder…' }),
+          sse(2, 'outcome', { request_id: 'call_1', outcome: 'done' }),
+          sse(3, 'delta', { text: 'Done.' }),
+          sse(4, 'done', { stopped: null }),
+        ]),
+    })
+    const h = hooks()
+    const live = new LiveTurns(api, h)
+    const states = watch(live)
+    const gone = settled(live, 't')
+
+    const result = live.answer('t', 'call_1', 'yes', 3, recorded)
+    expect(live.get('t')).toMatchObject({ base: 3, seeded: 2, answered: 'call_1' })
+    expect(live.get('t')?.turn.parts).toEqual([text('Sure.'), asked(question, 'doing')])
+    expect(await result).toBe('started')
+    await gone
+
+    expect(calls).toEqual(['answer call_1 yes'])
+    expect(states.at(-1)?.parts).toEqual([text('Sure.'), asked(question, 'done'), text('Done.')])
+    expect(h.turnEnded).toHaveBeenCalledWith('t')
+  })
+
+  it('a no: the card stays as it is, answered, until its outcome comes', async () => {
+    const { api, calls } = fakeApi({
+      answer: () =>
+        eventStream([
+          sse(1, 'outcome', { request_id: 'call_1', outcome: 'declined' }),
+          sse(2, 'delta', { text: "Okay, I won't add it." }),
+          sse(3, 'done', { stopped: null }),
+        ]),
+    })
+    const live = new LiveTurns(api, hooks())
+    const states = watch(live)
+    const gone = settled(live, 't')
+    void live.answer('t', 'call_1', 'no', 0, recorded)
+    expect(states[0]).toEqual({ parts: [text('Sure.'), asked(question)], answered: 'call_1', seeded: 2 })
+    await gone
+    expect(calls).toEqual(['answer call_1 no'])
+    expect(states.at(-1)?.parts).toEqual([text('Sure.'), asked(question, 'declined'), text("Okay, I won't add it.")])
+  })
+
+  it('reads the chat again when the question was answered already (409 decided)', async () => {
+    const { api } = fakeApi({ answer: () => Response.json({ error: 'decided' }, { status: 409 }) })
+    const h = hooks()
+    const live = new LiveTurns(api, h)
+    const gone = settled(live, 't')
+    expect(await live.answer('t', 'call_1', 'yes', 0, recorded)).toBe('decided')
+    await gone
+    expect(h.turnEnded).toHaveBeenCalledWith('t')
+  })
+
+  it('leaves the card as it was when a turn runs there (409 busy)', async () => {
+    const { api } = fakeApi({ answer: () => Response.json({ error: 'busy' }, { status: 409 }) })
+    const h = hooks()
+    const live = new LiveTurns(api, h)
+    expect(await live.answer('t', 'call_1', 'yes', 0, recorded)).toBe('busy')
+    expect(live.get('t')).toBeUndefined()
+    expect(h.turnEnded).not.toHaveBeenCalled()
+  })
+
+  it('goes home when the chat is gone (404)', async () => {
+    const { api } = fakeApi({ answer: () => Response.json({}, { status: 404 }) })
+    const live = new LiveTurns(api, hooks())
+    expect(await live.answer('t', 'call_1', 'no', 0, recorded)).toBe('missing')
+    expect(live.get('t')).toBeUndefined()
+  })
+
+  it('joins a broken answer stream again from its last id, never asking twice or doubling text', async () => {
+    const { api, calls } = fakeApi({
+      answer: () =>
+        eventStream(
+          [
+            sse(1, 'tool_call', { name: 'reminder_add', label: 'Adding the reminder…' }),
+            sse(2, 'outcome', { request_id: 'call_1', outcome: 'done' }),
+            sse(3, 'delta', { text: 'Done. ' }),
+          ],
+          { breakAtEnd: true },
+        ),
+      events: () =>
+        eventStream([sse(3, 'delta', { text: 'Done. ' }), sse(4, 'delta', { text: 'Thursday.' }), sse(5, 'done', { stopped: null })]),
+    })
+    const live = new LiveTurns(api, hooks())
+    const states = watch(live)
+    const gone = settled(live, 't')
+    await live.answer('t', 'call_1', 'yes', 0, recorded)
+    await gone
+    expect(calls).toEqual(['answer call_1 yes', 'events after=3'])
+    expect(states.at(-1)?.parts).toEqual([text('Sure.'), asked(question, 'done'), text('Done. Thursday.')])
+  })
+
+  it('reads the chat again when the answer ends busy: the question still waits in the record', async () => {
+    const { api } = fakeApi({ answer: () => eventStream([sse(1, 'done', { stopped: 'busy' })]) })
+    const h = hooks()
+    const live = new LiveTurns(api, h)
+    const gone = settled(live, 't')
+    await live.answer('t', 'call_1', 'yes', 0, recorded)
+    await gone
+    expect(h.turnEnded).toHaveBeenCalledWith('t')
+  })
+
+  it('joins a running turn from its last answered question, its events from the first', async () => {
+    const { api, calls } = fakeApi({
+      events: () => eventStream([sse(1, 'outcome', { request_id: 'call_1', outcome: 'done' }), sse(2, 'done', { stopped: null })]),
+    })
+    const live = new LiveTurns(api, hooks())
+    const states = watch(live)
+    const gone = settled(live, 't')
+    live.join('t', { user: 'Remind me', parts: [text('Sure.'), asked(question, 'doing'), text('later')] }, 0)
+    expect(states[0]).toEqual({ parts: [text('Sure.'), asked(question, 'doing')], answered: null, seeded: 2 })
+    await gone
+    expect(calls).toEqual(['events after=0'])
+    expect(states.at(-1)?.parts).toEqual([text('Sure.'), asked(question, 'done')])
   })
 })

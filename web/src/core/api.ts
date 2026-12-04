@@ -12,7 +12,7 @@ export class ApiError extends Error {
 
 /**
  * The calls of web/API.md. `base` is the backend's origin; an empty string means the
- * page's own origin. The two streaming calls return the raw response, because their
+ * page's own origin. The three streaming calls return the raw response, because their
  * status codes (204, 404, 409) are part of the conversation, not errors.
  */
 export function createApi(base: string) {
@@ -81,6 +81,14 @@ export function createApi(base: string) {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
         body: JSON.stringify({ text, client_id: clientId }),
+      }),
+
+    /** Answers the question a turn waits on; the stream is the rest of that turn. */
+    answer: (id: string, requestId: string, answer: 'yes' | 'no') =>
+      fetch(url(`${thread(id)}/decisions/${encodeURIComponent(requestId)}`), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+        body: JSON.stringify({ answer }),
       }),
 
     events: (id: string, after: number) =>

@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 
@@ -260,4 +261,85 @@ test('in the dark theme your bubble takes the bubble token, not ink', async ({ p
   const bubble = main(page).getByText(LONG_WORD, { exact: true })
   await expect(bubble).toHaveCSS('background-color', 'rgb(51, 49, 45)') // #33312D
   await expect(bubble).toHaveCSS('color', 'rgb(237, 232, 223)') // on-bubble #EDE8DF
+})
+
+// The question card (asking before a change), in the three states of the approved screens.
+const REMIND = 'Remind me Thursday at four to submit the receipt.'
+const card = (page: Page, title: string) => main(page).getByRole('group', { name: title })
+
+/** Starts a chat with `message` and waits for the card titled `title`. */
+async function askedChat(page: Page, message: string, title: string): Promise<string> {
+  await page.goto('/')
+  const field = page.getByLabel('Message Splash')
+  await field.fill(message)
+  await field.press('Enter')
+  await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  await expect(card(page, title)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
+  return page.url()
+}
+
+/** S2Ask: the card waits. S2Done: corrected, then added. S2Kinds: a removal, with its warning. */
+async function approvedStates(page: Page): Promise<Record<string, string>> {
+  const ask = await askedChat(page, REMIND, 'Add this reminder?')
+
+  const done = await askedChat(page, REMIND, 'Add this reminder?')
+  const field = page.getByLabel('Message Splash')
+  await field.fill('Actually, make it five.')
+  await field.press('Enter')
+  await expect(main(page).getByText('Was 16:00')).toBeVisible()
+  await card(page, 'Add this reminder?').getByRole('button', { name: 'Add reminder' }).click()
+  await expect(main(page).getByText("Done. I'll remind you on Thursday at five to submit the receipt.")).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
+
+  const kinds = await askedChat(page, 'Delete the electricity reminder from that email.', 'Delete this reminder?')
+  return { S2Ask: ask, S2Done: done, S2Kinds: kinds }
+}
+
+test('the question card fits every width in both themes; screenshots of the approved states', async ({ page }) => {
+  test.setTimeout(120_000)
+  const states = await approvedStates(page)
+  const screens = join(test.info().project.outputDir, 'screens')
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme })
+    for (const width of [320, 390, 720, 1440]) {
+      await page.setViewportSize({ width, height: HEIGHT })
+      for (const [name, address] of Object.entries(states)) {
+        await page.goto(address)
+        await expect(page.locator('html')).toHaveAttribute('data-theme', scheme)
+        await expect(
+          name === 'S2Done' ? main(page).getByText('Reminder added') : main(page).getByRole('group'),
+        ).toBeVisible()
+        expect(await sidewaysScrollers(page), `${name} at ${width}, ${scheme}`).toEqual([])
+        if (width === 390 || width === 1440) {
+          // Taken once the fonts are in and every fade (the chat's title arriving) is over.
+          await page.evaluate(async () => {
+            await document.fonts.ready
+            const fades = document
+              .getAnimations()
+              .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
+            await Promise.all(fades.map((animation) => animation.finished.catch(() => {})))
+          })
+          await page.screenshot({ path: join(screens, `${name}-${width}-${scheme}.png`) })
+        }
+      }
+    }
+  }
+})
+
+test.describe('the question card on a touch phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('its buttons are at least 44 by 44', async ({ page }) => {
+    await askedChat(page, REMIND, 'Add this reminder?')
+    const question = card(page, 'Add this reminder?')
+    const buttons = question.getByRole('button')
+    await expect(buttons).toHaveCount(2)
+    for (const button of await buttons.all()) {
+      const box = await button.boundingBox()
+      const name = await button.innerText()
+      expect(box!.width, `${name}'s width`).toBeGreaterThanOrEqual(44)
+      expect(box!.height, `${name}'s height`).toBeGreaterThanOrEqual(44)
+    }
+  })
 })

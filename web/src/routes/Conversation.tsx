@@ -2,12 +2,14 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
 import { Answer } from '../components/Answer'
-import { Composer } from '../components/Composer'
+import { Composer, type ComposerHandle } from '../components/Composer'
 import { UserMessage } from '../components/UserMessage'
 import { ApiError } from '../core/api'
+import { replacedIds, shownParts, waitingDecision } from '../core/decisions'
 import { endingFor } from '../core/endings'
 import type { LiveEntry } from '../core/live'
 import { momentOf } from '../core/turn'
+import type { Part } from '../core/types'
 import { statusQuery, threadQuery, useLatestThread, useLiveTurn, useServices } from '../services'
 
 const WAKING = 'Waking up. The first message takes a few seconds.'
@@ -21,6 +23,14 @@ export function Conversation() {
   return <ConversationView key={threadId} threadId={threadId} />
 }
 
+/** Answers a question of the turn it sits in: that turn, and how many turns come before it. */
+type AnswerCard = (
+  turn: { user: string; parts: Part[] },
+  base: number,
+  requestId: string,
+  answer: 'yes' | 'no',
+) => void
+
 function ConversationView({ threadId }: { threadId: string }) {
   const { api, live } = useServices()
   const navigate = useNavigate()
@@ -30,6 +40,7 @@ function ConversationView({ threadId }: { threadId: string }) {
   const entry = useLiveTurn(threadId)
   const scroller = useRef<HTMLDivElement>(null)
   const column = useRef<HTMLDivElement>(null)
+  const composer = useRef<ComposerHandle>(null)
   const following = useRef(true)
 
 
@@ -37,12 +48,12 @@ function ConversationView({ threadId }: { threadId: string }) {
     if (error instanceof ApiError && error.status === 404) navigate('/', { replace: true })
   }, [error, navigate])
 
-  // A turn already running when the chat opens (a reload, another tab) is joined from
-  // its first event and drawn live.
+  // A turn already running when the chat opens (a reload, another tab) is joined: from
+  // its recorded parts up to its last answered question, then its events from the first.
   useEffect(() => {
     if (!thread?.running || live.get(threadId)) return
     const last = thread.turns.at(-1)
-    live.join(threadId, last?.user ?? '', Math.max(thread.turns.length - 1, 0))
+    live.join(threadId, last ?? { user: '', parts: [] }, Math.max(thread.turns.length - 1, 0))
   }, [thread, threadId, live])
 
   // New text scrolls into view unless the reader has scrolled up.
@@ -68,6 +79,18 @@ function ConversationView({ threadId }: { threadId: string }) {
   // until that ends.
   const saving = latest?.memory === 'saving' || latest?.deleting === true
 
+  // Each turn's parts as drawn: a question left behind by a message reads as left, one a
+  // later question corrects as replaced. The last turn drawn is the live one, if any.
+  const replaced = replacedIds([
+    ...recorded.map((turn) => turn.parts),
+    ...(entry ? [entry.turn.parts] : []),
+  ])
+  const drawn = recorded.map((turn, index) =>
+    shownParts(turn.parts, !entry && index === recorded.length - 1, replaced),
+  )
+  const liveParts = entry ? shownParts(entry.turn.parts, true, replaced) : []
+  const asking = waitingDecision(entry ? liveParts : (drawn.at(-1) ?? [])) !== undefined
+
   async function send(text: string): Promise<boolean> {
     following.current = true
     const result = await live.send(threadId, text, thread?.turns.length ?? 0)
@@ -77,6 +100,19 @@ function ConversationView({ threadId }: { threadId: string }) {
       void queryClient.invalidateQueries({ queryKey: threadQuery(api, threadId).queryKey })
     }
     return result !== 'busy'
+  }
+
+  const answer: AnswerCard = (turn, base, requestId, choice) => {
+    following.current = true
+    void live.answer(threadId, requestId, choice, base, turn).then((result) => {
+      if (result === 'missing') navigate('/', { replace: true })
+      if (result === 'busy') {
+        // A turn runs here: the card stays as it was, the line under the field says so, and
+        // reading the chat again joins that turn.
+        composer.current?.showBusy()
+        void queryClient.invalidateQueries({ queryKey: threadQuery(api, threadId).queryKey })
+      }
+    })
   }
 
   return (
@@ -102,16 +138,25 @@ function ConversationView({ threadId }: { threadId: string }) {
               <TurnView key={turn.turn_id}>
                 <UserMessage text={turn.user} />
                 <Answer
-                  text={turn.answer}
+                  parts={drawn[index]}
                   ending={endingFor(turn.stopped)}
                   onRetry={last && !running ? () => void send(turn.user) : undefined}
                   finished
+                  onAnswer={
+                    last ? (requestId, choice) => answer(turn, index, requestId, choice) : undefined
+                  }
                 />
               </TurnView>
             )
           })}
           {entry && (
-            <LiveTurnView key={entry.key} entry={entry} onRetry={() => void send(entry.turn.user)} />
+            <LiveTurnView
+              key={entry.key}
+              entry={entry}
+              parts={liveParts}
+              onRetry={() => void send(entry.turn.user)}
+              onAnswer={(requestId, choice) => answer(entry.turn, entry.base, requestId, choice)}
+            />
           )}
         </div>
       </div>
@@ -119,8 +164,10 @@ function ConversationView({ threadId }: { threadId: string }) {
       <div className="mt-2 mb-4 px-side wide:mb-3">
         <div className="mx-auto w-full max-w-column">
           <Composer
+            ref={composer}
             running={running}
             saving={saving}
+            placeholder={asking ? 'Or say what to change' : undefined}
             onSend={send}
             onStop={() => void live.stop(threadId)}
           />
@@ -135,7 +182,18 @@ function TurnView({ children }: { children: ReactNode }) {
   return <div className="turn flex flex-col gap-5 wide:gap-5.5">{children}</div>
 }
 
-function LiveTurnView({ entry, onRetry }: { entry: LiveEntry; onRetry: () => void }) {
+function LiveTurnView({
+  entry,
+  parts,
+  onRetry,
+  onAnswer,
+}: {
+  entry: LiveEntry
+  /** The live turn's parts as drawn. */
+  parts: Part[]
+  onRetry: () => void
+  onAnswer: (requestId: string, answer: 'yes' | 'no') => void
+}) {
   const { api } = useServices()
   const moment = momentOf(entry.turn)
   const waiting = moment.kind === 'waiting'
@@ -149,7 +207,7 @@ function LiveTurnView({ entry, onRetry }: { entry: LiveEntry; onRetry: () => voi
   })
 
   const working =
-    moment.kind === 'working'
+    moment.kind === 'working' || moment.kind === 'doing'
       ? moment.label
       : waiting
         ? status?.model === 'waking'
@@ -159,15 +217,19 @@ function LiveTurnView({ entry, onRetry }: { entry: LiveEntry; onRetry: () => voi
 
   return (
     <TurnView>
-      {/* The live turn's message rises in; recorded ones are drawn at once. */}
-      <UserMessage text={entry.turn.user} arriving />
+      {/* A message just sent rises in; one read back with the chat (a join, an answer) is
+          drawn at once. */}
+      <UserMessage text={entry.turn.user} arriving={entry.seeded === 0} />
       <Answer
-        text={entry.turn.text}
+        parts={parts}
         live
         working={working}
         ending={entry.turn.ended ? endingFor(entry.turn.stopped) : null}
         onRetry={onRetry}
         finished={entry.turn.ended}
+        arrivedFrom={entry.seeded}
+        answering={entry.answered}
+        onAnswer={onAnswer}
       />
     </TurnView>
   )

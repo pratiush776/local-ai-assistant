@@ -1,17 +1,33 @@
 import type { Api } from './api'
 import { readEvents } from './sse'
-import { applyEvent, startTurn, type LiveTurn } from './turn'
+import type { Part } from './types'
+import { answerStart, applyEvent, joinStart, startTurn, type LiveTurn } from './turn'
 
 /** The turn a chat is drawing from its event stream, until the chat is read again. */
 export interface LiveEntry {
-  /** Which send or join this is; a newer one in the same chat replaces it. */
+  /** Which send, join or answer this is; a newer one in the same chat replaces it. */
   readonly key: number
   readonly turn: LiveTurn
   /** How many of the chat's recorded turns come before this one. */
   readonly base: number
+  /**
+   * How many of the turn's parts were read back with the chat (a join, an answer); the
+   * ones after them arrived live. A turn that starts from none is a message just sent.
+   */
+  readonly seeded: number
+  /** The question this entry answers, or `null` for a message sent or a turn joined. */
+  readonly answered: string | null
 }
 
-export type SendResult = 'started' | 'busy' | 'missing'
+/**
+ * How the backend took a message or an answer: 'started', refused because a turn already
+ * runs there ('busy'), a chat it does not know ('missing'), or, for an answer only, a
+ * question that is no longer waiting ('decided': the chat is read again).
+ */
+export type SendResult = 'started' | 'busy' | 'missing' | 'decided'
+
+/** What a turn is drawn from: the message and the parts recorded for it. */
+type Recorded = { user: string; parts: Part[] }
 
 export interface LiveHooks {
   /** The backend has the message (the `turn` event arrived). */
@@ -28,10 +44,16 @@ const RETRY_DELAY_MS = 1000
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+/** The `error` of a refusal's body (`{"error": "busy" | "decided"}`), if it names one. */
+async function refusal(res: Response): Promise<unknown> {
+  const body: unknown = await res.json().catch(() => null)
+  return (body as { error?: unknown } | null)?.error
+}
+
 /**
- * Drives the live turns of all chats: sends a message, joins a running turn, joins again
- * after a broken stream (`events?after={last id}`), and stops. The turn belongs to the
- * backend, so leaving a chat neither stops nor drops its stream.
+ * Drives the live turns of all chats: sends a message, answers a question, joins a running
+ * turn, joins again after a broken stream (`events?after={last id}`), and stops. The turn
+ * belongs to the backend, so leaving a chat neither stops nor drops its stream.
  */
 export class LiveTurns {
   private readonly api: Api
@@ -69,10 +91,35 @@ export class LiveTurns {
     })
   }
 
-  /** Draws the turn already running in a chat, from its first event. */
-  join(threadId: string, user: string, base: number): void {
-    const key = this.begin(threadId, user, base)
+  /**
+   * Draws the turn already running in a chat: from its recorded parts up to its last
+   * question that is no longer waiting, then its events from the first (web/API.md).
+   */
+  join(threadId: string, turn: Recorded, base: number): void {
+    const key = this.begin(threadId, turn.user, base, joinStart(turn.parts), null)
     void this.drive(threadId, key, null, () => {})
+  }
+
+  /**
+   * Answers a question of the recorded `turn` (the chat's last, `base` turns before it).
+   * The turn is drawn on from that question at once: a yes reads `doing`, a no stays as
+   * it is until its outcome comes. Resolves like a send; 'decided' (answered already, two
+   * clicks or two tabs) reads the chat again, and 'busy' leaves the card as it was.
+   */
+  answer(
+    threadId: string,
+    requestId: string,
+    answer: 'yes' | 'no',
+    base: number,
+    turn: Recorded,
+  ): Promise<SendResult> {
+    const parts = answerStart(turn.parts, requestId, answer)
+    if (!parts) return Promise.reject(new Error(`no question ${requestId} in this turn`))
+    const key = this.begin(threadId, turn.user, base, parts, requestId)
+    const open = () => this.api.answer(threadId, requestId, answer)
+    return new Promise((resolve) => {
+      void this.drive(threadId, key, open, resolve)
+    })
   }
 
   /** Asks the backend to stop the chat's running turn; its stream then ends with `done`. */
@@ -80,9 +127,21 @@ export class LiveTurns {
     return (await this.api.stop(threadId)).stopped
   }
 
-  private begin(threadId: string, user: string, base: number): number {
+  private begin(
+    threadId: string,
+    user: string,
+    base: number,
+    parts: Part[] = [],
+    answered: string | null = null,
+  ): number {
     const key = ++this.lastKey
-    this.put(threadId, { key, turn: startTurn(user), base })
+    this.put(threadId, {
+      key,
+      turn: startTurn(user, parts),
+      base,
+      seeded: parts.length,
+      answered,
+    })
     return key
   }
 
@@ -126,6 +185,12 @@ export class LiveTurns {
         res = null // the backend could not be reached: tried again below
       }
 
+      if (res?.status === 409 && (await refusal(res)) === 'decided') {
+        // The question was answered already: the chat as it is now says how.
+        report('decided')
+        await this.settle(threadId, key)
+        return
+      }
       if (res?.status === 409 || res?.status === 404) {
         this.drop(threadId, key)
         report(res.status === 409 ? 'busy' : 'missing')
@@ -141,9 +206,11 @@ export class LiveTurns {
         report('started')
         const outcome = await this.consume(threadId, key, res.body)
         if (outcome === 'done') {
-          // A turn refused as busy was never recorded: reading the chat again would take
-          // your message off the screen. It stays, with its line and Try again.
-          if (this.current(threadId, key)?.turn.stopped !== 'busy') {
+          // A message refused as busy was never recorded: reading the chat again would take
+          // it off the screen. It stays, with its line and Try again. An answer refused as
+          // busy leaves its question waiting in the record, so the chat is read again.
+          const ended = this.current(threadId, key)
+          if (ended?.turn.stopped !== 'busy' || ended.answered !== null) {
             await this.settle(threadId, key)
           }
           return

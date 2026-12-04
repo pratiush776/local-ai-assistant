@@ -1,4 +1,4 @@
-// The backend contract, written by hand from web/API.md (v0, step 1, polished).
+// The backend contract, written by hand from web/API.md (v0, step 2, let it act).
 
 export type ModelState = 'waking' | 'ready' | 'unreachable'
 
@@ -68,11 +68,71 @@ export type StopCode =
   | 'needs_decision'
   | 'busy'
 
+/** What a question is about; it picks the card's icon. `other` is a tool of an outside service. */
+export type DecisionKind = 'reminder' | 'event' | 'person' | 'draft' | 'file' | 'other'
+
+/** One value the change saves, in plain words. */
+export interface DecisionRow {
+  label: string
+  value: string
+  /** What the value was before, trimmed to the words that differ; `null` when new or unchanged. */
+  was: string | null
+}
+
+/**
+ * A question asked before a change (web/API.md, "Asking before a change"). Every word on it
+ * is written by the tool, never by the model; the screen writes none of its own.
+ */
+export interface Decision {
+  request_id: string
+  kind: DecisionKind
+  /** The question. */
+  title: string
+  /** The words of the yes button. */
+  action: string
+  rows: DecisionRow[]
+  /** One plain sentence about the consequence. */
+  note: string | null
+  /** Set when text written by someone else was read before this was asked. */
+  warning: string | null
+  /** The receipt's words, by how it ended. */
+  done: string
+  not_done: string
+  failed: string
+  /** The `request_id` of the question this one corrects. */
+  replaces: string | null
+}
+
+/** What became of a question (web/API.md, the Outcome table). */
+export type Outcome =
+  | 'waiting'
+  | 'doing'
+  | 'done'
+  | 'failed'
+  | 'uncertain'
+  | 'declined'
+  | 'left'
+  | 'replaced'
+
+export interface TextPart {
+  type: 'text'
+  /** Markdown, without any closing sentence about how the turn ended; never empty. */
+  text: string
+}
+
+export interface DecisionPart {
+  type: 'decision'
+  decision: Decision
+  outcome: Outcome
+}
+
+/** Something the assistant showed for a message; a turn's parts are in the order shown. */
+export type Part = TextPart | DecisionPart
+
 export interface Turn {
   turn_id: string
   user: string
-  /** Markdown, without any closing sentence about how the turn ended. */
-  answer: string
+  parts: Part[]
   stopped: StopCode | null
 }
 
@@ -94,6 +154,12 @@ export type TurnEvent =
   | { id: number; event: 'delta'; data: { text: string } }
   | { id: number; event: 'tool_call'; data: { name: string; label: string } }
   | { id: number; event: 'tool_result'; data: { name: string; ok: boolean } }
+  | { id: number; event: 'decision'; data: Decision }
+  | {
+      id: number
+      event: 'outcome'
+      data: { request_id: string; outcome: 'done' | 'failed' | 'declined' }
+    }
   | { id: number; event: 'done'; data: { stopped: StopCode | null } }
 
 export type TurnEventKind = TurnEvent['event']

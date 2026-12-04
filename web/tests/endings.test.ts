@@ -36,13 +36,13 @@ describe('the endings table', () => {
       'This chat has grown too long for me to read. Start a new chat and ask again.',
       false,
     ],
-    ['needs_decision', "I can't change things yet, only look them up.", false],
     ['busy', "I'm still finishing something else in this chat.", true],
   ])('`%s` reads "%s" (try again: %s)', (code, line, retry) => {
     expect(endingFor(code)).toEqual({ line, retry })
   })
 
-  it.each(['max_steps', 'working_room'])('`%s` shows no line', (code) => {
+  // A turn waiting on a question shows no line: its card says it.
+  it.each(['max_steps', 'working_room', 'needs_decision'])('`%s` shows no line', (code) => {
     expect(endingFor(code)).toBeNull()
   })
 

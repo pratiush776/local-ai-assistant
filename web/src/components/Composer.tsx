@@ -1,24 +1,49 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type Ref,
+} from 'react'
 import { Glyph, SendIcon, StopIcon } from './Icons'
 
 const BUSY_NOTICE_MS = 4000
+
+export interface ComposerHandle {
+  /** Says, under the field, that a turn still runs here (an answer to a card was refused). */
+  showBusy(): void
+}
 
 interface Props {
   /** A turn runs in this chat: the one button is Stop, and Enter does not send. */
   running: boolean
   /** The chat is being saved to memory: the field and Send are off, and the line says so. */
   saving?: boolean
+  /** The field's placeholder: "Or say what to change" while a question card waits. */
+  placeholder?: string
   /** Resolves false when the message was not taken; it then returns to the field. */
   onSend: (text: string) => Promise<boolean>
   onStop?: () => void
+  ref?: Ref<ComposerHandle>
 }
 
 /** A paper pill: the message field and one filled circle, Send or Stop. */
-export function Composer({ running, saving = false, onSend, onStop }: Props) {
+export function Composer({
+  running,
+  saving = false,
+  placeholder = 'Message Splash',
+  onSend,
+  onStop,
+  ref,
+}: Props) {
   const [text, setText] = useState('')
   const [busyNotice, setBusyNotice] = useState(false)
   const field = useRef<HTMLTextAreaElement>(null)
   const empty = text.trim() === ''
+
+  useImperativeHandle(ref, () => ({ showBusy: () => setBusyNotice(true) }), [])
 
   // Where the pointer is fine (a mouse or trackpad, so a keyboard too) the screen opens
   // with the cursor in the field, at any width; a touch screen would open its keyboard.
@@ -86,7 +111,7 @@ export function Composer({ running, saving = false, onSend, onStop }: Props) {
           rows={1}
           value={text}
           disabled={saving}
-          placeholder="Message Splash"
+          placeholder={placeholder}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={onKeyDown}
           className="max-h-[calc(6lh+1.375rem)] min-w-0 flex-1 resize-none bg-transparent py-[0.6875rem] text-body leading-[1.45] text-ink outline-none placeholder:text-ink-muted disabled:cursor-default"

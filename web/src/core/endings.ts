@@ -20,10 +20,11 @@ export const ENDINGS: Record<StopCode, Ending | null> = {
     line: 'This chat has grown too long for me to read. Start a new chat and ask again.',
     retry: false,
   },
-  needs_decision: { line: "I can't change things yet, only look them up.", retry: false },
   busy: { line: "I'm still finishing something else in this chat.", retry: true },
   max_steps: null,
   working_room: null,
+  // The question card says it.
+  needs_decision: null,
 }
 
 /** The ending for a turn's `stopped`. A code this table does not know reads as `model_error`. */

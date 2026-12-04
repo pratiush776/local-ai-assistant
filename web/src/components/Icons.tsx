@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import type { DecisionKind } from '../core/types'
 
 // The line icons of the approved screens, drawn in currentColor and sized in rem.
 
@@ -110,6 +111,81 @@ export function TickIcon() {
   return (
     <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
       <path d="M3 8.5l3.2 3.2L13 4.8" />
+    </svg>
+  )
+}
+
+// The question card and its receipts: 1.125rem line icons on an 18-unit grid.
+
+/** A question card's icon, by what the change is about; a kind it does not know reads as `other`. */
+export function KindIcon({ kind }: { kind: DecisionKind }) {
+  return (
+    <svg aria-hidden="true" className="size-4.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      {kind === 'reminder' ? (
+        // A bell.
+        <>
+          <path d="M4.5 12.5V8a4.5 4.5 0 0 1 9 0v4.5l1.5 1.5H3z" />
+          <path d="M7.5 16a1.5 1.5 0 0 0 3 0" />
+        </>
+      ) : kind === 'event' ? (
+        // A calendar.
+        <>
+          <rect x="2.5" y="3.5" width="13" height="12" rx="2.5" />
+          <path d="M2.5 7.5h13M6 2v3M12 2v3" />
+        </>
+      ) : kind === 'person' ? (
+        <>
+          <circle cx="9" cy="6.5" r="3" />
+          <path d="M3.5 15.5a5.5 5.5 0 0 1 11 0" />
+        </>
+      ) : kind === 'draft' ? (
+        // An envelope.
+        <>
+          <rect x="2.5" y="4" width="13" height="10" rx="2" />
+          <path d="M3 5l6 4.5L15 5" />
+        </>
+      ) : kind === 'file' ? (
+        // A page with a folded corner.
+        <>
+          <path d="M10.5 2.5H5.5a1.5 1.5 0 0 0-1.5 1.5v10a1.5 1.5 0 0 0 1.5 1.5h7a1.5 1.5 0 0 0 1.5-1.5V6z" />
+          <path d="M10.5 2.5V6H14" />
+        </>
+      ) : (
+        // Anything else (a tool of an outside service): a dot in a circle.
+        <>
+          <circle cx="9" cy="9" r="6.5" />
+          <circle cx="9" cy="9" r="1.5" fill="currentColor" />
+        </>
+      )}
+    </svg>
+  )
+}
+
+/** Before a question card's warning. */
+export function ShieldIcon() {
+  return (
+    <svg aria-hidden="true" className="mt-[0.0625rem] size-4.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9 2 3.5 4.2v4.3c0 3.3 2.3 5.9 5.5 7.5 3.2-1.6 5.5-4.2 5.5-7.5V4.2z" />
+      <path d="M9 6v3.6M9 11.9v.1" />
+    </svg>
+  )
+}
+
+/** Before a done receipt. */
+export function DoneIcon() {
+  return (
+    <svg aria-hidden="true" className="mt-0.5 size-4.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3.5 9.5 7 13l7.5-8" />
+    </svg>
+  )
+}
+
+/** A circled "!": before a receipt for a change that failed or may not have happened. */
+export function AlertIcon() {
+  return (
+    <svg aria-hidden="true" className="mt-0.5 size-4.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+      <circle cx="9" cy="9" r="6.75" />
+      <path d="M9 5.5v4M9 12.4v.1" />
     </svg>
   )
 }

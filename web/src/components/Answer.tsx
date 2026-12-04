@@ -1,45 +1,95 @@
+import { copyText } from '../core/decisions'
 import type { Ending } from '../core/endings'
+import type { Part } from '../core/types'
 import { CopyAnswer } from './CopyAnswer'
+import { DecisionCard } from './DecisionCard'
 import { EndingLine } from './EndingLine'
 import { Markdown } from './Markdown'
 import { WorkingLine } from './WorkingLine'
 
 interface Props {
-  /** The answer so far, as Markdown. */
-  text: string
-  /** The turn is still running: the text is a polite live region and ends in a caret. */
+  /** What the assistant showed, in order; each question with the outcome it is drawn with. */
+  parts: Part[]
+  /** The turn is still running: its text is a polite live region and ends in a caret. */
   live?: boolean
-  /** While working: the sentence beside the dot, or `null` for the dot alone. */
+  /**
+   * While working: the sentence beside the dot, or `null` for the dot alone. A card whose
+   * change is being made holds it; otherwise it follows the parts.
+   */
   working?: string | null
   ending: Ending | null
   onRetry?: () => void
   /** The answer is finished: a copy button sits under it, if it has text. */
   finished: boolean
+  /** The parts from this index on arrived live: a question among them rises in. */
+  arrivedFrom?: number
+  /** The question answered no whose outcome has not come yet: its buttons are off. */
+  answering?: string | null
+  /** Answers a waiting question; given on the chat's last turn only. */
+  onAnswer?: (requestId: string, answer: 'yes' | 'no') => void
 }
 
-/** The assistant's answer: plain text on the page, no bubble, no avatar, no name. */
-export function Answer({ text, live = false, working, ending, onRetry, finished }: Props) {
-  const hasText = text !== ''
+/**
+ * The assistant's answer: its text plain on the page (no bubble, no avatar, no name) and
+ * its questions as cards or receipts, in the order they came.
+ */
+export function Answer({
+  parts,
+  live = false,
+  working,
+  ending,
+  onRetry,
+  finished,
+  arrivedFrom = Infinity,
+  answering = null,
+  onAnswer,
+}: Props) {
+  const doing = parts.some((part) => part.type === 'decision' && part.outcome === 'doing')
+  const copy = copyText(parts)
+  const shown = parts.length > 0
+  const caret = live && working === undefined && !ending && !finished
+  // While the turn runs, the text still to come has its polite live region in place before
+  // its first words arrive, so they are read out; the text part then takes it over.
+  const nextText = live && !finished && parts.at(-1)?.type !== 'text'
   return (
     <div className="flex max-w-measure flex-col">
-      {live ? (
-        <div aria-live="polite">
-          {hasText && <Markdown text={text} live={working === undefined && !ending && !finished} />}
+      {(shown || nextText) && (
+        <div className="flex flex-col gap-3">
+          {parts.map((part, index) => {
+            if (part.type === 'text') {
+              return (
+                <div key={`text-${index}`} aria-live={live ? 'polite' : undefined}>
+                  <Markdown text={part.text} live={caret && index === parts.length - 1} />
+                </div>
+              )
+            }
+            const { decision } = part
+            return (
+              <DecisionCard
+                key={decision.request_id}
+                decision={decision}
+                outcome={part.outcome}
+                arriving={index >= arrivedFrom}
+                working={working}
+                answering={answering === decision.request_id}
+                onAnswer={onAnswer && ((answer) => onAnswer(decision.request_id, answer))}
+              />
+            )
+          })}
+          {nextText && <div key={`text-${parts.length}`} aria-live="polite" className="empty:hidden" />}
         </div>
-      ) : (
-        hasText && <Markdown text={text} />
       )}
-      {working !== undefined && (
-        <div className={hasText ? 'mt-3' : undefined}>
+      {working !== undefined && !doing && (
+        <div className={shown ? 'mt-3' : undefined}>
           <WorkingLine sentence={working} />
         </div>
       )}
       {ending && (
-        <div className={hasText ? 'mt-1' : undefined}>
+        <div className={shown ? 'mt-1' : undefined}>
           <EndingLine ending={ending} onRetry={onRetry} />
         </div>
       )}
-      {finished && hasText && <CopyAnswer text={text} />}
+      {finished && copy !== '' && <CopyAnswer text={copy} />}
     </div>
   )
 }

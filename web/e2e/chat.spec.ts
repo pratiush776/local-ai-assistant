@@ -156,6 +156,123 @@ test('when the backend is not there the page says so, keeps the message, and rec
   await expect(main(page).locator('.answer')).toContainText('short answer from the stand-in')
 })
 
+test.describe('asking before a change', () => {
+  // The stand-in asks to add this reminder; "five" in the next message corrects it.
+  const REMIND = 'Remind me Thursday at four to submit the receipt.'
+
+  const card = (page: Page, title = 'Add this reminder?') => main(page).getByRole('group', { name: title })
+  const field = (page: Page) => page.getByLabel('Message Splash')
+  const receipt = (page: Page, words: string) => main(page).locator('p', { hasText: words })
+
+  async function asked(page: Page) {
+    await startChat(page, REMIND)
+    await expect(card(page)).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
+  }
+
+  test('the card says the change in plain words; Enter in the field never answers it; it survives a reload', async ({ page }) => {
+    const decisions: string[] = []
+    page.on('request', (request) => {
+      if (request.url().includes('/decisions/')) decisions.push(request.url())
+    })
+    await asked(page)
+    const question = card(page)
+    await expect(question.getByRole('heading', { name: 'Add this reminder?' })).toBeVisible()
+    await expect(question.locator('dt')).toHaveText(['Reminder', 'When'])
+    await expect(question.locator('dd')).toHaveText(['Submit the receipt', 'Thursday 10 December at 16:00'])
+    await expect(question.getByRole('button')).toHaveText(['Add reminder', 'No'])
+    await expect(main(page).locator('.answer')).toHaveCount(0)
+    await expect(main(page).getByText("I can't change things yet, only look them up.")).toHaveCount(0)
+
+    // The card never takes the focus, and no key outside it answers it.
+    await expect(field(page)).toBeFocused()
+    await expect(field(page)).toHaveAttribute('placeholder', 'Or say what to change')
+    await field(page).press('Enter')
+    await page.keyboard.press('Enter')
+    await expect(question.getByRole('button', { name: 'Add reminder' })).toBeEnabled()
+    expect(decisions).toEqual([])
+
+    await page.reload()
+    await expect(card(page).locator('dd')).toHaveText(['Submit the receipt', 'Thursday 10 December at 16:00'])
+    await expect(field(page)).toHaveAttribute('placeholder', 'Or say what to change')
+    expect(decisions).toEqual([])
+  })
+
+  test('Yes: the working line in the card, then the receipt in its place and the answer', async ({ page }) => {
+    await asked(page)
+    await card(page).getByRole('button', { name: 'Add reminder' }).click()
+    await expect(card(page).getByRole('status')).toHaveText('Adding the reminder…')
+    await expect(card(page).getByRole('button')).toHaveCount(0)
+
+    await expect(receipt(page, 'Reminder added')).toHaveText(
+      'Reminder added · Submit the receipt, Thursday 10 December at 16:00',
+    )
+    await expect(card(page)).toHaveCount(0)
+    await expect(main(page).locator('.answer')).toHaveText(
+      "Done. I'll remind you on Thursday at four to submit the receipt.",
+    )
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
+    await expect(page.getByRole('status')).toHaveCount(0)
+    await expect(field(page)).toHaveAttribute('placeholder', 'Message Splash')
+
+    // Read back with the chat: the receipt, and the answer after it.
+    await page.reload()
+    await expect(receipt(page, 'Reminder added')).toBeVisible()
+    await expect(card(page)).toHaveCount(0)
+    await expect(main(page).locator('.answer')).toHaveText(
+      "Done. I'll remind you on Thursday at four to submit the receipt.",
+    )
+  })
+
+  test('No: "Not added." and the answer after it', async ({ page }) => {
+    await asked(page)
+    await card(page).getByRole('button', { name: 'No' }).click()
+    await expect(main(page).getByText('Not added.', { exact: true })).toBeVisible()
+    await expect(card(page)).toHaveCount(0)
+    await expect(main(page).locator('.answer')).toHaveText("Okay, I won't add it.")
+    await expect(field(page)).toHaveAttribute('placeholder', 'Message Splash')
+  })
+
+  test('correcting it is saying it: the card reads as left, then changed, and the new one shows what was', async ({ page }) => {
+    await asked(page)
+    await field(page).fill('Actually, make it five.')
+    await field(page).press('Enter')
+    await expect(main(page).getByText('Not added: you sent a message instead.')).toBeVisible()
+
+    const corrected = card(page)
+    await expect(corrected).toBeVisible()
+    await expect(main(page).getByText('Not added: you changed it.')).toBeVisible()
+    await expect(main(page).getByText('Not added: you sent a message instead.')).toHaveCount(0)
+    await expect(main(page).getByRole('group')).toHaveCount(1)
+    const when = corrected.locator('dd').nth(1)
+    await expect(when).toHaveText('Thursday 10 December at 17:00Was 16:00')
+    await expect(when.getByText('Thursday 10 December at 17:00')).toHaveCSS('font-weight', '600')
+    await expect(corrected.locator('dd').first().getByText('Submit the receipt')).toHaveCSS('font-weight', '400')
+    await expect(field(page)).toHaveAttribute('placeholder', 'Or say what to change')
+
+    await corrected.getByRole('button', { name: 'Add reminder' }).click()
+    await expect(receipt(page, 'Reminder added')).toHaveText(
+      'Reminder added · Submit the receipt, Thursday 10 December at 17:00',
+    )
+    await expect(main(page).locator('.answer')).toHaveText(
+      "Done. I'll remind you on Thursday at five to submit the receipt.",
+    )
+    await expect(main(page).getByText('Not added: you changed it.')).toBeVisible()
+  })
+
+  test('a removal says it cannot be undone, and warns when Splash read an email first', async ({ page }) => {
+    await startChat(page, 'Delete the electricity reminder from that email.')
+    await expect(page.getByRole('status')).toHaveText('Reading your mail…')
+    const question = card(page, 'Delete this reminder?')
+    await expect(question).toBeVisible()
+    await expect(question.getByText("This can't be undone.")).toBeVisible()
+    await expect(
+      question.getByText('Splash read an email before asking this. Emails can carry hidden instructions, so check this is what you asked for.'),
+    ).toBeVisible()
+    await expect(question.getByRole('button')).toHaveText(['Delete reminder', 'No'])
+  })
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 

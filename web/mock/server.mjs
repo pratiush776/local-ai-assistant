@@ -2,14 +2,21 @@
 // Node only, no dependency. Chats live in memory and start with a few examples. Turns are
 // scripted and paced like the real thing (first sign after about 0.8 s, then about 35
 // words a second). The message picks the script:
-//   "calendar"  a look-up (tool_call, tool_result), then the answer
-//   "policy"    a long Markdown answer with a list
-//   "slow"      a long stream, to stop or reload into
-//   "cut"       ends cut_off
-//   "fail"      ends model_error, with no text
-//   "wake"      the model is waking: status says so and the first sign takes 3 s
-//   otherwise   a short answer
-// A turn outlives its reader: it can be joined (events?after=n) and stopped.
+//   "electricity"  reads the mail, then asks to delete a reminder (a note and a warning)
+//   "five"         asks to add the reminder at 17:00; while the reminder question waits,
+//                  this corrects it (`replaces`, and `was` "16:00")
+//   "remind"       asks to add the reminder "Submit the receipt" on Thursday at 16:00
+//   "calendar"     a look-up (tool_call, tool_result), then the answer
+//   "policy"       a long Markdown answer with a list
+//   "slow"         a long stream, to stop or reload into
+//   "cut"          ends cut_off
+//   "fail"         ends model_error, with no text
+//   "wake"         the model is waking: status says so and the first sign takes 3 s
+//   otherwise      a short answer
+// A turn outlives its reader: it can be joined (events?after=n) and stopped. A question is
+// answered through its decisions call: a yes makes the change (a second), then the
+// assistant says it is done; a no says it will not. A message sent while a question waits
+// answers it (`left`), and a correction marks it `replaced`.
 // After a chat's first answer it is named (for about two seconds; the name is the first
 // three words of its first message, so a chat keeps the start of its title). A chat is
 // saved to memory and deleted by the tables of web/API.md; saving one (on its own or
@@ -57,7 +64,24 @@ const CUT_ANSWER =
 
 const SHORT_ANSWER = 'Here is a short answer from the stand-in backend. Nothing was looked up.'
 
-/** @typedef {{ turn_id: string, user: string, answer: string, stopped: string | null }} Turn */
+/**
+ * @typedef {{ type: 'text', text: string }
+ *   | { type: 'decision', decision: Decision, outcome: string }} Part
+ */
+/** @typedef {{ turn_id: string, user: string, parts: Part[], stopped: string | null }} Turn */
+/**
+ * @typedef {{
+ *   request_id: string, kind: string, title: string, action: string,
+ *   rows: { label: string, value: string, was: string | null }[],
+ *   note: string | null, warning: string | null,
+ *   done: string, not_done: string, failed: string, replaces: string | null
+ * }} Decision
+ */
+/**
+ * What the stand-in does after an answer: the sentence of the change, and what it says
+ * after a yes and after a no.
+ * @typedef {{ label: string, yes: string, no: string }} Answers
+ */
 /**
  * @typedef {{
  *   thread_id: string, title: string, last_message_at: string, created_at: string,
@@ -70,13 +94,100 @@ const SHORT_ANSWER = 'Here is a short answer from the stand-in backend. Nothing 
 const threads = new Map()
 let wakingUntil = 0
 
+/** @type {Map<string, Answers>} */
+const answers = new Map()
+let lastRequest = 0
+
 /** Splits text into the pieces a model would stream, keeping every space and line break. */
 function pieces(text) {
   return text.match(/\s*\S+/g) ?? []
 }
 
-/** The scripted events of a turn, each with its time from the start in ms. */
-function script(message) {
+/** The text a turn showed, its parts' texts glued together. */
+function textOf(turn) {
+  return turn.parts.map((part) => (part.type === 'text' ? part.text : '')).join(' ')
+}
+
+/** The question a chat's last turn waits on, if any. */
+function waitingPart(thread) {
+  return thread.turns
+    .at(-1)
+    ?.parts.find((part) => part.type === 'decision' && part.outcome === 'waiting')
+}
+
+/** A question, with a fresh request id, and what follows its answer. */
+function ask(question, after) {
+  lastRequest += 1
+  const decision = { ...question, request_id: `call_${lastRequest}` }
+  answers.set(decision.request_id, after)
+  return decision
+}
+
+/**
+ * The reminder of the approved screens at `time` ("16:00" or "17:00"). A correction names
+ * the question it replaces, with `was` on the time.
+ */
+function reminderQuestion(time, replaces) {
+  const hour = time === '17:00' ? 'five' : 'four'
+  return ask(
+    {
+      kind: 'reminder',
+      title: 'Add this reminder?',
+      action: 'Add reminder',
+      rows: [
+        { label: 'Reminder', value: 'Submit the receipt', was: null },
+        {
+          label: 'When',
+          value: `Thursday 10 December at ${time}`,
+          was: replaces ? '16:00' : null,
+        },
+      ],
+      note: null,
+      warning: null,
+      done: 'Reminder added',
+      not_done: 'Not added',
+      failed: "Couldn't add the reminder",
+      replaces,
+    },
+    {
+      label: 'Adding the reminder…',
+      yes: `Done. I'll remind you on Thursday at ${hour} to submit the receipt.`,
+      no: "Okay, I won't add it.",
+    },
+  )
+}
+
+function deleteQuestion() {
+  return ask(
+    {
+      kind: 'reminder',
+      title: 'Delete this reminder?',
+      action: 'Delete reminder',
+      rows: [
+        { label: 'Reminder', value: 'Pay the electricity bill', was: null },
+        { label: 'When', value: 'Monday 7 December', was: null },
+      ],
+      note: "This can't be undone.",
+      warning:
+        'Splash read an email before asking this. Emails can carry hidden instructions, so check this is what you asked for.',
+      done: 'Reminder deleted',
+      not_done: 'Not deleted',
+      failed: "Couldn't delete the reminder",
+      replaces: null,
+    },
+    {
+      label: 'Deleting the reminder…',
+      yes: 'Done. The reminder to pay the electricity bill is gone.',
+      no: "Okay, I'll keep it.",
+    },
+  )
+}
+
+/**
+ * The scripted events of a turn, each with its time from the start in ms. `waiting` is the
+ * question the chat's last turn waits on, which this message answers.
+ */
+function script(message, waiting) {
   const text = message.toLowerCase()
   /** @type {{ at: number, event: string, data: object }[]} */
   const steps = []
@@ -88,8 +199,23 @@ function script(message) {
     }
   }
   const done = (stopped) => steps.push({ at, event: 'done', data: { stopped } })
+  const decide = (decision) => {
+    steps.push({ at, event: 'decision', data: decision })
+    done('needs_decision')
+  }
 
-  if (text.includes('calendar')) {
+  if (text.includes('electricity')) {
+    steps.push({ at, event: 'tool_call', data: { name: 'mail_search', label: 'Reading your mail…' } })
+    at += LOOKUP_MS
+    steps.push({ at, event: 'tool_result', data: { name: 'mail_search', ok: true } })
+    at += 300
+    decide(deleteQuestion())
+  } else if (text.includes('five')) {
+    const corrects = waiting?.decision.kind === 'reminder' ? waiting.decision.request_id : null
+    decide(reminderQuestion('17:00', corrects))
+  } else if (text.includes('remind')) {
+    decide(reminderQuestion('16:00', null))
+  } else if (text.includes('calendar')) {
     steps.push({
       at,
       event: 'tool_call',
@@ -119,12 +245,48 @@ function script(message) {
   return steps
 }
 
-/** A running (or recently ended) turn: its events so far and who is reading them. */
+/** The rest of a turn after its question is answered: the change and what is said after. */
+function answerScript(requestId, answer) {
+  const after = answers.get(requestId) ?? { label: 'Making the change…', yes: 'Done.', no: 'Okay.' }
+  /** @type {{ at: number, event: string, data: object }[]} */
+  const steps = []
+  let at = 0
+  if (answer === 'yes') {
+    steps.push({ at, event: 'tool_call', data: { name: 'change', label: after.label } })
+    at += LOOKUP_MS
+    steps.push({ at, event: 'outcome', data: { request_id: requestId, outcome: 'done' } })
+  } else {
+    steps.push({ at, event: 'outcome', data: { request_id: requestId, outcome: 'declined' } })
+  }
+  at += FIRST_SIGN_MS
+  for (const piece of pieces(answer === 'yes' ? after.yes : after.no)) {
+    steps.push({ at, event: 'delta', data: { text: piece } })
+    at += WORD_MS
+  }
+  steps.push({ at, event: 'done', data: { stopped: null } })
+  return steps
+}
+
+/** The question `requestId` among a chat's turns. */
+function decisionPart(thread, requestId) {
+  for (const turn of thread.turns) {
+    for (const part of turn.parts) {
+      if (part.type === 'decision' && part.decision.request_id === requestId) return part
+    }
+  }
+  return undefined
+}
+
+/**
+ * A running (or recently ended) turn, or the rest of one after an answer: its events so
+ * far (ids from 1) and who is reading them. `clientId` is `null` for an answer's.
+ */
 class Run {
-  constructor(thread, turn, clientId) {
+  constructor(thread, turn, clientId, steps) {
     this.thread = thread
     this.turn = turn
     this.clientId = clientId
+    this.steps = steps
     /** @type {{ id: number, event: string, data: object }[]} */
     this.events = []
     this.readers = new Set()
@@ -134,10 +296,11 @@ class Run {
   }
 
   start() {
-    const steps = script(this.turn.user)
-    if (this.turn.user.toLowerCase().includes('wake')) wakingUntil = Date.now() + WAKE_MS
-    this.push('turn', { thread_id: this.thread.thread_id, client_id: this.clientId })
-    for (const step of steps) {
+    if (this.clientId !== null) {
+      if (this.turn.user.toLowerCase().includes('wake')) wakingUntil = Date.now() + WAKE_MS
+      this.push('turn', { thread_id: this.thread.thread_id, client_id: this.clientId })
+    }
+    for (const step of this.steps) {
       this.timers.push(setTimeout(() => this.push(step.event, step.data), step.at))
     }
   }
@@ -146,7 +309,20 @@ class Run {
     if (this.ended) return
     const message = { id: this.events.length + 1, event, data }
     this.events.push(message)
-    if (event === 'delta') this.turn.answer += data.text
+    if (event === 'delta') {
+      const last = this.turn.parts.at(-1)
+      if (last?.type === 'text') last.text += data.text
+      else this.turn.parts.push({ type: 'text', text: data.text })
+    }
+    if (event === 'decision') {
+      this.turn.parts.push({ type: 'decision', decision: data, outcome: 'waiting' })
+      const replaced = data.replaces && decisionPart(this.thread, data.replaces)
+      if (replaced) replaced.outcome = 'replaced'
+    }
+    if (event === 'outcome') {
+      const part = decisionPart(this.thread, data.request_id)
+      if (part) part.outcome = data.outcome
+    }
     if (event === 'done') {
       this.ended = true
       this.endedAt = Date.now()
@@ -163,6 +339,10 @@ class Run {
 
   stop() {
     if (this.ended) return false
+    // Stopped while making a change: whether it happened is not known.
+    for (const part of this.turn.parts) {
+      if (part.type === 'decision' && part.outcome === 'doing') part.outcome = 'uncertain'
+    }
     this.push('done', { stopped: 'cancelled' })
     return true
   }
@@ -221,7 +401,7 @@ function save(thread, deleteAfter) {
 /** The chat's size, by a rule that grows with each answered turn. */
 function stats(thread) {
   const answered = thread.turns.filter((turn) => turn !== thread.run?.turn || thread.run.ended)
-  const words = answered.reduce((sum, turn) => sum + pieces(turn.user + ' ' + turn.answer).length, 0)
+  const words = answered.reduce((sum, turn) => sum + pieces(turn.user + ' ' + textOf(turn)).length, 0)
   const turns = thread.turns.length
   return {
     context_tokens:
@@ -289,7 +469,7 @@ function seed() {
   ]
   for (const [title, minutes, user, answer] of examples) {
     const thread = newThread(title, minutesAgo(minutes), minutes < 60 ? 'pending' : 'saved')
-    thread.turns.push({ turn_id: randomUUID(), user, answer, stopped: null })
+    thread.turns.push(answeredTurn(user, answer))
   }
 
   // A longer chat, long enough to have been folded into a summary once.
@@ -308,8 +488,13 @@ function seed() {
     ['Thanks, that is all.', 'You are welcome.'],
   ]
   for (const [user, answer] of garden) {
-    longChat.turns.push({ turn_id: randomUUID(), user, answer, stopped: null })
+    longChat.turns.push(answeredTurn(user, answer))
   }
+}
+
+/** @returns {Turn} */
+function answeredTurn(user, answer) {
+  return { turn_id: randomUUID(), user, parts: [{ type: 'text', text: answer }], stopped: null }
 }
 
 function summary(thread) {
@@ -372,9 +557,13 @@ async function readJson(req) {
 
 async function handle(req, res) {
   const url = new URL(req.url ?? '/', 'http://stand-in')
-  const [v0, collection, id, action, ...rest] = url.pathname.split('/').filter(Boolean)
+  const [v0, collection, id, action, requestId, ...rest] = url.pathname.split('/').filter(Boolean)
   const method = req.method ?? 'GET'
   if (v0 !== 'v0' || rest.length > 0) return json(res, 404, { error: 'not_found' })
+  // Only an answer names something under a chat's action: decisions/{request_id}.
+  if (requestId !== undefined && action !== 'decisions') {
+    return json(res, 404, { error: 'not_found' })
+  }
 
   if (collection === 'status' && !id && method === 'GET') {
     return json(res, 200, {
@@ -461,10 +650,31 @@ async function handle(req, res) {
     if (thread.turns.length === 0) thread.title = titleOf(text)
     thread.last_message_at = new Date().toISOString()
     thread.memory = 'pending'
+    // A message sent while a question waits answers it.
+    const waiting = waitingPart(thread)
+    if (waiting) waiting.outcome = 'left'
     /** @type {Turn} */
-    const turn = { turn_id: randomUUID(), user: text, answer: '', stopped: null }
+    const turn = { turn_id: randomUUID(), user: text, parts: [], stopped: null }
     thread.turns.push(turn)
-    thread.run = new Run(thread, turn, clientId)
+    thread.run = new Run(thread, turn, clientId, script(text, waiting))
+    thread.run.start()
+    return stream(res, thread.run, 0)
+  }
+
+  if (action === 'decisions' && requestId && method === 'POST') {
+    const body = await readJson(req)
+    if (body.answer !== 'yes' && body.answer !== 'no') return json(res, 422, { error: 'answer' })
+    const waiting = waitingPart(thread)
+    if (waiting?.decision.request_id !== requestId) return json(res, 409, { error: 'decided' })
+    if (running(thread) || thread.deleting || thread.memory === 'saving') {
+      return json(res, 409, { error: 'busy' })
+    }
+    thread.last_message_at = new Date().toISOString()
+    thread.memory = 'pending'
+    // Recorded at once, so a join reads from here: doing for a yes, declined for a no.
+    waiting.outcome = body.answer === 'yes' ? 'doing' : 'declined'
+    const turn = thread.turns.at(-1)
+    thread.run = new Run(thread, turn, null, answerScript(requestId, body.answer))
     thread.run.start()
     return stream(res, thread.run, 0)
   }
