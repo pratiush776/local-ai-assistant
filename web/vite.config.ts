@@ -19,6 +19,10 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
+      // While the product is being built the page keeps no saved copy of itself: a service
+      // worker would go on showing the previous build until every tab was closed. This one
+      // removes any worker already installed. Take the line out to make the app work offline.
+      selfDestroying: true,
       injectRegister: 'script-defer',
       // Placeholder icon: generated from this one SVG.
       pwaAssets: {

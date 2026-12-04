@@ -195,8 +195,8 @@ there is no uppercase and no letter-spaced label.
 
 - Answers are `body` (1.03rem / 1.6) at a measure of at most 40rem.
 - Your message is `message` (1rem / 1.45) in the bubble.
-- A chat's title at the top of its conversation is `title`: 1.125rem, quiet. It names the
-  chat; it is not a headline.
+- A chat's title at the top of its conversation is `row` size, weight 500, `ink-muted`,
+  at the bar's left edge: where people expect it, and no louder than a label.
 - Every size is in `rem` and follows the fluid root (see Responsive).
 - Emphasis inside an answer is weight 600, never colour.
 - Weights in use: 400, 500, 600 for Figtree; 700 for Bricolage Grotesque.
@@ -271,8 +271,8 @@ more, so the phone does not zoom the page when it takes focus.
 **Flat.** No shadows anywhere. Depth is the tone step from bone to paper, and nothing
 else. The composer is separated by a hairline, which turns to `ink-muted` while it holds
 focus (ink was too loud: on a computer the field holds focus all the time). The
-conversation's top bar is opaque bone; once the conversation is scrolled, a hairline sits
-under it, so nothing peeks out from beneath the title.
+conversation's top bar is opaque bone with no line under it: the conversation disappears
+beneath it and never runs into the title.
 
 ## Shapes
 
@@ -339,7 +339,7 @@ fails the row comes back as it was and one line says so at the top of the screen
 "Couldn't save that chat to memory, so it was kept."
 
 ### Chat details
-At the right end of a conversation's top bar: a small ring that fills as the chat's
+At the right edge of a conversation's top bar, opposite the title: a small ring that fills as the chat's
 context fills, with the share beside it in `meta` ("32%"; the ring alone in a narrow
 window). The ring's track is `rule` and its arc `ink-muted`, turning `ink` from 80%. It
 opens a small `paper` panel with a hairline:

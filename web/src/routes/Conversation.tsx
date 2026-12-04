@@ -8,7 +8,6 @@ import { ApiError } from '../core/api'
 import { endingFor } from '../core/endings'
 import type { LiveEntry } from '../core/live'
 import { momentOf } from '../core/turn'
-import { useScreenContext } from '../screen'
 import { statusQuery, threadQuery, useLiveTurn, useServices } from '../services'
 
 const WAKING = 'Waking up. The first message takes a few seconds.'
@@ -31,10 +30,7 @@ function ConversationView({ threadId }: { threadId: string }) {
   const scroller = useRef<HTMLDivElement>(null)
   const column = useRef<HTMLDivElement>(null)
   const following = useRef(true)
-  const { setScrolled } = useScreenContext()
 
-  // The top bar's hairline belongs to this conversation's scrolling.
-  useEffect(() => () => setScrolled(false), [setScrolled])
 
   useEffect(() => {
     if (error instanceof ApiError && error.status === 404) navigate('/', { replace: true })
@@ -87,7 +83,6 @@ function ConversationView({ threadId }: { threadId: string }) {
           const box = event.currentTarget
           following.current =
             box.scrollHeight - box.scrollTop - box.clientHeight < FOLLOW_SLACK_PX
-          setScrolled(box.scrollTop > 0)
         }}
         // `relative`: the labels for screen readers inside are placed out of the flow; held
         // here, they scroll with the conversation instead of making the page itself taller.

@@ -4,7 +4,6 @@ import { Outlet, useMatch } from 'react-router'
 import { listRefetchInterval } from '../core/chats'
 import { chatTitle } from '../core/time'
 import type { ThreadSummary } from '../core/types'
-import type { ScreenContext } from '../screen'
 import { threadQuery, threadsQuery, usePendingMessage, useServices } from '../services'
 import { currentPanel, subscribePanel } from '../theme/panel'
 import { ChatsPanel } from './ChatsPanel'
@@ -28,7 +27,6 @@ export function Shell() {
   })
   const pending = usePendingMessage(threadId)
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
-  const [scrolled, setScrolled] = useState(false)
   // The chats list is the page's standing question to the backend. While it fails, the
   // page says so and asks again every few seconds, so the line goes by itself. While a
   // chat is being named or saved, it is read every two seconds until that is done.
@@ -75,7 +73,7 @@ export function Shell() {
         </div>
       )}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <TopBar title={title} details={details} scrolled={scrolled} />
+        <TopBar title={title} details={details} />
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           {unreachable && (
             <p role="status" className="px-4 pt-3 text-center text-meta text-ink-muted">
@@ -87,7 +85,7 @@ export function Shell() {
               Couldn't save that chat to memory, so it was kept.
             </p>
           )}
-          <Outlet context={{ setScrolled } satisfies ScreenContext} />
+          <Outlet />
         </main>
       </div>
     </div>

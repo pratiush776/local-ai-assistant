@@ -221,23 +221,6 @@ test('a long conversation scrolls inside its own box; the page itself never grow
   }
 })
 
-test('the top bar has a hairline only once the conversation has scrolled', async ({ page }) => {
-  await page.setViewportSize({ width: 1024, height: 520 })
-  await longConversation(page)
-  const bar = page.getByRole('banner')
-  // The conversation's scrolling box: the parent of the column that holds the turns.
-  const scroller = main(page).locator('.turn').first().locator('xpath=../..')
-  const line = () => bar.evaluate((el) => getComputedStyle(el).borderBottomColor)
-
-  await expect(bar.getByRole('heading', { level: 1 })).toHaveText(LONG_WORD)
-  await scroller.evaluate((el) => el.scrollTo(0, 0))
-  await expect.poll(line).toBe('rgba(0, 0, 0, 0)')
-
-  await scroller.hover()
-  await page.mouse.wheel(0, 300)
-  await expect.poll(line).toBe('rgb(223, 220, 214)') // `rule`, light
-})
-
 test('copy writes the answer\'s Markdown to the clipboard and says "Copied"', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await page.setViewportSize({ width: 1440, height: HEIGHT })

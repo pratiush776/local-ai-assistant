@@ -23,8 +23,6 @@ interface Props {
   title: string | null
   /** The open chat's details; `null` on the new-chat screen. */
   details: Details | null
-  /** The conversation below has scrolled: a hairline sits under the bar. */
-  scrolled: boolean
 }
 
 /**
@@ -35,7 +33,7 @@ interface Props {
  * (it docks the panel again) and the new-chat button at the left, then the title, then
  * chat details.
  */
-export function TopBar({ title, details, scrolled }: Props) {
+export function TopBar({ title, details }: Props) {
   const [sheet, setSheet] = useState(false)
   const navigate = useNavigate()
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
@@ -65,14 +63,10 @@ export function TopBar({ title, details, scrolled }: Props) {
   )
 
   return (
-    // Three columns: the middle one lines up with the conversation column below (the same
-    // side padding, the same 45rem at most); the buttons take the sides.
-    <header
-      className={`grid min-h-11 grid-cols-[1fr_minmax(0,var(--container-column))_1fr] items-center border-b bg-bone px-side pt-3 pb-2 wide:pt-2 ${
-        scrolled ? 'border-rule' : 'border-transparent'
-      }`}
-    >
-      <div className="col-start-1 flex items-center gap-2 pe-2">
+    // Opaque, so the conversation disappears under it and never runs into the title. The
+    // title starts at the left edge and chat details end at the right edge.
+    <header className="flex min-h-11 items-center gap-2 bg-bone px-side pt-3 pb-2 wide:pt-2">
+      <div className="flex shrink-0 items-center gap-2 empty:hidden">
         {wide ? (
           !docked && (
             <>
@@ -114,10 +108,10 @@ export function TopBar({ title, details, scrolled }: Props) {
       </div>
 
       {title !== null && (
-        <h1 className="col-start-2 min-w-0 truncate font-display text-title">{title}</h1>
+        <h1 className="min-w-0 truncate text-row font-medium text-ink-muted">{title}</h1>
       )}
 
-      <div className="col-start-3 flex items-center justify-end gap-2 ps-2">
+      <div className="ms-auto flex shrink-0 items-center gap-2">
         {details && <ChatDetails details={details} wide={wide} />}
         {!wide && newChat}
       </div>
