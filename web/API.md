@@ -63,8 +63,10 @@ to the backend (the page still calls its own origin).
 
 ## Deleting a chat
 
-A deleted chat is gone from the list and reads as `404`. Its conversation is erased for
-good. What was saved to memory from it stays (that is what saving is for).
+A deleted chat is gone from the list and reads as `404`. Its conversation is erased from
+the chats' record. What was saved to memory from it stays (that is what saving is for).
+The per-turn trace files (`data/traces`, kept for looking back while the product is
+built) are not touched by a delete: they carry no chat id today.
 
 What `DELETE /v0/threads/{id}` does depends on the chat's `memory`:
 

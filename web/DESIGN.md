@@ -328,7 +328,7 @@ A dialog on `paper` (1.5rem corners, a hairline, no shadow) over the page dimmed
 
 | The chat is | Title | Body | Buttons |
 |---|---|---|---|
-| saved, or empty | Delete this chat? | "The conversation is removed for good. What Splash learned from it stays in memory." (an empty chat: only the first sentence) | Cancel · **Delete** |
+| saved, or empty | Delete this chat? | "The conversation is removed. What Splash learned from it stays in memory." (an empty chat: only the first sentence) | Cancel · **Delete** |
 | not saved yet | This chat isn't in memory yet | "Splash hasn't saved anything from this chat to memory. If you delete it now, nothing from it will be remembered." | Cancel · Delete without saving · **Save to memory, then delete** |
 
 The bold button is the one filled button (`ink`); the others are quiet (`tint`) or plain
