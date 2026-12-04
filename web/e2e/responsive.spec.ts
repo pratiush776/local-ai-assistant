@@ -211,7 +211,7 @@ test('the hidden copy button adds no space between two turns', async ({ page }) 
 
 test('a long conversation scrolls inside its own box; the page itself never grows', async ({ page }) => {
   for (const width of [720, 1440]) {
-    await page.setViewportSize({ width, height: 500 })
+    await page.setViewportSize({ width, height: 320 })
     await longConversation(page)
     const sizes = await page.evaluate(() => {
       const root = document.documentElement

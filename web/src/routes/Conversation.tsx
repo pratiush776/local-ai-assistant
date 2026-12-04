@@ -89,7 +89,9 @@ function ConversationView({ threadId }: { threadId: string }) {
             box.scrollHeight - box.scrollTop - box.clientHeight < FOLLOW_SLACK_PX
           setScrolled(box.scrollTop > 0)
         }}
-        className="min-h-0 flex-1 overflow-y-auto px-side"
+        // `relative`: the labels for screen readers inside are placed out of the flow; held
+        // here, they scroll with the conversation instead of making the page itself taller.
+        className="relative min-h-0 flex-1 overflow-y-auto px-side"
       >
         <div
           ref={column}
