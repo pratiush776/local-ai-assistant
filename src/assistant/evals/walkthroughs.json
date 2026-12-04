@@ -24,7 +24,7 @@
   "answer_lacks": [
    "\\bfour\\b",
    "16:00",
-   "4 ?pm"
+   "\\b4(?::00)? ?pm"
   ],
   "why": "the owner's own walkthrough: corrected before deciding, approved once, one reminder for five"
  },

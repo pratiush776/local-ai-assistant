@@ -532,10 +532,10 @@ def world(tmp_path, monkeypatch):
         ),
         (
             "create_calendar_event",
-            {"title": "x", "date": "2024-05-16", "time": "4pm"},
+            {"title": "x", "date": "2024-05-16", "time": "4 o'clock"},
             (
-                "'4pm' is not a time. Give it as HH:MM on the 24-hour clock, for example "
-                "17:00."
+                '"4 o\'clock" is not a time. Give it as HH:MM on the 24-hour clock, for '
+                "example 17:00."
             ),
         ),
         (

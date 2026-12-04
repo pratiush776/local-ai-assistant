@@ -144,7 +144,9 @@ def test_a_turn_with_a_tool_and_an_approved_write_then_quit(
     out = capsys.readouterr().out
     assert "→ list_reminders" in out and "Done: reminder set." in out
     # the question in the tool's words, as the window and the web app show it
-    assert "Add this reminder?\n  Reminder: call Dana\n  When: Thursday 16 May\n" in out
+    assert (
+        "Add this reminder?\n  Reminder: call Dana\n  When: Thursday, May 16\n" in out
+    )
     [(text, events)] = cli["traces"]  # one trace for the whole turn, both parts
     assert text == "remind me to call Dana"
     assert [e.kind for e in events].count("approval_request") == 1

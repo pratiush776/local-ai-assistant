@@ -23,7 +23,7 @@ def _when(day: str, time: str | None) -> str:
 
 
 def _in_words(day: str, time: str | None) -> str:
-    """The stored day and time as the user reads them: 'Thursday 16 May at 17:00'."""
+    """The stored day and time as the user reads them: 'Thursday, May 16 at 5:00 PM'."""
     return when.in_words(Day.fromisoformat(day), time)
 
 

@@ -474,7 +474,7 @@ def test_a_change_stops_at_the_question_and_nothing_is_changed(
         "action": "Add reminder",
         "rows": [
             {"label": "Reminder", "value": "buy milk", "was": None},
-            {"label": "When", "value": "Thursday 16 May", "was": None},
+            {"label": "When", "value": "Thursday, May 16", "was": None},
         ],
         "note": None,
         "warning": None,

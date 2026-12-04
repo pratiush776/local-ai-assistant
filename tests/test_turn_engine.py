@@ -2506,7 +2506,7 @@ def test_a_proposal_after_a_message_instead_of_a_decision_says_what_it_replaces(
     assert decision["replaces"] == first.data["request_id"]
     assert decision["rows"] == [
         {"label": "Reminder", "value": "Submit the receipt", "was": None},
-        {"label": "When", "value": "Thursday 16 May at 17:00", "was": "16:00"},
+        {"label": "When", "value": "Thursday, May 16 at 5:00 PM", "was": "4:00 PM"},
     ]
     # read back from the record alone, it is the same card, and the first one was
     # replaced by it
@@ -2535,8 +2535,8 @@ def test_a_correction_carries_what_each_changed_value_was(model_server, db, ran)
     # nothing is shared at the start or the end: the whole earlier value
     assert moved.data["decision"]["rows"][1] == {
         "label": "When",
-        "value": "Friday 17 May",
-        "was": "Thursday 16 May at 16:00",
+        "value": "Friday, May 17",
+        "was": "Thursday, May 16 at 4:00 PM",
     }
     # the same request, asked again: it replaces the one before, and nothing changed
     assert again.data["decision"]["replaces"] == moved.data["request_id"]
@@ -2555,6 +2555,41 @@ def test_was_is_matched_only_by_a_label_on_one_row():
 
 
 def test_was_is_trimmed_to_the_words_that_differ():
+    # a time and its AM/PM are one word: "4:00 PM", not "4:00"
+    assert (
+        engine._differing(
+            "Thursday, December 10 at 4:00 PM", "Thursday, December 10 at 5:00 PM"
+        )
+        == "4:00 PM"
+    )
+    # and so is a span of times, with one AM/PM or two
+    assert (
+        engine._differing(
+            "Tuesday, December 8, 12:30–1:30 PM", "Tuesday, December 8, 1:00–2:00 PM"
+        )
+        == "12:30–1:30 PM"
+    )
+    assert (
+        engine._differing(
+            "Tuesday, December 8, 11:30 AM–12:30 PM",
+            "Tuesday, December 8, 1:00–2:00 PM",
+        )
+        == "11:30 AM–12:30 PM"
+    )
+    assert (
+        engine._differing(
+            "Wednesday, December 9 at 4:00 PM", "Thursday, December 10 at 4:00 PM"
+        )
+        == "Wednesday, December 9"
+    )
+    # a comma before the dropped words goes with them
+    assert (
+        engine._differing(
+            "Tuesday, December 8, 12:30–1:30 PM", "Wednesday, December 9, 12:30–1:30 PM"
+        )
+        == "Tuesday, December 8"
+    )
+    # on a 24-hour clock
     assert (
         engine._differing(
             "Thursday 10 December at 16:00", "Thursday 10 December at 17:00"
@@ -2567,16 +2602,10 @@ def test_was_is_trimmed_to_the_words_that_differ():
         )
         == "10:00–11:00"
     )
-    assert (
-        engine._differing(
-            "Wednesday 9 December at 16:00", "Thursday 10 December at 16:00"
-        )
-        == "Wednesday 9"
-    )
     # nothing left once the shared words go: the whole earlier value
     assert (
-        engine._differing("Thursday 10 December", "Thursday 10 December at 16:00")
-        == "Thursday 10 December"
+        engine._differing("Thursday, December 10", "Thursday, December 10 at 4:00 PM")
+        == "Thursday, December 10"
     )
     # the line breaks inside what is kept stay
     assert (

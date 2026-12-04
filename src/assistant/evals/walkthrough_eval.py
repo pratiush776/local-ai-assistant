@@ -21,8 +21,8 @@ The two text checks read different text on purpose. `shows` reads everything sho
 since the user's last message, before a decision card and after it: asked to "show
 Thursday's and add one for rent", the assistant lists Thursday's, asks about the rent,
 and after the decision only confirms it, and the user has been shown both. `answer_lacks`
-reads the closing answer alone: before the card "moving it from 16:00 to 17:00" is
-right, and a closing "set for 16:00" is not.
+reads the closing answer alone: before the card "moving it from 4:00 PM to 5:00 PM" is
+right, and a closing "set for 4:00 PM" is not.
 """
 
 import json

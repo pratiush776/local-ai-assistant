@@ -68,3 +68,72 @@ def test_the_date_line_spells_out_the_weekday_and_the_week_ahead(monkeypatch):
     line = clock.date_line()
     assert line.startswith("Today is Wednesday, 2026-12-30.")
     assert "Friday 2027-01-01" in line and line.endswith("Wednesday 2027-01-06.")
+
+
+# ---------- the clock's style ----------
+
+
+def test_the_style_pin_names_one_of_two_styles(monkeypatch):
+    monkeypatch.setenv("ASSISTANT_CLOCK", "us")
+    assert clock.style() == clock.Style(twelve_hour=True, month_first=True)
+    monkeypatch.setenv("ASSISTANT_CLOCK", "24-hour")
+    assert clock.style() == clock.Style(twelve_hour=False, month_first=False)
+
+
+def test_a_malformed_style_pin_is_rejected_loudly(monkeypatch):
+    monkeypatch.setenv("ASSISTANT_CLOCK", "12h")
+    with pytest.raises(ValueError):
+        clock.style()
+
+
+def mac(monkeypatch, **settings):
+    """The style of a Mac whose global settings are `settings` (absent ones are not
+    set), read fresh."""
+    monkeypatch.delenv("ASSISTANT_CLOCK")
+    monkeypatch.setattr(clock, "_setting", settings.get)
+    clock._mac_style.cache_clear()
+    try:
+        return clock.style()
+    finally:
+        clock._mac_style.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("settings", "style"),
+    [
+        ({"AppleLocale": "en_US"}, (True, True)),  # this Mac
+        ({"AppleLocale": "en_US", "AppleICUForce24HourTime": "1"}, (False, True)),
+        ({"AppleLocale": "en_GB"}, (False, False)),
+        ({"AppleLocale": "en_GB", "AppleICUForce12HourTime": "1"}, (True, False)),
+        ({"AppleLocale": "en_GB", "AppleICUForce24HourTime": "0"}, (False, False)),
+        ({"AppleLocale": "fr-FR"}, (False, False)),
+        ({"AppleLocale": "en_GB@rg=uszzzz"}, (True, True)),  # the region set apart
+        ({"AppleLocale": "en_US@calendar=gregorian"}, (True, True)),
+        ({}, (True, True)),  # unreadable: the US style
+    ],
+)
+def test_the_style_is_read_from_the_macs_region_and_forced_hour(
+    monkeypatch, settings, style
+):
+    assert mac(monkeypatch, **settings) == clock.Style(*style)
+
+
+def test_the_mac_is_read_once(monkeypatch):
+    monkeypatch.delenv("ASSISTANT_CLOCK")
+    read = []
+    monkeypatch.setattr(clock, "_setting", lambda name: read.append(name) or None)
+    clock._mac_style.cache_clear()
+    try:
+        clock.style()
+        clock.style()
+    finally:
+        clock._mac_style.cache_clear()
+    assert read == ["AppleLocale"]
+
+
+def test_a_setting_that_can_not_be_read_is_none(monkeypatch):
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("defaults")
+
+    monkeypatch.setattr(clock.subprocess, "run", missing)
+    assert clock._setting("AppleLocale") is None

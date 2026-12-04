@@ -408,7 +408,7 @@ opens a small `paper` panel with a hairline:
 | Summarised | "2 times" (only when it has happened) |
 | Your messages | "12" |
 | Memory | "Saved" · "Not yet" · "Saving…" |
-| Started | "2 Dec, 14:05" |
+| Started | "Dec 2, 2:05 PM" |
 
 Before the chat's first answer the ring is empty and Context reads "Nothing yet".
 

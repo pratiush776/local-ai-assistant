@@ -18,7 +18,8 @@ NOT_A_DATE = (
     "'next thursday' is not a date. Give it as YYYY-MM-DD, for example 2024-05-15."
 )
 NOT_A_TIME = (
-    "'4pm' is not a time. Give it as HH:MM on the 24-hour clock, for example 17:00."
+    '"4 o\'clock" is not a time. Give it as HH:MM on the 24-hour clock, '
+    "for example 17:00."
 )
 NO_TEXT = "A reminder needs a text."
 NOT_A_RANGE = "Give date and until as the first and the last day of a range."
@@ -95,7 +96,7 @@ def test_add_with_an_empty_time_sets_no_time(db):
     ("args", "text"),
     [
         ({"text": "x", "date": "next thursday"}, NOT_A_DATE),
-        ({"text": "x", "date": "2024-05-16", "time": "4pm"}, NOT_A_TIME),
+        ({"text": "x", "date": "2024-05-16", "time": "4 o'clock"}, NOT_A_TIME),
         ({"text": "  ", "date": "2024-05-16"}, NO_TEXT),
     ],
 )
@@ -299,6 +300,23 @@ def test_update_adds_a_time_to_a_reminder_without_one(db):
     assert stored() == [(1, "Submit the receipt", "2024-05-16", "17:00", 0)]
 
 
+def test_on_a_12_hour_clock_the_model_reads_24_hour_and_the_card_the_clocks_words(
+    receipt, monkeypatch
+):
+    monkeypatch.setenv("ASSISTANT_CLOCK", "us")
+    assert card("update_reminder", reminder_id=1, time="17:30").rows[1] == Row(
+        "When", "Thursday, May 16 at 5:30 PM", "Thursday, May 16 at 4:00 PM"
+    )
+    assert ok("update_reminder", reminder_id=1, time="17:30") == (
+        "Reminder #1 changed (time 16:00 → 17:30). It is now "
+        "2024-05-16 (Thursday) at 17:30: Submit the receipt"
+    )
+    assert (
+        ok("list_reminders")
+        == "#1 · 2024-05-16 (Thursday) at 17:30 · Submit the receipt"
+    )
+
+
 def test_update_takes_the_id_as_the_model_writes_it(receipt):
     assert ok("update_reminder", reminder_id="1", done=True).startswith(
         "Reminder #1 changed (marked done)."
@@ -313,7 +331,7 @@ def test_update_takes_the_id_as_the_model_writes_it(receipt):
         ({"reminder_id": 1}, NOTHING),
         ({"reminder_id": 1, "done": False}, NOTHING),
         ({"reminder_id": 1, "date": "next thursday"}, NOT_A_DATE),
-        ({"reminder_id": 1, "time": "4pm"}, NOT_A_TIME),
+        ({"reminder_id": 1, "time": "4 o'clock"}, NOT_A_TIME),
         ({"reminder_id": 1, "text": " "}, NO_TEXT),
         (
             {"reminder_id": 1, "date": "2024-05-16", "time": "16:00"},
@@ -394,7 +412,7 @@ def test_the_card_of_a_new_reminder_shows_it_as_it_will_be_saved(db):
         action="Add reminder",
         rows=(
             Row("Reminder", "Submit the receipt"),
-            Row("When", "Thursday 16 May at 09:05"),
+            Row("When", "Thursday, May 16 at 9:05 AM"),
         ),
         note=None,
         done="Reminder added",
@@ -402,12 +420,12 @@ def test_the_card_of_a_new_reminder_shows_it_as_it_will_be_saved(db):
         failed="Couldn't add the reminder",
     )
     assert card("add_reminder", text="x", date="2024-05-16").rows[1] == Row(
-        "When", "Thursday 16 May"
+        "When", "Thursday, May 16"
     )
     # the year only when it is not this year (the clock is pinned to 2024)
     assert card("add_reminder", text="x", date="2025-12-10", time="16:00").rows[
         1
-    ] == Row("When", "Wednesday 10 December 2025 at 16:00")
+    ] == Row("When", "Wednesday, December 10, 2025 at 4:00 PM")
 
 
 def test_the_card_of_a_change_shows_each_change_with_what_it_is_now(db):
@@ -426,7 +444,7 @@ def test_the_card_of_a_change_shows_each_change_with_what_it_is_now(db):
         action="Change reminder",
         rows=(
             Row("Reminder", "Pay the rent", "Pay rent"),
-            Row("When", "Tuesday 21 May at 17:00", "Monday 20 May at 16:00"),
+            Row("When", "Tuesday, May 21 at 5:00 PM", "Monday, May 20 at 4:00 PM"),
             Row("Status", "Done", "Not done"),
         ),
         note=None,
@@ -437,7 +455,7 @@ def test_the_card_of_a_change_shows_each_change_with_what_it_is_now(db):
     # named by its number, it shows as what it is; what does not change has no was
     assert card("update_reminder", reminder_id=1, time="").rows == (
         Row("Reminder", "Pay rent"),
-        Row("When", "Monday 20 May", "Monday 20 May at 16:00"),
+        Row("When", "Monday, May 20", "Monday, May 20 at 4:00 PM"),
     )
 
 
@@ -448,7 +466,7 @@ def test_the_card_of_a_delete_names_the_reminder(db):
         kind="reminder",
         title="Delete this reminder?",
         action="Delete reminder",
-        rows=(Row("Reminder", "Pay rent"), Row("When", "Monday 20 May")),
+        rows=(Row("Reminder", "Pay rent"), Row("When", "Monday, May 20")),
         note="This can't be undone.",
         done="Reminder deleted",
         not_done="Not deleted",
@@ -508,7 +526,7 @@ def test_the_turn_waits_on_an_update_with_the_reminder_as_it_is(
     assert (pause.kind, pause.text) == ("approval_request", "update_reminder")
     assert pause.data["decision"]["rows"] == [
         {"label": "Reminder", "value": "Submit the receipt", "was": None},
-        {"label": "When", "value": "Thursday 16 May at 17:00", "was": "16:00"},
+        {"label": "When", "value": "Thursday, May 16 at 5:00 PM", "was": "4:00 PM"},
     ]
     assert stored() == [(1, "Submit the receipt", "2024-05-16", "16:00", 0)]
 
@@ -535,7 +553,7 @@ def test_the_turn_waits_on_a_delete_with_the_reminder_it_names(
     assert surface.format_approval(pause.data["decision"]).splitlines() == [
         "Delete this reminder?",
         "  Reminder: Pay rent",
-        "  When: Monday 20 May",
+        "  When: Monday, May 20",
         "This can't be undone.",
     ]
     # the turn waits BEFORE the delete runs, so the row is still there until approved

@@ -287,7 +287,7 @@ async function approvedStates(page: Page): Promise<Record<string, string>> {
   const field = page.getByLabel('Message Splash')
   await field.fill('Actually, make it five.')
   await field.press('Enter')
-  await expect(main(page).getByText('Was 16:00')).toBeVisible()
+  await expect(main(page).getByText('Was 4:00 PM')).toBeVisible()
   await card(page, 'Add this reminder?').getByRole('button', { name: 'Add reminder' }).click()
   await expect(main(page).getByText("Done. I'll remind you on Thursday at five to submit the receipt.")).toBeVisible()
   await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()

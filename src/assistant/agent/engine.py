@@ -1764,12 +1764,20 @@ def _by_label(rows: list[dict]) -> dict[str, str]:
     }
 
 
+# A word of a value the user reads: a time with its AM/PM ('4:00 PM'), a span of times
+# ('12:30–1:30 PM', '11:30 AM–12:30 PM'), else anything between spaces.
+_WORD = re.compile(
+    r"\d{1,2}:\d{2}(?: [AP]M)?–\d{1,2}:\d{2} [AP]M|\d{1,2}:\d{2} [AP]M|\S+"
+)
+
+
 def _differing(was: str, now: str) -> str:
     """`was` cut to the words that differ from `now`: the words the two share at the
-    start and at the end are dropped ('Thursday 10 December at 16:00' against '... at
-    17:00' is '16:00'). The whole of `was` when nothing would be left."""
-    old = [m.span() for m in re.finditer(r"\S+", was)]
-    new = re.findall(r"\S+", now)
+    start and at the end are dropped ('Thursday, December 10 at 4:00 PM' against '... at
+    5:00 PM' is '4:00 PM'). A time and its AM/PM are one word, and so is a span of
+    times ('12:30–1:30 PM'). The whole of `was` when nothing would be left."""
+    old = [m.span() for m in _WORD.finditer(was)]
+    new = _WORD.findall(now)
     words = [was[a:b] for a, b in old]
     first = 0
     while first < min(len(words), len(new)) and words[first] == new[first]:
@@ -1781,7 +1789,10 @@ def _differing(was: str, now: str) -> str:
         last += 1
     if first + last >= len(words):
         return was
-    return was[old[first][0] : old[len(words) - 1 - last][1]]
+    kept = was[old[first][0] : old[len(words) - 1 - last][1]]
+    # A comma that set the kept words off from the dropped ones goes with them:
+    # 'Tuesday, December 8, 12:30–1:30 PM' moved a day is 'Was Tuesday, December 8'.
+    return kept.removesuffix(",") if last else kept
 
 
 def _replaced(before: list[record.Entry], request: dict) -> dict | None:
