@@ -4,8 +4,6 @@
 
 Every capability ships with a measured number and the command that reproduces it.
 
-> **Status (December 2026):** in active development. The backend is feature-complete for text. The Splash web app is being built one screen at a time. See [Where it stands](#where-it-stands).
-
 ## What it does
 
 - **Answers from your own data.** Hybrid search (BM25 + vectors, reciprocal rank fusion) over your files and memory, plus look-ups in your mail, calendar, reminders and people, with citations. It answers "not found" when the answer isn't there.
@@ -58,24 +56,6 @@ The decisions behind it:
 - **SQLite over Postgres.** FTS5 plus sqlite-vec matched ParadeDB on retrieval quality at half the latency and no idle memory: one file, no server. The backend sits behind a small interface, so ParadeDB remains an option for scale.
 - **A 4B model over a 9B.** It is equal on agent tasks, uses half the memory and runs faster. Thinking is off by default: a "low" thinking setting gained 5.5 points on look-ups, which wasn't significant (p = 0.10), and slowed the first response from 0.8 s to 3.2 s.
 - **Every claim has a number.** The replay suite grades replies deterministically, not with a judge model. Comparisons use paired tests and Wilson intervals, and each figure above comes from the command next to it.
-
-## Where it stands
-
-| Area | State |
-|---|---|
-| Chat: streaming, stop, chat history, reload-safe threads | ✅ Built (Splash step 1) |
-| Asking before a change: plain-language card, correct by typing, receipts | ✅ Built (Splash step 2) |
-| Tools: calendar, reminders, files, people, web search, email drafts | ✅ Built (backend) |
-| Long-term memory, people directory, morning brief | ✅ Built (backend); Splash screens in steps 6–7 |
-| Gmail over MCP | ✅ Built against a Gmail-shaped server; connecting a live account next |
-| Sources shown with each answer, steps on reopen | 🔨 In design (Splash step 3) |
-| Time of day in answers and cards | 🔨 In progress |
-| Voice: push-to-talk speech in, streamed speech out (on-device) | 🧪 Working prototype outside this repo; Splash step 8 |
-| Your day, files, memory and people as Splash screens | ⬜ Splash steps 4–7 |
-| Phone access and a one-command start | ⬜ Planned |
-| "How far can local go": optimised prompts (DSPy), a LoRA fine-tune distilled from agent traces, PII redaction before any cloud call | ⬜ Planned |
-
-The Gradio developer UI (`uv run assistant-gui`) already shows the inbox, drafts and memory panels while Splash catches up.
 
 ## Run it
 
