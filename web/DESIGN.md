@@ -1,7 +1,7 @@
 ---
 name: Splash — the simple chat
 description: Companion direction, Bone scheme. Soft shapes, two inks on warm paper, one amber dot. Organized and clean. A light and a dark theme share one set of token names.
-status: Step 1 (talk), polished. The responsive rules bind every screen of every later step. The decision card, sources view, files and the rest get their sections when each is designed.
+status: Step 2 (let it act) added the question card and its receipts. The responsive rules bind every screen of every later step. The sources view, files and the rest get their sections when each is designed.
 colors:
   bone: "#F0EEEA"
   paper: "#FBFAF8"
@@ -74,6 +74,7 @@ typography:
 rounded:
   panel: "1.5rem"
   bubble: "1.25rem"
+  card: "1.25rem"
   bubble-tail: "0.375rem"
   row: "0.75rem"
   pill: "999px"
@@ -101,6 +102,10 @@ components:
     backgroundColor: "{colors.paper}"
     borderColor: "{colors.rule}"
     rounded: "{rounded.pill}"
+  question-card:
+    backgroundColor: "{colors.paper}"
+    borderColor: "{colors.rule}"
+    rounded: "{rounded.card}"
   composer:
     backgroundColor: "{colors.paper}"
     borderColor: "{colors.rule}"
@@ -148,7 +153,7 @@ composer.
 |---|---|---|
 | `bone` | `#F0EEEA` | The page. |
 | `paper` | `#FBFAF8` | Raised surfaces: the chats panel, the composer, a source chip. |
-| `tint` | `#EFECE6` | On paper only: the selected chat, a quiet button, a disabled send. |
+| `tint` | `#EFECE6` | On paper only: the selected chat, a quiet button, a disabled send, a question card's warning. |
 | `rule` | `#DFDCD6` | Hairlines: the composer's edge, a chip's edge, dividers. |
 | `ink` | `#1A1A1A` | Text, your bubble, the one filled button. |
 | `ink-muted` | `#5F5C57` | Secondary text. 5.7:1 on bone, 6.4:1 on paper. |
@@ -311,6 +316,8 @@ and `opacity` move, and colours on hover.
 | Your message, when sent | Appears with opacity 0 to 1 and a rise of 0.5rem, `base`. Recorded messages on opening a chat do not animate. |
 | Copy to tick, send to stop | The two glyphs cross-fade with a slight scale, `fast`. |
 | A chat's written name arriving | The old title fades out and the new one in, `base`. |
+| A question card, when asked | Appears as your message does: opacity 0 to 1 and a rise of 0.5rem, `base`. A card read back with the chat does not animate. |
+| A receipt taking a card's place | The card fades out and the receipt in, `fast`. |
 | The working dot | Breathes (scale 1 to 1.5, 1.6s, ease-in-out, endless). |
 | A chat being saved or deleted | Its row pulses (opacity 1 to 0.45, 1.8s, ease-in-out). |
 | The caret after the words being written | Blinks (1.1s). |
@@ -431,10 +438,59 @@ email"). It follows the answer it supports.
 ### The working line
 The amber dot and one plain sentence in `status`, muted ink, where the answer will appear.
 
+### The question card (asking before a change)
+When Splash wants to change something, the turn ends with a question where the answer
+goes: what will change, in plain words, and two buttons. The words come from the backend
+(web/API.md, "Asking before a change"); the screen never writes its own.
+
+- **Surface:** `paper` with a hairline `rule`, `rounded.card` corners, padding 1.125rem
+  1.25rem 1.25rem, at most 30rem wide (the full column below that), left-aligned where the
+  answer goes. No shadow.
+- **Head:** a 1.125rem line icon for its `kind` in `ink-muted` (a bell for a reminder, a
+  calendar for an event, a person, an envelope for a draft, a page for a file, a dot in a
+  circle for anything else), then the question in `title`.
+- **Rows:** 1rem under the head, a grid of label and value: the label in `meta`,
+  `ink-muted`, in a 5rem column; the value in `message`, `ink`, wrapping and keeping its
+  line breaks, never cut (a value longer than eight lines scrolls inside its own box). A
+  value that changed is at weight 600, with "Was …" under it in `meta`, `ink-muted`.
+- **Note:** one `meta` line in `ink-muted`, 0.75rem under the rows.
+- **Warning:** 1rem under the rows or note: a `tint` box (0.75rem corners, padding 0.75rem
+  0.875rem) with a shield icon and the sentence in `chip` size, weight 400, `ink`.
+- **Buttons:** 1.25rem under the rest, side by side, wrapping when they must: the action
+  ("Add reminder") as the card's one filled button (`ink`, `paper` text) and **No**
+  (quiet, `tint`). Pills, at least 2.75rem high (44px on touch), padding 0 1.25rem,
+  `row` size at weight 600. "Delete" is drawn like any action: `danger` stays the chat
+  menu's.
+- **After a yes:** the buttons go, and the working line takes their place ("Adding the
+  reminder…", from the event) until the receipt comes. After a no, both buttons are off
+  until the receipt comes.
+- **It never takes the focus**, and no key outside it answers it. Its buttons are reached
+  like any others (Tab, a click, a tap). A screen reader hears the question when it comes
+  (a polite live region) and the card is a group named by its question.
+
+**Correcting it is saying it.** While a card waits, the message field's placeholder is
+"Or say what to change". A message sent then answers the card: it becomes "Not added: you
+sent a message instead.", and when Splash asks again with the change, "Not added: you
+changed it." The new card shows each changed value at weight 600 with "Was …" under it.
+
+### A receipt
+What stays of a card once it is answered, in its place (the words are web/API.md's
+Outcome table):
+
+| Outcome | Drawn as |
+|---|---|
+| done | A tick in `ink`, then the `done` words at weight 600 and " · " plus the values in `ink-muted`, in `status` size |
+| declined, left, replaced | One `meta` line in `ink-muted`, like an ending line |
+| failed, uncertain | A circled "!" in `ink`, then the sentence in `status` size, `ink` |
+
+The text Splash writes after it follows as an answer does. A chat read back draws each
+answered question as its receipt and a waiting one as its card.
+
 ### Composer
 A paper pill: the message field ("Message Splash") and **one** filled circle whose icon
 changes with the moment: send (disabled on `tint` while empty), or stop while a turn runs.
-The field grows from one line to six. A microphone joins it when voice is real.
+The field grows from one line to six. A microphone joins it when voice is real. While a
+question card waits in the chat, the placeholder is "Or say what to change".
 
 ### Suggestions (new chat)
 Three, and each is always a fair thing to ask of this person's own data: "What's on my
@@ -451,7 +507,9 @@ calendar today?", "Any unread mail?", "What's due this week?". No made-up names.
 | Cut short | the text that arrived, then "This answer was cut off before it finished." and **Try again** |
 | No answer | "I couldn't answer just now. Your Mac may be busy." and **Try again** |
 | Still working | "Still working on your last message. Stop it to send another." |
-| Asked to change something | the text that arrived, then "I can't change things yet, only look them up." |
+| Asking before a change | the text that arrived, then the question card (see above) |
+| Making the change | dot + "Adding the reminder…" in the card, where its buttons were |
+| After the answer | the receipt in the card's place (see A receipt), then the text that follows |
 | The backend is not there | "Can't reach Splash on this Mac. Is it running?", at the top of the screen, until it answers again |
 | A chat could not be saved before deleting | "Couldn't save that chat to memory, so it was kept.", at the top of the screen, for a few seconds |
 
@@ -477,3 +535,5 @@ An ending line is `meta`-sized muted text; **Try again** is underlined ink at we
 - **Don't** show a screen for a capability that is not real yet.
 - **Don't** write a size in `px`, or hide something behind a hover on a device that has
   none.
+- **Don't** let anything but the card's own buttons answer a question card: no focus
+  moved to it, no shortcut, no Enter from the message field.

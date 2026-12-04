@@ -47,9 +47,12 @@ happen. Nothing changes without a yes.
   saved to memory. Deleting one that has not been saved warns first, and offers to save
   it to memory and then delete it.
 - **A chat shows how full it is.** Its context size is one glance away.
-- **In step 1 (talk) nothing changes.** The assistant looks things up. When asked to
-  change something it stops and says it can't yet, until the decision moment is designed
-  (step 2). The one thing it writes is an email draft, which is never sent.
+- **It acts after a yes (step 2).** When the assistant wants to change something (a
+  reminder, an event, a person, a draft, a file) it asks in the conversation: what will
+  change, in plain words, with the action and No. Anything typed instead answers it, and
+  a correction comes back as a new question that shows what changed. What happened stays
+  as a one-line receipt, taken from the change itself, not from the model's words. The
+  one thing it writes without asking is an email draft, which is never sent.
 - **Three things the design cannot bend:** the speed above; a decision shows exactly what
   will happen; text from other people is shown inert (no raw HTML, no remote images, links
   show their real target).
