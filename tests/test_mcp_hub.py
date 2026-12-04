@@ -458,3 +458,11 @@ def test_fetch_fails_as_call_does(started):
     assert Hub([local(ECHO)]).fetch("tools", ECHO, {"text": "x"}) == (
         "tools is not connected right now (it is not started). Nothing was read."
     )
+
+
+def test_a_bare_http_error_reads_as_try_again_in_a_moment():
+    server = SimpleNamespace(name="gmail")
+    busy = hub._refused(server, hub.MCPError(hub.INTERNAL_ERROR, hub.NO_REASON))
+    assert busy.failed and busy.startswith("gmail did not accept the call just now")
+    other = hub._refused(server, hub.MCPError(-32602, "query is too long"))
+    assert other == "gmail answered with an error: query is too long"

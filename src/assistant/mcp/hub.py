@@ -36,6 +36,7 @@ from mcp import (
 )
 from mcp_types import (
     CONNECTION_CLOSED,
+    INTERNAL_ERROR,
     INVALID_REQUEST,
     REQUEST_TIMEOUT,
     ElicitResult,
@@ -61,6 +62,7 @@ STOP_SECONDS = 5.0  # `Hub.stop` is done within this
 CALLS_AT_ONCE = 4  # per server
 PAGES_MOST = 100  # pages of a tool list read before the list is taken as endless
 ERROR_MOST = 300  # characters of a server's error message given to the model
+NO_REASON = "Server returned an error response"  # the toolkit's, for a bare HTTP error
 
 
 @dataclass(frozen=True)
@@ -288,6 +290,16 @@ def _refused(server: Server, exc: MCPError) -> ToolResult:
     not accept, say). Its message is what lets the model correct the request; it is the
     server's text, so it is read like any result of the tool."""
     message = " ".join(str(exc.message).split())[:ERROR_MOST]
+    if exc.code == INTERNAL_ERROR and message == NO_REASON:
+        # The toolkit's own words for an HTTP answer that carried no reason (it keeps
+        # the status to itself). Seen 2026-12-04 from Google after 28 calls in six
+        # seconds; it answered again twenty seconds later.
+        return ToolResult(
+            f"{server.name} did not accept the call just now (it may be busy, or "
+            "limiting how often it is asked). Wait a moment and try once more; if it "
+            "happens again, tell the user.",
+            failed=True,
+        )
     return ToolResult(f"{server.name} answered with an error: {message}", failed=True)
 
 
