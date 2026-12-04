@@ -80,7 +80,7 @@ export function ChatMenu({ thread, isOpen, answering, sheet }: Props) {
           <Menu.Positioner
             side={sheet ? 'bottom' : 'right'}
             align={sheet ? 'end' : 'start'}
-            sideOffset={() => rem(sheet ? 0.25 : 1.5)}
+            sideOffset={() => rem(0.25)}
             collisionPadding={rem(0.75)}
           >
             <Menu.Popup

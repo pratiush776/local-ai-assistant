@@ -336,8 +336,8 @@ Top to bottom, each part with room around it:
 4. **The foot:** a lock and "Private, on this Mac" on the left, the theme switch on the right.
 
 **Closing it.** In a wide window the panel is docked and can be closed: the conversation
-then takes the whole width, and the top bar shows the Chats button and the new-chat
-button at its left, as it does in a narrow window. The Chats button opens the panel again
+then takes the whole width. The Chats button and the new-chat button stack, one under
+the other, at the top-left corner, and the chat's title starts 1rem clear of them. The Chats button opens the panel again
 (docked in a wide window, the sheet in a narrow one). The choice is remembered on the
 device.
 
@@ -353,9 +353,9 @@ until the save ends.
 
 **The menu** is minimal: a small `paper` panel with a hairline edge (0.75rem corners,
 about 11rem wide, rows 2.5rem high where a mouse is the pointer and 2.75rem on touch), two
-rows and **no line between them**. It opens beside the chats panel, to the right of the
-row's button and a little clear of the panel's edge, level with the row, so it never
-covers the list (in the sheet, where there is no room beside, it opens under the button).
+rows and **no line between them**. It opens right beside the row's button, to its right
+and level with the row, so it reads as belonging to that row (in the sheet, where there
+is no room beside, it opens under the button).
 
 | Row | When | What it does |
 |---|---|---|

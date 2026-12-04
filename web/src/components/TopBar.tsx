@@ -68,10 +68,18 @@ export function TopBar({ title, details }: Props) {
     // Opaque, so the conversation disappears under it and never runs into the title. The
     // title starts at the left edge and chat details end at the right edge.
     <header className="flex min-h-11 items-center gap-2 bg-bone px-side pt-3 pb-2 wide:pt-2">
-      <div className="flex shrink-0 items-center gap-2 empty:hidden">
+      <div
+        className={
+          wide
+            ? // The panel is closed: its two buttons stack at the corner, the second hanging
+              // below the bar in the page's margin, and the title keeps clear of them.
+              'relative me-4 size-11 shrink-0 empty:hidden'
+            : 'flex shrink-0 items-center gap-2'
+        }
+      >
         {wide ? (
           !docked && (
-            <>
+            <div className="absolute top-0 left-0 z-10 flex flex-col gap-2">
               <button
                 type="button"
                 id={OPEN_CHATS_ID}
@@ -85,7 +93,7 @@ export function TopBar({ title, details }: Props) {
                 <PanelIcon />
               </button>
               {newChat}
-            </>
+            </div>
           )
         ) : (
           <Dialog.Root open={sheet} onOpenChange={setSheet}>
