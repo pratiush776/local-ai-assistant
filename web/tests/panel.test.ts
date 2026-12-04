@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { choosePanel, currentPanel, startPanel, subscribePanel } from '../src/theme/panel'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  choosePanel,
+  currentPanel,
+  startPanel,
+  subscribePanel,
+  WIDE_LAYOUT,
+} from '../src/theme/panel'
 
 // The tests run in Node: the page's storage and root element are stood in for.
 let stored: Map<string, string>
@@ -75,5 +83,14 @@ describe('the chats panel choice', () => {
     root.dataset = {}
     startPanel()
     expect(currentPanel()).toBe('closed')
+  })
+})
+
+describe('the wide layout', () => {
+  it('is asked the same way in TypeScript as in the stylesheet', () => {
+    const css = readFileSync(join(import.meta.dirname, '..', 'src', 'index.css'), 'utf8')
+    const width = css.match(/--breakpoint-wide:\s*([^;]+);/)?.[1]
+    expect(width).toBeDefined()
+    expect(WIDE_LAYOUT).toBe(`(width >= ${width})`)
   })
 })

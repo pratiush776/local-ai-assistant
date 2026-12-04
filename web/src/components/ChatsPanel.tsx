@@ -4,7 +4,7 @@ import { Link, useMatch, useNavigate } from 'react-router'
 import { chatTitle, groupThreads } from '../core/time'
 import type { ThreadSummary } from '../core/types'
 import { threadsQuery, usePendingMessage, useServices } from '../services'
-import { choosePanel } from '../theme/panel'
+import { choosePanel, CLOSE_CHATS_ID, handFocusTo, OPEN_CHATS_ID } from '../theme/panel'
 import { LockIcon, PanelIcon, PlusIcon } from './Icons'
 import { ThemeSwitch } from './ThemeSwitch'
 import { Wordmark } from './Wordmark'
@@ -42,8 +42,12 @@ export function ChatsPanel({ variant, extra, onChoose }: Props) {
           {!sheet && (
             <button
               type="button"
+              id={CLOSE_CHATS_ID}
               aria-label="Close chats"
-              onClick={() => choosePanel('closed')}
+              onClick={() => {
+                choosePanel('closed')
+                handFocusTo(OPEN_CHATS_ID)
+              }}
               className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink"
             >
               <PanelIcon />
@@ -111,7 +115,7 @@ function ChatRow({ thread, selected, sheet, onChoose }: RowProps) {
       aria-current={selected ? 'page' : undefined}
       onClick={onChoose}
       className={`flex items-center rounded-row px-3 hover:text-ink-muted ${
-        sheet ? 'min-h-12 text-[1rem]' : 'min-h-11 text-row'
+        sheet ? 'min-h-12 text-message' : 'min-h-11 text-row'
       } ${selected ? 'bg-tint font-semibold' : 'font-medium'}`}
     >
       <span className="truncate">{chatTitle(thread.title, pending)}</span>

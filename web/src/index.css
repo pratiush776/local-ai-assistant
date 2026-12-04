@@ -224,9 +224,16 @@
   }
 
   /* Hover is an extra: only where the device can hover is the copy button hidden until its
-     turn is hovered or holds focus, and never under the chat's last answer. It stays in the
-     layout, so showing it moves nothing, and it can take keyboard focus while hidden. */
+     turn is hovered or holds focus, and never under the chat's last answer. Hidden, it can
+     still take keyboard focus. There it sits in the space between two turns and adds no
+     height, so the conversation keeps one rhythm with it and without it; it is raised
+     above the next turn's box so the pointer on it is still inside its own turn. */
   @media (hover: hover) {
+    .turn:not(:last-child) .copy-answer {
+      position: relative;
+      z-index: 1;
+      margin-bottom: -2.75rem;
+    }
     .turn:not(:last-child, :hover, :focus-within) .copy-answer {
       opacity: 0;
     }

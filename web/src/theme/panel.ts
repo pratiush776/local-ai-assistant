@@ -12,6 +12,30 @@ export type PanelState = 'open' | 'closed'
  */
 export const WIDE_LAYOUT = '(width >= 56rem)'
 
+/** True while the window is in the wide layout. */
+export function isWide(): boolean {
+  return window.matchMedia(WIDE_LAYOUT).matches
+}
+
+export function subscribeWide(listener: () => void): () => void {
+  const wide = window.matchMedia(WIDE_LAYOUT)
+  wide.addEventListener('change', listener)
+  return () => wide.removeEventListener('change', listener)
+}
+
+/**
+ * The two buttons that swap places when the panel closes or docks: the panel's own close
+ * button and the top bar's Chats button. The one pressed disappears, so focus is handed to
+ * the other (`handFocusTo`).
+ */
+export const CLOSE_CHATS_ID = 'close-chats'
+export const OPEN_CHATS_ID = 'open-chats'
+
+/** Moves focus to the element with `id` once the page has drawn it. */
+export function handFocusTo(id: string): void {
+  requestAnimationFrame(() => document.getElementById(id)?.focus())
+}
+
 const STORAGE_KEY = 'splash-panel'
 const listeners = new Set<() => void>()
 

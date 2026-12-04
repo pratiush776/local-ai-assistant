@@ -177,6 +177,38 @@ test('at 1440 the panel closes, stays closed after a reload, and docks again', a
   expect(await answerLeft()).toBeCloseTo(before, 0)
 })
 
+test('closing and docking the panel hands keyboard focus to the button that takes its place', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: HEIGHT })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Close chats' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('button', { name: 'Chats', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('button', { name: 'Close chats' })).toBeFocused()
+})
+
+test('the hidden copy button adds no space between two turns', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: HEIGHT })
+  await longConversation(page)
+  const field = page.getByLabel('Message Splash')
+  await field.fill('and one short one')
+  await field.press('Enter')
+  await expect(main(page).locator('.turn')).toHaveCount(2)
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+
+  // From your message down to its answer, and from that answer down to your next message:
+  // the same step, as it is with no copy button at all.
+  const gaps = await main(page).evaluate((el) => {
+    const turns = el.querySelectorAll('.turn')
+    const box = (node: Element | null | undefined) => node!.getBoundingClientRect()
+    const message = box(turns[0].querySelector('p'))
+    const answer = box(turns[0].querySelector('.answer'))
+    const next = box(turns[1].querySelector('p'))
+    return { within: answer.top - message.bottom, between: next.top - answer.bottom }
+  })
+  expect(Math.abs(gaps.between - gaps.within)).toBeLessThan(2)
+})
+
 test('the top bar has a hairline only once the conversation has scrolled', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 520 })
   await longConversation(page)

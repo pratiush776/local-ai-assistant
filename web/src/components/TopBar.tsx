@@ -1,7 +1,16 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { useNavigate } from 'react-router'
-import { choosePanel, currentPanel, subscribePanel, WIDE_LAYOUT } from '../theme/panel'
+import {
+  choosePanel,
+  CLOSE_CHATS_ID,
+  currentPanel,
+  handFocusTo,
+  isWide,
+  OPEN_CHATS_ID,
+  subscribePanel,
+  subscribeWide,
+} from '../theme/panel'
 import { ChatsPanel } from './ChatsPanel'
 import { CloseIcon, PanelIcon, PlusIcon } from './Icons'
 
@@ -23,26 +32,29 @@ interface Props {
  * button at the left, then the title.
  */
 export function TopBar({ title, scrolled }: Props) {
-  const [open, setOpen] = useState(false)
+  const [sheet, setSheet] = useState(false)
   const navigate = useNavigate()
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
+  const wide = useSyncExternalStore(subscribeWide, isWide)
 
-  // The sheet belongs to the narrow layout: widening the window past it closes the sheet.
-  useEffect(() => {
-    const wide = window.matchMedia(WIDE_LAYOUT)
-    const close = (event: MediaQueryListEvent) => {
-      if (event.matches) setOpen(false)
-    }
-    wide.addEventListener('change', close)
-    return () => wide.removeEventListener('change', close)
-  }, [])
+  // The sheet belongs to the narrow layout: widening the window closes it for good.
+  useEffect(
+    () =>
+      subscribeWide(() => {
+        if (isWide()) setSheet(false)
+      }),
+    [],
+  )
 
-  const newChat = (className: string) => (
+  // On the new-chat screen of a wide window with the panel docked the bar would be empty.
+  if (wide && docked && title === null) return null
+
+  const newChat = (
     <button
       type="button"
       aria-label="New chat"
       onClick={() => navigate('/')}
-      className={`${roundButton} bg-paper ${className}`}
+      className={`${roundButton} bg-paper`}
     >
       <PlusIcon />
     </button>
@@ -54,42 +66,54 @@ export function TopBar({ title, scrolled }: Props) {
     <header
       className={`grid min-h-11 grid-cols-[1fr_minmax(0,var(--container-column))_1fr] items-center border-b bg-bone px-side pt-3 pb-2 wide:pt-2 ${
         scrolled ? 'border-rule' : 'border-transparent'
-      } ${title === null && docked ? 'wide:hidden' : ''}`}
+      }`}
     >
-      <div className={`col-start-1 flex items-center gap-2 pe-2 ${docked ? 'wide:hidden' : ''}`}>
-        <Dialog.Root
-          open={open}
-          onOpenChange={(next) => {
-            // In a wide window the Chats button docks the panel; in a narrow one it opens the sheet.
-            if (next && window.matchMedia(WIDE_LAYOUT).matches) choosePanel('open')
-            else setOpen(next)
-          }}
-        >
-          <Dialog.Trigger aria-label="Chats" className={`${roundButton} bg-paper`}>
-            <PanelIcon />
-          </Dialog.Trigger>
-          <Dialog.Portal>
-            <Dialog.Popup aria-label="Chats" className="fixed inset-0 flex bg-bone p-3 text-ink">
-              <ChatsPanel
-                variant="sheet"
-                onChoose={() => setOpen(false)}
-                extra={
-                  <Dialog.Close aria-label="Close" className={roundButton}>
-                    <CloseIcon />
-                  </Dialog.Close>
-                }
-              />
-            </Dialog.Popup>
-          </Dialog.Portal>
-        </Dialog.Root>
-        {newChat('max-wide:hidden')}
+      <div className="col-start-1 flex items-center gap-2 pe-2">
+        {wide ? (
+          !docked && (
+            <>
+              <button
+                type="button"
+                id={OPEN_CHATS_ID}
+                aria-label="Chats"
+                onClick={() => {
+                  choosePanel('open')
+                  handFocusTo(CLOSE_CHATS_ID)
+                }}
+                className={`${roundButton} bg-paper`}
+              >
+                <PanelIcon />
+              </button>
+              {newChat}
+            </>
+          )
+        ) : (
+          <Dialog.Root open={sheet} onOpenChange={setSheet}>
+            <Dialog.Trigger aria-label="Chats" className={`${roundButton} bg-paper`}>
+              <PanelIcon />
+            </Dialog.Trigger>
+            <Dialog.Portal>
+              <Dialog.Popup aria-label="Chats" className="fixed inset-0 flex bg-bone p-3 text-ink">
+                <ChatsPanel
+                  variant="sheet"
+                  onChoose={() => setSheet(false)}
+                  extra={
+                    <Dialog.Close aria-label="Close" className={roundButton}>
+                      <CloseIcon />
+                    </Dialog.Close>
+                  }
+                />
+              </Dialog.Popup>
+            </Dialog.Portal>
+          </Dialog.Root>
+        )}
       </div>
 
       {title !== null && (
         <h1 className="col-start-2 min-w-0 truncate font-display text-title">{title}</h1>
       )}
 
-      <div className="col-start-3 flex justify-end ps-2 wide:hidden">{newChat('')}</div>
+      {!wide && <div className="col-start-3 flex justify-end ps-2">{newChat}</div>}
     </header>
   )
 }

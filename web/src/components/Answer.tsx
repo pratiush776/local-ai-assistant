@@ -24,7 +24,7 @@ export function Answer({ text, live = false, working, ending, onRetry, finished 
     <div className="flex max-w-measure flex-col">
       {live ? (
         <div aria-live="polite">
-          {hasText && <Markdown text={text} live={working === undefined && !ending} />}
+          {hasText && <Markdown text={text} live={working === undefined && !ending && !finished} />}
         </div>
       ) : (
         hasText && <Markdown text={text} />
