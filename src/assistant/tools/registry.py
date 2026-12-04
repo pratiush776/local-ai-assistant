@@ -4,10 +4,12 @@ one (`run`).
 The menu is the built-in tools (`BUILT_IN`) with the groups of outside tools that
 `install` puts among them, each group from one outside server (its `source`).
 
-A request is checked before anything runs, and before anybody is asked to approve it
-(`check`): a name that is no tool, a required argument left out, or an argument the tool
-does not take is refused in plain words, so the model can correct the request. Then the
-tool's own `check`, when it has one, says whether the values can be carried out.
+A request is settled once, when it is received (`settle`): what it names relative to
+that moment is fixed before it is recorded, perhaps as another tool's request. It is
+checked before anything runs, and before anybody is asked to approve it (`check`): a
+name that is no tool, a required argument left out, or an argument the tool does not
+take is refused in plain words, so the model can correct the request. Then the tool's
+own `check`, when it has one, says whether the values can be carried out.
 """
 
 import logging
@@ -42,10 +44,12 @@ BUILT_IN: tuple[Tool, ...] = (
     compute.calculate,
     compute.shift_date,
     compute.days_between,
+    compute.current_time,
     web.web_search,
     web.web_fetch,
     reminders.list_reminders,
     reminders.add_reminder,
+    reminders.add_reminder_from_now,
     reminders.update_reminder,
     reminders.delete_reminder,
     mail.draft_email,
@@ -193,6 +197,21 @@ def menu(names: Collection[str] | None = None) -> list[dict]:
 
 def _quoted(names: list[str]) -> str:
     return ", ".join(f"'{n}'" for n in names)
+
+
+def settle(name: str, args: dict) -> tuple[str, dict]:
+    """The request's name and arguments as they are recorded: the tool's own `settle`
+    of them, else the request as it is. A name that is no tool, or a `settle` that
+    raises (logged), gives the request as it is, for `check` to refuse what it can not
+    read."""
+    tool = get(name)
+    if tool is None or tool.settle is None:
+        return name, args
+    try:
+        return tool.settle(args)
+    except Exception:
+        log.exception("the request of the tool %s could not be settled", name)
+        return name, args
 
 
 def check(name: str, args: dict) -> str | None:

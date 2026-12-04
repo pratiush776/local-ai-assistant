@@ -290,6 +290,18 @@
  {
   "type": "function",
   "function": {
+   "name": "current_time",
+   "description": "The date and time now on this computer. Use it when the answer depends on the time now: what time it is, later today, tonight.",
+   "parameters": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
    "name": "web_search",
    "description": "Search the public web for ranked results (title, URL, snippet). Use for outside-world facts — news, prices, public info, how things work — NOT the user's own files/calendar/email (use search_knowledge for those). Cite the URL you rely on.",
    "parameters": {
@@ -378,6 +390,30 @@
     "required": [
      "text",
      "date"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "add_reminder_from_now",
+   "description": "Add a reminder some minutes from now ('in 20 minutes', 'in an hour').",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "description": "What to be reminded of."
+     },
+     "minutes": {
+      "type": "integer",
+      "description": "How many minutes from now."
+     }
+    },
+    "required": [
+     "text",
+     "minutes"
     ]
    }
   }

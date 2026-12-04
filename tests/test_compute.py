@@ -1,15 +1,17 @@
-"""The deterministic compute tools: exact arithmetic (safely), and date math."""
+"""The compute tools: exact arithmetic (safely), date math, and the time now."""
 
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
+from assistant import clock
 from assistant.tools import compute
 from assistant.tools.tool import Failure
 
 calculate = compute.calculate.run
 shift_date = compute.shift_date.run
 days_between = compute.days_between.run
+current_time = compute.current_time.run
 
 
 def failure(run, *args) -> str:
@@ -67,3 +69,17 @@ def test_days_between_counts_days():
     assert days_between("2024-05-15", "2024-05-22").startswith("7 days")
     assert days_between("2024-05-22", "2024-05-15").startswith("-7 days")
     assert failure(days_between, "2024-05-15", "bad").startswith("Error:")
+
+
+def test_current_time_is_the_date_and_time_now(monkeypatch):
+    monkeypatch.delenv("ASSISTANT_TODAY")
+    moment = datetime(2026, 12, 4, 11, 39, 50).astimezone()
+    monkeypatch.setattr(clock, "_wall_clock", lambda: moment)
+    assert current_time() == "2026-12-04 (Friday) at 11:39"
+
+
+def test_current_time_in_a_pinned_run_is_the_pinned_day_at_the_time_now(monkeypatch):
+    # the suite pins today to 2024-05-15
+    moment = datetime(2026, 12, 4, 17, 5).astimezone()
+    monkeypatch.setattr(clock, "_wall_clock", lambda: moment)
+    assert current_time() == "2024-05-15 (Wednesday) at 17:05"

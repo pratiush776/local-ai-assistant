@@ -3,7 +3,7 @@ persona/test run matches its dated fixtures. (conftest pins it to PERSONA_ANCHOR
 suite; these tests override that to exercise the real-date default.)"""
 
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
 import pytest
 
@@ -68,6 +68,32 @@ def test_the_date_line_spells_out_the_weekday_and_the_week_ahead(monkeypatch):
     line = clock.date_line()
     assert line.startswith("Today is Wednesday, 2026-12-30.")
     assert "Friday 2027-01-01" in line and line.endswith("Wednesday 2027-01-06.")
+
+
+# ---------- the local moment now ----------
+
+
+def test_the_local_moment_now_is_the_machines_without_a_pin(monkeypatch):
+    monkeypatch.delenv("ASSISTANT_TODAY")
+    real = datetime(2026, 12, 4, 11, 39, 12).astimezone()
+    monkeypatch.setattr(clock, "_wall_clock", lambda: real)
+    assert clock.local_now() == real
+
+
+def test_a_pinned_run_is_the_pinned_day_at_the_real_time_of_day(monkeypatch):
+    monkeypatch.setenv("ASSISTANT_TODAY", "2024-05-15")
+    real = datetime(2026, 12, 4, 23, 58, 30).astimezone()
+    monkeypatch.setattr(clock, "_wall_clock", lambda: real)
+    now = clock.local_now()
+    assert (now.date(), now.time(), now.utcoffset()) == (
+        date(2024, 5, 15),
+        time(23, 58, 30),
+        real.utcoffset(),
+    )
+
+
+def test_the_machine_clock_is_local_and_aware():
+    assert clock._wall_clock().utcoffset() is not None
 
 
 # ---------- the clock's style ----------

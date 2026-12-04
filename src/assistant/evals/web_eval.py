@@ -41,7 +41,7 @@ OUT_DIR = Path("data/evals")
 WEB_TOOLS = frozenset({"web_search", "web_fetch"})
 # Neutral helpers — reaching for these says nothing about local-vs-web, so they don't count
 # as "consulted a personal source" when grading a `both` task.
-COMPUTE_TOOLS = frozenset({"calculate", "shift_date", "days_between"})
+COMPUTE_TOOLS = frozenset({"calculate", "shift_date", "days_between", "current_time"})
 
 
 def load_tasks() -> list[dict]:

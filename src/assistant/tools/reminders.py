@@ -4,17 +4,30 @@
 A reminder is a text, a day ('YYYY-MM-DD'), an optional time of day ('HH:MM') and
 whether it is done. Every value a request gives is read the way `when` reads days and
 times, and the same reading is the tools' `check`, so a request that can not be carried
-out is refused before the user is asked to approve it.
+out is refused before the user is asked to approve it. A reminder some minutes from now
+(`add_reminder_from_now`) is turned into the `add_reminder` at that day and time once,
+when the request is received (its `settle`), so the card shows and the yes saves the
+same moment.
 """
 
+import re
 import sqlite3
 from datetime import date as Day
+from datetime import timedelta
+from typing import NoReturn
 
+from assistant import clock
 from assistant.tools import store, when
 from assistant.tools.tool import Card, Failure, Row, Tool, listing
 
 SHOWN = 20  # the longest list given back whole
 NOT_A_RANGE = "Give date and until as the first and the last day of a range."
+NOT_MINUTES = "minutes must be a whole number of minutes above zero."
+TOO_FAR = "minutes is too far ahead."
+NOT_SETTLED = (
+    "Error: add_reminder_from_now was not turned into a reminder at a date and time "
+    "when the request was received."
+)
 
 
 def _when(day: str, time: str | None) -> str:
@@ -138,6 +151,57 @@ def _card_add(args: dict) -> Card:
         not_done="Not added",
         failed="Couldn't add the reminder",
     )
+
+
+# ---------- add, some minutes from now ----------
+
+
+def _whole(value: object) -> int | None:
+    """`value` as a whole number, or None: an integer, a float with nothing after the
+    point, or a string of digits."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+        return int(value)
+    return None
+
+
+def _from_now(minutes: object) -> tuple[str, str]:
+    """The day and time of day `minutes` from now (`clock.local_now`), as stored:
+    ('YYYY-MM-DD', 'HH:MM'). Anything but a whole number above zero is a `Failure`."""
+    count = _whole(minutes)
+    if count is None or count <= 0:
+        raise Failure(NOT_MINUTES)
+    try:
+        at = clock.local_now() + timedelta(minutes=count)
+    except OverflowError:
+        raise Failure(TOO_FAR) from None
+    return at.date().isoformat(), f"{at:%H:%M}"
+
+
+def _settle_from_now(args: dict) -> tuple[str, dict]:
+    """A reminder some minutes from now as the `add_reminder` at that moment. A request
+    that does not give exactly a text and minutes, or whose minutes can not be read, is
+    given back as it is, for the checks to refuse."""
+    if set(args) != {"text", "minutes"}:
+        return "add_reminder_from_now", args
+    try:
+        day, at = _from_now(args["minutes"])
+    except Failure:
+        return "add_reminder_from_now", args
+    return "add_reminder", {"text": args["text"], "date": day, "time": at}
+
+
+def _not_settled(text: str, minutes: object) -> NoReturn:
+    """Its check and its run: a request that reaches either was not settled, so it is
+    refused, and its minutes are never counted from a later moment than when it was
+    asked."""
+    _from_now(minutes)
+    raise Failure(NOT_SETTLED)
 
 
 # ---------- update ----------
@@ -325,6 +389,23 @@ add_reminder = Tool(
     run=_add_reminder,
     card=_card_add,
     check=_check_add,
+)
+
+# It is recorded, shown and run as the `add_reminder` its `settle` turns it into.
+add_reminder_from_now = Tool(
+    name="add_reminder_from_now",
+    description="Add a reminder some minutes from now ('in 20 minutes', 'in an hour').",
+    parameters={
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "description": "What to be reminded of."},
+            "minutes": {"type": "integer", "description": "How many minutes from now."},
+        },
+        "required": ["text", "minutes"],
+    },
+    run=_not_settled,
+    check=_not_settled,
+    settle=_settle_from_now,
 )
 
 # It overwrites: the old day, time or text is gone once it runs.

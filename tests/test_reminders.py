@@ -6,11 +6,14 @@ The real tools run against a scratch database; the turn loop runs against the sc
 model server. No model, no network.
 """
 
+from datetime import datetime
+
 import pytest
 from fake_model_server import final, reply, tool_call
 
-from assistant import surface
+from assistant import clock, surface
 from assistant.agent import engine
+from assistant.conversations import record
 from assistant.tools import registry, store
 from assistant.tools.tool import Card, Failure, Row
 
@@ -24,6 +27,12 @@ NOT_A_TIME = (
 NO_TEXT = "A reminder needs a text."
 NOT_A_RANGE = "Give date and until as the first and the last day of a range."
 NOTHING = "Nothing to change: give a new date, time or text, or done."
+NOT_MINUTES = "minutes must be a whole number of minutes above zero."
+TOO_FAR = "minutes is too far ahead."
+NOT_SETTLED = (
+    "Error: add_reminder_from_now was not turned into a reminder at a date and time "
+    "when the request was received."
+)
 
 
 @pytest.fixture
@@ -109,6 +118,96 @@ def test_add_refuses_what_it_can_not_read_before_anybody_is_asked(db, args, text
 def test_the_body_of_add_keeps_its_own_checks(db):
     with pytest.raises(Failure, match="is not a date"):
         registry.get("add_reminder").run(text="x", date="next thursday")
+    assert stored() == []
+
+
+# ---------- add, some minutes from now ----------
+
+
+@pytest.fixture
+def wall(monkeypatch):
+    """The machine's clock, set by the test: `wall(hour, minute)`. The suite pins the
+    day to 2024-05-15; the time of day is the machine's."""
+
+    def set_to(hour, minute, second=0):
+        moment = datetime(2026, 12, 4, hour, minute, second).astimezone()
+        monkeypatch.setattr(clock, "_wall_clock", lambda: moment)
+
+    return set_to
+
+
+@pytest.mark.parametrize(
+    ("now", "minutes", "day", "at"),
+    [
+        ((11, 50), 20, "2024-05-15", "12:10"),  # across noon
+        ((11, 39, 50), 20, "2024-05-15", "11:59"),  # the seconds do not round up
+        ((23, 50), 20, "2024-05-16", "00:10"),  # across midnight
+        ((22, 15), 90, "2024-05-15", "23:45"),
+        ((9, 0), "45", "2024-05-15", "09:45"),  # a number written as text
+        ((23, 0), 1500, "2024-05-17", "00:00"),  # more than a day
+    ],
+)
+def test_a_reminder_from_now_is_settled_into_add_reminder_at_that_moment(
+    wall, now, minutes, day, at
+):
+    wall(*now)
+    asked = {"text": "Call Sam", "minutes": minutes}
+    assert registry.settle("add_reminder_from_now", asked) == (
+        "add_reminder",
+        {"text": "Call Sam", "date": day, "time": at},
+    )
+    assert asked == {"text": "Call Sam", "minutes": minutes}  # not changed in place
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"text": "x", "minutes": 0},
+        {"text": "x", "minutes": "soon"},
+        {"text": "x", "minutes": 10**12},
+        {"text": "x"},
+        {"minutes": 20},
+        {"text": "x", "minutes": 20, "time": "17:00"},
+    ],
+)
+def test_a_request_settle_can_not_read_is_left_as_asked(wall, args):
+    wall(11, 50)
+    assert registry.settle("add_reminder_from_now", args) == (
+        "add_reminder_from_now",
+        args,
+    )
+
+
+@pytest.mark.parametrize(
+    ("minutes", "text"),
+    [
+        (0, NOT_MINUTES),
+        (-5, NOT_MINUTES),
+        (2.5, NOT_MINUTES),
+        (True, NOT_MINUTES),
+        ("soon", NOT_MINUTES),
+        (None, NOT_MINUTES),
+        (10**12, TOO_FAR),
+    ],
+)
+def test_minutes_it_can_not_read_are_refused_at_check(wall, db, minutes, text):
+    wall(11, 50)
+    name, args = registry.settle(
+        "add_reminder_from_now", {"text": "x", "minutes": minutes}
+    )
+    assert name == "add_reminder_from_now"
+    assert registry.check(name, args) == text
+    assert failed(name, **args) == text
+    assert stored() == []
+
+
+def test_a_reminder_from_now_that_was_not_settled_is_refused_not_counted_late(wall, db):
+    wall(11, 50)
+    args = {"text": "Call Sam", "minutes": 20}
+    assert registry.check("add_reminder_from_now", args) == NOT_SETTLED
+    assert failed("add_reminder_from_now", **args) == NOT_SETTLED
+    with pytest.raises(Failure, match="was not turned into a reminder"):
+        registry.get("add_reminder_from_now").run(**args)
     assert stored() == []
 
 
@@ -558,3 +657,105 @@ def test_the_turn_waits_on_a_delete_with_the_reminder_it_names(
     ]
     # the turn waits BEFORE the delete runs, so the row is still there until approved
     assert stored() == [(1, "Pay rent", "2024-05-20", None, 0)]
+
+
+def test_a_reminder_from_now_is_fixed_when_asked_and_the_yes_saves_that_time(
+    db, wall, model_server, tmp_path
+):
+    log = tmp_path / "a.db"
+    wall(23, 50)
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("add_reminder_from_now", {"text": "Call Sam", "minutes": 20})
+            ]
+        ),
+        reply("It's set."),
+    )
+
+    events = list(
+        engine.run_turn("t-soon", "remind me in 20 minutes", surface="gui", db_path=log)
+    )
+
+    pause = events[-1]
+    # it is asked as add_reminder, on add_reminder's card, at the settled time
+    assert (pause.kind, pause.text) == ("approval_request", "add_reminder")
+    assert pause.data["decision"]["title"] == "Add this reminder?"
+    assert pause.data["decision"]["rows"] == [
+        {"label": "Reminder", "value": "Call Sam", "was": None},
+        {"label": "When", "value": "Thursday, May 16 at 12:10 AM", "was": None},
+    ]
+    # the record keeps the settled request: what the model reads on its later calls
+    [asked] = [
+        e for e in record.entries("t-soon", db_path=log) if e.kind == "assistant"
+    ]
+    assert [(r["name"], r["arguments"]) for r in asked.payload["requests"]] == [
+        ("add_reminder", {"text": "Call Sam", "date": "2024-05-16", "time": "00:10"})
+    ]
+    assert stored() == []
+
+    wall(23, 58)  # the yes comes eight minutes later
+    resumed = list(
+        engine.resolve_approval("t-soon", pause.data["request_id"], True, db_path=log)
+    )
+
+    [result] = [e.data for e in resumed if e.kind == "tool_result"]
+    assert (result["result"], result["ok"]) == (
+        "Reminder #1 set for 2024-05-16 (Thursday) at 00:10: Call Sam",
+        True,
+    )
+    assert stored() == [(1, "Call Sam", "2024-05-16", "00:10", 0)]
+
+
+def test_a_callers_first_step_from_now_is_settled_as_the_models_is(
+    db, wall, model_server, tmp_path
+):
+    log = tmp_path / "a.db"
+    wall(11, 50)
+
+    events = list(
+        engine.run_turn(
+            "t-first",
+            "remind me",
+            surface="gui",
+            requests=[
+                {
+                    "name": "add_reminder_from_now",
+                    "arguments": {"text": "Call Sam", "minutes": 20},
+                }
+            ],
+            db_path=log,
+        )
+    )
+
+    assert (events[-1].kind, events[-1].text) == ("approval_request", "add_reminder")
+    [asked] = [
+        e for e in record.entries("t-first", db_path=log) if e.kind == "assistant"
+    ]
+    assert [(r["name"], r["arguments"]) for r in asked.payload["requests"]] == [
+        ("add_reminder", {"text": "Call Sam", "date": "2024-05-15", "time": "12:10"})
+    ]
+
+
+def test_a_reminder_from_now_it_can_not_read_is_refused_before_any_card(
+    db, wall, model_server, tmp_path
+):
+    log = tmp_path / "a.db"
+    wall(11, 50)
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("add_reminder_from_now", {"text": "Call Sam", "minutes": 0})
+            ]
+        ),
+        reply("How many minutes?"),
+    )
+
+    events = list(
+        engine.run_turn("t-zero", "remind me in no time", surface="gui", db_path=log)
+    )
+
+    assert "approval_request" not in [e.kind for e in events]
+    [result] = [e.data for e in events if e.kind == "tool_result"]
+    assert (result["result"], result["ok"]) == (NOT_MINUTES, False)
+    assert stored() == []

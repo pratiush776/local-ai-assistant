@@ -735,8 +735,9 @@ def _check_scope(scope: tuple[str, ...] | None) -> None:
 def _checked_first_step(
     requests: Sequence[dict], scope: tuple[str, ...] | None
 ) -> list[dict]:
-    """The caller's first step as the record takes it, after the checks `run_turn`
-    names."""
+    """The caller's first step as the record takes it, each request settled as a
+    model's request is (`registry.settle`, which may make it another tool's request),
+    after the checks `run_turn` names."""
     step = []
     for request in requests:
         name, arguments = request.get("name"), request.get("arguments")
@@ -746,6 +747,7 @@ def _checked_first_step(
             # one error for every malformed step, as `run_turn` says
             message = f"the arguments of {name!r} must be an object"
             raise ValueError(message)  # noqa: TRY004
+        name, arguments = registry.settle(name, arguments)
         refused = registry.check(name, arguments)
         if refused is not None:
             raise ValueError(refused)
@@ -1442,7 +1444,10 @@ def _stream(
 def _request_of(made: dict) -> dict:
     """A tool call as the server sent it, as the record takes it. Arguments that
     arrive as JSON text are read; anything that is not an object becomes {} (the tool
-    then answers that its arguments are missing, which the model can act on)."""
+    then answers that its arguments are missing, which the model can act on). Then
+    the request is settled (`registry.settle`): what it names relative to now is fixed
+    here, perhaps as another tool's request, so the card, the yes and the model's later
+    calls all read the same request."""
     function = made.get("function") or {}
     arguments = function.get("arguments")
     if isinstance(arguments, str):
@@ -1451,7 +1456,9 @@ def _request_of(made: dict) -> dict:
         except ValueError:
             arguments = None
     name = str(function.get("name") or "").strip() or "(no name)"
-    return {"name": name, "arguments": arguments if isinstance(arguments, dict) else {}}
+    arguments = arguments if isinstance(arguments, dict) else {}
+    name, arguments = registry.settle(name, arguments)
+    return {"name": name, "arguments": arguments}
 
 
 # ---------- resolving the tool requests of one reply (D5) ----------

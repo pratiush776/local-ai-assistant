@@ -145,6 +145,21 @@ def now() -> datetime:
     return datetime.now(UTC)
 
 
+def _wall_clock() -> datetime:
+    """The machine's own local moment, whatever the pin."""
+    return datetime.now().astimezone()
+
+
+def local_now() -> datetime:
+    """The local moment now, in the machine's time zone. In a run with
+    ``ASSISTANT_TODAY`` pinned it is the pinned day at the real local time of day, so a
+    pinned run's day is its pinned day and its time of day moves on as the clock does."""
+    real = _wall_clock()
+    if not os.environ.get("ASSISTANT_TODAY"):
+        return real
+    return datetime.combine(date.fromisoformat(today()), real.timetz())
+
+
 def persona_shift() -> timedelta:
     """How far to slide the persona fixtures so their ``PERSONA_ANCHOR`` day lands on today(),
     preserving their relative structure (an event "tomorrow" stays "tomorrow"). Zero when
