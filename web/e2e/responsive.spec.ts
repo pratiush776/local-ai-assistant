@@ -209,6 +209,18 @@ test('the hidden copy button adds no space between two turns', async ({ page }) 
   expect(Math.abs(gaps.between - gaps.within)).toBeLessThan(2)
 })
 
+test('a long conversation scrolls inside its own box; the page itself never grows', async ({ page }) => {
+  for (const width of [720, 1440]) {
+    await page.setViewportSize({ width, height: 500 })
+    await longConversation(page)
+    const sizes = await page.evaluate(() => {
+      const root = document.documentElement
+      return { page: root.scrollHeight, window: root.clientHeight }
+    })
+    expect(sizes.page, `at ${width}`).toBeLessThanOrEqual(sizes.window)
+  }
+})
+
 test('the top bar has a hairline only once the conversation has scrolled', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 520 })
   await longConversation(page)
