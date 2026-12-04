@@ -200,10 +200,10 @@ there is no uppercase and no letter-spaced label.
 - Answers are `body` (1.03rem / 1.6) at a measure of at most 40rem.
 - Your message is `message` (1rem / 1.45) in the bubble.
 - A chat's title at the top of its conversation is `panel-title` (Bricolage Grotesque
-  700, 1.25rem, `ink`): a size above the chat's text, so the two never compete, with
-  1rem to 1.25rem of room under it. In a wide window it starts 4rem to the left of the conversation's column (less
-  when the window's margin is smaller): near the chat it names, but out of its flow.
-  Chat details mirror it, ending 4rem to the right of the column.
+  700, 1.25rem, `ink`): a size above the chat's text, so the two never compete. It is
+  left-aligned in the bar, one side-padding away from whatever is at its left: the docked
+  panel's edge, or the corner's buttons when the panel is closed. Chat details sit at the
+  bar's right edge and balance it.
 - Every size is in `rem` and follows the fluid root (see Responsive).
 - Emphasis inside an answer is weight 600, never colour.
 - Weights in use: 400, 500, 600 for Figtree; 700 for Bricolage Grotesque.

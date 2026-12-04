@@ -65,11 +65,8 @@ export function TopBar({ title, details }: Props) {
   )
 
   return (
-    // Opaque, so the conversation disappears under it and never runs into the title. In a
-    // wide window the title starts a step to the left of the conversation's column and
-    // chat details end a step to its right (as far as the window's margin allows): near
-    // the chat, but out of its flow. The buttons keep to the window's corner.
-    <header className="@container relative flex min-h-11 items-center gap-2 bg-bone px-side pt-4 pb-4 wide:pt-3 wide:pb-5">
+    // Opaque, so the conversation disappears under it and never runs into the title.
+    <header className="relative flex min-h-11 items-center gap-2 bg-bone px-side pt-4 pb-4 wide:pt-3 wide:pb-5">
       <div
         className={
           wide
@@ -125,12 +122,12 @@ export function TopBar({ title, details }: Props) {
 
       {/* Another chat's title is not a change of name: it is drawn at once. */}
       {wide ? (
-        // The margin beside the column, less the step; never under the corner's buttons.
+        // The title keeps one distance from whatever is at its left: the docked panel's
+        // edge, or the corner's buttons when the panel is closed. Chat details balance it
+        // at the right edge.
         <div
-          className={`flex min-w-0 flex-1 items-center justify-between gap-3 me-[max(0rem,calc((100cqw-var(--container-column))/2-4rem))] ${
-            docked
-              ? 'ms-[max(0rem,calc((100cqw-var(--container-column))/2-4rem))]'
-              : 'ms-[max(4rem,calc((100cqw-var(--container-column))/2-4rem))]'
+          className={`flex min-w-0 flex-1 items-center justify-between gap-3 ${
+            docked ? '' : 'ms-[calc(2.75rem+var(--spacing-side))]'
           }`}
         >
           {title !== null && <ChatTitle key={chatId} title={title} />}
