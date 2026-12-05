@@ -42,6 +42,12 @@ export function Shell() {
     threadId ? mailHidden(threadId) : false,
   )
   const mailShown = mail.view !== null && !mailClosed
+  // A new list, or an email Splash opens, brings a closed panel back: "show me my emails"
+  // must show them. (A click of the person's own never happens with the panel closed.)
+  const mailKey = mail.view === null ? '' : `${mail.view.version}:${mail.view.open?.n ?? 0}`
+  useEffect(() => {
+    if (threadId !== undefined && mailKey !== '') setMailHidden(threadId, false)
+  }, [threadId, mailKey])
   // A closed panel stays in the page, out of the flow, while it slides out.
   const [leaving, setLeaving] = useState(false)
   const dock = useRef<HTMLDivElement>(null)
