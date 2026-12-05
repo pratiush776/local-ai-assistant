@@ -3,9 +3,9 @@
 // scripted and paced like the real thing (first sign after about 0.8 s, then about 35
 // words a second). The message picks the script:
 //   "electricity"  reads the mail, then asks to delete a reminder (a note and a warning)
-//   "five"         asks to add the reminder at 17:00; while the reminder question waits,
-//                  this corrects it (`replaces`, and `was` "16:00")
-//   "remind"       asks to add the reminder "Submit the receipt" on Thursday at 16:00
+//   "five"         asks to add the reminder at 5:00 PM; while the reminder question waits,
+//                  this corrects it (`replaces`, and `was` "4:00 PM")
+//   "remind"       asks to add the reminder "Submit the receipt" on Thursday at 4:00 PM
 //   "calendar"     a look-up (tool_call, tool_result), then the answer
 //   "policy"       a long Markdown answer with a list
 //   "slow"         a long stream, to stop or reload into
@@ -124,11 +124,11 @@ function ask(question, after) {
 }
 
 /**
- * The reminder of the approved screens at `time` ("16:00" or "17:00"). A correction names
+ * The reminder of the approved screens at `time` ("4:00 PM" or "5:00 PM"). A correction names
  * the question it replaces, with `was` on the time.
  */
 function reminderQuestion(time, replaces) {
-  const hour = time === '17:00' ? 'five' : 'four'
+  const hour = time === '5:00 PM' ? 'five' : 'four'
   return ask(
     {
       kind: 'reminder',
@@ -138,8 +138,8 @@ function reminderQuestion(time, replaces) {
         { label: 'Reminder', value: 'Submit the receipt', was: null },
         {
           label: 'When',
-          value: `Thursday 10 December at ${time}`,
-          was: replaces ? '16:00' : null,
+          value: `Thursday, December 10 at ${time}`,
+          was: replaces ? '4:00 PM' : null,
         },
       ],
       note: null,
@@ -165,7 +165,7 @@ function deleteQuestion() {
       action: 'Delete reminder',
       rows: [
         { label: 'Reminder', value: 'Pay the electricity bill', was: null },
-        { label: 'When', value: 'Monday 7 December', was: null },
+        { label: 'When', value: 'Monday, December 7', was: null },
       ],
       note: "This can't be undone.",
       warning:
@@ -212,9 +212,9 @@ function script(message, waiting) {
     decide(deleteQuestion())
   } else if (text.includes('five')) {
     const corrects = waiting?.decision.kind === 'reminder' ? waiting.decision.request_id : null
-    decide(reminderQuestion('17:00', corrects))
+    decide(reminderQuestion('5:00 PM', corrects))
   } else if (text.includes('remind')) {
-    decide(reminderQuestion('16:00', null))
+    decide(reminderQuestion('4:00 PM', null))
   } else if (text.includes('calendar')) {
     steps.push({
       at,

@@ -290,6 +290,18 @@
  {
   "type": "function",
   "function": {
+   "name": "current_time",
+   "description": "The date and time now on this computer. Use it when the answer depends on the time now: what time it is, later today, tonight.",
+   "parameters": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
    "name": "web_search",
    "description": "Search the public web for ranked results (title, URL, snippet). Use for outside-world facts — news, prices, public info, how things work — NOT the user's own files/calendar/email (use search_knowledge for those). Cite the URL you rely on.",
    "parameters": {
@@ -385,6 +397,30 @@
  {
   "type": "function",
   "function": {
+   "name": "add_reminder_from_now",
+   "description": "Add a reminder some minutes from now ('in 20 minutes', 'in an hour').",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "description": "What to be reminded of."
+     },
+     "minutes": {
+      "type": "integer",
+      "description": "How many minutes from now."
+     }
+    },
+    "required": [
+     "text",
+     "minutes"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
    "name": "update_reminder",
    "description": "Change a reminder's day, time or text, or mark it done. Give only what changes.",
    "parameters": {
@@ -440,7 +476,7 @@
   "type": "function",
   "function": {
    "name": "find_emails",
-   "description": "Find or list the user's emails, newest first: the newest ones, the unread ones, emails from a person or a company, emails about a topic, or what someone wrote to the user (\"what did Mark say about...\"). Codes, receipts, bookings and confirmations arrive by email: look for them here. With nothing filled in it gives the newest emails, read and unread. Fill in only what the user asked for. Returns each email's id, sender, subject, date and a preview, plus the full text of the best match. Adverts are left out unless include_promotions is true.",
+   "description": "Find or list the user's emails, newest first: the newest ones, the unread ones, emails from a person or a company, emails about a topic, emails with one of the user's labels or starred, or what someone wrote to the user (\"what did Mark say about...\"). Codes, receipts, bookings and confirmations arrive by email: look for them here. With nothing filled in it gives the newest emails, read and unread. Fill in only what the user asked for. Returns each email's id, sender, subject, date, labels and a preview, plus the full text of the best match. Adverts are left out unless include_promotions is true.",
    "parameters": {
     "type": "object",
     "properties": {
@@ -461,13 +497,18 @@
       "enum": [
        "all",
        "unread",
-       "read"
+       "read",
+       "starred"
       ],
-      "description": "all = read and unread together (the default); unread = only the unread ones; read = only the ones already read."
+      "description": "all = read and unread together (the default); unread = only the unread ones; read = only the ones already read; starred = only the starred ones."
      },
      "has_attachment": {
       "type": "boolean",
       "description": "true for emails with an attachment only."
+     },
+     "label": {
+      "type": "string",
+      "description": "One of the user's own labels (such as \"Taxes\"), or \"starred\": only the emails that have it, from all mail, not only the inbox."
      },
      "count": {
       "type": "integer",
@@ -500,6 +541,72 @@
     },
     "required": [
      "id"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "mark_emails",
+   "description": "Change emails in Gmail: mark them read or unread, star or unstar them, archive them (out of the inbox, kept in All Mail), move them back to the inbox, or add or remove one of the user's labels. Say which emails the way the user did: who sent them, words they contain (\"the invoice\" = words: invoice), unread or not; it finds them itself, newest first. Acts on the whole conversation and says which emails it changed.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "sender": {
+      "type": "string",
+      "description": "Who sent the emails: a person's name, a company or an address."
+     },
+     "words": {
+      "type": "string",
+      "description": "One or two distinctive words the emails contain (a topic, a product, a word of the subject)."
+     },
+     "which": {
+      "type": "string",
+      "enum": [
+       "all",
+       "unread",
+       "read",
+       "starred"
+      ],
+      "description": "all (the default), unread, read or starred emails only."
+     },
+     "newer_than_days": {
+      "type": "integer",
+      "description": "Only emails from the last N days."
+     },
+     "count": {
+      "type": "integer",
+      "description": "How many of the matching emails, newest first: 1 for \"the email\" (the default), 2 for \"the two\", 10 for \"all of them\"."
+     },
+     "ids": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Instead of describing them: the emails' ids from a find_emails result of this turn."
+     },
+     "action": {
+      "type": "string",
+      "enum": [
+       "read",
+       "unread",
+       "star",
+       "unstar",
+       "archive",
+       "inbox",
+       "label",
+       "unlabel"
+      ],
+      "description": "What to do: read, unread, star, unstar, archive, inbox (back to the inbox), label (add the label) or unlabel (remove it)."
+     },
+     "label": {
+      "type": "string",
+      "description": "The name of the user's label, for label and unlabel."
+     }
+    },
+    "required": [
+     "action"
     ]
    }
   }

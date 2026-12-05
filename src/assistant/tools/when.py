@@ -2,18 +2,21 @@
 
 One reading and one wording for every tool that takes a date or a time, so the model meets
 the same form everywhere: a day is 'YYYY-MM-DD'; a time of day is 'HH:MM' on the 24-hour
-clock, in the computer's local time. The user reads them in words (`in_words`,
-`span_in_words`): 'Thursday 10 December at 16:00'.
+clock, in the computer's local time. The model reads and types times in that form
+(`label`, `span`: '2024-05-16 (Thursday) at 17:00'). The user reads them the way the
+Mac's clock writes them (`clock.style`; `in_words`, `span_in_words`: 'Thursday,
+December 10 at 4:00 PM').
 """
 
 import re
-from datetime import date, datetime
+from datetime import date, datetime, time
 
 from assistant import clock
 from assistant.tools.tool import Failure
 
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _TIME = re.compile(r"(\d{1,2}):(\d{2})")
+_TWELVE_HOUR = re.compile(r"(\d{1,2})(?::(\d{2}))? ?([ap])\.? ?m\.?", re.IGNORECASE)
 
 
 def day(value: object) -> date:
@@ -31,15 +34,42 @@ def day(value: object) -> date:
 
 
 def time_of_day(value: object) -> str:
-    """`value` as 'HH:MM'. '9:05' is read as 09:05; anything else is a `Failure` that
-    says so."""
+    """`value` as 'HH:MM' on the 24-hour clock. '9:05' is read as 09:05, '5 PM' and
+    '5:00 p.m.' as 17:00, '12:30 AM' as 00:30; a bare '5:00' is 05:00. Anything else is
+    a `Failure` that says so."""
     text = str(value).strip()
     read = _TIME.fullmatch(text)
     if read and int(read[1]) < 24 and int(read[2]) < 60:
         return f"{int(read[1]):02d}:{read[2]}"
+    read = _TWELVE_HOUR.fullmatch(text)
+    if read and 1 <= int(read[1]) <= 12 and int(read[2] or 0) < 60:
+        hour = int(read[1]) % 12 + (12 if read[3].lower() == "p" else 0)
+        return f"{hour:02d}:{read[2] or '00'}"
     raise Failure(
         f"{text!r} is not a time. Give it as HH:MM on the 24-hour clock, for example 17:00."
     )
+
+
+def clock_time(at: time | datetime) -> str:
+    """A time of day as the clock writes it: '4:00 PM' (noon is 12:00 PM, midnight
+    12:00 AM), or '16:00' on a 24-hour clock."""
+    if not clock.style().twelve_hour:
+        return f"{at:%H:%M}"
+    return f"{at.hour % 12 or 12}:{at:%M} {'PM' if at.hour >= 12 else 'AM'}"
+
+
+def clock_span(start: time | datetime, end: time | datetime) -> str:
+    """Two times of day as the clock writes them: '12:30–1:30 PM' with one AM/PM when
+    both share it, '11:30 AM–12:30 PM' when not; '12:30–13:30' on a 24-hour clock."""
+    first, last = clock_time(start), clock_time(end)
+    if clock.style().twelve_hour and first[-2:] == last[-2:]:
+        first = first[:-3]
+    return f"{first}–{last}"
+
+
+def _stored(at: str) -> str:
+    """A time as stored ('HH:MM') as the clock writes it."""
+    return clock_time(time.fromisoformat(at))
 
 
 def label(day: date, at: str | None = None) -> str:
@@ -60,26 +90,30 @@ def span(start: datetime, end: datetime) -> str:
 
 
 def _day_in_words(day: date) -> str:
-    """'Thursday 10 December', with the year after it when it is not this year (the
-    app's clock)."""
-    text = f"{day:%A} {day.day} {day:%B}"  # %A, %B are English: no locale is set
-    if day.year != date.fromisoformat(clock.today()).year:
-        text += f" {day.year}"
-    return text
+    """'Thursday, December 10', with the year after it when it is not this year (the
+    app's clock): 'Thursday, December 10, 2027'. Day first on a clock that writes it
+    so: 'Thursday 10 December 2027'."""
+    other_year = day.year != date.fromisoformat(clock.today()).year
+    # %A, %B are English: no locale is set
+    if clock.style().month_first:
+        text = f"{day:%A}, {day:%B} {day.day}"
+        return f"{text}, {day.year}" if other_year else text
+    text = f"{day:%A} {day.day} {day:%B}"
+    return f"{text} {day.year}" if other_year else text
 
 
 def in_words(day: date, at: str | None = None) -> str:
-    """A day as the user reads it: 'Monday 7 December', with ' at 16:00' when there is
-    a time of day."""
+    """A day as the user reads it: 'Monday, December 7', with ' at 4:00 PM' when there
+    is a time of day (`at`, as stored)."""
     text = _day_in_words(day)
-    return f"{text} at {at}" if at else text
+    return f"{text} at {_stored(at)}" if at else text
 
 
 def span_in_words(start: datetime, end: datetime) -> str:
-    """'Tuesday 8 December, 12:30–13:30'. An end on a later day is written out with
-    its own day: 'Tuesday 8 December at 23:00 – Wednesday 9 December at 01:00'."""
+    """'Tuesday, December 8, 12:30–1:30 PM'. An end on a later day is written out with
+    its own day: 'Tuesday, December 8 at 11:00 PM – Wednesday, December 9 at 1:00 AM'."""
     if start.date() == end.date():
-        return f"{_day_in_words(start.date())}, {start:%H:%M}–{end:%H:%M}"
+        return f"{_day_in_words(start.date())}, {clock_span(start, end)}"
     return (
         f"{in_words(start.date(), f'{start:%H:%M}')} – "
         f"{in_words(end.date(), f'{end:%H:%M}')}"

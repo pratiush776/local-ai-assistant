@@ -193,6 +193,13 @@ def _persona_clock(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _us_clock(monkeypatch):
+    """Pin the clock's style to the US one (12-hour, month first), so no test depends on
+    how the machine's clock is set; a test about another style sets its own."""
+    monkeypatch.setenv("ASSISTANT_CLOCK", "us")
+
+
+@pytest.fixture(autouse=True)
 def _fresh_gateway(monkeypatch):
     """Every test starts with the gateway's process-wide state as a new process has it:
     the default model, the finite keep-alive, nothing loaded, no call holding a gate."""

@@ -1,12 +1,19 @@
-"""What the two tools answer, as Google's published contract describes it and as
-Google's server was seen to answer on 2026-12-04.
+"""What the tools answer, as Google's published contract describes it and as Google's
+server was seen to answer on 2026-12-04.
 
-`Double.search_threads` and `Double.get_thread` take a call's arguments and return its
-structured result, or raise `Refused` with the text of an error result. A conversation
-(a thread) has the id of its first message. A search matches messages and gives back
+Each tool (`Double.search_threads`, `get_thread`, `list_labels`, `label_thread`,
+`unlabel_thread`, `create_label`) takes a call's arguments and returns its structured
+result, or raises `Refused` with the text of an error result. A conversation (a
+thread) has the id of its first message. A search matches messages and gives back
 their conversations, the one with the newest message first. Conversations a call is to
 hold back (until the user allows them, `server`) are left out of its result and
-counted in `omittedContent`, as Google does.
+counted in `omittedContent`, as Google does; a change to labels is never held back.
+
+Every message has labels: Gmail's system labels (`SYSTEM_LABELS`) and the labels the
+user made (`create_label`). A message starts with what the mailbox file says (in the
+inbox or sent, unread, starred, its category); `label_thread` and `unlabel_thread`
+change them on every message of a conversation, for the life of the double, and a
+search sees the change.
 """
 
 import hashlib
@@ -54,6 +61,39 @@ HTML_BYTES_PER_TEXT_BYTE = 3
 PAGE_SIZE_DEFAULT = 20
 PAGE_SIZE_MOST = 50
 NOT_FOUND = "Requested entity was not found."
+LABEL_NOT_FOUND = "labelId not found"  # observed 2026-12-04, for an unknown label id
+# Observed 2026-12-04: the system labels of a mailbox, each named by its id. Google's
+# descriptions: DRAFT and SENT are set by Gmail alone, and SPAM is not removed with
+# `unlabel_thread`. A message has at most one CATEGORY_ label.
+SYSTEM_LABELS = (
+    "CATEGORY_FORUMS",
+    "CATEGORY_PERSONAL",
+    "CATEGORY_PROMOTIONS",
+    "CATEGORY_SOCIAL",
+    "CATEGORY_UPDATES",
+    "CHAT",
+    "DRAFT",
+    "IMPORTANT",
+    "INBOX",
+    "SENT",
+    "SPAM",
+    "STARRED",
+    "TRASH",
+    "UNREAD",
+)
+READ_ONLY_LABELS = ("DRAFT", "SENT")
+NOT_REMOVED_LABELS = ("SPAM",)
+CATEGORY = "CATEGORY_"
+USER_LABEL_ID = "Label_{n}"  # the id of the n-th label the user made
+# Not observed: the visibility Google gives a system label. A label the user makes
+# gets the defaults `create_label`'s description names.
+LABEL_LIST_VISIBILITIES = ("LABEL_SHOW", "LABEL_SHOW_IF_UNREAD", "LABEL_HIDE")
+MESSAGE_LIST_VISIBILITIES = ("SHOW", "HIDE")
+COLOR_PRESETS = tuple(
+    next(tool for tool in CONTRACT["tools"] if tool["name"] == "create_label")[
+        "inputSchema"
+    ]["properties"]["colorPreset"]["enum"]
+)
 WITHHELD = "DATA_PROTECTION_POLICY"  # the reason given for mail held back
 
 # The fields each view of `search_threads` and each format of `get_thread` returns,
@@ -123,6 +163,17 @@ class Thread:
 
 
 @dataclass(frozen=True)
+class _Label:
+    """A label the user made."""
+
+    id: str
+    name: str
+    label_list: str = "LABEL_SHOW"
+    message_list: str = "SHOW"
+    color: str | None = None  # its colour preset, when one was given
+
+
+@dataclass(frozen=True)
 class _Page:
     threads: list[Thread]  # the page's conversations, newest first
     found: int  # how many conversations the query matches in all
@@ -142,6 +193,9 @@ class Double:
         # first
         self.threads = [Thread(tuple(reversed(m))) for m in conversations.values()]
         self._by_id = {thread.id: thread for thread in self.threads}
+        # each message's label ids, in the order they were put on
+        self._labels = {email.id: _first_labels(email) for email in self.emails}
+        self._made: list[_Label] = []  # the labels the user made, in that order
 
     def call(
         self,
@@ -154,15 +208,21 @@ class Double:
         tool: Callable[[dict[str, Any], Collection[str]], dict[str, Any]] = {
             "search_threads": self.search_threads,
             "get_thread": self.get_thread,
+            "list_labels": self.list_labels,
+            "label_thread": self.label_thread,
+            "unlabel_thread": self.unlabel_thread,
+            "create_label": self.create_label,
         }[name]
         return tool(arguments, withhold)
 
     def touched(self, name: str, arguments: dict[str, Any]) -> list[Thread]:
-        """The conversations the call would give back. Raises `Refused` as the call
-        would."""
+        """The conversations the call would give back (none for a call about labels).
+        Raises `Refused` as the call would."""
         if name == "search_threads":
             return self._page(arguments).threads
-        return [self._opened(arguments)[0]]
+        if name == "get_thread":
+            return [self._opened(arguments)[0]]
+        return []
 
     def search_threads(
         self, arguments: dict[str, Any], withhold: Collection[str] = frozenset()
@@ -201,6 +261,164 @@ class Double:
             }
         return self._thread(thread, thread_fields, message_fields, thread.messages)
 
+    def list_labels(
+        self, arguments: dict[str, Any], withhold: Collection[str] = frozenset()
+    ) -> dict[str, Any]:
+        _only(arguments, ())
+        listed = [
+            self._label(label, label, "SYSTEM", "LABEL_SHOW", "SHOW")
+            for label in SYSTEM_LABELS
+        ]
+        listed += [self._made_label(label) for label in self._made]
+        return {"labels": listed}
+
+    def label_thread(
+        self, arguments: dict[str, Any], withhold: Collection[str] = frozenset()
+    ) -> dict[str, Any]:
+        thread, labels = self._labelling(arguments)
+        for email in thread.messages:
+            had = self._labels[email.id]
+            for label in labels:
+                if label.startswith(CATEGORY):  # the category it had is replaced
+                    had[:] = [x for x in had if not x.startswith(CATEGORY)]
+                if label not in had:
+                    had.append(label)
+        return {}
+
+    def unlabel_thread(
+        self, arguments: dict[str, Any], withhold: Collection[str] = frozenset()
+    ) -> dict[str, Any]:
+        thread, labels = self._labelling(arguments)
+        kept = [label for label in labels if label in NOT_REMOVED_LABELS]
+        if kept:
+            raise Refused(f"{kept[0]} can not be removed with this tool.")
+        for email in thread.messages:
+            had = self._labels[email.id]
+            had[:] = [x for x in had if x not in labels]
+        return {}
+
+    def create_label(
+        self, arguments: dict[str, Any], withhold: Collection[str] = frozenset()
+    ) -> dict[str, Any]:
+        _only(
+            arguments,
+            (
+                "displayName",
+                "autoCreateParentLabels",
+                "color",
+                "colorPreset",
+                "labelListVisibility",
+                "messageListVisibility",
+            ),
+        )
+        name = _text(arguments, "displayName")
+        if name is None or not name.strip():
+            raise Refused("displayName is required.")
+        name = name.strip()
+        parents = arguments.get("autoCreateParentLabels", True)
+        if not isinstance(parents, bool):
+            raise Refused("autoCreateParentLabels must be true or false.")
+        label_list = _choice(arguments, "labelListVisibility", LABEL_LIST_VISIBILITIES)
+        message_list = _choice(
+            arguments, "messageListVisibility", MESSAGE_LIST_VISIBILITIES
+        )
+        color = _choice(arguments, "colorPreset", COLOR_PRESETS)
+        # `color` is deprecated in Google's description: taken and not kept.
+        if self._label_named(name) is not None:
+            raise Refused(f"Label name exists or conflicts: {name}")
+        steps = name.split("/")
+        for n in range(1, len(steps)):
+            parent = "/".join(steps[:n])
+            if self._label_named(parent) is None:
+                if not parents:
+                    raise Refused(f"The parent label {parent} does not exist.")
+                self._made.append(_Label(self._next_id(), parent))
+        made = _Label(
+            self._next_id(),
+            name,
+            label_list or "LABEL_SHOW",
+            message_list or "SHOW",
+            color,
+        )
+        self._made.append(made)
+        return self._made_label(made)
+
+    def _labelling(self, arguments: dict[str, Any]) -> tuple[Thread, list[str]]:
+        """The conversation and the label ids of a call that adds or removes labels."""
+        _only(arguments, ("threadId", "labelIds"))
+        thread_id = _text(arguments, "threadId")
+        if thread_id is None:
+            raise Refused("threadId is required.")
+        labels = arguments.get("labelIds")
+        if (
+            not isinstance(labels, list)
+            or not labels
+            or not all(isinstance(label, str) for label in labels)
+        ):
+            raise Refused("labelIds is required: a list of label ids.")
+        thread = self._by_id.get(thread_id)
+        if thread is None:
+            raise Refused(NOT_FOUND)
+        known = set(SYSTEM_LABELS) | {made.id for made in self._made}
+        if any(label not in known for label in labels):
+            raise Refused(LABEL_NOT_FOUND)
+        fixed = [label for label in labels if label in READ_ONLY_LABELS]
+        if fixed:
+            raise Refused(f"{fixed[0]} is set by Gmail and can not be changed.")
+        return thread, labels
+
+    def _labels_of(self, email: Email) -> list[str]:
+        return self._labels[email.id]
+
+    def _label_named(self, name: str) -> str | None:
+        """The id of the label `name` names: a label's name in any case, with `-` for
+        a space or a `/`, as a search's `label:` word writes it."""
+
+        def plain(text: str) -> str:
+            return text.lower().replace(" ", "-").replace("/", "-")
+
+        for label in SYSTEM_LABELS:
+            if plain(label) == plain(name):
+                return label
+        for made in self._made:
+            if plain(made.name) == plain(name):
+                return made.id
+        return None
+
+    def _next_id(self) -> str:
+        return USER_LABEL_ID.format(n=len(self._made) + 1)
+
+    def _made_label(self, made: _Label) -> dict[str, Any]:
+        label = self._label(
+            made.id, made.name, "USER", made.label_list, made.message_list
+        )
+        if made.color is not None:
+            label["colorPreset"] = made.color
+        return label
+
+    def _label(
+        self,
+        label: str,
+        name: str,
+        kind: str,
+        label_list: str,
+        message_list: str,
+    ) -> dict[str, Any]:
+        """A label as `list_labels` gives it, with its counts now."""
+        messages = [e for e in self.emails if label in self._labels[e.id]]
+        unread = [e for e in messages if "UNREAD" in self._labels[e.id]]
+        return {
+            "labelId": label,
+            "name": name,
+            "labelType": kind,
+            "messageListVisibility": message_list,
+            "labelListVisibility": label_list,
+            "messagesTotal": len(messages),
+            "messagesUnread": len(unread),
+            "threadsTotal": len({e.conversation for e in messages}),
+            "threadsUnread": len({e.conversation for e in unread}),
+        }
+
     def _page(self, arguments: dict[str, Any]) -> _Page:
         _only(arguments, ("query", "view", "pageSize", "pageToken", "includeTrash"))
         text = _text(arguments, "query") or ""
@@ -219,7 +437,9 @@ class Double:
             raise Refused("includeTrash must be true or false.")
         # includeTrash changes nothing: the mailbox has no trash.
         try:
-            matches = search.parse(text, self._mailbox_now)
+            matches = search.parse(
+                text, self._mailbox_now, self._labels_of, self._label_named
+            )
         except search.Unsupported as exc:
             raise Refused(str(exc)) from None
         found = [t for t in self.threads if any(matches(m) for m in t.messages)]
@@ -285,13 +505,6 @@ class Double:
             pair = {"displayName": a.name, "emailAddress": a.address}
             if a.name is not None and pair not in named:
                 named.append(pair)
-        labels = ["INBOX"] if email.received else ["SENT"]
-        if email.unread:
-            labels.append("UNREAD")
-        if email.starred:
-            labels.append("STARRED")
-        if email.category is not None:
-            labels.append(f"CATEGORY_{email.category.upper()}")
         date = email.timestamp + self.dates.shift()
         body = plaintext(email)
         attachment_ids = [
@@ -307,7 +520,7 @@ class Double:
             "bccRecipients": [a.address for a in email.bcc],
             "addressDisplayNames": named,
             "date": date.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "labelIds": labels,
+            "labelIds": list(self._labels[email.id]),
             "viewUrl": self._url(thread.id, email.id),
             "threadId": thread.id,
             "internalDate": str(int(date.timestamp()) * 1000),
@@ -330,6 +543,18 @@ class Double:
         }
         # a field with nothing in it is left out, as in Google's JSON
         return {f: message[f] for f in fields if message[f] not in ("", [])}
+
+
+def _first_labels(email: Email) -> list[str]:
+    """The labels a message starts with, from the mailbox file."""
+    labels = ["INBOX"] if email.received else ["SENT"]
+    if email.unread:
+        labels.append("UNREAD")
+    if email.starred:
+        labels.append("STARRED")
+    if email.category is not None:
+        labels.append(f"{CATEGORY}{email.category.upper()}")
+    return labels
 
 
 def snippet(text: str) -> str:
@@ -400,6 +625,15 @@ def _only(arguments: dict[str, Any], known: tuple[str, ...]) -> None:
     unknown = [name for name in arguments if name not in known]
     if unknown:
         raise Refused(f"Unknown argument: {', '.join(unknown)}.")
+
+
+def _choice(
+    arguments: dict[str, Any], name: str, choices: tuple[str, ...]
+) -> str | None:
+    value = _text(arguments, name)
+    if value is not None and value not in choices:
+        raise Refused(f"Unknown {name}: {value}.")
+    return value
 
 
 def _text(arguments: dict[str, Any], name: str) -> str | None:

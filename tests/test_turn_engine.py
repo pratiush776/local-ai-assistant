@@ -2506,7 +2506,7 @@ def test_a_proposal_after_a_message_instead_of_a_decision_says_what_it_replaces(
     assert decision["replaces"] == first.data["request_id"]
     assert decision["rows"] == [
         {"label": "Reminder", "value": "Submit the receipt", "was": None},
-        {"label": "When", "value": "Thursday 16 May at 17:00", "was": "16:00"},
+        {"label": "When", "value": "Thursday, May 16 at 5:00 PM", "was": "4:00 PM"},
     ]
     # read back from the record alone, it is the same card, and the first one was
     # replaced by it
@@ -2535,15 +2535,61 @@ def test_a_correction_carries_what_each_changed_value_was(model_server, db, ran)
     # nothing is shared at the start or the end: the whole earlier value
     assert moved.data["decision"]["rows"][1] == {
         "label": "When",
-        "value": "Friday 17 May",
-        "was": "Thursday 16 May at 16:00",
+        "value": "Friday, May 17",
+        "was": "Thursday, May 16 at 4:00 PM",
     }
     # the same request, asked again: it replaces the one before, and nothing changed
     assert again.data["decision"]["replaces"] == moved.data["request_id"]
     assert [row["was"] for row in again.data["decision"]["rows"]] == [None, None]
 
 
+def test_was_is_matched_only_by_a_label_on_one_row():
+    # "Archive the two Amazon emails" corrected to "just the first one": the kept row
+    # must not read as having been the other email
+    two = [
+        {"label": "Amazon", "value": "Your order has shipped"},
+        {"label": "Amazon", "value": "Delivered: your package"},
+        {"label": "Mark Davies", "value": "Re: Hiking trip Saturday"},
+    ]
+    assert engine._by_label(two) == {"Mark Davies": "Re: Hiking trip Saturday"}
+
+
 def test_was_is_trimmed_to_the_words_that_differ():
+    # a time and its AM/PM are one word: "4:00 PM", not "4:00"
+    assert (
+        engine._differing(
+            "Thursday, December 10 at 4:00 PM", "Thursday, December 10 at 5:00 PM"
+        )
+        == "4:00 PM"
+    )
+    # and so is a span of times, with one AM/PM or two
+    assert (
+        engine._differing(
+            "Tuesday, December 8, 12:30–1:30 PM", "Tuesday, December 8, 1:00–2:00 PM"
+        )
+        == "12:30–1:30 PM"
+    )
+    assert (
+        engine._differing(
+            "Tuesday, December 8, 11:30 AM–12:30 PM",
+            "Tuesday, December 8, 1:00–2:00 PM",
+        )
+        == "11:30 AM–12:30 PM"
+    )
+    assert (
+        engine._differing(
+            "Wednesday, December 9 at 4:00 PM", "Thursday, December 10 at 4:00 PM"
+        )
+        == "Wednesday, December 9"
+    )
+    # a comma before the dropped words goes with them
+    assert (
+        engine._differing(
+            "Tuesday, December 8, 12:30–1:30 PM", "Wednesday, December 9, 12:30–1:30 PM"
+        )
+        == "Tuesday, December 8"
+    )
+    # on a 24-hour clock
     assert (
         engine._differing(
             "Thursday 10 December at 16:00", "Thursday 10 December at 17:00"
@@ -2556,16 +2602,10 @@ def test_was_is_trimmed_to_the_words_that_differ():
         )
         == "10:00–11:00"
     )
-    assert (
-        engine._differing(
-            "Wednesday 9 December at 16:00", "Thursday 10 December at 16:00"
-        )
-        == "Wednesday 9"
-    )
     # nothing left once the shared words go: the whole earlier value
     assert (
-        engine._differing("Thursday 10 December", "Thursday 10 December at 16:00")
-        == "Thursday 10 December"
+        engine._differing("Thursday, December 10", "Thursday, December 10 at 4:00 PM")
+        == "Thursday, December 10"
     )
     # the line breaks inside what is kept stay
     assert (
@@ -3686,6 +3726,95 @@ def test_a_first_step_that_read_a_strangers_text_taints_the_turn(model_server, d
 
     assert paused[-1].data["tainted"] is True
     assert engine.pending_approval(THREAD, db_path=db)["tainted"] is True
+
+
+# ---------- asking per request (`Tool.free`, `registry.asks`) ----------
+
+
+@pytest.fixture
+def asks_unless_quick(monkeypatch):
+    """`add_reminder` asks, except for a request whose text is "quick"; a request
+    whose text is "boom" makes `free` raise."""
+
+    def free(args):
+        if args.get("text") == "boom":
+            raise RuntimeError("free could not read it")
+        return args.get("text") == "quick"
+
+    tool = dataclasses.replace(registry.get("add_reminder"), free=free)
+    monkeypatch.setitem(registry._BY_NAME, "add_reminder", tool)
+
+
+def _reminder(text):
+    return {"name": "add_reminder", "arguments": {"text": text, "date": "2024-06-01"}}
+
+
+def test_a_free_request_of_a_tool_that_asks_runs_at_once(
+    model_server, db, ran, asks_unless_quick
+):
+    quick = _reminder("quick")
+    model_server.script(
+        final(tool_calls=[tool_call(quick["name"], quick["arguments"])]),
+        reply("Set."),
+    )
+
+    events = turn(db, "remind me, quick")
+
+    assert "approval_request" not in kinds(events)
+    assert ran.calls == [(quick["name"], quick["arguments"])]
+    assert done(events).text == "Set."
+
+
+def test_a_request_that_is_not_free_pauses_with_its_card(
+    model_server, db, ran, asks_unless_quick
+):
+    slow = _reminder("slow")
+    model_server.script(
+        final(tool_calls=[tool_call(slow["name"], slow["arguments"])]),
+    )
+
+    events = turn(db, "remind me, slowly")
+
+    pause = events[-1]
+    assert (pause.kind, pause.text) == ("approval_request", "add_reminder")
+    assert pause.data["decision"]["title"]  # the tool's own card asks
+    assert ran.calls == []
+
+
+def test_a_free_that_raises_asks(model_server, db, ran, asks_unless_quick, caplog):
+    boom = _reminder("boom")
+    model_server.script(
+        final(tool_calls=[tool_call(boom["name"], boom["arguments"])]),
+    )
+
+    events = turn(db, "remind me")
+
+    assert events[-1].kind == "approval_request"
+    assert ran.calls == []
+    assert "whether the tool add_reminder asks could not be read" in caplog.text
+    assert registry.asks("add_reminder", boom["arguments"]) is True
+    assert registry.asks("no_such_tool", {}) is True
+    assert registry.asks("list_reminders", {}) is False
+
+
+def test_the_first_steps_order_reads_each_requests_own_answer(
+    model_server, db, ran, asks_unless_quick
+):
+    # a free write before a read is no approval before a read: it is accepted and runs
+    model_server.script(reply("Set."))
+    events = first_step(db, [_reminder("quick"), READS[1]], tools=())
+    assert "approval_request" not in kinds(events)
+    assert [name for name, _ in ran.calls] == ["add_reminder", "list_reminders"]
+
+    # the same tool asking for another request must come last
+    with pytest.raises(ValueError, match="must come last"):
+        engine.run_turn(
+            "thread-2",
+            "x",
+            surface="job:test",
+            requests=[_reminder("slow"), READS[1]],
+            db_path=db,
+        )
 
 
 def test_scope_and_harvest_notes_change_nothing_the_model_reads(model_server, db, ran):

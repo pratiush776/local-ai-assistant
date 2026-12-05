@@ -61,7 +61,14 @@ def test_the_tool_list_is_the_pinned_contract_and_no_child_is_left(tmp_path):
 
     tools, running = _talk(tmp_path, steps)
     pinned = json.loads(CONTRACT.read_text())["tools"]
-    assert [t["name"] for t in pinned] == ["search_threads", "get_thread"]
+    assert [t["name"] for t in pinned] == [
+        "search_threads",
+        "get_thread",
+        "list_labels",
+        "label_thread",
+        "unlabel_thread",
+        "create_label",
+    ]
     listed = [
         t.model_dump(mode="json", by_alias=True, exclude_unset=True) for t in tools
     ]
@@ -78,7 +85,9 @@ def test_one_search_and_one_open_succeed_over_the_wire(tmp_path):
         )
         thread_id = found.structured_content["threads"][0]["id"]
         opened = await client.call_tool("get_thread", {"threadId": thread_id})
-        refused = await client.call_tool("search_threads", {"query": "label:wins"})
+        refused = await client.call_tool(
+            "search_threads", {"query": "before:2024/05/01"}
+        )
         return found, opened, refused
 
     # the toolkit checks each result against Google's output format and raises
@@ -90,7 +99,7 @@ def test_one_search_and_one_open_succeed_over_the_wire(tmp_path):
     assert len(found.structured_content["threads"]) == 3
     assert "plaintextBody" in opened.structured_content["messages"][0]
     assert refused.is_error and refused.structured_content is None
-    assert "`label:`" in refused.content[0].text
+    assert "`before:`" in refused.content[0].text
     assert _doubles() == []
 
 
@@ -243,6 +252,42 @@ def test_with_approval_allowed_nothing_is_held_back_or_asked(tmp_path):
     )
     assert len(found["threads"]) == 6 and "omittedContent" not in found
     assert asked == []
+
+
+def test_a_change_to_labels_is_never_held_back_or_asked_about(tmp_path):
+    """Observed 2026-12-04: Google asked no question on a change; it answers `{}`, and
+    an unknown label or conversation is an error result with Google's text."""
+    thread = message_id("7")
+
+    async def steps(client):
+        star = {"threadId": thread, "labelIds": ["STARRED"]}
+        return [
+            await client.call_tool("label_thread", star),
+            await client.call_tool("unlabel_thread", star),
+            await client.call_tool(
+                "label_thread", {"threadId": thread, "labelIds": ["Label_9"]}
+            ),
+            await client.call_tool(
+                "unlabel_thread",
+                {"threadId": "0123456789abcdef", "labelIds": ["INBOX"]},
+            ),
+            await client.call_tool("list_labels", {}),
+            await client.call_tool("create_label", {"displayName": "Taxes"}),
+        ]
+
+    results, asked = _talk_asking(tmp_path, steps, answers=[])
+    added, removed, no_label, no_thread, listed, made = results
+    assert asked == []
+    for result in (added, removed):
+        assert not result.is_error
+        assert result.structured_content == {}
+        assert [c.text for c in result.content] == ["{}"]
+    assert no_label.is_error and no_label.content[0].text == "labelId not found"
+    assert no_thread.is_error
+    assert no_thread.content[0].text == "Requested entity was not found."
+    assert len(listed.structured_content["labels"]) == 14
+    assert made.structured_content["labelId"] == "Label_1"
+    assert made.structured_content["labelType"] == "USER"
 
 
 def _start(tmp_path, mailbox: Path) -> subprocess.CompletedProcess:

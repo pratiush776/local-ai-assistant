@@ -179,7 +179,7 @@ test.describe('asking before a change', () => {
     const question = card(page)
     await expect(question.getByRole('heading', { name: 'Add this reminder?' })).toBeVisible()
     await expect(question.locator('dt')).toHaveText(['Reminder', 'When'])
-    await expect(question.locator('dd')).toHaveText(['Submit the receipt', 'Thursday 10 December at 16:00'])
+    await expect(question.locator('dd')).toHaveText(['Submit the receipt', 'Thursday, December 10 at 4:00 PM'])
     await expect(question.getByRole('button')).toHaveText(['Add reminder', 'No'])
     await expect(main(page).locator('.answer')).toHaveCount(0)
     await expect(main(page).getByText("I can't change things yet, only look them up.")).toHaveCount(0)
@@ -193,7 +193,7 @@ test.describe('asking before a change', () => {
     expect(decisions).toEqual([])
 
     await page.reload()
-    await expect(card(page).locator('dd')).toHaveText(['Submit the receipt', 'Thursday 10 December at 16:00'])
+    await expect(card(page).locator('dd')).toHaveText(['Submit the receipt', 'Thursday, December 10 at 4:00 PM'])
     await expect(field(page)).toHaveAttribute('placeholder', 'Or say what to change')
     expect(decisions).toEqual([])
   })
@@ -205,7 +205,7 @@ test.describe('asking before a change', () => {
     await expect(card(page).getByRole('button')).toHaveCount(0)
 
     await expect(receipt(page, 'Reminder added')).toHaveText(
-      'Reminder added · Submit the receipt, Thursday 10 December at 16:00',
+      'Reminder added · Submit the receipt, Thursday, December 10 at 4:00 PM',
     )
     await expect(card(page)).toHaveCount(0)
     await expect(main(page).locator('.answer')).toHaveText(
@@ -237,7 +237,7 @@ test.describe('asking before a change', () => {
     const onBody = () => page.evaluate(() => document.activeElement === document.body)
     await expect(focused).toHaveText('Adding the reminder…')
     expect(await onBody()).toBe(false)
-    const words = 'Reminder added · Submit the receipt, Thursday 10 December at 16:00'
+    const words = 'Reminder added · Submit the receipt, Thursday, December 10 at 4:00 PM'
     await expect(focused).toHaveText(words)
     // The turn ends and the chat is read again: the receipt is drawn anew, the focus stays on it.
     await expect(main(page).locator('.answer')).toHaveText(
@@ -271,14 +271,14 @@ test.describe('asking before a change', () => {
     await expect(main(page).getByText('Not added: you sent a message instead.')).toHaveCount(0)
     await expect(main(page).getByRole('group')).toHaveCount(1)
     const when = corrected.locator('dd').nth(1)
-    await expect(when).toHaveText('Thursday 10 December at 17:00Was 16:00')
-    await expect(when.getByText('Thursday 10 December at 17:00')).toHaveCSS('font-weight', '600')
+    await expect(when).toHaveText('Thursday, December 10 at 5:00 PMWas 4:00 PM')
+    await expect(when.getByText('Thursday, December 10 at 5:00 PM')).toHaveCSS('font-weight', '600')
     await expect(corrected.locator('dd').first().getByText('Submit the receipt')).toHaveCSS('font-weight', '400')
     await expect(field(page)).toHaveAttribute('placeholder', 'Or say what to change')
 
     await corrected.getByRole('button', { name: 'Add reminder' }).click()
     await expect(receipt(page, 'Reminder added')).toHaveText(
-      'Reminder added · Submit the receipt, Thursday 10 December at 17:00',
+      'Reminder added · Submit the receipt, Thursday, December 10 at 5:00 PM',
     )
     await expect(main(page).locator('.answer')).toHaveText(
       "Done. I'll remind you on Thursday at five to submit the receipt.",

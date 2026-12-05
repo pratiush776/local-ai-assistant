@@ -34,6 +34,65 @@
       "asks": false,
       "outside_text": true,
       "reviewed": "2665656c812ce3bf731625329f4ed7fa6fc8a379162ca40d671d19e18ff20c98"
+    },
+    {
+      "name": "list_labels",
+      "tool": "list_labels",
+      "description": "List the mailbox's labels: the shaper's look-up of a label's id by its name for mark_emails.",
+      "parameters": {"type": "object", "properties": {}},
+      "asks": false,
+      "outside_text": false,
+      "reviewed": "dc1be955424f0bc78ba09ca4ba51b655d022da97679a624366fc35f08226eafe"
+    },
+    {
+      "name": "label_thread",
+      "tool": "label_thread",
+      "description": "Add labels to one conversation: the shaper's call for mark_emails.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "threadId": {"type": "string", "description": "The conversation's id."},
+          "labelIds": {"type": "array", "items": {"type": "string"}, "description": "The labels to add."}
+        },
+        "required": ["threadId", "labelIds"]
+      },
+      "asks": true,
+      "outside_text": false,
+      "destroys": false,
+      "reviewed": "4b3e07fabde69389818fcad73de9fcc5a5a0084f67497d5e4f7ee673bb9ae56f"
+    },
+    {
+      "name": "unlabel_thread",
+      "tool": "unlabel_thread",
+      "description": "Remove labels from one conversation: the shaper's call for mark_emails.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "threadId": {"type": "string", "description": "The conversation's id."},
+          "labelIds": {"type": "array", "items": {"type": "string"}, "description": "The labels to remove."}
+        },
+        "required": ["threadId", "labelIds"]
+      },
+      "asks": true,
+      "outside_text": false,
+      "destroys": false,
+      "reviewed": "c8d62524f4b0c8191fd9a507dcb07d55402f4cc7d140f1102020b1bb772f6b04"
+    },
+    {
+      "name": "create_label",
+      "tool": "create_label",
+      "description": "Make one of the user's labels: the shaper's call for mark_emails, for a label that does not exist yet.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "displayName": {"type": "string", "description": "The label's name."}
+        },
+        "required": ["displayName"]
+      },
+      "asks": true,
+      "outside_text": false,
+      "destroys": false,
+      "reviewed": "3645792d8697f050e1c4fde8f874ea550948a9336836bb579c70e092c37fd7fc"
     }
   ],
   "allow": [

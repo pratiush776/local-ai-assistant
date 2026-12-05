@@ -1,5 +1,5 @@
 {
-  "captured": "2026-12-03T17:36:17Z",
+  "captured": "2026-12-04",
   "endpoint": "https://gmailmcp.googleapis.com/mcp/v1",
   "protocol_version": "2026-07-28",
   "source": "live tools/list (unauthenticated)",
@@ -549,6 +549,548 @@
             "description": "Output only. Web URL to view the thread in the Gmail Web UI.",
             "readOnly": true,
             "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "List labels"
+      },
+      "description": "Lists all labels available in the authenticated user's Gmail account. Use this tool to discover the `labelId` and display `name` of each label in `labels` before calling `label_thread`, `unlabel_thread`, `label_message`, or `unlabel_message`. Note: the system labels, `DRAFT` and `SENT`, cannot be set on messages and are read only.\n\nInbox category tabs are represented by system labels: `CATEGORY_PERSONAL` (Primary), `CATEGORY_SOCIAL` (Social), `CATEGORY_PROMOTIONS` (Promotions), `CATEGORY_UPDATES` (Updates), and `CATEGORY_FORUMS` (Forums). A message has at most one category: adding a category label moves the message to that tab and automatically removes its previous category, and removing a category label without adding another moves the message to Primary.\n\nNote: An empty JSON object `{}` represents zero matching items, not an error.\n",
+      "inputSchema": {
+        "description": "Request message for ListLabels RPC.",
+        "properties": {},
+        "type": "object"
+      },
+      "name": "list_labels",
+      "outputSchema": {
+        "$defs": {
+          "Label": {
+            "description": "Details of a label.",
+            "properties": {
+              "color": {
+                "$ref": "#/$defs/LabelColor",
+                "deprecated": true,
+                "description": "Deprecated: Do not use. Use `colorPreset` instead. Legacy field for raw text and background color hex strings."
+              },
+              "colorPreset": {
+                "description": "Optional. The color preset tile assigned to the label (e.g., LABEL_COLOR_PRESET_RED, LABEL_COLOR_PRESET_BLUE). Represents a pre-configured contrast-safe text and background color pair from the Gmail UI color palette. Returns LABEL_COLOR_PRESET_UNSPECIFIED if the label has a custom hex color.",
+                "enum": [
+                  "LABEL_COLOR_PRESET_UNSPECIFIED",
+                  "LABEL_COLOR_PRESET_BLACK",
+                  "LABEL_COLOR_PRESET_DARK_GRAY",
+                  "LABEL_COLOR_PRESET_GRAY",
+                  "LABEL_COLOR_PRESET_LIGHT_GRAY",
+                  "LABEL_COLOR_PRESET_WHITE",
+                  "LABEL_COLOR_PRESET_RED",
+                  "LABEL_COLOR_PRESET_ORANGE",
+                  "LABEL_COLOR_PRESET_YELLOW",
+                  "LABEL_COLOR_PRESET_GREEN",
+                  "LABEL_COLOR_PRESET_MINT",
+                  "LABEL_COLOR_PRESET_TEAL",
+                  "LABEL_COLOR_PRESET_BLUE",
+                  "LABEL_COLOR_PRESET_PURPLE",
+                  "LABEL_COLOR_PRESET_PINK",
+                  "LABEL_COLOR_PRESET_DARK_RED",
+                  "LABEL_COLOR_PRESET_DARK_ORANGE",
+                  "LABEL_COLOR_PRESET_DARK_GREEN",
+                  "LABEL_COLOR_PRESET_DARK_BLUE",
+                  "LABEL_COLOR_PRESET_DARK_PURPLE",
+                  "LABEL_COLOR_PRESET_DARK_PINK",
+                  "LABEL_COLOR_PRESET_BROWN"
+                ],
+                "type": "string",
+                "x-google-enum-descriptions": [
+                  "Default unspecified label color preset.",
+                  "Black label color tile (#000000 background with #ffffff text).",
+                  "Dark Gray label color tile (#434343 background with #ffffff text).",
+                  "Gray label color tile (#666666 background with #ffffff text).",
+                  "Light Gray label color tile (#cccccc background with #000000 text).",
+                  "White label color tile (#ffffff background with #000000 text).",
+                  "Red label color tile (#fb4c2f background with #ffffff text).",
+                  "Orange label color tile (#ffad47 background with #000000 text).",
+                  "Yellow label color tile (#fad165 background with #000000 text).",
+                  "Green label color tile (#16a765 background with #ffffff text).",
+                  "Mint label color tile (#43d692 background with #000000 text).",
+                  "Teal label color tile (#2da2bb background with #ffffff text).",
+                  "Blue label color tile (#4a86e8 background with #ffffff text).",
+                  "Purple label color tile (#a479e2 background with #ffffff text).",
+                  "Pink label color tile (#f691b2 background with #000000 text).",
+                  "Dark Red label color tile (#822111 background with #ffffff text).",
+                  "Dark Orange label color tile (#a46a21 background with #ffffff text).",
+                  "Dark Green label color tile (#076239 background with #ffffff text).",
+                  "Dark Blue label color tile (#1c4587 background with #ffffff text).",
+                  "Dark Purple label color tile (#41236d background with #ffffff text).",
+                  "Dark Pink label color tile (#83334c background with #ffffff text).",
+                  "Brown label color tile (#7a4706 background with #ffffff text)."
+                ]
+              },
+              "labelId": {
+                "description": "The unique identifier of the label.",
+                "type": "string"
+              },
+              "labelListVisibility": {
+                "description": "Optional. The visibility of the label in the label list.",
+                "enum": [
+                  "LABEL_LIST_VISIBILITY_UNSPECIFIED",
+                  "LABEL_SHOW",
+                  "LABEL_SHOW_IF_UNREAD",
+                  "LABEL_HIDE"
+                ],
+                "type": "string",
+                "x-google-enum-descriptions": [
+                  "Unspecified label list visibility.",
+                  "Show the label in the label list.",
+                  "Show the label if there are any unread messages with that label.",
+                  "Do not show the label in the label list."
+                ]
+              },
+              "labelType": {
+                "description": "Optional. The type of the label (system or user-defined).",
+                "enum": [
+                  "LABEL_TYPE_UNSPECIFIED",
+                  "SYSTEM",
+                  "USER"
+                ],
+                "type": "string",
+                "x-google-enum-descriptions": [
+                  "Unspecified label type.",
+                  "Labels created by Gmail.",
+                  "Custom labels created by the user or application."
+                ]
+              },
+              "messageListVisibility": {
+                "description": "Optional. The visibility of messages with this label in the message list.",
+                "enum": [
+                  "MESSAGE_LIST_VISIBILITY_UNSPECIFIED",
+                  "SHOW",
+                  "HIDE"
+                ],
+                "type": "string",
+                "x-google-enum-descriptions": [
+                  "Unspecified message list visibility.",
+                  "Show the label in the message list.",
+                  "Do not show the label in the message list."
+                ]
+              },
+              "messagesTotal": {
+                "description": "The total number of messages under the label.",
+                "format": "int32",
+                "type": "integer"
+              },
+              "messagesUnread": {
+                "description": "The number of unread messages under the label.",
+                "format": "int32",
+                "type": "integer"
+              },
+              "name": {
+                "description": "The human-readable display name of the label.",
+                "type": "string"
+              },
+              "threadsTotal": {
+                "description": "The total number of threads under the label.",
+                "format": "int32",
+                "type": "integer"
+              },
+              "threadsUnread": {
+                "description": "The number of unread threads under the label.",
+                "format": "int32",
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "LabelColor": {
+            "description": "Deprecated: Do not use. Use `LabelColorPreset` instead. The color of the label.",
+            "properties": {
+              "backgroundColor": {
+                "deprecated": true,
+                "description": "Deprecated: Do not use. Use `LabelColorPreset` instead. The background color of the label, specified as either a 6-digit hex string (e.g., `#000000`) or a supported color name.",
+                "type": "string"
+              },
+              "textColor": {
+                "deprecated": true,
+                "description": "Deprecated: Do not use. Use `LabelColorPreset` instead. The text color of the label, specified as either a 6-digit hex string (e.g., `#ffffff`) or a supported color name.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "description": "Response message for ListLabels RPC.",
+        "properties": {
+          "labels": {
+            "description": "List of all labels in the user's account.",
+            "items": {
+              "$ref": "#/$defs/Label"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Add labels to thread"
+      },
+      "description": "Adds labels to an entire thread in the authenticated user's Gmail account. This operation affects all messages currently in the thread and any future messages added to it.\n\nIf unsure of a user label's ID, use the `list_labels` tool first to discover available labels and their IDs. To move a thread to a different inbox category tab, add the target `CATEGORY_*` label (e.g. `CATEGORY_PERSONAL` for Primary); Gmail automatically removes the previous category. To move a thread to Trash or mark it as Spam, please use the `trash_thread` or `mark_thread_spam` tool instead.\n",
+      "inputSchema": {
+        "description": "Request message for LabelThread RPC.",
+        "properties": {
+          "labelIds": {
+            "description": "Required. The unique identifiers of the labels to add. Can be a system label ID (e.g., `INBOX`, `STARRED`, `UNREAD`, `IMPORTANT`) or a user-defined label ID. The tool accepts `labelIds` and not label names. Use the `list_labels` tool to get the corresponding label id to a display name for user-defined labels.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "threadId": {
+            "description": "Required. The unique identifier of the thread to add labels to.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "threadId",
+          "labelIds"
+        ],
+        "type": "object"
+      },
+      "name": "label_thread",
+      "outputSchema": {
+        "description": "Response message for LabelThread RPC.",
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Remove labels from thread"
+      },
+      "description": "Removes labels from an entire thread in the authenticated user's Gmail account. This operation affects all messages currently in the thread.\n\nUse `unlabel_thread` when removing labels from an email or thread (such as marking it as read by removing `UNREAD`, archiving it by removing `INBOX`, or removing user-defined labels), even if the thread currently contains only 1 message. If unsure of a user label's ID, use the `list_labels` tool first.\n",
+      "inputSchema": {
+        "description": "Request message for UnlabelThread RPC.",
+        "properties": {
+          "labelIds": {
+            "description": "Required. The unique identifiers of the labels to remove. Can be a system label ID (e.g., `INBOX`, `TRASH`, `STARRED`, `UNREAD`, `IMPORTANT`) or a user-defined label ID. `SPAM` cannot be removed with this tool. The tool accepts `labelIds` and not label names. Use the `list_labels` tool to get the corresponding label id to a display name for user-defined labels.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "threadId": {
+            "description": "Required. The unique identifier of the thread to remove labels from.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "threadId",
+          "labelIds"
+        ],
+        "type": "object"
+      },
+      "name": "unlabel_thread",
+      "outputSchema": {
+        "description": "Response message for UnlabelThread RPC.",
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Create label"
+      },
+      "description": "Creates a new label in the authenticated user's Gmail account.\nSupports creating nested labels (sub-labels) using a forward slash (e.g., 'Projects/Alpha/Sprint-1').\nBy default, parent labels will be automatically created if they do not exist.\n",
+      "inputSchema": {
+        "$defs": {
+          "LabelColor": {
+            "description": "Deprecated: Do not use. Use `LabelColorPreset` instead. The color of the label.",
+            "properties": {
+              "backgroundColor": {
+                "deprecated": true,
+                "description": "Deprecated: Do not use. Use `LabelColorPreset` instead. The background color of the label, specified as either a 6-digit hex string (e.g., `#000000`) or a supported color name.",
+                "type": "string"
+              },
+              "textColor": {
+                "deprecated": true,
+                "description": "Deprecated: Do not use. Use `LabelColorPreset` instead. The text color of the label, specified as either a 6-digit hex string (e.g., `#ffffff`) or a supported color name.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "description": "Request message for CreateLabel RPC.",
+        "properties": {
+          "autoCreateParentLabels": {
+            "description": "Optional. Whether to automatically create parent labels for nested labels (separated by `/`). Defaults to `true`. When set to `true`, missing parent labels in the hierarchy (e.g., `Projects` and `Projects/Alpha` for `Projects/Alpha/Sprint-1`) are created automatically. When set to `false`, parent label auto-creation is disabled.",
+            "type": "boolean"
+          },
+          "color": {
+            "$ref": "#/$defs/LabelColor",
+            "deprecated": true,
+            "description": "Deprecated: Do not use. Use `colorPreset` instead. Legacy field for raw text and background color hex strings."
+          },
+          "colorPreset": {
+            "description": "Optional. The color preset tile to assign to the new label. Select from predefined contrast-safe color options (e.g., LABEL_COLOR_PRESET_RED, LABEL_COLOR_PRESET_BLUE, LABEL_COLOR_PRESET_BLACK, LABEL_COLOR_PRESET_GREEN). If omitted, default label styling is applied.",
+            "enum": [
+              "LABEL_COLOR_PRESET_UNSPECIFIED",
+              "LABEL_COLOR_PRESET_BLACK",
+              "LABEL_COLOR_PRESET_DARK_GRAY",
+              "LABEL_COLOR_PRESET_GRAY",
+              "LABEL_COLOR_PRESET_LIGHT_GRAY",
+              "LABEL_COLOR_PRESET_WHITE",
+              "LABEL_COLOR_PRESET_RED",
+              "LABEL_COLOR_PRESET_ORANGE",
+              "LABEL_COLOR_PRESET_YELLOW",
+              "LABEL_COLOR_PRESET_GREEN",
+              "LABEL_COLOR_PRESET_MINT",
+              "LABEL_COLOR_PRESET_TEAL",
+              "LABEL_COLOR_PRESET_BLUE",
+              "LABEL_COLOR_PRESET_PURPLE",
+              "LABEL_COLOR_PRESET_PINK",
+              "LABEL_COLOR_PRESET_DARK_RED",
+              "LABEL_COLOR_PRESET_DARK_ORANGE",
+              "LABEL_COLOR_PRESET_DARK_GREEN",
+              "LABEL_COLOR_PRESET_DARK_BLUE",
+              "LABEL_COLOR_PRESET_DARK_PURPLE",
+              "LABEL_COLOR_PRESET_DARK_PINK",
+              "LABEL_COLOR_PRESET_BROWN"
+            ],
+            "type": "string",
+            "x-google-enum-descriptions": [
+              "Default unspecified label color preset.",
+              "Black label color tile (#000000 background with #ffffff text).",
+              "Dark Gray label color tile (#434343 background with #ffffff text).",
+              "Gray label color tile (#666666 background with #ffffff text).",
+              "Light Gray label color tile (#cccccc background with #000000 text).",
+              "White label color tile (#ffffff background with #000000 text).",
+              "Red label color tile (#fb4c2f background with #ffffff text).",
+              "Orange label color tile (#ffad47 background with #000000 text).",
+              "Yellow label color tile (#fad165 background with #000000 text).",
+              "Green label color tile (#16a765 background with #ffffff text).",
+              "Mint label color tile (#43d692 background with #000000 text).",
+              "Teal label color tile (#2da2bb background with #ffffff text).",
+              "Blue label color tile (#4a86e8 background with #ffffff text).",
+              "Purple label color tile (#a479e2 background with #ffffff text).",
+              "Pink label color tile (#f691b2 background with #000000 text).",
+              "Dark Red label color tile (#822111 background with #ffffff text).",
+              "Dark Orange label color tile (#a46a21 background with #ffffff text).",
+              "Dark Green label color tile (#076239 background with #ffffff text).",
+              "Dark Blue label color tile (#1c4587 background with #ffffff text).",
+              "Dark Purple label color tile (#41236d background with #ffffff text).",
+              "Dark Pink label color tile (#83334c background with #ffffff text).",
+              "Brown label color tile (#7a4706 background with #ffffff text)."
+            ]
+          },
+          "displayName": {
+            "description": "Required. The display name of the label to create. Supports nested label hierarchy using `/` (e.g., `Projects/Alpha/Sprint-1`).",
+            "type": "string"
+          },
+          "labelListVisibility": {
+            "description": "Optional. The visibility of the label in the label list in the Gmail web interface. Defaults to `LABEL_SHOW`.",
+            "enum": [
+              "LABEL_LIST_VISIBILITY_UNSPECIFIED",
+              "LABEL_SHOW",
+              "LABEL_SHOW_IF_UNREAD",
+              "LABEL_HIDE"
+            ],
+            "type": "string",
+            "x-google-enum-descriptions": [
+              "Unspecified label list visibility.",
+              "Show the label in the label list.",
+              "Show the label if there are any unread messages with that label.",
+              "Do not show the label in the label list."
+            ]
+          },
+          "messageListVisibility": {
+            "description": "Optional. The visibility of messages with this label in the message list in the Gmail web interface. Defaults to `SHOW`.",
+            "enum": [
+              "MESSAGE_LIST_VISIBILITY_UNSPECIFIED",
+              "SHOW",
+              "HIDE"
+            ],
+            "type": "string",
+            "x-google-enum-descriptions": [
+              "Unspecified message list visibility.",
+              "Show the label in the message list.",
+              "Do not show the label in the message list."
+            ]
+          }
+        },
+        "required": [
+          "displayName"
+        ],
+        "type": "object"
+      },
+      "name": "create_label",
+      "outputSchema": {
+        "$defs": {
+          "LabelColor": {
+            "description": "Deprecated: Do not use. Use `LabelColorPreset` instead. The color of the label.",
+            "properties": {
+              "backgroundColor": {
+                "deprecated": true,
+                "description": "Deprecated: Do not use. Use `LabelColorPreset` instead. The background color of the label, specified as either a 6-digit hex string (e.g., `#000000`) or a supported color name.",
+                "type": "string"
+              },
+              "textColor": {
+                "deprecated": true,
+                "description": "Deprecated: Do not use. Use `LabelColorPreset` instead. The text color of the label, specified as either a 6-digit hex string (e.g., `#ffffff`) or a supported color name.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "description": "Details of a label.",
+        "properties": {
+          "color": {
+            "$ref": "#/$defs/LabelColor",
+            "deprecated": true,
+            "description": "Deprecated: Do not use. Use `colorPreset` instead. Legacy field for raw text and background color hex strings."
+          },
+          "colorPreset": {
+            "description": "Optional. The color preset tile assigned to the label (e.g., LABEL_COLOR_PRESET_RED, LABEL_COLOR_PRESET_BLUE). Represents a pre-configured contrast-safe text and background color pair from the Gmail UI color palette. Returns LABEL_COLOR_PRESET_UNSPECIFIED if the label has a custom hex color.",
+            "enum": [
+              "LABEL_COLOR_PRESET_UNSPECIFIED",
+              "LABEL_COLOR_PRESET_BLACK",
+              "LABEL_COLOR_PRESET_DARK_GRAY",
+              "LABEL_COLOR_PRESET_GRAY",
+              "LABEL_COLOR_PRESET_LIGHT_GRAY",
+              "LABEL_COLOR_PRESET_WHITE",
+              "LABEL_COLOR_PRESET_RED",
+              "LABEL_COLOR_PRESET_ORANGE",
+              "LABEL_COLOR_PRESET_YELLOW",
+              "LABEL_COLOR_PRESET_GREEN",
+              "LABEL_COLOR_PRESET_MINT",
+              "LABEL_COLOR_PRESET_TEAL",
+              "LABEL_COLOR_PRESET_BLUE",
+              "LABEL_COLOR_PRESET_PURPLE",
+              "LABEL_COLOR_PRESET_PINK",
+              "LABEL_COLOR_PRESET_DARK_RED",
+              "LABEL_COLOR_PRESET_DARK_ORANGE",
+              "LABEL_COLOR_PRESET_DARK_GREEN",
+              "LABEL_COLOR_PRESET_DARK_BLUE",
+              "LABEL_COLOR_PRESET_DARK_PURPLE",
+              "LABEL_COLOR_PRESET_DARK_PINK",
+              "LABEL_COLOR_PRESET_BROWN"
+            ],
+            "type": "string",
+            "x-google-enum-descriptions": [
+              "Default unspecified label color preset.",
+              "Black label color tile (#000000 background with #ffffff text).",
+              "Dark Gray label color tile (#434343 background with #ffffff text).",
+              "Gray label color tile (#666666 background with #ffffff text).",
+              "Light Gray label color tile (#cccccc background with #000000 text).",
+              "White label color tile (#ffffff background with #000000 text).",
+              "Red label color tile (#fb4c2f background with #ffffff text).",
+              "Orange label color tile (#ffad47 background with #000000 text).",
+              "Yellow label color tile (#fad165 background with #000000 text).",
+              "Green label color tile (#16a765 background with #ffffff text).",
+              "Mint label color tile (#43d692 background with #000000 text).",
+              "Teal label color tile (#2da2bb background with #ffffff text).",
+              "Blue label color tile (#4a86e8 background with #ffffff text).",
+              "Purple label color tile (#a479e2 background with #ffffff text).",
+              "Pink label color tile (#f691b2 background with #000000 text).",
+              "Dark Red label color tile (#822111 background with #ffffff text).",
+              "Dark Orange label color tile (#a46a21 background with #ffffff text).",
+              "Dark Green label color tile (#076239 background with #ffffff text).",
+              "Dark Blue label color tile (#1c4587 background with #ffffff text).",
+              "Dark Purple label color tile (#41236d background with #ffffff text).",
+              "Dark Pink label color tile (#83334c background with #ffffff text).",
+              "Brown label color tile (#7a4706 background with #ffffff text)."
+            ]
+          },
+          "labelId": {
+            "description": "The unique identifier of the label.",
+            "type": "string"
+          },
+          "labelListVisibility": {
+            "description": "Optional. The visibility of the label in the label list.",
+            "enum": [
+              "LABEL_LIST_VISIBILITY_UNSPECIFIED",
+              "LABEL_SHOW",
+              "LABEL_SHOW_IF_UNREAD",
+              "LABEL_HIDE"
+            ],
+            "type": "string",
+            "x-google-enum-descriptions": [
+              "Unspecified label list visibility.",
+              "Show the label in the label list.",
+              "Show the label if there are any unread messages with that label.",
+              "Do not show the label in the label list."
+            ]
+          },
+          "labelType": {
+            "description": "Optional. The type of the label (system or user-defined).",
+            "enum": [
+              "LABEL_TYPE_UNSPECIFIED",
+              "SYSTEM",
+              "USER"
+            ],
+            "type": "string",
+            "x-google-enum-descriptions": [
+              "Unspecified label type.",
+              "Labels created by Gmail.",
+              "Custom labels created by the user or application."
+            ]
+          },
+          "messageListVisibility": {
+            "description": "Optional. The visibility of messages with this label in the message list.",
+            "enum": [
+              "MESSAGE_LIST_VISIBILITY_UNSPECIFIED",
+              "SHOW",
+              "HIDE"
+            ],
+            "type": "string",
+            "x-google-enum-descriptions": [
+              "Unspecified message list visibility.",
+              "Show the label in the message list.",
+              "Do not show the label in the message list."
+            ]
+          },
+          "messagesTotal": {
+            "description": "The total number of messages under the label.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "messagesUnread": {
+            "description": "The number of unread messages under the label.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "name": {
+            "description": "The human-readable display name of the label.",
+            "type": "string"
+          },
+          "threadsTotal": {
+            "description": "The total number of threads under the label.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "threadsUnread": {
+            "description": "The number of unread threads under the label.",
+            "format": "int32",
+            "type": "integer"
           }
         },
         "type": "object"

@@ -171,7 +171,7 @@ One thing is written without asking: an email draft. A draft is never sent.
   "action": "Add reminder",
   "rows": [
     {"label": "Reminder", "value": "Submit the receipt", "was": null},
-    {"label": "When", "value": "Thursday 10 December at 17:00", "was": "16:00"}
+    {"label": "When", "value": "Thursday, December 10 at 5:00 PM", "was": "4:00 PM"}
   ],
   "note": null,
   "warning": null,
@@ -185,12 +185,14 @@ One thing is written without asking: an email draft. A draft is never sent.
 - **The words are written by the tool**, by code, from the very values it will run with,
   never by the model. They are kept with the question when it is asked, so a chat read
   back later shows what was asked, even when the thing it named has changed since.
-- `kind`: `"reminder"`, `"event"`, `"person"`, `"draft"`, `"file"` or `"other"` (a tool of
-  an outside service). It picks the card's icon.
+- `kind`: `"reminder"`, `"event"`, `"person"`, `"draft"`, `"file"`, `"email"` (a change to
+  the user's mail in Gmail: archive, add or remove a label) or `"other"` (another tool of
+  an outside service). It picks the card's icon; a kind the page does not know yet shows
+  the generic icon.
 - `title`: the question. `action`: the words of the yes button.
 - `rows`: the change in plain words. **Every value that changes something is there**, as
-  it will be saved: text exactly as written, dates and times in words ("Thursday 10
-  December at 16:00"; the year only when it is not this year), and a thing named by its
+  it will be saved: text exactly as written, dates and times in words ("Thursday,
+  December 10 at 4:00 PM"; the year only when it is not this year), and a thing named by its
   number (a reminder, an event, a person) shown as what it is. Nothing is cut. `was` is
   what the value was before, trimmed to the words that differ: for a change to something
   that exists, what it is now; for a corrected question, what the question before it

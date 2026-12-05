@@ -12,10 +12,12 @@ LABELS = {
     "create_calendar_event": "Adding the event and sending the invitations…",
     "list_reminders": "Checking your reminders…",
     "add_reminder": "Adding the reminder…",
+    "add_reminder_from_now": "Adding the reminder…",
     "update_reminder": "Changing the reminder…",
     "delete_reminder": "Deleting the reminder…",
     "find_emails": "Searching your email…",
     "read_email": "Reading an email…",
+    "mark_emails": "Changing your emails…",
     "list_drafts": "Checking your drafts…",
     "draft_email": "Writing a draft…",
     "update_draft": "Changing the draft…",
@@ -33,6 +35,7 @@ LABELS = {
     "calculate": "Working it out…",
     "shift_date": "Working it out…",
     "days_between": "Working it out…",
+    "current_time": "Checking the time…",
 }
 
 

@@ -25,7 +25,14 @@ from assistant.tools import registry
 from gmail_double.mailbox import message_id
 
 MAIL = ("find_emails", "read_email")
-RAW = ("search_threads", "get_thread")
+RAW = (
+    "search_threads",
+    "get_thread",
+    "list_labels",
+    "label_thread",
+    "unlabel_thread",
+    "create_label",
+)
 UNREAD = {"9", "20", "21", "26", "27", "31"}
 LISTED = re.compile(r"^[0-9]+\. id (\S+) \|", re.MULTILINE)
 
@@ -59,6 +66,10 @@ def test_the_raw_calls_fit_the_double_and_only_the_shaped_tools_are_on_the_menu(
         tool = registry.get(name)
         assert tool.source == "gmail"
         assert (tool.asks, tool.outside_text) == (False, True)
+    marks = registry.get("mark_emails")
+    assert marks.source == "gmail"
+    # it names the emails it changed: their senders and subjects are outside text
+    assert (marks.asks, marks.outside_text, marks.sensitive) == (True, True, False)
 
 
 def test_a_search_lists_previews_with_thread_ids_and_opens_the_best_match():

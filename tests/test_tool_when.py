@@ -1,6 +1,6 @@
 """Days and times of day as the tools read and write them (`tools/when.py`)."""
 
-from datetime import date, datetime
+from datetime import date, datetime, time
 
 import pytest
 
@@ -56,16 +56,26 @@ def test_anything_else_is_a_failure_that_says_the_form(given):
         ("0:00", "00:00"),
         ("23:59", "23:59"),
         (" 7:30 ", "07:30"),
+        ("5:00", "05:00"),  # a bare time is read as written: no guessing
+        ("5:00 PM", "17:00"),
+        ("5 PM", "17:00"),
+        ("5pm", "17:00"),
+        ("5:00 p.m.", "17:00"),
+        ("5:00PM", "17:00"),
+        ("9:05 am", "09:05"),
+        ("12:30 AM", "00:30"),  # midnight
+        ("12:00 PM", "12:00"),  # noon
+        ("12 am", "00:00"),
+        ("11:59 PM", "23:59"),
     ],
 )
-def test_a_time_of_day_is_read_and_written_as_hh_mm(given, read):
+def test_a_time_of_day_is_read_in_either_form_and_kept_as_hh_mm(given, read):
     assert when.time_of_day(given) == read
 
 
 @pytest.mark.parametrize(
     "given",
     [
-        "5pm",
         "17",
         "24:00",
         "12:60",
@@ -74,6 +84,11 @@ def test_a_time_of_day_is_read_and_written_as_hh_mm(given, read):
         "1700",
         "noon",
         "9:5",
+        "13:00 PM",
+        "0:30 AM",
+        "5:60 PM",
+        "5 o'clock",
+        "PM",
         "",
         None,
     ],
@@ -85,6 +100,27 @@ def test_any_other_time_is_a_failure_that_says_the_form(given):
         f"{str(given).strip()!r} is not a time. Give it as HH:MM on the 24-hour clock, "
         "for example 17:00."
     )
+
+
+@pytest.mark.parametrize(
+    ("at", "said"),
+    [
+        (time(16, 0), "4:00 PM"),
+        (time(9, 5), "9:05 AM"),
+        (time(12, 0), "12:00 PM"),  # noon
+        (time(0, 0), "12:00 AM"),  # midnight
+        (time(0, 30), "12:30 AM"),
+        (time(23, 59), "11:59 PM"),
+    ],
+)
+def test_the_clock_writes_a_time_with_its_minutes_and_am_or_pm(at, said):
+    assert when.clock_time(at) == said
+
+
+def test_a_span_of_times_shares_its_am_or_pm_only_when_both_have_it():
+    assert when.clock_span(time(12, 30), time(13, 30)) == "12:30–1:30 PM"
+    assert when.clock_span(time(9, 0), time(10, 0)) == "9:00–10:00 AM"
+    assert when.clock_span(time(11, 30), time(12, 30)) == "11:30 AM–12:30 PM"
 
 
 def test_a_day_is_written_with_its_weekday_and_its_time_when_it_has_one():
@@ -104,7 +140,63 @@ def test_a_span_is_one_day_with_two_times_or_two_days_written_out():
     )
 
 
-def test_the_user_reads_a_day_in_words_with_the_year_only_when_it_is_another():
+def test_on_a_12_hour_clock_the_model_reads_24_hour_and_the_user_the_clocks_words(
+    monkeypatch,
+):
+    monkeypatch.setenv("ASSISTANT_CLOCK", "us")
+    start, end = datetime(2024, 5, 18, 17, 30), datetime(2024, 5, 18, 18, 30)
+    with clock.pinned("2024-05-15"):
+        assert when.label(start.date(), "17:30") == "2024-05-18 (Saturday) at 17:30"
+        assert when.span(start, end) == "2024-05-18 (Saturday) 17:30–18:30"
+        assert when.in_words(start.date(), "17:30") == "Saturday, May 18 at 5:30 PM"
+        assert when.span_in_words(start, end) == "Saturday, May 18, 5:30–6:30 PM"
+
+
+def test_the_user_reads_a_day_in_words_month_first_with_the_year_only_when_another():
+    with clock.pinned("2026-12-04"):
+        assert when.in_words(date(2026, 12, 10), "16:00") == (
+            "Thursday, December 10 at 4:00 PM"
+        )
+        assert when.in_words(date(2026, 12, 7)) == "Monday, December 7"
+        assert when.in_words(date(2027, 1, 4)) == "Monday, January 4, 2027"
+        assert when.in_words(date(2027, 12, 10), "16:00") == (
+            "Friday, December 10, 2027 at 4:00 PM"
+        )
+        assert when.in_words(date(2025, 12, 10), "09:05") == (
+            "Wednesday, December 10, 2025 at 9:05 AM"
+        )
+
+
+def test_the_user_reads_a_span_in_words_with_an_end_on_another_day_written_out():
+    with clock.pinned("2026-12-04"):
+        assert when.span_in_words(
+            datetime(2026, 12, 8, 12, 30), datetime(2026, 12, 8, 13, 30)
+        ) == ("Tuesday, December 8, 12:30–1:30 PM")
+        assert when.span_in_words(
+            datetime(2026, 12, 8, 11, 30), datetime(2026, 12, 8, 12, 30)
+        ) == ("Tuesday, December 8, 11:30 AM–12:30 PM")
+        assert when.span_in_words(
+            datetime(2026, 12, 8, 23, 0), datetime(2026, 12, 9, 1, 0)
+        ) == ("Tuesday, December 8 at 11:00 PM – Wednesday, December 9 at 1:00 AM")
+        assert when.span_in_words(
+            datetime(2026, 12, 31, 23, 0), datetime(2027, 1, 1, 0, 30)
+        ) == ("Thursday, December 31 at 11:00 PM – Friday, January 1, 2027 at 12:30 AM")
+
+
+# ---------- a 24-hour, day-first clock ----------
+
+
+@pytest.fixture
+def twenty_four_hour(monkeypatch):
+    monkeypatch.setenv("ASSISTANT_CLOCK", "24-hour")
+
+
+def test_a_24_hour_clock_writes_a_time_as_hh_mm(twenty_four_hour):
+    assert when.clock_time(time(9, 5)) == "09:05"
+    assert when.clock_span(time(12, 30), time(13, 30)) == "12:30–13:30"
+
+
+def test_a_24_hour_clock_writes_the_users_words_day_first(twenty_four_hour):
     with clock.pinned("2026-12-04"):
         assert when.in_words(date(2026, 12, 10), "16:00") == (
             "Thursday 10 December at 16:00"
@@ -114,16 +206,24 @@ def test_the_user_reads_a_day_in_words_with_the_year_only_when_it_is_another():
         assert when.in_words(date(2025, 12, 10), "09:05") == (
             "Wednesday 10 December 2025 at 09:05"
         )
-
-
-def test_the_user_reads_a_span_in_words_with_an_end_on_another_day_written_out():
-    with clock.pinned("2026-12-04"):
         assert when.span_in_words(
             datetime(2026, 12, 8, 12, 30), datetime(2026, 12, 8, 13, 30)
         ) == ("Tuesday 8 December, 12:30–13:30")
         assert when.span_in_words(
             datetime(2026, 12, 8, 23, 0), datetime(2026, 12, 9, 1, 0)
         ) == ("Tuesday 8 December at 23:00 – Wednesday 9 December at 01:00")
+
+
+def test_the_hour_style_and_the_date_order_are_two_facts(monkeypatch):
+    """A US region with 24-hour time forced: month first, 24-hour."""
+    monkeypatch.delenv("ASSISTANT_CLOCK")
+    monkeypatch.setattr(clock, "_mac_style", lambda: clock.Style(False, True))
+    with clock.pinned("2026-12-04"):
+        assert when.in_words(date(2026, 12, 10), "16:00") == (
+            "Thursday, December 10 at 16:00"
+        )
+    monkeypatch.setattr(clock, "_mac_style", lambda: clock.Style(True, False))
+    with clock.pinned("2026-12-04"):
         assert when.span_in_words(
-            datetime(2026, 12, 31, 23, 0), datetime(2027, 1, 1, 0, 30)
-        ) == ("Thursday 31 December at 23:00 – Friday 1 January 2027 at 00:30")
+            datetime(2026, 12, 8, 12, 30), datetime(2026, 12, 8, 13, 30)
+        ) == ("Tuesday 8 December, 12:30–1:30 PM")

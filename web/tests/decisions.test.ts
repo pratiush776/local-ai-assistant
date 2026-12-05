@@ -8,7 +8,7 @@ const corrected = reminder('call_2', {
   replaces: 'call_1',
   rows: [
     { label: 'Reminder', value: 'Submit the receipt', was: null },
-    { label: 'When', value: 'Thursday 10 December at 17:00', was: '16:00' },
+    { label: 'When', value: 'Thursday, December 10 at 5:00 PM', was: '4:00 PM' },
   ],
 })
 
@@ -77,7 +77,7 @@ describe('the receipt that takes a card’s place', () => {
     expect(receiptOf(corrected, 'done')).toEqual({
       look: 'done',
       words: 'Reminder added',
-      values: 'Submit the receipt, Thursday 10 December at 17:00',
+      values: 'Submit the receipt, Thursday, December 10 at 5:00 PM',
     })
   })
 

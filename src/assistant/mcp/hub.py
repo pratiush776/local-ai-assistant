@@ -8,7 +8,8 @@ again after a failure with a growing wait. `Hub.call` hands one call to that thr
 and waits for it with a deadline of its own: from any thread, it never raises and
 never hangs, and every way it can fail is one plain sentence in a failed result.
 `Hub.fetch` does the same and gives a shaper (`mcp.shapers`) the result's structured
-content in place of the text the model reads.
+content in place of the text the model reads. `Hub.granted` says what a server's kept
+sign-in permits, so a shaper can refuse a change before it is sent.
 """
 
 import asyncio
@@ -398,6 +399,19 @@ class Hub:
             return result.structured_content
 
         return self._call_once(server_name, entry, arguments, structured)
+
+    def granted(self, server_name: str) -> frozenset[str] | None:
+        """The scopes the kept sign-in of the server grants, as its token names them;
+        empty when nothing is kept or the token names none. None for a server that
+        needs no sign-in (a local server). Reads the Keychain: raises
+        `KeychainProblem` when it can not be used."""
+        server = self._live[server_name].server
+        if not server.sign_in_scopes:
+            return None
+        found = keychain.read(server.name)
+        if found is None or found.tokens is None or not found.tokens.scope:
+            return frozenset()
+        return frozenset(found.tokens.scope.split())
 
     def _call_once(
         self,

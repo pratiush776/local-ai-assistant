@@ -35,6 +35,7 @@ ASKS = {
     "update_event",
     "delete_event",
     "add_reminder",
+    "add_reminder_from_now",
     "create_calendar_event",
     "update_reminder",
     "delete_reminder",
@@ -43,6 +44,7 @@ ASKS = {
     "add_person",
     "update_person",
     "delete_person",
+    "mark_emails",
 }
 OUTSIDE_TEXT = {
     "search_knowledge",
@@ -51,6 +53,7 @@ OUTSIDE_TEXT = {
     "web_fetch",
     "find_emails",
     "read_email",
+    "mark_emails",  # it names the emails it changed
 }
 SENDS = {"create_calendar_event": "participants"}
 DESTROYS = {
@@ -86,6 +89,7 @@ NEITHER = {
     "calculate",
     "shift_date",
     "days_between",
+    "current_time",
     "draft_email",
     "list_drafts",
     "update_draft",
@@ -94,8 +98,11 @@ NEITHER = {
 }
 # A People write changes who the user trusts — sensitive, so a tainted turn warns.
 TRUST_CHANGING = {"add_person", "update_person", "delete_person"}
-# The mail reads: made by the Gmail shaper, on the menu through the door.
+# The mail tools: made by the Gmail shaper, on the menu through the door. Marking
+# asks (per request: archive and labels ask, the rest run at once) and writes its own
+# card.
 MAIL_READS = {"find_emails", "read_email"}
+MAIL_CARDS = {"mark_emails"}
 
 
 def named(flag) -> set[str]:
@@ -103,8 +110,10 @@ def named(flag) -> set[str]:
 
 
 def test_the_tools_and_what_each_one_is():
-    assert len(registry.TOOLS) == 29
-    assert {t.name for t in registry.TOOLS if t.source == "gmail"} == MAIL_READS
+    assert len(registry.TOOLS) == 32
+    assert {t.name for t in registry.TOOLS if t.source == "gmail"} == (
+        MAIL_READS | MAIL_CARDS
+    )
     assert registry.names() == ASKS | OUTSIDE_TEXT | NEITHER
     assert named(lambda t: t.asks) == ASKS
     assert named(lambda t: t.outside_text) == OUTSIDE_TEXT
@@ -112,8 +121,12 @@ def test_the_tools_and_what_each_one_is():
     assert named(lambda t: t.destroys) == DESTROYS
     assert named(lambda t: t.trust_changing) == TRUST_CHANGING
     assert named(lambda t: t.sensitive) == set(SENDS) | DESTROYS | TRUST_CHANGING
-    assert named(lambda t: t.card is not None) == CARDS
-    assert CARDS == named(lambda t: t.source is None and (t.asks or t.sensitive))
+    assert named(lambda t: t.card is not None) == CARDS | MAIL_CARDS
+    # add_reminder_from_now is asked about as the add_reminder it settles into; its
+    # own check refuses it unsettled, so it is never asked about under its own name.
+    assert CARDS == named(lambda t: t.source is None and (t.asks or t.sensitive)) - {
+        "add_reminder_from_now"
+    }
 
 
 @pytest.mark.parametrize(("name", "field"), sorted(SENDS.items()))
@@ -212,7 +225,7 @@ def test_every_body_agrees_with_its_schema(tool):
             {"query": "x"},
             (
                 "Error: find_emails has no argument 'query'. Its arguments: words, "
-                "sender, newer_than_days, which, has_attachment, count, "
+                "sender, newer_than_days, which, has_attachment, label, count, "
                 "include_promotions."
             ),
         ),
@@ -225,6 +238,14 @@ def test_every_body_agrees_with_its_schema(tool):
                 "It needs: text, date."
             ),
         ),
+        (
+            "add_reminder_from_now",
+            {"text": "x"},
+            (
+                "Error: add_reminder_from_now was called without 'minutes'. "
+                "It needs: text, minutes."
+            ),
+        ),
         ("add_reminder", {"text": "x", "date": "2024-05-16"}, None),
         ("add_event", {"title": "x", "date": "2024-05-16", "time": "09:00"}, None),
         ("list_reminders", {}, None),
@@ -233,6 +254,31 @@ def test_every_body_agrees_with_its_schema(tool):
 )
 def test_check_says_why_a_request_can_not_run_as_asked(name, args, refused):
     assert registry.check(name, args) == refused
+
+
+# ---------- settle ----------
+
+
+def test_a_request_with_nothing_to_settle_is_recorded_as_asked(monkeypatch, caplog):
+    asked = {"text": "x", "date": "2024-05-16"}
+    assert registry.settle("frobnicate", asked) == ("frobnicate", asked)
+    # it has no settle
+    assert registry.settle("add_reminder", asked) == ("add_reminder", asked)
+    assert registry.settle("add_reminder", asked)[1] is asked
+
+    def breaks(args):
+        raise RuntimeError("boom")
+
+    tool = replace(registry.get("add_reminder_from_now"), settle=breaks)
+    monkeypatch.setitem(registry._BY_NAME, "add_reminder_from_now", tool)
+    from_now = {"text": "x", "minutes": 20}
+    assert registry.settle("add_reminder_from_now", from_now) == (
+        "add_reminder_from_now",
+        from_now,
+    )
+    [logged] = caplog.records
+    assert logged.exc_info is not None
+    assert "add_reminder_from_now" in logged.getMessage()
 
 
 # ---------- run ----------
@@ -526,10 +572,10 @@ def world(tmp_path, monkeypatch):
         ),
         (
             "create_calendar_event",
-            {"title": "x", "date": "2024-05-16", "time": "4pm"},
+            {"title": "x", "date": "2024-05-16", "time": "4 o'clock"},
             (
-                "'4pm' is not a time. Give it as HH:MM on the 24-hour clock, for example "
-                "17:00."
+                '"4 o\'clock" is not a time. Give it as HH:MM on the 24-hour clock, for '
+                "example 17:00."
             ),
         ),
         (

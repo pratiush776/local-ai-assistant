@@ -19,6 +19,7 @@ READS = frozenset(
         "calculate",
         "shift_date",
         "days_between",
+        "current_time",
         "web_search",
         "web_fetch",
         "list_reminders",

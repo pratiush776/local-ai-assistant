@@ -285,7 +285,7 @@ def test_a_question_reads_back_in_place_between_the_texts_around_it(model_server
     ]
     assert decision["rows"] == [
         {"label": "Reminder", "value": "Submit the receipt", "was": None},
-        {"label": "When", "value": "Thursday 16 May at 16:00", "was": None},
+        {"label": "When", "value": "Thursday, May 16 at 4:00 PM", "was": None},
     ]
 
 
@@ -373,7 +373,7 @@ def test_a_question_reads_back_as_it_was_asked_when_what_it_names_has_gone(
 
     assert asked["rows"] == [
         {"label": "Reminder", "value": "Pay rent", "was": None},
-        {"label": "When", "value": "Monday 20 May", "was": None},
+        {"label": "When", "value": "Monday, May 20", "was": None},
     ]
     assert only["parts"] == [
         {"type": "decision", "decision": asked, "outcome": "waiting"}
@@ -410,7 +410,7 @@ def test_a_question_kept_without_its_words_reads_back_with_them(db):
     assert part["decision"]["title"] == "Add this reminder?"
     assert part["decision"]["rows"][1] == {
         "label": "When",
-        "value": "Monday 20 May",
+        "value": "Monday, May 20",
         "was": None,
     }
     assert engine.pending_approval(THREAD, db_path=db)["decision"] == part["decision"]

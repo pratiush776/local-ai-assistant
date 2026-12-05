@@ -58,8 +58,8 @@ What a real surface may do to a turn, and what the loop guarantees:
   on the summary.
 
 The safety checks: the turn's menu as its scope, the request's shape against the
-tool's schema (`registry.check`), `security.check_call`, approval for the tools that ask
-(`Tool.asks`) and for sensitive tools after a stranger's text was read
+tool's schema (`registry.check`), `security.check_call`, approval for the requests
+that ask (`registry.asks`) and for sensitive tools after a stranger's text was read
 (`security.taint_warning`), the fence around such text, and the repeat guard. Tools run
 through `registry.run`; a tool that fails is recorded as an error.
 """
@@ -735,8 +735,9 @@ def _check_scope(scope: tuple[str, ...] | None) -> None:
 def _checked_first_step(
     requests: Sequence[dict], scope: tuple[str, ...] | None
 ) -> list[dict]:
-    """The caller's first step as the record takes it, after the checks `run_turn`
-    names."""
+    """The caller's first step as the record takes it, each request settled as a
+    model's request is (`registry.settle`, which may make it another tool's request),
+    after the checks `run_turn` names."""
     step = []
     for request in requests:
         name, arguments = request.get("name"), request.get("arguments")
@@ -746,6 +747,7 @@ def _checked_first_step(
             # one error for every malformed step, as `run_turn` says
             message = f"the arguments of {name!r} must be an object"
             raise ValueError(message)  # noqa: TRY004
+        name, arguments = registry.settle(name, arguments)
         refused = registry.check(name, arguments)
         if refused is not None:
             raise ValueError(refused)
@@ -755,7 +757,7 @@ def _checked_first_step(
     # resumes to the next, so a caller may queue several (the old-drafts job asks about
     # each old draft in one thread). A read after an approval would not run until that
     # approval was resolved, so it is refused here.
-    asking = [i for i, r in enumerate(step) if registry.get(r["name"]).asks]
+    asking = [i for i, r in enumerate(step) if registry.asks(r["name"], r["arguments"])]
     if asking != list(range(len(step) - len(asking), len(step))):
         raise ValueError(
             "in the first step, the requests that need approval must come last, after "
@@ -1442,7 +1444,10 @@ def _stream(
 def _request_of(made: dict) -> dict:
     """A tool call as the server sent it, as the record takes it. Arguments that
     arrive as JSON text are read; anything that is not an object becomes {} (the tool
-    then answers that its arguments are missing, which the model can act on)."""
+    then answers that its arguments are missing, which the model can act on). Then
+    the request is settled (`registry.settle`): what it names relative to now is fixed
+    here, perhaps as another tool's request, so the card, the yes and the model's later
+    calls all read the same request."""
     function = made.get("function") or {}
     arguments = function.get("arguments")
     if isinstance(arguments, str):
@@ -1451,7 +1456,9 @@ def _request_of(made: dict) -> dict:
         except ValueError:
             arguments = None
     name = str(function.get("name") or "").strip() or "(no name)"
-    return {"name": name, "arguments": arguments if isinstance(arguments, dict) else {}}
+    arguments = arguments if isinstance(arguments, dict) else {}
+    name, arguments = registry.settle(name, arguments)
+    return {"name": name, "arguments": arguments}
 
 
 # ---------- resolving the tool requests of one reply (D5) ----------
@@ -1502,7 +1509,7 @@ def _resolve(
             yield from _result(turn, request, blocked, is_error=True)
             continue
         warning = security.taint_warning(tool, read=_read(read))
-        if tool.asks or warning is not None:
+        if registry.asks(name, args) or warning is not None:
             yield from _ask_approval(turn, request)
             return "paused"
         yield from _run_tool(turn, request)
@@ -1721,14 +1728,16 @@ def _decision(
     replaced = _replaced([e for e in entries if e.id < own[0].id], request)
     earlier = {}
     if replaced is not None:
-        earlier = {
-            row["label"]: row["value"]
-            for row in _kept_decision(replaced, entries)["rows"]
-        }
+        earlier = _by_label(_kept_decision(replaced, entries)["rows"])
+    now = _by_label([{"label": row.label, "value": row.value} for row in card.rows])
     rows = []
     for row in card.rows:
         was = row.was
-        if was is None and earlier.get(row.label, row.value) != row.value:
+        if (
+            was is None
+            and row.label in now
+            and earlier.get(row.label, row.value) != row.value
+        ):
             was = earlier[row.label]
         rows.append(
             {
@@ -1752,12 +1761,30 @@ def _decision(
     }
 
 
+def _by_label(rows: list[dict]) -> dict[str, str]:
+    """Each row's value by its label, for the labels that name one row only: a label
+    on several rows (two emails from one sender) does not say which row is which, so
+    no `was` is matched by it."""
+    labels = [row["label"] for row in rows]
+    return {
+        row["label"]: row["value"] for row in rows if labels.count(row["label"]) == 1
+    }
+
+
+# A word of a value the user reads: a time with its AM/PM ('4:00 PM'), a span of times
+# ('12:30–1:30 PM', '11:30 AM–12:30 PM'), else anything between spaces.
+_WORD = re.compile(
+    r"\d{1,2}:\d{2}(?: [AP]M)?–\d{1,2}:\d{2} [AP]M|\d{1,2}:\d{2} [AP]M|\S+"
+)
+
+
 def _differing(was: str, now: str) -> str:
     """`was` cut to the words that differ from `now`: the words the two share at the
-    start and at the end are dropped ('Thursday 10 December at 16:00' against '... at
-    17:00' is '16:00'). The whole of `was` when nothing would be left."""
-    old = [m.span() for m in re.finditer(r"\S+", was)]
-    new = re.findall(r"\S+", now)
+    start and at the end are dropped ('Thursday, December 10 at 4:00 PM' against '... at
+    5:00 PM' is '4:00 PM'). A time and its AM/PM are one word, and so is a span of
+    times ('12:30–1:30 PM'). The whole of `was` when nothing would be left."""
+    old = [m.span() for m in _WORD.finditer(was)]
+    new = _WORD.findall(now)
     words = [was[a:b] for a, b in old]
     first = 0
     while first < min(len(words), len(new)) and words[first] == new[first]:
@@ -1769,7 +1796,10 @@ def _differing(was: str, now: str) -> str:
         last += 1
     if first + last >= len(words):
         return was
-    return was[old[first][0] : old[len(words) - 1 - last][1]]
+    kept = was[old[first][0] : old[len(words) - 1 - last][1]]
+    # A comma that set the kept words off from the dropped ones goes with them:
+    # 'Tuesday, December 8, 12:30–1:30 PM' moved a day is 'Was Tuesday, December 8'.
+    return kept.removesuffix(",") if last else kept
 
 
 def _replaced(before: list[record.Entry], request: dict) -> dict | None:

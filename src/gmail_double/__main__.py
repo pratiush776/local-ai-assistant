@@ -1,7 +1,7 @@
 """`python -m gmail_double --mailbox <file> [--anchor <YYYY-MM-DD>] [--today <YYYY-MM-DD>]
 [--approval allowed|ask]`
 
-Serves the two tools over standard input and output. Everything comes in through the
+Serves the tools over standard input and output. Everything comes in through the
 arguments: nothing is read from the environment. Problems go to standard error.
 """
 

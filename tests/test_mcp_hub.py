@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
-from assistant.mcp import demo, hub, settings
+from assistant.mcp import demo, hub, keychain, settings
 from assistant.mcp.hub import Hub
 from assistant.mcp.settings import Definition, Entry, Server
 from gmail_double.mailbox import message_id
@@ -414,7 +414,7 @@ def test_a_page_held_back_reads_as_the_count_and_the_sentence_not_failed(
     gmail = _asking_gmail(tmp_path)
     search, opening = (
         dataclasses.replace(e, omit=("viewUrl", "nextPageToken"))
-        for e in gmail.definition.entries
+        for e in gmail.definition.entries[:2]  # the search and the open
     )
     said = gmail.definition.withheld.say
     h = started(gmail)
@@ -430,7 +430,7 @@ def test_a_page_held_back_reads_as_the_count_and_the_sentence_not_failed(
 
 def test_fetch_gives_the_structured_content_held_back_or_not(started, tmp_path):
     gmail = _asking_gmail(tmp_path)
-    search, opening = gmail.definition.entries
+    search, opening = gmail.definition.entries[:2]  # the search and the open
     h = started(gmail)
     assert h.fetch("gmail", search, {"query": "in:inbox", "pageSize": 7}) == {
         "omittedContent": {
@@ -466,3 +466,33 @@ def test_a_bare_http_error_reads_as_try_again_in_a_moment():
     assert busy.failed and busy.startswith("gmail did not accept the call just now")
     other = hub._refused(server, hub.MCPError(-32602, "query is too long"))
     assert other == "gmail answered with an error: query is too long"
+
+
+REMOTE = Server(
+    name="mail",
+    definition=Definition(service="Mail", entries=(ECHO,)),
+    url="https://mail.example.com/mcp",
+    sign_in_scopes=("scope.read",),
+)
+
+
+def test_granted_reads_the_scopes_of_the_kept_sign_in(memory_keychain):
+    door = Hub([local(ECHO), REMOTE])
+    assert door.granted("tools") is None  # a local server needs no sign-in
+    assert door.granted("mail") == frozenset()  # nothing kept
+    client = keychain.OAuthClientInformationFull(client_id="client")
+    keychain.write("mail", keychain.SignIn(client))
+    assert door.granted("mail") == frozenset()  # a client, no tokens yet
+    tokens = keychain.OAuthToken(access_token="a", token_type="Bearer")
+    keychain.write("mail", keychain.SignIn(client, tokens))
+    assert door.granted("mail") == frozenset()  # a token that names no scope
+    tokens = keychain.OAuthToken(
+        access_token="a", token_type="Bearer", scope="scope.read  scope.change"
+    )
+    keychain.write("mail", keychain.SignIn(client, tokens))
+    assert door.granted("mail") == frozenset({"scope.read", "scope.change"})
+
+
+def test_granted_says_when_the_keychain_can_not_be_used():
+    with pytest.raises(keychain.KeychainProblem):
+        Hub([REMOTE]).granted("mail")  # the suite's Keychain fails every call

@@ -330,7 +330,7 @@ def test_connected_puts_a_server_in_the_place_of_the_group_with_its_name():
         assert registry.get("say_back").source == "gmail"
         names = [t.name for t in registry.TOOLS]
         assert names[names.index("draft_email") - 1] == "say_back"
-        assert len(names) == len(suite) - 1
+        assert len(names) == len(suite) - 2  # three mail tools out, one in
     assert registry.TOOLS == suite  # the same tools, in the same place
 
 
@@ -360,9 +360,20 @@ def test_start_adds_the_demo_mail_server_and_installs_without_connecting(
     assert door.start(tmp_path / "none.json") == []  # a second call does nothing
     [gmail] = door.status()
     assert (gmail.name, gmail.state) == ("gmail", "starting")
-    assert [e.name for e in gmail.entries] == ["search_threads", "get_thread"]
+    assert [e.name for e in gmail.entries] == [
+        "search_threads",
+        "get_thread",
+        "list_labels",
+        "label_thread",
+        "unlabel_thread",
+        "create_label",
+    ]
     names = [t.name for t in registry.TOOLS]
-    assert names[names.index("draft_email") - 2 :][:2] == ["find_emails", "read_email"]
+    assert names[names.index("draft_email") - 3 :][:3] == [
+        "find_emails",
+        "read_email",
+        "mark_emails",
+    ]
     assert not any(t.name == "mcp-door" for t in threading.enumerate())
     assert str(registry.run("find_emails", {})) == (
         "gmail is not connected right now (it is not started). Nothing was read."

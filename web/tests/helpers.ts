@@ -28,7 +28,7 @@ export function reminder(requestId: string, changes: Partial<Decision> = {}): De
     action: 'Add reminder',
     rows: [
       { label: 'Reminder', value: 'Submit the receipt', was: null },
-      { label: 'When', value: 'Thursday 10 December at 16:00', was: null },
+      { label: 'When', value: 'Thursday, December 10 at 4:00 PM', was: null },
     ],
     note: null,
     warning: null,

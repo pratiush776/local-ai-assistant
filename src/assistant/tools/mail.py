@@ -1,10 +1,10 @@
 """The user's email drafts: `draft_email`, `list_drafts`, `update_draft`,
 `delete_draft`.
 
-Reading mail is not here: the mail reads (`find_emails`, `read_email`) are made in the
-door from the Gmail server's results (`mcp/shapers/gmail.py`), served by the user's
-Gmail server, or by the Gmail double over the demo mailbox until one is connected
-(`mcp/demo.py`).
+Reading and marking mail is not here: the mail tools (`find_emails`, `read_email`,
+`mark_emails`) are made in the door from the Gmail server's results
+(`mcp/shapers/gmail.py`), served by the user's Gmail server, or by the Gmail double
+over the demo mailbox until one is connected (`mcp/demo.py`).
 
 The assistant never sends. It writes drafts the user reads and sends themselves. Writing
 a draft is not sending, so it asks for no approval; deleting one destroys the user's data,

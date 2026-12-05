@@ -7,16 +7,88 @@ is built around ``PERSONA_ANCHOR``, but the loaders slide its dates by ``persona
 the RUNNING persona always sits around today() (recent, not frozen in 2024) while the JSON
 stays the stable source of truth. Pin ASSISTANT_TODAY to the anchor and the shift is zero, so
 tests and evals see the fixtures unchanged.
+
+It also holds the clock's style (`style`): 12-hour or 24-hour, month or day first, as the
+Mac's clock writes them, pinnable via ``ASSISTANT_CLOCK``.
 """
 
+import functools
 import os
+import re
+import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
+from typing import NamedTuple
 
 # The date Emma's bundled persona fixtures (calendar, inbox, files) are built around. Kept as
 # a reference so a persona/test run can anchor to it; it is NOT read directly by the runtime.
 PERSONA_ANCHOR = "2024-05-15"
+
+
+class Style(NamedTuple):
+    """How times and dates are written, as the Mac's clock writes them."""
+
+    twelve_hour: bool  # 5:00 PM, else 17:00
+    month_first: bool  # December 10, else 10 December
+
+
+US = Style(twelve_hour=True, month_first=True)
+TWENTY_FOUR_HOUR = Style(twelve_hour=False, month_first=False)
+
+# ``ASSISTANT_CLOCK`` pins the style for a test or a pinned run, as ``ASSISTANT_TODAY``
+# pins the day; unset, the style is read from the Mac.
+PINNED_STYLES = {"us": US, "24-hour": TWENTY_FOUR_HOUR}
+
+
+def style() -> Style:
+    """The clock style: the ``ASSISTANT_CLOCK`` pin (``us`` or ``24-hour``), else the
+    Mac's own (`_mac_style`)."""
+    pinned = os.environ.get("ASSISTANT_CLOCK")
+    if pinned:
+        if pinned not in PINNED_STYLES:  # reject a malformed pin loudly
+            raise ValueError(
+                f"ASSISTANT_CLOCK is {pinned!r}; give one of {', '.join(PINNED_STYLES)}"
+            )
+        return PINNED_STYLES[pinned]
+    return _mac_style()
+
+
+def _setting(name: str) -> str | None:
+    """A global setting of the Mac (``defaults read -g``), or None when it is not set
+    or can not be read (not a Mac, no ``defaults``)."""
+    try:
+        read = subprocess.run(
+            ["defaults", "read", "-g", name],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return read.stdout.strip() if read.returncode == 0 else None
+
+
+@functools.cache
+def _mac_style() -> Style:
+    """The style of the Mac's clock, read once. Month first in the US region; the hour
+    style the user forced (System Settings, 24-hour time), else 12-hour in the US region
+    and 24-hour elsewhere. A Mac whose region can not be read is written in the US style."""
+    locale = _setting("AppleLocale")  # 'en_US', 'en_GB@rg=uszzzz', 'fr-FR'
+    if locale is None:
+        return US
+    named = re.search(r"rg=([a-z]{2})", locale, re.IGNORECASE) or re.search(
+        r"[_-]([a-z]{2})(?![a-z])", locale, re.IGNORECASE
+    )
+    us = named is not None and named[1].upper() == "US"
+    if _setting("AppleICUForce12HourTime") == "1":
+        twelve_hour = True
+    elif _setting("AppleICUForce24HourTime") == "1":
+        twelve_hour = False
+    else:
+        twelve_hour = us
+    return Style(twelve_hour=twelve_hour, month_first=us)
 
 
 def today() -> str:
@@ -71,6 +143,21 @@ def now() -> datetime:
     if pinned:
         return datetime.fromisoformat(pinned).replace(tzinfo=UTC)
     return datetime.now(UTC)
+
+
+def _wall_clock() -> datetime:
+    """The machine's own local moment, whatever the pin."""
+    return datetime.now().astimezone()
+
+
+def local_now() -> datetime:
+    """The local moment now, in the machine's time zone. In a run with
+    ``ASSISTANT_TODAY`` pinned it is the pinned day at the real local time of day, so a
+    pinned run's day is its pinned day and its time of day moves on as the clock does."""
+    real = _wall_clock()
+    if not os.environ.get("ASSISTANT_TODAY"):
+        return real
+    return datetime.combine(date.fromisoformat(today()), real.timetz())
 
 
 def persona_shift() -> timedelta:

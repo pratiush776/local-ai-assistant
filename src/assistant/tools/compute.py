@@ -1,8 +1,9 @@
-"""Deterministic compute tools for the agent: exact arithmetic and date math.
+"""Compute tools for the agent: exact arithmetic, date math and the time now.
 
 LLMs are unreliable at arithmetic and date offsets, so we hand those to real code
-rather than ask the model to think harder — more robust and faster. These are pure,
-side-effect-free functions (no DB, no network), exposed as read-only agent tools.
+rather than ask the model to think harder — more robust and faster. These are
+side-effect-free functions (no DB, no network), exposed as read-only agent tools;
+all but `current_time`, which reads the clock, are pure.
 
 `calculate` evaluates an expression the safe way: parse to an AST and walk it against
 an explicit allowlist of node types and functions — never `eval`. (Technique learned
@@ -17,6 +18,8 @@ import math
 import operator
 from datetime import date, timedelta
 
+from assistant import clock
+from assistant.tools import when
 from assistant.tools.tool import Failure, Tool
 
 # --- calculate ---------------------------------------------------------------
@@ -157,6 +160,12 @@ def _days_between(start: str, end: str) -> str:
     )
 
 
+def _current_time() -> str:
+    """The date and time now: '2026-12-04 (Friday) at 11:39'."""
+    now = clock.local_now()
+    return when.label(now.date(), f"{now:%H:%M}")
+
+
 calculate = Tool(
     name="calculate",
     description="Evaluate an arithmetic expression exactly (+ - * / % **, "
@@ -216,5 +225,14 @@ days_between = Tool(
         "required": ["start", "end"],
     },
     run=_days_between,
+    asks=False,
+)
+
+current_time = Tool(
+    name="current_time",
+    description="The date and time now on this computer. Use it when the answer "
+    "depends on the time now: what time it is, later today, tonight.",
+    parameters={"type": "object", "properties": {}, "required": []},
+    run=_current_time,
     asks=False,
 )

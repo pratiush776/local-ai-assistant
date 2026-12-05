@@ -22,8 +22,8 @@ class Row:
 class Card:
     """The question asked before a tool changes something, in plain words, written by
     the tool from the values it will run with: what the change is (`kind`: "reminder",
-    "event", "person", "draft", "file" or "other"), the question (`title`), the words
-    of the yes button (`action`), the change (`rows`), one sentence about its
+    "event", "person", "draft", "file", "email" or "other"), the question (`title`), the
+    words of the yes button (`action`), the change (`rows`), one sentence about its
     consequence (`note`), and the receipt's words for each way it can end (`done`,
     `not_done`, `failed`)."""
 
@@ -46,6 +46,9 @@ class Tool:
     parameters: dict  # the JSON schema of its arguments, as the model reads it
     run: Callable[..., str]  # called with the request's arguments as keywords
     asks: bool = True  # the user decides before it runs
+    # For a tool that asks: a request for which it returns True runs without asking.
+    # None: every request asks. Read through `registry.asks`.
+    free: Callable[[dict], bool] | None = None
     outside_text: bool = False  # its result holds text written by others
     recipients: Callable[[dict], str] | None = None  # where a request's addresses are
     destroys: bool = False  # it removes or overwrites the user's data for good
@@ -60,6 +63,13 @@ class Tool:
     # the request can not be carried out as it stands (a date that is no date, an id
     # that names nothing).
     check: Callable[..., None] | None = None
+    # The request's name and arguments as they are recorded, from the arguments as
+    # asked, once, when the request is received: what the request names relative to
+    # that moment ("in 20 minutes") is fixed there, so the card shows and the yes runs
+    # the same values, perhaps as another tool's request. Arguments it can not read are
+    # given back as they are, under its own name, for `check` to refuse. None: recorded
+    # as asked.
+    settle: Callable[[dict], tuple[str, dict]] | None = None
     source: str | None = None  # the outside server it runs on; None for a built-in
 
     @property

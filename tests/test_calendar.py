@@ -73,7 +73,8 @@ MONDAY = (
 DENTIST = "2024-05-18 (Saturday) 09:00–10:00: Dentist Appointment"
 NOT_A_DATE = "'soon' is not a date. Give it as YYYY-MM-DD, for example 2024-05-15."
 NOT_A_TIME = (
-    "'4pm' is not a time. Give it as HH:MM on the 24-hour clock, for example 17:00."
+    '"4 o\'clock" is not a time. Give it as HH:MM on the 24-hour clock, '
+    "for example 17:00."
 )
 BAD_LENGTH = "The length must be a whole number of minutes above zero."
 
@@ -304,7 +305,7 @@ def test_an_event_that_ends_the_next_day_says_so(calendar):
     ("args", "text"),
     [
         ({"date": "soon"}, NOT_A_DATE),
-        ({"date": "2024-05-16", "time": "4pm"}, NOT_A_TIME),
+        ({"date": "2024-05-16", "time": "4 o'clock"}, NOT_A_TIME),
         ({"date": "2024-05-16", "duration_min": 0}, BAD_LENGTH),
         ({"date": "2024-05-16", "duration_min": -30}, BAD_LENGTH),
         ({"date": "2024-05-16", "duration_min": 1.5}, BAD_LENGTH),
@@ -418,7 +419,7 @@ def test_the_id_may_come_as_text(calendar):
             f"Event #10 is already {DENTIST}",
         ),
         ({"event_id": 10, "date": "soon"}, NOT_A_DATE),
-        ({"event_id": 10, "time": "4pm"}, NOT_A_TIME),
+        ({"event_id": 10, "time": "4 o'clock"}, NOT_A_TIME),
         ({"event_id": 10, "duration_min": 0}, BAD_LENGTH),
     ],
 )
@@ -453,7 +454,7 @@ def test_deleting_an_unknown_id_is_refused(calendar):
         ("add_event", {"title": "x", "date": "soon"}, NOT_A_DATE),
         (
             "create_calendar_event",
-            {"title": "x", "date": "2024-05-16", "time": "4pm"},
+            {"title": "x", "date": "2024-05-16", "time": "4 o'clock"},
             NOT_A_TIME,
         ),
         (
@@ -548,7 +549,11 @@ def test_the_card_of_a_change_shows_the_event_as_it_will_be_and_as_it_is(calenda
         action="Change event",
         rows=(
             Row("Event", "Dentist", "Dentist Appointment"),
-            Row("When", "Tuesday 21 May, 11:30–12:00", "Saturday 18 May, 09:00–10:00"),
+            Row(
+                "When",
+                "Tuesday, May 21, 11:30 AM–12:00 PM",
+                "Saturday, May 18, 9:00–10:00 AM",
+            ),
         ),
         note=None,
         done="Event changed",
@@ -558,8 +563,31 @@ def test_the_card_of_a_change_shows_the_event_as_it_will_be_and_as_it_is(calenda
     # what does not change has no was; the event is named by its title, not its number
     assert card("update_event", event_id=10, time="11:00").rows == (
         Row("Event", "Dentist Appointment"),
-        Row("When", "Saturday 18 May, 11:00–12:00", "Saturday 18 May, 09:00–10:00"),
+        Row(
+            "When",
+            "Saturday, May 18, 11:00 AM–12:00 PM",
+            "Saturday, May 18, 9:00–10:00 AM",
+        ),
     )
+
+
+def test_on_a_12_hour_clock_the_model_reads_24_hour_and_the_card_the_clocks_words(
+    calendar, monkeypatch
+):
+    monkeypatch.setenv("ASSISTANT_CLOCK", "us")
+    assert card("update_event", event_id=26, time="17:30").rows[1] == Row(
+        "When", "Monday, May 20, 5:30–6:00 PM", "Monday, May 20, 2:00–2:30 PM"
+    )
+    assert run("update_event", event_id=26, time="17:30") == (
+        (
+            "Event #26 changed (time 14:00 → 17:30). It is now "
+            "2024-05-20 (Monday) 17:30–18:00: Dentist follow-up"
+        ),
+        False,
+    )
+    assert "#26 · 17:30–18:00 · Dentist follow-up" in run(
+        "list_events", date="2024-05-20"
+    )[0].split("\n")
 
 
 def test_the_card_of_a_cancel_names_the_event(calendar):
@@ -569,7 +597,7 @@ def test_the_card_of_a_cancel_names_the_event(calendar):
         action="Delete event",
         rows=(
             Row("Event", "Coffee with Sam"),
-            Row("When", "Saturday 18 May, 09:00–09:30"),
+            Row("When", "Saturday, May 18, 9:00–9:30 AM"),
         ),
         note="This can't be undone.",
         done="Event deleted",
@@ -620,7 +648,7 @@ def test_the_card_of_a_new_event_shows_it_as_it_will_be_saved(calendar):
         action="Add event",
         rows=(
             Row("Event", "Lunch with Maya"),
-            Row("When", "Tuesday 21 May, 12:30–13:30"),
+            Row("When", "Tuesday, May 21, 12:30–1:30 PM"),
         ),
         note=None,
         done="Event added",
@@ -629,13 +657,14 @@ def test_the_card_of_a_new_event_shows_it_as_it_will_be_saved(calendar):
     )
     # the time and length the tool takes when none is given
     assert card("add_event", title="x", date="2024-05-21").rows[1] == Row(
-        "When", "Tuesday 21 May, 09:00–10:00"
+        "When", "Tuesday, May 21, 9:00–10:00 AM"
     )
     # an end on another day is written out; the year only when it is not this year
     assert card(
         "add_event", title="x", date="2025-01-03", time="23:30", duration_min=90
     ).rows[1] == Row(
-        "When", "Friday 3 January 2025 at 23:30 – Saturday 4 January 2025 at 01:00"
+        "When",
+        "Friday, January 3, 2025 at 11:30 PM – Saturday, January 4, 2025 at 1:00 AM",
     )
 
 
@@ -653,7 +682,7 @@ def test_the_card_of_an_invitation_names_everyone_it_goes_to(calendar):
         action="Add and invite",
         rows=(
             Row("Event", "Lunch with Maya"),
-            Row("When", "Tuesday 21 May, 12:30–13:15"),
+            Row("When", "Tuesday, May 21, 12:30–1:15 PM"),
             Row("Invite", "maya.chen@example.com\nsam@example.org"),
         ),
         note="The invitations go out by email when you say yes.",

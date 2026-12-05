@@ -7,26 +7,28 @@ to see what the assistant's model writes.
 """
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import datetime, timedelta
 
 from gmail_double.mailbox import Address, Email
 
 Match = Callable[[Email], bool]
+Labels = Callable[[Email], Collection[str]]  # the ids of the labels an email has now
+Named = Callable[[str], str | None]  # the id of the label a `label:` word names
 
 UNDERSTOOD = (
     'plain words, "quoted phrases", from:, to:, subject:, is:read, is:unread, '
-    "is:starred, in:inbox, in:sent, category:primary, category:social, "
+    "is:starred, in:inbox, in:sent, label:NAME, category:primary, category:social, "
     "category:promotions, category:updates, category:forums, each category: with a "
     "leading - (not in it), newer_than:Nd, has:attachment and AND"
 )
-# `category:` words and the categories they find (primary: personal, or none)
+# `category:` words and the category labels they find (primary: its own, or none)
 _CATEGORY = {
-    "primary": ("personal", None),
-    "social": ("social",),
-    "promotions": ("promotions",),
-    "updates": ("updates",),
-    "forums": ("forums",),
+    "primary": ("CATEGORY_PERSONAL", None),
+    "social": ("CATEGORY_SOCIAL",),
+    "promotions": ("CATEGORY_PROMOTIONS",),
+    "updates": ("CATEGORY_UPDATES",),
+    "forums": ("CATEGORY_FORUMS",),
 }
 _DAYS = re.compile(r"^(?P<days>[0-9]+)d$")
 _WORD = re.compile(r"\w+")
@@ -43,10 +45,14 @@ def words(text: str) -> list[str]:
     return _WORD.findall(text.lower())
 
 
-def parse(query: str, now: Callable[[], datetime]) -> Match:
+def parse(
+    query: str, now: Callable[[], datetime], labels: Labels, named: Named
+) -> Match:
     """One test of an email for the whole query. `now` gives the present moment on
-    the clock the mailbox's dates are written in (read once, for `newer_than:`).
-    Raises `Unsupported`, naming every form it does not understand."""
+    the clock the mailbox's dates are written in (read once, for `newer_than:`);
+    `labels` gives the labels an email has at the moment it is tested, and `named` the
+    label a `label:` word names (None for none). Raises `Unsupported`, naming every
+    form it does not understand."""
     tests: list[Match] = []
     refused: list[str] = []
     try:
@@ -55,7 +61,7 @@ def parse(query: str, now: Callable[[], datetime]) -> Match:
         tokens, refused = [], [str(exc)]
     for token in tokens:
         try:
-            test = _term(token, now)
+            test = _term(token, now, labels, named)
         except Unsupported as exc:
             refused.append(str(exc))
             continue
@@ -92,14 +98,17 @@ def _unquoted(token: str) -> str:
     return "".join(part for i, part in enumerate(token.split('"')) if i % 2 == 0)
 
 
-def _term(token: str, now: Callable[[], datetime]) -> Match | None:
+def _term(
+    token: str, now: Callable[[], datetime], labels: Labels, named: Named
+) -> Match | None:
     """The test for one term, or None for the `AND` between terms."""
     if token == "AND":
         return None
     if token in ("OR", "AROUND"):
         raise Unsupported(f"`{token}`")
     if token.lower().startswith("-category:"):
-        test = _operator(token, "category", token[len("-category:") :], now)
+        value = token[len("-category:") :]
+        test = _operator(token, "category", value, now, labels, named)
         return lambda email: not test(email)
     if token.startswith("-"):
         raise Unsupported(f"a leading `-` (`{token}`)")
@@ -109,7 +118,8 @@ def _term(token: str, now: Callable[[], datetime]) -> Match | None:
         raise Unsupported(f"`( )` or `{{ }}` (`{token}`)")
     operator = _OPERATOR.match(token)
     if operator is not None:
-        return _operator(token, operator["name"].lower(), operator["value"], now)
+        name, value = operator["name"].lower(), operator["value"]
+        return _operator(token, name, value, now, labels, named)
     if token.startswith('"') and token.endswith('"') and len(token) > 1:
         phrase = _needle(token, token[1:-1])
         return lambda email: _in(phrase, email.subject) or _in(phrase, email.body)
@@ -123,14 +133,21 @@ def _term(token: str, now: Callable[[], datetime]) -> Match | None:
     )
 
 
-def _operator(token: str, name: str, value: str, now: Callable[[], datetime]) -> Match:
+def _operator(
+    token: str,
+    name: str,
+    value: str,
+    now: Callable[[], datetime],
+    labels: Labels,
+    named: Named,
+) -> Match:
     if name in ("is", "in", "has"):
         test = {
-            "is:unread": lambda email: email.unread,
-            "is:read": lambda email: not email.unread,
-            "is:starred": lambda email: email.starred,
-            "in:inbox": lambda email: email.received,
-            "in:sent": lambda email: not email.received,
+            "is:unread": lambda email: "UNREAD" in labels(email),
+            "is:read": lambda email: "UNREAD" not in labels(email),
+            "is:starred": lambda email: "STARRED" in labels(email),
+            "in:inbox": lambda email: "INBOX" in labels(email),
+            "in:sent": lambda email: "SENT" in labels(email),
             "has:attachment": lambda email: bool(email.attachments),
         }.get(f"{name}:{value.lower()}")
         if test is None:
@@ -140,7 +157,14 @@ def _operator(token: str, name: str, value: str, now: Callable[[], datetime]) ->
         categories = _CATEGORY.get(value.lower())
         if categories is None:
             raise Unsupported(f"`{token}`")
-        return lambda email: email.category in categories
+        return lambda email: _category(labels(email)) in categories
+    if name == "label":
+        if not value:
+            raise Unsupported(f"`{token}` with nothing after it")
+        if value.startswith('"') and value.endswith('"') and len(value) > 1:
+            value = value[1:-1]
+        label = named(value)  # a name no label has finds nothing, as in Gmail
+        return lambda email: label is not None and label in labels(email)
     if name == "newer_than":
         days = _DAYS.match(value.lower())
         if days is None:
@@ -160,6 +184,11 @@ def _operator(token: str, name: str, value: str, now: Callable[[], datetime]) ->
     if name == "from":
         return lambda email: whom(email.sender)
     return lambda email: any(whom(a) for a in email.recipients)
+
+
+def _category(labels: Collection[str]) -> str | None:
+    """The category label among `labels`, or None when there is none."""
+    return next((label for label in labels if label.startswith("CATEGORY_")), None)
 
 
 def _whom(token: str, value: str) -> Callable[[Address], bool]:
