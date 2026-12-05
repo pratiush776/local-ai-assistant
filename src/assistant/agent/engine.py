@@ -65,6 +65,7 @@ through `registry.run`; a tool that fails is recorded as an error.
 """
 
 import json
+import logging
 import re
 import threading
 import time
@@ -75,7 +76,7 @@ from pathlib import Path
 
 import httpx
 
-from assistant import clock
+from assistant import clock, mail_view
 from assistant.agent import honesty, security
 from assistant.context import builder
 from assistant.conversations import record
@@ -84,6 +85,8 @@ from assistant.models import gateway
 from assistant.models.local import sampling_for
 from assistant.storage import APP_DB_PATH
 from assistant.tools import registry
+
+log = logging.getLogger(__name__)
 
 # ---------- the one instruction text ----------
 
@@ -467,12 +470,74 @@ def _tainted(own: list[record.Entry]) -> list[str]:
     turn whose entries are `own`, in order: the turn is tainted once there is one. Read
     from the record, so it holds across an approval pause and a restart, and ends with
     the turn: earlier turns' results are shown without any of that text (see
-    `builder._stub`)."""
+    `builder._stub`), except the mail view's rows (`_read_by`)."""
     return [
         e.payload["tool_name"]
         for e in own
         if e.kind == "tool" and not e.payload["trusted"] and e.payload["ms"] is not None
     ]
+
+
+def _read_by(own: list[record.Entry], entries: Sequence[record.Entry]) -> list[str]:
+    """What the turn whose entries are `own` has read of text written by others
+    (`_tainted`), and `find_emails` when the chat's mail view lists any email
+    (`entries`: the thread's): its rows (senders, subjects) are shown in every request
+    of the chat, so such a chat has read them in every turn."""
+    read = _tainted(own)
+    view = _latest_view(entries)
+    if view is not None and view.rows and builder.MAIL_LIST_TOOL not in read:
+        read.append(builder.MAIL_LIST_TOOL)
+    return read
+
+
+def _latest_view(entries: Sequence[record.Entry]) -> mail_view.View | None:
+    """The chat's mail view: its latest ``mail_view`` note among the thread's
+    `entries`, or None."""
+    for entry in reversed(entries):
+        if entry.kind == "note" and entry.payload["what"] == mail_view.NOTE:
+            return mail_view.View.of(entry.payload["data"])
+    return None
+
+
+def _mail_view(thread_id: str, db_path: Path) -> mail_view.View | None:
+    """The chat's mail view, read from the record."""
+    note = record.latest_note(thread_id, mail_view.NOTE, db_path=db_path)
+    return None if note is None else mail_view.View.of(note.payload["data"])
+
+
+@contextmanager
+def _screen(
+    thread_id: str, db_path: Path, request_id: str | None = None
+) -> Iterator[mail_view.Screen]:
+    """The chat's mail view, held for the tool calls inside the block
+    (`mail_view.current`); `request_id` is the request they run."""
+    screen = mail_view.Screen(_mail_view(thread_id, db_path), request_id)
+    with mail_view.held(screen):
+        yield screen
+
+
+def _view_event(view: mail_view.View) -> Event:
+    return Event("view", data={"view": view.page()})
+
+
+def _keep_view(
+    thread_id: str, turn_id: str | None, view: mail_view.View, db_path: Path
+) -> Event:
+    """Record `view` as the chat's mail view; the ``view`` event saying so."""
+    record.append_note(thread_id, turn_id, mail_view.NOTE, view.data(), db_path=db_path)
+    return _view_event(view)
+
+
+def _no_question_on_screen(
+    thread_id: str, turn_id: str | None, db_path: Path
+) -> Event | None:
+    """When the chat's mail view marks a row as asked about (`asking`) and no question
+    waits any more (it was answered, or a new message was sent instead): the view
+    without it, recorded, as its ``view`` event. None when nothing was marked."""
+    view = _mail_view(thread_id, db_path)
+    if view is None or view.asking is None:
+        return None
+    return _keep_view(thread_id, turn_id, replace(view, asking=None), db_path)
 
 
 def _read(names: list[str]) -> list[tuple[str, str | None]]:
@@ -543,25 +608,29 @@ class _Turn:
         """The request for the next call. The menu is the turn's (`schemas`) on every
         call (D2), except the wrap-up's last call; an empty one is sent as no menu."""
         with_menu = self.with_tools if menu is None else menu
+        entries = self.entries()
         return builder.build(
-            self.entries(),
+            entries,
             instructions=self.instructions,
             tools=(self.schemas() or None) if with_menu else None,
             profile="",  # the always-present profile is a later workstream (D11)
             settings=self.context,
+            mail=_latest_view(entries),
         )
 
     def plan_summary(self) -> builder.SummaryPlan | None:
+        entries = self.entries()
         return builder.plan_summary(
-            self.entries(),
+            entries,
             instructions=self.instructions,
             tools=self.schemas() or None,
             profile="",
             settings=self.context,
+            mail=_latest_view(entries),
         )
 
     def tainted(self) -> bool:
-        return bool(_tainted(self.own_entries()))
+        return bool(_read_by(self.own_entries(), self.entries()))
 
     def trust_eligible(self) -> frozenset[str] | None:
         """The trust list snapshotted at the turn's start (the ``trust_eligible`` note),
@@ -719,11 +788,22 @@ def run_turn(
         # launder a send in the same turn. Written once, before any tool runs, and read
         # back across an approval pause (even in another process).
         turn.note("trust_eligible", {"addresses": sorted(security.known_contacts())})
-        if first_step:
-            return turn, _first_step(turn, first_step)
-        return turn, _advance(turn)
+        # a question the message was sent instead of answering no longer waits
+        cleared = _no_question_on_screen(thread_id, turn.turn_id, db_path)
+        body = _first_step(turn, first_step) if first_step else _advance(turn)
+        if cleared is not None:
+            body = _after(cleared, body)
+        return turn, body
 
     return _hold_thread(thread_id, settings, begin)
+
+
+def _after(
+    event: Event, body: Generator[Event, None, bool]
+) -> Generator[Event, None, bool]:
+    """`event`, then the events of `body`; returns what `body` returns."""
+    yield event
+    return (yield from body)
 
 
 def _check_scope(scope: tuple[str, ...] | None) -> None:
@@ -843,6 +923,7 @@ def add_exchange(
         _settle_earlier(thread_id, db_path)
         turn_id = record.new_turn_id()
         record.append_user(thread_id, turn_id, text, surface=surface, db_path=db_path)
+        _no_question_on_screen(thread_id, turn_id, db_path)  # no stream to tell
         record.append_assistant(
             thread_id, turn_id, reply, stop_reason="stop", db_path=db_path
         )
@@ -1012,6 +1093,59 @@ def pending_approval(thread_id: str, *, db_path: Path = APP_DB_PATH) -> dict | N
                 "name": waiting.name,
             }
     return None
+
+
+def screen_click(
+    thread_id: str,
+    action: str,
+    row: int | None,
+    version: int,
+    *,
+    db_path: Path = APP_DB_PATH,
+) -> mail_view.View | str:
+    """A click on the chat's mail view (`action`: "open" the email numbered `row`, or
+    go "back" to the list), made by code with no model call: the email is opened
+    through the same door as `read_email` (that tool, run under the chat's view). The
+    new view and the click (a ``screen_event`` note, for the model to be told with the
+    user's next message) are recorded as notes of no turn.
+
+    Returns the view after the click, or why nothing was done: "busy" (a turn holds
+    the thread, or a question waits in it), "missing" (the chat has no view), "stale"
+    (`version` is not the view's), "row" (no such row on the list), "failed" (the
+    email could not be opened: the tool's sentence is logged)."""
+    lock = _thread_lock(thread_id)
+    if not lock.acquire(blocking=False):
+        return "busy"
+    try:
+        if pending_approval(thread_id, db_path=db_path) is not None:
+            return "busy"
+        view = _mail_view(thread_id, db_path)
+        if view is None:
+            return "missing"
+        if version != view.version:
+            return "stale"
+        if action == "back":
+            after, event = replace(view, open=None), {"event": "back"}
+        else:
+            if row is None or view.row(row) is None:
+                return "row"
+            with _screen(thread_id, db_path) as screen:
+                opened = registry.run(builder.MAIL_OPEN_TOOL, {"number": row})
+            if opened.failed or not screen.changed or screen.view is None:
+                log.warning(
+                    "email %s of a mail view could not be opened: %s", row, opened
+                )
+                return "failed"
+            after, event = screen.view, {"event": "opened", "n": row}
+        record.append_note(
+            thread_id, None, mail_view.NOTE, after.data(), db_path=db_path
+        )
+        record.append_note(
+            thread_id, None, builder.SCREEN_EVENT, event, db_path=db_path
+        )
+        return after
+    finally:
+        lock.release()
 
 
 # ---------- what a turn showed ----------
@@ -1496,12 +1630,13 @@ def _resolve(
             said = NOT_AVAILABLE.format(name=name)
             yield from _result(turn, request, said, is_error=True)
             continue
-        refused = registry.check(name, args)
+        with _screen(turn.thread_id, turn.db_path, request["id"]):
+            refused = registry.check(name, args)
         if refused is not None:
             yield from _result(turn, request, refused, is_error=True)
             continue
         tool = registry.get(name)
-        read = _tainted(turn.own_entries())
+        read = _read_by(turn.own_entries(), turn.entries())
         blocked = security.check_call(
             tool, args, tainted=bool(read), eligible=turn.trust_eligible()
         )
@@ -1546,16 +1681,22 @@ def _run_tool(turn: _Turn, request: dict) -> Iterator[Event]:
             return
     yield _tool_call(request)
     started = time.perf_counter()
-    result = registry.run(request["name"], request["arguments"])
+    with _screen(turn.thread_id, turn.db_path, request["id"]) as screen:
+        result = registry.run(request["name"], request["arguments"])
     ms = round((time.perf_counter() - started) * 1000)
     if result.data and result.data.get("evidence"):
         turn.evidence.extend(result.data["evidence"])
     _record_result(
         turn, request, result, trusted=trusted, ms=ms, is_error=result.failed
     )
+    shown = None
+    if screen.changed and screen.view is not None:
+        shown = _keep_view(turn.thread_id, turn.turn_id, screen.view, turn.db_path)
     if not result.failed and honesty.writes(request["name"]):
         turn.wrote = True  # a real write ran: the honesty floor won't fire this turn
     yield _tool_result(request, result, ms, ok=not result.failed, trusted=trusted)
+    if shown is not None:
+        yield shown
 
 
 def _result(
@@ -1654,8 +1795,13 @@ def _ask_approval(turn: _Turn, request: dict) -> Iterator[Event]:
 
     The question (`_decision`) is made here, once, and kept in the note: whatever
     is read back later shows what was asked. The event's data is `_approval` (what
-    `pending_approval` reads back later) plus the cost of the turn so far."""
-    decision = _decision(request, turn.own_entries(), turn.entries())
+    `pending_approval` reads back later) plus the cost of the turn so far.
+
+    A question about emails on the screen marks its row in the chat's mail view
+    (`asking`); that ``view`` event comes before the question, which ends the
+    stream."""
+    with _screen(turn.thread_id, turn.db_path, request["id"]) as screen:
+        decision = _decision(request, turn.own_entries(), turn.entries())
     turn.note(
         "approval_requested",
         {
@@ -1664,11 +1810,16 @@ def _ask_approval(turn: _Turn, request: dict) -> Iterator[Event]:
             "decision": decision,
         },
     )
+    shown = None
+    if screen.changed and screen.view is not None:
+        shown = _keep_view(turn.thread_id, turn.turn_id, screen.view, turn.db_path)
     data = {
         **_approval(turn.thread_id, request, turn.own_entries(), turn.entries()),
         "timing": turn.totals(),  # the cost so far, so a pause is never invisible
     }
     turn.part.end()
+    if shown is not None:
+        yield shown
     yield Event("approval_request", text=request["name"], data=data)
 
 
@@ -1688,7 +1839,7 @@ def _approval(
         "request_id": request["id"],
         "args": request["arguments"],
         **_source(request["name"]),
-        "tainted": bool(_tainted(own)),
+        "tainted": bool(_read_by(own, entries)),
         "decision": _kept_decision(request, entries),
     }
 
@@ -1724,7 +1875,8 @@ def _decision(
     tool = registry.get(request["name"])
     # A request read back from an older record may name a tool there is no longer:
     # it carries no warning.
-    warning = security.taint_warning(tool, read=_read(_tainted(own))) if tool else None
+    read = _read(_read_by(own, entries))
+    warning = security.taint_warning(tool, read=read) if tool else None
     replaced = _replaced([e for e in entries if e.id < own[0].id], request)
     earlier = {}
     if replaced is not None:
@@ -1880,6 +2032,9 @@ def _resume(
         yield from _run_tool(turn, request)
     else:
         yield from _result(turn, request, DECLINED.format(name=waiting.name))
+    cleared = _no_question_on_screen(turn.thread_id, turn.turn_id, turn.db_path)
+    if cleared is not None:
+        yield cleared
     rest = [
         {"id": r.id, "name": r.name, "arguments": r.arguments}
         for r in record.unanswered_requests(turn.thread_id, db_path=turn.db_path)
@@ -2152,6 +2307,7 @@ def _read_ahead(
         tools=registry.menu(settings.tools) or None,
         profile="",
         settings=settings.context or context_settings(model),
+        mail=_latest_view(entries),
     )
     if not built.fits or slot.interruption():
         return False

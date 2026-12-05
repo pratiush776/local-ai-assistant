@@ -1,0 +1,578 @@
+"""The chat's mail view (`assistant.mail_view`), held by code: `find_emails` shows a
+list and tells the model only how many; `read_email` and `mark_emails` take row
+numbers, resolved against the chat's view (a number not on it is refused, and nothing
+is fetched); the request builder shows the current rows in place of the result that
+made them, retires older lists, and puts a click's line in front of the newest user
+message only; the web calls give the view without ids, and a click opens an email
+with no model call.
+
+Against the Gmail double over a mailbox written per test (today pinned to 2026-11-28,
+local time UTC). The model is scripted; every test has its own database.
+"""
+
+import json
+import sys
+import time
+from contextlib import ExitStack
+
+import pytest
+from fake_model_server import final, reply, tool_call
+from fastapi.testclient import TestClient
+
+from assistant import mail_view, mcp
+from assistant.agent import engine, security
+from assistant.api import app as api
+from assistant.api import runs
+from assistant.context import builder
+from assistant.conversations import record
+from assistant.conversations import store as conversations
+from assistant.events import Event
+from assistant.mcp import demo, settings
+from assistant.mcp.settings import Server
+from assistant.tools import registry
+from gmail_double.mailbox import message_id
+
+TODAY = "2026-11-28"
+
+
+def _email(file_id: str, **fields) -> dict:
+    return {
+        "id": file_id,
+        "timestamp": "2026-11-27T10:00:00",
+        "sender": "Mark Davies <mark@example.com>",
+        "recipients": ["owner@example.com"],
+        "cc": [],
+        "bcc": [],
+        "subject": "Hello",
+        "body": "Hello.",
+        "status": "received",
+        "read": True,
+        **fields,
+    }
+
+
+MAILBOX = [
+    _email(
+        "hike",
+        timestamp="2026-11-28T09:27:00",
+        subject="Re: Hiking trip Saturday",
+        body="Shall we meet at the trailhead at 8?",
+        read=False,
+    ),
+    _email(
+        "dinner",
+        timestamp="2026-11-27T18:02:00",
+        sender="Sarah Chen <sarah@example.com>",
+        subject="Dinner next week?",
+        body="Does Thursday work for you?",
+        read=False,
+        starred=True,
+    ),
+    _email(
+        "bill",
+        timestamp="2026-11-26T10:00:00",
+        sender="billing@power.example",
+        subject="Your bill",
+        body="Your bill is ready.",
+    ),
+]
+IDS = [message_id(i) for i in ("hike", "dinner", "bill")]
+SHOWN = (
+    "Mail is now open on the screen, showing 3 emails (the newest). The user can see "
+    "them. Say one short line."
+)
+ROWS = (
+    "1. Mark Davies | Re: Hiking trip Saturday | today 09:27 | unread\n"
+    "2. Sarah Chen | Dinner next week? | yesterday 18:02 | unread | starred\n"
+    "3. billing@power.example | Your bill | Thu 10:00"
+)
+HERE = "http://127.0.0.1:8000"
+
+
+@pytest.fixture(autouse=True)
+def _local_time_and_day(monkeypatch):
+    """Today is `TODAY` and local time is UTC, for the test."""
+    monkeypatch.setenv("ASSISTANT_TODAY", TODAY)
+    zone = time.tzname
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+    assert time.tzname == zone
+
+
+@pytest.fixture
+def mail(tmp_path, monkeypatch):
+    """The double over `MAILBOX`, connected for the test; each call the shaper makes
+    through the hub is in `.calls`."""
+    path = tmp_path / "mailbox.json"
+    path.write_text(
+        json.dumps({"account_email": "owner@example.com", "emails": MAILBOX})
+    )
+    args = ["-m", "gmail_double", "--mailbox", str(path), "--approval", "allowed"]
+    server = Server(
+        name="gmail",
+        definition=settings.definition("gmail"),
+        command=sys.executable,
+        args=(*args, "--today", TODAY),
+        env={"PYTHONPATH": str(demo.SOURCE)},
+    )
+    monkeypatch.setattr(security, "known_contacts", lambda: frozenset())
+    with ExitStack() as stack:
+        hub = stack.enter_context(mcp.connected([server]))
+        deadline = time.monotonic() + server.connect_seconds
+        while time.monotonic() < deadline and any(
+            s.state == "starting" for s in hub.status()
+        ):
+            time.sleep(0.02)
+        calls = []
+        real = hub.fetch
+
+        def fetch(server_name, entry, arguments):
+            calls.append(entry.name)
+            return real(server_name, entry, arguments)
+
+        monkeypatch.setattr(hub, "fetch", fetch)
+        hub.calls = calls
+        yield hub
+
+
+@pytest.fixture
+def db(tmp_path):
+    return tmp_path / "app.db"
+
+
+@pytest.fixture
+def thread(db):
+    return conversations.create_thread(db_path=db)
+
+
+def turn(thread, db, text):
+    return list(engine.run_turn(thread, text, surface="web", db_path=db))
+
+
+def views(events):
+    return [e.data["view"] for e in events if e.kind == "view"]
+
+
+def listed(model_server, thread, db):
+    """A first turn that shows the newest emails."""
+    model_server.script(
+        final(tool_calls=[tool_call("find_emails", {})]), reply("Here they are.")
+    )
+    return turn(thread, db, "show me my mail")
+
+
+def last_request(model_server):
+    return model_server.chats[-1].json["messages"]
+
+
+# ---------- the state ----------
+
+
+def test_a_view_reads_back_as_kept_and_the_page_form_has_no_ids():
+    row = mail_view.Row(1, "t-1", "Mark", "Hi", "9:27 AM", "today 09:27", True, False)
+    view = mail_view.View(3, "Latest", "the newest", "2026-11-28T00:00:00Z", (row,))
+    view = mail_view.View.of(json.loads(json.dumps(view.data())))
+    assert view.row(1) == row
+    assert view.page() == {
+        "app": "mail",
+        "version": 3,
+        "title": "Latest",
+        "as_of": "2026-11-28T00:00:00Z",
+        "rows": [
+            {
+                "n": 1,
+                "sender": "Mark",
+                "subject": "Hi",
+                "when": "9:27 AM",
+                "unread": True,
+                "starred": False,
+            }
+        ],
+        "open": None,
+        "asking": None,
+    }
+
+
+# ---------- find_emails ----------
+
+
+def test_find_shows_a_new_view_and_tells_the_model_only_how_many(
+    mail, model_server, thread, db
+):
+    events = listed(model_server, thread, db)
+
+    [result] = [e for e in events if e.kind == "tool_result"]
+    assert SHOWN in result.data["result"]
+    assert "Shall we meet" not in result.data["result"]  # no email's text
+    [view] = views(events)
+    assert (view["version"], view["title"], view["open"], view["asking"]) == (
+        1,
+        "Latest",
+        None,
+        None,
+    )
+    assert [(r["n"], r["sender"], r["when"]) for r in view["rows"]] == [
+        (1, "Mark Davies", "9:27 AM"),
+        (2, "Sarah Chen", "Yesterday"),
+        (3, "billing@power.example", "Thu"),
+    ]
+    assert [(r["unread"], r["starred"]) for r in view["rows"]] == [
+        (True, False),
+        (True, True),
+        (False, False),
+    ]
+    assert not any(i in json.dumps(view) for i in IDS)
+    # the next find is the next version
+    model_server.script(
+        final(tool_calls=[tool_call("find_emails", {"sender": "Sarah Chen"})]),
+        reply("One from Sarah."),
+    )
+    [again] = views(turn(thread, db, "anything from Sarah?"))
+    assert (again["version"], again["title"], len(again["rows"])) == (
+        2,
+        "From Sarah Chen",
+        1,
+    )
+
+
+# ---------- the request builder ----------
+
+
+def test_the_next_turn_reads_the_rows_and_an_older_list_is_retired(
+    mail, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    model_server.script(reply("Sure."))
+    turn(thread, db, "thanks")
+
+    [shown] = [m for m in last_request(model_server) if m["role"] == "tool"]
+    head, rest = shown["content"].split("\n", 1)
+    assert head == builder.ROWS_HEAD.format(count="3 emails")
+    assert rest.startswith("<untrusted_content source='find_emails'")
+    assert ROWS in rest
+    assert rest.endswith(builder.ROWS_TAIL)
+
+    model_server.script(
+        final(tool_calls=[tool_call("find_emails", {"which": "unread"})]),
+        reply("Two unread."),
+        reply("Ok."),
+    )
+    turn(thread, db, "only the unread ones")
+    turn(thread, db, "ok")
+    older, newer = [m for m in last_request(model_server) if m["role"] == "tool"]
+    assert older["content"] == builder.RETIRED_LIST
+    assert "1. Mark Davies | Re: Hiking trip Saturday" in newer["content"]
+    assert "Bill" not in newer["content"]
+
+
+def test_a_turn_with_rows_on_the_screen_counts_as_having_read_email(
+    mail, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    model_server.script(reply("Sure."))
+    turn(thread, db, "thanks")
+    entries = record.entries(thread, db_path=db)
+    last_turn = [e for e in entries if e.turn_id == entries[-1].turn_id]
+    assert engine._tainted(last_turn) == []
+    assert engine._read_by(last_turn, entries) == ["find_emails"]
+
+
+INVITE = final(
+    tool_calls=[
+        tool_call(
+            "create_calendar_event",
+            {"title": "Sync", "date": "2026-12-01", "participants": "pal@known.com"},
+        )
+    ]
+)
+
+
+def test_a_sensitive_action_in_a_later_turn_asks_with_the_email_warning(
+    mail, model_server, thread, db, monkeypatch
+):
+    monkeypatch.setattr(
+        security, "known_contacts", lambda: frozenset({"pal@known.com"})
+    )
+    # without a list on the screen, the invite to a contact carries no warning
+    model_server.script(INVITE)
+    plain = turn(conversations.create_thread(db_path=db), db, "invite my pal")
+    assert plain[-1].kind == "approval_request"
+    assert plain[-1].data["tainted"] is False
+
+    listed(model_server, thread, db)
+    model_server.script(INVITE)
+    asked = turn(thread, db, "invite my pal")
+    assert (asked[-1].kind, asked[-1].text) == (
+        "approval_request",
+        "create_calendar_event",
+    )
+    assert asked[-1].data["tainted"] is True
+    assert asked[-1].data["decision"]["warning"] == security.TAINT_WARNINGS["email"]
+
+
+def test_a_click_is_one_line_in_front_of_the_newest_user_message_only(
+    mail, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    opened = engine.screen_click(thread, "open", 2, 1, db_path=db)
+    assert isinstance(opened, mail_view.View)
+    assert opened.open["n"] == 2
+    model_server.script(reply("Sarah asks about Thursday."), reply("Ok."))
+    turn(thread, db, "what does she want?")
+
+    users = [m["content"] for m in last_request(model_server) if m["role"] == "user"]
+    assert users == [
+        "show me my mail",
+        "[On the screen: the user opened email 2.]\nwhat does she want?",
+    ]
+    assert engine.history(thread, db_path=db)[2]["content"] == "what does she want?"
+
+    engine.screen_click(thread, "open", 1, 1, db_path=db)
+    engine.screen_click(thread, "back", None, 1, db_path=db)
+    turn(thread, db, "fine")
+    users = [m["content"] for m in last_request(model_server) if m["role"] == "user"]
+    assert users == [
+        "show me my mail",
+        "what does she want?",  # its line is gone once a newer message came
+        "[On the screen: the user went back to the list.]\nfine",  # the last click
+    ]
+
+
+def test_read_by_number_opens_it_and_the_model_reads_its_text_and_the_sentence(
+    mail, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    model_server.script(
+        final(tool_calls=[tool_call("read_email", {"number": 2})]),
+        reply("She asks about Thursday."),
+    )
+    events = turn(thread, db, "what does Sarah say?")
+
+    [view] = views(events)
+    assert view["open"] == {
+        "n": 2,
+        "subject": "Dinner next week?",
+        "messages": [
+            {
+                "who": "Sarah Chen",
+                "when": "Yesterday, 6:02 PM",
+                "text": "Does Thursday work for you?",
+            }
+        ],
+    }
+    assert view["version"] == 1  # the same list
+    tool = [m for m in last_request(model_server) if m["role"] == "tool"][-1]
+    assert "> Does Thursday work for you?" in tool["content"]
+    assert tool["content"].endswith(f"\n{builder.OPENED_EMAIL}")
+    assert "</untrusted_content" in tool["content"].removesuffix(builder.OPENED_EMAIL)
+
+
+@pytest.mark.parametrize("number", [7, 0])
+def test_a_number_not_on_the_screen_is_refused_and_nothing_is_fetched(
+    mail, model_server, thread, db, number
+):
+    listed(model_server, thread, db)
+    before = list(mail.calls)
+    model_server.script(
+        final(tool_calls=[tool_call("read_email", {"number": number})]),
+        reply("There is no such email."),
+    )
+    events = turn(thread, db, "open it")
+
+    [result] = [e for e in events if e.kind == "tool_result"]
+    assert not result.data["ok"]
+    assert (
+        f"There is no email {number}. The list on the screen has 3 emails."
+        in result.data["result"]
+    )
+    assert mail.calls == before
+    assert views(events) == []
+
+
+def test_without_a_list_on_the_screen_a_number_is_refused(mail):
+    screen = mail_view.Screen(None)
+    with mail_view.held(screen):
+        result = registry.run("read_email", {"number": 1})
+    assert result.failed
+    assert str(result) == (
+        "There is no email 1. There is no list of emails on the screen."
+    )
+    assert not mail.calls
+
+
+# ---------- mark_emails ----------
+
+
+def test_marking_by_number_asks_marks_the_row_and_a_yes_updates_it(
+    mail, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call(
+                    "mark_emails",
+                    {"numbers": [1], "action": "star", "sender": "ignored"},
+                )
+            ]
+        )
+    )
+    events = turn(thread, db, "star the first one")
+
+    kinds = [e.kind for e in events]
+    assert kinds[-2:] == ["view", "approval_request"]
+    assert views(events)[-1]["asking"] == 1
+    decision = events[-1].data["decision"]
+    assert decision["title"] == "Star this email?"
+    assert [(r["label"], r["value"]) for r in decision["rows"]] == [
+        ("Email", "1 · Re: Hiking trip Saturday"),
+        ("From", "Mark Davies"),
+    ]
+
+    model_server.script(reply("Starred."))
+    answered = list(
+        engine.resolve_approval(thread, events[-1].data["request_id"], True, db_path=db)
+    )
+    [after] = views(answered)
+    assert after["asking"] is None
+    assert [r["starred"] for r in after["rows"]] == [True, True, False]
+    [result] = [e for e in answered if e.kind == "tool_result"]
+    assert (
+        "Starred: 1 email:\n- Mark Davies: Re: Hiking trip Saturday (email 1)"
+        in (result.data["result"])
+    )
+    assert IDS[0] not in result.data["result"]
+
+
+def test_a_no_or_a_new_message_clears_the_asked_row(mail, model_server, thread, db):
+    listed(model_server, thread, db)
+    ask = final(
+        tool_calls=[tool_call("mark_emails", {"numbers": [2], "action": "read"})]
+    )
+    model_server.script(ask)
+    asked = turn(thread, db, "mark the second read")
+    model_server.script(reply("Left it."))
+    declined = list(
+        engine.resolve_approval(thread, asked[-1].data["request_id"], False, db_path=db)
+    )
+    assert views(declined)[-1]["asking"] is None
+    assert views(declined)[-1]["rows"][1]["unread"] is True  # nothing changed
+
+    model_server.script(ask, reply("Never mind."))
+    turn(thread, db, "mark the second read")
+    moved_on = turn(thread, db, "actually, never mind")
+    assert views(moved_on)[0]["asking"] is None
+    assert moved_on[0].kind == "view"
+
+
+def test_a_number_not_on_the_list_is_refused_before_anything_is_asked(mail):
+    screen = mail_view.Screen(None)
+    with mail_view.held(screen):
+        refused = registry.check("mark_emails", {"numbers": [4], "action": "star"})
+    assert refused == (
+        "There is no email 4. There is no list of emails on the screen. Nothing was "
+        "changed."
+    )
+
+
+# ---------- the web calls ----------
+
+
+@pytest.fixture
+def client(db, monkeypatch):
+    """The app, its start-up not run (the door stays the test's), with no read-ahead."""
+    monkeypatch.setattr(engine, "read_ahead", lambda *a, **k: True)
+    app = api.create_app(db_path=db, web_dist=db.parent / "none")
+    return TestClient(app, base_url=HERE)
+
+
+def test_the_view_calls_answer_with_their_codes_and_no_ids(
+    mail, model_server, thread, db, client
+):
+    url = f"/v0/threads/{thread}/view"
+    assert client.get(f"/v0/threads/{thread}").json()["view"] is None
+    assert client.post(url, json={"action": "back", "version": 1}).status_code == 404
+    listed(model_server, thread, db)
+
+    assert client.post(url, json={"action": "jump", "version": 1}).status_code == 422
+    stale = client.post(url, json={"action": "open", "row": 1, "version": 9})
+    assert (stale.status_code, stale.json()) == (409, {"error": "stale"})
+    missing = client.post(url, json={"action": "open", "row": 9, "version": 1})
+    assert missing.status_code == 422
+
+    model_calls = len(model_server.chats)
+    opened = client.post(url, json={"action": "open", "row": 2, "version": 1})
+    assert opened.status_code == 200
+    assert opened.json()["view"]["open"]["n"] == 2
+    assert len(model_server.chats) == model_calls  # no model call
+    read = client.get(f"/v0/threads/{thread}").json()
+    assert read["view"] == opened.json()["view"]
+    assert not any(i in json.dumps(read) for i in IDS)
+    [click] = [
+        e
+        for e in record.entries(thread, db_path=db)
+        if e.kind == "note" and e.payload["what"] == builder.SCREEN_EVENT
+    ]
+    assert click.payload["data"] == {"event": "opened", "n": 2}
+
+    model_server.script(
+        final(tool_calls=[tool_call("mark_emails", {"numbers": [1], "action": "read"})])
+    )
+    turn(thread, db, "mark the first read")
+    busy = client.post(url, json={"action": "back", "version": 1})
+    assert (busy.status_code, busy.json()) == (409, {"error": "busy"})
+
+
+def test_a_view_event_reaches_the_stream_as_it_is():
+    page = {"app": "mail", "version": 1, "rows": []}
+    assert runs._messages(Event("view", data={"view": page})) == [
+        ("view", {"view": page})
+    ]
+
+
+def test_build_without_a_view_retires_every_list():
+    """`build` with no view: a list's result in short form is the retired line."""
+    entries = [
+        record.Entry(1, "t", "a", "user", {"text": "mail?", "surface": "web"}, ""),
+        record.Entry(
+            2,
+            "t",
+            "a",
+            "assistant",
+            {
+                "text": "",
+                "requests": [{"id": "a:1", "name": "find_emails", "arguments": {}}],
+                "stop_reason": "stop",
+                "tokens_read": None,
+                "tokens_written": None,
+                "interrupted_after": None,
+            },
+            "",
+        ),
+        record.Entry(
+            3,
+            "t",
+            "a",
+            "tool",
+            {
+                "request_id": "a:1",
+                "tool_name": "find_emails",
+                "result": SHOWN,
+                "trusted": False,
+                "fence": ["<f>\n", "\n</f>"],
+                "is_error": False,
+                "ms": 5,
+            },
+            "",
+        ),
+        record.Entry(
+            4, "t", "a", "note", {"what": "cleared", "data": {"through": 3}}, ""
+        ),
+    ]
+    built = builder.build(
+        entries, instructions="x", tools=None, settings=builder.Settings(window=16_384)
+    )
+    assert built.messages[-1]["content"] == builder.RETIRED_LIST

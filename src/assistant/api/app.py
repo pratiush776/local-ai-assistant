@@ -41,7 +41,7 @@ from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from assistant import mcp
+from assistant import mail_view, mcp
 from assistant.agent import engine
 from assistant.api import runs
 from assistant.conversations import distiller, harvest, record, retirement
@@ -290,6 +290,35 @@ class Answer(BaseModel):
     answer: object = None  # checked by the call: anything but "yes" or "no" is a 422
 
 
+class Click(BaseModel):
+    """A click on the chat's mail view; checked by the call (a 422 for what it can not
+    read)."""
+
+    action: object = None  # "open" or "back"
+    row: object = None  # the row to open
+    version: object = None  # the view's version the page shows
+
+
+# What `engine.screen_click` says, as the call answers it.
+CLICK_REFUSED = {
+    "busy": (409, {"error": "busy"}),
+    "stale": (409, {"error": "stale"}),
+    "missing": (404, {"error": "not_found"}),
+    "row": (422, {"error": "row"}),
+    "failed": (502, {"error": "not_opened"}),
+}
+
+
+def _whole(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _view(thread_id: str, db_path: Path) -> dict | None:
+    """The chat's mail view as the page receives it (no ids), or None."""
+    note = record.latest_note(thread_id, mail_view.NOTE, db_path=db_path)
+    return None if note is None else mail_view.View.of(note.payload["data"]).page()
+
+
 def create_app(
     *,
     db_path: Path = APP_DB_PATH,
@@ -456,6 +485,7 @@ def create_app(
                 **record.stats(thread_id, db_path=db_path),
                 "window_tokens": gateway.window_for(gateway.primary_model()),
             },
+            "view": _view(thread_id, db_path),
         }
 
     @app.delete(f"{API}/threads/{{thread_id}}")
@@ -552,6 +582,32 @@ def create_app(
         if isinstance(run, str):
             return JSONResponse({"error": run}, status_code=409)
         return _stream(run, 0)
+
+    @app.post(f"{API}/threads/{{thread_id}}/view")
+    def click(thread_id: str, body: Click):
+        """A click on the chat's mail view: open a row, or go back to the list. Code
+        does it, with no model call (`engine.screen_click`); the model is told with
+        the user's next message. Refused while a turn runs or a question waits."""
+        opening = body.action == "open"
+        if not (opening or body.action == "back") or not _whole(body.version):
+            return JSONResponse({"error": "click"}, status_code=422)
+        if opening and not _whole(body.row):
+            return JSONResponse({"error": "row"}, status_code=422)
+        if chat(thread_id) is None:
+            return _not_found()
+        if live.running(thread_id):
+            return JSONResponse({"error": "busy"}, status_code=409)
+        done = engine.screen_click(
+            thread_id,
+            "open" if opening else "back",
+            body.row if opening else None,
+            body.version,
+            db_path=db_path,
+        )
+        if isinstance(done, str):
+            status, error = CLICK_REFUSED[done]
+            return JSONResponse(error, status_code=status)
+        return {"view": done.page()}
 
     @app.get(f"{API}/threads/{{thread_id}}/events")
     def join(thread_id: str, after: Annotated[int, Query(ge=0)] = 0):

@@ -1,41 +1,42 @@
 """Gmail's tools for the model, made here in the door from Google's own results:
-`find_emails` (a search, newest first, with the full text of the best match),
-`read_email` (one conversation in full) and `mark_emails` (read or unread, starred or
-not, archived or back in the inbox, or one of the user's labels added or removed, on
-whole conversations).
+`find_emails` (a search, newest first, shown to the user as the chat's mail view),
+`read_email` (one email of that list opened on the screen, and its text for the model)
+and `mark_emails` (read or unread, starred or not, archived or back in the inbox, or one
+of the user's labels added or removed, on whole conversations).
 
-The model reads plain lines, never Google's JSON: each email's thread id, sender, subject,
-local date and preview, and a conversation's messages cleaned of what the model can not
-use (long link addresses, image markers, quoted earlier messages, invisible characters),
-the whole within `RESULT_CHARS`. Google's search words are written here from the
-arguments, so the model never writes them.
+The list is held by code (`assistant.mail_view`): each row keeps its conversation's id,
+and the model points at a row by its number, never by an id. `find_emails` tells the
+model only how many emails are on the screen; the request builder shows it the rows
+from the next turn on. A conversation reaches the model as plain lines, never Google's
+JSON, cleaned of what the model can not use (long link addresses, image markers, quoted
+earlier messages, invisible characters), the whole within `RESULT_CHARS`. Google's
+search words are written here from the arguments, so the model never writes them.
 
-`mark_emails` finds the emails itself from a description (sender, words, unread or
-not), as `find_emails` does, so the model never copies an id it may get wrong; ids are
-taken too. It asks the user first to archive and to add or remove a label (the yes
-changes the emails the question named), and runs at once otherwise (`Tool.free`). Its
-result names each email it changed. The only Gmail labels it ever sends are its own
-(`UNREAD`, `STARRED`, `INBOX`) and the user's own labels, found by name; and it sends no
-change the kept sign-in does not permit.
+`mark_emails` takes the numbers of rows on the screen, or finds the emails itself from a
+description (sender, words, unread or not), as `find_emails` does. It asks the user
+first for every action (the yes changes the emails the question named, and the rows on
+the screen follow). Its result names each email it changed. The only Gmail labels it
+ever sends are its own (`UNREAD`, `STARRED`, `INBOX`) and the user's own labels, found
+by name; and it sends no change the kept sign-in does not permit.
 """
 
-import html
 import json
 import logging
 import re
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
-from assistant import clock
+from assistant import clock, mail_view
 from assistant.knowledge import rag
 from assistant.knowledge.evidence import Evidence
 from assistant.mcp.keychain import KeychainProblem
 from assistant.tools.tool import Card, Failure, Row, Tool, ToolResult
+from assistant.tools.when import clock_time
 
 if TYPE_CHECKING:
     from assistant.mcp.hub import Hub
@@ -68,8 +69,12 @@ PLAIN_TEXT = "PLAIN_TEXT"
 NOT_FOUND = "Requested entity was not found."  # Google's answer for an unknown id
 UNTIL_ALLOWED = "DATA_PROTECTION_POLICY"  # held back until the user allows it
 LEFT_OUT = (
-    "[Part of this email is not shown. Call read_email with the id and "
+    "[Part of this email is not shown. Call read_email with its number and "
     '"find": what you are looking for.]'
+)
+SHOWN = (
+    "Mail is now open on the screen, showing {count} ({what}). The user can see them. "
+    "Say one short line."
 )
 
 FIND_DESCRIPTION = (
@@ -78,9 +83,9 @@ FIND_DESCRIPTION = (
     "user's labels or starred, or what someone wrote to the user (\"what did Mark say "
     'about..."). Codes, receipts, bookings and confirmations arrive by email: look for '
     "them here. With nothing filled in it gives the newest emails, read and unread. "
-    "Fill in only what the user asked for. Returns each email's id, sender, subject, "
-    "date, labels and a preview, plus the full text of the best match. Adverts are left "
-    "out unless include_promotions is true."
+    "Fill in only what the user asked for. It shows the emails to the user on the "
+    "screen as a numbered list, and gives you each email's number, sender, subject and "
+    "date. Adverts are left out unless include_promotions is true."
 )
 FIND_PARAMETERS = {
     "type": "object",
@@ -129,15 +134,16 @@ FIND_PARAMETERS = {
     },
 }
 READ_DESCRIPTION = (
-    "Open one email conversation and read its full text. Give the id from a "
-    "find_emails result."
+    "Open one email on the screen and read its full text. Give the email's number "
+    "from the list on the screen."
 )
 READ_PARAMETERS = {
     "type": "object",
     "properties": {
-        "id": {
-            "type": "string",
-            "description": "The email's id, copied exactly from a find_emails result.",
+        "number": {
+            "type": "integer",
+            "description": "The email's number in the list on the screen: the number "
+            "at the start of its line.",
         },
         "find": {
             "type": "string",
@@ -145,15 +151,15 @@ READ_PARAMETERS = {
             "to pick the right part of a long email.",
         },
     },
-    "required": ["id"],
+    "required": ["number"],
 }
 MARK_DESCRIPTION = (
     "Change emails in Gmail: mark them read or unread, star or unstar them, archive "
     "them (out of the inbox, kept in All Mail), move them back to the inbox, or add or "
-    "remove one of the user's labels. Say which emails the way the user did: who sent "
-    'them, words they contain ("the invoice" = words: invoice), unread or not; it '
-    "finds them itself, newest first. Acts on the whole conversation and says which "
-    "emails it changed."
+    "remove one of the user's labels. Say which emails: for emails in the list on the "
+    "screen, give their numbers; otherwise describe them the way the user did (who "
+    "sent them, words they contain, unread or not) and it finds them itself, newest "
+    "first. Acts on the whole conversation and says which emails it changed."
 )
 MARK_PARAMETERS = {
     "type": "object",
@@ -182,11 +188,11 @@ MARK_PARAMETERS = {
             "description": "How many of the matching emails, newest first: 1 for "
             '"the email" (the default), 2 for "the two", 10 for "all of them".',
         },
-        "ids": {
+        "numbers": {
             "type": "array",
-            "items": {"type": "string"},
-            "description": "Instead of describing them: the emails' ids from a "
-            "find_emails result of this turn.",
+            "items": {"type": "integer"},
+            "description": "The numbers of emails in the list on the screen (the "
+            "number at the start of each line).",
         },
         "action": {
             "type": "string",
@@ -214,28 +220,13 @@ MARK_PARAMETERS = {
 # ---------- marking: the constants ----------
 
 MINIMAL = "MINIMAL"  # a conversation's sender, subject and labels, without the text
-IDS_MOST = 10
+NUMBERS_MOST = 10
 OPENED_SECONDS = 120.0  # how long an email opened for a question is kept
 # How long the emails a question was asked about are kept for the yes (a description
 # is found again then, and must find the same emails).
 ASKED_SECONDS = 3600.0
 LABEL_NOT_FOUND = "labelId not found"  # Google's answer for an unknown label id
 USER = "USER"  # the `labelType` of a label the user made
-# Gmail's own label ids besides the CATEGORY_ ones (the mailbox's label list,
-# 2026-12-04): any other id on a message is one of the user's labels.
-GMAIL_LABEL_IDS = frozenset(
-    {
-        "CHAT",
-        "DRAFT",
-        "IMPORTANT",
-        "INBOX",
-        "SENT",
-        "SPAM",
-        "STARRED",
-        "TRASH",
-        "UNREAD",
-    }
-)
 _AUTH = "https://www.googleapis.com/auth/"
 # The scopes Google accepts for a change to a conversation's labels, and for making a
 # label (its tool pages, read 2026-12-04).
@@ -294,21 +285,43 @@ INSTEAD = {
 
 @dataclass(frozen=True)
 class _Action:
+    """One action of `mark_emails`. Every one asks the user first."""
+
     call: str  # "add" (label_thread) or "remove" (unlabel_thread)
     label: str | None  # the Gmail label it sends; None: the user's label named
-    asks: bool  # the user is asked first
     done: str  # how the result says it, before the emails
 
 
 ACTIONS = {
-    "read": _Action("remove", "UNREAD", False, "Marked read"),
-    "unread": _Action("add", "UNREAD", False, "Marked unread"),
-    "star": _Action("add", "STARRED", False, "Starred"),
-    "unstar": _Action("remove", "STARRED", False, "Unstarred"),
-    "archive": _Action("remove", "INBOX", True, "Archived"),
-    "inbox": _Action("add", "INBOX", False, "Moved back to the inbox"),
-    "label": _Action("add", None, True, "Labelled"),
-    "unlabel": _Action("remove", None, True, "Removed the label"),
+    "read": _Action("remove", "UNREAD", "Marked read"),
+    "unread": _Action("add", "UNREAD", "Marked unread"),
+    "star": _Action("add", "STARRED", "Starred"),
+    "unstar": _Action("remove", "STARRED", "Unstarred"),
+    "archive": _Action("remove", "INBOX", "Archived"),
+    "inbox": _Action("add", "INBOX", "Moved back to the inbox"),
+    "label": _Action("add", None, "Labelled"),
+    "unlabel": _Action("remove", None, "Removed the label"),
+}
+# How a yes changes a row on the screen: (its field, its value after).
+ROW_CHANGES = {
+    "read": ("unread", False),
+    "unread": ("unread", True),
+    "star": ("starred", True),
+    "unstar": ("starred", False),
+}
+# The question for each action whose card is plain: its title (`{emails}`: "this email"
+# or "2 emails"), its button, and what the card says after the yes, the no, a failure.
+PLAIN_CARDS = {
+    "read": ("Mark {emails} read?", "Mark read", "Marked read", "Left unread"),
+    "unread": ("Mark {emails} unread?", "Mark unread", "Marked unread", "Left read"),
+    "star": ("Star {emails}?", "Star", "Starred", "Not starred"),
+    "unstar": ("Remove the star from {emails}?", "Unstar", "Unstarred", "Star kept"),
+    "inbox": (
+        "Move {emails} back to the inbox?",
+        "Move to inbox",
+        "Moved to the inbox",
+        "Not moved",
+    ),
 }
 
 
@@ -358,7 +371,6 @@ def tools(server: "Server", hub: "Hub") -> tuple[Tool, ...]:
             parameters=MARK_PARAMETERS,
             run=marks.run,
             asks=True,
-            free=_free,
             outside_text=True,  # it names the emails it changed: senders, subjects
             card=marks.card,
             check=marks.check,
@@ -544,6 +556,39 @@ class _Ask:
             parts.append("with an attachment")
         return "; ".join(parts)
 
+    def what(self) -> str:
+        """What the list shows, in plain words for the model: "the newest", "unread
+        from Amazon from the last 7 days"."""
+        if self.plain:
+            return "the newest"
+        parts = []
+        if self.unread:
+            parts.append("unread")
+        if self.read:
+            parts.append("read")
+        if self.starred:
+            parts.append("starred")
+        if self.label is not None:
+            parts.append(f'labelled "{self.label}"')
+        if self.sender is not None:
+            parts.append(f"from {self.sender}")
+        if self.words is not None:
+            parts.append(f'with "{self.words}"')
+        if self.attachment:
+            parts.append("with an attachment")
+        if self.days is not None:
+            parts.append(
+                "from today" if self.days == 1 else f"from the last {self.days} days"
+            )
+        return " ".join(parts)
+
+    def title(self) -> str:
+        """The list's title on the screen: "Latest", "From Amazon", "Unread"."""
+        if self.plain:
+            return "Latest"
+        what = self.what()
+        return what[:1].upper() + what[1:]
+
 
 # ---------- the tools ----------
 
@@ -557,6 +602,9 @@ class _Gmail:
     labels: "Entry"
 
     def find(self, **arguments: Any) -> ToolResult:
+        """Search, and show what was found as the chat's new mail view (an empty list
+        when nothing matched). The model is told only how many emails are on the
+        screen, and what Google held back."""
         ask = _Ask.of(**arguments)
         found = self.hub.fetch(
             self.server,
@@ -567,51 +615,49 @@ class _Gmail:
             return found
         threads = [t for t in found.get("threads") or [] if isinstance(t, dict)]
         held = _withheld(found, self.server)
-        if not threads and not held and ask.label is not None:
-            missing = self._missing(ask.label)
+        _show_list(ask, threads)
+        if threads:
+            lines = [
+                SHOWN.format(count=mail_view.emails(len(threads)), what=ask.what())
+            ]
+        elif held:  # all of it held back: not "no emails", which would contradict it
+            lines = []
+        else:
+            missing = self._missing(ask.label) if ask.label is not None else None
             if missing is not None:
                 return ToolResult(missing)
-        adverts = self._adverts(ask) if ask.hides_adverts else None
-        names = self._names(threads)
-        if threads or not held:
-            more = "nextPageToken" in found
-            lines = _listing(ask, threads, more, adverts, names)
-        else:  # all of it held back: not "no emails", which would contradict it
-            lines = [_adverts_sentence(adverts).strip()] if adverts else []
-        listed = "\n".join(lines + held)
-        if not ask.filtered or not threads:
-            return ToolResult(listed)
-        opened = threads[:2] if len(threads) == 2 else threads[:1]
-        titles = [f"Full text of email {n}:" for n in range(1, len(opened) + 1)]
-        room = RESULT_CHARS - len(listed) - sum(len(t) + 3 for t in titles)
-        share = max(room // len(opened), 0)
-        parts, evidence = [listed], []
-        for title, thread in zip(titles, opened, strict=True):
-            content = self._open(str(thread.get("id", "")))
-            if isinstance(content, ToolResult):
-                reason = " ".join(str(content).split())
-                number = title.removeprefix("Full text of ").removesuffix(":")
-                parts.append(f"\nThe text of {number} could not be opened: {reason}")
-                continue
-            text = _conversation_text(content, share, ask.words, self.server)
-            parts.append(f"\n{title}\n{text}")
-            evidence += _evidence(content, text, thread)
-        result = "\n".join(parts)
-        return ToolResult(result, data={"evidence": evidence} if evidence else None)
+            adverts = self._adverts(ask) if ask.hides_adverts else None
+            lines = [_nothing(ask, adverts)]
+        return ToolResult("\n".join(lines + held))
 
-    def read(self, id: Any, find: Any = None) -> ToolResult:
-        thread_id = _thread_id(id)
-        content = self._open(thread_id)
+    def read(self, number: Any = None, find: Any = None) -> ToolResult:
+        """Open the email numbered `number` in the list on the screen, and give its
+        text (focused on `find` when it is too long). Nothing is fetched for a number
+        that is not on the list."""
+        n = _whole(number, "number")
+        if n is None:
+            raise Failure(
+                "read_email needs the number of an email in the list on the screen."
+            )
+        screen = mail_view.current.get()
+        view = screen.view if screen is not None else None
+        row = view.row(n) if view is not None else None
+        if row is None:
+            return ToolResult(
+                f"There is no email {n}. {mail_view.on_screen(view)}", failed=True
+            )
+        content = self._open(row.thread_id)
         if isinstance(content, ToolResult):
             if NOT_FOUND in content:
                 return ToolResult(
-                    f"No email has the id {thread_id}. Copy the id exactly from a "
-                    "find_emails result.",
+                    f"Email {n} is no longer in Gmail: it could not be opened.",
                     failed=True,
                 )
             return content
+        if screen is not None and view is not None:
+            screen.show(replace(view, open=_opened(n, content)))
         text = _conversation_text(content, RESULT_CHARS, _text(find), self.server)
-        evidence = _evidence(content, text, {})
+        evidence = _evidence(content, text)
         return ToolResult(text, data={"evidence": evidence} if evidence else None)
 
     def _open(self, thread_id: str) -> dict | ToolResult:
@@ -648,28 +694,6 @@ class _Gmail:
             return None
         return [x for x in listed.get("labels") or [] if isinstance(x, dict)]
 
-    def _names(self, threads: list[dict]) -> dict[str, str]:
-        """The names of the user's labels the listed emails carry, by id. Google is
-        asked only when one carries a label that is not Gmail's own."""
-        carried = {
-            label
-            for thread in threads
-            for message in thread.get("messages") or []
-            if isinstance(message, dict)
-            for label in message.get("labelIds") or []
-            if _users_label(str(label))
-        }
-        if not carried:
-            return {}
-        labels = self._listed_labels() or []
-        return {
-            str(x["labelId"]): str(x["name"])
-            for x in labels
-            if x.get("labelType") == USER
-            and x.get("labelId") in carried
-            and x.get("name")
-        }
-
     def _missing(self, name: str) -> str | None:
         """The sentence for a label the user does not have, or None when they have it
         (or the labels could not be listed)."""
@@ -679,14 +703,67 @@ class _Gmail:
         return _no_label(labels, name)
 
 
-def _thread_id(value: Any) -> str:
-    """The id the model gave, its surrounding spaces and a leading "id " forgiven."""
-    said = str(value).strip()
-    if said[:3].lower() == "id ":
-        said = said[3:].strip()
-    if not said:
-        raise Failure("read_email needs the id of an email from a find_emails result.")
-    return said
+def _view() -> mail_view.View | None:
+    """The chat's mail view while a tool runs, or None."""
+    screen = mail_view.current.get()
+    return screen.view if screen is not None else None
+
+
+def _show_list(ask: _Ask, threads: list[dict]) -> None:
+    """Show `threads` as the chat's new mail view: the next version, nothing open, no
+    question. Nothing when no chat's view is held (`mail_view.current`)."""
+    screen = mail_view.current.get()
+    if screen is None:
+        return
+    rows = []
+    for n, thread in enumerate(threads, start=1):
+        messages = [m for m in thread.get("messages") or [] if isinstance(m, dict)]
+        newest = messages[-1] if messages else {}
+        labels = newest.get("labelIds") or []
+        rows.append(
+            mail_view.Row(
+                n=n,
+                thread_id=str(thread.get("id", "")),
+                sender=_sender(newest),
+                subject=_subject(newest),
+                when=_page_when(newest),
+                said=_when(newest),
+                unread="UNREAD" in labels,
+                starred="STARRED" in labels,
+            )
+        )
+    before = screen.view
+    screen.show(
+        mail_view.View(
+            version=(before.version if before is not None else 0) + 1,
+            title=ask.title(),
+            what=ask.what(),
+            as_of=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            rows=tuple(rows),
+            request_id=screen.request_id,
+        )
+    )
+
+
+def _opened(n: int, content: dict) -> dict:
+    """The view's `open` for the conversation `content`, row `n`: each message's
+    sender, date and cleaned text, for the page to show as plain text."""
+    raw = [m for m in content.get("messages") or [] if isinstance(m, dict)]
+    several = len(raw) > 1
+    return {
+        "n": n,
+        "subject": _subject(raw[0]) if raw else "(no subject)",
+        "messages": [
+            {
+                "who": _sender(message),
+                "when": _page_when(message, at=True),
+                "text": clean(
+                    str(message.get("plaintextBody") or ""), in_conversation=several
+                ),
+            }
+            for message in raw
+        ],
+    }
 
 
 # ---------- marking ----------
@@ -701,24 +778,19 @@ def _action(value: Any) -> str | None:
     return said if said in ACTIONS else None
 
 
-def _free(arguments: dict) -> bool:
-    """A request of `mark_emails` that runs without asking: its action is one that
-    does not ask. Anything that can not be read asks."""
-    action = _action(arguments.get("action"))
-    return action is not None and not ACTIONS[action].asks
-
-
-def _ids(value: Any) -> tuple[str, ...]:
-    """The ids the model gave: a list, one id, or ids separated by commas or spaces;
-    a leading "id " forgiven, each id once, in order."""
+def _numbers(value: Any) -> tuple[int, ...]:
+    """The row numbers the model gave: a list, one number, or numbers separated by
+    commas or spaces; each once, in order."""
     given = value if isinstance(value, list) else [value]
-    found: list[str] = []
+    found: list[int] = []
     for item in given:
         if item is None:
             continue
-        for word in re.split(r"[,\s]+", str(item)):
-            if word and word.lower() != "id" and word not in found:
-                found.append(word)
+        words = re.split(r"[,\s]+", item) if isinstance(item, str) else [item]
+        for word in words:
+            number = _whole(word, "numbers")
+            if number is not None and number not in found:
+                found.append(number)
     return tuple(found)
 
 
@@ -730,11 +802,6 @@ def _reserved(name: str) -> bool:
 
 def _plain(name: str) -> str:
     return name.lower().replace(" ", "").replace("_", "")
-
-
-def _users_label(label_id: str) -> bool:
-    """Whether a label id on a message is one of the user's labels, not Gmail's own."""
-    return label_id not in GMAIL_LABEL_IDS and not label_id.startswith("CATEGORY_")
 
 
 def _label_word(name: str) -> str:
@@ -756,17 +823,6 @@ def _not_a_search_label(name: str) -> str:
     )
 
 
-class _Unknown(Failure):
-    """No email has the id."""
-
-
-class _HeldBack(Failure):
-    """Google holds the conversation's messages back until the user allows it."""
-
-
-HELD_BACK = "(held back by Google until the user allows it)"
-
-
 @dataclass(frozen=True)
 class _Email:
     """One email a request changes: its conversation's id, sender and subject."""
@@ -783,8 +839,12 @@ class _Email:
         newest = messages[-1] if messages else {}
         return cls(thread_id, _sender(newest), _subject(newest))
 
-    def line(self) -> str:
-        return f"- {self.sender}: {self.subject} (id {self.id})"
+    def named(self, view: mail_view.View | None) -> str:
+        """The email as a result names it: its sender and subject, and its number when
+        it is on the screen."""
+        n = view.numbered(self.id) if view is not None else None
+        said = f"{self.sender}: {self.subject}"
+        return f"{said} (email {n})" if n is not None else said
 
 
 @dataclass(frozen=True)
@@ -797,9 +857,10 @@ class _Found:
 
 @dataclass(frozen=True)
 class _Mark:
-    """What `mark_emails` was asked, its arguments made plain: the emails by their
-    ids, or by a description (`about`: searched as `find_emails` searches, adverts
-    included, `about.count` of the matches, newest first)."""
+    """What `mark_emails` was asked, its arguments made plain: the emails by the ids
+    of the rows their numbers name on the screen, or by a description (`about`:
+    searched as `find_emails` searches, adverts included, `about.count` of the matches,
+    newest first)."""
 
     action: str
     label: str | None  # the label's name, for label and unlabel
@@ -811,7 +872,7 @@ class _Mark:
         cls,
         action: Any = None,
         label: Any = None,
-        ids: Any = None,
+        numbers: Any = None,
         sender: Any = None,
         words: Any = None,
         which: Any = None,
@@ -830,20 +891,30 @@ class _Mark:
                 )
             if _reserved(name):
                 raise Failure(_not_the_users(chosen, name))
-        found = _ids(ids)
-        if len(found) > IDS_MOST:
+        picked = _numbers(numbers)
+        if len(picked) > NUMBERS_MOST:
             raise Failure(
-                f"mark_emails changes at most {IDS_MOST} emails at a time; it was "
-                f"given {len(found)}."
+                f"mark_emails changes at most {NUMBERS_MOST} emails at a time; it was "
+                f"given {len(picked)}."
             )
-        if found:
-            return cls(chosen, name, found, None)
+        if picked:  # the numbers win: the description is not read
+            view = _view()
+            ids = []
+            for n in picked:
+                row = view.row(n) if view is not None else None
+                if row is None:
+                    raise Failure(
+                        f"There is no email {n}. {mail_view.on_screen(view)} Nothing "
+                        "was changed."
+                    )
+                ids.append(row.thread_id)
+            return cls(chosen, name, tuple(ids), None)
         described = (sender, words, which, newer_than_days)
         if all(_text(value) is None for value in described):
             raise Failure(
-                "Say which emails to change: who sent them (sender), words they "
-                "contain (words), which (unread, read or starred), or their ids from "
-                "find_emails. Nothing was changed."
+                "Say which emails to change: their numbers in the list on the screen "
+                "(numbers), who sent them (sender), words they contain (words), or "
+                "which (unread, read or starred). Nothing was changed."
             )
         number = _whole(count, "count")
         about = _Ask.of(
@@ -855,10 +926,6 @@ class _Mark:
             include_promotions=True,
         )
         return cls(chosen, name, (), about)
-
-    @property
-    def asks(self) -> bool:
-        return ACTIONS[self.action].asks
 
     @property
     def key(self) -> str:
@@ -920,9 +987,8 @@ class _Marks:
 
     def check(self, **arguments: Any) -> None:
         """Raise `Failure` when the request can not be carried out: its arguments,
-        the permission of the kept sign-in, the label it names, and, for a request
-        that asks, the emails it is about (found once, and kept for the yes). Sends
-        nothing."""
+        the permission of the kept sign-in, the label it names, and the emails it is
+        about (found once, and kept for the yes). Sends nothing."""
         mark = _Mark.of(**arguments)
         self._permitted(CHANGE_SCOPES)
         if mark.label is not None:
@@ -931,28 +997,50 @@ class _Marks:
                 if mark.action == "unlabel":
                     raise Failure(_no_label(labels, mark.label))
                 self._permitted(CREATE_SCOPES)
-        if mark.asks and self.asked.get(mark.key) is None:
-            self.asked.keep(mark.key, self._found(mark, strict=True))
+        if self.asked.get(mark.key) is None:
+            self.asked.keep(mark.key, self._found(mark))
 
     def card(self, arguments: dict) -> Card:
-        """The question before archiving or labelling: one row per email, its
-        sender and subject."""
+        """The question before any change: two rows per email, `Email` (its number on
+        the screen and its subject) and `From`. The first email on the screen is
+        marked as the one the question is about (the view's `asking`)."""
         mark = _Mark.of(**arguments)
-        if not mark.asks:
-            raise Failure(f'"{mark.action}" runs without asking.')
         found = self.asked.get(mark.key)
         if found is None:
-            found = self._found(mark, strict=True)
+            found = self._found(mark)
             self.asked.keep(mark.key, found)
-        rows = tuple(Row(email.sender, email.subject) for email in found.emails)
-        one = len(rows) == 1
-        emails = "this email" if one else f"{len(rows)} emails"
+        view = _view()
+        numbered = [
+            view.numbered(email.id) if view is not None else None
+            for email in found.emails
+        ]
+        rows: list[Row] = []
+        for email, n in zip(found.emails, numbered, strict=True):
+            shown = email.subject if n is None else f"{n} · {email.subject}"
+            rows += [Row("Email", shown), Row("From", email.sender)]
+        screen = mail_view.current.get()
+        if screen is not None:
+            screen.ask(next((n for n in numbered if n is not None), None))
+        one = len(found.emails) == 1
+        emails = "this email" if one else f"{len(found.emails)} emails"
+        if mark.action in PLAIN_CARDS:
+            title, action, done, not_done = PLAIN_CARDS[mark.action]
+            return Card(
+                kind="email",
+                title=title.format(emails=emails),
+                action=action,
+                rows=tuple(rows),
+                note=None,
+                done=done,
+                not_done=not_done,
+                failed="Couldn't change it" if one else "Couldn't change them",
+            )
         if mark.action == "archive":
             return Card(
                 kind="email",
                 title=f"Archive {emails}?",
                 action="Archive",
-                rows=rows,
+                rows=tuple(rows),
                 note=(
                     'It leaves the inbox and stays in All Mail. "Move it back to the '
                     'inbox" undoes it.'
@@ -972,7 +1060,7 @@ class _Marks:
                 kind="email",
                 title=f'Label {emails} "{name}"?',
                 action="Label",
-                rows=rows,
+                rows=tuple(rows),
                 note=f'"{name}" is a new label.' if label is None else None,
                 done="Labelled",
                 not_done="Not labelled",
@@ -982,7 +1070,7 @@ class _Marks:
             kind="email",
             title=f'Remove the label "{name}" from {emails}?',
             action="Remove label",
-            rows=rows,
+            rows=tuple(rows),
             note=None,
             done="Label removed",
             not_done="Label kept",
@@ -991,24 +1079,30 @@ class _Marks:
 
     def run(self, **arguments: Any) -> ToolResult:
         """One change per conversation, in order. The result names each email
-        changed and each not changed. A request that asked changes the emails it
-        asked about: when its description now finds other emails, nothing is
-        changed."""
+        changed and each not changed. It changes the emails the user was asked about:
+        when its description now finds other emails, nothing is changed. The rows on
+        the screen follow the change, and the question no longer waits."""
         mark = _Mark.of(**arguments)
         lines: list[str] = []
-        if mark.asks:
-            found = self.asked.get(mark.key) or self._found(mark, strict=True)
-            if mark.about is not None:
-                now = self._found(mark, strict=True)
-                if [e.id for e in now.emails] != [e.id for e in found.emails]:
-                    return ToolResult(
-                        "The emails that match are not the ones the user was asked "
-                        "about any more (new mail arrived). Nothing was changed; ask "
-                        "the user again.",
-                        failed=True,
-                    )
-        else:
-            found = self._found(mark, strict=False, missing=lines)
+        found = self.asked.get(mark.key) or self._found(mark)
+        if mark.about is not None:
+            now = self._found(mark)
+            if [e.id for e in now.emails] != [e.id for e in found.emails]:
+                return ToolResult(
+                    "The emails that match are not the ones the user was asked "
+                    "about any more (new mail arrived). Nothing was changed; ask "
+                    "the user again.",
+                    failed=True,
+                )
+        result, changed = self._change(mark, found, lines)
+        _changed_rows(mark.action, {email.id for email in changed})
+        return result
+
+    def _change(
+        self, mark: _Mark, found: _Found, lines: list[str]
+    ) -> tuple[ToolResult, list[_Email]]:
+        """Make the change on each of `found`: the result, and the emails changed."""
+        view = _view()
         what = ACTIONS[mark.action]
         done, made = what.done, None
         label_id = what.label
@@ -1016,25 +1110,23 @@ class _Marks:
             labels = self._labels(mark)
             label = _named(labels, mark.label)
             if label is None and mark.action == "unlabel":
-                return ToolResult(_no_label(labels, mark.label), failed=True)
+                return ToolResult(_no_label(labels, mark.label), failed=True), []
             if label is None:
                 made = self.hub.fetch(
                     self.server, self.create, {"displayName": mark.label}
                 )
                 if isinstance(made, ToolResult):
-                    return ToolResult(
+                    said = (
                         f'The label "{mark.label}" could not be made: {made} Nothing '
-                        "was changed.",
-                        failed=True,
+                        "was changed."
                     )
+                    return ToolResult(said, failed=True), []
                 label = made
             label_id = str(label.get("labelId") or "")
             name = str(label.get("name") or mark.label)
             if not label_id:
-                return ToolResult(
-                    f'Gmail gave no id for the label "{name}". Nothing was changed.',
-                    failed=True,
-                )
+                said = f'Gmail gave no id for the label "{name}". Nothing was changed.'
+                return ToolResult(said, failed=True), []
             done = f'{done} "{name}"' + (" (a new label)" if made is not None else "")
         entry = self.add if what.call == "add" else self.remove
         changed: list[_Email] = []
@@ -1045,17 +1137,20 @@ class _Marks:
             if not isinstance(answer, ToolResult):
                 changed.append(email)
             elif NOT_FOUND in answer:
-                lines.append(f"Not changed: id {email.id} (no email has this id).")
+                lines.append(
+                    f"Not changed: {email.named(view)} (it is no longer in Gmail)."
+                )
             elif LABEL_NOT_FOUND in answer:
                 lines.append(
-                    f"Not changed: id {email.id} (the label is not in Gmail any more)."
+                    f"Not changed: {email.named(view)} (the label is not in Gmail any "
+                    "more)."
                 )
             else:  # the hub's sentence, which says whether it may have run
-                lines.append(f"Id {email.id}: {answer}")
+                lines.append(f"{email.named(view)}: {answer}")
         head: list[str] = []
         if changed:
-            many = "1 email" if len(changed) == 1 else f"{len(changed)} emails"
-            head = [f"{done}: {many}:", *(email.line() for email in changed)]
+            many = mail_view.emails(len(changed))
+            head = [f"{done}: {many}:", *(f"- {e.named(view)}" for e in changed)]
             if found.more:
                 head.append(
                     "Other emails match too; only the newest "
@@ -1065,30 +1160,15 @@ class _Marks:
         elif made is not None:
             head = [f'The new label "{mark.label}" was made.']
         # failed: an email that was not changed, or none at all
-        return ToolResult("\n".join(head + lines), failed=bool(lines) or not changed)
+        result = ToolResult("\n".join(head + lines), failed=bool(lines) or not changed)
+        return result, changed
 
-    def _found(
-        self, mark: _Mark, *, strict: bool, missing: list[str] | None = None
-    ) -> _Found:
-        """The emails `mark` is about. By ids: each opened (`Failure` for one that
-        can not be, when `strict`; else a line for it in `missing`). By description:
-        searched, newest first; `Failure` when none match."""
+    def _found(self, mark: _Mark) -> _Found:
+        """The emails `mark` is about. By the rows' ids: each opened (`Failure` for
+        one that can not be). By description: searched, newest first; `Failure` when
+        none match."""
         if mark.about is None:
-            emails = []
-            for thread_id in mark.ids:
-                try:
-                    emails.append(_Email.of(thread_id, self._open(thread_id)))
-                except _HeldBack:
-                    if strict or missing is None:
-                        raise
-                    # a change needs no reading: it is made, the email unnamed
-                    emails.append(_Email(thread_id, HELD_BACK, "(not shown)"))
-                except _Unknown:
-                    if strict or missing is None:
-                        raise
-                    missing.append(
-                        f"Not changed: id {thread_id} (no email has this id)."
-                    )
+            emails = [_Email.of(i, self._open(i)) for i in mark.ids]
             return _Found(tuple(emails))
         about = mark.about
         listed = self.hub.fetch(
@@ -1135,14 +1215,13 @@ class _Marks:
         )
         if isinstance(found, ToolResult):
             if NOT_FOUND in found:
-                raise _Unknown(
-                    f"No email has the id {thread_id}. Copy the id exactly from a "
-                    "find_emails result, or describe the emails instead."
+                raise Failure(
+                    "One of these emails is no longer in Gmail. Nothing was changed."
                 )
             raise Failure(str(found))
         if not found.get("messages"):
-            raise _HeldBack(
-                f"Google holds the email {thread_id} back until the user allows this "
+            raise Failure(
+                "Google holds one of these emails back until the user allows this "
                 "assistant to read it, so it can not be named. Tell the user to run "
                 f'"connections allow {self.server}" in the terminal. Nothing was '
                 "changed."
@@ -1194,27 +1273,13 @@ def _no_label(labels: list[dict], name: str) -> str:
 # ---------- the listing ----------
 
 
-def _listing(
-    ask: _Ask,
-    threads: list[dict],
-    more: bool,
-    adverts: int | None,
-    names: dict[str, str],
-) -> list[str]:
-    """The lines of a search's result: how many, then each email (`names`: the user's
-    labels the emails carry, by id)."""
+def _nothing(ask: _Ask, adverts: int | None) -> str:
+    """The result of a search that found nothing: what was asked, and the adverts it
+    left out."""
     held = _adverts_sentence(adverts)
-    if not threads:
-        if ask.plain:
-            return [f"No emails in the inbox.{held}"]
-        return [f"No emails matched ({ask.said()}). Try other or fewer words.{held}"]
-    head = "1 email." if len(threads) == 1 else f"{len(threads)} emails, newest first."
-    if more:
-        head += " More match; raise count or narrow the search."
-    lines = [head + held]
-    for number, thread in enumerate(threads, start=1):
-        lines += _entry(number, thread, names)
-    return lines
+    if ask.plain:
+        return f"No emails in the inbox.{held}"
+    return f"No emails matched ({ask.said()}). Try other or fewer words.{held}"
 
 
 def _adverts_sentence(adverts: int | None) -> str:
@@ -1225,42 +1290,6 @@ def _adverts_sentence(adverts: int | None) -> str:
     else:
         many = "1 advert" if adverts == 1 else f"{adverts} adverts"
     return f" {many} not shown (include_promotions shows them)."
-
-
-def _entry(number: int, thread: dict, names: dict[str, str]) -> list[str]:
-    """One email of a search: a line of what it is, and its preview under it. Its
-    labels are the user's labels on any of its messages (`names`, by id)."""
-    messages = [m for m in thread.get("messages") or [] if isinstance(m, dict)]
-    newest = messages[-1] if messages else {}
-    parts = [
-        f"{number}. id {thread.get('id', '')}",
-        _who(newest),
-        _subject(newest),
-    ]
-    when = _when(newest)
-    if when:
-        parts.append(when)
-    labels = newest.get("labelIds") or []
-    if "UNREAD" in labels:
-        parts.append("unread")
-    if "STARRED" in labels:
-        parts.append("starred")
-    mine = []
-    for message in messages:
-        for label in message.get("labelIds") or []:
-            name = names.get(str(label))
-            if name is not None and name not in mine:
-                mine.append(name)
-    if mine:
-        parts.append(f"labels: {', '.join(mine)}")
-    count = thread.get("messageCount")
-    if isinstance(count, int) and count > 1:
-        parts.append(f"{count} messages")
-    lines = [" | ".join(parts)]
-    preview = " ".join(html.unescape(str(newest.get("snippet", ""))).split())
-    if preview:
-        lines.append(f"   {preview}")
-    return lines
 
 
 def _withheld(content: dict, server: str) -> list[str]:
@@ -1365,6 +1394,55 @@ def _when(message: dict) -> str:
     if local.year == today.year:
         return f"{local.day} {local:%b}"
     return f"{local.day} {local:%b %Y}"
+
+
+def _page_when(message: dict, *, at: bool = False) -> str:
+    """The message's date as the screen shows it, in the clock's style (`clock.style`):
+    `9:27 AM` today, `Yesterday`, `Mon` within the week, else `Nov 12` (with the year
+    when it is not this year's). With `at`, the time follows the day: `Yesterday, 6:02
+    PM`, `Today, 9:27 AM`."""
+    instant = _instant(message)
+    if instant is None:
+        return ""
+    local = instant.astimezone()
+    today = date.fromisoformat(clock.today())
+    days = (today - local.date()).days
+    time_of_day = clock_time(local)
+    if days == 0:
+        if not at:
+            return time_of_day
+        day = "Today"
+    elif days == 1:
+        day = "Yesterday"
+    elif 1 < days < 7:
+        day = f"{local:%a}"  # English: nothing in the app sets a locale
+    else:
+        other_year = local.year != today.year
+        if clock.style().month_first:
+            day = f"{local:%b} {local.day}" + (f", {local.year}" if other_year else "")
+        else:
+            day = f"{local.day} {local:%b}" + (f" {local.year}" if other_year else "")
+    return f"{day}, {time_of_day}" if at else day
+
+
+def _changed_rows(action: str, changed: set[str]) -> None:
+    """After a change: the rows on the screen of the conversations `changed` follow it
+    (read, unread, starred), and no question waits any more."""
+    screen = mail_view.current.get()
+    if screen is None or screen.view is None:
+        return
+    view = screen.view
+    change = ROW_CHANGES.get(action)
+    rows = view.rows
+    if change is not None:
+        name, value = change
+        rows = tuple(
+            replace(row, **{name: value}) if row.thread_id in changed else row
+            for row in rows
+        )
+    after = replace(view, rows=rows, asking=None)
+    if after != view:
+        screen.show(after)
 
 
 _KINDS = {
@@ -1602,10 +1680,10 @@ def _focused(
     return _written(title, messages, rest)[:room].rstrip()
 
 
-def _evidence(content: dict, text: str, listed: dict) -> list[Evidence]:
+def _evidence(content: dict, text: str) -> list[Evidence]:
     """The opened conversation as a source the answer can cite: its address in Gmail,
     and the text the model read."""
-    url = content.get("viewUrl") or listed.get("viewUrl")
+    url = content.get("viewUrl")
     if not url or not content.get("messages"):
         return []
     return [Evidence(id=str(url), text=text, score=1.0, source="mail")]

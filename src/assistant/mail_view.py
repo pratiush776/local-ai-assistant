@@ -1,0 +1,165 @@
+"""The mail view of one chat: the list of emails on the screen, held by code.
+
+Each chat has at most one: the rows in order (each with its real Gmail thread id, which
+never leaves the backend), what is open, which row a waiting question is about
+(`asking`), and a version number that changes with every new list. It is kept in the
+chat's record as a ``mail_view`` note; the latest one is the view. The page draws it
+(`View.page`, without the ids); the model points into it by row number.
+
+While a mail tool runs, the turn loop puts the chat's view in `current` (a `Screen`),
+so the tool can read it and show a new one. What the model reads of the view (the
+rows in place of the result that made them, a click as one line in front of the
+user's next message) is the request builder's (`context.builder`).
+
+Imports nothing of the package, so the mail tools, the turn loop, the request builder
+and the web calls can all use it.
+"""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+
+NOTE = "mail_view"  # the note that holds the view
+
+
+def emails(count: int) -> str:
+    return "1 email" if count == 1 else f"{count} emails"
+
+
+@dataclass(frozen=True)
+class Row:
+    """One email of the list: its number, its conversation's id (backend only), and
+    how it is shown: `when` for the person, `said` (the date) for the model."""
+
+    n: int
+    thread_id: str
+    sender: str
+    subject: str
+    when: str
+    said: str
+    unread: bool
+    starred: bool
+
+    def line(self) -> str:
+        """The row as the model reads it: `1. Mark Davies | Re: Hike | today 09:27 |
+        unread`."""
+        parts = [f"{self.n}. {self.sender}", self.subject]
+        if self.said:
+            parts.append(self.said)
+        if self.unread:
+            parts.append("unread")
+        if self.starred:
+            parts.append("starred")
+        return " | ".join(parts)
+
+    def page(self) -> dict:
+        return {
+            "n": self.n,
+            "sender": self.sender,
+            "subject": self.subject,
+            "when": self.when,
+            "unread": self.unread,
+            "starred": self.starred,
+        }
+
+
+@dataclass(frozen=True)
+class View:
+    """The chat's mail view. `request_id` is the `find_emails` request that made the
+    list; `open` is None or ``{"n", "subject", "messages": [{"who", "when",
+    "text"}]}``; `asking` is the row a waiting question is about, or None."""
+
+    version: int
+    title: str
+    what: str  # the search in plain words, for the model: "from Amazon"
+    as_of: str
+    rows: tuple[Row, ...]
+    request_id: str | None = None
+    open: dict | None = None
+    asking: int | None = None
+
+    def row(self, n: int) -> Row | None:
+        return next((row for row in self.rows if row.n == n), None)
+
+    def numbered(self, thread_id: str) -> int | None:
+        """The number of the row showing the conversation `thread_id`, or None."""
+        return next((row.n for row in self.rows if row.thread_id == thread_id), None)
+
+    def page(self) -> dict:
+        """The view as the page receives it: no ids."""
+        return {
+            "app": "mail",
+            "version": self.version,
+            "title": self.title,
+            "as_of": self.as_of,
+            "rows": [row.page() for row in self.rows],
+            "open": self.open,
+            "asking": self.asking,
+        }
+
+    def data(self) -> dict:
+        """The view as its note keeps it."""
+        return {
+            "version": self.version,
+            "title": self.title,
+            "what": self.what,
+            "as_of": self.as_of,
+            "rows": [vars(row) for row in self.rows],
+            "request_id": self.request_id,
+            "open": self.open,
+            "asking": self.asking,
+        }
+
+    @classmethod
+    def of(cls, data: dict) -> "View":
+        """The view a note kept (`data`)."""
+        return cls(
+            version=data["version"],
+            title=data["title"],
+            what=data["what"],
+            as_of=data["as_of"],
+            rows=tuple(Row(**row) for row in data["rows"]),
+            request_id=data.get("request_id"),
+            open=data.get("open"),
+            asking=data.get("asking"),
+        )
+
+
+def on_screen(view: View | None) -> str:
+    """What is on the screen, for a refusal: "The list on the screen has 5 emails." """
+    if view is None:
+        return "There is no list of emails on the screen."
+    return f"The list on the screen has {emails(len(view.rows))}."
+
+
+class Screen:
+    """The chat's view while a mail tool runs: what the tool reads (`view`), and what
+    it shows (`show`). `request_id` is the request being run (None for a click)."""
+
+    def __init__(self, view: View | None, request_id: str | None = None) -> None:
+        self.view = view
+        self.request_id = request_id
+        self.changed = False
+
+    def show(self, view: View) -> None:
+        self.view = view
+        self.changed = True
+
+    def ask(self, n: int | None) -> None:
+        """Mark the row a question is about (None: no question waits)."""
+        if self.view is not None and self.view.asking != n:
+            self.show(replace(self.view, asking=n))
+
+
+current: ContextVar[Screen | None] = ContextVar("mail_screen", default=None)
+
+
+@contextmanager
+def held(screen: Screen) -> Iterator[Screen]:
+    """`screen` is the chat's view for the tool calls inside the block."""
+    token = current.set(screen)
+    try:
+        yield screen
+    finally:
+        current.reset(token)
