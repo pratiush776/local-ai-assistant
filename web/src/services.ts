@@ -3,7 +3,8 @@ import { queryOptions, useQuery } from '@tanstack/react-query'
 import { ApiError, type Api } from './core/api'
 import type { SaveWatch } from './core/chats'
 import type { LiveEntry, LiveTurns } from './core/live'
-import type { Thread, ThreadSummary } from './core/types'
+import { newestView } from './core/mail'
+import type { Thread, ThreadSummary, View } from './core/types'
 
 export interface Services {
   api: Api
@@ -68,6 +69,20 @@ export function useLatestThread(threadId: string | undefined): {
   const { data: list, dataUpdatedAt: listReadAt } = useQuery(threadsQuery(api))
   const listed = list?.find((t) => t.thread_id === threadId)
   return { thread, latest: listed && thread && listReadAt > threadReadAt ? listed : thread }
+}
+
+/**
+ * The open chat's Mail view, the newest the page has (`newestView`), and whether a turn
+ * runs in the chat: the live one drawn here, else the chat as read.
+ */
+export function useMailView(threadId: string | undefined): { view: View | null; running: boolean } {
+  const { api } = useServices()
+  const { data: thread } = useQuery({ ...threadQuery(api, threadId ?? ''), enabled: !!threadId })
+  const entry = useLiveTurn(threadId)
+  return {
+    view: newestView(thread?.view, entry?.turn.view),
+    running: entry ? !entry.turn.ended : (thread?.running ?? false),
+  }
 }
 
 /** A missing chat is an answer, not a hiccup: asking again will not bring it back. */

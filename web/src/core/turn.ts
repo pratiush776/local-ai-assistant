@@ -1,4 +1,4 @@
-import type { DecisionPart, Part, TurnEvent } from './types'
+import type { DecisionPart, Part, TurnEvent, View } from './types'
 
 /** A turn as it is being drawn from its event stream. */
 export interface LiveTurn {
@@ -13,6 +13,8 @@ export interface LiveTurn {
   ended: boolean
   /** How it ended, once `ended`: `null` for a normal answer, else the code. */
   stopped: string | null
+  /** The chat's Mail view as this turn last sent it, once it has sent one. */
+  view?: View
 }
 
 /** A turn drawn live from `parts` on: nothing (a message just sent) or what was recorded. */
@@ -53,6 +55,8 @@ export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
       )
       return { ...next, parts, label: null }
     }
+    case 'view':
+      return { ...next, view: event.data.view }
     case 'done':
       return { ...next, label: null, ended: true, stopped: event.data.stopped }
   }

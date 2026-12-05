@@ -69,7 +69,7 @@ export type StopCode =
   | 'busy'
 
 /** What a question is about; it picks the card's icon. `other` is a tool of an outside service. */
-export type DecisionKind = 'reminder' | 'event' | 'person' | 'draft' | 'file' | 'other'
+export type DecisionKind = 'reminder' | 'event' | 'person' | 'draft' | 'email' | 'file' | 'other'
 
 /** One value the change saves, in plain words. */
 export interface DecisionRow {
@@ -136,6 +136,62 @@ export interface Turn {
   stopped: StopCode | null
 }
 
+/** One email of a Mail list, by its number on the list. */
+export interface MailRow {
+  n: number
+  sender: string
+  subject: string
+  /** Written for a person ("9:27 AM", "Yesterday"). */
+  when: string
+  unread: boolean
+  starred: boolean
+}
+
+/** One message of an open email. Its text is someone else's: shown as plain text only. */
+export interface MailMessage {
+  who: string
+  when: string
+  text: string
+}
+
+export interface OpenEmail {
+  /** Its number on the list. */
+  n: number
+  subject: string
+  messages: MailMessage[]
+}
+
+/**
+ * What a chat's Mail panel shows: the list the backend keeps for the chat, what is open,
+ * and the row a waiting question is about. `version` names this state for a click.
+ */
+export interface View {
+  app: 'mail'
+  version: number
+  /** Plain words for what the list is ("Latest", "From Amazon"). */
+  title: string
+  /** ISO 8601, UTC: when the list was read. */
+  as_of: string
+  rows: MailRow[]
+  open: OpenEmail | null
+  /** The row number a waiting question is about. */
+  asking: number | null
+}
+
+/** A click in the Mail panel: open a row, or go back to the list. */
+export type ViewAction = { action: 'open'; row: number } | { action: 'back' }
+
+/**
+ * How the backend took a click: the view it now shows, or a refusal: `stale` the click
+ * named an older view (the chat is read again), `busy` a turn runs or a question waits.
+ * `failed` is anything else, the backend not reached included.
+ */
+export type ViewResult =
+  | { kind: 'view'; view: View }
+  | { kind: 'stale' }
+  | { kind: 'busy' }
+  | { kind: 'failed' }
+
 export interface Thread {
   thread_id: string
   title: string
@@ -147,6 +203,8 @@ export interface Thread {
   /** ISO 8601, UTC. */
   created_at: string
   stats: Stats
+  /** The chat's Mail panel; `null` when nothing was shown. */
+  view: View | null
 }
 
 export type TurnEvent =
@@ -160,6 +218,7 @@ export type TurnEvent =
       event: 'outcome'
       data: { request_id: string; outcome: 'done' | 'failed' | 'declined' }
     }
+  | { id: number; event: 'view'; data: { view: View } }
   | { id: number; event: 'done'; data: { stopped: StopCode | null } }
 
 export type TurnEventKind = TurnEvent['event']

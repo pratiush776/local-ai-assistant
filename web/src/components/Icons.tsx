@@ -138,7 +138,7 @@ export function KindIcon({ kind }: { kind: DecisionKind }) {
           <circle cx="9" cy="6.5" r="3" />
           <path d="M3.5 15.5a5.5 5.5 0 0 1 11 0" />
         </>
-      ) : kind === 'draft' ? (
+      ) : kind === 'draft' || kind === 'email' ? (
         // An envelope.
         <>
           <rect x="2.5" y="4" width="13" height="10" rx="2" />
@@ -157,6 +157,24 @@ export function KindIcon({ kind }: { kind: DecisionKind }) {
           <circle cx="9" cy="9" r="1.5" fill="currentColor" />
         </>
       )}
+    </svg>
+  )
+}
+
+/** On a Mail row the user starred. */
+export function StarIcon() {
+  return (
+    <svg role="img" aria-label="Starred" className="size-3.5 shrink-0 self-center" viewBox="0 0 16 16" fill="currentColor">
+      <path d="M8 1.5l1.9 4.1 4.5.5-3.3 3.1.9 4.4L8 11.4l-4 2.2.9-4.4-3.3-3.1 4.5-.5z" />
+    </svg>
+  )
+}
+
+/** On the Mail panel's back button. */
+export function BackIcon() {
+  return (
+    <svg aria-hidden="true" className="size-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9 2.5L4.5 7 9 11.5" />
     </svg>
   )
 }

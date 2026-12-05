@@ -7,6 +7,8 @@
 //                  this corrects it (`replaces`, and `was` "4:00 PM")
 //   "remind"       asks to add the reminder "Submit the receipt" on Thursday at 4:00 PM
 //   "calendar"     a look-up (tool_call, tool_result), then the answer
+//   "email"        finds the five latest emails: the chat's Mail view (a `view` event),
+//                  then one line; the view's rows open and close through `POST …/view`
 //   "policy"       a long Markdown answer with a list
 //   "slow"         a long stream, to stop or reload into
 //   "cut"          ends cut_off
@@ -64,6 +66,94 @@ const CUT_ANSWER =
 
 const SHORT_ANSWER = 'Here is a short answer from the stand-in backend. Nothing was looked up.'
 
+/** The five latest emails of the Mail view, each with the messages of its thread. */
+const INBOX = [
+  {
+    sender: 'Mark Davies',
+    subject: 'Re: Hiking trip Saturday',
+    when: '9:27 AM',
+    unread: true,
+    starred: false,
+    messages: [
+      {
+        who: 'You',
+        when: 'Yesterday, 8:15 PM',
+        text: 'Still on for Saturday? What time should we meet?',
+      },
+      {
+        who: 'Mark Davies',
+        when: 'Today, 9:27 AM',
+        text: 'Yes! How about 8:00 at the island trailhead?\n\nThe forecast looks clear. Map: https://maps.example.com/trailhead\n\nMark',
+      },
+    ],
+  },
+  {
+    sender: 'Sarah Chen',
+    subject: 'Dinner next week?',
+    when: 'Yesterday',
+    unread: true,
+    starred: true,
+    messages: [
+      {
+        who: 'Sarah Chen',
+        when: 'Yesterday, 6:02 PM',
+        text: "Are you free Thursday? There's a new Thai place near the office.\n\nSarah",
+      },
+    ],
+  },
+  {
+    sender: 'Amazon',
+    subject: 'Your order has shipped',
+    when: 'Mon',
+    unread: false,
+    starred: false,
+    messages: [
+      {
+        who: 'Amazon',
+        when: 'Mon, 11:40 AM',
+        text: 'Your package is on its way and should arrive Wednesday.',
+      },
+    ],
+  },
+  {
+    sender: 'Amazon',
+    subject: 'Delivered: your package',
+    when: 'Mon',
+    unread: false,
+    starred: false,
+    messages: [
+      { who: 'Amazon', when: 'Mon, 4:12 PM', text: 'Your package was left at the front door.' },
+    ],
+  },
+  {
+    sender: 'Acme Accounting',
+    subject: 'Invoice #4471 for November',
+    when: 'Nov 28',
+    unread: true,
+    starred: false,
+    messages: [
+      {
+        who: 'Acme Accounting',
+        when: 'Nov 28, 10:05 AM',
+        text: 'Please find attached invoice #4471 for November.\nAmount due: $1,240.00 by December 15.',
+      },
+    ],
+  },
+]
+
+/** A chat's Mail view after a look-up: the five latest emails, nothing open. */
+function latestView(thread) {
+  return {
+    app: 'mail',
+    version: (thread.view?.version ?? 0) + 1,
+    title: 'Latest',
+    as_of: new Date().toISOString(),
+    rows: INBOX.map(({ messages: _messages, ...row }, index) => ({ n: index + 1, ...row })),
+    open: null,
+    asking: null,
+  }
+}
+
 /**
  * @typedef {{ type: 'text', text: string }
  *   | { type: 'decision', decision: Decision, outcome: string }} Part
@@ -86,7 +176,8 @@ const SHORT_ANSWER = 'Here is a short answer from the stand-in backend. Nothing 
  * @typedef {{
  *   thread_id: string, title: string, last_message_at: string, created_at: string,
  *   turns: Turn[], run: Run | null, naming: boolean,
- *   memory: 'none' | 'pending' | 'saving' | 'saved', deleting: boolean
+ *   memory: 'none' | 'pending' | 'saving' | 'saved', deleting: boolean,
+ *   view: object | null
  * }} Thread
  */
 
@@ -187,7 +278,7 @@ function deleteQuestion() {
  * The scripted events of a turn, each with its time from the start in ms. `waiting` is the
  * question the chat's last turn waits on, which this message answers.
  */
-function script(message, waiting) {
+function script(message, waiting, thread) {
   const text = message.toLowerCase()
   /** @type {{ at: number, event: string, data: object }[]} */
   const steps = []
@@ -238,6 +329,14 @@ function script(message, waiting) {
   } else if (text.includes('fail')) {
     at += LOOKUP_MS
     done('model_error')
+  } else if (text.includes('email')) {
+    steps.push({ at, event: 'tool_call', data: { name: 'find_emails', label: 'Checking your mail…' } })
+    at += LOOKUP_MS
+    steps.push({ at, event: 'tool_result', data: { name: 'find_emails', ok: true } })
+    steps.push({ at, event: 'view', data: { view: latestView(thread) } })
+    at += 300
+    say('Here are your 5 latest emails.')
+    done(null)
   } else {
     say(SHORT_ANSWER)
     done(null)
@@ -323,6 +422,7 @@ class Run {
       const part = decisionPart(this.thread, data.request_id)
       if (part) part.outcome = data.outcome
     }
+    if (event === 'view') this.thread.view = data.view
     if (event === 'done') {
       this.ended = true
       this.endedAt = Date.now()
@@ -426,6 +526,7 @@ function newThread(title = '', lastMessageAt = new Date(), memory = 'none', crea
     naming: false,
     memory,
     deleting: false,
+    view: null,
   }
   threads.set(thread.thread_id, thread)
   return thread
@@ -603,6 +704,7 @@ async function handle(req, res) {
       deleting: thread.deleting,
       created_at: thread.created_at,
       stats: stats(thread),
+      view: thread.view,
     })
   }
 
@@ -656,7 +758,7 @@ async function handle(req, res) {
     /** @type {Turn} */
     const turn = { turn_id: randomUUID(), user: text, parts: [], stopped: null }
     thread.turns.push(turn)
-    thread.run = new Run(thread, turn, clientId, script(text, waiting))
+    thread.run = new Run(thread, turn, clientId, script(text, waiting, thread))
     thread.run.start()
     return stream(res, thread.run, 0)
   }
@@ -686,6 +788,23 @@ async function handle(req, res) {
       return res.end()
     }
     return stream(res, thread.run, Number.isFinite(after) ? after : 0)
+  }
+
+  if (action === 'view' && method === 'POST') {
+    const body = await readJson(req)
+    const view = thread.view
+    if (!view) return json(res, 404, { error: 'not_found' })
+    if (body.action !== 'open' && body.action !== 'back') return json(res, 422, { error: 'action' })
+    if (body.version !== view.version) return json(res, 409, { error: 'stale' })
+    if (running(thread) || waitingPart(thread)) return json(res, 409, { error: 'busy' })
+    let open = null
+    if (body.action === 'open') {
+      const row = view.rows.find((r) => r.n === body.row)
+      if (!row) return json(res, 422, { error: 'row' })
+      open = { n: row.n, subject: row.subject, messages: INBOX[row.n - 1].messages }
+    }
+    thread.view = { ...view, version: view.version + 1, open }
+    return json(res, 200, { view: thread.view })
   }
 
   if (action === 'stop' && method === 'POST') {

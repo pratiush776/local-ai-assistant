@@ -45,6 +45,7 @@ export function NewChat() {
         deleting: false,
         created_at: new Date().toISOString(),
         stats: { context_tokens: null, window_tokens: 0, turns: 0, summaries: 0 },
+        view: null,
       }
       queryClient.setQueryData(threadQuery(api, id).queryKey, empty)
       navigate(`/c/${encodeURIComponent(id)}`)

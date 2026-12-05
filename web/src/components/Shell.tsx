@@ -2,12 +2,20 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Outlet, useMatch } from 'react-router'
 import { listRefetchInterval, type SaveAfter } from '../core/chats'
+import { MAIL_CLOSE_ID, mailHidden, setMailHidden, subscribeMail } from '../core/mail'
 import { chatTitle } from '../core/time'
 import type { ThreadSummary } from '../core/types'
-import { threadsQuery, useLatestThread, usePendingMessage, useServices } from '../services'
+import {
+  threadsQuery,
+  useLatestThread,
+  useMailView,
+  usePendingMessage,
+  useServices,
+} from '../services'
 import { afterTransitions, slideFrom } from '../theme/motion'
-import { currentPanel, subscribePanel } from '../theme/panel'
+import { currentPanel, handFocusTo, isWide, subscribePanel, subscribeWide } from '../theme/panel'
 import { ChatsPanel } from './ChatsPanel'
+import { ChatMail } from './MailPanel'
 import { TopBar } from './TopBar'
 
 const SAVE_FAILED_MS = 6000
@@ -16,7 +24,9 @@ const SAVE_FAILED_MS = 6000
  * The page: in a wide window the chats panel docked at the left (unless it is closed) and
  * the screen beside it; in a narrow one the screen alone. The top bar sits above the
  * screen in both. Closing and docking the panel slide it and the screen together (the
- * `chats-dock` rules of index.css).
+ * `chats-dock` rules of index.css). A chat with a Mail view has its Mail panel at the
+ * right of the screen, sharing the width with it; under the wide breakpoint the panel is
+ * a sheet over the screen.
  */
 export function Shell() {
   const { api, saves } = useServices()
@@ -26,6 +36,12 @@ export function Shell() {
   const { thread, latest } = useLatestThread(threadId)
   const pending = usePendingMessage(threadId)
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
+  const wide = useSyncExternalStore(subscribeWide, isWide)
+  const mail = useMailView(threadId)
+  const mailClosed = useSyncExternalStore(subscribeMail, () =>
+    threadId ? mailHidden(threadId) : false,
+  )
+  const mailShown = mail.view !== null && !mailClosed
   // A closed panel stays in the page, out of the flow, while it slides out.
   const [leaving, setLeaving] = useState(false)
   const dock = useRef<HTMLDivElement>(null)
@@ -120,8 +136,25 @@ export function Shell() {
           <ChatsPanel variant="panel" />
         </div>
       )}
-      <div ref={side} className="chats-side flex min-h-0 min-w-0 flex-1 flex-col">
-        <TopBar title={title} details={details} />
+      {/* Beside the Mail panel the screen narrows no further than its floor; the sheet
+          over it in a narrow window keeps the focus out of it. */}
+      <div
+        ref={side}
+        inert={mailShown && !wide}
+        className="chats-side flex min-h-0 min-w-0 flex-1 flex-col wide:min-w-[16rem]"
+      >
+        <TopBar
+          title={title}
+          details={details}
+          onShowMail={
+            threadId !== undefined && mail.view !== null && mailClosed
+              ? () => {
+                  setMailHidden(threadId, false)
+                  handFocusTo(MAIL_CLOSE_ID)
+                }
+              : undefined
+          }
+        />
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           {unreachable && (
             <p role="status" className="px-4 pt-3 text-center text-meta text-ink-muted">
@@ -138,6 +171,9 @@ export function Shell() {
           <Outlet />
         </main>
       </div>
+      {threadId !== undefined && mail.view !== null && !mailClosed && (
+        <ChatMail key={threadId} threadId={threadId} view={mail.view} running={mail.running} />
+      )}
     </div>
   )
 }

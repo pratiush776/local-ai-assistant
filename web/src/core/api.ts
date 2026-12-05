@@ -1,4 +1,13 @@
-import type { DeleteResult, SaveResult, Status, Thread, ThreadSummary } from './types'
+import type {
+  DeleteResult,
+  SaveResult,
+  Status,
+  Thread,
+  ThreadSummary,
+  View,
+  ViewAction,
+  ViewResult,
+} from './types'
 
 export class ApiError extends Error {
   readonly status: number
@@ -95,6 +104,34 @@ export function createApi(base: string) {
       fetch(url(`${thread(id)}/events?after=${after}`), {
         headers: { accept: 'text/event-stream' },
       }),
+
+    /**
+     * A click in the chat's Mail panel, naming the `version` of the view it was made on. A
+     * refusal is an answer (`stale`, `busy`); anything else that is not the new view, the
+     * backend not reached included, is `failed`.
+     */
+    view: async (id: string, click: ViewAction, version: number): Promise<ViewResult> => {
+      let res: Response
+      try {
+        res = await fetch(url(`${thread(id)}/view`), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ...click, version }),
+        })
+      } catch {
+        return { kind: 'failed' }
+      }
+      const body: unknown = await res.json().catch(() => null)
+      if (res.ok) {
+        const view = (body as { view?: View } | null)?.view
+        return view ? { kind: 'view', view } : { kind: 'failed' }
+      }
+      if (res.status === 409) {
+        const reason = (body as { error?: unknown } | null)?.error
+        if (reason === 'stale' || reason === 'busy') return { kind: reason }
+      }
+      return { kind: 'failed' }
+    },
 
     stop: (id: string) => json<{ stopped: boolean }>(`${thread(id)}/stop`, { method: 'POST' }),
 
