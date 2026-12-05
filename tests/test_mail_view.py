@@ -157,10 +157,8 @@ def views(events):
 
 
 def listed(model_server, thread, db):
-    """A first turn that shows the newest emails."""
-    model_server.script(
-        final(tool_calls=[tool_call("find_emails", {})]), reply("Here they are.")
-    )
+    """A first turn that shows the newest emails (code writes its answer)."""
+    model_server.script(final(tool_calls=[tool_call("find_emails", {})]))
     return turn(thread, db, "show me my mail")
 
 
@@ -228,13 +226,45 @@ def test_find_shows_a_new_view_and_tells_the_model_only_how_many(
     # the next find is the next version
     model_server.script(
         final(tool_calls=[tool_call("find_emails", {"sender": "Sarah Chen"})]),
-        reply("One from Sarah."),
     )
     [again] = views(turn(thread, db, "anything from Sarah?"))
     assert (again["version"], again["title"], len(again["rows"])) == (
         2,
         "From Sarah Chen",
         1,
+    )
+
+
+def test_a_shown_list_ends_the_turn_with_a_line_code_writes_and_no_match_does_not(
+    mail, model_server, thread, db
+):
+    events = listed(model_server, thread, db)
+
+    assert len(model_server.chats) == 1  # the model is not asked again
+    said = "".join(e.text for e in events if e.kind == "delta")
+    assert said == "Here are your 3 latest emails."
+    [done] = [e for e in events if e.kind == "done"]
+    assert done.text == said and "stopped" not in done.data
+    assert engine.turns(thread, db_path=db)[-1]["parts"] == [
+        {"type": "text", "text": said}
+    ]
+
+    model_server.script(
+        final(tool_calls=[tool_call("find_emails", {"sender": "Sarah Chen"})])
+    )
+    events = turn(thread, db, "anything from Sarah?")
+    assert len(model_server.chats) == 2
+    said = "".join(e.text for e in events if e.kind == "delta")
+    assert said == "1 email from Sarah Chen is on the screen."
+
+    model_server.script(
+        final(tool_calls=[tool_call("find_emails", {"sender": "Nobody Known"})]),
+        reply("Nothing from them."),
+    )
+    events = turn(thread, db, "anything from Nobody Known?")
+    assert len(model_server.chats) == 4  # no match: the model answers
+    assert "".join(e.text for e in events if e.kind == "delta") == (
+        "Nothing from them."
     )
 
 
@@ -257,7 +287,6 @@ def test_the_next_turn_reads_the_rows_and_an_older_list_is_retired(
 
     model_server.script(
         final(tool_calls=[tool_call("find_emails", {"which": "unread"})]),
-        reply("Two unread."),
         reply("Ok."),
     )
     turn(thread, db, "only the unread ones")

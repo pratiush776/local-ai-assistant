@@ -571,6 +571,8 @@ class _Turn:
     answer: list[str] = field(default_factory=list)  # replies since the last tool step
     wrote: bool = False  # a write tool ran and succeeded this turn (honesty floor)
     last_call: dict | None = None  # the gateway's record of the latest call
+    # the answer code writes when this step showed a new mail list (`_listed_answer`)
+    listed: str | None = None
 
     def __post_init__(self) -> None:
         self.context = self.settings.context or context_settings(self.model)
@@ -1331,11 +1333,14 @@ def _advance(turn: _Turn) -> Generator[Event, None, bool]:
                 yield from _not_run(turn, reply.requests, NOT_RUN_TIME)
                 return (yield from _end(turn, "time"))
             if turn.wrap_reason is None:
+                turn.listed = None
                 outcome = yield from _resolve(turn, reply.requests)
                 if outcome == "paused":
                     return False
                 if outcome != "done":
                     return (yield from _end(turn, outcome))
+                if turn.listed is not None and not _failed(turn, reply.requests):
+                    return (yield from _listed_answer(turn, turn.listed))
                 turn.answer.clear()  # the answer is what comes after the last step
                 retried = False
                 continue
@@ -1356,6 +1361,31 @@ def _advance(turn: _Turn) -> Generator[Event, None, bool]:
         if verdict == "cut_off" or retried or turn.wrap_reason is not None:
             return (yield from _end(turn, verdict))
         retried = True  # D4: an empty reply is asked again, once
+
+
+def _failed(turn: _Turn, requests: list[dict]) -> bool:
+    """Whether any of `requests` (one step's) has an error for its result."""
+    ids = {request["id"] for request in requests}
+    return any(
+        e.kind == "tool" and e.payload["request_id"] in ids and e.payload["is_error"]
+        for e in turn.own_entries()
+    )
+
+
+def _listed_answer(turn: _Turn, text: str) -> Generator[Event, None, bool]:
+    """End the turn with `text`, the one line code writes after a step showed a new
+    mail list (`_Turn.listed`), in place of another model call: in that step the model
+    was told only how many emails are on the screen, so it has nothing to go on but to
+    list them again. Recorded as a reply and handed out as ``delta`` text like a
+    model's answer, so the record, the page and the next request see a normal answer."""
+    record.append_assistant(
+        turn.thread_id, turn.turn_id, text, stop_reason="stop", db_path=turn.db_path
+    )
+    if len(_shown_parts(turn.own_entries())) > 1:
+        yield Event("delta", text=SHOWN_SEPARATOR)
+    yield Event("delta", text=text)
+    turn.answer[:] = [text]
+    return (yield from _end(turn, None))
 
 
 def _verdict(reply: "_Reply") -> str:
@@ -1692,6 +1722,15 @@ def _run_tool(turn: _Turn, request: dict) -> Iterator[Event]:
     shown = None
     if screen.changed and screen.view is not None:
         shown = _keep_view(turn.thread_id, turn.turn_id, screen.view, turn.db_path)
+        answer = (result.data or {}).get("answer")
+        if (
+            request["name"] == builder.MAIL_LIST_TOOL
+            and not result.failed
+            and screen.view.request_id == request["id"]  # a new list, made by it
+            and screen.view.rows
+            and isinstance(answer, str)
+        ):
+            turn.listed = answer
     if not result.failed and honesty.writes(request["name"]):
         turn.wrote = True  # a real write ran: the honesty floor won't fire this turn
     yield _tool_result(request, result, ms, ok=not result.failed, trusted=trusted)

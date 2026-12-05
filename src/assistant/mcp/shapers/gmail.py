@@ -76,6 +76,12 @@ SHOWN = (
     "Mail is now open on the screen, showing {count} ({what}). The user can see them. "
     "Say one short line."
 )
+# The turn's answer when a list was shown (the result's ``answer``): code writes this
+# one line and ends the turn, since the model has no rows to go on in that turn.
+LISTED_LATEST = "Here are your {count} latest emails."
+LISTED_LATEST_ONE = "Here is your latest email."
+LISTED = "{count} {what} are on the screen."
+LISTED_ONE = "1 email {what} is on the screen."
 
 FIND_DESCRIPTION = (
     "Find or list the user's emails, newest first: the newest ones, the unread ones, "
@@ -604,7 +610,8 @@ class _Gmail:
     def find(self, **arguments: Any) -> ToolResult:
         """Search, and show what was found as the chat's new mail view (an empty list
         when nothing matched). The model is told only how many emails are on the
-        screen, and what Google held back."""
+        screen, and what Google held back. A list shown with nothing held back carries
+        the turn's one-line answer (``data["answer"]``, `_listed`) for the engine."""
         ask = _Ask.of(**arguments)
         found = self.hub.fetch(
             self.server,
@@ -620,6 +627,8 @@ class _Gmail:
             lines = [
                 SHOWN.format(count=mail_view.emails(len(threads)), what=ask.what())
             ]
+            if not held:
+                return ToolResult(lines[0], data={"answer": _listed(ask, len(threads))})
         elif held:  # all of it held back: not "no emails", which would contradict it
             lines = []
         else:
@@ -743,6 +752,17 @@ def _show_list(ask: _Ask, threads: list[dict]) -> None:
             request_id=screen.request_id,
         )
     )
+
+
+def _listed(ask: _Ask, count: int) -> str:
+    """The one line that answers a turn which showed `count` emails (`LISTED_*`)."""
+    if ask.plain:
+        if count == 1:
+            return LISTED_LATEST_ONE
+        return LISTED_LATEST.format(count=count)
+    if count == 1:
+        return LISTED_ONE.format(what=ask.what())
+    return LISTED.format(count=mail_view.emails(count), what=ask.what())
 
 
 def _opened(n: int, content: dict) -> dict:
