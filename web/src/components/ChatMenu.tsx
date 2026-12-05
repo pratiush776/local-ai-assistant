@@ -11,7 +11,8 @@ import { DotsIcon, TickIcon } from './Icons'
 const STILL_ANSWERING = 'This chat is still answering'
 const BEING_SAVED = 'Saving this chat to memory'
 
-const item =
+/** A row of a small menu (a chat's menu, the Apps menu). */
+export const MENU_ITEM =
   'flex min-h-10 cursor-pointer items-center gap-2 px-4 text-row font-medium pointer-coarse:min-h-11 focus-visible:-outline-offset-2 data-disabled:cursor-default data-highlighted:bg-tint'
 
 interface Props {
@@ -91,12 +92,12 @@ export function ChatMenu({ thread, isOpen, answering, sheet }: Props) {
                   disabled={answering}
                   title={answering ? STILL_ANSWERING : undefined}
                   onClick={() => void save()}
-                  className={`${item} data-disabled:text-ink-muted`}
+                  className={`${MENU_ITEM} data-disabled:text-ink-muted`}
                 >
                   Save to memory
                 </Menu.Item>
               ) : (
-                <Menu.Item disabled className={`${item} text-ink-muted`}>
+                <Menu.Item disabled className={`${MENU_ITEM} text-ink-muted`}>
                   {thread.memory === 'saved' && <TickIcon />}
                   {thread.memory === 'saving'
                     ? 'Saving…'
@@ -109,7 +110,7 @@ export function ChatMenu({ thread, isOpen, answering, sheet }: Props) {
                 disabled={deleteOff !== null}
                 title={deleteOff ?? undefined}
                 onClick={() => setConfirming(true)}
-                className={`${item} text-danger data-disabled:opacity-60`}
+                className={`${MENU_ITEM} text-danger data-disabled:opacity-60`}
               >
                 Delete
               </Menu.Item>

@@ -106,17 +106,18 @@ export function createApi(base: string) {
       }),
 
     /**
-     * A click in the chat's Mail panel, naming the `version` of the view it was made on. A
-     * refusal is an answer (`stale`, `busy`); anything else that is not the new view, the
-     * backend not reached included, is `failed`.
+     * A click in the chat's Mail island, naming the `version` of the view it was made on
+     * (`null` for `start`, which is made with no view). A refusal is an answer (`stale`,
+     * `busy`); anything else that is not the new view, the backend not reached included,
+     * is `failed`.
      */
-    view: async (id: string, click: ViewAction, version: number): Promise<ViewResult> => {
+    view: async (id: string, click: ViewAction, version: number | null): Promise<ViewResult> => {
       let res: Response
       try {
         res = await fetch(url(`${thread(id)}/view`), {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ ...click, version }),
+          body: JSON.stringify(version === null ? click : { ...click, version }),
         })
       } catch {
         return { kind: 'failed' }

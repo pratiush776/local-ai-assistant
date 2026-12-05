@@ -11,6 +11,9 @@ import { Glyph, SendIcon, StopIcon } from './Icons'
 
 const BUSY_NOTICE_MS = 4000
 
+/** The message field's id: its label names it, and Splash watches it as you type. */
+export const MESSAGE_FIELD_ID = 'message'
+
 export interface ComposerHandle {
   /** Says, under the field, that a turn still runs here (an answer to a card was refused). */
   showBusy(): void
@@ -102,11 +105,11 @@ export function Composer({
         }}
         className="flex min-h-15 items-end gap-1 rounded-[1.875rem] border border-rule bg-paper p-1.5 pl-5 has-[textarea:focus]:border-ink-muted wide:gap-1.5 wide:pl-5.5"
       >
-        <label htmlFor="message" className="sr-only">
+        <label htmlFor={MESSAGE_FIELD_ID} className="sr-only">
           Message Splash
         </label>
         <textarea
-          id="message"
+          id={MESSAGE_FIELD_ID}
           ref={field}
           rows={1}
           value={text}

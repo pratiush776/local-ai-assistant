@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { useMatch, useNavigate } from 'react-router'
-import { MAIL_BUTTON_ID } from '../core/mail'
 import { afterTransitions } from '../theme/motion'
 import {
   choosePanel,
@@ -25,8 +24,8 @@ interface Props {
   title: string | null
   /** The open chat's details; `null` on the new-chat screen. */
   details: Details | null
-  /** Shows the open chat's Mail panel again; set while the chat has one and it is closed. */
-  onShowMail?: () => void
+  /** Mail from the Apps menu of the chats sheet; not set on the new-chat screen. */
+  onOpenMail?: () => void
 }
 
 /**
@@ -35,10 +34,9 @@ interface Props {
  * button. In a wide window with the panel docked: the title, at the conversation column's
  * left edge, and chat details at the right end; with the panel closed, the Chats button
  * (it docks the panel again) and the new-chat button at the left, then the title, then
- * chat details. In both, a chat whose Mail panel is closed has a Mail button before chat
- * details that shows the panel again.
+ * chat details.
  */
-export function TopBar({ title, details, onShowMail }: Props) {
+export function TopBar({ title, details, onOpenMail }: Props) {
   const [sheet, setSheet] = useState(false)
   const navigate = useNavigate()
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
@@ -65,17 +63,6 @@ export function TopBar({ title, details, onShowMail }: Props) {
       className={`${roundButton} bg-paper`}
     >
       <PlusIcon />
-    </button>
-  )
-
-  const showMail = onShowMail && (
-    <button
-      type="button"
-      id={MAIL_BUTTON_ID}
-      onClick={onShowMail}
-      className="flex min-h-11 shrink-0 cursor-pointer items-center rounded-full bg-paper px-4 text-chip font-semibold text-ink"
-    >
-      Mail
     </button>
   )
 
@@ -123,6 +110,7 @@ export function TopBar({ title, details, onShowMail }: Props) {
                 <ChatsPanel
                   variant="sheet"
                   onChoose={() => setSheet(false)}
+                  onOpenMail={onOpenMail}
                   extra={
                     <Dialog.Close aria-label="Close" className={roundButton}>
                       <CloseIcon />
@@ -147,7 +135,6 @@ export function TopBar({ title, details, onShowMail }: Props) {
         >
           {title !== null && <ChatTitle key={chatId} title={title} />}
           <div className="ms-auto flex shrink-0 items-center gap-2">
-            {showMail}
             {details && <ChatDetails details={details} wide />}
           </div>
         </div>
@@ -155,7 +142,6 @@ export function TopBar({ title, details, onShowMail }: Props) {
         <>
           {title !== null && <ChatTitle key={chatId} title={title} />}
           <div className="ms-auto flex shrink-0 items-center gap-2">
-            {showMail}
             {details && <ChatDetails details={details} wide={false} />}
             {newChat}
           </div>

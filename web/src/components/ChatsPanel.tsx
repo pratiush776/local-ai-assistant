@@ -5,6 +5,7 @@ import { chatTitle, groupThreads } from '../core/time'
 import type { ThreadSummary } from '../core/types'
 import { threadsQuery, useAnswering, usePendingMessage, useServices } from '../services'
 import { choosePanel, CLOSE_CHATS_ID, handFocusTo, OPEN_CHATS_ID } from '../theme/panel'
+import { AppsMenu } from './AppsMenu'
 import { ChatMenu } from './ChatMenu'
 import { LockIcon, PanelIcon, PlusIcon } from './Icons'
 import { ThemeSwitch } from './ThemeSwitch'
@@ -18,11 +19,13 @@ interface Props {
   variant: 'panel' | 'sheet'
   /** Shown at the right of the head (the sheet's close button). */
   extra?: ReactNode
-  /** Called after a chat or a new chat is chosen. */
+  /** Called after a chat, a new chat or an app is chosen. */
   onChoose?: () => void
+  /** Mail from the Apps menu; not set on the new-chat screen. */
+  onOpenMail?: () => void
 }
 
-export function ChatsPanel({ variant, extra, onChoose }: Props) {
+export function ChatsPanel({ variant, extra, onChoose, onOpenMail }: Props) {
   const { api } = useServices()
   const navigate = useNavigate()
   const openId = useMatch('/c/:threadId')?.params.threadId
@@ -58,17 +61,30 @@ export function ChatsPanel({ variant, extra, onChoose }: Props) {
       </div>
 
       {/* Drawn as a chat's row is: the same height, padding, corner and type. */}
-      <button
-        type="button"
-        onClick={() => {
-          navigate('/')
-          onChoose?.()
-        }}
-        className={`mt-4 flex cursor-pointer items-center gap-2 rounded-row ps-3 pe-3 text-start font-medium hover:text-ink-muted ${rowSize}`}
-      >
-        <PlusIcon />
-        New chat
-      </button>
+      <div className="mt-4 flex flex-col gap-0.5">
+        <button
+          type="button"
+          onClick={() => {
+            navigate('/')
+            onChoose?.()
+          }}
+          className={`flex cursor-pointer items-center gap-2 rounded-row ps-3 pe-3 text-start font-medium hover:text-ink-muted ${rowSize}`}
+        >
+          <PlusIcon />
+          New chat
+        </button>
+        <AppsMenu
+          size={rowSize}
+          sheet={sheet}
+          onOpenMail={
+            onOpenMail &&
+            (() => {
+              onOpenMail()
+              onChoose?.()
+            })
+          }
+        />
+      </div>
 
       <div className="-mx-1 mt-5 flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-1">
         {groups.map((group) => (

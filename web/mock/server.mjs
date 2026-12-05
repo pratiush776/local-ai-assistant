@@ -8,7 +8,9 @@
 //   "remind"       asks to add the reminder "Submit the receipt" on Thursday at 4:00 PM
 //   "calendar"     a look-up (tool_call, tool_result), then the answer
 //   "email"        finds the five latest emails: the chat's Mail view (a `view` event),
-//                  then one line; the view's rows open and close through `POST …/view`
+//                  then one line. Through `POST …/view` the view's rows open and close,
+//                  its tabs and its search make new lists, and `start` makes a chat's
+//                  first list; a search for "unreachable" fails as Mail not reached (502)
 //   "policy"       a long Markdown answer with a list
 //   "slow"         a long stream, to stop or reload into
 //   "cut"          ends cut_off
@@ -141,14 +143,37 @@ const INBOX = [
   },
 ]
 
-/** A chat's Mail view after a look-up: the five latest emails, nothing open. */
-function latestView(thread) {
+/** The tabs along the top of the Mail list, in order, with the title of each one's list. */
+const TABS = [
+  { id: 'all', label: 'All', title: 'Latest', keep: () => true },
+  { id: 'unread', label: 'Unread', title: 'Unread', keep: (email) => email.unread },
+  { id: 'starred', label: 'Starred', title: 'Starred', keep: (email) => email.starred },
+]
+
+/**
+ * A chat's new Mail view, nothing open: the list of a tab (the five latest emails for
+ * "all"), or of the user's search words (`search`, matched in the sender, the subject and
+ * the text).
+ */
+function listView(thread, { tab = 'all', search = null } = {}) {
+  const words = search?.toLowerCase()
+  const keep = words
+    ? (email) =>
+        [email.sender, email.subject, ...email.messages.map((m) => m.text)].some((text) =>
+          text.toLowerCase().includes(words),
+        )
+    : TABS.find((t) => t.id === tab).keep
   return {
     app: 'mail',
     version: (thread.view?.version ?? 0) + 1,
-    title: 'Latest',
+    title: search ? `With "${search}"` : TABS.find((t) => t.id === tab).title,
     as_of: new Date().toISOString(),
-    rows: INBOX.map(({ messages: _messages, ...row }, index) => ({ n: index + 1, ...row })),
+    filter: { tab: search ? null : tab, search },
+    tabs: TABS.map(({ id, label }) => ({ id, label })),
+    rows: INBOX.filter(keep).map(({ messages: _messages, ...row }, index) => ({
+      n: index + 1,
+      ...row,
+    })),
     open: null,
     asking: null,
   }
@@ -333,7 +358,7 @@ function script(message, waiting, thread) {
     steps.push({ at, event: 'tool_call', data: { name: 'find_emails', label: 'Checking your mail…' } })
     at += LOOKUP_MS
     steps.push({ at, event: 'tool_result', data: { name: 'find_emails', ok: true } })
-    steps.push({ at, event: 'view', data: { view: latestView(thread) } })
+    steps.push({ at, event: 'view', data: { view: listView(thread) } })
     at += 300
     say('Here are your 5 latest emails.')
     done(null)
@@ -791,17 +816,45 @@ async function handle(req, res) {
   }
 
   if (action === 'view' && method === 'POST') {
+    // In the backend's order: what the click can not read, then busy, then the view.
     const body = await readJson(req)
-    const view = thread.view
-    if (!view) return json(res, 404, { error: 'not_found' })
-    if (body.action !== 'open' && body.action !== 'back') return json(res, 422, { error: 'action' })
-    if (body.version !== view.version) return json(res, 409, { error: 'stale' })
+    const click = body.action
+    const starting = click === 'start'
+    if (
+      !['open', 'back', 'tab', 'search', 'start'].includes(click) ||
+      (!starting && !Number.isInteger(body.version))
+    ) {
+      return json(res, 422, { error: 'click' })
+    }
+    if (click === 'open' && !Number.isInteger(body.row)) return json(res, 422, { error: 'row' })
+    if (click === 'tab' && !TABS.some((t) => t.id === body.tab)) {
+      return json(res, 422, { error: 'tab' })
+    }
+    if (click === 'search' && (typeof body.query !== 'string' || !body.query.trim())) {
+      return json(res, 422, { error: 'query' })
+    }
     if (running(thread) || waitingPart(thread)) return json(res, 409, { error: 'busy' })
+    const view = thread.view
+    if (!view && !starting) return json(res, 404, { error: 'not_found' })
+    if (view && (starting || body.version !== view.version)) {
+      return json(res, 409, { error: 'stale' })
+    }
+    if (click === 'search' && body.query.toLowerCase().includes('unreachable')) {
+      return json(res, 502, { error: 'not_opened' })
+    }
+    if (starting || click === 'tab' || click === 'search') {
+      thread.view = listView(
+        thread,
+        click === 'search' ? { search: body.query.trim() } : { tab: starting ? 'all' : body.tab },
+      )
+      return json(res, 200, { view: thread.view })
+    }
     let open = null
-    if (body.action === 'open') {
+    if (click === 'open') {
       const row = view.rows.find((r) => r.n === body.row)
       if (!row) return json(res, 422, { error: 'row' })
-      open = { n: row.n, subject: row.subject, messages: INBOX[row.n - 1].messages }
+      const email = INBOX.find((e) => e.sender === row.sender && e.subject === row.subject)
+      open = { n: row.n, subject: row.subject, messages: email.messages }
     }
     thread.view = { ...view, version: view.version + 1, open }
     return json(res, 200, { view: thread.view })

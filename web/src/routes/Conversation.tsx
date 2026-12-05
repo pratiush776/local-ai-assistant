@@ -1,16 +1,35 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
 import { Answer } from '../components/Answer'
-import { Composer, type ComposerHandle } from '../components/Composer'
+import { Composer, MESSAGE_FIELD_ID, type ComposerHandle } from '../components/Composer'
+import { Island } from '../components/Island'
+import { ChatMail } from '../components/MailApp'
+import { Splash } from '../components/Splash'
 import { UserMessage } from '../components/UserMessage'
 import { ApiError } from '../core/api'
 import { replacedIds, shownParts, waitingDecision } from '../core/decisions'
 import { endingFor } from '../core/endings'
 import type { LiveEntry } from '../core/live'
+import {
+  islandKey,
+  MAIL_CLOSE_ID,
+  mailHidden,
+  setMailHidden,
+  subscribeMail,
+} from '../core/mail'
 import { momentOf } from '../core/turn'
 import type { Part } from '../core/types'
-import { statusQuery, threadQuery, useLatestThread, useLiveTurn, useServices } from '../services'
+import {
+  statusQuery,
+  threadQuery,
+  useLatestThread,
+  useLiveTurn,
+  useMailView,
+  useServices,
+} from '../services'
+import { useIslandPhase } from '../theme/island'
+import { handFocusTo } from '../theme/panel'
 
 const WAKING = 'Waking up. The first message takes a few seconds.'
 
@@ -46,6 +65,18 @@ function ConversationView({ threadId }: { threadId: string }) {
   // redraws of its turn, until a message is sent.
   const [pressed, setPressed] = useState<string | null>(null)
 
+  // The chat's Mail view, in the island: open unless the user closed it. A new list, or an
+  // email Splash opens, brings a closed island back: "show me my emails" must show them.
+  const mail = useMailView(threadId)
+  const mailClosed = useSyncExternalStore(subscribeMail, () => mailHidden(threadId))
+  const islandOpen = mail.view !== null && !mailClosed
+  const reopen = islandKey(mail.view)
+  useEffect(() => {
+    if (reopen !== '') setMailHidden(threadId, false)
+  }, [threadId, reopen])
+  const splash = useRef<HTMLButtonElement>(null)
+  const island = useRef<HTMLElement>(null)
+  const { phase, burst } = useIslandPhase(islandOpen, thread !== undefined, splash, island)
 
   useEffect(() => {
     if (error instanceof ApiError && error.status === 404) navigate('/', { replace: true })
@@ -131,11 +162,17 @@ function ConversationView({ threadId }: { threadId: string }) {
         }}
         // `relative`: the labels for screen readers inside are placed out of the flow; held
         // here, they scroll with the conversation instead of making the page itself taller.
-        className="fade-top relative min-h-0 flex-1 overflow-y-auto px-side"
+        // While Splash is at home it shows the work, in place of the working dot.
+        className={`fade-top relative flex min-h-0 flex-1 flex-col overflow-y-auto px-side ${
+          phase === 'closed' ? 'splash-home' : ''
+        }`}
       >
+        {/* The conversation sits on the message box, so the newest reply stays in sight
+            under the island. The room at the bottom keeps the last answer and its copy
+            button clear of Splash, on the message box's top edge. */}
         <div
           ref={column}
-          className="mx-auto flex w-full max-w-column flex-col gap-5 pt-4 pb-2 wide:gap-5.5 wide:py-6"
+          className="mx-auto mt-auto flex w-full max-w-column flex-col gap-5 pt-4 pb-13 wide:gap-5.5 wide:pt-6"
         >
           {recorded.map((turn, index) => {
             const last = !entry && index === recorded.length - 1
@@ -169,7 +206,23 @@ function ConversationView({ threadId }: { threadId: string }) {
       </div>
 
       <div className="mt-2 mb-4 px-side wide:mb-3">
-        <div className="mx-auto w-full max-w-column">
+        {/* `relative`: Splash's home is placed against the message box. */}
+        <div className="relative mx-auto w-full max-w-column">
+          <Splash
+            ref={splash}
+            phase={phase}
+            working={running}
+            onOpen={
+              mail.view !== null && !islandOpen
+                ? () => {
+                    setMailHidden(threadId, false)
+                    handFocusTo(MAIL_CLOSE_ID)
+                  }
+                : undefined
+            }
+            island={island}
+            fieldId={MESSAGE_FIELD_ID}
+          />
           <Composer
             ref={composer}
             running={running}
@@ -180,6 +233,12 @@ function ConversationView({ threadId }: { threadId: string }) {
           />
         </div>
       </div>
+
+      {mail.view !== null && (
+        <Island ref={island} phase={phase} open={islandOpen} burst={burst} label="Mail">
+          <ChatMail threadId={threadId} view={mail.view} running={mail.running} />
+        </Island>
+      )}
     </>
   )
 }

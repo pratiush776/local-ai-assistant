@@ -161,8 +161,23 @@ export interface OpenEmail {
   messages: MailMessage[]
 }
 
+/** One tab along the top of the Mail list ("All", "Unread", "Starred"). */
+export interface MailTab {
+  id: string
+  label: string
+}
+
 /**
- * What a chat's Mail panel shows: the list the backend keeps for the chat, what is open,
+ * What the Mail list is: the tab it is (`null` when it is no tab, as a search is), and
+ * the user's own search words (`null` unless the list is their search).
+ */
+export interface MailFilter {
+  tab: string | null
+  search: string | null
+}
+
+/**
+ * What a chat's Mail island shows: the list the backend keeps for the chat, what is open,
  * and the row a waiting question is about. `version` names this state for a click.
  */
 export interface View {
@@ -172,19 +187,31 @@ export interface View {
   title: string
   /** ISO 8601, UTC: when the list was read. */
   as_of: string
+  filter: MailFilter
+  /** The tabs to draw, in order. */
+  tabs: MailTab[]
   rows: MailRow[]
   open: OpenEmail | null
   /** The row number a waiting question is about. */
   asking: number | null
 }
 
-/** A click in the Mail panel: open a row, or go back to the list. */
-export type ViewAction = { action: 'open'; row: number } | { action: 'back' }
+/**
+ * A click in the Mail island: open a row, go back to the list, switch tab, or search.
+ * `start` opens Mail in a chat that has no view yet.
+ */
+export type ViewAction =
+  | { action: 'open'; row: number }
+  | { action: 'back' }
+  | { action: 'tab'; tab: string }
+  | { action: 'search'; query: string }
+  | { action: 'start' }
 
 /**
  * How the backend took a click: the view it now shows, or a refusal: `stale` the click
- * named an older view (the chat is read again), `busy` a turn runs or a question waits.
- * `failed` is anything else, the backend not reached included.
+ * named an older view, or a chat that has a view already for `start` (the chat is read
+ * again), `busy` a turn runs or a question waits. `failed` is anything else (Mail not
+ * reached, a list or an email that could not be made), the backend not reached included.
  */
 export type ViewResult =
   | { kind: 'view'; view: View }
@@ -203,7 +230,7 @@ export interface Thread {
   /** ISO 8601, UTC. */
   created_at: string
   stats: Stats
-  /** The chat's Mail panel; `null` when nothing was shown. */
+  /** The chat's Mail view; `null` when nothing was shown. */
   view: View | null
 }
 

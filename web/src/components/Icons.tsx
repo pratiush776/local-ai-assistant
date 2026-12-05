@@ -161,16 +161,62 @@ export function KindIcon({ kind }: { kind: DecisionKind }) {
   )
 }
 
-/** On a Mail row the user starred. */
-export function StarIcon() {
-  return (
-    <svg role="img" aria-label="Starred" className="size-3.5 shrink-0 self-center" viewBox="0 0 16 16" fill="currentColor">
-      <path d="M8 1.5l1.9 4.1 4.5.5-3.3 3.1.9 4.4L8 11.4l-4 2.2.9-4.4-3.3-3.1 4.5-.5z" />
+/** On a Mail row: filled (and read out) when the user starred it, an outline when not. */
+export function StarIcon({ starred }: { starred: boolean }) {
+  const path = <path d="M8 1.5l1.9 4.1 4.5.5-3.3 3.1.9 4.4L8 11.4l-4 2.2.9-4.4-3.3-3.1 4.5-.5z" />
+  return starred ? (
+    <svg role="img" aria-label="Starred" className="size-3.5 shrink-0 text-ink" viewBox="0 0 16 16" fill="currentColor">
+      {path}
+    </svg>
+  ) : (
+    <svg aria-hidden="true" className="size-3.5 shrink-0 text-ink-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round">
+      {path}
     </svg>
   )
 }
 
-/** On the Mail panel's back button. */
+/** On the Mail island's name. */
+export function MailIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="1.5" y="3" width="13" height="10" rx="2" />
+      <path d="M2 4.5 8 9l6-4.5" />
+    </svg>
+  )
+}
+
+/** On the Mail island's close button: it folds up, back into Splash. */
+export function CollapseIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 10l4-4 4 4" />
+    </svg>
+  )
+}
+
+/** In the Mail island's search box. */
+export function SearchIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+      <circle cx="7" cy="7" r="4.5" />
+      <path d="M10.5 10.5 14 14" />
+    </svg>
+  )
+}
+
+/** On the Apps button of the chats panel. */
+export function GridIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="currentColor">
+      <rect x="2" y="2" width="5" height="5" rx="1.4" />
+      <rect x="9" y="2" width="5" height="5" rx="1.4" />
+      <rect x="2" y="9" width="5" height="5" rx="1.4" />
+      <rect x="9" y="9" width="5" height="5" rx="1.4" />
+    </svg>
+  )
+}
+
+/** On the Mail island's back button. */
 export function BackIcon() {
   return (
     <svg aria-hidden="true" className="size-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">

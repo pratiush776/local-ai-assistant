@@ -2,10 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Outlet, useMatch } from 'react-router'
 import { listRefetchInterval, type SaveAfter } from '../core/chats'
-import { MAIL_CLOSE_ID, mailHidden, setMailHidden, subscribeMail } from '../core/mail'
+import { failureLine, setMailHidden, startMail } from '../core/mail'
 import { chatTitle } from '../core/time'
-import type { ThreadSummary } from '../core/types'
+import type { Thread, ThreadSummary } from '../core/types'
 import {
+  threadQuery,
   threadsQuery,
   useLatestThread,
   useMailView,
@@ -13,20 +14,19 @@ import {
   useServices,
 } from '../services'
 import { afterTransitions, slideFrom } from '../theme/motion'
-import { currentPanel, handFocusTo, isWide, subscribePanel, subscribeWide } from '../theme/panel'
+import { currentPanel, subscribePanel } from '../theme/panel'
 import { ChatsPanel } from './ChatsPanel'
-import { ChatMail } from './MailPanel'
 import { TopBar } from './TopBar'
 
 const SAVE_FAILED_MS = 6000
+const MAIL_FAILED_MS = 6000
 
 /**
  * The page: in a wide window the chats panel docked at the left (unless it is closed) and
  * the screen beside it; in a narrow one the screen alone. The top bar sits above the
  * screen in both. Closing and docking the panel slide it and the screen together (the
- * `chats-dock` rules of index.css). A chat with a Mail view has its Mail panel at the
- * right of the screen, sharing the width with it; under the wide breakpoint the panel is
- * a sheet over the screen.
+ * `chats-dock` rules of index.css). The open chat's island, where its apps open, is
+ * placed against the screen, over the top bar too.
  */
 export function Shell() {
   const { api, saves } = useServices()
@@ -36,18 +36,41 @@ export function Shell() {
   const { thread, latest } = useLatestThread(threadId)
   const pending = usePendingMessage(threadId)
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
-  const wide = useSyncExternalStore(subscribeWide, isWide)
   const mail = useMailView(threadId)
-  const mailClosed = useSyncExternalStore(subscribeMail, () =>
-    threadId ? mailHidden(threadId) : false,
-  )
-  const mailShown = mail.view !== null && !mailClosed
-  // A new list, or an email Splash opens, brings a closed panel back: "show me my emails"
-  // must show them. (A click of the person's own never happens with the panel closed.)
-  const mailKey = mail.view === null ? '' : `${mail.view.version}:${mail.view.open?.n ?? 0}`
+  // Mail could not be opened from the Apps menu: one line says so, for a few seconds.
+  const [mailFailed, setMailFailed] = useState(false)
   useEffect(() => {
-    if (threadId !== undefined && mailKey !== '') setMailHidden(threadId, false)
-  }, [threadId, mailKey])
+    if (!mailFailed) return
+    const timer = setTimeout(() => setMailFailed(false), MAIL_FAILED_MS)
+    return () => clearTimeout(timer)
+  }, [mailFailed])
+
+  /**
+   * Mail, from the Apps menu: the open chat's island is opened again, or, in a chat with no
+   * view yet, Mail is started there (the island then opens with the view). There is none
+   * on the new-chat screen.
+   */
+  const openMail =
+    threadId === undefined
+      ? undefined
+      : async () => {
+          setMailFailed(false)
+          if (mail.view !== null) {
+            setMailHidden(threadId, false)
+            return
+          }
+          const key = threadQuery(api, threadId).queryKey
+          const outcome = await startMail(api, threadId)
+          if (outcome.kind === 'view') {
+            queryClient.setQueryData<Thread>(key, (read) =>
+              read ? { ...read, view: outcome.view } : read,
+            )
+          } else if (outcome.kind === 'reread') {
+            void queryClient.invalidateQueries({ queryKey: key })
+          } else if (outcome.kind === 'error') {
+            setMailFailed(true)
+          }
+        }
   // A closed panel stays in the page, out of the flow, while it slides out.
   const [leaving, setLeaving] = useState(false)
   const dock = useRef<HTMLDivElement>(null)
@@ -139,28 +162,13 @@ export function Shell() {
           data-leaving={leaving ? '' : undefined}
           className="chats-dock hidden w-panel shrink-0 wide:flex"
         >
-          <ChatsPanel variant="panel" />
+          <ChatsPanel variant="panel" onOpenMail={openMail} />
         </div>
       )}
-      {/* Beside the Mail panel the screen narrows no further than its floor; the sheet
-          over it in a narrow window keeps the focus out of it. */}
-      <div
-        ref={side}
-        inert={mailShown && !wide}
-        className="chats-side flex min-h-0 min-w-0 flex-1 flex-col wide:min-w-[16rem]"
-      >
-        <TopBar
-          title={title}
-          details={details}
-          onShowMail={
-            threadId !== undefined && mail.view !== null && mailClosed
-              ? () => {
-                  setMailHidden(threadId, false)
-                  handFocusTo(MAIL_CLOSE_ID)
-                }
-              : undefined
-          }
-        />
+      {/* `relative isolate`: the conversation's island and Splash are placed against the
+          screen, and their layers stay inside it, under the sheets and menus of the page. */}
+      <div ref={side} className="chats-side relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
+        <TopBar title={title} details={details} onOpenMail={openMail} />
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           {unreachable && (
             <p role="status" className="px-4 pt-3 text-center text-meta text-ink-muted">
@@ -174,12 +182,14 @@ export function Shell() {
                 : "Couldn't save that chat to memory."}
             </p>
           )}
+          {mailFailed && (
+            <p role="status" className="px-4 pt-3 text-center text-meta text-ink-muted">
+              {failureLine('start')}
+            </p>
+          )}
           <Outlet />
         </main>
       </div>
-      {threadId !== undefined && mail.view !== null && !mailClosed && (
-        <ChatMail key={threadId} threadId={threadId} view={mail.view} running={mail.running} />
-      )}
     </div>
   )
 }

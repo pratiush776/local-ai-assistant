@@ -51,9 +51,12 @@
   --breakpoint-wide: 56rem;
 
   /* Motion: one curve for everything that enters, leaves or gives under a press, and three
-     durations (a press, a small popup, a dialog or the panel). */
+     durations (a press, a small popup, a dialog or the panel). Splash travelling on the
+     screen moves on `ease-in-out`; the island grows and folds on `ease-drawer`. */
   --ease-*: initial;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --motion-press: 100ms;
   --motion-fast: 140ms;
   --motion-base: 200ms;
@@ -152,6 +155,11 @@
     ::before,
     ::after {
       transition: none !important;
+    }
+    /* Splash alone keeps a short fade as it leaves for the island and comes back home; it
+       does not travel. (Here, in this layer, so it outranks the rule above.) */
+    .splash {
+      transition: opacity 150ms linear !important;
     }
   }
 }
@@ -321,5 +329,289 @@
     .chat-row:not(:hover, :has(:focus-visible)) .chat-options:not([data-popup-open]) {
       opacity: 0;
     }
+  }
+
+  /*
+   * Splash, the character (Splash.tsx): two uneven ink shapes turning slowly, and two
+   * eyes. Its home is on the message box's top edge, at its left end. Its transform (where
+   * it is, and its size by state) is set from code and moves by this transition; its state
+   * (`data-state`: rest, typing, working, away) is drawn here. The button is 2.75rem, the
+   * character 2.1rem inside it.
+   */
+  .splash {
+    position: absolute;
+    top: -2.175rem;
+    left: 0.8rem;
+    z-index: 30;
+    display: grid;
+    place-items: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    padding: 0;
+    border-radius: 50%;
+    cursor: pointer;
+    will-change: transform;
+    transition:
+      transform 450ms var(--ease-in-out),
+      opacity 160ms linear,
+      scale var(--motion-press) var(--ease-out);
+  }
+  .splash:disabled {
+    cursor: default;
+    pointer-events: none;
+  }
+  .splash[data-hidden] {
+    opacity: 0;
+  }
+  .splash-body {
+    position: relative;
+    width: 2.1rem;
+    height: 2.1rem;
+    isolation: isolate;
+  }
+  .splash-hop {
+    position: absolute;
+    inset: 0;
+    transform-origin: 50% 100%;
+  }
+  .splash-ink {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: var(--color-ink);
+    border-radius: 58% 42% 47% 53% / 46% 55% 45% 54%;
+    animation: splash-drift 9s linear infinite;
+  }
+  .splash-ink + .splash-ink {
+    border-radius: 44% 56% 55% 45% / 56% 44% 56% 44%;
+    animation: splash-drift 13s linear infinite reverse;
+  }
+  .splash-eyes {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.3125rem;
+    transition: transform 140ms var(--ease-out);
+  }
+  .splash-eye {
+    width: 0.34375rem;
+    height: 0.46875rem;
+    border-radius: 50%;
+    background: var(--color-paper);
+    animation: splash-blink 5.2s linear infinite;
+  }
+  /* Working: small hops, and on each landing tiny droplets kick out. */
+  .splash[data-state='working'] .splash-hop {
+    animation: splash-hop 900ms linear infinite;
+  }
+  .splash-kicks {
+    position: absolute;
+    left: 50%;
+    bottom: 0.0625rem;
+    width: 0;
+    height: 0;
+  }
+  .splash-kicks i {
+    position: absolute;
+    left: -0.15625rem;
+    top: -0.15625rem;
+    width: 0.3125rem;
+    height: 0.3125rem;
+    border-radius: 50%;
+    background: var(--color-ink);
+    opacity: 0;
+  }
+  .splash[data-state='working'] .splash-kicks i {
+    animation: splash-kick 900ms linear infinite;
+  }
+  .splash-kicks i:nth-child(1) {
+    --kick-x: -1.1875rem;
+    --kick-y: -0.5625rem;
+  }
+  .splash-kicks i:nth-child(2) {
+    --kick-x: 1.25rem;
+    --kick-y: -0.6875rem;
+  }
+  .splash-kicks i:nth-child(3) {
+    --kick-x: -1.6875rem;
+    --kick-y: -0.125rem;
+  }
+  .splash-kicks i:nth-child(4) {
+    --kick-x: 1.75rem;
+    --kick-y: -0.1875rem;
+  }
+  /* While Splash is at home it shows that work goes on: the conversation's own dot is off. */
+  .splash-home .working-dot {
+    display: none;
+  }
+
+  /*
+   * The island (Island.tsx): what Splash becomes when an app opens, at the top centre of
+   * the conversation, above everything. Closed it is a pill the size of Splash at the top
+   * centre (`data-phase`: closed, travel); it grows from there and folds back into it.
+   */
+  .island-wrap {
+    position: absolute;
+    top: 1rem;
+    inset-inline: 1rem;
+    z-index: 20;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+    opacity: 0;
+  }
+  .island-wrap:is([data-phase='open'], [data-phase='closing']) {
+    opacity: 1;
+  }
+  .island-wrap[data-phase='open'] {
+    pointer-events: auto;
+  }
+  @media (width < 32.5rem) {
+    .island-wrap {
+      top: 0.5rem;
+      inset-inline: 0.5rem;
+    }
+  }
+  .island {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 50rem;
+    max-height: 62dvh;
+    overflow: hidden;
+    padding-bottom: 0.75rem;
+    border: 1px solid var(--color-rule);
+    border-radius: 1.75rem;
+    background: var(--color-paper);
+    color: var(--color-ink);
+    clip-path: inset(0 calc(50% - 1.375rem) calc(100% - 2.75rem) calc(50% - 1.375rem) round 1.375rem);
+    transition: clip-path 350ms var(--ease-drawer) 100ms;
+  }
+  .island-wrap[data-phase='open'] .island {
+    clip-path: inset(0 round 1.75rem);
+    transition: clip-path 450ms var(--ease-drawer);
+  }
+  /* Droplets, once, as the island grows: out from under it. */
+  .island-drops {
+    position: absolute;
+    top: 0.875rem;
+    left: 50%;
+    width: 0;
+    height: 0;
+    pointer-events: none;
+  }
+  .island-drops i {
+    position: absolute;
+    left: -0.3125rem;
+    top: -0.3125rem;
+    width: 0.625rem;
+    height: 0.625rem;
+    border-radius: 50%;
+    background: var(--color-ink);
+    opacity: 0;
+    animation: island-drop 520ms var(--ease-out) both;
+  }
+  .island-drops i:nth-child(1) {
+    --drop-x: -4.875rem;
+    --drop-y: 1.625rem;
+  }
+  .island-drops i:nth-child(2) {
+    --drop-x: 5.25rem;
+    --drop-y: 1.125rem;
+    animation-delay: 30ms;
+  }
+  .island-drops i:nth-child(3) {
+    --drop-x: -2.5rem;
+    --drop-y: 3.625rem;
+    animation-delay: 60ms;
+  }
+  .island-drops i:nth-child(4) {
+    --drop-x: 3.25rem;
+    --drop-y: 3.875rem;
+    animation-delay: 40ms;
+  }
+  /* The tabs of a narrow island scroll sideways on one line, with no bar. */
+  .island-tabs {
+    scrollbar-width: none;
+  }
+
+  /* Where motion is reduced Splash is still (working, it is dimmed), and no droplet flies.
+     Its travel and the island's growing are instant; Splash only fades (see the base
+     layer). */
+  @media (prefers-reduced-motion: reduce) {
+    .splash-ink,
+    .splash-eye,
+    .splash[data-state='working'] .splash-hop,
+    .splash[data-state='working'] .splash-kicks i,
+    .island-drops i {
+      animation: none;
+    }
+    .splash[data-state='working'] .splash-body {
+      opacity: 0.6;
+    }
+  }
+}
+
+@keyframes splash-drift {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes splash-blink {
+  0%,
+  95%,
+  100% {
+    transform: scaleY(1);
+  }
+  97.5% {
+    transform: scaleY(0.1);
+  }
+}
+@keyframes splash-hop {
+  0% {
+    transform: translateY(0) scale(1.1, 0.88);
+    animation-timing-function: var(--ease-out);
+  }
+  42% {
+    transform: translateY(-0.5625rem) scale(0.96, 1.05);
+    /* The fall gathers speed, as a drop does. */
+    animation-timing-function: cubic-bezier(0.55, 0, 0.9, 0.6);
+  }
+  80% {
+    transform: translateY(0) scale(1, 1);
+    animation-timing-function: var(--ease-out);
+  }
+  100% {
+    transform: translateY(0) scale(1.1, 0.88);
+  }
+}
+@keyframes splash-kick {
+  0%,
+  79% {
+    transform: translate(0, 0) scale(1);
+    opacity: 0;
+  }
+  80% {
+    transform: translate(0, 0) scale(1);
+    opacity: 0.85;
+    animation-timing-function: var(--ease-out);
+  }
+  100% {
+    transform: translate(var(--kick-x), var(--kick-y)) scale(0.4);
+    opacity: 0;
+  }
+}
+@keyframes island-drop {
+  from {
+    transform: translate(0, 0) scale(1);
+    opacity: 0.9;
+  }
+  to {
+    transform: translate(var(--drop-x), var(--drop-y)) scale(0.4);
+    opacity: 0;
   }
 }
