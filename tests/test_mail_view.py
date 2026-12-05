@@ -1,10 +1,12 @@
 """The chat's mail view (`assistant.mail_view`), held by code: `find_emails` shows a
-list and tells the model only how many; `read_email` and `mark_emails` take row
-numbers, resolved against the chat's view (a number not on it is refused, and nothing
-is fetched); the request builder shows the current rows in place of the result that
-made them, retires older lists, and puts a click's line in front of the newest user
-message only; the web calls give the view without ids, and a click opens an email
-with no model call.
+list, with its tab read from what it was asked, and tells the model only how many;
+`read_email` and `mark_emails` take row numbers, resolved against the chat's view (a
+number not on it is refused, and nothing is fetched); the request builder shows the
+current rows in place of the result that made them, and the open email's text from the
+view after them, retires older lists, shows a list the user asked for on the screen in
+front of their newest message, and puts a click's line in front of the newest user
+message only; the web calls give the view without ids, and a click opens an email,
+switches tab, searches or opens Mail with no model call.
 
 Against the Gmail double over a mailbox written per test (today pinned to 2026-11-28,
 local time UTC). The model is scripted; every test has its own database.
@@ -169,16 +171,38 @@ def last_request(model_server):
 # ---------- the state ----------
 
 
+TABS = [
+    {"id": "all", "label": "All"},
+    {"id": "unread", "label": "Unread"},
+    {"id": "starred", "label": "Starred"},
+]
+
+
 def test_a_view_reads_back_as_kept_and_the_page_form_has_no_ids():
     row = mail_view.Row(1, "t-1", "Mark", "Hi", "9:27 AM", "today 09:27", True, False)
-    view = mail_view.View(3, "Latest", "the newest", "2026-11-28T00:00:00Z", (row,))
-    view = mail_view.View.of(json.loads(json.dumps(view.data())))
-    assert view.row(1) == row
-    assert view.page() == {
+    opened = {"n": 1, "subject": "Hi", "messages": []}
+    view = mail_view.View(
+        3,
+        "Latest",
+        "the newest",
+        "2026-11-28T00:00:00Z",
+        (row,),
+        tab="all",
+        fence=["<rows>\n", "\n</rows>"],
+        open=opened,
+        open_text="Hi\n\nFrom: Mark\n> Hi.",
+        open_fence=["<open>\n", "\n</open>"],
+    )
+    kept = mail_view.View.of(json.loads(json.dumps(view.data())))
+    assert kept == view
+    assert kept.row(1) == row
+    assert kept.page() == {
         "app": "mail",
         "version": 3,
         "title": "Latest",
         "as_of": "2026-11-28T00:00:00Z",
+        "filter": {"tab": "all", "search": None},
+        "tabs": TABS,
         "rows": [
             {
                 "n": 1,
@@ -189,7 +213,7 @@ def test_a_view_reads_back_as_kept_and_the_page_form_has_no_ids():
                 "starred": False,
             }
         ],
-        "open": None,
+        "open": opened,
         "asking": None,
     }
 
@@ -223,6 +247,7 @@ def test_find_shows_a_new_view_and_tells_the_model_only_how_many(
         (False, False),
     ]
     assert not any(i in json.dumps(view) for i in IDS)
+    assert (view["filter"], view["tabs"]) == ({"tab": "all", "search": None}, TABS)
     # the next find is the next version
     model_server.script(
         final(tool_calls=[tool_call("find_emails", {"sender": "Sarah Chen"})]),
@@ -233,6 +258,31 @@ def test_find_shows_a_new_view_and_tells_the_model_only_how_many(
         "From Sarah Chen",
         1,
     )
+    assert again["filter"] == {"tab": None, "search": None}
+
+
+@pytest.mark.parametrize(
+    ("arguments", "tab"),
+    [
+        ({}, "all"),
+        ({"which": "all", "count": 3}, "all"),
+        ({"which": "unread"}, "unread"),
+        ({"which": "starred"}, "starred"),
+        ({"label": "starred"}, "starred"),
+        ({"label": "Starred", "include_promotions": True}, "starred"),
+        ({"which": "unread", "sender": "Sarah Chen"}, None),
+        ({"sender": "Sarah Chen"}, None),
+        ({"include_promotions": True}, None),
+        ({"words": "Thursday"}, None),
+    ],
+)
+def test_the_lists_tab_is_read_from_what_find_emails_was_asked(mail, arguments, tab):
+    screen = mail_view.Screen(None)
+    with mail_view.held(screen):
+        found = registry.run("find_emails", arguments)
+    assert not found.failed
+    assert screen.view is not None
+    assert screen.view.page()["filter"] == {"tab": tab, "search": None}
 
 
 def test_a_shown_list_ends_the_turn_with_a_line_code_writes_and_no_match_does_not(
@@ -393,10 +443,122 @@ def test_read_by_number_opens_it_and_the_model_reads_its_text_and_the_sentence(
         ],
     }
     assert view["version"] == 1  # the same list
-    tool = [m for m in last_request(model_server) if m["role"] == "tool"][-1]
+    rows, tool = [m for m in last_request(model_server) if m["role"] == "tool"]
     assert "> Does Thursday work for you?" in tool["content"]
     assert tool["content"].endswith(f"\n{builder.OPENED_EMAIL}")
     assert "</untrusted_content" in tool["content"].removesuffix(builder.OPENED_EMAIL)
+    # in the turn that opened it, its result is its text: the view's copy is not added
+    assert rows["content"].endswith(builder.ROWS_TAIL)
+    assert "Does Thursday" not in rows["content"]
+
+
+OPEN_HEAD = builder.OPEN_EMAIL_HEAD.format(n=2)
+TEXT = "> Does Thursday work for you?"
+
+
+def tool_contents(model_server):
+    return [m["content"] for m in last_request(model_server) if m["role"] == "tool"]
+
+
+def user_contents(model_server):
+    return [m["content"] for m in last_request(model_server) if m["role"] == "user"]
+
+
+def test_an_email_the_model_opened_is_read_from_the_view_on_every_later_turn(
+    mail, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    model_server.script(
+        final(tool_calls=[tool_call("read_email", {"number": 2})]),
+        reply("Email 2 is open."),
+        reply("Sarah asks whether Thursday works."),
+        reply("You're welcome."),
+    )
+    turn(thread, db, "open 2")
+    turn(thread, db, "summarize it")
+
+    shown, stub = tool_contents(model_server)
+    assert stub.startswith(builder.STUB_OPENING)  # the result itself is short now
+    assert TEXT not in stub
+    rows, text = shown.split(f"\n\n{OPEN_HEAD}\n", 1)
+    assert rows.startswith(builder.ROWS_HEAD.format(count="3 emails"))
+    assert rows.endswith(builder.ROWS_TAIL)
+    assert text.startswith("<untrusted_content source='read_email'")
+    assert TEXT in text
+    fenced, tail = text.rsplit("\n", 1)
+    assert "</untrusted_content" in fenced.split(TEXT, 1)[1]
+    assert tail == builder.OPEN_EMAIL_TAIL
+    assert user_contents(model_server)[-1] == "summarize it"
+
+    turn(thread, db, "thanks")
+    later, _ = tool_contents(model_server)
+    assert later == shown  # the same text and the same fence on a later turn
+
+
+def test_after_the_user_opens_an_email_its_text_is_in_view_with_no_tool_call(
+    mail, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    engine.screen_click(thread, "open", 2, 1, db_path=db)
+    kept = engine._mail_view(thread, db)
+    assert kept.open_text is not None and TEXT in kept.open_text
+    assert kept.open_fence[0].startswith("<untrusted_content source='read_email'")
+    model_server.script(reply("Sarah asks whether Thursday works for you."))
+    events = turn(thread, db, "what does it say?")
+
+    assert not [e for e in events if e.kind == "tool_call"]
+    [shown] = tool_contents(model_server)
+    assert f"{builder.ROWS_TAIL}\n\n{OPEN_HEAD}\n<untrusted_content" in shown
+    assert TEXT in shown
+    assert shown.endswith(builder.OPEN_EMAIL_TAIL)
+    assert user_contents(model_server)[-1] == (
+        "[On the screen: the user opened email 2.]\nwhat does it say?"
+    )
+
+
+def test_the_open_email_leaves_the_models_view_on_back_and_on_a_new_list(
+    mail, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    engine.screen_click(thread, "open", 2, 1, db_path=db)
+    model_server.script(reply("Ok."), reply("Ok."))
+    turn(thread, db, "hm")
+    assert OPEN_HEAD in tool_contents(model_server)[0]
+
+    back = engine.screen_click(thread, "back", None, 1, db_path=db)
+    assert (back.open, back.open_text, back.open_fence) == (None, None, None)
+    turn(thread, db, "and now?")
+    assert "Does Thursday" not in json.dumps(last_request(model_server))
+
+    engine.screen_click(thread, "open", 2, 1, db_path=db)
+    model_server.script(
+        final(tool_calls=[tool_call("find_emails", {"which": "unread"})]),
+        reply("Ok."),
+    )
+    turn(thread, db, "only the unread ones")
+    turn(thread, db, "ok")
+    assert engine._mail_view(thread, db).open_text is None
+    assert "Does Thursday" not in json.dumps(last_request(model_server))
+
+
+def test_a_turn_with_an_email_open_counts_as_having_read_it(
+    mail, model_server, thread, db
+):
+    def read_in_last_turn():
+        entries = record.entries(thread, db_path=db)
+        own = [e for e in entries if e.turn_id == entries[-1].turn_id]
+        assert engine._tainted(own) == []  # nothing ran in it
+        return engine._read_by(own, entries)
+
+    listed(model_server, thread, db)
+    engine.screen_click(thread, "open", 2, 1, db_path=db)
+    model_server.script(reply("Sure."), reply("Ok."))
+    turn(thread, db, "thanks")
+    assert read_in_last_turn() == ["find_emails", "read_email"]
+
+    engine.screen_click(thread, "back", None, 1, db_path=db)
+    turn(thread, db, "ok")
+    assert read_in_last_turn() == ["find_emails"]
 
 
 @pytest.mark.parametrize("number", [7, 0])
@@ -555,6 +717,193 @@ def test_the_view_calls_answer_with_their_codes_and_no_ids(
     assert (busy.status_code, busy.json()) == (409, {"error": "busy"})
 
 
+def screen_events(thread, db):
+    return [
+        e.payload["data"]
+        for e in record.entries(thread, db_path=db)
+        if e.kind == "note" and e.payload["what"] == builder.SCREEN_EVENT
+    ]
+
+
+def test_the_user_opens_mail_switches_tab_and_searches_with_no_model_call(
+    mail, model_server, thread, db, client
+):
+    url = f"/v0/threads/{thread}/view"
+    tab = client.post(url, json={"action": "tab", "tab": "unread", "version": 1})
+    assert tab.status_code == 404  # no view yet
+
+    started = client.post(url, json={"action": "start"})
+    assert started.status_code == 200
+    view = started.json()["view"]
+    assert (view["version"], view["title"], view["filter"], view["tabs"]) == (
+        1,
+        "Latest",
+        {"tab": "all", "search": None},
+        TABS,
+    )
+    assert [r["sender"] for r in view["rows"]] == [
+        "Mark Davies",
+        "Sarah Chen",
+        "billing@power.example",
+    ]
+    again = client.post(url, json={"action": "start"})
+    assert (again.status_code, again.json()) == (409, {"error": "stale"})
+
+    switched = client.post(url, json={"action": "tab", "tab": "unread", "version": 1})
+    assert switched.status_code == 200
+    view = switched.json()["view"]
+    assert (view["version"], view["title"], view["filter"], view["open"]) == (
+        2,
+        "Unread",
+        {"tab": "unread", "search": None},
+        None,
+    )
+    assert [r["sender"] for r in view["rows"]] == ["Mark Davies", "Sarah Chen"]
+
+    client.post(url, json={"action": "open", "row": 1, "version": 2})
+    searched = client.post(
+        url, json={"action": "search", "query": "  Thursday ", "version": 2}
+    )
+    assert searched.status_code == 200
+    view = searched.json()["view"]
+    assert (view["version"], view["filter"], view["open"]) == (
+        3,
+        {"tab": None, "search": "Thursday"},
+        None,  # a new list: nothing open
+    )
+    assert [r["subject"] for r in view["rows"]] == ["Dinner next week?"]
+
+    assert len(model_server.chats) == 0  # no model call
+    read = client.get(f"/v0/threads/{thread}").json()
+    assert read["view"] == view
+    assert not any(i in json.dumps(read) for i in IDS)
+    assert screen_events(thread, db) == [
+        {"event": "start"},
+        {"event": "tab", "tab": "unread", "label": "Unread"},
+        {"event": "opened", "n": 1},
+        {"event": "search", "query": "Thursday"},
+    ]
+
+
+def test_the_list_clicks_answer_with_their_codes(
+    mail, model_server, thread, db, client
+):
+    url = f"/v0/threads/{thread}/view"
+    listed(model_server, thread, db)
+
+    def post(body):
+        answer = client.post(url, json=body)
+        return answer.status_code, answer.json()
+
+    assert post({"action": "tab", "tab": "important", "version": 1}) == (
+        422,
+        {"error": "tab"},
+    )
+    assert post({"action": "tab", "version": 1}) == (422, {"error": "tab"})
+    assert post({"action": "search", "query": "  ", "version": 1}) == (
+        422,
+        {"error": "query"},
+    )
+    assert post({"action": "search", "version": 1}) == (422, {"error": "query"})
+    assert post({"action": "tab", "tab": "unread"}) == (422, {"error": "click"})
+    assert post({"action": "tab", "tab": "unread", "version": 9}) == (
+        409,
+        {"error": "stale"},
+    )
+    assert post({"action": "search", "query": "x", "version": 9}) == (
+        409,
+        {"error": "stale"},
+    )
+    assert post({"action": "start"}) == (409, {"error": "stale"})  # a view exists
+    gone = client.post("/v0/threads/nobody/view", json={"action": "start"})
+    assert gone.status_code == 404
+
+    model_server.script(
+        final(tool_calls=[tool_call("mark_emails", {"numbers": [1], "action": "read"})])
+    )
+    turn(thread, db, "mark the first read")
+    assert post({"action": "tab", "tab": "unread", "version": 1}) == (
+        409,
+        {"error": "busy"},
+    )
+    assert post({"action": "search", "query": "x", "version": 1}) == (
+        409,
+        {"error": "busy"},
+    )
+    assert screen_events(thread, db) == []  # nothing refused was recorded
+
+
+def test_the_list_clicks_are_told_to_the_model_in_one_line_and_only_the_last(
+    mail, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    engine.screen_click(thread, "tab", "unread", 1, db_path=db)
+    model_server.script(reply("Two are unread."), reply("Ok."))
+    turn(thread, db, "anything new?")
+    assert user_contents(model_server)[-1].endswith(
+        "\n\n[On the screen: the user switched the list to Unread.]\nanything new?"
+    )
+
+    engine.screen_click(thread, "tab", "starred", 2, db_path=db)
+    engine.screen_click(thread, "search", 'the "big" ' + "word " * 30, 3, db_path=db)
+    turn(thread, db, "ok")
+    words = ("the big " + "word " * 30)[: builder.SEARCH_LINE_CHARS].rstrip()
+    users = user_contents(model_server)
+    assert users[1] == "anything new?"  # its line is gone once a newer message came
+    assert users[-1] == (f'[On the screen: the user searched mail for "{words}".]\nok')
+
+
+def test_after_the_user_opens_mail_the_model_reads_the_list_and_the_line(
+    mail, model_server, thread, db
+):
+    engine.screen_click(thread, "start", None, None, db_path=db)
+    model_server.script(reply("Three emails, two unread."))
+    turn(thread, db, "anything important?")
+    [said] = user_contents(model_server)
+    assert said.startswith(
+        builder.ROWS_HEAD.format(count="3 emails")
+        + "\n<untrusted_content source='find_emails'"
+    )
+    assert ROWS in said
+    assert said.endswith(
+        f"\n{builder.ROWS_TAIL}\n\n"
+        "[On the screen: the user opened Mail.]\nanything important?"
+    )
+
+
+def test_a_list_the_user_asked_for_is_shown_in_front_of_their_newest_message(
+    mail, model_server, thread, db
+):
+    engine.screen_click(thread, "start", None, None, db_path=db)
+    engine.screen_click(thread, "open", 2, 1, db_path=db)
+    model_server.script(reply("She asks whether Thursday works."), reply("Ok."))
+    turn(thread, db, "what does it say?")
+
+    [said] = user_contents(model_server)
+    rows, text = said.split(f"\n\n{OPEN_HEAD}\n", 1)
+    assert rows.startswith(
+        builder.ROWS_HEAD.format(count="3 emails")
+        + "\n<untrusted_content source='find_emails'"
+    )
+    assert ROWS in rows
+    assert rows.endswith(builder.ROWS_TAIL)
+    assert text.startswith("<untrusted_content source='read_email'")
+    assert TEXT in text
+    assert text.endswith(
+        f"\n{builder.OPEN_EMAIL_TAIL}\n\n"
+        "[On the screen: the user opened email 2.]\nwhat does it say?"
+    )
+    assert engine.history(thread, db_path=db)[0]["content"] == "what does it say?"
+
+    turn(thread, db, "thanks")
+    block = said.removesuffix(
+        "\n\n[On the screen: the user opened email 2.]\nwhat does it say?"
+    )
+    first, newest = user_contents(model_server)
+    assert first == "what does it say?"  # the view moved to the newest message
+    assert newest == f"{block}\n\nthanks"  # the same bytes, fences included
+
+
 def test_a_view_event_reaches_the_stream_as_it_is():
     page = {"app": "mail", "version": 1, "rows": []}
     assert runs._messages(Event("view", data={"view": page})) == [
@@ -562,46 +911,86 @@ def test_a_view_event_reaches_the_stream_as_it_is():
     ]
 
 
-def test_build_without_a_view_retires_every_list():
-    """`build` with no view: a list's result in short form is the retired line."""
+# A first turn that listed the newest emails, its result in short form.
+LISTED_ENTRIES = [
+    record.Entry(1, "t", "a", "user", {"text": "mail?", "surface": "web"}, ""),
+    record.Entry(
+        2,
+        "t",
+        "a",
+        "assistant",
+        {
+            "text": "",
+            "requests": [{"id": "a:1", "name": "find_emails", "arguments": {}}],
+            "stop_reason": "stop",
+            "tokens_read": None,
+            "tokens_written": None,
+            "interrupted_after": None,
+        },
+        "",
+    ),
+    record.Entry(
+        3,
+        "t",
+        "a",
+        "tool",
+        {
+            "request_id": "a:1",
+            "tool_name": "find_emails",
+            "result": SHOWN,
+            "trusted": False,
+            "fence": ["<f>\n", "\n</f>"],
+            "is_error": False,
+            "ms": 5,
+        },
+        "",
+    ),
+    record.Entry(4, "t", "a", "note", {"what": "cleared", "data": {"through": 3}}, ""),
+]
+
+
+def test_a_list_whose_request_a_summary_covers_is_shown_in_front_of_the_newest_message():
+    """`build` with a view made by a request no longer shown: the rows go in front of
+    the user's newest message, inside the view's own fence."""
+    summary = {"what": "summary", "data": {"text": "Mail.", "through": 4}}
     entries = [
-        record.Entry(1, "t", "a", "user", {"text": "mail?", "surface": "web"}, ""),
+        *LISTED_ENTRIES,
+        record.Entry(5, "t", "a", "note", summary, ""),
         record.Entry(
-            2,
-            "t",
-            "a",
-            "assistant",
-            {
-                "text": "",
-                "requests": [{"id": "a:1", "name": "find_emails", "arguments": {}}],
-                "stop_reason": "stop",
-                "tokens_read": None,
-                "tokens_written": None,
-                "interrupted_after": None,
-            },
-            "",
-        ),
-        record.Entry(
-            3,
-            "t",
-            "a",
-            "tool",
-            {
-                "request_id": "a:1",
-                "tool_name": "find_emails",
-                "result": SHOWN,
-                "trusted": False,
-                "fence": ["<f>\n", "\n</f>"],
-                "is_error": False,
-                "ms": 5,
-            },
-            "",
-        ),
-        record.Entry(
-            4, "t", "a", "note", {"what": "cleared", "data": {"through": 3}}, ""
+            6, "t", "b", "user", {"text": "what is new?", "surface": "web"}, ""
         ),
     ]
+    row = mail_view.Row(1, "t-1", "Mark", "Hi", "9:27 AM", "today 09:27", True, False)
+    view = mail_view.View(
+        1,
+        "Latest",
+        "the newest",
+        "2026-11-28T00:00:00Z",
+        (row,),
+        request_id="a:1",
+        fence=["<v>\n", "\n</v>"],
+    )
     built = builder.build(
-        entries, instructions="x", tools=None, settings=builder.Settings(window=16_384)
+        entries,
+        instructions="x",
+        tools=None,
+        settings=builder.Settings(window=16_384),
+        mail=view,
+    )
+    assert built.messages[-1] == {
+        "role": "user",
+        "content": f"{builder.ROWS_HEAD.format(count='1 email')}\n<v>\n"
+        f"1. Mark | Hi | today 09:27 | unread\n</v>\n{builder.ROWS_TAIL}\n\n"
+        "what is new?",
+    }
+
+
+def test_build_without_a_view_retires_every_list():
+    """`build` with no view: a list's result in short form is the retired line."""
+    built = builder.build(
+        LISTED_ENTRIES,
+        instructions="x",
+        tools=None,
+        settings=builder.Settings(window=16_384),
     )
     assert built.messages[-1]["content"] == builder.RETIRED_LIST

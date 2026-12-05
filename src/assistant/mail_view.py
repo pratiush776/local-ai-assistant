@@ -1,15 +1,17 @@
 """The mail view of one chat: the list of emails on the screen, held by code.
 
 Each chat has at most one: the rows in order (each with its real Gmail thread id, which
-never leaves the backend), what is open, which row a waiting question is about
-(`asking`), and a version number that changes with every new list. It is kept in the
-chat's record as a ``mail_view`` note; the latest one is the view. The page draws it
-(`View.page`, without the ids); the model points into it by row number.
+never leaves the backend), the tab or the search the list shows, what is open and its
+text as the model reads it, which row a waiting question is about (`asking`), and a
+version number that changes with every new list. It is kept in the chat's record as a
+``mail_view`` note; the latest one is the view. The page draws it (`View.page`,
+without the ids and the model's text); the model points into it by row number.
 
 While a mail tool runs, the turn loop puts the chat's view in `current` (a `Screen`),
 so the tool can read it and show a new one. What the model reads of the view (the
-rows in place of the result that made them, a click as one line in front of the
-user's next message) is the request builder's (`context.builder`).
+rows and the open email's text in place of the result that made the list, a click as
+one line in front of the user's next message) is the request builder's
+(`context.builder`).
 
 Imports nothing of the package, so the mail tools, the turn loop, the request builder
 and the web calls can all use it.
@@ -21,6 +23,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 
 NOTE = "mail_view"  # the note that holds the view
+
+# The tabs along the top of the list, in order: each one's id, its label, and the
+# `find_emails` arguments that make its list.
+TABS = {
+    "all": ("All", {}),
+    "unread": ("Unread", {"which": "unread"}),
+    "starred": ("Starred", {"which": "starred"}),
+}
 
 
 def emails(count: int) -> str:
@@ -67,8 +77,15 @@ class Row:
 @dataclass(frozen=True)
 class View:
     """The chat's mail view. `request_id` is the `find_emails` request that made the
-    list; `open` is None or ``{"n", "subject", "messages": [{"who", "when",
-    "text"}]}``; `asking` is the row a waiting question is about, or None."""
+    list (None for a list the user asked for on the screen); `tab` is the id of the tab
+    (`TABS`) the list is, or None; `search` is the user's own search words, or None;
+    `fence` is the opening and closing text of the untrusted-data fence around the
+    rows, for the model to read them where no result of `find_emails` holds them.
+    `open` is None or ``{"n", "subject", "messages": [{"who", "when", "text"}]}``;
+    `open_text` is that email's text as the model reads it (what `read_email` gives),
+    and `open_fence` its fence. Each fence is made once, when the view is kept, so
+    the request built from it comes out the same each time. `asking` is the row a
+    waiting question is about, or None."""
 
     version: int
     title: str
@@ -76,7 +93,12 @@ class View:
     as_of: str
     rows: tuple[Row, ...]
     request_id: str | None = None
+    tab: str | None = None
+    search: str | None = None
+    fence: list[str] | None = None
     open: dict | None = None
+    open_text: str | None = None
+    open_fence: list[str] | None = None
     asking: int | None = None
 
     def row(self, n: int) -> Row | None:
@@ -87,12 +109,15 @@ class View:
         return next((row.n for row in self.rows if row.thread_id == thread_id), None)
 
     def page(self) -> dict:
-        """The view as the page receives it: no ids."""
+        """The view as the page receives it: no ids, no fences, not the model's
+        text."""
         return {
             "app": "mail",
             "version": self.version,
             "title": self.title,
             "as_of": self.as_of,
+            "filter": {"tab": self.tab, "search": self.search},
+            "tabs": [{"id": tab, "label": label} for tab, (label, _) in TABS.items()],
             "rows": [row.page() for row in self.rows],
             "open": self.open,
             "asking": self.asking,
@@ -107,7 +132,12 @@ class View:
             "as_of": self.as_of,
             "rows": [vars(row) for row in self.rows],
             "request_id": self.request_id,
+            "tab": self.tab,
+            "search": self.search,
+            "fence": self.fence,
             "open": self.open,
+            "open_text": self.open_text,
+            "open_fence": self.open_fence,
             "asking": self.asking,
         }
 
@@ -121,7 +151,12 @@ class View:
             as_of=data["as_of"],
             rows=tuple(Row(**row) for row in data["rows"]),
             request_id=data.get("request_id"),
+            tab=data.get("tab"),
+            search=data.get("search"),
+            fence=data.get("fence"),
             open=data.get("open"),
+            open_text=data.get("open_text"),
+            open_fence=data.get("open_fence"),
             asking=data.get("asking"),
         )
 

@@ -470,7 +470,8 @@ def _tainted(own: list[record.Entry]) -> list[str]:
     turn whose entries are `own`, in order: the turn is tainted once there is one. Read
     from the record, so it holds across an approval pause and a restart, and ends with
     the turn: earlier turns' results are shown without any of that text (see
-    `builder._stub`), except the mail view's rows (`_read_by`)."""
+    `builder._stub`), except the mail view's rows and its open email's text
+    (`_read_by`)."""
     return [
         e.payload["tool_name"]
         for e in own
@@ -480,13 +481,20 @@ def _tainted(own: list[record.Entry]) -> list[str]:
 
 def _read_by(own: list[record.Entry], entries: Sequence[record.Entry]) -> list[str]:
     """What the turn whose entries are `own` has read of text written by others
-    (`_tainted`), and `find_emails` when the chat's mail view lists any email
-    (`entries`: the thread's): its rows (senders, subjects) are shown in every request
-    of the chat, so such a chat has read them in every turn."""
+    (`_tainted`), with `find_emails` when the chat's mail view lists any email and
+    `read_email` when an email is open on it (`entries`: the thread's): its rows
+    (senders, subjects) and the open email's text are shown in every request of the
+    chat, so such a chat has read them in every turn."""
     read = _tainted(own)
     view = _latest_view(entries)
     if view is not None and view.rows and builder.MAIL_LIST_TOOL not in read:
         read.append(builder.MAIL_LIST_TOOL)
+    if (
+        view is not None
+        and view.open is not None
+        and builder.MAIL_OPEN_TOOL not in read
+    ):
+        read.append(builder.MAIL_OPEN_TOOL)
     return read
 
 
@@ -520,10 +528,22 @@ def _view_event(view: mail_view.View) -> Event:
     return Event("view", data={"view": view.page()})
 
 
+def _fenced(view: mail_view.View) -> mail_view.View:
+    """`view` with the untrusted-data fences it lacks (`record.fence_for`), each made
+    once, here: around its rows, and around the text of the email open on it."""
+    if view.rows and view.fence is None:
+        view = replace(view, fence=record.fence_for(builder.MAIL_LIST_TOOL))
+    if view.open_text is not None and view.open_fence is None:
+        view = replace(view, open_fence=record.fence_for(builder.MAIL_OPEN_TOOL))
+    return view
+
+
 def _keep_view(
     thread_id: str, turn_id: str | None, view: mail_view.View, db_path: Path
 ) -> Event:
-    """Record `view` as the chat's mail view; the ``view`` event saying so."""
+    """Record `view` as the chat's mail view, its fences made (`_fenced`); the
+    ``view`` event saying so."""
+    view = _fenced(view)
     record.append_note(thread_id, turn_id, mail_view.NOTE, view.data(), db_path=db_path)
     return _view_event(view)
 
@@ -1100,21 +1120,26 @@ def pending_approval(thread_id: str, *, db_path: Path = APP_DB_PATH) -> dict | N
 def screen_click(
     thread_id: str,
     action: str,
-    row: int | None,
-    version: int,
+    value: int | str | None,
+    version: int | None,
     *,
     db_path: Path = APP_DB_PATH,
 ) -> mail_view.View | str:
-    """A click on the chat's mail view (`action`: "open" the email numbered `row`, or
-    go "back" to the list), made by code with no model call: the email is opened
-    through the same door as `read_email` (that tool, run under the chat's view). The
-    new view and the click (a ``screen_event`` note, for the model to be told with the
-    user's next message) are recorded as notes of no turn.
+    """A click on the chat's mail view, made by code with no model call. `action` is
+    "open" (the email numbered `value`), "back" (to the list), "tab" (the list of the
+    tab whose id is `value`, one of `mail_view.TABS`), "search" (mail searched for the
+    user's words `value`) or "start" (Mail opened on the "all" tab, in a chat that has
+    no view yet; `version` is None). The email is opened through the same door as
+    `read_email`, a list made through the same door as `find_emails` (that tool, run
+    under the chat's view). The new view and the click (a ``screen_event`` note, for
+    the model to be told with the user's next message) are recorded as notes of no
+    turn.
 
     Returns the view after the click, or why nothing was done: "busy" (a turn holds
     the thread, or a question waits in it), "missing" (the chat has no view), "stale"
-    (`version` is not the view's), "row" (no such row on the list), "failed" (the
-    email could not be opened: the tool's sentence is logged)."""
+    (`version` is not the view's, or the chat has a view already for "start"), "row"
+    (no such row on the list), "failed" (the email could not be opened or the list
+    could not be made: the tool's sentence is logged)."""
     lock = _thread_lock(thread_id)
     if not lock.acquire(blocking=False):
         return "busy"
@@ -1122,23 +1147,30 @@ def screen_click(
         if pending_approval(thread_id, db_path=db_path) is not None:
             return "busy"
         view = _mail_view(thread_id, db_path)
-        if view is None:
+        if view is None and action != "start":
             return "missing"
-        if version != view.version:
+        if view is not None and (action == "start" or version != view.version):
             return "stale"
-        if action == "back":
-            after, event = replace(view, open=None), {"event": "back"}
+        if view is None or action in ("tab", "search"):
+            listed = _asked_list(thread_id, action, value, db_path)
+            if listed is None:
+                return "failed"
+            after, event = listed
+        elif action == "back":
+            after = replace(view, open=None, open_text=None, open_fence=None)
+            event = {"event": "back"}
         else:
-            if row is None or view.row(row) is None:
+            if not isinstance(value, int) or view.row(value) is None:
                 return "row"
             with _screen(thread_id, db_path) as screen:
-                opened = registry.run(builder.MAIL_OPEN_TOOL, {"number": row})
+                opened = registry.run(builder.MAIL_OPEN_TOOL, {"number": value})
             if opened.failed or not screen.changed or screen.view is None:
                 log.warning(
-                    "email %s of a mail view could not be opened: %s", row, opened
+                    "email %s of a mail view could not be opened: %s", value, opened
                 )
                 return "failed"
-            after, event = screen.view, {"event": "opened", "n": row}
+            after, event = screen.view, {"event": "opened", "n": value}
+        after = _fenced(after)
         record.append_note(
             thread_id, None, mail_view.NOTE, after.data(), db_path=db_path
         )
@@ -1148,6 +1180,36 @@ def screen_click(
         return after
     finally:
         lock.release()
+
+
+def _asked_list(
+    thread_id: str, action: str, value: int | str | None, db_path: Path
+) -> tuple[mail_view.View, dict] | None:
+    """The list a click asks for ("tab", "search" or "start", see `screen_click`),
+    made through the same door as `find_emails` under the chat's view, and the click's
+    ``screen_event`` data. None when the list could not be made (the tool's sentence
+    is logged)."""
+    if action == "search":
+        words = str(value)
+        arguments: dict = {"words": words}
+        event = {"event": "search", "query": words}
+    else:
+        tab = "all" if action == "start" else str(value)
+        label, arguments = mail_view.TABS[tab]
+        event = (
+            {"event": "start"}
+            if action == "start"
+            else {"event": "tab", "tab": tab, "label": label}
+        )
+    with _screen(thread_id, db_path) as screen:
+        found = registry.run(builder.MAIL_LIST_TOOL, arguments)
+    if found.failed or not screen.changed or screen.view is None:
+        log.warning("a mail list asked for on the screen could not be made: %s", found)
+        return None
+    listed = screen.view
+    if action == "search":
+        listed = replace(listed, search=words)
+    return listed, event
 
 
 # ---------- what a turn showed ----------

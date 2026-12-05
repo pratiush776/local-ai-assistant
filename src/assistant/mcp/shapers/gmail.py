@@ -7,10 +7,12 @@ of the user's labels added or removed, on whole conversations).
 The list is held by code (`assistant.mail_view`): each row keeps its conversation's id,
 and the model points at a row by its number, never by an id. `find_emails` tells the
 model only how many emails are on the screen; the request builder shows it the rows
-from the next turn on. A conversation reaches the model as plain lines, never Google's
-JSON, cleaned of what the model can not use (long link addresses, image markers, quoted
-earlier messages, invisible characters), the whole within `RESULT_CHARS`. Google's
-search words are written here from the arguments, so the model never writes them.
+from the next turn on, and, while an email is open, that email's text, which the view
+keeps as `read_email` gave it. The list's tab (`mail_view.TABS`) is read from what was
+searched. A conversation reaches the model as plain lines, never Google's JSON, cleaned
+of what the model can not use (long link addresses, image markers, quoted earlier
+messages, invisible characters), the whole within `RESULT_CHARS`. Google's search words
+are written here from the arguments, so the model never writes them.
 
 `mark_emails` takes the numbers of rows on the screen, or finds the emails itself from a
 description (sender, words, unread or not), as `find_emails` does. It asks the user
@@ -641,7 +643,8 @@ class _Gmail:
 
     def read(self, number: Any = None, find: Any = None) -> ToolResult:
         """Open the email numbered `number` in the list on the screen, and give its
-        text (focused on `find` when it is too long). Nothing is fetched for a number
+        text (focused on `find` when it is too long). The view keeps that same text, for
+        the model to read while the email stays open. Nothing is fetched for a number
         that is not on the list."""
         n = _whole(number, "number")
         if n is None:
@@ -663,9 +666,11 @@ class _Gmail:
                     failed=True,
                 )
             return content
-        if screen is not None and view is not None:
-            screen.show(replace(view, open=_opened(n, content)))
         text = _conversation_text(content, RESULT_CHARS, _text(find), self.server)
+        if screen is not None and view is not None:
+            screen.show(
+                replace(view, open=_opened(n, content), open_text=text, open_fence=None)
+            )
         evidence = _evidence(content, text)
         return ToolResult(text, data={"evidence": evidence} if evidence else None)
 
@@ -718,9 +723,23 @@ def _view() -> mail_view.View | None:
     return screen.view if screen is not None else None
 
 
+def _tab(ask: _Ask) -> str | None:
+    """The tab (`mail_view.TABS`) whose list is what `ask` asks for, how many aside,
+    or None: "unread from Amazon" is no tab."""
+    return next(
+        (
+            tab
+            for tab, (_, arguments) in mail_view.TABS.items()
+            if _Ask.of(**arguments).query() == ask.query()
+        ),
+        None,
+    )
+
+
 def _show_list(ask: _Ask, threads: list[dict]) -> None:
-    """Show `threads` as the chat's new mail view: the next version, nothing open, no
-    question. Nothing when no chat's view is held (`mail_view.current`)."""
+    """Show `threads` as the chat's new mail view: the next version, its tab (`_tab`),
+    nothing open, no question. Nothing when no chat's view is held
+    (`mail_view.current`)."""
     screen = mail_view.current.get()
     if screen is None:
         return
@@ -750,6 +769,7 @@ def _show_list(ask: _Ask, threads: list[dict]) -> None:
             as_of=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
             rows=tuple(rows),
             request_id=screen.request_id,
+            tab=_tab(ask),
         )
     )
 

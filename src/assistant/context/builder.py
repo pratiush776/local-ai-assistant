@@ -30,8 +30,9 @@ entry and on the ``summary`` and ``cleared`` notes recorded so far, and on nothi
 else. So until the next such note, a request is the previous request plus messages for
 the entries added since. The builder never shortens or summarises anything on its own
 initiative; only a recorded note does. (The exceptions: `Request.waiting_on`, and
-the chat's mail view, passed in as `mail`: the rows of the list on the screen change
-with the view, and a click's line moves to the newest user message, see `build`.)
+the chat's mail view, passed in as `mail`: the rows of the list on the screen and the
+text of the email open on it change with the view, and a click's line, and a list the
+user asked for on the screen, move to the newest user message, see `build`.)
 
 **Rule 2: old results in short form, by note.** A tool result covered by a ``cleared``
 note is shown as a stub: tool, arguments, size, and for a trusted result its first
@@ -99,9 +100,13 @@ STUB_OPENING = "[Short form of an earlier result. "
 
 # The chat's mail view (`assistant.mail_view`), as the model reads it. The list on the
 # screen is shown in place of the `find_emails` result that made it, from the turn
-# after on; every older list is retired; a `read_email` result is followed by
-# `OPENED_EMAIL`; a click on the screen (a ``screen_event`` note) is one line in front
-# of the user's newest message (`screen_line`).
+# after on, and the text of the email open on it after the list (`OPEN_EMAIL_HEAD`,
+# `OPEN_EMAIL_TAIL`); a list no shown request made (the user asked for it on the
+# screen, or a summary covers its request) is shown so in front of the user's newest
+# message instead; every older list is retired;
+# a `read_email` result is followed by `OPENED_EMAIL`; a click on the screen (a
+# ``screen_event`` note) is one line in front of the user's newest message
+# (`screen_line`).
 MAIL_LIST_TOOL = "find_emails"
 MAIL_OPEN_TOOL = "read_email"
 SCREEN_EVENT = "screen_event"
@@ -113,13 +118,17 @@ ROWS_TAIL = (
     "The user can see this list: do not repeat it, say one short line. You have only "
     "these lines, not the emails' text: to read an email, open it by its number."
 )
+OPEN_EMAIL_HEAD = (
+    "Email {n} is open on the screen. The user is reading it. Its full text:"
+)
+OPEN_EMAIL_TAIL = (
+    "The user can see this email. Answer questions about it from this text."
+)
 RETIRED_LIST = (
     "[An earlier Mail list, no longer on the screen. Its numbers no longer apply.]"
 )
-OPENED_EMAIL = (
-    "This email is now open on the screen and the user can see it: answer what they "
-    "asked in one or two sentences and do not repeat the email."
-)
+OPENED_EMAIL = "This email is now open on the screen and the user can see it."
+SEARCH_LINE_CHARS = 80  # the user's search words, at most, in the line about it
 
 # The one note that is shown to the model. The turn engine records it when a turn has
 # used up its steps or its working room, and the model then reads this message at that
@@ -391,8 +400,9 @@ def _stub(payload: dict, request: dict, settings: Settings) -> str:
     A result that is not trusted (text written by somebody other than the user: a web
     page, an email, a document) keeps no excerpt and so needs no fence: once its turn
     is over, no stranger's text stays in the request, except the rows of the mail view
-    (`_shown_result`), which the engine counts as read in every turn of their chat. It
-    saves the fence's own words on every earlier result."""
+    and the text of the email open on it (`_mail_shown`), which the engine counts as
+    read in every turn of their chat. It saves the fence's own words on every earlier
+    result."""
     text = payload["result"]
     arguments = json.dumps(request["arguments"], ensure_ascii=False)
     if len(arguments) > STUB_ARGUMENT_CHARS:
@@ -406,20 +416,45 @@ def _stub(payload: dict, request: dict, settings: Settings) -> str:
 
 def screen_line(event: dict) -> str:
     """The one line a click on the screen (a ``screen_event`` note's data) is to the
-    model."""
-    if event.get("event") == "opened":
+    model. The user's search words lose their double quotes and are cut at
+    `SEARCH_LINE_CHARS`."""
+    happened = event.get("event")
+    if happened == "opened":
         return f"[On the screen: the user opened email {event['n']}.]"
+    if happened == "tab":
+        return f"[On the screen: the user switched the list to {event['label']}.]"
+    if happened == "search":
+        words = " ".join(event["query"].replace('"', "").split())
+        words = words[:SEARCH_LINE_CHARS].rstrip()
+        return f'[On the screen: the user searched mail for "{words}".]'
+    if happened == "start":
+        return "[On the screen: the user opened Mail.]"
     return "[On the screen: the user went back to the list.]"
 
 
 def _rows_shown(mail: "View", fence: list[str] | None) -> str:
-    """The rows of the list on the screen as the model reads them, inside the fence of
-    the result that made the list (`fence`: its opening and closing text, or None)."""
+    """The rows of the list on the screen as the model reads them, inside `fence`
+    (its opening and closing text, or None)."""
     opening, closing = fence or ("", "")
     count = len(mail.rows)
     head = ROWS_HEAD.format(count="1 email" if count == 1 else f"{count} emails")
     lines = "\n".join(row.line() for row in mail.rows)
     return f"{head}\n{opening}{lines}{closing}\n{ROWS_TAIL}"
+
+
+def _mail_shown(
+    mail: "View", fence: list[str] | None, settings: Settings, with_open: bool
+) -> str:
+    """The chat's mail view as the model reads it: the rows of the list on the screen
+    inside `fence` (`_rows_shown`), then, when `with_open`, the text of the email open
+    on it, inside its own fence and cut at the cap as a fresh result is
+    (`_full_result`)."""
+    rows = _rows_shown(mail, fence)
+    if not with_open or mail.open is None or mail.open_text is None:
+        return rows
+    text = _full_result({"result": mail.open_text, "fence": mail.open_fence}, settings)
+    head = OPEN_EMAIL_HEAD.format(n=mail.open["n"])
+    return f"{rows}\n\n{head}\n{text}\n{OPEN_EMAIL_TAIL}"
 
 
 def _shown_result(
@@ -428,19 +463,20 @@ def _shown_result(
     short: bool,
     settings: Settings,
     mail: "View | None",
+    with_open: bool,
 ) -> str:
     """A result as the model reads it: in full, or in short form once a ``cleared``
     note covers it. The chat's mail view (`mail`) changes two tools' results: a
-    `find_emails` result in short form is the rows of the list on the screen when it
-    made that list (an empty list keeps its own sentence), else the line saying its
-    list is gone; a `read_email` result in full is followed by the sentence saying the
-    email is open on the screen."""
+    `find_emails` result in short form is the chat's mail view when it made that list
+    (`_mail_shown`; the open email's text with it when `with_open`; an empty list keeps
+    its own sentence), else the line saying its list is gone; a `read_email` result in
+    full is followed by the sentence saying the email is open on the screen."""
     is_list = request["name"] == MAIL_LIST_TOOL and not payload["is_error"]
     if is_list and short:
         if mail is None or mail.request_id != request["id"]:
             return RETIRED_LIST
         if mail.rows:
-            return _rows_shown(mail, payload["fence"])
+            return _mail_shown(mail, payload["fence"], settings, with_open)
     full = _full_result(payload, settings)
     if not short:
         if request["name"] == MAIL_OPEN_TOOL and not payload["is_error"]:
@@ -500,6 +536,44 @@ def _screen_event(entries: Sequence["Entry"]) -> tuple[int, str] | None:
     return entries[users[-1]].id, screen_line(clicks[-1])
 
 
+def _read_in_full(entries: Sequence["Entry"], reach: int) -> bool:
+    """Whether a `read_email` result that opened an email is shown in full (after
+    `reach`, the furthest the notes put into short form or summarise): that result is
+    the open email's text already, so the view's copy of it is left out beside it."""
+    return any(
+        entry.kind == "tool"
+        and entry.payload["tool_name"] == MAIL_OPEN_TOOL
+        and not entry.payload["is_error"]
+        and entry.id > reach
+        for entry in entries
+    )
+
+
+def _mail_in_front(
+    entries: Sequence["Entry"],
+    covered: int,
+    mail: "View | None",
+    settings: Settings,
+    with_open: bool,
+) -> tuple[int, str] | None:
+    """The chat's mail view for the user's newest message, when no shown request made
+    the list on the screen (the user asked for it on the screen, or a summary covers
+    the request): (that message's entry id, the view as the model reads it). None when
+    the list is shown in place of its result, or has no rows."""
+    if mail is None or not mail.rows:
+        return None
+    made_here = mail.request_id is not None and any(
+        entry.kind == "assistant"
+        and entry.id > covered
+        and any(r["id"] == mail.request_id for r in entry.payload["requests"])
+        for entry in entries
+    )
+    users = [entry.id for entry in entries if entry.kind == "user"]
+    if made_here or not users:
+        return None
+    return users[-1], _mail_shown(mail, mail.fence, settings, with_open)
+
+
 def _lay_out(
     entries: Sequence["Entry"],
     instructions: str,
@@ -531,6 +605,12 @@ def _lay_out(
     if out.summary is not None:
         out.covered = out.summary.payload["data"]["through"]
         summary_text = out.summary.payload["data"]["text"]
+    with_open = (
+        mail is not None
+        and mail.open_text is not None
+        and not _read_in_full(entries, max(cleared_through, out.covered))
+    )
+    in_front = _mail_in_front(entries, out.covered, mail, settings, with_open)
 
     parts = _system_parts(instructions, profile, summary_text)
     out.head_chars = [len(part) + 2 if part else 0 for part in parts]
@@ -574,6 +654,8 @@ def _lay_out(
             content = _user_content(payload, settings.surface_hints)
             if clicked is not None and clicked[0] == entry.id:
                 content = f"{clicked[1]}\n{content}"
+            if in_front is not None and in_front[0] == entry.id:
+                content = f"{in_front[1]}\n\n{content}"
             add({"role": "user", "content": content}, entry.id, len(content))
             continue
 
@@ -625,7 +707,9 @@ def _lay_out(
             result = results.pop(request["id"], None)
             if result is not None:
                 short = result.id <= cleared_through
-                content = _shown_result(result.payload, request, short, settings, mail)
+                content = _shown_result(
+                    result.payload, request, short, settings, mail, with_open
+                )
                 out.result_ids.append(result.id)
                 shown_id: int | None = result.id
             else:
@@ -811,9 +895,12 @@ def build(
     passed through untouched. `profile` is the block of durable facts about the user
     (may be empty). `mail` is the chat's mail view (`assistant.mail_view`), None when
     it has none: the list on the screen is shown in place of the `find_emails` result
-    that made it, every older list is said to be gone, and the user's clicks on the
-    screen since their message before are one line in front of their newest message
-    (that line is never part of the stored message).
+    that made it, and the text of the email open on it after the list, except while a
+    `read_email` result in full shows that text already; a list no shown request made
+    is shown the same way in front of the user's newest message; every older list is
+    said to be gone, and the user's clicks on the screen since their message before
+    are one line in front of their newest message (neither is ever part of the stored
+    message).
 
     The instructions, the menu and the profile are arguments, not record: if a caller
     passes different ones on the next call, the request changes from that point on and

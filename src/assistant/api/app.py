@@ -294,9 +294,11 @@ class Click(BaseModel):
     """A click on the chat's mail view; checked by the call (a 422 for what it can not
     read)."""
 
-    action: object = None  # "open" or "back"
+    action: object = None  # "open", "back", "tab", "search" or "start"
     row: object = None  # the row to open
-    version: object = None  # the view's version the page shows
+    tab: object = None  # the tab to switch to (`mail_view.TABS`)
+    query: object = None  # the user's search words
+    version: object = None  # the view's version the page shows (none for "start")
 
 
 # What `engine.screen_click` says, as the call answers it.
@@ -585,23 +587,39 @@ def create_app(
 
     @app.post(f"{API}/threads/{{thread_id}}/view")
     def click(thread_id: str, body: Click):
-        """A click on the chat's mail view: open a row, or go back to the list. Code
-        does it, with no model call (`engine.screen_click`); the model is told with
-        the user's next message. Refused while a turn runs or a question waits."""
-        opening = body.action == "open"
-        if not (opening or body.action == "back") or not _whole(body.version):
+        """A click on the chat's mail view: open a row, go back to the list, switch
+        tab, search, or open Mail in a chat that has no view yet ("start", without a
+        version). Code does it, with no model call (`engine.screen_click`); the model
+        is told with the user's next message. Refused while a turn runs or a question
+        waits."""
+        action = body.action
+        starting = action == "start"
+        if action not in ("open", "back", "tab", "search", "start") or not (
+            starting or _whole(body.version)
+        ):
             return JSONResponse({"error": "click"}, status_code=422)
-        if opening and not _whole(body.row):
-            return JSONResponse({"error": "row"}, status_code=422)
+        value: object = None
+        if action == "open":
+            if not _whole(body.row):
+                return JSONResponse({"error": "row"}, status_code=422)
+            value = body.row
+        elif action == "tab":
+            if not isinstance(body.tab, str) or body.tab not in mail_view.TABS:
+                return JSONResponse({"error": "tab"}, status_code=422)
+            value = body.tab
+        elif action == "search":
+            if not isinstance(body.query, str) or not body.query.strip():
+                return JSONResponse({"error": "query"}, status_code=422)
+            value = body.query.strip()
         if chat(thread_id) is None:
             return _not_found()
         if live.running(thread_id):
             return JSONResponse({"error": "busy"}, status_code=409)
         done = engine.screen_click(
             thread_id,
-            "open" if opening else "back",
-            body.row if opening else None,
-            body.version,
+            action,
+            value,
+            None if starting else body.version,
             db_path=db_path,
         )
         if isinstance(done, str):
