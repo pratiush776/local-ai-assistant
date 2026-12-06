@@ -1,5 +1,5 @@
-"""Every tool the model may ask for, in the order of its menu, and the one way to run
-one (`run`).
+"""Every tool the model may ask for, in the order of its menu, the tools only the
+screen runs (`SCREEN_ONLY`), and the one way to run one (`run`).
 
 The menu is the built-in tools (`BUILT_IN`) with the groups of outside tools that
 `install` puts among them, each group from one outside server (its `source`).
@@ -16,6 +16,7 @@ import logging
 import threading
 from collections.abc import Collection, Iterable
 
+from assistant import clock_view
 from assistant.tools import (
     calendar,
     compute,
@@ -76,6 +77,13 @@ def _index(tools: tuple[Tool, ...]) -> dict[str, Tool]:
 
 TOOLS: tuple[Tool, ...] = BUILT_IN  # the whole menu, in order
 _BY_NAME = _index(TOOLS)
+
+# The tools the screen runs for the user and the model is never offered: the list tool
+# of an app only the user opens (Clock's). `get`, `check` and `run` know them; the menu
+# and `names` do not, so the model is never shown one, and a request of the model's
+# that names one is refused as not on its menu.
+SCREEN_ONLY: tuple[Tool, ...] = (clock_view.show_clock,)
+_SCREEN_ONLY = _index(SCREEN_ONLY)
 
 # The installed groups of outside tools, in the order they were installed: the source,
 # its tools, and the built-in tool they sit before.
@@ -164,8 +172,10 @@ def swap(
 
 
 def get(name: str) -> Tool | None:
-    """The tool called `name`, or None."""
-    return _BY_NAME.get(name)
+    """The tool called `name`, on the menu or only the screen's (`SCREEN_ONLY`), or
+    None."""
+    tool = _BY_NAME.get(name)
+    return tool if tool is not None else _SCREEN_ONLY.get(name)
 
 
 def names() -> frozenset[str]:
@@ -274,7 +284,7 @@ def run(name: str, args: dict) -> ToolResult:
     refused = check(name, args)
     if refused is not None:
         return ToolResult(refused, failed=True)
-    tool = _BY_NAME[name]
+    tool = _BY_NAME[name] if name in _BY_NAME else _SCREEN_ONLY[name]
     try:
         store.ensure_ready()
         result = tool.run(**args)

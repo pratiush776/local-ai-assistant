@@ -1194,8 +1194,9 @@ def screen_click(
     closed: the chat has no view from then on), "tab" (the list of the open app's tab
     whose id is `value`), "search" (the open app searched for the user's words
     `value`, for an app that has a search) or "start" (the app named `value`, the
-    default one when None, opened on its first tab, in a chat that has no view of it:
-    none yet, its app was closed, or another app's view is open, which it replaces;
+    default one when None, opened on its first tab, or on none when it has none, in a
+    chat that has no view of it: none yet, its app was closed, or another app's view
+    is open, which it replaces;
     `version` is None). A list is made through the same door as the app's list tool
     (that tool, run under the chat's view) and recorded as a request of it
     (`_screen_call`), so the model reads its rows where it reads any list's; a row
@@ -1302,7 +1303,7 @@ def _asked_list(
         arguments = app.search_arguments(words)
         event: dict = {"event": "search", "query": words}
     else:
-        tab = next(iter(app.tabs)) if action == "start" else str(value)
+        tab = next(iter(app.tabs), None) if action == "start" else str(value)
         arguments = app.tab_arguments(tab)
         event = (
             {"event": "start"}

@@ -1,5 +1,5 @@
 """The app open on the screen of one chat, held by code: the framework every app (Mail,
-Reminders) is built on.
+Reminders, Calendar, Clock) is built on.
 
 Each chat has at most one view, of one app: the rows of its list in order (each with
 the real id of what it shows, which never leaves the backend), the tab or the search
@@ -13,7 +13,8 @@ and the model's text); the model points into it by row number.
 
 What an app supplies is its `App` (its words, its tabs, its tools, whether its rows are
 text written by others, what the user's click on a row does) and, in its own module
-(`assistant.mail_view`, `assistant.reminders_view`), its `Row` and its `View`;
+(`assistant.mail_view`, `assistant.reminders_view`, `assistant.calendar_view`,
+`assistant.clock_view`), its `Row` and its `View`;
 `assistant.apps` names every app. While a tool runs, the turn loop puts the chat's view
 in `current` (a `Screen`), so the tool can read it, show a new one or close it (the
 `screen` tool's body is `move`). What the model reads of the view (the rows in place of
@@ -63,7 +64,8 @@ class App:
     """What one app supplies to the framework. Its words: `title` ("Mail"), `noun`
     and `nouns` ("email", "emails"). Its list: `list_tool` makes it, `tabs` are the
     tabs along its top in order (id: label; the first is where it opens), and
-    `tab_arguments` gives the list tool's arguments that make a tab's list.
+    `tab_arguments` gives the list tool's arguments that make a tab's list (None: the
+    list of an app with no tabs).
     `rows_head` (with ``{count}``) and `rows_tail` are the lines around its rows for
     the model, and `empty` (with ``{what}``) what the model reads for an empty list on
     the screen (None: the list tool's own result says it). `outside_text`: its rows,
@@ -86,7 +88,7 @@ class App:
     nouns: str
     list_tool: str
     tabs: dict[str, str]
-    tab_arguments: Callable[[str], dict]
+    tab_arguments: Callable[[str | None], dict]
     rows_head: str
     rows_tail: str
     outside_text: bool

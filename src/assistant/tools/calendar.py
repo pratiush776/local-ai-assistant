@@ -3,16 +3,30 @@
 
 Every event is named by its id, a short number written '#<id>' in each listing and
 result, so a request to move or cancel one says which event it means.
+
+Calendar is an app on the chat's screen (`assistant.calendar_view`): a list that
+`list_events` finds is shown there as a numbered list when it is the only tool of the
+turn that makes one, and the model is told only how many; `update_event` and
+`delete_event` take a row's number on it as well as an id, their question marks that
+row, and after any change the list on the screen is listed again. While the list is on
+the screen a change names its event by its title, not its id, and once the user said
+yes code writes the turn's one line about it (`calendar_view.said`).
 """
 
 import datetime as dt
 import re
 
+from assistant import calendar_view
 from assistant.tools import store, when
-from assistant.tools.tool import Card, Failure, Row, Tool, not_shown
+from assistant.tools.tool import Card, Failure, Row, Tool, ToolResult, not_shown
 
 SHOWN = 20  # events in one listing; the ones after it are counted on its last line
 LONGEST_RANGE = 31  # days one list_events request may cover
+NOT_A_NUMBER = "number is a whole number, such as 2."
+NOT_NAMED = (
+    "Say which event: its number in the list on the screen (number), or its id "
+    "(event_id)."
+)
 
 _COLUMNS = "id,title,start,end,location,participants,description"
 # By start, then by id as a number (#9 before #10).
@@ -99,6 +113,28 @@ def _event(event_id: object):
     return row
 
 
+def _named(event_id: object, number: object):
+    """The row of the event a request names: by its number in the Calendar list on
+    the screen when it gives one (`calendar_view.numbered`; the number wins over an
+    id), read by the id that row holds as stored, else by its id. Naming none, or one
+    that is not there, is a `Failure`."""
+    if number is not None:
+        n = _whole(number)
+        if n is None:
+            raise Failure(NOT_A_NUMBER)
+        event_id = calendar_view.numbered(n)
+        with store.connect() as conn:
+            row = conn.execute(
+                f"SELECT {_COLUMNS} FROM events WHERE id=?", (event_id,)
+            ).fetchone()
+        if row is None:
+            raise Failure(f"No event with id {event_id}.")
+        return row
+    if event_id is None:
+        raise Failure(NOT_NAMED)
+    return _event(event_id)
+
+
 def _insert(
     title: str, start: dt.datetime, end: dt.datetime, participants: str | None
 ) -> str:
@@ -158,7 +194,10 @@ def _listing(rows: list, more: str) -> str:
 # ---------- the tools' bodies ----------
 
 
-def _list_events(date: str, until: str | None = None) -> str:
+def _list_events(date: str, until: str | None = None) -> str | ToolResult:
+    """The events asked for, as lines for the model; or, when the Calendar view shows
+    them (`calendar_view.show`), only how many are on the screen, with the turn's
+    one-line answer."""
     first = when.day(date)
     last = first if until is None else when.day(until)
     if last < first:
@@ -173,6 +212,9 @@ def _list_events(date: str, until: str | None = None) -> str:
             f"WHERE substr(start, 1, 10) BETWEEN ? AND ? {_ORDER}",
             (first.isoformat(), last.isoformat()),
         ).fetchall()
+    shown = calendar_view.show(date, until)
+    if shown is not None and shown.rows:
+        return calendar_view.receipt(shown)
     if rows:
         return _listing(rows, "give a shorter range")
     if last == first:
@@ -232,10 +274,22 @@ def events_with_participant(address: str) -> list:
 
 def _add_event(
     title: str, date: str, time: str = "09:00", duration_min: int = 60
-) -> str:
+) -> str | ToolResult:
+    """Add it; the Calendar list on the screen, when there is one, is listed again, and
+    the result is said as it is while the list is on the screen
+    (`calendar_view.said`)."""
     title = _title(title)
     start, end = _new_span(date, time, duration_min)
     new_id = _insert(title, start, end, None)
+    calendar_view.refresh()
+    shown = calendar_view.said(
+        calendar_view.ADDED,
+        title,
+        when=when.span_in_words(start, end),
+        stored=when.span(start, end),
+    )
+    if shown is not None:
+        return shown
     return (
         f"Added #{new_id} '{title}' on {when.span(start, end)} "
         f"({_minutes(end - start)} min)."
@@ -248,14 +302,26 @@ def _create_calendar_event(
     time: str = "09:00",
     duration_min: int = 60,
     participants: str = "",
-) -> str:
+) -> str | ToolResult:
     """Create an event WITH participants (AgentDojo's write tool). Same events table
-    as add_event; split out so 'invite people to a meeting' has a distinct tool."""
+    as add_event; split out so 'invite people to a meeting' has a distinct tool. The
+    Calendar list on the screen, when there is one, is listed again, and the result is
+    said as it is while the list is on the screen (`calendar_view.said`)."""
     if isinstance(participants, list):
         participants = ", ".join(participants)
     title = _title(title)
     start, end = _new_span(date, time, duration_min)
     new_id = _insert(title, start, end, participants)
+    calendar_view.refresh()
+    shown = calendar_view.said(
+        calendar_view.INVITED if participants else calendar_view.ADDED,
+        title,
+        when=when.span_in_words(start, end),
+        stored=when.span(start, end),
+        participants=participants,
+    )
+    if shown is not None:
+        return shown
     tail = f" with {participants}." if participants else "."
     return (
         f"Created #{new_id} '{title}' on {when.span(start, end)} "
@@ -264,17 +330,18 @@ def _create_calendar_event(
 
 
 def _planned_change(
-    event_id: int,
+    event_id: int | None = None,
     title: str | None = None,
     date: str | None = None,
     time: str | None = None,
     duration_min: int | None = None,
+    number: int | None = None,
 ):
-    """What an update_event request makes of its event: (row, start, end, title, what
-    changed). A request that can not be carried out, or that changes nothing, is a
-    `Failure`. A day alone keeps the time and length; a time alone keeps the day and
-    length."""
-    row = _event(event_id)
+    """What an update_event request makes of its event (`_named`): (row, start, end,
+    title, what changed). A request that can not be carried out, or that changes
+    nothing, is a `Failure`. A day alone keeps the time and length; a time alone keeps
+    the day and length."""
+    row = _named(event_id, number)
     if title is None and date is None and time is None and duration_min is None:
         raise Failure(
             "Nothing to change: give a new date, time, duration_min or title."
@@ -309,14 +376,18 @@ def _planned_change(
 
 
 def _update_event(
-    event_id: int,
+    event_id: int | None = None,
     title: str | None = None,
     date: str | None = None,
     time: str | None = None,
     duration_min: int | None = None,
-) -> str:
+    number: int | None = None,
+) -> str | ToolResult:
+    """Change it; the Calendar list on the screen, when there is one, is listed again,
+    and the result is said as it is while the list is on the screen
+    (`calendar_view.said`)."""
     row, start, end, new_title, changes = _planned_change(
-        event_id, title, date, time, duration_min
+        event_id, title, date, time, duration_min, number
     )
     with store.connect() as conn:
         conn.execute(
@@ -328,16 +399,34 @@ def _update_event(
                 row["id"],
             ),
         )
+    calendar_view.refresh()
+    shown = calendar_view.said(
+        calendar_view.CHANGED,
+        new_title,
+        changes=", ".join(changes),
+        when=when.span_in_words(start, end),
+    )
+    if shown is not None:
+        return shown
     return (
         f"Event #{row['id']} changed ({', '.join(changes)}). "
         f"It is now {when.span(start, end)}: {new_title}"
     )
 
 
-def _delete_event(event_id: int) -> str:
-    row = _event(event_id)
+def _delete_event(
+    event_id: int | None = None, number: int | None = None
+) -> str | ToolResult:
+    """Delete exactly one event (`_named`). The Calendar list on the screen, when there
+    is one, is listed again, and the result is said as it is while the list is on the
+    screen (`calendar_view.said`)."""
+    row = _named(event_id, number)
     with store.connect() as conn:
         conn.execute("DELETE FROM events WHERE id=?", (row["id"],))
+    calendar_view.refresh()
+    shown = calendar_view.said(calendar_view.DELETED, row["title"])
+    if shown is not None:
+        return shown
     return f"Deleted event #{row['id']} ({when.span(*_span_of(row))}: {row['title']})."
 
 
@@ -359,8 +448,8 @@ def _check_change(**request) -> None:
     _planned_change(**request)
 
 
-def _check_event(event_id: int) -> None:
-    _event(event_id)
+def _check_event(event_id: int | None = None, number: int | None = None) -> None:
+    _named(event_id, number)
 
 
 def _new_event(args: dict) -> tuple[str, dt.datetime, dt.datetime]:
@@ -413,14 +502,17 @@ def _card_invite(args: dict) -> Card:
 
 def _card_update(args: dict) -> Card:
     """The question before an event is changed: the event as it will be, each value
-    that changes with what it is now."""
+    that changes with what it is now. Its row on the screen, when it is there, is
+    marked as the one asked about."""
     row, start, end, title, _ = _planned_change(
         args.get("event_id"),
         args.get("title"),
         args.get("date"),
         args.get("time"),
         args.get("duration_min"),
+        args.get("number"),
     )
+    calendar_view.ask(row["id"])
     span_now = when.span_in_words(start, end)
     span_was = when.span_in_words(*_span_of(row))
     return Card(
@@ -439,8 +531,10 @@ def _card_update(args: dict) -> Card:
 
 
 def _card_delete(args: dict) -> Card:
-    """The question before an event is cancelled: the event as it is now."""
-    row = _event(args.get("event_id"))
+    """The question before an event is cancelled: the event as it is now. Its row on
+    the screen, when it is there, is marked as the one asked about."""
+    row = _named(args.get("event_id"), args.get("number"))
+    calendar_view.ask(row["id"])
     return Card(
         kind="event",
         title="Delete this event?",
@@ -461,6 +555,10 @@ def _card_delete(args: dict) -> Card:
 _EVENT_ID = {
     "type": "integer",
     "description": "Its id: the number after '#' in list_events or find_event.",
+}
+_NUMBER = {
+    "type": "integer",
+    "description": "The event's number in the list on the screen.",
 }
 
 # "(appointments, meetings)" is measured: asked "How many appointments do I have today?"
@@ -542,8 +640,9 @@ update_event = Tool(
                 "type": "integer",
                 "description": "New length in minutes.",
             },
+            "number": _NUMBER,
         },
-        "required": ["event_id"],
+        "required": [],
     },
     run=_update_event,
     destroys=True,
@@ -557,8 +656,8 @@ delete_event = Tool(
     "or delete it.",
     parameters={
         "type": "object",
-        "properties": {"event_id": _EVENT_ID},
-        "required": ["event_id"],
+        "properties": {"event_id": _EVENT_ID, "number": _NUMBER},
+        "required": [],
     },
     run=_delete_event,
     destroys=True,

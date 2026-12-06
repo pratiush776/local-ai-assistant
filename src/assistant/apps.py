@@ -6,18 +6,22 @@ The request builder imports nothing of the package, so the apps are handed to it
 when this module is imported: `APPS` is the builder's (`context.builder.APPS`). The turn
 loop, which builds every request, imports it (as the web calls do)."""
 
-from assistant import app_view, mail_view, reminders_view
+from assistant import app_view, calendar_view, clock_view, mail_view, reminders_view
 from assistant.context import builder
 
-VIEWS: tuple[type[app_view.View], ...] = (mail_view.View, reminders_view.View)
+VIEWS: tuple[type[app_view.View], ...] = (
+    mail_view.View,
+    reminders_view.View,
+    calendar_view.View,
+    clock_view.View,
+)
 APPS = builder.APPS
 APPS.update({view.app.name: view.app for view in VIEWS})
 DEFAULT = mail_view.APP.name  # the app the user's "start" opens when it names none
 
-# The tools that make a list for the user: each app's, and the calendar's, which is no
-# app yet. A list tool that shows its list only when no other one is in the turn reads
-# these (`Screen.lists`).
-LISTS = frozenset({app.list_tool for app in APPS.values()} | {"list_events"})
+# The tools that make a list for the user, each app's. A list tool that shows its list
+# only when no other one is in the turn reads these (`Screen.lists`).
+LISTS = frozenset(app.list_tool for app in APPS.values())
 TABS = frozenset(tab for app in APPS.values() for tab in app.tabs)
 ROW_ACTIONS = frozenset(action for app in APPS.values() for action in app.row_actions)
 

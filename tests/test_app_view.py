@@ -1046,7 +1046,7 @@ def test_start_names_its_app_and_reminders_clicks_answer_with_their_codes(
     seeded, model_server, thread, db, client
 ):
     url = f"/v0/threads/{thread}/view"
-    bad = client.post(url, json={"action": "start", "app": "calendar"})
+    bad = client.post(url, json={"action": "start", "app": "weather"})
     assert (bad.status_code, bad.json()) == (422, {"error": "app"})
 
     started = client.post(url, json={"action": "start", "app": "reminders"})
