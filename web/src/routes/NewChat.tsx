@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
 import { ChatApp } from '../components/ChatApp'
@@ -25,18 +25,33 @@ const SUGGESTIONS = [
 ]
 
 /**
+ * How the new-chat screen is laid out: `welcome`, centred; `chat`, a chat's layout, while
+ * an app is open over it.
+ */
+type Layout = 'welcome' | 'chat'
+
+/** What steps out of the way in a chat's layout: it fades, and takes no presses or focus. */
+const STEPS_AWAY = 'transition-opacity duration-(--motion-base) ease-out'
+
+/**
  * `/`: the greeting with Splash beside it, the composer and three suggestions, centred
  * together. The greeting, its line, the composer's outer edge and the first suggestion share
- * one left edge. An app opened here opens over the screen, growing out of Splash beside
- * the greeting, in the screen's draft chat (Shell); the first message goes into that chat,
- * when there is one, so the assistant is told what is on the screen.
+ * one left edge. An app opened here opens in the screen's draft chat (Shell), and the
+ * screen takes a chat's layout while it is open: the greeting and the suggestions fade out
+ * of the way, the composer sits at the bottom where a chat has it, with Splash at home on
+ * it, and the island grows from that home and comes back to it. Once the app is closed the
+ * screen is centred again. The first message goes into the draft chat, when there is one,
+ * so the assistant is told what is on the screen.
  */
 export function NewChat() {
   const { api, live, draft } = useServices()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const starting = useRef(false)
+  const greeter = useRef<HTMLElement>(null)
   const splash = useRef<HTMLElement>(null)
+  const scroller = useRef<HTMLDivElement>(null)
+  const column = useRef<HTMLDivElement>(null)
   const [hello] = useState(() => greeting(new Date())) // by the hour the screen opened
 
   // The draft chat's app, in the island, drawn as a chat's is (Conversation): open exactly
@@ -48,10 +63,38 @@ export function NewChat() {
     enabled: draftId !== undefined,
   })
   const app = useAppView(draftId)
+  const open = app.view !== null
   const [lastView, setLastView] = useState(app.view)
   if (app.view !== null && app.view !== lastView) setLastView(app.view)
   const shownView = app.view ?? lastView
-  const { phase, island } = useIslandPhase(app.view !== null, isFetchedAfterMount, splash)
+
+  // The layout follows the app: a chat's from before the island grows until it is home
+  // again. The column is measured just before each change (`from`) and moves from there
+  // into its new place; arriving, it is drawn in place. This runs before the island's own
+  // measuring, so the island grows from Splash where it is seen, on the moving composer.
+  const [layout, setLayout] = useState<Layout>(open ? 'chat' : 'welcome')
+  const chat = layout === 'chat'
+  const from = useRef<DOMRect | null>(null)
+  useLayoutEffect(() => {
+    const start = from.current
+    from.current = null
+    const box = column.current
+    if (!start || !box || !scroller.current) return
+    for (const moving of box.getAnimations()) moving.cancel()
+    if (isFetchedAfterMount) moveFrom(box, scroller.current, start)
+  }, [layout, isFetchedAfterMount])
+
+  const { phase, island } = useIslandPhase(open && chat, isFetchedAfterMount, splash)
+
+  const wanted: Layout = open || phase !== 'closed' ? 'chat' : 'welcome'
+  useLayoutEffect(() => {
+    if (wanted === layout) return
+    // Measured here, before the change is drawn: the new layout follows at once, in the
+    // same frame.
+    from.current = column.current?.getBoundingClientRect() ?? null
+    // oxlint-disable-next-line react/set-state-in-effect -- the change needs this measure first
+    setLayout(wanted)
+  }, [wanted, layout])
 
   // Speed: while you type, the backend reads what every new chat begins with. If it can
   // not be told, the first word is only slower.
@@ -65,8 +108,9 @@ export function NewChat() {
     try {
       await draft.ready
       const id = draft.current() ?? (await createChat(api, queryClient))
-      // Splash goes home with the message: from here, to the message box of the chat.
-      if (splash.current) sendSplashHome(splash.current)
+      // Splash goes home with the message: from beside the greeting to the message box of
+      // the chat. With an app open it is the island already, and stays the island there.
+      if (!chat && greeter.current) sendSplashHome(greeter.current)
       navigate(`/c/${encodeURIComponent(id)}`)
       // A new chat, or the draft, where nothing has been said: it can be neither busy nor
       // missing, so the result needs no handling here.
@@ -84,18 +128,25 @@ export function NewChat() {
 
   return (
     <>
-      <div className="flex flex-1 flex-col justify-center overflow-y-auto px-side pt-6 pb-24">
-        <div className="mx-auto flex w-full max-w-column flex-col gap-7">
-          <div className="flex flex-col gap-2.5">
+      {/* In a chat's layout the composer sits on the bottom edge as a chat's does (its
+          margins), and nothing here scrolls. */}
+      <div
+        ref={scroller}
+        className={`flex flex-1 flex-col px-side ${
+          chat ? 'justify-end overflow-hidden pb-4 wide:pb-3' : 'justify-center overflow-y-auto pt-6 pb-24'
+        }`}
+      >
+        <div ref={column} className="relative mx-auto flex w-full max-w-column flex-col gap-7">
+          <div inert={chat} className={`flex flex-col gap-2.5 ${STEPS_AWAY} ${chat ? 'opacity-0' : ''}`}>
             {/* Splash greets you beside the greeting; its larger box takes no height from
                 the line, so the greeting keeps its rhythm. */}
             <div className="flex items-center gap-2">
               <h1 className="min-w-0 font-display text-display">{hello}</h1>
               <span className="my-[-1.3rem] flex">
                 <Splash
-                  ref={splash}
+                  ref={greeter}
                   place="greeting"
-                  away={phase !== 'closed'}
+                  away={false}
                   working={false}
                   fieldId={MESSAGE_FIELD_ID}
                 />
@@ -106,9 +157,26 @@ export function NewChat() {
             </p>
           </div>
 
-          <Composer running={false} onSend={start} />
+          {/* `relative`: Splash's home is placed against the message box. */}
+          <div className="relative">
+            {chat && (
+              <Splash
+                ref={splash}
+                place="home"
+                away={phase !== 'closed'}
+                working={false}
+                fieldId={MESSAGE_FIELD_ID}
+              />
+            )}
+            <Composer running={false} onSend={start} />
+          </div>
 
-          <div className="flex flex-wrap gap-2">
+          {/* Under the composer, where it is in the centred layout, but out of the flow in a
+              chat's, so the composer is the column's last line. */}
+          <div
+            inert={chat}
+            className={`flex flex-wrap gap-2 ${STEPS_AWAY} ${chat ? 'absolute inset-x-0 top-full mt-7 opacity-0' : ''}`}
+          >
             {SUGGESTIONS.map((suggestion) => (
               <button
                 key={suggestion}
@@ -136,4 +204,32 @@ export function NewChat() {
       )}
     </>
   )
+}
+
+/**
+ * Moves `column` from where it was (`start`, its box before the layout changed) into its
+ * place now, on Splash's travel (its duration and the drawer curve); where motion is
+ * reduced it fades in there instead. While it moves, `scroller` does not scroll, so the
+ * move shows no scroll bar.
+ */
+function moveFrom(column: HTMLElement, scroller: HTMLElement, start: DOMRect): void {
+  const root = getComputedStyle(document.documentElement)
+  const move = matchMedia('(prefers-reduced-motion: reduce)').matches
+    ? column.animate([{ opacity: 0 }, { opacity: 1 }], {
+        duration: parseFloat(root.getPropertyValue('--motion-fast')),
+        easing: 'linear',
+      })
+    : column.animate(
+        [{ transform: `translateY(${start.top - column.getBoundingClientRect().top}px)` }, { transform: 'none' }],
+        {
+          duration: parseFloat(root.getPropertyValue('--motion-travel')),
+          easing: root.getPropertyValue('--ease-drawer'),
+        },
+      )
+  scroller.style.overflowY = 'hidden'
+  // A move called off for another leaves the scroller to the one that took its place.
+  const done = () => {
+    if (column.getAnimations().length === 0) scroller.style.overflowY = ''
+  }
+  move.finished.then(done, done)
 }

@@ -472,7 +472,101 @@ test('on the new-chat screen every app opens in one quiet draft chat, which no l
   await expect(panel(page).locator(`a[href="/c/${draft}"]`)).toHaveCount(0)
 })
 
-test('the first message from the new-chat screen goes into the draft, and the page moves to it with the app open', async ({ page }) => {
+/** An app from the Apps menu: of the docked panel, or, where it is not docked, of the chats sheet. */
+async function openAppFromChats(page: Page, name: string) {
+  const sheet = page.getByRole('button', { name: 'Chats', exact: true })
+  if (await sheet.isVisible()) {
+    await sheet.click()
+    await page.getByRole('dialog', { name: 'Chats' }).getByRole('button', { name: 'Apps' }).click()
+  } else {
+    await page.getByRole('button', { name: 'Apps' }).click()
+  }
+  await page.getByRole('menuitem', { name }).click()
+}
+
+/** How visible `locator` is: its opacity times its ancestors'. */
+const seen = (locator: ReturnType<Page['locator']>) =>
+  locator.evaluate((element) => {
+    let opacity = 1
+    for (let at: Element | null = element; at; at = at.parentElement) opacity *= Number(getComputedStyle(at).opacity)
+    return opacity
+  })
+
+/** The message box's form. */
+const messageBox = (page: Page) => page.getByLabel('Message Splash').locator('xpath=ancestor::form')
+
+test('with an app open on the new-chat screen the message box is in view where a chat has it, at 640, 390 and 1280; a press on it is a press outside, and the message then typed and sent goes into the draft', async ({ page }) => {
+  test.setTimeout(90_000)
+  const made = chatsMade(page)
+  for (const [index, width] of WIDTHS.entries()) {
+    await page.setViewportSize({ width, height: HEIGHT })
+    await page.goto('/')
+    const heading = page.getByRole('heading', { level: 1 })
+    await expect(heading).toHaveText(/^Good /)
+    await openAppFromChats(page, 'Mail')
+    await grown(page)
+    const draft = await made[index]
+
+    // Under the island, whole, where a chat puts it.
+    const shownBottom = await page
+      .locator('.island')
+      .evaluate((element) => element.getBoundingClientRect().top + parseFloat(getComputedStyle(element).getPropertyValue('--island-h')))
+    const box = (await messageBox(page).boundingBox())!
+    expect(box.y, `at ${width}`).toBeGreaterThan(shownBottom)
+    expect(box.y + box.height, `at ${width}`).toBeLessThanOrEqual(HEIGHT)
+    await expect.poll(() => seen(heading)).toBe(0)
+
+    // A press on it lands on it (nothing covers it) and, as in a chat, closes the app with
+    // the focus left in the field; the screen is centred again.
+    await page.getByLabel('Message Splash').click()
+    await expect(page.locator('.island-wrap')).toHaveCount(0)
+    await expect(page.getByLabel('Message Splash')).toBeFocused()
+    await expect.poll(() => seen(heading)).toBe(1)
+    await page.keyboard.type('Show me my latest email')
+    await page.getByRole('button', { name: 'Send' }).click()
+    await expect(page).toHaveURL(new RegExp(`/c/${draft}$`))
+    await expect(page.locator('main').getByText('Here are your 5 latest emails.')).toBeVisible()
+    expect(made).toHaveLength(index + 1)
+
+    // The chat's message box is exactly where the new-chat screen had it under the app.
+    const there = (await messageBox(page).boundingBox())!
+    for (const side of ['x', 'y', 'width'] as const) {
+      expect(Math.abs(there[side] - box[side]), `${side} at ${width}`).toBeLessThan(1)
+    }
+  }
+})
+
+test('while an app is open on the new-chat screen the greeting and the suggestions step out of the way; closed, the screen is centred again', async ({ page }) => {
+  await page.goto('/')
+  const heading = page.getByRole('heading', { level: 1 })
+  await expect(heading).toHaveText(/^Good /)
+  // By its text: stepped away, it is out of reach for presses, the keyboard and the roles.
+  const suggestion = page.locator('button', { hasText: "What's due this week?" })
+  const centred = (await messageBox(page).boundingBox())!
+  const made = chatsMade(page)
+  await openApp(page, 'Mail')
+  await grown(page)
+  const draft = await made[0]
+  for (const part of [heading, suggestion]) {
+    await expect.poll(() => seen(part)).toBe(0)
+    await expect(part.locator('xpath=ancestor::*[@inert]')).toHaveCount(1)
+  }
+  expect((await messageBox(page).boundingBox())!.y).toBeGreaterThan(centred.y + 100)
+
+  await island(page, 'Mail').getByRole('button', { name: 'Close Mail' }).click()
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+  for (const part of [heading, suggestion]) {
+    await expect.poll(() => seen(part)).toBe(1)
+    await expect(part.locator('xpath=ancestor::*[@inert]')).toHaveCount(0)
+  }
+  await expect.poll(async () => Math.abs((await messageBox(page).boundingBox())!.y - centred.y)).toBeLessThan(1)
+  // And a suggestion is pressed as before: its message goes into the draft.
+  await page.getByRole('button', { name: "What's due this week?" }).click()
+  await expect(page).toHaveURL(new RegExp(`/c/${draft}$`))
+  await expect(page.locator('main').getByText("What's due this week?")).toBeVisible()
+})
+
+test('a first message typed from the keyboard with an app open goes into the draft, and the app comes along into the chat', async ({ page }) => {
   await page.goto('/')
   const made = chatsMade(page)
   const sent = clicksSent(page)
@@ -480,7 +574,7 @@ test('the first message from the new-chat screen goes into the draft, and the pa
   await grown(page)
   const draft = await made[0]
 
-  // From the keyboard, so no press lands outside the island.
+  // The focus reaches the field with no press, so the app stays open.
   const field = page.getByLabel('Message Splash')
   await field.focus()
   await page.keyboard.type('Show me my latest email')
@@ -502,22 +596,6 @@ test('the first message from the new-chat screen goes into the draft, and the pa
   await grown(page)
   expect(made).toHaveLength(2)
   expect(await made[1]).not.toBe(draft)
-})
-
-test('a press on a suggestion while an app is open closes it, and the message still goes into the draft', async ({ page }) => {
-  await page.goto('/')
-  const made = chatsMade(page)
-  // The Clock: at this size Mail is tall enough to cover the suggestions.
-  await openApp(page, 'Clock')
-  await grown(page)
-  const draft = await made[0]
-  await page.getByRole('button', { name: "What's due this week?" }).click()
-  await expect(page).toHaveURL(new RegExp(`/c/${draft}$`))
-  await expect(page.locator('main').getByText("What's due this week?")).toBeVisible()
-  expect(made).toHaveLength(1)
-  await expect(page.getByRole('status').filter({ hasText: /Could not reach|Can't reach/ })).toHaveCount(0)
-  await expect.poll(() => viewOf(page, draft)).toBeNull()
-  expect(await listedIds(page)).toContain(draft)
 })
 
 test('leaving the new-chat screen for a chat closes the draft’s app and keeps the draft', async ({ page }) => {
@@ -567,7 +645,7 @@ test('a reload keeps the draft: an app opened after it, even at once, grows out 
   expect(chats.at(-1)).toBe(draft)
   expect((await viewOf(page, draft))?.app).toBe('reminders')
 
-  // Reloaded with its app open, the new-chat screen shows it open, with no motion.
+  // Reloaded with its app open, the new-chat screen draws it open at once, with no morph.
   await page.reload()
   await expect(island(page, 'Reminders')).toBeVisible()
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')

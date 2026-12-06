@@ -39,8 +39,10 @@ interface Props {
  * as large, and when the first message is sent it travels from there to its home. Resting,
  * it blinks; as you type it shrinks a little; while a turn runs it hops. Its eyes turn
  * toward what you did last: the pointer, the caret as you type, or what has focus. When an
- * app opens Splash becomes the island (Island.tsx), and is not drawn here until the island
- * has come home. Decorative: a press only makes it squish and blink.
+ * app opens Splash at home becomes the island (Island.tsx), and is not drawn here until the
+ * island has come home; on the new-chat screen the screen first takes a chat's layout, with
+ * Splash at home on the message box, and the one beside the greeting fades out with it.
+ * Decorative: a press only makes it squish and blink.
  */
 export function Splash({ ref, place, away, working, fieldId }: Props) {
   const typing = useTyping(fieldId, working)

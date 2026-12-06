@@ -402,10 +402,85 @@ function clickedChats(page: Page): string[] {
   return ids
 }
 
-test('on the new-chat screen Apps → Mail opens Mail over it, growing out of Splash beside the greeting', async ({ page }) => {
+/** A point on the screen. */
+type Point = { x: number; y: number }
+
+/** Where the island and Splash at home were on one frame, and the new-chat screen's column. */
+interface Frame {
+  /** The island's top centre, which is Splash's centre while it is Splash-sized. */
+  island: Point
+  /** The centre of Splash's body at home. */
+  splash: Point
+  /** The top of the message box. */
+  box: number
+  /** The column's own animations on that frame: what each moves, how long, on what curve. */
+  moves: { what: string[]; duration: number; easing: string }[]
+}
+
+/**
+ * Records, on the page, the frame the island is drawn at home on (`homeFrame`, once) and
+ * then every frame while it is there (`lastFrame`, the newest).
+ */
+async function watchFrames(page: Page) {
+  await page.evaluate(() => {
+    const w = window as unknown as { homeFrame?: Frame; lastFrame?: Frame }
+    const frame = (): Frame | undefined => {
+      const section = document.querySelector<HTMLElement>('.island')
+      const body = document.querySelector('.splash:not([data-place]) .splash-hop')
+      const field = document.getElementById('message')
+      if (!section || !body || !field) return undefined
+      // The island is moved and scaled about its top centre (index.css, theme/island.ts).
+      const drawn = section.getBoundingClientRect()
+      const scale = drawn.width / section.offsetWidth
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+      const splash = body.getBoundingClientRect()
+      const column = field.closest('.max-w-column')!
+      return {
+        island: { x: drawn.left + drawn.width / 2, y: drawn.top + scale * 1.05 * rem },
+        splash: { x: splash.left + splash.width / 2, y: splash.top + splash.height / 2 },
+        box: field.closest('form')!.getBoundingClientRect().top,
+        moves: column.getAnimations().map((animation) => {
+          const effect = animation.effect as KeyframeEffect
+          const timing = effect.getTiming()
+          return {
+            what: Object.keys(effect.getKeyframes()[0]).filter((key) => !['offset', 'easing', 'composite', 'computedOffset'].includes(key)),
+            duration: Number(timing.duration),
+            easing: String(timing.easing),
+          }
+        }),
+      }
+    }
+    new MutationObserver(() => {
+      if (w.homeFrame || document.querySelector('.island-wrap')?.getAttribute('data-phase') !== 'home') return
+      w.homeFrame = frame()
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-phase'] })
+    const loop = () => {
+      w.lastFrame = frame() ?? w.lastFrame
+      requestAnimationFrame(loop)
+    }
+    requestAnimationFrame(loop)
+  })
+}
+
+const frameOf = (page: Page, which: 'homeFrame' | 'lastFrame') =>
+  page.evaluate((key) => (window as unknown as Record<string, Frame>)[key], which)
+
+/** How visible `locator` is: its opacity times its ancestors'. */
+const seen = (locator: ReturnType<Page['locator']>) =>
+  locator.evaluate((element) => {
+    let opacity = 1
+    for (let at: Element | null = element; at; at = at.parentElement) opacity *= Number(getComputedStyle(at).opacity)
+    return opacity
+  })
+
+test('on the new-chat screen Apps → Mail opens Mail over it in a chat’s layout, growing out of Splash at home on the message box and folding back there', async ({ page }) => {
   await page.goto('/')
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
+  const heading = page.getByRole('heading', { level: 1 })
+  await expect(heading).toHaveText(/^Good /)
+  const form = page.getByLabel('Message Splash').locator('xpath=ancestor::form')
+  const centred = (await form.boundingBox())!
   const chats = clickedChats(page)
+  await watchFrames(page)
   await openMail(page)
   await page.waitForFunction(() =>
     document
@@ -415,8 +490,23 @@ test('on the new-chat screen Apps → Mail opens Mail over it, growing out of Sp
   )
   await grown(page)
   await expect(page).toHaveURL(/\/$/)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
-  await expect(page.locator('.splash[data-place="greeting"]')).toHaveAttribute('data-away', '')
+
+  // It grows from Splash at home, on the message box's top edge, as the box starts down
+  // from the middle on Splash's travel.
+  const start = await frameOf(page, 'homeFrame')
+  expect(Math.abs(start.island.x - start.splash.x)).toBeLessThan(1)
+  expect(Math.abs(start.island.y - start.splash.y)).toBeLessThan(1)
+  expect(Math.abs(start.box - centred.y)).toBeLessThan(1)
+  expect(start.splash.y).toBeLessThan(start.box)
+  expect(start.box - start.splash.y).toBeLessThan(30)
+  expect(start.moves).toEqual([{ what: ['transform'], duration: 560, easing: expect.stringContaining('cubic-bezier') }])
+
+  // Open: the greeting has stepped away, the box is at the bottom under the island, and
+  // Splash is the island.
+  await expect.poll(() => seen(heading)).toBe(0)
+  const bottom = (await form.boundingBox())!
+  expect(bottom.y).toBeGreaterThan(centred.y + 100)
+  await expect(page.locator('.splash:not([data-place])')).toHaveAttribute('data-away', '')
   await expect(island(page).getByRole('button', { name: /Mark Davies/ })).toBeVisible()
   const [id] = chats
   expect(await viewOf(page, id)).not.toBeNull()
@@ -425,12 +515,31 @@ test('on the new-chat screen Apps → Mail opens Mail over it, growing out of Sp
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
   expect(await viewOf(page, id)).not.toBeNull()
 
-  // Closed, it folds back into Splash beside the greeting.
+  // Closed, it folds back into Splash at home, and then the screen is centred again with
+  // Splash beside the greeting.
   await island(page).getByRole('button', { name: 'Close Mail' }).click()
   await expect(page.locator('.island-wrap')).toHaveCount(0)
+  const end = await frameOf(page, 'lastFrame')
+  expect(Math.abs(end.island.x - end.splash.x)).toBeLessThan(4)
+  expect(Math.abs(end.island.y - end.splash.y)).toBeLessThan(4)
+  expect(Math.abs(end.box - bottom.y)).toBeLessThan(1)
+  await expect.poll(() => seen(heading)).toBe(1)
+  await expect.poll(async () => Math.abs((await form.boundingBox())!.y - centred.y)).toBeLessThan(1)
+  await expect(page.locator('.splash')).toHaveCount(1)
   await expect(page.locator('.splash[data-place="greeting"]')).not.toHaveAttribute('data-away', '')
   expect(await viewOf(page, id)).toBeNull()
   await expect(page.getByLabel('Message Splash')).toBeFocused()
+})
+
+test('where motion is reduced, the new-chat screen changes layout with a fade, and nothing travels', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
+  await watchFrames(page)
+  await openMail(page)
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  const start = await frameOf(page, 'homeFrame')
+  expect(start.moves).toEqual([{ what: ['opacity'], duration: 140, easing: 'linear' }])
 })
 
 test('at 640 wide, Apps → Mail in the chats sheet of the new-chat screen opens Mail over it', async ({ page }) => {
