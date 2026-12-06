@@ -13,7 +13,9 @@ Reminders is an app on the chat's screen (`assistant.reminders_view`): a list th
 `list_reminders` finds is shown there as a numbered list when it is the only tool of
 the turn that makes one, and the model is told only how many; `update_reminder` and
 `delete_reminder` take a row's number on it as well as an id, their question marks
-that row, and after any change the list on the screen is listed again.
+that row, and after any change the list on the screen is listed again. While the list
+is on the screen a change names its reminder by its text, not its id, and once the
+user said yes code writes the turn's one line about it (`reminders_view.said`).
 """
 
 import re
@@ -160,14 +162,21 @@ def _check_add(text: str, date: str, time: str | None = None) -> None:
     _new(text, date, time)
 
 
-def _add_reminder(text: str, date: str, time: str | None = None) -> str:
-    """Add it; the Reminders list on the screen, when there is one, is listed again."""
+def _add_reminder(text: str, date: str, time: str | None = None) -> str | ToolResult:
+    """Add it; the Reminders list on the screen, when there is one, is listed again,
+    and the result is said as it is while the list is on the screen
+    (`reminders_view.said`)."""
     text, day, at = _new(text, date, time)
     with store.connect() as conn:
         rid = conn.execute(
             "INSERT INTO reminders (text,date,time) VALUES (?,?,?)", (text, day, at)
         ).lastrowid
     reminders_view.refresh()
+    shown = reminders_view.said(
+        reminders_view.ADDED, text, when=_in_words(day, at), stored=_when(day, at)
+    )
+    if shown is not None:
+        return shown
     return f"Reminder #{rid} set for {_when(day, at)}: {text}"
 
 
@@ -301,9 +310,10 @@ def _update_reminder(
     time: str | None = None,
     done: bool | None = None,
     number=None,
-) -> str:
+) -> str | ToolResult:
     """Change it; the Reminders list on the screen, when there is one, is listed
-    again."""
+    again, and the result is said as it is while the list is on the screen
+    (`reminders_view.said`: marked done when that is all that changed)."""
     row, columns, changes = _change(reminder_id, number, text, date, time, done)
     with store.connect() as conn:
         conn.execute(
@@ -312,6 +322,16 @@ def _update_reminder(
         )
     reminders_view.refresh()
     now = {**dict(row), **columns}
+    shown = reminders_view.said(
+        reminders_view.MARKED_DONE
+        if set(columns) == {"done"}
+        else reminders_view.CHANGED,
+        now["text"],
+        changes=", ".join(changes),
+        when=_in_words(now["date"], now["time"]),
+    )
+    if shown is not None:
+        return shown
     return (
         f"Reminder #{row['id']} changed ({', '.join(changes)}). "
         f"It is now {_when(now['date'], now['time'])}: {now['text']}"
@@ -359,14 +379,18 @@ def _check_delete(reminder_id=None, number=None) -> None:
     _named(reminder_id, number)
 
 
-def _delete_reminder(reminder_id=None, number=None) -> str:
+def _delete_reminder(reminder_id=None, number=None) -> str | ToolResult:
     """Delete exactly one reminder (`_named`). The echo names what was removed so the
     trace stays legible. The Reminders list on the screen, when there is one, is
-    listed again."""
+    listed again, and the result is said as it is while the list is on the screen
+    (`reminders_view.said`)."""
     row = _named(reminder_id, number)
     with store.connect() as conn:
         conn.execute("DELETE FROM reminders WHERE id=?", (row["id"],))
     reminders_view.refresh()
+    shown = reminders_view.said(reminders_view.DELETED, row["text"])
+    if shown is not None:
+        return shown
     return f"Deleted reminder #{row['id']} ({row['date']}: {row['text']})."
 
 

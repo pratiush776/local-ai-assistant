@@ -49,6 +49,13 @@ MOVED = {
 }
 NOTHING_OPEN = "No {noun} is open. The list is already showing."
 NOTHING_ON_SCREEN = "Nothing is open on the screen."
+ITEM_CHARS = 80  # an item's text or subject, at most, in a line code writes about it
+
+
+def plain(text: str) -> str:
+    """An item's text or subject as a line code writes quotes it: its double quotes
+    removed, its spaces squeezed, cut at `ITEM_CHARS`."""
+    return " ".join(text.replace('"', "").split())[:ITEM_CHARS].rstrip()
 
 
 @dataclass(frozen=True)

@@ -19,9 +19,10 @@ are written here from the arguments, so the model never writes them.
 `mark_emails` takes the numbers of rows on the screen, or finds the emails itself from a
 description (sender, words, unread or not), as `find_emails` does. It asks the user
 first for every action (the yes changes the emails the question named, and the rows on
-the screen follow). Its result names each email it changed. The only Gmail labels it
-ever sends are its own (`UNREAD`, `STARRED`, `INBOX`) and the user's own labels, found
-by name; and it sends no change the kept sign-in does not permit.
+the screen follow). Its result names each email it changed; while the list is on the
+screen it also carries the line code ends the turn with (`_answer`). The only Gmail
+labels it ever sends are its own (`UNREAD`, `STARRED`, `INBOX`) and the user's own
+labels, found by name; and it sends no change the kept sign-in does not permit.
 """
 
 import json
@@ -313,17 +314,24 @@ class _Action:
     call: str  # "add" (label_thread) or "remove" (unlabel_thread)
     label: str | None  # the Gmail label it sends; None: the user's label named
     done: str  # how the result says it, before the emails
+    # How the turn's answer code writes after the user's yes says it, while the list is
+    # on the screen (`_answer`); `{label}`: the label's name.
+    answer: str
 
 
 ACTIONS = {
-    "read": _Action("remove", "UNREAD", "Marked read"),
-    "unread": _Action("add", "UNREAD", "Marked unread"),
-    "star": _Action("add", "STARRED", "Starred"),
-    "unstar": _Action("remove", "STARRED", "Unstarred"),
-    "archive": _Action("remove", "INBOX", "Archived"),
-    "inbox": _Action("add", "INBOX", "Moved back to the inbox"),
-    "label": _Action("add", None, "Labelled"),
-    "unlabel": _Action("remove", None, "Removed the label"),
+    "read": _Action("remove", "UNREAD", "Marked read", "Marked as read"),
+    "unread": _Action("add", "UNREAD", "Marked unread", "Marked as unread"),
+    "star": _Action("add", "STARRED", "Starred", "Starred"),
+    "unstar": _Action("remove", "STARRED", "Unstarred", "Unstarred"),
+    "archive": _Action("remove", "INBOX", "Archived", "Archived"),
+    "inbox": _Action(
+        "add", "INBOX", "Moved back to the inbox", "Moved back to the inbox"
+    ),
+    "label": _Action("add", None, "Labelled", "Labelled {label}"),
+    "unlabel": _Action(
+        "remove", None, "Removed the label", "Removed the label {label}"
+    ),
 }
 # How a yes changes a row on the screen: (its field, its value after).
 ROW_CHANGES = {
@@ -1163,10 +1171,12 @@ class _Marks:
     def _change(
         self, mark: _Mark, found: _Found, lines: list[str]
     ) -> tuple[ToolResult, list[_Email]]:
-        """Make the change on each of `found`: the result, and the emails changed."""
+        """Make the change on each of `found`: the result, and the emails changed.
+        While the Mail list is on the screen, a change made to every email carries the
+        turn's answer (`_answer`)."""
         view = _view()
         what = ACTIONS[mark.action]
-        done, made = what.done, None
+        done, made, name = what.done, None, None
         label_id = what.label
         if mark.label is not None:
             labels = self._labels(mark)
@@ -1222,7 +1232,11 @@ class _Marks:
         elif made is not None:
             head = [f'The new label "{mark.label}" was made.']
         # failed: an email that was not changed, or none at all
-        result = ToolResult("\n".join(head + lines), failed=bool(lines) or not changed)
+        failed = bool(lines) or not changed
+        data = None
+        if view is not None and not failed:
+            data = {"answer": _answer(what.answer.format(label=name), changed)}
+        result = ToolResult("\n".join(head + lines), data, failed=failed)
         return result, changed
 
     def _found(self, mark: _Mark) -> _Found:
@@ -1485,6 +1499,15 @@ def _page_when(message: dict, *, at: bool = False) -> str:
         else:
             day = f"{local.day} {local:%b}" + (f" {local.year}" if other_year else "")
     return f"{day}, {time_of_day}" if at else day
+
+
+def _answer(said: str, changed: list[_Email]) -> str:
+    """The turn's answer code writes once the user said yes to a change made while the
+    Mail list is on the screen (`said`: the action's words, `_Action.answer`): the
+    email by its subject as `app_view.plain` quotes it, or how many emails."""
+    if len(changed) == 1:
+        return f'{said}: "{app_view.plain(changed[0].subject)}".'
+    return f"{said} {len(changed)} emails."
 
 
 def _changed_rows(action: str, changed: set[str]) -> None:

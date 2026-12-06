@@ -1286,3 +1286,105 @@ def test_build_without_a_view_retires_every_list():
         settings=builder.Settings(window=16_384),
     )
     assert built.messages[-1]["content"] == builder.RETIRED_LIST
+
+
+# ---------- after a yes to a change on the list ----------
+
+
+def said_after_yes(model_server, thread, db, arguments, text):
+    """Ask `mark_emails` with `arguments`, say yes: what the turn then said, checked to
+    be the line code wrote, with no model call."""
+    model_server.script(final(tool_calls=[tool_call("mark_emails", arguments)]))
+    asked = turn(thread, db, text)
+    calls = len(model_server.chats)
+    answered = list(
+        engine.resolve_approval(thread, asked[-1].data["request_id"], True, db_path=db)
+    )
+    assert len(model_server.chats) == calls  # the model is not asked for words
+    [done] = [e for e in answered if e.kind == "done"]
+    assert done.text == said(answered) and "stopped" not in done.data
+    return said(answered)
+
+
+def test_after_a_yes_to_a_mark_on_the_list_code_says_which_email_changed(
+    mail, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    line = said_after_yes(
+        model_server, thread, db, {"numbers": [1], "action": "star"}, "star the first"
+    )
+    assert line == 'Starred: "Re: Hiking trip Saturday".'
+
+
+def test_after_a_yes_to_a_mark_of_several_emails_code_says_how_many(
+    mail, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    line = said_after_yes(
+        model_server,
+        thread,
+        db,
+        {"numbers": [1, 2], "action": "read"},
+        "mark the first two read",
+    )
+    assert line == "Marked as read 2 emails."
+
+
+def test_without_the_list_on_the_screen_the_model_says_what_changed(
+    mail, model_server, thread, db
+):
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("mark_emails", {"sender": "Sarah Chen", "action": "read"})
+            ]
+        )
+    )
+    asked = turn(thread, db, "mark Sarah's email read")
+    model_server.script(reply("Marked Sarah's email read."))
+    answered = list(
+        engine.resolve_approval(thread, asked[-1].data["request_id"], True, db_path=db)
+    )
+    assert said(answered) == "Marked Sarah's email read."
+
+
+DINNER = gmail._Email("t-1", "Sarah Chen", "Dinner next week?")
+
+
+@pytest.mark.parametrize(
+    ("action", "one", "several"),
+    [
+        ("read", 'Marked as read: "Dinner next week?".', "Marked as read 2 emails."),
+        (
+            "unread",
+            'Marked as unread: "Dinner next week?".',
+            "Marked as unread 2 emails.",
+        ),
+        ("star", 'Starred: "Dinner next week?".', "Starred 2 emails."),
+        ("unstar", 'Unstarred: "Dinner next week?".', "Unstarred 2 emails."),
+        ("archive", 'Archived: "Dinner next week?".', "Archived 2 emails."),
+        (
+            "inbox",
+            'Moved back to the inbox: "Dinner next week?".',
+            "Moved back to the inbox 2 emails.",
+        ),
+        ("label", 'Labelled Work: "Dinner next week?".', "Labelled Work 2 emails."),
+        (
+            "unlabel",
+            'Removed the label Work: "Dinner next week?".',
+            "Removed the label Work 2 emails.",
+        ),
+    ],
+)
+def test_each_action_has_its_line(action, one, several):
+    words = gmail.ACTIONS[action].answer.format(label="Work")
+    assert gmail._answer(words, [DINNER]) == one
+    assert gmail._answer(words, [DINNER, DINNER]) == several
+
+
+def test_the_line_quotes_the_subject_plainly():
+    subject = 'Re: "Big" news, ' + "really " * 20
+    email = gmail._Email("t-1", "Sarah Chen", subject)
+    plain = " ".join(subject.replace('"', "").split())[:80].rstrip()
+    assert len(plain) == 80
+    assert gmail._answer("Archived", [email]) == f'Archived: "{plain}".'

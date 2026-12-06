@@ -10,7 +10,9 @@ a tab's arguments is that tab's list, so the model's list of today holds the ove
 ones too. The model points at a row by its number to change or delete that reminder
 (`numbered`); the user's click marks a row done or not done at once (`APP.act`). After
 any change the view is listed again as it was asked (`refresh`): a new version of the
-same list.
+same list. A change made while the list is on the screen names its reminder by its
+text, never by an id the model could take for a row's number, and brings the one line
+code ends the turn with once the user said yes to it (`said`).
 """
 
 import logging
@@ -29,7 +31,6 @@ MOST = 20  # rows a list shows at most: as many as `list_reminders` gives back w
 LAST_DAY = (
     "9999-12-31"  # where the Later tab's range ends, as `list_reminders` reads it
 )
-LINE_CHARS = 80  # a reminder's text, at most, in the model's line about a click
 
 # The tabs along the top of the list, in order: each one's id and its label.
 TABS = {"today": "Today", "week": "This week", "later": "Later", "done": "Done"}
@@ -58,6 +59,14 @@ EMPTY = "Reminders is open on the screen. Its list ({what}) is empty."
 LISTED_TODAY = "You have {count} today."
 LISTED = "Here are {count} ({what})."
 LISTED_ONE = "Here is 1 reminder ({what})."
+# A change made while the list is on the screen (`said`), by kind: what the model reads
+# of it, with no id that could pass for a row's number, and the turn's answer code
+# writes once the user said yes, naming the reminder as its question did. `{when}` is
+# the day as the question showed it, `{stored}` as the model reads days.
+MARKED_DONE = ('Changed "{text}" ({changes}).', 'Done: "{text}".')
+CHANGED = ('Changed "{text}" ({changes}).', 'Changed: "{text}", now {when}.')
+DELETED = ('Deleted "{text}".', 'Deleted: "{text}".')
+ADDED = ('Added "{text}" for {stored}.', 'Added: "{text}", {when}.')
 
 
 @dataclass(frozen=True)
@@ -305,13 +314,28 @@ def _act(action: str, n: int) -> dict | None:
     return {"event": action, "n": n, "text": row.text}
 
 
+def said(kind: tuple[str, str], text: str, **facts: str) -> ToolResult | None:
+    """The result of a change to the reminder whose text is `text`, when a Reminders
+    list is on the screen: its words of `kind` (`MARKED_DONE`, `CHANGED`, `DELETED`,
+    `ADDED`) with `facts` filled in, the text as `app_view.plain` quotes it. None when
+    no Reminders list is on the screen: the tool says it its own way."""
+    if app_view.shown(APP) is None:
+        return None
+    result, answer = kind
+    text = app_view.plain(text)
+    return ToolResult(
+        result.format(text=text, **facts),
+        data={"answer": answer.format(text=text, **facts)},
+    )
+
+
 def _event_line(event: dict) -> str | None:
-    """The model's line for the user's click on a row: the reminder's text loses its
-    double quotes and is cut at `LINE_CHARS`."""
+    """The model's line for the user's click on a row, the reminder's text as
+    `app_view.plain` quotes it."""
     happened = event.get("event")
     if happened not in ("done", "undone"):
         return None
-    text = " ".join(event["text"].replace('"', "").split())[:LINE_CHARS].rstrip()
+    text = app_view.plain(event["text"])
     state = "done" if happened == "done" else "not done"
     return (
         f'[On the screen: the user marked reminder {event["n"]} as {state}: "{text}".]'

@@ -646,8 +646,9 @@ class _Turn:
     answer: list[str] = field(default_factory=list)  # replies since the last tool step
     wrote: bool = False  # a write tool ran and succeeded this turn (honesty floor)
     last_call: dict | None = None  # the gateway's record of the latest call
-    # the answer code writes when this step showed an app's new list, or went back or
-    # closed the app (`_coded_answer`)
+    # the answer code writes when this step showed an app's new list, went back or
+    # closed the app, or made a change the user said yes to while its app's list is
+    # on the screen (`_coded_answer`)
     coded: str | None = None
 
     def __post_init__(self) -> None:
@@ -1583,11 +1584,14 @@ def _failed(turn: _Turn, requests: list[dict]) -> bool:
 
 def _coded_answer(turn: _Turn, text: str) -> Generator[Event, None, bool]:
     """End the turn with `text`, the one line code writes after a step showed a new
-    list of an app, or went back or closed the app (`_Turn.coded`), in place of another
-    model call: after a list the model was told only how many rows are on the screen,
-    so it has nothing to go on but to list them again; after a move on the screen there
-    is nothing more to say. Recorded as a reply and handed out as ``delta`` text like a
-    model's answer, so the record, the page and the next request see a normal answer."""
+    list of an app, or went back or closed the app, or after a change the user said yes
+    to while its app's list is on the screen (`_Turn.coded`), in place of another model
+    call: after a list the model was told only how many rows are on the screen, so it
+    has nothing to go on but to list them again; after a move on the screen there is
+    nothing more to say; after a change, which item changed is said from the facts its
+    question showed, never by the model reading a list renumbered since. Recorded as a
+    reply and handed out as ``delta`` text like a model's answer, so the record, the
+    page and the next request see a normal answer."""
     record.append_assistant(
         turn.thread_id, turn.turn_id, text, stop_reason="stop", db_path=turn.db_path
     )
@@ -1891,10 +1895,12 @@ def _resolve(
     return "done"
 
 
-def _run_tool(turn: _Turn, request: dict) -> Iterator[Event]:
+def _run_tool(turn: _Turn, request: dict, *, approved: bool = False) -> Iterator[Event]:
     """Run one request (`registry.run`) and record its result in full, with how long
     it took; a tool that failed is recorded as an error. Its retrieval evidence is kept
-    for the turn's citations.
+    for the turn's citations. A request the user said yes to (`approved`) whose result
+    carries the turn's answer (an app's change made while its list is on the screen)
+    leaves it for code to write (`_Turn.coded`).
 
     ``tool_call`` is handed out before the tool runs, so a surface can show a slow
     tool (a web search) while it works; ``tool_result`` after its result is recorded.
@@ -1952,6 +1958,8 @@ def _run_tool(turn: _Turn, request: dict) -> Iterator[Event]:
         and not result.failed
         and isinstance(answer, str)
     ):
+        turn.coded = answer
+    if approved and not result.failed and isinstance(answer, str):
         turn.coded = answer
     if not result.failed and honesty.writes(request["name"]):
         turn.wrote = True  # a real write ran: the honesty floor won't fire this turn
@@ -2287,12 +2295,15 @@ def _resume(
 ) -> Generator[Event, None, bool]:
     """The body of `resolve_approval`, after its decision note: a new part of the
     same turn, with its own deadline (the user's time to decide is not the turn's
-    running time)."""
+    running time). An approved change whose result carries the turn's answer ends the
+    turn with it (`_coded_answer`) once the rest of its reply's requests are resolved
+    and none of them failed; otherwise the model is asked, as after any step."""
     request = {"id": waiting.id, "name": waiting.name, "arguments": waiting.arguments}
     if approved:
-        yield from _run_tool(turn, request)
+        yield from _run_tool(turn, request, approved=True)
     else:
         yield from _result(turn, request, DECLINED.format(name=waiting.name))
+    coded = turn.coded  # the approved change's answer, when code writes it
     cleared = _no_question_on_screen(turn.thread_id, turn.turn_id, turn.db_path)
     if cleared is not None:
         yield cleared
@@ -2304,9 +2315,11 @@ def _resume(
     outcome = yield from _resolve(turn, rest)
     if outcome == "paused":
         return False
-    if outcome == "done":
-        return (yield from _advance(turn))
-    return (yield from _end(turn, outcome))
+    if outcome != "done":
+        return (yield from _end(turn, outcome))
+    if coded is not None and not _failed(turn, [request, *rest]):
+        return (yield from _coded_answer(turn, coded))
+    return (yield from _advance(turn))
 
 
 # ---------- the start and the end of a turn ----------

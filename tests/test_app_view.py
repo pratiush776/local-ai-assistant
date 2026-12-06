@@ -6,7 +6,9 @@ the model only how many, and code writes the turn's one line; nothing found, or
 another list tool in the turn, opens nothing; the rows are read from the view on every
 later turn, and taint nothing; `update_reminder` and `delete_reminder` take a row's
 number, ask with that row marked, and a yes lists the view again as a new version, as
-an add does; the user's done and undone clicks mark the reminder at once and are one
+an add does, and code writes the one line saying which reminder changed, with no id in
+the result (the model answers after a no, a failure, or with no list on the screen);
+the user's done and undone clicks mark the reminder at once and are one
 line for the model; the tabs; `screen` goes back and closes Reminders; the web call's
 `start` names its app.
 
@@ -318,11 +320,24 @@ def asked_to(model_server, thread, db, name, arguments, text, marked=True):
     return events
 
 
-def answered(model_server, thread, db, events, yes, words="Done."):
-    model_server.script(reply(words))
-    return list(
+def answered(model_server, thread, db, events, yes, words=None):
+    """The user's decision on the question `events` ended with; `words`: the model's
+    answer after it, None when code writes the turn's answer (no model call)."""
+    calls = len(model_server.chats)
+    if words is not None:
+        model_server.script(reply(words))
+    after = list(
         engine.resolve_approval(thread, events[-1].data["request_id"], yes, db_path=db)
     )
+    assert len(model_server.chats) == calls + (words is not None)
+    return after
+
+
+def coded_line(events):
+    """The turn's answer, checked to be the one line it ended with."""
+    [done] = [e for e in events if e.kind == "done"]
+    assert done.text == said(events) and "stopped" not in done.data
+    return said(events)
 
 
 def test_update_by_number_asks_with_the_row_marked_and_a_yes_lists_it_again(
@@ -347,11 +362,30 @@ def test_update_by_number_asks_with_the_row_marked_and_a_yes_lists_it_again(
     assert [r["text"] for r in view["rows"]] == ["Call the bank", "Pick up the parcel"]
     assert stored(seeded["Pay rent"])["done"] == 1
     [result] = results(after)
-    assert result.data["ok"] is True
-    assert result.data["result"].startswith(f"Reminder #{seeded['Pay rent']} changed")
+    # no id the model could take for a row's number
+    assert (result.data["result"], result.data["ok"]) == (
+        'Changed "Pay rent" (marked done).',
+        True,
+    )
     assert [e.kind for e in after].index("view") > [e.kind for e in after].index(
         "tool_result"
     )
+    # code says which reminder changed, as the question named it: no model call
+    assert coded_line(after) == 'Done: "Pay rent".'
+
+    # the list renumbered: the next number names the row as it is now
+    events = asked_to(
+        model_server,
+        thread,
+        db,
+        "delete_reminder",
+        {"number": 2},
+        "delete the second one",
+    )
+    assert "Pick up the parcel" in json.dumps(events[-1].data["decision"])
+    after = answered(model_server, thread, db, events, True)
+    assert coded_line(after) == 'Deleted: "Pick up the parcel".'
+    assert [r["text"] for r in views(after)[-1]["rows"]] == ["Call the bank"]
 
 
 def test_delete_by_number_asks_with_the_row_marked_and_a_yes_lists_it_again(
@@ -373,9 +407,12 @@ def test_delete_by_number_asks_with_the_row_marked_and_a_yes_lists_it_again(
     assert view["version"] == 2
     assert [r["text"] for r in view["rows"]] == ["Pay rent", "Pick up the parcel"]
     assert stored(seeded["Call the bank"]) is None
+    [result] = results(after)
+    assert result.data["result"] == 'Deleted "Call the bank".'
+    assert coded_line(after) == 'Deleted: "Call the bank".'
 
 
-def test_a_no_clears_the_asked_row_and_changes_nothing(
+def test_a_no_clears_the_asked_row_changes_nothing_and_the_model_answers(
     seeded, model_server, thread, db
 ):
     listed(model_server, thread, db)
@@ -386,6 +423,62 @@ def test_a_no_clears_the_asked_row_and_changes_nothing(
     assert views(after)[-1]["asking"] is None
     assert views(after)[-1]["version"] == 1  # nothing changed: no new list
     assert stored(seeded["Pick up the parcel"]) is not None
+    assert said(after) == "Left it."
+
+
+def test_a_change_that_fails_after_the_yes_is_answered_by_the_model(
+    seeded, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    events = asked_to(
+        model_server,
+        thread,
+        db,
+        "update_reminder",
+        {"number": 2, "done": True},
+        "mark the second one as done",
+    )
+    with store.connect() as conn:  # gone before the yes
+        conn.execute("DELETE FROM reminders WHERE id=?", (seeded["Pay rent"],))
+    after = answered(model_server, thread, db, events, True, "It is gone already.")
+
+    [result] = results(after)
+    assert result.data["ok"] is False
+    assert said(after) == "It is gone already."
+
+
+def test_without_a_reminders_list_the_model_says_what_changed_and_reads_the_id(
+    seeded, model_server, thread, db
+):
+    events = asked_to(
+        model_server,
+        thread,
+        db,
+        "add_reminder",
+        {"text": "Water the plants", "date": TODAY},
+        "remind me to water the plants",
+        marked=False,
+    )
+    after = answered(model_server, thread, db, events, True, "Set for today.")
+
+    [result] = results(after)
+    assert result.data["result"].startswith("Reminder #")
+    assert said(after) == "Set for today."
+
+
+def test_the_line_quotes_the_text_plainly(model_server, thread, db):
+    text = 'Say "happy birthday" to ' + "Grandma " * 12
+    add(text, TODAY)
+    listed(model_server, thread, db)
+    events = asked_to(
+        model_server, thread, db, "delete_reminder", {"number": 1}, "delete it"
+    )
+    after = answered(model_server, thread, db, events, True)
+
+    plain = " ".join(text.replace('"', "").split())[:80].rstrip()
+    assert len(plain) == 80
+    assert coded_line(after) == f'Deleted: "{plain}".'
+    assert results(after)[0].data["result"] == f'Deleted "{plain}".'
 
 
 def test_naming_by_id_still_works_and_marks_its_row_when_it_is_on_the_screen(
@@ -408,6 +501,11 @@ def test_naming_by_id_still_works_and_marks_its_row_when_it_is_on_the_screen(
     assert view["version"] == 2
     assert view["rows"][2] == row(
         3, "Pick up the parcel", "Friday, December 4 at 6:00 PM"
+    )
+    [result] = results(after)
+    assert result.data["result"] == 'Changed "Pick up the parcel" (time 17:00 → 18:00).'
+    assert coded_line(after) == (
+        'Changed: "Pick up the parcel", now Friday, December 4 at 6:00 PM.'
     )
 
 
@@ -476,6 +574,13 @@ def test_an_add_lists_the_open_view_again(seeded, model_server, thread, db):
         "Water the plants",
         "Pick up the parcel",
     ]
+    [result] = results(after)
+    assert result.data["result"] == (
+        'Added "Water the plants" for 2026-12-04 (Friday) at 12:00.'
+    )
+    assert coded_line(after) == (
+        'Added: "Water the plants", Friday, December 4 at 12:00 PM.'
+    )
 
 
 # ---------- the user's clicks ----------
