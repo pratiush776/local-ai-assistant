@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { useMatch, useNavigate } from 'react-router'
+import type { AppId } from '../core/types'
 import { afterTransitions } from '../theme/motion'
 import {
   choosePanel,
@@ -24,8 +25,8 @@ interface Props {
   title: string | null
   /** The open chat's details; `null` on the new-chat screen. */
   details: Details | null
-  /** Mail from the Apps menu of the chats sheet. */
-  onOpenMail: () => void
+  /** An app from the Apps menu of the chats sheet. */
+  onOpenApp: (app: AppId) => void
 }
 
 /**
@@ -36,7 +37,7 @@ interface Props {
  * (it docks the panel again) and the new-chat button at the left, then the title, then
  * chat details.
  */
-export function TopBar({ title, details, onOpenMail }: Props) {
+export function TopBar({ title, details, onOpenApp }: Props) {
   const [sheet, setSheet] = useState(false)
   const navigate = useNavigate()
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
@@ -110,7 +111,7 @@ export function TopBar({ title, details, onOpenMail }: Props) {
                 <ChatsPanel
                   variant="sheet"
                   onChoose={() => setSheet(false)}
-                  onOpenMail={onOpenMail}
+                  onOpenApp={onOpenApp}
                   extra={
                     <Dialog.Close aria-label="Close" className={roundButton}>
                       <CloseIcon />

@@ -45,6 +45,51 @@ export function groupThreads(threads: ThreadSummary[], now: Date): ChatGroup[] {
   return groups.filter((group) => group.threads.length > 0)
 }
 
+const MINUTE_MS = 60_000
+const DAY_MINUTES = 24 * 60
+
+/**
+ * The Clock's face, split for drawing: the time ("9:30"), its half of the day ("AM";
+ * `null` on a 24-hour clock or a time that could not be read), and the date ("Friday,
+ * December 5"; `null` when none came).
+ */
+export interface ClockFace {
+  time: string
+  period: string | null
+  date: string | null
+}
+
+/**
+ * The Clock's face at `at` (ms): the time and date the backend wrote (`now`, "9:30 AM ·
+ * Friday, December 5"), which the page received at `received` (ms), moved on by every
+ * minute the page's own clock has turned since. Past midnight the date is the page's own
+ * day, written the backend's way. A time it can not read is shown as written, unmoved.
+ */
+export function clockFace(now: string, received: number, at: number): ClockFace {
+  const [written, ...rest] = now.split(' · ')
+  const date = rest.length > 0 ? rest.join(' · ') : null
+  const parts = /^(\d{1,2}):(\d{2})(?:\s*([AaPp][Mm]))?$/.exec(written.trim())
+  if (!parts) return { time: written.trim(), period: null, date }
+  const [, hours, minutes, half] = parts
+  const twelve = half !== undefined
+  const start =
+    ((Number(hours) % (twelve ? 12 : 24)) + (half?.toUpperCase() === 'PM' ? 12 : 0)) * 60 +
+    Number(minutes)
+  const total = start + Math.floor(at / MINUTE_MS) - Math.floor(received / MINUTE_MS)
+  const minute = ((total % DAY_MINUTES) + DAY_MINUTES) % DAY_MINUTES
+  const hour = Math.floor(minute / 60)
+  const shownHour = twelve ? String(hour % 12 || 12) : String(hour).padStart(hours.length, '0')
+  const sameDay = Math.floor(total / DAY_MINUTES) === 0
+  return {
+    time: `${shownHour}:${String(minute % 60).padStart(2, '0')}`,
+    period: twelve ? (hour < 12 ? 'AM' : 'PM') : null,
+    date:
+      sameDay || date === null
+        ? date
+        : new Date(at).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }),
+  }
+}
+
 /** The backend names a chat after the start of its first message (web/API.md). */
 const TITLE_CHARS = 60
 

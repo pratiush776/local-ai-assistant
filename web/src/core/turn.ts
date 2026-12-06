@@ -14,8 +14,8 @@ export interface LiveTurn {
   /** How it ended, once `ended`: `null` for a normal answer, else the code. */
   stopped: string | null
   /**
-   * The chat's Mail view as this turn last sent it, once it has sent one: `null` when it
-   * closed Mail.
+   * The chat's app view as this turn last sent it, once it has sent one: `null` when it
+   * closed the app.
    */
   view?: View | null
 }

@@ -2,16 +2,16 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Outlet, useMatch, useNavigate } from 'react-router'
 import { listRefetchInterval, type SaveAfter } from '../core/chats'
-import { closeLeftMail, failureLine, newestView, startMail } from '../core/mail'
+import { appName, closeLeftApp, failureLine, newestView, startApp } from '../core/apps'
 import { chatTitle } from '../core/time'
-import type { Thread, ThreadSummary } from '../core/types'
+import type { AppId, Thread, ThreadSummary } from '../core/types'
 import {
   createChat,
   nextRead,
   threadQuery,
   threadsQuery,
+  useAppView,
   useLatestThread,
-  useMailView,
   usePendingMessage,
   useServices,
 } from '../services'
@@ -21,7 +21,7 @@ import { ChatsPanel } from './ChatsPanel'
 import { TopBar } from './TopBar'
 
 const SAVE_FAILED_MS = 6000
-const MAIL_FAILED_MS = 6000
+const APP_FAILED_MS = 6000
 
 /**
  * The page: in a wide window the chats panel docked at the left (unless it is closed) and
@@ -39,39 +39,44 @@ export function Shell() {
   const { thread, latest } = useLatestThread(threadId)
   const pending = usePendingMessage(threadId)
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
-  const mail = useMailView(threadId)
-  // Mail could not be opened from the Apps menu: one line says so, for a few seconds.
-  const [mailFailed, setMailFailed] = useState(false)
+  const open = useAppView(threadId)
+  // An app could not be opened from the Apps menu: one line says so, with the app's name,
+  // for a few seconds.
+  const [appFailed, setAppFailed] = useState<string | null>(null)
   useEffect(() => {
-    if (!mailFailed) return
-    const timer = setTimeout(() => setMailFailed(false), MAIL_FAILED_MS)
+    if (appFailed === null) return
+    const timer = setTimeout(() => setAppFailed(null), APP_FAILED_MS)
     return () => clearTimeout(timer)
-  }, [mailFailed])
+  }, [appFailed])
 
-  /** Starts Mail in the chat `id`, which has no view: the island then opens with the view. */
-  async function startIn(id: string) {
+  /**
+   * Starts the app `app` in the chat `id`, which has no view of it: the island then opens
+   * with the view, or, open with another app's, shows this one in its place.
+   */
+  async function startIn(id: string, app: AppId) {
     const key = threadQuery(api, id).queryKey
-    const outcome = await startMail(api, id)
+    const outcome = await startApp(api, id, app)
     if (outcome.kind === 'view') {
       queryClient.setQueryData<Thread>(key, (read) => (read ? { ...read, view: outcome.view } : read))
     } else if (outcome.kind === 'reread') {
       void queryClient.invalidateQueries({ queryKey: key })
     } else if (outcome.kind === 'error') {
-      setMailFailed(true)
+      setAppFailed(appName(app))
     }
   }
 
   /**
-   * Mail, from the Apps menu: in a chat with no view, Mail is started there; with one, the
-   * island is open already. On the new-chat screen a chat is made and opened, and Mail is
-   * started in it once that chat has been read there, so the island grows out of Splash
-   * and no read sent before the start can take the view back.
+   * An app, from the Apps menu: in a chat where that app is open already, nothing; in one
+   * with no view or another app's, the app is started there. On the new-chat screen a chat
+   * is made and opened, and the app is started in it once that chat has been read there,
+   * so the island grows out of Splash and no read sent before the start can take the view
+   * back.
    */
   const making = useRef(false)
-  async function openMail() {
-    setMailFailed(false)
+  async function openApp(app: AppId) {
+    setAppFailed(null)
     if (threadId !== undefined) {
-      if (mail.view === null) await startIn(threadId)
+      if (open.view?.app !== app) await startIn(threadId, app)
       return
     }
     if (making.current) return // a second press while the chat is being made
@@ -82,17 +87,17 @@ export function Shell() {
       navigate(`/c/${encodeURIComponent(id)}`)
       await read
       // Still in that chat: one left meanwhile is not opened behind your back.
-      if (shown.current === id) await startIn(id)
+      if (shown.current === id) await startIn(id, app)
     } catch {
       // The chat could not be made. Asking for the chats again is how the page finds out,
       // and says, that the backend is not there.
       void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
-      setMailFailed(true)
+      setAppFailed(appName(app))
     } finally {
       making.current = false
     }
   }
-  // Leaving a chat (for another, or for a new one) closes Mail there, if it is open. Best
+  // Leaving a chat (for another, or for a new one) closes its app, if one is open. Best
   // effort: a chat whose close is refused (a turn runs there) keeps its view, and its
   // island is drawn open when you come back. `shown` is the chat on the screen.
   const shown = useRef(threadId)
@@ -102,7 +107,7 @@ export function Shell() {
     if (previous === undefined || previous === threadId) return
     const key = threadQuery(api, previous).queryKey
     const view = newestView(queryClient.getQueryData<Thread>(key)?.view, live.get(previous)?.turn.view)
-    void closeLeftMail(api, previous, view).then((outcome) => {
+    void closeLeftApp(api, previous, view).then((outcome) => {
       if (outcome?.kind !== 'view') return
       queryClient.setQueryData<Thread>(key, (read) => (read ? { ...read, view: outcome.view } : read))
     })
@@ -200,13 +205,13 @@ export function Shell() {
           data-leaving={leaving ? '' : undefined}
           className="chats-dock hidden w-panel shrink-0 wide:flex"
         >
-          <ChatsPanel variant="panel" onOpenMail={openMail} />
+          <ChatsPanel variant="panel" onOpenApp={openApp} />
         </div>
       )}
       {/* `relative isolate`: the conversation's island and Splash are placed against the
           screen, and their layers stay inside it, under the sheets and menus of the page. */}
       <div ref={side} className="chats-side relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
-        <TopBar title={title} details={details} onOpenMail={openMail} />
+        <TopBar title={title} details={details} onOpenApp={openApp} />
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           {unreachable && (
             <p role="status" className="px-4 pt-3 text-center text-meta text-ink-muted">
@@ -220,9 +225,9 @@ export function Shell() {
                 : "Couldn't save that chat to memory."}
             </p>
           )}
-          {mailFailed && (
+          {appFailed !== null && (
             <p role="status" className="px-4 pt-3 text-center text-meta text-ink-muted">
-              {failureLine('start')}
+              {failureLine('start', appFailed)}
             </p>
           )}
           <Outlet />

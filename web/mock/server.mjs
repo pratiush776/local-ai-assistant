@@ -6,15 +6,26 @@
 //   "five"         asks to add the reminder at 5:00 PM; while the reminder question waits,
 //                  this corrects it (`replaces`, and `was` "4:00 PM")
 //   "remind"       asks to add the reminder "Submit the receipt" on Thursday at 4:00 PM
+//   "delete reminder 2"  with the Reminders list on the screen, asks to delete the
+//                  reminder of that row, which is marked (`asking`) while the question
+//                  waits; a yes deletes it and lists the tab again
+//   "reminders"    opens Reminders on today's reminders (a `view` event), then one line
 //   "calendar"     a look-up (tool_call, tool_result), then the answer
-//   "close"        the assistant closes Mail: a `view` event with no view, then one line
+//   "what's on"    opens Calendar on today's events, or tomorrow's when the message says
+//                  "tomorrow", then one line
+//   "time is it"   opens the Clock, then one line
+//   "close"        the assistant closes the app: a `view` event with no view, then one line
 //   "email"        finds the five latest emails: the chat's Mail view (a `view` event),
-//                  then one line. Through `POST …/view` the view's rows open and close,
-//                  its tabs and its search make new lists, `close` closes Mail (the chat
-//                  then has no view), and `start` makes a chat's first list; a search for
-//                  "unreachable" fails as Mail not reached (502). A chat's view versions
-//                  only go up, across a close too. The Unread tab is a long list, and a
-//                  search for "policy" finds a long email.
+//                  then one line.
+// A view the assistant opens takes the place of any other app's. Through `POST …/view`
+// Mail's rows open and close, a Reminders row is ticked done or not done (at once; the
+// tab is listed again, so the row leaves it), each app's tabs make new lists, Mail's
+// search makes one, `close` closes the app (the chat then has no view), and `start` opens
+// an app (Mail when none is named) on its first tab, in place of another app's; it is
+// stale on a view of its own app. A search for "unreachable" fails as Mail not reached
+// (502). A chat's view versions only go up, across apps and closes too. Mail's Unread tab
+// is a long list, and a search for "policy" finds a long email. Calendar and Clock views
+// have the shape the page is built against while the backend's are made.
 //   "policy"       a long Markdown answer with a list
 //   "slow"         a long stream, to stop or reload into
 //   "cut"          ends cut_off
@@ -213,10 +224,172 @@ const TABS = [
   { id: 'starred', label: 'Starred', title: 'Starred', keep: (email) => email.starred },
 ]
 
-/** The version of a chat's next Mail view: one more than any it had, closed ones too. */
+/** The version of a chat's next view: one more than any it had, of any app, closed ones too. */
 function nextVersion(thread) {
   thread.viewVersion += 1
   return thread.viewVersion
+}
+
+/** The apps a chat's view can be of; `start` with no app opens Mail. */
+const APPS = ['mail', 'reminders', 'calendar', 'clock']
+
+/**
+ * The reminders, as the backend keeps them: their text, their day (in days from today),
+ * the time of day if any, and whether they are done. Each chat ticks its own copy, so one
+ * browser test never changes another's list.
+ */
+const REMINDERS = [
+  { text: 'Return the library book', day: -1, time: null, done: false },
+  { text: 'Call the dentist', day: 0, time: null, done: false },
+  { text: 'Submit the receipt', day: 0, time: '5:00 PM', done: false },
+  { text: 'Pay the electricity bill', day: 2, time: '9:00 AM', done: false },
+  { text: 'Book the train to Lisbon', day: 5, time: null, done: false },
+  { text: 'Renew the car insurance', day: 34, time: null, done: false },
+  { text: 'Water the plants', day: -2, time: null, done: true },
+  { text: 'Send the photos to Tom', day: -1, time: '6:00 PM', done: true },
+]
+
+/**
+ * The Reminders tabs, in order, each with what it lists: Today (due today, and the overdue
+ * ones), This week (the next 7 days, today first), Later (after them) and Done.
+ */
+const REMINDER_TABS = [
+  { id: 'today', label: 'Today', keep: (r) => !r.done && r.day <= 0 },
+  { id: 'week', label: 'This week', keep: (r) => !r.done && r.day >= 0 && r.day <= 6 },
+  { id: 'later', label: 'Later', keep: (r) => !r.done && r.day > 6 },
+  { id: 'done', label: 'Done', keep: (r) => r.done },
+]
+
+/** A day as the backend writes it for a person: "Monday, December 7", with " at 4:00 PM". */
+function dayInWords(day, time) {
+  const date = new Date()
+  date.setDate(date.getDate() + day)
+  const words = date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })
+  return time ? `${words} at ${time}` : words
+}
+
+/** The minutes into the day of a time of day as written ("5:00 PM"); none comes first. */
+function minutesOf(time) {
+  if (!time) return -1
+  const [, hours, minutes, half] = /^(\d+):(\d+) (AM|PM)$/.exec(time)
+  return ((Number(hours) % 12) + (half === 'PM' ? 12 : 0)) * 60 + Number(minutes)
+}
+
+/** A chat's reminders, copied from `REMINDERS` the first time it asks. */
+function remindersOf(thread) {
+  thread.reminders ??= REMINDERS.map((reminder) => ({ ...reminder }))
+  return thread.reminders
+}
+
+/**
+ * A chat's new Reminders view: the reminders of a tab, by day, then time (none first),
+ * numbered; overdue ones (not done, of a day before today) say so.
+ */
+function remindersView(thread, tab = 'today') {
+  const chosen = REMINDER_TABS.find((t) => t.id === tab)
+  const listed = remindersOf(thread)
+    .filter(chosen.keep)
+    .sort((a, b) => a.day - b.day || minutesOf(a.time) - minutesOf(b.time))
+  return {
+    app: 'reminders',
+    version: nextVersion(thread),
+    title: chosen.label,
+    as_of: new Date().toISOString(),
+    filter: { tab, search: null },
+    tabs: REMINDER_TABS.map(({ id, label }) => ({ id, label })),
+    rows: listed.map((r, index) => ({
+      n: index + 1,
+      text: r.text,
+      when: dayInWords(r.day, r.time),
+      done: r.done,
+      overdue: !r.done && r.day < 0,
+    })),
+    open: null,
+    asking: null,
+  }
+}
+
+/** The reminder a Reminders view shows at row `n`, found by its text. */
+function reminderAt(thread, view, n) {
+  const row = view.rows.find((r) => r.n === n)
+  return row && remindersOf(thread).find((r) => r.text === row.text && r.done === row.done)
+}
+
+/** The events of the Calendar, each with its day (in days from today). */
+const EVENTS = [
+  { title: 'Dentist', day: 0, time: '3:30 PM', where: "Dr. Lee's office" },
+  { title: 'Team stand-up', day: 1, time: '9:00 AM', where: 'Video call' },
+  { title: 'Lunch with Sarah', day: 1, time: '12:30 PM', where: 'The Thai place near the office' },
+  { title: 'Happy hour', day: 1, time: '5:30 PM', where: null },
+  { title: 'Pottery class with Maya', day: 3, time: '10:00 AM', where: 'Clay Corner Studio' },
+  { title: 'Board game night', day: 5, time: '7:00 PM', where: "Alex's place" },
+]
+
+/** The Calendar tabs, in order: Today, Tomorrow and This week (the next 7 days). */
+const CALENDAR_TABS = [
+  { id: 'today', label: 'Today', keep: (e) => e.day === 0 },
+  { id: 'tomorrow', label: 'Tomorrow', keep: (e) => e.day === 1 },
+  { id: 'week', label: 'This week', keep: (e) => e.day >= 0 && e.day <= 6 },
+]
+
+/**
+ * A chat's new Calendar view, in the shape the page is built against while the backend's
+ * is made: the events of a tab, each with its start (with its day on This week) and place.
+ */
+function calendarView(thread, tab = 'today') {
+  const chosen = CALENDAR_TABS.find((t) => t.id === tab)
+  return {
+    app: 'calendar',
+    version: nextVersion(thread),
+    title: chosen.label,
+    tabs: CALENDAR_TABS.map(({ id, label }) => ({ id, label })),
+    filter: { tab },
+    rows: EVENTS.filter(chosen.keep).map((event, index) => ({
+      n: index + 1,
+      title: event.title,
+      when:
+        tab === 'week'
+          ? `${dayInWords(event.day).split(',')[0]} ${event.time}`
+          : event.time,
+      where: event.where,
+    })),
+    asking: null,
+  }
+}
+
+/**
+ * A chat's new Clock view, in the shape the page is built against while the backend's is
+ * made: the time and date now, and what is still to come today.
+ */
+function clockView(thread) {
+  const now = new Date()
+  const time = now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+  return {
+    app: 'clock',
+    version: nextVersion(thread),
+    title: 'Clock',
+    tabs: [],
+    filter: { tab: null },
+    now: `${time} · ${dayInWords(0)}`,
+    rows: [
+      { n: 1, text: 'Dentist', when: '3:30 PM' },
+      { n: 2, text: 'Submit the receipt', when: '5:00 PM' },
+      { n: 3, text: 'Dinner with Maya', when: '7:30 PM' },
+    ],
+  }
+}
+
+/** A chat's new view of `app`, on its first tab. */
+function firstView(thread, app) {
+  if (app === 'reminders') return remindersView(thread)
+  if (app === 'calendar') return calendarView(thread)
+  if (app === 'clock') return clockView(thread)
+  return listView(thread)
+}
+
+/** The tabs of a view's app, as ids. */
+function tabsOf(view) {
+  return view.tabs.map((tab) => tab.id)
 }
 
 /**
@@ -262,9 +435,9 @@ function listView(thread, { tab = 'all', search = null } = {}) {
  * }} Decision
  */
 /**
- * What the stand-in does after an answer: the sentence of the change, and what it says
- * after a yes and after a no.
- * @typedef {{ label: string, yes: string, no: string }} Answers
+ * What the stand-in does after an answer: the sentence of the change, what it says after
+ * a yes and after a no, and, for a question about a row on the screen, the view after it.
+ * @typedef {{ label: string, yes: string, no: string, view?: (answer: string) => object }} Answers
  */
 /**
  * @typedef {{
@@ -369,6 +542,42 @@ function deleteQuestion() {
 }
 
 /**
+ * The question about row `row` of the Reminders list on the screen (`view`): delete that
+ * reminder? A yes deletes it and lists the tab again; either answer ends the question's
+ * mark on the row.
+ */
+function deleteRowQuestion(thread, view, row) {
+  return ask(
+    {
+      kind: 'reminder',
+      title: 'Delete this reminder?',
+      action: 'Delete reminder',
+      rows: [
+        { label: 'Reminder', value: `${row.n} · ${row.text}`, was: null },
+        { label: 'When', value: row.when, was: null },
+      ],
+      note: "This can't be undone.",
+      warning: null,
+      done: 'Reminder deleted',
+      not_done: 'Not deleted',
+      failed: "Couldn't delete the reminder",
+      replaces: null,
+    },
+    {
+      label: 'Deleting the reminder…',
+      yes: `Deleted: "${row.text}".`,
+      no: "Okay, I'll keep it.",
+      view: (answer) => {
+        if (answer !== 'yes') return { ...thread.view, asking: null }
+        const reminder = reminderAt(thread, view, row.n)
+        if (reminder) thread.reminders = remindersOf(thread).filter((r) => r !== reminder)
+        return remindersView(thread, view.filter.tab)
+      },
+    },
+  )
+}
+
+/**
  * The scripted events of a turn, each with its time from the start in ms. `waiting` is the
  * question the chat's last turn waits on, which this message answers.
  */
@@ -398,6 +607,29 @@ function script(message, waiting, thread) {
   } else if (text.includes('five')) {
     const corrects = waiting?.decision.kind === 'reminder' ? waiting.decision.request_id : null
     decide(reminderQuestion('5:00 PM', corrects))
+  } else if (/delete reminder \d+/.test(text)) {
+    // A question about a row of the Reminders list on the screen: the row is marked while
+    // it waits.
+    const n = Number(/delete reminder (\d+)/.exec(text)[1])
+    const view = thread.view
+    const row = view?.app === 'reminders' ? view.rows.find((r) => r.n === n) : undefined
+    if (row) {
+      steps.push({ at, event: 'view', data: { view: { ...view, asking: n } } })
+      decide(deleteRowQuestion(thread, view, row))
+    } else {
+      say(`There is no reminder ${n} on the screen.`)
+      done(null)
+    }
+  } else if (text.includes('reminders')) {
+    const view = remindersView(thread)
+    steps.push({ at, event: 'tool_call', data: { name: 'list_reminders', label: 'Checking your reminders…' } })
+    at += LOOKUP_MS
+    steps.push({ at, event: 'tool_result', data: { name: 'list_reminders', ok: true } })
+    steps.push({ at, event: 'view', data: { view } })
+    at += 300
+    const count = view.rows.length
+    say(`You have ${count} ${count === 1 ? 'reminder' : 'reminders'} today.`)
+    done(null)
   } else if (text.includes('remind')) {
     decide(reminderQuestion('4:00 PM', null))
   } else if (text.includes('calendar')) {
@@ -410,6 +642,23 @@ function script(message, waiting, thread) {
     steps.push({ at, event: 'tool_result', data: { name: 'calendar_search', ok: true } })
     at += 300
     say(CALENDAR_ANSWER)
+    done(null)
+  } else if (text.includes("what's on")) {
+    const tomorrow = text.includes('tomorrow')
+    const view = calendarView(thread, tomorrow ? 'tomorrow' : 'today')
+    steps.push({ at, event: 'tool_call', data: { name: 'list_events', label: 'Checking your calendar…' } })
+    at += LOOKUP_MS
+    steps.push({ at, event: 'tool_result', data: { name: 'list_events', ok: true } })
+    steps.push({ at, event: 'view', data: { view } })
+    at += 300
+    const count = view.rows.length
+    say(`You have ${count} ${count === 1 ? 'event' : 'events'} ${tomorrow ? 'tomorrow' : 'today'}.`)
+    done(null)
+  } else if (text.includes('time is it')) {
+    const view = clockView(thread)
+    steps.push({ at, event: 'view', data: { view } })
+    at += 300
+    say(`It's ${view.now.split(' · ')[0]}.`)
     done(null)
   } else if (text.includes('policy')) {
     say(POLICY_ANSWER)
@@ -459,6 +708,8 @@ function answerScript(requestId, answer) {
   } else {
     steps.push({ at, event: 'outcome', data: { request_id: requestId, outcome: 'declined' } })
   }
+  // A question about a row of the list on the screen: the list as it is after the answer.
+  if (after.view) steps.push({ at, event: 'view', data: { view: after.view(answer) } })
   at += FIRST_SIGN_MS
   for (const piece of pieces(answer === 'yes' ? after.yes : after.no)) {
     steps.push({ at, event: 'delta', data: { text: piece } })
@@ -894,28 +1145,39 @@ async function handle(req, res) {
   }
 
   if (action === 'view' && method === 'POST') {
-    // In the backend's order: what the click can not read, then busy, then the view.
+    // In the backend's order: what the click can not read, then busy, then the view, then
+    // what the open app does not do.
     const body = await readJson(req)
     const click = body.action
     const starting = click === 'start'
+    const onRow = ['open', 'done', 'undone'].includes(click)
     if (
-      !['open', 'back', 'tab', 'search', 'close', 'start'].includes(click) ||
+      (!['back', 'tab', 'search', 'close', 'start'].includes(click) && !onRow) ||
       (!starting && !Number.isInteger(body.version))
     ) {
       return json(res, 422, { error: 'click' })
     }
-    if (click === 'open' && !Number.isInteger(body.row)) return json(res, 422, { error: 'row' })
-    if (click === 'tab' && !TABS.some((t) => t.id === body.tab)) {
-      return json(res, 422, { error: 'tab' })
-    }
+    if (onRow && !Number.isInteger(body.row)) return json(res, 422, { error: 'row' })
     if (click === 'search' && (typeof body.query !== 'string' || !body.query.trim())) {
       return json(res, 422, { error: 'query' })
     }
+    const app = starting ? (body.app ?? 'mail') : null
+    if (starting && !APPS.includes(app)) return json(res, 422, { error: 'app' })
     if (running(thread) || waitingPart(thread)) return json(res, 409, { error: 'busy' })
     const view = thread.view
     if (!view && !starting) return json(res, 404, { error: 'not_found' })
-    if (view && (starting || body.version !== view.version)) {
+    // `start` replaces another app's view, and is stale on a view of its own app.
+    if (view && (starting ? view.app === app : body.version !== view.version)) {
       return json(res, 409, { error: 'stale' })
+    }
+    if (starting) {
+      thread.view = firstView(thread, app)
+      return json(res, 200, { view: thread.view })
+    }
+    if (click === 'tab' && !tabsOf(view).includes(body.tab)) return json(res, 422, { error: 'tab' })
+    const does = { mail: ['open', 'search'], reminders: ['done', 'undone'] }[view.app] ?? []
+    if ((onRow || click === 'search') && !does.includes(click)) {
+      return json(res, 422, { error: 'click' })
     }
     if (click === 'search' && body.query.toLowerCase().includes('unreachable')) {
       return json(res, 502, { error: 'not_opened' })
@@ -924,11 +1186,25 @@ async function handle(req, res) {
       thread.view = null
       return json(res, 200, { view: null })
     }
-    if (starting || click === 'tab' || click === 'search') {
-      thread.view = listView(
-        thread,
-        click === 'search' ? { search: body.query.trim() } : { tab: starting ? 'all' : body.tab },
-      )
+    if (click === 'tab') {
+      thread.view =
+        view.app === 'reminders'
+          ? remindersView(thread, body.tab)
+          : view.app === 'calendar'
+            ? calendarView(thread, body.tab)
+            : listView(thread, { tab: body.tab })
+      return json(res, 200, { view: thread.view })
+    }
+    if (click === 'search') {
+      thread.view = listView(thread, { search: body.query.trim() })
+      return json(res, 200, { view: thread.view })
+    }
+    if (click === 'done' || click === 'undone') {
+      // Done at once; the tab is listed again, so the row leaves it.
+      const reminder = reminderAt(thread, view, body.row)
+      if (!reminder) return json(res, 422, { error: 'row' })
+      reminder.done = click === 'done'
+      thread.view = remindersView(thread, view.filter.tab)
       return json(res, 200, { view: thread.view })
     }
     let open = null

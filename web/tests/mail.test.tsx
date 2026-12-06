@@ -3,30 +3,30 @@ import { join } from 'node:path'
 import { createRef } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AppShell } from '../src/components/AppShell'
 import { KindIcon } from '../src/components/Icons'
 import { Island } from '../src/components/Island'
-import { MailApp } from '../src/components/MailApp'
 import { Splash } from '../src/components/Splash'
 import { WorkingLine } from '../src/components/WorkingLine'
 import { createApi, type Api } from '../src/core/api'
-import { LiveTurns } from '../src/core/live'
 import {
   clickView,
-  closeLeftMail,
+  closeLeftApp,
   failureLine,
   newestView,
   rowsLocked,
-  senderName,
-  startMail,
-} from '../src/core/mail'
+  startApp,
+} from '../src/core/apps'
+import { LiveTurns } from '../src/core/live'
+import { senderName } from '../src/core/mail'
 import { readEvents } from '../src/core/sse'
 import { applyEvent, startTurn } from '../src/core/turn'
-import type { DecisionKind, TurnEvent, View, ViewAction, ViewResult } from '../src/core/types'
+import type { DecisionKind, MailView, TurnEvent, View, ViewAction, ViewResult } from '../src/core/types'
 import { nextPhase, phaseFor, type IslandPhase } from '../src/theme/island'
 import { sse, streamOf } from './helpers'
 
 /** The five latest emails of the prototype's mockups, with any field changed. */
-function mailView(changes: Partial<View> = {}): View {
+function mailView(changes: Partial<MailView> = {}): MailView {
   return {
     app: 'mail',
     version: 3,
@@ -55,11 +55,11 @@ const noop = () => {}
 
 function mail(view: View, options: { locked?: boolean; failure?: string | null } = {}) {
   return renderToStaticMarkup(
-    <MailApp
+    <AppShell
       view={view}
       locked={options.locked ?? false}
       failure={options.failure ?? null}
-      onOpen={noop}
+      onRow={noop}
       onBack={noop}
       onTab={noop}
       onSearch={noop}
@@ -268,20 +268,20 @@ describe('a click in the Mail island', () => {
     })
   })
 
-  it('starts Mail in a chat with no view: start, with no version', async () => {
+  it('starts Mail in a chat with no view: start, naming Mail, with no version', async () => {
     const view = mailView({ version: 1 })
     const { api, calls } = fakeApi({ kind: 'view', view })
-    expect(await startMail(api, 't')).toEqual({ kind: 'view', view })
-    expect(calls).toEqual([['t', { action: 'start' }, null]])
-    expect(await startMail(fakeApi({ kind: 'stale' }).api, 't')).toEqual({ kind: 'reread' })
-    expect(await startMail(fakeApi({ kind: 'busy' }).api, 't')).toEqual({ kind: 'none' })
-    expect(await startMail(fakeApi({ kind: 'failed' }).api, 't')).toEqual({ kind: 'error' })
+    expect(await startApp(api, 't', 'mail')).toEqual({ kind: 'view', view })
+    expect(calls).toEqual([['t', { action: 'start', app: 'mail' }, null]])
+    expect(await startApp(fakeApi({ kind: 'stale' }).api, 't', 'mail')).toEqual({ kind: 'reread' })
+    expect(await startApp(fakeApi({ kind: 'busy' }).api, 't', 'mail')).toEqual({ kind: 'none' })
+    expect(await startApp(fakeApi({ kind: 'failed' }).api, 't', 'mail')).toEqual({ kind: 'error' })
   })
 
   it('says which failed: an email that did not open, or Mail for a list', () => {
-    expect(failureLine('open')).toBe("Couldn't open that email.")
+    expect(failureLine('open', 'Mail')).toBe("Couldn't open that email.")
     for (const action of ['tab', 'search', 'start', 'back', 'close'] as const) {
-      expect(failureLine(action)).toBe('Could not reach Mail.')
+      expect(failureLine(action, 'Mail')).toBe('Could not reach Mail.')
     }
   })
 })
@@ -300,21 +300,21 @@ describe('leaving a chat', () => {
 
   it('closes Mail there with the version the page shows', async () => {
     const { api, calls } = fakeApi({ kind: 'view', view: null })
-    expect(await closeLeftMail(api, 'left', mailView({ version: 6 }))).toEqual({ kind: 'view', view: null })
+    expect(await closeLeftApp(api, 'left', mailView({ version: 6 }))).toEqual({ kind: 'view', view: null })
     expect(calls).toEqual([['left', { action: 'close' }, 6]])
   })
 
   it('sends nothing for a chat with no view', async () => {
     const { api, calls } = fakeApi({ kind: 'view', view: null })
-    expect(await closeLeftMail(api, 'left', null)).toBeNull()
+    expect(await closeLeftApp(api, 'left', null)).toBeNull()
     expect(calls).toEqual([])
   })
 
   it('leaves the view as it is when the close is refused or fails', async () => {
     const view = mailView()
-    expect(await closeLeftMail(fakeApi({ kind: 'busy' }).api, 'left', view)).toEqual({ kind: 'none' })
-    expect(await closeLeftMail(fakeApi({ kind: 'stale' }).api, 'left', view)).toEqual({ kind: 'reread' })
-    expect(await closeLeftMail(fakeApi({ kind: 'failed' }).api, 'left', view)).toEqual({ kind: 'error' })
+    expect(await closeLeftApp(fakeApi({ kind: 'busy' }).api, 'left', view)).toEqual({ kind: 'none' })
+    expect(await closeLeftApp(fakeApi({ kind: 'stale' }).api, 'left', view)).toEqual({ kind: 'reread' })
+    expect(await closeLeftApp(fakeApi({ kind: 'failed' }).api, 'left', view)).toEqual({ kind: 'error' })
   })
 })
 
@@ -345,17 +345,17 @@ describe('the click route', () => {
     )
   })
 
-  it('posts a tab and a search with their version, and start with none', async () => {
+  it('posts a tab and a search with their version, and start with the app and no version', async () => {
     const view = mailView({ version: 4 })
     const fetch = answering(200, { view })
     const api = createApi('')
     await api.view('t', { action: 'tab', tab: 'starred' }, 3)
     await api.view('t', { action: 'search', query: 'invoice' }, 3)
-    await api.view('t', { action: 'start' }, null)
+    await api.view('t', { action: 'start', app: 'mail' }, null)
     expect(fetch.mock.calls.map((call: unknown[]) => call.at(1))).toEqual([
       posted({ action: 'tab', tab: 'starred', version: 3 }),
       posted({ action: 'search', query: 'invoice', version: 3 }),
-      posted({ action: 'start' }),
+      posted({ action: 'start', app: 'mail' }),
     ])
   })
 
@@ -367,7 +367,7 @@ describe('the click route', () => {
 
   it('takes no view as a failure for any click but close', async () => {
     const api = createApi('')
-    for (const click of [{ action: 'open', row: 2 }, { action: 'back' }, { action: 'start' }] as const) {
+    for (const click of [{ action: 'open', row: 2 }, { action: 'back' }, { action: 'start', app: 'mail' }] as const) {
       answering(200, { view: null })
       expect(await api.view('t', click, click.action === 'start' ? null : 3)).toEqual({ kind: 'failed' })
     }
@@ -563,7 +563,7 @@ describe('Mail in the island', () => {
     const head = html.slice(0, html.indexOf('</button>') + '</button>'.length)
     expect(head).toMatch(/^<div class="grid [^"]*grid-cols-\[2\.75rem_minmax\(0,1fr\)_2\.75rem\]/)
     expect(head).toMatch(/<h2 class="col-start-2 [^"]*justify-self-center[^"]*">.*Mail<\/h2>/)
-    expect(head).toMatch(/<button type="button" id="close-mail" aria-label="Close Mail" class="col-start-3 /)
+    expect(head).toMatch(/<button type="button" id="close-app" aria-label="Close Mail" class="col-start-3 /)
     expect(head.replace(/<[^>]+>/g, '')).toBe('Mail')
     expect(html).not.toMatch(/emails ·|as of/)
   })
@@ -774,7 +774,7 @@ describe('Mail in the island', () => {
 
   it('scrolls only the rows: the head, the search box and the tabs stay pinned above them', () => {
     const { pinned, scrolled } = parts(mail(mailView()))
-    expect(pinned).toContain('id="close-mail"')
+    expect(pinned).toContain('id="close-app"')
     expect(pinned).toContain('role="search"')
     expect(tabsOf(pinned)).toHaveLength(3)
     expect(rowsOf(pinned)).toEqual([])

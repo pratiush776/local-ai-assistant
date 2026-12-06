@@ -175,8 +175,39 @@ export function StarIcon({ starred }: { starred: boolean }) {
   )
 }
 
-/** On the Mail island's name. */
-export function MailIcon() {
+/**
+ * An app's icon, on its name in the island and in the Apps menu: Mail an envelope,
+ * Reminders a bell and Calendar a calendar (as on a question card), Clock a clock face; an
+ * app the page does not know, the Apps grid.
+ */
+export function AppIcon({ app }: { app: string }) {
+  if (app === 'mail') return <MailIcon />
+  if (app === 'reminders' || app === 'calendar' || app === 'clock') {
+    return (
+      <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+        {app === 'reminders' ? (
+          <>
+            <path d="M4 11V7.25a4 4 0 0 1 8 0V11l1.25 1.25H2.75z" />
+            <path d="M6.75 14.25a1.25 1.25 0 0 0 2.5 0" />
+          </>
+        ) : app === 'calendar' ? (
+          <>
+            <rect x="2" y="3" width="12" height="11" rx="2" />
+            <path d="M2 6.75h12M5.25 1.75v2.5M10.75 1.75v2.5" />
+          </>
+        ) : (
+          <>
+            <circle cx="8" cy="8" r="6.25" />
+            <path d="M8 4.75V8l2.25 1.5" />
+          </>
+        )}
+      </svg>
+    )
+  }
+  return <GridIcon />
+}
+
+function MailIcon() {
   return (
     <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
       <rect x="1.5" y="3" width="13" height="10" rx="2" />
@@ -185,7 +216,16 @@ export function MailIcon() {
   )
 }
 
-/** On the Mail island's close button: it folds up, back into Splash. */
+/** In the filled circle of a Reminders row ticked done. */
+export function CheckIcon() {
+  return (
+    <svg aria-hidden="true" className="size-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.75 6.25 5 8.5l4.25-4.75" />
+    </svg>
+  )
+}
+
+/** On the island's close button: it folds up, back into Splash. */
 export function CollapseIcon() {
   return (
     <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
@@ -194,7 +234,7 @@ export function CollapseIcon() {
   )
 }
 
-/** In the Mail island's search box. */
+/** In Mail's search box. */
 export function SearchIcon() {
   return (
     <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
@@ -216,7 +256,7 @@ export function GridIcon() {
   )
 }
 
-/** On the Mail island's back button. */
+/** On Mail's way back from an open email. */
 export function BackIcon() {
   return (
     <svg aria-hidden="true" className="size-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">

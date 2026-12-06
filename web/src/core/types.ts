@@ -161,59 +161,127 @@ export interface OpenEmail {
   messages: MailMessage[]
 }
 
-/** One tab along the top of the Mail list ("All", "Unread", "Starred"). */
-export interface MailTab {
+/** One reminder of a Reminders list, by its number on the list. */
+export interface ReminderRow {
+  n: number
+  text: string
+  /** Written for a person ("Monday, December 7 at 4:00 PM"). */
+  when: string
+  done: boolean
+  /** Not done, and of a day before today. */
+  overdue: boolean
+}
+
+/** One event of a Calendar list, by its number on the list. */
+export interface CalendarRow {
+  n: number
+  title: string
+  /** Written for a person ("9:00 AM"). */
+  when: string
+  /** Where it is, when it says. */
+  where: string | null
+}
+
+/** One thing still to come today on the Clock, by its number on the list. */
+export interface ClockRow {
+  n: number
+  text: string
+  when: string
+}
+
+/** One tab along the top of an app's list ("All", "Today"). */
+export interface AppTab {
   id: string
   label: string
 }
 
 /**
- * What the Mail list is: the tab it is (`null` when it is no tab, as a search is), and
- * the user's own search words (`null` unless the list is their search).
+ * What an app's list is: the tab it is (`null` when it is no tab, as a search is), and
+ * the user's own search words (`null` unless the list is their search; only Mail searches).
  */
-export interface MailFilter {
+export interface ViewFilter {
   tab: string | null
-  search: string | null
+  search?: string | null
 }
 
 /**
- * What a chat's Mail island shows: the list the backend keeps for the chat, what is open,
- * and the row a waiting question is about. `version` names this state for a click.
+ * What every app's view holds: `version` names this state for a click, `title` is plain
+ * words for what the list is ("Latest", "Today"), the tabs are drawn in order, and
+ * `asking` is the row number a waiting question is about.
  */
-export interface View {
-  app: 'mail'
+interface ListView {
   version: number
-  /** Plain words for what the list is ("Latest", "From Amazon"). */
   title: string
-  /** ISO 8601, UTC: when the list was read. */
-  as_of: string
-  filter: MailFilter
-  /** The tabs to draw, in order. */
-  tabs: MailTab[]
-  rows: MailRow[]
-  open: OpenEmail | null
-  /** The row number a waiting question is about. */
+  filter: ViewFilter
+  tabs: AppTab[]
   asking: number | null
 }
 
+/** Mail: a list of emails, and the one open on it. */
+export interface MailView extends ListView {
+  app: 'mail'
+  /** ISO 8601, UTC: when the list was read. */
+  as_of: string
+  filter: { tab: string | null; search: string | null }
+  rows: MailRow[]
+  open: OpenEmail | null
+}
+
+/** Reminders: the reminders of a tab, each ticked done or not from its row. */
+export interface RemindersView extends ListView {
+  app: 'reminders'
+  rows: ReminderRow[]
+}
+
+/** Calendar: the events of a tab. */
+export interface CalendarView extends ListView {
+  app: 'calendar'
+  rows: CalendarRow[]
+}
+
+/** Clock: the time and date now, as the backend wrote them, and what is still to come today. */
+export interface ClockView {
+  app: 'clock'
+  version: number
+  title: string
+  filter: ViewFilter
+  /** Always none: the Clock has no tabs. */
+  tabs: AppTab[]
+  /** "9:30 AM · Friday, December 5". */
+  now: string
+  rows: ClockRow[]
+}
+
 /**
- * A click in the Mail island: open a row, go back to the list, switch tab, search, or
- * close Mail. `start` opens Mail in a chat that has no view yet.
+ * What a chat's island shows: the view of one app the backend keeps for the chat. A view
+ * of an app the page does not know is still drawn, as the app's name and nothing else.
+ */
+export type View = MailView | RemindersView | CalendarView | ClockView
+
+/** The apps a view can be of. */
+export type AppId = View['app']
+
+/**
+ * A click in the island: open a row (Mail), tick a row done or not done (Reminders), go
+ * back to the list, switch tab, search (Mail), or close the app. `start` opens an app in a
+ * chat that has no view of it: none yet, or another app's, which it replaces.
  */
 export type ViewAction =
   | { action: 'open'; row: number }
+  | { action: 'done'; row: number }
+  | { action: 'undone'; row: number }
   | { action: 'back' }
   | { action: 'tab'; tab: string }
   | { action: 'search'; query: string }
   | { action: 'close' }
-  | { action: 'start' }
+  | { action: 'start'; app: AppId }
 
 /**
- * How the backend took a click: the view it now shows (`null` once Mail is closed), or a
- * refusal: `stale` the click named an older view, or a chat that has a view already for
- * `start` (the chat is read again), `busy` a turn runs or a question waits. `failed` is
- * anything else (Mail not reached, a list or an email that could not be made), the
- * backend not reached included.
+ * How the backend took a click: the view it now shows (`null` once the app is closed), or
+ * a refusal: `stale` the click named an older view, or a chat that has a view of that app
+ * already for `start` (the chat is read again), `busy` a turn runs or a question waits.
+ * `failed` is anything else (the app not reached or not there, a list or an email that
+ * could not be made), the backend not reached included.
  */
 export type ViewResult =
   | { kind: 'view'; view: View | null }
@@ -232,7 +300,7 @@ export interface Thread {
   /** ISO 8601, UTC. */
   created_at: string
   stats: Stats
-  /** The chat's Mail view; `null` when Mail is not open in the chat. */
+  /** The chat's app view; `null` when no app is open in the chat. */
   view: View | null
 }
 
@@ -247,7 +315,7 @@ export type TurnEvent =
       event: 'outcome'
       data: { request_id: string; outcome: 'done' | 'failed' | 'declined' }
     }
-  /** The chat's Mail view changed; `null`: the assistant closed Mail. */
+  /** The chat's app view changed; `null`: the assistant closed the app. */
   | { id: number; event: 'view'; data: { view: View | null } }
   | { id: number; event: 'done'; data: { stopped: StopCode | null } }
 

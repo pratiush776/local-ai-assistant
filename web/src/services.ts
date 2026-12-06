@@ -3,7 +3,7 @@ import { hashKey, queryOptions, useQuery, type QueryClient } from '@tanstack/rea
 import { ApiError, type Api } from './core/api'
 import type { SaveWatch } from './core/chats'
 import type { LiveEntry, LiveTurns } from './core/live'
-import { newestView } from './core/mail'
+import { newestView } from './core/apps'
 import type { Thread, ThreadSummary, View } from './core/types'
 
 export interface Services {
@@ -112,10 +112,10 @@ export function useLatestThread(threadId: string | undefined): {
 }
 
 /**
- * The open chat's Mail view, the newest the page has (`newestView`), and whether a turn
+ * The open chat's app view, the newest the page has (`newestView`), and whether a turn
  * runs in the chat: the live one drawn here, else the chat as read.
  */
-export function useMailView(threadId: string | undefined): { view: View | null; running: boolean } {
+export function useAppView(threadId: string | undefined): { view: View | null; running: boolean } {
   const { api } = useServices()
   const { data: thread } = useQuery({ ...threadQuery(api, threadId ?? ''), enabled: !!threadId })
   const entry = useLiveTurn(threadId)

@@ -2,12 +2,13 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
 import { Answer } from '../components/Answer'
+import { ChatApp } from '../components/ChatApp'
 import { Composer, MESSAGE_FIELD_ID, type ComposerHandle } from '../components/Composer'
 import { Island } from '../components/Island'
-import { ChatMail } from '../components/MailApp'
 import { Splash } from '../components/Splash'
 import { UserMessage } from '../components/UserMessage'
 import { ApiError } from '../core/api'
+import { appName } from '../core/apps'
 import { replacedIds, shownParts, waitingDecision } from '../core/decisions'
 import { endingFor } from '../core/endings'
 import type { LiveEntry } from '../core/live'
@@ -16,9 +17,9 @@ import type { Part } from '../core/types'
 import {
   statusQuery,
   threadQuery,
+  useAppView,
   useLatestThread,
   useLiveTurn,
-  useMailView,
   useServices,
 } from '../services'
 import { useIslandPhase } from '../theme/island'
@@ -57,16 +58,17 @@ function ConversationView({ threadId }: { threadId: string }) {
   // redraws of its turn, until a message is sent.
   const [pressed, setPressed] = useState<string | null>(null)
 
-  // The chat's Mail view, in the island: the island is open exactly while the chat has a
-  // view. Closing, it still shows the view it had until it is home.
-  const mail = useMailView(threadId)
-  const [lastView, setLastView] = useState(mail.view)
-  if (mail.view !== null && mail.view !== lastView) setLastView(mail.view)
-  const shownView = mail.view ?? lastView
+  // The chat's app view, in the island: the island is open exactly while the chat has a
+  // view, whichever app it is of, so another app's view takes the place of one open in it.
+  // Closing, it still shows the view it had until it is home.
+  const app = useAppView(threadId)
+  const [lastView, setLastView] = useState(app.view)
+  if (app.view !== null && app.view !== lastView) setLastView(app.view)
+  const shownView = app.view ?? lastView
   const splash = useRef<HTMLElement>(null)
   // The chat as it was when you arrived is drawn without the morph, and so is the first
   // read after arriving: only a change while you are here moves the island.
-  const { phase, island } = useIslandPhase(mail.view !== null, isFetchedAfterMount, splash)
+  const { phase, island } = useIslandPhase(app.view !== null, isFetchedAfterMount, splash)
 
   useEffect(() => {
     if (error instanceof ApiError && error.status === 404) navigate('/', { replace: true })
@@ -217,11 +219,11 @@ function ConversationView({ threadId }: { threadId: string }) {
       </div>
 
       {phase !== 'closed' && shownView !== null && (
-        <Island ref={island} phase={phase} label="Mail">
-          <ChatMail
+        <Island ref={island} phase={phase} label={appName(shownView.app)}>
+          <ChatApp
             threadId={threadId}
             view={shownView}
-            running={mail.running}
+            running={app.running}
             island={island}
             dismissable={phase === 'open'}
           />

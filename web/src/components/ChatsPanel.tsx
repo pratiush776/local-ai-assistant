@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useMatch, useNavigate } from 'react-router'
 import { chatTitle, groupThreads } from '../core/time'
-import type { ThreadSummary } from '../core/types'
+import type { AppId, ThreadSummary } from '../core/types'
 import { threadsQuery, useAnswering, usePendingMessage, useServices } from '../services'
 import { choosePanel, CLOSE_CHATS_ID, handFocusTo, OPEN_CHATS_ID } from '../theme/panel'
 import { AppsMenu } from './AppsMenu'
@@ -21,11 +21,11 @@ interface Props {
   extra?: ReactNode
   /** Called after a chat, a new chat or an app is chosen. */
   onChoose?: () => void
-  /** Mail from the Apps menu. */
-  onOpenMail: () => void
+  /** An app from the Apps menu. */
+  onOpenApp: (app: AppId) => void
 }
 
-export function ChatsPanel({ variant, extra, onChoose, onOpenMail }: Props) {
+export function ChatsPanel({ variant, extra, onChoose, onOpenApp }: Props) {
   const { api } = useServices()
   const navigate = useNavigate()
   const openId = useMatch('/c/:threadId')?.params.threadId
@@ -76,8 +76,8 @@ export function ChatsPanel({ variant, extra, onChoose, onOpenMail }: Props) {
         <AppsMenu
           size={rowSize}
           sheet={sheet}
-          onOpenMail={() => {
-            onOpenMail()
+          onOpenApp={(app) => {
+            onOpenApp(app)
             onChoose?.()
           }}
         />

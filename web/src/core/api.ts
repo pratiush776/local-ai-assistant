@@ -106,7 +106,7 @@ export function createApi(base: string) {
       }),
 
     /**
-     * A click in the chat's Mail island, naming the `version` of the view it was made on
+     * A click in the chat's island, naming the `version` of the view it was made on
      * (`null` for `start`, which is made with no view). A refusal is an answer (`stale`,
      * `busy`); anything else that is not the new view (`null` only after `close`), the
      * backend not reached included, is `failed`.

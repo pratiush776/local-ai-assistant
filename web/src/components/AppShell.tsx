@@ -1,0 +1,103 @@
+import { APP_CLOSE_ID, appName, type RowAction } from '../core/apps'
+import type { View } from '../core/types'
+import { AppList } from './AppList'
+import { CalendarRows } from './CalendarApp'
+import { ClockFace, ClockRows } from './ClockApp'
+import { AppIcon, CollapseIcon } from './Icons'
+import { MailOpen, MailRows, MailSearch } from './MailApp'
+import { ReminderRows } from './RemindersApp'
+
+interface Props {
+  view: View
+  /** The rows and the tabs wait: a question is about one of the rows, or a turn runs. */
+  locked: boolean
+  /** The line that says the last click failed, or `null`. */
+  failure: string | null
+  onRow: (action: RowAction, n: number) => void
+  onBack: () => void
+  onTab: (tab: string) => void
+  onSearch: (query: string) => void
+  onClose: () => void
+}
+
+/**
+ * The app open in the island, whichever it is, laid out as an app: the head (the app's
+ * name in the centre, close at the right), then its list (AppList) or, in Mail, the email
+ * open on it. Each app supplies only its rows, and Mail its search box and open email. An
+ * app the page does not know shows its name and one line, and nothing else.
+ */
+export function AppShell({ view, locked, failure, onRow, onBack, onTab, onSearch, onClose }: Props) {
+  const name = appName(view.app)
+  const list = { view, locked, failure, onTab }
+  let body
+  switch (view.app) {
+    case 'mail':
+      body = view.open ? (
+        <MailOpen view={view} open={view.open} failure={failure} onBack={onBack} />
+      ) : (
+        <AppList
+          {...list}
+          lead={<MailSearch view={view} onSearch={onSearch} />}
+          empty={view.rows.length === 0 ? 'No emails here.' : null}
+        >
+          <MailRows view={view} locked={locked} onOpen={(n) => onRow('open', n)} />
+        </AppList>
+      )
+      break
+    case 'reminders':
+      body = (
+        <AppList {...list} empty={view.rows.length === 0 ? 'Nothing here.' : null}>
+          <ReminderRows view={view} locked={locked} onTick={onRow} />
+        </AppList>
+      )
+      break
+    case 'calendar':
+      body = (
+        <AppList {...list} empty={view.rows.length === 0 ? 'Nothing on.' : null}>
+          <CalendarRows view={view} />
+        </AppList>
+      )
+      break
+    case 'clock':
+      body = (
+        <AppList
+          {...list}
+          // A new time from the backend starts the page's own clock again from there.
+          lead={<ClockFace key={`${view.version}|${view.now}`} now={view.now} />}
+          heading="Still to come today"
+          empty={view.rows.length === 0 ? 'Nothing else today.' : null}
+        >
+          <ClockRows view={view} />
+        </AppList>
+      )
+      break
+    default:
+      body = (
+        <p className="mt-2 border-t border-rule px-5 py-4 text-message text-ink-muted @max-[32rem]:px-3.5">
+          Nothing to show.
+        </p>
+      )
+  }
+
+  return (
+    <>
+      {/* The name sits in the middle column, between two of the close button's width. */}
+      <div className="grid shrink-0 grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center px-2 pt-2.5 @max-[32rem]:px-0.5 @max-[32rem]:pt-2">
+        <h2 className="col-start-2 flex min-h-8 items-center gap-2 justify-self-center rounded-full bg-ink px-3 text-[0.875rem] font-semibold text-paper @max-[32rem]:min-h-7 @max-[32rem]:text-meta">
+          <AppIcon app={view.app} />
+          {name}
+        </h2>
+        <button
+          type="button"
+          id={APP_CLOSE_ID}
+          aria-label={`Close ${name}`}
+          onClick={onClose}
+          className="col-start-3 flex size-11 cursor-pointer items-center justify-center rounded-full text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink"
+        >
+          <CollapseIcon />
+        </button>
+      </div>
+      {body}
+    </>
+  )
+}
