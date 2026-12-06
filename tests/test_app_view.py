@@ -190,6 +190,7 @@ def test_a_lone_list_shows_the_view_tells_only_how_many_and_code_ends_the_turn(
             row(2, "Pay rent", "Friday, December 4 at 9:00 AM"),
             row(3, "Pick up the parcel", "Friday, December 4 at 5:00 PM"),
         ],
+        "total": 3,
         "open": None,
         "asking": None,
     }
@@ -247,6 +248,59 @@ def test_one_reminder_today_is_said_in_the_singular(model_server, thread, db):
         "overdue). The user can see them. Say one short line."
     )
     assert said(events) == "You have 1 reminder today."
+
+
+@pytest.mark.parametrize(
+    ("arguments", "what", "answer"),
+    [
+        (
+            {"date": TODAY},
+            "due today or overdue",
+            "You have 23 reminders today. Showing the first 20.",
+        ),
+        (
+            {},
+            "not done",
+            "You have 23 reminders (not done). Showing the first 20.",
+        ),
+    ],
+)
+def test_a_cut_list_says_how_many_matched_everywhere_it_is_said(
+    model_server, thread, db, arguments, what, answer
+):
+    for i in range(23):
+        add(f"Task {i + 1:02d}", TODAY, f"{8 + i // 4:02d}:{i % 4 * 15:02d}")
+    events = listed(model_server, thread, db, arguments)
+
+    [result] = results(events)
+    assert result.data["result"] == (
+        "Reminders is now open on the screen, showing the first 20 of 23 reminders "
+        f"({what}). The user can see them. Say one short line."
+    )
+    assert said(events) == answer
+    [view] = views(events)
+    assert (len(view["rows"]), view["total"]) == (20, 23)
+
+    model_server.script(reply("Ok."))
+    turn(thread, db, "thanks")
+    [shown] = tool_contents(model_server)
+    assert shown.startswith(
+        "Reminders is open on the screen. The user is looking at this list (the "
+        "first 20 of 23 reminders):\n1. Task 01 | "
+    )
+
+    # a change lists it again, the count with it
+    model_server.script(final(tool_calls=[tool_call("delete_reminder", {"number": 1})]))
+    events = turn(thread, db, "delete the first")
+    after = answered(model_server, thread, db, events, True)
+    [view] = views(after)
+    assert (len(view["rows"]), view["total"]) == (20, 22)
+    model_server.script(reply("Ok."))
+    turn(thread, db, "thanks")
+    assert tool_contents(model_server)[-1].startswith(
+        "Reminders is open on the screen. The user is looking at this list (the "
+        "first 20 of 22 reminders):\n1. Task 02 | "
+    )
 
 
 def test_the_next_turn_reads_the_rows_from_the_view_in_place_of_the_result(
@@ -622,8 +676,107 @@ def test_a_change_that_fails_after_the_yes_is_answered_by_the_model(
     after = answered(model_server, thread, db, events, True, "It is gone already.")
 
     [result] = results(after)
-    assert result.data["ok"] is False
+    assert (result.data["result"], result.data["ok"]) == (
+        '"Pay rent" is no longer on the list.',
+        False,
+    )
     assert said(after) == "It is gone already."
+
+
+# ---------- the numbers of one reply ----------
+
+
+def asked_about(events):
+    """The reminder the question `events` ended with is about."""
+    [value] = [
+        row["value"]
+        for row in events[-1].data["decision"]["rows"]
+        if row["label"] == "Reminder"
+    ]
+    return value
+
+
+@pytest.mark.parametrize(
+    ("first", "second"), [(True, True), (True, False), (False, True)]
+)
+def test_two_numbers_in_one_reply_name_the_reminders_the_model_saw(
+    seeded, model_server, thread, db, first, second
+):
+    listed(model_server, thread, db)
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("delete_reminder", {"number": 1}),
+                tool_call("delete_reminder", {"number": 2}),
+            ]
+        )
+    )
+    events = turn(thread, db, "delete the first two")
+    assert asked_about(events) == "Call the bank"
+
+    events = answered(model_server, thread, db, events, first)
+    # the list on the screen may be renumbered since: 2 is still "Pay rent", marked
+    # where it is now
+    assert events[-1].kind == "approval_request"
+    assert asked_about(events) == "Pay rent"
+    assert views(events)[-1]["asking"] == (1 if first else 2)
+
+    after = answered(
+        model_server, thread, db, events, second, None if second else "Ok."
+    )
+    assert (stored(seeded["Call the bank"]) is None) is first
+    assert (stored(seeded["Pay rent"]) is None) is second
+    assert stored(seeded["Pick up the parcel"]) is not None
+    if second:
+        assert coded_line(after) == 'Deleted: "Pay rent".'
+
+
+def test_a_reminder_a_number_named_that_is_gone_by_its_turn_is_refused_by_its_text(
+    seeded, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("delete_reminder", {"number": 2}),
+                tool_call("update_reminder", {"number": 2, "done": True}),
+            ]
+        )
+    )
+    events = turn(thread, db, "delete the second, and mark it done")
+    after = answered(model_server, thread, db, events, True, "It is deleted.")
+
+    assert [r.data["result"] for r in results(after)] == [
+        'Deleted "Pay rent".',
+        '"Pay rent" is no longer on the list.',
+    ]
+    assert not [e for e in after if e.kind == "approval_request"]
+    # nothing else touched: the reminder now numbered 2 is as it was
+    assert stored(seeded["Pick up the parcel"])["done"] == 0
+    assert stored(seeded["Call the bank"])["done"] == 0
+    assert said(after) == "It is deleted."
+
+
+def test_a_number_in_the_reply_that_shows_the_first_list_names_nothing(
+    seeded, model_server, thread, db
+):
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("list_reminders", {"date": TODAY}),
+                tool_call("delete_reminder", {"number": 1}),
+            ]
+        ),
+        reply("Which one?"),
+    )
+    events = turn(thread, db, "show today's reminders and delete the first")
+
+    # the model saw no list when it wrote the number: not the one shown since
+    assert [r.data["result"] for r in results(events)][1] == (
+        "There is no reminder 1. There is no list of reminders on the screen."
+    )
+    assert not [e for e in events if e.kind == "approval_request"]
+    assert stored(seeded["Call the bank"]) is not None
 
 
 def test_without_a_reminders_list_the_model_says_what_changed_and_reads_the_id(

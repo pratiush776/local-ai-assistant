@@ -671,35 +671,43 @@ class _Gmail:
         return ToolResult("\n".join(lines + held))
 
     def read(self, number: Any = None, find: Any = None) -> ToolResult:
-        """Open the email numbered `number` in the list on the screen, and give its
-        text (focused on `find` when it is too long). The view keeps that same text, for
-        the model to read while the email stays open. Nothing is fetched for a number
-        that is not on the list."""
+        """Open the email numbered `number` in the list its reply was written from
+        (`_seen`), on the list on the screen, and give its text (focused on `find` when
+        it is too long). The view keeps that same text, for the model to read while the
+        email stays open. Nothing is fetched for a number that is not on that list, or
+        for an email the list on the screen no longer shows (another list took its
+        place since). An email no longer on the screen's list, or no longer in Gmail,
+        is named by its subject on the list the reply was written from, never by its
+        number."""
         n = _whole(number, "number")
         if n is None:
             raise Failure(
                 "read_email needs the number of an email in the list on the screen."
             )
         screen = app_view.current.get()
-        view = _view()
-        row = view.row(n) if view is not None else None
+        seen = _seen()
+        row = seen.row(n) if seen is not None else None
         if row is None:
             return ToolResult(
-                f"There is no email {n}. {mail_view.APP.on_screen(view)}", failed=True
+                f"There is no email {n}. {mail_view.APP.on_screen(seen)}", failed=True
             )
+        view = _view()
+        shown = view.numbered(row.thread_id) if view is not None else None
+        if screen is None or view is None or shown is None:
+            return ToolResult(app_view.gone(row.subject), failed=True)
         content = self._open(row.thread_id)
         if isinstance(content, ToolResult):
             if NOT_FOUND in content:
                 return ToolResult(
-                    f"Email {n} is no longer in Gmail: it could not be opened.",
+                    f'"{app_view.plain(row.subject)}" is no longer in Gmail: it could '
+                    "not be opened.",
                     failed=True,
                 )
             return content
         text = _conversation_text(content, RESULT_CHARS, _text(find), self.server)
-        if screen is not None and view is not None:
-            screen.show(
-                replace(view, open=_opened(n, content), open_text=text, open_fence=None)
-            )
+        screen.show(
+            replace(view, open=_opened(shown, content), open_text=text, open_fence=None)
+        )
         evidence = _evidence(content, text)
         return ToolResult(text, data={"evidence": evidence} if evidence else None)
 
@@ -750,6 +758,13 @@ def _view() -> mail_view.View | None:
     """The chat's view while a tool runs when it is Mail's, or None: the rows of
     another app's list are no emails."""
     view = app_view.shown(mail_view.APP)
+    return view if isinstance(view, mail_view.View) else None
+
+
+def _seen() -> mail_view.View | None:
+    """The Mail list whose rows the numbers of the request being run name
+    (`app_view.seen`: the list its reply was written from), or None."""
+    view = app_view.seen(mail_view.APP)
     return view if isinstance(view, mail_view.View) else None
 
 
@@ -928,14 +943,16 @@ class _Found:
 @dataclass(frozen=True)
 class _Mark:
     """What `mark_emails` was asked, its arguments made plain: the emails by the ids
-    of the rows their numbers name on the screen, or by a description (`about`:
-    searched as `find_emails` searches, adverts included, `about.count` of the matches,
-    newest first)."""
+    of the rows their numbers name in the list its reply was written from (`_seen`),
+    with those rows' subjects (`subjects`: to name an email Gmail no longer has), or
+    by a description (`about`: searched as `find_emails` searches, adverts included,
+    `about.count` of the matches, newest first)."""
 
     action: str
     label: str | None  # the label's name, for label and unlabel
     ids: tuple[str, ...]
     about: _Ask | None
+    subjects: tuple[str, ...] = ()  # one per id
 
     @classmethod
     def of(
@@ -968,8 +985,8 @@ class _Mark:
                 f"given {len(picked)}."
             )
         if picked:  # the numbers win: the description is not read
-            view = _view()
-            ids = []
+            view = _seen()
+            rows = []
             for n in picked:
                 row = view.row(n) if view is not None else None
                 if row is None:
@@ -977,8 +994,9 @@ class _Mark:
                         f"There is no email {n}. {mail_view.APP.on_screen(view)} Nothing "
                         "was changed."
                     )
-                ids.append(row.thread_id)
-            return cls(chosen, name, tuple(ids), None)
+                rows.append(row)
+            ids = tuple(row.thread_id for row in rows)
+            return cls(chosen, name, ids, None, tuple(row.subject for row in rows))
         described = (sender, words, which, newer_than_days)
         if all(_text(value) is None for value in described):
             raise Failure(
@@ -1244,7 +1262,10 @@ class _Marks:
         one that can not be). By description: searched, newest first; `Failure` when
         none match."""
         if mark.about is None:
-            emails = [_Email.of(i, self._open(i)) for i in mark.ids]
+            emails = [
+                _Email.of(i, self._open(i, subject))
+                for i, subject in zip(mark.ids, mark.subjects, strict=True)
+            ]
             return _Found(tuple(emails))
         about = mark.about
         listed = self.hub.fetch(
@@ -1279,10 +1300,11 @@ class _Marks:
                 "changed."
             )
 
-    def _open(self, thread_id: str) -> dict:
+    def _open(self, thread_id: str, subject: str) -> dict:
         """The conversation's sender, subject and labels (`MINIMAL`), kept for a
-        while; `Failure` when it can not be opened, or when Google holds its messages
-        back (it could not be named)."""
+        while; `Failure` when it can not be opened (one Gmail no longer has is named
+        by `subject`, its subject on the list), or when Google holds its messages back
+        (it could not be named)."""
         content = self.opened.get(thread_id)
         if content is not None:
             return content
@@ -1292,7 +1314,8 @@ class _Marks:
         if isinstance(found, ToolResult):
             if NOT_FOUND in found:
                 raise Failure(
-                    "One of these emails is no longer in Gmail. Nothing was changed."
+                    f'"{app_view.plain(subject)}" is no longer in Gmail. Nothing was '
+                    "changed."
                 )
             raise Failure(str(found))
         if not found.get("messages"):

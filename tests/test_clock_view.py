@@ -160,6 +160,7 @@ def test_the_user_opens_clock_and_the_model_reads_the_reminders_still_to_come(
             {"n": 1, "text": "Call mom", "when": "3:00 PM"},
             {"n": 2, "text": "Pick up the parcel", "when": "5:00 PM"},
         ],
+        "total": 2,
         "open": None,
         "asking": None,
         "now": "Friday, December 4 at 2:30 PM",
@@ -200,6 +201,36 @@ def test_clock_with_nothing_still_to_come_says_so(model_server, thread, db):
     model_server.script(reply("Nothing else today."))
     turn(thread, db, "anything left?")
     assert tool_contents(model_server) == [CLOCK_EMPTY]
+
+
+def test_a_cut_clock_says_how_many_are_still_to_come(model_server, thread, db):
+    with store.connect() as conn:
+        conn.executemany(
+            "INSERT INTO reminders (text,date,time) VALUES (?, ?, ?)",
+            [
+                (f"Task {i + 1:02d}", TODAY, f"{15 + i // 6}:{i % 6 * 10:02d}")
+                for i in range(21)
+            ],
+        )
+    view = started(thread, db)
+    assert (len(view.page()["rows"]), view.page()["total"]) == (20, 21)
+    [result] = [
+        e.payload["result"]
+        for e in record.entries(thread, db_path=db)
+        if e.kind == "tool"
+    ]
+    assert result == (
+        "Clock is now open on the screen, showing the first 20 of 21 reminders (still "
+        "to come today). The user can see them. Say one short line."
+    )
+
+    model_server.script(reply("Task 01 is next."))
+    turn(thread, db, "what's next?")
+    [shown] = tool_contents(model_server)
+    assert shown.startswith(
+        "Clock is open on the screen. It shows the time and the user's reminders still "
+        "to come today (the first 20 of 21 reminders):\n1. Task 01 | 3:00 PM\n"
+    )
 
 
 # ---------- no tool of the model opens it ----------

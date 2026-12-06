@@ -17,7 +17,11 @@ text written by others, what the user's click on a row does) and, in its own mod
 `assistant.clock_view`), its `Row` and its `View`;
 `assistant.apps` names every app. While a tool runs, the turn loop puts the chat's view
 in `current` (a `Screen`), so the tool can read it, show a new one or close it (the
-`screen` tool's body is `move`). What the model reads of the view (the rows in place of
+`screen` tool's body is `move`). A number the model gives names a row of the view its
+reply was written from (`Screen.seen`, kept in a `SEEN` note when the reply comes in),
+whatever the view became since: while the reply's other requests ran, or while one of
+them waited for the user. A list cut at its app's most rows says how many matched
+(`View.total`, `App.counted`). What the model reads of the view (the rows in place of
 the result that made the list, a click as one line in front of the user's next
 message, an older list retired) is the request builder's (`context.builder`), which
 is handed the apps (`assistant.apps` fills its `APPS`).
@@ -36,6 +40,10 @@ from assistant.context import builder
 from assistant.tools.tool import Failure, ToolResult
 
 NOTE = builder.APP_VIEW  # the note that holds the view
+# The note that keeps, for the requests of one model reply, the view that reply was
+# written from (its rows: the items their numbers name), without its open item's text;
+# none is kept for a reply written while the chat had no view.
+SEEN = "app_view_seen"
 
 # What a list tool tells the model when it showed a list: how many rows, never the rows.
 SHOWN = (
@@ -50,6 +58,9 @@ MOVED = {
 }
 NOTHING_OPEN = "No {noun} is open. The list is already showing."
 NOTHING_ON_SCREEN = "Nothing is open on the screen."
+# The refusal of a request whose number named an item that is gone by its turn. Not
+# sampled.
+GONE = '"{name}" is no longer on the list.'
 ITEM_CHARS = 80  # an item's text or subject, at most, in a line code writes about it
 
 
@@ -57,6 +68,12 @@ def plain(text: str) -> str:
     """An item's text or subject as a line code writes quotes it: its double quotes
     removed, its spaces squeezed, cut at `ITEM_CHARS`."""
     return " ".join(text.replace('"', "").split())[:ITEM_CHARS].rstrip()
+
+
+def gone(name: str) -> str:
+    """The refusal of a request whose number named the item called `name` (its text,
+    title or subject), which is gone by the request's turn (`GONE`)."""
+    return GONE.format(name=plain(name))
 
 
 @dataclass(frozen=True)
@@ -108,9 +125,18 @@ class App:
         """`n` rows in words: "1 email", "3 emails"."""
         return f"1 {self.noun}" if n == 1 else f"{n} {self.nouns}"
 
-    def shown(self, n: int, what: str) -> str:
-        """What its list tool tells the model after showing `n` rows (`SHOWN`)."""
-        return SHOWN.format(title=self.title, count=self.count(n), what=what)
+    def counted(self, shown: int, total: int | None) -> str:
+        """The `shown` rows of a list in words, and, when more matched (`total`; None
+        when it is not known), how many: "3 reminders", "the first 20 of 34
+        reminders"."""
+        if total is None or total <= shown:
+            return self.count(shown)
+        return f"the first {shown} of {self.count(total)}"
+
+    def shown(self, n: int, what: str, total: int | None = None) -> str:
+        """What its list tool tells the model after showing `n` rows of the `total`
+        that matched (`SHOWN`, `counted`)."""
+        return SHOWN.format(title=self.title, count=self.counted(n, total), what=what)
 
     def on_screen(self, view: "View | None") -> str:
         """What is on the screen, for a refusal of one of its numbers: "The list on
@@ -124,22 +150,25 @@ class App:
 class View:
     """The chat's view, of the app its class names (`app`, with its `row_type`; each
     app's module has its own). `what` is the list in plain words for the model ("from
-    Amazon"); `request_id` is the list tool's request that made the list: the model's,
-    or the one recorded for a list the user asked for on the screen (None only while no
-    request is recorded for it); `tab` is the id of the tab the list is, or None;
-    `search` is the user's own search words, or None; `fence` is the opening and
-    closing text of the untrusted-data fence around the rows of an app whose rows are
-    outside text, for the model to read them where no result holds them. `open` is None
-    or the open item as the page shows it (``{"n", ...}``); `open_text` is its text as
-    the model reads it, and `open_fence` its fence. Each fence is made once, when the
-    view is kept, so the request built from it comes out the same each time. `asking`
-    is the row a waiting question is about, or None."""
+    Amazon"); `total` is how many items matched, more than the rows when the list was
+    cut at its app's most rows (None when it is not known: Mail's search gives only an
+    estimate); `request_id` is the list tool's request that made the list: the
+    model's, or the one recorded for a list the user asked for on the screen (None
+    only while no request is recorded for it); `tab` is the id of the tab the list is,
+    or None; `search` is the user's own search words, or None; `fence` is the opening
+    and closing text of the untrusted-data fence around the rows of an app whose rows
+    are outside text, for the model to read them where no result holds them. `open` is
+    None or the open item as the page shows it (``{"n", ...}``); `open_text` is its
+    text as the model reads it, and `open_fence` its fence. Each fence is made once,
+    when the view is kept, so the request built from it comes out the same each time.
+    `asking` is the row a waiting question is about, or None."""
 
     version: int
     title: str
     what: str
     as_of: str
     rows: tuple[Any, ...]
+    total: int | None = None
     request_id: str | None = None
     tab: str | None = None
     search: str | None = None
@@ -157,8 +186,8 @@ class View:
 
     def page(self) -> dict:
         """The view as the page receives it: no ids, no fences, not the model's
-        text."""
-        return {
+        text; `total` only when it is known."""
+        page = {
             "app": self.app.name,
             "version": self.version,
             "title": self.title,
@@ -168,9 +197,10 @@ class View:
                 {"id": tab, "label": label} for tab, label in self.app.tabs.items()
             ],
             "rows": [row.page() for row in self.rows],
-            "open": self.open,
-            "asking": self.asking,
         }
+        if self.total is not None:
+            page["total"] = self.total
+        return {**page, "open": self.open, "asking": self.asking}
 
     def data(self) -> dict:
         """The view as its note keeps it, its app named."""
@@ -197,11 +227,14 @@ def closed(version: int, app: App) -> dict:
 class Screen:
     """The chat's view while a tool runs: what the tool reads (`view`), and what it
     shows (`show`) or closes (`close`). `request_id` is the request being run (None for
-    a click). `version` is the version of the chat's latest view, shown or closed (0
-    before the first): a new list takes the next one. `app` is the app of the view
-    held, kept once it is closed. `lists` are the tools of the turn's requests that
-    make a list (`apps.LISTS`), this request's included (none for a click).
-    `refreshed`: the list held was listed again after a change (`refresh`)."""
+    a click). `seen` is the view whose rows the request's numbers name: the view its
+    reply was written from, as the turn loop keeps it (`SEEN`), or None when the chat
+    had none (a click's numbers name the rows of the view held: `seen`). `version` is
+    the version of the chat's latest view, shown or closed (0 before the first): a new
+    list takes the next one. `app` is the app of the view held, kept once it is closed.
+    `lists` are the tools of the turn's requests that make a list (`apps.LISTS`), this
+    request's included (none for a click). `refreshed`: the list held was listed again
+    after a change (`refresh`)."""
 
     def __init__(
         self,
@@ -209,8 +242,11 @@ class Screen:
         request_id: str | None = None,
         version: int = 0,
         lists: frozenset[str] = frozenset(),
+        *,
+        seen: View | None = None,
     ) -> None:
         self.view = view
+        self.seen = seen
         self.request_id = request_id
         self.version = view.version if view is not None else version
         self.app = view.app if view is not None else None
@@ -260,6 +296,17 @@ def shown(app: App) -> View | None:
     """The view held while a tool runs (`current`) when it is `app`'s, else None."""
     screen = current.get()
     view = screen.view if screen is not None else None
+    return view if view is not None and view.app is app else None
+
+
+def seen(app: App) -> View | None:
+    """The view whose rows the numbers of what runs name, when it is `app`'s, else
+    None: for a request, the view its reply was written from (`Screen.seen`), however
+    the view held changed since; for a click, the view held."""
+    screen = current.get()
+    if screen is None:
+        return None
+    view = screen.view if screen.request_id is None else screen.seen
     return view if view is not None and view.app is app else None
 
 

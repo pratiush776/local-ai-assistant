@@ -254,6 +254,7 @@ def test_find_shows_a_new_view_and_tells_the_model_only_how_many(
     ]
     assert not any(i in json.dumps(view) for i in IDS)
     assert (view["filter"], view["tabs"]) == ({"tab": "all", "search": None}, TABS)
+    assert "total" not in view  # the search gives only an estimate of how many match
     # the next find is the next version
     model_server.script(
         final(tool_calls=[tool_call("find_emails", {"sender": "Sarah Chen"})]),
@@ -850,6 +851,182 @@ def test_a_number_not_on_the_list_is_refused_before_anything_is_asked(mail):
         "There is no email 4. There is no list of emails on the screen. Nothing was "
         "changed."
     )
+
+
+# ---------- the numbers of one reply ----------
+
+
+def emails_asked_about(events):
+    """The `Email` rows of the question `events` ended with."""
+    rows = events[-1].data["decision"]["rows"]
+    return [row["value"] for row in rows if row["label"] == "Email"]
+
+
+def mailbox_flags():
+    """Each email's (unread, starred), by subject, as Gmail has them now."""
+    screen = mail_view.Screen(None)
+    with mail_view.held(screen):
+        registry.run("find_emails", {})
+    return {row.subject: (row.unread, row.starred) for row in screen.view.rows}
+
+
+@pytest.mark.parametrize(
+    ("first", "second"), [(True, True), (True, False), (False, True)]
+)
+def test_numbers_in_one_reply_name_the_emails_of_the_list_the_model_saw(
+    mail, model_server, thread, db, first, second
+):
+    listed(model_server, thread, db)  # 1. the hike, 2. the dinner, 3. the bill
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("mark_emails", {"numbers": [3], "action": "star"}),
+                tool_call("find_emails", {"which": "starred"}),
+                tool_call("mark_emails", {"numbers": [1], "action": "read"}),
+            ]
+        )
+    )
+    events = turn(thread, db, "star the bill, show the starred, mark the first read")
+    assert emails_asked_about(events) == ["3 · Your bill"]
+
+    events = list(
+        engine.resolve_approval(
+            thread, events[-1].data["request_id"], first, db_path=db
+        )
+    )
+    # another list is on the screen since, with another email first: 1 is still the
+    # hike, which that list does not show
+    assert events[-1].kind == "approval_request"
+    assert [r["subject"] for r in views(events)[-1]["rows"]] == (
+        ["Dinner next week?", "Your bill"] if first else ["Dinner next week?"]
+    )
+    assert emails_asked_about(events) == ["Re: Hiking trip Saturday"]
+
+    calls = len(model_server.chats)
+    if not second:
+        model_server.script(reply("Left it."))
+    after = list(
+        engine.resolve_approval(
+            thread, events[-1].data["request_id"], second, db_path=db
+        )
+    )
+    assert len(model_server.chats) == calls + (not second)
+    if second:
+        assert said(after) == 'Marked as read: "Re: Hiking trip Saturday".'
+    flags = mailbox_flags()
+    assert flags["Your bill"] == (False, first)
+    assert flags["Re: Hiking trip Saturday"] == (not second, False)
+    assert flags["Dinner next week?"] == (True, True)  # never named: untouched
+
+
+def test_read_email_opens_the_email_the_model_saw_at_its_place_on_the_list_now(
+    mail, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("find_emails", {"which": "starred"}),
+                tool_call("read_email", {"number": 2}),
+            ]
+        )
+    )
+    events = turn(thread, db, "show the starred ones and open the dinner email")
+
+    read = [e for e in events if e.kind == "tool_result"][1]
+    assert read.data["ok"] is True and "Does Thursday work" in read.data["result"]
+    kept = engine._mail_view(thread, db)
+    assert [row.subject for row in kept.rows] == ["Dinner next week?"]
+    assert (kept.open["n"], kept.open["subject"]) == (1, "Dinner next week?")
+
+
+def test_an_email_a_number_named_that_the_list_now_leaves_out_is_refused_by_subject(
+    mail, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    before = len(mail.calls)
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("find_emails", {"which": "starred"}),
+                tool_call("read_email", {"number": 1}),
+            ]
+        ),
+        reply("The hike email is not on the list now."),
+    )
+    events = turn(thread, db, "show the starred ones and open the first")
+
+    read = [e for e in events if e.kind == "tool_result"][1]
+    assert (read.data["result"], read.data["ok"]) == (
+        '"Re: Hiking trip Saturday" is no longer on the list.',
+        False,
+    )
+    assert "get_thread" not in mail.calls[before:]  # nothing was opened
+    assert engine._mail_view(thread, db).open is None
+
+
+def gone_from_gmail(mail, monkeypatch, thread_id):
+    """From now on Gmail no longer has the conversation `thread_id`: a call about it
+    is answered as Google answers an unknown id."""
+    fetch = mail.fetch
+
+    def without(server_name, entry, arguments):
+        if arguments.get("threadId") == thread_id:
+            arguments = {**arguments, "threadId": "gone"}
+        return fetch(server_name, entry, arguments)
+
+    monkeypatch.setattr(mail, "fetch", without)
+
+
+def test_an_email_a_number_named_that_gmail_no_longer_has_by_its_turn_is_named(
+    mail, model_server, thread, db, monkeypatch
+):
+    listed(model_server, thread, db)  # 1. the hike, 2. the dinner, 3. the bill
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("mark_emails", {"numbers": [3], "action": "star"}),
+                tool_call("mark_emails", {"numbers": [1], "action": "read"}),
+            ]
+        )
+    )
+    events = turn(thread, db, "star the bill and mark the first read")
+    gone_from_gmail(mail, monkeypatch, engine._mail_view(thread, db).rows[0].thread_id)
+    model_server.script(reply("The hike email is gone."))
+
+    after = list(
+        engine.resolve_approval(thread, events[-1].data["request_id"], True, db_path=db)
+    )
+
+    refused = [e for e in after if e.kind == "tool_result"][-1]
+    assert (refused.data["result"], refused.data["ok"]) == (
+        '"Re: Hiking trip Saturday" is no longer in Gmail. Nothing was changed.',
+        False,
+    )
+    assert "approval_request" not in [e.kind for e in after]
+    flags = mailbox_flags()
+    assert flags["Your bill"] == (False, True)
+    assert flags["Re: Hiking trip Saturday"] == (True, False)  # nothing else touched
+    assert flags["Dinner next week?"] == (True, True)
+
+
+def test_read_email_names_an_email_gmail_no_longer_has_by_its_subject(
+    mail, model_server, thread, db, monkeypatch
+):
+    listed(model_server, thread, db)
+    gone_from_gmail(mail, monkeypatch, engine._mail_view(thread, db).rows[0].thread_id)
+    model_server.script(
+        final(tool_calls=[tool_call("read_email", {"number": 1})]),
+        reply("That email is gone."),
+    )
+    events = turn(thread, db, "open the first")
+
+    read = next(e for e in events if e.kind == "tool_result")
+    assert (read.data["result"], read.data["ok"]) == (
+        '"Re: Hiking trip Saturday" is no longer in Gmail: it could not be opened.',
+        False,
+    )
+    assert engine._mail_view(thread, db).open is None
 
 
 # ---------- the web calls ----------

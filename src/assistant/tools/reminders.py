@@ -12,7 +12,8 @@ same moment.
 Reminders is an app on the chat's screen (`assistant.reminders_view`): a list that
 `list_reminders` finds is shown there as a numbered list when it is the only tool of
 the turn that makes one, and the model is told only how many; `update_reminder` and
-`delete_reminder` take a row's number on it as well as an id, their question marks
+`delete_reminder` take a row's number on it as well as an id (a number of the list the
+model's reply was written from, however the list changed since), their question marks
 that row, and after any change the list on the screen is listed again. While the list
 is on the screen a change names its reminder by its text, not its id, and once the
 user said yes code writes the turn's one line about it (`reminders_view.said`).
@@ -24,7 +25,7 @@ from datetime import date as Day
 from datetime import timedelta
 from typing import NoReturn
 
-from assistant import clock, reminders_view
+from assistant import app_view, clock, reminders_view
 from assistant.tools import store, when
 from assistant.tools.tool import Card, Failure, Row, Tool, ToolResult, listing
 
@@ -90,14 +91,19 @@ def _existing(reminder_id) -> sqlite3.Row:
 
 
 def _named(reminder_id, number) -> sqlite3.Row:
-    """The reminder a request names: by its number in the Reminders list on the screen
-    when it gives one (`reminders_view.numbered`; the number wins over an id), else
-    by its id. Naming none, or one that is not there, is a `Failure`."""
+    """The reminder a request names: by its number in the Reminders list its reply was
+    written from when it gives one (`reminders_view.numbered`; the number wins over an
+    id), else by its id. Naming none, or one that is not there, is a `Failure`; a
+    numbered reminder that is gone since is named by its text (`app_view.gone`)."""
     if number is not None:
         n = _whole(number)
         if n is None:
             raise Failure(NOT_A_NUMBER)
-        return _existing(reminders_view.numbered(n))
+        row = reminders_view.numbered(n)
+        stored = _row(row.reminder_id)
+        if stored is None:
+            raise Failure(app_view.gone(row.text))
+        return stored
     if reminder_id is None:
         raise Failure(NOT_NAMED)
     return _existing(reminder_id)

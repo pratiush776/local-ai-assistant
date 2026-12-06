@@ -7,16 +7,17 @@ result, so a request to move or cancel one says which event it means.
 Calendar is an app on the chat's screen (`assistant.calendar_view`): a list that
 `list_events` finds is shown there as a numbered list when it is the only tool of the
 turn that makes one, and the model is told only how many; `update_event` and
-`delete_event` take a row's number on it as well as an id, their question marks that
-row, and after any change the list on the screen is listed again. While the list is on
-the screen a change names its event by its title, not its id, and once the user said
-yes code writes the turn's one line about it (`calendar_view.said`).
+`delete_event` take a row's number on it as well as an id (a number of the list the
+model's reply was written from, however the list changed since), their question marks
+that row, and after any change the list on the screen is listed again. While the list
+is on the screen a change names its event by its title, not its id, and once the user
+said yes code writes the turn's one line about it (`calendar_view.said`).
 """
 
 import datetime as dt
 import re
 
-from assistant import calendar_view
+from assistant import app_view, calendar_view
 from assistant.tools import store, when
 from assistant.tools.tool import Card, Failure, Row, Tool, ToolResult, not_shown
 
@@ -114,21 +115,22 @@ def _event(event_id: object):
 
 
 def _named(event_id: object, number: object):
-    """The row of the event a request names: by its number in the Calendar list on
-    the screen when it gives one (`calendar_view.numbered`; the number wins over an
-    id), read by the id that row holds as stored, else by its id. Naming none, or one
-    that is not there, is a `Failure`."""
+    """The row of the event a request names: by its number in the Calendar list its
+    reply was written from when it gives one (`calendar_view.numbered`; the number wins
+    over an id), read by the id that row holds as stored, else by its id. Naming none,
+    or one that is not there, is a `Failure`; a numbered event that is gone since is
+    named by its title (`app_view.gone`)."""
     if number is not None:
         n = _whole(number)
         if n is None:
             raise Failure(NOT_A_NUMBER)
-        event_id = calendar_view.numbered(n)
+        numbered = calendar_view.numbered(n)
         with store.connect() as conn:
             row = conn.execute(
-                f"SELECT {_COLUMNS} FROM events WHERE id=?", (event_id,)
+                f"SELECT {_COLUMNS} FROM events WHERE id=?", (numbered.event_id,)
             ).fetchone()
         if row is None:
-            raise Failure(f"No event with id {event_id}.")
+            raise Failure(app_view.gone(numbered.title))
         return row
     if event_id is None:
         raise Failure(NOT_NAMED)

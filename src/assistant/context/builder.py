@@ -457,10 +457,11 @@ def screen_line(event: dict, app: "App") -> str:
 
 def _rows_shown(view: "View", fence: list[str] | None) -> str:
     """The rows of the list on the screen as the model reads them, between its app's
-    lines, inside `fence` (its opening and closing text, or None)."""
+    lines (its head says how many matched when the list was cut: `App.counted`),
+    inside `fence` (its opening and closing text, or None)."""
     opening, closing = fence or ("", "")
     app = view.app
-    head = app.rows_head.format(count=app.count(len(view.rows)))
+    head = app.rows_head.format(count=app.counted(len(view.rows), view.total))
     lines = "\n".join(row.line() for row in view.rows)
     return f"{head}\n{opening}{lines}{closing}\n{app.rows_tail}"
 

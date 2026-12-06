@@ -199,6 +199,7 @@ def test_a_lone_list_shows_the_view_tells_only_how_many_and_code_ends_the_turn(
             row(1, "Dentist", "10:00–11:00 AM", "Main St Clinic"),
             row(2, "Team sync", "2:00–2:30 PM"),
         ],
+        "total": 2,
         "open": None,
         "asking": None,
     }
@@ -255,6 +256,44 @@ def test_one_event_is_said_in_the_singular(seeded, model_server, thread, db):
         "Calendar is now open on the screen, showing 1 event (on Tuesday, December 8). "
         "The user can see them. Say one short line."
     )
+
+
+def test_a_cut_list_says_how_many_matched_everywhere_it_is_said(
+    model_server, thread, db
+):
+    for i in range(23):
+        day = f"2026-12-{4 + i % 7:02d}"
+        add(
+            str(i + 1),
+            f"Meeting {i + 1:02d}",
+            f"{day}T{8 + i // 7:02d}:00",
+            f"{day}T{8 + i // 7:02d}:30",
+        )
+    events = listed(model_server, thread, db, {"date": TODAY, "until": "2026-12-10"})
+
+    [result] = results(events)
+    assert result.data["result"] == (
+        "Calendar is now open on the screen, showing the first 20 of 23 events (this "
+        "week). The user can see them. Say one short line."
+    )
+    assert said(events) == "You have 23 events this week. Showing the first 20."
+    [view] = views(events)
+    assert (len(view["rows"]), view["total"]) == (20, 23)
+
+    model_server.script(reply("Ok."))
+    turn(thread, db, "thanks")
+    [shown] = tool_contents(model_server)
+    assert shown.startswith(
+        "Calendar is open on the screen. The user is looking at this list (the first "
+        "20 of 23 events):\n1. Meeting 01 | "
+    )
+
+    # a change lists it again, the count with it
+    model_server.script(final(tool_calls=[tool_call("delete_event", {"number": 1})]))
+    events = turn(thread, db, "cancel the first")
+    after = answered(model_server, thread, db, events, True)
+    [view] = views(after)
+    assert (len(view["rows"]), view["total"]) == (20, 22)
 
 
 def test_a_list_of_several_days_names_each_events_day(seeded, model_server, thread, db):
@@ -553,8 +592,84 @@ def test_a_change_that_fails_after_the_yes_is_answered_by_the_model(
     after = answered(model_server, thread, db, events, True, "It is gone already.")
 
     [result] = results(after)
-    assert result.data["ok"] is False
+    assert (result.data["result"], result.data["ok"]) == (
+        '"Team sync" is no longer on the list.',
+        False,
+    )
     assert said(after) == "It is gone already."
+
+
+# ---------- the numbers of one reply ----------
+
+
+def asked_about(events):
+    """The event the question `events` ended with is about."""
+    [value] = [
+        row["value"]
+        for row in events[-1].data["decision"]["rows"]
+        if row["label"] == "Event"
+    ]
+    return value
+
+
+@pytest.mark.parametrize(
+    ("first", "second"), [(True, True), (True, False), (False, True)]
+)
+def test_two_numbers_in_one_reply_name_the_events_the_model_saw(
+    seeded, model_server, thread, db, first, second
+):
+    add("7", "Gym", "2026-12-05T18:00", "2026-12-05T19:00")
+    listed(model_server, thread, db)  # 1. Dentist, 2. Team sync, 3. Gym
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("delete_event", {"number": 1}),
+                tool_call("delete_event", {"number": 2}),
+            ]
+        )
+    )
+    events = turn(thread, db, "cancel the first two")
+    assert asked_about(events) == "Dentist"
+
+    events = answered(model_server, thread, db, events, first)
+    # the list on the screen may be renumbered since: 2 is still "Team sync", marked
+    # where it is now
+    assert events[-1].kind == "approval_request"
+    assert asked_about(events) == "Team sync"
+    assert views(events)[-1]["asking"] == (1 if first else 2)
+
+    after = answered(
+        model_server, thread, db, events, second, None if second else "Ok."
+    )
+    assert (stored("3") is None) is first
+    assert (stored("4") is None) is second
+    assert stored("7") is not None
+    if second:
+        assert coded_line(after) == 'Deleted: "Team sync".'
+
+
+def test_an_event_a_number_named_that_is_gone_by_its_turn_is_refused_by_its_title(
+    seeded, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("delete_event", {"number": 2}),
+                tool_call("update_event", {"number": 2, "time": "16:00"}),
+            ]
+        )
+    )
+    events = turn(thread, db, "cancel the second, and move it to four")
+    after = answered(model_server, thread, db, events, True, "It is cancelled.")
+
+    assert [r.data["result"] for r in results(after)] == [
+        'Deleted "Team sync".',
+        '"Team sync" is no longer on the list.',
+    ]
+    assert not [e for e in after if e.kind == "approval_request"]
+    assert tuple(stored("3")) == ("Dentist", "2026-12-05T10:00", "2026-12-05T11:00")
+    assert said(after) == "It is cancelled."
 
 
 def test_without_a_calendar_list_the_model_says_what_changed_and_reads_the_id(
@@ -874,6 +989,7 @@ def test_start_opens_calendar_and_its_clicks_answer_with_their_codes(
             row(1, "Standup", "9:00–9:30 AM"),
             row(2, "Lunch with Sam", "12:30–1:30 PM", "Cafe Rio"),
         ],
+        "total": 2,
         "open": None,
         "asking": None,
     }

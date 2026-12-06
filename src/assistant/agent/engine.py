@@ -544,14 +544,47 @@ def _screen(
 ) -> Iterator[app_view.Screen]:
     """The chat's app view, held for the tool calls inside the block
     (`app_view.current`), with the version of its latest view, shown or closed;
-    `request_id` is the request they run, and `lists` the list tools its turn asked
-    for (`_listed`)."""
+    `request_id` is the request they run, whose numbers name the rows of the view its
+    reply was written from (`_seen`), and `lists` the list tools its turn asked for
+    (`_listed`). With no request (a click), a number names a row of the view held."""
     note = record.latest_note(thread_id, app_view.NOTE, db_path=db_path)
     data = {} if note is None else note.payload["data"]
     view = None if note is None else apps.kept(data)
-    screen = app_view.Screen(view, request_id, data.get("version", 0), lists)
+    seen = None if request_id is None else _seen(thread_id, request_id, db_path)
+    screen = app_view.Screen(view, request_id, data.get("version", 0), lists, seen=seen)
     with app_view.held(screen):
         yield screen
+
+
+def _keep_seen(turn: "_Turn", requests: list[dict]) -> None:
+    """Record, before any of `requests` (one reply's, as recorded) is checked, the
+    chat's app view as the reply was written from it (`app_view.SEEN`): the rows their
+    numbers name, with each item's id and what it is called, from then on, whatever
+    the view becomes while they run or wait for the user. What is open on it, and the
+    fences, are left out: a number names a row. Nothing is recorded when the chat has
+    no view: their numbers name nothing (`_seen`)."""
+    view = _view(turn.thread_id, turn.db_path)
+    if view is None:
+        return
+    view = replace(view, fence=None, open=None, open_text=None, open_fence=None)
+    turn.note(
+        app_view.SEEN,
+        {"requests": [request["id"] for request in requests], "view": view.data()},
+    )
+
+
+def _seen(thread_id: str, request_id: str, db_path: Path) -> app_view.View | None:
+    """The app view the reply of the request `request_id` was written from, as its
+    `app_view.SEEN` note keeps it (`_keep_seen`); None when no note names the request:
+    the chat had no view then."""
+    for entry in reversed(record.entries(thread_id, db_path=db_path)):
+        if (
+            entry.kind == "note"
+            and entry.payload["what"] == app_view.SEEN
+            and request_id in entry.payload["data"]["requests"]
+        ):
+            return apps.kept(entry.payload["data"]["view"])
+    return None
 
 
 def _view_event(view: app_view.View | None) -> Event:
@@ -1401,7 +1434,7 @@ def _relist(thread_id: str, view: app_view.View, db_path: Path) -> app_view.View
     if not view.rows and app.empty is not None:
         found = app.empty.format(what=view.what)
     else:
-        found = app.shown(len(view.rows), view.what)
+        found = app.shown(len(view.rows), view.what, view.total)
     request_id = _screen_call(thread_id, app.list_tool, arguments, found, 0, db_path)
     relisted = replace(view, request_id=request_id)
     record.append_note(thread_id, None, app_view.NOTE, relisted.data(), db_path=db_path)
@@ -1535,8 +1568,8 @@ def _dropped(turn: _Turn) -> None:
 
 def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, bool]:
     """The caller's first step (`run_turn`'s `requests`): recorded as a reply with no
-    text, resolved against the whole menu, then the turn goes on as after any tool
-    step. Returns as `_advance` does."""
+    text, the view it was made from kept (`_keep_seen`), resolved against the whole
+    menu, then the turn goes on as after any tool step. Returns as `_advance` does."""
     entry = record.append_assistant(
         turn.thread_id,
         turn.turn_id,
@@ -1545,6 +1578,7 @@ def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, boo
         stop_reason=None,
         db_path=turn.db_path,
     )
+    _keep_seen(turn, entry.payload["requests"])
     outcome = yield from _resolve(
         turn, entry.payload["requests"], menu=registry.names()
     )
@@ -1592,6 +1626,7 @@ def _advance(turn: _Turn) -> Generator[Event, None, bool]:
                 return (yield from _end(turn, "time"))
             if turn.wrap_reason is None:
                 turn.coded = None
+                _keep_seen(turn, reply.requests)
                 outcome = yield from _resolve(turn, reply.requests)
                 if outcome == "paused":
                     return False
@@ -1901,7 +1936,12 @@ def _resolve(
 
     A request is refused, before anybody is asked to approve it, when its tool is not
     on the menu, when its arguments do not fit the tool's schema (`registry.check`),
-    or when a guard refuses it (`security.check_call`)."""
+    or when a guard refuses it (`security.check_call`).
+
+    A number in a request names a row of the app view its reply was written from,
+    kept before the first of the reply's requests was checked (`_keep_seen`): one that
+    follows a change that listed the list again, or that waited behind a question,
+    names the item the model saw, never the row that took its number since."""
     if menu is None:
         menu = {schema["function"]["name"] for schema in turn.schemas()}
     for index, request in enumerate(requests):

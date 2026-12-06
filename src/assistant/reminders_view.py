@@ -7,12 +7,14 @@ user's own text, trusted as `list_reminders`' result is: not fenced, and never c
 as a stranger's. `list_reminders` shows its list as the chat's view when it is the only
 tool of the turn that makes a list and it finds a reminder (`show`); a list asked with
 a tab's arguments is that tab's list, so the model's list of today holds the overdue
-ones too. The model points at a row by its number to change or delete that reminder
-(`numbered`); the user's click marks a row done or not done at once (`APP.act`). After
-any change the view is listed again as it was asked (`refresh`): a new version of the
-same list. A change made while the list is on the screen names its reminder by its
-text, never by an id the model could take for a row's number, and brings the one line
-code ends the turn with once the user said yes to it (`said`).
+ones too. A list shows `MOST` rows at most and says how many matched when there are
+more (`View.total`). The model points at a row by its number to change or delete that
+reminder (`numbered`: a row of the list its reply was written from); the user's click
+marks a row done or not done at once (`APP.act`). After any change the view is listed
+again as it was asked (`refresh`): a new version of the same list. A change made while
+the list is on the screen names its reminder by its text, never by an id the model
+could take for a row's number, and brings the one line code ends the turn with once the
+user said yes to it (`said`).
 """
 
 import logging
@@ -55,10 +57,13 @@ ROWS_TAIL = (
 # done or deleted, or the user's tab has none). Not sampled.
 EMPTY = "Reminders is open on the screen. Its list ({what}) is empty."
 # The turn's answer when a list was shown (the result's ``answer``): code writes this
-# one line and ends the turn.
+# one line and ends the turn. A list cut at `MOST` rows says how many matched
+# (`{count}`) and how many it shows (`*_CUT`, not sampled).
 LISTED_TODAY = "You have {count} today."
 LISTED = "Here are {count} ({what})."
 LISTED_ONE = "Here is 1 reminder ({what})."
+LISTED_TODAY_CUT = "You have {count} today. Showing the first {shown}."
+LISTED_CUT = "You have {count} ({what}). Showing the first {shown}."
 # A change made while the list is on the screen (`said`), by kind: what the model reads
 # of it, with no id that could pass for a row's number, and the turn's answer code
 # writes once the user said yes, naming the reminder as its question did. `{when}` is
@@ -153,9 +158,9 @@ def _tab(asked: _Asked) -> str | None:
     return next((tab for tab in TABS if _tab_asked(tab) == asked), None)
 
 
-def _rows(asked: _Asked, tab: str | None) -> tuple[Row, ...]:
+def _rows(asked: _Asked, tab: str | None) -> tuple[tuple[Row, ...], int]:
     """The reminders of the list (`MOST` at most), by day, then time (none first), then
-    id; Today's has the overdue ones before today's."""
+    id; Today's has the overdue ones before today's. And how many matched."""
     today = _today().isoformat()
     where, params = ["done = ?"], [1 if asked.done else 0]
     if tab == "today":
@@ -167,10 +172,10 @@ def _rows(asked: _Asked, tab: str | None) -> tuple[Row, ...]:
     with store.connect() as conn:
         found = conn.execute(
             f"SELECT id,text,date,time,done FROM reminders WHERE {' AND '.join(where)} "
-            "ORDER BY date,time,id LIMIT ?",
-            [*params, MOST],
+            "ORDER BY date,time,id",
+            params,
         ).fetchall()
-    return tuple(
+    rows = tuple(
         Row(
             n=n,
             reminder_id=r["id"],
@@ -179,8 +184,9 @@ def _rows(asked: _Asked, tab: str | None) -> tuple[Row, ...]:
             done=bool(r["done"]),
             overdue=not r["done"] and r["date"] < today,
         )
-        for n, r in enumerate(found, start=1)
+        for n, r in enumerate(found[:MOST], start=1)
     )
+    return rows, len(found)
 
 
 def _what(asked: _Asked, tab: str | None) -> str:
@@ -216,7 +222,7 @@ def show(date: str | None = None, until: str | None = None, done=None) -> "View 
         return None
     asked = _asked(date, until, done)
     tab = _tab(asked)
-    rows = _rows(asked, tab)
+    rows, total = _rows(asked, tab)
     if not rows and screen.request_id is not None:
         return None
     what = _what(asked, tab)
@@ -227,6 +233,7 @@ def show(date: str | None = None, until: str | None = None, done=None) -> "View 
         what=what,
         as_of=_as_of(),
         rows=rows,
+        total=total,
         request_id=screen.request_id,
         tab=tab,
         arguments=None
@@ -239,15 +246,21 @@ def show(date: str | None = None, until: str | None = None, done=None) -> "View 
 
 def receipt(view: "View") -> ToolResult:
     """What `list_reminders` tells the model after showing `view` with rows
-    (`app_view.SHOWN`), with the turn's one-line answer (``data["answer"]``)."""
+    (`app_view.SHOWN`: how many matched too, when the list was cut), with the turn's
+    one-line answer (``data["answer"]``)."""
     count = len(view.rows)
-    if view.tab == "today":
+    total = view.total if view.total is not None else count
+    if total > count and view.tab == "today":
+        answer = LISTED_TODAY_CUT.format(count=APP.count(total), shown=count)
+    elif total > count:
+        answer = LISTED_CUT.format(count=APP.count(total), what=view.what, shown=count)
+    elif view.tab == "today":
         answer = LISTED_TODAY.format(count=APP.count(count))
     elif count == 1:
         answer = LISTED_ONE.format(what=view.what)
     else:
         answer = LISTED.format(count=APP.count(count), what=view.what)
-    return ToolResult(APP.shown(count, view.what), data={"answer": answer})
+    return ToolResult(APP.shown(count, view.what, view.total), data={"answer": answer})
 
 
 def refresh() -> None:
@@ -262,25 +275,29 @@ def refresh() -> None:
     asked = (
         _tab_asked(view.tab) if view.tab is not None else _asked(**view.arguments or {})
     )
+    rows, total = _rows(asked, view.tab)
     screen.refresh(
         replace(
             view,
             version=screen.version + 1,
             as_of=_as_of(),
-            rows=_rows(asked, view.tab),
+            rows=rows,
+            total=total,
             asking=None,
         )
     )
 
 
-def numbered(n: int) -> int:
-    """The id of the reminder numbered `n` in the Reminders list on the screen. A
-    number that names none is a `Failure` that says what is on the screen."""
-    view = app_view.shown(APP)
+def numbered(n: int) -> Row:
+    """The row numbered `n` in the Reminders list the request's numbers name
+    (`app_view.seen`: the list its reply was written from), with the id and the text
+    of its reminder as they were then. A number that names none is a `Failure` that
+    says what is on that list."""
+    view = app_view.seen(APP)
     row = view.row(n) if view is not None else None
     if row is None:
         raise Failure(f"There is no reminder {n}. {APP.on_screen(view)}")
-    return row.reminder_id
+    return row
 
 
 def ask(reminder_id: int) -> None:

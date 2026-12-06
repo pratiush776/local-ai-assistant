@@ -5,12 +5,14 @@ Its tabs: Today, Tomorrow and This week (the next 7 days, today first). Its rows
 user's own calendar, trusted as `list_events`' result is: not fenced, and never counted
 as a stranger's. `list_events` shows its list as the chat's view when it is the only
 tool of the turn that makes a list and it finds an event (`show`); a list asked with a
-tab's arguments is that tab's list. The model points at a row by its number to change
-or delete that event (`numbered`). The user has no clicks on a row. After any change
-the view is listed again as it was asked (`refresh`): a new version of the same list. A
-change made while the list is on the screen names its event by its title, never by an
-id the model could take for a row's number, and brings the one line code ends the turn
-with once the user said yes to it (`said`).
+tab's arguments is that tab's list. A list shows `MOST` rows at most and says how many
+matched when there are more (`View.total`). The model points at a row by its number to
+change or delete that event (`numbered`: a row of the list its reply was written
+from). The user has no clicks on a row. After any change the view is listed again as
+it was asked (`refresh`): a new version of the same list. A change made while the list
+is on the screen names its event by its title, never by an id the model could take for
+a row's number, and brings the one line code ends the turn with once the user said yes
+to it (`said`).
 """
 
 import datetime as dt
@@ -43,8 +45,10 @@ ROWS_TAIL = (
 # moved away or deleted, or the user's tab has none). Not sampled.
 EMPTY = "Calendar is open on the screen. Its list ({what}) is empty."
 # The turn's answer when a list was shown (the result's ``answer``): code writes this
-# one line and ends the turn. Provisional.
+# one line and ends the turn. Provisional. A list cut at `MOST` rows says how many
+# matched (`{count}`) and how many it shows (`LISTED_CUT`).
 LISTED = "You have {count} {what}."
+LISTED_CUT = "You have {count} {what}. Showing the first {shown}."
 # A change made while the list is on the screen (`said`), by kind: what the model reads
 # of it, with no id that could pass for a row's number, and the turn's answer code
 # writes once the user said yes, naming the event as its question did. `{when}` is the
@@ -138,16 +142,17 @@ def _when(start: dt.datetime, end: dt.datetime, one_day: bool) -> str:
     return when.span_in_words(start, end)
 
 
-def _rows(asked: _Asked) -> tuple[Row, ...]:
-    """The events of the list (`MOST` at most), in calendar order."""
+def _rows(asked: _Asked) -> tuple[tuple[Row, ...], int]:
+    """The events of the list (`MOST` at most), in calendar order, and how many
+    matched."""
     with store.connect() as conn:
         found = conn.execute(
             "SELECT id,title,start,end,location FROM events "
-            f"WHERE substr(start, 1, 10) BETWEEN ? AND ? {_ORDER} LIMIT ?",
-            (asked.first.isoformat(), asked.last.isoformat(), MOST),
+            f"WHERE substr(start, 1, 10) BETWEEN ? AND ? {_ORDER}",
+            (asked.first.isoformat(), asked.last.isoformat()),
         ).fetchall()
     one_day = asked.first == asked.last
-    return tuple(
+    rows = tuple(
         Row(
             n=n,
             event_id=str(r["id"]),
@@ -159,8 +164,9 @@ def _rows(asked: _Asked) -> tuple[Row, ...]:
             ),
             where=r["location"] or None,
         )
-        for n, r in enumerate(found, start=1)
+        for n, r in enumerate(found[:MOST], start=1)
     )
+    return rows, len(found)
 
 
 def _what(asked: _Asked, tab: str | None) -> str:
@@ -189,7 +195,7 @@ def show(date: str, until: str | None = None) -> "View | None":
         return None
     asked = _asked(date, until)
     tab = _tab(asked)
-    rows = _rows(asked)
+    rows, total = _rows(asked)
     if not rows and screen.request_id is not None:
         return None
     what = _what(asked, tab)
@@ -200,6 +206,7 @@ def show(date: str, until: str | None = None) -> "View | None":
         what=what,
         as_of=_as_of(),
         rows=rows,
+        total=total,
         request_id=screen.request_id,
         tab=tab,
         arguments=None
@@ -212,12 +219,15 @@ def show(date: str, until: str | None = None) -> "View | None":
 
 def receipt(view: "View") -> ToolResult:
     """What `list_events` tells the model after showing `view` with rows
-    (`app_view.SHOWN`), with the turn's one-line answer (``data["answer"]``)."""
-    count = APP.count(len(view.rows))
-    return ToolResult(
-        APP.shown(len(view.rows), view.what),
-        data={"answer": LISTED.format(count=count, what=view.what)},
-    )
+    (`app_view.SHOWN`: how many matched too, when the list was cut), with the turn's
+    one-line answer (``data["answer"]``)."""
+    shown = len(view.rows)
+    total = view.total if view.total is not None else shown
+    if total > shown:
+        answer = LISTED_CUT.format(count=APP.count(total), what=view.what, shown=shown)
+    else:
+        answer = LISTED.format(count=APP.count(shown), what=view.what)
+    return ToolResult(APP.shown(shown, view.what, view.total), data={"answer": answer})
 
 
 def refresh() -> None:
@@ -232,25 +242,29 @@ def refresh() -> None:
     asked = (
         _tab_asked(view.tab) if view.tab is not None else _asked(**view.arguments or {})
     )
+    rows, total = _rows(asked)
     screen.refresh(
         replace(
             view,
             version=screen.version + 1,
             as_of=_as_of(),
-            rows=_rows(asked),
+            rows=rows,
+            total=total,
             asking=None,
         )
     )
 
 
-def numbered(n: int) -> str:
-    """The id of the event numbered `n` in the Calendar list on the screen. A number
-    that names none is a `Failure` that says what is on the screen."""
-    view = app_view.shown(APP)
+def numbered(n: int) -> Row:
+    """The row numbered `n` in the Calendar list the request's numbers name
+    (`app_view.seen`: the list its reply was written from), with the id and the title
+    of its event as they were then. A number that names none is a `Failure` that says
+    what is on that list."""
+    view = app_view.seen(APP)
     row = view.row(n) if view is not None else None
     if row is None:
         raise Failure(f"There is no event {n}. {APP.on_screen(view)}")
-    return row.event_id
+    return row
 
 
 def ask(event_id: str) -> None:

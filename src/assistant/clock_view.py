@@ -4,7 +4,8 @@ user's reminders still to come today, held by code.
 Only the user opens it (the web call's "start"): its list tool, `show_clock`, is one the
 screen runs and the model is never offered (`tools.registry.SCREEN_ONLY`). It has no
 tabs and no clicks on a row. Its rows are today's reminders that are not done and have
-a time later than now, the user's own text, trusted as `list_reminders`' result is. The
+a time later than now (`MOST` at most, and how many there are when there are more:
+`View.total`), the user's own text, trusted as `list_reminders`' result is. The
 time it shows is the page's (`View.now`, set when the view is made); the model reads
 only the reminders, and `current_time` stays where it reads the time.
 """
@@ -53,24 +54,25 @@ class Row:
         return {"n": self.n, "text": self.text, "when": self.when}
 
 
-def _rows(now: datetime) -> tuple[Row, ...]:
+def _rows(now: datetime) -> tuple[tuple[Row, ...], int]:
     """The reminders of the day of `now` that are not done and have a time later than
-    `now` (`MOST` at most), by time, then id."""
+    `now` (`MOST` at most), by time, then id, and how many there are."""
     with store.connect() as conn:
         found = conn.execute(
             "SELECT id,text,time FROM reminders WHERE done = 0 AND date = ? "
-            "AND time IS NOT NULL AND time > ? ORDER BY time,id LIMIT ?",
-            (now.date().isoformat(), f"{now:%H:%M}", MOST),
+            "AND time IS NOT NULL AND time > ? ORDER BY time,id",
+            (now.date().isoformat(), f"{now:%H:%M}"),
         ).fetchall()
-    return tuple(
+    rows = tuple(
         Row(
             n=n,
             reminder_id=r["id"],
             text=r["text"],
             when=when.clock_time(time.fromisoformat(r["time"])),
         )
-        for n, r in enumerate(found, start=1)
+        for n, r in enumerate(found[:MOST], start=1)
     )
+    return rows, len(found)
 
 
 def _show_clock() -> ToolResult:
@@ -81,18 +83,19 @@ def _show_clock() -> ToolResult:
     if screen is None:
         raise Failure("Clock opens only on the screen.")
     now = clock.local_now()
-    rows = _rows(now)
+    rows, total = _rows(now)
     view = View(
         version=screen.version + 1,
         title="Clock",
         what=WHAT,
         as_of=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
         rows=rows,
+        total=total,
         request_id=screen.request_id,
         now=when.in_words(now.date(), f"{now:%H:%M}"),
     )
     screen.show(view)
-    return ToolResult(APP.shown(len(rows), WHAT))
+    return ToolResult(APP.shown(len(rows), WHAT, total))
 
 
 # The screen's, never the model's: `tools.registry.SCREEN_ONLY` holds it.
