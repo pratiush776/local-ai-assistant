@@ -198,7 +198,8 @@ class Screen:
     a click). `version` is the version of the chat's latest view, shown or closed (0
     before the first): a new list takes the next one. `app` is the app of the view
     held, kept once it is closed. `lists` are the tools of the turn's requests that
-    make a list (`apps.LISTS`), this request's included (none for a click)."""
+    make a list (`apps.LISTS`), this request's included (none for a click).
+    `refreshed`: the list held was listed again after a change (`refresh`)."""
 
     def __init__(
         self,
@@ -213,12 +214,21 @@ class Screen:
         self.app = view.app if view is not None else None
         self.lists = lists
         self.changed = False
+        self.refreshed = False
 
     def show(self, view: View) -> None:
         self.view = view
         self.version = view.version
         self.app = view.app
         self.changed = True
+
+    def refresh(self, view: View) -> None:
+        """Show `view`, the list held as it is after a change to its items. The turn
+        loop records it as a new list at the newest point of the conversation, so the
+        model reads the rows as they are now after the change, not where the list was
+        first made."""
+        self.show(view)
+        self.refreshed = True
 
     def close(self) -> None:
         """Close the app: the chat has no view from now on (`closed`)."""

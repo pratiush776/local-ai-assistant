@@ -21,6 +21,7 @@ import json
 import sys
 import time
 from contextlib import ExitStack
+from dataclasses import replace
 
 import pytest
 from fake_model_server import final, reply, tool_call
@@ -256,11 +257,13 @@ def test_the_next_turn_reads_the_rows_from_the_view_in_place_of_the_result(
     turn(thread, db, "thanks")
     assert tool_contents(model_server) == [TODAY_SHOWN]
 
-    # the rows are the view's as it is now: a reminder marked done leaves them
+    # the rows are the view's as it is now: a reminder marked done leaves them, and
+    # the list is read again at the newest point, the first one retired
     engine.screen_click(thread, "done", 1, 1, db_path=db)
     model_server.script(reply("Ok."))
     turn(thread, db, "and now?")
-    [shown] = tool_contents(model_server)
+    [retired, shown] = tool_contents(model_server)
+    assert retired == RETIRED_REMINDERS
     assert "Call the bank" not in shown
     assert "1. Pay rent | Friday, December 4 at 9:00 AM\n" in shown
     assert shown.startswith(
@@ -386,6 +389,182 @@ def test_update_by_number_asks_with_the_row_marked_and_a_yes_lists_it_again(
     after = answered(model_server, thread, db, events, True)
     assert coded_line(after) == 'Deleted: "Pick up the parcel".'
     assert [r["text"] for r in views(after)[-1]["rows"]] == ["Call the bank"]
+
+
+def list_call(arguments):
+    return {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {"function": {"name": "list_reminders", "arguments": arguments}}
+        ],
+    }
+
+
+def test_after_approved_changes_the_list_as_it_is_now_is_the_newest_result(
+    seeded, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    for asked, text in [
+        ({"number": 2, "done": True}, "mark the second one as done"),
+        ({"number": 1}, "delete the first one"),
+    ]:
+        name = "update_reminder" if "done" in asked else "delete_reminder"
+        events = asked_to(model_server, thread, db, name, asked, text)
+        after = answered(model_server, thread, db, events, True)
+        # the version rises with the change; the page sees nothing else
+        assert views(after)[-1]["asking"] is None
+    assert engine._view(thread, db).version == 3
+
+    model_server.script(reply("Which day?"))
+    turn(thread, db, "move the last one to Saturday")
+
+    sent = last_request(model_server)
+    assert sent[-8:] == [
+        {"role": "tool", "tool_name": "list_reminders", "content": RETIRED_REMINDERS},
+        {"role": "user", "content": "delete the first one"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"function": {"name": "delete_reminder", "arguments": {"number": 1}}}
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_name": "delete_reminder",
+            "content": 'Deleted "Call the bank".',
+        },
+        {"role": "assistant", "content": 'Deleted: "Call the bank".'},
+        list_call({"date": TODAY}),
+        {
+            "role": "tool",
+            "tool_name": "list_reminders",
+            "content": "Reminders is open on the screen. The user is looking at this "
+            "list (1 reminder):\n1. Pick up the parcel | Friday, December 4 at 5:00 "
+            "PM\nThe user can see this list: do not repeat it, say one short line. To "
+            "change a reminder, give its number.",
+        },
+        {"role": "user", "content": "move the last one to Saturday"},
+    ]
+    # every earlier list is retired: the model's own and the one after the first change
+    assert tool_contents(model_server)[:-1] == [RETIRED_REMINDERS] * 2
+    # the lists code made are no turns of the page, and show nothing
+    assert [t["user"] for t in engine.turns(thread, db_path=db)] == [
+        "what are my reminders today?",
+        "mark the second one as done",
+        "delete the first one",
+        "move the last one to Saturday",
+    ]
+    assert [m["content"] for m in engine.history(thread, db_path=db)][3:6] == [
+        'Done: "Pay rent".',
+        "delete the first one",
+        'Deleted: "Call the bank".',
+    ]
+
+
+def test_after_the_users_row_action_the_list_as_it_is_now_is_the_newest_result(
+    seeded, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    after = engine.screen_click(thread, "done", 2, 1, db_path=db)
+    assert after.version == 2
+
+    model_server.script(reply("Ok."))
+    turn(thread, db, "what is left?")
+
+    sent = last_request(model_server)
+    assert sent[-3:] == [
+        list_call({"date": TODAY}),
+        {
+            "role": "tool",
+            "tool_name": "list_reminders",
+            "content": "Reminders is open on the screen. The user is looking at this "
+            "list (2 reminders):\n1. Call the bank | Wednesday, December 2 | overdue\n"
+            "2. Pick up the parcel | Friday, December 4 at 5:00 PM\nThe user can see "
+            "this list: do not repeat it, say one short line. To change a reminder, "
+            "give its number.",
+        },
+        {
+            "role": "user",
+            "content": '[On the screen: the user marked reminder 2 as done: "Pay '
+            'rent".]\nwhat is left?',
+        },
+    ]
+    assert tool_contents(model_server)[0] == RETIRED_REMINDERS
+    assert [t["user"] for t in engine.turns(thread, db_path=db)] == [
+        "what are my reminders today?",
+        "what is left?",
+    ]
+    # the next click is on the list as it is now
+    assert engine._view(thread, db).version == 2
+    assert engine.screen_click(thread, "done", 1, 2, db_path=db).version == 3
+
+
+def screen_calls(thread, db):
+    return [
+        e
+        for e in record.entries(thread, db_path=db)
+        if e.kind == "note" and e.payload["what"] == engine.SCREEN_CALL
+    ]
+
+
+def test_two_changes_in_one_reply_list_it_once_after_the_last(
+    seeded, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("update_reminder", {"number": 2, "done": True}),
+                tool_call("delete_reminder", {"number": 1}),
+            ]
+        )
+    )
+    events = turn(thread, db, "mark the second one done and delete the first")
+    events = answered(model_server, thread, db, events, True)
+    assert events[-1].kind == "approval_request"  # the second change asks in turn
+    answered(model_server, thread, db, events, True)
+    assert len(screen_calls(thread, db)) == 1
+
+    model_server.script(reply("Which day?"))
+    turn(thread, db, "move the last one to Saturday")
+    sent = last_request(model_server)
+    assert [m["role"] for m in sent[-6:]] == [
+        "tool",  # update_reminder
+        "tool",  # delete_reminder
+        "assistant",  # the line code wrote
+        "assistant",
+        "tool",
+        "user",
+    ]
+    assert sent[-3:-1] == [
+        list_call({"date": TODAY}),
+        {
+            "role": "tool",
+            "tool_name": "list_reminders",
+            "content": "Reminders is open on the screen. The user is looking at this "
+            "list (1 reminder):\n1. Pick up the parcel | Friday, December 4 at 5:00 "
+            "PM\nThe user can see this list: do not repeat it, say one short line. To "
+            "change a reminder, give its number.",
+        },
+    ]
+    assert tool_contents(model_server)[0] == RETIRED_REMINDERS
+
+
+def test_a_row_action_on_a_list_whose_request_is_not_in_the_record_keeps_the_view(
+    seeded, model_server, thread, db, caplog
+):
+    listed(model_server, thread, db)
+    lost = replace(engine._view(thread, db), request_id="not-in-the-record")
+    record.append_note(thread, None, app_view.NOTE, lost.data(), db_path=db)
+
+    after = engine.screen_click(thread, "done", 2, 1, db_path=db)
+    kept = engine._view(thread, db)
+    assert (kept.version, kept.request_id) == (2, "not-in-the-record")
+    assert kept.rows == after.rows and len(kept.rows) == 2
+    assert screen_calls(thread, db) == []
+    assert "not in the record" in caplog.text
 
 
 def test_delete_by_number_asks_with_the_row_marked_and_a_yes_lists_it_again(
@@ -619,9 +798,10 @@ def test_the_user_marks_a_done_row_not_done(seeded, model_server, thread, db):
     assert user_contents(model_server)[-1] == (
         '[On the screen: the user marked reminder 1 as not done: "Buy milk".]\noops'
     )
-    # an empty list says so
+    # an empty list says so, at the newest point
     assert tool_contents(model_server) == [
-        "Reminders is open on the screen. Its list (done) is empty."
+        RETIRED_REMINDERS,
+        "Reminders is open on the screen. Its list (done) is empty.",
     ]
 
 
@@ -644,7 +824,8 @@ def test_the_last_reminder_marked_done_leaves_an_empty_list_the_model_reads(
     model_server.script(reply("All done."))
     turn(thread, db, "anything left?")
     assert tool_contents(model_server) == [
-        "Reminders is open on the screen. Its list (due today or overdue) is empty."
+        RETIRED_REMINDERS,
+        "Reminders is open on the screen. Its list (due today or overdue) is empty.",
     ]
 
 

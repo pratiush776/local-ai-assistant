@@ -1512,7 +1512,9 @@ def _answer(said: str, changed: list[_Email]) -> str:
 
 def _changed_rows(action: str, changed: set[str]) -> None:
     """After a change: the rows on the screen of the conversations `changed` follow it
-    (read, unread, starred), and no question waits any more."""
+    (read, unread, starred), and no question waits any more. A list whose rows changed
+    is listed again (`Screen.refresh`: the model reads it as a new list at the newest
+    point)."""
     screen = app_view.current.get()
     view = _view()
     if screen is None or view is None:
@@ -1526,7 +1528,9 @@ def _changed_rows(action: str, changed: set[str]) -> None:
             for row in rows
         )
     after = replace(view, rows=rows, asking=None)
-    if after != view:
+    if rows != view.rows:
+        screen.refresh(after)
+    elif after != view:
         screen.show(after)
 
 

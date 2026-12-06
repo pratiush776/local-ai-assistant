@@ -253,7 +253,8 @@ def receipt(view: "View") -> ToolResult:
 def refresh() -> None:
     """After a change to the reminders: the Reminders view held, when there is one,
     listed again as it was asked (its tab's list on the day it is now), as the next
-    version of the same list, with no question waiting."""
+    version of the same list, with no question waiting (`Screen.refresh`: the model
+    reads it as a new list at the newest point)."""
     screen = app_view.current.get()
     view = app_view.shown(APP)
     if screen is None or not isinstance(view, View):
@@ -261,7 +262,7 @@ def refresh() -> None:
     asked = (
         _tab_asked(view.tab) if view.tab is not None else _asked(**view.arguments or {})
     )
-    screen.show(
+    screen.refresh(
         replace(
             view,
             version=screen.version + 1,

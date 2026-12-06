@@ -650,6 +650,9 @@ class _Turn:
     # closed the app, or made a change the user said yes to while its app's list is
     # on the screen (`_coded_answer`)
     coded: str | None = None
+    # a change listed the app's list again (`Screen.refreshed`): at the turn's end it
+    # is recorded as a new list at the newest point (`_relist`)
+    relist: bool = False
 
     def __post_init__(self) -> None:
         self.context = self.settings.context or context_settings(self.model)
@@ -1195,7 +1198,8 @@ def screen_click(
     none yet, its app was closed, or another app's view is open, which it replaces;
     `version` is None). A list is made through the same door as the app's list tool
     (that tool, run under the chat's view) and recorded as a request of it
-    (`_screen_call`), so the model reads its rows where it reads any list's. The new
+    (`_screen_call`), so the model reads its rows where it reads any list's; a row
+    action that lists the list again is recorded the same way (`_relist`). The new
     view and the click (a ``screen_event`` note, for the model to be told with the
     user's next message) are recorded as notes of no turn.
 
@@ -1231,6 +1235,7 @@ def screen_click(
                 return "action"
             if action not in ("back", "close", "tab", "search", *app.row_actions):
                 return "action"
+        refreshed = False  # a row action listed the list again (`_relist`)
         if view is None or action in ("start", "tab", "search"):
             listed = _asked_list(thread_id, app, action, value, db_path)
             if listed is None:
@@ -1263,10 +1268,15 @@ def screen_click(
                 )
                 return "failed"
             after, event = screen.view, done
+            refreshed = screen.refreshed
         after = _fenced(after)
-        record.append_note(
-            thread_id, None, app_view.NOTE, after.data(), db_path=db_path
-        )
+        relisted = _relist(thread_id, after, db_path) if refreshed else None
+        if relisted is not None:
+            after = relisted
+        else:
+            record.append_note(
+                thread_id, None, app_view.NOTE, after.data(), db_path=db_path
+            )
         record.append_note(
             thread_id, None, builder.SCREEN_EVENT, event, db_path=db_path
         )
@@ -1358,6 +1368,43 @@ def _screen_call(
         thread_id, turn_id, "cleared", {"through": result.id}, db_path=db_path
     )
     return request["id"]
+
+
+def _relist(thread_id: str, view: app_view.View, db_path: Path) -> app_view.View | None:
+    """Record `view`, its app's list listed again after a change to its items
+    (`Screen.refresh`), as a list the screen asked for at this point of the
+    conversation (`_screen_call`: its app's list tool, with the arguments of the
+    request that made the list, and the sentence a list of these rows gets: its app's
+    `empty` one when there are none). From the model's next request on, the rows as
+    they are now are shown in that newest result, directly before what comes next,
+    and the list's earlier result is retired. Then `view`, made by that request, is
+    the chat's view: same version, as nothing changed on the screen. Returns it.
+
+    The arguments are read from the record; when the request that made the list is not
+    there, nothing is recorded (logged) and None is returned: the caller keeps `view`
+    as it is."""
+    arguments = next(
+        (
+            request["arguments"]
+            for entry in reversed(record.entries(thread_id, db_path=db_path))
+            if entry.kind == "assistant"
+            for request in entry.payload["requests"]
+            if request["id"] == view.request_id
+        ),
+        None,
+    )
+    if arguments is None:
+        log.warning("the request of a %s list is not in the record", view.app.name)
+        return None
+    app = view.app
+    if not view.rows and app.empty is not None:
+        found = app.empty.format(what=view.what)
+    else:
+        found = app.shown(len(view.rows), view.what)
+    request_id = _screen_call(thread_id, app.list_tool, arguments, found, 0, db_path)
+    relisted = replace(view, request_id=request_id)
+    record.append_note(thread_id, None, app_view.NOTE, relisted.data(), db_path=db_path)
+    return relisted
 
 
 # ---------- what a turn showed ----------
@@ -1944,10 +1991,14 @@ def _run_tool(turn: _Turn, request: dict, *, approved: bool = False) -> Iterator
         )
     elif screen.changed and screen.view is not None:
         shown = _keep_view(turn.thread_id, turn.turn_id, screen.view, turn.db_path)
+        if screen.view.request_id == request["id"]:  # a new list, made by it
+            turn.relist = False
+        if screen.refreshed:
+            turn.relist = True
         if (
             request["name"] == screen.view.app.list_tool
             and not result.failed
-            and screen.view.request_id == request["id"]  # a new list, made by it
+            and screen.view.request_id == request["id"]
             and screen.view.rows
             and isinstance(answer, str)
         ):
@@ -2392,9 +2443,10 @@ def _end(
     """D3 step 7. Record the ``cleared`` note that ends the turn and puts its results
     into short form from the next request on; when the turn did not end naturally the
     note says how it stopped (`stopped`, a key of `ENDINGS` or the wrap-up's reason),
-    so the conversation read back can say it too (H7). Then the thread is free, and
-    the sentence saying why the turn stopped, ``citations`` and the one ``done``
-    follow.
+    so the conversation read back can say it too (H7). When a change listed the app's
+    list again in the turn (`_Turn.relist`), that list is then recorded after it, at
+    the newest point (`_relist`). Then the thread is free, and the sentence saying why
+    the turn stopped, ``citations`` and the one ``done`` follow.
 
     The sentence's ``delta`` follows the turn's shown-text rule (`_shown_text`): set
     off as a last part when the turn showed anything, bare when it showed nothing. It
@@ -2432,6 +2484,10 @@ def _end(
     if stopped:
         cleared["stopped"] = stopped
     turn.note("cleared", cleared)
+    if turn.relist:
+        view = _view(turn.thread_id, turn.db_path)
+        if view is not None:
+            _relist(turn.thread_id, view, turn.db_path)
     stop_reason, cut_off = turn.stop_state()
     data = {**turn.totals(), "stop_reason": stop_reason, "cut_off": cut_off}
     if stopped:

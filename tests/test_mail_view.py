@@ -1388,3 +1388,51 @@ def test_the_line_quotes_the_subject_plainly():
     plain = " ".join(subject.replace('"', "").split())[:80].rstrip()
     assert len(plain) == 80
     assert gmail._answer("Archived", [email]) == f'Archived: "{plain}".'
+
+
+def test_after_a_yes_that_changes_the_rows_the_list_is_the_newest_result(
+    mail, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    said_after_yes(
+        model_server, thread, db, {"numbers": [1], "action": "star"}, "star the first"
+    )
+    model_server.script(reply("Ok."))
+    turn(thread, db, "thanks")
+
+    sent = last_request(model_server)
+    assert sent[-3]["tool_calls"] == [
+        {"function": {"name": "find_emails", "arguments": {}}}
+    ]
+    newest = sent[-2]
+    assert (newest["role"], newest["tool_name"]) == ("tool", "find_emails")
+    assert newest["content"].startswith(builder.ROWS_HEAD.format(count="3 emails"))
+    assert (
+        "1. Mark Davies | Re: Hiking trip Saturday | today 09:27 | unread | starred\n"
+        in newest["content"]
+    )
+    assert sent[-1] == {"role": "user", "content": "thanks"}
+    assert tool_contents(model_server)[0] == builder.RETIRED_LIST
+    assert [t["user"] for t in engine.turns(thread, db_path=db)] == [
+        "show me my mail",
+        "star the first",
+        "thanks",
+    ]
+
+
+def test_after_a_yes_that_leaves_the_rows_as_they_are_the_list_stays_in_place(
+    mail, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    said_after_yes(
+        model_server, thread, db, {"numbers": [3], "action": "archive"}, "archive it"
+    )
+    model_server.script(reply("Ok."))
+    turn(thread, db, "thanks")
+
+    [rows] = [
+        m["content"]
+        for m in last_request(model_server)
+        if m.get("tool_name") == "find_emails"
+    ]
+    assert rows.startswith(builder.ROWS_HEAD.format(count="3 emails"))
