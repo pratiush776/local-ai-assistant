@@ -220,7 +220,7 @@ SHOW_OR_QUESTION = (
     "Answer with exactly one word: show or question."
 )
 SHOW_OR_QUESTION_TOKENS = 8  # num_predict of that call
-SHOW_OR_QUESTION_SECONDS = 20  # the whole call, gate included: past it, "show"
+SHOW_OR_QUESTION_SECONDS = 60  # the whole call, gate included: past it, "question"
 
 # ---------- the summary of the oldest turns ----------
 
@@ -2224,8 +2224,10 @@ def show_or_question(message: str, *, model: str, turn_id: str | None) -> str:
     screen, else "show": one call with no tools, thinking off, at temperature 0, at most
     `SHOW_OR_QUESTION_TOKENS` out (`SHOW_OR_QUESTION`, with `message` as it was
     written). Its reply is read trimmed, lower-cased and without a closing full stop;
-    anything but "question", a failed call and a call over `SHOW_OR_QUESTION_SECONDS`
-    are "show" (logged), as a list is shown when nothing is asked."""
+    any other reply is "show". A call that failed or ran over `SHOW_OR_QUESTION_SECONDS`
+    is "question" (logged): an answer said over a list costs a sentence, a question
+    left unanswered costs the answer (measured 2026-12-06: with the model server
+    shared, 14 calls timed out at 20 s and every one hid an answer)."""
     try:
         reply = gateway.chat(
             [
@@ -2242,7 +2244,7 @@ def show_or_question(message: str, *, model: str, turn_id: str | None) -> str:
         )
     except (gateway.ContextOverflow, httpx.HTTPError) as exc:
         log.warning("whether a list answers the message could not be asked: %s", exc)
-        return "show"
+        return "question"
     said = reply.content.strip().lower().removesuffix(".")
     return "question" if said == "question" else "show"
 
