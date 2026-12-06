@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppShell } from '../src/components/AppShell'
 import {
   APP_CLOSE_ID,
@@ -12,7 +12,7 @@ import {
   startApp,
 } from '../src/core/apps'
 import { focusAfterTick, reminderTickId } from '../src/core/reminders'
-import { clockFace } from '../src/core/time'
+import { carriesDay, clockFace } from '../src/core/time'
 import type {
   CalendarView,
   ClockView,
@@ -50,33 +50,49 @@ function calendarView(changes: Partial<CalendarView> = {}): CalendarView {
     app: 'calendar',
     version: 5,
     title: 'Tomorrow',
+    as_of: '2026-12-05T14:00:00Z',
+    filter: { tab: 'tomorrow', search: null },
     tabs: [
       { id: 'today', label: 'Today' },
       { id: 'tomorrow', label: 'Tomorrow' },
       { id: 'week', label: 'This week' },
     ],
-    filter: { tab: 'tomorrow' },
     rows: [
-      { n: 1, title: 'Team stand-up', when: '9:00 AM', where: 'Video call' },
-      { n: 2, title: 'Happy hour', when: '5:30 PM', where: null },
+      { n: 1, title: 'Team stand-up', when: '9:00–9:30 AM', where: 'Video call' },
+      { n: 2, title: 'Happy hour', when: '5:30–7:00 PM', where: null },
     ],
+    open: null,
     asking: null,
     ...changes,
   }
 }
+
+/** The week's events, each time with its day, as the backend writes a list of several days. */
+const weekRows = [
+  { n: 1, title: 'Team stand-up', when: 'Monday, December 7, 9:00–9:30 AM', where: 'Video call' },
+  {
+    n: 2,
+    title: 'Late show',
+    when: 'Monday, December 7 at 11:00 PM – Tuesday, December 8 at 1:00 AM',
+    where: null,
+  },
+]
 
 function clockView(changes: Partial<ClockView> = {}): ClockView {
   return {
     app: 'clock',
     version: 6,
     title: 'Clock',
+    as_of: '2026-12-05T14:30:00Z',
+    filter: { tab: null, search: null },
     tabs: [],
-    filter: { tab: null },
-    now: '9:30 AM · Friday, December 5',
     rows: [
       { n: 1, text: 'Lunch with Sarah', when: '12:30 PM' },
       { n: 2, text: 'Submit the receipt', when: '5:00 PM' },
     ],
+    open: null,
+    asking: null,
+    now: 'Saturday, December 5 at 2:30 PM',
     ...changes,
   }
 }
@@ -264,12 +280,34 @@ describe('Reminders in the island', () => {
 })
 
 describe('Calendar in the island', () => {
-  it('lists the events: number, time, title, and where under it when the event says', () => {
+  it('lists the events of one day: number, time, title, and where under it when the event says', () => {
     const [stand, drinks] = rowsOf(shell(calendarView()))
-    expect(words(stand ?? '')).toEqual(['1', '9:00 AM', 'Team stand-up', 'Video call'])
-    expect(words(drinks ?? '')).toEqual(['2', '5:30 PM', 'Happy hour'])
+    expect(words(stand ?? '')).toEqual(['1', '9:00–9:30 AM', 'Team stand-up', 'Video call'])
+    expect(words(drinks ?? '')).toEqual(['2', '5:30–7:00 PM', 'Happy hour'])
     expect(stand).toContain('<span class="text-meta wrap-break-word text-ink-muted">Video call</span>')
-    expect(stand).toContain('<span class="text-meta text-ink-muted tabular-nums">9:00 AM</span>')
+    // The times are one column, as wide as the longest, each on one line.
+    expect(stand).toContain('<span class="text-meta whitespace-nowrap text-ink-muted tabular-nums">9:00–9:30 AM</span>')
+    expect(stand).toMatch(/^<li class="[^"]*\bcol-span-3 grid-cols-subgrid\b/)
+    expect(shell(calendarView())).toMatch(/<ul class="grid grid-cols-\[1\.25rem_max-content_minmax\(0,1fr\)\] /)
+  })
+
+  it('puts a time that carries its day under the title, in a list of several days', () => {
+    const html = shell(calendarView({ title: 'This week', filter: { tab: 'week', search: null }, rows: weekRows }))
+    expect(html).toContain('<ul class="">')
+    const [stand, late] = rowsOf(html)
+    expect(words(stand ?? '')).toEqual(['1', 'Team stand-up', 'Monday, December 7, 9:00–9:30 AM', 'Video call'])
+    expect(words(late ?? '')[1]).toBe('Late show')
+    expect(stand).toMatch(/^<li class="[^"]*\bgrid grid-cols-\[1\.25rem_minmax\(0,1fr\)\]/)
+    expect(stand).not.toContain('whitespace-nowrap')
+  })
+
+  it('tells a time that carries its day from times alone, on a 12- or 24-hour clock', () => {
+    for (const when of ['10:00–11:00 AM', '11:30 AM–12:30 PM', '14:00–15:00', '9:00 am–9:30 am']) {
+      expect(carriesDay(when), when).toBe(false)
+    }
+    for (const when of ['Monday, December 7, 2:00–3:30 PM', 'Thursday 10 December, 14:00–15:00', weekRows[1].when]) {
+      expect(carriesDay(when), when).toBe(true)
+    }
   })
 
   it('has rows that are not controls, and marks the row a question is about', () => {
@@ -282,13 +320,24 @@ describe('Calendar in the island', () => {
 })
 
 describe('the Clock in the island', () => {
-  it('shows the time large, then the date, then what is still to come today', () => {
-    const html = shell(clockView())
-    expect(html).toMatch(/<p class="font-display text-display tabular-nums">9:30 <span[^>]*>AM<\/span><\/p>/)
-    expect(html).toContain('<p class="text-message text-ink-muted">Friday, December 5</p>')
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("shows the page's own time large, then its date, then what is still to come today; never the time in the view", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 5, 9, 30, 20))
+    const face = clockFace(Date.now())
+    const html = shell(clockView({ now: 'Thursday, December 3 at 4:47 PM' }))
+    expect(html).toMatch(
+      new RegExp(`<p class="font-display text-display tabular-nums">${face.time}${face.period === null ? '' : ` <span[^>]*>${face.period}</span>`}</p>`),
+    )
+    expect(html).toContain(`<p class="text-message text-ink-muted">${face.date}</p>`)
+    expect(html).not.toContain('4:47')
+    expect(html).not.toContain('Thursday')
     expect(html).toContain('>Still to come today</h3>')
     const start = html.indexOf('class="island-scroll')
-    expect(html.slice(0, start)).toContain('9:30')
+    expect(html.slice(0, start)).toContain(face.time)
     expect(words(rowsOf(html)[0] ?? '')).toEqual(['1', 'Lunch with Sarah', '12:30 PM'])
     expect(rowsOf(html).some((row) => row.includes('<button'))).toBe(false)
   })
@@ -302,44 +351,33 @@ describe('the Clock in the island', () => {
 })
 
 describe("the Clock's face", () => {
-  const at = (hours: number, minutes: number, seconds = 0) => new Date(2026, 11, 5, hours, minutes, seconds).getTime()
+  // 14:30:40 UTC on Saturday, December 5, 2026.
+  const at = Date.UTC(2026, 11, 5, 14, 30, 40)
 
-  it('is the time the backend wrote, within the minute it was received', () => {
-    expect(clockFace('9:30 AM · Saturday, December 5', at(9, 30, 40), at(9, 30, 59))).toEqual({
-      time: '9:30',
+  it('is the time and date at that moment, its half of the day apart', () => {
+    expect(clockFace(at, 'en-US', 'UTC')).toEqual({ time: '2:30', period: 'PM', date: 'Saturday, December 5' })
+    expect(clockFace(Date.UTC(2026, 11, 5, 0, 5), 'en-US', 'UTC')).toEqual({
+      time: '12:05',
       period: 'AM',
       date: 'Saturday, December 5',
     })
   })
 
-  it("moves on as each minute of the page's own clock turns", () => {
-    expect(clockFace('9:30 AM · Saturday, December 5', at(9, 30, 40), at(9, 31, 0)).time).toBe('9:31')
-    expect(clockFace('11:59 AM · Saturday, December 5', at(11, 59), at(12, 0))).toMatchObject({
-      time: '12:00',
-      period: 'PM',
-    })
-    expect(clockFace('12:05 PM · Saturday, December 5', at(12, 5), at(13, 0)).time).toBe('1:00')
-  })
-
-  it('keeps a 24-hour clock, and writes the next day past midnight', () => {
-    expect(clockFace('09:30 · Saturday, December 5', at(9, 30), at(9, 45))).toEqual({
-      time: '09:45',
-      period: null,
+  it("follows the device's time zone, its date included", () => {
+    expect(clockFace(at, 'en-US', 'America/Los_Angeles')).toEqual({
+      time: '6:30',
+      period: 'AM',
       date: 'Saturday, December 5',
     })
-    expect(clockFace('11:59 PM · Saturday, December 5', at(23, 59), at(23, 59) + 2 * 60_000)).toEqual({
-      time: '12:01',
+    expect(clockFace(at, 'en-US', 'Pacific/Auckland')).toEqual({
+      time: '3:30',
       period: 'AM',
       date: 'Sunday, December 6',
     })
   })
 
-  it('shows a time it can not read as written, and does not move it', () => {
-    expect(clockFace('half past nine · Saturday, December 5', at(9, 30), at(10, 0))).toEqual({
-      time: 'half past nine',
-      period: null,
-      date: 'Saturday, December 5',
-    })
+  it("follows the device's language: a 24-hour clock has no half of the day", () => {
+    expect(clockFace(at, 'en-GB', 'UTC')).toEqual({ time: '14:30', period: null, date: 'Saturday 5 December' })
   })
 })
 

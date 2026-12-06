@@ -2,9 +2,17 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Outlet, useMatch } from 'react-router'
 import { listRefetchInterval, type SaveAfter } from '../core/chats'
-import { appName, closeLeftApp, failureLine, newestView, startApp } from '../core/apps'
+import {
+  appName,
+  clickView,
+  closeLeftApp,
+  failureLine,
+  newestView,
+  startApp,
+  type ClickOutcome,
+} from '../core/apps'
 import { chatTitle } from '../core/time'
-import type { AppId, Thread, ThreadSummary } from '../core/types'
+import type { AppId, Thread, ThreadSummary, View } from '../core/types'
 import {
   createChat,
   threadQuery,
@@ -43,8 +51,8 @@ export function Shell() {
   const pending = usePendingMessage(threadId)
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
   const open = useAppView(onScreen)
-  // An app could not be opened from the Apps menu: one line says so, with the app's name,
-  // for a few seconds.
+  // An app could not be opened from the Apps menu (or, while one was being switched,
+  // closed): one line says so, with the app's name, for a few seconds.
   const [appFailed, setAppFailed] = useState<string | null>(null)
   useEffect(() => {
     if (appFailed === null) return
@@ -52,35 +60,93 @@ export function Shell() {
     return () => clearTimeout(timer)
   }, [appFailed])
 
+  /** The newest view the page has of the chat `id`. */
+  function viewIn(id: string): View | null {
+    return newestView(queryClient.getQueryData<Thread>(threadQuery(api, id).queryKey)?.view, live.get(id)?.turn.view)
+  }
+
   /**
-   * Starts the app `app` in the chat `id`, which has no view of it: the island then opens
-   * with the view, or, open with another app's, shows this one in its place.
+   * Takes a click's answer in the chat `id`, the app of the click being `app`: its view is
+   * the chat's, an older view named reads the chat again (answered once it is read), a
+   * refusal because the chat is busy changes nothing, and a failure says so.
    */
-  async function startIn(id: string, app: AppId) {
+  async function answerIn(id: string, app: string, outcome: ClickOutcome) {
     const key = threadQuery(api, id).queryKey
-    const outcome = await startApp(api, id, app)
     if (outcome.kind === 'view') {
       queryClient.setQueryData<Thread>(key, (read) => (read ? { ...read, view: outcome.view } : read))
     } else if (outcome.kind === 'reread') {
-      void queryClient.invalidateQueries({ queryKey: key })
+      await queryClient.invalidateQueries({ queryKey: key })
     } else if (outcome.kind === 'error') {
       setAppFailed(appName(app))
     }
   }
 
   /**
-   * An app, from an Apps menu: in the chat on the screen where that app is open already,
-   * nothing; in one with no view or another app's, the app is started there. On the
+   * Starts the app `app` in the chat `id`, which has no view of it: the island then opens
+   * with the view, or, open with another app's, shows this one in its place.
+   */
+  async function startIn(id: string, app: AppId) {
+    await answerIn(id, app, await startApp(api, id, app))
+  }
+
+  // A switch: the app last asked for in a chat while one is open there (`null`: closed),
+  // and the requests that bring the chat to it, one at a time (`switchTo`).
+  const wanted = useRef<{ thread: string; app: AppId | null } | null>(null)
+  const switchRun = useRef<Promise<void> | null>(null)
+  const [switching, setSwitching] = useState<string | null>(null)
+
+  /**
+   * Brings the chat `thread` to the app `app` (`null`: none open), while its island holds
+   * as the pill (`switching`). One request is sent at a time; once one is answered, the
+   * next is chosen against the chat's newest view, for the app asked for last, so a choice
+   * made meanwhile takes the place of the one before it, and a close waits for the start
+   * it would otherwise cross. The switch ends with the answer to the last thing asked,
+   * whatever it was.
+   */
+  function switchTo(thread: string, app: AppId | null): Promise<void> {
+    wanted.current = { thread, app }
+    setSwitching(thread)
+    if (switchRun.current) return switchRun.current
+    const run = (async () => {
+      for (let goal = wanted.current; goal !== null; goal = wanted.current) {
+        const view = viewIn(goal.thread)
+        if (goal.app === null) {
+          if (view !== null) {
+            await answerIn(goal.thread, view.app, await clickView(api, goal.thread, view, { action: 'close' }, false))
+          }
+        } else if (view?.app !== goal.app) {
+          await startIn(goal.thread, goal.app)
+        }
+        if (wanted.current === goal) return
+      }
+    })().finally(() => {
+      wanted.current = null
+      switchRun.current = null
+      setSwitching(null)
+    })
+    switchRun.current = run
+    return run
+  }
+
+  /**
+   * An app, from an Apps menu: in the chat on the screen where that app is open already
+   * (or is the one a switch there is bringing), nothing; where another app is open, the
+   * chat is switched to it; in one with no view, the app is started there. On the
    * new-chat screen that chat is its draft chat, made the first time an app is opened
    * there: the app opens over the screen, and nothing is added to the chats list. There
-   * the app is started once the draft has been read on the screen, so the island grows out
-   * of Splash and no read sent before the start can take the view back.
+   * the first app is started once the draft has been read on the screen, so the island
+   * grows out of Splash and no read sent before the start can take the view back.
    */
   const making = useRef(false)
   async function openApp(app: AppId) {
     setAppFailed(null)
+    if (onScreen !== undefined && open.view !== null) {
+      const asked = wanted.current?.thread === onScreen ? wanted.current.app : open.view.app
+      if (asked !== app) await switchTo(onScreen, app)
+      return
+    }
     if (threadId !== undefined) {
-      if (open.view?.app !== app) await startIn(threadId, app)
+      await startIn(threadId, app)
       return
     }
     if (making.current) return // a second press while the draft is being made or read
@@ -91,8 +157,6 @@ export function Shell() {
       if (id === undefined) {
         id = await createChat(api, queryClient)
         draft.remember(id)
-      } else if (open.view?.app === app) {
-        return
       }
       await queryClient.fetchQuery({ ...threadQuery(api, id), staleTime: 0 })
       // Still on that screen: a screen left meanwhile is not opened behind your back.
@@ -242,12 +306,22 @@ export function Shell() {
                 : "Couldn't save that chat to memory."}
             </p>
           )}
-          {appFailed !== null && (
+          {/* While an app is open the island would cover this line: it shows it instead. */}
+          {appFailed !== null && open.view === null && (
             <p role="status" className="px-4 pt-3 text-center text-meta text-ink-muted">
               {failureLine('start', appFailed)}
             </p>
           )}
-          <Outlet context={{ openApp } satisfies ShellContext} />
+          <Outlet
+            context={
+              {
+                openApp,
+                switching,
+                closeAfterSwitch: (thread) => switchTo(thread, null),
+                appFailed: appFailed !== null && open.view !== null ? failureLine('start', appFailed) : null,
+              } satisfies ShellContext
+            }
+          />
         </main>
       </div>
     </div>

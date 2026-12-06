@@ -124,3 +124,6 @@ export function failureLine(action: ViewAction['action'], name: string): string 
 
 /** The id of the island's close button, which the focus is handed to when nothing else fits. */
 export const APP_CLOSE_ID = 'close-app'
+
+/** The id of the app's name at the head of the island, which switches app. */
+export const APP_SWITCHER_ID = 'switch-app'

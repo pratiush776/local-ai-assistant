@@ -29,11 +29,23 @@ export function useServices(): Services {
 export interface ShellContext {
   /** An app chosen from an Apps menu: the chats panel's, or the island's own. */
   openApp: (app: AppId) => Promise<void>
+  /**
+   * The chat whose app is being switched (another app asked for while one is open, and
+   * not answered yet): its island holds as the pill. `null` while none is.
+   */
+  switching: string | null
+  /** Closes the app of the chat `thread` once the switch running there is answered. */
+  closeAfterSwitch: (thread: string) => Promise<void>
+  /**
+   * The line that says an app could not be opened or closed, while an app is open on the
+   * screen: the island shows it, since it would cover it at the top of the screen.
+   */
+  appFailed: string | null
 }
 
-/** The page's handler for an app chosen from an Apps menu, for the screen it holds. */
-export function useOpenApp(): ShellContext['openApp'] {
-  return useOutletContext<ShellContext>().openApp
+/** What the page (Shell) gives the screen it holds: its apps' handlers and their state. */
+export function useShell(): ShellContext {
+  return useOutletContext<ShellContext>()
 }
 
 /** The live turn of a chat, redrawn on every event. */

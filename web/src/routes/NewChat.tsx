@@ -14,8 +14,9 @@ import {
   useAppView,
   useDraftChat,
   useServices,
+  useShell,
 } from '../services'
-import { useIslandPhase } from '../theme/island'
+import { useIsland } from '../theme/island'
 import { sendSplashHome } from '../theme/splash'
 
 const SUGGESTIONS = [
@@ -64,9 +65,7 @@ export function NewChat() {
   })
   const app = useAppView(draftId)
   const open = app.view !== null
-  const [lastView, setLastView] = useState(app.view)
-  if (app.view !== null && app.view !== lastView) setLastView(app.view)
-  const shownView = app.view ?? lastView
+  const { switching } = useShell()
 
   // The layout follows the app: a chat's from before the island grows until it is home
   // again. The column is measured just before each change (`from`) and moves from there
@@ -84,7 +83,12 @@ export function NewChat() {
     if (isFetchedAfterMount) moveFrom(box, scroller.current, start)
   }, [layout, isFetchedAfterMount])
 
-  const { phase, island } = useIslandPhase(open && chat, isFetchedAfterMount, splash)
+  const { phase, shown, unfolding, island } = useIsland(
+    chat ? app.view : null,
+    switching === draftId,
+    isFetchedAfterMount,
+    splash,
+  )
 
   const wanted: Layout = open || phase !== 'closed' ? 'chat' : 'welcome'
   useLayoutEffect(() => {
@@ -191,15 +195,9 @@ export function NewChat() {
         </div>
       </div>
 
-      {draftId !== undefined && phase !== 'closed' && shownView !== null && (
-        <Island ref={island} phase={phase} label={appName(shownView.app)}>
-          <ChatApp
-            threadId={draftId}
-            view={shownView}
-            running={app.running}
-            island={island}
-            dismissable={phase === 'open'}
-          />
+      {draftId !== undefined && phase !== 'closed' && shown !== null && (
+        <Island ref={island} phase={phase} unfolding={unfolding} label={appName(shown.app)}>
+          <ChatApp threadId={draftId} view={shown} running={app.running} island={island} phase={phase} />
         </Island>
       )}
     </>

@@ -79,8 +79,7 @@ export function AppShell({
       body = (
         <AppList
           {...list}
-          // A new time from the backend starts the page's own clock again from there.
-          lead={<ClockFace key={`${view.version}|${view.now}`} now={view.now} />}
+          lead={<ClockFace />}
           heading="Still to come today"
           empty={view.rows.length === 0 ? 'Nothing else today.' : null}
         >

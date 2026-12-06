@@ -1,62 +1,115 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import type { View } from '../core/types'
 
 /**
  * Where the island is in its morph: `closed` (not drawn; Splash at home), `home` (drawn
  * for one frame as Splash, at Splash's place, so the growing starts from there), `open`
- * (growing, or grown), `closing` (folding back into Splash on its way home).
+ * (growing, or grown), `pill` (folded in its place into a pill with Splash's eyes, while
+ * another app takes the open one's place), `closing` (folding back into Splash on its way
+ * home).
  */
-export type IslandPhase = 'closed' | 'home' | 'open' | 'closing'
+export type IslandPhase = 'closed' | 'home' | 'open' | 'pill' | 'closing'
 
 /** Splash's body, in rem: the size of the island at home. */
 const SPLASH_REM = 2.1
 
 /**
- * The phase when the island is asked to open or close in `phase`. Opening starts from
- * Splash at home, or turns a closing island back from where it is; closing folds an open
- * (or still growing) island back home.
+ * How long the pill holds, at least, once it has folded: long enough to read as a moment.
+ * Where motion is reduced there is no pill, and nothing to hold.
  */
-export function phaseFor(phase: IslandPhase, open: boolean): IslandPhase {
-  if (open) return phase === 'closed' || phase === 'home' ? 'home' : 'open'
-  return phase === 'closed' || phase === 'home' ? 'closed' : 'closing'
+export const PILL_HOLD_MS = 120
+
+/** The island as drawn. */
+export interface IslandState {
+  phase: IslandPhase
+  /**
+   * The view it draws: the chat's, except that the app leaving is drawn until the pill
+   * has folded over it; closed or closing, the last one it drew.
+   */
+  shown: View | null
+  /** In the pill: it has folded and held its beat, so the next app opens out of it once it is in. */
+  folded: boolean
+  /** Opening out of the pill, not out of Splash: it has its own timing (index.css). */
+  unfolding: boolean
+}
+
+/** The island as it is drawn on arriving in a chat: open with its view, or closed. */
+export function arrivedIsland(view: View | null): IslandState {
+  return { phase: view ? 'open' : 'closed', shown: view, folded: false, unfolding: false }
 }
 
 /**
- * The phase once the chat's view, or whether the chat was read since you arrived in it,
- * changes. Until that read, and on the read itself, the island is drawn as it is: arriving
- * in a chat never plays the morph.
+ * The island once the chat's view (`view`, `null` when no app is open) or `held` (a
+ * switch of app runs: the app asked for, or a close asked during it, is not answered yet)
+ * changes. Until the chat is read since you arrived, and on that read itself (`moving`
+ * false), it is drawn as it is: arriving in a chat never plays the morph.
+ *
+ * Opening starts from Splash at home, or turns a closing island back from where it is;
+ * closing folds the island home from wherever it is. Another app's view, or a switch
+ * asked for, folds an open island into the pill, still drawing the app that leaves; once
+ * folded it draws the newest view, and it opens out of the pill when that view is in and
+ * nothing is held (`useIsland`). A view of the same app is drawn in place.
  */
-export function nextPhase(
-  phase: IslandPhase,
-  was: { open: boolean; loaded: boolean },
-  open: boolean,
-): IslandPhase {
-  return was.loaded ? phaseFor(phase, open) : open ? 'open' : 'closed'
+export function islandAfter(
+  state: IslandState,
+  view: View | null,
+  held: boolean,
+  moving: boolean,
+): IslandState {
+  if (!moving) return { ...arrivedIsland(view), shown: view ?? state.shown }
+  const settled = { folded: false, unfolding: false }
+  if (view === null) {
+    const home = state.phase === 'closed' || state.phase === 'home'
+    return { ...state, ...settled, phase: home ? 'closed' : 'closing' }
+  }
+  switch (state.phase) {
+    case 'closed':
+    case 'home':
+      return { ...settled, phase: 'home', shown: view }
+    case 'closing':
+      return { ...settled, phase: 'open', shown: view }
+    case 'open':
+      return held || view.app !== state.shown?.app
+        ? { ...state, phase: 'pill', folded: false }
+        : { ...state, shown: view }
+    case 'pill':
+      return state.folded ? { ...state, shown: view } : state
+  }
 }
 
 /**
- * The island's morph, as `open` changes: one surface that is Splash at home and the island
- * at the top centre. Opening, the island is drawn for one frame exactly where Splash is
- * (`splash`, its body), as Splash (its paper, its eyes) and in Splash's place; then it
- * rises and grows into the island while the eyes give way to the app. Closing is the same
- * way back, and Splash takes its place again once it is home. Both are transitions of the
- * island's transform and clip (index.css), so a change of mind turns them back from where
- * they are. `loaded`: the chat was read since you arrived (see `nextPhase`). `island` is
- * for the island's section.
+ * The island's morph, as the chat's view (`view`) and `held` change (`islandAfter`): one
+ * surface that is Splash at home and the island at the top centre. Opening, the island is
+ * drawn for one frame exactly where Splash is (`splash`, its body), as Splash (its paper,
+ * its eyes) and in Splash's place; then it rises and grows into the island while the eyes
+ * give way to the app. Closing is the same way back, and Splash takes its place again once
+ * it is home. Switching app, it folds in its place into the pill and the eyes come into its
+ * middle; once folded it holds for at least `PILL_HOLD_MS` and for as long as `held`, then
+ * opens out of the pill with the next app. All of these are transitions of the island's
+ * transform and clip (index.css), so a change of mind turns them back from where they are.
+ * `loaded`: the chat was read since you arrived. `island` is for the island's section.
  */
-export function useIslandPhase(
-  open: boolean,
+export function useIsland(
+  view: View | null,
+  held: boolean,
   loaded: boolean,
   splash: RefObject<HTMLElement | null>,
-): { phase: IslandPhase; island: RefObject<HTMLElement | null> } {
+): IslandState & { island: RefObject<HTMLElement | null> } {
   const island = useRef<HTMLElement>(null)
-  const [phase, setPhase] = useState<IslandPhase>(open ? 'open' : 'closed')
-  const [was, setWas] = useState({ open, loaded })
-  if (open !== was.open || loaded !== was.loaded) {
-    setWas({ open, loaded })
-    setPhase(nextPhase(phase, was, open))
+  const [state, setState] = useState(() => arrivedIsland(view))
+  const [was, setWas] = useState({ view, held, loaded })
+  if (view !== was.view || held !== was.held || loaded !== was.loaded) {
+    setWas({ view, held, loaded })
+    setState(islandAfter(state, view, held, was.loaded))
   }
+  const { phase, shown, folded } = state
+  // The newest view, for the moment the pill has folded.
+  const latest = useRef(view)
+  useEffect(() => {
+    latest.current = view
+  })
 
-  // At home, and on the way home, the island is moved onto Splash; open, it is in its place.
+  // At home, and on the way home, the island is moved onto Splash; otherwise it is in its place.
   useLayoutEffect(() => {
     const section = island.current
     if (!section) return
@@ -71,7 +124,7 @@ export function useIslandPhase(
     // Reading the layout settles home as the start, where the island looks just as Splash
     // did; it grows from there on the next frame.
     void section.offsetWidth
-    const frame = requestAnimationFrame(() => setPhase('open'))
+    const frame = requestAnimationFrame(() => setState((now) => ({ ...now, phase: 'open' })))
     return () => cancelAnimationFrame(frame)
   }, [phase, splash])
 
@@ -80,14 +133,44 @@ export function useIslandPhase(
     const section = island.current
     let current = true
     void (section ? afterMorph(section) : Promise.resolve()).then(() => {
-      if (current) setPhase('closed')
+      if (current) setState((now) => ({ ...now, phase: 'closed' }))
     })
     return () => {
       current = false
     }
   }, [phase])
 
-  return { phase, island }
+  // The pill folds, then holds its beat; from then on it draws the newest view, out of sight.
+  useEffect(() => {
+    if (phase !== 'pill' || folded) return
+    const section = island.current
+    let current = true
+    let timer = 0
+    void (section ? afterMorph(section) : Promise.resolve()).then(() => {
+      if (!current) return
+      const hold = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : PILL_HOLD_MS
+      timer = window.setTimeout(
+        () => setState((now) => ({ ...now, folded: true, shown: latest.current ?? now.shown })),
+        hold,
+      )
+    })
+    return () => {
+      current = false
+      clearTimeout(timer)
+    }
+  }, [phase, folded])
+
+  // It opens out of the pill once the view it draws is the newest and nothing is held: on
+  // the next frame, so the island has measured that view's height first.
+  useEffect(() => {
+    if (phase !== 'pill' || !folded || held || view === null || shown !== view) return
+    const frame = requestAnimationFrame(() =>
+      setState((now) => (now.phase === 'pill' ? { ...now, phase: 'open', unfolding: true } : now)),
+    )
+    return () => cancelAnimationFrame(frame)
+  }, [phase, folded, held, view, shown])
+
+  return { ...state, island }
 }
 
 /**
@@ -119,9 +202,9 @@ export function useIslandHeight(
 }
 
 /**
- * Whether the island has grown: it is open and its opening morph is over (at once when it
- * was drawn open on arriving). From then on a change of its height takes the shorter
- * `island-fit` motion instead of the opening's.
+ * Whether the island has grown: it is open and its opening morph (out of Splash or out of
+ * the pill) is over (at once when it was drawn open on arriving). From then on a change of
+ * its height takes the shorter `island-fit` motion instead of the opening's.
  */
 export function useGrown(island: RefObject<HTMLElement | null>, phase: IslandPhase): boolean {
   const [grown, setGrown] = useState(phase === 'open')

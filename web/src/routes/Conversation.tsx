@@ -21,8 +21,9 @@ import {
   useLatestThread,
   useLiveTurn,
   useServices,
+  useShell,
 } from '../services'
-import { useIslandPhase } from '../theme/island'
+import { useIsland } from '../theme/island'
 
 const WAKING = 'Waking up. The first message takes a few seconds.'
 
@@ -59,16 +60,20 @@ function ConversationView({ threadId }: { threadId: string }) {
   const [pressed, setPressed] = useState<string | null>(null)
 
   // The chat's app view, in the island: the island is open exactly while the chat has a
-  // view, whichever app it is of, so another app's view takes the place of one open in it.
-  // Closing, it still shows the view it had until it is home.
+  // view, whichever app it is of, so another app's view takes the place of one open in it,
+  // through the pill, as does a switch asked for here (Shell). Closing, it still shows the
+  // view it had until it is home.
   const app = useAppView(threadId)
-  const [lastView, setLastView] = useState(app.view)
-  if (app.view !== null && app.view !== lastView) setLastView(app.view)
-  const shownView = app.view ?? lastView
+  const { switching } = useShell()
   const splash = useRef<HTMLElement>(null)
   // The chat as it was when you arrived is drawn without the morph, and so is the first
   // read after arriving: only a change while you are here moves the island.
-  const { phase, island } = useIslandPhase(app.view !== null, isFetchedAfterMount, splash)
+  const { phase, shown, unfolding, island } = useIsland(
+    app.view,
+    switching === threadId,
+    isFetchedAfterMount,
+    splash,
+  )
 
   useEffect(() => {
     if (error instanceof ApiError && error.status === 404) navigate('/', { replace: true })
@@ -218,15 +223,9 @@ function ConversationView({ threadId }: { threadId: string }) {
         </div>
       </div>
 
-      {phase !== 'closed' && shownView !== null && (
-        <Island ref={island} phase={phase} label={appName(shownView.app)}>
-          <ChatApp
-            threadId={threadId}
-            view={shownView}
-            running={app.running}
-            island={island}
-            dismissable={phase === 'open'}
-          />
+      {phase !== 'closed' && shown !== null && (
+        <Island ref={island} phase={phase} unfolding={unfolding} label={appName(shown.app)}>
+          <ChatApp threadId={threadId} view={shown} running={app.running} island={island} phase={phase} />
         </Island>
       )}
     </>

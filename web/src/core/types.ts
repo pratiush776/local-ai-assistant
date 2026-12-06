@@ -176,7 +176,11 @@ export interface ReminderRow {
 export interface CalendarRow {
   n: number
   title: string
-  /** Written for a person ("9:00 AM"). */
+  /**
+   * Written for a person: its times alone in a list of one day ("10:00–11:00 AM"), with
+   * its day in a list of several days or when it ends on another day ("Monday, December
+   * 7, 2:00–3:30 PM").
+   */
   when: string
   /** Where it is, when it says. */
   where: string | null
@@ -236,20 +240,26 @@ export interface RemindersView extends ListView {
 /** Calendar: the events of a tab. */
 export interface CalendarView extends ListView {
   app: 'calendar'
+  /** ISO 8601, UTC: when the list was read. */
+  as_of: string
+  filter: { tab: string | null; search: null }
   rows: CalendarRow[]
+  open: null
 }
 
-/** Clock: the time and date now, as the backend wrote them, and what is still to come today. */
-export interface ClockView {
+/** Clock: what is still to come today. It has no tabs, and nothing in it is asked about. */
+export interface ClockView extends ListView {
   app: 'clock'
-  version: number
-  title: string
-  filter: ViewFilter
-  /** Always none: the Clock has no tabs. */
-  tabs: AppTab[]
-  /** "9:30 AM · Friday, December 5". */
-  now: string
+  /** ISO 8601, UTC: when the view was made. */
+  as_of: string
+  filter: { tab: null; search: null }
   rows: ClockRow[]
+  open: null
+  /**
+   * The time and date when the view was made, as the backend writes them for a person
+   * ("Sunday, December 6 at 2:30 PM"). Not shown: the face shows the page's own time.
+   */
+  now: string
 }
 
 /**

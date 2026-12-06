@@ -151,7 +151,7 @@ test('a row the assistant asks about is marked, and no tick or tab can be presse
   await expect(tick(page, 'Call the dentist')).not.toHaveAttribute('aria-disabled')
 })
 
-test('another app from the Apps menu takes the open one’s place, with no close and no morph; the open one again sends nothing', async ({ page }) => {
+test('another app from the Apps menu takes the open one’s place through the pill, with no close; the open one again sends nothing', async ({ page }) => {
   const id = await openNewChat(page)
   const sent = clicksSent(page)
   await openApp(page, 'Mail')
@@ -162,7 +162,7 @@ test('another app from the Apps menu takes the open one’s place, with no close
   await expect(island(page, 'Reminders')).toBeVisible()
   await expect(island(page, 'Reminders').getByRole('heading', { level: 2 })).toHaveText('Reminders')
   await grown(page)
-  expect(await phasesSeen(page)).toEqual(['open'])
+  expect(await phasesSeen(page)).toEqual(['open', 'pill', 'open'])
   expect(sent).toEqual([{ action: 'start', app: 'mail' }, { action: 'start', app: 'reminders' }])
   const read = await page.request.get(`/v0/threads/${id}`)
   expect(((await read.json()) as { view: { app: string } }).view.app).toBe('reminders')
@@ -172,10 +172,10 @@ test('another app from the Apps menu takes the open one’s place, with no close
   await openApp(page, 'Reminders')
   await page.waitForTimeout(400)
   expect(sent).toHaveLength(2)
-  expect(await phasesSeen(page)).toEqual(['open'])
+  expect(await phasesSeen(page)).toEqual(['open', 'pill', 'open'])
 })
 
-test('the assistant opens Reminders out of Splash, then Calendar in its place', async ({ page }) => {
+test('the assistant opens Reminders out of Splash, then Calendar in its place, through the pill', async ({ page }) => {
   await openNewChat(page)
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
   await grown(page)
@@ -185,14 +185,64 @@ test('the assistant opens Reminders out of Splash, then Calendar in its place', 
   const app = island(page, 'Calendar')
   await expect(app.getByRole('button', { name: 'Tomorrow', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(app.getByRole('listitem')).toHaveCount(3)
-  await expect(app.getByRole('listitem').nth(1)).toContainText('12:30 PM')
+  await expect(app.getByRole('listitem').nth(1)).toContainText('11:30 AM–12:30 PM')
   await expect(app.getByRole('listitem').nth(1)).toContainText('The Thai place near the office')
-  expect(await phasesSeen(page)).toEqual(['open'])
+  await grown(page)
+  expect(await phasesSeen(page)).toEqual(['open', 'pill', 'open'])
 
   // Its tabs list again; the rows are not controls.
   await app.getByRole('button', { name: 'This week', exact: true }).click()
   await expect(app.getByRole('listitem')).toHaveCount(6)
   await expect(app.getByRole('listitem').getByRole('button')).toHaveCount(0)
+})
+
+test('Calendar’s times at 640 and 390: a day’s are a column, each on one line, the titles lined up; a week’s go under their titles, which keep the width', async ({ page }) => {
+  const box = async (locator: ReturnType<Page['locator']>) => {
+    const { x, y, width, height } = (await locator.boundingBox())!
+    const line = await locator.evaluate((element) => parseFloat(getComputedStyle(element).lineHeight))
+    return { x, y, right: x + width, bottom: y + height, lines: Math.round(height / line) }
+  }
+  const time = /\d:\d{2}/
+  for (const width of [640, 390]) {
+    await page.setViewportSize({ width, height: 820 })
+    await openNewChat(page)
+    await openAppFromChats(page, 'Calendar')
+    await grown(page)
+    const app = island(page, 'Calendar')
+    const rows = app.getByRole('listitem')
+
+    await app.getByRole('button', { name: 'Tomorrow', exact: true }).click()
+    await expect(rows).toHaveCount(3)
+    const day = []
+    for (const [n, title] of ['Team stand-up', 'Lunch with Sarah', 'Happy hour'].entries()) {
+      const row = rows.nth(n)
+      day.push({ when: await box(row.getByText(time)), title: await box(row.getByText(title, { exact: true })) })
+    }
+    for (const { when, title } of day) {
+      expect(when.lines, `${width}: one line`).toBe(1)
+      expect(Math.abs(when.x - day[0].when.x), `${width}: the times line up`).toBeLessThan(0.5)
+      expect(Math.abs(title.x - day[0].title.x), `${width}: the titles line up`).toBeLessThan(0.5)
+      expect(title.x, `${width}: the title is after the widest time`).toBeGreaterThan(
+        Math.max(...day.map((other) => other.when.right)),
+      )
+    }
+
+    await app.getByRole('button', { name: 'This week', exact: true }).click()
+    await expect(rows).toHaveCount(6)
+    const titles = ['Dentist', 'Team stand-up', 'Lunch with Sarah', 'Happy hour', 'Pottery class with Maya', 'Board game night']
+    for (const [n, name] of titles.entries()) {
+      const row = rows.nth(n)
+      await expect(row.getByText(time)).toHaveText(/^[A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}, /)
+      const when = await box(row.getByText(time))
+      const title = await box(row.getByText(name, { exact: true }))
+      const edge = await box(row)
+      expect(when.y, `${width}, ${name}: under its title`).toBeGreaterThanOrEqual(title.bottom - 0.5)
+      expect(Math.abs(when.x - title.x), `${width}, ${name}: lined up with its title`).toBeLessThan(0.5)
+      expect(when.right, `${width}, ${name}: inside the row`).toBeLessThanOrEqual(edge.right)
+      expect(when.lines, `${width}, ${name}: two lines at most`).toBeLessThanOrEqual(2)
+      expect(title.lines, `${width}, ${name}: the title is not squeezed`).toBe(1)
+    }
+  }
 })
 
 test('an app the backend does not have says it could not be reached, by name', async ({ page }) => {
@@ -228,28 +278,24 @@ test('an app the page does not know shows its name and one line, never a crash',
   await expect(app.getByRole('button', { name: 'Close Notes' })).toBeVisible()
 })
 
-test('the Clock shows the time it was sent, and keeps it going by the page’s own clock', async ({ page }) => {
-  // The page's clock starts early in this minute, so no minute of its own turns before the
-  // two moved on by hand.
-  const start = new Date()
-  start.setSeconds(5, 0)
-  await page.clock.install({ time: start })
-  await openNewChat(page)
-  await say(page, 'What time is it?', /^It's \d{1,2}:\d{2} [AP]M\.$/)
-  const app = island(page, 'Clock')
-  await expect(app.getByText('Still to come today')).toBeVisible()
-  const time = app.locator('p.font-display')
-  const first = (await time.innerText()).replace(/\s+/g, ' ')
-  const said = await page.locator('main').getByText(/^It's /).innerText()
-  expect(said).toBe(`It's ${first}.`)
-  await page.clock.fastForward('02:00')
-  const minutes = (text: string) => {
-    const [, h, m, half] = /^(\d{1,2}):(\d{2}) ([AP]M)$/.exec(text)!
-    return ((Number(h) % 12) + (half === 'PM' ? 12 : 0)) * 60 + Number(m)
-  }
-  await expect
-    .poll(async () => (minutes((await time.innerText()).replace(/\s+/g, ' ')) - minutes(first) + 1440) % 1440)
-    .toBe(2)
+test.describe('the Clock', () => {
+  test.use({ locale: 'en-US', timezoneId: 'America/New_York' })
+
+  test('shows the page’s own time and date, not the one the backend wrote, and turns with the page’s clock', async ({ page }) => {
+    // Years from the backend's own time, early in a minute, so no minute turns before the
+    // two moved on by hand: 3:07:05 AM on Monday, January 6, 2031, in New York.
+    await page.clock.install({ time: new Date('2031-01-06T08:07:05Z') })
+    await openNewChat(page)
+    // The view carries the backend's own time and date ("Sunday, December 6 at 2:30 PM").
+    await say(page, 'What time is it?', /^It's \d{1,2}:\d{2} [AP]M\.$/)
+    const app = island(page, 'Clock')
+    await expect(app.getByText('Still to come today')).toBeVisible()
+    const time = app.locator('p.font-display')
+    await expect(time).toHaveText('3:07 AM')
+    await expect(app.getByText('Monday, January 6', { exact: true })).toBeVisible()
+    await page.clock.fastForward('02:00')
+    await expect(time).toHaveText('3:09 AM')
+  })
 })
 
 /** The button at the head of the island that switches app, `name` being the open one. */
@@ -284,23 +330,17 @@ test('the app’s name switches app: its menu lists the four, the open one ticke
   await page.waitForTimeout(300)
   expect(sent).toEqual([{ action: 'start', app: 'mail' }])
 
-  // Another: sent as the chats panel's Apps menu sends it, in place, with no close and no
-  // morph; the island eases to the new height.
+  // Another: sent as the chats panel's Apps menu sends it, with no close; the island folds
+  // into the pill and opens out of it with the new app.
   await switcher(page, 'Mail').click()
   await page.getByRole('menuitemradio', { name: 'Reminders' }).click()
   await expect(island(page, 'Reminders').getByText('Call the dentist', { exact: true })).toBeVisible()
-  await page.waitForFunction(() =>
-    document
-      .querySelector('.island')
-      ?.getAnimations()
-      .some((animation) => animation instanceof CSSTransition && animation.transitionProperty === 'clip-path'),
-  )
   await grown(page)
   expect(sent).toEqual([
     { action: 'start', app: 'mail' },
     { action: 'start', app: 'reminders' },
   ])
-  expect(await phasesSeen(page)).toEqual(['open'])
+  expect(await phasesSeen(page)).toEqual(['open', 'pill', 'open'])
   expect((await viewOf(page, id))?.app).toBe('reminders')
   await expect(switcher(page, 'Reminders')).toBeVisible()
 })

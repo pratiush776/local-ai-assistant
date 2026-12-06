@@ -25,7 +25,7 @@
 // stale on a view of its own app. A search for "unreachable" fails as Mail not reached
 // (502). A chat's view versions only go up, across apps and closes too. Mail's Unread tab
 // is a long list, and a search for "policy" finds a long email. Calendar and Clock views
-// have the shape the page is built against while the backend's are made.
+// have the backend's shape.
 //   "policy"       a long Markdown answer with a list
 //   "slow"         a long stream, to stop or reload into
 //   "cut"          ends cut_off
@@ -315,14 +315,20 @@ function reminderAt(thread, view, n) {
   return row && remindersOf(thread).find((r) => r.text === row.text && r.done === row.done)
 }
 
-/** The events of the Calendar, each with its day (in days from today). */
+/** The events of the Calendar, each with its day (in days from today), start and end. */
 const EVENTS = [
-  { title: 'Dentist', day: 0, time: '3:30 PM', where: "Dr. Lee's office" },
-  { title: 'Team stand-up', day: 1, time: '9:00 AM', where: 'Video call' },
-  { title: 'Lunch with Sarah', day: 1, time: '12:30 PM', where: 'The Thai place near the office' },
-  { title: 'Happy hour', day: 1, time: '5:30 PM', where: null },
-  { title: 'Pottery class with Maya', day: 3, time: '10:00 AM', where: 'Clay Corner Studio' },
-  { title: 'Board game night', day: 5, time: '7:00 PM', where: "Alex's place" },
+  { title: 'Dentist', day: 0, start: '3:30 PM', end: '4:15 PM', where: "Dr. Lee's office" },
+  { title: 'Team stand-up', day: 1, start: '9:00 AM', end: '9:30 AM', where: 'Video call' },
+  {
+    title: 'Lunch with Sarah',
+    day: 1,
+    start: '11:30 AM',
+    end: '12:30 PM',
+    where: 'The Thai place near the office',
+  },
+  { title: 'Happy hour', day: 1, start: '5:30 PM', end: '7:00 PM', where: null },
+  { title: 'Pottery class with Maya', day: 3, start: '10:00 AM', end: '12:00 PM', where: 'Clay Corner Studio' },
+  { title: 'Board game night', day: 5, start: '7:00 PM', end: '10:30 PM', where: "Alex's place" },
 ]
 
 /** The Calendar tabs, in order: Today, Tomorrow and This week (the next 7 days). */
@@ -333,8 +339,16 @@ const CALENDAR_TABS = [
 ]
 
 /**
- * A chat's new Calendar view, in the shape the page is built against while the backend's
- * is made: the events of a tab, each with its start (with its day on This week) and place.
+ * Two times of day as the backend writes them: "9:00–9:30 AM" with one AM/PM when both
+ * share it, "11:30 AM–12:30 PM" when not.
+ */
+function span(start, end) {
+  return start.slice(-2) === end.slice(-2) ? `${start.slice(0, -3)}–${end}` : `${start}–${end}`
+}
+
+/**
+ * A chat's new Calendar view, in the backend's shape: the events of a tab, each with its
+ * times (with its day in the list of several days, This week) and place.
  */
 function calendarView(thread, tab = 'today') {
   const chosen = CALENDAR_TABS.find((t) => t.id === tab)
@@ -342,40 +356,50 @@ function calendarView(thread, tab = 'today') {
     app: 'calendar',
     version: nextVersion(thread),
     title: chosen.label,
+    as_of: new Date().toISOString(),
+    filter: { tab, search: null },
     tabs: CALENDAR_TABS.map(({ id, label }) => ({ id, label })),
-    filter: { tab },
     rows: EVENTS.filter(chosen.keep).map((event, index) => ({
       n: index + 1,
       title: event.title,
       when:
         tab === 'week'
-          ? `${dayInWords(event.day).split(',')[0]} ${event.time}`
-          : event.time,
+          ? `${dayInWords(event.day)}, ${span(event.start, event.end)}`
+          : span(event.start, event.end),
       where: event.where,
     })),
+    open: null,
     asking: null,
   }
 }
 
+/** A time of day as the backend writes it for a person: "2:30 PM". */
+function timeOfDay(date) {
+  return date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+}
+
 /**
- * A chat's new Clock view, in the shape the page is built against while the backend's is
- * made: the time and date now, and what is still to come today.
+ * A chat's new Clock view, in the backend's shape: what is still to come today, and the
+ * time and date the view was made ("Sunday, December 6 at 2:30 PM"), which the page does
+ * not show.
  */
 function clockView(thread) {
   const now = new Date()
-  const time = now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
   return {
     app: 'clock',
     version: nextVersion(thread),
     title: 'Clock',
+    as_of: now.toISOString(),
+    filter: { tab: null, search: null },
     tabs: [],
-    filter: { tab: null },
-    now: `${time} · ${dayInWords(0)}`,
     rows: [
       { n: 1, text: 'Dentist', when: '3:30 PM' },
       { n: 2, text: 'Submit the receipt', when: '5:00 PM' },
       { n: 3, text: 'Dinner with Maya', when: '7:30 PM' },
     ],
+    open: null,
+    asking: null,
+    now: dayInWords(0, timeOfDay(now)),
   }
 }
 
@@ -655,10 +679,9 @@ function script(message, waiting, thread) {
     say(`You have ${count} ${count === 1 ? 'event' : 'events'} ${tomorrow ? 'tomorrow' : 'today'}.`)
     done(null)
   } else if (text.includes('time is it')) {
-    const view = clockView(thread)
-    steps.push({ at, event: 'view', data: { view } })
+    steps.push({ at, event: 'view', data: { view: clockView(thread) } })
     at += 300
-    say(`It's ${view.now.split(' · ')[0]}.`)
+    say(`It's ${timeOfDay(new Date())}.`)
     done(null)
   } else if (text.includes('policy')) {
     say(POLICY_ANSWER)

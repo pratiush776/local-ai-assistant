@@ -54,8 +54,10 @@
      durations (a press, a small popup, a dialog or the panel). The island, as Splash grows
      into it and folds back, moves and changes shape on `ease-drawer` and `ease-in-out`: the
      product's signature moment, so it takes longer than the rest (opening, closing), and a
-     change of its height once open eases on the same curves (`island-fit`). Splash travels
-     home from the greeting on `ease-drawer` too. */
+     change of its height once open eases on the same curves (`island-fit`). Switching app,
+     it folds in its place into a pill on the closing's curve (`island-fold`) and opens out
+     of it on the opening's (`island-unfold`). Splash travels home from the greeting on
+     `ease-drawer` too. */
   --ease-*: initial;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
@@ -66,6 +68,8 @@
   --motion-island-open: 680ms;
   --motion-island-close: 520ms;
   --motion-island-fit: 400ms;
+  --motion-island-fold: 360ms;
+  --motion-island-unfold: 520ms;
   --motion-travel: 560ms;
 
   --animate-breathe: breathe 1.6s ease-in-out infinite;
@@ -164,10 +168,11 @@
       transition: none !important;
     }
     /* Splash and the island alone keep a short fade as Splash becomes the island and
-       comes back home; nothing travels or grows. (Here, in this layer, so it outranks the
-       rule above.) */
+       comes back home, and the island's app as another takes its place; nothing travels
+       or grows. (Here, in this layer, so it outranks the rule above.) */
     .splash,
-    .island {
+    .island,
+    .island-content {
       transition: opacity 150ms linear !important;
     }
   }
@@ -508,6 +513,11 @@
    * size. Opening, it rises fast while still small, then spreads, and the app fades in over
    * the last third; closing, the app leaves first, the island folds, then glides home.
    * Splash's eyes ride on it while it is Splash-sized and cross-fade with the app.
+   * Switching app (`data-phase`: pill), it stays where it is: the app leaves first and the
+   * island folds into a pill at its top centre, the size of a phone's camera cutout, with
+   * Splash's eyes in its middle, which blink and look about while the next app is fetched;
+   * then it opens out of the pill as it opens out of Splash, a little faster
+   * (`data-unfolding`), the next app fading in over the last third.
    *
    * Its size is one rule for every app: as wide as the screen allows up to 50rem; as high
    * as its content, never under the floor (a head, its controls and about three rows) and
@@ -591,6 +601,7 @@
     pointer-events: none;
     transition:
       opacity var(--motion-base) var(--ease-out) var(--motion-fast),
+      translate var(--motion-island-close) var(--ease-drawer),
       transform 300ms var(--ease-out);
   }
   .island-wrap[data-phase='open'] .island {
@@ -603,6 +614,15 @@
   .island-wrap[data-phase='open'] .island-face {
     clip-path: inset(1px 1px calc(100% - var(--island-h, 100%) + 1px) round calc(1.75rem - 1px));
     transition: clip-path var(--motion-island-open) var(--ease-in-out);
+  }
+  /* Out of the pill (before the rules of a grown island, which take over once it is). */
+  .island-wrap[data-phase='open'][data-unfolding] .island {
+    transition:
+      clip-path var(--motion-island-unfold) var(--ease-in-out),
+      transform var(--motion-island-open) var(--ease-drawer);
+  }
+  .island-wrap[data-phase='open'][data-unfolding] .island-face {
+    transition: clip-path var(--motion-island-unfold) var(--ease-in-out);
   }
   .island-wrap[data-phase='open'][data-grown] .island {
     transition:
@@ -622,6 +642,44 @@
     transition:
       opacity var(--motion-fast) var(--ease-out) calc(var(--motion-island-open) * 0.4),
       transform 300ms var(--ease-out);
+  }
+  .island-wrap[data-phase='open'][data-unfolding] .island-content {
+    transition: opacity calc(var(--motion-island-unfold) / 3) var(--ease-out)
+      calc(var(--motion-island-unfold) * 2 / 3);
+  }
+  .island-wrap[data-phase='open'][data-unfolding] .island-eyes {
+    transition:
+      opacity var(--motion-fast) var(--ease-out) calc(var(--motion-island-unfold) * 0.4),
+      translate var(--motion-island-unfold) var(--ease-in-out),
+      transform 300ms var(--ease-out);
+  }
+  /* The pill: 7.5rem by 2.25rem, fully round, at the top centre. The app has left by the
+     time it is small (the content's own fade), and the eyes come in as it closes round
+     them. The transform stays listed, so an island still rising keeps rising. */
+  .island-wrap[data-phase='pill'] .island {
+    clip-path: inset(0 calc(50% - 3.75rem) calc(100% - 2.25rem) round 1.125rem);
+    transition:
+      clip-path var(--motion-island-fold) var(--ease-drawer),
+      transform var(--motion-island-open) var(--ease-drawer);
+  }
+  .island-wrap[data-phase='pill'] .island-face {
+    clip-path: inset(
+      1px calc(50% - 3.75rem + 1px) calc(100% - 2.25rem + 1px) round calc(1.125rem - 1px)
+    );
+    transition: clip-path var(--motion-island-fold) var(--ease-drawer);
+  }
+  .island-wrap[data-phase='pill'] .island-eyes {
+    /* In the pill's middle: it is a little taller than Splash. */
+    translate: 0 0.075rem;
+    transition:
+      opacity var(--motion-fast) var(--ease-out) calc(var(--motion-island-fold) / 2),
+      translate var(--motion-island-fold) var(--ease-drawer),
+      transform 300ms var(--ease-out);
+  }
+  /* While it waits for the next app: a blink as the pill forms, then a look to one side
+     and the other. */
+  .island-wrap[data-phase='pill'] .splash-eye {
+    animation: island-wait 2.4s var(--ease-in-out) var(--motion-island-fold) infinite;
   }
   /* The one frame at home: drawn as Splash at once, so the morph starts from there. */
   .island-wrap[data-phase='home'] :is(.island, .island-face, .island-content, .island-eyes) {
@@ -657,6 +715,7 @@
     .splash-edge,
     .splash-fill,
     .splash-eye,
+    .island-wrap[data-phase='pill'] .splash-eye,
     .splash[data-state='working'] .splash-hop,
     .splash[data-state='working'] .splash-kicks i {
       animation: none;
@@ -669,14 +728,17 @@
       opacity: 0;
     }
     .island,
-    .island-wrap[data-phase='open'] .island {
+    .island-wrap[data-phase='open'] .island,
+    .island-wrap[data-phase='pill'] .island {
       clip-path: inset(0 0 calc(100% - var(--island-h, 100%)) round 1.75rem);
     }
     .island-face,
-    .island-wrap[data-phase='open'] .island-face {
+    .island-wrap[data-phase='open'] .island-face,
+    .island-wrap[data-phase='pill'] .island-face {
       clip-path: inset(1px 1px calc(100% - var(--island-h, 100%) + 1px) round calc(1.75rem - 1px));
     }
-    .island-wrap[data-phase='open'] .island {
+    .island-wrap[data-phase='open'] .island,
+    .island-wrap[data-phase='pill'] .island {
       opacity: 1;
     }
     .island-content {
@@ -684,6 +746,14 @@
     }
     .island-eyes {
       display: none;
+    }
+    /* Switching app, the island keeps its size: the app fades out, Splash's eyes show,
+       still, at its top centre while the next one is fetched, and it fades in. */
+    .island-wrap[data-phase='pill'] .island-content {
+      opacity: 0;
+    }
+    .island-wrap[data-phase='pill'] .island-eyes {
+      display: flex;
     }
   }
 }
@@ -701,6 +771,31 @@
   }
   97.5% {
     transform: scaleY(0.1);
+  }
+}
+@keyframes island-wait {
+  0%,
+  100% {
+    translate: 0 0;
+    transform: scaleY(1);
+  }
+  5% {
+    transform: scaleY(0.1);
+  }
+  10% {
+    transform: scaleY(1);
+  }
+  20%,
+  95% {
+    translate: 0 0;
+  }
+  35%,
+  50% {
+    translate: -0.125rem 0;
+  }
+  65%,
+  80% {
+    translate: 0.125rem 0;
   }
 }
 @keyframes splash-hop {

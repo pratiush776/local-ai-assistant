@@ -4,6 +4,8 @@ import { useGrown, useIslandHeight, type IslandPhase } from '../theme/island'
 interface Props {
   ref: RefObject<HTMLElement | null>
   phase: IslandPhase
+  /** It opens out of the pill, not out of Splash. */
+  unfolding: boolean
   /** The app's name, for the region. */
   label: string
   children: ReactNode
@@ -15,11 +17,11 @@ interface Props {
  * layers so the edge holds at every size of the morph). Its size is one rule for every
  * app: at most 50rem wide, and as high as the app's content between a floor and a cap
  * (index.css), the height easing as the content changes. Splash's eyes ride on it while it
- * is small and give way to the app as it grows (theme/island.ts). It is placed against the
- * screen beside the chats panel (Shell), so it covers the top bar too. Off (inert) unless
- * it is open.
+ * is small and give way to the app as it grows, and come back into its middle while it is
+ * the pill between two apps (theme/island.ts). It is placed against the screen beside the
+ * chats panel (Shell), so it covers the top bar too. Off (inert) unless it is open.
  */
-export function Island({ ref, phase, label, children }: Props) {
+export function Island({ ref, phase, unfolding, label, children }: Props) {
   const content = useRef<HTMLDivElement>(null)
   useIslandHeight(ref, content)
   const grown = useGrown(ref, phase)
@@ -27,6 +29,7 @@ export function Island({ ref, phase, label, children }: Props) {
     <div
       className="island-wrap"
       data-phase={phase}
+      data-unfolding={unfolding ? '' : undefined}
       data-grown={grown ? '' : undefined}
       inert={phase !== 'open'}
     >

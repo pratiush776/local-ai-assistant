@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Menu } from '@base-ui/react/menu'
-import { APPS, appName } from '../core/apps'
+import { APP_SWITCHER_ID, APPS, appName } from '../core/apps'
 import type { AppId } from '../core/types'
 import { POPUP_MOTION } from '../theme/motion'
 import { rem } from '../theme/rem'
@@ -10,8 +10,8 @@ import { AppIcon, ChevronIcon, GridIcon, TickIcon } from './Icons'
 /**
  * The attribute on the Apps button and its menu, and on the layer of the island's own
  * apps menu: a press on any of them is not a press outside the island (ChatApp), so
- * choosing another app swaps it in place, and a press anywhere while the island's menu is
- * open closes that menu alone.
+ * choosing another app switches the island to it without closing it first, and a press
+ * anywhere while the island's menu is open closes that menu alone.
  */
 export const APPS_MENU = 'data-apps-menu'
 
@@ -87,6 +87,7 @@ export function AppSwitcher({ app, locked, onOpenApp }: SwitcherProps) {
   return (
     <Menu.Root open={open} onOpenChange={(next) => setOpen(next && !locked)}>
       <Menu.Trigger
+        id={APP_SWITCHER_ID}
         aria-label={`Switch app, current: ${name}`}
         aria-disabled={locked || undefined}
         className={`group flex min-h-11 items-center rounded-full outline-none ${

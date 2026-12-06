@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from 'react'
+import { useSyncExternalStore } from 'react'
 import { clockFace } from '../core/time'
 import type { ClockView } from '../core/types'
 
@@ -22,14 +22,13 @@ const currentMinute = () => Math.floor(Date.now() / MINUTE_MS)
 
 /**
  * The time, large (the display face, figures of one width, its half of the day smaller),
- * and the date under it. It shows the time the backend wrote (`now`) and then keeps it
- * going by the page's own clock, from when this face was first drawn; a new time from the
- * backend draws a new face. Not read out as it turns.
+ * and the date under it: the page's own, turning with each minute of its clock. The Clock
+ * is an app of this device, so the time the backend wrote into the view is not shown (a
+ * view read again later would carry an old one). Not read out as it turns.
  */
-export function ClockFace({ now }: { now: string }) {
-  const [received] = useState(() => Date.now())
+export function ClockFace() {
   const minute = useSyncExternalStore(subscribeMinute, currentMinute, currentMinute)
-  const face = clockFace(now, received, minute * MINUTE_MS)
+  const face = clockFace(minute * MINUTE_MS)
   return (
     <div className="flex shrink-0 flex-col gap-1 px-5 pt-3 pb-1 @max-[32rem]:px-3.5 @max-[32rem]:pt-2">
       <p className="font-display text-display tabular-nums">
@@ -41,7 +40,7 @@ export function ClockFace({ now }: { now: string }) {
           </>
         )}
       </p>
-      {face.date !== null && <p className="text-message text-ink-muted">{face.date}</p>}
+      <p className="text-message text-ink-muted">{face.date}</p>
     </div>
   )
 }

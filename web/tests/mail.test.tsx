@@ -22,7 +22,7 @@ import { senderName } from '../src/core/mail'
 import { readEvents } from '../src/core/sse'
 import { applyEvent, startTurn } from '../src/core/turn'
 import type { DecisionKind, MailView, TurnEvent, View, ViewAction, ViewResult } from '../src/core/types'
-import { nextPhase, phaseFor, type IslandPhase } from '../src/theme/island'
+import { arrivedIsland, islandAfter, type IslandPhase, type IslandState } from '../src/theme/island'
 import { sse, streamOf } from './helpers'
 
 /** The five latest emails of the prototype's mockups, with any field changed. */
@@ -400,28 +400,70 @@ describe('the click route', () => {
 })
 
 describe('the island', () => {
+  const reminders = { ...mailView(), app: 'reminders', version: 4 } as unknown as View
+  const state = (phase: IslandPhase, shown: View | null, more: Partial<IslandState> = {}): IslandState => ({
+    phase,
+    shown,
+    folded: false,
+    unfolding: false,
+    ...more,
+  })
+
   it('opens from Splash at home, and turns back from where it is on a change of mind', () => {
-    expect(phaseFor('closed', true)).toBe('home')
-    expect(phaseFor('home', true)).toBe('home')
-    expect(phaseFor('open', false)).toBe('closing')
-    expect(phaseFor('closing', true)).toBe('open')
-    expect(phaseFor('home', false)).toBe('closed')
-    expect(phaseFor('closed', false)).toBe('closed')
+    const mail = mailView()
+    expect(islandAfter(state('closed', null), mail, false, true)).toEqual(state('home', mail))
+    expect(islandAfter(state('home', mail), mailView({ version: 4 }), false, true).phase).toBe('home')
+    expect(islandAfter(state('open', mail), null, false, true)).toEqual(state('closing', mail))
+    expect(islandAfter(state('closing', mail), reminders, false, true)).toEqual(state('open', reminders))
+    expect(islandAfter(state('home', mail), null, false, true).phase).toBe('closed')
+    expect(islandAfter(state('closed', mail), null, false, true).phase).toBe('closed')
   })
 
   it('never moves on arriving in a chat: as it was, and on the first read, it is drawn as it is', () => {
-    const arriving = { open: false, loaded: false }
-    expect(nextPhase('closed', arriving, true)).toBe('open')
-    expect(nextPhase('open', { open: true, loaded: false }, false)).toBe('closed')
-    expect(nextPhase('closed', arriving, false)).toBe('closed')
-    // Once read, a change while you are in the chat moves it.
-    expect(nextPhase('closed', { open: false, loaded: true }, true)).toBe('home')
-    expect(nextPhase('open', { open: true, loaded: true }, false)).toBe('closing')
+    const mail = mailView()
+    expect(islandAfter(state('closed', null), mail, false, false)).toEqual(state('open', mail))
+    expect(islandAfter(state('open', mail), null, false, false)).toEqual(state('closed', mail))
+    expect(islandAfter(state('open', mail), reminders, true, false)).toEqual(state('open', reminders))
+    expect(arrivedIsland(mail)).toEqual(state('open', mail))
+    expect(arrivedIsland(null)).toEqual(state('closed', null))
   })
 
-  function island(phase: IslandPhase) {
+  it('draws a newer view of the same app in place', () => {
+    const mail = mailView()
+    const newer = mailView({ version: 4, filter: { tab: 'unread', search: null } })
+    expect(islandAfter(state('open', mail), newer, false, true)).toEqual(state('open', newer))
+    const unfolding = state('open', mail, { unfolding: true })
+    expect(islandAfter(unfolding, newer, false, true)).toEqual({ ...unfolding, shown: newer })
+  })
+
+  it('folds into the pill for another app, still drawing the one leaving, and draws the newest once folded', () => {
+    const mail = mailView()
+    // Asked for here: it folds before the answer is in.
+    expect(islandAfter(state('open', mail), mail, true, true)).toEqual(state('pill', mail))
+    // Opened by the assistant: the view is the next app's already.
+    expect(islandAfter(state('open', mail), reminders, false, true)).toEqual(state('pill', mail))
+    // From the middle of opening out of a pill, too.
+    expect(islandAfter(state('open', reminders, { unfolding: true }), mail, false, true).phase).toBe('pill')
+    // Folding: the app leaving stays drawn.
+    expect(islandAfter(state('pill', mail), reminders, true, true)).toEqual(state('pill', mail))
+    expect(islandAfter(state('pill', mail), reminders, false, true)).toEqual(state('pill', mail))
+    // Folded: the newest view is drawn, out of sight.
+    const folded = state('pill', mail, { folded: true })
+    expect(islandAfter(folded, reminders, true, true)).toEqual({ ...folded, shown: reminders })
+    expect(islandAfter(folded, mail, false, true)).toEqual(folded)
+  })
+
+  it('closes from the pill, or from the middle of opening out of it, from where it is', () => {
+    const mail = mailView()
+    expect(islandAfter(state('pill', mail, { folded: true }), null, true, true)).toEqual(state('closing', mail))
+    expect(islandAfter(state('open', reminders, { unfolding: true }), null, false, true)).toEqual(
+      state('closing', reminders),
+    )
+  })
+
+  function island(phase: IslandPhase, unfolding = false) {
     return renderToStaticMarkup(
-      <Island ref={createRef()} phase={phase} label="Mail">
+      <Island ref={createRef()} phase={phase} unfolding={unfolding} label="Mail">
         <p>inside</p>
       </Island>,
     )
@@ -435,8 +477,38 @@ describe('the island', () => {
     )
     expect(home).toContain('<span aria-hidden="true" class="island-eyes"><span class="splash-eye"></span><span class="splash-eye"></span></span>')
     expect(island('closing')).toContain('inert=""')
+    expect(island('pill')).toMatch(/^<div class="island-wrap" data-phase="pill" inert="">/)
     expect(island('open')).not.toContain('inert')
     expect(island('open')).not.toContain('drops')
+    expect(island('open', true)).toMatch(/^<div class="island-wrap" data-phase="open" data-unfolding="" /)
+    expect(island('open')).not.toContain('data-unfolding')
+  })
+
+  it('folds into a 7.5rem by 2.25rem pill at its top centre in 360ms, the eyes in its middle, and opens out of it in 520ms', () => {
+    expect(css).toContain('--motion-island-fold: 360ms;')
+    expect(css).toContain('--motion-island-unfold: 520ms;')
+    const pill = rule(".island-wrap[data-phase='pill'] .island")
+    expect(pill).toContain('clip-path: inset(0 calc(50% - 3.75rem) calc(100% - 2.25rem) round 1.125rem);')
+    expect(pill).toMatch(/clip-path var\(--motion-island-fold\) var\(--ease-drawer\),\s*transform var\(--motion-island-open\) var\(--ease-drawer\)/)
+    expect(rule(".island-wrap[data-phase='pill'] .island-face")).toMatch(
+      /clip-path: inset\(\s*1px calc\(50% - 3\.75rem \+ 1px\) calc\(100% - 2\.25rem \+ 1px\) round calc\(1\.125rem - 1px\)\s*\);/,
+    )
+    const eyes = rule(".island-wrap[data-phase='pill'] .island-eyes")
+    expect(eyes).toContain('translate: 0 0.075rem;')
+    expect(eyes).toContain('opacity var(--motion-fast) var(--ease-out) calc(var(--motion-island-fold) / 2)')
+    expect(rule(".island-wrap[data-phase='pill'] .splash-eye")).toContain(
+      'animation: island-wait 2.4s var(--ease-in-out) var(--motion-island-fold) infinite;',
+    )
+    expect(rule(".island-wrap[data-phase='open'][data-unfolding] .island")).toMatch(
+      /clip-path var\(--motion-island-unfold\) var\(--ease-in-out\),\s*transform var\(--motion-island-open\) var\(--ease-drawer\)/,
+    )
+    expect(rule(".island-wrap[data-phase='open'][data-unfolding] .island-content")).toMatch(
+      /opacity calc\(var\(--motion-island-unfold\) \/ 3\) var\(--ease-out\)\s*calc\(var\(--motion-island-unfold\) \* 2 \/ 3\)/,
+    )
+    // A grown island's rules come after, so they take over once it has opened out.
+    expect(css.indexOf(".island-wrap[data-phase='open'][data-unfolding] .island {")).toBeLessThan(
+      css.indexOf(".island-wrap[data-phase='open'][data-grown] .island {"),
+    )
   })
 
   it('has one size rule: laid out at the cap, shown as high as its content, held between a floor and the cap', () => {
@@ -460,7 +532,9 @@ describe('the island', () => {
     for (const selector of [
       '.island',
       ".island-wrap[data-phase='open'] .island",
+      ".island-wrap[data-phase='open'][data-unfolding] .island",
       ".island-wrap[data-phase='open'][data-grown] .island",
+      ".island-wrap[data-phase='pill'] .island",
     ]) {
       const names = [...rule(selector).matchAll(/(clip-path|transform|opacity|[a-z-]+) var\(--motion/g)].map((m) => m[1])
       expect(names.length, selector).toBeGreaterThan(0)
@@ -545,13 +619,19 @@ describe('Splash', () => {
     expect(css).not.toMatch(/\.splash\[data-place='greeting'\][^{]*\{[^}]*scale/)
   })
 
-  it('and the island only fade where motion is reduced, in the layer that stills every transition', () => {
+  it('and the island and its app only fade where motion is reduced, in the layer that stills every transition', () => {
     const base = css.slice(css.indexOf('@layer base {'), css.indexOf('@layer components {'))
     expect(base).toMatch(
-      /transition: none !important;\s*\}[\s\S]*?\.splash,\s*\.island \{\s*transition: opacity 150ms linear !important;/,
+      /transition: none !important;\s*\}[\s\S]*?\.splash,\s*\.island,\s*\.island-content \{\s*transition: opacity 150ms linear !important;/,
     )
     const reduced = css.slice(css.lastIndexOf('@media (prefers-reduced-motion: reduce)'))
     expect(reduced).toMatch(/\.island \{\s*transform: none !important;/)
+    // Switching app it keeps its size, and the app fades out while Splash's eyes show, still.
+    expect(reduced).toMatch(
+      /\.island-wrap\[data-phase='pill'\] \.island \{\s*clip-path: inset\(0 0 calc\(100% - var\(--island-h, 100%\)\) round 1\.75rem\);/,
+    )
+    expect(reduced).toMatch(/\.island-wrap\[data-phase='pill'\] \.island-content \{\s*opacity: 0;/)
+    expect(reduced).toMatch(/\.island-wrap\[data-phase='pill'\] \.splash-eye,[^{]*\{\s*animation: none;/)
   })
 })
 
