@@ -25,13 +25,14 @@ type FocusAfter = string | null | ((after: View | null) => string)
  * view's place in the chat as read; a click on an older view reads the chat again; a
  * refusal because the chat is busy changes nothing; any other failure says so in one line.
  * The app closes from its close button, from Escape while the focus is inside the island,
- * and from a press anywhere outside the island (`island`) and the Apps menus while
- * `dismissable`; the backend closes it, and the island goes when the answer says there is
- * no view. The button and Escape hand the focus to the message field; a press outside
- * leaves it where the press put it. A press on an Apps menu is not outside: another app
- * chosen there (from the chats panel, or from the menu under the app's name, the same way)
- * takes this one's place in the island. While the island's own menu is open, Escape and a
- * press anywhere close that menu first.
+ * and from a press anywhere outside the island (`island`), the message box and the Apps
+ * menus while `dismissable`; the backend closes it, and the island goes when the answer
+ * says there is no view. The button and Escape hand the focus to the message field; a
+ * press outside leaves it where the press put it. A press on the message box is not
+ * outside: an app is open to be looked at while you type about it. A press on an Apps menu
+ * is not outside either: another app chosen there (from the chats panel, or from the menu
+ * under the app's name, the same way) takes this one's place in the island. While the
+ * island's own menu is open, Escape and a press anywhere close that menu first.
  */
 export function ChatApp({
   threadId,
@@ -44,7 +45,10 @@ export function ChatApp({
   view: View
   running: boolean
   island: RefObject<HTMLElement | null>
-  /** The island is open (or growing): a press outside it, or Escape inside it, closes it. */
+  /**
+   * The island is open (or growing): a press outside it (and the message box), or Escape
+   * inside it, closes it.
+   */
   dismissable: boolean
 }) {
   const { api } = useServices()
@@ -93,10 +97,16 @@ export function ChatApp({
   // conversation under the island does not close it.
   useEffect(() => {
     if (!dismissable) return
-    const outside = (target: EventTarget | null) =>
-      target instanceof Node &&
-      !island.current?.contains(target) &&
-      !(target instanceof Element && target.closest(`[${APPS_MENU}]`))
+    const outside = (target: EventTarget | null) => {
+      // The message box: its field, its button, anything in its form.
+      const box = document.getElementById(MESSAGE_FIELD_ID)?.closest('form')
+      return (
+        target instanceof Node &&
+        !island.current?.contains(target) &&
+        !box?.contains(target) &&
+        !(target instanceof Element && target.closest(`[${APPS_MENU}]`))
+      )
+    }
     let tapping = false
     const onPress = (event: PointerEvent) => {
       tapping = false

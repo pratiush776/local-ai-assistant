@@ -22,6 +22,17 @@ async function viewOf(page: Page, id: string): Promise<unknown> {
   return ((await read.json()) as { view: unknown }).view
 }
 
+/** The clicks of one `action` the page sends from now on. */
+function clicksTo(page: Page, action: string): unknown[] {
+  const sent: unknown[] = []
+  page.on('request', (request) => {
+    if (request.method() !== 'POST' || !/\/v0\/threads\/[^/]+\/view$/.test(request.url())) return
+    const body = request.postDataJSON() as { action: string }
+    if (body.action === action) sent.push(body)
+  })
+  return sent
+}
+
 const island = (page: Page) => page.getByRole('region', { name: 'Mail' })
 
 /** Mail from the Apps menu of the docked panel. */
@@ -74,19 +85,35 @@ test('Apps → Mail opens the island from Splash; its close button closes it', a
   await expect(page.getByLabel('Message Splash')).toBeFocused()
 })
 
-test('a press outside closes it, a press on the message box too, and so does Escape inside it', async ({ page }) => {
+test('a press on the message box keeps it open: the field takes the focus, and a message is typed and sent with the app in view', async ({ page }) => {
+  const id = await openNewChat(page)
+  const closes = clicksTo(page, 'close')
+  await openMail(page)
+  await grown(page)
+  const field = page.getByLabel('Message Splash')
+  await field.click()
+  await expect(field).toBeFocused()
+  await page.keyboard.type('Summarize the second one')
+  // Splash is the island while it is open: your typing does not bring it back.
+  await expect(page.locator('.splash')).toHaveAttribute('data-away', '')
+  await page.getByRole('button', { name: 'Send' }).click()
+  await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible() // the answer is in
+  await page.waitForTimeout(400)
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  await expect(island(page).getByRole('button', { name: /Mark Davies/ })).toBeVisible()
+  await expect(page.locator('.splash')).toHaveAttribute('data-away', '')
+  expect(await viewOf(page, id)).not.toBeNull()
+  expect(closes).toEqual([])
+})
+
+test('a press outside closes it, and so does Escape inside it', async ({ page }) => {
   const id = await openNewChat(page)
   await openMail(page)
   await grown(page)
   // The empty conversation, under the island and over the message box.
   await page.mouse.click(700, 560)
   await closed(page, id)
-
-  await openMail(page)
-  await grown(page)
-  await page.getByLabel('Message Splash').click()
-  await closed(page, id)
-  await expect(page.getByLabel('Message Splash')).toBeFocused()
 
   await openMail(page)
   await grown(page)

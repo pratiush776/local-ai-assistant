@@ -495,9 +495,10 @@ const seen = (locator: ReturnType<Page['locator']>) =>
 /** The message box's form. */
 const messageBox = (page: Page) => page.getByLabel('Message Splash').locator('xpath=ancestor::form')
 
-test('with an app open on the new-chat screen the message box is in view where a chat has it, at 640, 390 and 1280; a press on it is a press outside, and the message then typed and sent goes into the draft', async ({ page }) => {
+test('with an app open on the new-chat screen the message box is in view where a chat has it, at 640, 390 and 1280; a press on it keeps the app open, and the message typed and sent goes into the draft with the app', async ({ page }) => {
   test.setTimeout(90_000)
   const made = chatsMade(page)
+  const sent = clicksSent(page)
   for (const [index, width] of WIDTHS.entries()) {
     await page.setViewportSize({ width, height: HEIGHT })
     await page.goto('/')
@@ -516,16 +517,22 @@ test('with an app open on the new-chat screen the message box is in view where a
     expect(box.y + box.height, `at ${width}`).toBeLessThanOrEqual(HEIGHT)
     await expect.poll(() => seen(heading)).toBe(0)
 
-    // A press on it lands on it (nothing covers it) and, as in a chat, closes the app with
-    // the focus left in the field; the screen is centred again.
+    // A press on it lands on it (nothing covers it): the field takes the focus, the app
+    // stays open, and so does the chat's layout.
     await page.getByLabel('Message Splash').click()
-    await expect(page.locator('.island-wrap')).toHaveCount(0)
     await expect(page.getByLabel('Message Splash')).toBeFocused()
-    await expect.poll(() => seen(heading)).toBe(1)
-    await page.keyboard.type('Show me my latest email')
+    await page.keyboard.type('Summarize the second one')
+    await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+    expect(await seen(heading), `at ${width}`).toBe(0)
+    expect(Math.abs((await messageBox(page).boundingBox())!.y - box.y), `at ${width}`).toBeLessThan(1)
+    // Sent by its button, it goes into the draft, and the app comes along into the chat.
     await page.getByRole('button', { name: 'Send' }).click()
     await expect(page).toHaveURL(new RegExp(`/c/${draft}$`))
-    await expect(page.locator('main').getByText('Here are your 5 latest emails.')).toBeVisible()
+    await expect(page.locator('main').getByText('Summarize the second one')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible() // the answer is in
+    await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+    expect((await viewOf(page, draft))?.app).toBe('mail')
+    expect(sent.filter((click) => (click as { action: string }).action === 'close'), `at ${width}`).toEqual([])
     expect(made).toHaveLength(index + 1)
 
     // The chat's message box is exactly where the new-chat screen had it under the app.
