@@ -252,6 +252,348 @@ test('the Clock shows the time it was sent, and keeps it going by the page’s o
     .toBe(2)
 })
 
+/** The button at the head of the island that switches app, `name` being the open one. */
+const switcher = (page: Page, name: string) =>
+  island(page, name).getByRole('button', { name: `Switch app, current: ${name}` })
+
+/** The view the stand-in has for the chat `id`. */
+async function viewOf(page: Page, id: string): Promise<{ app: string; open?: unknown } | null> {
+  const read = await page.request.get(`/v0/threads/${id}`)
+  return ((await read.json()) as { view: { app: string; open?: unknown } | null }).view
+}
+
+test('the app’s name switches app: its menu lists the four, the open one ticked; another takes its place in the island, the open one only closes the menu', async ({ page }) => {
+  const id = await openNewChat(page)
+  const sent = clicksSent(page)
+  await openApp(page, 'Mail')
+  await grown(page)
+  await watchPhases(page)
+
+  await switcher(page, 'Mail').click()
+  const items = page.getByRole('menuitemradio')
+  await expect(items).toHaveText(['Mail', 'Reminders', 'Calendar', 'Clock'])
+  expect(await items.evaluateAll((all) => all.map((item) => item.getAttribute('aria-checked')))).toEqual([
+    'true',
+    'false',
+    'false',
+    'false',
+  ])
+  // The open one: the menu closes and nothing is sent.
+  await items.filter({ hasText: 'Mail' }).click()
+  await expect(items).toHaveCount(0)
+  await page.waitForTimeout(300)
+  expect(sent).toEqual([{ action: 'start', app: 'mail' }])
+
+  // Another: sent as the chats panel's Apps menu sends it, in place, with no close and no
+  // morph; the island eases to the new height.
+  await switcher(page, 'Mail').click()
+  await page.getByRole('menuitemradio', { name: 'Reminders' }).click()
+  await expect(island(page, 'Reminders').getByText('Call the dentist', { exact: true })).toBeVisible()
+  await page.waitForFunction(() =>
+    document
+      .querySelector('.island')
+      ?.getAnimations()
+      .some((animation) => animation instanceof CSSTransition && animation.transitionProperty === 'clip-path'),
+  )
+  await grown(page)
+  expect(sent).toEqual([
+    { action: 'start', app: 'mail' },
+    { action: 'start', app: 'reminders' },
+  ])
+  expect(await phasesSeen(page)).toEqual(['open'])
+  expect((await viewOf(page, id))?.app).toBe('reminders')
+  await expect(switcher(page, 'Reminders')).toBeVisible()
+})
+
+test('a press in the switcher’s menu is not a press outside the island; a press anywhere else while it is open closes the menu alone', async ({ page }) => {
+  const id = await openNewChat(page)
+  await openApp(page, 'Mail')
+  await grown(page)
+
+  // Its group label, inside the menu: nothing closes.
+  await switcher(page, 'Mail').click()
+  await page.getByRole('menu').getByText('Apps', { exact: true }).click()
+  await expect(page.getByRole('menuitemradio')).toHaveCount(4)
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+
+  // The empty conversation, under the island: the menu closes, the island stays.
+  await page.mouse.click(700, 560)
+  await expect(page.getByRole('menuitemradio')).toHaveCount(0)
+  await page.waitForTimeout(400)
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  expect(await viewOf(page, id)).not.toBeNull()
+
+  // The island's own rows, while the menu is open: the menu closes, nothing opens.
+  await switcher(page, 'Mail').click()
+  await expect(page.getByRole('menuitemradio')).toHaveCount(4)
+  // At its start: the menu hangs over the middle of the first rows.
+  await island(page, 'Mail')
+    .getByRole('button', { name: /Mark Davies/ })
+    .click({ force: true, position: { x: 16, y: 16 } })
+  await expect(page.getByRole('menuitemradio')).toHaveCount(0)
+  await page.waitForTimeout(400)
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  expect((await viewOf(page, id))?.open).toBeNull()
+
+  // With the menu closed, a press outside closes the island.
+  await page.mouse.click(700, 560)
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+  await expect.poll(() => viewOf(page, id)).toBeNull()
+})
+
+test('Escape closes the switcher’s menu first and the island second, by mouse and by keyboard', async ({ page }) => {
+  const id = await openNewChat(page)
+  for (const how of ['mouse', 'keyboard'] as const) {
+    await openApp(page, 'Mail')
+    await grown(page)
+    if (how === 'mouse') {
+      await switcher(page, 'Mail').click()
+    } else {
+      await switcher(page, 'Mail').focus()
+      await page.keyboard.press('Enter')
+    }
+    await expect(page.getByRole('menuitemradio')).toHaveCount(4)
+
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('menuitemradio')).toHaveCount(0)
+    await page.waitForTimeout(400)
+    await expect(page.locator('.island-wrap'), how).toHaveAttribute('data-phase', 'open')
+    await expect(switcher(page, 'Mail')).toBeFocused()
+
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.island-wrap')).toHaveCount(0)
+    await expect.poll(() => viewOf(page, id)).toBeNull()
+    await expect(page.getByLabel('Message Splash')).toBeFocused()
+  }
+})
+
+test('the switcher waits as the tabs do while a question waits or a turn runs, and its menu does not open', async ({ page }) => {
+  await openNewChat(page)
+  await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
+  await grown(page)
+  await say(page, 'Please delete reminder 2', "This can't be undone.")
+  await expect(switcher(page, 'Reminders')).toHaveAttribute('aria-disabled', 'true')
+  await switcher(page, 'Reminders').click({ force: true })
+  await switcher(page, 'Reminders').focus()
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('ArrowDown')
+  await page.waitForTimeout(300)
+  await expect(page.getByRole('menuitemradio')).toHaveCount(0)
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+
+  await page.locator('main').getByRole('button', { name: 'No' }).click()
+  await expect(page.locator('main').getByText("Okay, I'll keep it.")).toBeVisible()
+  await expect(switcher(page, 'Reminders')).not.toHaveAttribute('aria-disabled')
+
+  // A turn: off while it runs.
+  const field = page.getByLabel('Message Splash')
+  await field.focus()
+  await page.keyboard.type('Write me something slow')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
+  await expect(switcher(page, 'Reminders')).toHaveAttribute('aria-disabled', 'true')
+  await page.getByRole('button', { name: 'Stop' }).click()
+  await expect(switcher(page, 'Reminders')).not.toHaveAttribute('aria-disabled')
+})
+
+test('an open switcher menu closes when the chat starts answering', async ({ page }) => {
+  const id = await openNewChat(page)
+  await openApp(page, 'Mail')
+  await grown(page)
+  await switcher(page, 'Mail').focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('menuitemradio')).toHaveCount(4)
+  // A message sent from elsewhere (another window): the page finds the turn when it reads
+  // the chat again, as it does when the window comes back into view.
+  const answer = page.request.post(`/v0/threads/${id}/messages`, {
+    data: { text: 'Write me something slow', client_id: 'elsewhere' },
+  })
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })))
+  await expect(switcher(page, 'Mail')).toHaveAttribute('aria-disabled', 'true')
+  await expect(page.getByRole('menuitemradio')).toHaveCount(0)
+  await page.request.post(`/v0/threads/${id}/stop`)
+  await answer
+})
+
+/** The new chats made from now on: their ids, in order. */
+function chatsMade(page: Page): Promise<string>[] {
+  const made: Promise<string>[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/v0/threads') {
+      made.push(
+        request.response().then(async (response) => ((await response!.json()) as { thread_id: string }).thread_id),
+      )
+    }
+  })
+  return made
+}
+
+/** The chats the page's clicks on an island go to from now on, as the clicks name them. */
+function clickedChats(page: Page): string[] {
+  const ids: string[] = []
+  page.on('request', (request) => {
+    const match = /\/v0\/threads\/([^/]+)\/view$/.exec(new URL(request.url()).pathname)
+    if (request.method() === 'POST' && match) ids.push(decodeURIComponent(match[1]))
+  })
+  return ids
+}
+
+const listedIds = async (page: Page) =>
+  ((await (await page.request.get('/v0/threads')).json()) as { threads: { thread_id: string }[] }).threads.map(
+    (thread) => thread.thread_id,
+  )
+
+const panel = (page: Page) => page.getByRole('navigation', { name: 'Conversations' })
+
+test('on the new-chat screen every app opens in one quiet draft chat, which no list shows', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
+  const rows = await panel(page).locator('.chat-row').count()
+  const made = chatsMade(page)
+  const chats = clickedChats(page)
+
+  await openApp(page, 'Mail')
+  await grown(page)
+  await island(page, 'Mail').getByRole('button', { name: 'Close Mail' }).click()
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+  await openApp(page, 'Reminders')
+  await grown(page)
+  await switcher(page, 'Reminders').click()
+  await page.getByRole('menuitemradio', { name: 'Calendar' }).click()
+  await expect(island(page, 'Calendar').getByRole('listitem').first()).toBeVisible()
+
+  await expect(page).toHaveURL(/\/$/)
+  expect(made).toHaveLength(1)
+  const draft = await made[0]
+  expect(new Set(chats)).toEqual(new Set([draft]))
+  expect(chats.length).toBeGreaterThanOrEqual(4) // start, close, start, start
+  expect(await listedIds(page)).not.toContain(draft)
+  await expect(panel(page).locator('.chat-row')).toHaveCount(rows)
+  await expect(panel(page).locator(`a[href="/c/${draft}"]`)).toHaveCount(0)
+})
+
+test('the first message from the new-chat screen goes into the draft, and the page moves to it with the app open', async ({ page }) => {
+  await page.goto('/')
+  const made = chatsMade(page)
+  const sent = clicksSent(page)
+  await openApp(page, 'Mail')
+  await grown(page)
+  const draft = await made[0]
+
+  // From the keyboard, so no press lands outside the island.
+  const field = page.getByLabel('Message Splash')
+  await field.focus()
+  await page.keyboard.type('Show me my latest email')
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(new RegExp(`/c/${draft}$`))
+  await expect(page.locator('main').getByText('Here are your 5 latest emails.')).toBeVisible()
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  expect(made).toHaveLength(1)
+  expect(sent.filter((click) => (click as { action: string }).action === 'close')).toEqual([])
+  await expect(panel(page).locator(`a[href="/c/${draft}"]`)).toBeVisible()
+  expect(await listedIds(page)).toContain(draft)
+
+  // The next visit to the new-chat screen starts clean: an app opened there makes a new draft.
+  await panel(page).getByRole('button', { name: 'New chat' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/\/$/)
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+  await openApp(page, 'Clock')
+  await grown(page)
+  expect(made).toHaveLength(2)
+  expect(await made[1]).not.toBe(draft)
+})
+
+test('a press on a suggestion while an app is open closes it, and the message still goes into the draft', async ({ page }) => {
+  await page.goto('/')
+  const made = chatsMade(page)
+  // The Clock: at this size Mail is tall enough to cover the suggestions.
+  await openApp(page, 'Clock')
+  await grown(page)
+  const draft = await made[0]
+  await page.getByRole('button', { name: "What's due this week?" }).click()
+  await expect(page).toHaveURL(new RegExp(`/c/${draft}$`))
+  await expect(page.locator('main').getByText("What's due this week?")).toBeVisible()
+  expect(made).toHaveLength(1)
+  await expect(page.getByRole('status').filter({ hasText: /Could not reach|Can't reach/ })).toHaveCount(0)
+  await expect.poll(() => viewOf(page, draft)).toBeNull()
+  expect(await listedIds(page)).toContain(draft)
+})
+
+test('leaving the new-chat screen for a chat closes the draft’s app and keeps the draft', async ({ page }) => {
+  await page.goto('/')
+  const made = chatsMade(page)
+  const chats = clickedChats(page)
+  await openApp(page, 'Mail')
+  await grown(page)
+  const draft = await made[0]
+  await panel(page).getByRole('link', { name: 'Travel policy changes' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  await expect.poll(() => viewOf(page, draft)).toBeNull()
+
+  await panel(page).getByRole('button', { name: 'New chat' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/\/$/)
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+  await openApp(page, 'Reminders')
+  await grown(page)
+  expect(made).toHaveLength(1)
+  expect(chats.at(-1)).toBe(draft)
+})
+
+test('a reload keeps the draft: an app opened after it, even at once, grows out of Splash in the same chat', async ({ page }) => {
+  await page.goto('/')
+  const made = chatsMade(page)
+  const chats = clickedChats(page)
+  await openApp(page, 'Mail')
+  await grown(page)
+  const draft = await made[0]
+  await island(page, 'Mail').getByRole('button', { name: 'Close Mail' }).click()
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+
+  await page.reload()
+  await openApp(page, 'Reminders')
+  await page.waitForFunction(() =>
+    document
+      .querySelector('.island')
+      ?.getAnimations()
+      .some((animation) => animation instanceof CSSTransition && animation.transitionProperty === 'transform'),
+  )
+  await grown(page)
+  await page.waitForTimeout(800)
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  expect(made).toHaveLength(1)
+  expect(chats.at(-1)).toBe(draft)
+  expect((await viewOf(page, draft))?.app).toBe('reminders')
+
+  // Reloaded with its app open, the new-chat screen shows it open, with no motion.
+  await page.reload()
+  await expect(island(page, 'Reminders')).toBeVisible()
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  expect(await listedIds(page)).not.toContain(draft)
+})
+
+test('a draft that has since had a message is not used again after a reload', async ({ page }) => {
+  await page.goto('/')
+  const made = chatsMade(page)
+  await openApp(page, 'Mail')
+  await grown(page)
+  const draft = await made[0]
+  // A message sent in it from elsewhere (another window).
+  const answered = await page.request.post(`/v0/threads/${draft}/messages`, {
+    data: { text: 'hello', client_id: 'elsewhere' },
+  })
+  expect(answered.status()).toBe(200)
+
+  await page.reload()
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+  await openApp(page, 'Mail')
+  await grown(page)
+  expect(made).toHaveLength(2)
+  expect(await made[1]).not.toBe(draft)
+})
+
 test.describe('Reminders on a touch phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
@@ -264,6 +606,9 @@ test.describe('Reminders on a touch phone', () => {
       expect(box.width, text).toBeGreaterThanOrEqual(44)
       expect(box.height, text).toBeGreaterThanOrEqual(44)
     }
+    const target = (await switcher(page, 'Reminders').boundingBox())!
+    expect(target.width, 'the switcher').toBeGreaterThanOrEqual(44)
+    expect(target.height, 'the switcher').toBeGreaterThanOrEqual(44)
     const row = island(page, 'Reminders').getByRole('listitem').nth(2)
     const words = (await row.getByText('Submit the receipt', { exact: true }).boundingBox())!
     const when = (await row.getByText(/at 5:00 PM$/).boundingBox())!
@@ -349,5 +694,40 @@ test('screenshots: each app at 640, 390 and 1280, with nothing scrolling sideway
     await expect(page.getByRole('menuitem', { name: 'Clock' })).toBeVisible()
     await still(page)
     await page.screenshot({ path: join(screens, `apps-menu-${width}-light.png`) })
+  }
+})
+
+test('screenshots: an app open on the new-chat screen, and the menu under its name open, at 640, 390 and 1280', async ({ page }) => {
+  test.setTimeout(120_000)
+  // Beside the other screenshots of the web app, not in this run's own output folder.
+  const screens = join(test.info().project.testDir, '..', 'test-results', 'apps-switcher')
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.goto('/')
+  await openApp(page, 'Mail')
+  await grown(page)
+  for (const [index, width] of WIDTHS.entries()) {
+    await page.setViewportSize({ width, height: HEIGHT })
+    // Read again: the new-chat screen keeps its draft, and draws its app open.
+    await page.goto('/')
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
+    await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+    await expect(island(page, 'Mail').getByRole('button', { name: /Mark Davies/ })).toBeVisible()
+    await still(page)
+    const sideways = await page.evaluate(() =>
+      [document.documentElement, ...document.querySelectorAll('.island-scroll, .island-content')]
+        .filter((element) => element.scrollWidth > element.clientWidth + 1)
+        .map((element) => element.className),
+    )
+    expect(sideways, `at ${width}`).toEqual([])
+    await page.screenshot({ path: join(screens, `${index + 1}-new-chat-mail-${width}.png`) })
+
+    await switcher(page, 'Mail').click()
+    await expect(page.getByRole('menuitemradio', { name: 'Clock' })).toBeVisible()
+    // Faded in: its fade may not have begun when the menu is first there.
+    await expect(page.getByRole('menu')).toHaveCSS('opacity', '1')
+    await still(page)
+    await page.screenshot({ path: join(screens, `${index + 1}-switcher-menu-${width}.png`) })
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('menuitemradio')).toHaveCount(0)
   }
 })

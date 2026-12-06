@@ -587,6 +587,8 @@
     gap: 0.3125rem;
     width: 2.1rem;
     height: 2.1rem;
+    /* Only drawn: a press goes through to the app's name under them. */
+    pointer-events: none;
     transition:
       opacity var(--motion-base) var(--ease-out) var(--motion-fast),
       transform 300ms var(--ease-out);

@@ -1087,3 +1087,32 @@ def test_start_names_its_app_and_reminders_clicks_answer_with_their_codes(
     assert week.json()["view"]["filter"] == {"tab": "week", "search": None}
     closed = client.post(url, json={"action": "close", "version": 3})
     assert (closed.status_code, closed.json()) == (200, {"view": None})
+
+
+def test_a_chat_is_listed_once_the_user_has_sent_a_message_in_it(
+    seeded, model_server, thread, db, client
+):
+    def listed():
+        return [t["thread_id"] for t in client.get("/v0/threads").json()["threads"]]
+
+    blank = client.post("/v0/threads").json()["thread_id"]
+    url = f"/v0/threads/{thread}/view"
+    started = client.post(url, json={"action": "start", "app": "reminders"})
+    assert started.status_code == 200
+    done = client.post(url, json={"action": "done", "row": 1, "version": 1})
+    assert done.status_code == 200
+    week = client.post(url, json={"action": "tab", "tab": "week", "version": 2})
+    assert week.status_code == 200
+    # The clicks recorded what code made for them, and no message from the user.
+    kinds = {e.kind for e in record.entries(thread, db_path=db)}
+    assert "assistant" in kinds and "user" not in kinds
+
+    assert listed() == []
+    opened = client.get(f"/v0/threads/{thread}").json()
+    assert (opened["turns"], opened["view"]["app"]) == ([], "reminders")
+    assert (opened["title"], opened["naming"]) == ("", False)  # not named either
+    assert client.get(f"/v0/threads/{blank}").json()["turns"] == []
+
+    model_server.script(reply("Hello."))
+    turn(thread, db, "hello")
+    assert listed() == [thread]

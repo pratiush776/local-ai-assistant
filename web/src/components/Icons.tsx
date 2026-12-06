@@ -234,6 +234,15 @@ export function CollapseIcon() {
   )
 }
 
+/** After the app's name at the head of the island: it opens the menu of the apps. */
+export function ChevronIcon() {
+  return (
+    <svg aria-hidden="true" className="size-3 shrink-0" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 4.5 6 7.5l3-3" />
+    </svg>
+  )
+}
+
 /** In Mail's search box. */
 export function SearchIcon() {
   return (

@@ -455,7 +455,10 @@ def create_app(
 
     @app.get(f"{API}/threads")
     def list_threads() -> dict:
-        threads = conversations.list_threads(db_path=db_path)
+        """The chats for the page's list: a chat with no message from the user in it
+        (a new chat, or one where only an app was opened) is not one yet, though it is
+        read like any chat (`get_thread`)."""
+        threads = conversations.list_threads(with_message=True, db_path=db_path)
         stored = conversations.memory_states(threads, db_path=db_path)
         return {
             "threads": [

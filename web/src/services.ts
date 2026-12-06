@@ -1,16 +1,20 @@
 import { createContext, useContext, useSyncExternalStore } from 'react'
-import { hashKey, queryOptions, useQuery, type QueryClient } from '@tanstack/react-query'
+import { queryOptions, useQuery, type QueryClient } from '@tanstack/react-query'
+import { useOutletContext } from 'react-router'
 import { ApiError, type Api } from './core/api'
 import type { SaveWatch } from './core/chats'
+import type { DraftChat } from './core/draft'
 import type { LiveEntry, LiveTurns } from './core/live'
 import { newestView } from './core/apps'
-import type { Thread, ThreadSummary, View } from './core/types'
+import type { AppId, Thread, ThreadSummary, View } from './core/types'
 
 export interface Services {
   api: Api
   live: LiveTurns
   /** The chats this page asked to save to memory, to spot a saving that failed. */
   saves: SaveWatch
+  /** The new-chat screen's draft chat, where the apps opened on that screen live. */
+  draft: DraftChat
 }
 
 export const ServicesContext = createContext<Services | null>(null)
@@ -19,6 +23,17 @@ export function useServices(): Services {
   const services = useContext(ServicesContext)
   if (!services) throw new Error('useServices is used outside ServicesContext')
   return services
+}
+
+/** What the page (Shell) gives the screen it holds. */
+export interface ShellContext {
+  /** An app chosen from an Apps menu: the chats panel's, or the island's own. */
+  openApp: (app: AppId) => Promise<void>
+}
+
+/** The page's handler for an app chosen from an Apps menu, for the screen it holds. */
+export function useOpenApp(): ShellContext['openApp'] {
+  return useOutletContext<ShellContext>().openApp
 }
 
 /** The live turn of a chat, redrawn on every event. */
@@ -34,6 +49,12 @@ export function useAnswering(threadId: string): boolean {
     const entry = live.get(threadId)
     return entry !== undefined && !entry.turn.ended
   })
+}
+
+/** The new-chat screen's draft chat, if there is one, redrawn as it changes. */
+export function useDraftChat(): string | undefined {
+  const { draft } = useServices()
+  return useSyncExternalStore(draft.subscribe, draft.current)
 }
 
 /** The message a chat's live turn is answering, if it has one. */
@@ -72,24 +93,6 @@ export async function createChat(api: Api, queryClient: QueryClient): Promise<st
   }
   queryClient.setQueryData(threadQuery(api, id).queryKey, empty)
   return id
-}
-
-/**
- * Resolves once the chat `threadId` has next been read from the backend, or that read has
- * failed; what the page writes in itself (`setQueryData`) is not a read.
- */
-export function nextRead(api: Api, queryClient: QueryClient, threadId: string): Promise<void> {
-  const hash = hashKey(threadQuery(api, threadId).queryKey)
-  return new Promise((resolve) => {
-    const stop = queryClient.getQueryCache().subscribe((event) => {
-      if (event.type !== 'updated' || event.query.queryHash !== hash) return
-      const { action } = event
-      if ((action.type === 'success' && !action.manual) || action.type === 'error') {
-        stop()
-        resolve()
-      }
-    })
-  })
 }
 
 /**

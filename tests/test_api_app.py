@@ -330,8 +330,10 @@ def test_threads_are_created_listed_newest_first_and_read(client, db, model_serv
 
 
 def test_job_threads_are_not_listed(client, db):
-    conversations.create_thread(job_id="morning-brief", db_path=db)
+    job = conversations.create_thread(job_id="morning-brief", db_path=db)
     chat = new_thread(client)
+    for thread_id in (job, chat):  # each has a message from the user
+        said(db, thread_id)
     listed = client.get("/v0/threads").json()["threads"]
     assert [t["thread_id"] for t in listed] == [chat]
 
@@ -1170,9 +1172,12 @@ def test_memory_is_shown_in_the_list_and_in_the_chat(client, db, model_server):
     chats = {memory: chat_in(client, db, memory) for memory in MEMORIES}
 
     for memory, thread_id in chats.items():
-        assert listed(client, thread_id)["memory"] == memory
+        if memory == "none":  # nothing said in it: no message from the user, not listed
+            assert listed(client, thread_id) is None
+        else:
+            assert listed(client, thread_id)["memory"] == memory
         assert read_thread(client, thread_id)["memory"] == memory
-    assert all(not listed(client, t)["deleting"] for t in chats.values())
+    assert all(not listed(client, chats[m])["deleting"] for m in MEMORIES[1:])
 
     model_server.script(reply("Noted."))
     whole_turn(client, chats["saved"], "one more thing")
@@ -1480,7 +1485,12 @@ def test_saving_a_chat_with_nothing_unsaved_does_nothing(saving_client, db, memo
     answer = save(client, thread_id)
 
     assert answer.status_code == 204 and answer.content == b""
-    shown = listed(client, thread_id)
+    # A chat with nothing said in it is not listed: it is read.
+    shown = (
+        read_thread(client, thread_id)
+        if memory == "none"
+        else listed(client, thread_id)
+    )
     assert (shown["memory"], shown["deleting"]) == (memory, False)
     assert distill.calls == []
     assert not workers()

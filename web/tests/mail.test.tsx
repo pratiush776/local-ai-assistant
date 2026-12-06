@@ -63,6 +63,7 @@ function mail(view: View, options: { locked?: boolean; failure?: string | null }
       onBack={noop}
       onTab={noop}
       onSearch={noop}
+      onSwitch={noop}
       onClose={noop}
     />,
   )
@@ -558,11 +559,13 @@ describe('Mail in the island', () => {
   /** The markup of each tab's button, in order. */
   const tabsOf = (html: string) => html.match(/<button[^>]*aria-pressed[^>]*>[^<]*<\/button>/g) ?? []
 
-  it('has its head: the name Mail in the centre and a close button at the right, nothing else', () => {
+  it('has its head: the name Mail in the centre, which switches app, and a close button at the right, nothing else', () => {
     const html = mail(mailView())
-    const head = html.slice(0, html.indexOf('</button>') + '</button>'.length)
+    const head = html.slice(0, html.indexOf('</button>', html.indexOf('id="close-app"')) + '</button>'.length)
     expect(head).toMatch(/^<div class="grid [^"]*grid-cols-\[2\.75rem_minmax\(0,1fr\)_2\.75rem\]/)
-    expect(head).toMatch(/<h2 class="col-start-2 [^"]*justify-self-center[^"]*">.*Mail<\/h2>/)
+    expect(head).toMatch(
+      /<h2 class="col-start-2 [^"]*justify-self-center[^"]*"><button [^>]*aria-label="Switch app, current: Mail".*Mail<svg.*<\/h2>/,
+    )
     expect(head).toMatch(/<button type="button" id="close-app" aria-label="Close Mail" class="col-start-3 /)
     expect(head.replace(/<[^>]+>/g, '')).toBe('Mail')
     expect(html).not.toMatch(/emails ·|as of/)

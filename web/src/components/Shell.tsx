@@ -1,19 +1,20 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Outlet, useMatch, useNavigate } from 'react-router'
+import { Outlet, useMatch } from 'react-router'
 import { listRefetchInterval, type SaveAfter } from '../core/chats'
 import { appName, closeLeftApp, failureLine, newestView, startApp } from '../core/apps'
 import { chatTitle } from '../core/time'
 import type { AppId, Thread, ThreadSummary } from '../core/types'
 import {
   createChat,
-  nextRead,
   threadQuery,
   threadsQuery,
   useAppView,
+  useDraftChat,
   useLatestThread,
   usePendingMessage,
   useServices,
+  type ShellContext,
 } from '../services'
 import { afterTransitions, slideFrom } from '../theme/motion'
 import { currentPanel, subscribePanel } from '../theme/panel'
@@ -27,19 +28,21 @@ const APP_FAILED_MS = 6000
  * The page: in a wide window the chats panel docked at the left (unless it is closed) and
  * the screen beside it; in a narrow one the screen alone. The top bar sits above the
  * screen in both. Closing and docking the panel slide it and the screen together (the
- * `chats-dock` rules of index.css). The open chat's island, where its apps open, is
- * placed against the screen, over the top bar too.
+ * `chats-dock` rules of index.css). The island of the chat on the screen, where its apps
+ * open, is placed against the screen, over the top bar too.
  */
 export function Shell() {
-  const { api, live, saves } = useServices()
+  const { api, live, saves, draft } = useServices()
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
   const listHash = hashKey(threadsQuery(api).queryKey)
   const threadId = useMatch('/c/:threadId')?.params.threadId
+  const draftId = useDraftChat()
+  // The chat on the screen: the open chat, or, on the new-chat screen, its draft chat.
+  const onScreen = threadId ?? draftId
   const { thread, latest } = useLatestThread(threadId)
   const pending = usePendingMessage(threadId)
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
-  const open = useAppView(threadId)
+  const open = useAppView(onScreen)
   // An app could not be opened from the Apps menu: one line says so, with the app's name,
   // for a few seconds.
   const [appFailed, setAppFailed] = useState<string | null>(null)
@@ -66,11 +69,12 @@ export function Shell() {
   }
 
   /**
-   * An app, from the Apps menu: in a chat where that app is open already, nothing; in one
-   * with no view or another app's, the app is started there. On the new-chat screen a chat
-   * is made and opened, and the app is started in it once that chat has been read there,
-   * so the island grows out of Splash and no read sent before the start can take the view
-   * back.
+   * An app, from an Apps menu: in the chat on the screen where that app is open already,
+   * nothing; in one with no view or another app's, the app is started there. On the
+   * new-chat screen that chat is its draft chat, made the first time an app is opened
+   * there: the app opens over the screen, and nothing is added to the chats list. There
+   * the app is started once the draft has been read on the screen, so the island grows out
+   * of Splash and no read sent before the start can take the view back.
    */
   const making = useRef(false)
   async function openApp(app: AppId) {
@@ -79,39 +83,52 @@ export function Shell() {
       if (open.view?.app !== app) await startIn(threadId, app)
       return
     }
-    if (making.current) return // a second press while the chat is being made
+    if (making.current) return // a second press while the draft is being made or read
     making.current = true
     try {
-      const id = await createChat(api, queryClient)
-      const read = nextRead(api, queryClient, id)
-      navigate(`/c/${encodeURIComponent(id)}`)
-      await read
-      // Still in that chat: one left meanwhile is not opened behind your back.
+      await draft.ready
+      let id = draft.current()
+      if (id === undefined) {
+        id = await createChat(api, queryClient)
+        draft.remember(id)
+      } else if (open.view?.app === app) {
+        return
+      }
+      await queryClient.fetchQuery({ ...threadQuery(api, id), staleTime: 0 })
+      // Still on that screen: a screen left meanwhile is not opened behind your back.
       if (shown.current === id) await startIn(id, app)
     } catch {
-      // The chat could not be made. Asking for the chats again is how the page finds out,
-      // and says, that the backend is not there.
+      // The draft could not be made or read. Asking for the chats again is how the page
+      // finds out, and says, that the backend is not there.
       void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
       setAppFailed(appName(app))
     } finally {
       making.current = false
     }
   }
-  // Leaving a chat (for another, or for a new one) closes its app, if one is open. Best
-  // effort: a chat whose close is refused (a turn runs there) keeps its view, and its
-  // island is drawn open when you come back. `shown` is the chat on the screen.
-  const shown = useRef(threadId)
+  // Leaving the chat on the screen (for another chat, or for the new-chat screen, whose
+  // draft chat is left the same way) closes its app, if one is open. Best effort: a chat
+  // whose close is refused (a turn runs there) keeps its view, and its island is drawn
+  // open when you come back. `shown` is the chat on the screen.
+  const shown = useRef(onScreen)
   useEffect(() => {
     const previous = shown.current
-    shown.current = threadId
-    if (previous === undefined || previous === threadId) return
+    shown.current = onScreen
+    if (previous === undefined || previous === onScreen) return
     const key = threadQuery(api, previous).queryKey
     const view = newestView(queryClient.getQueryData<Thread>(key)?.view, live.get(previous)?.turn.view)
     void closeLeftApp(api, previous, view).then((outcome) => {
       if (outcome?.kind !== 'view') return
       queryClient.setQueryData<Thread>(key, (read) => (read ? { ...read, view: outcome.view } : read))
     })
-  }, [threadId, api, live, queryClient])
+  }, [onScreen, api, live, queryClient])
+  // The first message from the new-chat screen moved the page into its draft chat: from
+  // here on it is a chat like any other, and the next visit to that screen starts clean.
+  // Forgotten only once the page is in that chat, so the chat on the screen stays the
+  // same throughout and its app is not closed on the way.
+  useEffect(() => {
+    if (threadId !== undefined && threadId === draftId) draft.forget()
+  }, [threadId, draftId, draft])
 
   // A closed panel stays in the page, out of the flow, while it slides out.
   const [leaving, setLeaving] = useState(false)
@@ -230,7 +247,7 @@ export function Shell() {
               {failureLine('start', appFailed)}
             </p>
           )}
-          <Outlet />
+          <Outlet context={{ openApp } satisfies ShellContext} />
         </main>
       </div>
     </div>

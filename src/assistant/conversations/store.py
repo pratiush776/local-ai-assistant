@@ -175,19 +175,27 @@ def list_threads(
     *,
     statuses: tuple[str, ...] = ("active", "retired", "extracting"),
     jobs: bool = False,
+    with_message: bool = False,
     limit: int = 100,
     db_path: Path = APP_DB_PATH,
 ) -> list[Thread]:
     """Chats for the history rail, most-recently-active first. Pinned threads float
     to the top so they're easy to find (they're also the ones Step 3 won't delete).
     With `jobs`, the threads background jobs started instead, newest first by their
-    last activity."""
+    last activity. With `with_message`, only the threads whose record holds a message
+    from the user (a reply, or what code recorded for a click on the screen, is not
+    one), before the `limit` is applied."""
     placeholders = ",".join("?" * len(statuses))
     which, order = (
         ("job_id IS NOT NULL", "last_message_at DESC")
         if jobs
         else ("job_id IS NULL", "pinned DESC, last_message_at DESC")
     )
+    if with_message:
+        which += (
+            " AND EXISTS (SELECT 1 FROM thread_entries WHERE "
+            "thread_entries.thread_id = conversations.thread_id AND kind = 'user')"
+        )
     with connect(db_path) as db:
         rows = db.execute(
             f"SELECT * FROM conversations WHERE status IN ({placeholders}) "

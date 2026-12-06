@@ -11,7 +11,7 @@ import {
 import { MAIL_BACK_ID, mailRowId } from '../core/mail'
 import { focusAfterTick } from '../core/reminders'
 import type { Thread, View } from '../core/types'
-import { threadQuery, useServices } from '../services'
+import { threadQuery, useOpenApp, useServices } from '../services'
 import { handFocusTo } from '../theme/panel'
 import { AppShell } from './AppShell'
 import { APPS_MENU } from './AppsMenu'
@@ -25,11 +25,13 @@ type FocusAfter = string | null | ((after: View | null) => string)
  * view's place in the chat as read; a click on an older view reads the chat again; a
  * refusal because the chat is busy changes nothing; any other failure says so in one line.
  * The app closes from its close button, from Escape while the focus is inside the island,
- * and from a press anywhere outside the island (`island`) and the Apps menu while
+ * and from a press anywhere outside the island (`island`) and the Apps menus while
  * `dismissable`; the backend closes it, and the island goes when the answer says there is
  * no view. The button and Escape hand the focus to the message field; a press outside
- * leaves it where the press put it. A press on the Apps menu is not outside: another app
- * chosen there takes this one's place in the island.
+ * leaves it where the press put it. A press on an Apps menu is not outside: another app
+ * chosen there (from the chats panel, or from the menu under the app's name, the same way)
+ * takes this one's place in the island. While the island's own menu is open, Escape and a
+ * press anywhere close that menu first.
  */
 export function ChatApp({
   threadId,
@@ -47,6 +49,7 @@ export function ChatApp({
 }) {
   const { api } = useServices()
   const queryClient = useQueryClient()
+  const openApp = useOpenApp()
   // The failed click's line and the version it failed on: the line goes once the island
   // shows anything newer.
   const [failed, setFailed] = useState<{ version: number; line: string } | null>(null)
@@ -139,6 +142,7 @@ export function ChatApp({
       // The focus stays on the tab, or in the search box.
       onTab={(tab) => void click({ action: 'tab', tab }, null)}
       onSearch={(query) => void click({ action: 'search', query }, null)}
+      onSwitch={(app) => void openApp(app)}
       onClose={() => void close(MESSAGE_FIELD_ID)}
     />
   )

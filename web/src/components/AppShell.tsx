@@ -1,15 +1,19 @@
 import { APP_CLOSE_ID, appName, type RowAction } from '../core/apps'
-import type { View } from '../core/types'
+import type { AppId, View } from '../core/types'
 import { AppList } from './AppList'
+import { AppSwitcher } from './AppsMenu'
 import { CalendarRows } from './CalendarApp'
 import { ClockFace, ClockRows } from './ClockApp'
-import { AppIcon, CollapseIcon } from './Icons'
+import { CollapseIcon } from './Icons'
 import { MailOpen, MailRows, MailSearch } from './MailApp'
 import { ReminderRows } from './RemindersApp'
 
 interface Props {
   view: View
-  /** The rows and the tabs wait: a question is about one of the rows, or a turn runs. */
+  /**
+   * The rows, the tabs and the app switcher wait: a question is about one of the rows, or
+   * a turn runs.
+   */
   locked: boolean
   /** The line that says the last click failed, or `null`. */
   failure: string | null
@@ -17,16 +21,29 @@ interface Props {
   onBack: () => void
   onTab: (tab: string) => void
   onSearch: (query: string) => void
+  /** Another app chosen from the menu under the app's name. */
+  onSwitch: (app: AppId) => void
   onClose: () => void
 }
 
 /**
  * The app open in the island, whichever it is, laid out as an app: the head (the app's
- * name in the centre, close at the right), then its list (AppList) or, in Mail, the email
- * open on it. Each app supplies only its rows, and Mail its search box and open email. An
- * app the page does not know shows its name and one line, and nothing else.
+ * name in the centre, which switches to another app, close at the right), then its list
+ * (AppList) or, in Mail, the email open on it. Each app supplies only its rows, and Mail
+ * its search box and open email. An app the page does not know shows its name and one
+ * line, and nothing else.
  */
-export function AppShell({ view, locked, failure, onRow, onBack, onTab, onSearch, onClose }: Props) {
+export function AppShell({
+  view,
+  locked,
+  failure,
+  onRow,
+  onBack,
+  onTab,
+  onSearch,
+  onSwitch,
+  onClose,
+}: Props) {
   const name = appName(view.app)
   const list = { view, locked, failure, onTab }
   let body
@@ -83,9 +100,8 @@ export function AppShell({ view, locked, failure, onRow, onBack, onTab, onSearch
     <>
       {/* The name sits in the middle column, between two of the close button's width. */}
       <div className="grid shrink-0 grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center px-2 pt-2.5 @max-[32rem]:px-0.5 @max-[32rem]:pt-2">
-        <h2 className="col-start-2 flex min-h-8 items-center gap-2 justify-self-center rounded-full bg-ink px-3 text-[0.875rem] font-semibold text-paper @max-[32rem]:min-h-7 @max-[32rem]:text-meta">
-          <AppIcon app={view.app} />
-          {name}
+        <h2 className="col-start-2 flex justify-self-center">
+          <AppSwitcher app={view.app} locked={locked} onOpenApp={onSwitch} />
         </h2>
         <button
           type="button"

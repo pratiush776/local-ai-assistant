@@ -96,6 +96,7 @@ function shell(view: View, options: { locked?: boolean; failure?: string | null 
       onBack={noop}
       onTab={noop}
       onSearch={noop}
+      onSwitch={noop}
       onClose={noop}
     />,
   )
@@ -108,7 +109,10 @@ const rowsOf = (html: string) => html.match(/<li[^>]*>[\s\S]*?<\/li>/g) ?? []
 /** The markup of each tab's button, in order. */
 const tabsOf = (html: string) => html.match(/<button[^>]*aria-pressed[^>]*>[^<]*<\/button>/g) ?? []
 /** The markup of the head: everything up to the close button's end. */
-const headOf = (html: string) => html.slice(0, html.indexOf('</button>') + '</button>'.length)
+const headOf = (html: string) =>
+  html.slice(0, html.indexOf('</button>', html.indexOf(`id="${APP_CLOSE_ID}"`)) + '</button>'.length)
+/** The opening tag of the button that switches app. */
+const switcherOf = (html: string) => /<button[^>]*aria-label="Switch app, current: [^"]*"[^>]*>/.exec(html)?.[0] ?? ''
 
 describe('the apps', () => {
   it('are Mail, Reminders, Calendar and Clock, in that order', () => {
@@ -123,15 +127,38 @@ describe('the apps', () => {
 })
 
 describe('the shell', () => {
-  it("has each app's head: its name in the centre and a close button named after it", () => {
+  it("has each app's head: its name in the centre, a button that switches app, and a close button named after it", () => {
     for (const view of [remindersView(), calendarView(), clockView(), notesView]) {
       const name = appName(view.app)
       const head = headOf(shell(view))
       expect(head).toMatch(/^<div class="grid [^"]*grid-cols-\[2\.75rem_minmax\(0,1fr\)_2\.75rem\]/)
-      expect(head).toMatch(new RegExp(`<h2 class="col-start-2 [^"]*justify-self-center[^"]*">.*${name}</h2>`))
+      expect(head).toMatch(
+        new RegExp(
+          `<h2 class="col-start-2 [^"]*justify-self-center[^"]*"><button type="button"[^>]*aria-haspopup="menu"[^>]*aria-label="Switch app, current: ${name}".*${name}<svg.*</button></h2>`,
+        ),
+      )
       expect(head).toContain(`id="${APP_CLOSE_ID}" aria-label="Close ${name}"`)
       expect(head.replace(/<[^>]+>/g, '')).toBe(name)
     }
+  })
+
+  it("switches app from a 2.75rem target with a chevron after the name, the pill's look kept", () => {
+    const html = shell(remindersView())
+    const switcher = switcherOf(html)
+    expect(switcher).toMatch(/class="group flex min-h-11 /)
+    expect(switcher).not.toContain('aria-disabled')
+    expect(switcher).toContain('cursor-pointer')
+    const pill = html.slice(html.indexOf(switcher) + switcher.length, html.indexOf('</button>', html.indexOf(switcher)))
+    expect(pill).toMatch(/^<span class="flex min-h-8 items-center gap-2 rounded-full bg-ink [^"]*text-paper [^"]*group-focus-visible:outline-2/)
+    expect(pill).toMatch(/Reminders<svg aria-hidden="true" class="size-3 shrink-0" viewBox="0 0 12 12"[^>]*><path d="M3 4.5 6 7.5l3-3"><\/path><\/svg><\/span>$/)
+  })
+
+  it('lets the switcher wait as the tabs do while the rows wait: off, yet still in the focus order', () => {
+    const switcher = switcherOf(shell(remindersView(), { locked: true }))
+    expect(switcher).toContain('aria-disabled="true"')
+    expect(switcher).toContain('cursor-default')
+    expect(switcher).not.toMatch(/ disabled[ =>]/)
+    expect(switcher).not.toContain('tabindex="-1"')
   })
 
   it("draws the tabs it is sent, the list's own selected; none for an app without tabs", () => {

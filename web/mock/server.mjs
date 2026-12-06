@@ -36,11 +36,11 @@
 // answered through its decisions call: a yes makes the change (a second), then the
 // assistant says it is done; a no says it will not. A message sent while a question waits
 // answers it (`left`), and a correction marks it `replaced`.
-// After a chat's first answer it is named (for about two seconds; the name is the first
-// three words of its first message, so a chat keeps the start of its title). A chat is
-// saved to memory and deleted by the tables of web/API.md; saving one (on its own or
-// before deleting it) takes about three seconds, and fails for a chat whose title holds
-// "stubborn", which is then kept as it was.
+// A chat is listed once the person has sent a message in it. After its first answer it is
+// named (for about two seconds; the name is the first three words of its first message,
+// so a chat keeps the start of its title). A chat is saved to memory and deleted by the
+// tables of web/API.md; saving one (on its own or before deleting it) takes about three
+// seconds, and fails for a chat whose title holds "stubborn", which is then kept as it was.
 
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -1034,7 +1034,10 @@ async function handle(req, res) {
 
   if (!id) {
     if (method === 'GET') {
+      // A chat with no message from the person (new, or only an app opened in it) is not
+      // listed; it is read like any chat.
       const list = [...threads.values()]
+        .filter((thread) => thread.turns.length > 0)
         .sort((a, b) => b.last_message_at.localeCompare(a.last_message_at))
         .slice(0, LIST_LIMIT)
         .map(summary)
