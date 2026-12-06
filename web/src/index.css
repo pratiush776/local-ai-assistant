@@ -568,7 +568,7 @@
     --title-eyes: 0 0.075rem;
     clip-path: inset(0 calc(50% - 1.05rem) calc(100% - 2.1rem) round 1.05rem);
     transition:
-      clip-path var(--motion-island-close) var(--ease-drawer),
+      clip-path var(--motion-island-close) var(--ease-in-out-expo),
       transform var(--motion-island-close) var(--ease-in-out);
   }
   /* A layer of its own only for the morph: grown and at rest, a list that scrolls inside
@@ -586,7 +586,7 @@
     clip-path: inset(
       1px calc(50% - 1.05rem + 1px) calc(100% - 2.1rem + 1px) round calc(1.05rem - 1px)
     );
-    transition: clip-path var(--motion-island-close) var(--ease-drawer);
+    transition: clip-path var(--motion-island-close) var(--ease-in-out-expo);
   }
   /* The app, at its own height between the floor and the face's (the cap). */
   .island-content {
@@ -619,12 +619,12 @@
     clip-path: inset(0 0 calc(100% - var(--island-h, 100%)) round 1.75rem);
     pointer-events: auto;
     transition:
-      clip-path var(--motion-island-open) var(--ease-in-out),
+      clip-path var(--motion-island-open) var(--ease-in-out-expo),
       transform var(--motion-island-open) var(--ease-drawer);
   }
   .island-wrap[data-phase='open'] .island-face {
     clip-path: inset(1px 1px calc(100% - var(--island-h, 100%) + 1px) round calc(1.75rem - 1px));
-    transition: clip-path var(--motion-island-open) var(--ease-in-out);
+    transition: clip-path var(--motion-island-open) var(--ease-in-out-expo);
   }
   /* Out of the pill (before the rules of a grown island, which take over once it is). */
   .island-wrap[data-phase='open'][data-unfolding] .island {

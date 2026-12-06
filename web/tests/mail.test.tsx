@@ -578,10 +578,10 @@ describe('the island', () => {
     expect(css).toContain('--motion-island-close: 520ms;')
     expect(css).toContain('--motion-island-fit: 400ms;')
     expect(rule(".island-wrap[data-phase='open'] .island")).toMatch(
-      /clip-path var\(--motion-island-open\) var\(--ease-in-out\),\s*transform var\(--motion-island-open\) var\(--ease-drawer\)/,
+      /clip-path var\(--motion-island-open\) var\(--ease-in-out-expo\),\s*transform var\(--motion-island-open\) var\(--ease-drawer\)/,
     )
     expect(rule('.island')).toMatch(
-      /clip-path var\(--motion-island-close\) var\(--ease-drawer\),\s*transform var\(--motion-island-close\) var\(--ease-in-out\)/,
+      /clip-path var\(--motion-island-close\) var\(--ease-in-out-expo\),\s*transform var\(--motion-island-close\) var\(--ease-in-out\)/,
     )
     expect(rule(".island-wrap[data-phase='open'] .island-content")).toMatch(
       /opacity calc\(var\(--motion-island-open\) \/ 3\) var\(--ease-out\)\s*calc\(var\(--motion-island-open\) \* 2 \/ 3\)/,

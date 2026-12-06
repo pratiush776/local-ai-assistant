@@ -384,6 +384,7 @@ test('opening takes 680ms and closing 520ms, on the strong curves, the app fadin
     )
   const IN_OUT = 'cubic-bezier(0.77,0,0.175,1)'
   const DRAWER = 'cubic-bezier(0.32,0.72,0,1)'
+  const EXPO = 'cubic-bezier(0.87,0,0.13,1)'
   await page.getByRole('button', { name: 'Apps' }).click()
   await page.getByRole('menuitem', { name: 'Mail' }).click()
   await page.waitForFunction(() =>
@@ -391,7 +392,7 @@ test('opening takes 680ms and closing 520ms, on the strong curves, the app fadin
   )
   const opening = await timings()
   expect(opening['island transform']).toEqual({ duration: 680, delay: 0, easing: DRAWER })
-  expect(opening['island clip-path']).toEqual({ duration: 680, delay: 0, easing: IN_OUT })
+  expect(opening['island clip-path']).toEqual({ duration: 680, delay: 0, easing: EXPO })
   expect(opening['island-content opacity']).toMatchObject({ duration: 227, delay: 453 })
   await grown(page)
 
@@ -401,7 +402,7 @@ test('opening takes 680ms and closing 520ms, on the strong curves, the app fadin
   )
   const closing = await timings()
   expect(closing['island transform']).toEqual({ duration: 520, delay: 0, easing: IN_OUT })
-  expect(closing['island clip-path']).toEqual({ duration: 520, delay: 0, easing: DRAWER })
+  expect(closing['island clip-path']).toEqual({ duration: 520, delay: 0, easing: EXPO })
   await closed(page, id)
 })
 
