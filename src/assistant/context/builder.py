@@ -107,7 +107,9 @@ STUB_OPENING = "[Short form of an earlier result. "
 # its app is closed or another app's list is shown, is retired (`RETIRED`); the
 # result of an app's open tool is followed by its `opened` sentence; a click on the
 # screen (a ``screen_event`` note) is one line in front of the user's newest message
-# (`screen_line`). The view is kept in ``app_view`` notes. Each app's wording is its
+# (`screen_line`). Of a list that holds more rows than are on the person's screen, the
+# model reads only those (`_rows_shown`). The view is kept in ``app_view`` notes, the
+# rows on the person's screen apart from it. Each app's wording is its
 # `App`'s; Mail's sampled sentences stay here, where they have always been, and
 # `assistant.mail_view` reads them.
 APP_VIEW = "app_view"
@@ -133,10 +135,12 @@ RETIRED_LIST = RETIRED.format(title="Mail")
 OPENED_EMAIL = "This email is now open on the screen and the user can see it."
 SEARCH_LINE_CHARS = 80  # the user's search words, at most, in the line about it
 # A list the person asked something about (the engine's `show_or_question`): the
-# ``list_question`` note names its request and holds the line above it. While its
-# result is shown in full, the result (the list with details, inside its fence when it
-# has one) comes after that line and before `LIST_ANSWER_TAIL`; once in short form it
-# is the list on the screen like any other. Provisional: to be sampled.
+# ``list_question`` note names its request and holds the line above it (``head``), and,
+# when the list holds more rows than are on the person's screen, the sentence after
+# `LIST_ANSWER_TAIL` that says the others can be named too (``tail``). While its result
+# is shown in full, the result (the list with details, inside its fence when it has
+# one) comes after that line and before `LIST_ANSWER_TAIL`; once in short form it is
+# the list on the screen like any other. Provisional: to be sampled.
 LIST_QUESTION = "list_question"
 LIST_ANSWER_TAIL = (
     "The user can see this list on the screen. Answer their question in one or two "
@@ -446,7 +450,8 @@ def _stub(payload: dict, request: dict, settings: Settings) -> str:
 def screen_line(event: dict, app: "App") -> str:
     """The one line a click on the screen (a ``screen_event`` note's data) is to the
     model, `app` the app it was made on. The user's search words lose their double
-    quotes and are cut at `SEARCH_LINE_CHARS`; a click on a row is its app's line
+    quotes and are cut at `SEARCH_LINE_CHARS`; "more" (the list grown as the user
+    scrolled) says how many rows it holds now; a click on a row is its app's line
     (`App.event_line`)."""
     happened = event.get("event")
     if happened == "tab":
@@ -459,6 +464,9 @@ def screen_line(event: dict, app: "App") -> str:
         return f"[On the screen: the user opened {app.title}.]"
     if happened == "closed":
         return f"[On the screen: the user closed {app.title}.]"
+    if happened == "more":
+        loaded = app.count(event["loaded"])
+        return f"[On the screen: the user scrolled further: {loaded} are loaded now.]"
     on_a_row = app.event_line(event)
     if on_a_row is not None:
         return on_a_row
@@ -466,14 +474,24 @@ def screen_line(event: dict, app: "App") -> str:
 
 
 def _rows_shown(view: "View", fence: list[str] | None) -> str:
-    """The rows of the list on the screen as the model reads them, between its app's
-    lines (its head says how many matched when the list was cut: `App.counted`),
-    inside `fence` (its opening and closing text, or None)."""
+    """The rows of the list on the person's screen as the model reads them
+    (`View.in_window`), between its app's lines, inside `fence` (its opening and
+    closing text, or None). When the screen shows every row the list holds, the head
+    says how many matched when the list was cut (`App.counted`); else it says which
+    rows of how many are on the screen (`App.window_head`), and the tail that the
+    others can be named too (`App.window_tail`)."""
     opening, closing = fence or ("", "")
     app = view.app
-    head = app.rows_head.format(count=app.counted(len(view.rows), view.total))
-    lines = "\n".join(row.line() for row in view.rows)
-    return f"{head}\n{opening}{lines}{closing}\n{app.rows_tail}"
+    shown = view.in_window()
+    lines = "\n".join(row.line() for row in shown)
+    if len(shown) == len(view.rows):
+        head = app.rows_head.format(count=app.counted(len(view.rows), view.total))
+        return f"{head}\n{opening}{lines}{closing}\n{app.rows_tail}"
+    first, last = shown[0].n, shown[-1].n
+    loaded = len(view.rows)
+    head = app.window_head.format(loaded=loaded, first=first, last=last)
+    tail = f"{app.rows_tail} {app.window_tail.format(loaded=loaded)}"
+    return f"{head}\n{opening}{lines}{closing}\n{tail}"
 
 
 def _view_shown(
@@ -499,7 +517,7 @@ def _shown_result(
     mail: "View | None",
     with_open: bool,
     made: frozenset[str],
-    asked: Mapping[str, str],
+    asked: Mapping[str, tuple[str, str]],
 ) -> str:
     """A result as the model reads it: in full, or in short form once a ``cleared``
     note covers it. The chat's app view (`mail`) changes two kinds of results. A
@@ -508,9 +526,9 @@ def _shown_result(
     chat's view when it made that list (`_view_shown`; the open item's text with it
     when `with_open`; an empty list keeps its own sentence, or reads its app's `empty`
     one), else the line saying its list is gone (`RETIRED`); in full, when the person
-    asked something about it (`asked`: its line above, by request id), it is read
-    between that line and `LIST_ANSWER_TAIL`. A result of an app's open tool in full
-    is followed by the sentence saying the item is open on the screen."""
+    asked something about it (`asked`: its lines above and below, by request id), it
+    is read between them. A result of an app's open tool in full is followed by the
+    sentence saying the item is open on the screen."""
     listing = _listing(request["name"])
     is_list = (
         listing is not None
@@ -527,7 +545,8 @@ def _shown_result(
     full = _full_result(payload, settings)
     if not short:
         if is_list and request["id"] in asked:
-            return f"{asked[request['id']]}\n{full}\n{LIST_ANSWER_TAIL}"
+            head, tail = asked[request["id"]]
+            return f"{head}\n{full}\n{tail}"
         opening = _opening(request["name"])
         if opening is not None and not payload["is_error"]:
             return f"{full}\n{opening.opened}"
@@ -650,7 +669,7 @@ def _lay_out(
     # ``app_view`` notes name the list requests that made a view: `_shown_result`.)
     cleared_through = 0
     made: set[str] = set()
-    asked: dict[str, str] = {}
+    asked: dict[str, tuple[str, str]] = {}
     for entry in entries:
         if entry.kind == "note":
             what = entry.payload["what"]
@@ -664,7 +683,10 @@ def _lay_out(
                 made.add(entry.payload["data"]["request_id"])
             elif what == LIST_QUESTION:
                 data = entry.payload["data"]
-                asked[data["request_id"]] = data["head"]
+                tail = LIST_ANSWER_TAIL
+                if data.get("tail"):
+                    tail = f"{tail} {data['tail']}"
+                asked[data["request_id"]] = (data["head"], tail)
     summary_text = ""
     if out.summary is not None:
         out.covered = out.summary.payload["data"]["through"]

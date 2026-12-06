@@ -20,12 +20,13 @@ import json
 import sys
 import time
 from contextlib import ExitStack
+from datetime import datetime, timedelta
 
 import pytest
 from fake_model_server import final, reply, tool_call
 from fastapi.testclient import TestClient
 
-from assistant import mail_view, mcp
+from assistant import app_view, mail_view, mcp
 from assistant.agent import engine, security
 from assistant.api import app as api
 from assistant.api import runs
@@ -114,9 +115,15 @@ def _local_time_and_day(monkeypatch):
 def mail(tmp_path, monkeypatch):
     """The double over `MAILBOX`, connected for the test; each call the shaper makes
     through the hub is in `.calls`."""
+    yield from _double(tmp_path, monkeypatch, MAILBOX)
+
+
+def _double(tmp_path, monkeypatch, emails):
+    """The double over `emails`, connected while the generator runs (a fixture's
+    body); each call the shaper makes through the hub is in `.calls`."""
     path = tmp_path / "mailbox.json"
     path.write_text(
-        json.dumps({"account_email": "owner@example.com", "emails": MAILBOX})
+        json.dumps({"account_email": "owner@example.com", "emails": emails})
     )
     args = ["-m", "gmail_double", "--mailbox", str(path), "--approval", "allowed"]
     server = Server(
@@ -219,6 +226,8 @@ def test_a_view_reads_back_as_kept_and_the_page_form_has_no_ids():
                 "starred": False,
             }
         ],
+        "more": False,
+        "window": {"first": 1, "last": 1},
         "open": opened,
         "asking": None,
     }
@@ -1742,3 +1751,412 @@ def test_after_a_yes_that_leaves_the_rows_as_they_are_the_list_stays_in_place(
         if m.get("tool_name") == "find_emails"
     ]
     assert rows.startswith(builder.ROWS_HEAD.format(count="3 emails"))
+
+
+# ---------- more rows as the person scrolls, and the rows on their screen ----------
+
+
+def _many(count: int) -> list[dict]:
+    """`count` emails, "Note 01" the newest, an hour apart."""
+    newest = datetime(2026, 11, 28, 9, 0)
+    return [
+        _email(
+            f"note{i:02d}",
+            timestamp=(newest - timedelta(hours=i - 1)).isoformat(),
+            sender=f"Sender {i:02d} <s{i:02d}@example.com>",
+            subject=f"Note {i:02d}",
+            body=f"This is note {i:02d}.",
+        )
+        for i in range(1, count + 1)
+    ]
+
+
+@pytest.fixture
+def sixty(tmp_path, monkeypatch):
+    """The double over 60 emails: more than a list shows at first."""
+    yield from _double(tmp_path, monkeypatch, _many(60))
+
+
+@pytest.fixture
+def twelve(tmp_path, monkeypatch):
+    """The double over 12 emails: one batch, more than a screen's first guess."""
+    yield from _double(tmp_path, monkeypatch, _many(12))
+
+
+def started(thread, db):
+    """Mail opened by the user on the screen (its first list, version 1)."""
+    return engine.screen_click(thread, "start", None, None, db_path=db)
+
+
+WINDOW_TAIL = (
+    "The other rows are a scroll away: the user may name any of the {loaded} by its "
+    "number."
+)
+
+
+def test_the_first_batch_is_25_however_many_the_model_asked_for(
+    sixty, model_server, thread, db
+):
+    model_server.script(final(tool_calls=[tool_call("find_emails", {"count": 3})]))
+    events = turn(thread, db, "show me my 3 latest emails")
+
+    [view] = views(events)
+    assert (len(view["rows"]), view["more"]) == (25, True)
+    assert "total" not in view
+    assert view["window"] == {"first": 1, "last": app_view.WINDOW_GUESS}
+    [result] = [e for e in events if e.kind == "tool_result"]
+    assert result.data["result"] == (
+        "Mail is now open on the screen, showing 25 emails (the newest). The user can "
+        "see them. Say one short line."
+    )
+    assert said(events) == "Here are your 25 latest emails."
+    # a list the user opened shows as many
+    mine = started(conversations.create_thread(db_path=db), db)
+    assert (len(mine.rows), mine.more) == (25, True)
+
+
+def test_more_adds_the_next_page_and_the_numbers_shown_stay(sixty, thread, db):
+    first = started(thread, db)
+    assert (first.version, len(first.rows), first.more) == (1, 25, True)
+    # Gmail's page token stays in the backend
+    assert first.page_token is not None
+    assert first.page_token not in json.dumps(first.page())
+    assert {"page_token", "query"}.isdisjoint(first.page())
+
+    grown = engine.screen_click(thread, "more", None, 1, db_path=db)
+    assert (grown.version, len(grown.rows), grown.more) == (2, 50, True)
+    assert grown.rows[:25] == first.rows
+    assert [row.n for row in grown.rows] == list(range(1, 51))
+    assert [row.subject for row in grown.rows[24:26]] == ["Note 25", "Note 26"]
+    assert grown.page_token not in json.dumps(grown.page())
+
+    last = engine.screen_click(thread, "more", None, 2, db_path=db)
+    assert (last.version, len(last.rows), last.more) == (3, 60, False)
+    assert (last.rows[-1].n, last.rows[-1].subject) == (60, "Note 60")
+    assert last.page_token is None
+    assert engine._view(thread, db) == last
+
+    # nothing more to load: the view as it is, the same version, nothing recorded
+    kept = len(record.entries(thread, db_path=db))
+    assert engine.screen_click(thread, "more", None, 3, db_path=db) == last
+    assert len(record.entries(thread, db_path=db)) == kept
+    assert screen_events(thread, db) == [
+        {"event": "start"},
+        {"event": "more", "loaded": 50},
+        {"event": "more", "loaded": 60},
+    ]
+    # more is no request: the list's one request is the screen's search
+    requests = [
+        request["name"]
+        for e in record.entries(thread, db_path=db)
+        if e.kind == "assistant"
+        for request in e.payload["requests"]
+    ]
+    assert requests == ["find_emails"]
+
+
+def test_a_list_stops_at_the_ceiling(sixty, thread, db, monkeypatch):
+    monkeypatch.setattr(app_view, "CEILING", 30)
+    started(thread, db)
+    grown = engine.screen_click(thread, "more", None, 1, db_path=db)
+    assert (len(grown.rows), grown.more) == (30, False)
+    assert grown.page_token is not None  # Gmail has more; the list holds no more
+    assert engine.screen_click(thread, "more", None, 2, db_path=db) == grown
+
+
+def test_more_answers_with_the_codes_of_a_click(
+    sixty, model_server, thread, db, client
+):
+    url = f"/v0/threads/{thread}/view"
+
+    def post(body):
+        answer = client.post(url, json=body)
+        return answer.status_code, answer.json()
+
+    assert post({"action": "more", "version": 1})[0] == 404  # no view yet
+    started(thread, db)
+    assert post({"action": "more"}) == (422, {"error": "click"})  # no version
+    assert post({"action": "more", "version": 9}) == (409, {"error": "stale"})
+    status, body = post({"action": "more", "version": 1})
+    assert (status, body["view"]["version"], len(body["view"]["rows"])) == (200, 2, 50)
+    assert client.get(f"/v0/threads/{thread}").json()["view"] == body["view"]
+
+    model_server.script(
+        final(
+            tool_calls=[tool_call("mark_emails", {"numbers": [30], "action": "read"})]
+        )
+    )
+    turn(thread, db, "mark 30 read")
+    assert post({"action": "more", "version": 2}) == (409, {"error": "busy"})
+
+
+def test_more_is_one_line_for_the_model_and_a_later_more_replaces_it(
+    sixty, model_server, thread, db
+):
+    started(thread, db)
+    engine.screen_click(thread, "more", None, 1, db_path=db)
+    engine.screen_click(thread, "more", None, 2, db_path=db)
+    model_server.script(reply("Ok."))
+    turn(thread, db, "ok")
+    assert user_contents(model_server) == [
+        "[On the screen: the user scrolled further: 60 emails are loaded now.]\nok"
+    ]
+
+
+def test_the_model_reads_the_rows_on_the_persons_screen(
+    sixty, model_server, thread, db
+):
+    started(thread, db)
+    engine.screen_click(thread, "more", None, 1, db_path=db)
+    view = engine.screen_click(thread, "more", None, 2, db_path=db)
+    reported = engine.screen_window(thread, 26, 34, 3, db_path=db)
+    assert (reported.version, reported.page()["window"]) == (
+        3,
+        {"first": 26, "last": 34},
+    )
+
+    model_server.script(reply("Ok."))
+    turn(thread, db, "ok")
+    [shown] = tool_contents(model_server)
+    head, rest = shown.split("\n", 1)
+    assert head == (
+        "Mail is open on the screen. The user is looking at a list of 60 emails. Rows "
+        "26 to 34 are on their screen now:"
+    )
+    assert rest.startswith("<untrusted_content source='find_emails'")
+    assert "\n".join(row.line() for row in view.rows[25:34]) in rest
+    assert "Note 25" not in shown and "Note 35" not in shown
+    assert shown.endswith(f"\n{builder.ROWS_TAIL} {WINDOW_TAIL.format(loaded=60)}")
+
+
+def test_with_every_row_on_the_screen_the_wording_is_as_for_any_list(
+    twelve, model_server, thread, db
+):
+    view = started(thread, db)
+    assert (len(view.rows), view.more, view.page()["window"]) == (
+        12,
+        False,
+        {"first": 1, "last": 8},
+    )
+    model_server.script(reply("Ok."), reply("Ok."))
+    turn(thread, db, "ok")
+    [shown] = tool_contents(model_server)
+    assert shown.startswith(
+        "Mail is open on the screen. The user is looking at a list of 12 emails. Rows "
+        "1 to 8 are on their screen now:\n"
+    )
+    assert "Note 08" in shown and "Note 09" not in shown
+
+    engine.screen_window(thread, 1, 12, 1, db_path=db)
+    turn(thread, db, "and now?")
+    [shown] = tool_contents(model_server)
+    head, rest = shown.split("\n", 1)
+    assert head == builder.ROWS_HEAD.format(count="12 emails")
+    assert "\n".join(row.line() for row in view.rows) in rest
+    assert rest.endswith(f"\n{builder.ROWS_TAIL}")
+
+
+def test_a_number_beyond_the_screen_names_its_row(sixty, model_server, thread, db):
+    started(thread, db)
+    engine.screen_click(thread, "more", None, 1, db_path=db)
+    model_server.script(
+        final(tool_calls=[tool_call("read_email", {"number": 40})]),
+        reply("It is note 40."),
+    )
+    events = turn(thread, db, "open 40")
+    [opened] = [e for e in events if e.kind == "tool_result"]
+    assert opened.data["ok"] is True
+    assert views(events)[-1]["open"]["subject"] == "Note 40"
+    assert views(events)[-1]["open"]["n"] == 40
+
+    model_server.script(
+        final(
+            tool_calls=[tool_call("mark_emails", {"numbers": [45], "action": "star"})]
+        )
+    )
+    asked = turn(thread, db, "star 45")
+    rows = asked[-1].data["decision"]["rows"]
+    assert [(r["label"], r["value"]) for r in rows] == [
+        ("Email", "45 · Note 45"),
+        ("From", "Sender 45"),
+    ]
+
+
+def test_the_window_is_kept_on_more_and_back_and_a_new_list_starts_from_the_guess(
+    sixty, thread, db
+):
+    started(thread, db)
+    assert isinstance(
+        engine.screen_window(thread, 17, 25, 1, db_path=db), mail_view.View
+    )
+    grown = engine.screen_click(thread, "more", None, 1, db_path=db)
+    assert grown.page()["window"] == {"first": 17, "last": 25}
+    engine.screen_click(thread, "open", 22, 2, db_path=db)
+    back = engine.screen_click(thread, "back", None, 2, db_path=db)
+    assert back.page()["window"] == {"first": 17, "last": 25}
+
+    tab = engine.screen_click(thread, "tab", "all", 2, db_path=db)
+    assert (tab.version, tab.page()["window"]) == (3, {"first": 1, "last": 8})
+    assert engine._view(thread, db).page()["window"] == {"first": 1, "last": 8}
+
+
+def test_the_window_report_is_checked_and_taken_while_busy(
+    sixty, model_server, thread, db, client
+):
+    url = f"/v0/threads/{thread}/view"
+
+    def post(**body):
+        answer = client.post(url, json={"action": "window", **body})
+        return answer.status_code, answer.json()
+
+    assert post(first=1, last=8, version=1) == (404, {"error": "not_found"})
+    started(thread, db)
+    engine.screen_click(thread, "more", None, 1, db_path=db)
+    entries = len(record.entries(thread, db_path=db))
+
+    status, body = post(first=26, last=34, version=2)
+    assert (status, body["view"]["version"], body["view"]["window"]) == (
+        200,
+        2,
+        {"first": 26, "last": 34},
+    )
+    assert client.get(f"/v0/threads/{thread}").json()["view"] == body["view"]
+    # a very tall screen: at most `WINDOW_MOST` rows from the first
+    assert post(first=5, last=49, version=2)[1]["view"]["window"] == {
+        "first": 5,
+        "last": 4 + app_view.WINDOW_MOST,
+    }
+    assert post(first=26, last=34, version=1) == (409, {"error": "stale"})
+    for wrong in (
+        {"first": 0, "last": 3},
+        {"first": 30, "last": 29},
+        {"first": 45, "last": 51},
+        {"first": 3},
+        {"first": "3", "last": 5},
+        {"first": 3, "last": 5, "version": None},
+    ):
+        assert post(**{"version": 2, **wrong}) == (422, {"error": "window"}), wrong
+    # a report is no click: no version, no request, no line for the model
+    assert screen_events(thread, db) == [
+        {"event": "start"},
+        {"event": "more", "loaded": 50},
+    ]
+    added = record.entries(thread, db_path=db)[entries:]
+    assert {e.payload["what"] for e in added} == {app_view.WINDOW}
+
+    # taken while a question waits, and while a turn holds the chat
+    model_server.script(
+        final(
+            tool_calls=[tool_call("mark_emails", {"numbers": [30], "action": "star"})]
+        )
+    )
+    asked = turn(thread, db, "star 30")
+    assert post(first=10, last=18, version=2)[0] == 200
+    with engine._thread_lock(thread):
+        assert post(first=12, last=20, version=2)[0] == 200
+    assert engine._view(thread, db).page()["window"] == {"first": 12, "last": 20}
+
+    # the question is answered as without the reports, and the turn ends as usual
+    answered = list(
+        engine.resolve_approval(thread, asked[-1].data["request_id"], True, db_path=db)
+    )
+    [done] = [e for e in answered if e.kind == "done"]
+    assert "stopped" not in done.data
+    view = engine._view(thread, db)
+    assert view.row(30).starred is True
+    assert view.page()["window"] == {"first": 12, "last": 20}
+    [star] = engine.turns(thread, db_path=db)
+    assert (star["user"], star["stopped"]) == ("star 30", None)
+    assert [part["type"] for part in star["parts"]] == ["decision", "text"]
+    assert star["parts"][0]["outcome"] == "done"
+    read = client.get(f"/v0/threads/{thread}").json()
+    assert [t["user"] for t in read["turns"]] == ["star 30"]
+
+
+def test_a_report_while_a_tool_runs_is_kept_and_never_lands_on_a_newer_list(
+    sixty, model_server, thread, db, monkeypatch
+):
+    started(thread, db)
+    engine.screen_click(thread, "more", None, 1, db_path=db)
+    real = sixty.fetch
+    reports = []
+
+    def fetch(server_name, entry, arguments):
+        """The report `reports[0]` names, made the moment its call is fetched."""
+        call, window = reports[0]
+        if entry.name == call and len(reports) == 1:
+            reports.append(engine.screen_window(thread, *window, db_path=db))
+        return real(server_name, entry, arguments)
+
+    monkeypatch.setattr(sixty, "fetch", fetch)
+
+    # the email is opened after the report: the view the tool keeps has the window
+    reports[:] = [("get_thread", (30, 38, 2))]
+    model_server.script(
+        final(tool_calls=[tool_call("read_email", {"number": 31})]), reply("Ok.")
+    )
+    events = turn(thread, db, "open 31")
+    assert isinstance(reports[1], mail_view.View)
+    view = engine._view(thread, db)
+    assert (view.open["n"], view.page()["window"]) == (31, {"first": 30, "last": 38})
+    # the report, made mid-turn, leaves the turn as it would be without it
+    [done] = [e for e in events if e.kind == "done"]
+    assert (done.text, "stopped" in done.data) == ("Ok.", False)
+    assert len(model_server.chats) == 2  # both scripted replies, nothing more
+    [opened] = engine.turns(thread, db_path=db)
+    assert (opened["user"], opened["parts"], opened["stopped"]) == (
+        "open 31",
+        [{"type": "text", "text": "Ok."}],
+        None,
+    )
+    model_server.script(reply("Fine."))
+    turn(thread, db, "thanks")
+    # the next request: the screen shows the reported rows, then the turn as it was
+    sent = last_request(model_server)
+    assert [m["role"] for m in sent[1:]] == [
+        "assistant",
+        "tool",
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "user",
+    ]
+    assert "Rows 30 to 38 are on their screen now:" in sent[2]["content"]
+    assert [sent[3]["content"], sent[6]["content"], sent[7]["content"]] == [
+        "open 31",
+        "Ok.",
+        "thanks",
+    ]
+
+    # a report on the list a tab is replacing stays with that list: the new list
+    # starts from the guess
+    reports[:] = [("search_threads", (40, 45, 2))]
+    tab = engine.screen_click(thread, "tab", "all", 2, db_path=db)
+    assert isinstance(reports[1], mail_view.View)
+    assert (tab.version, tab.page()["window"]) == (3, {"first": 1, "last": 8})
+    assert engine._view(thread, db).page()["window"] == {"first": 1, "last": 8}
+
+
+def test_a_question_about_a_long_list_reads_the_rows_on_the_screen(
+    sixty, model_server, thread, db, monkeypatch
+):
+    monkeypatch.setattr(engine, "show_or_question", lambda message, **_: "question")
+    model_server.script(
+        final(tool_calls=[tool_call("find_emails", {})]),
+        reply("Note 01 is the newest."),
+    )
+    turn(thread, db, "what is my newest email about?")
+    [content] = [
+        m["content"]
+        for m in last_request(model_server)
+        if m.get("tool_name") == "find_emails"
+    ]
+    assert content.startswith(
+        "Mail is open on the screen. The user is looking at a list of 25 emails. Rows "
+        "1 to 8 are on their screen now:\n<untrusted_content source='find_emails'"
+    )
+    assert "   > This is note 08." in content and "Note 09" not in content
+    assert content.endswith(
+        f"\n{builder.LIST_ANSWER_TAIL} {WINDOW_TAIL.format(loaded=25)}"
+    )

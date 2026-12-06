@@ -7,11 +7,13 @@ user's own text, trusted as `list_reminders`' result is: not fenced, and never c
 as a stranger's. `list_reminders` shows its list as the chat's view when it is the only
 tool of the turn that makes a list and it finds a reminder (`show`); a list asked with
 a tab's arguments is that tab's list, so the model's list of today holds the overdue
-ones too. A list shows `MOST` rows at most and says how many matched when there are
-more (`View.total`). The model points at a row by its number to change or delete that
-reminder (`numbered`: a row of the list its reply was written from); the user's click
-marks a row done or not done at once (`APP.act`). After any change the view is listed
-again as it was asked (`refresh`): a new version of the same list. A change made while
+ones too. A list shows `BATCH` rows first, and `BATCH` more each time the user asks
+for more (`APP.more`, by place in the list's own order), and says how many matched
+when there are more (`View.total`). The model points at a row by its number to change
+or delete that reminder (`numbered`: a row of the list its reply was written from); the
+user's click marks a row done or not done at once (`APP.act`). After any change the
+view is listed again as it was asked, as many rows as it held (`refresh`): a new
+version of the same list. A change made while
 the list is on the screen names its reminder by its text, never by an id the model
 could take for a row's number, and brings its fact line, which the model reads as the
 turn's reply once the user said yes to it (`said`).
@@ -29,7 +31,7 @@ from assistant.tools.tool import Failure, ToolResult
 log = logging.getLogger(__name__)
 
 LIST_TOOL = "list_reminders"
-MOST = 20  # rows a list shows at most: as many as `list_reminders` gives back whole
+BATCH = 25  # rows a list shows first, and adds each time the user asks for more
 LAST_DAY = (
     "9999-12-31"  # where the Later tab's range ends, as `list_reminders` reads it
 )
@@ -53,11 +55,21 @@ ROWS_TAIL = (
     "The user can see this list: do not repeat it, say one short line. To change a "
     "reminder, give its number."
 )
+# The lines around the rows on the person's screen when the list holds more
+# (`app_view.App.window_head`, `window_tail`). Provisional: to be sampled.
+WINDOW_HEAD = (
+    "Reminders is open on the screen. The user is looking at a list of {loaded} "
+    "reminders. Rows {first} to {last} are on their screen now:"
+)
+WINDOW_TAIL = (
+    "The other rows are a scroll away: the user may name any of the {loaded} by its "
+    "number."
+)
 # What the model reads once the list on the screen is empty (every reminder on it was
 # done or deleted, or the user's tab has none). Not sampled.
 EMPTY = "Reminders is open on the screen. Its list ({what}) is empty."
 # The turn's answer when a list was shown (the result's ``answer``): code writes this
-# one line and ends the turn. A list cut at `MOST` rows says how many matched
+# one line and ends the turn. A list cut at `BATCH` rows says how many matched
 # (`{count}`) and how many it shows (`*_CUT`, not sampled).
 LISTED_TODAY = "You have {count} today."
 LISTED = "Here are {count} ({what})."
@@ -159,9 +171,12 @@ def _tab(asked: _Asked) -> str | None:
     return next((tab for tab in TABS if _tab_asked(tab) == asked), None)
 
 
-def _rows(asked: _Asked, tab: str | None) -> tuple[tuple[Row, ...], int]:
-    """The reminders of the list (`MOST` at most), by day, then time (none first), then
-    id; Today's has the overdue ones before today's. And how many matched."""
+def _rows(
+    asked: _Asked, tab: str | None, start: int = 0, most: int = BATCH
+) -> tuple[tuple[Row, ...], int]:
+    """The reminders of the list from place `start` on (`most` at most, numbered from
+    `start` + 1), by day, then time (none first), then id; Today's has the overdue
+    ones before today's. And how many matched."""
     today = _today().isoformat()
     where, params = ["done = ?"], [1 if asked.done else 0]
     if tab == "today":
@@ -185,7 +200,7 @@ def _rows(asked: _Asked, tab: str | None) -> tuple[tuple[Row, ...], int]:
             done=bool(r["done"]),
             overdue=not r["done"] and r["date"] < today,
         )
-        for n, r in enumerate(found[:MOST], start=1)
+        for n, r in enumerate(found[start : start + most], start=start + 1)
     )
     return rows, len(found)
 
@@ -237,6 +252,7 @@ def show(date: str | None = None, until: str | None = None, done=None) -> "View 
         total=total,
         request_id=screen.request_id,
         tab=tab,
+        more=app_view.has_more(len(rows), total),
         arguments=None
         if tab is not None
         else {key: value for key, value in given.items() if value is not None},
@@ -248,8 +264,9 @@ def show(date: str | None = None, until: str | None = None, done=None) -> "View 
 def receipt(view: "View") -> ToolResult:
     """What `list_reminders` tells the model after showing `view` with rows
     (`app_view.SHOWN`: how many matched too, when the list was cut), with the turn's
-    one-line answer (``data["answer"]``) and the rows as the model reads them for a
-    question about the list (``data["details"]``: they are the details)."""
+    one-line answer (``data["answer"]``) and the rows on the person's screen as the
+    model reads them for a question about the list (``data["details"]``: they are the
+    details)."""
     count = len(view.rows)
     total = view.total if view.total is not None else count
     if total > count and view.tab == "today":
@@ -262,26 +279,33 @@ def receipt(view: "View") -> ToolResult:
         answer = LISTED_ONE.format(what=view.what)
     else:
         answer = LISTED.format(count=APP.count(count), what=view.what)
-    details = "\n".join(row.line() for row in view.rows)
+    details = "\n".join(row.line() for row in view.in_window())
     return ToolResult(
         APP.shown(count, view.what, view.total),
         data={"answer": answer, "details": details},
     )
 
 
+def _asked_of(view: "View") -> _Asked:
+    """What the list of `view` asks for: its tab's list on the day it is now, or the
+    arguments that made it."""
+    if view.tab is not None:
+        return _tab_asked(view.tab)
+    return _asked(**view.arguments or {})
+
+
 def refresh() -> None:
     """After a change to the reminders: the Reminders view held, when there is one,
-    listed again as it was asked (its tab's list on the day it is now), as the next
-    version of the same list, with no question waiting (`Screen.refresh`: the model
-    reads it as a new list at the newest point)."""
+    listed again as it was asked (`_asked_of`), as many rows as it held (`BATCH` at
+    least, `app_view.CEILING` at most), as the next version of the same list, with no
+    question waiting (`Screen.refresh`: the model reads it as a new list at the newest
+    point)."""
     screen = app_view.current.get()
     view = app_view.shown(APP)
     if screen is None or not isinstance(view, View):
         return
-    asked = (
-        _tab_asked(view.tab) if view.tab is not None else _asked(**view.arguments or {})
-    )
-    rows, total = _rows(asked, view.tab)
+    most = min(max(BATCH, len(view.rows)), app_view.CEILING)
+    rows, total = _rows(_asked_of(view), view.tab, most=most)
     screen.refresh(
         replace(
             view,
@@ -290,8 +314,38 @@ def refresh() -> None:
             rows=rows,
             total=total,
             asking=None,
+            more=app_view.has_more(len(rows), total),
         )
     )
+
+
+def _more() -> bool:
+    """The next `BATCH` reminders of the list held added to it, by place in its order
+    (`app_view.App.more`), numbered on from its last row and never past
+    `app_view.CEILING`: the next version of the same list. Whether they were (False
+    when no Reminders list that can load more is held)."""
+    screen = app_view.current.get()
+    view = app_view.shown(APP)
+    if screen is None or not isinstance(view, View) or not view.more:
+        return False
+    held = len(view.rows)
+    rows, total = _rows(
+        _asked_of(view),
+        view.tab,
+        start=held,
+        most=min(BATCH, app_view.CEILING - held),
+    )
+    grown = view.rows + rows
+    screen.show(
+        replace(
+            view,
+            version=screen.version + 1,
+            rows=grown,
+            total=total,
+            more=app_view.has_more(len(grown), total),
+        )
+    )
+    return True
 
 
 def numbered(n: int) -> Row:
@@ -376,11 +430,14 @@ APP = app_view.App(
     tab_arguments=_tab_arguments,
     rows_head=ROWS_HEAD,
     rows_tail=ROWS_TAIL,
+    window_head=WINDOW_HEAD,
+    window_tail=WINDOW_TAIL,
     outside_text=False,  # the user's own text, as `list_reminders`' result is trusted
     always_shows=False,
     row_actions=("done", "undone"),
     act=_act,
     event_line=_event_line,
+    more=_more,
     empty=EMPTY,
 )
 

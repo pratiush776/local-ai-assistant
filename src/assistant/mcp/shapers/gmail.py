@@ -11,10 +11,13 @@ and the model points at a row by its number, never by an id. `find_emails` tells
 model only how many emails are on the screen; the request builder shows it the rows
 from the next turn on, and, while an email is open, that email's text, which the view
 keeps as `read_email` gave it. The list's tab (`mail_view.TABS`) is read from what was
-searched. A conversation reaches the model as plain lines, never Google's JSON, cleaned
-of what the model can not use (long link addresses, image markers, quoted earlier
-messages, invisible characters), the whole within `RESULT_CHARS`. Google's search words
-are written here from the arguments, so the model never writes them.
+searched. A list holds the first `mail_view.BATCH` emails the search finds (however
+many the model's `count` asks for) and as many more each time the user asks for more
+(`_Gmail._grow`), from Google's page token kept in the view. A conversation reaches
+the model as plain lines, never Google's JSON, cleaned of what the model can not use
+(long link addresses, image markers, quoted earlier messages, invisible characters),
+the whole within `RESULT_CHARS`. Google's search words are written here from the
+arguments, so the model never writes them.
 
 `mark_emails` takes the numbers of rows on the screen, or finds the emails itself from a
 description (sender, words, unread or not), as `find_emails` does. It asks the user
@@ -642,28 +645,34 @@ class _Gmail:
     labels: "Entry"
 
     def find(self, **arguments: Any) -> ToolResult:
-        """Search, and show what was found as the chat's new mail view (an empty list
-        when nothing matched). The model is told only how many emails are on the
-        screen, and what Google held back. A list shown with nothing held back carries
-        the turn's one-line answer (``data["answer"]``, `_listed`) for the engine, and
-        the rows with their previews for a question about the list
+        """Search, and show the first `mail_view.BATCH` emails found as the chat's
+        new mail view (an empty list when nothing matched); while the screen asks for
+        more of the list held, add its next emails instead (`_grow`). The model is
+        told only how many emails are on the screen, and what Google held back. A
+        list shown with nothing held back carries the turn's one-line answer
+        (``data["answer"]``, `_listed`) for the engine, and the rows on the person's
+        screen with their previews for a question about the list
         (``data["details"]``, `_details`)."""
+        screen = app_view.current.get()
+        if screen is not None and screen.growing:
+            return self._grow()
         ask = _Ask.of(**arguments)
         found = self.hub.fetch(
             self.server,
             self.search,
-            {"query": ask.query(), "pageSize": ask.count, "view": SUMMARY},
+            {"query": ask.query(), "pageSize": mail_view.BATCH, "view": SUMMARY},
         )
         if isinstance(found, ToolResult):
             return found
         threads = [t for t in found.get("threads") or [] if isinstance(t, dict)]
         held = _withheld(found, self.server)
-        _show_list(ask, threads)
+        view = _show_list(ask, threads, _token(found))
         if threads:
             lines = [mail_view.APP.shown(len(threads), ask.what())]
             if not held:
                 answer = _listed(ask, len(threads))
-                details = _details(threads)
+                shown = view.in_window() if view is not None else ()
+                details = _details(threads, {row.n for row in shown})
                 return ToolResult(lines[0], data={"answer": answer, "details": details})
         elif held:  # all of it held back: not "no emails", which would contradict it
             lines = []
@@ -722,6 +731,51 @@ class _Gmail:
             self.opening,
             {"threadId": thread_id, "messageFormat": PLAIN_TEXT},
         )
+
+    def _grow(self) -> ToolResult:
+        """Add the next page of the Mail list held to it, from the search and the page
+        token it keeps: at most `mail_view.BATCH` emails, and never past
+        `app_view.CEILING`, numbered on from its last row. One page per call: Google's
+        page can be short, or empty with a token still given, and the token is kept
+        for the next call. A conversation already on the list is not added twice. The
+        list is the next version of the same list; it can load more while Google gives
+        a token and it is under the ceiling. The sentence is for the log only: no
+        request is recorded."""
+        screen = app_view.current.get()
+        view = _view()
+        if screen is None or view is None or view.query is None or not view.more:
+            return ToolResult("There are no more emails to show.", failed=True)
+        held = len(view.rows)
+        found = self.hub.fetch(
+            self.server,
+            self.search,
+            {
+                "query": view.query,
+                "pageSize": min(mail_view.BATCH, app_view.CEILING - held),
+                "pageToken": view.page_token,
+                "view": SUMMARY,
+            },
+        )
+        if isinstance(found, ToolResult):
+            return found
+        shown = {row.thread_id for row in view.rows}
+        threads = [
+            t
+            for t in found.get("threads") or []
+            if isinstance(t, dict) and str(t.get("id", "")) not in shown
+        ]
+        rows = view.rows + tuple(row for row, _ in _rows(threads, start=held + 1))
+        token = _token(found)
+        screen.show(
+            replace(
+                view,
+                version=screen.version + 1,
+                rows=rows,
+                page_token=token,
+                more=token is not None and len(rows) < app_view.CEILING,
+            )
+        )
+        return ToolResult(f"{mail_view.APP.count(len(rows))} are on the list.")
 
     def _adverts(self, ask: _Ask) -> int | None:
         """How many adverts match what was asked (`ADVERTS_MOST` at most), or None when
@@ -786,32 +840,44 @@ def _tab(ask: _Ask) -> str | None:
     )
 
 
-def _show_list(ask: _Ask, threads: list[dict]) -> None:
+def _token(found: dict) -> str | None:
+    """Google's token for the search's next page, or None when there is none."""
+    token = found.get("nextPageToken")
+    return token if isinstance(token, str) and token else None
+
+
+def _show_list(
+    ask: _Ask, threads: list[dict], token: str | None
+) -> mail_view.View | None:
     """Show `threads` as the chat's new mail view, in place of any app's: the version
     after the chat's latest (`Screen.version`, a closed view's too), its tab (`_tab`),
-    nothing open, no question. Nothing when no chat's view is held
-    (`app_view.current`)."""
+    nothing open, no question, the search and its next page's `token` kept for more.
+    The view shown; None when no chat's view is held (`app_view.current`)."""
     screen = app_view.current.get()
     if screen is None:
-        return
-    screen.show(
-        mail_view.View(
-            version=screen.version + 1,
-            title=ask.title(),
-            what=ask.what(),
-            as_of=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
-            rows=tuple(row for row, _ in _rows(threads)),
-            request_id=screen.request_id,
-            tab=_tab(ask),
-        )
+        return None
+    rows = tuple(row for row, _ in _rows(threads))
+    view = mail_view.View(
+        version=screen.version + 1,
+        title=ask.title(),
+        what=ask.what(),
+        as_of=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+        rows=rows,
+        request_id=screen.request_id,
+        tab=_tab(ask),
+        more=token is not None and len(rows) < app_view.CEILING,
+        query=ask.query(),
+        page_token=token,
     )
+    screen.show(view)
+    return view
 
 
-def _rows(threads: list[dict]) -> list[tuple[mail_view.Row, dict]]:
-    """Each of `threads` as a row of the mail view, numbered from 1 in their order,
-    with its newest message."""
+def _rows(threads: list[dict], start: int = 1) -> list[tuple[mail_view.Row, dict]]:
+    """Each of `threads` as a row of the mail view, numbered from `start` in their
+    order, with its newest message."""
     rows = []
-    for n, thread in enumerate(threads, start=1):
+    for n, thread in enumerate(threads, start=start):
         messages = [m for m in thread.get("messages") or [] if isinstance(m, dict)]
         newest = messages[-1] if messages else {}
         labels = newest.get("labelIds") or []
@@ -829,13 +895,16 @@ def _rows(threads: list[dict]) -> list[tuple[mail_view.Row, dict]]:
     return rows
 
 
-def _details(threads: list[dict]) -> str:
-    """The rows of `threads` as the model reads them on the screen (`Row.line`), each
-    followed by the start of its newest message as the search gave it (its snippet,
-    unescaped), marked as the sender's words as a message's text is (`_quoted`), for a
-    question about the list. No ids."""
+def _details(threads: list[dict], numbers: set[int]) -> str:
+    """The rows of `threads` numbered `numbers` (those on the person's screen) as the
+    model reads them on the screen (`Row.line`), each followed by the start of its
+    newest message as the search gave it (its snippet, unescaped), marked as the
+    sender's words as a message's text is (`_quoted`), for a question about the list.
+    No ids."""
     lines = []
     for row, newest in _rows(threads):
+        if row.n not in numbers:
+            continue
         lines.append(row.line())
         preview = " ".join(html.unescape(str(newest.get("snippet") or "")).split())
         if preview:

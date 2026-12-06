@@ -6,7 +6,10 @@ backend); one email can be open, with its text as the model reads it (what `read
 gives). Its tabs show the newest, the unread and the starred emails; the user can also
 search it. Its rows and the open email are text written by others: fenced for the
 model, and read by every turn of the chat. The user's click on a row opens that email,
-through `read_email` (`APP.act`). Its tools are Gmail's (`mcp.shapers.gmail`).
+through `read_email` (`APP.act`). A list shows `BATCH` emails, and `BATCH` more each
+time the user asks for more (`APP.more`, through `find_emails`, which goes on from
+Gmail's own page token, kept in the view). Its tools are Gmail's
+(`mcp.shapers.gmail`).
 """
 
 import logging
@@ -19,6 +22,7 @@ log = logging.getLogger(__name__)
 
 LIST_TOOL = "find_emails"
 OPEN_TOOL = "read_email"
+BATCH = 25  # emails a list shows first, and adds each time the user asks for more
 
 # The tabs along the top of the list, in order: each one's id, its label, and the
 # `find_emails` arguments that make its list.
@@ -36,6 +40,16 @@ ROWS_TAIL = builder.ROWS_TAIL
 OPEN_EMAIL_HEAD = builder.OPEN_EMAIL_HEAD
 OPEN_EMAIL_TAIL = builder.OPEN_EMAIL_TAIL
 OPENED_EMAIL = builder.OPENED_EMAIL
+# The lines around the rows on the person's screen when the list holds more
+# (`app_view.App.window_head`, `window_tail`). Provisional: to be sampled.
+WINDOW_HEAD = (
+    "Mail is open on the screen. The user is looking at a list of {loaded} emails. "
+    "Rows {first} to {last} are on their screen now:"
+)
+WINDOW_TAIL = (
+    "The other rows are a scroll away: the user may name any of the {loaded} by its "
+    "number."
+)
 
 
 @dataclass(frozen=True)
@@ -88,6 +102,19 @@ def _act(action: str, n: int) -> dict | None:
     return {"event": "opened", "n": n}
 
 
+def _more() -> bool:
+    """The next emails of the list held added to it (`app_view.App.more`), through
+    the same door as the search that made it: `find_emails`, run while the screen asks
+    for more (`app_view.Screen.growing`). Whether they were (the tool's sentence is
+    logged when not)."""
+    from assistant.tools import registry  # the menu holds every tool: not at import
+
+    found = registry.run(LIST_TOOL, {})
+    if found.failed:
+        log.warning("more emails of a mail view could not be listed: %s", found)
+    return not found.failed
+
+
 def _event_line(event: dict) -> str | None:
     if event.get("event") == "opened":
         return f"[On the screen: the user opened email {event['n']}.]"
@@ -104,11 +131,14 @@ APP = app_view.App(
     tab_arguments=lambda tab: TABS[tab][1],
     rows_head=ROWS_HEAD,
     rows_tail=ROWS_TAIL,
+    window_head=WINDOW_HEAD,
+    window_tail=WINDOW_TAIL,
     outside_text=True,
     always_shows=True,  # an empty list is shown too
     row_actions=("open",),
     act=_act,
     event_line=_event_line,
+    more=_more,
     search_arguments=lambda words: {"words": words},
     searched="mail",
     open_tool=OPEN_TOOL,
@@ -118,10 +148,16 @@ APP = app_view.App(
 )
 
 
+@dataclass(frozen=True)
 class View(app_view.View):
     """The chat's view while it is Mail's. `open` is None or ``{"n", "subject",
     "messages": [{"who", "when", "text"}]}``; `open_text` is that email's text as
-    `read_email` gave it."""
+    `read_email` gave it. `query` is Gmail's search words that made the list, and
+    `page_token` Gmail's token for its next page (None: there is none); both stay in
+    the backend."""
+
+    query: str | None = None
+    page_token: str | None = None
 
     app = APP
     row_type = Row

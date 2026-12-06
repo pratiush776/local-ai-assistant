@@ -554,17 +554,30 @@ def _read_by(own: list[record.Entry], entries: Sequence[record.Entry]) -> list[s
 
 def _latest_view(entries: Sequence[record.Entry]) -> app_view.View | None:
     """The chat's app view: what its latest ``app_view`` note among the thread's
-    `entries` keeps (`apps.kept`), or None."""
-    for entry in reversed(entries):
-        if entry.kind == "note" and entry.payload["what"] == app_view.NOTE:
-            return apps.kept(entry.payload["data"])
-    return None
+    `entries` keeps (`apps.kept`), with the rows on the person's screen the latest
+    `app_view.WINDOW` note reports (`app_view.windowed`), or None."""
+    notes = [entry for entry in reversed(entries) if entry.kind == "note"]
+    view = next((e for e in notes if e.payload["what"] == app_view.NOTE), None)
+    if view is None:
+        return None
+    window = next((e for e in notes if e.payload["what"] == app_view.WINDOW), None)
+    return app_view.windowed(
+        apps.kept(view.payload["data"]),
+        None if window is None else window.payload["data"],
+    )
 
 
 def _view(thread_id: str, db_path: Path) -> app_view.View | None:
-    """The chat's app view, read from the record (None once its app is closed)."""
+    """The chat's app view, read from the record (None once its app is closed), with
+    the rows on the person's screen (`app_view.windowed`)."""
     note = record.latest_note(thread_id, app_view.NOTE, db_path=db_path)
-    return None if note is None else apps.kept(note.payload["data"])
+    if note is None:
+        return None
+    window = record.latest_note(thread_id, app_view.WINDOW, db_path=db_path)
+    return app_view.windowed(
+        apps.kept(note.payload["data"]),
+        None if window is None else window.payload["data"],
+    )
 
 
 _mail_view = _view  # the name the Mail tests (tests/test_mail_view.py) read
@@ -588,17 +601,21 @@ def _screen(
     db_path: Path,
     request_id: str | None = None,
     lists: frozenset[str] = frozenset(),
+    growing: bool = False,
 ) -> Iterator[app_view.Screen]:
     """The chat's app view, held for the tool calls inside the block
     (`app_view.current`), with the version of its latest view, shown or closed;
     `request_id` is the request they run, whose numbers name the rows of the view its
     reply was written from (`_seen`), and `lists` the list tools its turn asked for
-    (`_listed`). With no request (a click), a number names a row of the view held."""
+    (`_listed`). With no request (a click), a number names a row of the view held.
+    `growing`: the user asked for more of the list held (`app_view.Screen.growing`)."""
     note = record.latest_note(thread_id, app_view.NOTE, db_path=db_path)
     data = {} if note is None else note.payload["data"]
-    view = None if note is None else apps.kept(data)
+    view = _view(thread_id, db_path)
     seen = None if request_id is None else _seen(thread_id, request_id, db_path)
-    screen = app_view.Screen(view, request_id, data.get("version", 0), lists, seen=seen)
+    screen = app_view.Screen(
+        view, request_id, data.get("version", 0), lists, seen=seen, growing=growing
+    )
     with app_view.held(screen):
         yield screen
 
@@ -1273,16 +1290,20 @@ def screen_click(
     Reminders' "done" and "undone": `App.act`), "back" (to the list), "close" (the app
     closed: the chat has no view from then on), "tab" (the list of the open app's tab
     whose id is `value`), "search" (the open app searched for the user's words
-    `value`, for an app that has a search) or "start" (the app named `value`, the
+    `value`, for an app that has a search), "more" (the next rows of the list held
+    added at its end, as the next version of the same list: `App.more`; with no more
+    to load, the view is given back as it is and nothing is recorded) or "start" (the
+    app named `value`, the
     default one when None, opened on its first tab, or on none when it has none, in a
     chat that has no view of it: none yet, its app was closed, or another app's view
     is open, which it replaces;
     `version` is None). A list is made through the same door as the app's list tool
     (that tool, run under the chat's view) and recorded as a request of it
     (`_screen_call`), so the model reads its rows where it reads any list's; a row
-    action that lists the list again is recorded the same way (`_relist`). The new
-    view and the click (a ``screen_event`` note, for the model to be told with the
-    user's next message) are recorded as notes of no turn.
+    action that lists the list again is recorded the same way (`_relist`); "more"
+    records no request (its rows are read where the list's are). The new view and the
+    click (a ``screen_event`` note, for the model to be told with the user's next
+    message) are recorded as notes of no turn.
 
     Returns the view after the click (None after "close"), or why nothing was done:
     "busy" (a turn holds the thread, or a question waits in it), "missing" (the chat
@@ -1314,7 +1335,14 @@ def screen_click(
                 return "tab"
             if action == "search" and app.search_arguments is None:
                 return "action"
-            if action not in ("back", "close", "tab", "search", *app.row_actions):
+            if action not in (
+                "back",
+                "close",
+                "tab",
+                "search",
+                "more",
+                *app.row_actions,
+            ):
                 return "action"
         refreshed = False  # a row action listed the list again (`_relist`)
         if view is None or action in ("start", "tab", "search"):
@@ -1335,6 +1363,16 @@ def screen_click(
                 db_path=db_path,
             )
             return None
+        elif action == "more":
+            if not view.more or app.more is None:
+                return view
+            with _screen(thread_id, db_path, growing=True) as screen:
+                grown = app.more()
+            if not grown or not screen.changed or screen.view is None:
+                log.warning("more rows of a %s view could not be listed", app.name)
+                return "failed"
+            after = screen.view
+            event = {"event": "more", "loaded": len(after.rows)}
         else:
             if not isinstance(value, int) or view.row(value) is None:
                 return "row"
@@ -1364,6 +1402,37 @@ def screen_click(
         return after
     finally:
         lock.release()
+
+
+def screen_window(
+    thread_id: str,
+    first: int,
+    last: int,
+    version: int,
+    *,
+    db_path: Path = APP_DB_PATH,
+) -> app_view.View | str:
+    """The page's report that rows `first` to `last` of the chat's list are on the
+    person's screen (cut to `app_view.WINDOW_MOST` rows from `first`), recorded as an
+    `app_view.WINDOW` note of no turn: from the model's next request on it is shown
+    those rows. It is no click: the version stays, no request, turn or screen event is
+    recorded, and it is taken while a turn runs or a question waits, since it changes
+    nothing a turn has read and the view's own note is left as it is (`_view` lays the
+    window over it).
+
+    Returns the view with that window, or why nothing was done: "missing" (the chat
+    has no view), "stale" (`version` is not the view's), "window" (they are not rows
+    of the list, or `first` comes after `last`)."""
+    view = _view(thread_id, db_path)
+    if view is None:
+        return "missing"
+    if version != view.version:
+        return "stale"
+    window = app_view.reported(view, first, last)
+    if window is None:
+        return "window"
+    record.append_note(thread_id, None, app_view.WINDOW, window, db_path=db_path)
+    return app_view.windowed(view, window)
 
 
 def _asked_list(
@@ -2178,13 +2247,10 @@ def _run_tool(turn: _Turn, request: dict, *, approved: bool = False) -> Iterator
     text = details if asked else result
     _record_result(turn, request, text, trusted=trusted, ms=ms, is_error=result.failed)
     if asked:
-        view = screen.view
-        head = app_view.DETAILS_HEAD.format(
-            title=view.app.title,
-            count=view.app.counted(len(view.rows), view.total),
-            what=view.what,
+        turn.note(
+            builder.LIST_QUESTION,
+            {"request_id": request["id"], **_question_lines(screen.view)},
         )
-        turn.note(builder.LIST_QUESTION, {"request_id": request["id"], "head": head})
     elif listed:
         turn.coded = answer
     shown = None
@@ -2215,6 +2281,30 @@ def _run_tool(turn: _Turn, request: dict, *, approved: bool = False) -> Iterator
     yield _tool_result(request, text, ms, ok=not result.failed, trusted=trusted)
     if shown is not None:
         yield shown
+
+
+def _question_lines(view: app_view.View) -> dict:
+    """The lines around the details of the list `view` the person asked something
+    about (a ``list_question`` note's ``head``, and its ``tail`` when it has one): how
+    many it shows (`app_view.DETAILS_HEAD`), or, when it holds more rows than are on
+    the person's screen (the details are of those only), which rows of how many are on
+    the screen (`App.window_head`) and that the others can be named too
+    (`App.window_tail`)."""
+    app, shown = view.app, view.in_window()
+    if len(shown) == len(view.rows):
+        head = app_view.DETAILS_HEAD.format(
+            title=app.title,
+            count=app.counted(len(view.rows), view.total),
+            what=view.what,
+        )
+        return {"head": head}
+    loaded = len(view.rows)
+    return {
+        "head": app.window_head.format(
+            loaded=loaded, first=shown[0].n, last=shown[-1].n
+        ),
+        "tail": app.window_tail.format(loaded=loaded),
+    }
 
 
 def _asks_about_the_list(turn: _Turn) -> bool:

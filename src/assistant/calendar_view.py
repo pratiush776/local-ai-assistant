@@ -5,11 +5,13 @@ Its tabs: Today, Tomorrow and This week (the next 7 days, today first). Its rows
 user's own calendar, trusted as `list_events`' result is: not fenced, and never counted
 as a stranger's. `list_events` shows its list as the chat's view when it is the only
 tool of the turn that makes a list and it finds an event (`show`); a list asked with a
-tab's arguments is that tab's list. A list shows `MOST` rows at most and says how many
-matched when there are more (`View.total`). The model points at a row by its number to
-change or delete that event (`numbered`: a row of the list its reply was written
-from). The user has no clicks on a row. After any change the view is listed again as
-it was asked (`refresh`): a new version of the same list. A change made while the list
+tab's arguments is that tab's list. A list shows `BATCH` rows first, and `BATCH` more
+each time the user asks for more (`APP.more`, by place in calendar order), and says
+how many matched when there are more (`View.total`). The model points at a row by its
+number to change or delete that event (`numbered`: a row of the list its reply was
+written from). The user has no clicks on a row. After any change the view is listed
+again as it was asked, as many rows as it held (`refresh`): a new version of the same
+list. A change made while the list
 is on the screen names its event by its title, never by an id the model could take for
 a row's number, and brings its fact line, which the model reads as the turn's reply
 once the user said yes to it (`said`).
@@ -25,7 +27,7 @@ from assistant.tools import store, when
 from assistant.tools.tool import Failure, ToolResult
 
 LIST_TOOL = "list_events"
-MOST = 20  # rows a list shows at most: as many as `list_events` gives back whole
+BATCH = 25  # rows a list shows first, and adds each time the user asks for more
 
 # The tabs along the top of the list, in order: each one's id and its label.
 TABS = {"today": "Today", "tomorrow": "Tomorrow", "week": "This week"}
@@ -41,11 +43,21 @@ ROWS_TAIL = (
     "The user can see this list: do not repeat it, say one short line. To change an "
     "event, give its number."
 )
+# The lines around the rows on the person's screen when the list holds more
+# (`app_view.App.window_head`, `window_tail`). Provisional: to be sampled.
+WINDOW_HEAD = (
+    "Calendar is open on the screen. The user is looking at a list of {loaded} "
+    "events. Rows {first} to {last} are on their screen now:"
+)
+WINDOW_TAIL = (
+    "The other rows are a scroll away: the user may name any of the {loaded} by its "
+    "number."
+)
 # What the model reads once the list on the screen is empty (every event on it was
 # moved away or deleted, or the user's tab has none). Not sampled.
 EMPTY = "Calendar is open on the screen. Its list ({what}) is empty."
 # The turn's answer when a list was shown (the result's ``answer``): code writes this
-# one line and ends the turn. Provisional. A list cut at `MOST` rows says how many
+# one line and ends the turn. Provisional. A list cut at `BATCH` rows says how many
 # matched (`{count}`) and how many it shows (`LISTED_CUT`).
 LISTED = "You have {count} {what}."
 LISTED_CUT = "You have {count} {what}. Showing the first {shown}."
@@ -143,9 +155,11 @@ def _when(start: dt.datetime, end: dt.datetime, one_day: bool) -> str:
     return when.span_in_words(start, end)
 
 
-def _rows(asked: _Asked) -> tuple[tuple[Row, ...], int]:
-    """The events of the list (`MOST` at most), in calendar order, and how many
-    matched."""
+def _rows(
+    asked: _Asked, start: int = 0, most: int = BATCH
+) -> tuple[tuple[Row, ...], int]:
+    """The events of the list from place `start` on (`most` at most, numbered from
+    `start` + 1), in calendar order, and how many matched."""
     with store.connect() as conn:
         found = conn.execute(
             "SELECT id,title,start,end,location FROM events "
@@ -165,7 +179,7 @@ def _rows(asked: _Asked) -> tuple[tuple[Row, ...], int]:
             ),
             where=r["location"] or None,
         )
-        for n, r in enumerate(found[:MOST], start=1)
+        for n, r in enumerate(found[start : start + most], start=start + 1)
     )
     return rows, len(found)
 
@@ -210,6 +224,7 @@ def show(date: str, until: str | None = None) -> "View | None":
         total=total,
         request_id=screen.request_id,
         tab=tab,
+        more=app_view.has_more(len(rows), total),
         arguments=None
         if tab is not None
         else {key: value for key, value in given.items() if value is not None},
@@ -236,10 +251,11 @@ def receipt(view: "View") -> ToolResult:
 
 
 def _details(view: "View") -> str:
-    """The rows of `view` as the model reads them (`Row.line`: number, title, when and
-    where), each followed by who is invited and the event's note when it has them, read
-    from the calendar now. No ids."""
-    ids = [row.event_id for row in view.rows]
+    """The rows of `view` on the person's screen (`View.in_window`) as the model reads
+    them (`Row.line`: number, title, when and where), each followed by who is invited
+    and the event's note when it has them, read from the calendar now. No ids."""
+    shown = view.in_window()
+    ids = [row.event_id for row in shown]
     with store.connect() as conn:
         found = conn.execute(
             "SELECT id,participants,description FROM events "
@@ -248,7 +264,7 @@ def _details(view: "View") -> str:
         ).fetchall()
     extra = {str(r["id"]): r for r in found}
     lines = []
-    for row in view.rows:
+    for row in shown:
         lines.append(row.line())
         event = extra.get(row.event_id)
         if event is not None and event["participants"]:
@@ -258,19 +274,26 @@ def _details(view: "View") -> str:
     return "\n".join(lines)
 
 
+def _asked_of(view: "View") -> _Asked:
+    """What the list of `view` asks for: its tab's list on the day it is now, or the
+    arguments that made it."""
+    if view.tab is not None:
+        return _tab_asked(view.tab)
+    return _asked(**view.arguments or {})
+
+
 def refresh() -> None:
     """After a change to the events: the Calendar view held, when there is one, listed
-    again as it was asked (its tab's list on the day it is now), as the next version of
-    the same list, with no question waiting (`Screen.refresh`: the model reads it as a
-    new list at the newest point)."""
+    again as it was asked (`_asked_of`), as many rows as it held (`BATCH` at least,
+    `app_view.CEILING` at most), as the next version of the same list, with no question
+    waiting (`Screen.refresh`: the model reads it as a new list at the newest
+    point)."""
     screen = app_view.current.get()
     view = app_view.shown(APP)
     if screen is None or not isinstance(view, View):
         return
-    asked = (
-        _tab_asked(view.tab) if view.tab is not None else _asked(**view.arguments or {})
-    )
-    rows, total = _rows(asked)
+    most = min(max(BATCH, len(view.rows)), app_view.CEILING)
+    rows, total = _rows(_asked_of(view), most=most)
     screen.refresh(
         replace(
             view,
@@ -279,8 +302,35 @@ def refresh() -> None:
             rows=rows,
             total=total,
             asking=None,
+            more=app_view.has_more(len(rows), total),
         )
     )
+
+
+def _more() -> bool:
+    """The next `BATCH` events of the list held added to it, by place in calendar
+    order (`app_view.App.more`), numbered on from its last row and never past
+    `app_view.CEILING`: the next version of the same list. Whether they were (False
+    when no Calendar list that can load more is held)."""
+    screen = app_view.current.get()
+    view = app_view.shown(APP)
+    if screen is None or not isinstance(view, View) or not view.more:
+        return False
+    held = len(view.rows)
+    rows, total = _rows(
+        _asked_of(view), start=held, most=min(BATCH, app_view.CEILING - held)
+    )
+    grown = view.rows + rows
+    screen.show(
+        replace(
+            view,
+            version=screen.version + 1,
+            rows=grown,
+            total=total,
+            more=app_view.has_more(len(grown), total),
+        )
+    )
+    return True
 
 
 def numbered(n: int) -> Row:
@@ -339,11 +389,14 @@ APP = app_view.App(
     tab_arguments=_tab_arguments,
     rows_head=ROWS_HEAD,
     rows_tail=ROWS_TAIL,
+    window_head=WINDOW_HEAD,
+    window_tail=WINDOW_TAIL,
     outside_text=False,  # the user's own calendar, as `list_events`' result is trusted
     always_shows=False,
     row_actions=(),
     act=_act,
     event_line=_event_line,
+    more=_more,
     empty=EMPTY,
 )
 

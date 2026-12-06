@@ -161,6 +161,8 @@ def test_the_user_opens_clock_and_the_model_reads_the_reminders_still_to_come(
             {"n": 2, "text": "Pick up the parcel", "when": "5:00 PM"},
         ],
         "total": 2,
+        "more": False,
+        "window": {"first": 1, "last": 2},
         "open": None,
         "asking": None,
         "now": "Friday, December 4 at 2:30 PM",
@@ -213,7 +215,8 @@ def test_a_cut_clock_says_how_many_are_still_to_come(model_server, thread, db):
             ],
         )
     view = started(thread, db)
-    assert (len(view.page()["rows"]), view.page()["total"]) == (20, 21)
+    page = view.page()
+    assert (len(page["rows"]), page["total"], page["more"]) == (20, 21, False)
     [result] = [
         e.payload["result"]
         for e in record.entries(thread, db_path=db)
@@ -224,12 +227,23 @@ def test_a_cut_clock_says_how_many_are_still_to_come(model_server, thread, db):
         "to come today). The user can see them. Say one short line."
     )
 
+    # its list never grows: more gives it back as it is, and records nothing
+    kept = len(record.entries(thread, db_path=db))
+    assert engine.screen_click(thread, "more", None, 1, db_path=db) == view
+    assert len(record.entries(thread, db_path=db)) == kept
+
     model_server.script(reply("Task 01 is next."))
     turn(thread, db, "what's next?")
+    # the model reads the rows on the person's screen: before the page reports
+    # them, the first 8
     [shown] = tool_contents(model_server)
     assert shown.startswith(
-        "Clock is open on the screen. It shows the time and the user's reminders still "
-        "to come today (the first 20 of 21 reminders):\n1. Task 01 | 3:00 PM\n"
+        "Clock is open on the screen. The user is looking at a list of 20 reminders. "
+        "Rows 1 to 8 are on their screen now:\n1. Task 01 | 3:00 PM\n"
+    )
+    assert shown.endswith(
+        "\n8. Task 08 | 4:10 PM\nThe user can see this. The other rows are a scroll "
+        "away: the user may name any of the 20 by its number."
     )
 
 

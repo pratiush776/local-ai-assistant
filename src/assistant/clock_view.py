@@ -3,7 +3,7 @@ user's reminders still to come today, held by code.
 
 Only the user opens it (the web call's "start"): its list tool, `show_clock`, is one the
 screen runs and the model is never offered (`tools.registry.SCREEN_ONLY`). It has no
-tabs and no clicks on a row. Its rows are today's reminders that are not done and have
+tabs, no clicks on a row, and never loads more. Its rows are today's reminders that are not done and have
 a time later than now (`MOST` at most, and how many there are when there are more:
 `View.total`), the user's own text, trusted as `list_reminders`' result is. The
 time it shows is the page's (`View.now`, set when the view is made); the model reads
@@ -18,7 +18,7 @@ from assistant.tools import store, when
 from assistant.tools.tool import Failure, Tool, ToolResult
 
 LIST_TOOL = "show_clock"
-MOST = 20  # rows it shows at most, as a Reminders list does
+MOST = 20  # rows it shows at most: it never loads more
 WHAT = "still to come today"
 
 # The lines around the rows for the model (`context.builder`). Provisional: to be
@@ -28,6 +28,16 @@ ROWS_HEAD = (
     "come today ({count}):"
 )
 ROWS_TAIL = "The user can see this."
+# The lines around the rows on the person's screen when it holds more
+# (`app_view.App.window_head`, `window_tail`). Provisional: to be sampled.
+WINDOW_HEAD = (
+    "Clock is open on the screen. The user is looking at a list of {loaded} "
+    "reminders. Rows {first} to {last} are on their screen now:"
+)
+WINDOW_TAIL = (
+    "The other rows are a scroll away: the user may name any of the {loaded} by its "
+    "number."
+)
 # What the model reads while Clock is open with no reminder still to come today. Not
 # sampled.
 EMPTY = (
@@ -126,6 +136,8 @@ APP = app_view.App(
     tab_arguments=lambda tab: {},
     rows_head=ROWS_HEAD,
     rows_tail=ROWS_TAIL,
+    window_head=WINDOW_HEAD,
+    window_tail=WINDOW_TAIL,
     outside_text=False,  # the user's own reminders
     always_shows=True,  # every result of `show_clock` is Clock on the screen
     row_actions=(),

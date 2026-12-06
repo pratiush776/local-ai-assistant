@@ -200,6 +200,8 @@ def test_a_lone_list_shows_the_view_tells_only_how_many_and_code_ends_the_turn(
             row(2, "Team sync", "2:00–2:30 PM"),
         ],
         "total": 2,
+        "more": False,
+        "window": {"first": 1, "last": 2},
         "open": None,
         "asking": None,
     }
@@ -261,7 +263,7 @@ def test_one_event_is_said_in_the_singular(seeded, model_server, thread, db):
 def test_a_cut_list_says_how_many_matched_everywhere_it_is_said(
     model_server, thread, db
 ):
-    for i in range(23):
+    for i in range(28):
         day = f"2026-12-{4 + i % 7:02d}"
         add(
             str(i + 1),
@@ -273,19 +275,19 @@ def test_a_cut_list_says_how_many_matched_everywhere_it_is_said(
 
     [result] = results(events)
     assert result.data["result"] == (
-        "Calendar is now open on the screen, showing the first 20 of 23 events (this "
+        "Calendar is now open on the screen, showing the first 25 of 28 events (this "
         "week). The user can see them. Say one short line."
     )
-    assert said(events) == "You have 23 events this week. Showing the first 20."
+    assert said(events) == "You have 28 events this week. Showing the first 25."
     [view] = views(events)
-    assert (len(view["rows"]), view["total"]) == (20, 23)
+    assert (len(view["rows"]), view["total"], view["more"]) == (25, 28, True)
 
     model_server.script(reply("Ok."))
     turn(thread, db, "thanks")
     [shown] = tool_contents(model_server)
     assert shown.startswith(
-        "Calendar is open on the screen. The user is looking at this list (the first "
-        "20 of 23 events):\n1. Meeting 01 | "
+        "Calendar is open on the screen. The user is looking at a list of 25 events. "
+        "Rows 1 to 8 are on their screen now:\n1. Meeting 01 | "
     )
 
     # a change lists it again, the count with it
@@ -293,7 +295,7 @@ def test_a_cut_list_says_how_many_matched_everywhere_it_is_said(
     events = turn(thread, db, "cancel the first")
     after = answered(model_server, thread, db, events, True)
     [view] = views(after)
-    assert (len(view["rows"]), view["total"]) == (20, 22)
+    assert (len(view["rows"]), view["total"]) == (25, 27)
 
 
 def test_a_list_of_several_days_names_each_events_day(seeded, model_server, thread, db):
@@ -1010,6 +1012,8 @@ def test_start_opens_calendar_and_its_clicks_answer_with_their_codes(
             row(2, "Lunch with Sam", "12:30–1:30 PM", "Cafe Rio"),
         ],
         "total": 2,
+        "more": False,
+        "window": {"first": 1, "last": 2},
         "open": None,
         "asking": None,
     }
@@ -1143,3 +1147,25 @@ def test_a_list_that_finds_nothing_or_two_lists_ask_nothing(
     )
     turn(thread, db, "what about tomorrow?")
     assert question == []
+
+
+# ---------- more rows as the user scrolls ----------
+
+
+def test_more_events_come_in_calendar_order_numbered_on(model_server, thread, db):
+    for i in range(30):
+        day = f"2026-12-{4 + i % 7:02d}"
+        hour = f"{8 + i // 7:02d}"
+        add(str(i + 1), f"Meeting {i + 1:02d}", f"{day}T{hour}:00", f"{day}T{hour}:30")
+    listed(model_server, thread, db, {"date": TODAY, "until": "2026-12-10"})
+    first = engine._view(thread, db)
+    assert (len(first.rows), first.total, first.more) == (25, 30, True)
+
+    grown = engine.screen_click(thread, "more", None, 1, db_path=db)
+    assert (grown.version, len(grown.rows), grown.more) == (2, 30, False)
+    assert grown.rows[:25] == first.rows
+    assert [row.n for row in grown.rows] == list(range(1, 31))
+    # the same order as one list of all of them
+    whole = calendar_view._rows(calendar_view._asked(TODAY, "2026-12-10"), most=30)[0]
+    assert [row.event_id for row in grown.rows] == [row.event_id for row in whole]
+    assert engine.screen_click(thread, "more", None, 2, db_path=db) == grown

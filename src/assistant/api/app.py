@@ -295,17 +295,20 @@ class Click(BaseModel):
     read)."""
 
     # a row action of an app (`apps.ROW_ACTIONS`: "open", "done", "undone"), "back",
-    # "close", "tab", "search" or "start"
+    # "close", "tab", "search", "more", "start", or "window" (the page's report of the
+    # rows on the person's screen: no click)
     action: object = None
     row: object = None  # the row a row action is on
     tab: object = None  # the tab to switch to (one of the open app's tabs)
     query: object = None  # the user's search words
     version: object = None  # the view's version the page shows (none for "start")
     app: object = None  # the app "start" opens (`apps.APPS`; Mail when none)
+    first: object = None  # the first row on the person's screen, for "window"
+    last: object = None  # the last row on the person's screen, for "window"
 
 
 # The actions that are no app's row action.
-VIEW_ACTIONS = ("back", "close", "tab", "search", "start")
+VIEW_ACTIONS = ("back", "close", "tab", "search", "more", "start")
 
 # What `engine.screen_click` says, as the call answers it.
 CLICK_REFUSED = {
@@ -316,6 +319,7 @@ CLICK_REFUSED = {
     "action": (422, {"error": "click"}),
     "tab": (422, {"error": "tab"}),
     "row": (422, {"error": "row"}),
+    "window": (422, {"error": "window"}),
     "failed": (502, {"error": "not_opened"}),
 }
 
@@ -325,10 +329,13 @@ def _whole(value: object) -> bool:
 
 
 def _view(thread_id: str, db_path: Path) -> dict | None:
-    """The chat's app view as the page receives it (no ids), or None (none yet, or
-    its app was closed)."""
+    """The chat's app view as the page receives it (no ids), with the rows on the
+    person's screen it last reported (`app_view.windowed`), or None (none yet, or its
+    app was closed)."""
     note = record.latest_note(thread_id, app_view.NOTE, db_path=db_path)
     view = None if note is None else apps.kept(note.payload["data"])
+    window = record.latest_note(thread_id, app_view.WINDOW, db_path=db_path)
+    view = app_view.windowed(view, None if window is None else window.payload["data"])
     return None if view is None else view.page()
 
 
@@ -604,12 +611,20 @@ def create_app(
         """A click on the chat's app view: a row action of the open app (Mail opens
         an email, Reminders marks one done or not done), go back to the list, close
         the app (the answer's view is null, and the chat has none until it is opened
-        again), switch tab, search, or open an app ("start", without a version, with
-        `app`, Mail when none) in a chat that has no view of it, in place of another
-        app's. Code does it, with no model call (`engine.screen_click`); the model is
-        told with the user's next message. Refused while a turn runs or a question
-        waits."""
+        again), switch tab, search, load more rows at the list's end ("more"; with
+        none to load the view comes back as it is), or open an app ("start", without
+        a version, with `app`, Mail when none) in a chat that has no view of it, in
+        place of another app's. Code does it, with no model call
+        (`engine.screen_click`); the model is told with the user's next message.
+        Refused while a turn runs or a question waits.
+
+        "window" (with `first` and `last`) is no click: the page reports the rows on
+        the person's screen, which the model is shown from its next request on
+        (`engine.screen_window`). It is taken while a turn runs or a question waits,
+        and the version stays."""
         action = body.action
+        if action == "window":
+            return _window(thread_id, body)
         starting = action == "start"
         on_a_row = isinstance(action, str) and action in apps.ROW_ACTIONS
         if (action not in VIEW_ACTIONS and not on_a_row) or not (
@@ -648,6 +663,21 @@ def create_app(
             status, error = CLICK_REFUSED[done]
             return JSONResponse(error, status_code=status)
         return {"view": None if done is None else done.page()}
+
+    def _window(thread_id: str, body: Click):
+        """The page's report of the rows on the person's screen (`click`'s
+        "window")."""
+        if not (_whole(body.first) and _whole(body.last) and _whole(body.version)):
+            return JSONResponse({"error": "window"}, status_code=422)
+        if chat(thread_id) is None:
+            return _not_found()
+        done = engine.screen_window(
+            thread_id, body.first, body.last, body.version, db_path=db_path
+        )
+        if isinstance(done, str):
+            status, error = CLICK_REFUSED[done]
+            return JSONResponse(error, status_code=status)
+        return {"view": done.page()}
 
     @app.get(f"{API}/threads/{{thread_id}}/events")
     def join(thread_id: str, after: Annotated[int, Query(ge=0)] = 0):

@@ -21,10 +21,17 @@ in `current` (a `Screen`), so the tool can read it, show a new one or close it (
 reply was written from (`Screen.seen`, kept in a `SEEN` note when the reply comes in),
 whatever the view became since: while the reply's other requests ran, or while one of
 them waited for the user. A list cut at its app's most rows says how many matched
-(`View.total`, `App.counted`). What the model reads of the view (the rows in place of
-the result that made the list, a click as one line in front of the user's next
-message, an older list retired) is the request builder's (`context.builder`), which
-is handed the apps (`assistant.apps` fills its `APPS`).
+(`View.total`, `App.counted`).
+
+A list grows at its end while it is the same list (`App.more`, the user's "more"):
+its rows keep their numbers, the next batch is numbered on from the last, and a list
+holds `CEILING` rows at most (`View.more`: there is more to load). The page reports
+which rows are on the person's screen (the window: `WINDOW` notes, kept apart from the
+view and laid over it when it is read, `windowed`); the model is shown those rows
+(`View.visible`). What the model reads of the view (the rows in place of the result
+that made the list, a click as one line in front of the user's next message, an
+older list retired) is the request builder's (`context.builder`), which is handed the
+apps (`assistant.apps` fills its `APPS`).
 
 Imports nothing of the package but `tools.tool` and the request builder (which imports
 nothing), so every app, the tools, the turn loop and the web calls can all use it.
@@ -44,6 +51,17 @@ NOTE = builder.APP_VIEW  # the note that holds the view
 # written from (its rows: the items their numbers name), without its open item's text;
 # none is kept for a reply written while the chat had no view.
 SEEN = "app_view_seen"
+# The note that keeps the rows of a list on the person's screen as the page last
+# reported them (``{"listed", "first", "last"}``: the list's `View.listed`, its first
+# and last visible row). It is small and apart from the view, so a report never
+# rewrites the view a turn may be changing at the same moment (`windowed`).
+WINDOW = "app_window"
+
+CEILING = 200  # rows a list holds at most, however far the person scrolls
+# The window before the page has reported one (a list just made): rows 1 to this, a
+# guess of what fits on a screen.
+WINDOW_GUESS = 8
+WINDOW_MOST = 20  # rows a window holds at most (a very tall screen), from its first
 
 # What a list tool tells the model when it showed a list: how many rows, never the rows.
 SHOWN = (
@@ -89,10 +107,15 @@ class App:
     list of an app with no tabs).
     `rows_head` (with ``{count}``) and `rows_tail` are the lines around its rows for
     the model, and `empty` (with ``{what}``) what the model reads for an empty list on
-    the screen (None: the list tool's own result says it). `outside_text`: its rows,
-    and what it opens, are text written by others: fenced, and read by every turn of
-    the chat. `always_shows`: every result of its list tool is a list on the screen,
-    an empty one too; else only a result that made a view is one.
+    the screen (None: the list tool's own result says it). While the list holds more
+    rows than are on the person's screen, the model reads only those (`View.visible`),
+    under `window_head` (with ``{loaded}``, ``{first}``, ``{last}``) and with
+    `window_tail` (with ``{loaded}``) after `rows_tail`. `more` adds its next batch to
+    the list held (`current`) and says whether it did; None: its list never grows.
+    `outside_text`: its rows, and what it opens, are text written by others: fenced,
+    and read by every turn of the chat. `always_shows`: every result of its list tool
+    is a list on the screen, an empty one too; else only a result that made a view is
+    one.
 
     The user's clicks on a row are `row_actions`; `act` does one on the view held
     (`current`, its row's number given) and gives the screen event's data, or None when
@@ -112,11 +135,14 @@ class App:
     tab_arguments: Callable[[str | None], dict]
     rows_head: str
     rows_tail: str
+    window_head: str
+    window_tail: str
     outside_text: bool
     always_shows: bool
     row_actions: tuple[str, ...]
     act: Callable[[str, int], dict | None]
     event_line: Callable[[dict], str | None]
+    more: Callable[[], bool] | None = None
     empty: str | None = None
     search_arguments: Callable[[str], dict] | None = None
     searched: str = ""
@@ -165,7 +191,12 @@ class View:
     None or the open item as the page shows it (``{"n", ...}``); `open_text` is its
     text as the model reads it, and `open_fence` its fence. Each fence is made once,
     when the view is kept, so the request built from it comes out the same each time.
-    `asking` is the row a waiting question is about, or None."""
+    `asking` is the row a waiting question is about, or None. `more`: the list can
+    load more rows (`App.more`). `listed` is the version of the view that first showed
+    this list (its own, for a new list): a list grown, listed again after a change, or
+    with an item opened is the same list. `window` is the rows on the person's screen
+    as the page reported them (``{"first", "last"}``), laid over the view when it is
+    read (`windowed`) and never kept in its note; None before any report."""
 
     version: int
     title: str
@@ -181,16 +212,46 @@ class View:
     open_text: str | None = None
     open_fence: list[str] | None = None
     asking: int | None = None
+    more: bool = False
+    listed: int | None = None
+    window: dict | None = None
 
     app: ClassVar[App]
     row_type: ClassVar[type]
 
+    def __post_init__(self) -> None:
+        if self.listed is None:  # a new list
+            object.__setattr__(self, "listed", self.version)
+
     def row(self, n: int) -> Any | None:
         return next((row for row in self.rows if row.n == n), None)
 
+    def visible(self) -> tuple[int, int] | None:
+        """The numbers of the first and last rows on the person's screen: the window
+        the page reported, its first kept, cut to the rows the list holds and to
+        `WINDOW_MOST` rows; before any report, rows 1 to `WINDOW_GUESS`. None for an
+        empty list."""
+        held = len(self.rows)
+        if not held:
+            return None
+        if self.window is None:
+            return 1, min(held, WINDOW_GUESS)
+        first = min(self.window["first"], held)
+        last = min(self.window["last"], held, first + WINDOW_MOST - 1)
+        return first, max(first, last)
+
+    def in_window(self) -> tuple[Any, ...]:
+        """The rows on the person's screen (`visible`): what the model is shown."""
+        window = self.visible()
+        if window is None:
+            return ()
+        first, last = window
+        return tuple(row for row in self.rows if first <= row.n <= last)
+
     def page(self) -> dict:
         """The view as the page receives it: no ids, no fences, not the model's
-        text; `total` only when it is known."""
+        text; `total` only when it is known; `window` the rows on the screen
+        (`visible`), None for an empty list."""
         page = {
             "app": self.app.name,
             "version": self.version,
@@ -204,11 +265,25 @@ class View:
         }
         if self.total is not None:
             page["total"] = self.total
-        return {**page, "open": self.open, "asking": self.asking}
+        window = self.visible()
+        return {
+            **page,
+            "more": self.more,
+            "window": None
+            if window is None
+            else {"first": window[0], "last": window[1]},
+            "open": self.open,
+            "asking": self.asking,
+        }
 
     def data(self) -> dict:
-        """The view as its note keeps it, its app named."""
-        kept = {field.name: getattr(self, field.name) for field in fields(self)}
+        """The view as its note keeps it, its app named; the window is kept apart
+        (`WINDOW`)."""
+        kept = {
+            field.name: getattr(self, field.name)
+            for field in fields(self)
+            if field.name != "window"
+        }
         kept["rows"] = [vars(row) for row in self.rows]
         return {"app": self.app.name, **kept}
 
@@ -220,6 +295,32 @@ class View:
         }
         given["rows"] = tuple(cls.row_type(**row) for row in data["rows"])
         return cls(**given)
+
+
+def has_more(loaded: int, total: int) -> bool:
+    """Whether a list of `total` items that holds `loaded` rows can load more: fewer
+    than all, and fewer than `CEILING`."""
+    return loaded < min(total, CEILING)
+
+
+def windowed(view: View | None, window: dict | None) -> View | None:
+    """`view` with the rows on the person's screen as the page last reported them
+    (`window`: the latest `WINDOW` note's data), when that report is about its list
+    (`View.listed`); else as it is."""
+    if view is None or window is None or window.get("listed") != view.listed:
+        return view
+    return replace(view, window={"first": window["first"], "last": window["last"]})
+
+
+def reported(view: View, first: int, last: int) -> dict | None:
+    """The data of the `WINDOW` note for the page's report that rows `first` to
+    `last` of `view` are on the person's screen, cut to `WINDOW_MOST` rows from
+    `first`. None when they are not rows of the list, or `first` comes after
+    `last`."""
+    if not 1 <= first <= last <= len(view.rows):
+        return None
+    last = min(last, first + WINDOW_MOST - 1)
+    return {"listed": view.listed, "first": first, "last": last}
 
 
 def closed(version: int, app: App) -> dict:
@@ -237,8 +338,10 @@ class Screen:
     the version of the chat's latest view, shown or closed (0 before the first): a new
     list takes the next one. `app` is the app of the view held, kept once it is closed.
     `lists` are the tools of the turn's requests that make a list (`apps.LISTS`), this
-    request's included (none for a click). `refreshed`: the list held was listed again
-    after a change (`refresh`)."""
+    request's included (none for a click). `growing`: the user asked for more of the
+    list held (`App.more`), so its list tool adds the next batch to it in place of
+    making a new list. `refreshed`: the list held was listed again after a change
+    (`refresh`)."""
 
     def __init__(
         self,
@@ -248,6 +351,7 @@ class Screen:
         lists: frozenset[str] = frozenset(),
         *,
         seen: View | None = None,
+        growing: bool = False,
     ) -> None:
         self.view = view
         self.seen = seen
@@ -255,6 +359,7 @@ class Screen:
         self.version = view.version if view is not None else version
         self.app = view.app if view is not None else None
         self.lists = lists
+        self.growing = growing
         self.changed = False
         self.refreshed = False
 

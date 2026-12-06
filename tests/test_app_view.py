@@ -195,6 +195,8 @@ def test_a_lone_list_shows_the_view_tells_only_how_many_and_code_ends_the_turn(
             row(3, "Pick up the parcel", "Friday, December 4 at 5:00 PM"),
         ],
         "total": 3,
+        "more": False,
+        "window": {"first": 1, "last": 3},
         "open": None,
         "asking": None,
     }
@@ -260,37 +262,37 @@ def test_one_reminder_today_is_said_in_the_singular(model_server, thread, db):
         (
             {"date": TODAY},
             "due today or overdue",
-            "You have 23 reminders today. Showing the first 20.",
+            "You have 28 reminders today. Showing the first 25.",
         ),
         (
             {},
             "not done",
-            "You have 23 reminders (not done). Showing the first 20.",
+            "You have 28 reminders (not done). Showing the first 25.",
         ),
     ],
 )
 def test_a_cut_list_says_how_many_matched_everywhere_it_is_said(
     model_server, thread, db, arguments, what, answer
 ):
-    for i in range(23):
+    for i in range(28):
         add(f"Task {i + 1:02d}", TODAY, f"{8 + i // 4:02d}:{i % 4 * 15:02d}")
     events = listed(model_server, thread, db, arguments)
 
     [result] = results(events)
     assert result.data["result"] == (
-        "Reminders is now open on the screen, showing the first 20 of 23 reminders "
+        "Reminders is now open on the screen, showing the first 25 of 28 reminders "
         f"({what}). The user can see them. Say one short line."
     )
     assert said(events) == answer
     [view] = views(events)
-    assert (len(view["rows"]), view["total"]) == (20, 23)
+    assert (len(view["rows"]), view["total"], view["more"]) == (25, 28, True)
 
     model_server.script(reply("Ok."))
     turn(thread, db, "thanks")
     [shown] = tool_contents(model_server)
     assert shown.startswith(
-        "Reminders is open on the screen. The user is looking at this list (the "
-        "first 20 of 23 reminders):\n1. Task 01 | "
+        "Reminders is open on the screen. The user is looking at a list of 25 "
+        "reminders. Rows 1 to 8 are on their screen now:\n1. Task 01 | "
     )
 
     # a change lists it again, the count with it
@@ -298,12 +300,12 @@ def test_a_cut_list_says_how_many_matched_everywhere_it_is_said(
     events = turn(thread, db, "delete the first")
     after = answered(model_server, thread, db, events, True)
     [view] = views(after)
-    assert (len(view["rows"]), view["total"]) == (20, 22)
+    assert (len(view["rows"]), view["total"]) == (25, 27)
     model_server.script(reply("Ok."))
     turn(thread, db, "thanks")
     assert tool_contents(model_server)[-1].startswith(
-        "Reminders is open on the screen. The user is looking at this list (the "
-        "first 20 of 22 reminders):\n1. Task 02 | "
+        "Reminders is open on the screen. The user is looking at a list of 25 "
+        "reminders. Rows 1 to 8 are on their screen now:\n1. Task 02 | "
     )
 
 
@@ -1440,3 +1442,83 @@ def test_a_question_after_a_click_reads_the_message_without_the_clicks_line(
     turn(thread, db, "anything about milk?")
     assert question == ["what are my reminders today?", "anything about milk?"]
     assert user_contents(model_server)[-1].startswith("[On the screen:")
+
+
+# ---------- more rows as the user scrolls ----------
+
+
+def many(count):
+    """`count` reminders due today, "Task 01" the earliest, ten minutes apart."""
+    for i in range(count):
+        add(f"Task {i + 1:02d}", TODAY, f"{8 + i // 6:02d}:{i % 6 * 10:02d}")
+
+
+def test_more_reminders_come_in_their_order_and_a_change_lists_as_many_again(
+    model_server, thread, db
+):
+    many(70)
+    first = engine.screen_click(thread, "start", "reminders", None, db_path=db)
+    assert (len(first.rows), first.total, first.more) == (25, 70, True)
+
+    grown = engine.screen_click(thread, "more", None, 1, db_path=db)
+    assert (grown.version, len(grown.rows), grown.total, grown.more) == (
+        2,
+        50,
+        70,
+        True,
+    )
+    assert grown.rows[:25] == first.rows
+    assert [(row.n, row.text) for row in grown.rows[24:27]] == [
+        (25, "Task 25"),
+        (26, "Task 26"),
+        (27, "Task 27"),
+    ]
+    assert screen_events(thread, db)[-1] == {"event": "more", "loaded": 50}
+    engine.screen_window(thread, 30, 38, 2, db_path=db)
+
+    # a change lists it again: as many rows as it held, the rows on the screen kept
+    after = engine.screen_click(thread, "done", 40, 2, db_path=db)
+    assert (len(after.rows), after.total, after.more) == (50, 69, True)
+    assert after.row(40).text == "Task 41"
+    assert after.page()["window"] == {"first": 30, "last": 38}
+    model_server.script(reply("Ok."))
+    turn(thread, db, "ok")
+    shown = tool_contents(model_server)[-1]
+    assert shown.startswith(
+        "Reminders is open on the screen. The user is looking at a list of 50 "
+        "reminders. Rows 30 to 38 are on their screen now:\n30. Task 30 | "
+    )
+    assert "\n38. Task 38 | " in shown and "Task 29" not in shown
+    assert shown.endswith(
+        "To change a reminder, give its number. The other rows are a scroll away: the "
+        "user may name any of the 50 by its number."
+    )
+
+
+def test_a_reminders_list_stops_at_the_ceiling_and_at_its_end(thread, db, monkeypatch):
+    many(40)
+    engine.screen_click(thread, "start", "reminders", None, db_path=db)
+    monkeypatch.setattr(app_view, "CEILING", 30)
+    grown = engine.screen_click(thread, "more", None, 1, db_path=db)
+    assert (len(grown.rows), grown.total, grown.more) == (30, 40, False)
+    assert engine.screen_click(thread, "more", None, 2, db_path=db) == grown
+
+    monkeypatch.setattr(app_view, "CEILING", 200)
+    other = conversations.create_thread(db_path=db)
+    engine.screen_click(other, "start", "reminders", None, db_path=db)
+    end = engine.screen_click(other, "more", None, 1, db_path=db)
+    assert (len(end.rows), end.more, end.rows[-1].text) == (40, False, "Task 40")
+
+
+def test_a_refresh_keeps_the_first_row_on_the_screen_within_the_rows_left(
+    model_server, thread, db
+):
+    many(12)
+    engine.screen_click(thread, "start", "reminders", None, db_path=db)
+    engine.screen_window(thread, 10, 12, 1, db_path=db)
+    after = engine.screen_click(thread, "done", 12, 1, db_path=db)
+    assert after.page()["window"] == {"first": 10, "last": 11}
+    after = engine.screen_click(thread, "done", 11, after.version, db_path=db)
+    assert after.page()["window"] == {"first": 10, "last": 10}
+    after = engine.screen_click(thread, "done", 10, after.version, db_path=db)
+    assert (len(after.rows), after.page()["window"]) == (9, {"first": 9, "last": 9})
