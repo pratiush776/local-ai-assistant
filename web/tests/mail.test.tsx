@@ -71,6 +71,14 @@ function mail(view: View, options: { locked?: boolean; failure?: string | null }
 /** The markup of each row's button, in order. */
 const rowsOf = (html: string) => html.match(/<button[^>]*id="mail-row-\d+"[\s\S]*?<\/button>/g) ?? []
 
+const css = readFileSync(join(import.meta.dirname, '..', 'src', 'index.css'), 'utf8')
+/** The declarations of the first rule in index.css whose whole selector is `selector`. */
+const rule = (selector: string) => {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const start = css.search(new RegExp(`(?:\\}|\\*/)\\n  ${escaped} \\{`))
+  return start < 0 ? '' : css.slice(start + 1, css.indexOf('}', start + 1))
+}
+
 describe('a question about an email', () => {
   it('has the envelope icon, as a draft does', () => {
     const icon = (kind: DecisionKind) => renderToStaticMarkup(<KindIcon kind={kind} />)
@@ -429,21 +437,66 @@ describe('the island', () => {
     expect(island('open')).not.toContain('inert')
     expect(island('open')).not.toContain('drops')
   })
+
+  it('has one size rule: laid out at the cap, shown as high as its content, held between a floor and the cap', () => {
+    expect(rule('.island-wrap')).toContain('--island-cap: min(62dvh, 100dvh - 14rem);')
+    expect(rule('.island-wrap')).toContain('--island-floor: 20rem;')
+    expect(rule('.island')).toContain('height: var(--island-cap);')
+    expect(rule('.island')).toContain('max-width: 50rem;')
+    expect(rule('.island-content')).toContain('min-height: min(var(--island-floor), 100%);')
+    expect(rule('.island-content')).toContain('max-height: 100%;')
+    expect(rule(".island-wrap[data-phase='open'] .island")).toContain(
+      'clip-path: inset(0 0 calc(100% - var(--island-h, 100%)) round 1.75rem);',
+    )
+    expect(rule(".island-wrap[data-phase='open'] .island-face")).toContain(
+      'clip-path: inset(1px 1px calc(100% - var(--island-h, 100%) + 1px) round calc(1.75rem - 1px));',
+    )
+  })
+
+  it('never animates a height: the morph and every change of size move only the clip, the transform and opacity', () => {
+    const transitioned = [...css.matchAll(/transition:([^;]*);/g)].map((match) => match[1])
+    expect(transitioned.some((value) => /\b(?:max-|min-)?height\b/.test(value))).toBe(false)
+    for (const selector of [
+      '.island',
+      ".island-wrap[data-phase='open'] .island",
+      ".island-wrap[data-phase='open'][data-grown] .island",
+    ]) {
+      const names = [...rule(selector).matchAll(/(clip-path|transform|opacity|[a-z-]+) var\(--motion/g)].map((m) => m[1])
+      expect(names.length, selector).toBeGreaterThan(0)
+      expect(names.every((name) => name === 'clip-path' || name === 'transform'), selector).toBe(true)
+    }
+  })
+
+  it('opens in 680ms and closes in 520ms on the strong curves, the app fading in over the last third', () => {
+    expect(css).toContain('--motion-island-open: 680ms;')
+    expect(css).toContain('--motion-island-close: 520ms;')
+    expect(css).toContain('--motion-island-fit: 400ms;')
+    expect(rule(".island-wrap[data-phase='open'] .island")).toMatch(
+      /clip-path var\(--motion-island-open\) var\(--ease-in-out\),\s*transform var\(--motion-island-open\) var\(--ease-drawer\)/,
+    )
+    expect(rule('.island')).toMatch(
+      /clip-path var\(--motion-island-close\) var\(--ease-drawer\),\s*transform var\(--motion-island-close\) var\(--ease-in-out\)/,
+    )
+    expect(rule(".island-wrap[data-phase='open'] .island-content")).toMatch(
+      /opacity calc\(var\(--motion-island-open\) \/ 3\) var\(--ease-out\)\s*calc\(var\(--motion-island-open\) \* 2 \/ 3\)/,
+    )
+    expect(rule(".island-wrap[data-phase='open'][data-grown] .island")).toContain(
+      'clip-path var(--motion-island-fit) var(--ease-drawer)',
+    )
+  })
 })
 
 describe('Splash', () => {
-  function splash(options: { away?: boolean; working?: boolean } = {}) {
+  function splash(options: { place?: 'home' | 'greeting'; away?: boolean; working?: boolean } = {}) {
     return renderToStaticMarkup(
-      <Splash ref={createRef()} away={options.away ?? false} working={options.working ?? false} fieldId="message" />,
+      <Splash
+        ref={createRef()}
+        place={options.place ?? 'home'}
+        away={options.away ?? false}
+        working={options.working ?? false}
+        fieldId="message"
+      />,
     )
-  }
-
-  const css = readFileSync(join(import.meta.dirname, '..', 'src', 'index.css'), 'utf8')
-  /** The declarations of the first rule in index.css whose whole selector is `selector`. */
-  const rule = (selector: string) => {
-    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const start = css.search(new RegExp(`(?:\\}|\\*/)\\n  ${escaped} \\{`))
-    return start < 0 ? '' : css.slice(start + 1, css.indexOf('}', start + 1))
   }
 
   it('is decorative and no launcher: no button, nothing read out, nothing it opens', () => {
@@ -481,6 +534,14 @@ describe('Splash', () => {
   it('shows the work at home in place of the working dot', () => {
     expect(renderToStaticMarkup(<WorkingLine sentence="Checking your mail…" />)).toContain('working-dot')
     expect(css).toMatch(/\.splash-home \.working-dot \{\s*display: none;/)
+  })
+
+  it('greets on the new-chat screen at twice its size, drawn larger (not scaled), with the same material', () => {
+    expect(splash({ place: 'greeting' })).toMatch(/^<div aria-hidden="true" data-state="rest" data-place="greeting" class="splash">/)
+    expect(splash()).not.toContain('data-place')
+    expect(rule(".splash[data-place='greeting'] .splash-body")).toMatch(/width: 4\.2rem;\s*height: 4\.2rem;/)
+    expect(rule('.splash-body')).toMatch(/width: 2\.1rem;\s*height: 2\.1rem;/)
+    expect(css).not.toMatch(/\.splash\[data-place='greeting'\][^{]*\{[^}]*scale/)
   })
 
   it('and the island only fade where motion is reduced, in the layer that stills every transition', () => {
@@ -573,8 +634,8 @@ describe('Mail in the island', () => {
     expect(rows[1]).toContain('>billing@acme.example</span>')
   })
 
-  it('gives the sender a fixed column and the rest of the line to the subject', () => {
-    expect(rowsOf(mail(mailView()))[0]).toContain('grid-cols-[1rem_0.875rem_7rem_minmax(0,1fr)_auto]')
+  it('gives the number and the star narrow columns, the sender a fixed one and the rest of the line to the subject', () => {
+    expect(rowsOf(mail(mailView()))[0]).toContain('grid-cols-[1.25rem_0.875rem_9rem_minmax(0,1fr)_auto]')
   })
 
   it('draws an unread row at weight 600, a read one at 400', () => {
@@ -584,6 +645,33 @@ describe('Mail in the island', () => {
     expect(cell(rows[2], 'Amazon')).toContain('font-normal')
     expect(rows[2]).not.toContain('font-semibold')
     expect(rows[2]).not.toContain('Unread.')
+  })
+
+  it('orders each row by emphasis: the sender in ink, the subject in muted ink, the number and date quiet', () => {
+    const row = rowsOf(mail(mailView()))[0]
+    const classes = (text: string) => cell(row, text).split(' ')
+    expect(classes('Mark Davies')).toContain('text-ink')
+    expect(classes('Re: Hiking trip Saturday')).toContain('text-ink-muted')
+    for (const quiet of ['1', '9:27 AM']) {
+      expect(classes(quiet)).toEqual(expect.arrayContaining(['text-meta', 'text-ink-muted', 'tabular-nums', 'text-end']))
+    }
+    expect(row).toMatch(/<button[^>]* class="[^"]*\btext-row\b/)
+  })
+
+  it('shows unread by weight alone: a read row is the unread one with every 600 at 400', () => {
+    const [unread, , read] = rowsOf(
+      mail(
+        mailView({
+          rows: [
+            { n: 1, sender: 'Amazon', subject: 'Shipped', when: 'Mon', unread: true, starred: false },
+            { n: 2, sender: 'Mark', subject: 'Hike', when: 'Tue', unread: false, starred: false },
+            { n: 1, sender: 'Amazon', subject: 'Shipped', when: 'Mon', unread: false, starred: false },
+          ],
+        }),
+      ),
+    )
+    expect(unread).toContain('Unread.')
+    expect(read).toBe(unread?.replaceAll('font-semibold', 'font-normal').replace('<span class="sr-only">Unread.</span>', ''))
   })
 
   it('puts each row on two lines where the island is narrow: sender and date, then subject', () => {
@@ -644,7 +732,7 @@ describe('Mail in the island', () => {
     expect(html).toMatch(/<button type="button" id="mail-back"[^>]*>.*Back to .*Latest<\/span><\/button>/)
     expect(html).toContain('2 of 5')
     expect(html).toContain('Dinner next week?</h3>')
-    expect(html).toContain('Sarah Chen · Yesterday, 6:02 PM')
+    expect(html).toMatch(/<span class="text-row font-semibold">Sarah Chen<\/span><span class="text-meta text-ink-muted">Yesterday, 6:02 PM<\/span>/)
     expect(html).toMatch(/whitespace-pre-wrap[^>]*>Are you free Thursday\?\n\nSarah<\/p>/)
     expect(rowsOf(html)).toEqual([])
     expect(html).not.toContain('Search mail')
@@ -676,6 +764,40 @@ describe('Mail in the island', () => {
 
   it('draws its rows with the focus ring inside, where the scrolling list cannot cut it', () => {
     expect(rowsOf(mail(mailView())).every((row) => row.includes('focus-visible:-outline-offset-2'))).toBe(true)
+  })
+
+  /** The markup inside the island's scrolling part, and the markup before it. */
+  const parts = (html: string) => {
+    const start = html.indexOf('class="island-scroll')
+    return { pinned: html.slice(0, start), scrolled: html.slice(start) }
+  }
+
+  it('scrolls only the rows: the head, the search box and the tabs stay pinned above them', () => {
+    const { pinned, scrolled } = parts(mail(mailView()))
+    expect(pinned).toContain('id="close-mail"')
+    expect(pinned).toContain('role="search"')
+    expect(tabsOf(pinned)).toHaveLength(3)
+    expect(rowsOf(pinned)).toEqual([])
+    expect(rowsOf(scrolled)).toHaveLength(5)
+  })
+
+  it('scrolls only the messages of an open email: the way back and the subject stay pinned', () => {
+    const open = { n: 2, subject: 'Dinner next week?', messages: [{ who: 'Sarah Chen', when: 'Yesterday', text: 'Free Thursday?' }] }
+    const { pinned, scrolled } = parts(mail(mailView({ open })))
+    expect(pinned).toContain('id="mail-back"')
+    expect(pinned).toContain('Dinner next week?</h3>')
+    expect(scrolled).toContain('Free Thursday?')
+    expect(scrolled).not.toContain('</h3>')
+  })
+
+  it('keeps one side inset for the search box, the tabs, the rows and the open email', () => {
+    const list = mail(mailView())
+    expect(list).toMatch(/<form role="search" class="mx-5 [^"]*@max-\[32rem\]:mx-3\.5/)
+    expect(list).toMatch(/class="island-tabs [^"]* px-5 [^"]*@max-\[32rem\]:px-3\.5/)
+    expect(rowsOf(list).every((row) => / px-5 .*@max-\[32rem\]:px-3\.5/.test(row))).toBe(true)
+    const open = mail(mailView({ open: { n: 1, subject: 'Hike', messages: [] } }))
+    expect(open).toMatch(/<h3 class="[^"]*\bpx-5 [^"]*@max-\[32rem\]:px-3\.5/)
+    expect(open).toMatch(/class="island-scroll relative px-5 @max-\[32rem\]:px-3\.5"/)
   })
 })
 

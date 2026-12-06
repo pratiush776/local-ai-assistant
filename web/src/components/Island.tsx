@@ -1,5 +1,5 @@
-import type { ReactNode, RefObject } from 'react'
-import type { IslandPhase } from '../theme/island'
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { useGrown, useIslandHeight, type IslandPhase } from '../theme/island'
 
 interface Props {
   ref: RefObject<HTMLElement | null>
@@ -11,24 +11,71 @@ interface Props {
 
 /**
  * The island: Splash grown into a box at the top centre of the conversation, above
- * everything, at most 50rem wide and 62% of the window high, of Splash's own material
- * (paper inside a hairline edge, drawn as two clipped layers so the edge holds at every
- * size of the morph). Splash's eyes ride on it while it is small and give way to the app
- * as it grows (theme/island.ts). It is placed against the screen beside the chats panel
- * (Shell), so it covers the top bar too. Off (inert) unless it is open.
+ * everything, of Splash's own material (paper inside a hairline edge, drawn as two clipped
+ * layers so the edge holds at every size of the morph). Its size is one rule for every
+ * app: at most 50rem wide, and as high as the app's content between a floor and a cap
+ * (index.css), the height easing as the content changes. Splash's eyes ride on it while it
+ * is small and give way to the app as it grows (theme/island.ts). It is placed against the
+ * screen beside the chats panel (Shell), so it covers the top bar too. Off (inert) unless
+ * it is open.
  */
 export function Island({ ref, phase, label, children }: Props) {
+  const content = useRef<HTMLDivElement>(null)
+  useIslandHeight(ref, content)
+  const grown = useGrown(ref, phase)
   return (
-    <div className="island-wrap" data-phase={phase} inert={phase !== 'open'}>
+    <div
+      className="island-wrap"
+      data-phase={phase}
+      data-grown={grown ? '' : undefined}
+      inert={phase !== 'open'}
+    >
       <section ref={ref} aria-label={label} className="island">
         <div className="island-face @container">
-          <div className="island-content">{children}</div>
+          <div ref={content} className="island-content">
+            {children}
+          </div>
         </div>
         <span aria-hidden="true" className="island-eyes">
           <span className="splash-eye" />
           <span className="splash-eye" />
         </span>
       </section>
+    </div>
+  )
+}
+
+/**
+ * The part of an app that scrolls inside the island once the app reaches the cap (the
+ * rows of a list, the text of an email), under the parts that stay pinned above it. A
+ * hairline at its top shows that something is scrolled up under them, one at its bottom
+ * that more is below.
+ */
+export function IslandScroll({ className = '', children }: { className?: string; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const scroller = box.current
+    if (!scroller) return
+    const edges = () => {
+      const left = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop
+      scroller.toggleAttribute('data-above', scroller.scrollTop > 0)
+      scroller.toggleAttribute('data-below', left > 1)
+    }
+    edges()
+    scroller.addEventListener('scroll', edges, { passive: true })
+    // The box changes size with the island, and what it holds with the app.
+    const observer = new ResizeObserver(edges)
+    observer.observe(scroller)
+    if (scroller.firstElementChild) observer.observe(scroller.firstElementChild)
+    return () => {
+      scroller.removeEventListener('scroll', edges)
+      observer.disconnect()
+    }
+  }, [])
+  return (
+    // `relative`: the words for screen readers inside are placed out of the flow.
+    <div ref={box} className={`island-scroll relative ${className}`}>
+      <div>{children}</div>
     </div>
   )
 }

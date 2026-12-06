@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useTravelHome } from '../theme/splash'
 
 /** How Splash looks, by what goes on. */
 type State = 'rest' | 'typing' | 'working'
@@ -12,10 +13,17 @@ const LOOK_X_REM = 0.25
 const LOOK_Y_REM = 0.1875
 /** From this distance on, in rem, the eyes are turned all the way. */
 const LOOK_REACH_REM = 12
+/** Splash beside the greeting is this many times its size at home (index.css). */
+const GREETING_SIZE = 2
 
 interface Props {
   /** Splash's body, which the island measures to rise from and come back to. */
   ref: RefObject<HTMLElement | null>
+  /**
+   * Where Splash is: at home on the message box, or, on the new-chat screen, twice its
+   * size beside the greeting.
+   */
+  place: 'home' | 'greeting'
   /** Splash is the island: it is not drawn at home. */
   away: boolean
   /** A turn runs in the chat. */
@@ -27,23 +35,28 @@ interface Props {
 /**
  * Splash, the character: a small blob of the island's own paper, with a hairline edge and
  * two ink eyes, at home on the message box's top edge, at its left end (its parent is
- * placed around the box). Resting, it blinks; as you type it shrinks a little; while a
- * turn runs it hops. Its eyes turn toward what you did last: the pointer, the caret as you
- * type, or what has focus. When an app opens Splash becomes the island (Island.tsx), and
- * is not drawn here until the island has come home. Decorative: a press only makes it
- * squish and blink.
+ * placed around the box); on the new-chat screen it greets you beside the greeting, twice
+ * as large, and when the first message is sent it travels from there to its home. Resting,
+ * it blinks; as you type it shrinks a little; while a turn runs it hops. Its eyes turn
+ * toward what you did last: the pointer, the caret as you type, or what has focus. When an
+ * app opens Splash becomes the island (Island.tsx), and is not drawn here until the island
+ * has come home. Decorative: a press only makes it squish and blink.
  */
-export function Splash({ ref, away, working, fieldId }: Props) {
+export function Splash({ ref, place, away, working, fieldId }: Props) {
   const typing = useTyping(fieldId, working)
-  const eyes = useLook(ref, fieldId, away)
+  const eyes = useLook(ref, fieldId, away, place === 'greeting' ? GREETING_SIZE : 1)
   const [pressed, press] = usePress()
   const state: State = working ? 'working' : typing ? 'typing' : 'rest'
+  const splash = useRef<HTMLDivElement>(null)
+  useTravelHome(splash, ref, place === 'home')
 
   return (
     <div
+      ref={splash}
       aria-hidden="true"
       onPointerDown={press}
       data-state={state}
+      data-place={place === 'greeting' ? place : undefined}
       data-away={away ? '' : undefined}
       data-pressed={pressed ? '' : undefined}
       className="splash"
@@ -117,12 +130,14 @@ type Look =
  * field, the element that took focus. Drawn at most once a frame, straight on the eyes
  * element (the one returned, for the eyes); back to the centre after a few seconds with
  * nothing done, while Splash is away, and always where motion is reduced. `body` is where
- * the eyes look from.
+ * the eyes look from; `size`, how many times its home size Splash is drawn (the eyes turn
+ * that much further).
  */
 function useLook(
   body: RefObject<HTMLElement | null>,
   fieldId: string,
   away: boolean,
+  size: number,
 ): RefObject<HTMLSpanElement | null> {
   const eyes = useRef<HTMLSpanElement>(null)
   useEffect(() => {
@@ -153,7 +168,7 @@ function useLook(
       if (distance < 1) return centre()
       const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
       const reach = Math.min(1, distance / (LOOK_REACH_REM * rem)) / distance
-      target.style.transform = `translate(${dx * reach * LOOK_X_REM}rem, ${dy * reach * LOOK_Y_REM}rem)`
+      target.style.transform = `translate(${dx * reach * LOOK_X_REM * size}rem, ${dy * reach * LOOK_Y_REM * size}rem)`
     }
     const pointOf = (look: Look): { x: number; y: number } | null => {
       if (look.kind === 'point') return look
@@ -197,7 +212,7 @@ function useLook(
       clearTimeout(idle)
       centre()
     }
-  }, [body, fieldId, away])
+  }, [body, fieldId, away, size])
   return eyes
 }
 

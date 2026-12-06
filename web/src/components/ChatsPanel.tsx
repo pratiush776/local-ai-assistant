@@ -21,8 +21,8 @@ interface Props {
   extra?: ReactNode
   /** Called after a chat, a new chat or an app is chosen. */
   onChoose?: () => void
-  /** Mail from the Apps menu; not set on the new-chat screen. */
-  onOpenMail?: () => void
+  /** Mail from the Apps menu. */
+  onOpenMail: () => void
 }
 
 export function ChatsPanel({ variant, extra, onChoose, onOpenMail }: Props) {
@@ -76,13 +76,10 @@ export function ChatsPanel({ variant, extra, onChoose, onOpenMail }: Props) {
         <AppsMenu
           size={rowSize}
           sheet={sheet}
-          onOpenMail={
-            onOpenMail &&
-            (() => {
-              onOpenMail()
-              onChoose?.()
-            })
-          }
+          onOpenMail={() => {
+            onOpenMail()
+            onChoose?.()
+          }}
         />
       </div>
 

@@ -4,15 +4,13 @@ import { rem } from '../theme/rem'
 import { MENU_ITEM } from './ChatMenu'
 import { GridIcon, MailIcon } from './Icons'
 
-const NO_CHAT = 'Open a chat first'
-
 interface Props {
   /** The row's height and type, shared with the new-chat row. */
   size: string
   /** The menu is in the chats sheet, where there is no room beside the panel. */
   sheet: boolean
-  /** Opens Mail in the open chat; not set on the new-chat screen, where Mail is off. */
-  onOpenMail?: () => void
+  /** Opens Mail in the open chat, or, on the new-chat screen, in a new chat. */
+  onOpenMail: () => void
 }
 
 /**
@@ -43,12 +41,7 @@ export function AppsMenu({ size, sheet, onOpenMail }: Props) {
               <Menu.GroupLabel className="px-4 pt-1.5 pb-1 text-label text-ink-muted">
                 Apps
               </Menu.GroupLabel>
-              <Menu.Item
-                disabled={!onOpenMail}
-                title={onOpenMail ? undefined : NO_CHAT}
-                onClick={onOpenMail}
-                className={`${MENU_ITEM} data-disabled:text-ink-muted`}
-              >
+              <Menu.Item onClick={onOpenMail} className={MENU_ITEM}>
                 <MailIcon />
                 Mail
               </Menu.Item>

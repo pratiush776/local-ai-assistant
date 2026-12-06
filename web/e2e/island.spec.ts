@@ -3,7 +3,9 @@ import { expect, test } from './fixtures'
 
 // Mail's island and the Splash character, against the stand-in backend (mock/server.mjs).
 // The island is open exactly while the chat has a view, so each close is also read back
-// from the stand-in. The fixture fails any test whose page asked another origin.
+// from the stand-in. The fixture fails any test whose page asked another origin. The
+// stand-in's Starred tab holds two emails, its Unread tab enough to scroll, and a search
+// for "policy" finds a long email.
 
 /** A new, empty chat, opened. Returns its id. */
 async function openNewChat(page: Page): Promise<string> {
@@ -183,6 +185,315 @@ test('arriving in a chat that has a view shows the island open, with no motion',
   expect(moving).toBe(0)
   await expect(page.locator('.splash')).toHaveAttribute('data-away', '')
 })
+
+/** The island's size now: shown (its clip), laid out (always the cap), its content's, and the floor. */
+async function sizeOf(page: Page) {
+  return page.locator('.island').evaluate((el: HTMLElement) => {
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+    const content = el.querySelector<HTMLElement>('.island-content')!
+    return {
+      shown: parseFloat(el.style.getPropertyValue('--island-h')),
+      box: el.offsetHeight,
+      content: content.offsetHeight,
+      floor: 20 * rem,
+      cap: Math.min(0.62 * innerHeight, innerHeight - 14 * rem),
+      top: el.getBoundingClientRect().top,
+    }
+  })
+}
+
+const tab = (page: Page, name: string) => island(page).getByRole('button', { name, exact: true })
+
+/** Waits until no transition of the island's clip runs. */
+async function settled(page: Page) {
+  await page.waitForFunction(() =>
+    document
+      .querySelector('.island')
+      ?.getAnimations()
+      .every((animation) => !(animation instanceof CSSTransition) || animation.playState !== 'running'),
+  )
+}
+
+test('the island is as high as its content, between the floor and the cap', async ({ page }) => {
+  await openNewChat(page)
+  await openMail(page)
+  await grown(page)
+  const five = await sizeOf(page)
+  expect(five.box).toBeCloseTo(five.cap, 0)
+  expect(five.shown).toBe(five.content)
+  expect(five.shown).toBeGreaterThan(five.floor)
+  expect(five.shown).toBeLessThan(five.cap)
+
+  // Two rows: the floor holds it, so it never looks like a stub.
+  await tab(page, 'Starred').click()
+  await expect(island(page).getByRole('button', { name: /People Team/ })).toBeVisible()
+  await settled(page)
+  const two = await sizeOf(page)
+  expect(two.shown).toBeCloseTo(two.floor, 0)
+  expect(two.box).toBe(five.box)
+
+  // Many rows: the cap holds it, and the rows scroll inside under the pinned head.
+  await tab(page, 'Unread').click()
+  await expect(island(page).getByRole('button', { name: /Insurance Desk/ })).toBeAttached()
+  await settled(page)
+  const many = await sizeOf(page)
+  expect(many.shown).toBeCloseTo(many.cap, 0)
+  const rows = island(page).locator('.island-scroll')
+  expect(await rows.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+  await expect(rows).toHaveAttribute('data-below', '')
+  await expect(rows).not.toHaveAttribute('data-above')
+  const search = island(page).getByLabel('Search mail')
+  const before = (await search.boundingBox())!.y
+  await rows.evaluate((el) => el.scrollTo(0, el.scrollHeight))
+  await expect(rows).toHaveAttribute('data-above', '')
+  await expect(rows).not.toHaveAttribute('data-below')
+  expect((await search.boundingBox())!.y).toBe(before)
+  await expect(tab(page, 'Unread')).toBeInViewport()
+  const last = (await island(page).getByRole('button', { name: /Insurance Desk/ }).boundingBox())!
+  expect(last.y + last.height).toBeLessThanOrEqual(many.top + many.shown)
+})
+
+test('another list starts at its top, not where the last one was scrolled to', async ({ page }) => {
+  // A window low enough that the five latest scroll too.
+  await page.setViewportSize({ width: 1280, height: 560 })
+  await openNewChat(page)
+  await openMail(page)
+  await grown(page)
+  await tab(page, 'Unread').click()
+  await expect(island(page).getByRole('button', { name: /Insurance Desk/ })).toBeAttached()
+  const rows = island(page).locator('.island-scroll')
+  await rows.evaluate((el) => el.scrollTo(0, el.scrollHeight))
+  await tab(page, 'All').click()
+  await expect(island(page).getByRole('button', { name: /Insurance Desk/ })).toHaveCount(0)
+  expect(await rows.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+  expect(await rows.evaluate((el) => el.scrollTop)).toBe(0)
+  await expect(rows).not.toHaveAttribute('data-above')
+})
+
+test('a long email scrolls under its pinned subject', async ({ page }) => {
+  await openNewChat(page)
+  await openMail(page)
+  await grown(page)
+  await island(page).getByLabel('Search mail').fill('policy')
+  await island(page).getByLabel('Search mail').press('Enter')
+  await island(page).getByRole('button', { name: /The new travel policy, in full/ }).click()
+  const subject = island(page).getByRole('heading', { name: 'The new travel policy, in full' })
+  await expect(subject).toBeVisible()
+  await settled(page)
+  const size = await sizeOf(page)
+  expect(size.shown).toBeCloseTo(size.cap, 0)
+  const body = island(page).locator('.island-scroll')
+  expect(await body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+  const before = (await subject.boundingBox())!.y
+  await body.evaluate((el) => el.scrollTo(0, el.scrollHeight))
+  await expect(body).toHaveAttribute('data-above', '')
+  expect((await subject.boundingBox())!.y).toBe(before)
+  await expect(island(page).getByText('The People Team', { exact: false }).last()).toBeInViewport()
+})
+
+test('a change of height eases on the clip, from where it is; the box itself never changes height', async ({ page }) => {
+  await openNewChat(page)
+  await openMail(page)
+  await grown(page)
+  await tab(page, 'Starred').click()
+  await expect(island(page).getByRole('button', { name: /People Team/ })).toBeVisible()
+  await settled(page)
+  const from = await sizeOf(page)
+  await island(page).getByRole('button', { name: /People Team/ }).click()
+  // Halfway through, the shown edge is between the two heights; the box is the cap all along.
+  const run = await page.locator('.island').evaluate(async (el: HTMLElement) => {
+    const clip = () =>
+      el.getAnimations().find((a) => a instanceof CSSTransition && a.transitionProperty === 'clip-path') as
+        | CSSTransition
+        | undefined
+    let transition = clip()
+    for (let frame = 0; !transition && frame < 120; frame++) {
+      await new Promise(requestAnimationFrame)
+      transition = clip()
+    }
+    if (!transition) return null
+    const timing = transition.effect!.getTiming()
+    transition.pause()
+    transition.currentTime = Number(timing.duration) / 2
+    const half = getComputedStyle(el).clipPath
+    const box = el.offsetHeight
+    transition.play()
+    await transition.finished
+    return { duration: timing.duration, easing: timing.easing, half, box }
+  })
+  expect(run).not.toBeNull()
+  expect(run!.duration).toBe(400)
+  expect(run!.easing?.replace(/\s/g, '')).toBe('cubic-bezier(0.32,0.72,0,1)')
+  expect(run!.box).toBe(from.box)
+  const to = await sizeOf(page)
+  expect(to.shown).toBeGreaterThan(from.shown)
+  const half = Number(/calc\(100% - ([\d.]+)px\)/.exec(run!.half)?.[1])
+  expect(half).toBeGreaterThan(from.shown)
+  expect(half).toBeLessThan(to.shown)
+})
+
+test('opening takes 680ms and closing 520ms, on the strong curves, the app fading in over the last third', async ({ page }) => {
+  const id = await openNewChat(page)
+  /** The island's running transitions, by property, with their timing. */
+  const timings = () =>
+    page.locator('.island').evaluate((el) =>
+      Object.fromEntries(
+        el
+          .getAnimations({ subtree: true })
+          .filter((a): a is CSSTransition => a instanceof CSSTransition)
+          .map((a) => {
+            const timing = a.effect!.getTiming()
+            const layer = (a.effect as KeyframeEffect).target as Element
+            return [
+              `${layer.className.split(' ')[0]} ${a.transitionProperty}`,
+              {
+                duration: Math.round(Number(timing.duration)),
+                delay: Math.round(timing.delay ?? 0),
+                easing: timing.easing?.replace(/\s/g, ''),
+              },
+            ]
+          }),
+      ),
+    )
+  const IN_OUT = 'cubic-bezier(0.77,0,0.175,1)'
+  const DRAWER = 'cubic-bezier(0.32,0.72,0,1)'
+  await page.getByRole('button', { name: 'Apps' }).click()
+  await page.getByRole('menuitem', { name: 'Mail' }).click()
+  await page.waitForFunction(() =>
+    document.querySelector('.island')?.getAnimations().some((a) => a instanceof CSSTransition),
+  )
+  const opening = await timings()
+  expect(opening['island transform']).toEqual({ duration: 680, delay: 0, easing: DRAWER })
+  expect(opening['island clip-path']).toEqual({ duration: 680, delay: 0, easing: IN_OUT })
+  expect(opening['island-content opacity']).toMatchObject({ duration: 227, delay: 453 })
+  await grown(page)
+
+  await island(page).getByRole('button', { name: 'Close Mail' }).click()
+  await page.waitForFunction(() =>
+    document.querySelector('.island')?.getAnimations().some((a) => a instanceof CSSTransition),
+  )
+  const closing = await timings()
+  expect(closing['island transform']).toEqual({ duration: 520, delay: 0, easing: IN_OUT })
+  expect(closing['island clip-path']).toEqual({ duration: 520, delay: 0, easing: DRAWER })
+  await closed(page, id)
+})
+
+test('a press inside the island’s box but under its shown edge is a press outside', async ({ page }) => {
+  const id = await openNewChat(page)
+  await openMail(page)
+  await grown(page)
+  await tab(page, 'Starred').click()
+  await expect(island(page).getByRole('button', { name: /People Team/ })).toBeVisible()
+  await settled(page)
+  const size = await sizeOf(page)
+  const box = (await page.locator('.island').boundingBox())!
+  expect(size.top + size.shown + 40).toBeLessThan(box.y + box.height)
+  await page.mouse.click(box.x + box.width / 2, size.top + size.shown + 40)
+  await closed(page, id)
+})
+
+test('on the new-chat screen Apps → Mail makes a chat, goes to it and grows Mail out of Splash there', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
+  await openMail(page)
+  await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  const id = decodeURIComponent(new URL(page.url()).pathname.split('/c/')[1])
+  await page.waitForFunction(() =>
+    document
+      .querySelector('.island')
+      ?.getAnimations()
+      .some((animation) => animation instanceof CSSTransition && animation.transitionProperty === 'transform'),
+  )
+  await grown(page)
+  await expect(island(page).getByRole('button', { name: /Mark Davies/ })).toBeVisible()
+  expect(await viewOf(page, id)).not.toBeNull()
+  // It stays open: no read from before the start takes the view back.
+  await page.waitForTimeout(800)
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  expect(await viewOf(page, id)).not.toBeNull()
+})
+
+test('at 640 wide, Apps → Mail in the chats sheet of the new-chat screen opens Mail in a new chat', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 800 })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
+  await page.getByRole('button', { name: 'Chats', exact: true }).click()
+  const sheet = page.getByRole('dialog', { name: 'Chats' })
+  await sheet.getByRole('button', { name: 'Apps' }).click()
+  await page.getByRole('menuitem', { name: 'Mail' }).click()
+  await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  const id = decodeURIComponent(new URL(page.url()).pathname.split('/c/')[1])
+  await expect(sheet).toHaveCount(0)
+  await grown(page)
+  await expect(island(page).getByRole('button', { name: /Mark Davies/ })).toBeVisible()
+  await page.waitForTimeout(800)
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  expect(await viewOf(page, id)).not.toBeNull()
+})
+
+test('Splash greets on the new-chat screen at twice its size, looks around, and goes home with the first message', async ({ page }) => {
+  await page.goto('/')
+  const heading = page.getByRole('heading', { level: 1 })
+  await expect(heading).toHaveText(/^Good /)
+  const greeter = page.locator('.splash[data-place="greeting"]')
+  const rem = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
+  const body = (await greeter.locator('.splash-hop').boundingBox())!
+  const words = (await heading.boundingBox())!
+  expect(body.width).toBeCloseTo(4.2 * rem, 0)
+  // Beside the greeting: after its words, level with them, and the greeting keeps its left edge.
+  expect(body.x).toBeGreaterThan(words.x + words.width)
+  expect(body.y + body.height / 2).toBeGreaterThan(words.y)
+  expect(body.y + body.height / 2).toBeLessThan(words.y + words.height)
+  const form = (await page.getByLabel('Message Splash').locator('xpath=ancestor::form').boundingBox())!
+  expect(words.x).toBeCloseTo(form.x, 0)
+
+  // Its eyes follow what you do.
+  await page.mouse.move(5, 5)
+  await expect
+    .poll(() => greeter.locator('.splash-eyes').evaluate((el: HTMLElement) => el.style.transform))
+    .toMatch(/translate/)
+
+  const field = page.getByLabel('Message Splash')
+  await field.fill('Hello there')
+  await field.press('Enter')
+  await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  const home = page.locator('.splash').first()
+  await expect(home).not.toHaveAttribute('data-place', /./)
+  // It travels home from the greeting, then sits there at its own size (2.1rem, give or
+  // take the squash of its hop while the turn runs).
+  const travels = () =>
+    home.evaluate(
+      (el) => el.getAnimations().filter((a) => !(a instanceof CSSTransition) && !(a instanceof CSSAnimation)).length,
+    )
+  expect(await travels()).toBe(1)
+  await expect.poll(travels).toBe(0)
+  expect((await home.locator('.splash-hop').boundingBox())!.width).toBeLessThan(3 * rem)
+})
+
+for (const viewport of [
+  { width: 640, height: 800 },
+  { width: 390, height: 844 },
+]) {
+  test(`at ${viewport.width} wide, a long list keeps the newest reply and the message box in view`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.goto('/')
+    const field = page.getByLabel('Message Splash')
+    await field.fill('Show me my latest email')
+    await field.press('Enter')
+    const reply = page.getByText('Here are your 5 latest emails.')
+    await expect(reply).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
+    await grown(page)
+    await tab(page, 'Unread').click()
+    await expect(island(page).getByRole('button', { name: /Insurance Desk/ })).toBeAttached()
+    await settled(page)
+    const size = await sizeOf(page)
+    expect(size.shown).toBeCloseTo(size.cap, 0)
+    const bottom = size.top + size.shown
+    expect((await reply.boundingBox())!.y).toBeGreaterThan(bottom)
+    expect((await field.boundingBox())!.y).toBeGreaterThan(bottom)
+  })
+}
 
 test('where motion is reduced, the island fades in its place and does not travel', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })

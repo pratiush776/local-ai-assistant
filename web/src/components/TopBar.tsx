@@ -24,8 +24,8 @@ interface Props {
   title: string | null
   /** The open chat's details; `null` on the new-chat screen. */
   details: Details | null
-  /** Mail from the Apps menu of the chats sheet; not set on the new-chat screen. */
-  onOpenMail?: () => void
+  /** Mail from the Apps menu of the chats sheet. */
+  onOpenMail: () => void
 }
 
 /**

@@ -91,6 +91,58 @@ export function useIslandPhase(
 }
 
 /**
+ * Keeps the island's shown height (`--island-h` on its section, which its clip reads) at
+ * the height of its content (`content`), which CSS holds between the floor and the cap.
+ * The first height is drawn at once; every later change is a transition of the clip
+ * (index.css), so it eases and never snaps, while the section's own height stays the cap.
+ */
+export function useIslandHeight(
+  island: RefObject<HTMLElement | null>,
+  content: RefObject<HTMLElement | null>,
+): void {
+  useLayoutEffect(() => {
+    const section = island.current
+    const box = content.current
+    const face = section?.querySelector<HTMLElement>('.island-face')
+    if (!section || !box || !face) return
+    // Whole pixels, the same on every write: an unchanged height is no change of style.
+    const write = () => section.style.setProperty('--island-h', `${box.offsetHeight}px`)
+    for (const layer of [section, face]) layer.style.transition = 'none'
+    write()
+    // Reading the clip settles the first height with no transition; then the rules' own.
+    for (const layer of [section, face]) void getComputedStyle(layer).clipPath
+    for (const layer of [section, face]) layer.style.transition = ''
+    const observer = new ResizeObserver(write)
+    observer.observe(box)
+    return () => observer.disconnect()
+  }, [island, content])
+}
+
+/**
+ * Whether the island has grown: it is open and its opening morph is over (at once when it
+ * was drawn open on arriving). From then on a change of its height takes the shorter
+ * `island-fit` motion instead of the opening's.
+ */
+export function useGrown(island: RefObject<HTMLElement | null>, phase: IslandPhase): boolean {
+  const [grown, setGrown] = useState(phase === 'open')
+  if (grown && phase !== 'open') setGrown(false)
+
+  useEffect(() => {
+    if (phase !== 'open') return
+    const section = island.current
+    let current = true
+    void (section ? afterMorph(section) : Promise.resolve()).then(() => {
+      if (current) setGrown(true)
+    })
+    return () => {
+      current = false
+    }
+  }, [island, phase])
+
+  return grown
+}
+
+/**
  * The transform that puts the island's top centre, where it is Splash-sized while closed,
  * on Splash's body, at its size: from where the island is laid out, which its own
  * transform does not change.

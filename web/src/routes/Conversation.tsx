@@ -200,6 +200,7 @@ function ConversationView({ threadId }: { threadId: string }) {
         <div className="relative mx-auto w-full max-w-column">
           <Splash
             ref={splash}
+            place="home"
             away={phase !== 'closed'}
             working={running}
             fieldId={MESSAGE_FIELD_ID}

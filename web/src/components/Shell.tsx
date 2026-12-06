@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Outlet, useMatch } from 'react-router'
+import { Outlet, useMatch, useNavigate } from 'react-router'
 import { listRefetchInterval, type SaveAfter } from '../core/chats'
 import { closeLeftMail, failureLine, newestView, startMail } from '../core/mail'
 import { chatTitle } from '../core/time'
 import type { Thread, ThreadSummary } from '../core/types'
 import {
+  createChat,
+  nextRead,
   threadQuery,
   threadsQuery,
   useLatestThread,
@@ -31,6 +33,7 @@ const MAIL_FAILED_MS = 6000
 export function Shell() {
   const { api, live, saves } = useServices()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const listHash = hashKey(threadsQuery(api).queryKey)
   const threadId = useMatch('/c/:threadId')?.params.threadId
   const { thread, latest } = useLatestThread(threadId)
@@ -45,36 +48,57 @@ export function Shell() {
     return () => clearTimeout(timer)
   }, [mailFailed])
 
+  /** Starts Mail in the chat `id`, which has no view: the island then opens with the view. */
+  async function startIn(id: string) {
+    const key = threadQuery(api, id).queryKey
+    const outcome = await startMail(api, id)
+    if (outcome.kind === 'view') {
+      queryClient.setQueryData<Thread>(key, (read) => (read ? { ...read, view: outcome.view } : read))
+    } else if (outcome.kind === 'reread') {
+      void queryClient.invalidateQueries({ queryKey: key })
+    } else if (outcome.kind === 'error') {
+      setMailFailed(true)
+    }
+  }
+
   /**
-   * Mail, from the Apps menu: in a chat with no view, Mail is started there (the island
-   * then opens with the view); with one, the island is open already. There is none on the
-   * new-chat screen.
+   * Mail, from the Apps menu: in a chat with no view, Mail is started there; with one, the
+   * island is open already. On the new-chat screen a chat is made and opened, and Mail is
+   * started in it once that chat has been read there, so the island grows out of Splash
+   * and no read sent before the start can take the view back.
    */
-  const openMail =
-    threadId === undefined
-      ? undefined
-      : async () => {
-          setMailFailed(false)
-          if (mail.view !== null) return
-          const key = threadQuery(api, threadId).queryKey
-          const outcome = await startMail(api, threadId)
-          if (outcome.kind === 'view') {
-            queryClient.setQueryData<Thread>(key, (read) =>
-              read ? { ...read, view: outcome.view } : read,
-            )
-          } else if (outcome.kind === 'reread') {
-            void queryClient.invalidateQueries({ queryKey: key })
-          } else if (outcome.kind === 'error') {
-            setMailFailed(true)
-          }
-        }
+  const making = useRef(false)
+  async function openMail() {
+    setMailFailed(false)
+    if (threadId !== undefined) {
+      if (mail.view === null) await startIn(threadId)
+      return
+    }
+    if (making.current) return // a second press while the chat is being made
+    making.current = true
+    try {
+      const id = await createChat(api, queryClient)
+      const read = nextRead(api, queryClient, id)
+      navigate(`/c/${encodeURIComponent(id)}`)
+      await read
+      // Still in that chat: one left meanwhile is not opened behind your back.
+      if (shown.current === id) await startIn(id)
+    } catch {
+      // The chat could not be made. Asking for the chats again is how the page finds out,
+      // and says, that the backend is not there.
+      void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey })
+      setMailFailed(true)
+    } finally {
+      making.current = false
+    }
+  }
   // Leaving a chat (for another, or for a new one) closes Mail there, if it is open. Best
   // effort: a chat whose close is refused (a turn runs there) keeps its view, and its
-  // island is drawn open when you come back.
-  const left = useRef(threadId)
+  // island is drawn open when you come back. `shown` is the chat on the screen.
+  const shown = useRef(threadId)
   useEffect(() => {
-    const previous = left.current
-    left.current = threadId
+    const previous = shown.current
+    shown.current = threadId
     if (previous === undefined || previous === threadId) return
     const key = threadQuery(api, previous).queryKey
     const view = newestView(queryClient.getQueryData<Thread>(key)?.view, live.get(previous)?.turn.view)

@@ -1,5 +1,5 @@
 import { createContext, useContext, useSyncExternalStore } from 'react'
-import { queryOptions, useQuery } from '@tanstack/react-query'
+import { hashKey, queryOptions, useQuery, type QueryClient } from '@tanstack/react-query'
 import { ApiError, type Api } from './core/api'
 import type { SaveWatch } from './core/chats'
 import type { LiveEntry, LiveTurns } from './core/live'
@@ -51,6 +51,46 @@ export const threadQuery = (api: Api, id: string) =>
   queryOptions({ queryKey: ['thread', id], queryFn: () => api.thread(id) })
 
 export const statusQuery = (api: Api) => queryOptions({ queryKey: ['status'], queryFn: api.status })
+
+/**
+ * Makes a new chat and puts it in the page as the backend has it, empty, so that it is
+ * drawn at once until it is read. Returns its id.
+ */
+export async function createChat(api: Api, queryClient: QueryClient): Promise<string> {
+  const id = await api.createThread()
+  const empty: Thread = {
+    thread_id: id,
+    title: '',
+    turns: [],
+    running: false,
+    naming: false,
+    memory: 'none',
+    deleting: false,
+    created_at: new Date().toISOString(),
+    stats: { context_tokens: null, window_tokens: 0, turns: 0, summaries: 0 },
+    view: null,
+  }
+  queryClient.setQueryData(threadQuery(api, id).queryKey, empty)
+  return id
+}
+
+/**
+ * Resolves once the chat `threadId` has next been read from the backend, or that read has
+ * failed; what the page writes in itself (`setQueryData`) is not a read.
+ */
+export function nextRead(api: Api, queryClient: QueryClient, threadId: string): Promise<void> {
+  const hash = hashKey(threadQuery(api, threadId).queryKey)
+  return new Promise((resolve) => {
+    const stop = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== 'updated' || event.query.queryHash !== hash) return
+      const { action } = event
+      if ((action.type === 'success' && !action.manual) || action.type === 'error') {
+        stop()
+        resolve()
+      }
+    })
+  })
+}
 
 /**
  * A chat as the page read it: `thread` its own read, and `latest` whichever was read last,

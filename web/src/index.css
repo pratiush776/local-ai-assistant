@@ -52,7 +52,10 @@
 
   /* Motion: one curve for everything that enters, leaves or gives under a press, and three
      durations (a press, a small popup, a dialog or the panel). The island, as Splash grows
-     into it and folds back, moves and changes shape on `ease-drawer` and `ease-in-out`. */
+     into it and folds back, moves and changes shape on `ease-drawer` and `ease-in-out`: the
+     product's signature moment, so it takes longer than the rest (opening, closing), and a
+     change of its height once open eases on the same curves (`island-fit`). Splash travels
+     home from the greeting on `ease-drawer` too. */
   --ease-*: initial;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
@@ -60,6 +63,10 @@
   --motion-press: 100ms;
   --motion-fast: 140ms;
   --motion-base: 200ms;
+  --motion-island-open: 680ms;
+  --motion-island-close: 520ms;
+  --motion-island-fit: 400ms;
+  --motion-travel: 560ms;
 
   --animate-breathe: breathe 1.6s ease-in-out infinite;
   --animate-blink: blink 1.1s steps(1) infinite;
@@ -337,7 +344,8 @@
    * Splash, the character (Splash.tsx): a small blob of the island's own material, paper
    * inside a hairline edge, with two ink eyes. Two uneven shapes turn slowly; each is drawn
    * twice, its edge under both fills, so the hairline runs round the two as one. Its home
-   * is on the message box's top edge, at its left end. Its state (`data-state`: rest,
+   * is on the message box's top edge, at its left end; on the new-chat screen it sits beside
+   * the greeting (`data-place`), twice as large. Its state (`data-state`: rest,
    * typing, working) sets its size and is drawn here; while it is the island (`data-away`)
    * it is not drawn. The box is 2.75rem, the character 2.1rem inside it.
    */
@@ -364,6 +372,27 @@
   .splash[data-away] {
     opacity: 0;
     pointer-events: none;
+  }
+  /* Beside the new-chat screen's greeting Splash is twice its size, in the greeting's line:
+     its body and eyes are drawn larger (not scaled), so the hairline stays one line. */
+  .splash[data-place='greeting'] {
+    position: relative;
+    top: auto;
+    left: auto;
+    flex-shrink: 0;
+    width: 5.5rem;
+    height: 5.5rem;
+  }
+  .splash[data-place='greeting'] .splash-body {
+    width: 4.2rem;
+    height: 4.2rem;
+  }
+  .splash[data-place='greeting'] .splash-eyes {
+    gap: 0.625rem;
+  }
+  .splash[data-place='greeting'] .splash-eye {
+    width: 0.6875rem;
+    height: 0.9375rem;
   }
   .splash-body {
     position: relative;
@@ -471,15 +500,27 @@
 
   /*
    * The island (Island.tsx): Splash grown, at the top centre of the conversation, above
-   * everything. Its shape is a clip: open, the whole box; otherwise (`data-phase`: home,
-   * closing) a circle of Splash's size at its top centre, which a transform set from code
-   * (theme/island.ts) puts on Splash at home. The section is the hairline (rule) and the
-   * face inside it the paper, each clipped to the same shape, the face 1px inside, so the
-   * edge holds at every size. Opening, it rises fast while still small, then spreads;
-   * closing, it folds first, then glides home. Splash's eyes ride on it while it is
-   * Splash-sized and cross-fade with the app, which comes in late and leaves first.
+   * everything. Its shape is a clip: open, the box as high as its content
+   * (`--island-h`, measured from code); otherwise (`data-phase`: home, closing) a circle of
+   * Splash's size at its top centre, which a transform set from code (theme/island.ts)
+   * puts on Splash at home. The section is the hairline (rule) and the face inside it the
+   * paper, each clipped to the same shape, the face 1px inside, so the edge holds at every
+   * size. Opening, it rises fast while still small, then spreads, and the app fades in over
+   * the last third; closing, the app leaves first, the island folds, then glides home.
+   * Splash's eyes ride on it while it is Splash-sized and cross-fade with the app.
+   *
+   * Its size is one rule for every app: as wide as the screen allows up to 50rem; as high
+   * as its content, never under the floor (a head, its controls and about three rows) and
+   * never over the cap (62% of the window, and never so high that the newest reply and the
+   * message box go under it). Where the two meet on a short window, the cap wins. The
+   * section is always laid out at the cap and the clip shows its top `--island-h`, so a
+   * change of height is a transition of the clip (`island-fit`, once the island has grown,
+   * `data-grown`): it eases and turns back from where it is, and nothing under the shown
+   * edge takes a press. Past the cap the app's own scrolling part scrolls inside.
    */
   .island-wrap {
+    --island-cap: min(62dvh, 100dvh - 14rem);
+    --island-floor: 20rem;
     position: absolute;
     top: 1rem;
     inset-inline: 1rem;
@@ -500,15 +541,19 @@
     flex-direction: column;
     width: 100%;
     max-width: 50rem;
-    max-height: 62dvh;
+    height: var(--island-cap);
     background: var(--color-rule);
     color: var(--color-ink);
     transform-origin: 50% 1.05rem;
     clip-path: inset(0 calc(50% - 1.05rem) calc(100% - 2.1rem) round 1.05rem);
-    will-change: transform, clip-path;
     transition:
-      clip-path 450ms var(--ease-drawer),
-      transform 450ms var(--ease-in-out);
+      clip-path var(--motion-island-close) var(--ease-drawer),
+      transform var(--motion-island-close) var(--ease-in-out);
+  }
+  /* A layer of its own only for the morph: grown and at rest, a list that scrolls inside
+     would otherwise be drawn past the round corners. */
+  .island-wrap:not([data-grown]) .island {
+    will-change: transform, clip-path;
   }
   .island-face {
     display: flex;
@@ -516,20 +561,21 @@
     flex-direction: column;
     min-height: 0;
     overflow: hidden;
-    padding-bottom: 0.75rem;
     background: var(--color-paper);
     clip-path: inset(
       1px calc(50% - 1.05rem + 1px) calc(100% - 2.1rem + 1px) round calc(1.05rem - 1px)
     );
-    transition: clip-path 450ms var(--ease-drawer);
+    transition: clip-path var(--motion-island-close) var(--ease-drawer);
   }
+  /* The app, at its own height between the floor and the face's (the cap). */
   .island-content {
     display: flex;
-    flex: 1;
     flex-direction: column;
-    min-height: 0;
+    min-height: min(var(--island-floor), 100%);
+    max-height: 100%;
+    padding-bottom: 0.75rem;
     opacity: 0;
-    transition: opacity 120ms var(--ease-out);
+    transition: opacity var(--motion-fast) var(--ease-out);
   }
   .island-eyes {
     position: absolute;
@@ -542,28 +588,37 @@
     width: 2.1rem;
     height: 2.1rem;
     transition:
-      opacity 160ms var(--ease-out) 120ms,
+      opacity var(--motion-base) var(--ease-out) var(--motion-fast),
       transform 300ms var(--ease-out);
   }
   .island-wrap[data-phase='open'] .island {
-    clip-path: inset(0 round 1.75rem);
+    clip-path: inset(0 0 calc(100% - var(--island-h, 100%)) round 1.75rem);
     pointer-events: auto;
     transition:
-      clip-path 500ms var(--ease-in-out),
-      transform 500ms var(--ease-drawer);
+      clip-path var(--motion-island-open) var(--ease-in-out),
+      transform var(--motion-island-open) var(--ease-drawer);
   }
   .island-wrap[data-phase='open'] .island-face {
-    clip-path: inset(1px round calc(1.75rem - 1px));
-    transition: clip-path 500ms var(--ease-in-out);
+    clip-path: inset(1px 1px calc(100% - var(--island-h, 100%) + 1px) round calc(1.75rem - 1px));
+    transition: clip-path var(--motion-island-open) var(--ease-in-out);
+  }
+  .island-wrap[data-phase='open'][data-grown] .island {
+    transition:
+      clip-path var(--motion-island-fit) var(--ease-drawer),
+      transform var(--motion-island-open) var(--ease-drawer);
+  }
+  .island-wrap[data-phase='open'][data-grown] .island-face {
+    transition: clip-path var(--motion-island-fit) var(--ease-drawer);
   }
   .island-wrap[data-phase='open'] .island-content {
     opacity: 1;
-    transition: opacity var(--motion-base) var(--ease-out) 280ms;
+    transition: opacity calc(var(--motion-island-open) / 3) var(--ease-out)
+      calc(var(--motion-island-open) * 2 / 3);
   }
   .island-wrap[data-phase='open'] .island-eyes {
     opacity: 0;
     transition:
-      opacity var(--motion-fast) var(--ease-out) 200ms,
+      opacity var(--motion-fast) var(--ease-out) calc(var(--motion-island-open) * 0.4),
       transform 300ms var(--ease-out);
   }
   /* The one frame at home: drawn as Splash at once, so the morph starts from there. */
@@ -574,10 +629,28 @@
   .island-tabs {
     scrollbar-width: none;
   }
+  /* The part of an app that scrolls inside the island past the cap (IslandScroll): a
+     hairline at its top edge while something is scrolled up under the pinned part, and at
+     its bottom edge while more is below. The lines are always there, clear, so showing one
+     moves nothing. */
+  .island-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-block: 1px solid transparent;
+  }
+  .island-scroll[data-above] {
+    border-top-color: var(--color-rule);
+  }
+  .island-scroll[data-below] {
+    border-bottom-color: var(--color-rule);
+  }
 
   /* Where motion is reduced Splash is still (working, it is dimmed) and its eyes stay in
      the centre. The island does not travel or grow: it fades in its place while Splash
-     fades at home (the two fades are in the base layer). */
+     fades at home (the two fades are in the base layer), and a change of its height is
+     instant. */
   @media (prefers-reduced-motion: reduce) {
     .splash-edge,
     .splash-fill,
@@ -595,11 +668,11 @@
     }
     .island,
     .island-wrap[data-phase='open'] .island {
-      clip-path: inset(0 round 1.75rem);
+      clip-path: inset(0 0 calc(100% - var(--island-h, 100%)) round 1.75rem);
     }
     .island-face,
     .island-wrap[data-phase='open'] .island-face {
-      clip-path: inset(1px round calc(1.75rem - 1px));
+      clip-path: inset(1px 1px calc(100% - var(--island-h, 100%) + 1px) round calc(1.75rem - 1px));
     }
     .island-wrap[data-phase='open'] .island {
       opacity: 1;

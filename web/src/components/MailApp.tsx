@@ -15,6 +15,7 @@ import { threadQuery, useServices } from '../services'
 import { handFocusTo } from '../theme/panel'
 import { MESSAGE_FIELD_ID } from './Composer'
 import { BackIcon, CollapseIcon, MailIcon, SearchIcon, StarIcon } from './Icons'
+import { IslandScroll } from './Island'
 
 interface Props {
   view: View
@@ -31,15 +32,18 @@ interface Props {
 
 /**
  * Mail inside the island, laid out as a mail app: the head (the app's name in the centre,
- * close at the right), then the list (a search box, the tabs, the rows) or the email open
- * on it. Where the island is narrow (a phone) the tabs scroll sideways on one line and
- * each row takes two lines. Other people's text in it is plain text, never markup.
+ * close at the right), then the list (a search box and the tabs, pinned with the head,
+ * over the rows) or the email open on it (the way back and its subject, pinned, over its
+ * messages). Only the rows, or the messages, scroll inside the island. Every part keeps one
+ * side inset, so the search box, the tabs, the rows and the email share one left edge.
+ * Where the island is narrow (a phone) the tabs scroll sideways on one line and each row
+ * takes two lines. Other people's text in it is plain text, never markup.
  */
 export function MailApp({ view, locked, failure, onOpen, onBack, onTab, onSearch, onClose }: Props) {
   return (
     <>
       {/* The name sits in the middle column, between two of the close button's width. */}
-      <div className="grid shrink-0 grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center pt-2.5 pe-2.5 pb-1.5 ps-2.5 @max-[32rem]:pt-2 @max-[32rem]:pe-1.5 @max-[32rem]:pb-1 @max-[32rem]:ps-1.5">
+      <div className="grid shrink-0 grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center px-2 pt-2.5 @max-[32rem]:px-0.5 @max-[32rem]:pt-2">
         <h2 className="col-start-2 flex min-h-8 items-center gap-2 justify-self-center rounded-full bg-ink px-3 text-[0.875rem] font-semibold text-paper @max-[32rem]:min-h-7 @max-[32rem]:text-meta">
           <MailIcon />
           Mail
@@ -112,7 +116,7 @@ function ListView({
           const words = query.trim()
           if (words !== '') onSearch(words)
         }}
-        className="mx-4 mb-3 flex min-h-11 shrink-0 items-center gap-2.5 rounded-full bg-tint px-4 text-ink-muted @max-[32rem]:mx-3 @max-[32rem]:mb-2.5"
+        className="mx-5 mt-2 flex min-h-11 shrink-0 items-center gap-2.5 rounded-full bg-tint px-4 text-ink-muted @max-[32rem]:mx-3.5 @max-[32rem]:mt-1.5"
       >
         <SearchIcon />
         <input
@@ -131,7 +135,7 @@ function ListView({
       <div
         aria-label="Lists"
         role="group"
-        className="island-tabs flex shrink-0 flex-wrap gap-2 px-4 pt-1 pb-3 @max-[32rem]:flex-nowrap @max-[32rem]:gap-1.5 @max-[32rem]:overflow-x-auto @max-[32rem]:px-3 @max-[32rem]:pb-2.5"
+        className="island-tabs flex shrink-0 flex-wrap gap-2 px-5 pt-3 pb-3.5 @max-[32rem]:flex-nowrap @max-[32rem]:gap-1.5 @max-[32rem]:overflow-x-auto @max-[32rem]:px-3.5 @max-[32rem]:pt-2.5 @max-[32rem]:pb-3"
       >
         {view.tabs.map((tab) => {
           const chosen = view.filter.tab === tab.id
@@ -155,8 +159,8 @@ function ListView({
         })}
       </div>
       <Failure line={failure} />
-      {/* `relative`: the words for screen readers inside are placed out of the flow. */}
-      <div className="relative min-h-0 flex-1 overflow-y-auto">
+      {/* A new list starts at its top; a row changing (a star, a question) keeps the place. */}
+      <IslandScroll key={`${view.title}|${view.filter.tab}|${view.filter.search}`}>
         {view.rows.length === 0 ? (
           <p className="border-t border-rule px-5 py-4 text-message text-ink-muted @max-[32rem]:px-3.5">
             No emails here.
@@ -170,16 +174,21 @@ function ListView({
             ))}
           </ul>
         )}
-      </div>
+        {/* The list ends with the rows the view holds. A later "Show more" row, for the
+            next page of the same list, goes here, as its last row. */}
+      </IslandScroll>
     </>
   )
 }
 
 /**
- * One email: number, star, sender (its name, or its address when it has no name, in a
- * fixed column), subject (the rest of the line), date on one line; where the island is
- * narrow, the sender with the date at its right, then the subject under it. Unread rows
- * are at weight 600.
+ * One email, in one order of emphasis: the sender (its name, or its address when it has
+ * no name; ink), then the subject (muted ink), then the number and the date (quiet,
+ * smaller). The number and the star are two narrow aligned columns at the left, the
+ * sender a fixed column, the subject the rest of the line, the date at the right; where
+ * the island is narrow, the sender with the date at its right, then the star and the
+ * subject under them. An unread row differs by weight alone: 600 for its sender and
+ * subject, 400 when read.
  */
 function Row({
   row,
@@ -202,27 +211,25 @@ function Row({
       data-disabled={locked ? '' : undefined}
       onClick={locked ? undefined : () => onOpen(row.n)}
       // The focus ring is drawn inside: the list's scrolling box would cut one outside.
-      className={`grid w-full grid-cols-[1rem_0.875rem_7rem_minmax(0,1fr)_auto] items-baseline gap-x-3.5 px-5 py-3 text-left text-message focus-visible:-outline-offset-2 @max-[32rem]:grid-cols-[0.875rem_minmax(0,1fr)_auto] @max-[32rem]:gap-x-2.5 @max-[32rem]:gap-y-0.5 @max-[32rem]:px-3.5 @max-[32rem]:py-2.5 @max-[32rem]:text-[0.875rem] @max-[32rem]:leading-[1.4] ${
+      className={`grid min-h-12 w-full grid-cols-[1.25rem_0.875rem_9rem_minmax(0,1fr)_auto] content-center items-baseline gap-x-3 px-5 py-2.5 text-left text-row leading-[1.4] focus-visible:-outline-offset-2 @max-[32rem]:grid-cols-[1.25rem_minmax(0,1fr)_auto] @max-[32rem]:gap-x-2.5 @max-[32rem]:gap-y-1 @max-[32rem]:px-3.5 @max-[32rem]:py-3 ${
         asking ? 'bg-tint' : ''
       } ${locked ? 'cursor-default' : 'cursor-pointer pointer-fine:hover:bg-tint'}`}
     >
-      <span className="col-start-1 row-start-1 text-[0.875rem] text-ink-muted tabular-nums @max-[32rem]:text-meta">
+      <span className="col-start-1 row-start-1 text-end text-meta text-ink-muted tabular-nums">
         {row.n}
       </span>
-      <span className="col-start-2 row-start-1 self-center @max-[32rem]:col-start-1 @max-[32rem]:row-start-2">
+      <span className="col-start-2 row-start-1 self-center @max-[32rem]:col-start-1 @max-[32rem]:row-start-2 @max-[32rem]:justify-self-end">
         <StarIcon starred={row.starred} />
       </span>
-      <span className={`col-start-3 row-start-1 truncate @max-[32rem]:col-start-2 ${weight}`}>
+      <span className={`col-start-3 row-start-1 truncate text-ink @max-[32rem]:col-start-2 ${weight}`}>
         {senderName(row.sender)}
       </span>
       <span
-        className={`col-start-4 row-start-1 truncate @max-[32rem]:col-span-2 @max-[32rem]:col-start-2 @max-[32rem]:row-start-2 ${weight} ${
-          row.unread ? '' : '@max-[32rem]:text-ink-muted'
-        }`}
+        className={`col-start-4 row-start-1 truncate text-ink-muted @max-[32rem]:col-span-2 @max-[32rem]:col-start-2 @max-[32rem]:row-start-2 ${weight}`}
       >
         {row.subject}
       </span>
-      <span className="col-start-5 row-start-1 text-[0.875rem] whitespace-nowrap text-ink-muted @max-[32rem]:col-start-3 @max-[32rem]:text-meta">
+      <span className="col-start-5 row-start-1 text-end text-meta whitespace-nowrap text-ink-muted tabular-nums @max-[32rem]:col-start-3">
         {row.when}
       </span>
       {row.unread && <span className="sr-only">Unread.</span>}
@@ -235,6 +242,12 @@ function Row({
   )
 }
 
+/**
+ * An email open on the list, as a ladder: the quiet way back (and where the email is in
+ * the list), then the subject as the title, both pinned; then each message, its sender
+ * and time over its text at a reading measure, with room between the two. A long subject
+ * wraps in full: it is never cut.
+ */
 function OpenView({
   view,
   open,
@@ -248,31 +261,36 @@ function OpenView({
 }) {
   return (
     <>
-      <div className="flex shrink-0 items-center gap-3 px-3 @max-[32rem]:px-1.5">
+      <div className="flex shrink-0 items-center justify-between gap-3 ps-2 pe-5 pt-1 @max-[32rem]:ps-0.5 @max-[32rem]:pe-3.5">
         <button
           type="button"
           id={MAIL_BACK_ID}
           onClick={onBack}
-          className="flex min-h-11 min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[0.875rem] font-semibold pointer-fine:hover:bg-tint"
+          className="flex min-h-11 min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-meta font-medium text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink"
         >
           <BackIcon />
           <span className="sr-only">Back to </span>
           <span className="truncate">{view.title}</span>
         </button>
-        <span className="shrink-0 text-[0.875rem] text-ink-muted">
+        <span className="shrink-0 text-meta text-ink-muted tabular-nums">
           {open.n} of {view.rows.length}
         </span>
       </div>
+      <h3 className="shrink-0 px-5 pt-1 pb-4 font-display text-panel-title leading-[1.3] wrap-break-word @max-[32rem]:px-3.5 @max-[32rem]:pb-3">
+        {open.subject}
+      </h3>
       <Failure line={failure} />
-      <div className="relative min-h-0 flex-1 overflow-y-auto px-6 pb-4 @max-[32rem]:px-4">
-        <h3 className="pt-2 font-display text-[1.5rem] leading-[1.333] font-bold tracking-[-0.01em] wrap-break-word @max-[32rem]:text-panel-title">
-          {open.subject}
-        </h3>
+      {/* Another email opened in its place starts at its top too. */}
+      <IslandScroll key={`${view.title}|${open.n}`} className="px-5 @max-[32rem]:px-3.5">
         <div className="flex flex-col divide-y divide-rule">
           {open.messages.map((message, index) => (
-            <div key={index} className="flex flex-col gap-2 py-4">
-              <p className="text-[0.875rem] text-ink-muted">
-                {message.who} · {message.when}
+            <div
+              key={index}
+              className="flex flex-col gap-3.5 py-5 first:pt-1 @max-[32rem]:gap-3 @max-[32rem]:py-4 @max-[32rem]:first:pt-1"
+            >
+              <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <span className="text-row font-semibold">{message.who}</span>
+                <span className="text-meta text-ink-muted">{message.when}</span>
               </p>
               {/* Someone else's words: plain text, so no markup, link or image comes alive. */}
               <p className="max-w-measure text-body whitespace-pre-wrap wrap-break-word">
@@ -281,7 +299,7 @@ function OpenView({
             </div>
           ))}
         </div>
-      </div>
+      </IslandScroll>
     </>
   )
 }

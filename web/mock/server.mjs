@@ -13,7 +13,8 @@
 //                  its tabs and its search make new lists, `close` closes Mail (the chat
 //                  then has no view), and `start` makes a chat's first list; a search for
 //                  "unreachable" fails as Mail not reached (502). A chat's view versions
-//                  only go up, across a close too.
+//                  only go up, across a close too. The Unread tab is a long list, and a
+//                  search for "policy" finds a long email.
 //   "policy"       a long Markdown answer with a list
 //   "slow"         a long stream, to stop or reload into
 //   "cut"          ends cut_off
@@ -72,8 +73,10 @@ const CUT_ANSWER =
 const SHORT_ANSWER = 'Here is a short answer from the stand-in backend. Nothing was looked up.'
 
 /**
- * The five latest emails of the Mail view, each with the messages of its thread. A sender
- * is written as mail writes it: `Name <address>`, or only the address.
+ * The mailbox of the Mail view, newest first, each email with the messages of its thread.
+ * A sender is written as mail writes it: `Name <address>`, or only the address. The five
+ * newest are a chat's first list; the older ones (one of them a long email, "The new travel
+ * policy, in full") are reached through the Unread tab, which then scrolls, and a search.
  */
 const INBOX = [
   {
@@ -147,11 +150,65 @@ const INBOX = [
       },
     ],
   },
+  {
+    sender: 'People Team <people@northwind.example>',
+    subject: 'The new travel policy, in full',
+    when: 'Nov 27',
+    unread: true,
+    starred: true,
+    messages: [
+      {
+        who: 'People Team',
+        when: 'Nov 27, 9:00 AM',
+        text: [
+          'Hi everyone,',
+          'From January 1 the travel policy changes in three places: meals, booking and receipts. This email sets out the whole policy as it will stand, so you have one place to look it up. Nothing changes for trips that are already booked.',
+          'Meals. The single flat daily rate goes. Instead, the daily allowance depends on the city you travel to, and the list of cities and their rates is on the intranet under Travel. Where a city is not on the list, the rate for the nearest listed city applies. The allowance covers breakfast, lunch and dinner, and drinks with a meal. It does not cover minibars or room service charges added to a hotel bill.',
+          'Booking. Flights, trains and hotels are booked through the company portal, and nowhere else. The portal shows the fares that fit the policy first. If you need a fare outside the policy, for a reason such as a late change to a meeting, write the reason in the booking and your manager approves it there. Bookings made outside the portal are not refunded, except in an emergency on the road.',
+          'Receipts. You upload your receipts with the expense claim, as a photo or a PDF. Paper copies are no longer accepted, and you no longer need to keep them once the claim is paid. A claim is made within 30 days of the end of the trip. Claims made later than that need a note from your manager.',
+          'Who approves a trip stays the same: your manager for trips inside the country, and your manager and their director for trips abroad. Trips longer than two weeks also go to the People Team.',
+          'Travel insurance stays with the company policy, which covers every trip booked through the portal. The insurance card is in the portal under My trips, and on the back of your company card.',
+          'If anything here is unclear, reply to this email or come to the open session on December 12 at 3:00 PM in the large meeting room. We will walk through the portal and answer questions.',
+          'Thank you,\nThe People Team',
+        ].join('\n\n'),
+      },
+    ],
+  },
+  ...[
+    ['Maya Patel <maya.patel@example.com>', 'Pottery class on Saturday?', 'Nov 26', true],
+    ['Northwind Bank <statements@northwind-bank.example>', 'Your November statement is ready', 'Nov 25', true],
+    ['Dr. Lee’s office <frontdesk@lee-dental.example>', 'Appointment reminder: Thursday 3:30 PM', 'Nov 25', false],
+    ['Tom Becker <tom.becker@example.com>', 'Photos from the lake', 'Nov 24', true],
+    ['City Library <notices@citylibrary.example>', 'Two books are due next week', 'Nov 23', true],
+    ['Priya Raman <priya.raman@example.com>', 'Notes from Tuesday’s review', 'Nov 22', true],
+    ['Garden Supply Co. <orders@gardensupply.example>', 'Your compost order has shipped', 'Nov 21', false],
+    ['Neighbourhood Association <hello@elmstreet.example>', 'Street clean-up on December 6', 'Nov 20', true],
+    ['Alex Kim <alex.kim@example.com>', 'Re: Board game night', 'Nov 19', true],
+    ['Utility Co. <billing@utility.example>', 'Your electricity bill for November', 'Nov 18', true],
+    ['Sam Ortiz <sam.ortiz@example.com>', 'Lunch next Friday?', 'Nov 17', false],
+    ['Coastal Airlines <trips@coastal.example>', 'Your trip to Lisbon: check-in opens soon', 'Nov 16', true],
+    ['Jordan Lee <jordan.lee@example.com>', 'The recipe you asked for', 'Nov 15', true],
+    ['Fitness Club <members@fitclub.example>', 'Holiday opening hours', 'Nov 14', false],
+    ['Chris Nguyen <chris.nguyen@example.com>', 'Moving the 1:1 to Wednesday', 'Nov 13', true],
+    ['Bookshop Hollow <news@bookshophollow.example>', 'Author evening next month', 'Nov 12', true],
+    ['Elena Rossi <elena.rossi@example.com>', 'Thanks for the help!', 'Nov 11', false],
+    ['Insurance Desk <policy@insure.example>', 'Your car insurance renews in January', 'Nov 10', true],
+  ].map(([sender, subject, when, unread]) => ({
+    sender,
+    subject,
+    when,
+    unread,
+    starred: false,
+    messages: [{ who: sender.split(' <')[0], when: `${when}, 8:30 AM`, text: `${subject}.` }],
+  })),
 ]
+
+/** The emails the All tab and a chat's first list show: the newest ones. */
+const LATEST = 5
 
 /** The tabs along the top of the Mail list, in order, with the title of each one's list. */
 const TABS = [
-  { id: 'all', label: 'All', title: 'Latest', keep: () => true },
+  { id: 'all', label: 'All', title: 'Latest', keep: (_email, index) => index < LATEST },
   { id: 'unread', label: 'Unread', title: 'Unread', keep: (email) => email.unread },
   { id: 'starred', label: 'Starred', title: 'Starred', keep: (email) => email.starred },
 ]
@@ -164,8 +221,8 @@ function nextVersion(thread) {
 
 /**
  * A chat's new Mail view, nothing open: the list of a tab (the five latest emails for
- * "all"), or of the user's search words (`search`, matched in the sender, the subject and
- * the text).
+ * "all", every unread one for "unread"), or of the user's search words (`search`, matched
+ * in the sender, the subject and the text).
  */
 function listView(thread, { tab = 'all', search = null } = {}) {
   const words = search?.toLowerCase()
