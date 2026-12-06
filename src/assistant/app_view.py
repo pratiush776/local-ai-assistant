@@ -50,6 +50,10 @@ SHOWN = (
     "{title} is now open on the screen, showing {count} ({what}). The user can see "
     "them. Say one short line."
 )
+# The line above the list with details the model reads when the person asked something
+# about the list shown (the result's ``details``; `context.builder.LIST_QUESTION`). Not
+# sampled.
+DETAILS_HEAD = "{title} is now open on the screen, showing {count} ({what}):"
 # What `screen` tells the model, and the turn's answer code writes after it (the
 # result's ``answer``), by action.
 MOVED = {

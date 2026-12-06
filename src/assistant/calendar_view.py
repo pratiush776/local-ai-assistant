@@ -11,8 +11,8 @@ change or delete that event (`numbered`: a row of the list its reply was written
 from). The user has no clicks on a row. After any change the view is listed again as
 it was asked (`refresh`): a new version of the same list. A change made while the list
 is on the screen names its event by its title, never by an id the model could take for
-a row's number, and brings the one line code ends the turn with once the user said yes
-to it (`said`).
+a row's number, and brings its fact line, which the model reads as the turn's reply
+once the user said yes to it (`said`).
 """
 
 import datetime as dt
@@ -50,8 +50,9 @@ EMPTY = "Calendar is open on the screen. Its list ({what}) is empty."
 LISTED = "You have {count} {what}."
 LISTED_CUT = "You have {count} {what}. Showing the first {shown}."
 # A change made while the list is on the screen (`said`), by kind: what the model reads
-# of it, with no id that could pass for a row's number, and the turn's answer code
-# writes once the user said yes, naming the event as its question did. `{when}` is the
+# of it, with no id that could pass for a row's number, and the fact line the model
+# reads as the turn's reply once the user said yes, naming the event as its question
+# did (the person is shown an acknowledgement: `engine.ACKNOWLEDGEMENTS`). `{when}` is the
 # event's time as the question showed it, `{stored}` as the model reads times.
 CHANGED = ('Changed "{title}" ({changes}).', 'Changed: "{title}", now {when}.')
 DELETED = ('Deleted "{title}".', 'Deleted: "{title}".')
@@ -220,14 +221,41 @@ def show(date: str, until: str | None = None) -> "View | None":
 def receipt(view: "View") -> ToolResult:
     """What `list_events` tells the model after showing `view` with rows
     (`app_view.SHOWN`: how many matched too, when the list was cut), with the turn's
-    one-line answer (``data["answer"]``)."""
+    one-line answer (``data["answer"]``) and the rows with details for a question about
+    the list (``data["details"]``, `_details`)."""
     shown = len(view.rows)
     total = view.total if view.total is not None else shown
     if total > shown:
         answer = LISTED_CUT.format(count=APP.count(total), what=view.what, shown=shown)
     else:
         answer = LISTED.format(count=APP.count(shown), what=view.what)
-    return ToolResult(APP.shown(shown, view.what, view.total), data={"answer": answer})
+    return ToolResult(
+        APP.shown(shown, view.what, view.total),
+        data={"answer": answer, "details": _details(view)},
+    )
+
+
+def _details(view: "View") -> str:
+    """The rows of `view` as the model reads them (`Row.line`: number, title, when and
+    where), each followed by who is invited and the event's note when it has them, read
+    from the calendar now. No ids."""
+    ids = [row.event_id for row in view.rows]
+    with store.connect() as conn:
+        found = conn.execute(
+            "SELECT id,participants,description FROM events "
+            f"WHERE id IN ({','.join('?' * len(ids))})",
+            ids,
+        ).fetchall()
+    extra = {str(r["id"]): r for r in found}
+    lines = []
+    for row in view.rows:
+        lines.append(row.line())
+        event = extra.get(row.event_id)
+        if event is not None and event["participants"]:
+            lines.append(f"   with: {event['participants']}")
+        if event is not None and event["description"]:
+            lines.append(f"   note: {event['description']}")
+    return "\n".join(lines)
 
 
 def refresh() -> None:

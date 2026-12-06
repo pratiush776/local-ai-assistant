@@ -11,7 +11,7 @@ turn that makes one, and the model is told only how many; `update_event` and
 model's reply was written from, however the list changed since), their question marks
 that row, and after any change the list on the screen is listed again. While the list
 is on the screen a change names its event by its title, not its id, and once the user
-said yes code writes the turn's one line about it (`calendar_view.said`).
+said yes code writes its fact line for the model (`calendar_view.said`).
 """
 
 import datetime as dt

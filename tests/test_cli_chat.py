@@ -120,7 +120,6 @@ def test_a_turn_with_a_tool_and_an_approved_write_then_quit(
                 [
                     final(tool_calls=[tool_call("list_reminders", {})]),
                     final(tool_calls=[REMIND]),
-                    reply("Done: reminder set."),
                 ]
             )
         ]
@@ -137,12 +136,12 @@ def test_a_turn_with_a_tool_and_an_approved_write_then_quit(
     [thread_id] = cli_threads(db)
     assert engine.history(thread_id, db_path=db) == [
         {"role": "user", "content": "remind me to call Dana"},
-        {"role": "assistant", "content": "Done: reminder set."},
+        {"role": "assistant", "content": "Done."},  # the acknowledgement, not the model
     ]
     assert conversations.current_thread_id(db_path=db) == window_thread
     assert any("Add reminder? [y/N]" in p for p in cli["prompts"])
     out = capsys.readouterr().out
-    assert "→ list_reminders" in out and "Done: reminder set." in out
+    assert "→ list_reminders" in out and "Done." in out
     # the question in the tool's words, as the window and the web app show it
     assert (
         "Add this reminder?\n  Reminder: call Dana\n  When: Thursday, May 16\n" in out
@@ -151,6 +150,7 @@ def test_a_turn_with_a_tool_and_an_approved_write_then_quit(
     assert text == "remind me to call Dana"
     assert [e.kind for e in events].count("approval_request") == 1
     assert events[-1].kind == "done"
+    assert events[-1].data["spoken"] == "Reminder added: call Dana, Thursday, May 16."
 
 
 def test_ctrl_c_mid_answer_records_the_turn_as_stopped_and_the_prompt_returns(

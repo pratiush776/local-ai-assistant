@@ -187,6 +187,41 @@ SCREEN_CALL = "screen_call"
 # the user was shown, live and read back (`history`), by one rule (`_shown_text`).
 SHOWN_SEPARATOR = "\n\n"
 
+# A change the user said yes to, once made, is confirmed by its settled question. When
+# every request of its reply is done and none was declined or failed, code ends the turn
+# with no model call (`_acknowledge`): the person sees one of these words under the
+# question, in turn in each chat so that no two in a row are the same, and none repeats
+# the question's facts. The model reads the fact line of each change as that reply
+# instead (`CONFIRMED`). Provisional.
+ACKNOWLEDGEMENTS = ("Done.", "All set.", "Got it.")
+# The note that keeps the fact line of a change made after a yes: the line its app wrote
+# (the result's ``answer``), or one made from its question's facts (`_fact_line`).
+CONFIRMED = "confirmed"
+# The note that names the reply holding the fact lines of a turn that ended so, and the
+# words the person was shown in its place (`ACKNOWLEDGEMENTS`).
+ACKNOWLEDGED = "acknowledged"
+
+# Before a lone list tool's new list ends the turn with its one line (`_coded_answer`),
+# one small call reads the person's newest message: whether seeing the list answers it
+# ("show") or it asks something about it ("question": the model answers from the list
+# with details, `builder.LIST_QUESTION`). Sampled: keep byte for byte.
+SHOW_OR_QUESTION = (
+    "The user said something to their assistant. The assistant looked up a list "
+    "(emails, calendar events or reminders) and that whole list is now on the user's "
+    "screen. Decide whether the list on the screen is already the full answer.\n"
+    "show = yes: they asked what there is, or to see, open, list or check it. Seeing "
+    'the list answers them. Examples: "show me my emails", "what\'s on my calendar '
+    'tomorrow?", "what are my reminders today?", "any unread mail?", "what do I have '
+    'this week?".\n'
+    "question = no: they asked about one particular thing and need a sentence back: "
+    "yes or no, who, when, what time, how many, what does it say, is there one about "
+    'something. Examples: "am I free at 3pm tomorrow?", "who is in the 2pm meeting?", '
+    '"did Lily email me?", "how many unread emails do I have?".\n'
+    "Answer with exactly one word: show or question."
+)
+SHOW_OR_QUESTION_TOKENS = 8  # num_predict of that call
+SHOW_OR_QUESTION_SECONDS = 20  # the whole call, gate included: past it, "show"
+
 # ---------- the summary of the oldest turns ----------
 
 SUMMARY_INSTRUCTIONS = (
@@ -679,9 +714,8 @@ class _Turn:
     answer: list[str] = field(default_factory=list)  # replies since the last tool step
     wrote: bool = False  # a write tool ran and succeeded this turn (honesty floor)
     last_call: dict | None = None  # the gateway's record of the latest call
-    # the answer code writes when this step showed an app's new list, went back or
-    # closed the app, or made a change the user said yes to while its app's list is
-    # on the screen (`_coded_answer`)
+    # the answer code writes when this step showed an app's new list the person only
+    # wanted to see, or went back or closed the app (`_coded_answer`)
     coded: str | None = None
     # a change listed the app's list again (`Screen.refreshed`): at the turn's end it
     # is recorded as a new list at the newest point (`_relist`)
@@ -1139,9 +1173,10 @@ def _turn_parts(
             parts.append({"type": "text", "text": SHOWN_SEPARATOR.join(said)})
             said.clear()
 
+    acknowledged = _acknowledgements(own)
     for e in own:
-        if e.kind == "assistant" and _delivered(e):
-            said.append(_delivered(e))
+        if e.kind == "assistant" and _shown(e, acknowledged):
+            said.append(_shown(e, acknowledged))
         elif e.kind == "note" and e.payload["what"] == "approval_requested":
             text_part()
             request_id = e.payload["data"]["request_id"]
@@ -1446,8 +1481,29 @@ def _relist(thread_id: str, view: app_view.View, db_path: Path) -> app_view.View
 
 def _shown_parts(entries: list[record.Entry]) -> list[str]:
     """The text each reply among `entries` showed, in order, leaving out the replies
-    that showed none. A reply that was stopped showed what reached the user."""
-    return [_delivered(e) for e in entries if e.kind == "assistant" and _delivered(e)]
+    that showed none (`_shown`)."""
+    acknowledged = _acknowledgements(entries)
+    shown = [_shown(e, acknowledged) for e in entries if e.kind == "assistant"]
+    return [text for text in shown if text]
+
+
+def _acknowledgements(entries: Sequence[record.Entry]) -> dict[int, str]:
+    """The words shown in place of a reply, by the reply's entry id, for each reply
+    among `entries` that holds the fact lines of changes (`ACKNOWLEDGED`)."""
+    return {
+        e.payload["data"]["entry"]: e.payload["data"]["text"]
+        for e in entries
+        if e.kind == "note" and e.payload["what"] == ACKNOWLEDGED
+    }
+
+
+def _shown(reply: record.Entry, acknowledged: dict[int, str]) -> str:
+    """The text one reply showed the user: its acknowledgement when it holds fact lines
+    the model reads in its place (`acknowledged`, `_acknowledgements`); else what of it
+    was delivered (`_delivered`)."""
+    if reply.id in acknowledged:
+        return acknowledged[reply.id]
+    return _delivered(reply)
 
 
 def _delivered(reply: record.Entry) -> str:
@@ -1667,14 +1723,12 @@ def _failed(turn: _Turn, requests: list[dict]) -> bool:
 
 def _coded_answer(turn: _Turn, text: str) -> Generator[Event, None, bool]:
     """End the turn with `text`, the one line code writes after a step showed a new
-    list of an app, or went back or closed the app, or after a change the user said yes
-    to while its app's list is on the screen (`_Turn.coded`), in place of another model
-    call: after a list the model was told only how many rows are on the screen, so it
-    has nothing to go on but to list them again; after a move on the screen there is
-    nothing more to say; after a change, which item changed is said from the facts its
-    question showed, never by the model reading a list renumbered since. Recorded as a
-    reply and handed out as ``delta`` text like a model's answer, so the record, the
-    page and the next request see a normal answer."""
+    list of an app the person only wanted to see, or went back or closed the app
+    (`_Turn.coded`), in place of another model call: after a list the model was told
+    only how many rows are on the screen, so it has nothing to go on but to list them
+    again; after a move on the screen there is nothing more to say. Recorded as a reply
+    and handed out as ``delta`` text like a model's answer, so the record, the page and
+    the next request see a normal answer."""
     record.append_assistant(
         turn.thread_id, turn.turn_id, text, stop_reason="stop", db_path=turn.db_path
     )
@@ -1683,6 +1737,78 @@ def _coded_answer(turn: _Turn, text: str) -> Generator[Event, None, bool]:
     yield Event("delta", text=text)
     turn.answer[:] = [text]
     return (yield from _end(turn, None))
+
+
+def _confirmed(turn: _Turn, entry_id: int) -> list[str] | None:
+    """The fact lines of the changes the reply `entry_id` made after a yes, in the order
+    it asked (`CONFIRMED`), when every one of its requests is such a change; else None:
+    one was declined or failed, or one ran without asking (a look-up whose result the
+    person has not been told), and the model has something new to say."""
+    own = turn.own_entries()
+    reply = next(e for e in own if e.id == entry_id)
+    ids = [request["id"] for request in reply.payload["requests"]]
+    results = {e.payload["request_id"]: e.payload for e in own if e.kind == "tool"}
+    notes = [e.payload for e in own if e.kind == "note"]
+    lines = {
+        note["data"]["request_id"]: note["data"]["line"]
+        for note in notes
+        if note["what"] == CONFIRMED
+    }
+    declined = any(
+        note["what"] == "approval_denied" and note["data"]["request_id"] in ids
+        for note in notes
+    )
+    if declined or any(i not in results or results[i]["is_error"] for i in ids):
+        return None
+    if any(i not in lines for i in ids):
+        return None
+    return [lines[i] for i in ids]
+
+
+def _acknowledge(turn: _Turn, lines: list[str]) -> Generator[Event, None, bool]:
+    """End the turn after changes the user said yes to were all made (`_confirmed`),
+    in place of another model call. The fact lines (`lines`) are recorded as one reply,
+    which the model reads; the person is shown the next of `ACKNOWLEDGEMENTS` in its
+    place, live as ``delta`` text and read back (`_shown`); ``done`` carries the fact
+    lines as one sentence to be spoken (``spoken``)."""
+    line = " ".join(lines)
+    said = _next_acknowledgement(turn.entries())
+    entry = record.append_assistant(
+        turn.thread_id, turn.turn_id, line, stop_reason="stop", db_path=turn.db_path
+    )
+    turn.note(ACKNOWLEDGED, {"entry": entry.id, "text": said})
+    if len(_shown_parts(turn.own_entries())) > 1:
+        yield Event("delta", text=SHOWN_SEPARATOR)
+    yield Event("delta", text=said)
+    turn.answer[:] = [said]
+    turn.wrote = True  # the change the user said yes to ran: its words claim nothing
+    return (yield from _end(turn, None, spoken=line))
+
+
+def _next_acknowledgement(entries: Sequence[record.Entry]) -> str:
+    """The word of `ACKNOWLEDGEMENTS` after the one the chat (its `entries`) was shown
+    last; the first when it was shown none."""
+    last = next(
+        (
+            e.payload["data"]["text"]
+            for e in reversed(entries)
+            if e.kind == "note" and e.payload["what"] == ACKNOWLEDGED
+        ),
+        None,
+    )
+    if last not in ACKNOWLEDGEMENTS:
+        return ACKNOWLEDGEMENTS[0]
+    return ACKNOWLEDGEMENTS[(ACKNOWLEDGEMENTS.index(last) + 1) % len(ACKNOWLEDGEMENTS)]
+
+
+def _fact_line(decision: dict) -> str:
+    """The fact line of a change made after a yes whose tool wrote none (its app's list
+    is not on the screen, or it has no app): its question's `done` words, then the
+    values of its rows, each as `app_view.plain` quotes it ("Reminder added: Pay rent,
+    Sunday, December 6 at 3:00 PM.")."""
+    values = (app_view.plain(row["value"]) for row in decision["rows"])
+    facts = ", ".join(value for value in values if value).rstrip(".")
+    return f"{decision['done']}: {facts}." if facts else f"{decision['done']}."
 
 
 def _verdict(reply: "_Reply") -> str:
@@ -1986,9 +2112,13 @@ def _resolve(
 def _run_tool(turn: _Turn, request: dict, *, approved: bool = False) -> Iterator[Event]:
     """Run one request (`registry.run`) and record its result in full, with how long
     it took; a tool that failed is recorded as an error. Its retrieval evidence is kept
-    for the turn's citations. A request the user said yes to (`approved`) whose result
-    carries the turn's answer (an app's change made while its list is on the screen)
-    leaves it for code to write (`_Turn.coded`).
+    for the turn's citations. A request the user said yes to (`approved`) that ran keeps
+    its fact line (`CONFIRMED`): the line its result carries (an app's change made while
+    its list is on the screen), else one made from its question (`_fact_line`). A lone
+    list tool's new list either carries the turn's answer for code to write
+    (`_Turn.coded`) or, when the person asked something about it
+    (`show_or_question`), is recorded as its rows with details for the model to answer
+    from (the result's ``details``, `builder.LIST_QUESTION`).
 
     ``tool_call`` is handed out before the tool runs, so a surface can show a slow
     tool (a web search) while it works; ``tool_result`` after its result is recorded.
@@ -2021,11 +2151,31 @@ def _run_tool(turn: _Turn, request: dict, *, approved: bool = False) -> Iterator
     ms = round((time.perf_counter() - started) * 1000)
     if result.data and result.data.get("evidence"):
         turn.evidence.extend(result.data["evidence"])
-    _record_result(
-        turn, request, result, trusted=trusted, ms=ms, is_error=result.failed
-    )
-    shown = None
     answer = (result.data or {}).get("answer")
+    listed = (
+        screen.changed
+        and screen.view is not None
+        and request["name"] == screen.view.app.list_tool
+        and not result.failed
+        and screen.view.request_id == request["id"]
+        and bool(screen.view.rows)
+        and isinstance(answer, str)
+    )
+    details = (result.data or {}).get("details")
+    asked = listed and isinstance(details, str) and _asks_about_the_list(turn)
+    text = details if asked else result
+    _record_result(turn, request, text, trusted=trusted, ms=ms, is_error=result.failed)
+    if asked:
+        view = screen.view
+        head = app_view.DETAILS_HEAD.format(
+            title=view.app.title,
+            count=view.app.counted(len(view.rows), view.total),
+            what=view.what,
+        )
+        turn.note(builder.LIST_QUESTION, {"request_id": request["id"], "head": head})
+    elif listed:
+        turn.coded = answer
+    shown = None
     if screen.changed and screen.view is None and screen.app is not None:
         shown = _keep_closed(
             turn.thread_id, turn.turn_id, screen.version, screen.app, turn.db_path
@@ -2036,14 +2186,6 @@ def _run_tool(turn: _Turn, request: dict, *, approved: bool = False) -> Iterator
             turn.relist = False
         if screen.refreshed:
             turn.relist = True
-        if (
-            request["name"] == screen.view.app.list_tool
-            and not result.failed
-            and screen.view.request_id == request["id"]
-            and screen.view.rows
-            and isinstance(answer, str)
-        ):
-            turn.coded = answer
     if (
         request["name"] == SCREEN_TOOL
         and screen.changed
@@ -2051,13 +2193,58 @@ def _run_tool(turn: _Turn, request: dict, *, approved: bool = False) -> Iterator
         and isinstance(answer, str)
     ):
         turn.coded = answer
-    if approved and not result.failed and isinstance(answer, str):
-        turn.coded = answer
+    if approved and not result.failed:
+        line = answer
+        if not isinstance(line, str):
+            line = _fact_line(_kept_decision(request, turn.entries()))
+        turn.note(CONFIRMED, {"request_id": request["id"], "line": line})
     if not result.failed and honesty.writes(request["name"]):
         turn.wrote = True  # a real write ran: the honesty floor won't fire this turn
-    yield _tool_result(request, result, ms, ok=not result.failed, trusted=trusted)
+    yield _tool_result(request, text, ms, ok=not result.failed, trusted=trusted)
     if shown is not None:
         yield shown
+
+
+def _asks_about_the_list(turn: _Turn) -> bool:
+    """Whether the person's newest message of the turn asks something about the list
+    just shown rather than only to see it (`show_or_question`); False when the turn
+    has no message from them."""
+    message = next(
+        (e.payload["text"] for e in reversed(turn.own_entries()) if e.kind == "user"),
+        "",
+    )
+    if not message.strip():
+        return False
+    kind = show_or_question(message, model=turn.model, turn_id=turn.turn_id)
+    return kind == "question"
+
+
+def show_or_question(message: str, *, model: str, turn_id: str | None) -> str:
+    """ "question" when the person's `message` asks something about the list on the
+    screen, else "show": one call with no tools, thinking off, at temperature 0, at most
+    `SHOW_OR_QUESTION_TOKENS` out (`SHOW_OR_QUESTION`, with `message` as it was
+    written). Its reply is read trimmed, lower-cased and without a closing full stop;
+    anything but "question", a failed call and a call over `SHOW_OR_QUESTION_SECONDS`
+    are "show" (logged), as a list is shown when nothing is asked."""
+    try:
+        reply = gateway.chat(
+            [
+                {"role": "system", "content": SHOW_OR_QUESTION},
+                {"role": "user", "content": message},
+            ],
+            purpose="show_or_question",
+            model=model,
+            lane="foreground",
+            turn_id=turn_id,
+            think=False,
+            options={"temperature": 0, "num_predict": SHOW_OR_QUESTION_TOKENS},
+            timeout=SHOW_OR_QUESTION_SECONDS,
+        )
+    except (gateway.ContextOverflow, httpx.HTTPError) as exc:
+        log.warning("whether a list answers the message could not be asked: %s", exc)
+        return "show"
+    said = reply.content.strip().lower().removesuffix(".")
+    return "question" if said == "question" else "show"
 
 
 def _result(
@@ -2387,15 +2574,15 @@ def _resume(
 ) -> Generator[Event, None, bool]:
     """The body of `resolve_approval`, after its decision note: a new part of the
     same turn, with its own deadline (the user's time to decide is not the turn's
-    running time). An approved change whose result carries the turn's answer ends the
-    turn with it (`_coded_answer`) once the rest of its reply's requests are resolved
-    and none of them failed; otherwise the model is asked, as after any step."""
+    running time). Once the rest of its reply's requests are resolved, a reply whose
+    requests were all changes the user said yes to and all made (none declined,
+    failed or run without asking) ends the turn with no model call (`_confirmed`, `_acknowledge`); otherwise the model is
+    asked, as after any step."""
     request = {"id": waiting.id, "name": waiting.name, "arguments": waiting.arguments}
     if approved:
         yield from _run_tool(turn, request, approved=True)
     else:
         yield from _result(turn, request, DECLINED.format(name=waiting.name))
-    coded = turn.coded  # the approved change's answer, when code writes it
     cleared = _no_question_on_screen(turn.thread_id, turn.turn_id, turn.db_path)
     if cleared is not None:
         yield cleared
@@ -2409,8 +2596,9 @@ def _resume(
         return False
     if outcome != "done":
         return (yield from _end(turn, outcome))
-    if coded is not None and not _failed(turn, [request, *rest]):
-        return (yield from _coded_answer(turn, coded))
+    lines = _confirmed(turn, waiting.entry_id)
+    if lines is not None:
+        return (yield from _acknowledge(turn, lines))
     return (yield from _advance(turn))
 
 
@@ -2479,7 +2667,11 @@ def _settle_earlier(thread_id: str, db_path: Path) -> None:
 
 
 def _end(
-    turn: _Turn, stopped: str | None, *, error: str | None = None
+    turn: _Turn,
+    stopped: str | None,
+    *,
+    error: str | None = None,
+    spoken: str | None = None,
 ) -> Generator[Event, None, bool]:
     """D3 step 7. Record the ``cleared`` note that ends the turn and puts its results
     into short form from the next request on; when the turn did not end naturally the
@@ -2494,7 +2686,9 @@ def _end(
     carries ``data={"ending": True}``; the honesty correction is part of the answer and
     does not.
     ``done.text`` is the answer (the text since the last tool step) plus the sentence,
-    set off only when that answer has text: the answer, not the transcript."""
+    set off only when that answer has text: the answer, not the transcript. A turn
+    that ended on the changes it made carries their fact lines as one sentence to be
+    spoken (``done.data["spoken"]``, from `_acknowledge`)."""
     answer = "".join(turn.answer)
     sentence = ENDINGS.get(stopped or "")
     # Honesty floor: a plain-answer turn whose reply claims a write that did not run this
@@ -2537,6 +2731,8 @@ def _end(
         data["error"] = error
     if corrected:
         data["corrected_claim"] = True
+    if spoken is not None:
+        data["spoken"] = spoken
     turn.part.end()
     if corrected:
         yield Event("delta", text=SHOWN_SEPARATOR + honesty.CORRECTION)

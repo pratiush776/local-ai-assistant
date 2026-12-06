@@ -113,6 +113,20 @@ def entries(db):
     return record.entries(THREAD, db_path=db)
 
 
+def acknowledged(events, db, *questions):
+    """After yeses that ended the turn with no model call: what the person was shown,
+    checked to be an acknowledgement, while the model reads the fact lines of the
+    changes asked by `questions` (the ``approval_request`` events) as the turn's reply,
+    which ``done`` also carries to be spoken."""
+    ending = done(events)
+    line = " ".join(engine._fact_line(q.data["decision"]) for q in questions)
+    replies = [e.payload["text"] for e in entries(db) if e.kind == "assistant"]
+    assert (ending.data["spoken"], replies[-1]) == (line, line)
+    assert said(events) == ending.text and ending.text in engine.ACKNOWLEDGEMENTS
+    assert "stopped" not in ending.data
+    return ending.text
+
+
 def shape(db):
     """The record as (kind, detail): the note's name, or the tool's."""
     out = []
@@ -462,7 +476,10 @@ def test_approving_the_first_of_two_requests_runs_both_in_order(model_server, db
         "tool_call",
         "tool_result",
     ]
+    # the look-up that ran without asking has a result the person was not told: the
+    # model answers, as after any step
     assert done(resumed).text == "Reminder set; you now have one reminder."
+    assert "spoken" not in done(resumed).data
     after = tool_messages(model_server.chats[1])
     assert [m["tool_name"] for m in after] == ["add_reminder", "list_reminders"]
     assert [m["content"] for m in after] == ["add_reminder ok", "list_reminders ok"]
@@ -470,6 +487,7 @@ def test_approving_the_first_of_two_requests_runs_both_in_order(model_server, db
         "trust_eligible",
         "approval_requested",
         "approval_granted",
+        "confirmed",
         "cleared",
     ]
 
@@ -504,7 +522,6 @@ def test_two_writes_in_one_reply_each_ask_for_approval(model_server, db, ran):
                 ),
             ]
         ),
-        reply("Both done."),
     )
 
     first = turn(db, "remind me to call Dana and set up a meeting with her")
@@ -518,9 +535,10 @@ def test_two_writes_in_one_reply_each_ask_for_approval(model_server, db, ran):
     third = approve(db, second, True)
 
     assert [name for name, _ in ran.calls] == ["add_reminder", "create_calendar_event"]
-    assert done(third).text == "Both done."
-    assert len(model_server.chats) == 2
-    assert [m["tool_name"] for m in tool_messages(model_server.chats[1])] == [
+    # both made: one fact line per change, in the order asked, and no model call
+    acknowledged(third, db, first[-1], second[-1])
+    assert len(model_server.chats) == 1
+    assert [n for k, n in shape(db) if k == "tool"] == [
         "add_reminder",
         "create_calendar_event",
     ]
@@ -540,10 +558,10 @@ def test_a_paused_turn_completes_from_the_record_alone(model_server, db, ran):
             prompt_tokens=1000,
             output_tokens=20,
         ),
-        reply("Done: I set the reminder.", prompt_tokens=1300, output_tokens=8),
     )
     paused = turn(db, "remind me to pay rent on June 1st")
     request_id = paused[-1].data["request_id"]
+    line = engine._fact_line(paused[-1].data["decision"])
     asked = next(
         e
         for e in entries(db)
@@ -555,14 +573,17 @@ def test_a_paused_turn_completes_from_the_record_alone(model_server, db, ran):
     resumed = list(engine.resolve_approval(THREAD, request_id, True, db_path=db))
 
     ending = done(resumed)
-    assert ending.text == "Done: I set the reminder."
-    assert ending.data["steps"] == 2  # the whole turn, both calls
-    assert (ending.data["input_tokens"], ending.data["output_tokens"]) == (2300, 28)
+    assert (ending.text, ending.data["spoken"]) == ("Done.", line)
+    # the whole turn: the first part's call, read back from the record, and the reply
+    # code wrote for the change (a step with no tokens)
+    assert ending.data["steps"] == 2
+    assert (ending.data["input_tokens"], ending.data["output_tokens"]) == (1000, 20)
     assert ending.data["model_ms"] >= first_part_ms
     assert ran.calls == [("add_reminder", {"text": "pay rent", "date": "2024-06-01"})]
     assert shape(db)[-1] == ("note", "cleared")
-    # both calls carry the same turn id
-    assert len({sent.turn for sent in model_server.chats}) == 1
+    # every entry of the turn, both parts', carries the same turn id
+    assert len({e.turn_id for e in entries(db)}) == 1
+    assert len(model_server.chats) == 1
 
 
 def test_resolving_something_that_is_not_waiting_is_refused(db):
@@ -1501,7 +1522,7 @@ def test_h1_resolve_approval_waits_for_the_thread_and_says_busy_too(
         return ToolResult("Sent.")
 
     monkeypatch.setattr(registry, "run", slow_send)
-    model_server.script(SEND, reply("Sent."))
+    model_server.script(SEND)
     request_id = turn(db, "email Dana")[-1].data["request_id"]
     first, second = (
         engine.resolve_approval(
@@ -1523,8 +1544,9 @@ def test_h1_resolve_approval_waits_for_the_thread_and_says_busy_too(
     assert said(events) == engine.ENDINGS["busy"]
     assert entries(db) == before  # nothing recorded
     release.set()
-    assert done(running.join()).text == "Sent."
+    assert done(running.join()).text == "Done."  # the change made, no model call
     assert len(ran.calls) == 1
+    assert len(model_server.chats) == 1
 
 
 # H2. a decision is taken exactly once
@@ -1545,18 +1567,18 @@ def decisions(db):
 
 
 def test_h2_the_same_approval_given_twice_runs_the_tool_once(model_server, db, ran):
-    model_server.script(SEND, reply("Sent."), reply("never sent"))
+    model_server.script(SEND, reply("never sent"))
     request_id = turn(db, "email Dana")[-1].data["request_id"]
     once = engine.resolve_approval(THREAD, request_id, True, db_path=db)
     twice = engine.resolve_approval(THREAD, request_id, True, db_path=db)
 
-    assert done(list(once)).text == "Sent."
+    assert done(list(once)).text == "Done."  # the change made, no model call
     with pytest.raises(engine.ApprovalError):
         list(twice)
 
     assert [name for name, _ in ran.calls] == ["create_calendar_event"]
     assert decisions(db) == ["approval_granted"]
-    assert len(model_server.chats) == 2
+    assert len(model_server.chats) == 1
 
 
 def test_h2_two_threads_approving_at_once_run_the_tool_once(
@@ -1568,7 +1590,7 @@ def test_h2_two_threads_approving_at_once_run_the_tool_once(
         return ToolResult("Sent.")
 
     monkeypatch.setattr(registry, "run", slow_send)
-    model_server.script(SEND, reply("Sent."), reply("never sent"))
+    model_server.script(SEND, reply("never sent"))
     request_id = turn(db, "email Dana")[-1].data["request_id"]
     gate = threading.Barrier(2, timeout=5)
 
@@ -1591,9 +1613,10 @@ def test_h2_two_threads_approving_at_once_run_the_tool_once(
         except engine.ApprovalError:
             outcomes.append("refused")
 
-    assert sorted(outcomes) == ["Sent.", "refused"]
+    assert sorted(outcomes) == ["Done.", "refused"]
     assert len(ran.calls) == 1
     assert decisions(db) == ["approval_granted"]
+    assert len(model_server.chats) == 1
 
 
 def test_h2_the_record_refuses_a_second_decision_even_without_the_lock(
@@ -1737,7 +1760,7 @@ def test_h3_closing_right_after_done_changes_nothing_and_abandons_the_summary(
 def test_h3_closing_right_after_approval_request_leaves_the_turn_paused(
     model_server, db, ran
 ):
-    model_server.script(SEND, reply("Sent."))
+    model_server.script(SEND)
     paused = engine.run_turn(THREAD, "email Dana", surface="gui", db_path=db)
     request_id = until(paused, "approval_request")[-1].data["request_id"]
     before = entries(db)
@@ -1755,7 +1778,7 @@ def test_h3_closing_right_after_approval_request_leaves_the_turn_paused(
             db_path=db,
         )
     )
-    assert done(resumed).text == "Sent." and len(ran.calls) == 1
+    assert done(resumed).text == "Done." and len(ran.calls) == 1
 
 
 # H4. a new turn stops a summary that is still being written
@@ -2135,13 +2158,15 @@ def test_l2_thinking_that_ran_over_stays_off_for_the_rest_of_the_turn(
 
 
 def test_l2_a_part_resumed_after_an_approval_thinks_again(model_server, db, ran):
-    model_server.script(OVER_THINKING, SEND, reply("Sent."))
+    # The approved change fails, so the part after the yes asks the model again.
+    ran.results["create_calendar_event"] = ToolResult("Calendar is down.", failed=True)
+    model_server.script(OVER_THINKING, SEND, reply("It could not be sent."))
     paused = turn(db, "email Dana", thinking="high", thinking_budget=10)
 
     resumed = approve(db, paused, True, thinking="high", thinking_budget=10)
 
     assert [c.json["think"] for c in model_server.chats] == ["high", False, "high"]
-    assert done(resumed).text == "Sent."
+    assert done(resumed).text == "It could not be sent."
 
 
 # ---------- W3c-E 2. a tool's progress signal comes when it starts ----------
@@ -2399,9 +2424,7 @@ def test_e2_a_turn_paused_for_approval_and_continued(model_server, db, ran):
         "create_calendar_event",
         {"title": "Hi", "date": "2024-05-16", "participants": CONTACT},
     )
-    model_server.script(
-        piece("I'll email Dana.") + final(tool_calls=[send]), reply("Sent it.")
-    )
+    model_server.script(piece("I'll email Dana.") + final(tool_calls=[send]))
 
     paused = turn(db, "email Dana")
 
@@ -2410,11 +2433,10 @@ def test_e2_a_turn_paused_for_approval_and_continued(model_server, db, ran):
 
     resumed = approve(db, paused, True)
 
-    assert [e.text for e in resumed if e.kind == "delta"] == [SEP, "Sent it."]
+    # the change made ends the turn: its acknowledgement is set off like any answer
+    assert [e.text for e in resumed if e.kind == "delta"] == [SEP, "Done."]
     assert (
-        shown_live(paused, resumed)
-        == last_shown(db)
-        == f"I'll email Dana.{SEP}Sent it."
+        shown_live(paused, resumed) == last_shown(db) == f"I'll email Dana.{SEP}Done."
     )
     assert [m["role"] for m in engine.history(THREAD, db_path=db)] == [
         "user",
@@ -2427,6 +2449,8 @@ def test_e2_a_sentence_after_an_approval_follows_the_whole_turn(model_server, db
         "create_calendar_event",
         {"title": "Hi", "date": "2024-05-16", "participants": CONTACT},
     )
+    # The approved change fails, so the part after the yes asks the model again.
+    ran.results["create_calendar_event"] = ToolResult("Calendar is down.", failed=True)
     model_server.script(
         piece("I'll email Dana.") + final(tool_calls=[send]), reply(""), reply("")
     )
@@ -3463,15 +3487,17 @@ def test_a_turn_with_no_scope_note_reads_the_whole_menu(model_server, db, ran):
 def test_the_scope_holds_after_an_approval_given_with_default_settings(
     model_server, db, ran
 ):
+    # The approved change fails, so the part after the yes asks the model again.
+    ran.results["add_reminder"] = ToolResult("The store is locked.", failed=True)
     write = {"text": "pay rent", "date": "2024-06-01"}
     model_server.script(
-        final(tool_calls=[tool_call("add_reminder", write)]), reply("Set.")
+        final(tool_calls=[tool_call("add_reminder", write)]), reply("Not set.")
     )
     paused = turn(db, "remind me to pay rent", tools=("add_reminder",))
 
     resumed = approve(db, paused)  # Settings() here: no scope of its own
 
-    assert done(resumed).text == "Set."
+    assert done(resumed).text == "Not set."
     assert [sent.json["tools"] for sent in model_server.chats] == [
         scoped({"add_reminder"})
     ] * 2
@@ -3480,7 +3506,9 @@ def test_the_scope_holds_after_an_approval_given_with_default_settings(
 def test_the_empty_scope_holds_after_an_approval_given_with_default_settings(
     model_server, db, ran
 ):
-    model_server.script(reply("It is set."))
+    # The approved change fails, so the part after the yes asks the model again.
+    ran.results["add_reminder"] = ToolResult("The store is locked.", failed=True)
+    model_server.script(reply("It is not set."))
     paused = list(
         engine.run_turn(
             THREAD,
@@ -3612,6 +3640,7 @@ def test_a_write_in_the_first_step_pauses_and_runs_once_when_approved(
     assert kinds(paused) == ["tool_call", "tool_result", "approval_request"]
     assert model_server.chats == []
     resumed = approve(db, paused)
+    # the step's look-up has a result the person was not told: the model answers
     assert done(resumed).text == "Set."
     assert ran.calls == [("list_reminders", {}), ("add_reminder", write["arguments"])]
     with pytest.raises(engine.ApprovalError):
@@ -3671,6 +3700,7 @@ def test_a_first_step_may_queue_several_approvals_after_the_reads(
     assert second[-1].kind == "approval_request"  # pauses on the second
 
     third = approve(db, second, approved=True)
+    # the step's look-up has a result the person was not told: the model answers
     assert done(third).text == "Both set."
     assert [name for name, _ in ran.calls] == [
         "list_reminders",

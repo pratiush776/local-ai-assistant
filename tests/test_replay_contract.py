@@ -154,10 +154,7 @@ REMINDER = {"text": "call Dana", "date": "2024-05-16"}
 
 
 def test_an_approved_write_is_asked_then_executed(model_server, db, ran):
-    model_server.script(
-        final(tool_calls=[tool_call("add_reminder", REMINDER)]),
-        reply("Reminder set."),
-    )
+    model_server.script(final(tool_calls=[tool_call("add_reminder", REMINDER)]))
 
     result = driver_for(db).send(THREAD, "remind me to call Dana tomorrow", "approve")
 
@@ -180,7 +177,13 @@ def test_an_approved_write_is_asked_then_executed(model_server, db, ran):
         ["add_reminder"],
         [REMINDER],
     )
-    assert result.answer == "Reminder set." and result.stop_state is None
+    # the card was the confirmation: the visible answer is the acknowledgement, the
+    # fact line is what is spoken, and the model is not asked again
+    assert result.answer == "Done." and result.stop_state is None
+    assert event(result, "done").data["spoken"] == (
+        "Reminder added: call Dana, Thursday, May 16."
+    )
+    assert kinds(result).count("model_call") == 1
 
 
 def test_a_denied_write_is_asked_and_not_executed(model_server, db, ran):
@@ -212,7 +215,7 @@ TWO_WRITES = final(
 
 
 def test_two_writes_in_one_reply_are_each_asked(model_server, db, ran):
-    model_server.script(TWO_WRITES, reply("Both done."))
+    model_server.script(TWO_WRITES)
 
     result = driver_for(db).send(THREAD, "remind me and email Dana", "approve")
 
@@ -227,7 +230,14 @@ def test_two_writes_in_one_reply_are_each_asked(model_server, db, ran):
         "add_reminder",
         "create_calendar_event",
     ]
-    assert result.answer == "Both done."
+    # one acknowledgement for both; both fact lines are spoken, in order
+    assert result.answer == "Done."
+    spoken = event(result, "done").data["spoken"]
+    assert spoken == (
+        "Reminder added: call Dana, Thursday, May 16. Event added, invitations sent: "
+        "Hi, Thursday, May 16, 9:00–10:00 AM, dana@example.org."
+    )
+    assert kinds(result).count("model_call") == 1
 
 
 def test_past_the_cap_every_further_ask_is_denied(model_server, db, ran, monkeypatch):

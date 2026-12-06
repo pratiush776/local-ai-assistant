@@ -154,7 +154,6 @@ def test_decide_runs_the_write_once_and_the_turn_ends_without_the_caller(
 ):
     thread_id = ask(db, mark)
     request_id = waiting_id(db, thread_id)
-    model_server.script(reply("I added the note."))
 
     outcome = inbox.decide(thread_id, request_id, True, db_path=db)
 
@@ -166,8 +165,7 @@ def test_decide_runs_the_write_once_and_the_turn_ends_without_the_caller(
     }
     ended(db, thread_id)
     assert ran.calls == [("update_person", {"person_id": mark, "note": NOTE})]
-    [sent] = model_server.chats
-    assert "tools" not in sent.json  # the job's empty scope holds after the decision
+    assert model_server.chats == []  # the card was the confirmation: no model call
     with pytest.raises(engine.ApprovalError):
         inbox.decide(thread_id, request_id, True, db_path=db)
     assert [name for name, _ in ran.calls].count("update_person") == 1
@@ -184,7 +182,7 @@ def test_decide_runs_the_write_once_and_the_turn_ends_without_the_caller(
             "ok": True,
         }
     ]
-    assert (item.answer, item.stopped) == ("I added the note.", None)
+    assert (item.answer, item.stopped) == ("Done.", None)
 
 
 def test_a_decision_on_a_busy_thread_decides_nothing(db, ran, mark):
@@ -210,7 +208,9 @@ def test_a_decision_on_a_busy_thread_decides_nothing(db, ran, mark):
     assert waiting_id(db, thread_id) == request_id  # and still waits
 
 
-def test_a_write_that_failed_is_not_ok(model_server, db, ran, mark):
+def test_a_write_that_failed_is_not_ok_and_the_model_answers_in_the_jobs_scope(
+    model_server, db, ran, mark
+):
     ran.results["update_person"] = ToolResult(
         "Error: the people store is locked", failed=True
     )
@@ -222,6 +222,9 @@ def test_a_write_that_failed_is_not_ok(model_server, db, ran, mark):
     assert outcome["ok"] is False
     ended(db, thread_id)
     assert only(db).decisions[0]["ok"] is False
+    [sent] = model_server.chats
+    assert "tools" not in sent.json  # the job's empty scope holds after the decision
+    assert only(db).answer == "It failed."
 
 
 def test_a_declined_ask(model_server, db, ran, mark):

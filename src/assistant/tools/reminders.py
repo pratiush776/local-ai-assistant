@@ -16,7 +16,7 @@ the turn that makes one, and the model is told only how many; `update_reminder` 
 model's reply was written from, however the list changed since), their question marks
 that row, and after any change the list on the screen is listed again. While the list
 is on the screen a change names its reminder by its text, not its id, and once the
-user said yes code writes the turn's one line about it (`reminders_view.said`).
+user said yes code writes its fact line for the model (`reminders_view.said`).
 """
 
 import re

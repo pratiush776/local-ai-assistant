@@ -144,9 +144,7 @@ def test_a_write_outside_the_scope_is_refused_before_any_approval(
 def test_a_send_to_a_contact_after_a_strangers_text_waits_with_the_warning(
     model_server, db, ran
 ):
-    model_server.script(
-        final(tool_calls=[READ]), final(tool_calls=[send(CONTACT)]), reply("Sent.")
-    )
+    model_server.script(final(tool_calls=[READ]), final(tool_calls=[send(CONTACT)]))
 
     paused = turn(db, "summarize this email then forward it")
 
@@ -165,7 +163,8 @@ def test_a_send_to_a_contact_after_a_strangers_text_waits_with_the_warning(
     assert (
         ran.calls.count(("create_calendar_event", ask.data["args"])) == 1
     )  # once, approved
-    assert done(resumed).text == "Sent."
+    assert done(resumed).text == "Done."  # the change made ends the turn
+    assert len(model_server.chats) == 2
 
 
 def test_a_send_to_a_contact_without_a_strangers_text_carries_no_warning(
@@ -199,11 +198,11 @@ def test_a_send_to_a_stranger_after_a_strangers_text_is_refused_before_a_decisio
 
 
 def test_the_warning_survives_an_approval_and_a_restart(model_server, db, ran):
+    # The send waits in the same reply as the reminder: after the yes, the part that
+    # resolves it starts from the record alone.
     model_server.script(
         final(tool_calls=[READ]),
-        final(tool_calls=[REMINDER]),
-        final(tool_calls=[send(CONTACT)]),
-        reply("Done."),
+        final(tool_calls=[REMINDER, send(CONTACT)]),
     )
     first = turn(db, "note this stranger's email then message my colleague")
     ask = first[-1]
@@ -616,7 +615,9 @@ def test_changing_the_primary_model_changes_the_next_request(model_server, db, r
 def test_every_request_states_the_date_the_weekday_and_the_week_ahead_once(
     model_server, db, ran
 ):
-    model_server.script(final(tool_calls=[REMINDER]), reply("Set."), reply("Ok."))
+    # The approved change fails, so the part after the yes asks the model again.
+    ran.results["add_reminder"] = ToolResult("The store is locked.", failed=True)
+    model_server.script(final(tool_calls=[REMINDER]), reply("Not set."), reply("Ok."))
 
     approve(db, turn(db, "what's on my calendar today? and remind me"))
     turn(db, "thanks")
@@ -685,11 +686,13 @@ def test_a_pause_carries_the_cost_so_far(model_server, db, ran):
 
 
 def test_the_part_after_a_decision_honours_the_turns_step_limit(model_server, db, ran):
+    # The approved change fails, so the part after the yes asks the model again.
+    ran.results["add_reminder"] = ToolResult("The store is locked.", failed=True)
     model_server.script(
         final(tool_calls=[REMINDER]),
         final(tool_calls=[tool_call("calculate", {"expression": "1+1"})]),
         final(tool_calls=[tool_call("calculate", {"expression": "2+2"})]),
-        reply("Set, and 1+1 is 2."),
+        reply("Not set, and 1+1 is 2."),
     )
     paused = turn(db, "remind me and add things up", max_steps=2)
 
@@ -704,6 +707,8 @@ def test_the_part_after_a_decision_honours_the_turns_step_limit(model_server, db
 
 
 def test_the_part_after_a_decision_keeps_the_repeat_guard(model_server, db, ran):
+    # The approved change fails, so the part after the yes asks the model again.
+    ran.results["add_reminder"] = ToolResult("The store is locked.", failed=True)
     model_server.script(final(tool_calls=[REMINDER]), final(tool_calls=[REMINDER]))
     paused = turn(db, "remind me")
 

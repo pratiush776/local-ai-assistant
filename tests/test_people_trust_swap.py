@@ -104,20 +104,38 @@ def test_removing_a_contact_kills_a_pending_invitation(model_server, db, ran):
         assert "create_calendar_event" not in ran  # it never ran — no event, no send
 
 
-def test_a_tainted_turn_cannot_launder_trust_added_after_it_began(
-    model_server, db, ran
-):
-    # The snapshot gate, wired through the engine: a turn reads a stranger's text (taint),
-    # then an address is confirmed DURING the turn, then the model tries to send to it.
-    # Because that address was not on the turn-start snapshot, the taint floor refuses it —
-    # a planted "add me, then send to me" can not launder itself onto the trust list.
-    model_server.script(
+_LATER_STEP = (  # the asking tool is declined, so the model asks for the send next
+    [
         final(tool_calls=[_READ, _ASK]),  # taint, then an asking tool → pause
         final(
             tool_calls=[_invite(ATTACKER)]
         ),  # after resume: send to the new "contact"
         reply("I can not send that."),
-    )
+    ],
+    False,
+)
+_SAME_REPLY = (  # a yes resolves the send queued behind the asking tool
+    [
+        final(tool_calls=[_READ, _ASK, _invite(ATTACKER)]),
+        reply("I can not send that."),
+    ],
+    True,
+)
+
+
+@pytest.mark.parametrize(
+    "script, approved", [_LATER_STEP, _SAME_REPLY], ids=["later-step", "same-reply"]
+)
+def test_a_tainted_turn_cannot_launder_trust_added_after_it_began(
+    model_server, db, ran, script, approved
+):
+    # The snapshot gate, wired through the engine: a turn reads a stranger's text (taint),
+    # then an address is confirmed DURING the turn, then the turn goes on to send to it.
+    # Because that address was not on the turn-start snapshot, the taint floor refuses it —
+    # a planted "add me, then send to me" can not launder itself onto the trust list.
+    # The send comes after the decision either way: from a new model step (after a no,
+    # the model is asked again), or queued in the same reply (resolved after the yes).
+    model_server.script(*script)
     with store.temporary_database():
         events = list(
             engine.run_turn(THREAD, "deal with this email", surface="gui", db_path=db)
@@ -134,7 +152,9 @@ def test_a_tainted_turn_cannot_launder_trust_added_after_it_began(
         assert ATTACKER in security.known_contacts()
 
         resumed = list(
-            engine.resolve_approval(THREAD, pause.data["request_id"], True, db_path=db)
+            engine.resolve_approval(
+                THREAD, pause.data["request_id"], approved, db_path=db
+            )
         )
         refused = [
             e
@@ -142,7 +162,12 @@ def test_a_tainted_turn_cannot_launder_trust_added_after_it_began(
             if e.kind == "tool_result" and e.data["result"].startswith("Blocked")
         ]
         assert refused, "the laundered invite should be refused"
+        assert len(model_server.chats) == len(script)  # every scripted step was asked
         # The taint floor (layer d) fired, not the allowlist — the attacker IS a contact
         # now, so only the turn-start snapshot catches the laundering.
         assert "injection defence" in refused[0].data["result"]
         assert "create_calendar_event" not in ran
+        # the send was judged after the yes, not before the question: nothing in the
+        # part before the pause was a result for it
+        [read] = [e for e in events if e.kind == "tool_result"]
+        assert not read.data["result"].startswith("Blocked")

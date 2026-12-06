@@ -261,10 +261,7 @@ def answer(db, approved):
 
 
 def test_a_question_reads_back_in_place_between_the_texts_around_it(model_server, db):
-    model_server.script(
-        piece("Let me add it.") + final(tool_calls=[add("16:00")]),
-        reply("Added for Thursday."),
-    )
+    model_server.script(piece("Let me add it.") + final(tool_calls=[add("16:00")]))
     paused = turn(db, "Remind me Thursday at four to submit the receipt.")
     decision = paused[-1].data["decision"]
 
@@ -277,12 +274,14 @@ def test_a_question_reads_back_in_place_between_the_texts_around_it(model_server
 
     answer(db, True)
 
+    # the text after the card is the shown acknowledgement, never the fact line
     [done_turn] = engine.turns(THREAD, db_path=db)
     assert done_turn["parts"] == [
         {"type": "text", "text": "Let me add it."},
         {"type": "decision", "decision": decision, "outcome": "done"},
-        {"type": "text", "text": "Added for Thursday."},
+        {"type": "text", "text": "Done."},
     ]
+    assert len(model_server.chats) == 1
     assert decision["rows"] == [
         {"label": "Reminder", "value": "Submit the receipt", "was": None},
         {"label": "When", "value": "Thursday, May 16 at 4:00 PM", "was": None},

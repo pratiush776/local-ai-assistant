@@ -23,12 +23,16 @@ import time
 from contextlib import ExitStack
 from dataclasses import replace
 
+import httpx
 import pytest
 from fake_model_server import final, reply, tool_call
 from fastapi.testclient import TestClient
 
 from assistant import app_view, mail_view, mcp, reminders_view
 from assistant.agent import engine, security
+
+# The small call itself, as the engine has it before the suite's fake takes its place.
+from assistant.agent.engine import show_or_question as asked_show_or_question
 from assistant.api import app as api
 from assistant.context import builder
 from assistant.conversations import record
@@ -390,11 +394,26 @@ def answered(model_server, thread, db, events, yes, words=None):
     return after
 
 
-def coded_line(events):
-    """The turn's answer, checked to be the one line it ended with."""
+def last_reply(thread, db):
+    """The text of the thread's newest reply with text in the record: what the model
+    reads."""
+    entries = record.entries(thread, db_path=db)
+    return [
+        e.payload["text"]
+        for e in entries
+        if e.kind == "assistant" and e.payload["text"]
+    ][-1]
+
+
+def fact_line(events):
+    """After a yes that ended the turn with no model call: the change's fact line,
+    which the model reads as the turn's reply and ``done`` carries to be spoken. The
+    person is shown only an acknowledgement, never the line."""
     [done] = [e for e in events if e.kind == "done"]
+    assert said(events) in engine.ACKNOWLEDGEMENTS
     assert done.text == said(events) and "stopped" not in done.data
-    return said(events)
+    assert done.data["spoken"] not in said(events)
+    return done.data["spoken"]
 
 
 def test_update_by_number_asks_with_the_row_marked_and_a_yes_lists_it_again(
@@ -428,7 +447,7 @@ def test_update_by_number_asks_with_the_row_marked_and_a_yes_lists_it_again(
         "tool_result"
     )
     # code says which reminder changed, as the question named it: no model call
-    assert coded_line(after) == 'Done: "Pay rent".'
+    assert fact_line(after) == 'Done: "Pay rent".'
 
     # the list renumbered: the next number names the row as it is now
     events = asked_to(
@@ -441,7 +460,7 @@ def test_update_by_number_asks_with_the_row_marked_and_a_yes_lists_it_again(
     )
     assert "Pick up the parcel" in json.dumps(events[-1].data["decision"])
     after = answered(model_server, thread, db, events, True)
-    assert coded_line(after) == 'Deleted: "Pick up the parcel".'
+    assert fact_line(after) == 'Deleted: "Pick up the parcel".'
     assert [r["text"] for r in views(after)[-1]["rows"]] == ["Call the bank"]
 
 
@@ -510,10 +529,12 @@ def test_after_approved_changes_the_list_as_it_is_now_is_the_newest_result(
         "delete the first one",
         "move the last one to Saturday",
     ]
+    # the person was shown an acknowledgement for each change, never the same twice in
+    # a row; the model read each change's line (above)
     assert [m["content"] for m in engine.history(thread, db_path=db)][3:6] == [
-        'Done: "Pay rent".',
+        "Done.",
         "delete the first one",
-        'Deleted: "Call the bank".',
+        "All set.",
     ]
 
 
@@ -642,7 +663,7 @@ def test_delete_by_number_asks_with_the_row_marked_and_a_yes_lists_it_again(
     assert stored(seeded["Call the bank"]) is None
     [result] = results(after)
     assert result.data["result"] == 'Deleted "Call the bank".'
-    assert coded_line(after) == 'Deleted: "Call the bank".'
+    assert fact_line(after) == 'Deleted: "Call the bank".'
 
 
 def test_a_no_clears_the_asked_row_changes_nothing_and_the_model_answers(
@@ -721,14 +742,16 @@ def test_two_numbers_in_one_reply_name_the_reminders_the_model_saw(
     assert asked_about(events) == "Pay rent"
     assert views(events)[-1]["asking"] == (1 if first else 2)
 
-    after = answered(
-        model_server, thread, db, events, second, None if second else "Ok."
-    )
+    both = first and second
+    after = answered(model_server, thread, db, events, second, None if both else "Ok.")
     assert (stored(seeded["Call the bank"]) is None) is first
     assert (stored(seeded["Pay rent"]) is None) is second
     assert stored(seeded["Pick up the parcel"]) is not None
-    if second:
-        assert coded_line(after) == 'Deleted: "Pay rent".'
+    if both:  # one line per change, in the order asked, for the model only
+        line = 'Deleted: "Call the bank". Deleted: "Pay rent".'
+        assert fact_line(after) == line == last_reply(thread, db)
+    else:  # one was declined: the model has something to say
+        assert said(after) == "Ok."
 
 
 def test_a_reminder_a_number_named_that_is_gone_by_its_turn_is_refused_by_its_text(
@@ -779,7 +802,7 @@ def test_a_number_in_the_reply_that_shows_the_first_list_names_nothing(
     assert stored(seeded["Call the bank"]) is not None
 
 
-def test_without_a_reminders_list_the_model_says_what_changed_and_reads_the_id(
+def test_without_a_reminders_list_the_card_is_the_confirmation_and_reads_the_id(
     seeded, model_server, thread, db
 ):
     events = asked_to(
@@ -791,11 +814,29 @@ def test_without_a_reminders_list_the_model_says_what_changed_and_reads_the_id(
         "remind me to water the plants",
         marked=False,
     )
-    after = answered(model_server, thread, db, events, True, "Set for today.")
+    after = answered(model_server, thread, db, events, True)
 
     [result] = results(after)
     assert result.data["result"].startswith("Reminder #")
-    assert said(after) == "Set for today."
+    # the model reads the line made of the question's facts; the person is shown the
+    # settled question and an acknowledgement, and the stream carries no fact
+    line = "Reminder added: Water the plants, Friday, December 4."
+    assert fact_line(after) == line == last_reply(thread, db)
+    assert said(after) == "Done."
+    assert "Water" not in "".join(e.text for e in after if e.kind != "tool_call")
+    [part] = engine.turns(thread, db_path=db)[-1]["parts"][-1:]
+    assert part == {"type": "text", "text": "Done."}
+    assert builder_reads(model_server, thread, db)[-1] == {
+        "role": "assistant",
+        "content": line,
+    }
+
+
+def builder_reads(model_server, thread, db):
+    """The messages the model reads on the next turn of the thread."""
+    model_server.script(reply("Ok."))
+    turn(thread, db, "thanks")
+    return last_request(model_server)[:-1]
 
 
 def test_the_line_quotes_the_text_plainly(model_server, thread, db):
@@ -809,7 +850,7 @@ def test_the_line_quotes_the_text_plainly(model_server, thread, db):
 
     plain = " ".join(text.replace('"', "").split())[:80].rstrip()
     assert len(plain) == 80
-    assert coded_line(after) == f'Deleted: "{plain}".'
+    assert fact_line(after) == f'Deleted: "{plain}".'
     assert results(after)[0].data["result"] == f'Deleted "{plain}".'
 
 
@@ -836,7 +877,7 @@ def test_naming_by_id_still_works_and_marks_its_row_when_it_is_on_the_screen(
     )
     [result] = results(after)
     assert result.data["result"] == 'Changed "Pick up the parcel" (time 17:00 → 18:00).'
-    assert coded_line(after) == (
+    assert fact_line(after) == (
         'Changed: "Pick up the parcel", now Friday, December 4 at 6:00 PM.'
     )
 
@@ -910,7 +951,7 @@ def test_an_add_lists_the_open_view_again(seeded, model_server, thread, db):
     assert result.data["result"] == (
         'Added "Water the plants" for 2026-12-04 (Friday) at 12:00.'
     )
-    assert coded_line(after) == (
+    assert fact_line(after) == (
         'Added: "Water the plants", Friday, December 4 at 12:00 PM.'
     )
 
@@ -1269,3 +1310,124 @@ def test_a_chat_is_listed_once_the_user_has_sent_a_message_in_it(
     model_server.script(reply("Hello."))
     turn(thread, db, "hello")
     assert listed() == [thread]
+
+
+# ---------- a list to see, or a question about it ----------
+
+# The instruction of the small call, as it was sampled: kept byte for byte.
+SAMPLED_SHOW_OR_QUESTION = """\
+The user said something to their assistant. The assistant looked up a list (emails, calendar events or reminders) and that whole list is now on the user's screen. Decide whether the list on the screen is already the full answer.
+show = yes: they asked what there is, or to see, open, list or check it. Seeing the list answers them. Examples: "show me my emails", "what's on my calendar tomorrow?", "what are my reminders today?", "any unread mail?", "what do I have this week?".
+question = no: they asked about one particular thing and need a sentence back: yes or no, who, when, what time, how many, what does it say, is there one about something. Examples: "am I free at 3pm tomorrow?", "who is in the 2pm meeting?", "did Lily email me?", "how many unread emails do I have?".
+Answer with exactly one word: show or question."""
+TODAY_DETAILS = (
+    "Reminders is now open on the screen, showing 3 reminders (due today or overdue):"
+    f"\n{TODAY_ROWS}\n{builder.LIST_ANSWER_TAIL}"
+)
+
+
+@pytest.fixture
+def question(monkeypatch):
+    """The small call says the person asked something about the list; the messages
+    it read are kept, in order."""
+    read = []
+
+    def asked(message, **_):
+        read.append(message)
+        return "question"
+
+    monkeypatch.setattr(engine, "show_or_question", asked)
+    return read
+
+
+def test_the_small_call_reads_the_message_alone_after_its_sampled_instruction(
+    model_server,
+):
+    model_server.script(reply(" Question.\n"))
+    kind = asked_show_or_question("did Lily email me?", model="m", turn_id="t")
+
+    assert kind == "question"
+    assert engine.SHOW_OR_QUESTION == SAMPLED_SHOW_OR_QUESTION
+    [call] = model_server.chats
+    assert call.json["messages"] == [
+        {"role": "system", "content": SAMPLED_SHOW_OR_QUESTION},
+        {"role": "user", "content": "did Lily email me?"},
+    ]
+    assert call.purpose == "show_or_question"
+    assert (call.json["think"], call.json["options"]["temperature"]) == (False, 0)
+    assert call.json["options"]["num_predict"] == 8
+    assert "tools" not in call.json and "format" not in call.json
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        reply("show"),
+        reply("Show."),
+        reply("questions"),
+        reply("It is a question."),
+        reply(""),
+        httpx.Response(500, json={"error": "busy"}),
+        httpx.ConnectError("down"),
+    ],
+)
+def test_anything_but_question_or_a_failed_call_is_show(model_server, answer):
+    model_server.script(answer)
+    kind = asked_show_or_question("did Lily email me?", model="m", turn_id="t")
+    assert kind == "show"
+
+
+def test_a_list_only_to_see_is_shown_and_code_ends_the_turn(
+    seeded, model_server, thread, db, monkeypatch
+):
+    read = []
+    monkeypatch.setattr(
+        engine, "show_or_question", lambda message, **_: read.append(message) or "show"
+    )
+    events = listed(model_server, thread, db)
+
+    assert read == ["what are my reminders today?"]  # the message, exactly
+    assert said(events) == "You have 3 reminders today."
+    assert len(model_server.chats) == 1
+    assert results(events)[0].data["result"] == SHOWN_TODAY
+
+
+def test_a_question_about_the_list_opens_it_and_the_model_answers_from_its_rows(
+    seeded, model_server, thread, db, question
+):
+    model_server.script(
+        final(tool_calls=[tool_call("list_reminders", {"date": TODAY})]),
+        reply("Yes: call the bank, which is overdue."),
+    )
+    events = turn(thread, db, "is there one about the bank?")
+
+    assert question == ["is there one about the bank?"]
+    [view] = views(events)  # the app opens all the same
+    assert [r["text"] for r in view["rows"]] == [
+        "Call the bank",
+        "Pay rent",
+        "Pick up the parcel",
+    ]
+    assert said(events) == "Yes: call the bank, which is overdue."  # the model's
+    # the model read the rows, numbered as on the screen, with no ids
+    assert tool_contents(model_server) == [TODAY_DETAILS]
+    assert "#" not in TODAY_DETAILS
+
+    # from the next turn on the rows are shown from the view, as for any list
+    model_server.script(reply("Ok."))
+    turn(thread, db, "thanks")
+    assert tool_contents(model_server) == [TODAY_SHOWN]
+
+
+def test_a_question_after_a_click_reads_the_message_without_the_clicks_line(
+    seeded, model_server, thread, db, question
+):
+    listed(model_server, thread, db)
+    engine.screen_click(thread, "tab", "week", 1, db_path=db)
+    model_server.script(
+        final(tool_calls=[tool_call("list_reminders", {"date": TODAY})]),
+        reply("No."),
+    )
+    turn(thread, db, "anything about milk?")
+    assert question == ["what are my reminders today?", "anything about milk?"]
+    assert user_contents(model_server)[-1].startswith("[On the screen:")

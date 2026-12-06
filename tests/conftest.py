@@ -200,6 +200,16 @@ def _us_clock(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _a_list_is_shown(monkeypatch):
+    """The small call that reads whether the person asked something about a list just
+    shown (`engine.show_or_question`) is a fake that says "show", so no test spends a
+    scripted model reply on it; a test of the question path sets its own."""
+    from assistant.agent import engine
+
+    monkeypatch.setattr(engine, "show_or_question", lambda message, **_: "show")
+
+
+@pytest.fixture(autouse=True)
 def _fresh_gateway(monkeypatch):
     """Every test starts with the gateway's process-wide state as a new process has it:
     the default model, the finite keep-alive, nothing loaded, no call holding a gate."""

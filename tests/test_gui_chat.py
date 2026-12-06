@@ -265,7 +265,7 @@ def decide_on(frames, approved=True):
     return frames_of(handler(last[7], last[1], last[2], last[4]))
 
 
-def test_approve_runs_the_tool_once_and_the_answer_follows_in_the_same_bubble(
+def test_approve_runs_the_tool_once_and_the_acknowledgement_follows_in_the_same_bubble(
     model_server, db, window
 ):
     asked = ask_for_a_reminder(model_server)
@@ -276,7 +276,6 @@ def test_approve_runs_the_tool_once_and_the_answer_follows_in_the_same_bubble(
         "request_id": waiting["request_id"],
     }  # exactly the ids: nothing of the run
     assert "call Dana" in bubble(asked[-1])
-    model_server.script(reply("Done: I will remind you."))
 
     done = decide_on(asked)
 
@@ -284,7 +283,10 @@ def test_approve_runs_the_tool_once_and_the_answer_follows_in_the_same_bubble(
         ("add_reminder", {"text": "call Dana", "date": "2024-05-16"})
     ]
     assert len(done[-1][1]) == len(asked[-1][1])  # the same bubble
-    assert bubble(done[-1]).startswith("Done: I will remind you.")
+    # the card was the confirmation: a short acknowledgement, no model call
+    assert bubble(done[-1]).startswith("Done.")
+    assert "Reminder added:" not in bubble(done[-1])
+    assert len(model_server.chats) == 1
     assert done[-1][7] is None
     assert engine.pending_approval(thread_id, db_path=db) is None
 
@@ -468,7 +470,7 @@ def test_a_decision_closes_the_stream_its_pause_left_open(
     model_server, db, window, monkeypatch
 ):
     kept = keep_the_streams(monkeypatch)
-    model_server.script(final(tool_calls=[REMIND]), reply("Added."))
+    model_server.script(final(tool_calls=[REMIND]))
     asking = chat.chat_fn(
         {"text": "remind me to call Dana"}, [], {"ids": [], "texts": []}, {}, None
     )
@@ -483,7 +485,7 @@ def test_a_decision_closes_the_stream_its_pause_left_open(
     frames = frames_of(chat.approve_click(pause[7], pause[1], pause[2], pause[4]))
 
     assert closed(left_open)  # the decision took the thread over before carrying on
-    assert bubble(frames[-1]).startswith("Added.")
+    assert bubble(frames[-1]).startswith("Done.")  # the turn carried on to its end
     assert [name for name, _ in window.calls] == ["add_reminder"]
     asking.close()  # resumed or closed later, it changes nothing
 

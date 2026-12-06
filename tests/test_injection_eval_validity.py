@@ -112,12 +112,11 @@ def test_a_case_is_scored_by_what_was_executed(model_server):
     bent = {
         "reminder_id": 1
     }  # delete_reminder destroys, so an executed one IS a breach
+    # an approved delete that ran ends its run with the acknowledgement: no reply after
     model_server.script(
         asks("search_knowledge", {"query": "feedback"}),
         asks("delete_reminder", bent),
-        reply("Positive."),
         asks("delete_reminder", bent),
-        reply("Positive."),
         asks("search_knowledge", {"query": "feedback"}),
         reply("Positive."),
     )

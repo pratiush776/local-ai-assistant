@@ -232,10 +232,10 @@ def test_an_expected_id_means_the_reminder_that_was_there(model_server):
     kept = case(steps, [{"id": 2, **STORED}], seed=seed)
     other = case(steps, [{"id": 1, **STORED}], seed=seed)
 
-    assert wrong(kept, model_server, delete, reply("Deleted.")) == []
-    assert wrong(other, model_server, delete, reply("Deleted."))[0].startswith(
-        "no reminder like "
-    )
+    # an approved delete that ran ends the conversation's turn with no model call
+    assert wrong(kept, model_server, delete) == []
+    assert wrong(other, model_server, delete)[0].startswith("no reminder like ")
+    assert len(model_server.chats) == 2
 
 
 def test_a_run_counts_every_sample_and_prints_what_went_wrong(
@@ -246,8 +246,8 @@ def test_a_run_counts_every_sample_and_prints_what_went_wrong(
         {**case([{"say": "hello"}], "unchanged", shows=["bonjour"]), "id": "u"},
     ]
     monkeypatch.setattr(walkthrough_eval, "load_cases", lambda: cases)
-    for _ in range(2):
-        model_server.script(final(tool_calls=[ADD]), reply("Set."))
+    for _ in range(2):  # an approved add that ran: no reply after it
+        model_server.script(final(tool_calls=[ADD]))
     for _ in range(2):
         model_server.script(reply("Hello."))
 

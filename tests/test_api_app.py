@@ -545,10 +545,10 @@ def answered(client, thread_id, request_id, answer):
         return list(parse(response))
 
 
-def test_a_yes_makes_the_change_and_the_turn_goes_on(client, model_server, ran, db):
-    thread_id, request_id = asking(
-        client, model_server, reply("Done. I'll remind you.")
-    )
+def test_a_yes_makes_the_change_and_the_turn_ends_acknowledged(
+    client, model_server, ran, db
+):
+    thread_id, request_id = asking(client, model_server)
 
     messages = answered(client, thread_id, request_id, "yes")
 
@@ -557,15 +557,21 @@ def test_a_yes_makes_the_change_and_the_turn_goes_on(client, model_server, ran, 
     assert [(m["event"], m["data"]) for m in messages if m["event"] != "delta"] == [
         ("tool_call", {"name": "add_reminder", "label": "Adding the reminder…"}),
         ("outcome", {"request_id": request_id, "outcome": "done"}),
-        ("done", {"stopped": None}),
+        (
+            "done",
+            {"stopped": None, "spoken": "Reminder added: buy milk, Thursday, May 16."},
+        ),
     ]
-    assert glued(messages) == "Done. I'll remind you."
+    # the card was the confirmation: the page shows a short acknowledgement and
+    # the model is not asked again
+    assert glued(messages) == "Done."
+    assert len(model_server.chats) == 1
     assert ran.calls == [("add_reminder", REMINDER)]
     idle(client, thread_id)
     [only] = read_thread(client, thread_id)["turns"]
     assert [p["type"] for p in only["parts"]] == ["decision", "text"]
     assert only["parts"][0]["outcome"] == "done"
-    assert text_of(only) == "Done. I'll remind you."
+    assert text_of(only) == "Done."
     assert only["stopped"] is None
 
     # a second answer (two clicks, two tabs) changes nothing
@@ -617,7 +623,7 @@ def test_an_answer_that_is_not_yes_or_no_is_422(client, model_server, ran):
 
 def test_an_answer_while_the_chat_is_held_is_busy(saving_client, db, model_server):
     client, distill = saving_client
-    thread_id, request_id = asking(client, model_server, reply("Done."))
+    thread_id, request_id = asking(client, model_server)
     assert save(client, thread_id).status_code == 202
     until(lambda: distill.calls, "the distiller")
 
@@ -629,14 +635,20 @@ def test_an_answer_while_the_chat_is_held_is_busy(saving_client, db, model_serve
     distill.release()
     until(lambda: listed(client, thread_id)["memory"] == "saved", "the save")
     assert answered(client, thread_id, request_id, "yes")[-1]["data"] == {
-        "stopped": None
+        "stopped": None,
+        "spoken": "Reminder added: buy milk, Thursday, May 16.",
     }
 
 
 def test_an_answers_run_belongs_to_the_backend_and_can_be_joined(
     client, model_server, ran
 ):
-    stalled = Stalled(before=piece("Done. "), after=piece("Thursday it is.") + final())
+    # the change fails, so the answer's run asks the model for its reply
+    ran.results["add_reminder"] = ToolResult("Error: the list is full", failed=True)
+    stalled = Stalled(
+        before=piece("It could not be added. "),
+        after=piece("The list is full.") + final(),
+    )
     thread_id, request_id = asking(client, model_server, stalled)
 
     with decide(client, thread_id, request_id, "yes") as response:
@@ -644,9 +656,9 @@ def test_an_answers_run_belongs_to_the_backend_and_can_be_joined(
         assert next(stream)["event"] == "tool_call"
         assert next(stream)["event"] == "outcome"
         until(lambda: read_thread(client, thread_id)["running"], "the run")
-        # while the answer's run is making its reply, the change is done
+        # while the answer's run is making its reply, the change's outcome is in
         [only] = read_thread(client, thread_id)["turns"]
-        assert only["parts"][0]["outcome"] == "done"
+        assert only["parts"][0]["outcome"] == "failed"
         again = client.post(
             f"/v0/threads/{thread_id}/decisions/{request_id}", json={"answer": "no"}
         )
@@ -664,7 +676,7 @@ def test_an_answers_run_belongs_to_the_backend_and_can_be_joined(
             assert next(got) == {
                 "id": 2,
                 "event": "outcome",
-                "data": {"request_id": request_id, "outcome": "done"},
+                "data": {"request_id": request_id, "outcome": "failed"},
             }
             stalled.finish()
             rest = list(got)

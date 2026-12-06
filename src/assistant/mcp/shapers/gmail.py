@@ -25,6 +25,7 @@ labels it ever sends are its own (`UNREAD`, `STARRED`, `INBOX`) and the user's o
 labels, found by name; and it sends no change the kept sign-in does not permit.
 """
 
+import html
 import json
 import logging
 import re
@@ -314,8 +315,8 @@ class _Action:
     call: str  # "add" (label_thread) or "remove" (unlabel_thread)
     label: str | None  # the Gmail label it sends; None: the user's label named
     done: str  # how the result says it, before the emails
-    # How the turn's answer code writes after the user's yes says it, while the list is
-    # on the screen (`_answer`); `{label}`: the label's name.
+    # How the fact line code writes for the model after the user's yes says it, while
+    # the list is on the screen (`_answer`); `{label}`: the label's name.
     answer: str
 
 
@@ -644,7 +645,9 @@ class _Gmail:
         """Search, and show what was found as the chat's new mail view (an empty list
         when nothing matched). The model is told only how many emails are on the
         screen, and what Google held back. A list shown with nothing held back carries
-        the turn's one-line answer (``data["answer"]``, `_listed`) for the engine."""
+        the turn's one-line answer (``data["answer"]``, `_listed`) for the engine, and
+        the rows with their previews for a question about the list
+        (``data["details"]``, `_details`)."""
         ask = _Ask.of(**arguments)
         found = self.hub.fetch(
             self.server,
@@ -659,7 +662,9 @@ class _Gmail:
         if threads:
             lines = [mail_view.APP.shown(len(threads), ask.what())]
             if not held:
-                return ToolResult(lines[0], data={"answer": _listed(ask, len(threads))})
+                answer = _listed(ask, len(threads))
+                details = _details(threads)
+                return ToolResult(lines[0], data={"answer": answer, "details": details})
         elif held:  # all of it held back: not "no emails", which would contradict it
             lines = []
         else:
@@ -789,34 +794,53 @@ def _show_list(ask: _Ask, threads: list[dict]) -> None:
     screen = app_view.current.get()
     if screen is None:
         return
-    rows = []
-    for n, thread in enumerate(threads, start=1):
-        messages = [m for m in thread.get("messages") or [] if isinstance(m, dict)]
-        newest = messages[-1] if messages else {}
-        labels = newest.get("labelIds") or []
-        rows.append(
-            mail_view.Row(
-                n=n,
-                thread_id=str(thread.get("id", "")),
-                sender=_sender(newest),
-                subject=_subject(newest),
-                when=_page_when(newest),
-                said=_when(newest),
-                unread="UNREAD" in labels,
-                starred="STARRED" in labels,
-            )
-        )
     screen.show(
         mail_view.View(
             version=screen.version + 1,
             title=ask.title(),
             what=ask.what(),
             as_of=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
-            rows=tuple(rows),
+            rows=tuple(row for row, _ in _rows(threads)),
             request_id=screen.request_id,
             tab=_tab(ask),
         )
     )
+
+
+def _rows(threads: list[dict]) -> list[tuple[mail_view.Row, dict]]:
+    """Each of `threads` as a row of the mail view, numbered from 1 in their order,
+    with its newest message."""
+    rows = []
+    for n, thread in enumerate(threads, start=1):
+        messages = [m for m in thread.get("messages") or [] if isinstance(m, dict)]
+        newest = messages[-1] if messages else {}
+        labels = newest.get("labelIds") or []
+        row = mail_view.Row(
+            n=n,
+            thread_id=str(thread.get("id", "")),
+            sender=_sender(newest),
+            subject=_subject(newest),
+            when=_page_when(newest),
+            said=_when(newest),
+            unread="UNREAD" in labels,
+            starred="STARRED" in labels,
+        )
+        rows.append((row, newest))
+    return rows
+
+
+def _details(threads: list[dict]) -> str:
+    """The rows of `threads` as the model reads them on the screen (`Row.line`), each
+    followed by the start of its newest message as the search gave it (its snippet,
+    unescaped), marked as the sender's words as a message's text is (`_quoted`), for a
+    question about the list. No ids."""
+    lines = []
+    for row, newest in _rows(threads):
+        lines.append(row.line())
+        preview = " ".join(html.unescape(str(newest.get("snippet") or "")).split())
+        if preview:
+            lines.append(f"   {_quoted(preview)}")
+    return "\n".join(lines)
 
 
 def _listed(ask: _Ask, count: int) -> str:
@@ -1190,8 +1214,8 @@ class _Marks:
         self, mark: _Mark, found: _Found, lines: list[str]
     ) -> tuple[ToolResult, list[_Email]]:
         """Make the change on each of `found`: the result, and the emails changed.
-        While the Mail list is on the screen, a change made to every email carries the
-        turn's answer (`_answer`)."""
+        While the Mail list is on the screen, a change made to every email carries its
+        fact line for the model (`_answer`)."""
         view = _view()
         what = ACTIONS[mark.action]
         done, made, name = what.done, None, None
@@ -1525,8 +1549,8 @@ def _page_when(message: dict, *, at: bool = False) -> str:
 
 
 def _answer(said: str, changed: list[_Email]) -> str:
-    """The turn's answer code writes once the user said yes to a change made while the
-    Mail list is on the screen (`said`: the action's words, `_Action.answer`): the
+    """The fact line code writes for the model once the user said yes to a change made
+    while the Mail list is on the screen (`said`: the action's words, `_Action.answer`): the
     email by its subject as `app_view.plain` quotes it, or how many emails."""
     if len(changed) == 1:
         return f'{said}: "{app_view.plain(changed[0].subject)}".'

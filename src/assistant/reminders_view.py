@@ -13,8 +13,8 @@ reminder (`numbered`: a row of the list its reply was written from); the user's 
 marks a row done or not done at once (`APP.act`). After any change the view is listed
 again as it was asked (`refresh`): a new version of the same list. A change made while
 the list is on the screen names its reminder by its text, never by an id the model
-could take for a row's number, and brings the one line code ends the turn with once the
-user said yes to it (`said`).
+could take for a row's number, and brings its fact line, which the model reads as the
+turn's reply once the user said yes to it (`said`).
 """
 
 import logging
@@ -65,8 +65,9 @@ LISTED_ONE = "Here is 1 reminder ({what})."
 LISTED_TODAY_CUT = "You have {count} today. Showing the first {shown}."
 LISTED_CUT = "You have {count} ({what}). Showing the first {shown}."
 # A change made while the list is on the screen (`said`), by kind: what the model reads
-# of it, with no id that could pass for a row's number, and the turn's answer code
-# writes once the user said yes, naming the reminder as its question did. `{when}` is
+# of it, with no id that could pass for a row's number, and the fact line the model
+# reads as the turn's reply once the user said yes, naming the reminder as its question
+# did (the person is shown an acknowledgement: `engine.ACKNOWLEDGEMENTS`). `{when}` is
 # the day as the question showed it, `{stored}` as the model reads days.
 MARKED_DONE = ('Changed "{text}" ({changes}).', 'Done: "{text}".')
 CHANGED = ('Changed "{text}" ({changes}).', 'Changed: "{text}", now {when}.')
@@ -247,7 +248,8 @@ def show(date: str | None = None, until: str | None = None, done=None) -> "View 
 def receipt(view: "View") -> ToolResult:
     """What `list_reminders` tells the model after showing `view` with rows
     (`app_view.SHOWN`: how many matched too, when the list was cut), with the turn's
-    one-line answer (``data["answer"]``)."""
+    one-line answer (``data["answer"]``) and the rows as the model reads them for a
+    question about the list (``data["details"]``: they are the details)."""
     count = len(view.rows)
     total = view.total if view.total is not None else count
     if total > count and view.tab == "today":
@@ -260,7 +262,11 @@ def receipt(view: "View") -> ToolResult:
         answer = LISTED_ONE.format(what=view.what)
     else:
         answer = LISTED.format(count=APP.count(count), what=view.what)
-    return ToolResult(APP.shown(count, view.what, view.total), data={"answer": answer})
+    details = "\n".join(row.line() for row in view.rows)
+    return ToolResult(
+        APP.shown(count, view.what, view.total),
+        data={"answer": answer, "details": details},
+    )
 
 
 def refresh() -> None:

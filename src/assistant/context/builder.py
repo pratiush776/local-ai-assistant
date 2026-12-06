@@ -132,6 +132,16 @@ RETIRED = (
 RETIRED_LIST = RETIRED.format(title="Mail")
 OPENED_EMAIL = "This email is now open on the screen and the user can see it."
 SEARCH_LINE_CHARS = 80  # the user's search words, at most, in the line about it
+# A list the person asked something about (the engine's `show_or_question`): the
+# ``list_question`` note names its request and holds the line above it. While its
+# result is shown in full, the result (the list with details, inside its fence when it
+# has one) comes after that line and before `LIST_ANSWER_TAIL`; once in short form it
+# is the list on the screen like any other. Provisional: to be sampled.
+LIST_QUESTION = "list_question"
+LIST_ANSWER_TAIL = (
+    "The user can see this list on the screen. Answer their question in one or two "
+    "sentences. Do not read the list out."
+)
 
 # Every app that can be open on a chat's screen, by name. `assistant.apps` fills it
 # when it is imported: the builder imports nothing of the package, so it is handed its
@@ -489,6 +499,7 @@ def _shown_result(
     mail: "View | None",
     with_open: bool,
     made: frozenset[str],
+    asked: Mapping[str, str],
 ) -> str:
     """A result as the model reads it: in full, or in short form once a ``cleared``
     note covers it. The chat's app view (`mail`) changes two kinds of results. A
@@ -496,9 +507,10 @@ def _shown_result(
     shows its list; else one whose request made a view, `made`) is, in short form, the
     chat's view when it made that list (`_view_shown`; the open item's text with it
     when `with_open`; an empty list keeps its own sentence, or reads its app's `empty`
-    one), else the line saying its list is gone (`RETIRED`). A result of an app's
-    open tool in full is followed by the sentence saying the item is open on the
-    screen."""
+    one), else the line saying its list is gone (`RETIRED`); in full, when the person
+    asked something about it (`asked`: its line above, by request id), it is read
+    between that line and `LIST_ANSWER_TAIL`. A result of an app's open tool in full
+    is followed by the sentence saying the item is open on the screen."""
     listing = _listing(request["name"])
     is_list = (
         listing is not None
@@ -514,6 +526,8 @@ def _shown_result(
             return listing.empty.format(what=mail.what)
     full = _full_result(payload, settings)
     if not short:
+        if is_list and request["id"] in asked:
+            return f"{asked[request['id']]}\n{full}\n{LIST_ANSWER_TAIL}"
         opening = _opening(request["name"])
         if opening is not None and not payload["is_error"]:
             return f"{full}\n{opening.opened}"
@@ -636,6 +650,7 @@ def _lay_out(
     # ``app_view`` notes name the list requests that made a view: `_shown_result`.)
     cleared_through = 0
     made: set[str] = set()
+    asked: dict[str, str] = {}
     for entry in entries:
         if entry.kind == "note":
             what = entry.payload["what"]
@@ -647,6 +662,9 @@ def _lay_out(
                 cleared_through = max(cleared_through, through)
             elif what == APP_VIEW and entry.payload["data"].get("request_id"):
                 made.add(entry.payload["data"]["request_id"])
+            elif what == LIST_QUESTION:
+                data = entry.payload["data"]
+                asked[data["request_id"]] = data["head"]
     summary_text = ""
     if out.summary is not None:
         out.covered = out.summary.payload["data"]["through"]
@@ -763,6 +781,7 @@ def _lay_out(
                     mail,
                     with_open,
                     frozenset(made),
+                    asked,
                 )
                 out.result_ids.append(result.id)
                 shown_id: int | None = result.id

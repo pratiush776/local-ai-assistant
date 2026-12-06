@@ -387,11 +387,26 @@ def answered(model_server, thread, db, events, yes, words=None):
     return after
 
 
-def coded_line(events):
-    """The turn's answer, checked to be the one line it ended with."""
+def last_reply(thread, db):
+    """The text of the thread's newest reply with text in the record: what the model
+    reads."""
+    entries = record.entries(thread, db_path=db)
+    return [
+        e.payload["text"]
+        for e in entries
+        if e.kind == "assistant" and e.payload["text"]
+    ][-1]
+
+
+def fact_line(events):
+    """After a yes that ended the turn with no model call: the change's fact line,
+    which the model reads as the turn's reply and ``done`` carries to be spoken. The
+    person is shown only an acknowledgement, never the line."""
     [done] = [e for e in events if e.kind == "done"]
+    assert said(events) in engine.ACKNOWLEDGEMENTS
     assert done.text == said(events) and "stopped" not in done.data
-    return said(events)
+    assert done.data["spoken"] not in said(events)
+    return done.data["spoken"]
 
 
 # The request the model reads when the user, with tomorrow's list on the screen, asks
@@ -440,7 +455,7 @@ def test_move_the_second_one_reads_the_rows_asks_with_it_marked_and_code_says_it
         True,
     )
     # code says which event changed, as the question named it: no model call
-    assert coded_line(after) == (
+    assert fact_line(after) == (
         'Changed: "Team sync", now Saturday, December 5, 3:00–3:30 PM.'
     )
 
@@ -481,7 +496,7 @@ def test_delete_by_number_asks_with_the_row_marked_and_a_yes_lists_it_again(
     assert stored("3") is None
     [result] = results(after)
     assert result.data["result"] == 'Deleted "Dentist".'
-    assert coded_line(after) == 'Deleted: "Dentist".'
+    assert fact_line(after) == 'Deleted: "Dentist".'
 
     # the list renumbered: the next number names the row as it is now
     events = asked_to(
@@ -489,7 +504,7 @@ def test_delete_by_number_asks_with_the_row_marked_and_a_yes_lists_it_again(
     )
     assert "Team sync" in json.dumps(events[-1].data["decision"])
     after = answered(model_server, thread, db, events, True)
-    assert coded_line(after) == 'Deleted: "Team sync".'
+    assert fact_line(after) == 'Deleted: "Team sync".'
     assert views(after)[-1]["rows"] == []
 
     # an empty list says so, at the newest point
@@ -523,7 +538,7 @@ def test_an_add_lists_the_open_view_again_and_code_says_it(
     assert result.data["result"] == (
         'Added "Brunch" on 2026-12-05 (Saturday) 12:00–13:00.'
     )
-    assert coded_line(after) == 'Added: "Brunch", Saturday, December 5, 12:00–1:00 PM.'
+    assert fact_line(after) == 'Added: "Brunch", Saturday, December 5, 12:00–1:00 PM.'
 
 
 def test_an_invite_lists_the_open_view_again_and_code_says_it(
@@ -558,7 +573,7 @@ def test_an_invite_lists_the_open_view_again_and_code_says_it(
     assert result.data["result"] == (
         'Created "Sync" on 2026-12-05 (Saturday) 16:00–16:30 with pal@known.com.'
     )
-    assert coded_line(after) == 'Added: "Sync", Saturday, December 5, 4:00–4:30 PM.'
+    assert fact_line(after) == 'Added: "Sync", Saturday, December 5, 4:00–4:30 PM.'
 
 
 def test_a_no_clears_the_asked_row_changes_nothing_and_the_model_answers(
@@ -638,14 +653,16 @@ def test_two_numbers_in_one_reply_name_the_events_the_model_saw(
     assert asked_about(events) == "Team sync"
     assert views(events)[-1]["asking"] == (1 if first else 2)
 
-    after = answered(
-        model_server, thread, db, events, second, None if second else "Ok."
-    )
+    both = first and second
+    after = answered(model_server, thread, db, events, second, None if both else "Ok.")
     assert (stored("3") is None) is first
     assert (stored("4") is None) is second
     assert stored("7") is not None
-    if second:
-        assert coded_line(after) == 'Deleted: "Team sync".'
+    if both:  # one line per change, in the order asked, for the model only
+        line = 'Deleted: "Dentist". Deleted: "Team sync".'
+        assert fact_line(after) == line == last_reply(thread, db)
+    else:  # one was declined: the model has something to say
+        assert said(after) == "Ok."
 
 
 def test_an_event_a_number_named_that_is_gone_by_its_turn_is_refused_by_its_title(
@@ -672,7 +689,7 @@ def test_an_event_a_number_named_that_is_gone_by_its_turn_is_refused_by_its_titl
     assert said(after) == "It is cancelled."
 
 
-def test_without_a_calendar_list_the_model_says_what_changed_and_reads_the_id(
+def test_without_a_calendar_list_the_card_is_the_confirmation_and_reads_the_id(
     seeded, model_server, thread, db
 ):
     events = asked_to(
@@ -684,11 +701,14 @@ def test_without_a_calendar_list_the_model_says_what_changed_and_reads_the_id(
         "move the team sync to four",
         marked=False,
     )
-    after = answered(model_server, thread, db, events, True, "Moved it to four.")
+    after = answered(model_server, thread, db, events, True)
 
     [result] = results(after)
     assert result.data["result"].startswith("Event #4 changed (time 14:00 → 16:00).")
-    assert said(after) == "Moved it to four."
+    # the line made of the question's facts is the model's; the person sees the word
+    assert fact_line(after) == last_reply(thread, db)
+    assert "Team sync" in last_reply(thread, db)
+    assert said(after) == "Done."
 
 
 def test_naming_by_id_still_works_and_marks_its_row_when_it_is_on_the_screen(
@@ -707,7 +727,7 @@ def test_naming_by_id_still_works_and_marks_its_row_when_it_is_on_the_screen(
 
     after = answered(model_server, thread, db, events, True)
     assert views(after)[-1]["rows"][1] == row(2, "Team sync", "4:00–4:30 PM")
-    assert coded_line(after) == (
+    assert fact_line(after) == (
         'Changed: "Team sync", now Saturday, December 5, 4:00–4:30 PM.'
     )
 
@@ -723,7 +743,7 @@ def test_the_line_quotes_the_title_plainly(model_server, thread, db):
 
     plain = " ".join(title.replace('"', "").split())[:80].rstrip()
     assert len(plain) == 80
-    assert coded_line(after) == f'Deleted: "{plain}".'
+    assert fact_line(after) == f'Deleted: "{plain}".'
     assert results(after)[0].data["result"] == f'Deleted "{plain}".'
 
 
@@ -1009,3 +1029,117 @@ def test_start_opens_calendar_and_its_clicks_answer_with_their_codes(
     assert len(week.json()["view"]["rows"]) == 5
     closed = client.post(url, json={"action": "close", "version": 2})
     assert (closed.status_code, closed.json()) == (200, {"view": None})
+
+
+# ---------- a list to see, or a question about it ----------
+
+# What the model reads after listing tomorrow for "who is in my client presentation
+# tomorrow?": the rows numbered as on the screen, with who is invited and the note, and
+# no ids; then the sentence asking for an answer.
+PRESENTATION_DETAILS = (
+    "Calendar is now open on the screen, showing 3 events (tomorrow):\n"
+    "1. Dentist | 10:00–11:00 AM | Main St Clinic\n"
+    "2. Team sync | 2:00–2:30 PM\n"
+    "3. Client presentation | 3:00–4:00 PM | Room 4\n"
+    "   with: Ana Ruiz, Ben Okafor\n"
+    "   note: Bring the Q4 numbers\n"
+    "The user can see this list on the screen. Answer their question in one or two "
+    "sentences. Do not read the list out."
+)
+
+
+@pytest.fixture
+def question(monkeypatch):
+    """The small call says the person asked something about the list; the messages
+    it read are kept, in order."""
+    read = []
+
+    def asked(message, **_):
+        read.append(message)
+        return "question"
+
+    monkeypatch.setattr(engine, "show_or_question", asked)
+    return read
+
+
+def presentation():
+    add("8", "Client presentation", "2026-12-05T15:00", "2026-12-05T16:00", "Room 4")
+    with store.connect() as conn:
+        conn.execute(
+            "UPDATE events SET participants=?, description=? WHERE id='8'",
+            ("Ana Ruiz, Ben Okafor", "Bring the Q4 numbers"),
+        )
+
+
+def test_a_list_only_to_see_is_shown_and_code_ends_the_turn(
+    seeded, model_server, thread, db, monkeypatch
+):
+    read = []
+    monkeypatch.setattr(
+        engine, "show_or_question", lambda message, **_: read.append(message) or "show"
+    )
+    events = listed(model_server, thread, db)
+
+    assert read == ["what's on my calendar tomorrow?"]
+    assert said(events) == "You have 2 events tomorrow."
+    assert len(model_server.chats) == 1
+
+
+def test_a_question_about_the_list_opens_it_and_the_model_answers_from_its_details(
+    seeded, model_server, thread, db, question
+):
+    presentation()
+    model_server.script(
+        final(tool_calls=[tool_call("list_events", {"date": TOMORROW})]),
+        reply("Ana Ruiz and Ben Okafor."),
+    )
+    events = turn(thread, db, "who is in my client presentation tomorrow?")
+
+    assert question == ["who is in my client presentation tomorrow?"]
+    [view] = views(events)  # the app opens all the same
+    assert [r["title"] for r in view["rows"]] == [
+        "Dentist",
+        "Team sync",
+        "Client presentation",
+    ]
+    assert engine._view(thread, db).rows[2].title == "Client presentation"
+    assert said(events) == "Ana Ruiz and Ben Okafor."  # the model's words
+    assert tool_contents(model_server) == [PRESENTATION_DETAILS]
+    assert "#" not in PRESENTATION_DETAILS  # no ids
+
+    # from the next turn on the rows are shown from the view (no details), as for any
+    # list
+    model_server.script(reply("Ok."))
+    turn(thread, db, "thanks")
+    assert tool_contents(model_server) == [
+        (
+            "Calendar is open on the screen. The user is looking at this list "
+            "(3 events):\n"
+            "1. Dentist | 10:00–11:00 AM | Main St Clinic\n"
+            "2. Team sync | 2:00–2:30 PM\n"
+            "3. Client presentation | 3:00–4:00 PM | Room 4\n"
+            "The user can see this list: do not repeat it, say one short line. To "
+            "change an event, give its number."
+        )
+    ]
+
+
+def test_a_list_that_finds_nothing_or_two_lists_ask_nothing(
+    seeded, model_server, thread, db, question
+):
+    model_server.script(
+        final(tool_calls=[tool_call("list_events", {"date": "2026-12-10"})]),
+        reply("Nothing that day."),
+    )
+    turn(thread, db, "anything on the 10th?")
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("list_events", {"date": TOMORROW}),
+                tool_call("list_reminders", {"date": TOMORROW}),
+            ]
+        ),
+        reply("Two events and no reminders."),
+    )
+    turn(thread, db, "what about tomorrow?")
+    assert question == []

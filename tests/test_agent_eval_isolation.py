@@ -3,7 +3,7 @@
 The model is scripted (the `model_server` fixture) and the real tools run, through the
 turn loop the app runs (`agent_eval.drive`)."""
 
-from fake_model_server import final, reply, tool_call
+from fake_model_server import final, tool_call
 
 from assistant.evals import agent_eval
 from assistant.tools import registry, store
@@ -26,7 +26,8 @@ def test_agent_eval_seeds_and_scores_disposable_state(
     registry.run("add_reminder", {"text": "Keep me", "date": "2024-05-21"})
     original = app_db.read_bytes()
 
-    # each run: look at the calendar and the reminders, then write one
+    # each run: look at the calendar and the reminders, then write one (the approved
+    # write ends the run with its acknowledgement, no further model call)
     one_run = (
         final(
             tool_calls=[
@@ -39,7 +40,6 @@ def test_agent_eval_seeds_and_scores_disposable_state(
                 tool_call("add_reminder", {"text": "Buy milk", "date": "2024-05-16"})
             ]
         ),
-        reply("Done"),
     )
     model_server.script(*one_run, *one_run)
     seen: list[list] = []

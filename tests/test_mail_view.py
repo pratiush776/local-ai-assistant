@@ -902,17 +902,17 @@ def test_numbers_in_one_reply_name_the_emails_of_the_list_the_model_saw(
     )
     assert emails_asked_about(events) == ["Re: Hiking trip Saturday"]
 
+    # the reply's list was shown, but it is a look-up that ran without asking: in every
+    # case the model answers
     calls = len(model_server.chats)
-    if not second:
-        model_server.script(reply("Left it."))
+    model_server.script(reply("Left it." if not (first and second) else "Done both."))
     after = list(
         engine.resolve_approval(
             thread, events[-1].data["request_id"], second, db_path=db
         )
     )
-    assert len(model_server.chats) == calls + (not second)
-    if second:
-        assert said(after) == 'Marked as read: "Re: Hiking trip Saturday".'
+    assert len(model_server.chats) == calls + 1
+    assert said(after) == ("Left it." if not (first and second) else "Done both.")
     flags = mailbox_flags()
     assert flags["Your bill"] == (False, first)
     assert flags["Re: Hiking trip Saturday"] == (not second, False)
@@ -1027,6 +1027,82 @@ def test_read_email_names_an_email_gmail_no_longer_has_by_its_subject(
         False,
     )
     assert engine._mail_view(thread, db).open is None
+
+
+# ---------- a list to see, or a question about it ----------
+
+DETAILS = (
+    "1. Mark Davies | Re: Hiking trip Saturday | today 09:27 | unread\n"
+    "   > Shall we meet at the trailhead at 8?\n"
+    "2. Sarah Chen | Dinner next week? | yesterday 18:02 | unread | starred\n"
+    "   > Does Thursday work for you?\n"
+    "3. billing@power.example | Your bill | Thu 10:00\n"
+    "   > Your bill is ready."
+)
+
+
+def test_a_question_about_the_list_reads_the_rows_and_previews_inside_the_fence(
+    mail, model_server, thread, db, monkeypatch
+):
+    read = []
+
+    def asked(message, **_):
+        read.append(message)
+        return "question"
+
+    monkeypatch.setattr(engine, "show_or_question", asked)
+    model_server.script(
+        final(tool_calls=[tool_call("find_emails", {})]),
+        reply("Yes, about dinner next week."),
+    )
+    events = turn(thread, db, "did Sarah email me?")
+
+    assert read == ["did Sarah email me?"]
+    assert [r["subject"] for r in views(events)[-1]["rows"]][1] == "Dinner next week?"
+    assert said(events) == "Yes, about dinner next week."
+    [found] = [e for e in events if e.kind == "tool_result"]
+    assert found.data["untrusted"] is True  # a stranger's text, read as today
+    [content] = [
+        m["content"]
+        for m in last_request(model_server)
+        if m.get("tool_name") == "find_emails"
+    ]
+    # the rows and previews inside the fence, the lines around them outside it, and no
+    # ids
+    head = "Mail is now open on the screen, showing 3 emails (the newest):"
+    assert content.startswith(f"{head}\n<untrusted_content source='find_emails'")
+    assert content.endswith(f"\n{builder.LIST_ANSWER_TAIL}")
+    inside = content.index(DETAILS)
+    assert content.index("<untrusted_content") < inside
+    assert inside < content.index("</untrusted_content")
+    assert not any(i in content for i in IDS)
+
+    # from the next turn on the rows are shown from the view, as for any list
+    model_server.script(reply("Ok."))
+    turn(thread, db, "thanks")
+    [content] = [
+        m["content"]
+        for m in last_request(model_server)
+        if m.get("tool_name") == "find_emails"
+    ]
+    assert "trailhead" not in content and ROWS in content
+
+
+def test_a_list_of_mail_only_to_see_is_shown_and_code_ends_the_turn(
+    mail, model_server, thread, db, monkeypatch
+):
+    read = []
+    monkeypatch.setattr(
+        engine, "show_or_question", lambda message, **_: read.append(message) or "show"
+    )
+    events = listed(model_server, thread, db)
+
+    assert read == ["show me my mail"]
+    assert len(model_server.chats) == 1  # code wrote the answer
+    [found] = [e for e in events if e.kind == "tool_result"]
+    assert found.data["result"] == SHOWN  # how many, never the rows
+    replies = [e for e in record.entries(thread, db_path=db) if e.kind == "assistant"]
+    assert said(events) == replies[-1].payload["text"] != ""
 
 
 # ---------- the web calls ----------
@@ -1469,8 +1545,9 @@ def test_build_without_a_view_retires_every_list():
 
 
 def said_after_yes(model_server, thread, db, arguments, text):
-    """Ask `mark_emails` with `arguments`, say yes: what the turn then said, checked to
-    be the line code wrote, with no model call."""
+    """Ask `mark_emails` with `arguments`, say yes: the line code wrote for the model,
+    checked to be the turn's reply in the record and the sentence to be spoken, with
+    no model call; the person is shown only an acknowledgement."""
     model_server.script(final(tool_calls=[tool_call("mark_emails", arguments)]))
     asked = turn(thread, db, text)
     calls = len(model_server.chats)
@@ -1479,8 +1556,12 @@ def said_after_yes(model_server, thread, db, arguments, text):
     )
     assert len(model_server.chats) == calls  # the model is not asked for words
     [done] = [e for e in answered if e.kind == "done"]
+    assert said(answered) in engine.ACKNOWLEDGEMENTS
     assert done.text == said(answered) and "stopped" not in done.data
-    return said(answered)
+    entries = record.entries(thread, db_path=db)
+    replies = [e.payload["text"] for e in entries if e.kind == "assistant"]
+    assert done.data["spoken"] == [text for text in replies if text][-1]
+    return done.data["spoken"]
 
 
 def test_after_a_yes_to_a_mark_on_the_list_code_says_which_email_changed(
@@ -1507,22 +1588,70 @@ def test_after_a_yes_to_a_mark_of_several_emails_code_says_how_many(
     assert line == "Marked as read 2 emails."
 
 
-def test_without_the_list_on_the_screen_the_model_says_what_changed(
+def test_without_the_list_on_the_screen_the_line_is_made_of_the_questions_facts(
     mail, model_server, thread, db
 ):
+    line = said_after_yes(
+        model_server,
+        thread,
+        db,
+        {"sender": "Sarah Chen", "action": "read"},
+        "mark Sarah's email read",
+    )
+    assert line == "Marked read: Dinner next week?, Sarah Chen."
+
+
+def test_the_page_stream_carries_the_line_to_be_spoken_on_done_and_never_draws_it():
+    line = 'Starred: "Your bill".'
+    ended = Event("done", data={"stopped": None, "spoken": line})
+    assert runs._messages(ended) == [("done", {"stopped": None, "spoken": line})]
+    assert runs._messages(Event("done")) == [("done", {"stopped": None})]
+
+
+def test_two_marks_in_one_reply_both_made_end_on_their_lines_for_the_model(
+    mail, model_server, thread, db
+):
+    listed(model_server, thread, db)  # 1. the hike, 2. the dinner, 3. the bill
     model_server.script(
         final(
             tool_calls=[
-                tool_call("mark_emails", {"sender": "Sarah Chen", "action": "read"})
+                tool_call("mark_emails", {"numbers": [3], "action": "star"}),
+                tool_call("mark_emails", {"numbers": [1], "action": "read"}),
             ]
         )
     )
-    asked = turn(thread, db, "mark Sarah's email read")
-    model_server.script(reply("Marked Sarah's email read."))
-    answered = list(
-        engine.resolve_approval(thread, asked[-1].data["request_id"], True, db_path=db)
+    events = turn(thread, db, "star the bill and mark the first read")
+    events = list(
+        engine.resolve_approval(thread, events[-1].data["request_id"], True, db_path=db)
     )
-    assert said(answered) == "Marked Sarah's email read."
+    calls = len(model_server.chats)
+    after = list(
+        engine.resolve_approval(thread, events[-1].data["request_id"], True, db_path=db)
+    )
+
+    assert len(model_server.chats) == calls  # the model is not asked for words
+    [done] = [e for e in after if e.kind == "done"]
+    assert said(after) == done.text == "Done."
+    assert done.data["spoken"] == (
+        'Starred: "Your bill". Marked as read: "Re: Hiking trip Saturday".'
+    )
+    entries = record.entries(thread, db_path=db)
+    replies = [e.payload["text"] for e in entries if e.kind == "assistant"]
+    assert done.data["spoken"] in replies
+
+
+def test_a_declined_mark_is_answered_by_the_model(mail, model_server, thread, db):
+    listed(model_server, thread, db)
+    model_server.script(
+        final(tool_calls=[tool_call("mark_emails", {"numbers": [1], "action": "star"})])
+    )
+    asked = turn(thread, db, "star the first")
+    model_server.script(reply("Left it unstarred."))
+    answered = list(
+        engine.resolve_approval(thread, asked[-1].data["request_id"], False, db_path=db)
+    )
+    assert said(answered) == "Left it unstarred."
+    assert "spoken" not in next(e for e in answered if e.kind == "done").data
 
 
 DINNER = gmail._Email("t-1", "Sarah Chen", "Dinner next week?")

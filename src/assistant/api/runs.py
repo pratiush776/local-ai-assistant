@@ -85,7 +85,8 @@ def _messages(event: Event, answer: Answer | None = None) -> list[tuple[str, dic
     its ``decision``, then ``done`` with ``needs_decision``. In the run of an
     `answer`, the answered request's events say what became of it: its ``tool_call``
     is shown for a yes only (the change being made), and its ``tool_result`` becomes
-    its ``outcome``."""
+    its ``outcome``. A ``done`` after changes made on a yes carries their fact lines as
+    a sentence to be spoken (``spoken``), which the page does not draw."""
     answered = answer is not None and event.data.get("request_id") == answer.request_id
     if event.kind == "delta":
         if event.data.get("ending"):
@@ -105,7 +106,10 @@ def _messages(event: Event, answer: Answer | None = None) -> list[tuple[str, dic
     if event.kind == "view":
         return [("view", {"view": event.data["view"]})]
     if event.kind == "done":
-        return [("done", {"stopped": event.data.get("stopped")})]
+        done = {"stopped": event.data.get("stopped")}
+        if "spoken" in event.data:  # for a voice: the fact lines of the changes made
+            done["spoken"] = event.data["spoken"]
+        return [("done", done)]
     if event.kind == "approval_request":
         return [
             ("decision", event.data["decision"]),
