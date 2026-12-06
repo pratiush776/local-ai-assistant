@@ -154,3 +154,21 @@ def test_a_failed_call_raises(db, model_server):
     model_server.script(httpx.ReadTimeout("slow"))
     with pytest.raises(httpx.HTTPError):
         titles.name(tid, db_path=db)
+
+
+@pytest.mark.parametrize(
+    ("title", "asked", "kept"),
+    [
+        ("Weekly Reminders", "show my reminders for this week", True),
+        ("20分钟计时器", "set a timer for 20 minutes", False),
+        ("今日提醒查询", "what are my reminders today?", False),
+        ("明天安排查询", "明天我有什么安排？", True),
+        ("Calendario mañana", "¿qué tengo mañana en el calendario?", True),
+        ("Lisbon 天气", "what's the weather in Lisbon?", False),
+        ("Напоминания", "what's left to do today?", False),
+        ("Anything", "?", True),
+        ("20 Minute Timer", "20", True),
+    ],
+)
+def test_a_name_is_kept_only_in_a_script_the_persons_message_uses(title, asked, kept):
+    assert titles.in_the_users_script(title, asked) is kept

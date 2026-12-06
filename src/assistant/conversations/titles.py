@@ -12,6 +12,7 @@ A name is kept only when it passes `clean`; otherwise the chat keeps the title i
 
 import json
 import re
+import unicodedata
 from pathlib import Path
 
 from ..models import gateway
@@ -70,11 +71,28 @@ def clean(raw: str) -> str | None:
     return text if 1 <= len(text) <= MAX_CHARS else None
 
 
+def _scripts(text: str) -> set[str]:
+    """The writing systems of the letters in `text` ("LATIN", "CJK", "CYRILLIC", ...):
+    the first word of each letter's Unicode name."""
+    return {unicodedata.name(ch, "").split(" ")[0] for ch in text if ch.isalpha()} - {
+        ""
+    }
+
+
+def in_the_users_script(title: str, asked: str) -> bool:
+    """Whether every letter of `title` is in a writing system the person's message
+    uses. A message with no letters ("?", "20") allows any name. Measured 2026-12-06:
+    at temperature 0 the model named 5 of 32 English first messages in Chinese, and 1
+    of 32 with the instruction's own sentence about it; this check is what is certain."""
+    asked_in = _scripts(asked)
+    return not asked_in or _scripts(title) <= asked_in
+
+
 def name(thread_id: str, *, db_path: Path = APP_DB_PATH) -> str | None:
     """A written name for the chat, from its first user message and its first reply;
     None when the chat has no reply with text yet, or the model's name is not usable
-    (not the JSON asked for, or not kept by `clean`). A failed call to the model raises
-    (the gateway's errors)."""
+    (not the JSON asked for, not kept by `clean`, or written in a script the person's
+    message does not use). A failed call to the model raises (the gateway's errors)."""
     said = record.messages(thread_id, db_path=db_path)
     asked = next((m.content for m in said if m.role == "user"), None)
     answered = next((m.content for m in said if m.role == "assistant"), None)
@@ -97,4 +115,5 @@ def name(thread_id: str, *, db_path: Path = APP_DB_PATH) -> str | None:
         title = json.loads(reply.content)["title"]
     except (ValueError, TypeError, KeyError):
         return None
-    return clean(title) if isinstance(title, str) else None
+    kept = clean(title) if isinstance(title, str) else None
+    return kept if kept is not None and in_the_users_script(kept, asked) else None
