@@ -2,7 +2,9 @@
 `find_emails` (a search, newest first, shown to the user as the chat's mail view),
 `read_email` (one email of that list opened on the screen, and its text for the model)
 and `mark_emails` (read or unread, starred or not, archived or back in the inbox, or one
-of the user's labels added or removed, on whole conversations).
+of the user's labels added or removed, on whole conversations). With them, `screen`
+does on the chat's view what the user's own clicks do (back to the list, close Mail),
+calling Google for nothing.
 
 The list is held by code (`assistant.mail_view`): each row keeps its conversation's id,
 and the model points at a row by its number, never by an id. `find_emails` tells the
@@ -46,7 +48,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-NAMES = ("find_emails", "read_email", "mark_emails")  # the tools made
+NAMES = ("find_emails", "read_email", "screen", "mark_emails")  # the tools made
 # the entries called, never on the menu
 CALLS = (
     "search_threads",
@@ -161,6 +163,31 @@ READ_PARAMETERS = {
     },
     "required": ["number"],
 }
+SCREEN_DESCRIPTION = (
+    "Move around the app that is open on the screen, when the user asks: back = leave "
+    "the open item and go back to its list; close = close the app. It only changes "
+    "what is shown. To show emails use find_emails; to open one use read_email."
+)
+SCREEN_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "action": {
+            "type": "string",
+            "enum": ["back", "close"],
+            "description": "back = from the open item to the list; close = close the "
+            "app.",
+        },
+    },
+    "required": ["action"],
+}
+# What `screen` tells the model, and the turn's answer code writes after it (the
+# result's ``answer``), by action.
+MOVED = {
+    "back": ("The list is showing again.", "Back to the list."),
+    "close": ("Mail is closed.", "Closed Mail."),
+}
+NOTHING_OPEN = "No email is open. The list is already showing."
+NOTHING_ON_SCREEN = "Nothing is open on the screen."
 MARK_DESCRIPTION = (
     "Change emails in Gmail: mark them read or unread, star or unstar them, archive "
     "them (out of the inbox, kept in All Mail), move them back to the inbox, or add or "
@@ -335,7 +362,7 @@ PLAIN_CARDS = {
 
 def tools(server: "Server", hub: "Hub") -> tuple[Tool, ...]:
     """`find_emails`, `read_email` and `mark_emails` over the server's entries
-    `CALLS`."""
+    `CALLS`, and `screen`, which calls none."""
     entries = {entry.name: entry for entry in server.definition.entries}
     gmail = _Gmail(
         hub,
@@ -371,6 +398,14 @@ def tools(server: "Server", hub: "Hub") -> tuple[Tool, ...]:
             run=gmail.read,
             asks=False,
             outside_text=True,
+            source=server.name,
+        ),
+        Tool(
+            name="screen",
+            description=SCREEN_DESCRIPTION,
+            parameters=SCREEN_PARAMETERS,
+            run=_move,
+            asks=False,  # it changes only what is shown
             source=server.name,
         ),
         Tool(
@@ -723,6 +758,28 @@ def _view() -> mail_view.View | None:
     return screen.view if screen is not None else None
 
 
+def _move(action: Any = None) -> ToolResult:
+    """`screen`: go back from the open email to its list, as the user's back does, or
+    close Mail, on the chat's view (`mail_view.current`). Nothing is fetched and
+    nothing in Gmail changes. Done, the result carries the turn's one-line answer
+    (``data["answer"]``, `MOVED`) for the engine."""
+    chosen = action.strip().lower() if isinstance(action, str) else None
+    if chosen not in MOVED:
+        raise Failure(f"action is one of {', '.join(MOVED)}.")
+    screen = mail_view.current.get()
+    view = screen.view if screen is not None else None
+    if screen is None or view is None:
+        return ToolResult(NOTHING_ON_SCREEN, failed=True)
+    if chosen == "back":
+        if view.open is None:
+            return ToolResult(NOTHING_OPEN, failed=True)
+        screen.show(replace(view, open=None, open_text=None, open_fence=None))
+    else:
+        screen.close()
+    said, answer = MOVED[chosen]
+    return ToolResult(said, data={"answer": answer})
+
+
 def _tab(ask: _Ask) -> str | None:
     """The tab (`mail_view.TABS`) whose list is what `ask` asks for, how many aside,
     or None: "unread from Amazon" is no tab."""
@@ -737,8 +794,9 @@ def _tab(ask: _Ask) -> str | None:
 
 
 def _show_list(ask: _Ask, threads: list[dict]) -> None:
-    """Show `threads` as the chat's new mail view: the next version, its tab (`_tab`),
-    nothing open, no question. Nothing when no chat's view is held
+    """Show `threads` as the chat's new mail view: the version after the chat's latest
+    (`Screen.version`, a closed view's too), its tab (`_tab`), nothing open, no
+    question. Nothing when no chat's view is held
     (`mail_view.current`)."""
     screen = mail_view.current.get()
     if screen is None:
@@ -760,10 +818,9 @@ def _show_list(ask: _Ask, threads: list[dict]) -> None:
                 starred="STARRED" in labels,
             )
         )
-    before = screen.view
     screen.show(
         mail_view.View(
-            version=(before.version if before is not None else 0) + 1,
+            version=screen.version + 1,
             title=ask.title(),
             what=ask.what(),
             as_of=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),

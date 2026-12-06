@@ -175,6 +175,13 @@ ENDINGS = {
     ),
 }
 
+# The mail tool that goes back to the list or closes Mail on the chat's view: once it
+# has, code writes the turn's answer (`_coded_answer`).
+SCREEN_TOOL = "screen"
+# The note that marks a turn code made for a list the user asked for on the screen: its
+# `find_emails` request is the screen's, not the model's (`_screen_call`).
+SCREEN_CALL = "screen_call"
+
 # Between two replies of one turn that both show text (a sentence before a tool request,
 # then the answer), and before the sentence above when the turn showed anything: what
 # the user was shown, live and read back (`history`), by one rule (`_shown_text`).
@@ -499,18 +506,18 @@ def _read_by(own: list[record.Entry], entries: Sequence[record.Entry]) -> list[s
 
 
 def _latest_view(entries: Sequence[record.Entry]) -> mail_view.View | None:
-    """The chat's mail view: its latest ``mail_view`` note among the thread's
-    `entries`, or None."""
+    """The chat's mail view: what its latest ``mail_view`` note among the thread's
+    `entries` keeps (`mail_view.kept`), or None."""
     for entry in reversed(entries):
         if entry.kind == "note" and entry.payload["what"] == mail_view.NOTE:
-            return mail_view.View.of(entry.payload["data"])
+            return mail_view.kept(entry.payload["data"])
     return None
 
 
 def _mail_view(thread_id: str, db_path: Path) -> mail_view.View | None:
-    """The chat's mail view, read from the record."""
+    """The chat's mail view, read from the record (None once Mail is closed)."""
     note = record.latest_note(thread_id, mail_view.NOTE, db_path=db_path)
-    return None if note is None else mail_view.View.of(note.payload["data"])
+    return None if note is None else mail_view.kept(note.payload["data"])
 
 
 @contextmanager
@@ -518,14 +525,20 @@ def _screen(
     thread_id: str, db_path: Path, request_id: str | None = None
 ) -> Iterator[mail_view.Screen]:
     """The chat's mail view, held for the tool calls inside the block
-    (`mail_view.current`); `request_id` is the request they run."""
-    screen = mail_view.Screen(_mail_view(thread_id, db_path), request_id)
+    (`mail_view.current`), with the version of its latest view, shown or closed;
+    `request_id` is the request they run."""
+    note = record.latest_note(thread_id, mail_view.NOTE, db_path=db_path)
+    data = {} if note is None else note.payload["data"]
+    view = None if note is None else mail_view.kept(data)
+    screen = mail_view.Screen(view, request_id, data.get("version", 0))
     with mail_view.held(screen):
         yield screen
 
 
-def _view_event(view: mail_view.View) -> Event:
-    return Event("view", data={"view": view.page()})
+def _view_event(view: mail_view.View | None) -> Event:
+    """The ``view`` event: the view as the page receives it, None once Mail is
+    closed."""
+    return Event("view", data={"view": None if view is None else view.page()})
 
 
 def _fenced(view: mail_view.View) -> mail_view.View:
@@ -546,6 +559,17 @@ def _keep_view(
     view = _fenced(view)
     record.append_note(thread_id, turn_id, mail_view.NOTE, view.data(), db_path=db_path)
     return _view_event(view)
+
+
+def _keep_closed(
+    thread_id: str, turn_id: str | None, version: int, db_path: Path
+) -> Event:
+    """Record that Mail was closed (`mail_view.closed`, the view of `version` closed):
+    the chat has no view from now on; the ``view`` event saying so."""
+    record.append_note(
+        thread_id, turn_id, mail_view.NOTE, mail_view.closed(version), db_path=db_path
+    )
+    return _view_event(None)
 
 
 def _no_question_on_screen(
@@ -591,8 +615,9 @@ class _Turn:
     answer: list[str] = field(default_factory=list)  # replies since the last tool step
     wrote: bool = False  # a write tool ran and succeeded this turn (honesty floor)
     last_call: dict | None = None  # the gateway's record of the latest call
-    # the answer code writes when this step showed a new mail list (`_listed_answer`)
-    listed: str | None = None
+    # the answer code writes when this step showed a new mail list, or went back or
+    # closed Mail (`_coded_answer`)
+    coded: str | None = None
 
     def __post_init__(self) -> None:
         self.context = self.settings.context or context_settings(self.model)
@@ -995,8 +1020,10 @@ def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
     "user", "parts", "stopped"}``: the user's message (empty for a reply with no user
     message before it, which a migrated thread can have); what the turn showed, in
     order, without the sentence it ended with (`_turn_parts`); and how it stopped
-    (`_stopped`), None when it ended naturally or has not ended. `history` is the
-    same conversation as text, with that sentence in place, in messages."""
+    (`_stopped`), None when it ended naturally or has not ended. A turn code made for
+    a list the user asked for on the screen (its ``screen_call`` note) is not among
+    them: nobody said anything in it. `history` is the same conversation as text, with
+    that sentence in place, in messages."""
     entries = record.entries(thread_id, db_path=db_path)
     asked = {
         r["id"]: r
@@ -1024,6 +1051,7 @@ def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
             "stopped": _stopped(own),
         }
         for turn_id, own in by_turn.items()
+        if not any(e.kind == "note" and e.payload["what"] == SCREEN_CALL for e in own)
     ]
 
 
@@ -1124,22 +1152,25 @@ def screen_click(
     version: int | None,
     *,
     db_path: Path = APP_DB_PATH,
-) -> mail_view.View | str:
+) -> mail_view.View | None | str:
     """A click on the chat's mail view, made by code with no model call. `action` is
-    "open" (the email numbered `value`), "back" (to the list), "tab" (the list of the
-    tab whose id is `value`, one of `mail_view.TABS`), "search" (mail searched for the
-    user's words `value`) or "start" (Mail opened on the "all" tab, in a chat that has
-    no view yet; `version` is None). The email is opened through the same door as
-    `read_email`, a list made through the same door as `find_emails` (that tool, run
-    under the chat's view). The new view and the click (a ``screen_event`` note, for
-    the model to be told with the user's next message) are recorded as notes of no
-    turn.
+    "open" (the email numbered `value`), "back" (to the list), "close" (Mail closed:
+    the chat has no view from then on), "tab" (the list of the tab whose id is
+    `value`, one of `mail_view.TABS`), "search" (mail searched for the user's words
+    `value`) or "start" (Mail opened on the "all" tab, in a chat that has no view: none
+    yet, or Mail was closed; `version` is None). The email is opened through the same
+    door as `read_email`, a list made through the same door as `find_emails` (that
+    tool, run under the chat's view) and recorded as a request of it (`_screen_call`),
+    so the model reads its rows where it reads any list's. The new view and the click
+    (a ``screen_event`` note, for the model to be told with the user's next message)
+    are recorded as notes of no turn.
 
-    Returns the view after the click, or why nothing was done: "busy" (a turn holds
-    the thread, or a question waits in it), "missing" (the chat has no view), "stale"
-    (`version` is not the view's, or the chat has a view already for "start"), "row"
-    (no such row on the list), "failed" (the email could not be opened or the list
-    could not be made: the tool's sentence is logged)."""
+    Returns the view after the click (None after "close"), or why nothing was done:
+    "busy" (a turn holds the thread, or a question waits in it), "missing" (the chat
+    has no view), "stale" (`version` is not the view's, or the chat has a view already
+    for "start"), "row" (no such row on the list), "failed" (the email could not be
+    opened or the list could not be made: the tool's sentence is logged, and nothing is
+    recorded)."""
     lock = _thread_lock(thread_id)
     if not lock.acquire(blocking=False):
         return "busy"
@@ -1159,6 +1190,16 @@ def screen_click(
         elif action == "back":
             after = replace(view, open=None, open_text=None, open_fence=None)
             event = {"event": "back"}
+        elif action == "close":
+            _keep_closed(thread_id, None, view.version, db_path)
+            record.append_note(
+                thread_id,
+                None,
+                builder.SCREEN_EVENT,
+                {"event": "closed"},
+                db_path=db_path,
+            )
+            return None
         else:
             if not isinstance(value, int) or view.row(value) is None:
                 return "row"
@@ -1186,9 +1227,10 @@ def _asked_list(
     thread_id: str, action: str, value: int | str | None, db_path: Path
 ) -> tuple[mail_view.View, dict] | None:
     """The list a click asks for ("tab", "search" or "start", see `screen_click`),
-    made through the same door as `find_emails` under the chat's view, and the click's
-    ``screen_event`` data. None when the list could not be made (the tool's sentence
-    is logged)."""
+    made through the same door as `find_emails` under the chat's view and recorded as
+    a request of it (`_screen_call`), and the click's ``screen_event`` data. None when
+    the list could not be made (the tool's sentence is logged, and nothing is
+    recorded)."""
     if action == "search":
         words = str(value)
         arguments: dict = {"words": words}
@@ -1201,15 +1243,58 @@ def _asked_list(
             if action == "start"
             else {"event": "tab", "tab": tab, "label": label}
         )
+    started = time.perf_counter()
     with _screen(thread_id, db_path) as screen:
         found = registry.run(builder.MAIL_LIST_TOOL, arguments)
+    ms = round((time.perf_counter() - started) * 1000)
     if found.failed or not screen.changed or screen.view is None:
         log.warning("a mail list asked for on the screen could not be made: %s", found)
         return None
-    listed = screen.view
+    request_id = _screen_call(thread_id, arguments, found, ms, db_path)
+    listed = replace(screen.view, request_id=request_id)
     if action == "search":
         listed = replace(listed, search=words)
     return listed, event
+
+
+def _screen_call(
+    thread_id: str, arguments: dict, found: str, ms: int, db_path: Path
+) -> str:
+    """Record a list the user asked for on the screen the way a list the model asked
+    for is recorded: a reply with no text that asks `find_emails` with `arguments`,
+    and its result `found` (fenced, as every result of a tool that reads others' text
+    is), in a turn of its own with no user message. A ``screen_call`` note marks the
+    request as the screen's, not the model's, and the turn's ``cleared`` note ends it
+    at once, so from the model's next request on the list's rows are shown in place of
+    that result, exactly as for a list the model made. Requests an earlier turn left
+    open get their result first (`_settle_earlier`), as when a message comes. Returns
+    the request's id."""
+    _settle_earlier(thread_id, db_path)
+    turn_id = record.new_turn_id()
+    reply = record.append_assistant(
+        thread_id,
+        turn_id,
+        "",
+        requests=[{"name": builder.MAIL_LIST_TOOL, "arguments": arguments}],
+        stop_reason=None,
+        db_path=db_path,
+    )
+    [request] = reply.payload["requests"]
+    result = record.append_tool_result(
+        thread_id,
+        request["id"],
+        found,
+        trusted=_trusted(builder.MAIL_LIST_TOOL),
+        ms=ms,
+        db_path=db_path,
+    )
+    record.append_note(
+        thread_id, turn_id, SCREEN_CALL, {"request_id": request["id"]}, db_path=db_path
+    )
+    record.append_note(
+        thread_id, turn_id, "cleared", {"through": result.id}, db_path=db_path
+    )
+    return request["id"]
 
 
 # ---------- what a turn showed ----------
@@ -1395,14 +1480,14 @@ def _advance(turn: _Turn) -> Generator[Event, None, bool]:
                 yield from _not_run(turn, reply.requests, NOT_RUN_TIME)
                 return (yield from _end(turn, "time"))
             if turn.wrap_reason is None:
-                turn.listed = None
+                turn.coded = None
                 outcome = yield from _resolve(turn, reply.requests)
                 if outcome == "paused":
                     return False
                 if outcome != "done":
                     return (yield from _end(turn, outcome))
-                if turn.listed is not None and not _failed(turn, reply.requests):
-                    return (yield from _listed_answer(turn, turn.listed))
+                if turn.coded is not None and not _failed(turn, reply.requests):
+                    return (yield from _coded_answer(turn, turn.coded))
                 turn.answer.clear()  # the answer is what comes after the last step
                 retried = False
                 continue
@@ -1434,11 +1519,12 @@ def _failed(turn: _Turn, requests: list[dict]) -> bool:
     )
 
 
-def _listed_answer(turn: _Turn, text: str) -> Generator[Event, None, bool]:
+def _coded_answer(turn: _Turn, text: str) -> Generator[Event, None, bool]:
     """End the turn with `text`, the one line code writes after a step showed a new
-    mail list (`_Turn.listed`), in place of another model call: in that step the model
-    was told only how many emails are on the screen, so it has nothing to go on but to
-    list them again. Recorded as a reply and handed out as ``delta`` text like a
+    mail list, or went back or closed Mail (`_Turn.coded`), in place of another model
+    call: after a list the model was told only how many emails are on the screen, so it
+    has nothing to go on but to list them again; after a move on the screen there is
+    nothing more to say. Recorded as a reply and handed out as ``delta`` text like a
     model's answer, so the record, the page and the next request see a normal answer."""
     record.append_assistant(
         turn.thread_id, turn.turn_id, text, stop_reason="stop", db_path=turn.db_path
@@ -1782,9 +1868,11 @@ def _run_tool(turn: _Turn, request: dict) -> Iterator[Event]:
         turn, request, result, trusted=trusted, ms=ms, is_error=result.failed
     )
     shown = None
-    if screen.changed and screen.view is not None:
+    answer = (result.data or {}).get("answer")
+    if screen.changed and screen.view is None:
+        shown = _keep_closed(turn.thread_id, turn.turn_id, screen.version, turn.db_path)
+    elif screen.changed and screen.view is not None:
         shown = _keep_view(turn.thread_id, turn.turn_id, screen.view, turn.db_path)
-        answer = (result.data or {}).get("answer")
         if (
             request["name"] == builder.MAIL_LIST_TOOL
             and not result.failed
@@ -1792,7 +1880,14 @@ def _run_tool(turn: _Turn, request: dict) -> Iterator[Event]:
             and screen.view.rows
             and isinstance(answer, str)
         ):
-            turn.listed = answer
+            turn.coded = answer
+    if (
+        request["name"] == SCREEN_TOOL
+        and screen.changed
+        and not result.failed
+        and isinstance(answer, str)
+    ):
+        turn.coded = answer
     if not result.failed and honesty.writes(request["name"]):
         turn.wrote = True  # a real write ran: the honesty floor won't fire this turn
     yield _tool_result(request, result, ms, ok=not result.failed, trusted=trusted)

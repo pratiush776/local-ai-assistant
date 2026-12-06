@@ -4,13 +4,15 @@ Each chat has at most one: the rows in order (each with its real Gmail thread id
 never leaves the backend), the tab or the search the list shows, what is open and its
 text as the model reads it, which row a waiting question is about (`asking`), and a
 version number that changes with every new list. It is kept in the chat's record as a
-``mail_view`` note; the latest one is the view. The page draws it (`View.page`,
-without the ids and the model's text); the model points into it by row number.
+``mail_view`` note; the latest one is the view, or says that Mail was closed (`closed`,
+read back by `kept`): the chat then has no view until a new list is shown. The page
+draws it (`View.page`, without the ids and the model's text); the model points into it
+by row number.
 
 While a mail tool runs, the turn loop puts the chat's view in `current` (a `Screen`),
-so the tool can read it and show a new one. What the model reads of the view (the
-rows and the open email's text in place of the result that made the list, a click as
-one line in front of the user's next message) is the request builder's
+so the tool can read it, show a new one or close it. What the model reads of the view
+(the rows and the open email's text in place of the result that made the list, a click
+as one line in front of the user's next message) is the request builder's
 (`context.builder`).
 
 Imports nothing of the package, so the mail tools, the turn loop, the request builder
@@ -77,7 +79,8 @@ class Row:
 @dataclass(frozen=True)
 class View:
     """The chat's mail view. `request_id` is the `find_emails` request that made the
-    list (None for a list the user asked for on the screen); `tab` is the id of the tab
+    list: the model's, or the one recorded for a list the user asked for on the screen
+    (None only while no request is recorded for it); `tab` is the id of the tab
     (`TABS`) the list is, or None; `search` is the user's own search words, or None;
     `fence` is the opening and closing text of the untrusted-data fence around the
     rows, for the model to read them where no result of `find_emails` holds them.
@@ -161,6 +164,17 @@ class View:
         )
 
 
+def closed(version: int) -> dict:
+    """The data of the ``mail_view`` note that closes Mail: no view, and the version of
+    the one closed, so that the next list's version is never one the page has seen."""
+    return {"closed": True, "version": version}
+
+
+def kept(data: dict) -> View | None:
+    """The view a ``mail_view`` note keeps (`data`); None for one that closed Mail."""
+    return None if data.get("closed") else View.of(data)
+
+
 def on_screen(view: View | None) -> str:
     """What is on the screen, for a refusal: "The list on the screen has 5 emails." """
     if view is None:
@@ -170,15 +184,26 @@ def on_screen(view: View | None) -> str:
 
 class Screen:
     """The chat's view while a mail tool runs: what the tool reads (`view`), and what
-    it shows (`show`). `request_id` is the request being run (None for a click)."""
+    it shows (`show`) or closes (`close`). `request_id` is the request being run (None
+    for a click). `version` is the version of the chat's latest view, shown or closed
+    (0 before the first): a new list takes the next one."""
 
-    def __init__(self, view: View | None, request_id: str | None = None) -> None:
+    def __init__(
+        self, view: View | None, request_id: str | None = None, version: int = 0
+    ) -> None:
         self.view = view
         self.request_id = request_id
+        self.version = view.version if view is not None else version
         self.changed = False
 
     def show(self, view: View) -> None:
         self.view = view
+        self.version = view.version
+        self.changed = True
+
+    def close(self) -> None:
+        """Close Mail: the chat has no view from now on (`closed`)."""
+        self.view = None
         self.changed = True
 
     def ask(self, n: int | None) -> None:

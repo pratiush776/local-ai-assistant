@@ -294,7 +294,7 @@ class Click(BaseModel):
     """A click on the chat's mail view; checked by the call (a 422 for what it can not
     read)."""
 
-    action: object = None  # "open", "back", "tab", "search" or "start"
+    action: object = None  # "open", "back", "close", "tab", "search" or "start"
     row: object = None  # the row to open
     tab: object = None  # the tab to switch to (`mail_view.TABS`)
     query: object = None  # the user's search words
@@ -316,9 +316,11 @@ def _whole(value: object) -> bool:
 
 
 def _view(thread_id: str, db_path: Path) -> dict | None:
-    """The chat's mail view as the page receives it (no ids), or None."""
+    """The chat's mail view as the page receives it (no ids), or None (none yet, or
+    Mail was closed)."""
     note = record.latest_note(thread_id, mail_view.NOTE, db_path=db_path)
-    return None if note is None else mail_view.View.of(note.payload["data"]).page()
+    view = None if note is None else mail_view.kept(note.payload["data"])
+    return None if view is None else view.page()
 
 
 def create_app(
@@ -587,14 +589,15 @@ def create_app(
 
     @app.post(f"{API}/threads/{{thread_id}}/view")
     def click(thread_id: str, body: Click):
-        """A click on the chat's mail view: open a row, go back to the list, switch
-        tab, search, or open Mail in a chat that has no view yet ("start", without a
-        version). Code does it, with no model call (`engine.screen_click`); the model
-        is told with the user's next message. Refused while a turn runs or a question
-        waits."""
+        """A click on the chat's mail view: open a row, go back to the list, close
+        Mail (the answer's view is null, and the chat has none until it is opened
+        again), switch tab, search, or open Mail in a chat that has no view ("start",
+        without a version). Code does it, with no model call (`engine.screen_click`);
+        the model is told with the user's next message. Refused while a turn runs or a
+        question waits."""
         action = body.action
         starting = action == "start"
-        if action not in ("open", "back", "tab", "search", "start") or not (
+        if action not in ("open", "back", "close", "tab", "search", "start") or not (
             starting or _whole(body.version)
         ):
             return JSONResponse({"error": "click"}, status_code=422)
@@ -625,7 +628,7 @@ def create_app(
         if isinstance(done, str):
             status, error = CLICK_REFUSED[done]
             return JSONResponse(error, status_code=status)
-        return {"view": done.page()}
+        return {"view": None if done is None else done.page()}
 
     @app.get(f"{API}/threads/{{thread_id}}/events")
     def join(thread_id: str, after: Annotated[int, Query(ge=0)] = 0):

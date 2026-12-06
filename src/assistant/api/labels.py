@@ -17,6 +17,7 @@ LABELS = {
     "delete_reminder": "Deleting the reminder…",
     "find_emails": "Searching your email…",
     "read_email": "Reading an email…",
+    "screen": "Moving around Mail…",
     "mark_emails": "Changing your emails…",
     "list_drafts": "Checking your drafts…",
     "draft_email": "Writing a draft…",

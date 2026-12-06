@@ -81,10 +81,11 @@ class Answer:
 def _messages(event: Event, answer: Answer | None = None) -> list[tuple[str, dict]]:
     """The stream messages an engine event becomes, none for one the screen does not
     get. A change of the chat's mail view is its ``view`` (``{"view": View}``, no
-    ids). A question ends the turn's stream: its ``decision``, then ``done`` with
-    ``needs_decision``. In the run of an `answer`, the answered request's events say
-    what became of it: its ``tool_call`` is shown for a yes only (the change being
-    made), and its ``tool_result`` becomes its ``outcome``."""
+    ids; ``{"view": null}`` once Mail is closed). A question ends the turn's stream:
+    its ``decision``, then ``done`` with ``needs_decision``. In the run of an
+    `answer`, the answered request's events say what became of it: its ``tool_call``
+    is shown for a yes only (the change being made), and its ``tool_result`` becomes
+    its ``outcome``."""
     answered = answer is not None and event.data.get("request_id") == answer.request_id
     if event.kind == "delta":
         if event.data.get("ending"):

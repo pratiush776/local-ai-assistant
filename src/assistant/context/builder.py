@@ -99,11 +99,12 @@ NO_RESULT_RECORDED = (
 STUB_OPENING = "[Short form of an earlier result. "
 
 # The chat's mail view (`assistant.mail_view`), as the model reads it. The list on the
-# screen is shown in place of the `find_emails` result that made it, from the turn
-# after on, and the text of the email open on it after the list (`OPEN_EMAIL_HEAD`,
-# `OPEN_EMAIL_TAIL`); a list no shown request made (the user asked for it on the
-# screen, or a summary covers its request) is shown so in front of the user's newest
-# message instead; every older list is retired;
+# screen is shown in place of the `find_emails` result that made it (the model's
+# request, or the one recorded for a list the user asked for on the screen), from the
+# turn after on, and the text of the email open on it after the list
+# (`OPEN_EMAIL_HEAD`, `OPEN_EMAIL_TAIL`); a list whose request a summary covers is
+# shown so in front of the user's newest message instead; every older list, and every
+# list once Mail is closed, is retired;
 # a `read_email` result is followed by `OPENED_EMAIL`; a click on the screen (a
 # ``screen_event`` note) is one line in front of the user's newest message
 # (`screen_line`).
@@ -429,6 +430,8 @@ def screen_line(event: dict) -> str:
         return f'[On the screen: the user searched mail for "{words}".]'
     if happened == "start":
         return "[On the screen: the user opened Mail.]"
+    if happened == "closed":
+        return "[On the screen: the user closed Mail.]"
     return "[On the screen: the user went back to the list.]"
 
 
@@ -557,9 +560,9 @@ def _mail_in_front(
     with_open: bool,
 ) -> tuple[int, str] | None:
     """The chat's mail view for the user's newest message, when no shown request made
-    the list on the screen (the user asked for it on the screen, or a summary covers
-    the request): (that message's entry id, the view as the model reads it). None when
-    the list is shown in place of its result, or has no rows."""
+    the list on the screen (a summary covers the request): (that message's entry id,
+    the view as the model reads it). None when the list is shown in place of its
+    result, or has no rows."""
     if mail is None or not mail.rows:
         return None
     made_here = mail.request_id is not None and any(
@@ -894,13 +897,13 @@ def build(
     `instructions` is the one instruction text, date included. `tools` is the menu,
     passed through untouched. `profile` is the block of durable facts about the user
     (may be empty). `mail` is the chat's mail view (`assistant.mail_view`), None when
-    it has none: the list on the screen is shown in place of the `find_emails` result
-    that made it, and the text of the email open on it after the list, except while a
-    `read_email` result in full shows that text already; a list no shown request made
-    is shown the same way in front of the user's newest message; every older list is
-    said to be gone, and the user's clicks on the screen since their message before
-    are one line in front of their newest message (neither is ever part of the stored
-    message).
+    it has none (none yet, or Mail was closed): the list on the screen is shown in
+    place of the `find_emails` result that made it, and the text of the email open on
+    it after the list, except while a `read_email` result in full shows that text
+    already; a list whose request a summary covers is shown the same way in front of
+    the user's newest message; every older list is said to be gone, and the user's
+    clicks on the screen since their message before are one line in front of their
+    newest message (neither is ever part of the stored message).
 
     The instructions, the menu and the profile are arguments, not record: if a caller
     passes different ones on the next call, the request changes from that point on and
