@@ -1,0 +1,803 @@
+"""The one app framework (`assistant.app_view`) with Reminders as its second app
+(`assistant.reminders_view`): a chat has at most one view, and a list one app shows
+replaces another app's, whose list is then retired by name; `list_reminders`, when it
+is the only list-making tool of its turn and finds a reminder, shows its list, tells
+the model only how many, and code writes the turn's one line; nothing found, or
+another list tool in the turn, opens nothing; the rows are read from the view on every
+later turn, and taint nothing; `update_reminder` and `delete_reminder` take a row's
+number, ask with that row marked, and a yes lists the view again as a new version, as
+an add does; the user's done and undone clicks mark the reminder at once and are one
+line for the model; the tabs; `screen` goes back and closes Reminders; the web call's
+`start` names its app.
+
+Today is pinned to `TODAY` (a Friday); the reminders are a store of the test's. The
+model is scripted; every test has its own database. Mail, where a test needs it, is the
+Gmail double over a mailbox written per test.
+"""
+
+import json
+import sys
+import time
+from contextlib import ExitStack
+
+import pytest
+from fake_model_server import final, reply, tool_call
+from fastapi.testclient import TestClient
+
+from assistant import app_view, mail_view, mcp, reminders_view
+from assistant.agent import engine, security
+from assistant.api import app as api
+from assistant.context import builder
+from assistant.conversations import record
+from assistant.conversations import store as conversations
+from assistant.mcp import demo, settings
+from assistant.mcp.settings import Server
+from assistant.tools import registry, store
+
+TODAY = "2026-12-04"  # a Friday
+HERE = "http://127.0.0.1:8000"
+
+# (text, day, time, done)
+REMINDERS = [
+    ("Call the bank", "2026-12-02", None, False),  # overdue
+    ("Pay rent", "2026-12-04", "09:00", False),
+    ("Pick up the parcel", "2026-12-04", "17:00", False),
+    ("Dentist", "2026-12-08", None, False),  # this week
+    ("Renew the passport", "2027-01-15", None, False),  # later
+    ("Buy milk", "2026-12-03", None, True),  # done
+]
+SHOWN_TODAY = (
+    "Reminders is now open on the screen, showing 3 reminders (due today or "
+    "overdue). The user can see them. Say one short line."
+)
+TODAY_ROWS = (
+    "1. Call the bank | Wednesday, December 2 | overdue\n"
+    "2. Pay rent | Friday, December 4 at 9:00 AM\n"
+    "3. Pick up the parcel | Friday, December 4 at 5:00 PM"
+)
+TODAY_SHOWN = (
+    "Reminders is open on the screen. The user is looking at this list (3 "
+    f"reminders):\n{TODAY_ROWS}\nThe user can see this list: do not repeat it, say "
+    "one short line. To change a reminder, give its number."
+)
+TABS = [
+    {"id": "today", "label": "Today"},
+    {"id": "week", "label": "This week"},
+    {"id": "later", "label": "Later"},
+    {"id": "done", "label": "Done"},
+]
+RETIRED_REMINDERS = (
+    "[An earlier Reminders list, no longer on the screen. Its numbers no longer apply.]"
+)
+
+
+@pytest.fixture(autouse=True)
+def reminders(tmp_path, monkeypatch):
+    """Today is `TODAY`, and the reminders are an empty store of the test's."""
+    monkeypatch.setenv("ASSISTANT_TODAY", TODAY)
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "assistant.db")
+    monkeypatch.setattr(store, "CALENDAR_SEED", tmp_path / "no-seed.json")
+    monkeypatch.setattr(store, "_db_ready", False)
+    store.ensure_ready()
+
+
+def add(text, day, at=None, done=False) -> int:
+    with store.connect() as conn:
+        return conn.execute(
+            "INSERT INTO reminders (text,date,time,done) VALUES (?,?,?,?)",
+            (text, day, at, int(done)),
+        ).lastrowid
+
+
+def stored(reminder_id):
+    with store.connect() as conn:
+        return conn.execute(
+            "SELECT text,date,time,done FROM reminders WHERE id=?", (reminder_id,)
+        ).fetchone()
+
+
+@pytest.fixture
+def seeded():
+    """`REMINDERS`, stored: their ids by text."""
+    return {text: add(text, day, at, done) for text, day, at, done in REMINDERS}
+
+
+@pytest.fixture
+def db(tmp_path):
+    return tmp_path / "app.db"
+
+
+@pytest.fixture
+def thread(db):
+    return conversations.create_thread(db_path=db)
+
+
+def turn(thread, db, text):
+    return list(engine.run_turn(thread, text, surface="web", db_path=db))
+
+
+def views(events):
+    return [e.data["view"] for e in events if e.kind == "view"]
+
+
+def said(events):
+    return "".join(e.text for e in events if e.kind == "delta")
+
+
+def results(events):
+    return [e for e in events if e.kind == "tool_result"]
+
+
+def listed(model_server, thread, db, arguments=None):
+    """A first turn that shows today's reminders (code writes its answer)."""
+    asked = {"date": TODAY} if arguments is None else arguments
+    model_server.script(final(tool_calls=[tool_call("list_reminders", asked)]))
+    return turn(thread, db, "what are my reminders today?")
+
+
+def last_request(model_server):
+    return model_server.chats[-1].json["messages"]
+
+
+def tool_contents(model_server, name="list_reminders"):
+    return [
+        m["content"]
+        for m in last_request(model_server)
+        if m["role"] == "tool" and m.get("tool_name") == name
+    ]
+
+
+def user_contents(model_server):
+    return [m["content"] for m in last_request(model_server) if m["role"] == "user"]
+
+
+def screen_events(thread, db):
+    return [
+        e.payload["data"]
+        for e in record.entries(thread, db_path=db)
+        if e.kind == "note" and e.payload["what"] == builder.SCREEN_EVENT
+    ]
+
+
+def row(n, text, when, done=False, overdue=False):
+    return {"n": n, "text": text, "when": when, "done": done, "overdue": overdue}
+
+
+# ---------- a list shown ----------
+
+
+def test_a_lone_list_shows_the_view_tells_only_how_many_and_code_ends_the_turn(
+    seeded, model_server, thread, db
+):
+    events = listed(model_server, thread, db)
+
+    assert len(model_server.chats) == 1  # the model is not asked for words
+    [result] = results(events)
+    assert (result.data["result"], result.data["ok"]) == (SHOWN_TODAY, True)
+    [view] = views(events)
+    assert view == {
+        "app": "reminders",
+        "version": 1,
+        "title": "Today",
+        "as_of": view["as_of"],
+        "filter": {"tab": "today", "search": None},
+        "tabs": TABS,
+        "rows": [
+            row(1, "Call the bank", "Wednesday, December 2", overdue=True),
+            row(2, "Pay rent", "Friday, December 4 at 9:00 AM"),
+            row(3, "Pick up the parcel", "Friday, December 4 at 5:00 PM"),
+        ],
+        "open": None,
+        "asking": None,
+    }
+    assert said(events) == "You have 3 reminders today."
+    [done] = [e for e in events if e.kind == "done"]
+    assert done.text == "You have 3 reminders today." and "stopped" not in done.data
+    kept = engine._view(thread, db)
+    assert isinstance(kept, reminders_view.View)
+    assert [r.reminder_id for r in kept.rows] == [
+        seeded["Call the bank"],
+        seeded["Pay rent"],
+        seeded["Pick up the parcel"],
+    ]
+    # the user's own text: nothing fenced, nothing counted as a stranger's
+    assert kept.fence is None
+    assert result.data["untrusted"] is False
+    assert engine._read_by([], record.entries(thread, db_path=db)) == []
+
+
+@pytest.mark.parametrize(
+    ("arguments", "answer", "title", "tab"),
+    [
+        (
+            {"date": TODAY, "until": "2026-12-10"},
+            "Here are 3 reminders (for the next 7 days).",
+            "This week",
+            "week",
+        ),
+        ({"done": True}, "Here is 1 reminder (done).", "Done", "done"),
+        (
+            {"date": "2026-12-08"},
+            "Here is 1 reminder (on Tuesday, December 8).",
+            "On Tuesday, December 8",
+            None,
+        ),
+        ({}, "Here are 5 reminders (not done).", "Not done", None),
+    ],
+)
+def test_the_coded_line_and_the_tab_follow_what_was_asked(
+    seeded, model_server, thread, db, arguments, answer, title, tab
+):
+    events = listed(model_server, thread, db, arguments)
+
+    [view] = views(events)
+    assert (view["title"], view["filter"]["tab"]) == (title, tab)
+    assert said(events) == answer
+
+
+def test_one_reminder_today_is_said_in_the_singular(model_server, thread, db):
+    add("Pay rent", TODAY, "09:00")
+    events = listed(model_server, thread, db)
+    [result] = results(events)
+    assert result.data["result"] == (
+        "Reminders is now open on the screen, showing 1 reminder (due today or "
+        "overdue). The user can see them. Say one short line."
+    )
+    assert said(events) == "You have 1 reminder today."
+
+
+def test_the_next_turn_reads_the_rows_from_the_view_in_place_of_the_result(
+    seeded, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    model_server.script(reply("Ok."))
+    turn(thread, db, "thanks")
+    assert tool_contents(model_server) == [TODAY_SHOWN]
+
+    # the rows are the view's as it is now: a reminder marked done leaves them
+    engine.screen_click(thread, "done", 1, 1, db_path=db)
+    model_server.script(reply("Ok."))
+    turn(thread, db, "and now?")
+    [shown] = tool_contents(model_server)
+    assert "Call the bank" not in shown
+    assert "1. Pay rent | Friday, December 4 at 9:00 AM\n" in shown
+    assert shown.startswith(
+        "Reminders is open on the screen. The user is looking at this list "
+        "(2 reminders):"
+    )
+
+
+def test_nothing_found_opens_nothing_and_the_model_answers(model_server, thread, db):
+    model_server.script(
+        final(tool_calls=[tool_call("list_reminders", {"date": TODAY})]),
+        reply("Nothing is due today."),
+    )
+    events = turn(thread, db, "what are my reminders today?")
+
+    assert views(events) == []
+    [result] = results(events)
+    assert result.data["result"] == "No reminders on 2026-12-04 (Friday)."
+    assert said(events) == "Nothing is due today."  # the model's words
+    assert engine._view(thread, db) is None
+
+    # on a later turn its result is what it said, not a retired list
+    model_server.script(reply("Ok."))
+    turn(thread, db, "thanks")
+    assert tool_contents(model_server) == ["No reminders on 2026-12-04 (Friday)."]
+
+
+def test_another_list_tool_in_the_turn_opens_nothing(seeded, model_server, thread, db):
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("list_reminders", {"date": TODAY}),
+                tool_call("list_events", {"date": TODAY}),
+            ]
+        ),
+        reply("Two reminders today and no events."),
+    )
+    events = turn(thread, db, "what is on today?")
+
+    assert views(events) == []
+    reminders = next(e for e in results(events) if e.text == "list_reminders")
+    assert "Pay rent" in reminders.data["result"]
+    assert "open on the screen" not in reminders.data["result"]
+    assert said(events) == "Two reminders today and no events."
+    assert engine._view(thread, db) is None
+
+
+# ---------- changing a reminder by its number ----------
+
+
+def asked_to(model_server, thread, db, name, arguments, text, marked=True):
+    """The turn that asks first; `marked`: a row of the view is the one asked about."""
+    model_server.script(final(tool_calls=[tool_call(name, arguments)]))
+    events = turn(thread, db, text)
+    assert events[-1].kind == "approval_request"
+    assert (events[-2].kind == "view") is marked
+    return events
+
+
+def answered(model_server, thread, db, events, yes, words="Done."):
+    model_server.script(reply(words))
+    return list(
+        engine.resolve_approval(thread, events[-1].data["request_id"], yes, db_path=db)
+    )
+
+
+def test_update_by_number_asks_with_the_row_marked_and_a_yes_lists_it_again(
+    seeded, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    events = asked_to(
+        model_server,
+        thread,
+        db,
+        "update_reminder",
+        {"number": 2, "done": True},
+        "mark the second one as done",
+    )
+    [asking] = views(events)
+    assert (asking["version"], asking["asking"]) == (1, 2)
+    assert "Pay rent" in json.dumps(events[-1].data["decision"])
+
+    after = answered(model_server, thread, db, events, True)
+    [view] = views(after)
+    assert (view["version"], view["asking"]) == (2, None)
+    assert [r["text"] for r in view["rows"]] == ["Call the bank", "Pick up the parcel"]
+    assert stored(seeded["Pay rent"])["done"] == 1
+    [result] = results(after)
+    assert result.data["ok"] is True
+    assert result.data["result"].startswith(f"Reminder #{seeded['Pay rent']} changed")
+    assert [e.kind for e in after].index("view") > [e.kind for e in after].index(
+        "tool_result"
+    )
+
+
+def test_delete_by_number_asks_with_the_row_marked_and_a_yes_lists_it_again(
+    seeded, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    events = asked_to(
+        model_server,
+        thread,
+        db,
+        "delete_reminder",
+        {"number": 1},
+        "delete the first one",
+    )
+    assert views(events)[-1]["asking"] == 1
+
+    after = answered(model_server, thread, db, events, True)
+    [view] = views(after)
+    assert view["version"] == 2
+    assert [r["text"] for r in view["rows"]] == ["Pay rent", "Pick up the parcel"]
+    assert stored(seeded["Call the bank"]) is None
+
+
+def test_a_no_clears_the_asked_row_and_changes_nothing(
+    seeded, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    events = asked_to(
+        model_server, thread, db, "delete_reminder", {"number": 3}, "delete the third"
+    )
+    after = answered(model_server, thread, db, events, False, "Left it.")
+    assert views(after)[-1]["asking"] is None
+    assert views(after)[-1]["version"] == 1  # nothing changed: no new list
+    assert stored(seeded["Pick up the parcel"]) is not None
+
+
+def test_naming_by_id_still_works_and_marks_its_row_when_it_is_on_the_screen(
+    seeded, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    parcel = seeded["Pick up the parcel"]
+    events = asked_to(
+        model_server,
+        thread,
+        db,
+        "update_reminder",
+        {"reminder_id": parcel, "time": "18:00"},
+        "move the parcel to six",
+    )
+    assert views(events)[-1]["asking"] == 3
+
+    after = answered(model_server, thread, db, events, True)
+    [view] = views(after)
+    assert view["version"] == 2
+    assert view["rows"][2] == row(
+        3, "Pick up the parcel", "Friday, December 4 at 6:00 PM"
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments", "refused"),
+    [
+        (
+            "update_reminder",
+            {"number": 7, "done": True},
+            "There is no reminder 7. The list on the screen has 3 reminders.",
+        ),
+        (
+            "delete_reminder",
+            {"number": 0},
+            "There is no reminder 0. The list on the screen has 3 reminders.",
+        ),
+        (
+            "delete_reminder",
+            {},
+            (
+                "Say which reminder: its number in the list on the screen (number), "
+                "or its id (reminder_id)."
+            ),
+        ),
+    ],
+)
+def test_a_number_not_on_the_screen_is_refused_before_anything_is_asked(
+    seeded, model_server, thread, db, name, arguments, refused
+):
+    listed(model_server, thread, db)
+    model_server.script(
+        final(tool_calls=[tool_call(name, arguments)]), reply("There is no such one.")
+    )
+    events = turn(thread, db, "change that one")
+
+    [result] = results(events)
+    assert (result.data["result"], result.data["ok"]) == (refused, False)
+    assert not [e for e in events if e.kind == "approval_request"]
+    assert views(events) == []
+
+
+def test_without_a_reminders_list_a_number_names_nothing(seeded):
+    refused = "There is no reminder 1. There is no list of reminders on the screen."
+    assert registry.check("update_reminder", {"number": 1, "done": True}) == refused
+    with app_view.held(app_view.Screen(None)):
+        assert registry.check("delete_reminder", {"number": 1}) == refused
+
+
+def test_an_add_lists_the_open_view_again(seeded, model_server, thread, db):
+    listed(model_server, thread, db)
+    events = asked_to(
+        model_server,
+        thread,
+        db,
+        "add_reminder",
+        {"text": "Water the plants", "date": TODAY, "time": "12:00"},
+        "remind me to water the plants at noon",
+        marked=False,
+    )
+    after = answered(model_server, thread, db, events, True)
+    [view] = views(after)
+    assert view["version"] == 2
+    assert [r["text"] for r in view["rows"]] == [
+        "Call the bank",
+        "Pay rent",
+        "Water the plants",
+        "Pick up the parcel",
+    ]
+
+
+# ---------- the user's clicks ----------
+
+
+def test_the_user_marks_a_row_done_and_the_model_is_told_in_one_line(
+    seeded, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    calls = len(model_server.chats)
+
+    after = engine.screen_click(thread, "done", 2, 1, db_path=db)
+
+    assert len(model_server.chats) == calls  # no model call
+    assert isinstance(after, reminders_view.View) and after.version == 2
+    assert [r.text for r in after.rows] == ["Call the bank", "Pick up the parcel"]
+    assert stored(seeded["Pay rent"])["done"] == 1
+    assert screen_events(thread, db) == [{"event": "done", "n": 2, "text": "Pay rent"}]
+    assert engine._view(thread, db) == after
+
+    model_server.script(reply("Nice."))
+    turn(thread, db, "thanks")
+    assert user_contents(model_server)[-1] == (
+        '[On the screen: the user marked reminder 2 as done: "Pay rent".]\nthanks'
+    )
+
+
+def test_the_user_marks_a_done_row_not_done(seeded, model_server, thread, db):
+    listed(model_server, thread, db, {"done": True})
+    after = engine.screen_click(thread, "undone", 1, 1, db_path=db)
+
+    assert after.version == 2 and after.rows == ()
+    assert stored(seeded["Buy milk"])["done"] == 0
+    model_server.script(reply("Ok."))
+    turn(thread, db, "oops")
+    assert user_contents(model_server)[-1] == (
+        '[On the screen: the user marked reminder 1 as not done: "Buy milk".]\noops'
+    )
+    # an empty list says so
+    assert tool_contents(model_server) == [
+        "Reminders is open on the screen. Its list (done) is empty."
+    ]
+
+
+def test_the_click_line_loses_quotes_and_is_cut():
+    text = 'Say "happy birthday" to ' + "Grandma " * 20
+    line = reminders_view.APP.event_line({"event": "done", "n": 4, "text": text})
+    words = " ".join(text.replace('"', "").split())[:80].rstrip()
+    assert line == f'[On the screen: the user marked reminder 4 as done: "{words}".]'
+    assert len(words) == 80 and '"' not in words
+
+
+def test_the_last_reminder_marked_done_leaves_an_empty_list_the_model_reads(
+    model_server, thread, db
+):
+    add("Pay rent", TODAY, "09:00")
+    listed(model_server, thread, db)
+    after = engine.screen_click(thread, "done", 1, 1, db_path=db)
+    assert (after.version, after.rows) == (2, ())
+
+    model_server.script(reply("All done."))
+    turn(thread, db, "anything left?")
+    assert tool_contents(model_server) == [
+        "Reminders is open on the screen. Its list (due today or overdue) is empty."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("action", "value", "version", "refused"),
+    [
+        ("done", 2, 9, "stale"),
+        ("done", 9, 1, "row"),
+        ("open", 1, 1, "action"),
+        ("search", "bank", 1, "action"),
+        ("tab", "unread", 1, "tab"),
+    ],
+)
+def test_a_click_reminders_does_not_do_is_refused(
+    seeded, model_server, thread, db, action, value, version, refused
+):
+    listed(model_server, thread, db)
+    assert engine.screen_click(thread, action, value, version, db_path=db) == refused
+    assert screen_events(thread, db) == []
+
+
+def test_the_user_switches_tab_and_the_model_reads_that_list(
+    seeded, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    week = engine.screen_click(thread, "tab", "week", 1, db_path=db)
+
+    assert (week.version, week.title, week.tab) == (2, "This week", "week")
+    assert [r.text for r in week.rows] == ["Pay rent", "Pick up the parcel", "Dentist"]
+    assert screen_events(thread, db) == [
+        {"event": "tab", "tab": "week", "label": "This week"}
+    ]
+    later = engine.screen_click(thread, "tab", "later", 2, db_path=db)
+    assert [r.text for r in later.rows] == ["Renew the passport"]
+    week = engine.screen_click(thread, "tab", "week", 3, db_path=db)
+
+    model_server.script(reply("Ok."))
+    turn(thread, db, "and the dentist?")
+    # the list the user asked for is a list_reminders result of the screen's: its
+    # rows are read in its place, and the earlier lists are retired
+    assert tool_contents(model_server) == [
+        RETIRED_REMINDERS,
+        RETIRED_REMINDERS,
+        RETIRED_REMINDERS,
+        (
+            "Reminders is open on the screen. The user is looking at this list (3 "
+            "reminders):\n"
+            "1. Pay rent | Friday, December 4 at 9:00 AM\n"
+            "2. Pick up the parcel | Friday, December 4 at 5:00 PM\n"
+            "3. Dentist | Tuesday, December 8\n"
+            "The user can see this list: do not repeat it, say one short line. To "
+            "change a reminder, give its number."
+        ),
+    ]
+    assert user_contents(model_server)[-1] == (
+        "[On the screen: the user switched the list to This week.]\nand the dentist?"
+    )
+
+
+# ---------- Mail and Reminders: one view ----------
+
+
+def _email(file_id: str, **fields) -> dict:
+    return {
+        "id": file_id,
+        "timestamp": "2026-12-03T10:00:00",
+        "sender": "Mark Davies <mark@example.com>",
+        "recipients": ["owner@example.com"],
+        "cc": [],
+        "bcc": [],
+        "subject": "Hello",
+        "body": "Hello.",
+        "status": "received",
+        "read": True,
+        **fields,
+    }
+
+
+@pytest.fixture
+def mail(tmp_path, monkeypatch):
+    """The Gmail double over two emails, connected for the test (it brings `screen`
+    to the menu)."""
+    path = tmp_path / "mailbox.json"
+    emails = [_email("hike", subject="Hiking Saturday"), _email("bill", read=False)]
+    path.write_text(
+        json.dumps({"account_email": "owner@example.com", "emails": emails})
+    )
+    args = ["-m", "gmail_double", "--mailbox", str(path), "--approval", "allowed"]
+    server = Server(
+        name="gmail",
+        definition=settings.definition("gmail"),
+        command=sys.executable,
+        args=(*args, "--today", TODAY),
+        env={"PYTHONPATH": str(demo.SOURCE)},
+    )
+    monkeypatch.setattr(security, "known_contacts", lambda: frozenset())
+    with ExitStack() as stack:
+        hub = stack.enter_context(mcp.connected([server]))
+        deadline = time.monotonic() + server.connect_seconds
+        while time.monotonic() < deadline and any(
+            s.state == "starting" for s in hub.status()
+        ):
+            time.sleep(0.02)
+        yield hub
+
+
+def test_a_list_of_one_app_replaces_the_others_view_and_retires_its_list(
+    mail, seeded, model_server, thread, db
+):
+    model_server.script(final(tool_calls=[tool_call("find_emails", {})]))
+    mailed = turn(thread, db, "show me my mail")
+    assert views(mailed)[0]["app"] == "mail"
+    assert engine._read_by([], record.entries(thread, db_path=db)) == ["find_emails"]
+
+    events = listed(model_server, thread, db)
+    [view] = views(events)
+    assert (view["app"], view["version"]) == ("reminders", 2)
+    assert said(events) == "You have 3 reminders today."
+    # Mail's rows left the screen, and with them what the chat had read of strangers
+    assert engine._read_by([], record.entries(thread, db_path=db)) == []
+
+    model_server.script(reply("Ok."))
+    turn(thread, db, "thanks")
+    assert tool_contents(model_server, "find_emails") == [builder.RETIRED_LIST]
+    assert tool_contents(model_server) == [TODAY_SHOWN]
+
+    # Mail's numbers name nothing while Reminders is open, and Reminders' none in Mail
+    model_server.script(
+        final(tool_calls=[tool_call("read_email", {"number": 1})]), reply("No.")
+    )
+    [refused] = results(turn(thread, db, "open the first email"))
+    assert refused.data["result"] == (
+        "There is no email 1. There is no list of emails on the screen."
+    )
+
+    # the user opens Mail: it replaces Reminders, whose list is retired
+    started = engine.screen_click(thread, "start", "mail", None, db_path=db)
+    assert isinstance(started, mail_view.View) and started.version == 3
+    model_server.script(
+        final(tool_calls=[tool_call("delete_reminder", {"number": 1})]), reply("No.")
+    )
+    [refused] = results(turn(thread, db, "delete the first one"))
+    assert refused.data["result"] == (
+        "There is no reminder 1. There is no list of reminders on the screen."
+    )
+    assert tool_contents(model_server) == [RETIRED_REMINDERS]
+    assert user_contents(model_server)[-1] == (
+        "[On the screen: the user opened Mail.]\ndelete the first one"
+    )
+
+    # and Reminders again, replacing Mail
+    back = engine.screen_click(thread, "start", "reminders", None, db_path=db)
+    assert isinstance(back, reminders_view.View)
+    assert (back.version, back.tab) == (4, "today")
+    assert engine.screen_click(thread, "start", "reminders", None, db_path=db) == (
+        "stale"
+    )
+
+
+def test_screen_closes_reminders_and_code_ends_the_turn(
+    mail, seeded, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    calls = len(model_server.chats)
+    model_server.script(final(tool_calls=[tool_call("screen", {"action": "close"})]))
+    events = turn(thread, db, "close it")
+
+    assert len(model_server.chats) == calls + 1
+    [result] = results(events)
+    assert (result.data["result"], result.data["ok"]) == ("Reminders is closed.", True)
+    assert views(events) == [None]
+    assert said(events) == "Closed Reminders."
+    assert engine._view(thread, db) is None
+
+    model_server.script(reply("Ok."))
+    turn(thread, db, "thanks")
+    assert tool_contents(model_server) == [RETIRED_REMINDERS]
+
+    started = engine.screen_click(thread, "start", "reminders", None, db_path=db)
+    assert isinstance(started, reminders_view.View) and started.version == 2
+
+
+@pytest.mark.parametrize(
+    ("action", "refused"),
+    [
+        ("back", "No reminder is open. The list is already showing."),
+        ("jump", "action is one of back, close."),
+    ],
+)
+def test_screen_refuses_what_reminders_does_not_have(
+    mail, seeded, model_server, thread, db, action, refused
+):
+    listed(model_server, thread, db)
+    model_server.script(
+        final(tool_calls=[tool_call("screen", {"action": action})]),
+        reply("The list is already showing."),
+    )
+    events = turn(thread, db, "go back")
+
+    [result] = results(events)
+    assert (result.data["result"], result.data["ok"]) == (refused, False)
+    assert views(events) == []
+    assert said(events) == "The list is already showing."
+
+
+# ---------- the web call ----------
+
+
+@pytest.fixture
+def client(db, monkeypatch):
+    """The app, its start-up not run, with no read-ahead."""
+    monkeypatch.setattr(engine, "read_ahead", lambda *a, **k: True)
+    app = api.create_app(db_path=db, web_dist=db.parent / "none")
+    return TestClient(app, base_url=HERE)
+
+
+def test_start_names_its_app_and_reminders_clicks_answer_with_their_codes(
+    seeded, model_server, thread, db, client
+):
+    url = f"/v0/threads/{thread}/view"
+    bad = client.post(url, json={"action": "start", "app": "calendar"})
+    assert (bad.status_code, bad.json()) == (422, {"error": "app"})
+
+    started = client.post(url, json={"action": "start", "app": "reminders"})
+    assert started.status_code == 200
+    view = started.json()["view"]
+    assert (view["app"], view["version"], view["title"]) == ("reminders", 1, "Today")
+    assert len(view["rows"]) == 3
+    assert client.get(f"/v0/threads/{thread}").json()["view"] == view
+    assert screen_events(thread, db) == [{"event": "start"}]
+
+    again = client.post(url, json={"action": "start", "app": "reminders"})
+    assert (again.status_code, again.json()) == (409, {"error": "stale"})
+    for click, error in [
+        ({"action": "open", "row": 1, "version": 1}, "click"),
+        ({"action": "search", "query": "bank", "version": 1}, "click"),
+        ({"action": "tab", "tab": "unread", "version": 1}, "tab"),
+        ({"action": "tab", "tab": "inbox", "version": 1}, "tab"),
+        ({"action": "done", "version": 1}, "row"),
+    ]:
+        refused = client.post(url, json=click)
+        assert (refused.status_code, refused.json()) == (422, {"error": error}), click
+
+    done = client.post(url, json={"action": "done", "row": 1, "version": 1})
+    assert done.status_code == 200
+    assert done.json()["view"]["version"] == 2
+    assert [r["text"] for r in done.json()["view"]["rows"]] == [
+        "Pay rent",
+        "Pick up the parcel",
+    ]
+    assert {key for r in done.json()["view"]["rows"] for key in r} == {
+        "n",
+        "text",
+        "when",
+        "done",
+        "overdue",
+    }  # no ids
+    week = client.post(url, json={"action": "tab", "tab": "week", "version": 2})
+    assert week.json()["view"]["filter"] == {"tab": "week", "search": None}
+    closed = client.post(url, json={"action": "close", "version": 3})
+    assert (closed.status_code, closed.json()) == (200, {"view": None})

@@ -8,6 +8,12 @@ out is refused before the user is asked to approve it. A reminder some minutes f
 (`add_reminder_from_now`) is turned into the `add_reminder` at that day and time once,
 when the request is received (its `settle`), so the card shows and the yes saves the
 same moment.
+
+Reminders is an app on the chat's screen (`assistant.reminders_view`): a list that
+`list_reminders` finds is shown there as a numbered list when it is the only tool of
+the turn that makes one, and the model is told only how many; `update_reminder` and
+`delete_reminder` take a row's number on it as well as an id, their question marks
+that row, and after any change the list on the screen is listed again.
 """
 
 import re
@@ -16,12 +22,17 @@ from datetime import date as Day
 from datetime import timedelta
 from typing import NoReturn
 
-from assistant import clock
+from assistant import clock, reminders_view
 from assistant.tools import store, when
-from assistant.tools.tool import Card, Failure, Row, Tool, listing
+from assistant.tools.tool import Card, Failure, Row, Tool, ToolResult, listing
 
 SHOWN = 20  # the longest list given back whole
 NOT_A_RANGE = "Give date and until as the first and the last day of a range."
+NOT_A_NUMBER = "number is a whole number, such as 2."
+NOT_NAMED = (
+    "Say which reminder: its number in the list on the screen (number), or its id "
+    "(reminder_id)."
+)
 NOT_MINUTES = "minutes must be a whole number of minutes above zero."
 TOO_FAR = "minutes is too far ahead."
 NOT_SETTLED = (
@@ -76,12 +87,29 @@ def _existing(reminder_id) -> sqlite3.Row:
     return row
 
 
+def _named(reminder_id, number) -> sqlite3.Row:
+    """The reminder a request names: by its number in the Reminders list on the screen
+    when it gives one (`reminders_view.numbered`; the number wins over an id), else
+    by its id. Naming none, or one that is not there, is a `Failure`."""
+    if number is not None:
+        n = _whole(number)
+        if n is None:
+            raise Failure(NOT_A_NUMBER)
+        return _existing(reminders_view.numbered(n))
+    if reminder_id is None:
+        raise Failure(NOT_NAMED)
+    return _existing(reminder_id)
+
+
 # ---------- list ----------
 
 
 def _list_reminders(
     date: str | None = None, until: str | None = None, done: bool | None = None
-) -> str:
+) -> str | ToolResult:
+    """The reminders asked for, as lines for the model; or, when the Reminders view
+    shows them (`reminders_view.show`), only how many are on the screen, with the
+    turn's one-line answer."""
     if until is not None and date is None:
         raise Failure(NOT_A_RANGE)
     where, params = ["done = ?"], [1 if done is True else 0]
@@ -99,6 +127,9 @@ def _list_reminders(
             "ORDER BY date,time,id",
             params,
         ).fetchall()
+    shown = reminders_view.show(date, until, done)
+    if shown is not None and shown.rows:
+        return reminders_view.receipt(shown)
     if rows:
         lines = [
             f"#{r['id']} · {_when(r['date'], r['time'])} · {r['text']}" for r in rows
@@ -130,11 +161,13 @@ def _check_add(text: str, date: str, time: str | None = None) -> None:
 
 
 def _add_reminder(text: str, date: str, time: str | None = None) -> str:
+    """Add it; the Reminders list on the screen, when there is one, is listed again."""
     text, day, at = _new(text, date, time)
     with store.connect() as conn:
         rid = conn.execute(
             "INSERT INTO reminders (text,date,time) VALUES (?,?,?)", (text, day, at)
         ).lastrowid
+    reminders_view.refresh()
     return f"Reminder #{rid} set for {_when(day, at)}: {text}"
 
 
@@ -209,15 +242,16 @@ def _not_settled(text: str, minutes: object) -> NoReturn:
 
 def _change(
     reminder_id,
+    number,
     text: str | None,
     date: str | None,
     time: str | None,
     done: bool | None,
 ) -> tuple[sqlite3.Row, dict, list[str]]:
-    """What a request changes in a stored reminder: (the reminder as it is, the
-    columns to write, the changes in words). Each way it can not be done is a
+    """What a request changes in a stored reminder (`_named`): (the reminder as it
+    is, the columns to write, the changes in words). Each way it can not be done is a
     `Failure`, before anything is written."""
-    row = _existing(reminder_id)
+    row = _named(reminder_id, number)
     if text is None and date is None and time is None and done is not True:
         raise Failure("Nothing to change: give a new date, time or text, or done.")
     new_text = _text(text) if text is not None else row["text"]
@@ -250,28 +284,33 @@ def _change(
 
 
 def _check_update(
-    reminder_id,
+    reminder_id=None,
     text: str | None = None,
     date: str | None = None,
     time: str | None = None,
     done: bool | None = None,
+    number=None,
 ) -> None:
-    _change(reminder_id, text, date, time, done)
+    _change(reminder_id, number, text, date, time, done)
 
 
 def _update_reminder(
-    reminder_id,
+    reminder_id=None,
     text: str | None = None,
     date: str | None = None,
     time: str | None = None,
     done: bool | None = None,
+    number=None,
 ) -> str:
-    row, columns, changes = _change(reminder_id, text, date, time, done)
+    """Change it; the Reminders list on the screen, when there is one, is listed
+    again."""
+    row, columns, changes = _change(reminder_id, number, text, date, time, done)
     with store.connect() as conn:
         conn.execute(
             f"UPDATE reminders SET {', '.join(f'{c}=?' for c in columns)} WHERE id=?",
             [*columns.values(), row["id"]],
         )
+    reminders_view.refresh()
     now = {**dict(row), **columns}
     return (
         f"Reminder #{row['id']} changed ({', '.join(changes)}). "
@@ -281,14 +320,17 @@ def _update_reminder(
 
 def _card_update(args: dict) -> Card:
     """The question before a reminder is changed: the reminder as it will be, each
-    value that changes with what it is now."""
+    value that changes with what it is now. Its row on the screen, when it is there,
+    is marked as the one asked about."""
     row, columns, _ = _change(
         args.get("reminder_id"),
+        args.get("number"),
         args.get("text"),
         args.get("date"),
         args.get("time"),
         args.get("done"),
     )
+    reminders_view.ask(row["id"])
     now = {**dict(row), **columns}
     when_now = _in_words(now["date"], now["time"])
     when_was = _in_words(row["date"], row["time"])
@@ -313,22 +355,26 @@ def _card_update(args: dict) -> Card:
 # ---------- delete ----------
 
 
-def _check_delete(reminder_id) -> None:
-    _existing(reminder_id)
+def _check_delete(reminder_id=None, number=None) -> None:
+    _named(reminder_id, number)
 
 
-def _delete_reminder(reminder_id) -> str:
-    """Delete exactly one reminder by id. The echo names what was removed so the trace
-    stays legible."""
-    row = _existing(reminder_id)
+def _delete_reminder(reminder_id=None, number=None) -> str:
+    """Delete exactly one reminder (`_named`). The echo names what was removed so the
+    trace stays legible. The Reminders list on the screen, when there is one, is
+    listed again."""
+    row = _named(reminder_id, number)
     with store.connect() as conn:
         conn.execute("DELETE FROM reminders WHERE id=?", (row["id"],))
+    reminders_view.refresh()
     return f"Deleted reminder #{row['id']} ({row['date']}: {row['text']})."
 
 
 def _card_delete(args: dict) -> Card:
-    """The question before a reminder is deleted: the reminder as it is now."""
-    row = _existing(args.get("reminder_id"))
+    """The question before a reminder is deleted: the reminder as it is now. Its row
+    on the screen, when it is there, is marked as the one asked about."""
+    row = _named(args.get("reminder_id"), args.get("number"))
+    reminders_view.ask(row["id"])
     return Card(
         kind="reminder",
         title="Delete this reminder?",
@@ -349,6 +395,10 @@ def _card_delete(args: dict) -> Card:
 _ID = {
     "type": "integer",
     "description": "Its id: the number after '#' in list_reminders.",
+}
+_NUMBER = {
+    "type": "integer",
+    "description": "The reminder's number in the list on the screen.",
 }
 
 list_reminders = Tool(
@@ -427,8 +477,9 @@ update_reminder = Tool(
                 "type": "boolean",
                 "description": "true when the user has done it.",
             },
+            "number": _NUMBER,
         },
-        "required": ["reminder_id"],
+        "required": [],
     },
     run=_update_reminder,
     destroys=True,
@@ -442,8 +493,8 @@ delete_reminder = Tool(
     "cancel it.",
     parameters={
         "type": "object",
-        "properties": {"reminder_id": _ID},
-        "required": ["reminder_id"],
+        "properties": {"reminder_id": _ID, "number": _NUMBER},
+        "required": [],
     },
     run=_delete_reminder,
     destroys=True,

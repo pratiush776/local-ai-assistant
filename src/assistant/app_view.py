@@ -1,0 +1,269 @@
+"""The app open on the screen of one chat, held by code: the framework every app (Mail,
+Reminders) is built on.
+
+Each chat has at most one view, of one app: the rows of its list in order (each with
+the real id of what it shows, which never leaves the backend), the tab or the search
+the list shows, what is open and its text as the model reads it, which row a waiting
+question is about (`asking`), and a version number that changes with every new list
+and keeps counting across apps and closes. It is kept in the chat's record as an
+``app_view`` note; the latest one is the view, or says that its app was closed
+(`closed`): the chat then has no view until a new list is shown. A list one app shows
+replaces the view of another. The page draws the view (`View.page`, without the ids
+and the model's text); the model points into it by row number.
+
+What an app supplies is its `App` (its words, its tabs, its tools, whether its rows are
+text written by others, what the user's click on a row does) and, in its own module
+(`assistant.mail_view`, `assistant.reminders_view`), its `Row` and its `View`;
+`assistant.apps` names every app. While a tool runs, the turn loop puts the chat's view
+in `current` (a `Screen`), so the tool can read it, show a new one or close it (the
+`screen` tool's body is `move`). What the model reads of the view (the rows in place of
+the result that made the list, a click as one line in front of the user's next
+message, an older list retired) is the request builder's (`context.builder`), which
+is handed the apps (`assistant.apps` fills its `APPS`).
+
+Imports nothing of the package but `tools.tool` and the request builder (which imports
+nothing), so every app, the tools, the turn loop and the web calls can all use it.
+"""
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, fields, replace
+from typing import Any, ClassVar
+
+from assistant.context import builder
+from assistant.tools.tool import Failure, ToolResult
+
+NOTE = builder.APP_VIEW  # the note that holds the view
+
+# What a list tool tells the model when it showed a list: how many rows, never the rows.
+SHOWN = (
+    "{title} is now open on the screen, showing {count} ({what}). The user can see "
+    "them. Say one short line."
+)
+# What `screen` tells the model, and the turn's answer code writes after it (the
+# result's ``answer``), by action.
+MOVED = {
+    "back": ("The list is showing again.", "Back to the list."),
+    "close": ("{title} is closed.", "Closed {title}."),
+}
+NOTHING_OPEN = "No {noun} is open. The list is already showing."
+NOTHING_ON_SCREEN = "Nothing is open on the screen."
+
+
+@dataclass(frozen=True)
+class App:
+    """What one app supplies to the framework. Its words: `title` ("Mail"), `noun`
+    and `nouns` ("email", "emails"). Its list: `list_tool` makes it, `tabs` are the
+    tabs along its top in order (id: label; the first is where it opens), and
+    `tab_arguments` gives the list tool's arguments that make a tab's list.
+    `rows_head` (with ``{count}``) and `rows_tail` are the lines around its rows for
+    the model, and `empty` (with ``{what}``) what the model reads for an empty list on
+    the screen (None: the list tool's own result says it). `outside_text`: its rows,
+    and what it opens, are text written by others: fenced, and read by every turn of
+    the chat. `always_shows`: every result of its list tool is a list on the screen,
+    an empty one too; else only a result that made a view is one.
+
+    The user's clicks on a row are `row_actions`; `act` does one on the view held
+    (`current`, its row's number given) and gives the screen event's data, or None when
+    it could not be done; `event_line` writes the model's line for such an event (None
+    for an event it does not know). `search_arguments` gives the list tool's arguments
+    for the user's search words (None: no search), and `searched` names what is
+    searched in the model's line about it. An app that opens a row has `open_tool`,
+    and the lines around the open item's text (`open_head`, with ``{n}``, and
+    `open_tail`) and after its result in full (`opened`)."""
+
+    name: str  # its id, as the page receives it
+    title: str
+    noun: str
+    nouns: str
+    list_tool: str
+    tabs: dict[str, str]
+    tab_arguments: Callable[[str], dict]
+    rows_head: str
+    rows_tail: str
+    outside_text: bool
+    always_shows: bool
+    row_actions: tuple[str, ...]
+    act: Callable[[str, int], dict | None]
+    event_line: Callable[[dict], str | None]
+    empty: str | None = None
+    search_arguments: Callable[[str], dict] | None = None
+    searched: str = ""
+    open_tool: str | None = None
+    open_head: str = ""
+    open_tail: str = ""
+    opened: str = ""
+
+    def count(self, n: int) -> str:
+        """`n` rows in words: "1 email", "3 emails"."""
+        return f"1 {self.noun}" if n == 1 else f"{n} {self.nouns}"
+
+    def shown(self, n: int, what: str) -> str:
+        """What its list tool tells the model after showing `n` rows (`SHOWN`)."""
+        return SHOWN.format(title=self.title, count=self.count(n), what=what)
+
+    def on_screen(self, view: "View | None") -> str:
+        """What is on the screen, for a refusal of one of its numbers: "The list on
+        the screen has 5 emails." The view of another app holds none of its rows."""
+        if view is None or view.app is not self:
+            return f"There is no list of {self.nouns} on the screen."
+        return f"The list on the screen has {self.count(len(view.rows))}."
+
+
+@dataclass(frozen=True)
+class View:
+    """The chat's view, of the app its class names (`app`, with its `row_type`; each
+    app's module has its own). `what` is the list in plain words for the model ("from
+    Amazon"); `request_id` is the list tool's request that made the list: the model's,
+    or the one recorded for a list the user asked for on the screen (None only while no
+    request is recorded for it); `tab` is the id of the tab the list is, or None;
+    `search` is the user's own search words, or None; `fence` is the opening and
+    closing text of the untrusted-data fence around the rows of an app whose rows are
+    outside text, for the model to read them where no result holds them. `open` is None
+    or the open item as the page shows it (``{"n", ...}``); `open_text` is its text as
+    the model reads it, and `open_fence` its fence. Each fence is made once, when the
+    view is kept, so the request built from it comes out the same each time. `asking`
+    is the row a waiting question is about, or None."""
+
+    version: int
+    title: str
+    what: str
+    as_of: str
+    rows: tuple[Any, ...]
+    request_id: str | None = None
+    tab: str | None = None
+    search: str | None = None
+    fence: list[str] | None = None
+    open: dict | None = None
+    open_text: str | None = None
+    open_fence: list[str] | None = None
+    asking: int | None = None
+
+    app: ClassVar[App]
+    row_type: ClassVar[type]
+
+    def row(self, n: int) -> Any | None:
+        return next((row for row in self.rows if row.n == n), None)
+
+    def page(self) -> dict:
+        """The view as the page receives it: no ids, no fences, not the model's
+        text."""
+        return {
+            "app": self.app.name,
+            "version": self.version,
+            "title": self.title,
+            "as_of": self.as_of,
+            "filter": {"tab": self.tab, "search": self.search},
+            "tabs": [
+                {"id": tab, "label": label} for tab, label in self.app.tabs.items()
+            ],
+            "rows": [row.page() for row in self.rows],
+            "open": self.open,
+            "asking": self.asking,
+        }
+
+    def data(self) -> dict:
+        """The view as its note keeps it, its app named."""
+        kept = {field.name: getattr(self, field.name) for field in fields(self)}
+        kept["rows"] = [vars(row) for row in self.rows]
+        return {"app": self.app.name, **kept}
+
+    @classmethod
+    def of(cls, data: dict) -> "View":
+        """The view a note kept (`data`)."""
+        given = {
+            field.name: data.get(field.name, field.default) for field in fields(cls)
+        }
+        given["rows"] = tuple(cls.row_type(**row) for row in data["rows"])
+        return cls(**given)
+
+
+def closed(version: int, app: App) -> dict:
+    """The data of the ``app_view`` note that closes `app`: no view, and the version of
+    the one closed, so that the next list's version is never one the page has seen."""
+    return {"closed": True, "version": version, "app": app.name}
+
+
+class Screen:
+    """The chat's view while a tool runs: what the tool reads (`view`), and what it
+    shows (`show`) or closes (`close`). `request_id` is the request being run (None for
+    a click). `version` is the version of the chat's latest view, shown or closed (0
+    before the first): a new list takes the next one. `app` is the app of the view
+    held, kept once it is closed. `lists` are the tools of the turn's requests that
+    make a list (`apps.LISTS`), this request's included (none for a click)."""
+
+    def __init__(
+        self,
+        view: View | None,
+        request_id: str | None = None,
+        version: int = 0,
+        lists: frozenset[str] = frozenset(),
+    ) -> None:
+        self.view = view
+        self.request_id = request_id
+        self.version = view.version if view is not None else version
+        self.app = view.app if view is not None else None
+        self.lists = lists
+        self.changed = False
+
+    def show(self, view: View) -> None:
+        self.view = view
+        self.version = view.version
+        self.app = view.app
+        self.changed = True
+
+    def close(self) -> None:
+        """Close the app: the chat has no view from now on (`closed`)."""
+        self.view = None
+        self.changed = True
+
+    def ask(self, n: int | None) -> None:
+        """Mark the row a question is about (None: no question waits)."""
+        if self.view is not None and self.view.asking != n:
+            self.show(replace(self.view, asking=n))
+
+
+current: ContextVar[Screen | None] = ContextVar("app_screen", default=None)
+
+
+@contextmanager
+def held(screen: Screen) -> Iterator[Screen]:
+    """`screen` is the chat's view for the tool calls inside the block."""
+    token = current.set(screen)
+    try:
+        yield screen
+    finally:
+        current.reset(token)
+
+
+def shown(app: App) -> View | None:
+    """The view held while a tool runs (`current`) when it is `app`'s, else None."""
+    screen = current.get()
+    view = screen.view if screen is not None else None
+    return view if view is not None and view.app is app else None
+
+
+def move(action: Any = None) -> ToolResult:
+    """`screen`: go back from the open item to its list, as the user's back does, or
+    close the app, on the chat's view (`current`), whichever app it is. Nothing is
+    fetched and nothing changes but what is shown. Done, the result carries the turn's
+    one-line answer (``data["answer"]``, `MOVED`, naming the app) for the engine."""
+    chosen = action.strip().lower() if isinstance(action, str) else None
+    if chosen not in MOVED:
+        raise Failure(f"action is one of {', '.join(MOVED)}.")
+    screen = current.get()
+    view = screen.view if screen is not None else None
+    if screen is None or view is None:
+        return ToolResult(NOTHING_ON_SCREEN, failed=True)
+    if chosen == "back":
+        if view.open is None:
+            return ToolResult(NOTHING_OPEN.format(noun=view.app.noun), failed=True)
+        screen.show(replace(view, open=None, open_text=None, open_fence=None))
+    else:
+        screen.close()
+    said, answer = MOVED[chosen]
+    title = view.app.title
+    return ToolResult(
+        said.format(title=title), data={"answer": answer.format(title=title)}
+    )

@@ -30,8 +30,8 @@ entry and on the ``summary`` and ``cleared`` notes recorded so far, and on nothi
 else. So until the next such note, a request is the previous request plus messages for
 the entries added since. The builder never shortens or summarises anything on its own
 initiative; only a recorded note does. (The exceptions: `Request.waiting_on`, and
-the chat's mail view, passed in as `mail`: the rows of the list on the screen and the
-text of the email open on it change with the view, and a click's line, and a list the
+the chat's app view, passed in as `mail`: the rows of the list on the screen and the
+text of the item open on it change with the view, and a click's line, and a list the
 user asked for on the screen, move to the newest user message, see `build`.)
 
 **Rule 2: old results in short form, by note.** A tool result covered by a ``cleared``
@@ -65,8 +65,8 @@ from math import ceil
 from typing import TYPE_CHECKING, ClassVar
 
 if TYPE_CHECKING:
+    from ..app_view import App, View
     from ..conversations.record import Entry
-    from ..mail_view import View
 
 # ---------- fixed wording ----------
 
@@ -98,18 +98,19 @@ NO_RESULT_RECORDED = (
 
 STUB_OPENING = "[Short form of an earlier result. "
 
-# The chat's mail view (`assistant.mail_view`), as the model reads it. The list on the
-# screen is shown in place of the `find_emails` result that made it (the model's
-# request, or the one recorded for a list the user asked for on the screen), from the
-# turn after on, and the text of the email open on it after the list
-# (`OPEN_EMAIL_HEAD`, `OPEN_EMAIL_TAIL`); a list whose request a summary covers is
-# shown so in front of the user's newest message instead; every older list, and every
-# list once Mail is closed, is retired;
-# a `read_email` result is followed by `OPENED_EMAIL`; a click on the screen (a
-# ``screen_event`` note) is one line in front of the user's newest message
-# (`screen_line`).
-MAIL_LIST_TOOL = "find_emails"
-MAIL_OPEN_TOOL = "read_email"
+# The chat's app view (`assistant.app_view`), as the model reads it. The list on the
+# screen is shown in place of the result of its app's list tool that made it (the
+# model's request, or the one recorded for a list the user asked for on the screen),
+# from the turn after on, and the text of the item open on it after the list (its
+# app's `open_head`, `open_tail`); a list whose request a summary covers is shown so in
+# front of the user's newest message instead; every older list, and every list once
+# its app is closed or another app's list is shown, is retired (`RETIRED`); the
+# result of an app's open tool is followed by its `opened` sentence; a click on the
+# screen (a ``screen_event`` note) is one line in front of the user's newest message
+# (`screen_line`). The view is kept in ``app_view`` notes. Each app's wording is its
+# `App`'s; Mail's sampled sentences stay here, where they have always been, and
+# `assistant.mail_view` reads them.
+APP_VIEW = "app_view"
 SCREEN_EVENT = "screen_event"
 ROWS_HEAD = (
     "Mail is open on the screen. The user is looking at this list "
@@ -125,11 +126,28 @@ OPEN_EMAIL_HEAD = (
 OPEN_EMAIL_TAIL = (
     "The user can see this email. Answer questions about it from this text."
 )
-RETIRED_LIST = (
-    "[An earlier Mail list, no longer on the screen. Its numbers no longer apply.]"
+RETIRED = (
+    "[An earlier {title} list, no longer on the screen. Its numbers no longer apply.]"
 )
+RETIRED_LIST = RETIRED.format(title="Mail")
 OPENED_EMAIL = "This email is now open on the screen and the user can see it."
 SEARCH_LINE_CHARS = 80  # the user's search words, at most, in the line about it
+
+# Every app that can be open on a chat's screen, by name. `assistant.apps` fills it
+# when it is imported: the builder imports nothing of the package, so it is handed its
+# apps as it is handed everything else.
+APPS: dict[str, "App"] = {}
+
+
+def _listing(tool: str) -> "App | None":
+    """The app whose list `tool` shows, or None."""
+    return next((app for app in APPS.values() if app.list_tool == tool), None)
+
+
+def _opening(tool: str) -> "App | None":
+    """The app whose item `tool` opens, or None."""
+    return next((app for app in APPS.values() if app.open_tool == tool), None)
+
 
 # The one note that is shown to the model. The turn engine records it when a turn has
 # used up its steps or its working room, and the model then reads this message at that
@@ -400,10 +418,10 @@ def _stub(payload: dict, request: dict, settings: Settings) -> str:
 
     A result that is not trusted (text written by somebody other than the user: a web
     page, an email, a document) keeps no excerpt and so needs no fence: once its turn
-    is over, no stranger's text stays in the request, except the rows of the mail view
-    and the text of the email open on it (`_mail_shown`), which the engine counts as
-    read in every turn of their chat. It saves the fence's own words on every earlier
-    result."""
+    is over, no stranger's text stays in the request, except the rows of an app view
+    whose rows are outside text and the text of the item open on it (`_view_shown`),
+    which the engine counts as read in every turn of their chat. It saves the fence's
+    own words on every earlier result."""
     text = payload["result"]
     arguments = json.dumps(request["arguments"], ensure_ascii=False)
     if len(arguments) > STUB_ARGUMENT_CHARS:
@@ -415,49 +433,51 @@ def _stub(payload: dict, request: dict, settings: Settings) -> str:
     return f"{STUB_OPENING}{called}. It began:]\n{text[: settings.stub_chars]}"
 
 
-def screen_line(event: dict) -> str:
+def screen_line(event: dict, app: "App") -> str:
     """The one line a click on the screen (a ``screen_event`` note's data) is to the
-    model. The user's search words lose their double quotes and are cut at
-    `SEARCH_LINE_CHARS`."""
+    model, `app` the app it was made on. The user's search words lose their double
+    quotes and are cut at `SEARCH_LINE_CHARS`; a click on a row is its app's line
+    (`App.event_line`)."""
     happened = event.get("event")
-    if happened == "opened":
-        return f"[On the screen: the user opened email {event['n']}.]"
     if happened == "tab":
         return f"[On the screen: the user switched the list to {event['label']}.]"
     if happened == "search":
         words = " ".join(event["query"].replace('"', "").split())
         words = words[:SEARCH_LINE_CHARS].rstrip()
-        return f'[On the screen: the user searched mail for "{words}".]'
+        return f'[On the screen: the user searched {app.searched} for "{words}".]'
     if happened == "start":
-        return "[On the screen: the user opened Mail.]"
+        return f"[On the screen: the user opened {app.title}.]"
     if happened == "closed":
-        return "[On the screen: the user closed Mail.]"
+        return f"[On the screen: the user closed {app.title}.]"
+    on_a_row = app.event_line(event)
+    if on_a_row is not None:
+        return on_a_row
     return "[On the screen: the user went back to the list.]"
 
 
-def _rows_shown(mail: "View", fence: list[str] | None) -> str:
-    """The rows of the list on the screen as the model reads them, inside `fence`
-    (its opening and closing text, or None)."""
+def _rows_shown(view: "View", fence: list[str] | None) -> str:
+    """The rows of the list on the screen as the model reads them, between its app's
+    lines, inside `fence` (its opening and closing text, or None)."""
     opening, closing = fence or ("", "")
-    count = len(mail.rows)
-    head = ROWS_HEAD.format(count="1 email" if count == 1 else f"{count} emails")
-    lines = "\n".join(row.line() for row in mail.rows)
-    return f"{head}\n{opening}{lines}{closing}\n{ROWS_TAIL}"
+    app = view.app
+    head = app.rows_head.format(count=app.count(len(view.rows)))
+    lines = "\n".join(row.line() for row in view.rows)
+    return f"{head}\n{opening}{lines}{closing}\n{app.rows_tail}"
 
 
-def _mail_shown(
-    mail: "View", fence: list[str] | None, settings: Settings, with_open: bool
+def _view_shown(
+    view: "View", fence: list[str] | None, settings: Settings, with_open: bool
 ) -> str:
-    """The chat's mail view as the model reads it: the rows of the list on the screen
-    inside `fence` (`_rows_shown`), then, when `with_open`, the text of the email open
+    """The chat's app view as the model reads it: the rows of the list on the screen
+    inside `fence` (`_rows_shown`), then, when `with_open`, the text of the item open
     on it, inside its own fence and cut at the cap as a fresh result is
     (`_full_result`)."""
-    rows = _rows_shown(mail, fence)
-    if not with_open or mail.open is None or mail.open_text is None:
+    rows = _rows_shown(view, fence)
+    if not with_open or view.open is None or view.open_text is None:
         return rows
-    text = _full_result({"result": mail.open_text, "fence": mail.open_fence}, settings)
-    head = OPEN_EMAIL_HEAD.format(n=mail.open["n"])
-    return f"{rows}\n\n{head}\n{text}\n{OPEN_EMAIL_TAIL}"
+    text = _full_result({"result": view.open_text, "fence": view.open_fence}, settings)
+    head = view.app.open_head.format(n=view.open["n"])
+    return f"{rows}\n\n{head}\n{text}\n{view.app.open_tail}"
 
 
 def _shown_result(
@@ -467,23 +487,35 @@ def _shown_result(
     settings: Settings,
     mail: "View | None",
     with_open: bool,
+    made: frozenset[str],
 ) -> str:
     """A result as the model reads it: in full, or in short form once a ``cleared``
-    note covers it. The chat's mail view (`mail`) changes two tools' results: a
-    `find_emails` result in short form is the chat's mail view when it made that list
-    (`_mail_shown`; the open email's text with it when `with_open`; an empty list keeps
-    its own sentence), else the line saying its list is gone; a `read_email` result in
-    full is followed by the sentence saying the email is open on the screen."""
-    is_list = request["name"] == MAIL_LIST_TOOL and not payload["is_error"]
-    if is_list and short:
+    note covers it. The chat's app view (`mail`) changes two kinds of results. A
+    result of an app's list tool that is a list (every one, for an app that always
+    shows its list; else one whose request made a view, `made`) is, in short form, the
+    chat's view when it made that list (`_view_shown`; the open item's text with it
+    when `with_open`; an empty list keeps its own sentence, or reads its app's `empty`
+    one), else the line saying its list is gone (`RETIRED`). A result of an app's
+    open tool in full is followed by the sentence saying the item is open on the
+    screen."""
+    listing = _listing(request["name"])
+    is_list = (
+        listing is not None
+        and not payload["is_error"]
+        and (listing.always_shows or request["id"] in made)
+    )
+    if listing is not None and is_list and short:
         if mail is None or mail.request_id != request["id"]:
-            return RETIRED_LIST
+            return RETIRED.format(title=listing.title)
         if mail.rows:
-            return _mail_shown(mail, payload["fence"], settings, with_open)
+            return _view_shown(mail, payload["fence"], settings, with_open)
+        if listing.empty is not None:
+            return listing.empty.format(what=mail.what)
     full = _full_result(payload, settings)
     if not short:
-        if request["name"] == MAIL_OPEN_TOOL and not payload["is_error"]:
-            return f"{full}\n{OPENED_EMAIL}"
+        opening = _opening(request["name"])
+        if opening is not None and not payload["is_error"]:
+            return f"{full}\n{opening.opened}"
         return full
     if is_list:
         return full
@@ -522,44 +554,50 @@ class _Layout:
 
 
 def _screen_event(entries: Sequence["Entry"]) -> tuple[int, str] | None:
-    """The line for the newest user message about the clicks on the mail view since
+    """The line for the newest user message about the clicks on the app view since
     the user message before it: (that message's entry id, the line for the last
-    click). None when there was none."""
+    click, on the app whose view the latest ``app_view`` note before it was). None
+    when there was none."""
     users = [i for i, entry in enumerate(entries) if entry.kind == "user"]
     if not users:
         return None
     start = users[-2] + 1 if len(users) > 1 else 0
-    clicks = [
-        entry.payload["data"]
-        for entry in entries[start : users[-1]]
-        if entry.kind == "note" and entry.payload["what"] == SCREEN_EVENT
-    ]
+    app: App | None = None
+    clicks: list[tuple[dict, App]] = []
+    for index, entry in enumerate(entries[: users[-1]]):
+        if entry.kind != "note":
+            continue
+        if entry.payload["what"] == APP_VIEW:
+            app = APPS.get(entry.payload["data"].get("app", ""))
+        elif entry.payload["what"] == SCREEN_EVENT and index >= start and app:
+            clicks.append((entry.payload["data"], app))
     if not clicks:
         return None
-    return entries[users[-1]].id, screen_line(clicks[-1])
+    return entries[users[-1]].id, screen_line(*clicks[-1])
 
 
-def _read_in_full(entries: Sequence["Entry"], reach: int) -> bool:
-    """Whether a `read_email` result that opened an email is shown in full (after
-    `reach`, the furthest the notes put into short form or summarise): that result is
-    the open email's text already, so the view's copy of it is left out beside it."""
+def _read_in_full(entries: Sequence["Entry"], reach: int, tool: str | None) -> bool:
+    """Whether a result of `tool` (the open tool of the view's app) that opened an
+    item is shown in full (after `reach`, the furthest the notes put into short form
+    or summarise): that result is the open item's text already, so the view's copy of
+    it is left out beside it."""
     return any(
         entry.kind == "tool"
-        and entry.payload["tool_name"] == MAIL_OPEN_TOOL
+        and entry.payload["tool_name"] == tool
         and not entry.payload["is_error"]
         and entry.id > reach
         for entry in entries
     )
 
 
-def _mail_in_front(
+def _view_in_front(
     entries: Sequence["Entry"],
     covered: int,
     mail: "View | None",
     settings: Settings,
     with_open: bool,
 ) -> tuple[int, str] | None:
-    """The chat's mail view for the user's newest message, when no shown request made
+    """The chat's app view for the user's newest message, when no shown request made
     the list on the screen (a summary covers the request): (that message's entry id,
     the view as the model reads it). None when the list is shown in place of its
     result, or has no rows."""
@@ -574,7 +612,7 @@ def _mail_in_front(
     users = [entry.id for entry in entries if entry.kind == "user"]
     if made_here or not users:
         return None
-    return users[-1], _mail_shown(mail, mail.fence, settings, with_open)
+    return users[-1], _view_shown(mail, mail.fence, settings, with_open)
 
 
 def _lay_out(
@@ -593,8 +631,10 @@ def _lay_out(
         out.chars.append(chars)
         out.extras.append(MESSAGE_OVERHEAD + extra)
 
-    # The notes that change how earlier entries are shown. Nothing else does.
+    # The notes that change how earlier entries are shown. Nothing else does. (The
+    # ``app_view`` notes name the list requests that made a view: `_shown_result`.)
     cleared_through = 0
+    made: set[str] = set()
     for entry in entries:
         if entry.kind == "note":
             what = entry.payload["what"]
@@ -604,6 +644,8 @@ def _lay_out(
                 through = entry.payload["data"]["through"]
                 out.cleared.append((entry.id, through))
                 cleared_through = max(cleared_through, through)
+            elif what == APP_VIEW and entry.payload["data"].get("request_id"):
+                made.add(entry.payload["data"]["request_id"])
     summary_text = ""
     if out.summary is not None:
         out.covered = out.summary.payload["data"]["through"]
@@ -611,9 +653,11 @@ def _lay_out(
     with_open = (
         mail is not None
         and mail.open_text is not None
-        and not _read_in_full(entries, max(cleared_through, out.covered))
+        and not _read_in_full(
+            entries, max(cleared_through, out.covered), mail.app.open_tool
+        )
     )
-    in_front = _mail_in_front(entries, out.covered, mail, settings, with_open)
+    in_front = _view_in_front(entries, out.covered, mail, settings, with_open)
 
     parts = _system_parts(instructions, profile, summary_text)
     out.head_chars = [len(part) + 2 if part else 0 for part in parts]
@@ -711,7 +755,13 @@ def _lay_out(
             if result is not None:
                 short = result.id <= cleared_through
                 content = _shown_result(
-                    result.payload, request, short, settings, mail, with_open
+                    result.payload,
+                    request,
+                    short,
+                    settings,
+                    mail,
+                    with_open,
+                    frozenset(made),
                 )
                 out.result_ids.append(result.id)
                 shown_id: int | None = result.id
@@ -896,10 +946,11 @@ def build(
     of them, or everything after the latest summary's reach (the result is the same).
     `instructions` is the one instruction text, date included. `tools` is the menu,
     passed through untouched. `profile` is the block of durable facts about the user
-    (may be empty). `mail` is the chat's mail view (`assistant.mail_view`), None when
-    it has none (none yet, or Mail was closed): the list on the screen is shown in
-    place of the `find_emails` result that made it, and the text of the email open on
-    it after the list, except while a `read_email` result in full shows that text
+    (may be empty). `mail` is the chat's app view (`assistant.app_view`, of Mail or
+    another app; the name the Mail tests pass it by), None when it has none (none yet,
+    or its app was closed): the list on the screen is shown in place of the result of
+    its app's list tool that made it, and the text of the item open on it after the
+    list, except while a result of its app's open tool in full shows that text
     already; a list whose request a summary covers is shown the same way in front of
     the user's newest message; every older list is said to be gone, and the user's
     clicks on the screen since their message before are one line in front of their

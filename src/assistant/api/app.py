@@ -41,7 +41,7 @@ from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from assistant import mail_view, mcp
+from assistant import app_view, apps, mcp
 from assistant.agent import engine
 from assistant.api import runs
 from assistant.conversations import distiller, harvest, record, retirement
@@ -291,21 +291,30 @@ class Answer(BaseModel):
 
 
 class Click(BaseModel):
-    """A click on the chat's mail view; checked by the call (a 422 for what it can not
+    """A click on the chat's app view; checked by the call (a 422 for what it can not
     read)."""
 
-    action: object = None  # "open", "back", "close", "tab", "search" or "start"
-    row: object = None  # the row to open
-    tab: object = None  # the tab to switch to (`mail_view.TABS`)
+    # a row action of an app (`apps.ROW_ACTIONS`: "open", "done", "undone"), "back",
+    # "close", "tab", "search" or "start"
+    action: object = None
+    row: object = None  # the row a row action is on
+    tab: object = None  # the tab to switch to (one of the open app's tabs)
     query: object = None  # the user's search words
     version: object = None  # the view's version the page shows (none for "start")
+    app: object = None  # the app "start" opens (`apps.APPS`; Mail when none)
 
+
+# The actions that are no app's row action.
+VIEW_ACTIONS = ("back", "close", "tab", "search", "start")
 
 # What `engine.screen_click` says, as the call answers it.
 CLICK_REFUSED = {
     "busy": (409, {"error": "busy"}),
     "stale": (409, {"error": "stale"}),
     "missing": (404, {"error": "not_found"}),
+    "app": (422, {"error": "app"}),
+    "action": (422, {"error": "click"}),
+    "tab": (422, {"error": "tab"}),
     "row": (422, {"error": "row"}),
     "failed": (502, {"error": "not_opened"}),
 }
@@ -316,10 +325,10 @@ def _whole(value: object) -> bool:
 
 
 def _view(thread_id: str, db_path: Path) -> dict | None:
-    """The chat's mail view as the page receives it (no ids), or None (none yet, or
-    Mail was closed)."""
-    note = record.latest_note(thread_id, mail_view.NOTE, db_path=db_path)
-    view = None if note is None else mail_view.kept(note.payload["data"])
+    """The chat's app view as the page receives it (no ids), or None (none yet, or
+    its app was closed)."""
+    note = record.latest_note(thread_id, app_view.NOTE, db_path=db_path)
+    view = None if note is None else apps.kept(note.payload["data"])
     return None if view is None else view.page()
 
 
@@ -589,27 +598,34 @@ def create_app(
 
     @app.post(f"{API}/threads/{{thread_id}}/view")
     def click(thread_id: str, body: Click):
-        """A click on the chat's mail view: open a row, go back to the list, close
-        Mail (the answer's view is null, and the chat has none until it is opened
-        again), switch tab, search, or open Mail in a chat that has no view ("start",
-        without a version). Code does it, with no model call (`engine.screen_click`);
-        the model is told with the user's next message. Refused while a turn runs or a
-        question waits."""
+        """A click on the chat's app view: a row action of the open app (Mail opens
+        an email, Reminders marks one done or not done), go back to the list, close
+        the app (the answer's view is null, and the chat has none until it is opened
+        again), switch tab, search, or open an app ("start", without a version, with
+        `app`, Mail when none) in a chat that has no view of it, in place of another
+        app's. Code does it, with no model call (`engine.screen_click`); the model is
+        told with the user's next message. Refused while a turn runs or a question
+        waits."""
         action = body.action
         starting = action == "start"
-        if action not in ("open", "back", "close", "tab", "search", "start") or not (
+        on_a_row = isinstance(action, str) and action in apps.ROW_ACTIONS
+        if (action not in VIEW_ACTIONS and not on_a_row) or not (
             starting or _whole(body.version)
         ):
             return JSONResponse({"error": "click"}, status_code=422)
         value: object = None
-        if action == "open":
+        if on_a_row:
             if not _whole(body.row):
                 return JSONResponse({"error": "row"}, status_code=422)
             value = body.row
         elif action == "tab":
-            if not isinstance(body.tab, str) or body.tab not in mail_view.TABS:
+            if not isinstance(body.tab, str) or body.tab not in apps.TABS:
                 return JSONResponse({"error": "tab"}, status_code=422)
             value = body.tab
+        elif starting:
+            value = apps.DEFAULT if body.app is None else body.app
+            if not isinstance(value, str) or apps.named(value) is None:
+                return JSONResponse({"error": "app"}, status_code=422)
         elif action == "search":
             if not isinstance(body.query, str) or not body.query.strip():
                 return JSONResponse({"error": "query"}, status_code=422)

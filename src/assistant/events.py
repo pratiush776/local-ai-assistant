@@ -43,7 +43,7 @@ EventKind = Literal[
     "tool_call",
     "tool_result",
     "approval_request",
-    # The chat's mail view changed (`assistant.mail_view`): its page form, no ids.
+    # The chat's app view changed (`assistant.app_view`): its page form, no ids.
     "view",
     # One per model call a loop makes: the gateway's record of that call (timings,
     # tokens, stop reason — never text). For the trace; surfaces ignore it.

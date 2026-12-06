@@ -3,8 +3,8 @@
 `read_email` (one email of that list opened on the screen, and its text for the model)
 and `mark_emails` (read or unread, starred or not, archived or back in the inbox, or one
 of the user's labels added or removed, on whole conversations). With them, `screen`
-does on the chat's view what the user's own clicks do (back to the list, close Mail),
-calling Google for nothing.
+does on the chat's view, whichever app it is, what the user's own clicks do (back to
+the list, close the app: `app_view.move`), calling Google for nothing.
 
 The list is held by code (`assistant.mail_view`): each row keeps its conversation's id,
 and the model points at a row by its number, never by an id. `find_emails` tells the
@@ -35,7 +35,7 @@ from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
-from assistant import clock, mail_view
+from assistant import app_view, clock, mail_view
 from assistant.knowledge import rag
 from assistant.knowledge.evidence import Evidence
 from assistant.mcp.keychain import KeychainProblem
@@ -75,10 +75,6 @@ UNTIL_ALLOWED = "DATA_PROTECTION_POLICY"  # held back until the user allows it
 LEFT_OUT = (
     "[Part of this email is not shown. Call read_email with its number and "
     '"find": what you are looking for.]'
-)
-SHOWN = (
-    "Mail is now open on the screen, showing {count} ({what}). The user can see them. "
-    "Say one short line."
 )
 # The turn's answer when a list was shown (the result's ``answer``): code writes this
 # one line and ends the turn, since the model has no rows to go on in that turn.
@@ -180,14 +176,6 @@ SCREEN_PARAMETERS = {
     },
     "required": ["action"],
 }
-# What `screen` tells the model, and the turn's answer code writes after it (the
-# result's ``answer``), by action.
-MOVED = {
-    "back": ("The list is showing again.", "Back to the list."),
-    "close": ("Mail is closed.", "Closed Mail."),
-}
-NOTHING_OPEN = "No email is open. The list is already showing."
-NOTHING_ON_SCREEN = "Nothing is open on the screen."
 MARK_DESCRIPTION = (
     "Change emails in Gmail: mark them read or unread, star or unstar them, archive "
     "them (out of the inbox, kept in All Mail), move them back to the inbox, or add or "
@@ -362,7 +350,7 @@ PLAIN_CARDS = {
 
 def tools(server: "Server", hub: "Hub") -> tuple[Tool, ...]:
     """`find_emails`, `read_email` and `mark_emails` over the server's entries
-    `CALLS`, and `screen`, which calls none."""
+    `CALLS`, and `screen`, which calls none and moves on whichever app is open."""
     entries = {entry.name: entry for entry in server.definition.entries}
     gmail = _Gmail(
         hub,
@@ -404,7 +392,7 @@ def tools(server: "Server", hub: "Hub") -> tuple[Tool, ...]:
             name="screen",
             description=SCREEN_DESCRIPTION,
             parameters=SCREEN_PARAMETERS,
-            run=_move,
+            run=app_view.move,
             asks=False,  # it changes only what is shown
             source=server.name,
         ),
@@ -661,9 +649,7 @@ class _Gmail:
         held = _withheld(found, self.server)
         _show_list(ask, threads)
         if threads:
-            lines = [
-                SHOWN.format(count=mail_view.emails(len(threads)), what=ask.what())
-            ]
+            lines = [mail_view.APP.shown(len(threads), ask.what())]
             if not held:
                 return ToolResult(lines[0], data={"answer": _listed(ask, len(threads))})
         elif held:  # all of it held back: not "no emails", which would contradict it
@@ -686,12 +672,12 @@ class _Gmail:
             raise Failure(
                 "read_email needs the number of an email in the list on the screen."
             )
-        screen = mail_view.current.get()
-        view = screen.view if screen is not None else None
+        screen = app_view.current.get()
+        view = _view()
         row = view.row(n) if view is not None else None
         if row is None:
             return ToolResult(
-                f"There is no email {n}. {mail_view.on_screen(view)}", failed=True
+                f"There is no email {n}. {mail_view.APP.on_screen(view)}", failed=True
             )
         content = self._open(row.thread_id)
         if isinstance(content, ToolResult):
@@ -753,31 +739,10 @@ class _Gmail:
 
 
 def _view() -> mail_view.View | None:
-    """The chat's mail view while a tool runs, or None."""
-    screen = mail_view.current.get()
-    return screen.view if screen is not None else None
-
-
-def _move(action: Any = None) -> ToolResult:
-    """`screen`: go back from the open email to its list, as the user's back does, or
-    close Mail, on the chat's view (`mail_view.current`). Nothing is fetched and
-    nothing in Gmail changes. Done, the result carries the turn's one-line answer
-    (``data["answer"]``, `MOVED`) for the engine."""
-    chosen = action.strip().lower() if isinstance(action, str) else None
-    if chosen not in MOVED:
-        raise Failure(f"action is one of {', '.join(MOVED)}.")
-    screen = mail_view.current.get()
-    view = screen.view if screen is not None else None
-    if screen is None or view is None:
-        return ToolResult(NOTHING_ON_SCREEN, failed=True)
-    if chosen == "back":
-        if view.open is None:
-            return ToolResult(NOTHING_OPEN, failed=True)
-        screen.show(replace(view, open=None, open_text=None, open_fence=None))
-    else:
-        screen.close()
-    said, answer = MOVED[chosen]
-    return ToolResult(said, data={"answer": answer})
+    """The chat's view while a tool runs when it is Mail's, or None: the rows of
+    another app's list are no emails."""
+    view = app_view.shown(mail_view.APP)
+    return view if isinstance(view, mail_view.View) else None
 
 
 def _tab(ask: _Ask) -> str | None:
@@ -794,11 +759,11 @@ def _tab(ask: _Ask) -> str | None:
 
 
 def _show_list(ask: _Ask, threads: list[dict]) -> None:
-    """Show `threads` as the chat's new mail view: the version after the chat's latest
-    (`Screen.version`, a closed view's too), its tab (`_tab`), nothing open, no
-    question. Nothing when no chat's view is held
-    (`mail_view.current`)."""
-    screen = mail_view.current.get()
+    """Show `threads` as the chat's new mail view, in place of any app's: the version
+    after the chat's latest (`Screen.version`, a closed view's too), its tab (`_tab`),
+    nothing open, no question. Nothing when no chat's view is held
+    (`app_view.current`)."""
+    screen = app_view.current.get()
     if screen is None:
         return
     rows = []
@@ -839,7 +804,7 @@ def _listed(ask: _Ask, count: int) -> str:
         return LISTED_LATEST.format(count=count)
     if count == 1:
         return LISTED_ONE.format(what=ask.what())
-    return LISTED.format(count=mail_view.emails(count), what=ask.what())
+    return LISTED.format(count=mail_view.APP.count(count), what=ask.what())
 
 
 def _opened(n: int, content: dict) -> dict:
@@ -1001,7 +966,7 @@ class _Mark:
                 row = view.row(n) if view is not None else None
                 if row is None:
                     raise Failure(
-                        f"There is no email {n}. {mail_view.on_screen(view)} Nothing "
+                        f"There is no email {n}. {mail_view.APP.on_screen(view)} Nothing "
                         "was changed."
                     )
                 ids.append(row.thread_id)
@@ -1115,8 +1080,8 @@ class _Marks:
         for email, n in zip(found.emails, numbered, strict=True):
             shown = email.subject if n is None else f"{n} · {email.subject}"
             rows += [Row("Email", shown), Row("From", email.sender)]
-        screen = mail_view.current.get()
-        if screen is not None:
+        screen = app_view.current.get()
+        if screen is not None and view is not None:
             screen.ask(next((n for n in numbered if n is not None), None))
         one = len(found.emails) == 1
         emails = "this email" if one else f"{len(found.emails)} emails"
@@ -1246,7 +1211,7 @@ class _Marks:
                 lines.append(f"{email.named(view)}: {answer}")
         head: list[str] = []
         if changed:
-            many = mail_view.emails(len(changed))
+            many = mail_view.APP.count(len(changed))
             head = [f"{done}: {many}:", *(f"- {e.named(view)}" for e in changed)]
             if found.more:
                 head.append(
@@ -1525,10 +1490,10 @@ def _page_when(message: dict, *, at: bool = False) -> str:
 def _changed_rows(action: str, changed: set[str]) -> None:
     """After a change: the rows on the screen of the conversations `changed` follow it
     (read, unread, starred), and no question waits any more."""
-    screen = mail_view.current.get()
-    if screen is None or screen.view is None:
+    screen = app_view.current.get()
+    view = _view()
+    if screen is None or view is None:
         return
-    view = screen.view
     change = ROW_CHANGES.get(action)
     rows = view.rows
     if change is not None:
