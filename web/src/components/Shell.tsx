@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Outlet, useMatch } from 'react-router'
 import { listRefetchInterval, type SaveAfter } from '../core/chats'
-import { failureLine, setMailHidden, startMail } from '../core/mail'
+import { closeLeftMail, failureLine, newestView, startMail } from '../core/mail'
 import { chatTitle } from '../core/time'
 import type { Thread, ThreadSummary } from '../core/types'
 import {
@@ -29,7 +29,7 @@ const MAIL_FAILED_MS = 6000
  * placed against the screen, over the top bar too.
  */
 export function Shell() {
-  const { api, saves } = useServices()
+  const { api, live, saves } = useServices()
   const queryClient = useQueryClient()
   const listHash = hashKey(threadsQuery(api).queryKey)
   const threadId = useMatch('/c/:threadId')?.params.threadId
@@ -46,19 +46,16 @@ export function Shell() {
   }, [mailFailed])
 
   /**
-   * Mail, from the Apps menu: the open chat's island is opened again, or, in a chat with no
-   * view yet, Mail is started there (the island then opens with the view). There is none
-   * on the new-chat screen.
+   * Mail, from the Apps menu: in a chat with no view, Mail is started there (the island
+   * then opens with the view); with one, the island is open already. There is none on the
+   * new-chat screen.
    */
   const openMail =
     threadId === undefined
       ? undefined
       : async () => {
           setMailFailed(false)
-          if (mail.view !== null) {
-            setMailHidden(threadId, false)
-            return
-          }
+          if (mail.view !== null) return
           const key = threadQuery(api, threadId).queryKey
           const outcome = await startMail(api, threadId)
           if (outcome.kind === 'view') {
@@ -71,6 +68,22 @@ export function Shell() {
             setMailFailed(true)
           }
         }
+  // Leaving a chat (for another, or for a new one) closes Mail there, if it is open. Best
+  // effort: a chat whose close is refused (a turn runs there) keeps its view, and its
+  // island is drawn open when you come back.
+  const left = useRef(threadId)
+  useEffect(() => {
+    const previous = left.current
+    left.current = threadId
+    if (previous === undefined || previous === threadId) return
+    const key = threadQuery(api, previous).queryKey
+    const view = newestView(queryClient.getQueryData<Thread>(key)?.view, live.get(previous)?.turn.view)
+    void closeLeftMail(api, previous, view).then((outcome) => {
+      if (outcome?.kind !== 'view') return
+      queryClient.setQueryData<Thread>(key, (read) => (read ? { ...read, view: outcome.view } : read))
+    })
+  }, [threadId, api, live, queryClient])
+
   // A closed panel stays in the page, out of the flow, while it slides out.
   const [leaving, setLeaving] = useState(false)
   const dock = useRef<HTMLDivElement>(null)
@@ -153,8 +166,9 @@ export function Shell() {
   }, [saveFailed])
 
   return (
-    // Clipped sideways: the screen sliding into its place never makes the page scroll.
-    <div className="relative flex h-full overflow-x-clip wide:gap-3 wide:p-3">
+    // Clipped: the screen sliding into its place, and the island on its way to and from
+    // Splash, never make the page scroll.
+    <div className="relative flex h-full overflow-clip wide:gap-3 wide:p-3">
       {(docked || leaving) && (
         <div
           ref={dock}

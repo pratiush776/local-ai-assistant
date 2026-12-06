@@ -13,8 +13,11 @@ export interface LiveTurn {
   ended: boolean
   /** How it ended, once `ended`: `null` for a normal answer, else the code. */
   stopped: string | null
-  /** The chat's Mail view as this turn last sent it, once it has sent one. */
-  view?: View
+  /**
+   * The chat's Mail view as this turn last sent it, once it has sent one: `null` when it
+   * closed Mail.
+   */
+  view?: View | null
 }
 
 /** A turn drawn live from `parts` on: nothing (a message just sent) or what was recorded. */

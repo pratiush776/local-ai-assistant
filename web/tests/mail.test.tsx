@@ -12,16 +12,17 @@ import { createApi, type Api } from '../src/core/api'
 import { LiveTurns } from '../src/core/live'
 import {
   clickView,
+  closeLeftMail,
   failureLine,
-  islandKey,
   newestView,
   rowsLocked,
+  senderName,
   startMail,
 } from '../src/core/mail'
 import { readEvents } from '../src/core/sse'
 import { applyEvent, startTurn } from '../src/core/turn'
 import type { DecisionKind, TurnEvent, View, ViewAction, ViewResult } from '../src/core/types'
-import { phaseAfter, phaseFor, type IslandPhase } from '../src/theme/island'
+import { nextPhase, phaseFor, type IslandPhase } from '../src/theme/island'
 import { sse, streamOf } from './helpers'
 
 /** The five latest emails of the prototype's mockups, with any field changed. */
@@ -86,6 +87,12 @@ describe('the view event', () => {
     expect(events).toEqual([{ id: 4, event: 'view', data: { view } }])
   })
 
+  it('passes the stream reader with no view: the assistant closed Mail', async () => {
+    const events: TurnEvent[] = []
+    for await (const event of readEvents(streamOf([sse(5, 'view', { view: null })]))) events.push(event)
+    expect(events).toEqual([{ id: 5, event: 'view', data: { view: null } }])
+  })
+
   it('holds the newest view on the live turn, and a replay does not take it back', () => {
     const first = mailView({ version: 1 })
     const second = mailView({ version: 2 })
@@ -95,6 +102,15 @@ describe('the view event', () => {
     expect(turn.view).toBe(second)
     turn = applyEvent(turn, { id: 2, event: 'view', data: { view: first } })
     expect(turn.view).toBe(second)
+  })
+
+  it('holds no view on the live turn once the assistant closed Mail, until it sends another', () => {
+    let turn = applyEvent(startTurn('Show my emails'), { id: 2, event: 'view', data: { view: mailView() } })
+    turn = applyEvent(turn, { id: 3, event: 'view', data: { view: null } })
+    expect(turn.view).toBeNull()
+    const again = mailView({ version: 7 })
+    turn = applyEvent(turn, { id: 4, event: 'view', data: { view: again } })
+    expect(turn.view).toBe(again)
   })
 
   it('reaches the live entry of the chat it was sent in', async () => {
@@ -148,6 +164,12 @@ describe('the newest view', () => {
     expect(newestView(read, newer)).toBe(newer)
     expect(newestView(read, same)).toBe(same)
     expect(newestView(null, older)).toBe(older)
+  })
+
+  it('is none once the live turn closed Mail, though the chat as read still has a view', () => {
+    expect(newestView(read, null)).toBeNull()
+    expect(newestView(null, null)).toBeNull()
+    expect(newestView(undefined, null)).toBeNull()
   })
 })
 
@@ -222,6 +244,22 @@ describe('a click in the Mail island', () => {
     ])
   })
 
+  it('closes Mail with the version it was made on, even while a question waits or a turn runs', async () => {
+    const { api, calls } = fakeApi({ kind: 'view', view: null })
+    expect(await clickView(api, 't', mailView(), { action: 'close' }, false)).toEqual({ kind: 'view', view: null })
+    expect(await clickView(api, 't', mailView({ asking: 5 }), { action: 'close' }, true)).toEqual({
+      kind: 'view',
+      view: null,
+    })
+    expect(calls).toEqual([
+      ['t', { action: 'close' }, 3],
+      ['t', { action: 'close' }, 3],
+    ])
+    expect(await clickView(fakeApi({ kind: 'busy' }).api, 't', mailView(), { action: 'close' }, true)).toEqual({
+      kind: 'none',
+    })
+  })
+
   it('starts Mail in a chat with no view: start, with no version', async () => {
     const view = mailView({ version: 1 })
     const { api, calls } = fakeApi({ kind: 'view', view })
@@ -234,9 +272,41 @@ describe('a click in the Mail island', () => {
 
   it('says which failed: an email that did not open, or Mail for a list', () => {
     expect(failureLine('open')).toBe("Couldn't open that email.")
-    for (const action of ['tab', 'search', 'start', 'back'] as const) {
+    for (const action of ['tab', 'search', 'start', 'back', 'close'] as const) {
       expect(failureLine(action)).toBe('Could not reach Mail.')
     }
+  })
+})
+
+describe('leaving a chat', () => {
+  function fakeApi(result: ViewResult) {
+    const calls: [string, ViewAction, number | null][] = []
+    const api = {
+      view: async (id: string, click: ViewAction, version: number | null) => {
+        calls.push([id, click, version])
+        return result
+      },
+    }
+    return { api, calls }
+  }
+
+  it('closes Mail there with the version the page shows', async () => {
+    const { api, calls } = fakeApi({ kind: 'view', view: null })
+    expect(await closeLeftMail(api, 'left', mailView({ version: 6 }))).toEqual({ kind: 'view', view: null })
+    expect(calls).toEqual([['left', { action: 'close' }, 6]])
+  })
+
+  it('sends nothing for a chat with no view', async () => {
+    const { api, calls } = fakeApi({ kind: 'view', view: null })
+    expect(await closeLeftMail(api, 'left', null)).toBeNull()
+    expect(calls).toEqual([])
+  })
+
+  it('leaves the view as it is when the close is refused or fails', async () => {
+    const view = mailView()
+    expect(await closeLeftMail(fakeApi({ kind: 'busy' }).api, 'left', view)).toEqual({ kind: 'none' })
+    expect(await closeLeftMail(fakeApi({ kind: 'stale' }).api, 'left', view)).toEqual({ kind: 'reread' })
+    expect(await closeLeftMail(fakeApi({ kind: 'failed' }).api, 'left', view)).toEqual({ kind: 'error' })
   })
 })
 
@@ -281,6 +351,22 @@ describe('the click route', () => {
     ])
   })
 
+  it('posts close with its version, and reads that there is no view', async () => {
+    const fetch = answering(200, { view: null })
+    expect(await createApi('').view('t', { action: 'close' }, 3)).toEqual({ kind: 'view', view: null })
+    expect(fetch).toHaveBeenCalledWith('/v0/threads/t/view', posted({ action: 'close', version: 3 }))
+  })
+
+  it('takes no view as a failure for any click but close', async () => {
+    const api = createApi('')
+    for (const click of [{ action: 'open', row: 2 }, { action: 'back' }, { action: 'start' }] as const) {
+      answering(200, { view: null })
+      expect(await api.view('t', click, click.action === 'start' ? null : 3)).toEqual({ kind: 'failed' })
+    }
+    answering(200, {})
+    expect(await api.view('t', { action: 'close' }, 3)).toEqual({ kind: 'failed' })
+  })
+
   it('names the two refusals, and takes any other answer as a failure', async () => {
     const api = createApi('')
     answering(409, { error: 'stale' })
@@ -304,97 +390,106 @@ describe('the click route', () => {
   })
 })
 
-describe('a closed island coming back', () => {
-  it('is asked for by a new list, or another email open, and not by the same view', () => {
-    const view = mailView()
-    expect(islandKey(null)).toBe('')
-    expect(islandKey(mailView())).toBe(islandKey(view))
-    expect(islandKey(mailView({ asking: 2 }))).toBe(islandKey(view))
-    const opened = mailView({ open: { n: 2, subject: 'Dinner next week?', messages: [] } })
-    for (const other of [mailView({ version: 4 }), opened]) {
-      expect(islandKey(other)).not.toBe(islandKey(view))
-    }
-    const another = mailView({ open: { n: 3, subject: 'Your order has shipped', messages: [] } })
-    expect(islandKey(another)).not.toBe(islandKey(opened))
-  })
-})
-
 describe('the island', () => {
-  it('opens: Splash travels, then the island grows; closes: it folds, then Splash comes home', () => {
-    expect(phaseFor('closed', true)).toBe('travel')
-    expect(phaseAfter('travel')).toBe('open')
+  it('opens from Splash at home, and turns back from where it is on a change of mind', () => {
+    expect(phaseFor('closed', true)).toBe('home')
+    expect(phaseFor('home', true)).toBe('home')
     expect(phaseFor('open', false)).toBe('closing')
-    expect(phaseAfter('closing')).toBe('closed')
-    for (const still of ['closed', 'open'] as const) expect(phaseAfter(still)).toBe(still)
-  })
-
-  it('turns back from where it is on a change of mind', () => {
     expect(phaseFor('closing', true)).toBe('open')
-    expect(phaseFor('travel', false)).toBe('closed')
+    expect(phaseFor('home', false)).toBe('closed')
+    expect(phaseFor('closed', false)).toBe('closed')
   })
 
-  function island(phase: IslandPhase, open: boolean, burst = 0) {
+  it('never moves on arriving in a chat: as it was, and on the first read, it is drawn as it is', () => {
+    const arriving = { open: false, loaded: false }
+    expect(nextPhase('closed', arriving, true)).toBe('open')
+    expect(nextPhase('open', { open: true, loaded: false }, false)).toBe('closed')
+    expect(nextPhase('closed', arriving, false)).toBe('closed')
+    // Once read, a change while you are in the chat moves it.
+    expect(nextPhase('closed', { open: false, loaded: true }, true)).toBe('home')
+    expect(nextPhase('open', { open: true, loaded: true }, false)).toBe('closing')
+  })
+
+  function island(phase: IslandPhase) {
     return renderToStaticMarkup(
-      <Island ref={createRef()} phase={phase} open={open} burst={burst} label="Mail">
+      <Island ref={createRef()} phase={phase} label="Mail">
         <p>inside</p>
       </Island>,
     )
   }
 
-  it('is a region named after its app, off while closed, with droplets only once it opened', () => {
-    const closed = island('closed', false)
-    expect(closed).toMatch(/^<div class="island-wrap" data-phase="closed" inert="">/)
-    expect(closed).toContain('<section aria-label="Mail" class="island @container"><p>inside</p></section>')
-    expect(closed).not.toContain('island-drops')
-    expect(island('travel', true)).not.toContain('inert')
-    expect(island('open', true, 1)).toContain('class="island-drops"')
+  it("is a region named after its app, off unless open, carrying Splash's eyes", () => {
+    const home = island('home')
+    expect(home).toMatch(/^<div class="island-wrap" data-phase="home" inert="">/)
+    expect(home).toContain(
+      '<section aria-label="Mail" class="island"><div class="island-face @container"><div class="island-content"><p>inside</p></div></div>',
+    )
+    expect(home).toContain('<span aria-hidden="true" class="island-eyes"><span class="splash-eye"></span><span class="splash-eye"></span></span>')
+    expect(island('closing')).toContain('inert=""')
+    expect(island('open')).not.toContain('inert')
+    expect(island('open')).not.toContain('drops')
   })
 })
 
 describe('Splash', () => {
-  function splash(phase: IslandPhase, options: { working?: boolean; onOpen?: () => void } = {}) {
+  function splash(options: { away?: boolean; working?: boolean } = {}) {
     return renderToStaticMarkup(
-      <Splash
-        ref={createRef()}
-        phase={phase}
-        working={options.working ?? false}
-        onOpen={options.onOpen}
-        island={createRef()}
-        fieldId="message"
-      />,
+      <Splash ref={createRef()} away={options.away ?? false} working={options.working ?? false} fieldId="message" />,
     )
   }
 
-  it('is decorative, except as the button that opens a closed island again', () => {
-    const still = splash('closed')
-    expect(still).toContain('aria-hidden="true"')
-    expect(still).toContain('disabled=""')
-    const reopens = splash('closed', { onOpen: noop })
-    expect(reopens).toMatch(/^<button id="splash" type="button" aria-label="Open Mail" data-state="rest"/)
-    expect(reopens).not.toContain('aria-hidden')
-    expect(reopens).not.toContain('disabled')
+  const css = readFileSync(join(import.meta.dirname, '..', 'src', 'index.css'), 'utf8')
+  /** The declarations of the first rule in index.css whose whole selector is `selector`. */
+  const rule = (selector: string) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const start = css.search(new RegExp(`(?:\\}|\\*/)\\n  ${escaped} \\{`))
+    return start < 0 ? '' : css.slice(start + 1, css.indexOf('}', start + 1))
+  }
+
+  it('is decorative and no launcher: no button, nothing read out, nothing it opens', () => {
+    const html = splash()
+    expect(html).toMatch(/^<div aria-hidden="true" data-state="rest" class="splash">/)
+    expect(html).not.toContain('<button')
+    expect(html).not.toMatch(/aria-label|role=|tabindex|Open Mail/i)
   })
 
-  it('rests, hops while a turn runs, and is away (hidden once open) while it is the island', () => {
-    expect(splash('closed')).toContain('data-state="rest"')
-    expect(splash('closed', { working: true })).toContain('data-state="working"')
-    expect(splash('travel', { working: true })).toContain('data-state="away"')
-    expect(splash('travel')).not.toContain('data-hidden')
-    for (const phase of ['open', 'closing'] as const) expect(splash(phase)).toContain('data-hidden=""')
+  it('answers a press only with a squish and a blink', () => {
+    expect(rule(".splash[data-pressed] .splash-body")).toContain('scale: 1.12 0.86;')
+    expect(rule(".splash[data-pressed] .splash-eyes")).toContain('scale: 1 0.15;')
+  })
+
+  it("is made of the island's material: paper inside a hairline edge, with ink eyes", () => {
+    expect(splash()).toContain(
+      '<span class="splash-edge"></span><span class="splash-edge"></span><span class="splash-fill"></span><span class="splash-fill"></span>',
+    )
+    expect(rule('.splash-edge,\n  .splash-fill')).toContain('background: var(--color-rule);')
+    expect(rule('.splash-fill')).toContain('background: var(--color-paper);')
+    expect(rule('.splash-eye')).toContain('background: var(--color-ink);')
+    expect(rule('.island')).toContain('background: var(--color-rule);')
+    expect(rule('.island-face')).toContain('background: var(--color-paper);')
+    expect(css).not.toContain('splash-ink')
+  })
+
+  it('rests, hops while a turn runs, and is not drawn at home while it is the island', () => {
+    expect(splash()).toContain('data-state="rest"')
+    expect(splash({ working: true })).toContain('data-state="working"')
+    expect(splash()).not.toContain('data-away')
+    expect(splash({ away: true })).toContain('data-away=""')
+    expect(rule('.splash[data-away]')).toContain('opacity: 0;')
   })
 
   it('shows the work at home in place of the working dot', () => {
     expect(renderToStaticMarkup(<WorkingLine sentence="Checking your mail…" />)).toContain('working-dot')
-    const css = readFileSync(join(import.meta.dirname, '..', 'src', 'index.css'), 'utf8')
     expect(css).toMatch(/\.splash-home \.working-dot \{\s*display: none;/)
   })
 
-  it('only fades where motion is reduced, in the layer that stills every transition', () => {
-    const css = readFileSync(join(import.meta.dirname, '..', 'src', 'index.css'), 'utf8')
+  it('and the island only fade where motion is reduced, in the layer that stills every transition', () => {
     const base = css.slice(css.indexOf('@layer base {'), css.indexOf('@layer components {'))
     expect(base).toMatch(
-      /transition: none !important;\s*\}[\s\S]*?\.splash \{\s*transition: opacity 150ms linear !important;/,
+      /transition: none !important;\s*\}[\s\S]*?\.splash,\s*\.island \{\s*transition: opacity 150ms linear !important;/,
     )
+    const reduced = css.slice(css.lastIndexOf('@media (prefers-reduced-motion: reduce)'))
+    expect(reduced).toMatch(/\.island \{\s*transform: none !important;/)
   })
 })
 
@@ -402,11 +497,14 @@ describe('Mail in the island', () => {
   /** The markup of each tab's button, in order. */
   const tabsOf = (html: string) => html.match(/<button[^>]*aria-pressed[^>]*>[^<]*<\/button>/g) ?? []
 
-  it('has its head: the name Mail, what the list is and how many, and a close button', () => {
+  it('has its head: the name Mail in the centre and a close button at the right, nothing else', () => {
     const html = mail(mailView())
-    expect(html).toMatch(/<h2[^>]*>.*Mail<\/h2>/)
-    expect(html).toMatch(/Latest · 5 emails · as of \d{1,2}:\d{2}/)
-    expect(html).toMatch(/<button type="button" id="close-mail" aria-label="Close Mail"/)
+    const head = html.slice(0, html.indexOf('</button>') + '</button>'.length)
+    expect(head).toMatch(/^<div class="grid [^"]*grid-cols-\[2\.75rem_minmax\(0,1fr\)_2\.75rem\]/)
+    expect(head).toMatch(/<h2 class="col-start-2 [^"]*justify-self-center[^"]*">.*Mail<\/h2>/)
+    expect(head).toMatch(/<button type="button" id="close-mail" aria-label="Close Mail" class="col-start-3 /)
+    expect(head.replace(/<[^>]+>/g, '')).toBe('Mail')
+    expect(html).not.toMatch(/emails ·|as of/)
   })
 
   it("has a search box that shows the list's own search words", () => {
@@ -454,6 +552,31 @@ describe('Mail in the island', () => {
   const cell = (row: string | undefined, text: string) =>
     row?.match(new RegExp(`<span class="([^"]*)">${text}</span>`))?.[1] ?? ''
 
+  it("shows a sender's name, or the address when it has none", () => {
+    expect(senderName('Mark Davies <mark.davies@example.com>')).toBe('Mark Davies')
+    expect(senderName('"Davies, Mark" <mark.davies@example.com>')).toBe('Davies, Mark')
+    expect(senderName('billing@acme.example')).toBe('billing@acme.example')
+    expect(senderName('<billing@acme.example>')).toBe('billing@acme.example')
+    expect(senderName('  Sarah Chen  ')).toBe('Sarah Chen')
+    const rows = rowsOf(
+      mail(
+        mailView({
+          rows: [
+            { n: 1, sender: 'Mark Davies <mark@example.com>', subject: 'Hike', when: '9:27 AM', unread: false, starred: false },
+            { n: 2, sender: 'billing@acme.example', subject: 'Invoice', when: 'Nov 28', unread: false, starred: false },
+          ],
+        }),
+      ),
+    )
+    expect(rows[0]).toContain('>Mark Davies</span>')
+    expect(rows[0]).not.toContain('mark@example.com')
+    expect(rows[1]).toContain('>billing@acme.example</span>')
+  })
+
+  it('gives the sender a fixed column and the rest of the line to the subject', () => {
+    expect(rowsOf(mail(mailView()))[0]).toContain('grid-cols-[1rem_0.875rem_7rem_minmax(0,1fr)_auto]')
+  })
+
   it('draws an unread row at weight 600, a read one at 400', () => {
     const rows = rowsOf(mail(mailView()))
     expect(cell(rows[0], 'Mark Davies')).toContain('font-semibold')
@@ -495,7 +618,6 @@ describe('Mail in the island', () => {
   it('says when the list is empty', () => {
     const html = mail(mailView({ rows: [] }))
     expect(html).toContain('No emails here.')
-    expect(html).toContain('Latest · 0 emails')
     expect(rowsOf(html)).toEqual([])
   })
 

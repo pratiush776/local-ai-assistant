@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
 import { Answer } from '../components/Answer'
@@ -11,13 +11,6 @@ import { ApiError } from '../core/api'
 import { replacedIds, shownParts, waitingDecision } from '../core/decisions'
 import { endingFor } from '../core/endings'
 import type { LiveEntry } from '../core/live'
-import {
-  islandKey,
-  MAIL_CLOSE_ID,
-  mailHidden,
-  setMailHidden,
-  subscribeMail,
-} from '../core/mail'
 import { momentOf } from '../core/turn'
 import type { Part } from '../core/types'
 import {
@@ -29,7 +22,6 @@ import {
   useServices,
 } from '../services'
 import { useIslandPhase } from '../theme/island'
-import { handFocusTo } from '../theme/panel'
 
 const WAKING = 'Waking up. The first message takes a few seconds.'
 
@@ -54,7 +46,7 @@ function ConversationView({ threadId }: { threadId: string }) {
   const { api, live } = useServices()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { data: thread, error } = useQuery(threadQuery(api, threadId))
+  const { data: thread, error, isFetchedAfterMount } = useQuery(threadQuery(api, threadId))
   const { latest } = useLatestThread(threadId)
   const entry = useLiveTurn(threadId)
   const scroller = useRef<HTMLDivElement>(null)
@@ -65,18 +57,16 @@ function ConversationView({ threadId }: { threadId: string }) {
   // redraws of its turn, until a message is sent.
   const [pressed, setPressed] = useState<string | null>(null)
 
-  // The chat's Mail view, in the island: open unless the user closed it. A new list, or an
-  // email Splash opens, brings a closed island back: "show me my emails" must show them.
+  // The chat's Mail view, in the island: the island is open exactly while the chat has a
+  // view. Closing, it still shows the view it had until it is home.
   const mail = useMailView(threadId)
-  const mailClosed = useSyncExternalStore(subscribeMail, () => mailHidden(threadId))
-  const islandOpen = mail.view !== null && !mailClosed
-  const reopen = islandKey(mail.view)
-  useEffect(() => {
-    if (reopen !== '') setMailHidden(threadId, false)
-  }, [threadId, reopen])
-  const splash = useRef<HTMLButtonElement>(null)
-  const island = useRef<HTMLElement>(null)
-  const { phase, burst } = useIslandPhase(islandOpen, thread !== undefined, splash, island)
+  const [lastView, setLastView] = useState(mail.view)
+  if (mail.view !== null && mail.view !== lastView) setLastView(mail.view)
+  const shownView = mail.view ?? lastView
+  const splash = useRef<HTMLElement>(null)
+  // The chat as it was when you arrived is drawn without the morph, and so is the first
+  // read after arriving: only a change while you are here moves the island.
+  const { phase, island } = useIslandPhase(mail.view !== null, isFetchedAfterMount, splash)
 
   useEffect(() => {
     if (error instanceof ApiError && error.status === 404) navigate('/', { replace: true })
@@ -210,17 +200,8 @@ function ConversationView({ threadId }: { threadId: string }) {
         <div className="relative mx-auto w-full max-w-column">
           <Splash
             ref={splash}
-            phase={phase}
+            away={phase !== 'closed'}
             working={running}
-            onOpen={
-              mail.view !== null && !islandOpen
-                ? () => {
-                    setMailHidden(threadId, false)
-                    handFocusTo(MAIL_CLOSE_ID)
-                  }
-                : undefined
-            }
-            island={island}
             fieldId={MESSAGE_FIELD_ID}
           />
           <Composer
@@ -234,9 +215,15 @@ function ConversationView({ threadId }: { threadId: string }) {
         </div>
       </div>
 
-      {mail.view !== null && (
-        <Island ref={island} phase={phase} open={islandOpen} burst={burst} label="Mail">
-          <ChatMail threadId={threadId} view={mail.view} running={mail.running} />
+      {phase !== 'closed' && shownView !== null && (
+        <Island ref={island} phase={phase} label="Mail">
+          <ChatMail
+            threadId={threadId}
+            view={shownView}
+            running={mail.running}
+            island={island}
+            dismissable={phase === 'open'}
+          />
         </Island>
       )}
     </>

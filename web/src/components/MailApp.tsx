@@ -1,20 +1,19 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   clickView,
   failureLine,
-  listLine,
   MAIL_BACK_ID,
   MAIL_CLOSE_ID,
   mailRowId,
   rowsLocked,
-  setMailHidden,
-  SPLASH_ID,
+  senderName,
   type ViewClick,
 } from '../core/mail'
 import type { MailRow, OpenEmail, Thread, View } from '../core/types'
 import { threadQuery, useServices } from '../services'
 import { handFocusTo } from '../theme/panel'
+import { MESSAGE_FIELD_ID } from './Composer'
 import { BackIcon, CollapseIcon, MailIcon, SearchIcon, StarIcon } from './Icons'
 
 interface Props {
@@ -31,28 +30,26 @@ interface Props {
 }
 
 /**
- * Mail inside the island, laid out as a mail app: the head (the app's name, what the list
- * is, close), then the list (a search box, the tabs, the rows) or the email open on it.
- * Where the island is narrow (a phone) the tabs scroll sideways on one line and each row
- * takes two lines. Other people's text in it is plain text, never markup.
+ * Mail inside the island, laid out as a mail app: the head (the app's name in the centre,
+ * close at the right), then the list (a search box, the tabs, the rows) or the email open
+ * on it. Where the island is narrow (a phone) the tabs scroll sideways on one line and
+ * each row takes two lines. Other people's text in it is plain text, never markup.
  */
 export function MailApp({ view, locked, failure, onOpen, onBack, onTab, onSearch, onClose }: Props) {
   return (
     <>
-      <div className="flex shrink-0 items-center gap-2.5 pt-2.5 pe-2.5 pb-1.5 ps-4 @max-[32rem]:gap-2 @max-[32rem]:pt-2 @max-[32rem]:pe-1.5 @max-[32rem]:pb-1 @max-[32rem]:ps-3">
-        <h2 className="flex min-h-8 shrink-0 items-center gap-2 rounded-full bg-ink px-3 text-[0.875rem] font-semibold text-paper @max-[32rem]:min-h-7 @max-[32rem]:text-meta">
+      {/* The name sits in the middle column, between two of the close button's width. */}
+      <div className="grid shrink-0 grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center pt-2.5 pe-2.5 pb-1.5 ps-2.5 @max-[32rem]:pt-2 @max-[32rem]:pe-1.5 @max-[32rem]:pb-1 @max-[32rem]:ps-1.5">
+        <h2 className="col-start-2 flex min-h-8 items-center gap-2 justify-self-center rounded-full bg-ink px-3 text-[0.875rem] font-semibold text-paper @max-[32rem]:min-h-7 @max-[32rem]:text-meta">
           <MailIcon />
           Mail
         </h2>
-        <p className="min-w-0 flex-1 truncate text-[0.875rem] text-ink-muted @max-[32rem]:text-meta">
-          {listLine(view)}
-        </p>
         <button
           type="button"
           id={MAIL_CLOSE_ID}
           aria-label="Close Mail"
           onClick={onClose}
-          className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink"
+          className="col-start-3 flex size-11 cursor-pointer items-center justify-center rounded-full text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink"
         >
           <CollapseIcon />
         </button>
@@ -179,9 +176,10 @@ function ListView({
 }
 
 /**
- * One email: number, star, sender, subject, date on one line; where the island is narrow,
- * the sender with the date at its right, then the subject under it. Unread rows are at
- * weight 600.
+ * One email: number, star, sender (its name, or its address when it has no name, in a
+ * fixed column), subject (the rest of the line), date on one line; where the island is
+ * narrow, the sender with the date at its right, then the subject under it. Unread rows
+ * are at weight 600.
  */
 function Row({
   row,
@@ -215,7 +213,7 @@ function Row({
         <StarIcon starred={row.starred} />
       </span>
       <span className={`col-start-3 row-start-1 truncate @max-[32rem]:col-start-2 ${weight}`}>
-        {row.sender}
+        {senderName(row.sender)}
       </span>
       <span
         className={`col-start-4 row-start-1 truncate @max-[32rem]:col-span-2 @max-[32rem]:col-start-2 @max-[32rem]:row-start-2 ${weight} ${
@@ -291,23 +289,33 @@ function OpenView({
 /**
  * The open chat's Mail with its clicks: a click's answer takes the view's place in the
  * chat as read; a click on an older view reads the chat again; a refusal because the chat
- * is busy changes nothing; any other failure says so in one line. Closing it hands the
- * focus to Splash, which opens it again.
+ * is busy changes nothing; any other failure says so in one line. Mail closes from its
+ * close button, from Escape while the focus is inside the island, and from a press
+ * anywhere outside the island (`island`) while `dismissable`; the backend closes it, and
+ * the island goes when the answer says there is no view. The button and Escape hand the
+ * focus to the message field; a press outside leaves it where the press put it.
  */
 export function ChatMail({
   threadId,
   view,
   running,
+  island,
+  dismissable,
 }: {
   threadId: string
   view: View
   running: boolean
+  island: RefObject<HTMLElement | null>
+  /** The island is open (or growing): a press outside it, or Escape inside it, closes it. */
+  dismissable: boolean
 }) {
   const { api } = useServices()
   const queryClient = useQueryClient()
   // The failed click's line and the version it failed on: the line goes once the island
   // shows anything newer.
   const [failed, setFailed] = useState<{ version: number; line: string } | null>(null)
+  // A close on its way: a second press is not sent again.
+  const closing = useRef(false)
   const key = threadQuery(api, threadId).queryKey
 
   async function click(action: ViewClick, focus: string | null) {
@@ -325,6 +333,54 @@ export function ChatMail({
     }
   }
 
+  async function close(focus: string | null) {
+    if (closing.current) return
+    closing.current = true
+    try {
+      await click({ action: 'close' }, focus)
+    } finally {
+      closing.current = false
+    }
+  }
+
+  // The listeners below close the view drawn last.
+  const latestClose = useRef(close)
+  useEffect(() => {
+    latestClose.current = close
+  })
+
+  // A mouse closes on its press; a finger on its tap (a click), so that scrolling the
+  // conversation under the island does not close it.
+  useEffect(() => {
+    if (!dismissable) return
+    const outside = (target: EventTarget | null) =>
+      target instanceof Node && !island.current?.contains(target)
+    let tapping = false
+    const onPress = (event: PointerEvent) => {
+      tapping = false
+      if (!outside(event.target)) return
+      if (event.pointerType === 'mouse') void latestClose.current(null)
+      else tapping = true
+    }
+    const onClick = (event: MouseEvent) => {
+      if (tapping && outside(event.target)) void latestClose.current(null)
+      tapping = false
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !outside(event.target)) {
+        void latestClose.current(MESSAGE_FIELD_ID)
+      }
+    }
+    document.addEventListener('pointerdown', onPress, true)
+    document.addEventListener('click', onClick, true)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onPress, true)
+      document.removeEventListener('click', onClick, true)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [dismissable, island])
+
   return (
     <MailApp
       view={view}
@@ -337,10 +393,7 @@ export function ChatMail({
       // The focus stays on the tab, or in the search box.
       onTab={(tab) => void click({ action: 'tab', tab }, null)}
       onSearch={(query) => void click({ action: 'search', query }, null)}
-      onClose={() => {
-        setMailHidden(threadId, true)
-        handFocusTo(SPLASH_ID)
-      }}
+      onClose={() => void close(MESSAGE_FIELD_ID)}
     />
   )
 }

@@ -7,10 +7,13 @@
 //                  this corrects it (`replaces`, and `was` "4:00 PM")
 //   "remind"       asks to add the reminder "Submit the receipt" on Thursday at 4:00 PM
 //   "calendar"     a look-up (tool_call, tool_result), then the answer
+//   "close"        the assistant closes Mail: a `view` event with no view, then one line
 //   "email"        finds the five latest emails: the chat's Mail view (a `view` event),
 //                  then one line. Through `POST …/view` the view's rows open and close,
-//                  its tabs and its search make new lists, and `start` makes a chat's
-//                  first list; a search for "unreachable" fails as Mail not reached (502)
+//                  its tabs and its search make new lists, `close` closes Mail (the chat
+//                  then has no view), and `start` makes a chat's first list; a search for
+//                  "unreachable" fails as Mail not reached (502). A chat's view versions
+//                  only go up, across a close too.
 //   "policy"       a long Markdown answer with a list
 //   "slow"         a long stream, to stop or reload into
 //   "cut"          ends cut_off
@@ -68,10 +71,13 @@ const CUT_ANSWER =
 
 const SHORT_ANSWER = 'Here is a short answer from the stand-in backend. Nothing was looked up.'
 
-/** The five latest emails of the Mail view, each with the messages of its thread. */
+/**
+ * The five latest emails of the Mail view, each with the messages of its thread. A sender
+ * is written as mail writes it: `Name <address>`, or only the address.
+ */
 const INBOX = [
   {
-    sender: 'Mark Davies',
+    sender: 'Mark Davies <mark.davies@example.com>',
     subject: 'Re: Hiking trip Saturday',
     when: '9:27 AM',
     unread: true,
@@ -90,7 +96,7 @@ const INBOX = [
     ],
   },
   {
-    sender: 'Sarah Chen',
+    sender: '"Sarah Chen" <sarah.chen@example.com>',
     subject: 'Dinner next week?',
     when: 'Yesterday',
     unread: true,
@@ -104,7 +110,7 @@ const INBOX = [
     ],
   },
   {
-    sender: 'Amazon',
+    sender: 'Amazon.com <shipment-tracking@amazon.example>',
     subject: 'Your order has shipped',
     when: 'Mon',
     unread: false,
@@ -118,7 +124,7 @@ const INBOX = [
     ],
   },
   {
-    sender: 'Amazon',
+    sender: 'Amazon.com <shipment-tracking@amazon.example>',
     subject: 'Delivered: your package',
     when: 'Mon',
     unread: false,
@@ -128,7 +134,7 @@ const INBOX = [
     ],
   },
   {
-    sender: 'Acme Accounting',
+    sender: 'billing@acme-accounting.example',
     subject: 'Invoice #4471 for November',
     when: 'Nov 28',
     unread: true,
@@ -150,6 +156,12 @@ const TABS = [
   { id: 'starred', label: 'Starred', title: 'Starred', keep: (email) => email.starred },
 ]
 
+/** The version of a chat's next Mail view: one more than any it had, closed ones too. */
+function nextVersion(thread) {
+  thread.viewVersion += 1
+  return thread.viewVersion
+}
+
 /**
  * A chat's new Mail view, nothing open: the list of a tab (the five latest emails for
  * "all"), or of the user's search words (`search`, matched in the sender, the subject and
@@ -165,7 +177,7 @@ function listView(thread, { tab = 'all', search = null } = {}) {
     : TABS.find((t) => t.id === tab).keep
   return {
     app: 'mail',
-    version: (thread.view?.version ?? 0) + 1,
+    version: nextVersion(thread),
     title: search ? `With "${search}"` : TABS.find((t) => t.id === tab).title,
     as_of: new Date().toISOString(),
     filter: { tab: search ? null : tab, search },
@@ -202,7 +214,7 @@ function listView(thread, { tab = 'all', search = null } = {}) {
  *   thread_id: string, title: string, last_message_at: string, created_at: string,
  *   turns: Turn[], run: Run | null, naming: boolean,
  *   memory: 'none' | 'pending' | 'saving' | 'saved', deleting: boolean,
- *   view: object | null
+ *   view: object | null, viewVersion: number
  * }} Thread
  */
 
@@ -354,6 +366,14 @@ function script(message, waiting, thread) {
   } else if (text.includes('fail')) {
     at += LOOKUP_MS
     done('model_error')
+  } else if (text.includes('close')) {
+    steps.push({ at, event: 'tool_call', data: { name: 'close_app', label: 'Closing Mail…' } })
+    at += 300
+    steps.push({ at, event: 'tool_result', data: { name: 'close_app', ok: true } })
+    steps.push({ at, event: 'view', data: { view: null } })
+    at += 300
+    say('Closed Mail.')
+    done(null)
   } else if (text.includes('email')) {
     steps.push({ at, event: 'tool_call', data: { name: 'find_emails', label: 'Checking your mail…' } })
     at += LOOKUP_MS
@@ -552,6 +572,7 @@ function newThread(title = '', lastMessageAt = new Date(), memory = 'none', crea
     memory,
     deleting: false,
     view: null,
+    viewVersion: 0,
   }
   threads.set(thread.thread_id, thread)
   return thread
@@ -821,7 +842,7 @@ async function handle(req, res) {
     const click = body.action
     const starting = click === 'start'
     if (
-      !['open', 'back', 'tab', 'search', 'start'].includes(click) ||
+      !['open', 'back', 'tab', 'search', 'close', 'start'].includes(click) ||
       (!starting && !Number.isInteger(body.version))
     ) {
       return json(res, 422, { error: 'click' })
@@ -842,6 +863,10 @@ async function handle(req, res) {
     if (click === 'search' && body.query.toLowerCase().includes('unreachable')) {
       return json(res, 502, { error: 'not_opened' })
     }
+    if (click === 'close') {
+      thread.view = null
+      return json(res, 200, { view: null })
+    }
     if (starting || click === 'tab' || click === 'search') {
       thread.view = listView(
         thread,
@@ -856,7 +881,7 @@ async function handle(req, res) {
       const email = INBOX.find((e) => e.sender === row.sender && e.subject === row.subject)
       open = { n: row.n, subject: row.subject, messages: email.messages }
     }
-    thread.view = { ...view, version: view.version + 1, open }
+    thread.view = { ...view, version: nextVersion(thread), open }
     return json(res, 200, { view: thread.view })
   }
 

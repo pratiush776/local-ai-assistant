@@ -197,24 +197,26 @@ export interface View {
 }
 
 /**
- * A click in the Mail island: open a row, go back to the list, switch tab, or search.
- * `start` opens Mail in a chat that has no view yet.
+ * A click in the Mail island: open a row, go back to the list, switch tab, search, or
+ * close Mail. `start` opens Mail in a chat that has no view yet.
  */
 export type ViewAction =
   | { action: 'open'; row: number }
   | { action: 'back' }
   | { action: 'tab'; tab: string }
   | { action: 'search'; query: string }
+  | { action: 'close' }
   | { action: 'start' }
 
 /**
- * How the backend took a click: the view it now shows, or a refusal: `stale` the click
- * named an older view, or a chat that has a view already for `start` (the chat is read
- * again), `busy` a turn runs or a question waits. `failed` is anything else (Mail not
- * reached, a list or an email that could not be made), the backend not reached included.
+ * How the backend took a click: the view it now shows (`null` once Mail is closed), or a
+ * refusal: `stale` the click named an older view, or a chat that has a view already for
+ * `start` (the chat is read again), `busy` a turn runs or a question waits. `failed` is
+ * anything else (Mail not reached, a list or an email that could not be made), the
+ * backend not reached included.
  */
 export type ViewResult =
-  | { kind: 'view'; view: View }
+  | { kind: 'view'; view: View | null }
   | { kind: 'stale' }
   | { kind: 'busy' }
   | { kind: 'failed' }
@@ -230,7 +232,7 @@ export interface Thread {
   /** ISO 8601, UTC. */
   created_at: string
   stats: Stats
-  /** The chat's Mail view; `null` when nothing was shown. */
+  /** The chat's Mail view; `null` when Mail is not open in the chat. */
   view: View | null
 }
 
@@ -245,7 +247,8 @@ export type TurnEvent =
       event: 'outcome'
       data: { request_id: string; outcome: 'done' | 'failed' | 'declined' }
     }
-  | { id: number; event: 'view'; data: { view: View } }
+  /** The chat's Mail view changed; `null`: the assistant closed Mail. */
+  | { id: number; event: 'view'; data: { view: View | null } }
   | { id: number; event: 'done'; data: { stopped: StopCode | null } }
 
 export type TurnEventKind = TurnEvent['event']

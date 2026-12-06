@@ -108,8 +108,8 @@ export function createApi(base: string) {
     /**
      * A click in the chat's Mail island, naming the `version` of the view it was made on
      * (`null` for `start`, which is made with no view). A refusal is an answer (`stale`,
-     * `busy`); anything else that is not the new view, the backend not reached included,
-     * is `failed`.
+     * `busy`); anything else that is not the new view (`null` only after `close`), the
+     * backend not reached included, is `failed`.
      */
     view: async (id: string, click: ViewAction, version: number | null): Promise<ViewResult> => {
       let res: Response
@@ -124,7 +124,8 @@ export function createApi(base: string) {
       }
       const body: unknown = await res.json().catch(() => null)
       if (res.ok) {
-        const view = (body as { view?: View } | null)?.view
+        const view = (body as { view?: View | null } | null)?.view
+        if (view === null && click.action === 'close') return { kind: 'view', view: null }
         return view ? { kind: 'view', view } : { kind: 'failed' }
       }
       if (res.status === 409) {

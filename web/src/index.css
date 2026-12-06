@@ -51,8 +51,8 @@
   --breakpoint-wide: 56rem;
 
   /* Motion: one curve for everything that enters, leaves or gives under a press, and three
-     durations (a press, a small popup, a dialog or the panel). Splash travelling on the
-     screen moves on `ease-in-out`; the island grows and folds on `ease-drawer`. */
+     durations (a press, a small popup, a dialog or the panel). The island, as Splash grows
+     into it and folds back, moves and changes shape on `ease-drawer` and `ease-in-out`. */
   --ease-*: initial;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
@@ -156,9 +156,11 @@
     ::after {
       transition: none !important;
     }
-    /* Splash alone keeps a short fade as it leaves for the island and comes back home; it
-       does not travel. (Here, in this layer, so it outranks the rule above.) */
-    .splash {
+    /* Splash and the island alone keep a short fade as Splash becomes the island and
+       comes back home; nothing travels or grows. (Here, in this layer, so it outranks the
+       rule above.) */
+    .splash,
+    .island {
       transition: opacity 150ms linear !important;
     }
   }
@@ -332,11 +334,12 @@
   }
 
   /*
-   * Splash, the character (Splash.tsx): two uneven ink shapes turning slowly, and two
-   * eyes. Its home is on the message box's top edge, at its left end. Its transform (where
-   * it is, and its size by state) is set from code and moves by this transition; its state
-   * (`data-state`: rest, typing, working, away) is drawn here. The button is 2.75rem, the
-   * character 2.1rem inside it.
+   * Splash, the character (Splash.tsx): a small blob of the island's own material, paper
+   * inside a hairline edge, with two ink eyes. Two uneven shapes turn slowly; each is drawn
+   * twice, its edge under both fills, so the hairline runs round the two as one. Its home
+   * is on the message box's top edge, at its left end. Its state (`data-state`: rest,
+   * typing, working) sets its size and is drawn here; while it is the island (`data-away`)
+   * it is not drawn. The box is 2.75rem, the character 2.1rem inside it.
    */
   .splash {
     position: absolute;
@@ -347,65 +350,82 @@
     place-items: center;
     width: 2.75rem;
     height: 2.75rem;
-    padding: 0;
     border-radius: 50%;
-    cursor: pointer;
-    will-change: transform;
-    transition:
-      transform 450ms var(--ease-in-out),
-      opacity 160ms linear,
-      scale var(--motion-press) var(--ease-out);
+    -webkit-tap-highlight-color: transparent;
+    transition: scale var(--motion-base) var(--ease-out);
   }
-  .splash:disabled {
-    cursor: default;
-    pointer-events: none;
+  .splash[data-state='typing'] {
+    scale: 0.9;
   }
-  .splash[data-hidden] {
+  .splash[data-state='working'] {
+    scale: 1.1;
+  }
+  /* Splash and the island trade places in one frame, where they look the same. */
+  .splash[data-away] {
     opacity: 0;
+    pointer-events: none;
   }
   .splash-body {
     position: relative;
     width: 2.1rem;
     height: 2.1rem;
     isolation: isolate;
+    transform-origin: 50% 100%;
+    transition: scale var(--motion-press) var(--ease-out);
   }
   .splash-hop {
     position: absolute;
     inset: 0;
     transform-origin: 50% 100%;
   }
-  .splash-ink {
+  .splash-edge,
+  .splash-fill {
     position: absolute;
     inset: 0;
-    z-index: 1;
-    background: var(--color-ink);
+    background: var(--color-rule);
     border-radius: 58% 42% 47% 53% / 46% 55% 45% 54%;
     animation: splash-drift 9s linear infinite;
   }
-  .splash-ink + .splash-ink {
+  .splash-fill {
+    inset: 1px;
+    background: var(--color-paper);
+  }
+  .splash-edge + .splash-edge,
+  .splash-fill + .splash-fill {
     border-radius: 44% 56% 55% 45% / 56% 44% 56% 44%;
     animation: splash-drift 13s linear infinite reverse;
   }
   .splash-eyes {
     position: absolute;
     inset: 0;
-    z-index: 2;
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 0.3125rem;
-    transition: transform 140ms var(--ease-out);
+    transition:
+      transform 200ms var(--ease-out),
+      scale var(--motion-press) var(--ease-out);
   }
   .splash-eye {
     width: 0.34375rem;
     height: 0.46875rem;
     border-radius: 50%;
-    background: var(--color-paper);
+    background: var(--color-ink);
     animation: splash-blink 5.2s linear infinite;
   }
-  /* Working: small hops, and on each landing tiny droplets kick out. */
+  /* A press: it squishes down and blinks, for a beat. */
+  .splash[data-pressed] .splash-body {
+    scale: 1.12 0.86;
+  }
+  .splash[data-pressed] .splash-eyes {
+    scale: 1 0.15;
+  }
+  /* Working: small hops, eyes a little down, and on each landing tiny droplets kick out. */
   .splash[data-state='working'] .splash-hop {
     animation: splash-hop 900ms linear infinite;
+  }
+  .splash[data-state='working'] .splash-eyes {
+    translate: 0 0.0625rem;
   }
   .splash-kicks {
     position: absolute;
@@ -420,8 +440,9 @@
     top: -0.15625rem;
     width: 0.3125rem;
     height: 0.3125rem;
+    border: 1px solid var(--color-rule);
     border-radius: 50%;
-    background: var(--color-ink);
+    background: var(--color-paper);
     opacity: 0;
   }
   .splash[data-state='working'] .splash-kicks i {
@@ -449,9 +470,14 @@
   }
 
   /*
-   * The island (Island.tsx): what Splash becomes when an app opens, at the top centre of
-   * the conversation, above everything. Closed it is a pill the size of Splash at the top
-   * centre (`data-phase`: closed, travel); it grows from there and folds back into it.
+   * The island (Island.tsx): Splash grown, at the top centre of the conversation, above
+   * everything. Its shape is a clip: open, the whole box; otherwise (`data-phase`: home,
+   * closing) a circle of Splash's size at its top centre, which a transform set from code
+   * (theme/island.ts) puts on Splash at home. The section is the hairline (rule) and the
+   * face inside it the paper, each clipped to the same shape, the face 1px inside, so the
+   * edge holds at every size. Opening, it rises fast while still small, then spreads;
+   * closing, it folds first, then glides home. Splash's eyes ride on it while it is
+   * Splash-sized and cross-fade with the app, which comes in late and leaves first.
    */
   .island-wrap {
     position: absolute;
@@ -461,13 +487,6 @@
     display: flex;
     justify-content: center;
     pointer-events: none;
-    opacity: 0;
-  }
-  .island-wrap:is([data-phase='open'], [data-phase='closing']) {
-    opacity: 1;
-  }
-  .island-wrap[data-phase='open'] {
-    pointer-events: auto;
   }
   @media (width < 32.5rem) {
     .island-wrap {
@@ -482,76 +501,114 @@
     width: 100%;
     max-width: 50rem;
     max-height: 62dvh;
+    background: var(--color-rule);
+    color: var(--color-ink);
+    transform-origin: 50% 1.05rem;
+    clip-path: inset(0 calc(50% - 1.05rem) calc(100% - 2.1rem) round 1.05rem);
+    will-change: transform, clip-path;
+    transition:
+      clip-path 450ms var(--ease-drawer),
+      transform 450ms var(--ease-in-out);
+  }
+  .island-face {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
     overflow: hidden;
     padding-bottom: 0.75rem;
-    border: 1px solid var(--color-rule);
-    border-radius: 1.75rem;
     background: var(--color-paper);
-    color: var(--color-ink);
-    clip-path: inset(0 calc(50% - 1.375rem) calc(100% - 2.75rem) calc(50% - 1.375rem) round 1.375rem);
-    transition: clip-path 350ms var(--ease-drawer) 100ms;
+    clip-path: inset(
+      1px calc(50% - 1.05rem + 1px) calc(100% - 2.1rem + 1px) round calc(1.05rem - 1px)
+    );
+    transition: clip-path 450ms var(--ease-drawer);
+  }
+  .island-content {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    opacity: 0;
+    transition: opacity 120ms var(--ease-out);
+  }
+  .island-eyes {
+    position: absolute;
+    top: 0;
+    left: calc(50% - 1.05rem);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.3125rem;
+    width: 2.1rem;
+    height: 2.1rem;
+    transition:
+      opacity 160ms var(--ease-out) 120ms,
+      transform 300ms var(--ease-out);
   }
   .island-wrap[data-phase='open'] .island {
     clip-path: inset(0 round 1.75rem);
-    transition: clip-path 450ms var(--ease-drawer);
+    pointer-events: auto;
+    transition:
+      clip-path 500ms var(--ease-in-out),
+      transform 500ms var(--ease-drawer);
   }
-  /* Droplets, once, as the island grows: out from under it. */
-  .island-drops {
-    position: absolute;
-    top: 0.875rem;
-    left: 50%;
-    width: 0;
-    height: 0;
-    pointer-events: none;
+  .island-wrap[data-phase='open'] .island-face {
+    clip-path: inset(1px round calc(1.75rem - 1px));
+    transition: clip-path 500ms var(--ease-in-out);
   }
-  .island-drops i {
-    position: absolute;
-    left: -0.3125rem;
-    top: -0.3125rem;
-    width: 0.625rem;
-    height: 0.625rem;
-    border-radius: 50%;
-    background: var(--color-ink);
+  .island-wrap[data-phase='open'] .island-content {
+    opacity: 1;
+    transition: opacity var(--motion-base) var(--ease-out) 280ms;
+  }
+  .island-wrap[data-phase='open'] .island-eyes {
     opacity: 0;
-    animation: island-drop 520ms var(--ease-out) both;
+    transition:
+      opacity var(--motion-fast) var(--ease-out) 200ms,
+      transform 300ms var(--ease-out);
   }
-  .island-drops i:nth-child(1) {
-    --drop-x: -4.875rem;
-    --drop-y: 1.625rem;
-  }
-  .island-drops i:nth-child(2) {
-    --drop-x: 5.25rem;
-    --drop-y: 1.125rem;
-    animation-delay: 30ms;
-  }
-  .island-drops i:nth-child(3) {
-    --drop-x: -2.5rem;
-    --drop-y: 3.625rem;
-    animation-delay: 60ms;
-  }
-  .island-drops i:nth-child(4) {
-    --drop-x: 3.25rem;
-    --drop-y: 3.875rem;
-    animation-delay: 40ms;
+  /* The one frame at home: drawn as Splash at once, so the morph starts from there. */
+  .island-wrap[data-phase='home'] :is(.island, .island-face, .island-content, .island-eyes) {
+    transition: none;
   }
   /* The tabs of a narrow island scroll sideways on one line, with no bar. */
   .island-tabs {
     scrollbar-width: none;
   }
 
-  /* Where motion is reduced Splash is still (working, it is dimmed), and no droplet flies.
-     Its travel and the island's growing are instant; Splash only fades (see the base
-     layer). */
+  /* Where motion is reduced Splash is still (working, it is dimmed) and its eyes stay in
+     the centre. The island does not travel or grow: it fades in its place while Splash
+     fades at home (the two fades are in the base layer). */
   @media (prefers-reduced-motion: reduce) {
-    .splash-ink,
+    .splash-edge,
+    .splash-fill,
     .splash-eye,
     .splash[data-state='working'] .splash-hop,
-    .splash[data-state='working'] .splash-kicks i,
-    .island-drops i {
+    .splash[data-state='working'] .splash-kicks i {
       animation: none;
     }
     .splash[data-state='working'] .splash-body {
       opacity: 0.6;
+    }
+    .island {
+      transform: none !important;
+      opacity: 0;
+    }
+    .island,
+    .island-wrap[data-phase='open'] .island {
+      clip-path: inset(0 round 1.75rem);
+    }
+    .island-face,
+    .island-wrap[data-phase='open'] .island-face {
+      clip-path: inset(1px round calc(1.75rem - 1px));
+    }
+    .island-wrap[data-phase='open'] .island {
+      opacity: 1;
+    }
+    .island-content {
+      opacity: 1;
+    }
+    .island-eyes {
+      display: none;
     }
   }
 }
@@ -602,16 +659,6 @@
   }
   100% {
     transform: translate(var(--kick-x), var(--kick-y)) scale(0.4);
-    opacity: 0;
-  }
-}
-@keyframes island-drop {
-  from {
-    transform: translate(0, 0) scale(1);
-    opacity: 0.9;
-  }
-  to {
-    transform: translate(var(--drop-x), var(--drop-y)) scale(0.4);
     opacity: 0;
   }
 }
