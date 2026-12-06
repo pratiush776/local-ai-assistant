@@ -22,7 +22,7 @@ import { senderName } from '../src/core/mail'
 import { readEvents } from '../src/core/sse'
 import { applyEvent, startTurn } from '../src/core/turn'
 import type { DecisionKind, MailView, TurnEvent, View, ViewAction, ViewResult } from '../src/core/types'
-import { arrivedIsland, islandAfter, type IslandPhase, type IslandState } from '../src/theme/island'
+import { PILL_HOLD_MS, arrivedIsland, islandAfter, type IslandPhase, type IslandState } from '../src/theme/island'
 import { sse, streamOf } from './helpers'
 
 /** The five latest emails of the prototype's mockups, with any field changed. */
@@ -461,9 +461,9 @@ describe('the island', () => {
     )
   })
 
-  function island(phase: IslandPhase, unfolding = false) {
+  function island(phase: IslandPhase, unfolding = false, folded = false) {
     return renderToStaticMarkup(
-      <Island ref={createRef()} phase={phase} unfolding={unfolding} label="Mail">
+      <Island ref={createRef()} phase={phase} unfolding={unfolding} folded={folded} label="Mail">
         <p>inside</p>
       </Island>,
     )
@@ -482,25 +482,56 @@ describe('the island', () => {
     expect(island('open')).not.toContain('drops')
     expect(island('open', true)).toMatch(/^<div class="island-wrap" data-phase="open" data-unfolding="" /)
     expect(island('open')).not.toContain('data-unfolding')
+    expect(island('pill', false, true)).toMatch(/^<div class="island-wrap" data-phase="pill" data-folded="" inert="">/)
+    expect(island('pill')).not.toContain('data-folded')
   })
 
-  it('folds into a 7.5rem by 2.25rem pill at its top centre in 360ms, the eyes in its middle, and opens out of it in 520ms', () => {
-    expect(css).toContain('--motion-island-fold: 360ms;')
-    expect(css).toContain('--motion-island-unfold: 520ms;')
+  it('folds into its own title in 400ms, eases to the next title as it holds, and opens out of it in 560ms, on easeInOutExpo', () => {
+    expect(css).toContain('--ease-in-out-expo: cubic-bezier(0.87, 0, 0.13, 1);')
+    expect(css).toContain('--motion-island-fold: 400ms;')
+    expect(css).toContain('--motion-island-unfold: 560ms;')
+    // The ease to the next title is the pill's beat.
+    expect(css).toContain(`--motion-island-hold: ${PILL_HOLD_MS}ms;`)
+    // With no title drawn, the pill is 7.5rem by 2.25rem at the top centre.
+    const island = rule('.island')
+    for (const fallback of [
+      '--title-x: calc(50% - 3.75rem);',
+      '--title-y: 0rem;',
+      '--title-w: 7.5rem;',
+      '--title-h: 2.25rem;',
+      '--title-r: 1.125rem;',
+      '--title-eyes: 0 0.075rem;',
+    ]) {
+      expect(island).toContain(fallback)
+    }
     const pill = rule(".island-wrap[data-phase='pill'] .island")
-    expect(pill).toContain('clip-path: inset(0 calc(50% - 3.75rem) calc(100% - 2.25rem) round 1.125rem);')
-    expect(pill).toMatch(/clip-path var\(--motion-island-fold\) var\(--ease-drawer\),\s*transform var\(--motion-island-open\) var\(--ease-drawer\)/)
+    expect(pill).toMatch(
+      /clip-path: inset\(\s*var\(--title-y\) calc\(100% - var\(--title-x\) - var\(--title-w\)\)\s*calc\(100% - var\(--title-y\) - var\(--title-h\)\) var\(--title-x\) round var\(--title-r\)\s*\);/,
+    )
+    expect(pill).toMatch(
+      /clip-path var\(--motion-island-fold\) var\(--ease-in-out-expo\),\s*transform var\(--motion-island-open\) var\(--ease-drawer\)/,
+    )
+    // The paper, a hairline inside it.
     expect(rule(".island-wrap[data-phase='pill'] .island-face")).toMatch(
-      /clip-path: inset\(\s*1px calc\(50% - 3\.75rem \+ 1px\) calc\(100% - 2\.25rem \+ 1px\) round calc\(1\.125rem - 1px\)\s*\);/,
+      /clip-path: inset\(\s*calc\(var\(--title-y\) \+ 1px\) calc\(100% - var\(--title-x\) - var\(--title-w\) \+ 1px\)\s*calc\(100% - var\(--title-y\) - var\(--title-h\) \+ 1px\) calc\(var\(--title-x\) \+ 1px\) round\s*calc\(var\(--title-r\) - 1px\)\s*\);/,
     )
     const eyes = rule(".island-wrap[data-phase='pill'] .island-eyes")
-    expect(eyes).toContain('translate: 0 0.075rem;')
-    expect(eyes).toContain('opacity var(--motion-fast) var(--ease-out) calc(var(--motion-island-fold) / 2)')
+    expect(eyes).toContain('translate: var(--title-eyes);')
+    expect(eyes).toContain('opacity var(--motion-fast) var(--ease-out) calc(var(--motion-island-fold) * 0.6)')
+    expect(rule(".island-wrap[data-phase='pill'] .island-content")).toContain(
+      'transition: opacity calc(var(--motion-island-fold) / 2) var(--ease-in-out);',
+    )
+    expect(rule(".island-wrap[data-phase='pill'][data-folded] :is(.island, .island-face)")).toContain(
+      'transition: clip-path var(--motion-island-hold) var(--ease-in-out-expo);',
+    )
     expect(rule(".island-wrap[data-phase='pill'] .splash-eye")).toContain(
       'animation: island-wait 2.4s var(--ease-in-out) var(--motion-island-fold) infinite;',
     )
     expect(rule(".island-wrap[data-phase='open'][data-unfolding] .island")).toMatch(
-      /clip-path var\(--motion-island-unfold\) var\(--ease-in-out\),\s*transform var\(--motion-island-open\) var\(--ease-drawer\)/,
+      /clip-path var\(--motion-island-unfold\) var\(--ease-in-out-expo\),\s*transform var\(--motion-island-open\) var\(--ease-drawer\)/,
+    )
+    expect(rule(".island-wrap[data-phase='open'][data-unfolding] .island-face")).toContain(
+      'transition: clip-path var(--motion-island-unfold) var(--ease-in-out-expo);',
     )
     expect(rule(".island-wrap[data-phase='open'][data-unfolding] .island-content")).toMatch(
       /opacity calc\(var\(--motion-island-unfold\) \/ 3\) var\(--ease-out\)\s*calc\(var\(--motion-island-unfold\) \* 2 \/ 3\)/,

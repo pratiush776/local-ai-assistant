@@ -94,8 +94,12 @@ export function AppSwitcher({ app, locked, onOpenApp }: SwitcherProps) {
           locked ? 'cursor-default' : 'cursor-pointer'
         }`}
       >
-        {/* The focus ring is drawn round the pill, as on any other button. */}
-        <span className="flex min-h-8 items-center gap-2 rounded-full bg-ink ps-3 pe-2.5 text-[0.875rem] font-semibold text-paper outline-offset-2 outline-ink group-focus-visible:outline-2 @max-[32rem]:min-h-7 @max-[32rem]:text-meta">
+        {/* The focus ring is drawn round the pill, as on any other button. Switching app,
+            the island folds into this pill (ISLAND_TITLE). */}
+        <span
+          data-island-title=""
+          className="flex min-h-8 items-center gap-2 rounded-full bg-ink ps-3 pe-2.5 text-[0.875rem] font-semibold text-paper outline-offset-2 outline-ink group-focus-visible:outline-2 @max-[32rem]:min-h-7 @max-[32rem]:text-meta"
+        >
           <AppIcon app={app} />
           {name}
           <ChevronIcon />

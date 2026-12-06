@@ -6,6 +6,8 @@ interface Props {
   phase: IslandPhase
   /** It opens out of the pill, not out of Splash. */
   unfolding: boolean
+  /** It has folded into the pill, and eases to the next app's title. */
+  folded: boolean
   /** The app's name, for the region. */
   label: string
   children: ReactNode
@@ -18,10 +20,11 @@ interface Props {
  * app: at most 50rem wide, and as high as the app's content between a floor and a cap
  * (index.css), the height easing as the content changes. Splash's eyes ride on it while it
  * is small and give way to the app as it grows, and come back into its middle while it is
- * the pill between two apps (theme/island.ts). It is placed against the screen beside the
- * chats panel (Shell), so it covers the top bar too. Off (inert) unless it is open.
+ * folded into its own title, the pill between two apps (theme/island.ts). It is placed
+ * against the screen beside the chats panel (Shell), so it covers the top bar too. Off
+ * (inert) unless it is open.
  */
-export function Island({ ref, phase, unfolding, label, children }: Props) {
+export function Island({ ref, phase, unfolding, folded, label, children }: Props) {
   const content = useRef<HTMLDivElement>(null)
   useIslandHeight(ref, content)
   const grown = useGrown(ref, phase)
@@ -30,6 +33,7 @@ export function Island({ ref, phase, unfolding, label, children }: Props) {
       className="island-wrap"
       data-phase={phase}
       data-unfolding={unfolding ? '' : undefined}
+      data-folded={folded ? '' : undefined}
       data-grown={grown ? '' : undefined}
       inert={phase !== 'open'}
     >

@@ -97,7 +97,9 @@ interface Frame {
   unfolding: boolean
   /** The app the island draws (its region's name). */
   app: string
-  /** The size its clip shows, in px. */
+  /** The box its clip shows, in px, on the page. */
+  x: number
+  y: number
   width: number
   height: number
   /** How visible the app inside is, and Splash's eyes on it. */
@@ -105,18 +107,29 @@ interface Frame {
   eyes: number
   /** A transition of the island's clip runs. */
   clipping: boolean
+  /** It has folded into the pill. */
+  folded: boolean
   /** When, in ms: the frame's time, on the animations' clock. */
   t: number
 }
 
+/** The box the island's clip shows on the page, in px, and its corner. */
+interface Box {
+  x: number
+  y: number
+  width: number
+  height: number
+  radius: number
+}
+
 /**
- * Defines, on every page from now on, `islandBox()` (the size the island's clip shows) and
+ * Defines, on every page from now on, `islandBox()` (the box the island's clip shows) and
  * `recordFrames()`, which records a `Frame` on every frame into `frames`.
  */
 async function frameTools(page: Page) {
   await page.addInitScript(() => {
     const w = window as unknown as {
-      islandBox: () => { width: number; height: number }
+      islandBox: () => Box
       recordFrames: () => void
       frames: unknown[]
     }
@@ -136,7 +149,7 @@ async function frameTools(page: Page) {
     w.islandBox = () => {
       const section = document.querySelector<HTMLElement>('.island')!
       const clip = getComputedStyle(section).clipPath
-      const inner = clip.slice(clip.indexOf('(') + 1, clip.lastIndexOf(')')).split(' round ')[0]
+      const [inner, round = '0px'] = clip.slice(clip.indexOf('(') + 1, clip.lastIndexOf(')')).split(' round ')
       // The insets, split on the spaces outside any brackets.
       const parts: string[] = []
       let depth = 0
@@ -153,9 +166,13 @@ async function frameTools(page: Page) {
       const [top, right = top, bottom = top, left = right] = parts
       const width = section.offsetWidth
       const height = section.offsetHeight
+      const box = section.getBoundingClientRect()
       return {
+        x: box.left + resolve(left, width, 'width'),
+        y: box.top + resolve(top, height, 'height'),
         width: width - resolve(left, width, 'width') - resolve(right, width, 'width'),
         height: height - resolve(top, height, 'height') - resolve(bottom, height, 'height'),
+        radius: resolve(round.split(' ')[0], width, 'width'),
       }
     }
     w.recordFrames = () => {
@@ -167,6 +184,7 @@ async function frameTools(page: Page) {
           w.frames.push({
             phase: wrapper.getAttribute('data-phase'),
             unfolding: wrapper.hasAttribute('data-unfolding'),
+            folded: wrapper.hasAttribute('data-folded'),
             app: section.getAttribute('aria-label'),
             ...w.islandBox(),
             content: Number(getComputedStyle(section.querySelector('.island-content')!).opacity),
@@ -189,14 +207,23 @@ async function frameTools(page: Page) {
   })
 }
 
-const islandBox = (page: Page) =>
-  page.evaluate(() => (window as unknown as { islandBox: () => { width: number; height: number } }).islandBox())
+const islandBox = (page: Page) => page.evaluate(() => (window as unknown as { islandBox: () => Box }).islandBox())
 const recordFrames = (page: Page) =>
   page.evaluate(() => (window as unknown as { recordFrames: () => void }).recordFrames())
 const framesOf = (page: Page) =>
   page.evaluate(() => (window as unknown as { frames: (Frame | null)[] }).frames)
 
-const rem = (page: Page) => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
+/** The box of the open app's title, the pill at the island's head, on the page. */
+async function titleBox(page: Page, app: string) {
+  return (await island(page, app).locator('[data-island-title]').boundingBox())!
+}
+
+/** `box` is `title`'s box, to within a pixel. */
+function sameBox(box: { x: number; y: number; width: number; height: number }, title: typeof box, label: string) {
+  for (const side of ['x', 'y', 'width', 'height'] as const) {
+    expect(Math.abs(box[side] - title[side]), `${label}: ${side}`).toBeLessThanOrEqual(1)
+  }
+}
 
 /** The island's running transitions, by layer and property, with their timing. */
 const timings = (page: Page) =>
@@ -220,8 +247,8 @@ const timings = (page: Page) =>
     ),
   )
 
+const EXPO = 'cubic-bezier(0.87,0,0.13,1)'
 const IN_OUT = 'cubic-bezier(0.77,0,0.175,1)'
-const DRAWER = 'cubic-bezier(0.32,0.72,0,1)'
 const OUT = 'cubic-bezier(0.23,1,0.32,1)'
 
 /**
@@ -246,41 +273,42 @@ function handOver(frames: (Frame | null)[], from: string, to: string) {
   return { first, lastSeen, firstFrame: drawn[first] }
 }
 
-test('switching app folds the island in its place into a pill with Splash’s eyes, holds while the next app is on its way, then opens out of it', async ({ page }) => {
+test('switching app folds the island in its place into its own title, holds there while the next app is on its way, then opens out of the next one’s', async ({ page }) => {
   await frameTools(page)
   const id = await openNewChat(page)
   await openApp(page, 'Mail')
   await grown(page)
-  const size = await rem(page)
   const top = (await page.locator('.island').boundingBox())!.y
   const before = await islandBox(page)
+  const mail = await titleBox(page, 'Mail')
   const starts = await holdStarts(page)
   await recordFrames(page)
 
   await switchTo(page, 'Mail', 'Reminders')
   await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
-  // It folds in 360ms on the closing's curve; the app leaves first, and the eyes come in
-  // as it closes round them.
+  // It folds in 400ms on easeInOutExpo; the app leaves over its slow first half, and the
+  // eyes come in as it closes round them.
   const folding = await timings(page)
-  expect(folding['island clip-path']).toEqual({ duration: 360, delay: 0, easing: DRAWER })
-  expect(folding['island-content opacity']).toEqual({ duration: 140, delay: 0, easing: OUT })
-  expect(folding['island-eyes opacity']).toEqual({ duration: 140, delay: 180, easing: OUT })
+  expect(folding['island clip-path']).toEqual({ duration: 400, delay: 0, easing: EXPO })
+  expect(folding['island-face clip-path']).toEqual({ duration: 400, delay: 0, easing: EXPO })
+  expect(folding['island-content opacity']).toEqual({ duration: 200, delay: 0, easing: IN_OUT })
+  expect(folding['island-eyes opacity']).toEqual({ duration: 140, delay: 240, easing: OUT })
   await settled(page)
 
-  // The pill: 7.5rem by 2.25rem at the top centre, in place, Splash's eyes in its middle,
-  // looking about; it holds while the answer is held back.
+  // The pill: Mail's title, its size, its round corners and its place, Splash's eyes in
+  // its middle, looking about; it holds while the answer is held back.
   await page.waitForTimeout(700)
   await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
+  await expect(wrap(page)).toHaveAttribute('data-folded', '')
   expect(starts.held()).toBe(1)
   const pill = await islandBox(page)
-  expect(pill.width).toBeCloseTo(7.5 * size, 0)
-  expect(pill.height).toBeCloseTo(2.25 * size, 0)
-  const section = (await page.locator('.island').boundingBox())!
-  expect(section.y).toBe(top)
+  sameBox(pill, mail, 'the pill is Mail’s title')
+  expect(Math.abs(pill.radius - mail.height / 2)).toBeLessThanOrEqual(1)
+  expect((await page.locator('.island').boundingBox())!.y).toBe(top)
   expect(await page.locator('.island').evaluate((el) => getComputedStyle(el).transform)).toBe('none')
   const eyes = (await page.locator('.island-eyes').boundingBox())!
-  expect(Math.abs(eyes.x + eyes.width / 2 - (section.x + section.width / 2))).toBeLessThan(1)
-  expect(Math.abs(eyes.y + eyes.height / 2 - (section.y + pill.height / 2))).toBeLessThan(1)
+  expect(Math.abs(eyes.x + eyes.width / 2 - (mail.x + mail.width / 2))).toBeLessThan(1)
+  expect(Math.abs(eyes.y + eyes.height / 2 - (mail.y + mail.height / 2))).toBeLessThan(1)
   expect(await page.locator('.island-eyes').evaluate((el) => getComputedStyle(el).opacity)).toBe('1')
   expect(await page.locator('.island-content').evaluate((el) => getComputedStyle(el).opacity)).toBe('0')
   expect(
@@ -291,24 +319,28 @@ test('switching app folds the island in its place into a pill with Splash’s ey
   ).toEqual(['island-wait'])
   await expect(island(page, 'Mail')).toHaveAttribute('aria-label', 'Mail')
 
-  // The answer comes: it opens out of the pill in 520ms on the opening's curve, the next
-  // app fading in over the last third.
+  // The answer comes: the pill eases to Reminders' title, then opens out of it in 560ms on
+  // the same curve, the next app fading in over the last third.
   starts.release()
   await expect(wrap(page)).toHaveAttribute('data-unfolding', '')
   await expect(wrap(page)).toHaveAttribute('data-phase', 'open')
   const opening = await timings(page)
-  expect(opening['island clip-path']).toEqual({ duration: 520, delay: 0, easing: IN_OUT })
-  expect(opening['island-content opacity']).toMatchObject({ duration: 173, delay: 347 })
-  expect(opening['island-eyes opacity']).toMatchObject({ duration: 140, delay: 208 })
+  expect(opening['island clip-path']).toEqual({ duration: 560, delay: 0, easing: EXPO })
+  expect(opening['island-content opacity']).toMatchObject({ duration: 187, delay: 373 })
+  expect(opening['island-eyes opacity']).toMatchObject({ duration: 140, delay: 224 })
   await grown(page)
   await expect(island(page, 'Reminders').getByText('Call the dentist', { exact: true })).toBeVisible()
   expect((await viewOf(page, id))?.app).toBe('reminders')
+  const reminders = await titleBox(page, 'Reminders')
+  expect(reminders.width).toBeGreaterThan(mail.width + 10)
 
   const frames = await framesOf(page)
   const drawn = frames.filter((frame): frame is Frame => frame !== null)
-  // Its smallest is the pill, and it never travelled or grew past where it was.
-  expect(Math.min(...drawn.map((frame) => frame.width))).toBeCloseTo(7.5 * size, 0)
-  expect(Math.min(...drawn.map((frame) => frame.height))).toBeCloseTo(2.25 * size, 0)
+  // It opened out of Reminders' title, and never travelled or grew past where it was.
+  const opened = drawn.findIndex((frame) => frame.unfolding)
+  sameBox(drawn[opened - 1], reminders, 'the pill it opened out of is Reminders’ title')
+  expect(drawn[opened - 1].phase).toBe('pill')
+  expect(Math.min(...drawn.map((frame) => frame.width))).toBeGreaterThanOrEqual(mail.width - 1)
   expect(Math.max(...drawn.map((frame) => frame.width))).toBeLessThanOrEqual(before.width + 0.5)
   // Mail is out of sight before Reminders is drawn, which is drawn unseen and fades in.
   const { first, lastSeen, firstFrame } = handOver(frames, 'Mail', 'Reminders')
@@ -331,7 +363,7 @@ test('the assistant replacing one app with another goes through the pill too', a
   await page.keyboard.press('Enter')
   await expect(page.locator('main').getByText('You have 3 reminders today.')).toBeVisible()
   await grown(page)
-  const size = await rem(page)
+  const reminders = await titleBox(page, 'Reminders')
   await recordFrames(page)
   await page.keyboard.type("What's on tomorrow?")
   await page.keyboard.press('Enter')
@@ -339,16 +371,20 @@ test('the assistant replacing one app with another goes through the pill too', a
   await expect(island(page, 'Calendar').getByText('Team stand-up')).toBeVisible()
   await grown(page)
 
+  const calendar = await titleBox(page, 'Calendar')
   const frames = await framesOf(page)
   const drawn = frames.filter((frame): frame is Frame => frame !== null)
-  expect(Math.min(...drawn.map((frame) => frame.height))).toBeCloseTo(2.25 * size, 0)
+  // It folded into Reminders' title and opened out of Calendar's.
+  const folded = drawn.findIndex((frame) => frame.folded)
+  sameBox(drawn[folded], reminders, 'the pill is Reminders’ title')
+  const opened = drawn.findIndex((frame) => frame.unfolding)
+  sameBox(drawn[opened - 1], calendar, 'the pill it opened out of is Calendar’s title')
   const { first, lastSeen, firstFrame } = handOver(frames, 'Reminders', 'Calendar')
   expect(lastSeen).toBeGreaterThanOrEqual(0)
   expect(lastSeen).toBeLessThan(first)
   expect(firstFrame?.content).toBe(0)
   // The view came at once, but the pill, folded, still held its beat (120ms) before it opened.
-  const held = drawn.filter((frame) => frame.phase === 'pill' && !frame.clipping).map((frame) => frame.t)
-  expect(Math.max(...held) - Math.min(...held)).toBeGreaterThanOrEqual(100)
+  expect(drawn[opened].t - drawn[folded].t).toBeGreaterThanOrEqual(100)
 })
 
 test('a third app chosen while the island is the pill takes the second one’s place: one request at a time, the last one wins', async ({ page }) => {
@@ -490,6 +526,7 @@ test('a switch the backend refuses opens back out to the app that was open, whic
 })
 
 test('another app from the chats panel while a turn runs is refused as busy: the island opens back out to the open app, saying nothing', async ({ page }) => {
+  await frameTools(page)
   const id = await openNewChat(page)
   await openApp(page, 'Mail')
   await grown(page)
@@ -498,13 +535,47 @@ test('another app from the chats panel while a turn runs is refused as busy: the
   await page.keyboard.type('Write me something slow')
   await page.keyboard.press('Enter')
   await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
+  await recordFrames(page)
   await openApp(page, 'Reminders')
   await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
   await grown(page)
   await expect(island(page, 'Mail').getByRole('button', { name: /Mark Davies/ })).toBeVisible()
   await expect(page.getByRole('status').filter({ hasText: 'Could not reach' })).toHaveCount(0)
   expect((await viewOf(page, id))?.app).toBe('mail')
+  // The refusal came at once, and the title stayed Mail's, so nothing eased: the pill
+  // still held its beat (120ms) before it opened.
+  const drawn = (await framesOf(page)).filter((frame): frame is Frame => frame !== null)
+  const folded = drawn.findIndex((frame) => frame.folded)
+  const opened = drawn.findIndex((frame) => frame.unfolding)
+  expect(drawn.slice(folded, opened).some((frame) => frame.clipping)).toBe(false)
+  expect(drawn[opened].t - drawn[folded].t).toBeGreaterThanOrEqual(100)
   await page.getByRole('button', { name: 'Stop' }).click()
+})
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 } })
+
+  test('each app’s title is the pill the island folds into, to within a pixel', async ({ page }) => {
+    await frameTools(page)
+    await openNewChat(page)
+    await openAppAnyWidth(page, 'Mail')
+    const apps = ['Mail', 'Reminders', 'Calendar', 'Clock']
+    for (const [index, app] of apps.entries()) {
+      const next = apps[(index + 1) % apps.length]
+      const title = await titleBox(page, app)
+      await page.unrouteAll()
+      const starts = await holdStarts(page)
+      await switchTo(page, app, next)
+      await expect(wrap(page)).toHaveAttribute('data-folded', '')
+      await settled(page)
+      const pill = await islandBox(page)
+      sameBox(pill, title, `${app}’s title`)
+      expect(Math.abs(pill.radius - title.height / 2), `${app}’s corners`).toBeLessThanOrEqual(1)
+      starts.release()
+      await expect(island(page, next)).toBeVisible()
+      await grown(page)
+    }
+  })
 })
 
 test('where motion is reduced the island keeps its size: the app fades out, Splash’s eyes show, the next fades in, and the height snaps', async ({ page }) => {
@@ -655,9 +726,10 @@ test('screenshots: a Mail → Reminders switch in eight frames at 640, 390 and 1
   test.setTimeout(180_000)
   await page.emulateMedia({ colorScheme: 'light' })
 
-  // The frames are taken as the morph passes each moment, at a twentieth of its speed, so
-  // within about 5ms of it: a transition held still can draw the app inside at another
-  // moment than the island's edge.
+  // At equal steps of time: the fold (400ms) at each quarter, the pill, the opening (560ms)
+  // at each quarter. The frames are taken as the morph passes each moment, at a twentieth
+  // of its speed, so within about 5ms of it: a transition held still can draw the app
+  // inside at another moment than the island's edge.
   for (const width of WIDTHS) {
     await page.setViewportSize({ width, height: HEIGHT })
     await page.unrouteAll()
@@ -667,7 +739,7 @@ test('screenshots: a Mail → Reminders switch in eight frames at 640, 390 and 1
     await slowMotion(page, 0.05)
     await switchTo(page, 'Mail', 'Reminders')
     await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
-    for (const [index, ms] of [60, 160, 280].entries()) {
+    for (const [index, ms] of [100, 200, 300].entries()) {
       await reached(page, ms)
       await page.screenshot({ path: screens(`${width}-${index + 1}-folding-${ms}ms.png`) })
     }
@@ -680,7 +752,7 @@ test('screenshots: a Mail → Reminders switch in eight frames at 640, 390 and 1
     starts.release()
     await expect(wrap(page)).toHaveAttribute('data-unfolding', '')
     await expect(wrap(page)).toHaveAttribute('data-phase', 'open')
-    for (const [index, ms] of [120, 260, 400, 520].entries()) {
+    for (const [index, ms] of [140, 280, 420, 560].entries()) {
       await reached(page, ms)
       await page.screenshot({ path: screens(`${width}-${index + 5}-opening-${ms}ms.png`) })
     }
@@ -697,10 +769,11 @@ test('screenshots: a Mail → Reminders switch in eight frames at 640, 390 and 1
     await settled(close)
     await close.waitForTimeout(300)
     await eyesStill(close)
-    const box = (await close.locator('.island').boundingBox())!
+    // The pill is Mail's title, drawn out of sight inside it.
+    const box = (await close.locator('[data-island-title]').boundingBox())!
     await close.screenshot({
       path: screens('640-pill-enlarged.png'),
-      clip: { x: box.x + box.width / 2 - 90, y: box.y - 12, width: 180, height: 60 },
+      clip: { x: box.x + box.width / 2 - 90, y: box.y + box.height / 2 - 30, width: 180, height: 60 },
     })
   } finally {
     await dense.close()

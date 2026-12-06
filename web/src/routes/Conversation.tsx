@@ -68,7 +68,7 @@ function ConversationView({ threadId }: { threadId: string }) {
   const splash = useRef<HTMLElement>(null)
   // The chat as it was when you arrived is drawn without the morph, and so is the first
   // read after arriving: only a change while you are here moves the island.
-  const { phase, shown, unfolding, island } = useIsland(
+  const { phase, shown, folded, unfolding, island } = useIsland(
     app.view,
     switching === threadId,
     isFetchedAfterMount,
@@ -224,7 +224,7 @@ function ConversationView({ threadId }: { threadId: string }) {
       </div>
 
       {phase !== 'closed' && shown !== null && (
-        <Island ref={island} phase={phase} unfolding={unfolding} label={appName(shown.app)}>
+        <Island ref={island} phase={phase} unfolding={unfolding} folded={folded} label={appName(shown.app)}>
           <ChatApp threadId={threadId} view={shown} running={app.running} island={island} phase={phase} />
         </Island>
       )}

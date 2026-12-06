@@ -4,9 +4,9 @@ import type { View } from '../core/types'
 /**
  * Where the island is in its morph: `closed` (not drawn; Splash at home), `home` (drawn
  * for one frame as Splash, at Splash's place, so the growing starts from there), `open`
- * (growing, or grown), `pill` (folded in its place into a pill with Splash's eyes, while
- * another app takes the open one's place), `closing` (folding back into Splash on its way
- * home).
+ * (growing, or grown), `pill` (folded in its place into its own title, a pill with
+ * Splash's eyes, while another app takes the open one's place), `closing` (folding back
+ * into Splash on its way home).
  */
 export type IslandPhase = 'closed' | 'home' | 'open' | 'pill' | 'closing'
 
@@ -14,10 +14,14 @@ export type IslandPhase = 'closed' | 'home' | 'open' | 'pill' | 'closing'
 const SPLASH_REM = 2.1
 
 /**
- * How long the pill holds, at least, once it has folded: long enough to read as a moment.
+ * How long the pill holds, at least, once it has folded: long enough to read as a moment,
+ * and as long as it takes to ease to the next app's title (`--motion-island-hold`).
  * Where motion is reduced there is no pill, and nothing to hold.
  */
 export const PILL_HOLD_MS = 120
+
+/** The app's title at the head of the island, which the island folds into. */
+export const ISLAND_TITLE = '[data-island-title]'
 
 /** The island as drawn. */
 export interface IslandState {
@@ -27,7 +31,10 @@ export interface IslandState {
    * has folded over it; closed or closing, the last one it drew.
    */
   shown: View | null
-  /** In the pill: it has folded and held its beat, so the next app opens out of it once it is in. */
+  /**
+   * In the pill: it has folded, and draws the newest view from then on, out of sight; the
+   * next app opens out of it once that view is in and the pill has held its beat.
+   */
   folded: boolean
   /** Opening out of the pill, not out of Splash: it has its own timing (index.css). */
   unfolding: boolean
@@ -47,8 +54,9 @@ export function arrivedIsland(view: View | null): IslandState {
  * Opening starts from Splash at home, or turns a closing island back from where it is;
  * closing folds the island home from wherever it is. Another app's view, or a switch
  * asked for, folds an open island into the pill, still drawing the app that leaves; once
- * folded it draws the newest view, and it opens out of the pill when that view is in and
- * nothing is held (`useIsland`). A view of the same app is drawn in place.
+ * folded it draws the newest view, and it opens out of the pill when that view is in,
+ * nothing is held and the pill has held its beat (`useIsland`). A view of the same app is
+ * drawn in place.
  */
 export function islandAfter(
   state: IslandState,
@@ -83,11 +91,13 @@ export function islandAfter(
  * drawn for one frame exactly where Splash is (`splash`, its body), as Splash (its paper,
  * its eyes) and in Splash's place; then it rises and grows into the island while the eyes
  * give way to the app. Closing is the same way back, and Splash takes its place again once
- * it is home. Switching app, it folds in its place into the pill and the eyes come into its
- * middle; once folded it holds for at least `PILL_HOLD_MS` and for as long as `held`, then
- * opens out of the pill with the next app. All of these are transitions of the island's
- * transform and clip (index.css), so a change of mind turns them back from where they are.
- * `loaded`: the chat was read since you arrived. `island` is for the island's section.
+ * it is home. Switching app, it folds in its place into the pill, the size and place of
+ * the leaving app's title (`writeTitle`), and the eyes come into its middle; once folded
+ * it draws the next app out of sight, eases to that app's title, holds for at least
+ * `PILL_HOLD_MS` and for as long as `held`, then opens out of the pill with it. All of
+ * these are transitions of the island's transform and clip (index.css), so a change of
+ * mind turns them back from where they are. `loaded`: the chat was read since you
+ * arrived. `island` is for the island's section.
  */
 export function useIsland(
   view: View | null,
@@ -108,6 +118,21 @@ export function useIsland(
   useEffect(() => {
     latest.current = view
   })
+  // When the pill folded, for its beat.
+  const foldedAt = useRef(0)
+
+  // The title of the app drawn is the pill it would fold into: kept on the section as it
+  // changes, and as the island's width does.
+  useLayoutEffect(() => {
+    const section = island.current
+    if (!section || (phase !== 'open' && phase !== 'pill')) return
+    writeTitle(section)
+    const observer = new ResizeObserver(() => writeTitle(section))
+    observer.observe(section)
+    const title = section.querySelector(ISLAND_TITLE)
+    if (title) observer.observe(title)
+    return () => observer.disconnect()
+  }, [phase, shown])
 
   // At home, and on the way home, the island is moved onto Splash; otherwise it is in its place.
   useLayoutEffect(() => {
@@ -140,34 +165,48 @@ export function useIsland(
     }
   }, [phase])
 
-  // The pill folds, then holds its beat; from then on it draws the newest view, out of sight.
+  // The pill folds; from then on it draws the newest view, out of sight, and eases to that
+  // app's title.
   useEffect(() => {
     if (phase !== 'pill' || folded) return
     const section = island.current
     let current = true
-    let timer = 0
     void (section ? afterMorph(section) : Promise.resolve()).then(() => {
       if (!current) return
-      const hold = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : PILL_HOLD_MS
-      timer = window.setTimeout(
-        () => setState((now) => ({ ...now, folded: true, shown: latest.current ?? now.shown })),
-        hold,
+      foldedAt.current = performance.now()
+      setState((now) => ({ ...now, folded: true, shown: latest.current ?? now.shown }))
+    })
+    return () => {
+      current = false
+    }
+  }, [phase, folded])
+
+  // It opens out of the pill once the view it draws is the newest, nothing is held, the
+  // pill has held its beat and is at that app's title: on the next frame, so the island
+  // has measured that view's height first.
+  useEffect(() => {
+    if (phase !== 'pill' || !folded || held || view === null || shown !== view) return
+    const section = island.current
+    let current = true
+    let timer = 0
+    let frame = 0
+    const hold = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : PILL_HOLD_MS
+    const beat = new Promise((resolve) => {
+      timer = window.setTimeout(resolve, foldedAt.current + hold - performance.now())
+    })
+    void Promise.all([beat, section ? afterMorph(section) : null]).then(() => {
+      if (!current) return
+      frame = requestAnimationFrame(() =>
+        setState((now) =>
+          now.phase === 'pill' ? { ...now, phase: 'open', folded: false, unfolding: true } : now,
+        ),
       )
     })
     return () => {
       current = false
       clearTimeout(timer)
+      cancelAnimationFrame(frame)
     }
-  }, [phase, folded])
-
-  // It opens out of the pill once the view it draws is the newest and nothing is held: on
-  // the next frame, so the island has measured that view's height first.
-  useEffect(() => {
-    if (phase !== 'pill' || !folded || held || view === null || shown !== view) return
-    const frame = requestAnimationFrame(() =>
-      setState((now) => (now.phase === 'pill' ? { ...now, phase: 'open', unfolding: true } : now)),
-    )
-    return () => cancelAnimationFrame(frame)
   }, [phase, folded, held, view, shown])
 
   return { ...state, island }
@@ -238,6 +277,40 @@ function towardSplash(section: HTMLElement, body: HTMLElement): string {
   const x = splash.left + splash.width / 2 - (wrap.left + section.offsetLeft + section.offsetWidth / 2)
   const y = splash.top + splash.height / 2 - (wrap.top + section.offsetTop + (SPLASH_REM * rem) / 2)
   return `translate(${x}px, ${y}px) scale(${splash.width / (SPLASH_REM * rem)})`
+}
+
+/** The properties `writeTitle` keeps on the island's section. */
+const TITLE_PROPERTIES = ['--title-x', '--title-y', '--title-w', '--title-h', '--title-r', '--title-eyes']
+
+/**
+ * Keeps the box of the app's title at the head of the island (`ISLAND_TITLE`) on the
+ * island's section, in its own box whatever its transform: `--title-x` and `--title-y`
+ * (from its left and top), `--title-w`, `--title-h`, its corner `--title-r`, and
+ * `--title-eyes`, the way from where Splash's eyes on it are to the title's middle. The
+ * pill the island folds into is that box (index.css). With no title drawn, the section
+ * has none, and the pill is the one index.css gives.
+ */
+function writeTitle(section: HTMLElement) {
+  const title = section.querySelector<HTMLElement>(ISLAND_TITLE)
+  const eyes = section.querySelector<HTMLElement>('.island-eyes')
+  const box = section.getBoundingClientRect()
+  if (!title || !eyes || section.offsetWidth === 0) {
+    for (const name of TITLE_PROPERTIES) section.style.removeProperty(name)
+    return
+  }
+  const scale = box.width / section.offsetWidth
+  const at = title.getBoundingClientRect()
+  const x = (at.left - box.left) / scale
+  const y = (at.top - box.top) / scale
+  const width = at.width / scale
+  const height = at.height / scale
+  const corner = Math.min(parseFloat(getComputedStyle(title).borderTopLeftRadius) || 0, height / 2)
+  const px = (value: number) => `${Math.round(value * 100) / 100}px`
+  const values = [x, y, width, height, corner].map(px)
+  values.push(
+    `${px(x + width / 2 - (eyes.offsetLeft + eyes.offsetWidth / 2))} ${px(y + height / 2 - (eyes.offsetTop + eyes.offsetHeight / 2))}`,
+  )
+  TITLE_PROPERTIES.forEach((name, index) => section.style.setProperty(name, values[index]))
 }
 
 /**

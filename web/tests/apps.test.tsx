@@ -165,7 +165,8 @@ describe('the shell', () => {
     expect(switcher).not.toContain('aria-disabled')
     expect(switcher).toContain('cursor-pointer')
     const pill = html.slice(html.indexOf(switcher) + switcher.length, html.indexOf('</button>', html.indexOf(switcher)))
-    expect(pill).toMatch(/^<span class="flex min-h-8 items-center gap-2 rounded-full bg-ink [^"]*text-paper [^"]*group-focus-visible:outline-2/)
+    // Marked as the title the island folds into when it switches app.
+    expect(pill).toMatch(/^<span data-island-title="" class="flex min-h-8 items-center gap-2 rounded-full bg-ink [^"]*text-paper [^"]*group-focus-visible:outline-2/)
     expect(pill).toMatch(/Reminders<svg aria-hidden="true" class="size-3 shrink-0" viewBox="0 0 12 12"[^>]*><path d="M3 4.5 6 7.5l3-3"><\/path><\/svg><\/span>$/)
   })
 

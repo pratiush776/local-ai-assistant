@@ -83,7 +83,7 @@ export function NewChat() {
     if (isFetchedAfterMount) moveFrom(box, scroller.current, start)
   }, [layout, isFetchedAfterMount])
 
-  const { phase, shown, unfolding, island } = useIsland(
+  const { phase, shown, folded, unfolding, island } = useIsland(
     chat ? app.view : null,
     switching === draftId,
     isFetchedAfterMount,
@@ -196,7 +196,7 @@ export function NewChat() {
       </div>
 
       {draftId !== undefined && phase !== 'closed' && shown !== null && (
-        <Island ref={island} phase={phase} unfolding={unfolding} label={appName(shown.app)}>
+        <Island ref={island} phase={phase} unfolding={unfolding} folded={folded} label={appName(shown.app)}>
           <ChatApp threadId={draftId} view={shown} running={app.running} island={island} phase={phase} />
         </Island>
       )}

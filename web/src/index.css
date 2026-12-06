@@ -55,12 +55,14 @@
      into it and folds back, moves and changes shape on `ease-drawer` and `ease-in-out`: the
      product's signature moment, so it takes longer than the rest (opening, closing), and a
      change of its height once open eases on the same curves (`island-fit`). Switching app,
-     it folds in its place into a pill on the closing's curve (`island-fold`) and opens out
-     of it on the opening's (`island-unfold`). Splash travels home from the greeting on
-     `ease-drawer` too. */
+     it folds in its place into its own title (`island-fold`), eases to the next app's
+     (`island-hold`) and opens out of it (`island-unfold`), all on `ease-in-out-expo`
+     (easings.co's easeInOutExpo): slow to start, fast through the middle, slow to settle.
+     Splash travels home from the greeting on `ease-drawer` too. */
   --ease-*: initial;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-in-out-expo: cubic-bezier(0.87, 0, 0.13, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --motion-press: 100ms;
   --motion-fast: 140ms;
@@ -68,8 +70,9 @@
   --motion-island-open: 680ms;
   --motion-island-close: 520ms;
   --motion-island-fit: 400ms;
-  --motion-island-fold: 360ms;
-  --motion-island-unfold: 520ms;
+  --motion-island-fold: 400ms;
+  --motion-island-hold: 120ms;
+  --motion-island-unfold: 560ms;
   --motion-travel: 560ms;
 
   --animate-breathe: breathe 1.6s ease-in-out infinite;
@@ -514,10 +517,11 @@
    * the last third; closing, the app leaves first, the island folds, then glides home.
    * Splash's eyes ride on it while it is Splash-sized and cross-fade with the app.
    * Switching app (`data-phase`: pill), it stays where it is: the app leaves first and the
-   * island folds into a pill at its top centre, the size of a phone's camera cutout, with
-   * Splash's eyes in its middle, which blink and look about while the next app is fetched;
-   * then it opens out of the pill as it opens out of Splash, a little faster
-   * (`data-unfolding`), the next app fading in over the last third.
+   * island folds down into its own title, the pill at its head (its box is kept on the
+   * section as `--title-*`, theme/island.ts), in paper with Splash's eyes in its middle,
+   * which blink and look about while the next app is fetched; folded (`data-folded`), it
+   * eases to the next app's title, then opens out of it (`data-unfolding`), the next app
+   * fading in over the last third.
    *
    * Its size is one rule for every app: as wide as the screen allows up to 50rem; as high
    * as its content, never under the floor (a head, its controls and about three rows) and
@@ -555,6 +559,13 @@
     background: var(--color-rule);
     color: var(--color-ink);
     transform-origin: 50% 1.05rem;
+    /* The pill when no title is drawn to fold into. */
+    --title-x: calc(50% - 3.75rem);
+    --title-y: 0rem;
+    --title-w: 7.5rem;
+    --title-h: 2.25rem;
+    --title-r: 1.125rem;
+    --title-eyes: 0 0.075rem;
     clip-path: inset(0 calc(50% - 1.05rem) calc(100% - 2.1rem) round 1.05rem);
     transition:
       clip-path var(--motion-island-close) var(--ease-drawer),
@@ -618,11 +629,11 @@
   /* Out of the pill (before the rules of a grown island, which take over once it is). */
   .island-wrap[data-phase='open'][data-unfolding] .island {
     transition:
-      clip-path var(--motion-island-unfold) var(--ease-in-out),
+      clip-path var(--motion-island-unfold) var(--ease-in-out-expo),
       transform var(--motion-island-open) var(--ease-drawer);
   }
   .island-wrap[data-phase='open'][data-unfolding] .island-face {
-    transition: clip-path var(--motion-island-unfold) var(--ease-in-out);
+    transition: clip-path var(--motion-island-unfold) var(--ease-in-out-expo);
   }
   .island-wrap[data-phase='open'][data-grown] .island {
     transition:
@@ -650,30 +661,50 @@
   .island-wrap[data-phase='open'][data-unfolding] .island-eyes {
     transition:
       opacity var(--motion-fast) var(--ease-out) calc(var(--motion-island-unfold) * 0.4),
-      translate var(--motion-island-unfold) var(--ease-in-out),
+      translate var(--motion-island-unfold) var(--ease-in-out-expo),
       transform 300ms var(--ease-out);
   }
-  /* The pill: 7.5rem by 2.25rem, fully round, at the top centre. The app has left by the
-     time it is small (the content's own fade), and the eyes come in as it closes round
+  /* The pill: the app's title (`--title-*`), its edge the island's hairline. The app,
+     its title's dark fill with it, has left long before the island is that small (the
+     content's own fade), and the eyes come into the title's middle as it closes round
      them. The transform stays listed, so an island still rising keeps rising. */
   .island-wrap[data-phase='pill'] .island {
-    clip-path: inset(0 calc(50% - 3.75rem) calc(100% - 2.25rem) round 1.125rem);
+    clip-path: inset(
+      var(--title-y) calc(100% - var(--title-x) - var(--title-w))
+        calc(100% - var(--title-y) - var(--title-h)) var(--title-x) round var(--title-r)
+    );
     transition:
-      clip-path var(--motion-island-fold) var(--ease-drawer),
+      clip-path var(--motion-island-fold) var(--ease-in-out-expo),
       transform var(--motion-island-open) var(--ease-drawer);
   }
   .island-wrap[data-phase='pill'] .island-face {
     clip-path: inset(
-      1px calc(50% - 3.75rem + 1px) calc(100% - 2.25rem + 1px) round calc(1.125rem - 1px)
+      calc(var(--title-y) + 1px) calc(100% - var(--title-x) - var(--title-w) + 1px)
+        calc(100% - var(--title-y) - var(--title-h) + 1px) calc(var(--title-x) + 1px) round
+        calc(var(--title-r) - 1px)
     );
-    transition: clip-path var(--motion-island-fold) var(--ease-drawer);
+    transition: clip-path var(--motion-island-fold) var(--ease-in-out-expo);
   }
   .island-wrap[data-phase='pill'] .island-eyes {
-    /* In the pill's middle: it is a little taller than Splash. */
-    translate: 0 0.075rem;
+    translate: var(--title-eyes);
     transition:
-      opacity var(--motion-fast) var(--ease-out) calc(var(--motion-island-fold) / 2),
-      translate var(--motion-island-fold) var(--ease-drawer),
+      opacity var(--motion-fast) var(--ease-out) calc(var(--motion-island-fold) * 0.6),
+      translate var(--motion-island-fold) var(--ease-in-out-expo),
+      transform 300ms var(--ease-out);
+  }
+  /* The app leaves over the fold's slow first half, so it is going while the edges gather
+     speed, and no empty island waits for them. */
+  .island-wrap[data-phase='pill'] .island-content {
+    transition: opacity calc(var(--motion-island-fold) / 2) var(--ease-in-out);
+  }
+  /* Folded, it eases from the leaving app's title to the next one's while it holds. */
+  .island-wrap[data-phase='pill'][data-folded] :is(.island, .island-face) {
+    transition: clip-path var(--motion-island-hold) var(--ease-in-out-expo);
+  }
+  .island-wrap[data-phase='pill'][data-folded] .island-eyes {
+    transition:
+      opacity var(--motion-fast) var(--ease-out),
+      translate var(--motion-island-hold) var(--ease-in-out-expo),
       transform 300ms var(--ease-out);
   }
   /* While it waits for the next app: a blink as the pill forms, then a look to one side
