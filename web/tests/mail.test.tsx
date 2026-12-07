@@ -484,11 +484,11 @@ describe('the island', () => {
     )
   }
 
-  it("is a region named after its app, off unless open, carrying Splash's eyes", () => {
+  it("is a region named Splash island and its app, off unless open, carrying Splash's eyes", () => {
     const home = island('home')
     expect(home).toMatch(/^<div class="island-wrap" data-phase="home" inert="">/)
     expect(home).toContain(
-      '<section aria-label="Mail" class="island"><div class="island-face @container"><div class="island-content"><p>inside</p></div></div>',
+      '<section aria-label="Splash island: Mail" class="island"><div class="island-face @container"><div class="island-content"><p>inside</p></div></div>',
     )
     expect(home).toContain('<span aria-hidden="true" class="island-eyes"><span class="splash-eye"></span><span class="splash-eye"></span></span>')
     expect(island('closing')).toContain('inert=""')

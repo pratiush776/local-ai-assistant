@@ -33,16 +33,17 @@ interface Props {
 }
 
 /**
- * Splash, the character: a small blob of the island's own paper, with a hairline edge and
- * two ink eyes, at home on the message box's top edge, at its left end (its parent is
- * placed around the box); on the new-chat screen it greets you beside the greeting, twice
- * as large, and when the first message is sent it travels from there to its home. Resting,
- * it blinks; as you type it shrinks a little; while a turn runs it hops. Its eyes turn
- * toward what you did last: the pointer, the caret as you type, or what has focus. When an
- * app opens Splash at home becomes the island (Island.tsx), and is not drawn here until the
- * island has come home; on the new-chat screen the screen first takes a chat's layout, with
- * Splash at home on the message box, and the one beside the greeting fades out with it.
- * Decorative: a press only makes it squish and blink.
+ * Splash, the character: a small blob of Splash island's own material (its soft charcoal,
+ * tokens.css), with a hairline edge and two eyes in the island's light ink, at home on the
+ * message box's top edge, at its left end (its parent is placed around the box); on the
+ * new-chat screen it greets you beside the greeting, twice as large, and when the first
+ * message is sent it travels from there to its home. Resting, it blinks; as you type it
+ * shrinks a little; while a turn runs it hops. Its eyes turn toward what you did last: the
+ * pointer, the caret as you type, or what has focus. When an app opens Splash at home
+ * becomes Splash island (Island.tsx), and is not drawn here until the island has come
+ * home; on the new-chat screen the island grows out of Splash at home on the message box
+ * as the box glides to a chat's place, and the one beside the greeting leaves with the
+ * greeting (NewChat.tsx). Decorative: a press only makes it squish and blink.
  */
 export function Splash({ ref, place, away, working, fieldId }: Props) {
   const typing = useTyping(fieldId, working)

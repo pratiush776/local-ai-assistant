@@ -433,7 +433,17 @@ function clickedChats(page: Page): string[] {
 /** A point on the screen. */
 type Point = { x: number; y: number }
 
-/** Where the island and Splash at home were on one frame, and the new-chat screen's column. */
+/** An animation started from code, as recorded: what it moves, how long, on what curve. */
+interface Move {
+  what: string[]
+  duration: number
+  easing: string
+}
+
+/**
+ * Where Splash island and Splash at home were on one frame, and the new-chat screen's
+ * message box: where it was, and its own animations then.
+ */
 interface Frame {
   /** The island's top centre, which is Splash's centre while it is Splash-sized. */
   island: Point
@@ -441,17 +451,17 @@ interface Frame {
   splash: Point
   /** The top of the message box. */
   box: number
-  /** The column's own animations on that frame: what each moves, how long, on what curve. */
-  moves: { what: string[]; duration: number; easing: string }[]
+  moves: Move[]
 }
 
 /**
- * Records, on the page, the frame the island is drawn at home on (`homeFrame`, once) and
- * then every frame while it is there (`lastFrame`, the newest).
+ * Records, on the page, the frame Splash island is drawn at home on (`homeFrame`, once),
+ * the first frame of its closing (`closingFrame`, once), and then every frame while it is
+ * there (`lastFrame`, the newest).
  */
 async function watchFrames(page: Page) {
   await page.evaluate(() => {
-    const w = window as unknown as { homeFrame?: Frame; lastFrame?: Frame }
+    const w = window as unknown as { homeFrame?: Frame; closingFrame?: Frame; lastFrame?: Frame }
     const frame = (): Frame | undefined => {
       const section = document.querySelector<HTMLElement>('.island')
       const body = document.querySelector('.splash:not([data-place]) .splash-hop')
@@ -462,25 +472,27 @@ async function watchFrames(page: Page) {
       const scale = drawn.width / section.offsetWidth
       const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
       const splash = body.getBoundingClientRect()
-      const column = field.closest('.max-w-column')!
+      // The message box: the column's part that holds the message field.
+      const box = field.closest('.max-w-column > *')!
       return {
         island: { x: drawn.left + drawn.width / 2, y: drawn.top + scale * 1.05 * rem },
         splash: { x: splash.left + splash.width / 2, y: splash.top + splash.height / 2 },
         box: field.closest('form')!.getBoundingClientRect().top,
-        moves: column.getAnimations().map((animation) => {
+        moves: box.getAnimations().map((animation) => {
           const effect = animation.effect as KeyframeEffect
           const timing = effect.getTiming()
           return {
             what: Object.keys(effect.getKeyframes()[0]).filter((key) => !['offset', 'easing', 'composite', 'computedOffset'].includes(key)),
             duration: Number(timing.duration),
-            easing: String(timing.easing),
+            easing: String(timing.easing).replace(/\s/g, ''),
           }
         }),
       }
     }
     new MutationObserver(() => {
-      if (w.homeFrame || document.querySelector('.island-wrap')?.getAttribute('data-phase') !== 'home') return
-      w.homeFrame = frame()
+      const phase = document.querySelector('.island-wrap')?.getAttribute('data-phase')
+      if (!w.homeFrame && phase === 'home') w.homeFrame = frame()
+      if (!w.closingFrame && phase === 'closing') w.closingFrame = frame()
     }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-phase'] })
     const loop = () => {
       w.lastFrame = frame() ?? w.lastFrame
@@ -490,7 +502,7 @@ async function watchFrames(page: Page) {
   })
 }
 
-const frameOf = (page: Page, which: 'homeFrame' | 'lastFrame') =>
+const frameOf = (page: Page, which: 'homeFrame' | 'closingFrame' | 'lastFrame') =>
   page.evaluate((key) => (window as unknown as Record<string, Frame>)[key], which)
 
 /** How visible `locator` is: its opacity times its ancestors'. */
@@ -501,7 +513,9 @@ const seen = (locator: ReturnType<Page['locator']>) =>
     return opacity
   })
 
-test('on the new-chat screen Apps → Mail opens Mail over it in a chat’s layout, growing out of Splash at home on the message box and folding back there', async ({ page }) => {
+const EXPO = 'cubic-bezier(0.87,0,0.13,1)'
+
+test('on the new-chat screen Apps → Mail opens Splash island over it in a chat’s layout: it grows out of Splash at home on the message box as the box glides down, and folds back onto it as the box glides back to the middle', async ({ page }) => {
   await page.goto('/')
   const heading = page.getByRole('heading', { level: 1 })
   await expect(heading).toHaveText(/^Good /)
@@ -520,14 +534,14 @@ test('on the new-chat screen Apps → Mail opens Mail over it in a chat’s layo
   await expect(page).toHaveURL(/\/$/)
 
   // It grows from Splash at home, on the message box's top edge, as the box starts down
-  // from the middle on Splash's travel.
+  // from the middle, over the island's opening and on its curve.
   const start = await frameOf(page, 'homeFrame')
   expect(Math.abs(start.island.x - start.splash.x)).toBeLessThan(1)
   expect(Math.abs(start.island.y - start.splash.y)).toBeLessThan(1)
   expect(Math.abs(start.box - centred.y)).toBeLessThan(1)
   expect(start.splash.y).toBeLessThan(start.box)
   expect(start.box - start.splash.y).toBeLessThan(30)
-  expect(start.moves).toEqual([{ what: ['transform'], duration: 560, easing: expect.stringContaining('cubic-bezier') }])
+  expect(start.moves).toEqual([{ what: ['transform'], duration: 680, easing: EXPO }])
 
   // Open: the greeting has stepped away, the box is at the bottom under the island, and
   // Splash is the island.
@@ -543,14 +557,17 @@ test('on the new-chat screen Apps → Mail opens Mail over it in a chat’s layo
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
   expect(await viewOf(page, id)).not.toBeNull()
 
-  // Closed, it folds back into Splash at home, and then the screen is centred again with
-  // Splash beside the greeting.
+  // Closed, the box glides back to the middle over the island's closing, and the island
+  // folds onto Splash at home where the box arrives, with Splash beside the greeting again.
   await island(page).getByRole('button', { name: 'Close Mail' }).click()
   await expect(page.locator('.island-wrap')).toHaveCount(0)
+  const closing = await frameOf(page, 'closingFrame')
+  expect(closing.moves).toEqual([{ what: ['transform'], duration: 520, easing: EXPO }])
+  expect(Math.abs(closing.box - bottom.y)).toBeLessThan(1)
   const end = await frameOf(page, 'lastFrame')
   expect(Math.abs(end.island.x - end.splash.x)).toBeLessThan(4)
   expect(Math.abs(end.island.y - end.splash.y)).toBeLessThan(4)
-  expect(Math.abs(end.box - bottom.y)).toBeLessThan(1)
+  expect(Math.abs(end.box - centred.y)).toBeLessThan(4)
   await expect.poll(() => seen(heading)).toBe(1)
   await expect.poll(async () => Math.abs((await form.boundingBox())!.y - centred.y)).toBeLessThan(1)
   await expect(page.locator('.splash')).toHaveCount(1)
@@ -559,15 +576,201 @@ test('on the new-chat screen Apps → Mail opens Mail over it in a chat’s layo
   await expect(page.getByLabel('Message Splash')).toBeFocused()
 })
 
-test('where motion is reduced, the new-chat screen changes layout with a fade, and nothing travels', async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' })
+/**
+ * On the new-chat screen: whether the message box's form is still the one marked on the
+ * page, what the box's own animations move, and for the greeting, Splash beside it and the
+ * suggestions their `display` and whether they animate.
+ */
+async function screenNow(page: Page) {
+  return page.evaluate(() => {
+    const w = window as unknown as { form?: Element }
+    const form = document.getElementById('message')!.closest('form')!
+    const box = form.closest('.max-w-column > *')!
+    const steps = [
+      document.querySelector('h1')!,
+      document.querySelector('.splash[data-place="greeting"]')!.parentElement!,
+      [...document.querySelectorAll('button')].find((button) => button.textContent === "What's due this week?")!.parentElement!,
+    ]
+    return {
+      same: form === w.form,
+      box: box.getAnimations().map((animation) => Object.keys((animation.effect as KeyframeEffect).getKeyframes()[0])),
+      steps: steps.map((step) => ({ display: getComputedStyle(step).display, moving: step.getAnimations().length > 0 })),
+    }
+  })
+}
+
+test('on the new-chat screen the message box is one element throughout, moved by transform, keeping its words and caret; nothing steps away by `display`', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
+  const field = page.getByLabel('Message Splash')
+  await field.fill('Remember the milk')
+  await field.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(4, 4))
+  await page.evaluate(() => {
+    ;(window as unknown as { form: Element }).form = document.getElementById('message')!.closest('form')!
+  })
+
+  for (const step of ['open', 'close'] as const) {
+    if (step === 'open') await openMail(page)
+    else await island(page).getByRole('button', { name: 'Close Mail' }).click()
+    // While it moves: the same box, moving by transform, and every part that steps away
+    // or comes back is still laid out while it does.
+    await page.waitForFunction(() =>
+      document.getElementById('message')!.closest('.max-w-column > *')!.getAnimations().length > 0,
+    )
+    const moving = await screenNow(page)
+    expect(moving.same, step).toBe(true)
+    expect(moving.box, step).toEqual([expect.arrayContaining(['transform'])])
+    expect(moving.steps.some((part) => part.moving), step).toBe(true)
+    for (const part of moving.steps) expect(part.display, step).not.toBe('none')
+    if (step === 'open') await grown(page)
+    else await expect(page.locator('.island-wrap')).toHaveCount(0)
+    const after = await screenNow(page)
+    expect(after.same, step).toBe(true)
+    for (const part of after.steps) expect(part.display, step).not.toBe('none')
+  }
+  await expect(field).toBeFocused()
+  await expect(field).toHaveValue('Remember the milk')
+  expect(await field.evaluate((element: HTMLTextAreaElement) => element.selectionStart)).toBe(4)
+})
+
+/**
+ * Holds the welcome screen part way through a change of layout: the box's glide stopped at
+ * `box` ms and the greeting's own animation at `words` ms, and the box's animation named
+ * `name`, so the next one can be told from it. Returns what is seen then: where the box's
+ * form is, and where the greeting is and how visible.
+ */
+async function holdAt(page: Page, box: number, words: number, name: string) {
+  await page.waitForFunction(() =>
+    document.getElementById('message')!.closest('.max-w-column > *')!.getAnimations().length > 0,
+  )
+  return page.evaluate(
+    ([boxAt, wordsAt, id]) => {
+      const form = document.getElementById('message')!.closest('form')!
+      const moving = form.closest('.max-w-column > *')!
+      const greeting = document.querySelector('h1')!
+      moving.getAnimations()[0].id = id
+      for (const [element, at] of [
+        [moving, boxAt],
+        [greeting, wordsAt],
+      ] as const) {
+        for (const animation of element.getAnimations()) {
+          animation.pause()
+          animation.currentTime = at
+        }
+      }
+      return {
+        box: form.getBoundingClientRect().top,
+        words: greeting.getBoundingClientRect().top,
+        opacity: Number(getComputedStyle(greeting).opacity),
+      }
+    },
+    [box, words, name] as const,
+  )
+}
+
+/** What is seen at the very start of the box's next animation, once it has one. */
+async function nextStart(page: Page, previous: string) {
+  await page.waitForFunction((id) => {
+    const [move] = document.getElementById('message')!.closest('.max-w-column > *')!.getAnimations()
+    return move !== undefined && move.id !== id
+  }, previous)
+  return page.evaluate(() => {
+    const form = document.getElementById('message')!.closest('form')!
+    const greeting = document.querySelector('h1')!
+    const moving = [...form.closest('.max-w-column > *')!.getAnimations(), ...greeting.getAnimations()]
+    for (const animation of moving) {
+      animation.pause()
+      animation.currentTime = 0
+    }
+    const seen = {
+      box: form.getBoundingClientRect().top,
+      words: greeting.getBoundingClientRect().top,
+      opacity: Number(getComputedStyle(greeting).opacity),
+    }
+    for (const animation of moving) animation.play()
+    return seen
+  })
+}
+
+/** Waits until nothing on the new-chat screen moves but Splash's own endless motion. */
+const screenStill = (page: Page) =>
+  page.waitForFunction(() =>
+    [...document.querySelectorAll('.max-w-column, .max-w-column *')].every((element) =>
+      element.getAnimations().every((animation) => animation instanceof CSSAnimation || animation.playState !== 'running'),
+    ),
+  )
+
+test('on the new-chat screen a change of mind part way through turns the box and the greeting back from where they are, with no jump', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
+
+  // Closed while it opens: the box half way down, the greeting part gone.
+  await openMail(page)
+  const opening = await holdAt(page, 340, 60, 'opening')
+  expect(opening.opacity).toBeGreaterThan(0.05)
+  expect(opening.opacity).toBeLessThan(0.95)
+  await grown(page)
+  await island(page).getByRole('button', { name: 'Close Mail' }).click()
+  const closing = await nextStart(page, 'opening')
+  expect(Math.abs(closing.box - opening.box)).toBeLessThan(1)
+  expect(Math.abs(closing.words - opening.words)).toBeLessThan(1)
+  expect(Math.abs(closing.opacity - opening.opacity)).toBeLessThan(0.02)
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+  await screenStill(page)
+
+  // Opened again while it closes: the box half way up, the greeting coming back.
+  await openMail(page)
+  await grown(page)
+  await screenStill(page)
+  await island(page).getByRole('button', { name: 'Close Mail' }).click()
+  const back = await holdAt(page, 260, 260, 'closing')
+  expect(back.opacity).toBeGreaterThan(0.05)
+  expect(back.opacity).toBeLessThan(0.95)
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+  await openMail(page)
+  const again = await nextStart(page, 'closing')
+  expect(Math.abs(again.box - back.box)).toBeLessThan(1)
+  expect(Math.abs(again.words - back.words)).toBeLessThan(1)
+  expect(Math.abs(again.opacity - back.opacity)).toBeLessThan(0.02)
+})
+
+
+test('where motion is reduced, the new-chat screen changes layout with a plain cross-fade, and nothing travels', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/')
+  const heading = page.getByRole('heading', { level: 1 })
+  await expect(heading).toHaveText(/^Good /)
   await watchFrames(page)
+  /** What each animation started from code on the screen's parts moves, from now on. */
+  await page.evaluate(() => {
+    const w = window as unknown as { moved: string[][] }
+    w.moved = []
+    const loop = () => {
+      for (const element of document.querySelectorAll('.max-w-column, .max-w-column *, .island-wrap')) {
+        for (const animation of element.getAnimations()) {
+          if (animation instanceof CSSTransition || animation instanceof CSSAnimation) continue
+          const keys = Object.keys((animation.effect as KeyframeEffect).getKeyframes()[0])
+          w.moved.push(keys.filter((key) => !['offset', 'easing', 'composite', 'computedOffset'].includes(key)))
+        }
+      }
+      requestAnimationFrame(loop)
+    }
+    requestAnimationFrame(loop)
+  })
+  const moved = () => page.evaluate(() => (window as unknown as { moved: string[][] }).moved)
+
   await openMail(page)
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
   const start = await frameOf(page, 'homeFrame')
   expect(start.moves).toEqual([{ what: ['opacity'], duration: 140, easing: 'linear' }])
+  await expect.poll(() => seen(heading)).toBe(0)
+  const opened = (await moved()).length
+  await island(page).getByRole('button', { name: 'Close Mail' }).click()
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+  await expect.poll(() => seen(heading)).toBe(1)
+  const all = await moved()
+  expect(all.length).toBeGreaterThan(opened)
+  for (const what of all) expect(what).toEqual(['opacity'])
 })
 
 test('at 640 wide, Apps → Mail in the chats sheet of the new-chat screen opens Mail over it', async ({ page }) => {
@@ -663,3 +866,90 @@ test('where motion is reduced, the island fades in its place and does not travel
   await island(page).getByRole('button', { name: 'Close Mail' }).click()
   await closed(page, id)
 })
+
+/** A colour written in hex, as the page computes it. */
+const rgb = (hex: string) => `rgb(${hex.match(/[0-9a-f]{2}/gi)!.map((pair) => parseInt(pair, 16)).join(', ')})`
+
+/** The contrast of two colours the page computed (`rgb(…)`), as WCAG 2 defines it. */
+function contrast(one: string, other: string): number {
+  const luminance = (colour: string) => {
+    const [r, g, b] = colour
+      .match(/[\d.]+/g)!
+      .slice(0, 3)
+      .map((value) => {
+        const channel = Number(value) / 255
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+      })
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const [light, dark] = [luminance(one), luminance(other)].sort((a, b) => b - a)
+  return (light + 0.05) / (dark + 0.05)
+}
+
+for (const [scheme, set, ground] of [
+  [
+    'light',
+    { surface: '#34322E', ink: '#F3F0EA', muted: '#B9B4AB', rule: '#4B4844', tint: '#423F3B' },
+    { bone: '#F0EEEA', paper: '#FBFAF8' },
+  ],
+  [
+    'dark',
+    { surface: '#3D3B37', ink: '#F3F0EA', muted: '#BDB8AF', rule: '#55524D', tint: '#4A4743' },
+    { bone: '#1C1B19', paper: '#262522' },
+  ],
+] as const) {
+  test(`in the ${scheme} theme Splash island and Splash are a soft dark grey with light text, at least 4.5:1, and the page keeps its own colours`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme })
+    await openNewChat(page)
+    await expect(page.locator('html')).toHaveAttribute('data-theme', scheme)
+
+    // Splash at rest above the message box: the island's material, its edge and its ink.
+    const splash = await page.locator('.splash').evaluate((element) => ({
+      fill: getComputedStyle(element.querySelector('.splash-fill')!).backgroundColor,
+      edge: getComputedStyle(element.querySelector('.splash-edge')!).backgroundColor,
+      eye: getComputedStyle(element.querySelector('.splash-eye')!).backgroundColor,
+    }))
+    expect(splash).toEqual({ fill: rgb(set.surface), edge: rgb(set.rule), eye: rgb(set.ink) })
+
+    await openMail(page)
+    await grown(page)
+    const seen = await page.locator('.island').evaluate((section) => {
+      const style = (selector: string, pseudo?: string) => getComputedStyle(section.querySelector(selector)!, pseudo)
+      const row = section.querySelector('button[id^="mail-row"]')!
+      const spans = row.querySelectorAll(':scope > span')
+      return {
+        edge: getComputedStyle(section).backgroundColor,
+        surface: style('.island-face').backgroundColor,
+        text: getComputedStyle(spans[2]).color,
+        muted: getComputedStyle(spans[4]).color,
+        number: getComputedStyle(spans[0]).color,
+        search: style('form[role="search"]').backgroundColor,
+        placeholder: style('input[type="search"]', '::placeholder').color,
+        pill: style('[data-island-title]').backgroundColor,
+        onPill: style('[data-island-title]').color,
+      }
+    })
+    expect(seen).toEqual({
+      edge: rgb(set.rule),
+      surface: rgb(set.surface),
+      text: rgb(set.ink),
+      muted: rgb(set.muted),
+      number: rgb(set.muted),
+      search: rgb(set.tint),
+      placeholder: rgb(set.muted),
+      pill: rgb(set.ink),
+      onPill: rgb(set.surface),
+    })
+    expect(contrast(seen.text, seen.surface)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(seen.muted, seen.surface)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(seen.text, seen.search)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(seen.placeholder, seen.search)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(seen.onPill, seen.pill)).toBeGreaterThanOrEqual(4.5)
+
+    // The page around it keeps the page's own colours.
+    expect(await page.locator('body').evaluate((body) => getComputedStyle(body).backgroundColor)).toBe(rgb(ground.bone))
+    expect(
+      await page.getByLabel('Message Splash').locator('xpath=ancestor::form').evaluate((form) => getComputedStyle(form).backgroundColor),
+    ).toBe(rgb(ground.paper))
+  })
+}

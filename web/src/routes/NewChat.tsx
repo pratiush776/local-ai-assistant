@@ -31,18 +31,51 @@ const SUGGESTIONS = [
  */
 type Layout = 'welcome' | 'chat'
 
-/** What steps out of the way in a chat's layout: it fades, and takes no presses or focus. */
-const STEPS_AWAY = 'transition-opacity duration-(--motion-base) ease-out'
+/** How far the greeting, Splash beside it and the suggestions drift as they leave or come back, in rem. */
+const DRIFT_REM = 1.25
+/** Between the greeting, Splash beside it and the suggestions, each in turn. */
+const STAGGER_MS = 40
+/** The part of Splash island's opening over which they leave. */
+const LEAVE_SHARE = 0.4
+/** The part of its closing over which they come back. */
+const RETURN_SHARE = 0.45
+
+/** A part of the screen as it was seen just before the layout changed: where, and how visible. */
+interface Seen {
+  top: number
+  opacity: number
+}
+
+/** The parts of the screen that move as its layout changes. */
+interface Parts {
+  /** The message box, with Splash at home on it: one element in both layouts. */
+  box: HTMLElement
+  /**
+   * What steps out of the way in a chat's layout, in the order it leaves and comes back:
+   * the greeting, Splash beside it, the suggestions.
+   */
+  steps: HTMLElement[]
+}
+
+/** The parts as they were seen just before the layout changed, and Splash island's own visibility (0 when it is not drawn). */
+interface Before {
+  box: Seen
+  steps: Seen[]
+  island: number
+}
 
 /**
  * `/`: the greeting with Splash beside it, the composer and three suggestions, centred
- * together. The greeting, its line, the composer's outer edge and the first suggestion share
- * one left edge. An app opened here opens in the screen's draft chat (Shell), and the
- * screen takes a chat's layout while it is open: the greeting and the suggestions fade out
- * of the way, the composer sits at the bottom where a chat has it, with Splash at home on
- * it, and the island grows from that home and comes back to it. Once the app is closed the
- * screen is centred again. The first message goes into the draft chat, when there is one,
- * so the assistant is told what is on the screen.
+ * together. The greeting, the composer's outer edge and the first suggestion share one left
+ * edge. An app opened here opens in the screen's draft chat (Shell), and the screen takes a
+ * chat's layout while it is open: the composer sits at the bottom where a chat has it, with
+ * Splash at home on it, and Splash island grows from that home and comes back to it. The
+ * change of layout is one motion with the island's (`relayout`): the composer glides to its
+ * new place over the island's opening or closing, on its curve; the greeting, Splash beside
+ * it and the suggestions step out of the way over the first part of the opening and come
+ * back over the last part of the closing; and the island fades in as it leaves Splash's
+ * home and out as it comes back to it (`fadeIsland`). The first message goes into the draft
+ * chat, when there is one, so the assistant is told what is on the screen.
  */
 export function NewChat() {
   const { api, live, draft } = useServices()
@@ -54,7 +87,10 @@ export function NewChat() {
   const flushWindow = useRef<(() => Promise<void>) | null>(null)
   const splash = useRef<HTMLElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
-  const column = useRef<HTMLDivElement>(null)
+  const box = useRef<HTMLDivElement>(null)
+  const words = useRef<HTMLHeadingElement>(null)
+  const greeterPlace = useRef<HTMLSpanElement>(null)
+  const suggestions = useRef<HTMLDivElement>(null)
   const [hello] = useState(() => greeting(new Date())) // by the hour the screen opened
 
   // The draft chat's app, in the island, drawn as a chat's is (Conversation): open exactly
@@ -69,38 +105,72 @@ export function NewChat() {
   const open = app.view !== null
   const { switching } = useShell()
 
-  // The layout follows the app: a chat's from before the island grows until it is home
-  // again. The column is measured just before each change (`from`) and moves from there
-  // into its new place; arriving, it is drawn in place. This runs before the island's own
-  // measuring, so the island grows from Splash where it is seen, on the moving composer.
+  // The layout follows the app: a chat's exactly while it is open. Each part is measured
+  // just before each change (`before`) and moves from there into its new place; arriving,
+  // it is drawn in place.
   const [layout, setLayout] = useState<Layout>(open ? 'chat' : 'welcome')
   const chat = layout === 'chat'
-  const from = useRef<DOMRect | null>(null)
+  const before = useRef<Before | null>(null)
+  const parts = (): Parts | null => {
+    const steps = [words.current, greeterPlace.current, suggestions.current]
+    if (!box.current || !steps.every((step) => step !== null)) return null
+    return { box: box.current, steps }
+  }
+
+  // Into a chat's layout the parts move before the island measures Splash at home, so it
+  // grows out of Splash where it is seen: on the box, still in the middle.
   useLayoutEffect(() => {
-    const start = from.current
-    from.current = null
-    const box = column.current
-    if (!start || !box || !scroller.current) return
-    for (const moving of box.getAnimations()) moving.cancel()
-    if (isFetchedAfterMount) moveFrom(box, scroller.current, start)
+    const moving = parts()
+    if (layout !== 'chat' || !before.current || !moving || !scroller.current || !isFetchedAfterMount) return
+    relayout('chat', moving, before.current, scroller.current)
   }, [layout, isFetchedAfterMount])
 
+  // The island is given the app while the screen has a chat's layout. Closing, it keeps the
+  // app it drew until the welcome layout is in, so it folds toward Splash's home where that
+  // is then: on the box in the middle.
+  const [drawn, setDrawn] = useState(app.view)
+  if (app.view !== null && app.view !== drawn) setDrawn(app.view)
   const { phase, shown, folded, unfolding, island } = useIsland(
-    chat ? app.view : null,
+    chat ? (app.view ?? drawn) : null,
     switching === draftId,
     isFetchedAfterMount,
     splash,
   )
 
-  const wanted: Layout = open || phase !== 'closed' ? 'chat' : 'welcome'
+  // Back into the welcome layout the parts move after the island has measured Splash's
+  // home, so the box rises to where the island folds. Either way the island fades as it
+  // leaves Splash's home or comes back to it.
+  useLayoutEffect(() => {
+    const start = before.current
+    before.current = null
+    const moving = parts()
+    if (!start || !moving || !scroller.current || !isFetchedAfterMount) return
+    if (layout === 'welcome') relayout('welcome', moving, start, scroller.current)
+    const wrap = island.current?.parentElement
+    if (wrap) fadeIsland(layout, wrap, start.island)
+  }, [layout, isFetchedAfterMount, island])
+
+  const wanted: Layout = open ? 'chat' : 'welcome'
   useLayoutEffect(() => {
     if (wanted === layout) return
-    // Measured here, before the change is drawn: the new layout follows at once, in the
-    // same frame.
-    from.current = column.current?.getBoundingClientRect() ?? null
+    // Measured here, before the change is drawn, where each part is seen (part way through
+    // a move, too); then what still moves is stopped, and each part moves on from there.
+    // The new layout follows at once, in the same frame.
+    const moving = parts()
+    const wrap = island.current?.parentElement
+    if (moving) {
+      before.current = {
+        box: seen(moving.box),
+        steps: moving.steps.map(seen),
+        island: wrap ? Number(getComputedStyle(wrap).opacity) : 0,
+      }
+      for (const element of [moving.box, ...moving.steps, wrap]) {
+        for (const animation of element?.getAnimations() ?? []) animation.cancel()
+      }
+    }
     // oxlint-disable-next-line react/set-state-in-effect -- the change needs this measure first
     setLayout(wanted)
-  }, [wanted, layout])
+  }, [wanted, layout, island])
 
   // Speed: while you type, the backend reads what every new chat begins with. If it can
   // not be told, the first word is only slower.
@@ -144,30 +214,29 @@ export function NewChat() {
           chat ? 'justify-end overflow-hidden pb-4 wide:pb-3' : 'justify-center overflow-y-auto pt-6 pb-24'
         }`}
       >
-        <div ref={column} className="relative mx-auto flex w-full max-w-column flex-col gap-7">
-          <div inert={chat} className={`flex flex-col gap-2.5 ${STEPS_AWAY} ${chat ? 'opacity-0' : ''}`}>
-            {/* Splash greets you beside the greeting; its larger box takes no height from
-                the line, so the greeting keeps its rhythm. */}
-            <div className="flex items-center gap-2">
-              <h1 className="min-w-0 font-display text-display">{hello}</h1>
-              <span className="my-[-1.3rem] flex">
-                <Splash
-                  ref={greeter}
-                  place="greeting"
-                  away={false}
-                  working={false}
-                  fieldId={MESSAGE_FIELD_ID}
-                />
-              </span>
-            </div>
-            <p className="text-[1.0625rem] leading-normal text-ink-muted">
-              Ask about your mail, calendar, reminders or files.
-            </p>
+        <div className="relative mx-auto flex w-full max-w-column flex-col gap-7">
+          {/* Splash greets you beside the greeting; its larger box takes no height from the
+              line, so the greeting keeps its rhythm. In a chat's layout both have stepped out
+              of the way: unseen, and they take no presses or focus. */}
+          <div inert={chat} className="flex items-center gap-2">
+            <h1 ref={words} className={`min-w-0 font-display text-display ${chat ? 'opacity-0' : ''}`}>
+              {hello}
+            </h1>
+            <span ref={greeterPlace} className={`my-[-1.3rem] flex ${chat ? 'opacity-0' : ''}`}>
+              <Splash
+                ref={greeter}
+                place="greeting"
+                away={false}
+                working={false}
+                fieldId={MESSAGE_FIELD_ID}
+              />
+            </span>
           </div>
 
-          {/* `relative`: Splash's home is placed against the message box. */}
-          <div className="relative">
-            {chat && (
+          {/* The message box, one element in both layouts. `relative`: Splash's home is
+              placed against it, drawn while the island is out or on its way home. */}
+          <div ref={box} className="relative">
+            {(chat || phase !== 'closed') && (
               <Splash
                 ref={splash}
                 place="home"
@@ -182,8 +251,9 @@ export function NewChat() {
           {/* Under the composer, where it is in the centred layout, but out of the flow in a
               chat's, so the composer is the column's last line. */}
           <div
+            ref={suggestions}
             inert={chat}
-            className={`flex flex-wrap gap-2 ${STEPS_AWAY} ${chat ? 'absolute inset-x-0 top-full mt-7 opacity-0' : ''}`}
+            className={`flex flex-wrap gap-2 ${chat ? 'absolute inset-x-0 top-full mt-7 opacity-0' : ''}`}
           >
             {SUGGESTIONS.map((suggestion) => (
               <button
@@ -215,30 +285,93 @@ export function NewChat() {
   )
 }
 
+/** Where `element` is seen now, and how visible, part way through a move included. */
+function seen(element: Element): Seen {
+  return { top: element.getBoundingClientRect().top, opacity: Number(getComputedStyle(element).opacity) }
+}
+
 /**
- * Moves `column` from where it was (`start`, its box before the layout changed) into its
- * place now, on Splash's travel (its duration and the drawer curve); where motion is
- * reduced it fades in there instead. While it moves, `scroller` does not scroll, so the
- * move shows no scroll bar.
+ * Moves the parts of the screen from where they were seen (`start`) into their places in
+ * the layout it now has (`into`), as one motion with Splash island's, by transform and
+ * opacity alone. The box glides over the island's opening or closing on its curve. The
+ * greeting, Splash beside it and the suggestions, each in turn, leave over the first part
+ * of the opening and come back over the last part of the closing, drifting a little the way
+ * the box goes; one still in sight (a change of mind soon after) turns back from where it
+ * is at once. Where motion is reduced nothing travels: the box fades in where it now is,
+ * and the rest fades out or in. While they move `scroller` does not scroll, so the move
+ * shows no scroll bar.
  */
-function moveFrom(column: HTMLElement, scroller: HTMLElement, start: DOMRect): void {
+function relayout(into: Layout, { box, steps }: Parts, start: Before, scroller: HTMLElement): void {
   const root = getComputedStyle(document.documentElement)
-  const move = matchMedia('(prefers-reduced-motion: reduce)').matches
-    ? column.animate([{ opacity: 0 }, { opacity: 1 }], {
-        duration: parseFloat(root.getPropertyValue('--motion-fast')),
-        easing: 'linear',
-      })
-    : column.animate(
-        [{ transform: `translateY(${start.top - column.getBoundingClientRect().top}px)` }, { transform: 'none' }],
-        {
-          duration: parseFloat(root.getPropertyValue('--motion-travel')),
-          easing: root.getPropertyValue('--ease-drawer'),
-        },
-      )
+  const time = (token: string) => parseFloat(root.getPropertyValue(token))
+  const moves: Animation[] = []
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const fade = { duration: time('--motion-fast'), easing: 'linear' }
+    moves.push(box.animate([{ opacity: 0 }, { opacity: 1 }], fade))
+    steps.forEach((step, index) => {
+      moves.push(step.animate([{ opacity: start.steps[index].opacity }, { opacity: into === 'chat' ? 0 : 1 }], fade))
+    })
+  } else {
+    const duration = time(into === 'chat' ? '--motion-island-open' : '--motion-island-close')
+    const shift = (element: Element, from: Seen) => from.top - element.getBoundingClientRect().top
+    moves.push(
+      box.animate([{ transform: `translateY(${shift(box, start.box)}px)` }, { transform: 'none' }], {
+        duration,
+        easing: root.getPropertyValue('--ease-in-out-expo'),
+      }),
+    )
+    const drift = DRIFT_REM * parseFloat(root.fontSize) * (into === 'chat' ? 1 : -1)
+    const easing = root.getPropertyValue('--ease-out')
+    steps.forEach((step, index) => {
+      const from = start.steps[index]
+      const there = shift(step, from)
+      if (into === 'chat') {
+        const keyframes = [
+          { transform: `translateY(${there}px)`, opacity: from.opacity },
+          { transform: `translateY(${there + drift}px)`, opacity: 0 },
+        ]
+        moves.push(
+          step.animate(keyframes, { duration: duration * LEAVE_SHARE, delay: index * STAGGER_MS, easing, fill: 'backwards' }),
+        )
+        return
+      }
+      const inSight = from.opacity > 0
+      const length = duration * RETURN_SHARE
+      const keyframes = [
+        { transform: `translateY(${inSight ? there : -drift}px)`, opacity: from.opacity },
+        { transform: 'none', opacity: 1 },
+      ]
+      const delay = inSight ? 0 : duration - length - (steps.length - 1 - index) * STAGGER_MS
+      moves.push(step.animate(keyframes, { duration: length, delay, easing, fill: 'backwards' }))
+    })
+  }
   scroller.style.overflowY = 'hidden'
   // A move called off for another leaves the scroller to the one that took its place.
   const done = () => {
-    if (column.getAnimations().length === 0) scroller.style.overflowY = ''
+    if ([box, ...steps].every((part) => part.getAnimations().length === 0)) scroller.style.overflowY = ''
   }
-  move.finished.then(done, done)
+  for (const move of moves) move.finished.then(done, done)
+}
+
+/**
+ * Splash island, by its outer box (`wrap`), fades in from how visible it was (`from`) as it
+ * leaves Splash's home on the box, and out over the last moment of its closing, as it comes
+ * back to it: on this screen Splash is not drawn at home once the island is home. Where
+ * motion is reduced the island fades in its place already (index.css).
+ */
+function fadeIsland(into: Layout, wrap: HTMLElement, from: number): void {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  const root = getComputedStyle(document.documentElement)
+  const time = (token: string) => parseFloat(root.getPropertyValue(token))
+  const fast = time('--motion-fast')
+  if (into === 'chat') {
+    wrap.animate([{ opacity: from }, { opacity: 1 }], { duration: fast, easing: root.getPropertyValue('--ease-out') })
+    return
+  }
+  const closing = time('--motion-island-close')
+  wrap.animate([{ opacity: from }, { opacity: from, offset: 1 - fast / closing }, { opacity: 0 }], {
+    duration: closing,
+    easing: 'linear',
+    fill: 'forwards',
+  })
 }

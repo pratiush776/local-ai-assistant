@@ -189,7 +189,7 @@ async function frameTools(page: Page) {
             phase: wrapper.getAttribute('data-phase'),
             unfolding: wrapper.hasAttribute('data-unfolding'),
             folded: wrapper.hasAttribute('data-folded'),
-            app: section.getAttribute('aria-label'),
+            app: section.getAttribute('aria-label')?.replace('Splash island: ', ''),
             ...w.islandBox(),
             content: Number(getComputedStyle(section.querySelector('.island-content')!).opacity),
             eyes:
@@ -321,7 +321,7 @@ test('switching app folds the island in its place into its own title, holds ther
       .first()
       .evaluate((el) => el.getAnimations().map((a) => (a as CSSAnimation).animationName)),
   ).toEqual(['island-wait'])
-  await expect(island(page, 'Mail')).toHaveAttribute('aria-label', 'Mail')
+  await expect(island(page, 'Mail')).toHaveAttribute('aria-label', 'Splash island: Mail')
 
   // The answer comes: the pill eases to Reminders' title, then opens out of it in 560ms on
   // the same curve, the next app fading in over the last third.

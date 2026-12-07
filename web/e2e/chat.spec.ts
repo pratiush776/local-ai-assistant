@@ -16,12 +16,12 @@ async function startChat(page: Page, message: string) {
 
 const main = (page: Page) => page.getByRole('main')
 
-test('a new chat: greeting, send, the look-up, the streamed answer, listed under Today', async ({ page }) => {
+test('a new chat: greeting with no line under it, send, the look-up, the streamed answer, listed under Today', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(
     /^Good (morning|afternoon|evening)\.$/,
   )
-  await expect(page.getByText('Ask about your mail, calendar, reminders or files.')).toBeVisible()
+  await expect(page.getByText('Ask about your mail, calendar, reminders or files.')).toHaveCount(0)
   const field = page.getByLabel('Message Splash')
   await expect(field).toBeFocused()
   await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()

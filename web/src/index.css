@@ -359,8 +359,9 @@
   }
 
   /*
-   * Splash, the character (Splash.tsx): a small blob of the island's own material, paper
-   * inside a hairline edge, with two ink eyes. Two uneven shapes turn slowly; each is drawn
+   * Splash, the character (Splash.tsx): a small blob of Splash island's own material, paper
+   * inside a hairline edge, with two ink eyes, all in the island's set (tokens.css, where
+   * these names take the island's values). Two uneven shapes turn slowly; each is drawn
    * twice, its edge under both fills, so the hairline runs round the two as one. Its home
    * is on the message box's top edge, at its left end; on the new-chat screen it sits beside
    * the greeting (`data-place`), twice as large. Its state (`data-state`: rest,
@@ -517,8 +518,9 @@
   }
 
   /*
-   * The island (Island.tsx): Splash grown, at the top centre of the conversation, above
-   * everything. Its shape is a clip: open, the box as high as its content
+   * Splash island (Island.tsx): Splash grown, at the top centre of the conversation, above
+   * everything, in the island's own colours (tokens.css). Its shape is a clip: open, the box
+   * as high as its content
    * (`--island-h`, measured from code); otherwise (`data-phase`: home, closing) a circle of
    * Splash's size at its top centre, which a transform set from code (theme/island.ts)
    * puts on Splash at home. The section is the hairline (rule) and the face inside it the

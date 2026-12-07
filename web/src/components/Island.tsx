@@ -8,21 +8,22 @@ interface Props {
   unfolding: boolean
   /** It has folded into the pill, and eases to the next app's title. */
   folded: boolean
-  /** The app's name, for the region. */
+  /** The app's name, for the region ("Splash island: Mail"). */
   label: string
   children: ReactNode
 }
 
 /**
- * The island: Splash grown into a box at the top centre of the conversation, above
- * everything, of Splash's own material (paper inside a hairline edge, drawn as two clipped
- * layers so the edge holds at every size of the morph). Its size is one rule for every
- * app: at most 50rem wide, and as high as the app's content between a floor and a cap
- * (index.css), the height easing as the content changes. Splash's eyes ride on it while it
- * is small and give way to the app as it grows, and come back into its middle while it is
- * folded into its own title, the pill between two apps (theme/island.ts). It is placed
- * against the screen beside the chats panel (Shell), so it covers the top bar too. Off
- * (inert) unless it is open.
+ * Splash island: Splash grown into a box at the top centre of the conversation, above
+ * everything, of Splash's own material (the island's soft charcoal in both themes, inside a
+ * hairline edge, drawn as two clipped layers so the edge holds at every size of the morph;
+ * its colours are the island's own set, tokens.css). Its size is one rule for every app: at
+ * most 50rem wide, and as high as the app's content between a floor and a cap (index.css),
+ * the height easing as the content changes. Splash's eyes ride on it while it is small and
+ * give way to the app as it grows, and come back into its middle while it is folded into
+ * its own title, the pill between two apps (theme/island.ts). It is placed against the
+ * screen beside the chats panel (Shell), so it covers the top bar too. Off (inert) unless
+ * it is open.
  */
 export function Island({ ref, phase, unfolding, folded, label, children }: Props) {
   const content = useRef<HTMLDivElement>(null)
@@ -37,7 +38,7 @@ export function Island({ ref, phase, unfolding, folded, label, children }: Props
       data-grown={grown ? '' : undefined}
       inert={phase !== 'open'}
     >
-      <section ref={ref} aria-label={label} className="island">
+      <section ref={ref} aria-label={`Splash island: ${label}`} className="island">
         <div className="island-face @container">
           <div ref={content} className="island-content">
             {children}

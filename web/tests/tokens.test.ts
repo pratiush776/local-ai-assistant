@@ -48,6 +48,31 @@ describe('the Token Rule', () => {
       expect(defined, selector).toEqual(NAMES)
     }
   })
+
+  it('Splash island has its own set in both themes, and inside it and Splash the page names take it', () => {
+    const css = readFileSync(TOKENS, 'utf8')
+    /** The declarations of every block opened by `selector`, in order. */
+    const blocks = (selector: string) =>
+      css.split(`${selector} {`).slice(1).map((rest) => rest.slice(0, rest.indexOf('}')))
+    const island = ['island', 'island-ink', 'island-ink-muted', 'island-rule', 'island-tint']
+    for (const selector of [':root', "[data-theme='dark']"]) {
+      const [, own] = blocks(selector)
+      const defined = [...own.matchAll(/--([a-z-]+):\s*#[0-9a-f]{6};/gi)].map((m) => m[1])
+      expect(defined, selector).toEqual(island)
+    }
+    const [scope] = blocks('.island,\n.splash')
+    for (const [name, value] of [
+      ['paper', 'island'],
+      ['tint', 'island-tint'],
+      ['rule', 'island-rule'],
+      ['ink', 'island-ink'],
+      ['ink-muted', 'island-ink-muted'],
+    ]) {
+      expect(scope).toContain(`--${name}: var(--${value});`)
+      // Tailwind's own names are resolved once on the root, so they are given again here.
+      expect(scope).toContain(`--color-${name}: var(--${name});`)
+    }
+  })
 })
 
 /** A length written in pixels: `12px`, `0.5px`, `calc(1rem+22px)`. */
