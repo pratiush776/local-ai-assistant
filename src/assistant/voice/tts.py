@@ -243,12 +243,15 @@ def _synth_one(text: str, config: TTSConfig = DEFAULT_TTS):
     return tts.sample_rate, pcm
 
 
-def _stream_one(text: str, config: TTSConfig = DEFAULT_TTS):
+def _stream_one(
+    text: str, config: TTSConfig = DEFAULT_TTS, tail_s: float | None = None
+):
     """`_synth_one`'s speech, yielded as it is generated: `(sample_rate, pcm)` pieces, int16
     mono, which joined are the audio `_synth_one` gives up to the decoder's rounding, for a
     text of one utterance (one sentence always is, up to about 20 s of speech); a longer text
     gets other codes (see `libra_stream`). A piece may be empty (silence held back while it may still end the
-    sentence). Each `next()` does its work on the CURRENT thread: callers pull on the shared
+    sentence). With `tail_s`, at most that much near-silence follows the last voiced
+    sound. Each `next()` does its work on the CURRENT thread: callers pull on the shared
     MLX worker (`runtime.run`); closing the generator stops the synthesis."""
     import numpy as np
 
@@ -265,6 +268,7 @@ def _stream_one(text: str, config: TTSConfig = DEFAULT_TTS):
         style=config.style,
         pace=config.pace,
         seed=config.seed,
+        tail_s=tail_s,
     ):
         yield tts.sample_rate, (np.clip(audio, -1, 1) * 32767).astype("<i2")
 

@@ -38,7 +38,8 @@ angle-bracket tag) that lies inside the first sentence, within its first `OPENIN
 characters, after at least `OPENING_MIN_CHARS` characters and `OPENING_MIN_WORDS` words. The
 text up to and including the first such mark is released at once, as an item of its own, and
 the rest starts a new segment as after a `flush`. Everything released after that, in any
-segment, is whole sentences.
+segment, is whole sentences. The clause is spoken with at most `OPENING_TAIL_S` of silence
+after it, so it runs on into the rest as a comma does.
 """
 
 from __future__ import annotations
@@ -64,6 +65,11 @@ TAIL_SILENCE_S = 0.5  # let the player drain the last word before the stream end
 # the sentence takes to arrive and start sounding, or the voice stops after the clause.
 OPENING_MIN_CHARS = 15
 OPENING_MIN_WORDS = 3
+# The near-silence kept after the opening clause's last voiced sound. Spoken on its own, a
+# clause ends in a sentence's closing pause: measured on four cut sentences, the opening's end plus the
+# rest's start was 0.56-0.80 s of silence, against 0.16-0.64 s at that mark spoken whole. The
+# rest's own start (about 0.24 s) is a comma's pause already.
+OPENING_TAIL_S = 0.08
 # A mark later than this in the sentence is not cut at: the rest would follow so soon that
 # the cut saves nothing.
 OPENING_WITHIN = 90
@@ -139,6 +145,7 @@ class Speaker:
         self._raw = ""  # answer text as fed, before speech-shaping
         self._released = 0  # sentences already queued, so feed only adds the new ones
         self._opened = False  # something was released: no opening clause from here on
+        self._clause = False  # the turn's first item is its opening clause
         self._queue: deque[str] = deque()
         self._ended = False
         self._cancelled = False
@@ -186,6 +193,7 @@ class Speaker:
                     # the opening clause is a segment of its own; the rest opens the next
                     rest = self._raw[cut:].lstrip()
                     self._raw = self._raw[:cut]
+                    self._clause = True
                     self._new_segment()
                     self._raw = rest
             # Release every complete sentence but the last: its boundary may still be
@@ -237,14 +245,18 @@ class Speaker:
             return
         import numpy as np
 
+        first = True
         while True:
             nxt = self._take()
             if nxt is None:
                 return
             sentence, is_last = nxt
+            # the opening clause, always the first item, ends without a sentence's pause
+            tail_s = OPENING_TAIL_S if first and self._clause else None
+            first = False
             sr = tts.SAMPLE_RATE
             text = sentence
-            pieces = tts._stream_one(sentence, self._config)
+            pieces = tts._stream_one(sentence, self._config, tail_s)
             try:
                 while True:
                     with self._cv:

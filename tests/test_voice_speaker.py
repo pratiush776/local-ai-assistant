@@ -28,7 +28,7 @@ def synth_calls(monkeypatch):
     synthesis starts (the first pull)."""
     calls = []
 
-    def fake_stream(sentence, config):
+    def fake_stream(sentence, config, tail_s):
         calls.append(sentence)
         if "BOOM" in sentence:
             raise RuntimeError("synth failed")
@@ -53,7 +53,7 @@ class Pieces:
         self.closed: list[str] = []
         monkeypatch.setattr(voice.tts, "_stream_one", self.stream)
 
-    def stream(self, sentence, config):
+    def stream(self, sentence, config, tail_s):
         try:
             for value in self.values:
                 self.pulled.append((sentence, value))
@@ -92,7 +92,7 @@ def test_a_sentence_is_spoken_as_its_pieces_in_order(monkeypatch):
 
 
 def test_an_empty_piece_is_not_a_chunk(monkeypatch):
-    def stream(sentence, config):
+    def stream(sentence, config, tail_s):
         yield SR, np.zeros(0, dtype="<i2")  # silence held back
         yield SR, np.full(BODY, 4, dtype="<i2")
 
@@ -139,7 +139,7 @@ def test_each_piece_is_pulled_on_the_mlx_worker(monkeypatch):
 
     threads = []
 
-    def stream(sentence, config):
+    def stream(sentence, config, tail_s):
         for _ in range(2):
             threads.append(threading.current_thread().name)
             yield SR, np.full(BODY, 1, dtype="<i2")
@@ -151,7 +151,7 @@ def test_each_piece_is_pulled_on_the_mlx_worker(monkeypatch):
 
 
 def test_a_synth_that_fails_mid_sentence_ends_after_its_pieces(monkeypatch):
-    def stream(sentence, config):
+    def stream(sentence, config, tail_s):
         yield SR, np.full(BODY, 1, dtype="<i2")
         raise RuntimeError("synth failed")
 
@@ -203,7 +203,7 @@ def test_cancel_during_synth_drops_the_in_flight_piece(monkeypatch):
     # after it was cleared and restarts the stale answer.
     speaker = voice.Speaker()
 
-    def synth_then_cancel(sentence, config):
+    def synth_then_cancel(sentence, config, tail_s):
         speaker.cancel()  # interrupted mid-synth
         yield SR, np.full(BODY, 1, dtype="<i2")
 
@@ -593,7 +593,7 @@ def test_a_list_is_released_without_numbers_or_colons_of_their_own(text):
 def test_each_item_is_spoken_in_the_speakers_config(monkeypatch):
     configs = []
 
-    def stream(sentence, config):
+    def stream(sentence, config, tail_s):
         configs.append(config)
         yield SR, np.full(BODY, 1, dtype="<i2")
 
@@ -608,3 +608,53 @@ def test_each_item_is_spoken_in_the_speakers_config(monkeypatch):
     configs.clear()
     list(voice.speak("One here."))
     assert configs == [voice.tts.DEFAULT_TTS]
+
+
+# ---------- the opening clause ends without a sentence's pause ----------
+
+
+@pytest.fixture
+def tails(monkeypatch):
+    """Each item spoken, with the cap on its closing silence (`tail_s`)."""
+    spoken = []
+
+    def stream(sentence, config, tail_s):
+        spoken.append((sentence, tail_s))
+        yield SR, np.full(BODY, 1, dtype="<i2")
+
+    monkeypatch.setattr(voice.tts, "_stream_one", stream)
+    return spoken
+
+
+def test_only_the_opening_clause_has_its_closing_silence_capped(tails):
+    later = "When they sleep at night in the water, they float together."
+    list(voice.speak(f"{LONG} {later}"))
+    assert tails == [
+        (CLAUSE, voice.speaker.OPENING_TAIL_S),
+        ("and they hold hands.", None),
+        (later, None),
+    ]
+    assert voice.speaker.OPENING_TAIL_S == 0.08
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Sure, I can do that. Then, after a long day, we rest.",
+        "Hi, I'm Splash. This is how I sound, and this is how fast I talk.",
+        "One here. Two here.",
+    ],
+)
+def test_a_turn_with_no_opening_clause_caps_nothing(tails, text):
+    list(voice.speak(text))
+    assert tails and all(tail_s is None for _, tail_s in tails)
+
+
+def test_a_sentence_released_by_a_flush_first_caps_nothing(tails):
+    sp = voice.Speaker()
+    sp.feed("Let me check that.")
+    sp.flush()
+    sp.feed(LONG)
+    sp.end()
+    list(sp.chunks())
+    assert tails == [("Let me check that.", None), (LONG, None)]

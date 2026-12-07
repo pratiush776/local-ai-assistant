@@ -60,11 +60,13 @@ def stream(
     style: str | None = None,
     pace: str | None = None,
     seed: int = 0,
+    tail_s: float | None = None,
 ) -> Iterator[np.ndarray]:
     """Speech for `text` as float32 pieces at `tts.sample_rate`, as `LibraTTS.synthesize`
     reads it (same utterances, prompts, seeds and sampling; the utterances joined by
     `GAP_S` of silence). A piece may be empty: its frames were silence held back by the
-    silence rule (`_utterance`)."""
+    silence rule (`_utterance`). With `tail_s`, at most that much of the near-silence
+    after the last voiced frame of the last utterance is kept."""
     cfg, front = tts.cfg, tts.front
     voice = voice or cfg.default_voice
     runs = language_runs(text) if lang == "auto" else [(lang, text)]
@@ -81,10 +83,11 @@ def stream(
     caps = [min(cfg.max_frames, int(e * 2.5) + 75) for e in est]
     seeds = [(seed * 1000003 + 7919 * i) & 0x7FFFFFFF for i in range(len(utts))]
     pause = np.zeros(int(GAP_S * tts.sample_rate), np.float32)
+    last = len(prompts) - 1
     for i, (prompt, e, cap, sd) in enumerate(zip(prompts, est, caps, seeds)):
         if i:
             yield pause
-        yield from _utterance(tts, prompt, sd, cap, e, s)
+        yield from _utterance(tts, prompt, sd, cap, e, s, tail_s if i == last else None)
 
 
 def _pieces() -> Iterator[int]:
@@ -93,7 +96,9 @@ def _pieces() -> Iterator[int]:
         yield PIECE
 
 
-def _utterance(tts, prompt, seed: int, cap: int, estimated: float, s):
+def _utterance(
+    tts, prompt, seed: int, cap: int, estimated: float, s, tail_s: float | None = None
+):
     """One utterance, a piece at a time: `MLXBackend.generate` for one prompt, its codes
     decoded every piece with the carried `CodecDecoder` state.
 
@@ -101,7 +106,8 @@ def _utterance(tts, prompt, seed: int, cap: int, estimated: float, s):
     heard, near-silent frames are held back until a voiced frame follows (then they go out
     before it) or the utterance ends. When the held run reaches `SILENT_S`, and at least
     `MIN_FRACTION` of the estimated frames are made, generation stops there and the first
-    `TAIL_S` of the held silence goes out."""
+    `TAIL_S` of the held silence goes out. With `tail_s`, the silence held at the end goes
+    out only up to `tail_s` (and never more than `TAIL_S`)."""
     b = tts.backend
     dec = b.decoder
     T = b.talker
@@ -194,6 +200,8 @@ def _utterance(tts, prompt, seed: int, cap: int, estimated: float, s):
     quiet = 10 ** (SILENCE_DB / 10)
     need = max(1, round(SILENT_S * frame_rate))
     tail = round(TAIL_S * sr)
+    if tail_s is not None:
+        tail = min(tail, round(tail_s * sr))
     state, decoded = dec.initial_state(), 0
     voiced, run, held = False, 0, []
     for size in _pieces():
@@ -234,8 +242,9 @@ def _utterance(tts, prompt, seed: int, cap: int, estimated: float, s):
                 else:
                     out.append(one)
             decoded += k
-        if ended:
-            out += held
+        if ended and held:
+            silence = np.concatenate(held)  # after the last voiced frame
+            out.append(silence if tail_s is None else silence[:tail])
         yield np.concatenate(out) if out else np.zeros(0, np.float32)
         if ended:
             return

@@ -1802,7 +1802,7 @@ def engines(monkeypatch):
         state.clips.append(clip)
         return state.heard
 
-    def synthesize(sentence, config):
+    def synthesize(sentence, config, tail_s):
         state.synthesized.append(sentence)
         state.configs.append(config)
         try:
@@ -2209,7 +2209,7 @@ def test_each_piece_says_the_time_it_took_to_make(engines, monkeypatch):
     monkeypatch.setattr(speech, "time", SimpleNamespace(monotonic=lambda: clock.now))
     costs = {"One here.": [0.2, 0.3], "Two here.": [0.4, 0.1]}
 
-    def stream(sentence, config):
+    def stream(sentence, config, tail_s):
         for cost in costs[sentence]:
             clock.now += cost
             yield RATE, np.full(SAMPLES, 7, dtype="<i2")
@@ -2244,7 +2244,7 @@ def test_speech_cut_between_pieces_stops_the_sentences_synthesis(
 ):
     made = []
 
-    def stream(sentence, config):
+    def stream(sentence, config, tail_s):
         engines.synthesized.append(sentence)
         try:
             for value in (1, 2, 3):
@@ -2971,7 +2971,7 @@ def test_the_preview_is_404_when_the_app_can_not_speak(
 def test_a_second_preview_cancels_the_first(voiced, engines, monkeypatch):
     go_on = threading.Event()
 
-    def stream(sentence, config):
+    def stream(sentence, config, tail_s):
         engines.synthesized.append(sentence)
         yield RATE, np.full(SAMPLES, 1, dtype="<i2")
         assert go_on.wait(5)  # the first preview's second piece waits here

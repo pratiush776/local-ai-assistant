@@ -219,3 +219,9 @@ def test_a_line_ending_in_a_colon_runs_into_the_list():
     assert voice.sentences(voice.clean_for_speech(text)) == [
         "Here are three short facts about otters: 1, First."
     ]
+
+
+def test_stream_one_caps_the_closing_silence_only_when_asked(fake_stream):
+    list(voice.tts._stream_one("Otters, mostly."))
+    list(voice.tts._stream_one("Otters,", voice.tts.DEFAULT_TTS, 0.08))
+    assert [call["tail_s"] for call in fake_stream] == [None, 0.08]
