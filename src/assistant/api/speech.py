@@ -19,8 +19,8 @@ from assistant import voice
 
 
 class _TimedSpeaker(voice.Speaker):
-    """A speaker that notes when it took its latest sentence off its queue: the
-    synthesis of that sentence's first piece starts there (`Speaker.chunks`)."""
+    """A speaker that notes when it took its latest item off its queue: the synthesis
+    of that item's first piece starts there (`Speaker.chunks`)."""
 
     taken_at = 0.0
 
@@ -31,12 +31,13 @@ class _TimedSpeaker(voice.Speaker):
 
 
 class Speech:
-    """The speech of one run, from `started` (the run's start, `time.monotonic`)."""
+    """The speech of one run, from `started` (the run's start, `time.monotonic`), in
+    `config`'s voice, style and pace."""
 
-    def __init__(self, started: float) -> None:
+    def __init__(self, started: float, config: voice.TTSConfig) -> None:
         self.started = started
         # The page wakes its output device as the person presses: no silence added.
-        self.speaker = _TimedSpeaker(lead_silence_s=0, tail_silence_s=0)
+        self.speaker = _TimedSpeaker(lead_silence_s=0, tail_silence_s=0, config=config)
         self._lock = threading.Lock()
         self._claimed = False
 
@@ -68,10 +69,11 @@ class Speech:
 
     async def read(self) -> AsyncIterator[dict]:
         """The pieces as audio, as they are ready: ``seq`` from 1, the sample rate, the
-        samples (base64 of little-endian int16, mono), the sentence (on its first piece;
-        "" on later ones), the piece's length, the time it took to make, and the time
-        from the run's start to its being ready. A sentence's first piece took from the
-        sentence leaving the queue; a later one from the piece before it being ready.
+        samples (base64 of little-endian int16, mono), the item released (a sentence, or
+        the opening clause; on its first piece, "" on later ones), the piece's length, the
+        time it took to make, and the time from the run's start to its being ready. An
+        item's first piece took from the item leaving the queue; a later one from the
+        piece before it being ready.
         Each piece is pulled on a worker thread, off the event loop. However the reading
         stops, the speech is cancelled, which wakes a pull still waiting for text."""
         chunks = self.speaker.chunks()

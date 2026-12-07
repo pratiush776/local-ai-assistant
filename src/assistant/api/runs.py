@@ -23,10 +23,10 @@ had the model read something else.
 A chat held for its delete or its save (`hold`) starts no turn until it is released.
 
 A message that was spoken (`Runs.start` with ``speak``, when speaking is on) has its
-answer read aloud too: its run has a `speech.Speech`, handed each message as it is
-published. The turn, its stream and its record are the same as a typed message's. A
-stop, and the next run in the chat, cancel the speech, which may still be going after
-the turn has ended.
+answer read aloud too, in the voice it was started with: its run has a
+`speech.Speech`, handed each message as it is published. The turn, its stream and its
+record are the same as a typed message's. A stop, and the next run in the chat, cancel
+the speech, which may still be going after the turn has ended.
 """
 
 import asyncio
@@ -46,6 +46,7 @@ from assistant.conversations import record, titles
 from assistant.conversations import store as conversations
 from assistant.events import Event
 from assistant.trace import recorder
+from assistant.voice.tts import DEFAULT_TTS, TTSConfig
 
 log = logging.getLogger(__name__)
 
@@ -282,14 +283,19 @@ class Runs:
                 self._runs.pop(thread_id, None)
 
     def start(
-        self, thread_id: str, text: str, client_id: str, speak: bool = False
+        self,
+        thread_id: str,
+        text: str,
+        client_id: str,
+        speak: bool = False,
+        voice: TTSConfig = DEFAULT_TTS,
     ) -> Run | None:
         """The run a message belongs to: the one `client_id` started on this thread
         (running, or still joinable), else a new turn answering `text`, read aloud too
-        when the message was spoken (`speak`) and `speaking` is on; the speech of the
-        chat's run before it is cancelled. None, with nothing started, while another
-        message's turn runs there or the chat is held for its delete or its save. The
-        turn is the same spoken or typed."""
+        in `voice` when the message was spoken (`speak`) and `speaking` is on; the
+        speech of the chat's run before it is cancelled. None, with nothing started,
+        while another message's turn runs there or the chat is held for its delete or
+        its save. The turn is the same spoken or typed."""
         with self._lock:
             if thread_id in self._held:
                 return None
@@ -300,7 +306,9 @@ class Runs:
                 return None
             if run is not None and run.speech is not None:
                 run.speech.cancel()
-            speech = Speech(time.monotonic()) if speak and self.speaking else None
+            speech = (
+                Speech(time.monotonic(), voice) if speak and self.speaking else None
+            )
             run = Run(thread_id, text, client_id, speech=speech)
             run.publish("turn", {"thread_id": thread_id, "client_id": client_id})
             self._runs[thread_id] = run

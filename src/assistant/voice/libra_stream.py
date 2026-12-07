@@ -30,10 +30,12 @@ from libra_tts.frontend import language_runs
 from libra_tts.mlx_backend import _gumbel_argmax, _top_k
 from libra_tts.prompt import build_prompt
 
-# Piece sizes in frames (12.5 a second): each piece may be at most about 1.4 times the one
-# before, so that sound made at 1.4 times real time, the slowest we measured while the
-# answering model is busy, never runs dry once it has started.
-FIRST_PIECES = (6, 8, 11)
+# Piece sizes in frames (12.5 a second): 6, 6, 8, 10, then 12. Each piece is made while the
+# one before it plays, at a time the answering model uses the same chip. Measured on 12
+# spoken turns with a second piece of 8 frames after a first of 6, the second came a median
+# of 0.098 s (at least 0.049 s) before the first had played out, which a browser's own delay
+# eats. So the second piece is no larger than the first, and the growth after it is gentle.
+FIRST_PIECES = (6, 6, 8, 10)
 PIECE = 12
 
 # `end_run_on`'s own thresholds, read from its defaults.

@@ -10,7 +10,8 @@ cut in quickly and keeps a transcription from waiting behind a sentence.
 
 Semantics:
 - `feed(text)`  — add answer text as it streams; each complete sentence is released for
-                  synthesis at once. Thread-safe; ignored once `end`/`cancel` has been called.
+                  synthesis at once, and the turn's opening clause before its sentence ends
+                  (below). Thread-safe; ignored once `end`/`cancel` has been called.
 - `end()`       — no more text is coming; the held final sentence is released.
 - `flush()`     — a segment boundary (a tool call breaks the stream): release the held final
                   sentence now and start a fresh segment, so a later feed can't merge with it.
@@ -30,11 +31,20 @@ Speech-shaping (`clean_for_speech`) is applied INSIDE `feed`, on the current seg
 it is idempotent, so text that was already shaped is unchanged. The final sentence is always
 released by `end()`, so the tail follows it. `speak(text)` is the one-shot case: feed it all, end,
 and drain.
+
+The opening clause: until this Speaker has released anything, `feed` looks in the segment for
+a clause mark (`,` `;` `:` or a dash, followed by whitespace and more text, never inside an
+angle-bracket tag) that lies inside the first sentence, within its first `OPENING_WITHIN`
+characters, after at least `OPENING_MIN_CHARS` characters and `OPENING_MIN_WORDS` words. The
+text up to and including the first such mark is released at once, as an item of its own, and
+the rest starts a new segment as after a `flush`. Everything released after that, in any
+segment, is whole sentences.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from collections import deque
 from dataclasses import dataclass
@@ -50,13 +60,62 @@ log = logging.getLogger(__name__)
 LEAD_SILENCE_S = 0.4  # wake the output device so the first word isn't clipped
 TAIL_SILENCE_S = 0.5  # let the player drain the last word before the stream ends
 
+# The opening clause. Its sound (about 1 s at this minimum) must last longer than the rest of
+# the sentence takes to arrive and start sounding, or the voice stops after the clause.
+OPENING_MIN_CHARS = 15
+OPENING_MIN_WORDS = 3
+# A mark later than this in the sentence is not cut at: the rest would follow so soon that
+# the cut saves nothing.
+OPENING_WITHIN = 90
+# A clause mark, followed by whitespace and then more text: a mark at the end of the text so
+# far is not decided on until what follows it has come.
+_CLAUSE_MARK = re.compile(r"(?:[,;:—–]|(?<= )-)(?=\s+\S)")
+# How far a `<` may be from its `>` and still be a tag (`tts._ANGLE`).
+_TAG_LONGEST = 40
+
+
+def _in_tag(raw: str, at: int) -> bool | None:
+    """Whether `raw[at]` lies inside an angle-bracket tag; None while it can not be known
+    yet (a `<` before it is still open and its `>` may yet come)."""
+    opened = raw.rfind("<", 0, at)
+    if opened == -1 or raw.rfind(">", opened, at) != -1:
+        return False
+    closed = raw.find(">", at)
+    if closed != -1:
+        return closed - opened - 1 <= _TAG_LONGEST
+    return None if len(raw) - opened - 1 <= _TAG_LONGEST else False
+
+
+def _opening(raw: str) -> int | None:
+    """Where the opening clause of `raw` (a segment's text as fed) ends, just after its mark;
+    None when there is none (yet). Shaping for speech is done on the text up to each mark,
+    as it would be spoken."""
+    for mark in _CLAUSE_MARK.finditer(raw):
+        end = mark.end()
+        head = tts.clean_for_speech(raw[:end])
+        if head is None:
+            continue
+        if len(head) > OPENING_WITHIN or len(tts.sentences(head)) > 1:
+            return None  # past the window, or the first sentence ended before the mark
+        tagged = _in_tag(raw, mark.start())
+        if tagged is None:
+            return None
+        before = head[:-1].rstrip()
+        if (
+            not tagged
+            and len(before) >= OPENING_MIN_CHARS
+            and len(before.split()) >= OPENING_MIN_WORDS
+        ):
+            return end
+    return None
+
 
 @dataclass(frozen=True)
 class AudioChunk:
-    """One piece of a spoken sentence. `text` is the sentence on its first piece and "" on
-    later ones. `text` and `duration_s` let a frontend report how much of the answer was
-    actually heard (it tracks its own playback position; the module only knows what it has
-    emitted, which runs ahead of the speaker)."""
+    """One piece of the sound of a released item (a sentence, or the turn's opening clause).
+    `text` is the item on its first piece and "" on later ones. `text` and `duration_s` let a
+    frontend report how much of the answer was actually heard (it tracks its own playback
+    position; the module only knows what it has emitted, which runs ahead of the speaker)."""
 
     sample_rate: int
     pcm: np.ndarray  # int16 mono
@@ -65,16 +124,21 @@ class AudioChunk:
 
 
 class Speaker:
+    """Speaks in `config`'s voice, style and pace."""
+
     def __init__(
         self,
         *,
         lead_silence_s: float = LEAD_SILENCE_S,
         tail_silence_s: float = TAIL_SILENCE_S,
+        config: tts.TTSConfig = tts.DEFAULT_TTS,
     ) -> None:
         self._lead = lead_silence_s
         self._tail = tail_silence_s
+        self._config = config
         self._raw = ""  # answer text as fed, before speech-shaping
         self._released = 0  # sentences already queued, so feed only adds the new ones
+        self._opened = False  # something was released: no opening clause from here on
         self._queue: deque[str] = deque()
         self._ended = False
         self._cancelled = False
@@ -86,6 +150,22 @@ class Speaker:
             return []
         cleaned = tts.clean_for_speech(self._raw)  # None when it cleans to nothing
         return tts.sentences(cleaned) if cleaned else []
+
+    def _release(self, sentences: list[str]) -> None:
+        """Under the lock: queue the segment's `sentences` not queued yet."""
+        if len(sentences) > self._released:
+            self._queue.extend(sentences[self._released :])
+            self._released = len(sentences)
+            self._opened = True
+            self._cv.notify_all()
+
+    def _new_segment(self) -> None:
+        """Under the lock: release all of the segment, its held last sentence too, and
+        start a new one, so later text splits on its own and can neither re-split nor
+        merge with what was released."""
+        self._release(self._sentences())
+        self._raw = ""
+        self._released = 0
 
     def feed(self, text: str | None) -> None:
         if not text:
@@ -100,22 +180,23 @@ class Speaker:
                 if not text:
                     return
             self._raw += text
+            if not self._opened:
+                cut = _opening(self._raw)
+                if cut is not None:
+                    # the opening clause is a segment of its own; the rest opens the next
+                    rest = self._raw[cut:].lstrip()
+                    self._raw = self._raw[:cut]
+                    self._new_segment()
+                    self._raw = rest
             # Release every complete sentence but the last: its boundary may still be
             # ambiguous (an abbreviation, a decimal, a tag) until more text arrives.
-            ready = self._sentences()[:-1]
-            if len(ready) > self._released:
-                self._queue.extend(ready[self._released :])
-                self._released = len(ready)
-                self._cv.notify_all()
+            self._release(self._sentences()[:-1])
 
     def end(self) -> None:
         with self._cv:
             if self._ended or self._cancelled:
                 return
-            sents = self._sentences()  # now including the held final sentence
-            if len(sents) > self._released:
-                self._queue.extend(sents[self._released :])
-                self._released = len(sents)
+            self._release(self._sentences())  # now including the held final sentence
             self._ended = True
             self._cv.notify_all()
 
@@ -128,14 +209,7 @@ class Speaker:
         with self._cv:
             if self._ended or self._cancelled:
                 return
-            sents = (
-                self._sentences()
-            )  # everything fed so far, including the held last one
-            if len(sents) > self._released:
-                self._queue.extend(sents[self._released :])
-                self._cv.notify_all()
-            self._raw = ""  # a clean segment boundary: the next feed starts fresh
-            self._released = 0
+            self._new_segment()
 
     def cancel(self) -> None:
         with self._cv:
@@ -170,7 +244,7 @@ class Speaker:
             sentence, is_last = nxt
             sr = tts.SAMPLE_RATE
             text = sentence
-            pieces = tts._stream_one(sentence)
+            pieces = tts._stream_one(sentence, self._config)
             try:
                 while True:
                     with self._cv:
@@ -209,7 +283,7 @@ class Speaker:
 
 
 def speak(text: str | None):
-    """One-shot speech-out: yield AudioChunks for `text`: the sentence split, lead/tail
+    """One-shot speech-out: yield AudioChunks for `text`: the split into items, lead/tail
     silence and lazy per-piece synthesis of `Speaker.chunks`."""
     speaker = Speaker()
     speaker.feed(text)

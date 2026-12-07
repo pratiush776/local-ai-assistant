@@ -245,3 +245,59 @@ to the backend: closing the page does not stop it, and `events?after={n}` joins 
   changed, and the old one's outcome reads `"replaced"`.
 - If one reply asks for two changes, the questions come one at a time: the stream of the
   first answer brings the second `decision`.
+
+## Voice and Settings
+
+| Call | Does | Returns |
+|---|---|---|
+| `GET /v0/voice` | What the backend can do by voice. | `{"listen": bool, "speak": bool, "sample_rate": int \| null, "voices": [{"name", "label"}], "styles": [name], "paces": [name]}` |
+| `GET /v0/settings` | What the page applies itself, and the voice answers are read in. | `{"spoken_replies": "spoken" \| "always" \| "never", "voice", "voice_style", "voice_pace": null \| "slow" \| "fast"}` |
+| `PUT /v0/settings` | Changes some of them: a body with any subset of those keys. Kept across restarts. | The full settings, as `GET` gives them. `422` `{"error": "settings"}` for a key or a value it does not know, and nothing changes |
+| `POST /v0/voice/preview` | Speaks one fixed line ("Hi, I'm Splash. This is how I sound, and this is how fast I talk.") in the saved voice. No body. | A speech stream (below). `404` when the backend can not speak |
+| `GET /v0/threads/{id}/speech?client_id={c}` | The answer of the turn that the spoken message `client_id` started, read aloud. | A speech stream. `404` when that turn is not known or was not spoken; `409` `{"error": "taken"}` when it has a reader already |
+| `POST /v0/voice/timings` | The page's stopwatch of a spoken turn, kept beside the database. | `204`; `422` for a field it does not know or a value of the wrong kind |
+
+- **`voices`, `styles`, `paces`** are what the speech engine offers, in its own order: a
+  voice by `name` (shown as its `label`), a named style, and a pace. All three are `[]`
+  when `speak` is false.
+- **The voice settings** are one of those: `voice` (default `"nina"`), `voice_style`
+  (default `"warm"`) and `voice_pace` (default `null`, the voice's own pace). When the
+  backend can not speak, any `voice*` key in a `PUT` is a `422`.
+- A spoken answer is read in the voice saved when its turn started; a change during the
+  turn applies from the next one.
+- **One preview at a time**: a new preview ends the one before it (its stream ends with
+  `end`). A preview does not touch a turn's speech.
+
+### The speech stream
+
+`text/event-stream`, an `audio` message per piece of sound as it is made, then `end`
+(`data` `{}`). However the stream ends, the speech stops.
+
+| `audio` field | |
+|---|---|
+| `seq` | From 1. |
+| `sample_rate` | Of `pcm`. |
+| `pcm` | The samples: base64 of little-endian int16, mono. |
+| `text` | The item of speech this piece begins: a sentence, or the first part of the answer's opening sentence up to a comma, a semicolon, a colon or a dash. On its first piece; `""` on later ones. |
+| `audio_ms` | The piece's length. |
+| `synth_ms` | The time it took to make: an item's first piece from the item being taken up, a later one from the piece before it. |
+| `since_start_ms` | From the turn's start (a preview: from the request) to the piece being ready. |
+
+### The stopwatch
+
+`POST /v0/voice/timings` takes an object of these fields, all optional, in ms unless named
+otherwise, measured on the page's clock from the release of the microphone:
+`press_to_capture_ms`, `held_ms`, `release_to_words_ms`, `stt_ms`,
+`release_to_first_text_ms`, `release_to_first_audio_ms`, `release_to_first_sound_ms`,
+`first_synth_ms`, `first_piece_ms` (the length of sound of the first piece),
+`first_sentence_chars`, `output_latency_ms`, and:
+
+| Field | |
+|---|---|
+| `warm` | bool: the microphone was already open at the press. |
+| `preroll_ms` | Sound kept from before the press. |
+| `noise_suppression` | bool: what the browser reports for the microphone track. |
+| `gaps` | int: times the sound ran dry inside a sentence. |
+| `waits` | int: times the sound had ended before a new sentence's first piece came. |
+| `longest_gap_ms` | The longest time the sound ran dry. |
+| `first_gap_piece` | int: the `seq` of the first piece that came late inside a sentence. |

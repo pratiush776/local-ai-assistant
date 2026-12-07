@@ -2,6 +2,8 @@
 synthesizer stubbed — no models load. Pins the sentence split, the lead/tail silence, the
 pieces of a sentence, and the laziness and cancellation the live interrupt relies on."""
 
+import re
+
 import numpy as np
 import pytest
 
@@ -26,7 +28,7 @@ def synth_calls(monkeypatch):
     synthesis starts (the first pull)."""
     calls = []
 
-    def fake_stream(sentence):
+    def fake_stream(sentence, config):
         calls.append(sentence)
         if "BOOM" in sentence:
             raise RuntimeError("synth failed")
@@ -51,7 +53,7 @@ class Pieces:
         self.closed: list[str] = []
         monkeypatch.setattr(voice.tts, "_stream_one", self.stream)
 
-    def stream(self, sentence):
+    def stream(self, sentence, config):
         try:
             for value in self.values:
                 self.pulled.append((sentence, value))
@@ -90,7 +92,7 @@ def test_a_sentence_is_spoken_as_its_pieces_in_order(monkeypatch):
 
 
 def test_an_empty_piece_is_not_a_chunk(monkeypatch):
-    def stream(sentence):
+    def stream(sentence, config):
         yield SR, np.zeros(0, dtype="<i2")  # silence held back
         yield SR, np.full(BODY, 4, dtype="<i2")
 
@@ -137,7 +139,7 @@ def test_each_piece_is_pulled_on_the_mlx_worker(monkeypatch):
 
     threads = []
 
-    def stream(sentence):
+    def stream(sentence, config):
         for _ in range(2):
             threads.append(threading.current_thread().name)
             yield SR, np.full(BODY, 1, dtype="<i2")
@@ -149,7 +151,7 @@ def test_each_piece_is_pulled_on_the_mlx_worker(monkeypatch):
 
 
 def test_a_synth_that_fails_mid_sentence_ends_after_its_pieces(monkeypatch):
-    def stream(sentence):
+    def stream(sentence, config):
         yield SR, np.full(BODY, 1, dtype="<i2")
         raise RuntimeError("synth failed")
 
@@ -201,7 +203,7 @@ def test_cancel_during_synth_drops_the_in_flight_piece(monkeypatch):
     # after it was cleared and restarts the stale answer.
     speaker = voice.Speaker()
 
-    def synth_then_cancel(sentence):
+    def synth_then_cancel(sentence, config):
         speaker.cancel()  # interrupted mid-synth
         yield SR, np.full(BODY, 1, dtype="<i2")
 
@@ -351,3 +353,258 @@ def test_a_segment_that_cleans_to_nothing_never_raises(synth_calls):
     sp.flush()
     sp.end()
     assert said(sp.chunks()) == ["Hi."]  # only the real sentence survives
+
+
+# ---------- the opening clause: released before its sentence ends ----------
+
+LONG = "Otters are playful animals that live in rivers, and they hold hands."
+CLAUSE = "Otters are playful animals that live in rivers,"
+
+
+def released(text, steps=None):
+    """The items a Speaker releases for `text`, fed whole or in chunks of `steps`."""
+    sp = voice.Speaker()
+    if steps is None:
+        sp.feed(text)
+    else:
+        i = 0
+        for step in steps:
+            sp.feed(text[i : i + step])
+            i += step
+        sp.feed(text[i:])
+    sp.end()
+    return list(sp._queue)
+
+
+def test_a_long_sentence_releases_its_opening_clause_before_it_ends():
+    sp = voice.Speaker()
+    sp.feed("Otters are playful animals that live in rivers,")
+    assert list(sp._queue) == []  # what follows the mark has not come yet
+    sp.feed(" ")
+    assert list(sp._queue) == []
+    sp.feed("and they")
+    assert list(sp._queue) == [CLAUSE]  # before the sentence is written
+    sp.feed(" hold hands.")
+    assert list(sp._queue) == [CLAUSE]  # the rest is held as any last sentence is
+    sp.end()
+    assert list(sp._queue) == [CLAUSE, "and they hold hands."]
+
+
+@pytest.mark.parametrize(
+    ("text", "mark"),
+    [
+        ("Here is what I found in your inbox; two emails are new.", ";"),
+        ("There is one thing to know first: otters sleep holding hands.", ":"),
+        ("Well, the thing about otters is — they are very cute.", ","),
+        ("The thing about otters is that – they are very cute.", "–"),
+        ("The thing about otters is that - they are very cute.", "-"),
+    ],
+)
+def test_each_clause_mark_ends_an_opening(text, mark):
+    first, rest = released(text)
+    assert first.endswith(mark)  # the mark's own punctuation stays on the clause
+    assert len(first) <= voice.speaker.OPENING_WITHIN
+    assert f"{first} {rest}" == voice.clean_for_speech(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Sure, I can do that.",  # "Sure": under the characters and the words
+        "Extraordinarily, it worked.",  # 15 characters, but one word
+        "Oh yes, that one.",  # three words, but under the characters
+    ],
+)
+def test_an_opening_under_the_minimum_is_not_cut(text):
+    assert released(text) == [text]
+    assert released(text + " Then we go.") == [text, "Then we go."]
+
+
+def test_the_opening_is_15_characters_and_3_words_at_least():
+    assert (
+        voice.speaker.OPENING_MIN_CHARS == 15 and voice.speaker.OPENING_MIN_WORDS == 3
+    )
+    just = "Yes, the otters, they are fine."  # "Yes, the otters" is 15, 3 words
+    assert released(just) == ["Yes, the otters,", "they are fine."]
+    under = "Yes, the otter, it is fine."  # "Yes, the otter" is 14
+    assert released(under) == [under]
+
+
+# Its comma is the 94th character.
+PAST_WINDOW = (
+    "This sentence goes on and on for quite a long while without any pause at all"
+    " until right here, where it finally ends."
+)
+
+
+def test_a_mark_past_the_window_is_not_cut():
+    assert PAST_WINDOW.index(",") + 1 > voice.speaker.OPENING_WITHIN
+    assert released(PAST_WINDOW) == [PAST_WINDOW]
+
+
+def test_a_mark_at_the_90th_character_is_still_cut():
+    head = "word " * 17 + "abcd"  # the mark after it is the 90th character
+    assert released(head + ", and the rest.") == [head + ",", "and the rest."]
+    longer = head + "e"
+    assert released(longer + ", and the rest.") == [longer + ", and the rest."]
+
+
+def test_a_comma_between_digits_is_not_a_mark():
+    assert released("We counted 1,000 otters in the river today.") == [
+        "We counted 1,000 otters in the river today."
+    ]
+    assert released("We counted 1,000 otters in the river, then we left.") == [
+        "We counted 1,000 otters in the river,",
+        "then we left.",
+    ]
+
+
+def test_a_mark_inside_a_tag_is_not_a_mark():
+    text = "Here we go <note, nothing here> and on and on and on, really."
+    assert released(text) == ["Here we go and on and on and on,", "really."]
+    # fed a character at a time: no cut while the tag may still close
+    assert released(text, [1] * (len(text) - 1)) == released(text)
+
+
+def test_when_the_sentence_ends_first_it_is_released_whole():
+    text = "Sure, I can do that. Then, after a long day, we rest."
+    assert released(text) == [
+        "Sure, I can do that.",
+        "Then, after a long day, we rest.",
+    ]
+
+
+def test_only_the_first_release_of_a_turn_is_ever_a_clause():
+    later = "When they sleep at night in the water, they float together."
+    assert released(f"{LONG} {later}") == [CLAUSE, "and they hold hands.", later]
+    first = "First one here."
+    assert released(f"{first} {later}") == [first, later]
+
+
+def test_after_a_flush_released_something_no_clause_is_cut():
+    sp = voice.Speaker()
+    sp.feed("Let me check that.")
+    sp.flush()
+    sp.feed(LONG)
+    sp.end()
+    assert list(sp._queue) == ["Let me check that.", LONG]
+
+
+def test_a_flush_of_nothing_leaves_the_opening_to_the_next_segment():
+    sp = voice.Speaker()
+    sp.feed("\n")  # cleans to nothing: nothing released
+    sp.flush()
+    sp.feed(LONG)
+    sp.end()
+    assert list(sp._queue) == [CLAUSE, "and they hold hands."]
+
+
+def test_flush_end_and_cancel_after_a_cut():
+    sp = voice.Speaker()
+    sp.feed("Otters are playful animals that live in rivers, and they")
+    sp.flush()  # a tool call: the rest is released as it stands
+    assert list(sp._queue) == [CLAUSE, "and they"]
+    sp.feed("You have a review.")
+    sp.end()
+    assert list(sp._queue) == [CLAUSE, "and they", "You have a review."]
+
+    sp = voice.Speaker()
+    sp.feed("Otters are playful animals that live in rivers, and they")
+    sp.cancel()
+    assert list(sp._queue) == []
+    sp.feed(" hold hands.")
+    sp.end()
+    assert list(sp._queue) == []
+
+
+def test_the_rest_of_a_cut_sentence_does_not_open_on_whitespace(synth_calls):
+    sp = voice.Speaker()
+    sp.feed("Here are three short facts about otters:\n1. First.")
+    sp.end()
+    assert said(sp.chunks()) == [
+        "Here are three short facts about otters:",
+        "1, First.",
+    ]
+
+
+def test_the_clause_and_the_rest_are_spoken_as_items_of_their_own(synth_calls):
+    out = list(voice.speak(LONG))
+    assert [c.text for c in out] == [CLAUSE, "and they hold hands.", ""]
+    assert synth_calls == [CLAUSE, "and they hold hands."]
+
+
+_CUT_ANSWERS = [
+    LONG + " When they sleep at night in the water, they float together.",
+    "Sure, I can do that. Then, after a long day, we rest.",
+    "We counted 1,000 otters in the river, then we left. Done.",
+    "Here we go <note, nothing here> and on and on and on, really. <laugh> Yes.",
+    "**Your meeting** on 2026-12-03 at 17:00 with Dr. Lee, the dentist, is set. Done.",
+    "Here are three short facts about otters:\n1. First.\n2. Second, and last.",
+    "Otter facts:\n- Packing power: they carry stones.\n- They chatter.",
+    "Well — the thing about otters is that they hold hands; so cute.",
+    PAST_WINDOW,
+] + _STREAM_ANSWERS
+
+
+def test_random_chunkings_release_the_same_items_as_one_feed():
+    import random
+
+    rng = random.Random(2)
+    for full in _CUT_ANSWERS:
+        whole = released(full)
+        assert released(full, [1] * (len(full) - 1)) == whole, full
+        for _ in range(25):
+            steps = [rng.randint(1, 6) for _ in range(len(full))]
+            assert released(full, steps) == whole, full
+
+
+def test_what_is_released_says_the_same_words_as_sentence_by_sentence():
+    for full in _CUT_ANSWERS:
+        oracle = voice.sentences(voice.clean_for_speech(full))
+        assert " ".join(released(full)).split() == " ".join(oracle).split(), full
+
+
+# ---------- lists read aloud, through the speaker ----------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1. Otters are the only aquatic mammal.\n2. They hold hands.",
+        "Otter facts:\n- Packing power: they carry stones.\n- They chatter.",
+        "Here are three short facts about otters:\n1. First.",
+    ],
+)
+def test_a_list_is_released_without_numbers_or_colons_of_their_own(text):
+    import random
+
+    rng = random.Random(3)
+    items = released(text)
+    for _ in range(25):
+        steps = [rng.randint(1, 6) for _ in range(len(text))]
+        assert released(text, steps) == items
+    assert not any(re.fullmatch(r"\d+[.)]?", item) for item in items)
+    assert not any(":." in item or item.startswith("-") for item in items)
+
+
+# ---------- the voice it speaks in ----------
+
+
+def test_each_item_is_spoken_in_the_speakers_config(monkeypatch):
+    configs = []
+
+    def stream(sentence, config):
+        configs.append(config)
+        yield SR, np.full(BODY, 1, dtype="<i2")
+
+    monkeypatch.setattr(voice.tts, "_stream_one", stream)
+    chosen = voice.TTSConfig(voice="omar", style="calm", pace="slow")
+    sp = voice.Speaker(config=chosen)
+    sp.feed("One here. Two here.")
+    sp.end()
+    list(sp.chunks())
+    assert configs == [chosen, chosen]
+
+    configs.clear()
+    list(voice.speak("One here."))
+    assert configs == [voice.tts.DEFAULT_TTS]

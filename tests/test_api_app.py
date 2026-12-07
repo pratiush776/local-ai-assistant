@@ -1767,15 +1767,21 @@ def test_a_turn_with_no_text_does_not_name_the_chat(client, db, model_server, na
 
 RATE = 24_000  # the faked speech-out engine's sample rate
 SAMPLES = 240  # the faked engine's samples per piece: 10 ms
+# What the faked speech-out engine offers to speak in (`tts.choices`).
+CHOICES = {
+    "voices": [{"name": "nina", "label": "Nina"}, {"name": "omar", "label": "Omar"}],
+    "styles": ["warm", "calm"],
+    "paces": ["slow", "fast"],
+}
 
 
 @pytest.fixture
 def engines(monkeypatch):
     """The speech engines, faked: no model loads. Speech-in hears `heard`;
-    speech-out speaks each sentence as `pieces` pieces of `SAMPLES` samples (of 7,
-    then 8, ...) and notes the sentence as its synthesis starts (`synthesized`) and
-    as its stream is closed (`closed`). Each run's speaker notes what it is told
-    (`speakers`)."""
+    speech-out offers `CHOICES`, speaks each sentence as `pieces` pieces of `SAMPLES`
+    samples (of 7, then 8, ...) and notes the sentence as its synthesis starts
+    (`synthesized`, with the voice it is spoken in in `configs`) and as its stream is
+    closed (`closed`). Each run's speaker notes what it is told (`speakers`)."""
     state = SimpleNamespace(
         listen=True,
         speak=True,
@@ -1784,6 +1790,7 @@ def engines(monkeypatch):
         heard="Remind me Thursday at four.",
         pieces=1,
         synthesized=[],
+        configs=[],
         closed=[],
         speakers=[],
     )
@@ -1795,8 +1802,9 @@ def engines(monkeypatch):
         state.clips.append(clip)
         return state.heard
 
-    def synthesize(sentence):
+    def synthesize(sentence, config):
         state.synthesized.append(sentence)
+        state.configs.append(config)
         try:
             for value in range(7, 7 + state.pieces):
                 yield RATE, np.full(SAMPLES, value, dtype="<i2")
@@ -1804,8 +1812,9 @@ def engines(monkeypatch):
             state.closed.append(sentence)
 
     class Heard(speech._TimedSpeaker):
-        def __init__(self, **silence):
-            super().__init__(**silence)
+        def __init__(self, *, config, **silence):
+            super().__init__(config=config, **silence)
+            self.config = config
             self.silence = silence
             self.heard = []
             state.speakers.append(self)
@@ -1831,6 +1840,7 @@ def engines(monkeypatch):
     monkeypatch.setattr(voice, "warm", warm)
     monkeypatch.setattr(voice, "recognize", recognize)
     monkeypatch.setattr(voice.tts, "available", lambda: True)
+    monkeypatch.setattr(voice.tts, "choices", lambda: CHOICES)
     monkeypatch.setattr(voice.tts, "_stream_one", synthesize)
     monkeypatch.setattr(speech, "_TimedSpeaker", Heard)
     return state
@@ -1881,6 +1891,7 @@ def test_voice_is_off_unless_the_app_is_made_with_it(
 
     for name in ("stt_available", "tts_available", "warm", "recognize"):
         monkeypatch.setattr(voice, name, untouched)
+    monkeypatch.setattr(voice.tts, "choices", untouched)
     monkeypatch.setattr(runs, "Speech", untouched)
     model_server.script(reply("Four."))
 
@@ -1889,6 +1900,9 @@ def test_voice_is_off_unless_the_app_is_made_with_it(
             "listen": False,
             "speak": False,
             "sample_rate": None,
+            "voices": [],
+            "styles": [],
+            "paces": [],
         }
         refused = client.post(
             "/v0/voice/transcribe",
@@ -1914,6 +1928,7 @@ def test_voice_on_warms_the_engines_and_says_what_it_can(
             "listen": True,
             "speak": True,
             "sample_rate": 24000,
+            **CHOICES,
         }
 
     engines.speak = False
@@ -1923,6 +1938,9 @@ def test_voice_on_warms_the_engines_and_says_what_it_can(
             "listen": True,
             "speak": False,
             "sample_rate": None,
+            "voices": [],
+            "styles": [],
+            "paces": [],
         }
         thread_id = new_thread(client)
         whole_spoken_turn(client, thread_id, "2+2?")
@@ -2191,7 +2209,7 @@ def test_each_piece_says_the_time_it_took_to_make(engines, monkeypatch):
     monkeypatch.setattr(speech, "time", SimpleNamespace(monotonic=lambda: clock.now))
     costs = {"One here.": [0.2, 0.3], "Two here.": [0.4, 0.1]}
 
-    def stream(sentence):
+    def stream(sentence, config):
         for cost in costs[sentence]:
             clock.now += cost
             yield RATE, np.full(SAMPLES, 7, dtype="<i2")
@@ -2205,7 +2223,7 @@ def test_each_piece_says_the_time_it_took_to_make(engines, monkeypatch):
 
     monkeypatch.setattr(voice.tts, "_stream_one", stream)
     monkeypatch.setattr(voice.Speaker, "_take", waited)
-    spoken = speech.Speech(clock.now)
+    spoken = speech.Speech(clock.now, voice.tts.DEFAULT_TTS)
     spoken.hear("delta", {"text": "One here. Two here."})
     spoken.hear("done", {"stopped": None})
 
@@ -2226,7 +2244,7 @@ def test_speech_cut_between_pieces_stops_the_sentences_synthesis(
 ):
     made = []
 
-    def stream(sentence):
+    def stream(sentence, config):
         engines.synthesized.append(sentence)
         try:
             for value in (1, 2, 3):
@@ -2236,7 +2254,7 @@ def test_speech_cut_between_pieces_stops_the_sentences_synthesis(
             engines.closed.append(sentence)
 
     monkeypatch.setattr(voice.tts, "_stream_one", stream)
-    spoken = speech.Speech(time.monotonic())
+    spoken = speech.Speech(time.monotonic(), voice.tts.DEFAULT_TTS)
     spoken.hear("delta", {"text": "One here. Two here."})
     spoken.hear("done", {"stopped": None})
 
@@ -2314,7 +2332,7 @@ def test_a_reader_that_goes_away_stops_the_synthesis(voiced, model_server, engin
 
 
 def test_a_reader_that_goes_away_while_waiting_leaves_no_thread_waiting(engines):
-    spoken = speech.Speech(time.monotonic())
+    spoken = speech.Speech(time.monotonic(), voice.tts.DEFAULT_TTS)
 
     async def leave():
         loop = asyncio.get_running_loop()
@@ -2345,8 +2363,17 @@ def test_a_spoken_turns_timings_are_appended_beside_the_database(voiced, db):
         "gaps": 2,
     }
     second = {"release_to_first_sound_ms": 1600}
+    third = {
+        "warm": True,
+        "preroll_ms": 300,
+        "noise_suppression": False,
+        "gaps": 1,
+        "waits": 2,
+        "longest_gap_ms": 120.5,
+        "first_gap_piece": 3,
+    }
 
-    for timings in (first, second):
+    for timings in (first, second, third):
         posted = voiced.post("/v0/voice/timings", json=timings)
         assert posted.status_code == 204
 
@@ -2354,6 +2381,7 @@ def test_a_spoken_turns_timings_are_appended_beside_the_database(voiced, db):
     assert [{k: v for k, v in line.items() if k != "at"} for line in lines] == [
         first,
         second,
+        third,
     ]
     assert all(datetime.fromisoformat(line["at"]) for line in lines)
 
@@ -2363,6 +2391,7 @@ def test_a_spoken_turns_timings_are_appended_beside_the_database(voiced, db):
     [
         {"held_ms": 900, "text": "Remind me Thursday at four."},  # no words, ever
         {"held_ms": "long"},
+        {"waits": 1, "gap_ms": 40},  # a field it does not know
     ],
 )
 def test_timings_take_only_the_stopwatchs_numbers(voiced, db, timings):
@@ -2563,7 +2592,7 @@ def test_a_switch_saves_the_choice_unloads_the_old_model_and_warms_the_new(
     assert switched.status_code == 200 and switched.json() == {"current": QWEN}
     assert gateway.primary_model() == QWEN
     saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
-    assert saved == {"model": QWEN, "spoken_replies": "spoken"}
+    assert saved == {"model": QWEN, **DEFAULTS}
     assert status_of(chooser) == "waking"  # from the switch's answer on
     assert chooser.get("/v0/models").json()["current"] == QWEN
     loaded.set()
@@ -2722,24 +2751,35 @@ def test_a_turn_sent_during_a_switch_waits_for_it_and_runs_on_the_new_model(
 
 # ---------- Settings: what the page applies ----------
 
+# What Settings holds when nothing was chosen.
+DEFAULTS = {
+    "spoken_replies": "spoken",
+    "voice": "nina",
+    "voice_style": "warm",
+    "voice_pace": None,
+}
+
 
 def test_spoken_replies_are_kept_beside_the_model_and_survive_a_restart(
     chooser, db, start, catalogue, ran
 ):
-    assert chooser.get("/v0/settings").json() == {"spoken_replies": "spoken"}
+    assert chooser.get("/v0/settings").json() == DEFAULTS
     changed = chooser.put("/v0/settings", json={"spoken_replies": "always"})
     assert changed.status_code == 200
-    assert changed.json() == {"spoken_replies": "always"}
+    assert changed.json() == {**DEFAULTS, "spoken_replies": "always"}
     saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
-    assert saved == {"model": SPARK, "spoken_replies": "always"}
+    assert saved == {"model": SPARK, **DEFAULTS, "spoken_replies": "always"}
     assert choose(chooser, QWEN).status_code == 200
     saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
-    assert saved == {"model": QWEN, "spoken_replies": "always"}
+    assert saved == {"model": QWEN, **DEFAULTS, "spoken_replies": "always"}
     until(lambda: len(start.read_ahead) == 2, "the read-ahead after the switch")
 
     gateway.set_primary_model(SPARK)  # a new process starts on the default
     with serving(db) as client:
-        assert client.get("/v0/settings").json() == {"spoken_replies": "always"}
+        assert client.get("/v0/settings").json() == {
+            **DEFAULTS,
+            "spoken_replies": "always",
+        }
         assert gateway.primary_model() == QWEN
 
 
@@ -2757,7 +2797,7 @@ def test_a_setting_or_value_it_does_not_know_is_422_and_nothing_changes(
     chooser, db, body
 ):
     assert chooser.put("/v0/settings", json=body).status_code == 422
-    assert chooser.get("/v0/settings").json() == {"spoken_replies": "spoken"}
+    assert chooser.get("/v0/settings").json() == DEFAULTS
     assert not (db.parent / api.SETTINGS_FILE).exists()
 
 
@@ -2766,7 +2806,207 @@ def test_a_settings_file_with_only_the_model_still_loads(db, start, monkeypatch)
     (db.parent / api.SETTINGS_FILE).write_text(json.dumps({"model": QWEN}))
     with serving(db) as client:
         assert gateway.primary_model() == QWEN
-        assert client.get("/v0/settings").json() == {"spoken_replies": "spoken"}
+        assert client.get("/v0/settings").json() == DEFAULTS
+
+
+# ---------- Settings: the voice ----------
+
+
+def test_the_voice_is_kept_beside_the_other_settings_and_survives_a_restart(
+    voiced, db, engines
+):
+    assert voiced.get("/v0/settings").json() == DEFAULTS
+    chosen = {"voice": "omar", "voice_style": "calm", "voice_pace": "slow"}
+    changed = voiced.put("/v0/settings", json=chosen)
+    assert changed.status_code == 200
+    assert changed.json() == {**DEFAULTS, **chosen}
+    saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
+    assert saved == {"model": gateway.primary_model(), **DEFAULTS, **chosen}
+    # back to the voice's own pace
+    paced = voiced.put("/v0/settings", json={"voice_pace": None})
+    assert paced.json() == {**DEFAULTS, **chosen, "voice_pace": None}
+
+    with serving(db, voice=True) as client:
+        assert client.get("/v0/settings").json() == {
+            **DEFAULTS,
+            **chosen,
+            "voice_pace": None,
+        }
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"voice": "zoe"},
+        {"voice": None},
+        {"voice": ["omar"]},
+        {"voice_style": "calm and soothing"},  # a phrasing, not one of the names
+        {"voice_style": None},
+        {"voice_pace": "medium"},
+        {"voice_pace": 1},
+        {"voice": "omar", "voice_style": "loud"},  # one bad value: nothing changes
+        {"voice": "omar", "accent": "scottish"},
+    ],
+)
+def test_a_voice_the_engine_does_not_offer_is_422_and_nothing_changes(voiced, db, body):
+    refused = voiced.put("/v0/settings", json=body)
+    assert refused.status_code == 422
+    assert refused.json() == {"error": "settings"}
+    assert voiced.get("/v0/settings").json() == DEFAULTS
+    assert not (db.parent / api.SETTINGS_FILE).exists()
+
+
+@pytest.mark.parametrize(
+    "body", [{"voice": "nina"}, {"voice_style": "warm"}, {"voice_pace": None}]
+)
+def test_without_speech_any_voice_setting_is_422(chooser, db, body):
+    assert chooser.put("/v0/settings", json=body).status_code == 422
+    assert chooser.get("/v0/settings").json() == DEFAULTS
+    assert not (db.parent / api.SETTINGS_FILE).exists()
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        {"voice": "zoe", "voice_style": "loud", "voice_pace": "medium"},
+        {"voice": 7, "voice_style": None, "voice_pace": ["slow"]},
+    ],
+)
+def test_a_saved_voice_the_engine_does_not_offer_is_the_default(
+    db, start, model_server, names, ran, engines, caplog, written
+):
+    (db.parent / api.SETTINGS_FILE).write_text(json.dumps(written))
+    with caplog.at_level("WARNING", logger="assistant.api.app"):
+        with serving(db, voice=True) as client:
+            assert client.get("/v0/settings").json() == DEFAULTS
+    for key in ("voice", "voice_style", "voice_pace"):
+        assert f"unknown {key}" in caplog.text
+
+
+def test_a_saved_voice_is_read_back(db, start, model_server, names, ran, engines):
+    chosen = {"voice": "omar", "voice_style": "calm", "voice_pace": "fast"}
+    (db.parent / api.SETTINGS_FILE).write_text(json.dumps(chosen))
+    with serving(db, voice=True) as client:
+        assert client.get("/v0/settings").json() == {**DEFAULTS, **chosen}
+
+
+def test_without_speech_a_saved_voice_is_kept_as_it_was(
+    db, start, model_server, names, ran
+):
+    chosen = {"voice": "omar", "voice_style": "calm", "voice_pace": "fast"}
+    (db.parent / api.SETTINGS_FILE).write_text(json.dumps(chosen))
+    with serving(db) as client:
+        assert client.get("/v0/settings").json() == {**DEFAULTS, **chosen}
+        changed = client.put("/v0/settings", json={"spoken_replies": "never"})
+        assert changed.status_code == 200
+    saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
+    assert {key: saved[key] for key in chosen} == chosen
+
+
+def test_a_spoken_run_speaks_in_the_voice_saved_when_it_started(
+    voiced, model_server, engines
+):
+    chosen = {"voice": "omar", "voice_style": "calm", "voice_pace": "slow"}
+    assert voiced.put("/v0/settings", json=chosen).status_code == 200
+    model_server.script(reply("One here. Two here."))
+    thread_id = new_thread(voiced)
+    whole_spoken_turn(voiced, thread_id, "count")
+    # changed after the run started: not its voice
+    assert voiced.put("/v0/settings", json={"voice": "nina"}).status_code == 200
+
+    with speech_of(voiced, thread_id) as heard:
+        assert [m["event"] for m in parse(heard)] == ["audio", "audio", "end"]
+
+    spoken_in = voice.TTSConfig(voice="omar", style="calm", pace="slow")
+    [speaker] = engines.speakers
+    assert speaker.config == spoken_in
+    assert engines.configs == [spoken_in, spoken_in]
+
+
+# ---------- the voice's preview ----------
+
+
+def preview_of(client):
+    return client.stream("POST", "/v0/voice/preview")
+
+
+def test_the_preview_speaks_its_line_in_the_saved_voice(voiced, engines):
+    chosen = {"voice": "omar", "voice_style": "calm", "voice_pace": "fast"}
+    assert voiced.put("/v0/settings", json=chosen).status_code == 200
+
+    with preview_of(voiced) as heard:
+        assert heard.status_code == 200
+        assert heard.headers["content-type"].startswith("text/event-stream")
+        messages = list(parse(heard))
+
+    assert [m["event"] for m in messages] == ["audio", "audio", "end"]
+    audio = [m["data"] for m in messages[:-1]]
+    assert [a["seq"] for a in audio] == [1, 2]
+    assert [a["text"] for a in audio] == [
+        "Hi, I'm Splash.",
+        "This is how I sound, and this is how fast I talk.",
+    ]
+    for piece_ in audio:
+        assert piece_["sample_rate"] == RATE
+        samples = np.frombuffer(base64.b64decode(piece_["pcm"]), dtype="<i2")
+        assert samples.tolist() == [7] * SAMPLES
+        assert piece_["audio_ms"] == 10
+        assert piece_["since_start_ms"] >= piece_["synth_ms"] >= 0
+    assert messages[-1]["data"] == {}
+    spoken_in = voice.TTSConfig(voice="omar", style="calm", pace="fast")
+    assert engines.configs == [spoken_in, spoken_in]
+
+
+def test_the_preview_is_404_when_the_app_can_not_speak(
+    db, start, model_server, names, ran, engines
+):
+    with serving(db) as client, preview_of(client) as heard:
+        assert heard.status_code == 404
+    engines.speak = False
+    with serving(db, voice=True) as client, preview_of(client) as heard:
+        assert heard.status_code == 404
+    assert engines.speakers == []
+
+
+def test_a_second_preview_cancels_the_first(voiced, engines, monkeypatch):
+    go_on = threading.Event()
+
+    def stream(sentence, config):
+        engines.synthesized.append(sentence)
+        yield RATE, np.full(SAMPLES, 1, dtype="<i2")
+        assert go_on.wait(5)  # the first preview's second piece waits here
+        yield RATE, np.full(SAMPLES, 2, dtype="<i2")
+
+    monkeypatch.setattr(voice.tts, "_stream_one", stream)
+
+    with preview_of(voiced) as first:
+        heard_first = parse(first)
+        assert next(heard_first)["data"]["text"] == "Hi, I'm Splash."
+        with preview_of(voiced) as second:
+            assert engines.speakers[0].heard[-1] == ("cancel",)
+            go_on.set()
+            assert [m["event"] for m in heard_first] == ["end"]
+            assert [m["data"]["text"] for m in parse(second) if m["data"]] == [
+                "Hi, I'm Splash.",
+                "",
+                "This is how I sound, and this is how fast I talk.",
+                "",
+            ]
+
+
+def test_a_preview_does_not_touch_a_runs_speech(voiced, model_server, engines):
+    model_server.script(reply("One here. Two here."))
+    thread_id = new_thread(voiced)
+    whole_spoken_turn(voiced, thread_id, "count")
+
+    with preview_of(voiced) as heard:
+        assert [m["event"] for m in parse(heard)] == ["audio", "audio", "end"]
+    with speech_of(voiced, thread_id) as heard:
+        texts = [m["data"]["text"] for m in parse(heard) if m["event"] == "audio"]
+
+    assert texts == ["One here.", "Two here."]
+    run_speaker = engines.speakers[0]
+    assert ("feed", api.PREVIEW_LINE) not in run_speaker.heard
 
 
 def test_about_says_where_the_data_is_kept(client, db):

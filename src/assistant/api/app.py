@@ -16,7 +16,8 @@ The model that answers is the one chosen in Settings, kept in `SETTINGS_FILE` be
 the database and read when the app is made (the default model when there is none). A
 switch (`PUT /v0/models/current`) unloads the model before it and warms the new one,
 which the status call follows. Settings also keeps which answers the page has read
-aloud (`SPOKEN_REPLIES`, in the same file), and signs the outside servers of this
+aloud (`SPOKEN_REPLIES`) and the voice they are read in (`VOICE_SETTINGS`, one of what
+the speech engine offers), in the same file, and signs the outside servers of this
 copy's connections settings in and out (`Connections`).
 
 When the built web app is there (`web_dist`), its files are served at `/`, and any
@@ -30,8 +31,9 @@ Voice is off unless the app is made with it (`create_app(voice=True)`): then the
 engines that are installed are warmed at start-up, a clip the page recorded is turned
 into words (`/v0/voice/transcribe`), and the answer to a spoken message is read aloud
 on a stream of its own (`/v0/threads/{id}/speech`) while the turn streams as a typed
-message's does. The page's stopwatch of each spoken turn is appended to
-`TIMINGS_FILE`, beside the database.
+message's does, in the voice saved when the turn started. The saved voice can be heard
+on its own (`/v0/voice/preview`). The page's stopwatch of each spoken turn is appended
+to `TIMINGS_FILE`, beside the database.
 """
 
 import asyncio
@@ -92,11 +94,21 @@ IN_USE_SECONDS = 600.0
 MAX_CLIP_BYTES = 10 * 1024 * 1024  # the largest clip `/v0/voice/transcribe` takes
 # The stopwatch of each spoken turn, one JSON line each, beside the database.
 TIMINGS_FILE = "voice-timings.jsonl"
-# What was chosen in Settings (`{"model", "spoken_replies"}`), beside the database.
+# What was chosen in Settings (`{"model", "spoken_replies", "voice", "voice_style",
+# "voice_pace"}`), beside the database.
 SETTINGS_FILE = "settings.json"
 # Which answers the page has read aloud: those to a spoken message (the default), all,
 # or none. The page applies it when it sends a message.
 SPOKEN_REPLIES = ("spoken", "always", "never")
+# The voice an answer is read aloud in, with its default: a voice, a style and a pace
+# (None: the voice's own), each one of those the speech engine offers (`tts.choices`).
+VOICE_SETTINGS = {
+    "voice": speech_engines.tts.DEFAULT_TTS.voice,
+    "voice_style": speech_engines.tts.DEFAULT_TTS.style,
+    "voice_pace": speech_engines.tts.DEFAULT_TTS.pace,
+}
+# What the voice preview (`/v0/voice/preview`) says.
+PREVIEW_LINE = "Hi, I'm Splash. This is how I sound, and this is how fast I talk."
 
 
 def _default_dist() -> Path:
@@ -391,13 +403,34 @@ class Connections:
         return 200, self._entry(server)
 
 
-def _saved_settings(db_path: Path) -> dict:
+def _offered(key: str, value: object, offered: dict) -> bool:
+    """Whether `value` is one the speech engine `offered` (`tts.choices`) for the voice
+    setting `key`; a pace may also be None, the voice's own."""
+    if key == "voice_pace" and value is None:
+        return True
+    names = {
+        "voice": [voice["name"] for voice in offered["voices"]],
+        "voice_style": offered["styles"],
+        "voice_pace": offered["paces"],
+    }[key]
+    return isinstance(value, str) and value in names
+
+
+def _saved_settings(db_path: Path, offered: dict | None) -> dict:
     """What was chosen in Settings, from `SETTINGS_FILE` beside the database:
-    `{"model", "spoken_replies"}`. Each that is missing or can not be read is its
-    default (`gateway.DEFAULT_MODEL`, `SPOKEN_REPLIES[0]`); a file that can not be read
-    at all is the defaults. What can not be read is logged."""
+    `{"model", "spoken_replies", "voice", "voice_style", "voice_pace"}`. Each that is
+    missing or can not be read is its default (`gateway.DEFAULT_MODEL`,
+    `SPOKEN_REPLIES[0]`, `VOICE_SETTINGS`); a file that can not be read at all is the
+    defaults. What can not be read is logged. The voice's are checked against what the
+    speech engine `offered` (`tts.choices`); when the app can not speak (`offered` None)
+    there is nothing to check them against, and they are kept as saved when they are
+    text (a pace: text or null), so a start without voice does not lose them."""
     path = db_path.parent / SETTINGS_FILE
-    chosen = {"model": gateway.DEFAULT_MODEL, "spoken_replies": SPOKEN_REPLIES[0]}
+    chosen = {
+        "model": gateway.DEFAULT_MODEL,
+        "spoken_replies": SPOKEN_REPLIES[0],
+        **VOICE_SETTINGS,
+    }
     try:
         saved = json.loads(path.read_text())
     except FileNotFoundError:
@@ -418,6 +451,16 @@ def _saved_settings(db_path: Path) -> dict:
         chosen["spoken_replies"] = spoken
     else:
         log.warning("the settings in %s: unknown spoken_replies %r", path, spoken)
+    for key, default in VOICE_SETTINGS.items():
+        value = saved.get(key, default)
+        if offered is not None:
+            readable = _offered(key, value, offered)
+        else:
+            readable = isinstance(value, str) or (key == "voice_pace" and value is None)
+        if readable:
+            chosen[key] = value
+        else:
+            log.warning("the settings in %s: unknown %s %r", path, key, value)
     return chosen
 
 
@@ -579,6 +622,25 @@ def _speech_stream(speech: Speech) -> EventSourceResponse:
     )
 
 
+class Preview:
+    """The voice's preview: one at a time, so a new one cancels the one before it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._speech: Speech | None = None
+
+    def start(self, config: speech_engines.TTSConfig) -> Speech:
+        """`PREVIEW_LINE`, to be read aloud in `config`, from now."""
+        spoken = Speech(time.monotonic(), config)
+        spoken.speaker.feed(PREVIEW_LINE)
+        spoken.speaker.end()
+        with self._lock:
+            if self._speech is not None:
+                self._speech.cancel()
+            self._speech = spoken
+        return spoken
+
+
 class NewMessage(BaseModel):
     text: str
     client_id: str
@@ -587,10 +649,15 @@ class NewMessage(BaseModel):
 
 class Timings(BaseModel):
     """The stopwatch of a spoken turn, as the page measured it on its own clock, in
-    ms, from the release of the microphone unless named otherwise. Numbers only."""
+    ms, from the release of the microphone unless named otherwise. Numbers and
+    yes-or-no only."""
 
     model_config = ConfigDict(extra="forbid")
 
+    warm: bool | None = None  # the microphone was already open at the press
+    preroll_ms: float | None = None  # sound kept from before the press
+    # what the browser reports for the microphone track
+    noise_suppression: bool | None = None
     press_to_capture_ms: float | None = None
     held_ms: float | None = None
     release_to_words_ms: float | None = None
@@ -600,7 +667,12 @@ class Timings(BaseModel):
     release_to_first_sound_ms: float | None = None
     first_synth_ms: float | None = None
     first_piece_ms: float | None = None  # the length of sound of the first piece
-    gaps: int | None = None  # times the sound ran dry before its next piece came
+    gaps: int | None = None  # times the sound ran dry inside a sentence
+    # times the sound had ended before a sentence's first piece came
+    waits: int | None = None
+    longest_gap_ms: float | None = None
+    # the `seq` of the first piece that came late inside a sentence
+    first_gap_piece: int | None = None
     first_sentence_chars: int | None = None
     output_latency_ms: float | None = None
 
@@ -678,10 +750,12 @@ def create_app(
     listens and speaks with the speech engines that are installed; without it no
     engine is looked for."""
     dist = web_dist if web_dist is not None else _default_dist()
-    chosen = _saved_settings(db_path)  # what Settings holds, as saved
-    gateway.set_primary_model(chosen["model"])  # before anything is warmed
     listening = voice and speech_engines.stt_available()
     speaking = voice and speech_engines.tts_available()
+    # what the voice can be: the engine's voices, styles and paces
+    offered = speech_engines.tts.choices() if speaking else None
+    chosen = _saved_settings(db_path, offered)  # what Settings holds, as saved
+    gateway.set_primary_model(chosen["model"])  # before anything is warmed
     live = runs.Runs(db_path, speaking=speaking)
     status = ModelStatus()
     ahead = MailAhead()
@@ -697,6 +771,7 @@ def create_app(
     # save call, or its delete with unsaved=save).
     harvesting = threading.Lock()
     timing = threading.Lock()  # one stopwatch line written at a time
+    previewing = Preview()
     choosing = threading.Lock()  # one change of Settings (and its file) at a time
     switching = threading.Lock()  # one switch's unload and warm-up at a time
 
@@ -880,19 +955,33 @@ def create_app(
             ).start()
         return {"current": body.model}
 
+    def settable(key: str, value: object) -> bool:
+        if key == "spoken_replies":
+            return value in SPOKEN_REPLIES
+        if key in VOICE_SETTINGS:
+            return offered is not None and _offered(key, value, offered)
+        return False
+
+    def voice_saved() -> speech_engines.TTSConfig:
+        """The voice saved in Settings, as an answer is read aloud in it."""
+        return speech_engines.TTSConfig(
+            voice=chosen["voice"],
+            style=chosen["voice_style"],
+            pace=chosen["voice_pace"],
+        )
+
     @app.get(f"{API}/settings")
     def get_settings() -> dict:
-        """What the page applies itself: which answers it has read aloud."""
-        return {"spoken_replies": chosen["spoken_replies"]}
+        """What the page applies itself (which answers it has read aloud), and the
+        voice answers are read in."""
+        return {key: chosen[key] for key in ("spoken_replies", *VOICE_SETTINGS)}
 
     @app.put(f"{API}/settings")
     def put_settings(body: Annotated[dict, Body()]):
         """Change some of `get_settings`'s (the keys given), and keep them across
         restarts (`SETTINGS_FILE`). A key or a value it does not know is a 422, and
-        nothing changes."""
-        if not set(body) <= {"spoken_replies"} or any(
-            body[key] not in SPOKEN_REPLIES for key in body
-        ):
+        nothing changes; so is any voice key when the app can not speak."""
+        if not all(settable(key, value) for key, value in body.items()):
             return JSONResponse({"error": "settings"}, status_code=422)
         with choosing:
             _save_settings({**chosen, **body}, db_path)
@@ -1046,7 +1135,9 @@ def create_app(
             return JSONResponse({"error": "empty"}, status_code=422)
         if chat(thread_id) is None:
             return _not_found()
-        run = live.start(thread_id, text, message.client_id, speak=message.speak)
+        run = live.start(
+            thread_id, text, message.client_id, speak=message.speak, voice=voice_saved()
+        )
         if run is None:
             return JSONResponse({"error": "busy"}, status_code=409)
         return _stream(run, 0)
@@ -1171,13 +1262,26 @@ def create_app(
     @app.get(f"{API}/voice")
     def get_voice() -> dict:
         """What the app can do by voice: turn speech into words (`listen`), read an
-        answer aloud (`speak`), and the sample rate of that speech (null when it can
-        not speak)."""
+        answer aloud (`speak`), the sample rate of that speech (null when it can not
+        speak), and the voices, styles and paces it can speak in, in the engine's
+        order (none when it can not speak)."""
         return {
             "listen": listening,
             "speak": speaking,
             "sample_rate": speech_engines.tts.SAMPLE_RATE if speaking else None,
+            "voices": offered["voices"] if offered else [],
+            "styles": offered["styles"] if offered else [],
+            "paces": offered["paces"] if offered else [],
         }
+
+    @app.post(f"{API}/voice/preview")
+    def preview():
+        """The saved voice, heard: `PREVIEW_LINE` read aloud in it, as a run's speech
+        is (`_speech_stream`), timed from this request. 404 when the app can not
+        speak. A preview cancels the one before it; a run's speech is not touched."""
+        if not speaking:
+            return _not_found()
+        return _speech_stream(previewing.start(voice_saved()))
 
     @app.post(f"{API}/voice/transcribe")
     async def transcribe(request: Request):

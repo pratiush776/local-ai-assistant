@@ -88,6 +88,11 @@ _EMOJI = re.compile(
     "[\U0001f000-\U0001faff\U00002600-\U000027bf\U0001f1e6-\U0001f1ff←-⇿⌀-⏿⬀-⯿]"
 )
 _SENT = re.compile(r".+?(?:[.!?…]+(?=\s|$)|$)", re.DOTALL)
+# A list read aloud, at the start of a line (or of the text): an item's number ("1." or
+# "2)" and a space), a bullet ("-", "*", "•" and a space), and a line that ends in ":".
+_LIST_NUMBER = re.compile(r"^[ \t]*(\d{1,2})[.)][ \t]+", re.MULTILINE)
+_BULLET = re.compile(r"^[ \t]*[-*•][ \t]+", re.MULTILINE)
+_AFTER_COLON = re.compile(r":[ \t]*\n+")
 
 # Spoken forms for dates and times: an answer's "2026-12-03 at 17:00" otherwise reads out
 # as "two-twenty-six to twelve-oh-three at 17 o'clock". ("2 p.m." already reads naturally.)
@@ -144,12 +149,32 @@ def clean_for_speech(text: str | None) -> str | None:
     t = _ISO_DATE.sub(_say_date, t)  # 2026-12-03 -> December 3
     t = _HHMM.sub(_say_time, t)  # 17:00 -> 5 p.m.
     t = t.replace("—", ", ").replace(" · ", ", ").replace("·", " ")
+    # "1. Otters" -> "1, Otters": the number is read and the item goes on
+    t = _LIST_NUMBER.sub(r"\1, ", t)
+    t = _BULLET.sub("", t)
+    t = _AFTER_COLON.sub(": ", t)  # a line ending in ":" runs on into the next
     t = re.sub(r"\n+", ". ", t)
     t = re.sub(r"[ \t]+", " ", t)
     t = re.sub(
         r"\s+([,.!?])", r"\1", t
     )  # no space before punctuation ("Done ," -> "Done,")
     return t.strip() or None
+
+
+def choices() -> dict:
+    """What Libra offers to speak in, in the order of its config: `{"voices": [{"name",
+    "label"}], "styles": [name], "paces": [name]}`. Read from the model's `config.json`
+    only (the weights are not loaded), so it is cheap where the engine is installed."""
+    from libra_tts.config import Config, model_dir
+
+    cfg = Config(model_dir(MODEL_REPO))
+    return {
+        "voices": [
+            {"name": name, "label": v["display"]} for name, v in cfg.voices.items()
+        ],
+        "styles": list(cfg.styles),
+        "paces": list(cfg.paces),
+    }
 
 
 def _load():

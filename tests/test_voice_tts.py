@@ -164,3 +164,58 @@ def test_an_engine_at_another_rate_is_warned_of(monkeypatch, caplog):
 
     assert voice.tts.SAMPLE_RATE == 24000
     assert "22050 Hz" in caplog.text
+
+
+# ---------- lists read aloud: `clean_for_speech` ----------
+
+
+@pytest.mark.parametrize(
+    ("text", "spoken"),
+    [
+        # an item's number stays with its item and is read on
+        ("1. Otters swim.", "1, Otters swim."),
+        ("2) They hold hands.", "2, They hold hands."),
+        ("Facts.\n  3. They chatter.", "Facts.. 3, They chatter."),
+        # a bullet is dropped
+        ("- They chatter.", "They chatter."),
+        ("* They chatter.", "They chatter."),
+        ("• They chatter.", "They chatter."),
+        ("Facts.\n  - They chatter.", "Facts.. They chatter."),
+        # a line ending in ":" runs on into the next
+        ("Otter facts:\nThey chatter.", "Otter facts: They chatter."),
+        ("Otter facts: \n\nThey chatter.", "Otter facts: They chatter."),
+        # not a list: a decimal, a year, a hyphen inside a line, a time
+        ("3.5 million otters.", "3.5 million otters."),
+        ("2024. A good year.", "2024. A good year."),
+        ("Well - maybe.", "Well - maybe."),
+        ("Meet at 17:00 today.", "Meet at 5 p.m. today."),
+    ],
+)
+def test_a_list_is_shaped_to_be_read_on(text, spoken):
+    assert voice.clean_for_speech(text) == spoken
+    assert voice.clean_for_speech(spoken) == spoken  # idempotent
+
+
+def test_a_numbered_list_has_no_number_as_a_sentence():
+    text = "1. Otters are the only aquatic mammal.\n2. They hold hands."
+    said = voice.sentences(voice.clean_for_speech(text))
+    assert [s.rstrip(".") for s in said] == [
+        "1, Otters are the only aquatic mammal",
+        "2, They hold hands",
+    ]
+
+
+def test_a_bulleted_list_after_a_colon_reads_as_its_items():
+    text = "Otter facts:\n- Packing power: they carry stones.\n- They chatter."
+    said = voice.sentences(voice.clean_for_speech(text))
+    assert [s.rstrip(".") for s in said] == [
+        "Otter facts: Packing power: they carry stones",
+        "They chatter",
+    ]
+
+
+def test_a_line_ending_in_a_colon_runs_into_the_list():
+    text = "Here are three short facts about otters:\n1. First."
+    assert voice.sentences(voice.clean_for_speech(text)) == [
+        "Here are three short facts about otters: 1, First."
+    ]
