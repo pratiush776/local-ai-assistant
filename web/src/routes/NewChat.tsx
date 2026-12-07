@@ -199,7 +199,7 @@ export function NewChat() {
       // A new chat, or the draft, where nothing has been said: it can be neither busy nor
       // missing, so the result needs no handling here. An answer read aloud (Settings'
       // spoken replies) is read in the chat it opens.
-      void live.send(id, text, 0, replyVoice(id, options?.speak === true))
+      void live.send(id, text, 0, { ...replyVoice(id, options?.speak === true), attachments: options?.attachments })
       return true
     } catch (error) {
       // The chat could not be made. Asking for the chats again is how the page finds out,
@@ -252,7 +252,13 @@ export function NewChat() {
                 fieldId={MESSAGE_FIELD_ID}
               />
             )}
-            <Composer running={false} onSend={start} />
+            {/* A picture attached here goes to the screen's draft chat, made with the first,
+                where the message then goes too. */}
+            <Composer
+              running={false}
+              chat={() => draft.make(() => createChat(api, queryClient))}
+              onSend={start}
+            />
           </div>
 
           {/* Under the composer, where it is in the centred layout, but out of the flow in a

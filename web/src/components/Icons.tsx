@@ -54,6 +54,27 @@ export function MicIcon() {
   )
 }
 
+/** In the message box: attach a picture. */
+export function PictureIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4.5" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="2.5" y="3.5" width="13" height="11" rx="2.25" />
+      <circle cx="6.75" cy="7.25" r="1.25" />
+      <path d="M15.5 11.5l-3.5-3.5-7.5 6.5" />
+    </svg>
+  )
+}
+
+/** On a picture that did not upload: try it again. */
+export function RetryIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M13 8a5 5 0 1 1-1.46-3.54" />
+      <path d="M13 2.75v2.75h-2.75" />
+    </svg>
+  )
+}
+
 export function StopIcon() {
   return (
     <svg aria-hidden="true" className="size-3" viewBox="0 0 12 12">

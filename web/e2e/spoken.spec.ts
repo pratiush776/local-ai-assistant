@@ -116,3 +116,47 @@ test('a pointer over the microphone opens it before the press, so the clip start
   expect(record.preroll_ms as number).toBeLessThanOrEqual(200)
   expect(await microphones()).toHaveLength(2) // the press opened none of its own
 })
+
+test('a spoken message never carries the pictures in the tray: they stay for the next typed one', async ({
+  page,
+}) => {
+  await page.route('**/v0/voice', (route) => route.fulfill({ json: VOICE_ON }))
+  await page.route('**/v0/voice/transcribe', (route) =>
+    route.fulfill({ json: { text: `A spoken one ${Date.now()}`, ms: 5 } }),
+  )
+  await page.goto('/')
+  const field = page.getByLabel('Message Splash')
+  await field.fill(`A chat for pictures ${Date.now()}`)
+  await field.press('Enter')
+  await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  // The chat's own message box, once its answer is in (the new-chat screen's may still be
+  // on its way out as the address changes).
+  await expect(page.getByRole('main').getByText('Here is a short answer')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+
+  // A one-pixel PNG.
+  const pixel = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+    'base64',
+  )
+  await page.locator('input[type="file"]').setInputFiles({ name: 'pixel.png', mimeType: 'image/png', buffer: pixel })
+  const tray = page.getByRole('list', { name: 'Attached pictures' })
+  await expect(tray.getByRole('listitem')).toHaveCount(1)
+  await expect(tray.locator('[aria-busy="true"]')).toHaveCount(0)
+
+  const sent = page.waitForRequest(isMessage)
+  await page.getByRole('button', { name: 'Hold to talk' }).focus()
+  await page.keyboard.down(' ')
+  await expect(page.getByRole('button', { name: 'Listening' })).toBeVisible()
+  await page.waitForTimeout(600) // held past the shortest hold
+  await page.keyboard.up(' ')
+  expect((await sent).postDataJSON().attachments).toBeUndefined()
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+  await expect(tray.getByRole('listitem')).toHaveCount(1)
+
+  const typed = page.waitForRequest(isMessage)
+  await field.fill('And the picture')
+  await field.press('Enter')
+  expect((await typed).postDataJSON().attachments).toHaveLength(1)
+  await expect(tray).toHaveCount(0)
+})

@@ -21,7 +21,7 @@ function chat(id: string, turns: number): Thread {
   return {
     thread_id: id,
     title: '',
-    turns: Array.from({ length: turns }, (_, i) => ({ turn_id: `t${i}`, user: 'hi', parts: [], stopped: null })),
+    turns: Array.from({ length: turns }, (_, i) => ({ turn_id: `t${i}`, user: 'hi', user_attachments: [], parts: [], reply_attachments: [], stopped: null, ending: null })),
     running: false,
     naming: false,
     memory: turns ? 'pending' : 'none',
@@ -54,6 +54,17 @@ describe('the draft chat', () => {
     expect(draft.current()).toBeUndefined()
     expect(stored.map.has(KEY)).toBe(false)
     expect(changes).toHaveBeenCalledTimes(2)
+  })
+
+  it('is made once when asked for twice at once (an app opened, a picture attached), and kept after', async () => {
+    const draft = new DraftChat()
+    let made = 0
+    const create = vi.fn(async () => `d${++made}`)
+    const [first, second] = await Promise.all([draft.make(create), draft.make(create)])
+    expect([first, second]).toEqual(['d1', 'd1'])
+    expect(await draft.make(create)).toBe('d1')
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(stored.map.get(KEY)).toBe('d1')
   })
 
   it('after a reload is the draft again while the backend has it and the person has said nothing in it', async () => {

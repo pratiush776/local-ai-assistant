@@ -18,7 +18,7 @@ import { replacedIds, shownParts, waitingDecision } from '../core/decisions'
 import { endingFor } from '../core/endings'
 import type { LiveEntry } from '../core/live'
 import { momentOf } from '../core/turn'
-import type { Part } from '../core/types'
+import type { Attachment, Part } from '../core/types'
 import {
   statusQuery,
   threadQuery,
@@ -44,7 +44,7 @@ export function Conversation() {
 
 /** Answers a question of the turn it sits in: that turn, and how many turns come before it. */
 type AnswerCard = (
-  turn: { user: string; parts: Part[] },
+  turn: { user: string; user_attachments: Attachment[]; parts: Part[] },
   base: number,
   requestId: string,
   answer: 'yes' | 'no',
@@ -99,7 +99,7 @@ function ConversationView({ threadId }: { threadId: string }) {
   useEffect(() => {
     if (!thread?.running || live.get(threadId)) return
     const last = thread.turns.at(-1)
-    live.join(threadId, last ?? { user: '', parts: [] }, Math.max(thread.turns.length - 1, 0))
+    live.join(threadId, last ?? { user: '', user_attachments: [], parts: [] }, Math.max(thread.turns.length - 1, 0))
   }, [thread, threadId, live])
 
   // New text scrolls into view unless the reader has scrolled up.
@@ -146,7 +146,10 @@ function ConversationView({ threadId }: { threadId: string }) {
     if (!spoken.speak) voice.stopSpeaking()
     // The assistant sees the rows the person sees as they send.
     await flushWindow.current?.()
-    const result = await live.send(threadId, text, thread?.turns.length ?? 0, spoken)
+    const result = await live.send(threadId, text, thread?.turns.length ?? 0, {
+      ...spoken,
+      attachments: options?.attachments,
+    })
     if (result === 'missing') navigate('/', { replace: true })
     if (result === 'busy') {
       // Another turn runs here: reading the chat again joins it.
@@ -197,11 +200,15 @@ function ConversationView({ threadId }: { threadId: string }) {
             const last = !entry && index === recorded.length - 1
             return (
               <TurnView key={turn.turn_id}>
-                <UserMessage text={turn.user} />
+                <UserMessage threadId={threadId} text={turn.user} attachments={turn.user_attachments} recorded />
                 <Answer
+                  threadId={threadId}
+                  attachments={turn.reply_attachments}
                   parts={drawn[index]}
-                  ending={endingFor(turn.stopped)}
-                  onRetry={last && !running ? () => void send(turn.user) : undefined}
+                  ending={endingFor(turn.stopped, turn.ending)}
+                  onRetry={
+                    last && !running ? () => void send(turn.user, { attachments: turn.user_attachments }) : undefined
+                  }
                   finished
                   onAnswer={
                     last ? (requestId, choice) => answer(turn, index, requestId, choice) : undefined
@@ -214,9 +221,10 @@ function ConversationView({ threadId }: { threadId: string }) {
           {entry && (
             <LiveTurnView
               key={entry.key}
+              threadId={threadId}
               entry={entry}
               parts={liveParts}
-              onRetry={() => void send(entry.turn.user)}
+              onRetry={() => void send(entry.turn.user, { attachments: entry.turn.user_attachments })}
               onAnswer={(requestId, choice) => answer(entry.turn, entry.base, requestId, choice)}
               pressed={pressed}
             />
@@ -239,6 +247,7 @@ function ConversationView({ threadId }: { threadId: string }) {
             running={running}
             saving={saving}
             placeholder={asking ? 'Or say what to change' : undefined}
+            chat={() => Promise.resolve(threadId)}
             onSend={send}
             onStop={() => void live.stop(threadId)}
           />
@@ -267,12 +276,14 @@ function TurnView({ children }: { children: ReactNode }) {
 }
 
 function LiveTurnView({
+  threadId,
   entry,
   parts,
   onRetry,
   onAnswer,
   pressed,
 }: {
+  threadId: string
   entry: LiveEntry
   /** The live turn's parts as drawn. */
   parts: Part[]
@@ -305,12 +316,19 @@ function LiveTurnView({
     <TurnView>
       {/* A message just sent rises in; one read back with the chat (a join, an answer) is
           drawn at once. */}
-      <UserMessage text={entry.turn.user} arriving={entry.seeded === 0} />
+      <UserMessage
+        threadId={threadId}
+        text={entry.turn.user}
+        attachments={entry.turn.user_attachments}
+        arriving={entry.seeded === 0}
+      />
       <Answer
+        threadId={threadId}
+        attachments={[]}
         parts={parts}
         live
         working={working}
-        ending={entry.turn.ended ? endingFor(entry.turn.stopped) : null}
+        ending={entry.turn.ended ? endingFor(entry.turn.stopped, entry.turn.ending) : null}
         onRetry={onRetry}
         finished={entry.turn.ended}
         arrivedFrom={entry.seeded}

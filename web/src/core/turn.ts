@@ -1,9 +1,11 @@
-import type { DecisionPart, Part, TurnEvent, View } from './types'
+import type { Attachment, DecisionPart, Part, TurnEvent, View } from './types'
 
 /** A turn as it is being drawn from its event stream. */
 export interface LiveTurn {
   /** Your message. */
   user: string
+  /** The files attached to your message. */
+  user_attachments: Attachment[]
   /** What the assistant has shown so far, in order: text and questions. */
   parts: Part[]
   /** The sentence of the look-up (or change) in progress, until it is over or another replaces it. */
@@ -13,6 +15,8 @@ export interface LiveTurn {
   ended: boolean
   /** How it ended, once `ended`: `null` for a normal answer, else the code. */
   stopped: string | null
+  /** The sentence the backend ended it with, if it sent one (an `unsupported` turn's). */
+  ending: string | null
   /**
    * The chat's app view as this turn last sent it, once it has sent one: `null` when it
    * closed the app.
@@ -21,8 +25,8 @@ export interface LiveTurn {
 }
 
 /** A turn drawn live from `parts` on: nothing (a message just sent) or what was recorded. */
-export function startTurn(user: string, parts: Part[] = []): LiveTurn {
-  return { user, parts, label: null, lastId: 0, ended: false, stopped: null }
+export function startTurn(user: string, parts: Part[] = [], attachments: Attachment[] = []): LiveTurn {
+  return { user, user_attachments: attachments, parts, label: null, lastId: 0, ended: false, stopped: null, ending: null }
 }
 
 export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
@@ -33,6 +37,8 @@ export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
     case 'tool_result':
       return next
     case 'delta': {
+      // The sentence the turn ends with is drawn as its ending line, not as its text.
+      if (event.data.ending) return { ...next, ending: (turn.ending ?? '') + event.data.text, label: null }
       const last = turn.parts.at(-1)
       const parts: Part[] =
         last?.type === 'text'

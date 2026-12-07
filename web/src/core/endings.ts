@@ -25,10 +25,16 @@ export const ENDINGS: Record<StopCode, Ending | null> = {
   working_room: null,
   // The question card says it.
   needs_decision: null,
+  // The backend's own sentence (it names the models that can see) takes this one's place.
+  unsupported: { line: "The model in use can't see pictures.", retry: false },
 }
 
-/** The ending for a turn's `stopped`. A code this table does not know reads as `model_error`. */
-export function endingFor(stopped: string | null): Ending | null {
+/**
+ * The ending for a turn's `stopped`, in the backend's own words (`sentence`) where it wrote
+ * them. A code this table does not know reads as `model_error`.
+ */
+export function endingFor(stopped: string | null, sentence: string | null = null): Ending | null {
   if (stopped === null) return null
-  return Object.hasOwn(ENDINGS, stopped) ? ENDINGS[stopped as StopCode] : ENDINGS.model_error
+  const ending = Object.hasOwn(ENDINGS, stopped) ? ENDINGS[stopped as StopCode] : ENDINGS.model_error
+  return ending && sentence ? { ...ending, line: sentence } : ending
 }

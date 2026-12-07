@@ -15,6 +15,7 @@ const API_CODES = [
   'working_room',
   'needs_decision',
   'busy',
+  'unsupported',
 ]
 
 const NO_ANSWER = "I couldn't answer just now. Your Mac may be busy."
@@ -37,6 +38,7 @@ describe('the endings table', () => {
       false,
     ],
     ['busy', "I'm still finishing something else in this chat.", true],
+    ['unsupported', "The model in use can't see pictures.", false],
   ])('`%s` reads "%s" (try again: %s)', (code, line, retry) => {
     expect(endingFor(code)).toEqual({ line, retry })
   })
@@ -44,6 +46,13 @@ describe('the endings table', () => {
   // A turn waiting on a question shows no line: its card says it.
   it.each(['max_steps', 'working_room', 'needs_decision'])('`%s` shows no line', (code) => {
     expect(endingFor(code)).toBeNull()
+  })
+
+  it("reads the backend's own sentence where it wrote one, keeping whether to offer Try again", () => {
+    const sentence = "qwen3.5 can't see pictures. These can: gemma3."
+    expect(endingFor('unsupported', sentence)).toEqual({ line: sentence, retry: false })
+    expect(endingFor('unsupported', null)).toEqual({ line: "The model in use can't see pictures.", retry: false })
+    expect(endingFor(null, sentence)).toBeNull()
   })
 
   it('shows no line for a normal answer', () => {

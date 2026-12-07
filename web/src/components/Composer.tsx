@@ -6,15 +6,21 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
   type PointerEvent,
   type Ref,
 } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { PICTURE_TYPES, preparePicture } from '../core/pictures'
 import { timingsLine } from '../core/stopwatch'
 import { handsFree } from '../core/handsfree'
+import { Tray } from '../core/tray'
+import type { Attachment } from '../core/types'
 import { useServices, useVoice, voiceQuery } from '../services'
-import { Glyph, MicIcon, SendIcon, StopIcon } from './Icons'
+import { Glyph, MicIcon, PictureIcon, SendIcon, StopIcon } from './Icons'
+import { PictureTray } from './PictureTray'
 
 const NOTICE_MS = 4000
 
@@ -35,8 +41,12 @@ export interface ComposerHandle {
   showBusy(): void
 }
 
-/** How a message was given: `speak` when it was spoken, so its answer is read aloud too. */
+/**
+ * What a message carries besides its text, and how it was given: the pictures uploaded for
+ * it; `speak` when it was spoken, so its answer is read aloud too.
+ */
 export interface MessageOptions {
+  attachments?: Attachment[]
   speak?: boolean
 }
 
@@ -47,7 +57,12 @@ interface Props {
   saving?: boolean
   /** The field's placeholder: "Or say what to change" while a question card waits. */
   placeholder?: string
-  /** Resolves false when the message was not taken; it then returns to the field. */
+  /**
+   * The chat the pictures attached here are uploaded to (on the new-chat screen, made with
+   * the first), as the message box opens.
+   */
+  chat: () => Promise<string>
+  /** Resolves false when the message was not taken; it then returns to the field, its pictures to the tray. */
   onSend: (text: string, options?: MessageOptions) => Promise<boolean>
   onStop?: () => void
   ref?: Ref<ComposerHandle>
@@ -72,16 +87,21 @@ const FREE_LINE: Record<'listening' | 'hearing' | 'waiting', string> = {
  * spoken message, whose answer is read aloud too. While a spoken answer plays and no turn
  * runs, the circle is Stop, for the speech. Under the field, the stopwatch of the last
  * spoken turn.
+ *
+ * Pictures are attached with the button beside the field, pasted into it, or dropped on
+ * the box; they wait in a tray above the field, uploading, and go with the next typed
+ * message (one may be pictures alone) once all are up. A spoken message leaves them there.
  */
 export function Composer({
   running,
   saving = false,
   placeholder = 'Message Splash',
+  chat,
   onSend,
   onStop,
   ref,
 }: Props) {
-  const { api, voice } = useServices()
+  const { api, voice, pictures: local } = useServices()
   const { data: ability } = useQuery(voiceQuery(api))
   const { speaking, last } = useVoice()
   const [text, setText] = useState('')
@@ -90,10 +110,30 @@ export function Composer({
   const free = useSyncExternalStore(handsFree.subscribe, handsFree.current)
   const [sending, setSending] = useState(false)
   const field = useRef<HTMLTextAreaElement>(null)
+  const chooser = useRef<HTMLInputElement>(null)
   const held = useRef(false)
   // The turn as it is now, for a spoken message waiting for the turn it stopped to end.
   const runningNow = useRef(running)
-  const empty = text.trim() === ''
+  // The pictures go to the chat the message box opened on: a chat's box is made again for
+  // another chat.
+  const [tray] = useState(
+    () =>
+      new Tray({
+        chat,
+        prepare: preparePicture,
+        upload: api.upload,
+        preview: (file) => URL.createObjectURL(file),
+        revoke: (url) => URL.revokeObjectURL(url),
+        notice: setNotice,
+        local,
+      }),
+  )
+  const pictures = useSyncExternalStore(tray.subscribe, tray.current)
+  // A file dragged over the message box: how many of its parts the drag is inside.
+  const [dragDepth, setDragDepth] = useState(0)
+  const empty = text.trim() === '' && pictures.length === 0
+  // A picture still uploading, or one that did not: the message waits for it.
+  const waiting = tray.waiting
   const stopping = running || speaking
   // What hands-free shows: it waits while Splash is busy with what was said.
   const freeShown = free === 'off' ? null : running || speaking || sending ? 'waiting' : free
@@ -103,6 +143,9 @@ export function Composer({
   useLayoutEffect(() => {
     runningNow.current = running
   }, [running])
+
+  // The message box goes: the pictures still in its tray are let go.
+  useEffect(() => () => tray.clear(), [tray])
 
   // Where the pointer is fine (a mouse or trackpad, so a keyboard too) the screen opens
   // with the cursor in the field, at any width; a touch screen would open its keyboard.
@@ -181,32 +224,58 @@ export function Composer({
     if ((await handsFree.start()) !== 'on') setNotice(MIC_REFUSED)
   }
 
-  /** Sends `message`; when it is not taken it returns to the field, as typed. */
-  async function submit(message: string, options?: MessageOptions) {
+  /**
+   * Sends `message`; when it is not taken it returns to the field, as typed, and its
+   * pictures to the tray (`putBack`).
+   */
+  async function submit(message: string, options?: MessageOptions, putBack?: () => void) {
     let taken: boolean
     try {
       taken = await onSend(message, options)
     } catch {
       // The backend can not be reached (the page says so): the message is not lost.
       setText(message)
+      putBack?.()
       return
     }
     if (!taken) {
       setText(message)
+      putBack?.()
       setNotice(BUSY)
     }
   }
 
+  /** Sends what is typed, with the pictures in the tray once they are all uploaded. */
   async function send() {
     if (empty || saving) return
     if (running) {
       setNotice(BUSY)
       return
     }
+    if (waiting) return
     const message = text
     setText('')
-    await submit(message)
+    const { attachments, putBack } = tray.take()
+    await submit(message, attachments.length > 0 ? { attachments } : undefined, putBack)
   }
+
+  /** Attaches the pictures among `files`; the field keeps the focus where it had it. */
+  function attach(files: File[]) {
+    if (saving || files.length === 0) return
+    setNotice(null)
+    tray.add(files)
+  }
+
+  /** A picture pasted into the field is attached; text pastes as it always does. */
+  function onPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const files = [...event.clipboardData.files]
+    if (files.length === 0) return
+    if (!event.clipboardData.types.includes('text/plain')) event.preventDefault()
+    attach(files)
+  }
+
+  /** Only a drag that holds files is taken by the message box. */
+  const holdsFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files')
 
   function stop() {
     voice.stopSpeaking()
@@ -293,92 +362,143 @@ export function Composer({
 
   return (
     <div className="flex flex-col">
+      {/* Pictures dropped anywhere on the box are attached; while a file is dragged over it,
+          its edge turns ink on tint. The tray of pictures sits above the field, inside it. */}
       <form
         onSubmit={(event) => {
           event.preventDefault()
           void send()
         }}
-        className="flex min-h-15 items-end gap-1 rounded-[1.875rem] border border-rule bg-paper p-1.5 pl-5 has-[textarea:focus]:border-ink-muted wide:gap-1.5 wide:pl-5.5"
+        onDragEnter={(event) => {
+          if (!holdsFiles(event)) return
+          event.preventDefault()
+          setDragDepth((depth) => depth + 1)
+        }}
+        onDragOver={(event) => {
+          if (!holdsFiles(event)) return
+          event.preventDefault()
+          event.dataTransfer.dropEffect = saving ? 'none' : 'copy'
+        }}
+        onDragLeave={(event) => {
+          if (holdsFiles(event)) setDragDepth((depth) => Math.max(depth - 1, 0))
+        }}
+        onDrop={(event) => {
+          if (!holdsFiles(event)) return
+          event.preventDefault()
+          setDragDepth(0)
+          attach([...event.dataTransfer.files])
+        }}
+        data-dropping={dragDepth > 0 || undefined}
+        className={`flex min-h-15 flex-col rounded-[1.875rem] border p-1.5 pl-5 wide:pl-5.5 ${
+          dragDepth > 0 ? 'border-ink bg-tint' : 'border-rule bg-paper has-[textarea:focus]:border-ink-muted'
+        }`}
       >
-        <label htmlFor={MESSAGE_FIELD_ID} className="sr-only">
-          Message Splash
-        </label>
-        <textarea
-          id={MESSAGE_FIELD_ID}
-          ref={field}
-          rows={1}
-          value={text}
-          disabled={saving}
-          placeholder={placeholder}
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={onKeyDown}
-          className="max-h-[calc(6lh+1.375rem)] min-w-0 flex-1 resize-none bg-transparent py-[0.6875rem] text-body leading-[1.45] text-ink outline-none placeholder:text-ink-muted disabled:cursor-default"
-        />
-        {/* Held to talk. A pointer over it, or the keyboard's focus on it, opens the
-            microphone ahead of the press, so the first words are not lost to its opening. */}
-        {ability?.listen && (
+        {pictures.length > 0 && (
+          <PictureTray pictures={pictures} onRemove={(key) => tray.remove(key)} onRetry={(key) => tray.retry(key)} />
+        )}
+        <div className="flex items-end gap-1 wide:gap-1.5">
+          <label htmlFor={MESSAGE_FIELD_ID} className="sr-only">
+            Message Splash
+          </label>
+          <textarea
+            id={MESSAGE_FIELD_ID}
+            ref={field}
+            rows={1}
+            value={text}
+            disabled={saving}
+            placeholder={placeholder}
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={onKeyDown}
+            onPaste={onPaste}
+            className="max-h-[calc(6lh+1.375rem)] min-w-0 flex-1 resize-none bg-transparent py-[0.6875rem] text-body leading-[1.45] text-ink outline-none placeholder:text-ink-muted disabled:cursor-default"
+          />
+          {/* Opens the file chooser for pictures; several can be chosen at once. */}
           <button
             type="button"
-            aria-label={
-              free !== 'off'
-                ? 'Hands-free is on. Click to turn it off'
-                : hold === 'listening'
-                  ? 'Listening'
-                  : 'Hold to talk, or click for hands-free'
-            }
-            aria-pressed={free !== 'off'}
-            disabled={saving || hold === 'working'}
-            onPointerEnter={(event) => {
-              if (hovers(event)) warm()
-            }}
-            onPointerMove={(event) => {
-              if (hovers(event)) warm()
-            }}
-            onPointerLeave={cool}
-            onFocus={(event) => {
-              if (event.currentTarget.matches(':focus-visible')) warm()
-            }}
-            onBlur={cool}
-            onPointerDown={(event) => {
-              if (event.button !== 0) return
-              event.currentTarget.setPointerCapture(event.pointerId)
-              press()
-            }}
-            onPointerUp={() => void release()}
-            onPointerCancel={discard}
-            onKeyDown={(event) => {
-              if (!isKey(event.key)) return
-              event.preventDefault()
-              if (!event.repeat) press()
-            }}
-            onKeyUp={(event) => {
-              if (!isKey(event.key)) return
-              event.preventDefault()
-              void release()
-            }}
-            onContextMenu={(event) => event.preventDefault()}
-            className={`grid size-11.5 shrink-0 cursor-pointer touch-none place-items-center rounded-full text-ink select-none disabled:cursor-default disabled:text-ink-muted ${
-              freeShown === 'hearing' ? 'bg-ink text-paper' : hold === 'listening' || freeShown ? 'bg-tint' : ''
-            }`}
+            aria-label="Attach a picture"
+            disabled={saving}
+            onClick={() => chooser.current?.click()}
+            className="grid size-11.5 shrink-0 cursor-pointer place-items-center rounded-full text-ink disabled:cursor-default disabled:text-ink-muted"
           >
-            <MicIcon />
+            <PictureIcon />
           </button>
-        )}
-        {/* One button, Send or Stop: its two glyphs cross-fade as a turn starts and ends. */}
-        <button
-          type={stopping ? 'button' : 'submit'}
-          aria-label={stopping ? 'Stop' : 'Send'}
-          onClick={stopping ? stop : undefined}
-          disabled={!stopping && (empty || saving)}
-          className="grid size-11.5 shrink-0 cursor-pointer place-items-center rounded-full bg-ink text-paper disabled:cursor-default disabled:bg-tint disabled:text-ink-muted"
-        >
-          <Glyph shown={!stopping}>
-            <SendIcon />
-          </Glyph>
-          <Glyph shown={stopping}>
-            <StopIcon />
-          </Glyph>
-        </button>
+          <input
+            ref={chooser}
+            type="file"
+            accept={PICTURE_TYPES.join(',')}
+            multiple
+            hidden
+            onChange={(event) => {
+              attach([...(event.target.files ?? [])])
+              event.target.value = ''
+            }}
+          />
+          {/* Held to talk. A pointer over it, or the keyboard's focus on it, opens the
+              microphone ahead of the press, so the first words are not lost to its opening. */}
+          {ability?.listen && (
+            <button
+              type="button"
+              aria-label={
+                free !== 'off'
+                  ? 'Hands-free is on. Click to turn it off'
+                  : hold === 'listening'
+                    ? 'Listening'
+                    : 'Hold to talk, or click for hands-free'
+              }
+              aria-pressed={free !== 'off'}
+              disabled={saving || hold === 'working'}
+              onPointerEnter={(event) => {
+                if (hovers(event)) warm()
+              }}
+              onPointerMove={(event) => {
+                if (hovers(event)) warm()
+              }}
+              onPointerLeave={cool}
+              onFocus={(event) => {
+                if (event.currentTarget.matches(':focus-visible')) warm()
+              }}
+              onBlur={cool}
+              onPointerDown={(event) => {
+                if (event.button !== 0) return
+                event.currentTarget.setPointerCapture(event.pointerId)
+                press()
+              }}
+              onPointerUp={() => void release()}
+              onPointerCancel={discard}
+              onKeyDown={(event) => {
+                if (!isKey(event.key)) return
+                event.preventDefault()
+                if (!event.repeat) press()
+              }}
+              onKeyUp={(event) => {
+                if (!isKey(event.key)) return
+                event.preventDefault()
+                void release()
+              }}
+              onContextMenu={(event) => event.preventDefault()}
+              className={`grid size-11.5 shrink-0 cursor-pointer touch-none place-items-center rounded-full text-ink select-none disabled:cursor-default disabled:text-ink-muted ${
+                freeShown === 'hearing' ? 'bg-ink text-paper' : hold === 'listening' || freeShown ? 'bg-tint' : ''
+              }`}
+            >
+              <MicIcon />
+            </button>
+          )}
+          {/* One button, Send or Stop: its two glyphs cross-fade as a turn starts and ends. */}
+          <button
+            type={stopping ? 'button' : 'submit'}
+            aria-label={stopping ? 'Stop' : 'Send'}
+            onClick={stopping ? stop : undefined}
+            disabled={!stopping && (empty || saving || waiting)}
+            className="grid size-11.5 shrink-0 cursor-pointer place-items-center rounded-full bg-ink text-paper disabled:cursor-default disabled:bg-tint disabled:text-ink-muted"
+          >
+            <Glyph shown={!stopping}>
+              <SendIcon />
+            </Glyph>
+            <Glyph shown={stopping}>
+              <StopIcon />
+            </Glyph>
+          </button>
+        </div>
       </form>
       <div aria-live="polite" className="px-5.5 text-[0.875rem] text-ink-muted">
         {saving ? (

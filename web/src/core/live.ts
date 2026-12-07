@@ -1,6 +1,6 @@
 import type { Api } from './api'
 import { readEvents } from './sse'
-import type { Part, TurnEvent } from './types'
+import type { Attachment, Part, TurnEvent } from './types'
 import { answerStart, applyEvent, joinStart, startTurn, type LiveTurn } from './turn'
 
 /** The turn a chat is drawing from its event stream, until the chat is read again. */
@@ -30,6 +30,8 @@ export type SendResult = 'started' | 'busy' | 'missing' | 'decided'
 export interface SendOptions {
   /** The message was spoken: its answer is read aloud too (on a stream of its own). */
   speak?: boolean
+  /** The pictures uploaded for the message, which it carries. */
+  attachments?: Attachment[]
   /**
    * Told each event of the message's stream as it is drawn, with the client id the message
    * was sent with: the id its spoken answer is asked for by.
@@ -37,8 +39,8 @@ export interface SendOptions {
   onEvent?: (event: TurnEvent, clientId: string) => void
 }
 
-/** What a turn is drawn from: the message and the parts recorded for it. */
-type Recorded = { user: string; parts: Part[] }
+/** What a turn is drawn from: the message, its attachments and the parts recorded for it. */
+type Recorded = { user: string; user_attachments: Attachment[]; parts: Part[] }
 
 export interface LiveHooks {
   /** The backend has the message (the `turn` event arrived). */
@@ -94,9 +96,11 @@ export class LiveTurns {
    */
   send(threadId: string, text: string, base: number, options: SendOptions = {}): Promise<SendResult> {
     const clientId = crypto.randomUUID()
-    const key = this.begin(threadId, text, base)
+    const attachments = options.attachments ?? []
+    const key = this.begin(threadId, { user: text, user_attachments: attachments, parts: [] }, base)
+    const ids = attachments.map((attachment) => attachment.id)
     // Sending the same client_id again joins the turn it already started (web/API.md).
-    const open = () => this.api.send(threadId, text, clientId, options.speak)
+    const open = () => this.api.send(threadId, text, clientId, options.speak, ids)
     const { onEvent } = options
     const told = onEvent && ((event: TurnEvent) => onEvent(event, clientId))
     return new Promise((resolve) => {
@@ -109,7 +113,7 @@ export class LiveTurns {
    * question that is no longer waiting, then its events from the first (web/API.md).
    */
   join(threadId: string, turn: Recorded, base: number): void {
-    const key = this.begin(threadId, turn.user, base, joinStart(turn.parts), null)
+    const key = this.begin(threadId, { ...turn, parts: joinStart(turn.parts) }, base)
     void this.drive(threadId, key, null, () => {})
   }
 
@@ -128,7 +132,7 @@ export class LiveTurns {
   ): Promise<SendResult> {
     const parts = answerStart(turn.parts, requestId, answer)
     if (!parts) return Promise.reject(new Error(`no question ${requestId} in this turn`))
-    const key = this.begin(threadId, turn.user, base, parts, requestId)
+    const key = this.begin(threadId, { ...turn, parts }, base, requestId)
     const open = () => this.api.answer(threadId, requestId, answer)
     return new Promise((resolve) => {
       void this.drive(threadId, key, open, resolve)
@@ -140,19 +144,13 @@ export class LiveTurns {
     return (await this.api.stop(threadId)).stopped
   }
 
-  private begin(
-    threadId: string,
-    user: string,
-    base: number,
-    parts: Part[] = [],
-    answered: string | null = null,
-  ): number {
+  private begin(threadId: string, from: Recorded, base: number, answered: string | null = null): number {
     const key = ++this.lastKey
     this.put(threadId, {
       key,
-      turn: startTurn(user, parts),
+      turn: startTurn(from.user, from.parts, from.user_attachments),
       base,
-      seeded: parts.length,
+      seeded: from.parts.length,
       answered,
     })
     return key

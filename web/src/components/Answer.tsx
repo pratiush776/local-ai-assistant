@@ -1,6 +1,7 @@
 import { copyText } from '../core/decisions'
 import type { Ending } from '../core/endings'
-import type { Part } from '../core/types'
+import type { Attachment, Part } from '../core/types'
+import { AttachmentList } from './Attachments'
 import { CopyAnswer } from './CopyAnswer'
 import { DecisionCard } from './DecisionCard'
 import { EndingLine } from './EndingLine'
@@ -8,6 +9,9 @@ import { Markdown } from './Markdown'
 import { WorkingLine } from './WorkingLine'
 
 interface Props {
+  threadId: string
+  /** The files attached to the answer, drawn above its text. */
+  attachments: Attachment[]
   /** What the assistant showed, in order; each question with the outcome it is drawn with. */
   parts: Part[]
   /** The turn is still running: its text is a polite live region and ends in a caret. */
@@ -32,10 +36,12 @@ interface Props {
 }
 
 /**
- * The assistant's answer: its text plain on the page (no bubble, no avatar, no name) and
- * its questions as cards or receipts, in the order they came.
+ * The assistant's answer: what is attached to it, then its text plain on the page (no
+ * bubble, no avatar, no name) and its questions as cards or receipts, in the order they came.
  */
 export function Answer({
+  threadId,
+  attachments,
   parts,
   live = false,
   working,
@@ -56,6 +62,11 @@ export function Answer({
   const nextText = live && !finished && parts.at(-1)?.type !== 'text'
   return (
     <div className="flex max-w-measure flex-col">
+      {attachments.length > 0 && (
+        <div className={shown || nextText || working !== undefined || ending ? 'mb-3' : undefined}>
+          <AttachmentList threadId={threadId} attachments={attachments} side="answer" recorded />
+        </div>
+      )}
       {(shown || nextText) && (
         <div className="flex flex-col gap-3">
           {parts.map((part, index) => {

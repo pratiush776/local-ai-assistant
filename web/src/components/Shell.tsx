@@ -152,12 +152,7 @@ export function Shell() {
     if (making.current) return // a second press while the draft is being made or read
     making.current = true
     try {
-      await draft.ready
-      let id = draft.current()
-      if (id === undefined) {
-        id = await createChat(api, queryClient)
-        draft.remember(id)
-      }
+      const id = await draft.make(() => createChat(api, queryClient))
       await queryClient.fetchQuery({ ...threadQuery(api, id), staleTime: 0 })
       // Still on that screen: a screen left meanwhile is not opened behind your back.
       if (shown.current === id) await startIn(id, app)

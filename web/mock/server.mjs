@@ -55,6 +55,13 @@
 // so a chat keeps the start of its title). A chat is saved to memory and deleted by the
 // tables of web/API.md; saving one (on its own or before deleting it) takes about three
 // seconds, and fails for a chat whose title holds "stubborn", which is then kept as it was.
+// A picture is uploaded to a chat (`POST …/attachments`: JPEG, PNG or WebP bytes of at most
+// 5 MB, else 415 or 413) and read back from it (`GET …/attachments/{id}`); a message carries
+// up to four by id, and may then have no text (a chat begun so is titled "[picture]"); the
+// same id twice is refused. A message with pictures, sent while the model in use takes none
+// (`takes`), is not answered: it ends `unsupported` with one ending delta, the sentence,
+// which the chat keeps as the turn's `ending` (its parts stay empty). Of the models, the
+// second (qwen3.5) takes no pictures: a test switches to it for that ending.
 // Settings lists three models (`MODELS`), one that can not use tools. A switch is refused
 // as busy while any turn runs or any chat is being saved or deleted; otherwise the model
 // is waking for 3 s, as status says. Its spoken replies and voice are kept (`/v0/settings`).
@@ -641,7 +648,13 @@ function allRows(thread, view) {
  * @typedef {{ type: 'text', text: string }
  *   | { type: 'decision', decision: Decision, outcome: string }} Part
  */
-/** @typedef {{ turn_id: string, user: string, parts: Part[], stopped: string | null }} Turn */
+/** @typedef {{ id: string, kind: 'image' | 'audio' | 'video', media_type: string }} Attachment */
+/**
+ * @typedef {{
+ *   turn_id: string, user: string, user_attachments: Attachment[], parts: Part[],
+ *   reply_attachments: Attachment[], stopped: string | null, ending: string | null
+ * }} Turn
+ */
 /**
  * @typedef {{
  *   request_id: string, kind: string, title: string, action: string,
@@ -660,7 +673,8 @@ function allRows(thread, view) {
  *   thread_id: string, title: string, last_message_at: string, created_at: string,
  *   turns: Turn[], run: Run | null, naming: boolean,
  *   memory: 'none' | 'pending' | 'saving' | 'saved', deleting: boolean,
- *   view: object | null, viewVersion: number, arrived: object[]
+ *   view: object | null, viewVersion: number, arrived: object[],
+ *   files: Map<string, Attachment & { bytes: Buffer }>
  * }} Thread
  */
 
@@ -668,12 +682,33 @@ function allRows(thread, view) {
 const threads = new Map()
 let wakingUntil = 0
 
-/** The models Settings offers: one of them can not use tools. */
+/** The models Settings offers: one of them can not use tools, one takes no pictures. */
 const MODELS = [
-  { name: 'maternion/spark-x2.6:4b', size_bytes: 3_461_000_000, parameters: '4.4B', tools: true },
-  { name: 'qwen3.5:9b-q4_K_M', size_bytes: 6_591_000_000, parameters: '9.7B', tools: true },
-  { name: 'gemma3:12b', size_bytes: 8_149_000_000, parameters: '12.2B', tools: false },
+  { name: 'maternion/spark-x2.6:4b', size_bytes: 3_461_000_000, parameters: '4.4B', tools: true, takes: ['image'] },
+  { name: 'qwen3.5:9b-q4_K_M', size_bytes: 6_591_000_000, parameters: '9.7B', tools: true, takes: [] },
+  { name: 'gemma3:12b', size_bytes: 8_149_000_000, parameters: '12.2B', tools: false, takes: ['image'] },
 ]
+
+/** The largest picture a chat takes. */
+const MOST_PICTURE_BYTES = 5 * 1024 * 1024
+/** The most pictures one message carries. */
+const MOST_PICTURES = 4
+/** The sentence of a turn whose model (`model`) can not take the message's pictures. */
+function unsupported(model) {
+  const seeing = MODELS.filter((m) => m.tools && m.takes.includes('image')).map((m) => m.name)
+  return `${model} can't see pictures. Choose one that can in Settings: ${seeing.join(', ')}.`
+}
+
+/** Whether `bytes` begin as a file of `type` does. */
+function isOfType(bytes, type) {
+  const starts = (...head) => head.every((byte, i) => bytes[i] === byte)
+  if (type === 'image/jpeg') return starts(0xff, 0xd8, 0xff)
+  if (type === 'image/png') return starts(0x89, 0x50, 0x4e, 0x47)
+  if (type === 'image/webp') {
+    return bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP'
+  }
+  return false
+}
 let currentModel = MODELS[0].name
 
 /** Settings' spoken replies and voice, kept as the backend keeps them. */
@@ -889,11 +924,17 @@ function doneRowQuestion(thread, view, row) {
  * The scripted events of a turn, each with its time from the start in ms. `waiting` is the
  * question the chat's last turn waits on, which this message answers.
  */
-function script(message, waiting, thread) {
+function script(message, waiting, thread, pictures = 0) {
   const text = message.toLowerCase()
   /** @type {{ at: number, event: string, data: object }[]} */
   const steps = []
   let at = text.includes('wake') ? WAKE_MS : FIRST_SIGN_MS
+  const model = MODELS.find((m) => m.name === currentModel)
+  if (pictures > 0 && !model?.takes.includes('image')) {
+    steps.push({ at, event: 'delta', data: { text: unsupported(currentModel), ending: true } })
+    steps.push({ at, event: 'done', data: { stopped: 'unsupported' } })
+    return steps
+  }
   const say = (answer) => {
     for (const piece of pieces(answer)) {
       steps.push({ at, event: 'delta', data: { text: piece } })
@@ -1081,7 +1122,9 @@ class Run {
     if (this.ended) return
     const message = { id: this.events.length + 1, event, data }
     this.events.push(message)
-    if (event === 'delta') {
+    if (event === 'delta' && data.ending) {
+      this.turn.ending = (this.turn.ending ?? '') + data.text
+    } else if (event === 'delta') {
       const last = this.turn.parts.at(-1)
       if (last?.type === 'text') last.text += data.text
       else this.turn.parts.push({ type: 'text', text: data.text })
@@ -1142,12 +1185,12 @@ function nameOf(message) {
   return message.trim().split(/\s+/).slice(0, 3).join(' ').replace(/[.,:;!?]+$/, '')
 }
 
-/** Names a chat after its first answer, about two seconds later. */
+/** Names a chat after its first answer, about two seconds later; one begun with pictures alone keeps its title. */
 function name(thread) {
   thread.naming = true
   setTimeout(() => {
     thread.naming = false
-    thread.title = nameOf(thread.turns[0].user)
+    thread.title = nameOf(thread.turns[0].user) || thread.title
   }, NAMING_MS)
 }
 
@@ -1202,6 +1245,7 @@ function newThread(title = '', lastMessageAt = new Date(), memory = 'none', crea
     view: null,
     viewVersion: 0,
     arrived: [],
+    files: new Map(),
   }
   threads.set(thread.thread_id, thread)
   return thread
@@ -1270,7 +1314,15 @@ function seed() {
 
 /** @returns {Turn} */
 function answeredTurn(user, answer) {
-  return { turn_id: randomUUID(), user, parts: [{ type: 'text', text: answer }], stopped: null }
+  return {
+    turn_id: randomUUID(),
+    user,
+    user_attachments: [],
+    parts: [{ type: 'text', text: answer }],
+    reply_attachments: [],
+    stopped: null,
+    ending: null,
+  }
 }
 
 function summary(thread) {
@@ -1356,6 +1408,18 @@ function stream(res, run, after) {
   })
 }
 
+/** The request's body as bytes, or `null` once it is past `most` bytes. */
+async function readBytes(req, most) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > most) return null
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
 async function readJson(req) {
   const chunks = []
   for await (const chunk of req) chunks.push(chunk)
@@ -1371,8 +1435,9 @@ async function handle(req, res) {
   const [v0, collection, id, action, requestId, ...rest] = url.pathname.split('/').filter(Boolean)
   const method = req.method ?? 'GET'
   if (v0 !== 'v0' || rest.length > 0) return json(res, 404, { error: 'not_found' })
-  // Only an answer names something under a chat's action: decisions/{request_id}.
-  if (requestId !== undefined && action !== 'decisions') {
+  // Only an answer and an attachment name something under a chat's action:
+  // decisions/{request_id}, attachments/{attachment_id}.
+  if (requestId !== undefined && action !== 'decisions' && action !== 'attachments') {
     return json(res, 404, { error: 'not_found' })
   }
 
@@ -1502,27 +1567,67 @@ async function handle(req, res) {
     return res.end()
   }
 
+  if (action === 'attachments' && !requestId && method === 'POST') {
+    const type = (req.headers['content-type'] ?? '').split(';')[0].trim()
+    const bytes = await readBytes(req, MOST_PICTURE_BYTES)
+    if (bytes === null) return json(res, 413, { error: 'too_large' })
+    if (!isOfType(bytes, type)) return json(res, 415, { error: 'type' })
+    const attachment = { id: randomUUID().replaceAll('-', ''), kind: 'image', media_type: type }
+    thread.files.set(attachment.id, { ...attachment, bytes })
+    return json(res, 201, { ...attachment, bytes: bytes.length })
+  }
+
+  if (action === 'attachments' && requestId && method === 'GET') {
+    const file = thread.files.get(requestId)
+    if (!file) return json(res, 404, { error: 'not_found' })
+    res.writeHead(200, {
+      'content-type': file.media_type,
+      'cache-control': 'private, max-age=31536000, immutable',
+    })
+    return res.end(file.bytes)
+  }
+
   if (action === 'messages' && method === 'POST') {
     const body = await readJson(req)
     const text = typeof body.text === 'string' ? body.text.trim() : ''
     const clientId = typeof body.client_id === 'string' ? body.client_id : ''
-    if (!text) return json(res, 422, { error: 'empty' })
+    const ids = body.attachments ?? []
+    const known =
+      Array.isArray(ids) &&
+      ids.length <= MOST_PICTURES &&
+      new Set(ids).size === ids.length &&
+      ids.every((id) => typeof id === 'string' && thread.files.has(id))
+    if (!known) return json(res, 422, { error: 'attachments' })
+    if (!text && ids.length === 0) return json(res, 422, { error: 'empty' })
     if (thread.deleting || thread.memory === 'saving') return json(res, 409, { error: 'busy' })
     // The same client_id again (a retry after a lost connection) joins its turn.
     if (thread.run && thread.run.clientId === clientId && thread.run.joinable()) {
       return stream(res, thread.run, 0)
     }
     if (running(thread)) return json(res, 409, { error: 'busy' })
-    if (thread.turns.length === 0) thread.title = titleOf(text)
+    if (thread.turns.length === 0) thread.title = text ? titleOf(text) : '[picture]'
     thread.last_message_at = new Date().toISOString()
     thread.memory = 'pending'
     // A message sent while a question waits answers it.
     const waiting = waitingPart(thread)
     if (waiting) waiting.outcome = 'left'
     /** @type {Turn} */
-    const turn = { turn_id: randomUUID(), user: text, parts: [], stopped: null }
+    const attachments = ids.map((id) => {
+      const { kind, media_type } = thread.files.get(id)
+      return { id, kind, media_type }
+    })
+    /** @type {Turn} */
+    const turn = {
+      turn_id: randomUUID(),
+      user: text,
+      user_attachments: attachments,
+      parts: [],
+      reply_attachments: [],
+      stopped: null,
+      ending: null,
+    }
     thread.turns.push(turn)
-    thread.run = new Run(thread, turn, clientId, script(text, waiting, thread))
+    thread.run = new Run(thread, turn, clientId, script(text, waiting, thread, attachments.length))
     thread.run.start()
     return stream(res, thread.run, 0)
   }

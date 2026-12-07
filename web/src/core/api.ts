@@ -1,5 +1,7 @@
 import type {
   About,
+  Attachment,
+  AttachmentKind,
   Connection,
   DeleteResult,
   Models,
@@ -9,6 +11,7 @@ import type {
   Status,
   Thread,
   ThreadSummary,
+  Turn,
   View,
   ViewAction,
   ViewResult,
@@ -41,6 +44,24 @@ const isVoiceName = (voice: unknown): voice is VoiceName =>
 
 const strings = (list: unknown): string[] =>
   Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : []
+
+const KINDS: readonly string[] = ['image', 'audio', 'video'] satisfies AttachmentKind[]
+
+const isAttachment = (item: unknown): item is Attachment =>
+  typeof (item as Attachment | null)?.id === 'string' &&
+  KINDS.includes((item as Attachment).kind) &&
+  typeof (item as Attachment).media_type === 'string'
+
+/** The attachments of a message as read: those of a kind the page draws; none when the list is not there. */
+const attachments = (list: unknown): Attachment[] => (Array.isArray(list) ? list.filter(isAttachment) : [])
+
+/** A turn as read, with both of its messages' attachment lists and the sentence it ended with. */
+const readTurn = (turn: Turn): Turn => ({
+  ...turn,
+  user_attachments: attachments(turn.user_attachments),
+  reply_attachments: attachments(turn.reply_attachments),
+  ending: typeof turn.ending === 'string' ? turn.ending : null,
+})
 
 export class ApiError extends Error {
   readonly status: number
@@ -125,7 +146,31 @@ export function createApi(base: string) {
     createThread: async () =>
       (await json<{ thread_id: string }>('/v0/threads', { method: 'POST' })).thread_id,
 
-    thread: (id: string) => json<Thread>(thread(id)),
+    thread: async (id: string): Promise<Thread> => {
+      const read = await json<Thread>(thread(id))
+      return { ...read, turns: read.turns.map(readTurn) }
+    },
+
+    /**
+     * Uploads a picture to a chat, its type as its `Content-Type`; the attachment the
+     * backend keeps. Throws when it is refused (413 too large, 415 not that type, 404 no
+     * such chat) or the backend can not be reached.
+     */
+    upload: async (id: string, picture: Blob): Promise<Attachment> => {
+      const path = `${thread(id)}/attachments`
+      const res = await fetch(url(path), {
+        method: 'POST',
+        headers: { 'content-type': picture.type },
+        body: picture,
+      })
+      if (res.status !== 201) throw new ApiError(res.status, `POST ${path} answered ${res.status}`)
+      const { id: attachmentId, kind, media_type } = (await res.json()) as Attachment
+      return { id: attachmentId, kind, media_type }
+    },
+
+    /** Where an attachment of a chat is read from. */
+    attachmentUrl: (id: string, attachmentId: string) =>
+      url(`${thread(id)}/attachments/${encodeURIComponent(attachmentId)}`),
 
     /**
      * Deletes a chat. A chat not yet in memory is deleted only with an explicit `unsaved`:
@@ -166,12 +211,20 @@ export function createApi(base: string) {
       throw new ApiError(res.status, `POST ${path} answered ${res.status}`)
     },
 
-    /** Sends a message; `speak` when it was spoken, so its answer is read aloud too. */
-    send: (id: string, text: string, clientId: string, speak?: boolean) =>
+    /**
+     * Sends a message, with the ids of the pictures uploaded for it (`attachments`); `speak`
+     * when it was spoken, so its answer is read aloud too.
+     */
+    send: (id: string, text: string, clientId: string, speak?: boolean, attachments: string[] = []) =>
       fetch(url(`${thread(id)}/messages`), {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
-        body: JSON.stringify(speak ? { text, client_id: clientId, speak: true } : { text, client_id: clientId }),
+        body: JSON.stringify({
+          text,
+          client_id: clientId,
+          ...(speak ? { speak: true } : {}),
+          ...(attachments.length > 0 ? { attachments } : {}),
+        }),
       }),
 
     /** Answers the question a turn waits on; the stream is the rest of that turn. */

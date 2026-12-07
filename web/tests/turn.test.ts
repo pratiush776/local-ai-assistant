@@ -12,8 +12,29 @@ const turnEvent: TurnEvent = { id: 1, event: 'turn', data: { thread_id: 't', cli
 describe('the live turn', () => {
   it('starts waiting, with your message and nothing back', () => {
     const turn = startTurn('What is on today?')
-    expect(turn).toEqual({ user: 'What is on today?', parts: [], label: null, lastId: 0, ended: false, stopped: null })
+    expect(turn).toEqual({
+      user: 'What is on today?',
+      user_attachments: [],
+      parts: [],
+      label: null,
+      lastId: 0,
+      ended: false,
+      stopped: null,
+      ending: null,
+    })
     expect(momentOf(turn)).toEqual({ kind: 'waiting' })
+  })
+
+  it("keeps the sentence of an ending delta as the turn's ending, not as its text", () => {
+    const sentence = "qwen3.5 can't see pictures."
+    const turn = run([
+      turnEvent,
+      { id: 2, event: 'delta', data: { text: sentence, ending: true } },
+      { id: 3, event: 'done', data: { stopped: 'unsupported' } },
+    ])
+    expect(turn.parts).toEqual([])
+    expect(turn.ending).toBe(sentence)
+    expect(turn.stopped).toBe('unsupported')
   })
 
   it('stays waiting after `turn`: the backend has the message, nothing is back yet', () => {

@@ -1,0 +1,413 @@
+import { crc32, deflateSync } from 'node:zlib'
+import type { Page, Request } from '@playwright/test'
+import { expect, test } from './fixtures'
+
+// Pictures in the chat, against the stand-in backend (mock/server.mjs): attached with the
+// button, pasted or dropped onto the message box, sent with a message or alone, shown in
+// the chat and opened larger; and whatever is attached to Splash's answer, shown.
+
+const WIDTHS = [320, 390, 720, 864, 1024, 1440, 1920]
+
+const main = (page: Page) => page.getByRole('main')
+const tray = (page: Page) => page.getByRole('list', { name: 'Attached pictures' })
+const chooser = (page: Page) => page.locator('input[type="file"]')
+
+const isMessage = (request: Request) =>
+  request.method() === 'POST' && /\/v0\/threads\/[^/]+\/messages$/.test(request.url())
+
+/** A PNG of `width` by `height` pixels, a soft two-colour gradient from `from` to `to` (RGB). */
+function png(width: number, height: number, from: number[], to: number[]): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const head = Buffer.alloc(4)
+    head.writeUInt32BE(data.length)
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data])
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(crc32(body))
+    return Buffer.concat([head, body, crc])
+  }
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header.set([8, 2, 0, 0, 0], 8) // 8 bits, RGB
+  const rows = Buffer.alloc((width * 3 + 1) * height)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const t = (x / width + y / height) / 2
+      const at = y * (width * 3 + 1) + 1 + x * 3
+      for (let c = 0; c < 3; c++) rows[at + c] = Math.round(from[c] + (to[c] - from[c]) * t)
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(rows)),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+const PALETTES = [
+  [[214, 134, 26], [120, 60, 30]],
+  [[90, 140, 200], [30, 50, 90]],
+  [[120, 170, 110], [40, 80, 50]],
+  [[200, 120, 150], [90, 40, 70]],
+  [[150, 150, 150], [60, 60, 60]],
+]
+
+/** The `n` pictures of the tests, as the file chooser takes them. */
+function pictures(n: number, size: [number, number] = [320, 240]) {
+  return PALETTES.slice(0, n).map(([from, to], index) => ({
+    name: `picture-${index + 1}.png`,
+    mimeType: 'image/png',
+    buffer: png(size[0], size[1], from, to),
+  }))
+}
+
+/** Attaches `files` with the button's file chooser and waits until each is uploaded. */
+async function attach(page: Page, files: ReturnType<typeof pictures>) {
+  await chooser(page).setInputFiles(files)
+  await expect(tray(page).getByRole('listitem')).toHaveCount(files.length)
+  await expect(tray(page).locator('[aria-busy="true"]')).toHaveCount(0)
+}
+
+/** Sets a file in the page as `window.picture`, for a paste or a drop. */
+async function pictureInPage(page: Page) {
+  await page.evaluate(async (bytes) => {
+    const file = new File([new Uint8Array(bytes)], 'pasted.png', { type: 'image/png' })
+    ;(window as unknown as { picture: File }).picture = file
+  }, [...png(200, 150, [214, 134, 26], [90, 40, 70])])
+}
+
+test('pictures attached on the new-chat screen go into one chat, and send with no text', async ({ page }) => {
+  const created: string[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/v0/threads') created.push(request.url())
+  })
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: 'Attach a picture' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
+
+  await attach(page, pictures(2))
+  await expect(tray(page).getByRole('img', { name: 'Picture 1' })).toBeVisible()
+  // Pictures alone are a message.
+  const send = page.getByRole('button', { name: 'Send' })
+  await expect(send).toBeEnabled()
+  const sent = page.waitForRequest(isMessage)
+  await send.click()
+  const body = (await sent).postDataJSON()
+  expect(body.text).toBe('')
+  expect(body.attachments).toHaveLength(2)
+  await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  expect(created).toHaveLength(1)
+  expect((await sent).url()).toContain(page.url().split('/c/')[1])
+
+  // Shown at once from this device, then from the backend; no bubble for no text.
+  const first = main(page).getByRole('button', { name: 'Picture 1 of 2' })
+  await expect(first).toBeVisible()
+  await expect(first.locator('img')).toHaveAttribute('src', /^blob:/)
+  await expect(main(page).getByRole('button', { name: 'Picture 2 of 2' })).toBeVisible()
+  await expect(main(page).locator('.answer')).toContainText('Here is a short answer')
+  await expect(first.locator('img')).toHaveAttribute('src', new RegExp(`/v0/threads/[^/]+/attachments/${body.attachments[0]}$`))
+  await expect(first.locator('img')).toHaveJSProperty('complete', true)
+  expect(await first.locator('img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(320)
+  await expect(tray(page)).toHaveCount(0)
+  // A chat begun with pictures alone is titled so by the backend.
+  await expect(
+    page.getByRole('navigation', { name: 'Conversations' }).locator('[aria-current="page"]'),
+  ).toHaveAccessibleName(/^\[picture\]/)
+})
+
+/** Starts a chat with a typed message, and waits for its answer. */
+async function startChat(page: Page) {
+  await page.goto('/')
+  const field = page.getByLabel('Message Splash')
+  await field.fill(`A chat for pictures ${Date.now()}`)
+  await field.press('Enter')
+  await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  await expect(main(page).getByText('Here is a short answer')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+}
+
+test('a picture longer than 1568 is drawn at 1568 and uploaded as JPEG', async ({ page }) => {
+  await page.goto('/')
+  const upload = page.waitForRequest(
+    (request) => request.method() === 'POST' && /\/v0\/threads\/[^/]+\/attachments$/.test(request.url()),
+  )
+  await chooser(page).setInputFiles([{ name: 'wide.png', mimeType: 'image/png', buffer: png(2000, 1000, [214, 134, 26], [30, 50, 90]) }])
+  expect((await upload).headers()['content-type']).toBe('image/jpeg')
+  await expect(tray(page).locator('[aria-busy="true"]')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Send' }).click()
+  await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  const picture = main(page).getByRole('img', { name: 'Picture 1 of 1' })
+  // Read from the backend once the turn is recorded: what was uploaded, not the file chosen.
+  await expect(picture).toHaveAttribute('src', /\/v0\/threads\/[^/]+\/attachments\/[^/]+$/, { timeout: 15_000 })
+  await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1568)
+  expect(await picture.evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(784)
+})
+
+test('Try again on a turn with pictures sends them again', async ({ page }) => {
+  await page.goto('/')
+  await attach(page, pictures(1))
+  await page.getByLabel('Message Splash').fill('Cut this one short')
+  const first = page.waitForRequest(isMessage)
+  await page.getByRole('button', { name: 'Send' }).click()
+  const ids = (await first).postDataJSON().attachments
+  expect(ids).toHaveLength(1)
+  await expect(page.getByText('This answer was cut off before it finished.')).toBeVisible({ timeout: 15_000 })
+  const again = page.waitForRequest(isMessage)
+  await page.getByRole('button', { name: 'Try again' }).click()
+  expect((await again).postDataJSON()).toMatchObject({ text: 'Cut this one short', attachments: ids })
+  await expect(main(page).getByRole('button', { name: 'Picture 1 of 1' })).toHaveCount(2)
+})
+
+test('a message refused because a turn runs returns its text to the field and its pictures to the tray', async ({
+  page,
+}) => {
+  await startChat(page)
+  await page.route('**/v0/threads/*/messages', (route) => route.fulfill({ status: 409, json: { error: 'busy' } }), {
+    times: 1,
+  })
+  await attach(page, pictures(2))
+  const field = page.getByLabel('Message Splash')
+  await field.fill('Two more')
+  await field.press('Enter')
+  await expect(page.getByText('Still working on your last message. Stop it to send another.')).toBeVisible()
+  await expect(field).toHaveValue('Two more')
+  await expect(tray(page).getByRole('listitem')).toHaveCount(2)
+  await expect(tray(page).getByRole('img', { name: 'Picture 2' })).toHaveJSProperty('complete', true)
+  expect(await tray(page).getByRole('img', { name: 'Picture 2' }).evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(320)
+})
+
+test('a picture opens larger, and Escape or a press outside closes it with the focus back on it', async ({ page }) => {
+  await page.goto('/')
+  await attach(page, pictures(1))
+  await page.getByLabel('Message Splash').fill('What is in this picture?')
+  await page.getByRole('button', { name: 'Send' }).click()
+  await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  await expect(main(page).getByText('What is in this picture?', { exact: true })).toBeVisible()
+
+  const thumbnail = main(page).getByRole('button', { name: 'Picture 1 of 1' })
+  await thumbnail.click()
+  const larger = page.getByRole('dialog', { name: 'Picture 1 of 1' })
+  await expect(larger).toBeVisible()
+  await expect(larger.getByRole('img', { name: 'Picture 1 of 1' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(larger).toHaveCount(0)
+  await expect(thumbnail).toBeFocused()
+
+  await thumbnail.press('Enter')
+  await expect(larger).toBeVisible()
+  await page.mouse.click(5, 5)
+  await expect(larger).toHaveCount(0)
+  await expect(thumbnail).toBeFocused()
+})
+
+test('a picture pasted into the field is attached; text pastes as it always does', async ({ page }) => {
+  await page.goto('/')
+  const field = page.getByLabel('Message Splash')
+  await pictureInPage(page)
+  await field.evaluate((element) => {
+    const data = new DataTransfer()
+    data.items.add((window as unknown as { picture: File }).picture)
+    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+  })
+  await expect(tray(page).getByRole('listitem')).toHaveCount(1)
+  await field.evaluate((element) => {
+    const data = new DataTransfer()
+    data.setData('text/plain', 'just words')
+    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+  })
+  await expect(tray(page).getByRole('listitem')).toHaveCount(1)
+
+  await expect(tray(page).locator('[aria-busy="true"]')).toHaveCount(0)
+  await field.fill('Pasted one')
+  const sent = page.waitForRequest(isMessage)
+  await field.press('Enter')
+  expect((await sent).postDataJSON()).toMatchObject({ text: 'Pasted one', attachments: [expect.any(String)] })
+  await expect(main(page).getByText('Pasted one', { exact: true })).toBeVisible()
+  await expect(main(page).getByRole('button', { name: 'Picture 1 of 1' })).toBeVisible()
+})
+
+test('pictures dropped onto the message box are attached; a drag of no files is not taken', async ({ page }) => {
+  await page.goto('/')
+  const box = page.locator('form').filter({ has: page.getByLabel('Message Splash') })
+  await pictureInPage(page)
+  const drag = (type: string, files: boolean) =>
+    box.evaluate(
+      (element, { type, files }) => {
+        const data = new DataTransfer()
+        if (files) data.items.add((window as unknown as { picture: File }).picture)
+        else data.setData('text/plain', 'words')
+        element.dispatchEvent(new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }))
+      },
+      { type, files },
+    )
+
+  await drag('dragenter', false)
+  await expect(box).not.toHaveAttribute('data-dropping')
+  await drag('dragenter', true)
+  await drag('dragover', true)
+  await expect(box).toHaveAttribute('data-dropping', 'true')
+  await drag('drop', true)
+  await expect(box).not.toHaveAttribute('data-dropping')
+  await expect(tray(page).getByRole('listitem')).toHaveCount(1)
+})
+
+test('four pictures at most, of the three types: the rest are not attached, and the line says why', async ({ page }) => {
+  await page.goto('/')
+  await attach(page, pictures(3))
+  await chooser(page).setInputFiles([...pictures(2), { name: 'notes.gif', mimeType: 'image/gif', buffer: Buffer.from('GIF89a') }])
+  await expect(page.getByText('A message can carry 4 pictures at most.')).toBeVisible()
+  await expect(tray(page).getByRole('listitem')).toHaveCount(4)
+
+  await tray(page).getByRole('button', { name: 'Remove picture 2' }).click()
+  await expect(tray(page).getByRole('listitem')).toHaveCount(3)
+  await chooser(page).setInputFiles([{ name: 'notes.gif', mimeType: 'image/gif', buffer: Buffer.from('GIF89a') }])
+  await expect(page.getByText('Only JPEG, PNG and WebP pictures can be attached.')).toBeVisible()
+  await expect(tray(page).getByRole('listitem')).toHaveCount(3)
+})
+
+test('an upload that fails says so on its picture, holds the message, and can be tried again', async ({ page }) => {
+  let refused = 0
+  await page.route('**/v0/threads/*/attachments', (route) => {
+    if (refused === 0) {
+      refused += 1
+      return route.fulfill({ status: 500, json: { error: 'stand_in_failed' } })
+    }
+    return route.continue()
+  })
+  await page.goto('/')
+  await chooser(page).setInputFiles(pictures(1))
+  const retry = tray(page).getByRole('button', { name: 'Try picture 1 again' })
+  await expect(retry).toBeVisible()
+  await expect(page.getByText("A picture didn't upload. Try it again, or remove it.")).toBeVisible()
+  await page.getByLabel('Message Splash').fill('With a picture')
+  await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled()
+  await retry.click()
+  await expect(retry).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Send' })).toBeEnabled()
+})
+
+test("a model that takes no pictures ends the turn with the backend's sentence, once, live and read back", async ({
+  page,
+}) => {
+  const SENTENCE = /^qwen3\.5:9b-q4_K_M can't see pictures\./
+  const switched = await page.request.put('/v0/models/current', { data: { model: 'qwen3.5:9b-q4_K_M' } })
+  expect(switched.ok()).toBe(true)
+  try {
+    await page.goto('/')
+    await attach(page, pictures(1))
+    await page.getByLabel('Message Splash').fill('What is this?')
+    await page.getByRole('button', { name: 'Send' }).click()
+    await expect(page).toHaveURL(/\/c\/[^/]+$/)
+    // Drawn as an ending line, as the turn's other code-written endings are: not as its text,
+    // and with no Try again (the same model would say the same).
+    await expect(main(page).getByText(SENTENCE)).toHaveCount(1)
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+    await expect(main(page).getByText(SENTENCE)).toHaveCount(1)
+    await expect(main(page).locator('.answer')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0)
+    await expect(page.getByText("I couldn't answer just now.")).toHaveCount(0)
+
+    await page.reload()
+    await expect(main(page).getByText(SENTENCE)).toHaveCount(1)
+    await expect(main(page).locator('.answer')).toHaveCount(0)
+    await expect(main(page).getByRole('button', { name: 'Picture 1 of 1' })).toBeVisible()
+    await expect(page.getByText("I couldn't answer just now.")).toHaveCount(0)
+  } finally {
+    await page.request.put('/v0/models/current', { data: { model: 'maternion/spark-x2.6:4b' } })
+  }
+})
+
+test("whatever is attached to Splash's replies is shown: a picture, sound and video", async ({ page }) => {
+  const id = `seeded-${Date.now()}`
+  const replyAttachments = [
+    { id: 'pic', kind: 'image', media_type: 'image/png' },
+    { id: 'snd', kind: 'audio', media_type: 'audio/wav' },
+    { id: 'vid', kind: 'video', media_type: 'video/mp4' },
+  ]
+  await page.route(`**/v0/threads/${id}`, (route) =>
+    route.fulfill({
+      json: {
+        thread_id: id,
+        title: 'Seeded',
+        turns: [
+          {
+            turn_id: 'a',
+            user: 'Show me what you made',
+            user_attachments: [],
+            parts: [{ type: 'text', text: 'Here they are.' }],
+            reply_attachments: replyAttachments,
+            stopped: null,
+            ending: null,
+          },
+          {
+            // A turn the backend kept no sentence for: the page says it in its own words.
+            turn_id: 'b',
+            user: '',
+            user_attachments: [{ id: 'pic', kind: 'image', media_type: 'image/png' }],
+            parts: [],
+            reply_attachments: [],
+            stopped: 'unsupported',
+            ending: null,
+          },
+        ],
+        running: false,
+        naming: false,
+        memory: 'pending',
+        deleting: false,
+        created_at: new Date().toISOString(),
+        stats: { context_tokens: 3000, window_tokens: 16384, turns: 2, summaries: 0 },
+        view: null,
+      },
+    }),
+  )
+  await page.route(`**/v0/threads/${id}/attachments/pic`, (route) =>
+    route.fulfill({ contentType: 'image/png', body: png(240, 180, [90, 140, 200], [30, 50, 90]) }),
+  )
+  await page.route(`**/v0/threads/${id}/attachments/snd`, (route) => route.fulfill({ status: 404 }))
+  await page.route(`**/v0/threads/${id}/attachments/vid`, (route) => route.fulfill({ status: 404 }))
+  await page.goto(`/c/${id}`)
+
+  const answer = main(page).locator('.answer').first()
+  await expect(main(page).getByText('Here they are.')).toBeVisible()
+  const picture = main(page).getByRole('img', { name: 'Picture 1 of 1' }).first()
+  await expect(picture).toBeVisible()
+  await expect(picture).toHaveAttribute('src', `/v0/threads/${id}/attachments/pic`)
+  const sound = main(page).locator('audio')
+  await expect(sound).toHaveAttribute('src', `/v0/threads/${id}/attachments/snd`)
+  await expect(sound).toHaveAttribute('controls', '')
+  const video = main(page).locator('video')
+  await expect(video).toHaveAttribute('src', `/v0/threads/${id}/attachments/vid`)
+  await expect(video).toHaveAttribute('controls', '')
+  // In the answer's column, above its text.
+  const [pictureBox, textBox, columnBox] = await Promise.all([
+    picture.boundingBox(),
+    main(page).getByText('Here they are.').boundingBox(),
+    answer.boundingBox(),
+  ])
+  expect(pictureBox!.y).toBeLessThan(textBox!.y)
+  expect(Math.abs(pictureBox!.x - columnBox!.x)).toBeLessThan(2)
+
+  // The person's picture alone, with no bubble, and the line for a model that can not see.
+  await expect(main(page).getByRole('button', { name: 'Picture 1 of 1' })).toHaveCount(2)
+  await expect(main(page).getByText("The model in use can't see pictures.")).toBeVisible()
+})
+
+test('four pictures in the tray never scroll the page sideways, at every width', async ({ page }) => {
+  await page.goto('/')
+  await attach(page, pictures(4))
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ width, height: 900 })
+    const overflow = await page.evaluate(() => {
+      const root = document.documentElement
+      return root.scrollWidth - root.clientWidth
+    })
+    expect(overflow, `at ${width}px`).toBeLessThanOrEqual(0)
+    const items = await tray(page).getByRole('listitem').all()
+    const form = await page.locator('form').filter({ has: page.getByLabel('Message Splash') }).boundingBox()
+    for (const item of items) {
+      const box = await item.boundingBox()
+      expect(box!.x + box!.width, `a picture past the box at ${width}px`).toBeLessThanOrEqual(form!.x + form!.width)
+    }
+  }
+})

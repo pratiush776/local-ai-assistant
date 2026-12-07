@@ -24,6 +24,8 @@ export class DraftChat {
   private readonly listeners = new Set<() => void>()
   /** Settles once the draft remembered on this device has been checked (`restore`). */
   ready: Promise<void> = Promise.resolve()
+  /** The draft being made, which a second ask waits for instead of making another. */
+  private making: Promise<string> | null = null
 
   /** The draft chat's id, or `undefined` while there is none. */
   current = (): string | undefined => this.id
@@ -47,6 +49,25 @@ export class DraftChat {
       (thread) => (thread.turns.length === 0 ? this.set(stored) : this.forget()),
       () => this.forget(),
     )
+  }
+
+  /**
+   * The draft chat, made with `create` and remembered when there is none. Asked again while
+   * it is being made, the same chat comes, so an app opened and a picture attached at once
+   * make one chat.
+   */
+  make(create: () => Promise<string>): Promise<string> {
+    this.making ??= (async () => {
+      try {
+        await this.ready
+        const id = this.id ?? (await create())
+        this.remember(id)
+        return id
+      } finally {
+        this.making = null
+      }
+    })()
+    return this.making
   }
 
   remember(id: string): void {

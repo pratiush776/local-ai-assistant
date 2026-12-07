@@ -63,6 +63,8 @@ export interface ModelInfo {
   parameters: string | null
   /** It can use tools. Splash acts through tools: one that can not is shown, not chosen. */
   tools: boolean
+  /** What it can take in a message besides text: pictures, sound. */
+  takes: ('image' | 'audio')[]
 }
 
 export interface Models {
@@ -134,6 +136,8 @@ export type StopCode =
   | 'working_room'
   | 'needs_decision'
   | 'busy'
+  /** The model in use can not take the message's attachments: the turn's `ending` says so. */
+  | 'unsupported'
 
 /** What a question is about; it picks the card's icon. `other` is a tool of an outside service. */
 export type DecisionKind = 'reminder' | 'event' | 'person' | 'draft' | 'email' | 'file' | 'other'
@@ -196,11 +200,30 @@ export interface DecisionPart {
 /** Something the assistant showed for a message; a turn's parts are in the order shown. */
 export type Part = TextPart | DecisionPart
 
+/** What a file attached to a message is. */
+export type AttachmentKind = 'image' | 'audio' | 'video'
+
+/**
+ * A file attached to a message, the person's or Splash's. Its bytes are read from
+ * `GET /v0/threads/{id}/attachments/{attachment id}`.
+ */
+export interface Attachment {
+  id: string
+  kind: AttachmentKind
+  media_type: string
+}
+
 export interface Turn {
   turn_id: string
   user: string
+  /** The files attached to the person's message. */
+  user_attachments: Attachment[]
   parts: Part[]
+  /** The files attached to Splash's replies in the turn, in order. */
+  reply_attachments: Attachment[]
   stopped: StopCode | null
+  /** The sentence the turn ended with, when the backend keeps one (an `unsupported` turn's). */
+  ending: string | null
 }
 
 /** One email of a Mail list, by its number on the list. */
@@ -404,7 +427,8 @@ export interface Thread {
 
 export type TurnEvent =
   | { id: number; event: 'turn'; data: { thread_id: string; client_id: string } }
-  | { id: number; event: 'delta'; data: { text: string } }
+  /** A piece of the answer; `ending`: the sentence the turn ends with, written by the backend. */
+  | { id: number; event: 'delta'; data: { text: string; ending?: boolean } }
   | { id: number; event: 'tool_call'; data: { name: string; label: string } }
   | { id: number; event: 'tool_result'; data: { name: string; ok: boolean } }
   | { id: number; event: 'decision'; data: Decision }

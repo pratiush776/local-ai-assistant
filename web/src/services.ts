@@ -5,6 +5,7 @@ import { ApiError, type Api } from './core/api'
 import type { SaveWatch } from './core/chats'
 import type { DraftChat } from './core/draft'
 import type { LiveEntry, LiveTurns, SendOptions } from './core/live'
+import type { LocalPictures } from './core/tray'
 import type { Voice, VoiceState } from './core/voice'
 import { newestView } from './core/apps'
 import { speaksReply } from './core/replies'
@@ -19,6 +20,8 @@ export interface Services {
   draft: DraftChat
   /** The microphone held to talk, and the spoken answers played. */
   voice: Voice
+  /** The pictures of messages sent from this page, drawn from this device until the backend's are. */
+  pictures: LocalPictures
 }
 
 export const ServicesContext = createContext<Services | null>(null)
