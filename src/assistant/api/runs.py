@@ -235,6 +235,11 @@ class Runs:
         with self._lock:
             return any(not run.ended for run in self._runs.values())
 
+    def any_held(self) -> bool:
+        """True while any chat is held for its delete or its save (`hold`)."""
+        with self._lock:
+            return bool(self._held)
+
     def naming(self, thread_id: str) -> bool:
         """True while the chat's written name is on its way."""
         with self._lock:

@@ -12,6 +12,11 @@ stopped. The background jobs,
 the long-TTL delete and the file reader are not started here: a chat is deleted by its
 user only.
 
+The model that answers is the one chosen in Settings, kept in `SETTINGS_FILE` beside
+the database and read when the app is made (the default model when there is none). A
+switch (`PUT /v0/models/current`) unloads the model before it and warms the new one,
+which the status call follows.
+
 When the built web app is there (`web_dist`), its files are served at `/`, and any
 other `GET` outside `/v0` gets its `index.html`: the app routes in the browser.
 
@@ -32,6 +37,7 @@ import importlib.metadata
 import json
 import logging
 import os
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -80,6 +86,8 @@ IN_USE_SECONDS = 600.0
 MAX_CLIP_BYTES = 10 * 1024 * 1024  # the largest clip `/v0/voice/transcribe` takes
 # The stopwatch of each spoken turn, one JSON line each, beside the database.
 TIMINGS_FILE = "voice-timings.jsonl"
+# The model chosen in Settings (`{"model": name}`), beside the database.
+SETTINGS_FILE = "settings.json"
 
 
 def _default_dist() -> Path:
@@ -89,27 +97,41 @@ def _default_dist() -> Path:
 
 
 class ModelStatus:
-    """Is the model ready: "waking" while the start-up warm-up runs, then "ready" or
-    "unreachable" by how it went. While it is unreachable, reading it starts one more
-    warm-up in the background, at most one every `HEAL_SECONDS`, so it heals by
-    itself."""
+    """Is the model ready: "waking" while a warm-up of the primary model runs (at
+    start-up, or after the model was switched), then "ready" or "unreachable" by how it
+    went. While it is unreachable, reading it starts one more warm-up in the
+    background, at most one every `HEAL_SECONDS`, so it heals by itself. Only the
+    latest warm-up's outcome is kept: one begun before it (for the model before a
+    switch) ends unheard."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._state = "waking"
         self._warming = False
         self._tried_at = 0.0
+        self._round = 0  # the latest warm-up's number
 
     def warm_up(self) -> None:
-        """Start a warm-up on a thread of its own."""
+        """Start a warm-up on a thread of its own (`waking`, then `warm`)."""
+        self._start(self.waking())
+
+    def waking(self) -> int:
+        """Mark the model "waking" for a warm-up about to run, and return that warm-up's
+        number for `warm`."""
         with self._lock:
-            self._warming, self._tried_at = True, time.monotonic()
-        self._start()
+            self._round += 1
+            self._state, self._warming = "waking", True
+            self._tried_at = time.monotonic()
+            return self._round
 
-    def _start(self) -> None:
-        threading.Thread(target=self._warm, name="model-status", daemon=True).start()
+    def _start(self, number: int) -> None:
+        threading.Thread(
+            target=self.warm, args=(number,), name="model-status", daemon=True
+        ).start()
 
-    def _warm(self) -> None:
+    def warm(self, number: int) -> None:
+        """Warm the primary model up, on the calling thread, and keep the outcome when
+        this is still the latest warm-up (`number`)."""
         state = "ready"
         try:
             gateway.warm()
@@ -120,7 +142,8 @@ class ModelStatus:
             log.exception("the model warm-up failed")
             state = "unreachable"
         with self._lock:
-            self._state, self._warming = state, False
+            if number == self._round:
+                self._state, self._warming = state, False
 
     def read(self) -> str:
         with self._lock:
@@ -131,9 +154,11 @@ class ModelStatus:
                 and time.monotonic() - self._tried_at >= HEAL_SECONDS
             )
             if heal:  # decided and claimed at once: two calls never start two
+                self._round += 1
                 self._warming, self._tried_at = True, time.monotonic()
+                number = self._round
         if heal:
-            self._start()
+            self._start(number)
         return state
 
 
@@ -222,6 +247,40 @@ class MailAhead:
             first, self._failing = not self._failing, found.failed
         if found.failed and first:
             log.warning("Mail's newest emails could not be fetched ahead: %s", found)
+
+
+def _saved_model(db_path: Path) -> str:
+    """The model chosen in Settings, from `SETTINGS_FILE` beside the database; the
+    default model when there is none, or when the file can not be read (logged)."""
+    path = db_path.parent / SETTINGS_FILE
+    try:
+        model = json.loads(path.read_text())["model"]
+    except FileNotFoundError:
+        return gateway.DEFAULT_MODEL
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        log.warning("the settings in %s could not be read: %r", path, exc)
+        return gateway.DEFAULT_MODEL
+    if not isinstance(model, str) or not model.strip():
+        log.warning("the settings in %s name no model: %r", path, model)
+        return gateway.DEFAULT_MODEL
+    return model
+
+
+def _save_model(model: str, db_path: Path) -> None:
+    """Write the model chosen in Settings to `SETTINGS_FILE` beside the database, all
+    at once: a reader sees the old file or the new one, never half of one."""
+    path = db_path.parent / SETTINGS_FILE
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{SETTINGS_FILE}.")
+    written = Path(name)
+    try:
+        with os.fdopen(handle, "w") as file:
+            json.dump({"model": model}, file)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(written, path)
+    except BaseException:
+        written.unlink(missing_ok=True)
+        raise
 
 
 def _read_ahead(thread_id: str | None, db_path: Path) -> None:
@@ -391,6 +450,10 @@ class Timings(BaseModel):
     output_latency_ms: float | None = None
 
 
+class ModelChoice(BaseModel):
+    model: str
+
+
 class Answer(BaseModel):
     answer: object = None  # checked by the call: anything but "yes" or "no" is a 422
 
@@ -460,6 +523,7 @@ def create_app(
     listens and speaks with the speech engines that are installed; without it no
     engine is looked for."""
     dist = web_dist if web_dist is not None else _default_dist()
+    gateway.set_primary_model(_saved_model(db_path))  # before anything is warmed
     listening = voice and speech_engines.stt_available()
     speaking = voice and speech_engines.tts_available()
     live = runs.Runs(db_path, speaking=speaking)
@@ -476,6 +540,8 @@ def create_app(
     # save call, or its delete with unsaved=save).
     harvesting = threading.Lock()
     timing = threading.Lock()  # one stopwatch line written at a time
+    choosing = threading.Lock()  # one model switch decided at a time
+    switching = threading.Lock()  # one switch's unload and warm-up at a time
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -583,6 +649,59 @@ def create_app(
     @app.get(f"{API}/status")
     def get_status() -> dict:
         return {"model": status.read(), "version": VERSION}
+
+    @app.get(f"{API}/models")
+    def get_models():
+        """The models that can answer (`gateway.describe_models`) and the one that
+        does. 503 when the model server can not be reached."""
+        try:
+            models = gateway.describe_models(purpose="list_models")
+        except (httpx.HTTPError, ValueError) as exc:
+            log.warning("the models could not be listed: %s", exc)
+            return JSONResponse({"error": "unreachable"}, status_code=503)
+        return {"current": gateway.primary_model(), "models": models}
+
+    def switch(previous: str, number: int) -> None:
+        """On a thread of its own, after the model was switched from `previous`: unload
+        it, warm the new one up (`ModelStatus.warm`, the warm-up `number`), then read
+        ahead what a new chat begins with. One switch at a time (`switching`): a
+        quick second switch unloads this one's model only once it is loaded."""
+        with switching:
+            gateway.release_model(previous)
+            status.warm(number)
+        _read_ahead(None, db_path)
+
+    @app.put(f"{API}/models/current")
+    def set_model(body: ModelChoice):
+        """Switch the model that answers to one of `get_models`'s, and keep the choice
+        across restarts (`SETTINGS_FILE`). Answered at once; the status reads "waking"
+        until the new model is loaded. Refused: a model not offered (404), one that can
+        not use tools (422: Splash acts through tools), and any switch while a turn runs
+        or a chat is held for its save or its delete (409): the model never changes
+        under a turn. The model that answers already: nothing happens."""
+        try:
+            models = gateway.describe_models(purpose="list_models")
+        except (httpx.HTTPError, ValueError) as exc:
+            log.warning("the models could not be listed: %s", exc)
+            return JSONResponse({"error": "unreachable"}, status_code=503)
+        chosen = next((m for m in models if m["name"] == body.model), None)
+        if chosen is None:
+            return JSONResponse({"error": "unknown"}, status_code=404)
+        if not chosen["tools"]:
+            return JSONResponse({"error": "no_tools"}, status_code=422)
+        with choosing:
+            previous = gateway.primary_model()
+            if body.model == previous:
+                return {"current": previous}
+            if live.any_running() or live.any_held():
+                return JSONResponse({"error": "busy"}, status_code=409)
+            _save_model(body.model, db_path)
+            gateway.set_primary_model(body.model)
+            number = status.waking()  # before the answer: the next read is "waking"
+            threading.Thread(
+                target=switch, args=(previous, number), name="model-switch", daemon=True
+            ).start()
+        return {"current": body.model}
 
     @app.get(f"{API}/threads")
     def list_threads() -> dict:

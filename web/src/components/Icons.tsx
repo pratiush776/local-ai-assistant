@@ -89,6 +89,16 @@ export function PanelIcon() {
   )
 }
 
+export function SettingsIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4.5" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+      <path d="M2.5 5h7M13.5 5h2M2.5 13h2M8.5 13h7" />
+      <circle cx="11.5" cy="5" r="2" />
+      <circle cx="6.5" cy="13" r="2" />
+    </svg>
+  )
+}
+
 export function CloseIcon() {
   return (
     <svg aria-hidden="true" className="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">

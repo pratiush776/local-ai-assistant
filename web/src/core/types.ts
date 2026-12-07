@@ -54,6 +54,30 @@ export type DeleteResult =
  */
 export type SaveResult = 'saving' | 'nothing' | 'busy' | 'missing'
 
+/** A model that can answer, as the backend lists it in Settings. */
+export interface ModelInfo {
+  name: string
+  /** Its size on disk; `null` when the model server does not say. */
+  size_bytes: number | null
+  /** Its parameter count as the model server writes it ("4.4B"); `null` when it does not say. */
+  parameters: string | null
+  /** It can use tools. Splash acts through tools: one that can not is shown, not chosen. */
+  tools: boolean
+}
+
+export interface Models {
+  /** The model that answers. */
+  current: string
+  models: ModelInfo[]
+}
+
+/**
+ * A switch of the model that answers: `switched` (the backend loads it now; the status
+ * reads `waking` until it is ready), or `busy` (an answer is being written, or a chat is
+ * being saved or deleted).
+ */
+export type ModelSwitch = 'switched' | 'busy'
+
 /** How a turn ended; `null` on a turn means it answered normally. */
 export type StopCode =
   | 'cancelled'

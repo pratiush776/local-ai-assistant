@@ -8,6 +8,7 @@ import { choosePanel, CLOSE_CHATS_ID, handFocusTo, OPEN_CHATS_ID, ROW_HOVER } fr
 import { AppsMenu } from './AppsMenu'
 import { ChatMenu } from './ChatMenu'
 import { LockIcon, PanelIcon, PlusIcon } from './Icons'
+import { SettingsButton } from './Settings'
 import { ThemeSwitch } from './ThemeSwitch'
 import { Wordmark } from './Wordmark'
 
@@ -110,7 +111,10 @@ export function ChatsPanel({ variant, extra, onChoose, onOpenApp }: Props) {
           <LockIcon />
           Private, on this Mac
         </div>
-        <ThemeSwitch />
+        <div className="flex shrink-0 items-center">
+          <SettingsButton />
+          <ThemeSwitch />
+        </div>
       </div>
     </nav>
   )

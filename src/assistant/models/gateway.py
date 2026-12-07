@@ -975,6 +975,54 @@ def list_models(*, purpose: str, timeout: float = 5.0) -> list[str]:
     return [m["name"] for m in data.get("models", [])]
 
 
+def describe_models(*, purpose: str, timeout: float = 5.0) -> list[dict]:
+    """The models the server has that write text (their capabilities include
+    `completion`: an embedding model does not), in the server's order, each as
+    ``{"name", "size_bytes", "parameters", "tools"}``: its size on disk, its parameter
+    count as the server writes it ("4.4B"), and whether it can call tools. One request
+    for the list, then one per model for its capabilities. A name the list holds twice
+    (one model on each of the server's engines) is described once, from its first
+    entry: a request names a model by its name alone."""
+    data = _request(
+        "GET",
+        "/api/tags",
+        None,
+        purpose=purpose,
+        lane="foreground",
+        model=None,
+        timeout=timeout,
+    )
+    described = []
+    seen = set()
+    for listed in data.get("models", []):
+        name = listed["name"]
+        if name in seen:
+            continue
+        seen.add(name)
+        shown = _request(
+            "POST",
+            "/api/show",
+            {"model": name},
+            purpose=purpose,
+            lane="foreground",
+            model=name,
+            timeout=timeout,
+        )
+        capabilities = shown.get("capabilities") or []
+        if "completion" not in capabilities:
+            continue
+        details = shown.get("details") or listed.get("details") or {}
+        described.append(
+            {
+                "name": name,
+                "size_bytes": listed.get("size"),
+                "parameters": details.get("parameter_size") or None,
+                "tools": "tools" in capabilities,
+            }
+        )
+    return described
+
+
 # ====================== kept loaded, warmed, released ======================
 
 _loaded: set[str] = set()  # models this process has asked the server to load
@@ -997,23 +1045,33 @@ def warm(model: str | None = None, *, timeout: float = 120.0) -> None:
     )
 
 
+def release_model(model: str, *, timeout: float = 10.0) -> None:
+    """Ask the server to unload `model` (`keep_alive: 0`) when this process loaded it;
+    a model this process never loaded is left as it is (another program may use it).
+    Never raises: a failure is logged."""
+    try:
+        _loaded.remove(model)
+    except KeyError:
+        return
+    try:
+        _request(
+            "POST",
+            "/api/chat",
+            {**_common(model, keep_alive=0), "messages": [], "stream": False},
+            purpose="release",
+            lane="background",
+            model=model,
+            timeout=timeout,
+        )
+    except (httpx.HTTPError, ValueError) as exc:
+        log.warning("could not release %s: %s", model, exc)
+
+
 def release(*, timeout: float = 10.0) -> None:
-    """Ask the server to unload every model this process loaded (`keep_alive: 0`).
+    """Ask the server to unload every model this process loaded (`release_model`).
     Never raises: it runs at exit, where there is nobody left to tell."""
     while _loaded:
-        model = _loaded.pop()
-        try:
-            _request(
-                "POST",
-                "/api/chat",
-                {**_common(model, keep_alive=0), "messages": [], "stream": False},
-                purpose="release",
-                lane="background",
-                model=model,
-                timeout=timeout,
-            )
-        except (httpx.HTTPError, ValueError) as exc:
-            log.warning("could not release %s: %s", model, exc)
+        release_model(next(iter(_loaded)), timeout=timeout)
 
 
 def _warm_quietly() -> None:

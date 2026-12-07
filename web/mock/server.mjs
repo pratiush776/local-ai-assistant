@@ -55,6 +55,9 @@
 // so a chat keeps the start of its title). A chat is saved to memory and deleted by the
 // tables of web/API.md; saving one (on its own or before deleting it) takes about three
 // seconds, and fails for a chat whose title holds "stubborn", which is then kept as it was.
+// Settings lists three models (`MODELS`), one that can not use tools. A switch is refused
+// as busy while any turn runs or any chat is being saved or deleted; otherwise the model
+// is waking for 3 s, as status says.
 
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -660,6 +663,14 @@ function allRows(thread, view) {
 /** @type {Map<string, Thread>} */
 const threads = new Map()
 let wakingUntil = 0
+
+/** The models Settings offers: one of them can not use tools. */
+const MODELS = [
+  { name: 'maternion/spark-x2.6:4b', size_bytes: 3_461_000_000, parameters: '4.4B', tools: true },
+  { name: 'qwen3.5:9b-q4_K_M', size_bytes: 6_591_000_000, parameters: '9.7B', tools: true },
+  { name: 'gemma3:12b', size_bytes: 8_149_000_000, parameters: '12.2B', tools: false },
+]
+let currentModel = MODELS[0].name
 
 /** @type {Map<string, Answers>} */
 const answers = new Map()
@@ -1289,6 +1300,21 @@ async function handle(req, res) {
   if (collection === 'prepare' && !id && method === 'POST') {
     res.writeHead(204)
     return res.end()
+  }
+  if (collection === 'models' && !id && method === 'GET') {
+    return json(res, 200, { current: currentModel, models: MODELS })
+  }
+  if (collection === 'models' && id === 'current' && !action && method === 'PUT') {
+    const body = await readJson(req)
+    const chosen = MODELS.find((model) => model.name === body.model)
+    if (!chosen) return json(res, 404, { error: 'unknown' })
+    if (!chosen.tools) return json(res, 422, { error: 'no_tools' })
+    if (chosen.name === currentModel) return json(res, 200, { current: currentModel })
+    const held = [...threads.values()].some((t) => running(t) || t.memory === 'saving' || t.deleting)
+    if (held) return json(res, 409, { error: 'busy' })
+    currentModel = chosen.name
+    wakingUntil = Date.now() + WAKE_MS
+    return json(res, 200, { current: currentModel })
   }
   if (collection !== 'threads') return json(res, 404, { error: 'not_found' })
 

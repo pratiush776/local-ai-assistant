@@ -2366,3 +2366,294 @@ def test_a_spoken_turns_timings_are_appended_beside_the_database(voiced, db):
 def test_timings_take_only_the_stopwatchs_numbers(voiced, db, timings):
     assert voiced.post("/v0/voice/timings", json=timings).status_code == 422
     assert not (db.parent / "voice-timings.jsonl").exists()
+
+
+# ---------- Settings: the model that answers ----------
+
+SPARK = gateway.DEFAULT_MODEL
+QWEN = "qwen3.5:9b-q4"
+GEMMA = "gemma3:12b"
+# The model server's catalogue, as `/api/tags` and `/api/show` describe each model:
+# size in bytes, parameters, capabilities.
+CATALOGUE = {
+    SPARK: (3_500_000_000, "4.4B", ["completion", "tools", "thinking"]),
+    QWEN: (6_600_000_000, "9.7B", ["completion", "tools", "thinking"]),
+    GEMMA: (8_100_000_000, "12.2B", ["completion", "vision"]),
+    "nomic-embed-text:latest": (274_000_000, "137M", ["embedding"]),
+}
+
+
+@pytest.fixture
+def catalogue(model_server, monkeypatch):
+    """The model server with `CATALOGUE` installed. A load of a model in the returned
+    dict waits until the test sets that model's event. The primary model and the
+    models this process loaded are put back after the test."""
+    monkeypatch.setattr(gateway, "_primary_model", SPARK)
+    monkeypatch.setattr(gateway, "_loaded", set())
+    held: dict[str, threading.Event] = {}
+
+    def route(request):
+        path = request.url.path
+        body = json.loads(request.content) if request.content else {}
+        if path == "/api/tags":
+            listed = [
+                {"name": name, "size": size, "details": {"parameter_size": params}}
+                for name, (size, params, _) in CATALOGUE.items()
+            ]
+            return httpx.Response(200, json={"models": listed})
+        if path == "/api/show":
+            _, params, capabilities = CATALOGUE[body["model"]]
+            return httpx.Response(
+                200,
+                json={
+                    "capabilities": capabilities,
+                    "details": {"parameter_size": params},
+                },
+            )
+        loading = path == "/api/chat" and not body["messages"]
+        if loading and body.get("keep_alive") != 0 and body["model"] in held:
+            assert held[body["model"]].wait(5)
+        return model_server.handle(request)
+
+    gateway.use_transport(httpx.MockTransport(route))
+    return held  # the `model_server` fixture puts the offline transport back
+
+
+@pytest.fixture
+def chooser(db, start, catalogue, ran):
+    """The app, with the start-up warm-up over."""
+    with serving(db) as client:
+        until(lambda: status_of(client) == "ready", "the start-up warm-up")
+        yield client
+
+
+def status_of(client):
+    return client.get("/v0/status").json()["model"]
+
+
+def choose(client, model):
+    return client.put("/v0/models/current", json={"model": model})
+
+
+def loads_and_unloads(model_server):
+    return [
+        (r.purpose, r.json["model"])
+        for r in model_server.requests
+        if r.purpose in ("warm", "release")
+    ]
+
+
+def test_the_models_are_those_that_write_text_marked_by_whether_they_use_tools(
+    chooser,
+):
+    listed = chooser.get("/v0/models")
+    assert listed.status_code == 200
+    assert listed.json() == {
+        "current": SPARK,
+        "models": [
+            {
+                "name": SPARK,
+                "size_bytes": 3_500_000_000,
+                "parameters": "4.4B",
+                "tools": True,
+            },
+            {
+                "name": QWEN,
+                "size_bytes": 6_600_000_000,
+                "parameters": "9.7B",
+                "tools": True,
+            },
+            {
+                "name": GEMMA,
+                "size_bytes": 8_100_000_000,
+                "parameters": "12.2B",
+                "tools": False,
+            },
+        ],
+    }
+
+
+def test_a_name_listed_twice_is_one_model(model_server):
+    # Ollama 0.40.0 lists a name twice when it has the model on both its engines.
+    def route(request):
+        if request.url.path == "/api/tags":
+            twice = [{"name": QWEN, "size": 1}, {"name": QWEN, "size": 2}]
+            return httpx.Response(200, json={"models": twice})
+        capabilities = {"capabilities": ["completion", "tools"], "details": {}}
+        return httpx.Response(200, json=capabilities)
+
+    gateway.use_transport(httpx.MockTransport(route))
+    described = gateway.describe_models(purpose="list_models")
+    assert described == [
+        {"name": QWEN, "size_bytes": 1, "parameters": None, "tools": True}
+    ]
+
+
+def test_without_the_model_server_the_models_are_unreachable(db, start, monkeypatch):
+    monkeypatch.setattr(gateway, "_primary_model", SPARK)
+    with serving(db) as client:  # no model server
+        listed = client.get("/v0/models")
+        assert listed.status_code == 503 and listed.json() == {"error": "unreachable"}
+        refused = choose(client, QWEN)
+        assert refused.status_code == 503 and refused.json() == {"error": "unreachable"}
+    assert gateway.primary_model() == SPARK
+
+
+@pytest.mark.parametrize(
+    ("model", "code", "error"),
+    [
+        ("llama9:70b", 404, "unknown"),
+        ("nomic-embed-text:latest", 404, "unknown"),  # writes no text: not offered
+        (GEMMA, 422, "no_tools"),
+    ],
+)
+def test_a_model_not_offered_or_without_tools_is_refused(
+    chooser, db, model_server, model, code, error
+):
+    refused = choose(chooser, model)
+    assert refused.status_code == code and refused.json() == {"error": error}
+    assert gateway.primary_model() == SPARK
+    assert not (db.parent / api.SETTINGS_FILE).exists()
+    assert status_of(chooser) == "ready"
+    assert loads_and_unloads(model_server) == [("warm", SPARK)]  # the start-up's
+
+
+def test_no_switch_while_a_turn_runs(chooser, db, model_server):
+    stalled = Stalled(before=piece("Working "), after=piece("on it.") + final())
+    model_server.script(stalled)
+    thread_id = new_thread(chooser)
+    with send(chooser, thread_id, "summarise my week") as response:
+        stream = parse(response)
+        next(stream), next(stream)  # turn, then the first delta
+        refused = choose(chooser, QWEN)
+        stalled.finish()
+        list(stream)
+    assert refused.status_code == 409 and refused.json() == {"error": "busy"}
+    assert gateway.primary_model() == SPARK
+    assert not (db.parent / api.SETTINGS_FILE).exists()
+    assert {c.json["model"] for c in model_server.chats} == {SPARK}
+
+
+def test_no_switch_while_a_chat_is_held_for_its_save(
+    db, start, catalogue, ran, model_server
+):
+    distill = HeldDistiller()
+    with serving(db, distill=distill) as client:
+        until(lambda: status_of(client) == "ready", "the start-up warm-up")
+        thread_id = chat_in(client, db, "pending")
+        assert save(client, thread_id).status_code == 202
+        until(lambda: distill.calls, "the distiller")
+        refused = choose(client, QWEN)
+        distill.release()
+        until(lambda: listed(client, thread_id)["memory"] == "saved", "the save")
+    assert refused.status_code == 409 and refused.json() == {"error": "busy"}
+    assert gateway.primary_model() == SPARK
+
+
+def test_a_switch_saves_the_choice_unloads_the_old_model_and_warms_the_new(
+    chooser, db, start, catalogue, model_server
+):
+    catalogue[QWEN] = loaded = threading.Event()
+    start.read_ahead.clear()
+
+    switched = choose(chooser, QWEN)
+
+    assert switched.status_code == 200 and switched.json() == {"current": QWEN}
+    assert gateway.primary_model() == QWEN
+    saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
+    assert saved == {"model": QWEN}
+    assert status_of(chooser) == "waking"  # from the switch's answer on
+    assert chooser.get("/v0/models").json()["current"] == QWEN
+    loaded.set()
+    until(lambda: status_of(chooser) == "ready", "the new model's warm-up")
+    until(lambda: start.read_ahead, "the read-ahead after the switch")
+    assert loads_and_unloads(model_server) == [
+        ("warm", SPARK),  # the start-up's
+        ("release", SPARK),
+        ("warm", QWEN),
+    ]
+    unload = next(r for r in model_server.requests if r.purpose == "release")
+    assert unload.json["keep_alive"] == 0
+    [(thread_id, _, db_path)] = start.read_ahead
+    assert (thread_id, db_path) == (None, db)
+
+
+def test_a_warm_up_begun_before_a_switch_does_not_say_ready(
+    db, start, catalogue, ran, model_server
+):
+    catalogue[SPARK] = spark_loaded = threading.Event()
+    catalogue[QWEN] = qwen_loaded = threading.Event()
+    with serving(db) as client:
+        assert status_of(client) == "waking"  # the start-up warm-up of Spark
+        assert choose(client, QWEN).status_code == 200
+        until(
+            lambda: ("release", SPARK) in loads_and_unloads(model_server),
+            "the switch's unload",
+        )
+        spark_loaded.set()
+        until(
+            lambda: ("warm", SPARK) in loads_and_unloads(model_server),
+            "the start-up's load",
+        )
+        time.sleep(0.1)  # the start-up warm-up's outcome would be written by now
+        assert status_of(client) == "waking"
+        qwen_loaded.set()
+        until(lambda: status_of(client) == "ready", "the new model's warm-up")
+        until(lambda: len(start.read_ahead) == 2, "the read-ahead after the switch")
+
+
+def test_a_failed_warm_up_after_a_switch_is_unreachable(chooser, start, monkeypatch):
+    def down():
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(gateway, "warm", down)
+    start.read_ahead.clear()
+    assert choose(chooser, QWEN).status_code == 200
+    until(lambda: start.read_ahead, "the read-ahead after the switch")
+    assert status_of(chooser) == "unreachable"
+
+
+def test_the_model_that_answers_already_changes_nothing(
+    chooser, db, start, model_server
+):
+    start.read_ahead.clear()
+    same = choose(chooser, SPARK)
+    assert same.status_code == 200 and same.json() == {"current": SPARK}
+    assert not (db.parent / api.SETTINGS_FILE).exists()
+    assert status_of(chooser) == "ready"
+    time.sleep(0.1)
+    assert start.read_ahead == []
+    assert loads_and_unloads(model_server) == [("warm", SPARK)]
+
+
+def test_the_saved_choice_answers_after_a_restart(db, start, catalogue, model_server):
+    with serving(db) as client:
+        until(lambda: status_of(client) == "ready", "the start-up warm-up")
+        assert choose(client, QWEN).status_code == 200
+        until(lambda: len(start.read_ahead) == 2, "the read-ahead after the switch")
+    gateway.set_primary_model(SPARK)  # a new process starts on the default
+    model_server.requests.clear()
+
+    with serving(db) as client:
+        assert gateway.primary_model() == QWEN
+        until(lambda: status_of(client) == "ready", "the start-up warm-up")
+        assert client.get("/v0/models").json()["current"] == QWEN
+    assert loads_and_unloads(model_server)[0] == ("warm", QWEN)
+
+
+@pytest.mark.parametrize(
+    "written", ["{not json", "[]", '{"model": 7}', '{"model": "  "}', "{}"]
+)
+def test_an_unreadable_settings_file_means_the_default_model(
+    db, start, monkeypatch, written
+):
+    monkeypatch.setattr(gateway, "_primary_model", QWEN)
+    (db.parent / api.SETTINGS_FILE).write_text(written)
+    api.create_app(db_path=db, web_dist=db.parent / "no-dist")
+    assert gateway.primary_model() == SPARK
+
+
+def test_without_a_settings_file_the_model_is_the_default(db, start, monkeypatch):
+    monkeypatch.setattr(gateway, "_primary_model", QWEN)
+    api.create_app(db_path=db, web_dist=db.parent / "no-dist")
+    assert gateway.primary_model() == SPARK
