@@ -299,11 +299,18 @@ function writeTitle(section: HTMLElement) {
     return
   }
   const scale = box.width / section.offsetWidth
+  // A press dips the title with its button (`scale`, index.css): the pill is the title at
+  // rest, about its middle, which the dip (about the button's middle, the title's) keeps.
+  let dip = 1
+  for (let node: Element | null = title; node && node !== section; node = node.parentElement) {
+    const own = parseFloat(getComputedStyle(node).scale)
+    if (own > 0) dip *= own
+  }
   const at = title.getBoundingClientRect()
-  const x = (at.left - box.left) / scale
-  const y = (at.top - box.top) / scale
-  const width = at.width / scale
-  const height = at.height / scale
+  const width = at.width / scale / dip
+  const height = at.height / scale / dip
+  const x = (at.left + at.width / 2 - box.left) / scale - width / 2
+  const y = (at.top + at.height / 2 - box.top) / scale - height / 2
   const corner = Math.min(parseFloat(getComputedStyle(title).borderTopLeftRadius) || 0, height / 2)
   const px = (value: number) => `${Math.round(value * 100) / 100}px`
   const values = [x, y, width, height, corner].map(px)

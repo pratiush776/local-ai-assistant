@@ -6,9 +6,11 @@ export const LIST_CEILING = 200
 /**
  * Which list a view shows (its app, title, tab and search words): another app, tab or
  * search is another list; a batch loaded, a row changed or an email opened is the same.
+ * The view of an app the page does not know may have no `filter`: its app and title name it.
  */
 export function listKey(view: View): string {
-  return `${view.app}|${view.title}|${view.filter.tab}|${view.filter.search}`
+  const filter = 'filter' in view ? view.filter : undefined
+  return `${view.app}|${view.title}|${filter?.tab}|${filter?.search}`
 }
 
 /**

@@ -40,6 +40,12 @@ describe('a new list on its way', () => {
     expect(listKey({ ...view, filter: { tab: null, search: 'amazon' } } as View)).not.toBe(listKey(view))
     expect(listKey({ ...view, app: 'reminders' } as View)).not.toBe(listKey(view))
   })
+
+  it('names the view of an app the page does not know, which may have no filter, by its app and title', () => {
+    const notes = { app: 'notes', version: 3, title: 'Recent', tabs: [], rows: [] } as unknown as View
+    expect(listKey({ ...notes, version: 4 } as View)).toBe(listKey(notes))
+    expect(listKey({ ...notes, title: 'Pinned' } as View)).not.toBe(listKey(notes))
+  })
 })
 
 describe('a long list', () => {

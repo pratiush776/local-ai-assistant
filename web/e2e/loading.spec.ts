@@ -217,6 +217,30 @@ test.describe('the button of a menu under a press', () => {
     await page.keyboard.press('Escape')
   })
 
+  test('an app chosen while the switcher is still dipped folds the island into its title at rest', async ({ page }) => {
+    await openMail(page)
+    const switcher = island(page).getByRole('button', { name: 'Switch app, current: Mail' })
+    const section = page.locator('.island')
+    const head = (await section.boundingBox())!
+    const rest = (await island(page).locator('[data-island-title]').boundingBox())!
+    const starts = await hold(page, 'start')
+    await pressDown(page, switcher)
+    await expect.poll(() => scaleOf(switcher)).toBe('0.97')
+    await page.getByRole('menuitemradio', { name: 'Reminders' }).focus()
+    await page.keyboard.press('Enter')
+    await expect(page.locator('.island-wrap')).toHaveAttribute('data-folded', '')
+    expect(await scaleOf(switcher)).toBe('0.97')
+    // The box the pill folds into, in the island's own pixels.
+    const pill = await section.evaluate((element) =>
+      ['--title-x', '--title-y', '--title-w', '--title-h'].map((name) => parseFloat(element.style.getPropertyValue(name))),
+    )
+    const expected = [rest.x - head.x, rest.y - head.y, rest.width, rest.height]
+    pill.forEach((value, index) => expect(Math.abs(value - expected[index]!)).toBeLessThanOrEqual(0.5))
+    await page.mouse.up()
+    await starts.release()
+    await expect(island(page, 'Reminders')).toBeVisible()
+  })
+
   test('where motion is reduced, neither dips', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await openMail(page)
