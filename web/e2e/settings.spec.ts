@@ -1,21 +1,18 @@
 import { join } from 'node:path'
 import type { Page, Request } from '@playwright/test'
-import { expect, test } from './fixtures'
+import { expect, SETTINGS_AT_START, test, VOICE_ON } from './fixtures'
 
 // The Settings dialog and its five sections against the stand-in backend (mock/server.mjs:
 // three models, one that can not use tools, a switch busy while a turn runs; spoken replies
-// kept; Gmail connected, Google Calendar signed out, Google Drive not set up). The stand-in
-// keeps what is chosen across tests, so none assumes which model answers, and each test that
-// changes a setting or a connection puts it back.
+// and the voice kept, a sample line spoken; Gmail connected, Google Calendar signed out,
+// Google Drive not set up). The stand-in keeps what is chosen across tests, so none assumes
+// which model answers, and each test that changes a setting or a connection puts it back.
 
 const SPARK = 'maternion/spark-x2.6:4b'
 const QWEN = 'qwen3.5:9b-q4_K_M'
 const GEMMA = 'gemma3:12b'
 const SECTIONS = ['Appearance', 'Model', 'Voice', 'Connections', 'About'] as const
 type Section = (typeof SECTIONS)[number]
-
-/** The backend can both listen and speak, as the voice build does. */
-const VOICE_ON = { listen: true, speak: true, sample_rate: 24000 }
 
 const settingsButton = (page: Page) =>
   page.getByRole('navigation', { name: 'Conversations' }).getByRole('button', { name: 'Settings' })
@@ -299,6 +296,141 @@ test.describe('at 1440 wide', () => {
     }
   })
 
+  test('a voice, style and pace are picked from small menus, saved, and heard at once', async ({
+    page,
+  }) => {
+    await page.route('**/v0/voice', (route) => route.fulfill({ json: VOICE_ON }))
+    const saved: unknown[] = []
+    const previews: string[] = []
+    page.on('request', (request) => {
+      if (request.method() === 'PUT' && request.url().endsWith('/v0/settings'))
+        saved.push(request.postDataJSON())
+      if (request.method() === 'POST' && request.url().endsWith('/v0/voice/preview'))
+        previews.push(request.headers().accept)
+    })
+    const voice = section(page, 'Voice')
+    const hear = voice.getByRole('button', { name: 'Hear it' })
+    const stop = voice.getByRole('button', { name: 'Stop' })
+    try {
+      await page.goto('/')
+      await open(page, 'Voice')
+      await expect(voice.getByRole('button', { name: 'Voice Nina' })).toBeVisible()
+      await expect(voice.getByRole('button', { name: 'Style Warm' })).toBeVisible()
+      await expect(voice.getByRole('button', { name: 'Pace Normal' })).toBeVisible()
+      await settled(page) // the dialog has grown in
+      const idle = (await hear.boundingBox())!
+
+      // A voice, by pointer: saved, then its sample plays; Stop while it does, no shift.
+      await voice.getByRole('button', { name: 'Voice Nina' }).click()
+      const menu = page.getByRole('menu', { name: 'Voice' })
+      await expect(menu.getByRole('menuitemradio')).toHaveText(VOICE_ON.voices.map((v) => v.label))
+      await expect(menu.getByRole('menuitemradio', { name: 'Nina' })).toHaveAttribute('aria-checked', 'true')
+      await menu.getByRole('menuitemradio', { name: 'Leo' }).click()
+      await expect(menu).toHaveCount(0)
+      await expect(voice.getByRole('button', { name: 'Voice Leo' })).toBeVisible()
+      await expect(stop).toBeVisible()
+      expect(saved).toEqual([{ voice: 'leo' }])
+      await expect.poll(() => previews).toEqual(['text/event-stream'])
+      await settled(page) // the menu has gone
+      const playing = (await stop.boundingBox())!
+      expect([playing.x, playing.y, playing.width, playing.height]).toEqual([
+        idle.x,
+        idle.y,
+        idle.width,
+        idle.height,
+      ])
+      await expect(hear).toBeVisible({ timeout: 10_000 }) // the sample is over
+
+      // A style, by keyboard; Escape in a menu closes the menu, not Settings.
+      await voice.getByRole('button', { name: 'Style Warm' }).focus()
+      await page.keyboard.press('Enter')
+      const styles = page.getByRole('menu', { name: 'Style' })
+      await expect(styles.getByRole('menuitemradio')).toHaveCount(12)
+      await expect(styles.getByRole('menuitemradio', { name: 'Whispering' })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(styles).toHaveCount(0)
+      await expect(dialog(page)).toBeVisible()
+      await expect(voice.getByRole('button', { name: 'Style Warm' })).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(styles.getByRole('menuitemradio', { name: 'Warm' })).toBeFocused()
+      await page.keyboard.press('ArrowDown')
+      await page.keyboard.press('Enter')
+      await expect(voice.getByRole('button', { name: 'Style Cheerful' })).toBeVisible()
+      await expect.poll(() => saved.at(-1)).toEqual({ voice_style: 'cheerful' })
+
+      // The pace: Faster, then back to Normal, which is the voice's own (null).
+      await voice.getByRole('button', { name: 'Pace Normal' }).click()
+      await expect(page.getByRole('menu', { name: 'Pace' }).getByRole('menuitemradio')).toHaveText([
+        'Slower',
+        'Normal',
+        'Faster',
+      ])
+      await page.getByRole('menuitemradio', { name: 'Faster' }).click()
+      await expect(voice.getByRole('button', { name: 'Pace Faster' })).toBeVisible()
+      await expect.poll(() => saved.at(-1)).toEqual({ voice_pace: 'fast' })
+      await voice.getByRole('button', { name: 'Pace Faster' }).click()
+      await page.getByRole('menuitemradio', { name: 'Normal' }).click()
+      await expect.poll(() => saved.at(-1)).toEqual({ voice_pace: null })
+      await expect.poll(() => previews.length).toBe(4) // one sample for each choice saved
+
+      // Hear it plays the sample again; Stop ends it.
+      await stop.click()
+      await expect(hear).toBeVisible()
+      await hear.click()
+      await expect(stop).toBeVisible()
+      await expect.poll(() => previews.length).toBe(5)
+      await stop.click()
+      await expect(hear).toBeVisible()
+
+      // Kept by the backend.
+      await page.reload()
+      await open(page, 'Voice')
+      await expect(voice.getByRole('button', { name: 'Voice Leo' })).toBeVisible()
+      await expect(voice.getByRole('button', { name: 'Style Cheerful' })).toBeVisible()
+      await expect(voice.getByRole('button', { name: 'Pace Normal' })).toBeVisible()
+    } finally {
+      await page.request.put('/v0/settings', { data: SETTINGS_AT_START })
+    }
+  })
+
+  test('a voice the backend did not save is put back, and no sample plays', async ({ page }) => {
+    await page.route('**/v0/voice', (route) => route.fulfill({ json: VOICE_ON }))
+    await page.route('**/v0/settings', (route) =>
+      route.request().method() === 'PUT'
+        ? route.fulfill({ status: 422, json: { error: 'settings' } })
+        : route.fallback(),
+    )
+    const previews: string[] = []
+    page.on('request', (request) => {
+      if (request.url().endsWith('/v0/voice/preview')) previews.push(request.url())
+    })
+    await page.goto('/')
+    await open(page, 'Voice')
+    const voice = section(page, 'Voice')
+    await voice.getByRole('button', { name: 'Voice Nina' }).click()
+    await page.getByRole('menuitemradio', { name: 'Mira' }).click()
+    await expect(voice.getByRole('alert')).toHaveText("Couldn't save that.")
+    await expect(voice.getByRole('button', { name: 'Voice Nina' })).toBeVisible()
+    await expect(voice.getByRole('button', { name: 'Hear it' })).toBeVisible()
+    expect(previews).toEqual([])
+  })
+
+  test('where the backend can listen but not speak, only the microphone is shown', async ({
+    page,
+  }) => {
+    await page.route('**/v0/voice', (route) =>
+      route.fulfill({
+        json: { listen: true, speak: false, sample_rate: null, voices: [], styles: [], paces: [] },
+      }),
+    )
+    await page.goto('/')
+    await open(page, 'Voice')
+    const voice = section(page, 'Voice')
+    await expect(voice.getByText('Microphone', { exact: true })).toBeVisible()
+    await expect(voice.getByRole('radio')).toHaveCount(0)
+    await expect(voice.getByRole('button')).toHaveCount(0)
+  })
+
   test('Connections: each state in words, Terminal for one not set up', async ({ page }) => {
     await page.goto('/')
     await open(page, 'Connections')
@@ -456,6 +588,103 @@ test('in a narrow window Settings is one page of the five sections, scrolled as 
   await section(page, 'About').scrollIntoViewIfNeeded()
   await expect(section(page, 'About').getByText('Everything stays on this Mac.')).toBeInViewport()
   expect((await scroll()).top).toBeGreaterThan(0)
+})
+
+test('the Voice section fits every check width in both themes, its menus too; screenshots', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
+  await page.route('**/v0/voice', (route) => route.fulfill({ json: VOICE_ON }))
+  const screens = join(test.info().project.outputDir, 'screens')
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme })
+    // Half of a split screen first, then the rest of web/DESIGN.md's check widths.
+    for (const width of [720, 320, 390, 864, 1024, 1440, 1920]) {
+      await page.setViewportSize({ width, height: 900 })
+      await page.goto('/')
+      await expect(page.locator('html')).toHaveAttribute('data-theme', scheme)
+      if (width < 896) {
+        await page.getByRole('button', { name: 'Chats' }).click()
+        await page
+          .getByRole('dialog', { name: 'Chats' })
+          .getByRole('button', { name: 'Settings' })
+          .click()
+      } else {
+        await settingsButton(page).click()
+      }
+      if (await sectionList(page).isVisible()) {
+        await sectionList(page).getByRole('button', { name: 'Voice', exact: true }).click()
+      }
+      const voice = section(page, 'Voice')
+      const style = voice.getByRole('button', { name: 'Style Warm' })
+      // Its controls in view: the whole section where the dialog is one page.
+      await voice.getByText('Microphone', { exact: true }).scrollIntoViewIfNeeded()
+      await expect(voice.getByRole('button', { name: 'Hear it' })).toBeInViewport()
+      const rem = await page.evaluate(() =>
+        parseFloat(getComputedStyle(document.documentElement).fontSize),
+      )
+      for (const control of ['Voice Nina', 'Style Warm', 'Pace Normal', 'Hear it']) {
+        const box = (await voice.getByRole('button', { name: control }).boundingBox())!
+        // Every target is 2.75rem or more (web/DESIGN.md).
+        expect(box.height, `${control} at ${width}`).toBeGreaterThanOrEqual(2.75 * rem - 0.5)
+        expect(box.x + box.width, `${control} at ${width}`).toBeLessThanOrEqual(width)
+      }
+      const sideways = await page.evaluate(() => {
+        const root = document.documentElement
+        return root.scrollWidth > root.clientWidth
+      })
+      expect(sideways, `sideways scroll at ${width}, ${scheme}`).toBe(false)
+      await settled(page)
+      await page.screenshot({ path: join(screens, `voice-${width}-${scheme}.png`) })
+
+      // The longest menu, open, inside the window.
+      await style.click()
+      const menu = page.getByRole('menu', { name: 'Style' })
+      await expect(menu).toBeVisible()
+      const box = (await menu.boundingBox())!
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(width)
+      expect(box.y + box.height).toBeLessThanOrEqual(900)
+      await settled(page)
+      await page.screenshot({ path: join(screens, `voice-style-menu-${width}-${scheme}.png`) })
+      await page.keyboard.press('Escape')
+      await expect(menu).toHaveCount(0)
+    }
+  }
+})
+
+test.describe('the Voice section at 1440 wide and 200% zoom', () => {
+  // As responsive.spec.ts: a 1440 by 900 window at 200% holds 720 by 450 CSS pixels.
+  test.use({ viewport: { width: 720, height: 450 }, deviceScaleFactor: 2 })
+
+  test('its controls fit and are reached by scrolling the dialog; screenshots', async ({ page }) => {
+    await page.route('**/v0/voice', (route) => route.fulfill({ json: VOICE_ON }))
+    const screens = join(test.info().project.outputDir, 'screens')
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: scheme })
+      await page.goto('/')
+      await page.getByRole('button', { name: 'Chats' }).click()
+      await page
+        .getByRole('dialog', { name: 'Chats' })
+        .getByRole('button', { name: 'Settings' })
+        .click()
+      await sectionList(page).getByRole('button', { name: 'Voice', exact: true }).click()
+      const voice = section(page, 'Voice')
+      await voice.getByRole('button', { name: 'Hear it' }).scrollIntoViewIfNeeded()
+      for (const control of ['Voice Nina', 'Style Warm', 'Pace Normal', 'Hear it']) {
+        const box = (await voice.getByRole('button', { name: control }).boundingBox())!
+        expect(box.x + box.width, control).toBeLessThanOrEqual(720)
+      }
+      await expect(voice.getByRole('button', { name: 'Hear it' })).toBeInViewport()
+      const sideways = await page.evaluate(() => {
+        const root = document.documentElement
+        return root.scrollWidth > root.clientWidth
+      })
+      expect(sideways, `sideways scroll, ${scheme}`).toBe(false)
+      await settled(page)
+      await page.screenshot({ path: join(screens, `voice-1440-zoom200-${scheme}.png`) })
+    }
+  })
 })
 
 test('every section fits a narrow, a half-screen and a wide window in both themes; screenshots', async ({

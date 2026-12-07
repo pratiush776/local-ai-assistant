@@ -84,9 +84,18 @@ export type ModelSwitch = 'switched' | 'busy'
  */
 export type SpokenReplies = 'spoken' | 'always' | 'never'
 
-/** What Settings keeps that the page applies itself. */
+/** How fast Splash speaks, when not at the voice's own pace. */
+export type VoicePace = 'slow' | 'fast'
+
+/**
+ * What Settings keeps: which answers the page has read aloud, and the voice they are read
+ * in (one of the backend's voices, its style, and its pace, `null` for its own).
+ */
 export interface Settings {
   spoken_replies: SpokenReplies
+  voice: string
+  voice_style: string
+  voice_pace: VoicePace | null
 }
 
 /**

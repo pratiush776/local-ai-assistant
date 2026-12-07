@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { AlertDialog } from '@base-ui/react/alert-dialog'
 import { Dialog } from '@base-ui/react/dialog'
+import { Menu } from '@base-ui/react/menu'
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import type { VoiceAbility } from '../core/api'
 import { SPOKEN_REPLIES } from '../core/replies'
 import type {
   Connection,
@@ -12,12 +14,16 @@ import type {
   ModelState,
   Settings,
   SpokenReplies,
+  VoicePace,
 } from '../core/types'
 import { permission } from '../core/voice'
-import { settingsQuery, statusQuery, useServices, voiceQuery } from '../services'
+import { settingsQuery, statusQuery, useServices, useVoice, voiceQuery } from '../services'
+import { POPUP_MOTION } from '../theme/motion'
 import { ROW_HOVER } from '../theme/panel'
+import { rem } from '../theme/rem'
 import { chooseTheme, chosenTheme, subscribeTheme, type ThemeChoice } from '../theme/theme'
-import { CloseIcon, SettingsIcon } from './Icons'
+import { MENU_ITEM } from './ChatMenu'
+import { ChevronIcon, CloseIcon, SettingsIcon, TickIcon } from './Icons'
 
 /** The sections, in the order the dialog lists them. */
 const SECTIONS = [
@@ -348,6 +354,17 @@ const MICROPHONE: Record<PermissionState | 'unknown', string> = {
   unknown: 'Not asked yet: hold the microphone button once',
 }
 
+/** Pace "Normal" is the voice's own (`null`); the menu names it with a word of its own. */
+const NORMAL_PACE = 'normal'
+
+const PACE_LABELS: Record<VoicePace | typeof NORMAL_PACE, string> = {
+  slow: 'Slower',
+  normal: 'Normal',
+  fast: 'Faster',
+}
+
+const capitalised = (word: string) => word.charAt(0).toUpperCase() + word.slice(1)
+
 function VoiceSection() {
   const { api } = useServices()
   const { data: ability } = useQuery(voiceQuery(api))
@@ -358,34 +375,45 @@ function VoiceSection() {
   return (
     <div className="flex flex-col gap-5">
       {ability.speak && <SpokenReplies />}
+      {ability.speak && <SpeakingVoice ability={ability} />}
       {ability.listen && <Microphone />}
     </div>
   )
 }
 
-/** Which answers are read aloud; saved by the backend, applied by the page as it sends. */
-function SpokenReplies() {
+/**
+ * Saves a change to the settings at once: shown as made, put back if the backend does not
+ * take it. Resolves whether it was taken; `failed` says the last one was not.
+ */
+function useSaveSettings() {
   const { api } = useServices()
   const queryClient = useQueryClient()
   const key = settingsQuery(api).queryKey
-  const { data: settings } = useQuery(settingsQuery(api))
   const [failed, setFailed] = useState(false)
-  const choice = settings?.spoken_replies ?? 'spoken'
 
-  async function save(next: SpokenReplies) {
-    const before = settings
+  async function save(change: Partial<Settings>): Promise<boolean> {
+    const before = queryClient.getQueryData<Settings>(key)
     setFailed(false)
-    queryClient.setQueryData<Settings>(key, {
-      ...settings,
-      spoken_replies: next,
-    })
+    if (before) queryClient.setQueryData<Settings>(key, { ...before, ...change })
     try {
-      queryClient.setQueryData<Settings>(key, await api.saveSettings({ spoken_replies: next }))
+      queryClient.setQueryData<Settings>(key, await api.saveSettings(change))
+      return true
     } catch {
       queryClient.setQueryData<Settings | undefined>(key, before)
       setFailed(true)
+      return false
     }
   }
+
+  return { save, failed }
+}
+
+/** Which answers are read aloud; saved by the backend, applied by the page as it sends. */
+function SpokenReplies() {
+  const { api } = useServices()
+  const { data: settings } = useQuery(settingsQuery(api))
+  const { save, failed } = useSaveSettings()
+  const choice = settings?.spoken_replies ?? 'spoken'
 
   return (
     <div className="flex flex-col gap-2">
@@ -395,7 +423,7 @@ function SpokenReplies() {
       <RadioGroup
         aria-labelledby="settings-spoken"
         value={choice}
-        onValueChange={(value) => void save(value as SpokenReplies)}
+        onValueChange={(value) => void save({ spoken_replies: value as SpokenReplies })}
         className={rows}
       >
         {SPOKEN_REPLIES.map((value) => (
@@ -405,6 +433,142 @@ function SpokenReplies() {
         ))}
       </RadioGroup>
       {failed && <Problem>Couldn't save that.</Problem>}
+    </div>
+  )
+}
+
+/**
+ * The voice answers are read in: one of the backend's voices, a style and a pace, each a
+ * small menu. A choice is saved at once and, once saved, the sample line plays in it;
+ * "Hear it" plays it again, and is Stop while anything is being said.
+ */
+function SpeakingVoice({ ability }: { ability: VoiceAbility }) {
+  const { api, voice } = useServices()
+  const { speaking } = useVoice()
+  const { data: settings } = useQuery(settingsQuery(api))
+  const { save, failed } = useSaveSettings()
+  if (!settings) return null
+  const rate = ability.sample_rate
+
+  async function choose(change: Partial<Settings>) {
+    if (await save(change)) void voice.preview(rate)
+  }
+
+  const voices = ability.voices.map((v) => ({ value: v.name, label: v.label }))
+  const styles = ability.styles.map((style) => ({ value: style, label: capitalised(style) }))
+  const paces = (['slow', NORMAL_PACE, 'fast'] as const)
+    .filter((pace) => pace === NORMAL_PACE || ability.paces.includes(pace))
+    .map((pace) => ({ value: pace, label: PACE_LABELS[pace] }))
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-1">
+        <Choice
+          id="settings-voice"
+          label="Voice"
+          value={settings.voice}
+          choices={voices}
+          onChoose={(name) => void choose({ voice: name })}
+        />
+        <Choice
+          id="settings-style"
+          label="Style"
+          value={settings.voice_style}
+          choices={styles}
+          onChoose={(style) => void choose({ voice_style: style })}
+        />
+        <Choice
+          id="settings-pace"
+          label="Pace"
+          value={settings.voice_pace ?? NORMAL_PACE}
+          choices={paces}
+          onChoose={(pace) =>
+            void choose({ voice_pace: pace === NORMAL_PACE ? null : (pace as VoicePace) })
+          }
+        />
+      </div>
+      {/* Both words share one cell, so the button keeps its width as it changes. */}
+      <button
+        type="button"
+        onClick={() => (speaking ? voice.stopSpeaking() : void voice.preview(rate))}
+        className={`${button} grid place-items-center self-start bg-tint text-ink`}
+      >
+        <span className={`col-start-1 row-start-1 ${speaking ? 'invisible' : ''}`}>Hear it</span>
+        <span className={`col-start-1 row-start-1 ${speaking ? '' : 'invisible'}`}>Stop</span>
+      </button>
+      {failed && <Problem>Couldn't save that.</Problem>}
+    </div>
+  )
+}
+
+/**
+ * One setting picked from a list: its name, then a quiet button showing the choice, which
+ * opens the list as a small menu (the pattern of the island's Apps menu), the choice ticked.
+ */
+function Choice({
+  id,
+  label,
+  value,
+  choices,
+  onChoose,
+}: {
+  id: string
+  label: string
+  value: string
+  choices: { value: string; label: string }[]
+  onChoose: (value: string) => void
+}) {
+  const shown = choices.find((choice) => choice.value === value)?.label ?? value
+  return (
+    <div className="flex min-h-11 items-center justify-between gap-3">
+      <span id={id} className="text-row font-medium">
+        {label}
+      </span>
+      <Menu.Root>
+        <Menu.Trigger
+          aria-labelledby={`${id} ${id}-value`}
+          className="flex min-h-11 min-w-0 cursor-pointer items-center gap-2 rounded-full bg-tint ps-4 pe-3.5 text-row font-semibold text-ink"
+        >
+          <span id={`${id}-value`} className="truncate">
+            {shown}
+          </span>
+          <ChevronIcon />
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner
+            side="bottom"
+            align="end"
+            sideOffset={() => rem(0.25)}
+            collisionPadding={rem(0.75)}
+          >
+            <Menu.Popup
+              aria-labelledby={id}
+              className={`flex max-h-(--available-height) w-44 flex-col overflow-y-auto rounded-row border border-rule bg-paper py-1 text-ink ${POPUP_MOTION}`}
+            >
+              <Menu.RadioGroup
+                value={value}
+                onValueChange={(chosen: string) => {
+                  if (chosen !== value) onChoose(chosen)
+                }}
+              >
+                {choices.map((choice) => (
+                  <Menu.RadioItem
+                    key={choice.value}
+                    value={choice.value}
+                    closeOnClick
+                    className={MENU_ITEM}
+                  >
+                    {choice.label}
+                    <Menu.RadioItemIndicator className="ms-auto flex">
+                      <TickIcon />
+                    </Menu.RadioItemIndicator>
+                  </Menu.RadioItem>
+                ))}
+              </Menu.RadioGroup>
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
     </div>
   )
 }

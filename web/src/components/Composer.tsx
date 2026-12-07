@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type PointerEvent,
   type Ref,
 } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -119,14 +120,21 @@ export function Composer({
     setHold('idle')
   }, [voice])
 
-  // A hold is broken off when the window loses focus, or the composer goes.
+  // A hold is broken off when the window loses focus, or the composer goes; a warm
+  // microphone closes when the page is hidden, or the composer goes.
   useEffect(() => {
+    const hidden = () => {
+      if (document.hidden) voice.cool()
+    }
     window.addEventListener('blur', discard)
+    document.addEventListener('visibilitychange', hidden)
     return () => {
       window.removeEventListener('blur', discard)
+      document.removeEventListener('visibilitychange', hidden)
       discard()
+      voice.cool()
     }
-  }, [discard])
+  }, [discard, voice])
 
   /** Sends `message`; when it is not taken it returns to the field, as typed. */
   async function submit(message: string, options?: MessageOptions) {
@@ -217,6 +225,20 @@ export function Composer({
     return true
   }
 
+  /** A press may come: the microphone is opened ahead of it (`Voice.warm`). */
+  function warm() {
+    if (!saving) voice.warm(ability?.sample_rate ?? null)
+  }
+
+  /** No press is coming: the warm microphone closes, unless it is held. */
+  function cool() {
+    if (!held.current) voice.cool()
+  }
+
+  /** A mouse or a pen can hover; a finger can not, and stays on the cold path. */
+  const hovers = (event: PointerEvent<HTMLButtonElement>) =>
+    event.pointerType === 'mouse' || event.pointerType === 'pen'
+
   const isKey = (key: string) => key === ' ' || key === 'Enter'
 
   return (
@@ -242,12 +264,24 @@ export function Composer({
           onKeyDown={onKeyDown}
           className="max-h-[calc(6lh+1.375rem)] min-w-0 flex-1 resize-none bg-transparent py-[0.6875rem] text-body leading-[1.45] text-ink outline-none placeholder:text-ink-muted disabled:cursor-default"
         />
-        {/* Held to talk: the microphone is on only while it is held. */}
+        {/* Held to talk. A pointer over it, or the keyboard's focus on it, opens the
+            microphone ahead of the press, so the first words are not lost to its opening. */}
         {ability?.listen && (
           <button
             type="button"
             aria-label={hold === 'listening' ? 'Listening' : 'Hold to talk'}
             disabled={saving || hold === 'working'}
+            onPointerEnter={(event) => {
+              if (hovers(event)) warm()
+            }}
+            onPointerMove={(event) => {
+              if (hovers(event)) warm()
+            }}
+            onPointerLeave={cool}
+            onFocus={(event) => {
+              if (event.currentTarget.matches(':focus-visible')) warm()
+            }}
+            onBlur={cool}
             onPointerDown={(event) => {
               if (event.button !== 0) return
               event.currentTarget.setPointerCapture(event.pointerId)

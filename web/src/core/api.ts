@@ -15,15 +15,32 @@ import type {
 } from './types'
 import type { VoiceTimings } from './stopwatch'
 
+/** One of the voices Splash can speak in: its name as saved, and as shown. */
+export interface VoiceName {
+  name: string
+  label: string
+}
+
 /**
- * What the backend can do by voice: turn speech into words, read an answer aloud, and the
- * sample rate of that speech (null when it can not speak).
+ * What the backend can do by voice: turn speech into words, read an answer aloud, the
+ * sample rate of that speech (null when it can not speak), and the voices, styles and
+ * paces it speaks in (empty when it can not speak).
  */
 export interface VoiceAbility {
   listen: boolean
   speak: boolean
   sample_rate: number | null
+  voices: VoiceName[]
+  styles: string[]
+  paces: string[]
 }
+
+const isVoiceName = (voice: unknown): voice is VoiceName =>
+  typeof (voice as VoiceName | null)?.name === 'string' &&
+  typeof (voice as VoiceName | null)?.label === 'string'
+
+const strings = (list: unknown): string[] =>
+  Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : []
 
 export class ApiError extends Error {
   readonly status: number
@@ -207,18 +224,21 @@ export function createApi(base: string) {
       await fetch(url('/v0/prepare'), { method: 'POST' })
     },
 
-    /** What the backend can do by voice; neither when it can not be asked. */
+    /** What the backend can do by voice; nothing when it can not be asked. */
     voice: async (): Promise<VoiceAbility> => {
       try {
-        const ability = await json<VoiceAbility>('/v0/voice')
+        const ability = await json<Partial<Record<keyof VoiceAbility, unknown>>>('/v0/voice')
         const rate = ability.sample_rate
         return {
           listen: ability.listen === true,
           speak: ability.speak === true,
           sample_rate: typeof rate === 'number' && rate > 0 ? rate : null,
+          voices: Array.isArray(ability.voices) ? ability.voices.filter(isVoiceName) : [],
+          styles: strings(ability.styles),
+          paces: strings(ability.paces),
         }
       } catch {
-        return { listen: false, speak: false, sample_rate: null }
+        return { listen: false, speak: false, sample_rate: null, voices: [], styles: [], paces: [] }
       }
     },
 
@@ -233,6 +253,14 @@ export function createApi(base: string) {
     /** The spoken answer of the message `clientId` sent in the chat: its own event stream. */
     speech: (id: string, clientId: string, signal: AbortSignal) =>
       fetch(url(`${thread(id)}/speech?client_id=${encodeURIComponent(clientId)}`), {
+        headers: { accept: 'text/event-stream' },
+        signal,
+      }),
+
+    /** The sample line in the voice Settings has: an event stream as a spoken answer's. */
+    preview: (signal: AbortSignal) =>
+      fetch(url('/v0/voice/preview'), {
+        method: 'POST',
         headers: { accept: 'text/event-stream' },
         signal,
       }),

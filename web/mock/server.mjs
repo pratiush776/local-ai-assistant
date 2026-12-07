@@ -57,7 +57,9 @@
 // seconds, and fails for a chat whose title holds "stubborn", which is then kept as it was.
 // Settings lists three models (`MODELS`), one that can not use tools. A switch is refused
 // as busy while any turn runs or any chat is being saved or deleted; otherwise the model
-// is waking for 3 s, as status says. Its spoken replies are kept (`/v0/settings`); of its
+// is waking for 3 s, as status says. Its spoken replies and voice are kept (`/v0/settings`).
+// Voice is off (`/v0/voice` is not served: a test that wants it on stands it in), but the
+// sample line of Settings is spoken (`/v0/voice/preview`: about 2.4 s of silence). Of its
 // connections (`CONNECTIONS`) Gmail is connected, Google Calendar signed out and Google
 // Drive not set up. A sign-in runs for about 3 s, then is connected; a sign-out is at once.
 
@@ -674,9 +676,43 @@ const MODELS = [
 ]
 let currentModel = MODELS[0].name
 
-/** Settings' spoken replies, kept as the backend keeps them. */
+/** Settings' spoken replies and voice, kept as the backend keeps them. */
 const SPOKEN_REPLIES = ['spoken', 'always', 'never']
-const settings = { spoken_replies: 'spoken' }
+/** The voices, styles and paces a backend that can speak lists on `/v0/voice` (e2e/fixtures.ts). */
+const VOICES = ['nina', 'leo', 'ava', 'max', 'iris', 'theo', 'mira', 'owen']
+const VOICE_STYLES = [
+  'warm',
+  'cheerful',
+  'calm',
+  'whispering',
+  'serious',
+  'gentle',
+  'playful',
+  'confident',
+  'curious',
+  'sleepy',
+  'excited',
+  'sad',
+]
+const VOICE_PACES = ['slow', 'fast']
+/** What each setting may be set to; anything else is refused and changes nothing. */
+const SETTING_VALUES = {
+  spoken_replies: SPOKEN_REPLIES,
+  voice: VOICES,
+  voice_style: VOICE_STYLES,
+  voice_pace: [null, ...VOICE_PACES],
+}
+const settings = { spoken_replies: 'spoken', voice: 'nina', voice_style: 'warm', voice_pace: null }
+
+/** The sample line of Settings: pieces of this many ms, sent this far apart. */
+const PREVIEW_PIECES = [
+  { text: 'Hi, this is how I sound.', ms: 600 },
+  { text: '', ms: 600 },
+  { text: 'Pick whichever you like.', ms: 600 },
+  { text: '', ms: 600 },
+]
+const PREVIEW_STEP_MS = 150
+const PREVIEW_RATE = 24000
 
 /** The connections of this stand-in: one of each state the page draws a button for. */
 const CONNECTIONS = [
@@ -1254,6 +1290,41 @@ function json(res, status, body) {
   res.end(JSON.stringify(body))
 }
 
+/**
+ * The sample line in the voice Settings has, as the speech of an answer comes: its pieces
+ * (silence at 24 kHz) a little apart, then `end`. Stops when the page lets go of it.
+ */
+function preview(res) {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream',
+    'cache-control': 'no-cache',
+    connection: 'keep-alive',
+  })
+  const started = Date.now()
+  let seq = 0
+  const timer = setInterval(() => {
+    const piece = PREVIEW_PIECES[seq]
+    if (!piece) {
+      clearInterval(timer)
+      res.end('event: end\ndata: {}\n\n')
+      return
+    }
+    seq += 1
+    const pcm = Buffer.alloc((PREVIEW_RATE * piece.ms) / 1000 * 2).toString('base64')
+    const data = {
+      seq,
+      sample_rate: PREVIEW_RATE,
+      pcm,
+      text: piece.text,
+      audio_ms: piece.ms,
+      synth_ms: PREVIEW_STEP_MS,
+      since_start_ms: Date.now() - started,
+    }
+    res.write(`event: audio\ndata: ${JSON.stringify(data)}\n\n`)
+  }, PREVIEW_STEP_MS)
+  res.on('close', () => clearInterval(timer))
+}
+
 /** Streams a run's events after `after`, then follows it live until `done`. */
 function stream(res, run, after) {
   res.writeHead(200, {
@@ -1334,11 +1405,14 @@ async function handle(req, res) {
   if (collection === 'settings' && !id && method === 'PUT') {
     const body = await readJson(req)
     const fits = Object.entries(body).every(
-      ([key, value]) => key === 'spoken_replies' && SPOKEN_REPLIES.includes(value),
+      ([key, value]) => Object.hasOwn(SETTING_VALUES, key) && SETTING_VALUES[key].includes(value),
     )
     if (!fits) return json(res, 422, { error: 'settings' })
     Object.assign(settings, body)
     return json(res, 200, settings)
+  }
+  if (collection === 'voice' && id === 'preview' && !action && method === 'POST') {
+    return preview(res)
   }
   if (collection === 'about' && !id && method === 'GET') {
     return json(res, 200, { data_folder: '/Users/someone/Splash/data' })
