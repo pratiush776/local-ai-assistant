@@ -87,6 +87,7 @@ from assistant.models import gateway
 from assistant.models.local import sampling_for
 from assistant.storage import APP_DB_PATH
 from assistant.tools import registry
+from assistant.tools.tool import ToolResult, in_turn
 
 log = logging.getLogger(__name__)
 
@@ -819,7 +820,8 @@ class _Turn:
     wrote: bool = False  # a write tool ran and succeeded this turn (honesty floor)
     last_call: dict | None = None  # the gateway's record of the latest call
     # the answer code writes when this step showed an app's new list the person only
-    # wanted to see, or went back or closed the app (`_coded_answer`)
+    # wanted to see, or went back or closed the app, or ran a tool whose result carries
+    # the turn's last sentence (`_coded_answer`)
     coded: str | None = None
     # a change listed the app's list again (`Screen.refreshed`): at the turn's end it
     # is recorded as a new list at the newest point (`_relist`)
@@ -2034,12 +2036,13 @@ def _failed(turn: _Turn, requests: list[dict]) -> bool:
 
 def _coded_answer(turn: _Turn, text: str) -> Generator[Event, None, bool]:
     """End the turn with `text`, the one line code writes after a step showed a new
-    list of an app the person only wanted to see, or went back or closed the app
+    list of an app the person only wanted to see, or went back or closed the app, or
+    after a tool whose result carries the turn's last sentence (a picture started)
     (`_Turn.coded`), in place of another model call: after a list the model was told
     only how many rows are on the screen, so it has nothing to go on but to list them
-    again; after a move on the screen there is nothing more to say. Recorded as a reply
-    and handed out as ``delta`` text like a model's answer, so the record, the page and
-    the next request see a normal answer."""
+    again; after a move on the screen, or a picture started, there is nothing more to
+    say. Recorded as a reply and handed out as ``delta`` text like a model's answer, so
+    the record, the page and the next request see a normal answer."""
     record.append_assistant(
         turn.thread_id, turn.turn_id, text, stop_reason="stop", db_path=turn.db_path
     )
@@ -2378,7 +2381,11 @@ def _resolve(
     A number in a request names a row of the app view its reply was written from,
     kept before the first of the reply's requests was checked (`_keep_seen`): one that
     follows a change that listed the list again, or that waited behind a question,
-    names the item the model saw, never the row that took its number since."""
+    names the item the model saw, never the row that took its number since.
+
+    A request asks for approval when its tool asks (`registry.asks`), when its tool is
+    sensitive and the turn has read text written by others (`security.taint_warning`),
+    or when its tool asks only in such a turn (`Tool.asks_once_tainted`)."""
     if menu is None:
         menu = {schema["function"]["name"] for schema in turn.schemas()}
     for index, request in enumerate(requests):
@@ -2413,24 +2420,34 @@ def _resolve(
             yield from _result(turn, request, blocked, is_error=True)
             continue
         warning = security.taint_warning(tool, read=_read(read))
-        if registry.asks(name, args) or warning is not None:
+        if (
+            registry.asks(name, args)
+            or warning is not None
+            or (tool.asks_once_tainted and bool(read))
+        ):
             yield from _ask_approval(turn, request)
             return "paused"
         yield from _run_tool(turn, request)
     return "done"
 
 
-def _run_tool(turn: _Turn, request: dict, *, approved: bool = False) -> Iterator[Event]:
-    """Run one request (`registry.run`) and record its result in full, with how long
-    it took; a tool that failed is recorded as an error. Its retrieval evidence is kept
-    for the turn's citations. A request the user said yes to (`approved`) that ran keeps
-    its fact line (`CONFIRMED`): the line its result carries (an app's change made while
-    its list is on the screen), else one made from its question (`_fact_line`). A lone
-    list tool's new list either carries the turn's answer for code to write
-    (`_Turn.coded`) or, when the person asked something about it
-    (`show_or_question`), is recorded as its rows with details for the model to answer
-    from (the result's ``details``, `builder.LIST_QUESTION`). Behind a new list of an
-    app that fetches ahead (`App.ahead`: Mail), its next page is fetched ahead
+def _run_tool(
+    turn: _Turn, request: dict, *, approved: bool = False
+) -> Generator[Event, None, ToolResult | None]:
+    """Run one request (`registry.run`), in the turn's chat and turn (`tool.in_turn`),
+    and record its result in full, with how long it took; a tool that failed is
+    recorded as an error. Returns its result; None when a guard refused it. Its
+    retrieval evidence is kept for the turn's citations. A result that carries the
+    sentence the turn ends with (its ``reply``: a picture started) has code write the
+    turn's answer (`_Turn.coded`), and the job it started (its ``job``) is handed out
+    as a ``job`` event after its ``tool_result``. A request the user said yes to
+    (`approved`) that ran keeps its fact line (`CONFIRMED`): the line its result
+    carries (an app's change made while its list is on the screen), else one made from
+    its question (`_fact_line`). A lone list tool's new list either carries the turn's
+    answer for code to write (`_Turn.coded`) or, when the person asked something about
+    it (`show_or_question`), is recorded as its rows with details for the model to
+    answer from (the result's ``details``, `builder.LIST_QUESTION`). Behind a new list
+    of an app that fetches ahead (`App.ahead`: Mail), its next page is fetched ahead
     (`_fetch_ahead`).
 
     ``tool_call`` is handed out before the tool runs, so a surface can show a slow
@@ -2459,7 +2476,10 @@ def _run_tool(turn: _Turn, request: dict, *, approved: bool = False) -> Iterator
     yield _tool_call(request)
     started = time.perf_counter()
     lists = _listed(turn.own_entries())
-    with _screen(turn.thread_id, turn.db_path, request["id"], lists) as screen:
+    with (
+        _screen(turn.thread_id, turn.db_path, request["id"], lists) as screen,
+        in_turn(turn.thread_id, turn.turn_id),
+    ):
         result = registry.run(request["name"], request["arguments"])
     ms = round((time.perf_counter() - started) * 1000)
     if result.data and result.data.get("evidence"):
@@ -2506,6 +2526,9 @@ def _run_tool(turn: _Turn, request: dict, *, approved: bool = False) -> Iterator
         and isinstance(answer, str)
     ):
         turn.coded = answer
+    reply = (result.data or {}).get("reply")
+    if isinstance(reply, str) and not result.failed:
+        turn.coded = reply
     if approved and not result.failed:
         line = answer
         if not isinstance(line, str):
@@ -2514,8 +2537,12 @@ def _run_tool(turn: _Turn, request: dict, *, approved: bool = False) -> Iterator
     if not result.failed and honesty.writes(request["name"]):
         turn.wrote = True  # a real write ran: the honesty floor won't fire this turn
     yield _tool_result(request, text, ms, ok=not result.failed, trusted=trusted)
+    job = (result.data or {}).get("job")
+    if job is not None and not result.failed:
+        yield Event("job", data={"job": job})
     if shown is not None:
         yield shown
+    return result
 
 
 def _question_lines(view: app_view.View) -> dict:
@@ -2915,10 +2942,15 @@ def _resume(
     running time). Once the rest of its reply's requests are resolved, a reply whose
     requests were all changes the user said yes to and all made (none declined,
     failed or run without asking) ends the turn with no model call (`_confirmed`, `_acknowledge`); otherwise the model is
-    asked, as after any step."""
+    asked, as after any step. A request said yes to whose result carries the sentence
+    the turn ends with (its ``reply``: a picture started) ends it with that sentence
+    instead (`_coded_answer`), when none of the reply's requests failed."""
     request = {"id": waiting.id, "name": waiting.name, "arguments": waiting.arguments}
+    reply = None  # the sentence the change said yes to ends the turn with, if any
     if approved:
-        yield from _run_tool(turn, request, approved=True)
+        result = yield from _run_tool(turn, request, approved=True)
+        if result is not None and not result.failed:
+            reply = (result.data or {}).get("reply")
     else:
         yield from _result(turn, request, DECLINED.format(name=waiting.name))
     cleared = _no_question_on_screen(turn.thread_id, turn.turn_id, turn.db_path)
@@ -2934,10 +2966,18 @@ def _resume(
         return False
     if outcome != "done":
         return (yield from _end(turn, outcome))
+    if isinstance(reply, str) and not _failed(turn, _requests_of(turn, waiting)):
+        return (yield from _coded_answer(turn, reply))
     lines = _confirmed(turn, waiting.entry_id)
     if lines is not None:
         return (yield from _acknowledge(turn, lines))
     return (yield from _advance(turn))
+
+
+def _requests_of(turn: _Turn, waiting: record.ToolRequest) -> list[dict]:
+    """Every request of the reply that asked for `waiting`, as recorded."""
+    reply = next(e for e in turn.own_entries() if e.id == waiting.entry_id)
+    return reply.payload["requests"]
 
 
 # ---------- the start and the end of a turn ----------

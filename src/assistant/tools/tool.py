@@ -1,11 +1,34 @@
 """What a tool is (`Tool`), what it gives back (`ToolResult`), how its body says it
-could not do what was asked (`Failure`), how a long list is given back (`listing`), and
-the question the user is asked before it changes something (`Card`)."""
+could not do what was asked (`Failure`), how a long list is given back (`listing`), the
+question the user is asked before it changes something (`Card`), and the chat and turn
+a tool runs in (`in_turn`, `turn`)."""
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Self
+
+# The chat and the turn the engine runs a tool in (`in_turn`); None outside a turn.
+_turn: ContextVar[tuple[str, str] | None] = ContextVar("turn", default=None)
+
+
+@contextmanager
+def in_turn(thread_id: str, turn_id: str) -> Iterator[None]:
+    """For the block: the tools that run in it run in the turn `turn_id` of the chat
+    `thread_id` (`turn`)."""
+    token = _turn.set((thread_id, turn_id))
+    try:
+        yield
+    finally:
+        _turn.reset(token)
+
+
+def turn() -> tuple[str, str] | None:
+    """The chat and the turn the tool running now runs in, as ``(thread_id,
+    turn_id)``; None when it runs outside a turn (a surface without a chat)."""
+    return _turn.get()
 
 
 @dataclass(frozen=True)
@@ -71,6 +94,9 @@ class Tool:
     # as asked.
     settle: Callable[[dict], tuple[str, dict]] | None = None
     source: str | None = None  # the outside server it runs on; None for a built-in
+    # For a tool that does not ask: it asks after all in a turn that has read text
+    # written by others, where a planted instruction could have asked for it.
+    asks_once_tainted: bool = False
 
     @property
     def sends(self) -> bool:

@@ -9,7 +9,8 @@ record holds each as ``{"id", "kind", "media_type"}`` (`described`), `kind` one 
 (`media_type`), when it is uploaded and again whenever it is read back, so no second
 store of what a file is is kept.
 
-The files of a chat go with the chat (`remove`, from `store.delete_chat`).
+The files of a chat go with the chat (`remove`, from `store.delete_chat`). A picture
+Splash made for the chat is one of its files too (`media.jobs`).
 
 A path that reads only text (the memory writer, the naming call, a summary) gets the
 message's text with a short marker per picture (`plain`), never the bytes.
@@ -135,6 +136,13 @@ def remove(thread_id: str, *, db_path: Path) -> None:
     folder = _folder(thread_id, db_path)
     if folder is not None and folder.exists():
         shutil.rmtree(folder)
+
+
+def discard(thread_id: str, attachment_id: str, *, db_path: Path) -> None:
+    """Remove the chat's file `attachment_id`; nothing when it is not there."""
+    folder = _folder(thread_id, db_path)
+    if folder is not None and is_id(attachment_id):
+        (folder / attachment_id).unlink(missing_ok=True)
 
 
 def pictures(attachments: Sequence[dict]) -> list[dict]:

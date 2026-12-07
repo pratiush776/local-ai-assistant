@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..media import jobs
 from ..storage import APP_DB_PATH
 from . import attachments
 
@@ -297,10 +298,18 @@ def delete_chat(
 
 
 def _remove_files(thread_id: str, *, db_path: Path) -> None:
-    """The files a deleted thread's messages carried (`attachments`), removed. Every
-    delete that erases a thread's record calls it once its transaction is in, so a
-    file never outlives the record that names it. The delete stands even when the
-    removal fails: that is logged, and the files are left."""
+    """The picture jobs of a deleted thread (`jobs.forget`: one waiting is never
+    taken, one working is stopped), then the files its messages carried and the
+    pictures made for it (`attachments`), removed. Every delete that erases a thread's
+    record calls it once its transaction is in, so a file never outlives the record
+    that names it. The delete stands even when the removal fails: that is logged, and
+    the jobs or the files are left."""
+    try:
+        jobs.forget(thread_id, db_path=db_path)
+    except sqlite3.Error:
+        log.warning(
+            "the picture jobs of deleted thread %s could not be removed", thread_id
+        )
     try:
         attachments.remove(thread_id, db_path=db_path)
     except OSError:

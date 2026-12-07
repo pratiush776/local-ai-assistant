@@ -26,6 +26,12 @@ database by `attachments`), then named by its id in the message (at most
 `MAX_ATTACHMENTS`). The model that answers sees them when the model server says it can
 (`gateway.takes`); when it can not, the turn says so (`engine.UNSUPPORTED`).
 
+With a picture engine (`create_app(pictures=...)`), the model can make a picture: the
+turn that asks starts a job and ends at once, the app's one worker draws the jobs one
+after another, and a done job's picture is a file of its chat (`media_jobs`). A turn
+read back carries the jobs made in it (`/v0/jobs/{id}` reads one, and cancels it). At
+start-up the jobs an earlier run left unfinished are failed.
+
 When the built web app is there (`web_dist`), its files are served at `/`, and any
 other `GET` outside `/v0` gets its `index.html`: the app routes in the browser.
 
@@ -82,8 +88,11 @@ from assistant.mcp import keychain, signin
 from assistant.mcp import settings as connection_settings
 from assistant.mcp.keychain import KeychainProblem
 from assistant.mcp.settings import Server
+from assistant.media import jobs as media_jobs
 from assistant.models import gateway
 from assistant.storage import APP_DB_PATH
+from assistant.tools import pictures as picture_tools
+from assistant.tools import registry
 
 log = logging.getLogger(__name__)
 
@@ -751,6 +760,7 @@ def create_app(
     web_dist: Path | None = None,
     distill: harvest.Distill | None = None,
     voice: bool = False,
+    pictures: Path | None = None,
 ) -> FastAPI:
     """The app. Every call that reads or writes conversations uses `db_path`; the
     built web app is served from `web_dist` (default: `_default_dist`) when that
@@ -759,7 +769,10 @@ def create_app(
     is `app.state.sweeps` while the app runs. Each call under `/v0` is the page in use
     (`MailAhead.seen`; the app's is `app.state.mail_ahead`). With `voice`, the app
     listens and speaks with the speech engines that are installed; without it no
-    engine is looked for."""
+    engine is looked for. `pictures` is the picture engine: when it is a file this
+    process may run, the model can ask for a picture (`tools.pictures`), drawn by the
+    app's picture worker (`media_jobs.Worker`) while the app runs; else pictures are
+    off."""
     dist = web_dist if web_dist is not None else _default_dist()
     listening = voice and speech_engines.stt_available()
     speaking = voice and speech_engines.tts_available()
@@ -785,6 +798,10 @@ def create_app(
     previewing = Preview()
     choosing = threading.Lock()  # one change of Settings (and its file) at a time
     switching = threading.Lock()  # one switch's unload and warm-up at a time
+    if pictures is not None and not media_jobs.usable(pictures):
+        log.warning("the picture engine %s can not be run: pictures are off", pictures)
+        pictures = None
+    drawing = None if pictures is None else media_jobs.Worker(pictures, db_path=db_path)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -793,13 +810,22 @@ def create_app(
         gateway.keep_loaded()
         status.warm_up()
         _open_door()  # before the read-ahead: the menu read ahead holds its tools
-        threading.Thread(target=ahead.fetch, name="mail-ahead", daemon=True).start()
-        _read_ahead(None, db_path)
-        app.state.sweeps = _sweeps(db_path, distill, live, harvesting, ahead)
-        app.state.sweeps.start()
-        yield
-        app.state.sweeps.shutdown(wait=False)
-        await asyncio.to_thread(live.stop_all)
+        media_jobs.fail_unfinished(db_path=db_path)  # nothing finishes them any more
+        try:
+            if drawing is not None:  # after the door: at the menu's end
+                drawing.start()
+                registry.install(picture_tools.SOURCE, picture_tools.tools(drawing))
+            threading.Thread(target=ahead.fetch, name="mail-ahead", daemon=True).start()
+            _read_ahead(None, db_path)
+            app.state.sweeps = _sweeps(db_path, distill, live, harvesting, ahead)
+            app.state.sweeps.start()
+            yield
+            app.state.sweeps.shutdown(wait=False)
+            await asyncio.to_thread(live.stop_all)
+        finally:
+            if drawing is not None:  # once no turn runs: none reads the menu
+                registry.remove(picture_tools.SOURCE)
+                await asyncio.to_thread(drawing.stop)
 
     app = FastAPI(title="assistant", version=VERSION, lifespan=lifespan)
     app.state.mail_ahead = ahead
@@ -873,13 +899,22 @@ def create_app(
             live.release(thread_id, gone=gone)
 
     def turns(thread_id: str, running: bool) -> list[dict]:
-        """The thread's turns as the screen reads them back (`engine.turns`). A turn
-        that is waiting on a question (a tool that asks before it changes something)
-        reads as stopped with ``needs_decision``, as its stream ended; it is the
+        """The thread's turns as the screen reads them back (`engine.turns`), each with
+        the picture jobs made in it (`media_jobs`, oldest first), and the picture of
+        each one done after the files its replies carry. A turn that is waiting on a
+        question (a tool that asks before it changes something) reads as stopped with ``needs_decision``, as its stream ended; it is the
         thread's last turn, until the question is answered or the next message is
         sent. A change that was said yes to and has no result while no turn is
         `running` in the chat reads ``uncertain``: Splash stopped while making it."""
         found = engine.turns(thread_id, db_path=db_path)
+        made: dict[str, list[media_jobs.Job]] = {}
+        for job in media_jobs.of_thread(thread_id, db_path=db_path):
+            made.setdefault(job.turn_id, []).append(job)
+        for turn in found:
+            own = made.get(turn["turn_id"], [])
+            turn["jobs"] = [media_jobs.page(job, db_path=db_path) for job in own]
+            drawn = [media_jobs.attachment(job) for job in own]
+            turn["reply_attachments"] += [each for each in drawn if each]
         if found and engine.pending_approval(thread_id, db_path=db_path) is not None:
             found[-1]["stopped"] = "needs_decision"
         if not running:
@@ -1219,6 +1254,23 @@ def create_app(
                 "Cache-Control": "private, max-age=31536000, immutable",
             },
         )
+
+    @app.get(f"{API}/jobs/{{job_id}}")
+    def get_job(job_id: str):
+        """A picture job (web/API.md, Job); 404 when there is none."""
+        job = media_jobs.get(job_id, db_path=db_path)
+        if job is None:
+            return _not_found()
+        return media_jobs.page(job, db_path=db_path)
+
+    @app.post(f"{API}/jobs/{{job_id}}/cancel")
+    def cancel_job(job_id: str):
+        """Cancel a picture job that waits or works (its engine is stopped); an ended
+        one is left as it is. The job as it is afterwards; 404 when there is none."""
+        job = media_jobs.cancel(job_id, db_path=db_path)
+        if job is None:
+            return _not_found()
+        return media_jobs.page(job, db_path=db_path)
 
     @app.post(f"{API}/threads/{{thread_id}}/decisions/{{request_id}}")
     def decide(thread_id: str, request_id: str, body: Answer):

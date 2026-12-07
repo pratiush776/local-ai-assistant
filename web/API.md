@@ -30,6 +30,8 @@ to the backend (the page still calls its own origin).
 | `POST /v0/threads/{id}/decisions/{request_id}` | Answers the question a turn is waiting on (see "Asking before a change"). Body `{"answer": "yes" \| "no"}`. | An event stream: the rest of that turn. `404` no such chat; `409` `{"error": "decided"}` the question is not waiting; `409` `{"error": "busy"}`; `422` `{"error": "answer"}` for any other answer |
 | `GET /v0/threads/{id}/events?after={n}` | Joins the turn that is running in the chat (or ended in the last minute), from the event after `n`. `after=0` replays it from the start. | An event stream, or `204` when there is nothing to join |
 | `POST /v0/threads/{id}/stop` | Stops the running turn. | `{"stopped": true \| false}`; the open stream then ends with `done` |
+| `GET /v0/jobs/{job_id}` | One picture job (see "Making a picture"). | a Job; `404` when there is no such job |
+| `POST /v0/jobs/{job_id}/cancel` | Cancels a picture job that is waiting or being drawn; one that has ended is left as it is. No body. | the Job as it is afterwards; `404` when there is no such job |
 | `POST /v0/prepare` | The new-chat screen is open. The backend has the model read, while nobody waits, what every new chat begins with, so the first word comes sooner. Nothing is done while a turn runs. | `204` |
 
 - `last_message_at` and `created_at` are ISO 8601 times in UTC.
@@ -57,8 +59,10 @@ to the backend (the page still calls its own origin).
   next message there is answered sooner.
 - `running` is true while a turn is running in the chat.
 - **`Turn`** is `{"turn_id", "user", "user_attachments", "parts", "reply_attachments",
-  "stopped", "ending"}`: the message, and the files it carries; what the assistant showed
-  for it, in order (`parts`), and the files its replies carry, in order; how it ended:
+  "jobs", "stopped", "ending"}`: the message, and the files it carries; what the assistant
+  showed for it, in order (`parts`), and the files its replies carry, in order, then the
+  picture of each of its jobs that is done; the picture jobs made in it, oldest first
+  (`jobs`, always there, `[]` when there are none; see "Making a picture"); how it ended:
   `null` for a normal answer, or a code from the table below; and `ending`, always there:
   the sentence the backend wrote for the turn's end when it keeps one (today only for
   `unsupported`, see "Pictures"), else `null` (the page writes the other codes'
@@ -134,6 +138,7 @@ kind) and `data` (JSON):
 | `tool_call` | The assistant started looking something up, or (after a yes) making the change. | `{"name", "label"}`. `label` is the plain sentence for the screen: "Checking your calendar…", "Adding the reminder…". |
 | `tool_result` | That look-up ended. | `{"name", "ok"}` |
 | `decision` | The assistant asks before changing something. `done` with `needs_decision` follows at once. | a Decision (see "Asking before a change") |
+| `job` | The turn started a picture job: right after its `tool_result` (or, after a yes, its `outcome`), before the reply. | a Job (see "Making a picture") |
 | `outcome` | What became of the question just answered. Only in the stream of an answer, after the change (for a yes) and before the assistant writes again. | `{"request_id", "outcome": "done" \| "failed" \| "declined"}` |
 | `done` | The turn ended. Always last; the stream then closes. | `{"stopped": null \| "<code>"}` |
 
@@ -193,6 +198,61 @@ server** (`takes` of `GET /v0/models`):
   chat: it is left out of what a model that sees is sent, and the message it came with
   is followed by the line `[A picture the user attached here is no longer available.]`.
 - In the chat list, a first message of pictures alone is titled `[picture]`.
+
+## Making a picture
+
+The person asks for a picture in the chat ("draw me a fox in the snow"); the assistant
+asks for it with its tool, and **a job draws it in the background**: about 40 s for a
+small picture, 1 min 15 s for a medium one (the default), 2 min 15 s for a large one. The
+turn does not wait for it. Its stream is `tool_call` and `tool_result` as for any tool,
+then one `job` event with the Job, then the reply as ordinary `delta` text, written by
+the backend (`"Making your picture. It should take about 1 min 15 s."`, or, when other
+pictures are being drawn first, `"Your picture is in line behind another one."`), then
+`done`. One picture is drawn at a time; the others wait in the order they were asked
+for. When the assistant read text written by someone else earlier in the turn (an email,
+a web page, a file), it asks first, with the usual `decision` ("Make this picture?", the
+description and the size, and how long it takes in its `note`); the `job` event then
+follows the yes, and a no starts nothing. The page follows the job with
+`GET /v0/jobs/{job_id}` (or by reading the chat again); once it is `done`, its picture
+is in `attachment`, read like any picture of the chat
+(`GET /v0/threads/{id}/attachments/{attachment_id}`), and also in its turn's
+`reply_attachments`. The assistant can make pictures only when the backend has a picture
+engine.
+
+### Job
+
+```json
+{
+  "id": "5f0c9e...",
+  "kind": "picture",
+  "state": "working",
+  "step": 4,
+  "steps": 9,
+  "about_s": 77,
+  "elapsed_s": 31.6,
+  "ahead": 0,
+  "size": "medium",
+  "description": "a red fox asleep in the snow, watercolour",
+  "attachment": null,
+  "error": null
+}
+```
+
+- `state`: `"waiting"` (in line), `"working"` (being drawn), `"done"`, `"failed"` or
+  `"cancelled"`.
+- `step` of `steps`: how far the drawing is (0 until it starts; `steps` when done).
+- `about_s`: how long a picture of its size takes, in whole seconds. `elapsed_s`: seconds
+  since it started being drawn, to its end once it has ended; `null` before it started.
+- `ahead`: how many jobs are before it while it waits; `0` otherwise.
+- `size`: `"small"`, `"medium"` or `"large"`. `description`: what is drawn, as the
+  assistant asked for it.
+- `attachment`: the picture, an Attachment `{"id", "kind": "image", "media_type"}`, only
+  when `done`; else `null`.
+- `error`: a sentence for the person, only when `failed`, else `null`:
+  `"The picture could not be made."`, `"There was not enough memory to make the
+  picture."`, `"The picture took too long and was stopped."` (after 10 minutes), or
+  `"Splash was restarted before the picture was finished."`.
+- Deleting a chat cancels its jobs and removes them: they then read as `404`.
 
 ## Asking before a change
 

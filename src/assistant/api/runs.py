@@ -89,7 +89,8 @@ class Answer:
 def _messages(event: Event, answer: Answer | None = None) -> list[tuple[str, dict]]:
     """The stream messages an engine event becomes, none for one the screen does not
     get. A change of the chat's app view is its ``view`` (``{"view": View}``, no
-    ids; ``{"view": null}`` once its app is closed). The sentence a turn ends with is
+    ids; ``{"view": null}`` once its app is closed). A background job a tool started (a
+    picture) is its ``job``, whose data is the job. The sentence a turn ends with is
     left out (the screen says how a turn ended in its own words), except one written at
     the turn, which names what only the backend knows (``"written"``: a model that can
     not see the message's pictures, and those that can): it is a ``delta`` with
@@ -119,6 +120,8 @@ def _messages(event: Event, answer: Answer | None = None) -> list[tuple[str, dic
         return [("tool_result", {"name": event.text, "ok": event.data["ok"]})]
     if event.kind == "view":
         return [("view", {"view": event.data["view"]})]
+    if event.kind == "job":
+        return [("job", event.data["job"])]
     if event.kind == "done":
         done = {"stopped": event.data.get("stopped")}
         if "spoken" in event.data:  # for a voice: the fact lines of the changes made
