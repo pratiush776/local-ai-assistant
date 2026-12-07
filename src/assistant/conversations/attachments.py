@@ -91,15 +91,15 @@ def save(thread_id: str, data: bytes, *, db_path: Path) -> dict:
 
 def read(thread_id: str, attachment_id: str, *, db_path: Path) -> tuple[bytes, str]:
     """The bytes of the chat's file `attachment_id`, and their media type. LookupError
-    when the chat has no such file (an id `save` could not have made is not looked
-    for)."""
+    when the chat has no such file, or it can not be read (an id `save` could not
+    have made is not looked for)."""
     folder = _folder(thread_id, db_path)
     if folder is None or not is_id(attachment_id):
         raise LookupError("no such file")
-    path = folder / attachment_id
-    if not path.is_file():
-        raise LookupError("no such file")
-    data = path.read_bytes()
+    try:
+        data = (folder / attachment_id).read_bytes()
+    except OSError:  # not there, a folder, or not readable
+        raise LookupError("no such file") from None
     found = media_type(data)
     if found is None:
         raise LookupError("no such file")
@@ -125,7 +125,7 @@ def described(
 
 def encoded(thread_id: str, attachment_id: str, *, db_path: Path) -> str:
     """The chat's file `attachment_id` as base64, as a model is sent a picture.
-    LookupError when there is no such file."""
+    LookupError when there is no such file, or it can not be read."""
     data, _ = read(thread_id, attachment_id, db_path=db_path)
     return base64.b64encode(data).decode("ascii")
 

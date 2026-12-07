@@ -57,9 +57,12 @@ to the backend (the page still calls its own origin).
   next message there is answered sooner.
 - `running` is true while a turn is running in the chat.
 - **`Turn`** is `{"turn_id", "user", "user_attachments", "parts", "reply_attachments",
-  "stopped"}`: the message, and the files it carries; what the assistant showed for it,
-  in order (`parts`), and the files its replies carry, in order; and how it ended:
-  `null` for a normal answer, or a code from the table below. Each file is an
+  "stopped", "ending"}`: the message, and the files it carries; what the assistant showed
+  for it, in order (`parts`), and the files its replies carry, in order; how it ended:
+  `null` for a normal answer, or a code from the table below; and `ending`, always there:
+  the sentence the backend wrote for the turn's end when it keeps one (today only for
+  `unsupported`, see "Pictures"), else `null` (the page writes the other codes'
+  sentences). Each file is an
   **Attachment** `{"id", "kind", "media_type"}`, `kind` one of `"image"`, `"audio"`,
   `"video"` (only pictures are sent today); both lists are always there, `[]` when
   there are none. `user` is the message's text as it was typed: `""` for a message of
@@ -169,7 +172,8 @@ backend reads what it is from the file's own first bytes, and the `Content-Type`
 name the same type (anything else, SVG included, is `415`). A picture is read back with
 `GET /v0/threads/{id}/attachments/{attachment_id}` (served `inline`, never sniffed as
 another type, and cacheable for good: a picture never changes). An upload that is never
-sent stays until its chat is deleted; deleting a chat deletes its pictures.
+sent stays until its chat is deleted; deleting a chat deletes its pictures, whether the
+user deletes it or its text expires.
 
 Which model answers is chosen in Settings, and **what it takes comes from the model
 server** (`takes` of `GET /v0/models`):
@@ -183,8 +187,11 @@ server** (`takes` of `GET /v0/models`):
   can: <names>."` (the models that see pictures), or `"<model> can't
   see pictures. No model on this Mac can see pictures."` The message is kept: after a
   switch to a model that sees, the next message can ask about it. Read back, the turn
-  has `stopped: "unsupported"` and no parts (the sentence is not kept for the page).
+  has `stopped: "unsupported"`, no parts, and the same sentence as its `ending`.
   On later turns that model is told, in words, that a picture was there.
+- **A picture whose file is gone** (removed from the disk by hand) does not stop the
+  chat: it is left out of what a model that sees is sent, and the message it came with
+  is followed by the line `[A picture the user attached here is no longer available.]`.
 - In the chat list, a first message of pictures alone is titled `[picture]`.
 
 ## Asking before a change

@@ -118,8 +118,10 @@ def test_turns_reads_each_turn_with_its_answer_and_how_it_stopped(model_server, 
         "parts": [{"type": "text", "text": "Hello there."}],
         "reply_attachments": [],
         "stopped": None,
+        "ending": None,
     }
     assert second["user"] == "2+2?" and second["stopped"] == "cut_off"
+    assert second["ending"] is None  # a sentence of `ENDINGS` is the screen's own
     # replies that follow one another, a look-up between them, are one text part
     assert second["parts"] == [
         {"type": "text", "text": f"Let me work it out.{SEP}Four, and then"}

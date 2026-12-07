@@ -95,6 +95,10 @@ CANNOT_SEE = "[The user attached a picture here. You cannot see pictures.]"
 CANNOT_SEE_SEVERAL = (
     "[The user attached {count} pictures here. You cannot see pictures.]"
 )
+# A picture whose file can not be read (`Pictures` raised LookupError) is left out of
+# ``images``, and the message's text is followed by this line, once for each such
+# picture: the chat goes on without it.
+PICTURE_GONE = "[A picture the user attached here is no longer available.]"
 Pictures = Callable[[str], str]
 
 # Shown in place of a result that the record does not have. The wording is true both
@@ -410,14 +414,19 @@ def _pictures_of(payload: dict) -> list[dict]:
     return [a for a in payload.get("attachments", ()) if a["kind"] == "image"]
 
 
-def _user_content(payload: dict, hints: Mapping[str, str], *, sees: bool) -> str:
+def _user_content(
+    payload: dict, hints: Mapping[str, str], *, sees: bool, gone: int = 0
+) -> str:
     """A user message's text, then, for a model that does not see its pictures, the
-    line that says so (`CANNOT_SEE`), then its surface's hint."""
+    line that says so (`CANNOT_SEE`), or, for one that does, a `PICTURE_GONE` line for
+    each of the `gone` pictures that could not be read; then its surface's hint."""
     text = payload["text"]
     count = len(_pictures_of(payload))
+    lines = [PICTURE_GONE] * gone
     if count and not sees:
-        line = CANNOT_SEE if count == 1 else CANNOT_SEE_SEVERAL.format(count=count)
-        text = f"{text}\n{line}" if text else line
+        lines = [CANNOT_SEE if count == 1 else CANNOT_SEE_SEVERAL.format(count=count)]
+    if lines:
+        text = "\n".join([text, *lines] if text else lines)
     hint = hints.get(payload["surface"])
     return f"{text}\n\n{hint}" if hint else text
 
@@ -764,19 +773,25 @@ def _lay_out(
         turn_id = entry.turn_id
 
         if entry.kind == "user":
+            images: list[str] = []
+            gone = 0
+            for picture in _pictures_of(payload) if pictures is not None else ():
+                try:
+                    images.append(pictures(picture["id"]))
+                except LookupError:  # its file is gone: the chat goes on without it
+                    gone += 1
             content = _user_content(
-                payload, settings.surface_hints, sees=pictures is not None
+                payload, settings.surface_hints, sees=pictures is not None, gone=gone
             )
             if clicked is not None and clicked[0] == entry.id:
                 content = f"{clicked[1]}\n{content}"
             if in_front is not None and in_front[0] == entry.id:
                 content = f"{in_front[1]}\n\n{content}"
             user: dict = {"role": "user", "content": content}
-            shown = _pictures_of(payload)
-            if shown and pictures is not None:
+            if images:
                 # Not counted in the size: the server's own count of the next reply
                 # (`tokens_read`) is the first to include them.
-                user["images"] = [pictures(picture["id"]) for picture in shown]
+                user["images"] = images
             add(user, entry.id, len(content))
             continue
 
@@ -1035,7 +1050,9 @@ def build(
     `pictures` reads a picture a user message carries, as base64, by its attachment id,
     when the model the request is for sees pictures: each such message is sent with
     them (``images``). None when it does not: each such message says so in a line
-    instead (`CANNOT_SEE`). It is the one thing `build` reads besides its arguments.
+    instead (`CANNOT_SEE`). It is the one thing `build` reads besides its arguments. A
+    picture it can not read (it raises LookupError) is left out, and its message says
+    so in a line (`PICTURE_GONE`); saying so in the log is the reader's to do.
 
     The instructions, the menu, the profile and whether the model sees pictures are
     arguments, not record: if a caller passes different ones on the next call, the

@@ -265,6 +265,21 @@ def test_deleting_a_chat_removes_its_files_and_keeping_it_keeps_them(thread, db)
     assert not folder.exists()
 
 
+def test_a_delete_stands_when_its_files_can_not_be_removed(
+    thread, db, monkeypatch, caplog
+):
+    record.append_user(thread, record.new_turn_id(), "hi", surface="web", db_path=db)
+    files.save(thread, PNG, db_path=db)
+
+    def stuck(thread_id, *, db_path):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(files, "remove", stuck)
+    assert conversations.delete_chat(thread, discard=True, db_path=db) == "deleted"
+    assert conversations.get_thread(thread, db_path=db) is None
+    assert "could not be removed" in caplog.text
+
+
 # ---------- what the model is sent ----------
 
 ROOMY = builder.Settings(window=200_000)
@@ -340,6 +355,69 @@ def test_a_spoken_message_with_a_picture_keeps_its_hint_last(thread, db):
     )
 
 
+def seen(thread, db, entries):
+    """How the engine reads a chat's pictures for one request to a model that sees."""
+    return engine._pictures(thread, db, entries, lambda: ["image"])
+
+
+def test_a_picture_whose_file_is_gone_is_left_out_and_said(thread, db, caplog):
+    kept, lost, also = (picture(thread, db, data) for data in (PNG, JPEG, WEBP))
+    (db.parent / files.FOLDER / thread / lost["id"]).unlink()
+    entries = entries_with(thread, db, "which is nicer?", [kept, lost, also])
+
+    with caplog.at_level("WARNING", logger=engine.__name__):
+        built = builder.build(
+            entries,
+            instructions="Be brief.",
+            tools=None,
+            settings=ROOMY,
+            pictures=seen(thread, db, entries),
+        )
+
+    assert built.messages[-1] == {
+        "role": "user",
+        "content": f"which is nicer?\n{builder.PICTURE_GONE}",
+        "images": [base64.b64encode(data).decode() for data in (PNG, WEBP)],
+    }
+    assert builder.PICTURE_GONE == (
+        "[A picture the user attached here is no longer available.]"
+    )
+    assert len(caplog.records) == 1
+
+
+def test_lost_files_across_a_chat_are_warned_of_once(thread, db, caplog):
+    first, second = picture(thread, db), picture(thread, db)
+    entries_with(thread, db, "this one?", [first])
+    for each in (first, second):
+        (db.parent / files.FOLDER / thread / each["id"]).unlink()
+    entries = entries_with(thread, db, "", [second])
+
+    with caplog.at_level("WARNING", logger=engine.__name__):
+        built = builder.build(
+            entries,
+            instructions="Be brief.",
+            tools=None,
+            settings=ROOMY,
+            pictures=seen(thread, db, entries),
+        )
+
+    said = [m for m in built.messages if m["role"] == "user"]
+    assert said == [
+        {"role": "user", "content": f"this one?\n{builder.PICTURE_GONE}"},
+        {"role": "user", "content": builder.PICTURE_GONE},
+    ]
+    assert len(caplog.records) == 1
+
+
+def test_a_file_that_can_not_be_read_is_not_there(thread, db):
+    gone = picture(thread, db)
+    path = db.parent / files.FOLDER / thread / gone["id"]
+    path.unlink()
+    path.mkdir()  # something is there, but it is no file
+    with pytest.raises(LookupError):
+        files.encoded(thread, gone["id"], db_path=db)
+
+
 @pytest.fixture
 def sight(model_server, monkeypatch):
     """The model server with `CAPABILITIES`; nobody is a contact."""
@@ -383,6 +461,26 @@ def test_a_read_ahead_sends_the_pictures_as_the_turn_does(sight, thread, db):
         == (answered.json["messages"])
     )
     assert answered.json["messages"][-1]["images"] == [base64.b64encode(PNG).decode()]
+
+
+def test_a_chat_whose_picture_file_is_gone_goes_on(sight, thread, db):
+    gateway.set_primary_model(SEES)
+    kept, lost = picture(thread, db, PNG), picture(thread, db, JPEG)
+    sight.script(reply("A cat."), reply("Still a cat."))
+    turn(thread, db, "what are these?", [kept, lost])
+    (db.parent / files.FOLDER / thread / lost["id"]).unlink()
+
+    events = turn(thread, db, "and now?")
+
+    [done] = [e for e in events if e.kind == "done"]
+    assert done.data.get("stopped") is None
+    _, later = sight.chats
+    [earlier] = [m for m in later.json["messages"] if m.get("images")]
+    assert earlier == {
+        "role": "user",
+        "content": f"what are these?\n{builder.PICTURE_GONE}",
+        "images": [base64.b64encode(PNG).decode()],
+    }
 
 
 def test_no_model_server_is_asked_what_a_model_takes_for_a_chat_without_pictures(

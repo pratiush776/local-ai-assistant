@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from assistant.conversations import harvest, record, store
+from assistant.conversations import attachments, harvest, record, store
 
 OLD = "2026-10-01T00:00:00+00:00"
 NOW = datetime(2026, 11, 27, tzinfo=UTC)
@@ -314,6 +314,40 @@ def test_a_message_brings_a_deleted_thread_back_to_life(db):
     assert store.retire_idle(far, far, db_path=db) == [tid]
 
 
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+
+
+def _with_a_picture(db, tid):
+    """The thread's folder of files, with one picture kept in it."""
+    attachments.save(tid, PNG, db_path=db)
+    folder = db.parent / attachments.FOLDER / tid
+    assert folder.exists()
+    return folder
+
+
+def test_the_long_ttl_delete_removes_the_threads_pictures(db):
+    tid = _harvested(db)
+    folder = _with_a_picture(db, tid)
+    other = _with_a_picture(db, _retired_thread(db))
+
+    assert harvest.delete_expired(NOW, db_path=db) == [tid]
+
+    assert not folder.exists()
+    assert other.exists()  # another chat's pictures stay
+
+
+def test_a_refused_delete_keeps_the_threads_pictures(db):
+    tid = _harvested(db)
+    folder = _with_a_picture(db, tid)
+    store.set_pinned(tid, True, db_path=db)
+
+    assert not store.delete_thread_content(
+        tid, cutoff=CUTOFF, now=NOW.isoformat(), db_path=db
+    )
+
+    assert folder.exists()
+
+
 # ---------- job threads: listed apart, never in the chat lifecycle, expired whole ----------
 
 
@@ -383,6 +417,17 @@ def test_a_job_thread_with_activity_since_the_scan_is_left_alone(db):
     assert gone is False
     assert store.get_thread(tid, db_path=db) is not None
     assert record.entries(tid, db_path=db)
+
+
+def test_an_expired_job_thread_goes_with_its_pictures(db):
+    expired = _job_thread(db, last="2026-10-20T00:00:00+00:00")
+    young = _job_thread(db, last="2026-11-20T00:00:00+00:00")
+    gone, kept = _with_a_picture(db, expired), _with_a_picture(db, young)
+
+    assert harvest.expire_job_threads(NOW, db_path=db) == [expired]
+
+    assert not gone.exists()
+    assert kept.exists()  # left alone, with its pictures
 
 
 def test_the_scheduled_delete_also_expires_job_threads(db):

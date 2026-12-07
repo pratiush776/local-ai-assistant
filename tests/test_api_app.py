@@ -3446,7 +3446,7 @@ def test_a_model_that_can_not_see_says_so_without_a_model_call(
     [said] = [e for e in record.entries(thread_id, db_path=db) if e.kind == "user"]
     assert said.payload == {"text": "", "surface": "web", "attachments": attached}
     [turn] = read_thread(seeing, thread_id)["turns"]
-    assert turn["stopped"] == "unsupported"
+    assert turn["stopped"] == "unsupported" and turn["ending"] == sentence
     assert (turn["user"], turn["user_attachments"]) == ("", attached)
     assert turn["parts"] == [] and turn["reply_attachments"] == []
     assert listed(seeing, thread_id)["title"] == "[picture]"
@@ -3454,6 +3454,20 @@ def test_a_model_that_can_not_see_says_so_without_a_model_call(
         {"role": "user", "content": "[picture]"},
         {"role": "assistant", "content": sentence},
     ]
+
+
+def test_the_sentence_reads_back_after_the_run_is_gone(db, start, sight, ran):
+    with serving(db) as first:
+        thread_id = new_thread(first)
+        sent = send_pictures(first, thread_id, "look", [uploaded(first, thread_id)])
+    sentence = sent[1]["data"]["text"]
+    assert sentence.startswith(f"{SPARK} can't see pictures.")
+
+    with serving(db) as restarted:  # a new app: no run of that turn is held
+        [turn] = read_thread(restarted, thread_id)["turns"]
+
+    assert turn["stopped"] == "unsupported" and turn["ending"] == sentence
+    assert turn["parts"] == []
 
 
 def test_when_no_model_sees_the_sentence_says_so(seeing, db, model_server, sight):

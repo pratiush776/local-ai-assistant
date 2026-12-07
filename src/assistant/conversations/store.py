@@ -21,6 +21,7 @@ Lifecycle status:  active -> retired -> deleted. `extracting` is the harvest's c
 state: a retired thread being harvested right now (see the harvest lifecycle below).
 """
 
+import logging
 import sqlite3
 import uuid
 from collections.abc import Iterator, Sequence
@@ -31,6 +32,8 @@ from pathlib import Path
 
 from ..storage import APP_DB_PATH
 from . import attachments
+
+log = logging.getLogger(__name__)
 
 # A short display title is derived from the thread's first user message.
 _TITLE_CHARS = 60
@@ -282,15 +285,26 @@ def delete_chat(
     - ``none``, or ``pending`` with `discard`: the row and the record are erased
       outright. Nothing cites a chat that was never harvested.
 
-    Either way its files go too (`attachments.remove`), once the transaction is in.
+    Either way its files go too (`_remove_files`), once the transaction is in.
 
     Returns ``"deleted"``, or why nothing was deleted: ``"not_saved"`` (``pending``
     without `discard`: what was said would be lost), ``"saving"`` (the harvest holds
     it), ``"missing"`` (no such chat: none, already deleted, or a job thread)."""
     outcome = _delete_chat(thread_id, discard=discard, now=now, db_path=db_path)
     if outcome == "deleted":
-        attachments.remove(thread_id, db_path=db_path)
+        _remove_files(thread_id, db_path=db_path)
     return outcome
+
+
+def _remove_files(thread_id: str, *, db_path: Path) -> None:
+    """The files a deleted thread's messages carried (`attachments`), removed. Every
+    delete that erases a thread's record calls it once its transaction is in, so a
+    file never outlives the record that names it. The delete stands even when the
+    removal fails: that is logged, and the files are left."""
+    try:
+        attachments.remove(thread_id, db_path=db_path)
+    except OSError:
+        log.warning("the files of deleted thread %s could not be removed", thread_id)
 
 
 def _delete_chat(
@@ -536,7 +550,8 @@ def delete_thread_content(
 
     The raw content is everything the thread record holds for it (messages, replies,
     tool results, notes): text the delete rule has expired must not survive anywhere.
-    Row and record change in this one transaction.
+    Row and record change in this one transaction; the files its messages carried go
+    once it is in (`_remove_files`).
 
     Eligibility is RE-CHECKED inside this transaction against `cutoff`, using the same D4
     predicate as `deletable_thread_ids`: a thread pinned, re-activated, given a new message,
@@ -555,7 +570,8 @@ def delete_thread_content(
         if gated.rowcount == 0:
             return False  # no longer eligible — content left intact
         db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
-        return True
+    _remove_files(thread_id, db_path=db_path)
+    return True
 
 
 # ---------- job threads: deleted outright once idle past their TTL ----------
@@ -577,9 +593,10 @@ def delete_job_thread(
     thread_id: str, *, cutoff: str, db_path: Path = APP_DB_PATH
 ) -> bool:
     """Delete a job thread outright: its index row and every entry the record holds for
-    it, in one transaction. No tombstone: nothing cites a job thread. Re-checked inside
-    the transaction against `cutoff`, so a thread with new activity since the scan is
-    left as it is. Returns True when it was deleted."""
+    it, in one transaction, then the files its messages carried (`_remove_files`). No
+    tombstone: nothing cites a job thread. Re-checked inside the transaction against
+    `cutoff`, so a thread with new activity since the scan is left as it is. Returns
+    True when it was deleted."""
     with connect(db_path) as db:
         gone = db.execute(
             "DELETE FROM conversations "
@@ -589,4 +606,5 @@ def delete_job_thread(
         if gone.rowcount == 0:
             return False
         db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
-        return True
+    _remove_files(thread_id, db_path=db_path)
+    return True

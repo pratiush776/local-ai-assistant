@@ -598,7 +598,8 @@ def _pictures(
     (`builder.build`'s `pictures`): read from the chat's files, when the model takes
     pictures (`takes`); None when it does not. What the model takes is asked only when
     a message there carries a picture. When the model server can not say, the model is
-    taken as one that does not see (logged): the call that follows fails as well."""
+    taken as one that does not see (logged): the call that follows fails as well. It
+    is made anew for each request (`_reader`)."""
     if not any(e.kind == "user" and files.pictures(_attached(e)) for e in entries):
         return None
     try:
@@ -606,7 +607,28 @@ def _pictures(
     except (httpx.HTTPError, ValueError) as exc:
         log.warning("what the model takes could not be asked: %s", exc)
         return None
-    return partial(files.encoded, thread_id, db_path=db_path) if sees else None
+    return _reader(thread_id, db_path) if sees else None
+
+
+def _reader(thread_id: str, db_path: Path) -> builder.Pictures:
+    """The chat's pictures as base64, by attachment id, for one request. A picture
+    whose file can not be read raises LookupError (the builder leaves it out and says
+    so in its message); the first of those is logged, so a request logs it once."""
+    warned = False
+
+    def read(attachment_id: str) -> str:
+        nonlocal warned
+        try:
+            return files.encoded(thread_id, attachment_id, db_path=db_path)
+        except LookupError:
+            if not warned:
+                warned = True
+                log.warning(
+                    "a picture of chat %s could not be read; it is left out", thread_id
+                )
+            raise
+
+    return read
 
 
 def _view(thread_id: str, db_path: Path) -> app_view.View | None:
@@ -1251,11 +1273,13 @@ def history(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
 
 def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
     """The turns of the thread, oldest first, from the record alone, as ``{"turn_id",
-    "user", "user_attachments", "parts", "reply_attachments", "stopped"}``: the user's
-    message (empty for a reply with no user message before it, which a migrated thread
-    can have) and the files it carries; what the turn showed, in order, without the
-    sentence it ended with (`_turn_parts`), and the files its replies carry, in order;
-    and how it stopped (`_stopped`), None when it ended naturally or has not ended.
+    "user", "user_attachments", "parts", "reply_attachments", "stopped", "ending"}``:
+    the user's message (empty for a reply with no user message before it, which a
+    migrated thread can have) and the files it carries; what the turn showed, in order,
+    without the sentence it ended with (`_turn_parts`), and the files its replies carry,
+    in order; how it stopped (`_stopped`), None when it ended naturally or has not
+    ended; and the sentence written at the turn that it ended with (`_written`), None
+    when the record keeps none (the sentences of `ENDINGS` are the screen's own).
     Files are as the record holds them (``{"id", "kind", "media_type"}``), ``[]`` when
     there are none. A turn code made for
     a list the user asked for on the screen (its ``screen_call`` note) is not among
@@ -1292,6 +1316,7 @@ def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
                 each for e in own if e.kind == "assistant" for each in _attached(e)
             ],
             "stopped": _stopped(own),
+            "ending": _written(own),
         }
         for turn_id, own in by_turn.items()
         if not any(e.kind == "note" and e.payload["what"] == SCREEN_CALL for e in own)
