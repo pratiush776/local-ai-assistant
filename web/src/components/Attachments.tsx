@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import type { Attachment } from '../core/types'
 import { useServices } from '../services'
@@ -11,13 +11,26 @@ interface Props {
   side: 'person' | 'answer'
   /** The message as the chat recorded it: its pictures come from the backend from now on. */
   recorded?: boolean
+  /** The pictures made here (by a job): square, so their box has its size before they load. */
+  square?: ReadonlySet<string>
+  /** The pictures just made, while this screen shows them: each fades in once it has loaded. */
+  arriving?: ReadonlySet<string>
 }
+
+const NONE: ReadonlySet<string> = new Set()
 
 /**
  * The files attached to a message, above its text, in their order: a picture as a
  * thumbnail that opens larger, sound as an audio player, video as a video player.
  */
-export function AttachmentList({ threadId, attachments, side, recorded = false }: Props) {
+export function AttachmentList({
+  threadId,
+  attachments,
+  side,
+  recorded = false,
+  square = NONE,
+  arriving = NONE,
+}: Props) {
   const pictures = attachments.filter((attachment) => attachment.kind === 'image')
   const sounds = attachments.filter((attachment) => attachment.kind === 'audio')
   const videos = attachments.filter((attachment) => attachment.kind === 'video')
@@ -34,6 +47,8 @@ export function AttachmentList({ threadId, attachments, side, recorded = false }
               attachment={attachment}
               label={label(pictures, 'Picture', attachment)}
               recorded={recorded}
+              square={square.has(attachment.id)}
+              arriving={arriving.has(attachment.id)}
             />
           )
         }
@@ -77,31 +92,48 @@ function usePictureSource(threadId: string, id: string, recorded: boolean): stri
 
 /**
  * A picture: a thumbnail of a fixed height (its box is there before the picture loads, so
- * the chat does not move), its own width, rounded as a bubble. Pressed, it opens larger in a
- * dialog over the dimmed page; Escape, the close button or a press outside closes it, and
- * the focus goes back to the thumbnail.
+ * the chat does not move), its own width (a square one's width too), rounded as a bubble.
+ * One that arrives on this screen fades in once it has loaded, so its empty box never
+ * shows (one that can not be loaded shows its box, as any other does). Pressed, it opens larger in a dialog over the dimmed page; Escape, the close button
+ * or a press outside closes it, and the focus goes back to the thumbnail.
  */
 function Picture({
   threadId,
   attachment,
   label,
   recorded,
+  square,
+  arriving,
 }: {
   threadId: string
   attachment: Attachment
   label: string
   recorded: boolean
+  square: boolean
+  arriving: boolean
 }) {
   const src = usePictureSource(threadId, attachment.id, recorded)
+  // Whether it came in on this screen is taken once: it keeps fading in when the chat is
+  // read again and the picture is listed with the turn's attachments.
+  const [fades] = useState(arriving)
+  const [settled, setSettled] = useState(false)
+  const hidden = fades && !settled
   return (
     <Dialog.Root>
       <Dialog.Trigger className="max-w-full cursor-pointer rounded-bubble">
         <img
+          ref={(img) => {
+            if (img?.complete && img.naturalWidth > 0) setSettled(true)
+          }}
+          onLoad={() => setSettled(true)}
+          onError={() => setSettled(true)}
           src={src}
           alt={label}
           loading="lazy"
           decoding="async"
-          className="block h-36 w-auto max-w-full min-w-16 rounded-bubble border border-rule bg-tint object-cover"
+          className={`block h-36 max-w-full rounded-bubble border border-rule bg-tint object-cover ${
+            square ? 'w-36' : 'w-auto min-w-16'
+          } ${fades ? 'transition-opacity duration-(--motion-base) ease-out' : ''} ${hidden ? 'opacity-0' : ''}`}
         />
       </Dialog.Trigger>
       <Dialog.Portal>

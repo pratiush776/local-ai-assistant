@@ -1,6 +1,6 @@
 import type { Api } from './api'
 import { readEvents } from './sse'
-import type { Attachment, Part, TurnEvent } from './types'
+import type { Attachment, Job, Part, TurnEvent } from './types'
 import { answerStart, applyEvent, joinStart, startTurn, type LiveTurn } from './turn'
 
 /** The turn a chat is drawing from its event stream, until the chat is read again. */
@@ -15,6 +15,8 @@ export interface LiveEntry {
    * ones after them arrived live. A turn that starts from none is a message just sent.
    */
   readonly seeded: number
+  /** How many of the turn's jobs were read back with the chat; the ones after them arrived live. */
+  readonly seededJobs: number
   /** The question this entry answers, or `null` for a message sent or a turn joined. */
   readonly answered: string | null
 }
@@ -39,8 +41,8 @@ export interface SendOptions {
   onEvent?: (event: TurnEvent, clientId: string) => void
 }
 
-/** What a turn is drawn from: the message, its attachments and the parts recorded for it. */
-type Recorded = { user: string; user_attachments: Attachment[]; parts: Part[] }
+/** What a turn is drawn from: the message, its attachments and the parts and jobs recorded for it. */
+type Recorded = { user: string; user_attachments: Attachment[]; parts: Part[]; jobs: Job[] }
 
 export interface LiveHooks {
   /** The backend has the message (the `turn` event arrived). */
@@ -97,7 +99,7 @@ export class LiveTurns {
   send(threadId: string, text: string, base: number, options: SendOptions = {}): Promise<SendResult> {
     const clientId = crypto.randomUUID()
     const attachments = options.attachments ?? []
-    const key = this.begin(threadId, { user: text, user_attachments: attachments, parts: [] }, base)
+    const key = this.begin(threadId, { user: text, user_attachments: attachments, parts: [], jobs: [] }, base)
     const ids = attachments.map((attachment) => attachment.id)
     // Sending the same client_id again joins the turn it already started (web/API.md).
     const open = () => this.api.send(threadId, text, clientId, options.speak, ids)
@@ -148,9 +150,10 @@ export class LiveTurns {
     const key = ++this.lastKey
     this.put(threadId, {
       key,
-      turn: startTurn(from.user, from.parts, from.user_attachments),
+      turn: startTurn(from.user, from.parts, from.user_attachments, from.jobs),
       base,
       seeded: from.parts.length,
+      seededJobs: from.jobs.length,
       answered,
     })
     return key

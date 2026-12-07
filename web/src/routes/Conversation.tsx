@@ -18,7 +18,7 @@ import { replacedIds, shownParts, waitingDecision } from '../core/decisions'
 import { endingFor } from '../core/endings'
 import type { LiveEntry } from '../core/live'
 import { momentOf } from '../core/turn'
-import type { Attachment, Part } from '../core/types'
+import type { Attachment, Job, Part } from '../core/types'
 import {
   statusQuery,
   threadQuery,
@@ -44,7 +44,7 @@ export function Conversation() {
 
 /** Answers a question of the turn it sits in: that turn, and how many turns come before it. */
 type AnswerCard = (
-  turn: { user: string; user_attachments: Attachment[]; parts: Part[] },
+  turn: { user: string; user_attachments: Attachment[]; parts: Part[]; jobs: Job[] },
   base: number,
   requestId: string,
   answer: 'yes' | 'no',
@@ -99,7 +99,11 @@ function ConversationView({ threadId }: { threadId: string }) {
   useEffect(() => {
     if (!thread?.running || live.get(threadId)) return
     const last = thread.turns.at(-1)
-    live.join(threadId, last ?? { user: '', user_attachments: [], parts: [] }, Math.max(thread.turns.length - 1, 0))
+    live.join(
+      threadId,
+      last ?? { user: '', user_attachments: [], parts: [], jobs: [] },
+      Math.max(thread.turns.length - 1, 0),
+    )
   }, [thread, threadId, live])
 
   // New text scrolls into view unless the reader has scrolled up.
@@ -205,6 +209,7 @@ function ConversationView({ threadId }: { threadId: string }) {
                   threadId={threadId}
                   attachments={turn.reply_attachments}
                   parts={drawn[index]}
+                  jobs={turn.jobs}
                   ending={endingFor(turn.stopped, turn.ending)}
                   onRetry={
                     last && !running ? () => void send(turn.user, { attachments: turn.user_attachments }) : undefined
@@ -326,6 +331,8 @@ function LiveTurnView({
         threadId={threadId}
         attachments={[]}
         parts={parts}
+        jobs={entry.turn.jobs}
+        jobsArrivedFrom={entry.seededJobs}
         live
         working={working}
         ending={entry.turn.ended ? endingFor(entry.turn.stopped, entry.turn.ending) : null}

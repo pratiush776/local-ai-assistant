@@ -21,6 +21,16 @@
 //   "close"        the assistant closes the app: a `view` event with no view, then one line
 //   "email"        finds the five latest emails: the chat's Mail view (a `view` event),
 //                  then one line.
+//   "draw …"       (a message that starts with "draw") sets a picture to be made: a
+//                  look-up, a `job` event, then "Making your picture. It should take about
+//                  1 min 15 s." The job waits 2.5 s, then works through 9 steps, 0.7 s
+//                  each, and is done with a small square picture, which the turn's
+//                  `reply_attachments` then hold. "hold" in the message keeps it at step 4
+//                  of 9 until it is cancelled; "fail" makes it fail at step 3. Each chat
+//                  has its own line of jobs (so a job held in one test never holds up
+//                  another's): a second picture asked for in a chat waits behind the first,
+//                  its `ahead` saying how many. `GET /v0/jobs/{id}` reads a job and
+//                  `POST /v0/jobs/{id}/cancel` cancels it; an unknown id is a 404.
 // A view the assistant opens takes the place of any other app's. Through `POST …/view`
 // Mail's rows open and close, a Reminders row is ticked done or not done (at once; the
 // tab is listed again, so the row leaves it), each app's tabs make new lists, Mail's
@@ -73,6 +83,7 @@
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
+import { crc32, deflateSync } from 'node:zlib'
 
 const FIRST_SIGN_MS = 800
 const WAKE_MS = 3000
@@ -124,6 +135,20 @@ const CUT_ANSWER =
   'The last change on the list is about how receipts are handled once a trip is over, and it starts with the'
 
 const SHORT_ANSWER = 'Here is a short answer from the stand-in backend. Nothing was looked up.'
+
+/** A picture job: its steps, its expected duration, and the stand-in's pace through them. */
+const JOB_STEPS = 9
+const JOB_ABOUT_S = 75
+/** How long a job first in line waits before it starts working. */
+const JOB_WAIT_MS = 2500
+const JOB_STEP_MS = 700
+/** Where a job asked to "hold" stays, and where one asked to "fail" fails. */
+const JOB_HOLD_STEP = 4
+const JOB_FAIL_STEP = 3
+const JOB_ERROR = 'The picture engine stopped before the picture was finished.'
+const JOB_REPLY = 'Making your picture. It should take about 1 min 15 s.'
+/** The side of the pictures the stand-in makes, in pixels: they are square. */
+const PICTURE_SIDE = 256
 
 /**
  * Older mail, read and unstarred, two a day back from November 9: newsletters and notices
@@ -652,7 +677,8 @@ function allRows(thread, view) {
 /**
  * @typedef {{
  *   turn_id: string, user: string, user_attachments: Attachment[], parts: Part[],
- *   reply_attachments: Attachment[], stopped: string | null, ending: string | null
+ *   reply_attachments: Attachment[], jobIds: string[], stopped: string | null,
+ *   ending: string | null
  * }} Turn
  */
 /**
@@ -681,6 +707,148 @@ function allRows(thread, view) {
 /** @type {Map<string, Thread>} */
 const threads = new Map()
 let wakingUntil = 0
+
+/**
+ * The picture jobs, by id: each with its chat and turn, where it stands, and the timer that
+ * moves it on.
+ * @type {Map<string, { id: string, thread: Thread, turn: Turn, state: string, step: number,
+ *   description: string, hold: boolean, fail: boolean, attachment: Attachment | null,
+ *   error: string | null, timer: ReturnType<typeof setTimeout> | null }>}
+ */
+const jobs = new Map()
+let lastJob = 0
+
+/** A PNG of `side` by `side` pixels: a soft gradient from amber to plum. */
+function squarePng(side) {
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(4)
+    head.writeUInt32BE(data.length)
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data])
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(crc32(body))
+    return Buffer.concat([head, body, crc])
+  }
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(side, 0)
+  header.writeUInt32BE(side, 4)
+  header.set([8, 2, 0, 0, 0], 8) // 8 bits, RGB
+  const [from, to] = [
+    [214, 134, 26],
+    [90, 40, 70],
+  ]
+  const rows = Buffer.alloc((side * 3 + 1) * side)
+  for (let y = 0; y < side; y++) {
+    for (let x = 0; x < side; x++) {
+      const t = (x + y) / (2 * side)
+      const at = y * (side * 3 + 1) + 1 + x * 3
+      for (let c = 0; c < 3; c++) rows[at + c] = Math.round(from[c] + (to[c] - from[c]) * t)
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(rows)),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+const jobActive = (job) => job.state === 'waiting' || job.state === 'working'
+
+/** A chat's jobs still in line or being made, in order. */
+const lineOf = (thread) => [...jobs.values()].filter((job) => job.thread === thread && jobActive(job))
+
+/** A job as web/API.md gives it. Its time so far follows its step. */
+function publicJob(job) {
+  return {
+    id: job.id,
+    kind: 'picture',
+    state: job.state,
+    step: job.step,
+    steps: JOB_STEPS,
+    about_s: JOB_ABOUT_S,
+    elapsed_s: job.state === 'waiting' ? null : Math.round((job.step / JOB_STEPS) * JOB_ABOUT_S * 10) / 10,
+    ahead: job.state === 'waiting' ? lineOf(job.thread).indexOf(job) : 0,
+    size: 'medium',
+    description: job.description,
+    attachment: job.attachment,
+    error: job.error,
+  }
+}
+
+/**
+ * Sets a picture to be made for the chat's turn: "hold" and "fail" in the message say how
+ * it goes; the rest of what follows "draw" says what is made. It waits in its chat's line.
+ */
+function newJob(thread, turn, message) {
+  lastJob += 1
+  const words = message
+    .replace(/^draw\b/i, '')
+    .replace(/\b(hold|fail)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const job = {
+    id: `job_${lastJob}`,
+    thread,
+    turn,
+    state: 'waiting',
+    step: 0,
+    description: words ? words.charAt(0).toUpperCase() + words.slice(1) : 'A picture',
+    hold: /\bhold\b/i.test(message),
+    fail: /\bfail\b/i.test(message),
+    attachment: null,
+    error: null,
+    timer: null,
+  }
+  jobs.set(job.id, job)
+  nextInLine(thread)
+  return job
+}
+
+/** The chat's first job in line starts working after a short wait, unless one works already. */
+function nextInLine(thread) {
+  const first = lineOf(thread)[0]
+  if (!first || first.state === 'working' || first.timer) return
+  first.timer = setTimeout(() => {
+    first.timer = null
+    if (first.state !== 'waiting') return
+    first.state = 'working'
+    nextStep(first)
+  }, JOB_WAIT_MS)
+}
+
+/** A working job's next step: held, failed, or on to the next; past the last, done with its picture. */
+function nextStep(job) {
+  job.step += 1
+  if (job.fail && job.step === JOB_FAIL_STEP) return end(job, 'failed')
+  if (job.step > JOB_STEPS) {
+    job.step = JOB_STEPS
+    const bytes = squarePng(PICTURE_SIDE)
+    const attachment = { id: randomUUID().replaceAll('-', ''), kind: 'image', media_type: 'image/png' }
+    job.thread.files.set(attachment.id, { ...attachment, bytes })
+    job.turn.reply_attachments.push(attachment)
+    job.attachment = attachment
+    return end(job, 'done')
+  }
+  if (job.hold && job.step === JOB_HOLD_STEP) return
+  job.timer = setTimeout(() => {
+    job.timer = null
+    nextStep(job)
+  }, JOB_STEP_MS)
+}
+
+/** A job ends (done, failed or cancelled); the next in its chat's line goes on. */
+function end(job, state) {
+  clearTimeout(job.timer)
+  job.timer = null
+  job.state = state
+  if (state === 'failed') job.error = JOB_ERROR
+  nextInLine(job.thread)
+}
+
+/** A turn as web/API.md gives it, with its jobs as they stand. */
+function publicTurn({ jobIds, ...turn }) {
+  return { ...turn, jobs: jobIds.map((id) => publicJob(jobs.get(id))) }
+}
 
 /** The models Settings offers: one of them can not use tools, one takes no pictures. */
 const MODELS = [
@@ -947,7 +1115,16 @@ function script(message, waiting, thread, pictures = 0) {
     done('needs_decision')
   }
 
-  if (text.includes('electricity')) {
+  if (/^draw\b/.test(text)) {
+    steps.push({ at, event: 'tool_call', data: { name: 'make_picture', label: 'Setting up your picture…' } })
+    at += 300
+    steps.push({ at, event: 'tool_result', data: { name: 'make_picture', ok: true } })
+    // Made when it is sent, for the turn it belongs to.
+    steps.push({ at, event: 'job', data: (run) => publicJob(newJob(run.thread, run.turn, message)) })
+    at += 300
+    say(JOB_REPLY)
+    done(null)
+  } else if (text.includes('electricity')) {
     steps.push({ at, event: 'tool_call', data: { name: 'mail_search', label: 'Reading your mail…' } })
     at += LOOKUP_MS
     steps.push({ at, event: 'tool_result', data: { name: 'mail_search', ok: true } })
@@ -1114,7 +1291,8 @@ class Run {
       this.push('turn', { thread_id: this.thread.thread_id, client_id: this.clientId })
     }
     for (const step of this.steps) {
-      this.timers.push(setTimeout(() => this.push(step.event, step.data), step.at))
+      const data = () => (typeof step.data === 'function' ? step.data(this) : step.data)
+      this.timers.push(setTimeout(() => this.push(step.event, data()), step.at))
     }
   }
 
@@ -1139,6 +1317,7 @@ class Run {
       if (part) part.outcome = data.outcome
     }
     if (event === 'view') this.thread.view = data.view
+    if (event === 'job' && !this.turn.jobIds.includes(data.id)) this.turn.jobIds.push(data.id)
     if (event === 'done') {
       this.ended = true
       this.endedAt = Date.now()
@@ -1320,6 +1499,7 @@ function answeredTurn(user, answer) {
     user_attachments: [],
     parts: [{ type: 'text', text: answer }],
     reply_attachments: [],
+    jobIds: [],
     stopped: null,
     ending: null,
   }
@@ -1502,6 +1682,16 @@ async function handle(req, res) {
       return json(res, 200, connection)
     }
   }
+  if (collection === 'jobs' && id && !requestId) {
+    const job = jobs.get(id)
+    if (!job) return json(res, 404, { error: 'not_found' })
+    if (!action && method === 'GET') return json(res, 200, publicJob(job))
+    if (action === 'cancel' && method === 'POST') {
+      if (jobActive(job)) end(job, 'cancelled')
+      return json(res, 200, publicJob(job))
+    }
+    return json(res, 404, { error: 'not_found' })
+  }
   if (collection !== 'threads') return json(res, 404, { error: 'not_found' })
 
   if (!id) {
@@ -1526,7 +1716,7 @@ async function handle(req, res) {
     return json(res, 200, {
       thread_id: thread.thread_id,
       title: thread.title,
-      turns: thread.turns,
+      turns: thread.turns.map(publicTurn),
       running: running(thread),
       naming: thread.naming,
       memory: thread.memory,
@@ -1623,6 +1813,7 @@ async function handle(req, res) {
       user_attachments: attachments,
       parts: [],
       reply_attachments: [],
+      jobIds: [],
       stopped: null,
       ending: null,
     }

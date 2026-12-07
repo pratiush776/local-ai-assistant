@@ -1,10 +1,13 @@
 import { copyText } from '../core/decisions'
 import type { Ending } from '../core/endings'
-import type { Attachment, Part } from '../core/types'
+import { madePictures, tiledJobs, withMadePictures } from '../core/jobs'
+import type { Attachment, Job, Part } from '../core/types'
+import { useJobs } from '../services'
 import { AttachmentList } from './Attachments'
 import { CopyAnswer } from './CopyAnswer'
 import { DecisionCard } from './DecisionCard'
 import { EndingLine } from './EndingLine'
+import { JobStatus, JobTile } from './JobTile'
 import { Markdown } from './Markdown'
 import { WorkingLine } from './WorkingLine'
 
@@ -14,6 +17,10 @@ interface Props {
   attachments: Attachment[]
   /** What the assistant showed, in order; each question with the outcome it is drawn with. */
   parts: Part[]
+  /** The pictures the turn set to be made: each not done has a tile under the text. */
+  jobs: Job[]
+  /** The jobs from this index on arrived live: their tiles rise in. */
+  jobsArrivedFrom?: number
   /** The turn is still running: its text is a polite live region and ends in a caret. */
   live?: boolean
   /**
@@ -43,6 +50,8 @@ export function Answer({
   threadId,
   attachments,
   parts,
+  jobs,
+  jobsArrivedFrom = Infinity,
   live = false,
   working,
   ending,
@@ -60,11 +69,25 @@ export function Answer({
   // While the turn runs, the text still to come has its polite live region in place before
   // its first words arrive, so they are read out; the text part then takes it over.
   const nextText = live && !finished && parts.at(-1)?.type !== 'text'
+  // Each job as it stands now; a done one's picture is among the attachments.
+  const made = useJobs(threadId, jobs)
+  const madeJobs = made.map(({ job }) => job)
+  const pictures = withMadePictures(attachments, madeJobs)
+  const arrivingPictures = new Set(pictures.slice(attachments.length).map((picture) => picture.id))
+  // A tile comes with the reply: not while the working line still stands where it will be.
+  const tiles = working === undefined ? tiledJobs(madeJobs) : []
   return (
     <div className="flex max-w-measure flex-col">
-      {attachments.length > 0 && (
-        <div className={shown || nextText || working !== undefined || ending ? 'mb-3' : undefined}>
-          <AttachmentList threadId={threadId} attachments={attachments} side="answer" recorded />
+      {pictures.length > 0 && (
+        <div className={shown || nextText || working !== undefined || ending || tiles.length > 0 ? 'mb-3' : undefined}>
+          <AttachmentList
+            threadId={threadId}
+            attachments={pictures}
+            side="answer"
+            recorded
+            square={madePictures(madeJobs)}
+            arriving={arrivingPictures}
+          />
         </div>
       )}
       {(shown || nextText) && (
@@ -94,6 +117,18 @@ export function Answer({
           {nextText && <div key={`text-${parts.length}`} aria-live="polite" className="empty:hidden" />}
         </div>
       )}
+      {tiles.length > 0 && (
+        <div className={`flex flex-col gap-3 ${shown || nextText ? 'mt-3' : ''}`}>
+          {made.map((each, index) =>
+            each.job.state === 'done' ? null : (
+              <JobTile key={each.job.id} threadId={threadId} shown={each} arriving={index >= jobsArrivedFrom} />
+            ),
+          )}
+        </div>
+      )}
+      {made.map((each) => (
+        <JobStatus key={each.job.id} shown={each} />
+      ))}
       {working !== undefined && !doing && (
         <div className={shown ? 'mt-3' : undefined}>
           <WorkingLine sentence={working} />

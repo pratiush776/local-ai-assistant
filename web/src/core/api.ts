@@ -4,6 +4,8 @@ import type {
   AttachmentKind,
   Connection,
   DeleteResult,
+  Job,
+  JobState,
   Models,
   ModelSwitch,
   SaveResult,
@@ -55,11 +57,52 @@ const isAttachment = (item: unknown): item is Attachment =>
 /** The attachments of a message as read: those of a kind the page draws; none when the list is not there. */
 const attachments = (list: unknown): Attachment[] => (Array.isArray(list) ? list.filter(isAttachment) : [])
 
-/** A turn as read, with both of its messages' attachment lists and the sentence it ended with. */
+const JOB_STATES: readonly string[] = ['waiting', 'working', 'done', 'failed', 'cancelled'] satisfies JobState[]
+
+/** The sentence of a failed job the backend gave none for. */
+const NOT_MADE = 'The picture could not be made.'
+
+const count = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
+
+/**
+ * A job as read: `null` for one of a kind or state the page does not know, as an
+ * attachment of an unknown kind is dropped. Counts that are not numbers read as 0.
+ */
+export function readJob(item: unknown): Job | null {
+  const job = item as Partial<Record<keyof Job, unknown>> | null
+  if (typeof job?.id !== 'string' || job.kind !== 'picture' || !JOB_STATES.includes(job.state as string)) {
+    return null
+  }
+  const state = job.state as JobState
+  const attachment = isAttachment(job.attachment)
+    ? { id: job.attachment.id, kind: job.attachment.kind, media_type: job.attachment.media_type }
+    : null
+  return {
+    id: job.id,
+    kind: 'picture',
+    state,
+    step: count(job.step),
+    steps: count(job.steps),
+    about_s: count(job.about_s),
+    elapsed_s: typeof job.elapsed_s === 'number' && Number.isFinite(job.elapsed_s) ? job.elapsed_s : null,
+    ahead: count(job.ahead),
+    size: job.size as Job['size'],
+    description: typeof job.description === 'string' ? job.description : '',
+    attachment: state === 'done' ? attachment : null,
+    error: state === 'failed' ? (typeof job.error === 'string' && job.error ? job.error : NOT_MADE) : null,
+  }
+}
+
+/** A turn's jobs as read: those the page knows; none when the list is not there. */
+const jobs = (list: unknown): Job[] =>
+  Array.isArray(list) ? list.map(readJob).filter((job): job is Job => job !== null) : []
+
+/** A turn as read, with both of its messages' attachment lists, its jobs and the sentence it ended with. */
 const readTurn = (turn: Turn): Turn => ({
   ...turn,
   user_attachments: attachments(turn.user_attachments),
   reply_attachments: attachments(turn.reply_attachments),
+  jobs: jobs(turn.jobs),
   ending: typeof turn.ending === 'string' ? turn.ending : null,
 })
 
@@ -81,6 +124,12 @@ export class ApiError extends Error {
 export function createApi(base: string) {
   const url = (path: string) => base + path
   const thread = (id: string) => `/v0/threads/${encodeURIComponent(id)}`
+  const job = (id: string) => `/v0/jobs/${encodeURIComponent(id)}`
+  const readable = (body: unknown): Job => {
+    const read = readJob(body)
+    if (!read) throw new Error('the backend answered with a job the page can not draw')
+    return read
+  }
 
   async function json<T>(path: string, init?: RequestInit): Promise<T> {
     const res = await fetch(url(path), init)
@@ -271,6 +320,16 @@ export function createApi(base: string) {
     },
 
     stop: (id: string) => json<{ stopped: boolean }>(`${thread(id)}/stop`, { method: 'POST' }),
+
+    /**
+     * A job as it stands. Throws an `ApiError` (404 for a job the backend does not know)
+     * when it is not read, and an `Error` for a job the page can not draw.
+     */
+    job: async (jobId: string): Promise<Job> => readable(await json<unknown>(job(jobId))),
+
+    /** Cancels a job; the job as it stands after. Throws as `job` does. */
+    cancelJob: async (jobId: string): Promise<Job> =>
+      readable(await json<unknown>(`${job(jobId)}/cancel`, { method: 'POST' })),
 
     /** The new-chat screen is open: the backend gets a new chat's first word ready. */
     prepare: async () => {

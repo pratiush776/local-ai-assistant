@@ -21,7 +21,7 @@ function chat(id: string, turns: number): Thread {
   return {
     thread_id: id,
     title: '',
-    turns: Array.from({ length: turns }, (_, i) => ({ turn_id: `t${i}`, user: 'hi', user_attachments: [], parts: [], reply_attachments: [], stopped: null, ending: null })),
+    turns: Array.from({ length: turns }, (_, i) => ({ turn_id: `t${i}`, user: 'hi', user_attachments: [], parts: [], reply_attachments: [], jobs: [], stopped: null, ending: null })),
     running: false,
     naming: false,
     memory: turns ? 'pending' : 'none',

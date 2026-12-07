@@ -125,7 +125,7 @@ describe('LiveTurns', () => {
     const h = hooks()
     const live = new LiveTurns(api, h)
     const gone = settled(live, 't')
-    live.join('t', { user: 'Hi', user_attachments: [], parts: [] }, 0)
+    live.join('t', { user: 'Hi', user_attachments: [], parts: [], jobs: [] }, 0)
     expect(live.get('t')?.turn.user).toBe('Hi')
     await gone
     expect(h.turnEnded).toHaveBeenCalledWith('t')
@@ -182,7 +182,7 @@ describe('LiveTurns', () => {
 
 describe('LiveTurns answering a question', () => {
   const question = reminder('call_1')
-  const recorded = { user: 'Remind me Thursday at four', user_attachments: [], parts: [text('Sure.'), asked(question)] }
+  const recorded = { user: 'Remind me Thursday at four', user_attachments: [], parts: [text('Sure.'), asked(question)], jobs: [] }
 
   /** Every state of the chat's live entry, as its parts and whether its card is being answered. */
   function watch(live: LiveTurns) {
@@ -305,7 +305,7 @@ describe('LiveTurns answering a question', () => {
     const live = new LiveTurns(api, hooks())
     const states = watch(live)
     const gone = settled(live, 't')
-    live.join('t', { user: 'Remind me', user_attachments: [], parts: [text('Sure.'), asked(question, 'doing'), text('later')] }, 0)
+    live.join('t', { user: 'Remind me', user_attachments: [], parts: [text('Sure.'), asked(question, 'doing'), text('later')], jobs: [] }, 0)
     expect(states[0]).toEqual({ parts: [text('Sure.'), asked(question, 'doing')], answered: null, seeded: 2 })
     await gone
     expect(calls).toEqual(['events after=0'])

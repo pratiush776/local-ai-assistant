@@ -213,6 +213,34 @@ export interface Attachment {
   media_type: string
 }
 
+/**
+ * Where a job stands: `waiting` in line, `working` (step by step), or ended: `done`,
+ * `failed`, `cancelled`.
+ */
+export type JobState = 'waiting' | 'working' | 'done' | 'failed' | 'cancelled'
+
+/** A picture being made in the background for a turn (web/API.md, the job contract). */
+export interface Job {
+  id: string
+  kind: 'picture'
+  state: JobState
+  step: number
+  steps: number
+  /** The whole job's expected duration for its size, in seconds. */
+  about_s: number
+  /** Seconds since it started working; `null` before. */
+  elapsed_s: number | null
+  /** How many jobs are before it while it waits; 0 otherwise. */
+  ahead: number
+  size: 'small' | 'medium' | 'large'
+  /** What is being made, in a short sentence. */
+  description: string
+  /** The picture, once `done`. */
+  attachment: Attachment | null
+  /** The sentence that says why, once `failed`. */
+  error: string | null
+}
+
 export interface Turn {
   turn_id: string
   user: string
@@ -221,6 +249,8 @@ export interface Turn {
   parts: Part[]
   /** The files attached to Splash's replies in the turn, in order. */
   reply_attachments: Attachment[]
+  /** The pictures the turn set to be made, in order; a done one's picture is in `reply_attachments` too. */
+  jobs: Job[]
   stopped: StopCode | null
   /** The sentence the turn ended with, when the backend keeps one (an `unsupported` turn's). */
   ending: string | null
@@ -439,6 +469,8 @@ export type TurnEvent =
     }
   /** The chat's app view changed; `null`: the assistant closed the app. */
   | { id: number; event: 'view'; data: { view: View | null } }
+  /** A picture was set to be made: the job as it stands. */
+  | { id: number; event: 'job'; data: Job }
   | { id: number; event: 'done'; data: { stopped: StopCode | null } }
 
 export type TurnEventKind = TurnEvent['event']

@@ -16,6 +16,7 @@ describe('the live turn', () => {
       user: 'What is on today?',
       user_attachments: [],
       parts: [],
+      jobs: [],
       label: null,
       lastId: 0,
       ended: false,

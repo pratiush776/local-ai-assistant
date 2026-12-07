@@ -1,5 +1,5 @@
 import { createContext, useContext, useSyncExternalStore } from 'react'
-import { queryOptions, useQuery, type QueryClient } from '@tanstack/react-query'
+import { queryOptions, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useOutletContext } from 'react-router'
 import { ApiError, type Api } from './core/api'
 import type { SaveWatch } from './core/chats'
@@ -8,8 +8,9 @@ import type { LiveEntry, LiveTurns, SendOptions } from './core/live'
 import type { LocalPictures } from './core/tray'
 import type { Voice, VoiceState } from './core/voice'
 import { newestView } from './core/apps'
+import { isActive, newestJob, POLL_MS } from './core/jobs'
 import { speaksReply } from './core/replies'
-import type { AppId, Thread, ThreadSummary, View } from './core/types'
+import type { AppId, Job, Thread, ThreadSummary, View } from './core/types'
 
 export interface Services {
   api: Api
@@ -125,6 +126,59 @@ export const threadQuery = (api: Api, id: string) =>
   queryOptions({ queryKey: ['thread', id], queryFn: () => api.thread(id) })
 
 export const statusQuery = (api: Api) => queryOptions({ queryKey: ['status'], queryFn: api.status })
+
+/** Where the page keeps a job as it last read it: from its reads and its cancel. */
+export const jobKey = (id: string) => ['job', id] as const
+
+/** The backend does not know the job (404): reading it again will not bring it back. */
+export const isMissing = (error: unknown): boolean => error instanceof ApiError && error.status === 404
+
+/**
+ * Takes in a job just read (a poll, or the answer to a cancel) for the chat `threadId`:
+ * when it moves the job from waiting or working to an end, the chat is read again, once,
+ * so its picture comes in the turn's attachments. The caller keeps it.
+ */
+export function tookJob(queryClient: QueryClient, api: Api, threadId: string, job: Job): Job {
+  const kept = queryClient.getQueryData<Job>(jobKey(job.id))
+  if (kept && isActive(kept) && !isActive(job)) {
+    void queryClient.invalidateQueries({ queryKey: threadQuery(api, threadId).queryKey })
+  }
+  return job
+}
+
+/** A job as drawn: its newest copy, and whether the backend no longer knows it. */
+export interface ShownJob {
+  job: Job
+  missing: boolean
+}
+
+/**
+ * The jobs of one answer, as drawn: each the newest of its copy here (from the chat or the
+ * turn's event) and the one the page keeps. A job waiting or working is read again about
+ * once a second while it is on screen (the answer is drawn) and the page is visible;
+ * reads stop at an end, and after a 404. A read that fails keeps the last copy and is
+ * tried at the next beat.
+ */
+export function useJobs(threadId: string, jobs: Job[]): ShownJob[] {
+  const { api } = useServices()
+  const queryClient = useQueryClient()
+  const reads = useQueries({
+    queries: jobs.map((job) => ({
+      queryKey: jobKey(job.id),
+      queryFn: async () => tookJob(queryClient, api, threadId, await api.job(job.id)),
+      initialData: job,
+      enabled: isActive(job),
+      retry: false,
+      refetchInterval: (query: { state: { data: Job | undefined; error: unknown } }) =>
+        query.state.data && isActive(query.state.data) && !isMissing(query.state.error) ? POLL_MS : false,
+    })),
+  })
+  return jobs.map((job, index) => {
+    const { data: kept, error } = reads[index]
+    const shown = kept ? newestJob(job, kept) : job
+    return { job: shown, missing: isActive(shown) && isMissing(error) }
+  })
+}
 
 /**
  * Makes a new chat and puts it in the page as the backend has it, empty, so that it is

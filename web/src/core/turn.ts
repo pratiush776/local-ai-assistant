@@ -1,4 +1,5 @@
-import type { Attachment, DecisionPart, Part, TurnEvent, View } from './types'
+import { readJob } from './api'
+import type { Attachment, DecisionPart, Job, Part, TurnEvent, View } from './types'
 
 /** A turn as it is being drawn from its event stream. */
 export interface LiveTurn {
@@ -8,6 +9,8 @@ export interface LiveTurn {
   user_attachments: Attachment[]
   /** What the assistant has shown so far, in order: text and questions. */
   parts: Part[]
+  /** The pictures the turn set to be made, in order, each as its event last sent it. */
+  jobs: Job[]
   /** The sentence of the look-up (or change) in progress, until it is over or another replaces it. */
   label: string | null
   /** The id of the last event applied. Events at or below it are replays and are ignored. */
@@ -24,9 +27,24 @@ export interface LiveTurn {
   view?: View | null
 }
 
-/** A turn drawn live from `parts` on: nothing (a message just sent) or what was recorded. */
-export function startTurn(user: string, parts: Part[] = [], attachments: Attachment[] = []): LiveTurn {
-  return { user, user_attachments: attachments, parts, label: null, lastId: 0, ended: false, stopped: null, ending: null }
+/** A turn drawn live from `parts` and `jobs` on: nothing (a message just sent) or what was recorded. */
+export function startTurn(
+  user: string,
+  parts: Part[] = [],
+  attachments: Attachment[] = [],
+  jobs: Job[] = [],
+): LiveTurn {
+  return {
+    user,
+    user_attachments: attachments,
+    parts,
+    jobs,
+    label: null,
+    lastId: 0,
+    ended: false,
+    stopped: null,
+    ending: null,
+  }
 }
 
 export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
@@ -66,6 +84,14 @@ export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
     }
     case 'view':
       return { ...next, view: event.data.view }
+    case 'job': {
+      // A job of a kind or state the page does not know is not drawn.
+      const job = readJob(event.data)
+      if (!job) return next
+      const known = turn.jobs.some((j) => j.id === job.id)
+      const jobs = known ? turn.jobs.map((j) => (j.id === job.id ? job : j)) : [...turn.jobs, job]
+      return { ...next, jobs }
+    }
     case 'done':
       return { ...next, label: null, ended: true, stopped: event.data.stopped }
   }
