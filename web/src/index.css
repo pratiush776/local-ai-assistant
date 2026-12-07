@@ -154,6 +154,7 @@
      theme still changes every colour at once. */
   @media (hover: hover) {
     button:not(.theme-switch):hover,
+    .chat-row:hover,
     .chat-row > a:hover {
       transition:
         color var(--motion-fast) ease,
@@ -162,21 +163,30 @@
     }
   }
 
-  /* Where motion is reduced nothing moves: every transition is instant. The working dot,
-     the caret and a busy row are stilled where they are drawn. */
+  /* Where motion is reduced nothing moves: every transition is instant but the few fades
+     below. The working dot, the caret and a busy row are stilled where they are drawn. */
   @media (prefers-reduced-motion: reduce) {
     *,
     ::before,
     ::after {
       transition: none !important;
     }
-    /* Splash and the island alone keep a short fade as Splash becomes the island and
-       comes back home, and the island's app as another takes its place; nothing travels
-       or grows. (Here, in this layer, so it outranks the rule above.) */
+    /* Splash and the island keep a short fade as Splash becomes the island and comes
+       back home, and the island's app as another takes its place; nothing travels or
+       grows. (Here, in this layer, so it outranks the rule above.) */
     .splash,
     .island,
     .island-content {
       transition: opacity 150ms linear !important;
+    }
+    /* A menu or popup that opens from its button fades in and out on its own timing, and
+       does not grow (POPUP_MOTION in src/theme/motion.ts). */
+    .popup-motion {
+      scale: none !important;
+      transition: opacity var(--motion-fast) var(--ease-out) !important;
+    }
+    .popup-motion[data-ending-style] {
+      transition-duration: var(--motion-press) !important;
     }
   }
 }

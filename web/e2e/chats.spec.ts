@@ -126,20 +126,23 @@ test.describe('in a wide window', () => {
     await expect(page).toHaveURL(new RegExp(`${href}$`))
   })
 
-  test('where motion is reduced the chat menu opens with no transition', async ({ page }) => {
+  test('where motion is reduced the chat menu only fades in: it does not grow', async ({ page }) => {
     const row = rowByTitle(page, 'Travel policy changes')
-    const durations = (menu: Locator) =>
-      menu.evaluate((el) => getComputedStyle(el).transitionDuration.split(', '))
+    const motion = (menu: Locator) =>
+      menu.evaluate((el) => {
+        const style = getComputedStyle(el)
+        return { property: style.transitionProperty, duration: style.transitionDuration, scale: style.scale }
+      })
 
     await page.goto('/')
     let menu = await openMenu(page, row)
-    expect(await durations(menu)).toContain('0.14s')
+    expect((await motion(menu)).duration.split(', ')).toContain('0.14s')
     await page.keyboard.press('Escape')
     await expect(menu).toHaveCount(0)
 
     await page.emulateMedia({ reducedMotion: 'reduce' })
     menu = await openMenu(page, row)
-    expect(await durations(menu)).toEqual(['0s'])
+    expect(await motion(menu)).toEqual({ property: 'opacity', duration: '0.14s', scale: 'none' })
   })
 
   test("a new chat's title becomes its written name, in the list and in the top bar", async ({ page }) => {

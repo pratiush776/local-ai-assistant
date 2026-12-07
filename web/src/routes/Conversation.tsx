@@ -66,6 +66,8 @@ function ConversationView({ threadId }: { threadId: string }) {
   const app = useAppView(threadId)
   const { switching } = useShell()
   const splash = useRef<HTMLElement>(null)
+  // Sends the island's report of the rows on the screen that waits, if any (ChatApp).
+  const flushWindow = useRef<(() => Promise<void>) | null>(null)
   // The chat as it was when you arrived is drawn without the morph, and so is the first
   // read after arriving: only a change while you are here moves the island.
   const { phase, shown, folded, unfolding, island } = useIsland(
@@ -125,6 +127,8 @@ function ConversationView({ threadId }: { threadId: string }) {
   async function send(text: string): Promise<boolean> {
     following.current = true
     setPressed(null)
+    // The assistant sees the rows the person sees as they send.
+    await flushWindow.current?.()
     const result = await live.send(threadId, text, thread?.turns.length ?? 0)
     if (result === 'missing') navigate('/', { replace: true })
     if (result === 'busy') {
@@ -225,7 +229,14 @@ function ConversationView({ threadId }: { threadId: string }) {
 
       {phase !== 'closed' && shown !== null && (
         <Island ref={island} phase={phase} unfolding={unfolding} folded={folded} label={appName(shown.app)}>
-          <ChatApp threadId={threadId} view={shown} running={app.running} island={island} phase={phase} />
+          <ChatApp
+            threadId={threadId}
+            view={shown}
+            running={app.running}
+            island={island}
+            phase={phase}
+            flushRef={flushWindow}
+          />
         </Island>
       )}
     </>

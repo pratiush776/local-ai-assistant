@@ -47,7 +47,7 @@ export function MailSearch({ view, onSearch }: { view: MailView; onSearch: (quer
   )
 }
 
-/** The emails of the list, each a button that opens it. */
+/** The emails of the list, each a button that opens it, each row marked with its number (AppList). */
 export function MailRows({
   view,
   locked,
@@ -60,7 +60,7 @@ export function MailRows({
   return (
     <ul>
       {view.rows.map((row) => (
-        <li key={row.n} className="border-t border-rule">
+        <li key={row.n} className="border-t border-rule" data-row={row.n}>
           <Row row={row} asking={view.asking === row.n} locked={locked} onOpen={onOpen} />
         </li>
       ))}

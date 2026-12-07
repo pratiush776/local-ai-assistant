@@ -211,7 +211,10 @@ export interface ViewFilter {
 /**
  * What every app's view holds: `version` names this state for a click, `title` is plain
  * words for what the list is ("Latest", "Today"), the tabs are drawn in order, and
- * `asking` is the row number a waiting question is about.
+ * `asking` is the row number a waiting question is about. `rows` are the list's first
+ * batches, and `more` says the list goes on past them (`more`, the click, loads the next
+ * batch). `window` is the rows the backend takes as on the screen (rows 1 to 8 until the
+ * page reports them; `null` for an empty list); the page reports it and never reads it.
  */
 interface ListView {
   version: number
@@ -219,6 +222,14 @@ interface ListView {
   filter: ViewFilter
   tabs: AppTab[]
   asking: number | null
+  more: boolean
+  window: RowWindow | null
+}
+
+/** The first and last rows on the screen, by their numbers on the list. */
+export interface RowWindow {
+  first: number
+  last: number
 }
 
 /** Mail: a list of emails, and the one open on it. */
@@ -273,8 +284,10 @@ export type AppId = View['app']
 
 /**
  * A click in the island: open a row (Mail), tick a row done or not done (Reminders), go
- * back to the list, switch tab, search (Mail), or close the app. `start` opens an app in a
- * chat that has no view of it: none yet, or another app's, which it replaces.
+ * back to the list, switch tab, search (Mail), load the list's next batch, or close the
+ * app. `start` opens an app in a chat that has no view of it: none yet, or another app's,
+ * which it replaces. `window` is no click: it tells the backend the first and last rows
+ * on the screen, and leaves the view's version as it is.
  */
 export type ViewAction =
   | { action: 'open'; row: number }
@@ -283,8 +296,10 @@ export type ViewAction =
   | { action: 'back' }
   | { action: 'tab'; tab: string }
   | { action: 'search'; query: string }
+  | { action: 'more' }
   | { action: 'close' }
   | { action: 'start'; app: AppId }
+  | { action: 'window'; first: number; last: number }
 
 /**
  * How the backend took a click: the view it now shows (`null` once the app is closed), or

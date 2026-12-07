@@ -4,7 +4,7 @@ import { Link, useMatch, useNavigate } from 'react-router'
 import { chatTitle, groupThreads } from '../core/time'
 import type { AppId, ThreadSummary } from '../core/types'
 import { threadsQuery, useAnswering, usePendingMessage, useServices } from '../services'
-import { choosePanel, CLOSE_CHATS_ID, handFocusTo, OPEN_CHATS_ID } from '../theme/panel'
+import { choosePanel, CLOSE_CHATS_ID, handFocusTo, OPEN_CHATS_ID, ROW_HOVER } from '../theme/panel'
 import { AppsMenu } from './AppsMenu'
 import { ChatMenu } from './ChatMenu'
 import { LockIcon, PanelIcon, PlusIcon } from './Icons'
@@ -68,7 +68,7 @@ export function ChatsPanel({ variant, extra, onChoose, onOpenApp }: Props) {
             navigate('/')
             onChoose?.()
           }}
-          className={`flex cursor-pointer items-center gap-2 rounded-row ps-3 pe-3 text-start font-medium hover:text-ink-muted ${rowSize}`}
+          className={`flex cursor-pointer items-center gap-2 rounded-row ps-3 pe-3 text-start font-medium hover:text-ink-muted ${ROW_HOVER} pointer-fine:active:bg-tint ${rowSize}`}
         >
           <PlusIcon />
           New chat
@@ -129,7 +129,9 @@ interface RowProps {
 /**
  * A chat: its title, then at the right end its menu button. While the chat is being saved
  * to memory or deleted the row ebbs (where motion is reduced it is muted instead) and does
- * not open.
+ * not open. Under a pointer that can hover, the row is faintly tinted while hovered, as New
+ * chat and Apps are (`ROW_HOVER`), and tinted while its link is held; the selected row sits
+ * on the tint already and stays as it is.
  */
 function ChatRow({ thread, selected, size, sheet, onChoose }: RowProps) {
   const pending = usePendingMessage(thread.thread_id)
@@ -141,7 +143,13 @@ function ChatRow({ thread, selected, size, sheet, onChoose }: RowProps) {
     <div
       className={`chat-row flex items-center rounded-row ${size} ${
         selected ? 'bg-tint font-semibold' : 'font-medium'
-      } ${saving ? 'animate-ebb motion-reduce:animate-none motion-reduce:text-ink-muted' : ''}`}
+      } ${
+        saving
+          ? 'animate-ebb motion-reduce:animate-none motion-reduce:text-ink-muted'
+          : selected
+            ? ''
+            : `${ROW_HOVER} pointer-fine:has-[>a:active]:bg-tint`
+      }`}
     >
       {saving ? (
         <span aria-disabled="true" className={`${titleBox} cursor-default`}>

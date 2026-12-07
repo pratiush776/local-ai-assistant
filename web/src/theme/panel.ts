@@ -31,6 +31,14 @@ export function subscribeWide(listener: () => void): () => void {
 export const CLOSE_CHATS_ID = 'close-chats'
 export const OPEN_CHATS_ID = 'open-chats'
 
+/**
+ * An item of the chats panel (New chat, Apps, a chat's row) under a pointer that can hover:
+ * a faint `tint` while hovered. A finger leaves no hover behind. Pressed, each item takes
+ * the whole `tint` (New chat while held, Apps while its menu is open, a chat's row while its
+ * link is held). The colour eases in (src/index.css).
+ */
+export const ROW_HOVER = 'pointer-fine:hover:bg-tint/50'
+
 /** Moves focus to the element with `id` once the page has drawn it. */
 export function handFocusTo(id: string): void {
   requestAnimationFrame(() => document.getElementById(id)?.focus())

@@ -53,15 +53,16 @@ export type ClickOutcome =
   | { kind: 'none' }
   | { kind: 'error' }
 
-/** A click made on a view: everything but `start`. */
-export type ViewClick = Exclude<ViewAction, { action: 'start' }>
+/** A click made on a view: everything but `start`, and `window`, which is no click. */
+export type ViewClick = Exclude<ViewAction, { action: 'start' } | { action: 'window' }>
 
 /** A click on one row: Mail opens it, Reminders ticks it done or not done. */
 export type RowAction = Extract<ViewClick, { row: number }>['action']
 
 /**
  * Sends a click made on `view` to the backend. While the rows wait (`rowsLocked`) a row is
- * not opened or ticked and a tab is not switched: nothing is sent.
+ * not opened or ticked, a tab is not switched and no more rows are asked for: nothing is
+ * sent.
  */
 export async function clickView(
   api: Pick<Api, 'view'>,
@@ -70,7 +71,7 @@ export async function clickView(
   click: ViewClick,
   running: boolean,
 ): Promise<ClickOutcome> {
-  if (('row' in click || click.action === 'tab') && rowsLocked(view, running)) {
+  if (('row' in click || click.action === 'tab' || click.action === 'more') && rowsLocked(view, running)) {
     return { kind: 'none' }
   }
   return outcomeOf(await api.view(threadId, click, view.version))
@@ -116,7 +117,7 @@ function outcomeOf(result: ViewResult): ClickOutcome {
 
 /**
  * The one line that says a click failed: an email that did not open, or the app (`name`)
- * itself.
+ * itself (a batch of rows that did not load included).
  */
 export function failureLine(action: ViewAction['action'], name: string): string {
   return action === 'open' ? "Couldn't open that email." : `Could not reach ${name}.`

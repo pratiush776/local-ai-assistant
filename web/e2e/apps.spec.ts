@@ -44,12 +44,16 @@ async function say(page: Page, text: string, answer: string | RegExp) {
   await expect(page.locator('main').getByText(answer)).toBeVisible()
 }
 
-/** The bodies of the clicks the page sends from now on. */
+/**
+ * The bodies of the clicks the page sends from now on. (The report of the rows on the
+ * screen goes to the same route and is no click: lists.spec.ts covers it.)
+ */
 function clicksSent(page: Page): unknown[] {
   const sent: unknown[] = []
   page.on('request', (request: Request) => {
     if (request.method() === 'POST' && /\/v0\/threads\/[^/]+\/view$/.test(request.url())) {
-      sent.push(request.postDataJSON())
+      const body = request.postDataJSON() as { action: string }
+      if (body.action !== 'window') sent.push(body)
     }
   })
   return sent

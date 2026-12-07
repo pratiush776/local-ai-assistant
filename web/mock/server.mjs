@@ -12,7 +12,8 @@
 //   "reminders"    opens Reminders on today's reminders (a `view` event), then one line
 //   "calendar"     a look-up (tool_call, tool_result), then the answer
 //   "what's on"    opens Calendar on today's events, or tomorrow's when the message says
-//                  "tomorrow", then one line
+//                  "tomorrow", or the next 30 days' (a long list) when it says "month",
+//                  then one line
 //   "time is it"   opens the Clock, then one line
 //   "close"        the assistant closes the app: a `view` event with no view, then one line
 //   "email"        finds the five latest emails: the chat's Mail view (a `view` event),
@@ -24,8 +25,14 @@
 // an app (Mail when none is named) on its first tab, in place of another app's; it is
 // stale on a view of its own app. A search for "unreachable" fails as Mail not reached
 // (502). A chat's view versions only go up, across apps and closes too. Mail's Unread tab
-// is a long list, and a search for "policy" finds a long email. Calendar and Clock views
-// have the backend's shape.
+// is a list long enough to scroll, and a search for "policy" finds a long email. Calendar
+// and Clock views have the backend's shape.
+// A list's first batch is 25 rows; `more` appends the next 25 (after a short wait) and
+// stops at 200. Long lists: Mail's search for "subscribed" (240 older emails: past the
+// ceiling) or for "Garden Weekly" (30), Reminders' Later tab (45), and Calendar's next 30
+// days (50). A view's `window` is the first and last rows on the screen: rows 1 to 8 until
+// the page reports them (none for an empty list). The report changes no version, and is
+// taken while a turn runs or a question waits.
 //   "policy"       a long Markdown answer with a list
 //   "slow"         a long stream, to stop or reload into
 //   "cut"          ends cut_off
@@ -54,6 +61,16 @@ const JOINABLE_AFTER_END_MS = 60_000
 const QUIET_MS = 10_000
 const LIST_LIMIT = 100
 const NAMING_MS = 2000
+/** How long the next batch of a list takes. */
+const MORE_MS = 400
+/** A list's first batch, and each one after it. */
+const BATCH = 25
+/** The most rows a list holds. */
+const CEILING = 200
+/** The rows taken as on the screen before the page reports them: the first 8. */
+const WINDOW_GUESS = 8
+/** The most rows a window holds, from its first. */
+const WINDOW_MOST = 20
 const SAVING_MS = 3000
 const WINDOW_TOKENS = 16384
 /** What every chat begins with (the instructions and the tools), in tokens. */
@@ -84,10 +101,47 @@ const CUT_ANSWER =
 const SHORT_ANSWER = 'Here is a short answer from the stand-in backend. Nothing was looked up.'
 
 /**
+ * Older mail, read and unstarred, two a day back from November 9: newsletters and notices
+ * from eight senders, 30 each. Each says why it came, so a search for "subscribed" lists
+ * all 240 (past the ceiling), and a search for one sender lists 30.
+ */
+const ARCHIVE_SENDERS = [
+  ['Garden Weekly <letters@gardenweekly.example>', 'What to plant this week'],
+  ['Northwind Bank <news@northwind-bank.example>', 'Your saving tips'],
+  ['City Library <events@citylibrary.example>', 'Events at the library'],
+  ['Coastal Airlines <deals@coastal.example>', 'Fares from your airport'],
+  ['Fitness Club <coach@fitclub.example>', 'Your training plan'],
+  ['Bookshop Hollow <picks@bookshophollow.example>', 'Staff picks'],
+  ['Neighbourhood Association <news@elmstreet.example>', 'Elm Street news'],
+  ['Utility Co. <tips@utility.example>', 'Ways to use less energy'],
+]
+const ARCHIVE = Array.from({ length: 240 }, (_, k) => {
+  const [sender, topic] = ARCHIVE_SENDERS[k % 8]
+  const day = new Date(Date.UTC(2026, 10, 9 - Math.floor(k / 2)))
+  const when = day.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+  const subject = `${topic}, no. ${30 - Math.floor(k / 8)}`
+  return {
+    sender,
+    subject,
+    when,
+    unread: false,
+    starred: false,
+    messages: [
+      {
+        who: sender.split(' <')[0],
+        when: `${when}, 7:00 AM`,
+        text: `${subject}.\n\nYou are getting this because you subscribed.`,
+      },
+    ],
+  }
+})
+
+/**
  * The mailbox of the Mail view, newest first, each email with the messages of its thread.
  * A sender is written as mail writes it: `Name <address>`, or only the address. The five
  * newest are a chat's first list; the older ones (one of them a long email, "The new travel
- * policy, in full") are reached through the Unread tab, which then scrolls, and a search.
+ * policy, in full") are reached through the Unread tab, which then scrolls, and a search;
+ * the oldest (`ARCHIVE`) through a search alone.
  */
 const INBOX = [
   {
@@ -212,6 +266,7 @@ const INBOX = [
     starred: false,
     messages: [{ who: sender.split(' <')[0], when: `${when}, 8:30 AM`, text: `${subject}.` }],
   })),
+  ...ARCHIVE,
 ]
 
 /** The emails the All tab and a chat's first list show: the newest ones. */
@@ -247,6 +302,27 @@ const REMINDERS = [
   { text: 'Renew the car insurance', day: 34, time: null, done: false },
   { text: 'Water the plants', day: -2, time: null, done: true },
   { text: 'Send the photos to Tom', day: -1, time: '6:00 PM', done: true },
+  // The months after: 44 more, all later than this week, so the Later tab is a long list.
+  ...['January', 'February', 'March', 'April'].flatMap((month, m) =>
+    [
+      'Pay the water bill',
+      'Book a haircut',
+      'Back up the photos',
+      'Check the smoke alarms',
+      'Order printer ink',
+      'Call Grandma',
+      'Clean the gutters',
+      'Renew the library card',
+      'Plan the book club',
+      'Service the bike',
+      'Donate old clothes',
+    ].map((task, t) => ({
+      text: `${task} for ${month}`,
+      day: 26 + m * 30 + t * 2,
+      time: t % 3 === 0 ? '10:00 AM' : null,
+      done: false,
+    })),
+  ),
 ]
 
 /**
@@ -282,28 +358,50 @@ function remindersOf(thread) {
 }
 
 /**
- * A chat's new Reminders view: the reminders of a tab, by day, then time (none first),
- * numbered; overdue ones (not done, of a day before today) say so.
+ * The first `shown` rows of a list (`all`, numbered), at least a batch and never past the
+ * ceiling, as a view holds them, whether the list goes on (`more`), and the rows taken as
+ * on the screen before the page says (`window`).
  */
-function remindersView(thread, tab = 'today') {
+function paged(all, shown = BATCH) {
+  const limit = Math.min(all.length, CEILING)
+  const count = Math.min(Math.max(shown, BATCH), limit)
+  const rows = all.slice(0, count)
+  return { rows, more: count < limit, window: firstWindow(rows) }
+}
+
+/** The rows taken as on the screen until the page reports them (none of an empty list). */
+function firstWindow(rows) {
+  return rows.length === 0 ? null : { first: 1, last: Math.min(rows.length, WINDOW_GUESS) }
+}
+
+/**
+ * The rows of a Reminders tab, all of them: by day, then time (none first), numbered;
+ * overdue ones (not done, of a day before today) say so.
+ */
+function reminderRows(thread, tab) {
   const chosen = REMINDER_TABS.find((t) => t.id === tab)
-  const listed = remindersOf(thread)
+  return remindersOf(thread)
     .filter(chosen.keep)
     .sort((a, b) => a.day - b.day || minutesOf(a.time) - minutesOf(b.time))
-  return {
-    app: 'reminders',
-    version: nextVersion(thread),
-    title: chosen.label,
-    as_of: new Date().toISOString(),
-    filter: { tab, search: null },
-    tabs: REMINDER_TABS.map(({ id, label }) => ({ id, label })),
-    rows: listed.map((r, index) => ({
+    .map((r, index) => ({
       n: index + 1,
       text: r.text,
       when: dayInWords(r.day, r.time),
       done: r.done,
       overdue: !r.done && r.day < 0,
-    })),
+    }))
+}
+
+/** A chat's new Reminders view: the first `shown` reminders of a tab. */
+function remindersView(thread, tab = 'today', shown = BATCH) {
+  return {
+    app: 'reminders',
+    version: nextVersion(thread),
+    title: REMINDER_TABS.find((t) => t.id === tab).label,
+    as_of: new Date().toISOString(),
+    filter: { tab, search: null },
+    tabs: REMINDER_TABS.map(({ id, label }) => ({ id, label })),
+    ...paged(reminderRows(thread, tab), shown),
     open: null,
     asking: null,
   }
@@ -329,6 +427,23 @@ const EVENTS = [
   { title: 'Happy hour', day: 1, start: '5:30 PM', end: '7:00 PM', where: null },
   { title: 'Pottery class with Maya', day: 3, start: '10:00 AM', end: '12:00 PM', where: 'Clay Corner Studio' },
   { title: 'Board game night', day: 5, start: '7:00 PM', end: '10:30 PM', where: "Alex's place" },
+  // The weeks after: two a day from day 8 to day 29, so the next 30 days are a long list.
+  ...Array.from({ length: 44 }, (_, k) => {
+    const [title, start, end, where] = [
+      ['Morning run with Tom', '7:00 AM', '8:00 AM', 'Lakeside path'],
+      ['Piano lesson', '5:00 PM', '6:00 PM', 'Music school'],
+      ['Team planning', '10:00 AM', '11:30 AM', 'Video call'],
+      ['Yoga class', '6:30 PM', '7:30 PM', 'Fitness Club'],
+      ['Coffee with Priya', '8:30 AM', '9:15 AM', 'The corner café'],
+      ['Book club', '7:00 PM', '9:00 PM', 'City Library'],
+      ['Dentist check-up', '3:30 PM', '4:15 PM', "Dr. Lee's office"],
+      ['Dinner with Maya', '7:30 PM', '9:30 PM', null],
+      ['Garden work', '9:00 AM', '11:00 AM', null],
+      ['Call with the bank', '2:00 PM', '2:30 PM', 'Phone'],
+      ['Pottery class with Maya', '10:00 AM', '12:00 PM', 'Clay Corner Studio'],
+    ][k % 11]
+    return { title, day: 8 + Math.floor(k / 2), start, end, where }
+  }).sort((a, b) => a.day - b.day || minutesOf(a.start) - minutesOf(b.start)),
 ]
 
 /** The Calendar tabs, in order: Today, Tomorrow and This week (the next 7 days). */
@@ -337,6 +452,9 @@ const CALENDAR_TABS = [
   { id: 'tomorrow', label: 'Tomorrow', keep: (e) => e.day === 1 },
   { id: 'week', label: 'This week', keep: (e) => e.day >= 0 && e.day <= 6 },
 ]
+
+/** The list the assistant opens for "this month", which is no tab: the next 30 days. */
+const NEXT_30_DAYS = { id: 'month', label: 'Next 30 days', keep: (e) => e.day >= 0 && e.day <= 30 }
 
 /**
  * Two times of day as the backend writes them: "9:00–9:30 AM" with one AM/PM when both
@@ -347,27 +465,31 @@ function span(start, end) {
 }
 
 /**
- * A chat's new Calendar view, in the backend's shape: the events of a tab, each with its
- * times (with its day in the list of several days, This week) and place.
+ * The rows of a Calendar list (a tab, or the next 30 days), all of them, in the backend's
+ * shape: each event with its times (with its day in a list of several days) and place.
  */
-function calendarView(thread, tab = 'today') {
-  const chosen = CALENDAR_TABS.find((t) => t.id === tab)
+function eventRows(list) {
+  const chosen = list === NEXT_30_DAYS.id ? NEXT_30_DAYS : CALENDAR_TABS.find((t) => t.id === list)
+  const days = list === 'week' || list === NEXT_30_DAYS.id
+  return EVENTS.filter(chosen.keep).map((event, index) => ({
+    n: index + 1,
+    title: event.title,
+    when: days ? `${dayInWords(event.day)}, ${span(event.start, event.end)}` : span(event.start, event.end),
+    where: event.where,
+  }))
+}
+
+/** A chat's new Calendar view: the first `shown` events of a tab, or of the next 30 days (no tab). */
+function calendarView(thread, list = 'today', shown = BATCH) {
+  const month = list === NEXT_30_DAYS.id
   return {
     app: 'calendar',
     version: nextVersion(thread),
-    title: chosen.label,
+    title: month ? NEXT_30_DAYS.label : CALENDAR_TABS.find((t) => t.id === list).label,
     as_of: new Date().toISOString(),
-    filter: { tab, search: null },
+    filter: { tab: month ? null : list, search: null },
     tabs: CALENDAR_TABS.map(({ id, label }) => ({ id, label })),
-    rows: EVENTS.filter(chosen.keep).map((event, index) => ({
-      n: index + 1,
-      title: event.title,
-      when:
-        tab === 'week'
-          ? `${dayInWords(event.day)}, ${span(event.start, event.end)}`
-          : span(event.start, event.end),
-      where: event.where,
-    })),
+    ...paged(eventRows(list), shown),
     open: null,
     asking: null,
   }
@@ -392,11 +514,11 @@ function clockView(thread) {
     as_of: now.toISOString(),
     filter: { tab: null, search: null },
     tabs: [],
-    rows: [
+    ...paged([
       { n: 1, text: 'Dentist', when: '3:30 PM' },
       { n: 2, text: 'Submit the receipt', when: '5:00 PM' },
       { n: 3, text: 'Dinner with Maya', when: '7:30 PM' },
-    ],
+    ]),
     open: null,
     asking: null,
     now: dayInWords(0, timeOfDay(now)),
@@ -417,11 +539,11 @@ function tabsOf(view) {
 }
 
 /**
- * A chat's new Mail view, nothing open: the list of a tab (the five latest emails for
- * "all", every unread one for "unread"), or of the user's search words (`search`, matched
- * in the sender, the subject and the text).
+ * The rows of a Mail list, all of them: a tab's (the five latest emails for "all", every
+ * unread one for "unread"), or the user's search words' (`search`, matched in the sender,
+ * the subject and the text).
  */
-function listView(thread, { tab = 'all', search = null } = {}) {
+function mailRows(tab, search) {
   const words = search?.toLowerCase()
   const keep = words
     ? (email) =>
@@ -429,6 +551,11 @@ function listView(thread, { tab = 'all', search = null } = {}) {
           text.toLowerCase().includes(words),
         )
     : TABS.find((t) => t.id === tab).keep
+  return INBOX.filter(keep).map(({ messages: _messages, ...row }, index) => ({ n: index + 1, ...row }))
+}
+
+/** A chat's new Mail view, nothing open: the first batch of a tab's list, or of a search's. */
+function listView(thread, { tab = 'all', search = null } = {}) {
   return {
     app: 'mail',
     version: nextVersion(thread),
@@ -436,13 +563,18 @@ function listView(thread, { tab = 'all', search = null } = {}) {
     as_of: new Date().toISOString(),
     filter: { tab: search ? null : tab, search },
     tabs: TABS.map(({ id, label }) => ({ id, label })),
-    rows: INBOX.filter(keep).map(({ messages: _messages, ...row }, index) => ({
-      n: index + 1,
-      ...row,
-    })),
+    ...paged(mailRows(tab, search)),
     open: null,
     asking: null,
   }
+}
+
+/** All the rows of the list a view shows, from its filter: what its next batch is cut from. */
+function allRows(thread, view) {
+  if (view.app === 'reminders') return reminderRows(thread, view.filter.tab)
+  if (view.app === 'calendar') return eventRows(view.filter.tab ?? NEXT_30_DAYS.id)
+  if (view.app === 'mail') return mailRows(view.filter.tab, view.filter.search)
+  return view.rows
 }
 
 /**
@@ -595,7 +727,8 @@ function deleteRowQuestion(thread, view, row) {
         if (answer !== 'yes') return { ...thread.view, asking: null }
         const reminder = reminderAt(thread, view, row.n)
         if (reminder) thread.reminders = remindersOf(thread).filter((r) => r !== reminder)
-        return remindersView(thread, view.filter.tab)
+        // Listed again as far as it was loaded.
+        return remindersView(thread, view.filter.tab, view.rows.length)
       },
     },
   )
@@ -668,15 +801,16 @@ function script(message, waiting, thread) {
     say(CALENDAR_ANSWER)
     done(null)
   } else if (text.includes("what's on")) {
-    const tomorrow = text.includes('tomorrow')
-    const view = calendarView(thread, tomorrow ? 'tomorrow' : 'today')
+    const list = text.includes('month') ? NEXT_30_DAYS.id : text.includes('tomorrow') ? 'tomorrow' : 'today'
+    const view = calendarView(thread, list)
     steps.push({ at, event: 'tool_call', data: { name: 'list_events', label: 'Checking your calendar…' } })
     at += LOOKUP_MS
     steps.push({ at, event: 'tool_result', data: { name: 'list_events', ok: true } })
     steps.push({ at, event: 'view', data: { view } })
     at += 300
-    const count = view.rows.length
-    say(`You have ${count} ${count === 1 ? 'event' : 'events'} ${tomorrow ? 'tomorrow' : 'today'}.`)
+    const count = eventRows(list).length
+    const when = { month: 'in the next 30 days', tomorrow: 'tomorrow', today: 'today' }[list]
+    say(`You have ${count} ${count === 1 ? 'event' : 'events'} ${when}.`)
     done(null)
   } else if (text.includes('time is it')) {
     steps.push({ at, event: 'view', data: { view: clockView(thread) } })
@@ -1172,13 +1306,14 @@ async function handle(req, res) {
 
   if (action === 'view' && method === 'POST') {
     // In the backend's order: what the click can not read, then busy, then the view, then
-    // what the open app does not do.
+    // what the open app does not do. `window` is no click: it is taken while a turn runs or
+    // a question waits, and keeps the version.
     const body = await readJson(req)
     const click = body.action
     const starting = click === 'start'
     const onRow = ['open', 'done', 'undone'].includes(click)
     if (
-      (!['back', 'tab', 'search', 'close', 'start'].includes(click) && !onRow) ||
+      (!['back', 'tab', 'search', 'more', 'close', 'start', 'window'].includes(click) && !onRow) ||
       (!starting && !Number.isInteger(body.version))
     ) {
       return json(res, 422, { error: 'click' })
@@ -1186,6 +1321,20 @@ async function handle(req, res) {
     if (onRow && !Number.isInteger(body.row)) return json(res, 422, { error: 'row' })
     if (click === 'search' && (typeof body.query !== 'string' || !body.query.trim())) {
       return json(res, 422, { error: 'query' })
+    }
+    if (click === 'window') {
+      if (!Number.isInteger(body.first) || !Number.isInteger(body.last)) return json(res, 422, { error: 'window' })
+      const shown = thread.view
+      if (!shown) return json(res, 404, { error: 'not_found' })
+      if (body.version !== shown.version) return json(res, 409, { error: 'stale' })
+      const listed = (n) => shown.rows.some((row) => row.n === n)
+      if (body.first > body.last || !listed(body.first) || !listed(body.last)) {
+        return json(res, 422, { error: 'window' })
+      }
+      // A window taller than the backend keeps is cut from its first row.
+      const last = Math.min(body.last, body.first + WINDOW_MOST - 1)
+      thread.view = { ...shown, window: { first: body.first, last } }
+      return json(res, 200, { view: thread.view })
     }
     const app = starting ? (body.app ?? 'mail') : null
     if (starting && !APPS.includes(app)) return json(res, 422, { error: 'app' })
@@ -1225,12 +1374,25 @@ async function handle(req, res) {
       thread.view = listView(thread, { search: body.query.trim() })
       return json(res, 200, { view: thread.view })
     }
+    if (click === 'more') {
+      if (!view.more) return json(res, 422, { error: 'more' })
+      await new Promise((resolve) => setTimeout(resolve, MORE_MS))
+      // Another click changed the view while the batch was read (a report of the rows on the
+      // screen keeps its version).
+      const now = thread.view
+      if (now?.version !== view.version) return json(res, 409, { error: 'stale' })
+      // The same list with the next batch after its rows, which keep their numbers.
+      const next = paged(allRows(thread, now), now.rows.length + BATCH)
+      const rows = [...now.rows, ...next.rows.slice(now.rows.length)]
+      thread.view = { ...now, version: nextVersion(thread), rows, more: next.more }
+      return json(res, 200, { view: thread.view })
+    }
     if (click === 'done' || click === 'undone') {
-      // Done at once; the tab is listed again, so the row leaves it.
+      // Done at once; the tab is listed again, as far as it was loaded, so the row leaves it.
       const reminder = reminderAt(thread, view, body.row)
       if (!reminder) return json(res, 422, { error: 'row' })
       reminder.done = click === 'done'
-      thread.view = remindersView(thread, view.filter.tab)
+      thread.view = remindersView(thread, view.filter.tab, view.rows.length)
       return json(res, 200, { view: thread.view })
     }
     let open = null

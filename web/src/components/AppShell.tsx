@@ -1,6 +1,6 @@
 import { APP_CLOSE_ID, appName, type RowAction } from '../core/apps'
 import type { AppId, View } from '../core/types'
-import { AppList } from './AppList'
+import { AppList, type ListFeed } from './AppList'
 import { AppSwitcher } from './AppsMenu'
 import { CalendarRows } from './CalendarApp'
 import { ClockFace, ClockRows } from './ClockApp'
@@ -17,6 +17,8 @@ interface Props {
   locked: boolean
   /** The line that says the last click failed, or `null`. */
   failure: string | null
+  /** What the list needs to load more of itself and to say which rows are on the screen. */
+  feed: ListFeed
   onRow: (action: RowAction, n: number) => void
   onBack: () => void
   onTab: (tab: string) => void
@@ -37,6 +39,7 @@ export function AppShell({
   view,
   locked,
   failure,
+  feed,
   onRow,
   onBack,
   onTab,
@@ -45,7 +48,7 @@ export function AppShell({
   onClose,
 }: Props) {
   const name = appName(view.app)
-  const list = { view, locked, failure, onTab }
+  const list = { view, locked, failure, feed, onTab }
   let body
   switch (view.app) {
     case 'mail':

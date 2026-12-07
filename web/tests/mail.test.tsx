@@ -47,6 +47,8 @@ function mailView(changes: Partial<MailView> = {}): MailView {
     ],
     open: null,
     asking: null,
+    more: false,
+    window: { first: 1, last: 5 },
     ...changes,
   }
 }
@@ -59,6 +61,7 @@ function mail(view: View, options: { locked?: boolean; failure?: string | null }
       view={view}
       locked={options.locked ?? false}
       failure={options.failure ?? null}
+      feed={{ batch: null, ready: true, loaded: null, onMore: noop, onWindow: noop }}
       onRow={noop}
       onBack={noop}
       onTab={noop}
@@ -357,6 +360,18 @@ describe('the click route', () => {
       posted({ action: 'tab', tab: 'starred', version: 3 }),
       posted({ action: 'search', query: 'invoice', version: 3 }),
       posted({ action: 'start', app: 'mail' }),
+    ])
+  })
+
+  it('posts more, and the rows on the screen, with the version they were seen on', async () => {
+    const view = mailView({ version: 4 })
+    const fetch = answering(200, { view })
+    const api = createApi('')
+    expect(await api.view('t', { action: 'more' }, 3)).toEqual({ kind: 'view', view })
+    expect(await api.view('t', { action: 'window', first: 26, last: 34 }, 4)).toEqual({ kind: 'view', view })
+    expect(fetch.mock.calls.map((call: unknown[]) => call.at(1))).toEqual([
+      posted({ action: 'more', version: 3 }),
+      posted({ action: 'window', first: 26, last: 34, version: 4 }),
     ])
   })
 
@@ -912,6 +927,27 @@ describe('Mail in the island', () => {
     const open = mail(mailView({ open: { n: 1, subject: 'Hike', messages: [] } }))
     expect(open).toMatch(/<h3 class="[^"]*\bpx-5 [^"]*@max-\[32rem\]:px-3\.5/)
     expect(open).toMatch(/class="island-scroll relative px-5 @max-\[32rem\]:px-3\.5"/)
+  })
+
+  it('marks each email of the list with its number, and none of an open email', () => {
+    const marks = (html: string) => [...html.matchAll(/data-row="(\d+)"/g)].map((match) => match[1])
+    expect(marks(mail(mailView()))).toEqual(['1', '2', '3', '4', '5'])
+    expect(marks(mail(mailView({ open: { n: 1, subject: 'Hike', messages: [] } })))).toEqual([])
+  })
+
+  it('closes a list stopped at 200 with one line that says how to find older ones', () => {
+    const rows = Array.from({ length: 200 }, (_, i) => ({
+      n: i + 1,
+      sender: 'Garden Weekly',
+      subject: `What to plant this week, no. ${i + 1}`,
+      when: 'Nov 9',
+      unread: false,
+      starred: false,
+    }))
+    const html = mail(mailView({ rows }))
+    const end = html.slice(html.lastIndexOf('</li>')).replace(/<[^>]+>/g, '')
+    expect(end).toBe('That&#x27;s the first 200. Search to find older ones.')
+    expect(mail(mailView({ rows, more: true }))).toContain('Loading more…')
   })
 })
 

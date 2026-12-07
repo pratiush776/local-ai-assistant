@@ -50,6 +50,8 @@ export function NewChat() {
   const queryClient = useQueryClient()
   const starting = useRef(false)
   const greeter = useRef<HTMLElement>(null)
+  // Sends the island's report of the rows on the screen that waits, if any (ChatApp).
+  const flushWindow = useRef<(() => Promise<void>) | null>(null)
   const splash = useRef<HTMLElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const column = useRef<HTMLDivElement>(null)
@@ -112,6 +114,8 @@ export function NewChat() {
     try {
       await draft.ready
       const id = draft.current() ?? (await createChat(api, queryClient))
+      // The assistant sees the rows the person sees in the draft's app as they send.
+      await flushWindow.current?.()
       // Splash goes home with the message: from beside the greeting to the message box of
       // the chat. With an app open it is the island already, and stays the island there.
       if (!chat && greeter.current) sendSplashHome(greeter.current)
@@ -197,7 +201,14 @@ export function NewChat() {
 
       {draftId !== undefined && phase !== 'closed' && shown !== null && (
         <Island ref={island} phase={phase} unfolding={unfolding} folded={folded} label={appName(shown.app)}>
-          <ChatApp threadId={draftId} view={shown} running={app.running} island={island} phase={phase} />
+          <ChatApp
+            threadId={draftId}
+            view={shown}
+            running={app.running}
+            island={island}
+            phase={phase}
+            flushRef={flushWindow}
+          />
         </Island>
       )}
     </>

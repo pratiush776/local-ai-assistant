@@ -317,7 +317,7 @@ function writeTitle(section: HTMLElement) {
  * Resolves once the morph's transitions running now (the island's own, its face's, its
  * content's and its eyes'; not those of the app's buttons) have ended or were called off.
  */
-async function afterMorph(section: HTMLElement): Promise<void> {
+export async function afterMorph(section: HTMLElement): Promise<void> {
   const layers = [section, ...section.querySelectorAll('.island-face, .island-content, .island-eyes')]
   // Asking for the animations brings the style up to date first, so the transitions the
   // phase just started are among them.

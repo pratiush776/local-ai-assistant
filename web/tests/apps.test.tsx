@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ListFeed } from '../src/components/AppList'
 import { AppShell } from '../src/components/AppShell'
 import {
   APP_CLOSE_ID,
@@ -41,6 +42,8 @@ function remindersView(changes: Partial<RemindersView> = {}): RemindersView {
       { n: 3, text: 'Submit the receipt', when: 'Sunday, December 6 at 5:00 PM', done: false, overdue: false },
     ],
     asking: null,
+    more: false,
+    window: { first: 1, last: 3 },
     ...changes,
   }
 }
@@ -63,6 +66,8 @@ function calendarView(changes: Partial<CalendarView> = {}): CalendarView {
     ],
     open: null,
     asking: null,
+    more: false,
+    window: { first: 1, last: 2 },
     ...changes,
   }
 }
@@ -92,6 +97,8 @@ function clockView(changes: Partial<ClockView> = {}): ClockView {
     ],
     open: null,
     asking: null,
+    more: false,
+    window: { first: 1, last: 2 },
     now: 'Saturday, December 5 at 2:30 PM',
     ...changes,
   }
@@ -102,12 +109,23 @@ const notesView = { app: 'notes', version: 2, title: 'Recent' } as unknown as Vi
 
 const noop = () => {}
 
-function shell(view: View, options: { locked?: boolean; failure?: string | null } = {}) {
+/** A list's feed that has nothing on its way and has said nothing, with any field changed. */
+const feed = (changes: Partial<ListFeed> = {}): ListFeed => ({
+  batch: null,
+  ready: true,
+  loaded: null,
+  onMore: noop,
+  onWindow: noop,
+  ...changes,
+})
+
+function shell(view: View, options: { locked?: boolean; failure?: string | null; feed?: ListFeed } = {}) {
   return renderToStaticMarkup(
     <AppShell
       view={view}
       locked={options.locked ?? false}
       failure={options.failure ?? null}
+      feed={options.feed ?? feed()}
       onRow={noop}
       onBack={noop}
       onTab={noop}
@@ -224,6 +242,61 @@ describe('the shell', () => {
     const html = shell(notesView)
     expect(words(html)).toEqual(['Notes', 'Nothing to show.'])
     expect(html).toContain('aria-label="Close Notes"')
+  })
+})
+
+describe('the end of a list', () => {
+  /** `count` reminders, numbered from 1. */
+  const reminders = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      n: i + 1,
+      text: `Reminder ${i + 1}`,
+      when: 'Sunday, December 6',
+      done: false,
+      overdue: false,
+    }))
+  /** The markup after the last row: where the list ends. */
+  const endOf = (html: string) => html.slice(html.lastIndexOf('</li>'))
+
+  it('marks every row with its number, so the rows on the screen can be told', () => {
+    for (const html of [shell(remindersView()), shell(calendarView())]) {
+      expect(rowsOf(html).map((row) => /data-row="(\d+)"/.exec(row)?.[1])).toEqual(
+        rowsOf(html).map((_, i) => String(i + 1)),
+      )
+    }
+  })
+
+  it('is a quiet "Loading more…" row while the list goes on, in the muted ink, never a spinner', () => {
+    const end = endOf(shell(remindersView({ rows: reminders(25), more: true })))
+    expect(words(end)).toEqual(['Loading more…'])
+    expect(end).toContain('text-ink-muted')
+    expect(end).toContain('motion-reduce:animate-none')
+    expect(end).not.toContain('role="status"')
+  })
+
+  it('offers to try again where the batch did not load, and the line says it failed', () => {
+    const html = shell(remindersView({ rows: reminders(25), more: true }), {
+      feed: feed({ batch: 'failed' }),
+      failure: failureLine('more', 'Reminders'),
+    })
+    expect(words(endOf(html))).toEqual(['Try again'])
+    expect(endOf(html)).toMatch(/<button type="button"[^>]*>Try again<\/button>/)
+    expect(html).toContain('Could not reach Reminders.')
+  })
+
+  it('closes a list stopped at 200 with one line; a shorter list that is whole, with nothing', () => {
+    const said = (html: string) => words(endOf(html)).map((word) => word.replaceAll('&#x27;', "'"))
+    const events = reminders(200).map(({ n }) => ({ n, title: `Event ${n}`, when: '9:00 AM', where: null }))
+    expect(said(shell(remindersView({ rows: reminders(200) })))).toEqual(["That's the first 200."])
+    expect(said(shell(calendarView({ rows: events })))).toEqual(["That's the first 200."])
+    expect(said(shell(remindersView({ rows: reminders(30) })))).toEqual([])
+  })
+
+  it('says in a polite live region how many came, and nothing before any did', () => {
+    const live = (html: string) => /<p aria-live="polite" class="sr-only">([\s\S]*?)<\/p>/.exec(html)?.[1]
+    expect(live(shell(remindersView({ more: true })))).toBe('')
+    const html = shell(remindersView({ more: true }), { feed: feed({ loaded: { id: 1, line: '25 more reminders loaded' } }) })
+    expect(words(live(html) ?? '')).toEqual(['25 more reminders loaded'])
   })
 })
 
@@ -418,6 +491,25 @@ describe('a click on an app', () => {
       expect(await clickView(api, 't', view, { action: 'undone', row: 1 }, running)).toEqual({ kind: 'none' })
       expect(calls).toEqual([])
     }
+  })
+
+  it('asks for the next batch on the version it was made on, and not while a question waits or a turn runs', async () => {
+    const answer = remindersView({ version: 5 })
+    const { api, calls } = fakeApi({ kind: 'view', view: answer })
+    expect(await clickView(api, 't', remindersView({ more: true }), { action: 'more' }, false)).toEqual({
+      kind: 'view',
+      view: answer,
+    })
+    expect(calls).toEqual([['t', { action: 'more' }, 4]])
+    for (const [view, running] of [
+      [remindersView({ more: true, asking: 2 }), false],
+      [remindersView({ more: true }), true],
+    ] as const) {
+      const idle = fakeApi({ kind: 'view', view })
+      expect(await clickView(idle.api, 't', view, { action: 'more' }, running)).toEqual({ kind: 'none' })
+      expect(idle.calls).toEqual([])
+    }
+    expect(failureLine('more', 'Mail')).toBe('Could not reach Mail.')
   })
 
   it('starts an app by its id, with no version', async () => {

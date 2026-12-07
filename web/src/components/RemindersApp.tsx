@@ -9,7 +9,7 @@ import { CheckIcon } from './Icons'
  * do not. The tick marks the reminder done (or, ticked already, not done) at once: there
  * is no question first. A done row has its tick filled and its text quieter. An overdue
  * reminder says so in words, its time at weight 600, in the same muted ink: no colour of
- * its own.
+ * its own. Each row is marked with its number (AppList).
  */
 export function ReminderRows({
   view,
@@ -45,6 +45,7 @@ function Row({
       className={`grid grid-cols-[1.25rem_2.75rem_minmax(0,1fr)] items-start gap-x-1 border-t border-rule px-5 py-0.5 text-row leading-[1.4] @max-[32rem]:px-3.5 ${
         asking ? 'bg-tint' : ''
       }`}
+      data-row={row.n}
     >
       {/* Each text sits level with the middle of the tick's 2.75rem target. */}
       <span className="pt-3 text-end text-meta text-ink-muted tabular-nums">{row.n}</span>

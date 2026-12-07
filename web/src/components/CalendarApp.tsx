@@ -10,7 +10,8 @@ const ROW =
  * where it is under the title, quieter, when the event says. In a list of one day the
  * times are a column as wide as the longest one, each on one line, so the titles line up;
  * in a list of several days, where a time carries its day, it goes under the title
- * instead, quiet, so neither is squeezed. The rows are not controls.
+ * instead, quiet, so neither is squeezed. The rows are not controls; each is marked with
+ * its number (AppList).
  */
 export function CalendarRows({ view }: { view: CalendarView }) {
   const dated = view.rows.some((row) => carriesDay(row.when))
@@ -26,6 +27,7 @@ export function CalendarRows({ view }: { view: CalendarView }) {
           className={`${ROW} grid ${
             dated ? 'grid-cols-[1.25rem_minmax(0,1fr)] gap-x-3 @max-[32rem]:gap-x-2.5' : 'col-span-3 grid-cols-subgrid'
           } ${view.asking === row.n ? 'bg-tint' : ''}`}
+          data-row={row.n}
         >
           <span className="text-end text-meta text-ink-muted tabular-nums">{row.n}</span>
           {!dated && <span className="text-meta whitespace-nowrap text-ink-muted tabular-nums">{row.when}</span>}

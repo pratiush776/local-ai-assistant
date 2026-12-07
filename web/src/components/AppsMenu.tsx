@@ -3,6 +3,7 @@ import { Menu } from '@base-ui/react/menu'
 import { APP_SWITCHER_ID, APPS, appName } from '../core/apps'
 import type { AppId } from '../core/types'
 import { POPUP_MOTION } from '../theme/motion'
+import { ROW_HOVER } from '../theme/panel'
 import { rem } from '../theme/rem'
 import { MENU_ITEM } from './ChatMenu'
 import { AppIcon, ChevronIcon, GridIcon, TickIcon } from './Icons'
@@ -42,7 +43,7 @@ export function AppsMenu({ size, sheet, onOpenApp }: Props) {
     <Menu.Root>
       <Menu.Trigger
         {...marked}
-        className={`flex cursor-pointer items-center gap-2 rounded-row ps-3 pe-3 text-start font-medium hover:text-ink-muted ${size}`}
+        className={`flex cursor-pointer items-center gap-2 rounded-row ps-3 pe-3 text-start font-medium hover:text-ink-muted ${ROW_HOVER} pointer-fine:data-popup-open:bg-tint ${size}`}
       >
         <GridIcon />
         Apps

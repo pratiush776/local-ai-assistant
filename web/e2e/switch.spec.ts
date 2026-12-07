@@ -53,12 +53,16 @@ async function viewOf(page: Page, id: string): Promise<{ app: string; version: n
   return ((await read.json()) as { view: { app: string; version: number } | null }).view
 }
 
-/** The bodies of the clicks the page sends from now on. */
+/**
+ * The bodies of the clicks the page sends from now on. (The report of the rows on the
+ * screen goes to the same route and is no click: lists.spec.ts covers it.)
+ */
 function clicksSent(page: Page): { action: string; app?: string; version?: number | null }[] {
   const sent: { action: string; app?: string; version?: number | null }[] = []
   page.on('request', (request) => {
     if (request.method() === 'POST' && /\/v0\/threads\/[^/]+\/view$/.test(request.url())) {
-      sent.push(request.postDataJSON() as { action: string })
+      const body = request.postDataJSON() as { action: string }
+      if (body.action !== 'window') sent.push(body)
     }
   })
   return sent
