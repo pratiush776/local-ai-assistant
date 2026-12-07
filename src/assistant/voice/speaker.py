@@ -2,10 +2,11 @@
 
 A `Speaker` turns a stream of answer text into a stream of audio chunks. It is thread-safe,
 so one producer feeds text while a consumer drains the audio: in the live app the turn loop
-feeds the model's answer as it streams and the player pulls chunks. Each chunk is synthesized
+feeds the model's answer as it streams and the player pulls chunks. A sentence is spoken as
+pieces made while it is still being synthesized (`tts._stream_one`), and each piece is made
 LAZILY — one per pull, on the shared MLX worker — so dropping the consumer (closing `chunks()`)
-stops synthesis after at most the sentence in flight, which is what lets a spoken interruption
-cut in quickly and keeps a transcription from waiting behind a queue of sentences.
+stops synthesis after at most the piece in flight, which is what lets a spoken interruption
+cut in quickly and keeps a transcription from waiting behind a sentence.
 
 Semantics:
 - `feed(text)`  — add answer text as it streams; each complete sentence is released for
@@ -14,11 +15,12 @@ Semantics:
 - `flush()`     — a segment boundary (a tool call breaks the stream): release the held final
                   sentence now and start a fresh segment, so a later feed can't merge with it.
 - `cancel()`    — stop now and drop anything queued.
-- `chunks()`    — yield one `AudioChunk` per sentence, BLOCKING until a sentence is ready or
-                  `end`/`cancel`. Single-consumer: one drainer per Speaker. A lead-in of silence
-                  rides the first chunk and a tail of silence the last (a Bluetooth link wakes
-                  slowly; a player clips the first and last samples). A failed synth ends the
-                  stream rather than breaking the turn.
+- `chunks()`    — yield one `AudioChunk` per piece of a sentence's sound, BLOCKING until a
+                  piece is ready or `end`/`cancel`. Single-consumer: one drainer per Speaker. A
+                  lead-in of silence rides the very first chunk, and a tail of silence follows
+                  the last piece of the last sentence as a chunk of its own (a Bluetooth link
+                  wakes slowly; a player clips the first and last samples). A failed synth ends
+                  the stream rather than breaking the turn.
 
 `feed` releases each complete sentence as it arrives — a sentence is complete once text after its
 boundary has been fed — and holds the trailing, possibly unfinished one until more text or
@@ -26,7 +28,7 @@ boundary has been fed — and holds the trailing, possibly unfinished one until 
 Speech-shaping (`clean_for_speech`) is applied INSIDE `feed`, on the current segment so far (a
 `flush` starts a new one), so a streamed turn splits at exactly the points the one-shot path does;
 it is idempotent, so text that was already shaped is unchanged. The final sentence is always
-released by `end()`, so it carries the tail. `speak(text)` is the one-shot case: feed it all, end,
+released by `end()`, so the tail follows it. `speak(text)` is the one-shot case: feed it all, end,
 and drain.
 """
 
@@ -51,9 +53,10 @@ TAIL_SILENCE_S = 0.5  # let the player drain the last word before the stream end
 
 @dataclass(frozen=True)
 class AudioChunk:
-    """One spoken sentence. `text` and `duration_s` let a frontend report how much of the
-    answer was actually heard (it tracks its own playback position; the module only knows
-    what it has emitted, which runs ahead of the speaker)."""
+    """One piece of a spoken sentence. `text` is the sentence on its first piece and "" on
+    later ones. `text` and `duration_s` let a frontend report how much of the answer was
+    actually heard (it tracks its own playback position; the module only knows what it has
+    emitted, which runs ahead of the speaker)."""
 
     sample_rate: int
     pcm: np.ndarray  # int16 mono
@@ -155,7 +158,7 @@ class Speaker:
                 self._cv.wait()
 
     def chunks(self):
-        """Yield an AudioChunk per sentence. Silent (no yields) when TTS is unavailable."""
+        """Yield an AudioChunk per piece. Silent (no yields) when TTS is unavailable."""
         if not tts.available():
             return
         import numpy as np
@@ -165,32 +168,49 @@ class Speaker:
             if nxt is None:
                 return
             sentence, is_last = nxt
+            sr = tts.SAMPLE_RATE
+            text = sentence
+            pieces = tts._stream_one(sentence)
             try:
-                sr, pcm = runtime.run(
-                    tts._synth_one, sentence
-                )  # lazy: one synth per pull
-            except Exception:  # a bad sentence ends the stream, never breaks the turn
-                log.exception("TTS synth failed")
-                return
-            with self._cv:
-                # Cancelled while this sentence was synthesizing: drop it. Otherwise a late
-                # chunk lands after the player was cleared and restarts the stale answer.
-                if self._cancelled:
-                    return
-            parts = []
-            if not self._emitted and self._lead:
-                parts.append(np.zeros(int(sr * self._lead), dtype="<i2"))
-            parts.append(pcm)
+                while True:
+                    with self._cv:
+                        if self._cancelled:  # between pieces: nothing more is made
+                            return
+                    try:
+                        # lazy: one piece per pull, so a transcription can cut in between
+                        piece = runtime.run(next, pieces, None)
+                    except Exception:
+                        # a bad sentence ends the stream, never breaks the turn
+                        log.exception("TTS synth failed")
+                        return
+                    with self._cv:
+                        # Cancelled while this piece was synthesizing: drop it. Otherwise a
+                        # late chunk lands after the player was cleared and restarts the
+                        # stale answer.
+                        if self._cancelled:
+                            return
+                    if piece is None:
+                        break
+                    sr, pcm = piece
+                    if not len(pcm):  # silence held back: nothing to play yet
+                        continue
+                    if not self._emitted and self._lead:
+                        pcm = np.concatenate(
+                            [np.zeros(int(sr * self._lead), "<i2"), pcm]
+                        )
+                    self._emitted = True
+                    yield AudioChunk(sr, pcm, text, len(pcm) / sr)
+                    text = ""
+            finally:
+                pieces.close()  # stops the synthesis where it is
             if is_last and self._tail:
-                parts.append(np.zeros(int(sr * self._tail), dtype="<i2"))
-            self._emitted = True
-            full = np.concatenate(parts)
-            yield AudioChunk(sr, full, sentence, len(full) / sr)
+                tail = np.zeros(int(sr * self._tail), dtype="<i2")
+                yield AudioChunk(sr, tail, "", len(tail) / sr)
 
 
 def speak(text: str | None):
-    """One-shot speech-out: yield AudioChunks for `text`. Behaviour-identical to the earlier
-    stream() — same sentence split, lead/tail silence, and lazy per-sentence synthesis."""
+    """One-shot speech-out: yield AudioChunks for `text`: the sentence split, lead/tail
+    silence and lazy per-piece synthesis of `Speaker.chunks`."""
     speaker = Speaker()
     speaker.feed(text)
     speaker.end()

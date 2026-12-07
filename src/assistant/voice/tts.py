@@ -1,16 +1,16 @@
 """Local, expressive text-to-speech for the voice experiment (speech-out).
 
 When a turn was started by voice, its answer is spoken back on-device with Libra-TTS
-(0.3B, Apple-MLX, ~4x real-time), sentence by sentence so the first words play within
-about a second. Default voice `nina`, default style `warm` for a natural delivery; any
-nonverbal tags already present in the text (<laugh>, <sigh>, <short pause>, ...) are
-rendered as written.
+(0.3B, Apple-MLX, ~4x real-time), sentence by sentence, each in pieces handed out as it is
+generated, so the first words play within a fraction of a second. Default voice `nina`,
+default style `warm` for a natural delivery; any nonverbal tags already present in the
+text (<laugh>, <sigh>, <short pause>, ...) are rendered as written.
 
 Isolation / threading mirror speech-in (stt.py):
 - libra-tts lives ONLY in the worktree venv; a guarded import keeps the GUI silent (not
   broken) when it isn't installed.
-- Every MLX call runs on the one shared worker thread (runtime.pool), one sentence per
-  job, so a transcription can cut back in between spoken sentences.
+- Every MLX call runs on the one shared worker thread (runtime.pool). A sentence streamed
+  with `_stream_one` is one job per piece, so a transcription can cut in between pieces.
 """
 
 from __future__ import annotations
@@ -26,6 +26,8 @@ from .runtime import pool as _pool
 log = logging.getLogger(__name__)
 
 MODEL_REPO = "Ekam/Libra-TTS"
+# Libra's rate: the page opens its audio at it, so pieces are not resampled one by one.
+SAMPLE_RATE = 24000
 VOICE = "nina"
 STYLE = "warm"  # a real Libra style: every spoken reply gets this expressive delivery
 
@@ -161,13 +163,27 @@ def _load():
         # load noise — the apparent win was a warm-kernel-cache ordering artifact. Revisit only
         # on a quiet machine if TTS latency ever needs squeezing.
         _tts = LibraTTS(backend="mlx", compile=False)
+        if _tts.sample_rate != SAMPLE_RATE:
+            log.warning(
+                "TTS speaks at %s Hz, not the %s Hz the page is told",
+                _tts.sample_rate,
+                SAMPLE_RATE,
+            )
     return _tts
+
+
+# Long enough (about 5 s) for every piece size of the streamed path (libra_stream), which
+# MLX compiles per size, to be seen once before the first real sentence. A sentence's last
+# piece can be any size up to the full one; a size first seen costs it a few ms.
+WARM_STREAM = "Warming up the voice, so that the first answer starts at once."
 
 
 def _warm_blocking() -> None:
     tts = _load()
     try:
         tts.synthesize("Warming up.", voice=VOICE, lang="en", style=STYLE)
+        for _ in _stream_one(WARM_STREAM):
+            pass
     except Exception:  # a failed pre-warm only costs the first reply its compile
         log.exception("TTS pre-warm failed")
 
@@ -200,6 +216,32 @@ def _synth_one(text: str, config: TTSConfig = DEFAULT_TTS):
     # make the volume jump between sentences).
     pcm = (np.clip(np.asarray(audio), -1, 1) * 32767).astype("<i2")
     return tts.sample_rate, pcm
+
+
+def _stream_one(text: str, config: TTSConfig = DEFAULT_TTS):
+    """`_synth_one`'s speech, yielded as it is generated: `(sample_rate, pcm)` pieces, int16
+    mono, which joined are the audio `_synth_one` gives up to the decoder's rounding, for a
+    text of one utterance (one sentence always is, up to about 20 s of speech); a longer text
+    gets other codes (see `libra_stream`). A piece may be empty (silence held back while it may still end the
+    sentence). Each `next()` does its work on the CURRENT thread: callers pull on the shared
+    MLX worker (`runtime.run`); closing the generator stops the synthesis."""
+    import numpy as np
+
+    from . import libra_stream
+
+    tts = _load()
+    if not text:
+        return
+    for audio in libra_stream.stream(
+        tts,
+        text,
+        voice=config.voice,
+        lang="en",
+        style=config.style,
+        pace=config.pace,
+        seed=config.seed,
+    ):
+        yield tts.sample_rate, (np.clip(audio, -1, 1) * 32767).astype("<i2")
 
 
 def synthesize(text: str, config: TTSConfig = DEFAULT_TTS):

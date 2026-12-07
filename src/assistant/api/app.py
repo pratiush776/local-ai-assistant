@@ -350,7 +350,7 @@ def _stream(run: runs.Run, after: int) -> EventSourceResponse:
 
 
 def _speech_stream(speech: Speech) -> EventSourceResponse:
-    """A run's speech: an ``audio`` message per sentence (`Speech.read`), then
+    """A run's speech: an ``audio`` message per piece (`Speech.read`), then
     ``end``. However the response ends, the speech is cancelled."""
 
     async def lines():
@@ -385,6 +385,8 @@ class Timings(BaseModel):
     release_to_first_audio_ms: float | None = None
     release_to_first_sound_ms: float | None = None
     first_synth_ms: float | None = None
+    first_piece_ms: float | None = None  # the length of sound of the first piece
+    gaps: int | None = None  # times the sound ran dry before its next piece came
     first_sentence_chars: int | None = None
     output_latency_ms: float | None = None
 
@@ -835,8 +837,13 @@ def create_app(
     @app.get(f"{API}/voice")
     def get_voice() -> dict:
         """What the app can do by voice: turn speech into words (`listen`), read an
-        answer aloud (`speak`)."""
-        return {"listen": listening, "speak": speaking}
+        answer aloud (`speak`), and the sample rate of that speech (null when it can
+        not speak)."""
+        return {
+            "listen": listening,
+            "speak": speaking,
+            "sample_rate": speech_engines.tts.SAMPLE_RATE if speaking else None,
+        }
 
     @app.post(f"{API}/voice/transcribe")
     async def transcribe(request: Request):

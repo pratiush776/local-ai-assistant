@@ -10,10 +10,14 @@ import type {
 } from './types'
 import type { VoiceTimings } from './stopwatch'
 
-/** What the backend can do by voice: turn speech into words, read an answer aloud. */
+/**
+ * What the backend can do by voice: turn speech into words, read an answer aloud, and the
+ * sample rate of that speech (null when it can not speak).
+ */
 export interface VoiceAbility {
   listen: boolean
   speak: boolean
+  sample_rate: number | null
 }
 
 export class ApiError extends Error {
@@ -154,9 +158,14 @@ export function createApi(base: string) {
     voice: async (): Promise<VoiceAbility> => {
       try {
         const ability = await json<VoiceAbility>('/v0/voice')
-        return { listen: ability.listen === true, speak: ability.speak === true }
+        const rate = ability.sample_rate
+        return {
+          listen: ability.listen === true,
+          speak: ability.speak === true,
+          sample_rate: typeof rate === 'number' && rate > 0 ? rate : null,
+        }
       } catch {
-        return { listen: false, speak: false }
+        return { listen: false, speak: false, sample_rate: null }
       }
     },
 

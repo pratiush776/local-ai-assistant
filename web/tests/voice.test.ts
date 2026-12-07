@@ -5,6 +5,7 @@ import { Player, type PlayerContext } from '../src/core/player'
 import { readSpeech, samplesOf, type SpeechEvent } from '../src/core/speech'
 import { timingsLine, timingsOf } from '../src/core/stopwatch'
 import type { TurnEvent } from '../src/core/types'
+import { Voice } from '../src/core/voice'
 import { encodeWav, joinSamples } from '../src/core/wav'
 import { sse, streamOf } from './helpers'
 
@@ -79,6 +80,14 @@ describe('the stopwatch', () => {
     expect(timingsLine({ release_to_words_ms: 240, release_to_first_text_ms: 1260 })).toBe(
       'words 0.2 s · first text 1.3 s',
     )
+  })
+
+  it('carries the first piece and the gaps, and shows the gaps only when there were any', () => {
+    const record = timingsOf({ ...marks, firstPieceMs: 480, gaps: 2 })
+    expect(record).toMatchObject({ first_piece_ms: 480, gaps: 2 })
+    expect(timingsLine(record)).toBe('words 0.2 s · first text 0.9 s · first sound 1.6 s · 2 gaps')
+    expect(timingsLine({ ...record, gaps: 1 })).toBe('words 0.2 s · first text 0.9 s · first sound 1.6 s · 1 gap')
+    expect(timingsLine({ ...record, gaps: 0 })).toBe('words 0.2 s · first text 0.9 s · first sound 1.6 s')
   })
 })
 
@@ -216,6 +225,122 @@ describe('the speech stream', () => {
 
   it('turns the samples into floats', () => {
     expect(Array.from(samplesOf(pcm([0, 16384, -32768, 32767])))).toEqual([0, 0.5, -1, 32767 / 32768])
+  })
+})
+
+/** A byte stream the test writes to as it goes. */
+function pushable() {
+  const encoder = new TextEncoder()
+  let controller!: ReadableStreamDefaultController<Uint8Array>
+  const body = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c
+    },
+  })
+  return { body, push: (text: string) => controller.enqueue(encoder.encode(text)), close: () => controller.close() }
+}
+
+/** A piece of `ms` of sound at 24 kHz, as the speech stream sends it. */
+const piece = (seq: number, text: string, ms: number) => ({
+  ...audio(seq, text),
+  pcm: pcm(new Array<number>((24000 * ms) / 1000).fill(100)),
+  audio_ms: ms,
+})
+
+describe('the spoken answer', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  /**
+   * A Voice over a faked audio context (its time moved by the test) and a backend whose
+   * speech stream the test writes; a press made (the microphone fails: no capture needed)
+   * and the turn started, so the answer's speech is being read.
+   */
+  async function speaking(options: { refuseRate?: boolean } = {}) {
+    const { context, sources } = fakeContext()
+    const made: unknown[] = []
+    class FakeAudioContext {
+      constructor(init?: { sampleRate: number }) {
+        made.push(init)
+        if (init && options.refuseRate) throw new DOMException('rate', 'NotSupportedError')
+        return Object.assign(context, { resume: async () => {}, outputLatency: 0 })
+      }
+    }
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    vi.stubGlobal('navigator', {
+      permissions: { query: async () => ({ state: 'granted' }) },
+      mediaDevices: {
+        getUserMedia: async () => {
+          throw new Error('no microphone here')
+        },
+      },
+    })
+    const stream = pushable()
+    const records: unknown[] = []
+    const api = {
+      speech: async () => new Response(stream.body),
+      timings: async (record: unknown) => {
+        records.push(record)
+      },
+    } as unknown as Api
+    const voice = new Voice(api)
+    await voice.press(() => {}, 24000)
+    voice.follow('t')({ id: 1, event: 'turn', data: { thread_id: 't', client_id: 'c1' } }, 'c1')
+    const send = async (data: unknown) => {
+      const count = sources.length
+      stream.push(speechEvent('audio', data))
+      await vi.waitFor(() => expect(sources).toHaveLength(count + 1))
+    }
+    return { voice, context, sources, made, stream, records, send }
+  }
+
+  it('opens the audio at the rate of the backend speech', async () => {
+    const { made } = await speaking()
+    expect(made).toEqual([{ sampleRate: 24000 }])
+  })
+
+  it('opens the audio at its own rate when the browser refuses that one', async () => {
+    const { made } = await speaking({ refuseRate: true })
+    expect(made).toEqual([{ sampleRate: 24000 }, undefined])
+  })
+
+  it('counts a gap each time a piece starts later than the one before it ended', async () => {
+    const { voice, context, sources, stream, records, send } = await speaking()
+
+    await send(piece(1, 'One here.', 100)) // plays 0 to 0.1
+    context.currentTime = 0.05
+    await send(piece(2, '', 100)) // in time: 0.1 to 0.2
+    context.currentTime = 0.5
+    await send(piece(3, '', 100)) // the sound ran dry: 0.5 to 0.6
+    context.currentTime = 0.55
+    await send(piece(4, 'Two here.', 200)) // in time, a new sentence: 0.6 to 0.8
+    context.currentTime = 1.0
+    await send(piece(5, '', 100)) // ran dry again
+    stream.push(speechEvent('end', {}))
+
+    expect(sources.map((s) => s.startedAt)).toEqual([0, 0.1, 0.5, 0.6, 1.0])
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(records).toEqual([]) // the speech still plays: not recorded yet
+    expect(voice.current().speaking).toBe(true)
+
+    for (const source of sources) source.onended?.()
+
+    await vi.waitFor(() => expect(records).toHaveLength(1))
+    expect(records[0]).toMatchObject({ gaps: 2, first_piece_ms: 100 })
+    expect(voice.current().last).toEqual(records[0])
+    expect(voice.current().speaking).toBe(false)
+  })
+
+  it('is recorded when it is stopped, with what was counted until then', async () => {
+    const { voice, records, send } = await speaking()
+    await send(piece(1, 'One here.', 480))
+
+    voice.stopSpeaking()
+
+    expect(records).toEqual([expect.objectContaining({ gaps: 0, first_piece_ms: 480 })])
+    voice.stopSpeaking()
+    expect(records).toHaveLength(1) // once
   })
 })
 

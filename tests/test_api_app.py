@@ -1764,21 +1764,25 @@ def test_a_turn_with_no_text_does_not_name_the_chat(client, db, model_server, na
 # ---------- voice ----------
 
 RATE = 24_000  # the faked speech-out engine's sample rate
-SAMPLES = 240  # the faked engine's samples per sentence: 10 ms
+SAMPLES = 240  # the faked engine's samples per piece: 10 ms
 
 
 @pytest.fixture
 def engines(monkeypatch):
     """The speech engines, faked: no model loads. Speech-in hears `heard`;
-    speech-out gives each sentence `SAMPLES` samples of 7 and notes it
-    (`synthesized`). Each run's speaker notes what it is told (`speakers`)."""
+    speech-out speaks each sentence as `pieces` pieces of `SAMPLES` samples (of 7,
+    then 8, ...) and notes the sentence as its synthesis starts (`synthesized`) and
+    as its stream is closed (`closed`). Each run's speaker notes what it is told
+    (`speakers`)."""
     state = SimpleNamespace(
         listen=True,
         speak=True,
         warmed=0,
         clips=[],
         heard="Remind me Thursday at four.",
+        pieces=1,
         synthesized=[],
+        closed=[],
         speakers=[],
     )
 
@@ -1791,7 +1795,11 @@ def engines(monkeypatch):
 
     def synthesize(sentence):
         state.synthesized.append(sentence)
-        return RATE, np.full(SAMPLES, 7, dtype="<i2")
+        try:
+            for value in range(7, 7 + state.pieces):
+                yield RATE, np.full(SAMPLES, value, dtype="<i2")
+        finally:
+            state.closed.append(sentence)
 
     class Heard(speech._TimedSpeaker):
         def __init__(self, **silence):
@@ -1821,7 +1829,7 @@ def engines(monkeypatch):
     monkeypatch.setattr(voice, "warm", warm)
     monkeypatch.setattr(voice, "recognize", recognize)
     monkeypatch.setattr(voice.tts, "available", lambda: True)
-    monkeypatch.setattr(voice.tts, "_synth_one", synthesize)
+    monkeypatch.setattr(voice.tts, "_stream_one", synthesize)
     monkeypatch.setattr(speech, "_TimedSpeaker", Heard)
     return state
 
@@ -1875,7 +1883,11 @@ def test_voice_is_off_unless_the_app_is_made_with_it(
     model_server.script(reply("Four."))
 
     with serving(db) as client:
-        assert client.get("/v0/voice").json() == {"listen": False, "speak": False}
+        assert client.get("/v0/voice").json() == {
+            "listen": False,
+            "speak": False,
+            "sample_rate": None,
+        }
         refused = client.post(
             "/v0/voice/transcribe",
             content=b"RIFF....WAVE",
@@ -1896,12 +1908,20 @@ def test_voice_on_warms_the_engines_and_says_what_it_can(
 ):
     with serving(db, voice=True) as client:
         assert engines.warmed == 1
-        assert client.get("/v0/voice").json() == {"listen": True, "speak": True}
+        assert client.get("/v0/voice").json() == {
+            "listen": True,
+            "speak": True,
+            "sample_rate": 24000,
+        }
 
     engines.speak = False
     model_server.script(reply("Four."))
     with serving(db, voice=True) as client:
-        assert client.get("/v0/voice").json() == {"listen": True, "speak": False}
+        assert client.get("/v0/voice").json() == {
+            "listen": True,
+            "speak": False,
+            "sample_rate": None,
+        }
         thread_id = new_thread(client)
         whole_spoken_turn(client, thread_id, "2+2?")
         with speech_of(client, thread_id) as heard:
@@ -2142,6 +2162,102 @@ def test_the_speech_of_a_spoken_run_is_its_sentences_then_end(
     assert engines.synthesized == ["One here.", "Two here."]
 
 
+def test_the_speech_of_a_sentence_is_its_pieces_in_order(voiced, model_server, engines):
+    engines.pieces = 3
+    model_server.script(reply("One here. Two here."))
+    thread_id = new_thread(voiced)
+    whole_spoken_turn(voiced, thread_id, "count")
+
+    with speech_of(voiced, thread_id) as heard:
+        messages = list(parse(heard))
+
+    assert [m["event"] for m in messages] == ["audio"] * 6 + ["end"]
+    audio = [m["data"] for m in messages[:-1]]
+    assert [a["seq"] for a in audio] == [1, 2, 3, 4, 5, 6]
+    # the sentence rides its first piece
+    assert [a["text"] for a in audio] == ["One here.", "", "", "Two here.", "", ""]
+    values = [
+        np.frombuffer(base64.b64decode(a["pcm"]), dtype="<i2").tolist() for a in audio
+    ]
+    assert values == [[v] * SAMPLES for v in (7, 8, 9, 7, 8, 9)]
+    assert all(a["audio_ms"] == 10 for a in audio)
+    assert engines.closed == ["One here.", "Two here."]
+
+
+def test_each_piece_says_the_time_it_took_to_make(engines, monkeypatch):
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(speech, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    costs = {"One here.": [0.2, 0.3], "Two here.": [0.4, 0.1]}
+
+    def stream(sentence):
+        for cost in costs[sentence]:
+            clock.now += cost
+            yield RATE, np.full(SAMPLES, 7, dtype="<i2")
+
+    take = voice.Speaker._take
+
+    def waited(self):
+        taken = take(self)
+        clock.now += 5  # the sentence was waited for: not part of its making
+        return taken
+
+    monkeypatch.setattr(voice.tts, "_stream_one", stream)
+    monkeypatch.setattr(voice.Speaker, "_take", waited)
+    spoken = speech.Speech(clock.now)
+    spoken.hear("delta", {"text": "One here. Two here."})
+    spoken.hear("done", {"stopped": None})
+
+    async def read():
+        return [audio async for audio in spoken.read()]
+
+    audio = asyncio.run(read())
+
+    # a sentence's first piece from the sentence leaving the queue, a later one from
+    # the piece before it being ready
+    assert [a["synth_ms"] for a in audio] == [200, 300, 400, 100]
+    assert [a["since_start_ms"] for a in audio] == [5200, 5500, 10900, 11000]
+
+
+@pytest.mark.parametrize("how", ["stopped", "reader_left"])
+def test_speech_cut_between_pieces_stops_the_sentences_synthesis(
+    engines, monkeypatch, how
+):
+    made = []
+
+    def stream(sentence):
+        engines.synthesized.append(sentence)
+        try:
+            for value in (1, 2, 3):
+                made.append(value)
+                yield RATE, np.full(SAMPLES, value, dtype="<i2")
+        finally:
+            engines.closed.append(sentence)
+
+    monkeypatch.setattr(voice.tts, "_stream_one", stream)
+    spoken = speech.Speech(time.monotonic())
+    spoken.hear("delta", {"text": "One here. Two here."})
+    spoken.hear("done", {"stopped": None})
+
+    async def read():
+        got = []
+        reading = spoken.read()
+        async for audio in reading:
+            got.append(audio)
+            if how == "stopped":
+                spoken.cancel()  # a stop lands between two pieces
+            else:
+                await reading.aclose()
+        return got
+
+    got = asyncio.run(read())
+
+    assert [a["text"] for a in got] == ["One here."]
+    assert made == [1]  # nothing more was made
+    assert engines.closed == ["One here."]
+    assert engines.synthesized == ["One here."]
+    assert engines.speakers[0].heard[-1] == ("cancel",)
+
+
 def test_speech_is_404_unless_that_run_was_spoken(voiced, model_server, engines):
     model_server.script(reply("Four."), reply("Five."))
     typed, spoken = new_thread(voiced), new_thread(voiced)
@@ -2219,7 +2335,13 @@ def test_a_reader_that_goes_away_while_waiting_leaves_no_thread_waiting(engines)
 
 def test_a_spoken_turns_timings_are_appended_beside_the_database(voiced, db):
     stopwatch = db.parent / "voice-timings.jsonl"
-    first = {"held_ms": 1250.5, "stt_ms": 180, "first_sentence_chars": 24}
+    first = {
+        "held_ms": 1250.5,
+        "stt_ms": 180,
+        "first_sentence_chars": 24,
+        "first_piece_ms": 480,
+        "gaps": 2,
+    }
     second = {"release_to_first_sound_ms": 1600}
 
     for timings in (first, second):

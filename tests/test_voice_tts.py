@@ -1,6 +1,9 @@
 """The speech-out CORE contract: `synthesize(text, config)` speaks text VERBATIM, is driven by
 its config, and returns (sample_rate, int16 pcm). The engine is faked — no model loads."""
 
+import sys
+import types
+
 import numpy as np
 import pytest
 
@@ -72,3 +75,92 @@ def test_empty_or_none_text_returns_empty_audio(fake_engine):
         assert sr == 24000
         assert len(pcm) == 0
     assert fake_engine.calls == []  # the engine is never asked to synthesize nothing
+
+
+# ---------- the streamed path: `_stream_one` ----------
+
+
+@pytest.fixture
+def fake_stream(monkeypatch, fake_engine):
+    """`libra_stream.stream`, faked (the real one needs MLX): two float pieces, and the
+    calls it was given."""
+    calls = []
+
+    def stream(tts, text, **kwargs):
+        calls.append({"tts": tts, "text": text, **kwargs})
+        yield np.array([0.5, -0.5, 2.0], dtype="float32")
+        yield np.zeros(0, dtype="float32")  # held silence
+
+    module = types.SimpleNamespace(stream=stream)
+    monkeypatch.setitem(sys.modules, "assistant.voice.libra_stream", module)
+    monkeypatch.setattr(voice, "libra_stream", module, raising=False)
+    return calls
+
+
+def test_stream_one_yields_int16_pieces_at_the_engines_rate(fake_stream, fake_engine):
+    pieces = list(voice.tts._stream_one("Hello there."))
+
+    assert [sr for sr, _ in pieces] == [24000, 24000]
+    first, held = (pcm for _, pcm in pieces)
+    assert first.dtype == np.dtype("<i2")
+    assert first.tolist() == [16383, -16383, 32767]  # as `_synth_one` converts, clipped
+    assert len(held) == 0
+    assert fake_engine.calls == []  # the one-shot synthesis is not used
+
+
+def test_stream_one_speaks_verbatim_with_the_config(fake_stream, fake_engine):
+    raw = "**Set** it for 2026-12-03 <blink> okay"
+    config = voice.TTSConfig(voice="amy", style="calm", pace="slow", seed=7)
+
+    list(voice.tts._stream_one(raw, config))
+
+    [call] = fake_stream
+    assert call["tts"] is fake_engine
+    assert call["text"] == raw
+    assert (call["voice"], call["style"], call["pace"], call["seed"]) == (
+        "amy",
+        "calm",
+        "slow",
+        7,
+    )
+    assert call["lang"] == "en"
+
+
+def test_stream_one_of_nothing_yields_nothing(fake_stream):
+    for empty in ("", None):
+        assert list(voice.tts._stream_one(empty)) == []
+    assert fake_stream == []
+
+
+def test_warm_up_runs_the_streamed_path_too(monkeypatch, fake_engine):
+    streamed = []
+
+    def stream(text, config=voice.tts.DEFAULT_TTS):
+        streamed.append(text)
+        yield 24000, np.zeros(1, dtype="<i2")
+
+    monkeypatch.setattr(voice.tts, "_stream_one", stream)
+
+    voice.tts._warm_blocking()
+
+    assert [c["text"] for c in fake_engine.calls] == ["Warming up."]
+    assert streamed == [voice.tts.WARM_STREAM]
+
+
+def test_an_engine_at_another_rate_is_warned_of(monkeypatch, caplog):
+    class Engine:
+        sample_rate = 22050
+
+        def __init__(self, **kwargs):
+            pass
+
+    monkeypatch.setitem(
+        sys.modules, "libra_tts", types.SimpleNamespace(LibraTTS=Engine)
+    )
+    monkeypatch.setattr(voice.tts, "_tts", None)
+
+    with caplog.at_level("WARNING", logger="assistant.voice.tts"):
+        voice.tts._load()
+
+    assert voice.tts.SAMPLE_RATE == 24000
+    assert "22050 Hz" in caplog.text

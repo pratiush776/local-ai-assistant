@@ -1,6 +1,6 @@
 """The voice module's push-style speech-out contract (`Speaker` / `speak`), tested with the
-synthesizer stubbed — no models load. Pins the behaviour the earlier `stream()` had plus the
-new laziness and cancellation the live interrupt relies on."""
+synthesizer stubbed — no models load. Pins the sentence split, the lead/tail silence, the
+pieces of a sentence, and the laziness and cancellation the live interrupt relies on."""
 
 import numpy as np
 import pytest
@@ -10,7 +10,7 @@ from assistant import voice
 SR = 24000
 LEAD = int(SR * voice.speaker.LEAD_SILENCE_S)
 TAIL = int(SR * voice.speaker.TAIL_SILENCE_S)
-BODY = 100  # fixed stub length per sentence
+BODY = 100  # fixed stub length per sentence (one piece)
 
 
 @pytest.fixture(autouse=True)
@@ -22,29 +22,140 @@ def engine_installed(monkeypatch):
 
 @pytest.fixture
 def synth_calls(monkeypatch):
+    """Each sentence is one piece of `BODY` samples of 1; the sentence is noted when its
+    synthesis starts (the first pull)."""
     calls = []
 
-    def fake_synth(sentence):
+    def fake_stream(sentence):
         calls.append(sentence)
         if "BOOM" in sentence:
             raise RuntimeError("synth failed")
-        return SR, np.full(BODY, 1, dtype="<i2")
+        yield SR, np.full(BODY, 1, dtype="<i2")
 
-    monkeypatch.setattr(voice.tts, "_synth_one", fake_synth)
+    monkeypatch.setattr(voice.tts, "_stream_one", fake_stream)
     return calls
 
 
-def test_lead_on_first_tail_on_last_bare_middle(synth_calls):
+def said(chunks):
+    """The sentences spoken: the text of each sentence's first piece."""
+    return [c.text for c in chunks if c.text]
+
+
+class Pieces:
+    """A sentence's synthesis, faked: yields `pieces` (sample values) one per pull, noting
+    each pull and whether the stream was closed."""
+
+    def __init__(self, monkeypatch, pieces=(1, 2, 3)):
+        self.values = pieces
+        self.pulled: list[tuple[str, int]] = []
+        self.closed: list[str] = []
+        monkeypatch.setattr(voice.tts, "_stream_one", self.stream)
+
+    def stream(self, sentence):
+        try:
+            for value in self.values:
+                self.pulled.append((sentence, value))
+                yield SR, np.full(BODY, value, dtype="<i2")
+        finally:
+            self.closed.append(sentence)
+
+
+def test_lead_on_first_tail_after_last_bare_middle(synth_calls):
     out = list(voice.speak("One here. Two here. Three ends it."))
-    assert len(out) == 3
+    assert [c.text for c in out] == ["One here.", "Two here.", "Three ends it.", ""]
     assert (out[0].pcm[:LEAD] == 0).all() and out[0].pcm[LEAD] != 0  # lead then content
+    assert len(out[0].pcm) == LEAD + BODY
     assert out[1].pcm.shape[0] == BODY  # middle: no padding
-    assert (out[-1].pcm[-TAIL:] == 0).all() and len(out[-1].pcm) == BODY + TAIL
+    assert out[2].pcm.shape[0] == BODY
+    assert (out[-1].pcm == 0).all() and len(out[-1].pcm) == TAIL  # the tail follows
 
 
-def test_single_sentence_carries_both_lead_and_tail(synth_calls):
-    (chunk,) = list(voice.speak("Only one sentence here."))
-    assert len(chunk.pcm) == LEAD + BODY + TAIL
+def test_single_sentence_has_both_lead_and_tail(synth_calls):
+    chunk, tail = list(voice.speak("Only one sentence here."))
+    assert len(chunk.pcm) == LEAD + BODY
+    assert len(tail.pcm) == TAIL and tail.text == ""
+
+
+def test_a_sentence_is_spoken_as_its_pieces_in_order(monkeypatch):
+    pieces = Pieces(monkeypatch)
+    out = list(voice.speak("One here. Two here."))
+    # the sentence rides its first piece; the lead only the very first, the tail its own
+    assert [c.text for c in out] == ["One here.", "", "", "Two here.", "", "", ""]
+    assert [int(c.pcm[-1]) for c in out[:-1]] == [1, 2, 3, 1, 2, 3]
+    assert len(out[0].pcm) == LEAD + BODY
+    assert [len(c.pcm) for c in out[1:-1]] == [BODY] * 5
+    assert len(out[-1].pcm) == TAIL
+    assert all(c.duration_s == pytest.approx(len(c.pcm) / SR) for c in out)
+    assert pieces.closed == ["One here.", "Two here."]
+
+
+def test_an_empty_piece_is_not_a_chunk(monkeypatch):
+    def stream(sentence):
+        yield SR, np.zeros(0, dtype="<i2")  # silence held back
+        yield SR, np.full(BODY, 4, dtype="<i2")
+
+    monkeypatch.setattr(voice.tts, "_stream_one", stream)
+    speaker = voice.Speaker(lead_silence_s=0, tail_silence_s=0)
+    speaker.feed("Held then said.")
+    speaker.end()
+    (chunk,) = list(speaker.chunks())
+    assert chunk.text == "Held then said." and chunk.pcm.tolist() == [4] * BODY
+
+
+def test_cancel_between_pieces_closes_the_synthesis(monkeypatch):
+    pieces = Pieces(monkeypatch)
+    speaker = voice.Speaker()
+    speaker.feed("One here. Two here.")
+    speaker.end()
+    chunks = speaker.chunks()
+
+    first = next(chunks)
+    speaker.cancel()  # the answer is interrupted between two pieces
+
+    assert first.text == "One here."
+    assert list(chunks) == []
+    assert pieces.pulled == [("One here.", 1)]  # nothing more was made
+    assert pieces.closed == ["One here."]
+
+
+def test_a_consumer_that_goes_away_closes_the_synthesis(monkeypatch):
+    pieces = Pieces(monkeypatch)
+    speaker = voice.Speaker()
+    speaker.feed("One here.")
+    speaker.end()
+    chunks = speaker.chunks()
+
+    next(chunks)
+    chunks.close()
+
+    assert pieces.pulled == [("One here.", 1)]
+    assert pieces.closed == ["One here."]
+
+
+def test_each_piece_is_pulled_on_the_mlx_worker(monkeypatch):
+    import threading
+
+    threads = []
+
+    def stream(sentence):
+        for _ in range(2):
+            threads.append(threading.current_thread().name)
+            yield SR, np.full(BODY, 1, dtype="<i2")
+
+    monkeypatch.setattr(voice.tts, "_stream_one", stream)
+    list(voice.speak("One here."))
+    assert len(threads) == 2
+    assert all(name.startswith("mlx") for name in threads)
+
+
+def test_a_synth_that_fails_mid_sentence_ends_after_its_pieces(monkeypatch):
+    def stream(sentence):
+        yield SR, np.full(BODY, 1, dtype="<i2")
+        raise RuntimeError("synth failed")
+
+    monkeypatch.setattr(voice.tts, "_stream_one", stream)
+    out = list(voice.speak("One here. Two here."))
+    assert [c.text for c in out] == ["One here."]  # no more, and no tail
 
 
 def test_empty_and_none_speak_nothing(synth_calls):
@@ -59,7 +170,7 @@ def test_a_failed_synth_ends_the_stream_after_prior_chunks(synth_calls):
 
 
 def test_chunk_carries_sentence_text_and_duration(synth_calls):
-    (chunk,) = list(voice.speak("Hello there."))
+    chunk, _tail = list(voice.speak("Hello there."))
     assert chunk.text == "Hello there."
     assert chunk.sample_rate == SR
     assert chunk.duration_s == pytest.approx(len(chunk.pcm) / SR)
@@ -84,25 +195,25 @@ def test_cancel_drops_the_queue(synth_calls):
     assert synth_calls == []
 
 
-def test_cancel_during_synth_drops_the_in_flight_sentence(monkeypatch):
-    # A cancel that lands WHILE a sentence is being synthesized (another thread interrupts the
-    # answer) must drop that sentence, not emit it — else the late chunk reaches the player
+def test_cancel_during_synth_drops_the_in_flight_piece(monkeypatch):
+    # A cancel that lands WHILE a piece is being synthesized (another thread interrupts the
+    # answer) must drop that piece, not emit it — else the late chunk reaches the player
     # after it was cleared and restarts the stale answer.
     speaker = voice.Speaker()
 
     def synth_then_cancel(sentence):
         speaker.cancel()  # interrupted mid-synth
-        return SR, np.full(BODY, 1, dtype="<i2")
+        yield SR, np.full(BODY, 1, dtype="<i2")
 
-    monkeypatch.setattr(voice.tts, "_synth_one", synth_then_cancel)
+    monkeypatch.setattr(voice.tts, "_stream_one", synth_then_cancel)
     speaker.feed("One here. Two here.")
     speaker.end()
     assert list(speaker.chunks()) == []  # the in-flight chunk is not yielded
 
 
 def test_abbreviations_do_not_split_a_sentence(synth_calls):
-    out = list(voice.speak("Meet at 5 p.m. with Dr. Lee today. Done."))
-    assert [c.text for c in out] == ["Meet at 5 p.m. with Dr. Lee today.", "Done."]
+    out = said(voice.speak("Meet at 5 p.m. with Dr. Lee today. Done."))
+    assert out == ["Meet at 5 p.m. with Dr. Lee today.", "Done."]
 
 
 # ---------- streaming feed (S4): sentences released as they arrive ----------
@@ -139,7 +250,7 @@ def test_streamed_split_matches_the_one_shot_oracle_for_random_chunkings(synth_c
                 sp.feed(full[i : i + step])
                 i += step
             sp.end()
-            got = [c.text for c in sp.chunks()]
+            got = said(sp.chunks())
             assert got == oracle, f"{full!r}: {got} != {oracle}"
 
 
@@ -164,7 +275,7 @@ def test_flush_releases_the_held_sentence_and_starts_a_new_segment(synth_calls):
     assert list(sp._queue) == ["Let me check that."]
     sp.feed("You have a review. It's at two.")  # a fresh segment after the result
     sp.end()
-    assert [c.text for c in sp.chunks()] == [
+    assert said(sp.chunks()) == [
         "Let me check that.",
         "You have a review.",
         "It's at two.",
@@ -179,7 +290,7 @@ def test_flush_of_an_unpunctuated_lead_in_does_not_swallow_the_next(synth_calls)
     sp.flush()
     sp.feed(" You have a review. It's at two.")
     sp.end()
-    out = [c.text for c in sp.chunks()]
+    out = said(sp.chunks())
     assert out[0] == "Let me check"  # spoken as its own segment
     assert "You have a review." in out  # the first post-tool sentence is NOT swallowed
 
@@ -191,7 +302,7 @@ def test_flush_with_no_separator_between_segments(synth_calls):
     sp.flush()
     sp.feed("You have a review.")  # no leading space, yet must not merge
     sp.end()
-    assert [c.text for c in sp.chunks()] == ["Checking that.", "You have a review."]
+    assert said(sp.chunks()) == ["Checking that.", "You have a review."]
 
 
 def test_flush_after_end_is_a_noop(synth_calls):
@@ -199,7 +310,7 @@ def test_flush_after_end_is_a_noop(synth_calls):
     sp.feed("Done.")
     sp.end()
     sp.flush()  # no crash, no change
-    assert [c.text for c in sp.chunks()] == ["Done."]
+    assert said(sp.chunks()) == ["Done."]
 
 
 def test_streamed_split_with_a_flush_matches_the_oracle_per_segment(synth_calls):
@@ -224,7 +335,7 @@ def test_streamed_split_with_a_flush_matches_the_oracle_per_segment(synth_calls)
             if seg_i < len(segments) - 1:
                 sp.flush()  # a tool call between the segments
         sp.end()
-        assert [c.text for c in sp.chunks()] == oracle
+        assert said(sp.chunks()) == oracle
 
 
 def test_a_segment_that_cleans_to_nothing_never_raises(synth_calls):
@@ -239,4 +350,4 @@ def test_a_segment_that_cleans_to_nothing_never_raises(synth_calls):
     sp.feed("😀")  # emoji-only
     sp.flush()
     sp.end()
-    assert [c.text for c in sp.chunks()] == ["Hi."]  # only the real sentence survives
+    assert said(sp.chunks()) == ["Hi."]  # only the real sentence survives

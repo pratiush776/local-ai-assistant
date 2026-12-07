@@ -5,7 +5,7 @@ export type PlayerContext = Pick<
 >
 
 /**
- * Plays the sentences of a spoken answer back to back, as they come: each is scheduled to
+ * Plays the pieces of a spoken answer back to back, as they come: each is scheduled to
  * start where the one before it ends, or at once when nothing is playing. `stop` silences
  * all of them at once. `drained` is told when the last one scheduled has finished.
  */
@@ -18,6 +18,11 @@ export class Player {
   constructor(context: PlayerContext, drained: () => void) {
     this.context = context
     this.drained = drained
+  }
+
+  /** The context time the last piece scheduled ends at (0 when none is). */
+  get endsAt(): number {
+    return this.queuedUntil
   }
 
   /** Something is playing or waits its turn to. */

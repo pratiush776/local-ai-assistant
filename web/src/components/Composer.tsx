@@ -175,7 +175,7 @@ export function Composer({
     if (running) onStop?.()
     setHold('opening')
     void voice
-      .press(() => setHold('listening'))
+      .press(() => setHold('listening'), ability?.sample_rate ?? null)
       .then((started) => {
         if (started === 'granted') setNotice(MIC_ON)
         if (started === 'denied' || started === 'failed') setNotice(MIC_REFUSED)

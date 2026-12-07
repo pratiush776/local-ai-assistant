@@ -13,6 +13,10 @@ export interface VoiceTimings {
   release_to_first_sound_ms?: number
   first_synth_ms?: number
   first_sentence_chars?: number
+  /** The length of sound of the first piece. */
+  first_piece_ms?: number
+  /** Times the sound ran dry before its next piece came. */
+  gaps?: number
   output_latency_ms?: number
 }
 
@@ -28,12 +32,15 @@ export interface Marks {
   sttMs?: number
   /** The answer's first text arrived. */
   firstText?: number
-  /** The first sentence of speech arrived. */
+  /** The first piece of speech arrived. */
   firstAudio?: number
-  /** The first sentence starts to sound (its scheduled start). */
+  /** The first piece starts to sound (its scheduled start). */
   firstSound?: number
   firstSynthMs?: number
   firstSentenceChars?: number
+  firstPieceMs?: number
+  /** Pieces that started later than the one before them ended: the sound ran dry. */
+  gaps?: number
   outputLatencyMs?: number
 }
 
@@ -53,6 +60,8 @@ export function timingsOf(marks: Marks): VoiceTimings {
     release_to_first_sound_ms: since(release, marks.firstSound),
     first_synth_ms: marks.firstSynthMs,
     first_sentence_chars: marks.firstSentenceChars,
+    first_piece_ms: marks.firstPieceMs,
+    gaps: marks.gaps,
     output_latency_ms: marks.outputLatencyMs === undefined ? undefined : Math.round(marks.outputLatencyMs),
   }
   return Object.fromEntries(
@@ -62,15 +71,20 @@ export function timingsOf(marks: Marks): VoiceTimings {
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`
 
-/** The record as one line, in seconds: `words 0.2 s · first text 0.9 s · first sound 1.6 s`. */
+/**
+ * The record as one line, in seconds, and the gaps when there were any:
+ * `words 0.2 s · first text 0.9 s · first sound 1.6 s · 2 gaps`.
+ */
 export function timingsLine(timings: VoiceTimings): string {
   const parts: [string, number | undefined][] = [
     ['words', timings.release_to_words_ms],
     ['first text', timings.release_to_first_text_ms],
     ['first sound', timings.release_to_first_sound_ms],
   ]
-  return parts
+  const line = parts
     .filter((part): part is [string, number] => part[1] !== undefined)
     .map(([name, ms]) => `${name} ${seconds(ms)}`)
-    .join(' · ')
+  const gaps = timings.gaps ?? 0
+  if (gaps > 0) line.push(`${gaps} ${gaps === 1 ? 'gap' : 'gaps'}`)
+  return line.join(' · ')
 }

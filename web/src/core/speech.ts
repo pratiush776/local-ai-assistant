@@ -1,24 +1,28 @@
 import { createParser } from 'eventsource-parser'
 
-/** One sentence of a spoken answer, as the backend's speech stream sends it. */
+/** One piece of a spoken answer, as the backend's speech stream sends it. */
 export interface SpeechAudio {
   seq: number
   sample_rate: number
   /** Base64 of the samples: little-endian 16-bit, mono. */
   pcm: string
+  /** The sentence, on its first piece; empty on its later ones. */
   text: string
   audio_ms: number
-  /** How long the backend took to make this sentence's sound. */
+  /**
+   * How long the backend took to make this piece: a sentence's first from the sentence
+   * being taken up, a later one from the piece before it being ready.
+   */
   synth_ms: number
-  /** From the turn's start on the backend to this sentence being ready. */
+  /** From the turn's start on the backend to this piece being ready. */
   since_start_ms: number
 }
 
 export type SpeechEvent = { event: 'audio'; data: SpeechAudio } | { event: 'end' }
 
 /**
- * Reads a spoken answer's stream (`/v0/threads/{id}/speech`): its `audio` events in order,
- * then `end`. Anything else is skipped; data that is not JSON throws.
+ * Reads a spoken answer's stream (`/v0/threads/{id}/speech`): its `audio` events (one per
+ * piece) in order, then `end`. Anything else is skipped; data that is not JSON throws.
  */
 export async function* readSpeech(body: ReadableStream<Uint8Array>): AsyncGenerator<SpeechEvent> {
   const ready: SpeechEvent[] = []
@@ -54,7 +58,7 @@ export async function* readSpeech(body: ReadableStream<Uint8Array>): AsyncGenera
   }
 }
 
-/** The samples of a sentence (`SpeechAudio.pcm`) as floats in [-1, 1). */
+/** The samples of a piece (`SpeechAudio.pcm`) as floats in [-1, 1). */
 export function samplesOf(pcm: string): Float32Array {
   const raw = atob(pcm)
   const view = new DataView(new ArrayBuffer(raw.length))

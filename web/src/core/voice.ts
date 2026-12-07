@@ -46,9 +46,11 @@ export interface VoiceState {
  * wakes the output device. Speech is a side channel beside the chat's live turn: a spoken
  * message's stream opens its speech once the backend has the message (`follow`), and only
  * while its chat is on screen (`enter`). `stopSpeaking` silences it at once and ignores
- * whatever of its stream comes late. Each spoken turn's stopwatch is sent to the backend
- * when its first sound starts, or when its speech ends without a sound, and is the
- * screens' last record for this session.
+ * whatever of its stream comes late. The speech comes in pieces, each scheduled where the
+ * one before it ends; a piece that starts later than that is a gap (the sound ran dry).
+ * Each spoken turn's stopwatch shows at its first sound, and is sent to the backend when its
+ * speech has finished playing or is stopped, so its gaps are counted; it is the screens'
+ * last record for this session.
  */
 export class Voice {
   private readonly api: Api
@@ -63,6 +65,8 @@ export class Voice {
   private holding = 0
   private starting: Promise<PressResult> = Promise.resolve('released')
   private watch: Watch | null = null
+  /** The stopwatch of the speech playing or on its way, recorded when it is over. */
+  private speech: Watch | null = null
   /** The chat on screen: only its speech plays. */
   private chat: string | null = null
   /** Which speech stream is the current one; a stop moves it on. */
@@ -97,16 +101,18 @@ export class Voice {
 
   /**
    * The microphone is pressed: the context is made or woken, and the microphone opened.
-   * `listening` is told when its first samples come. The person is asked for the
-   * microphone the first time; that press captures nothing.
+   * The context is made at `sampleRate`, the backend's speech's, when it is known, so its
+   * pieces play without being resampled one by one. `listening` is told when its first
+   * samples come. The person is asked for the microphone the first time; that press
+   * captures nothing.
    */
-  press(listening: () => void): Promise<PressResult> {
+  press(listening: () => void, sampleRate: number | null): Promise<PressResult> {
     this.stopSpeaking()
     this.presses += 1
     this.holding = this.presses
     this.watch = { press: performance.now(), recorded: false }
     const watch = this.watch
-    const context = this.wake()
+    const context = this.wake(sampleRate)
     this.starting = this.open(context, this.presses, () => {
       watch.capture = performance.now()
       listening()
@@ -168,7 +174,7 @@ export class Voice {
     }
   }
 
-  /** Silences the spoken answer at once, and closes its stream. */
+  /** Silences the spoken answer at once, and closes its stream; its stopwatch is recorded. */
   stopSpeaking(): void {
     this.generation += 1
     this.abort?.abort()
@@ -176,10 +182,13 @@ export class Voice {
     this.streaming = false
     this.player?.stop()
     this.update({ speaking: false })
+    const speech = this.speech
+    this.speech = null
+    if (speech) this.record(speech)
   }
 
-  private wake(): AudioContext {
-    this.context ??= new AudioContext()
+  private wake(sampleRate: number | null): AudioContext {
+    this.context ??= openContext(sampleRate)
     void this.context.resume().catch(() => {})
     this.player ??= new Player(this.context, () => this.settle())
     return this.context
@@ -246,6 +255,7 @@ export class Voice {
     const generation = this.generation
     const abort = new AbortController()
     this.abort = abort
+    this.speech = watch
     this.streaming = true
     this.update({ speaking: true })
     try {
@@ -263,15 +273,18 @@ export class Voice {
     if (generation !== this.generation) return
     this.streaming = false
     this.abort = null
-    if (watch.firstAudio === undefined) this.record(watch) // the turn ended with no speech
     this.settle()
   }
 
   private hear(audio: SpeechAudio, watch: Watch): void {
     const context = this.context
     if (!context || !this.player) return
+    const ended = this.player.endsAt
     const at = this.player.play(samplesOf(audio.pcm), audio.sample_rate)
-    if (watch.firstAudio !== undefined) return
+    if (watch.firstAudio !== undefined) {
+      if (at > ended) watch.gaps = (watch.gaps ?? 0) + 1 // the sound ran dry before it
+      return
+    }
     const now = performance.now()
     const wait = Math.max(0, (at - context.currentTime) * 1000)
     Object.assign(watch, {
@@ -279,9 +292,14 @@ export class Voice {
       firstSound: now + wait,
       firstSynthMs: audio.synth_ms,
       firstSentenceChars: audio.text.length,
+      firstPieceMs: audio.audio_ms,
+      gaps: 0,
       outputLatencyMs: context.outputLatency ? context.outputLatency * 1000 : undefined,
     })
-    setTimeout(() => this.record(watch), wait)
+    // The line shows at the first sound; the record is made when the speech is over.
+    setTimeout(() => {
+      if (!watch.recorded) this.update({ last: timingsOf(watch) })
+    }, wait)
   }
 
   /** The turn's stopwatch is done: sent once, and kept as the last record. */
@@ -293,9 +311,13 @@ export class Voice {
     void this.api.timings(timings).catch(() => {})
   }
 
-  /** Nothing is left to play, and no stream brings more. */
+  /** Once nothing is left to play and no stream brings more, the speech is over: recorded. */
   private settle(): void {
-    if (!this.streaming && !this.player?.playing) this.update({ speaking: false })
+    if (this.streaming || this.player?.playing) return
+    this.update({ speaking: false })
+    const speech = this.speech
+    this.speech = null
+    if (speech) this.record(speech)
   }
 
   private update(change: Partial<VoiceState>): void {
@@ -304,6 +326,18 @@ export class Voice {
     this.state = next
     for (const listener of this.listeners) listener()
   }
+}
+
+/** The page's audio, at `sampleRate` when it is known and the browser takes it. */
+function openContext(sampleRate: number | null): AudioContext {
+  if (sampleRate !== null) {
+    try {
+      return new AudioContext({ sampleRate })
+    } catch {
+      // a rate this browser does not open a context at: its own rate, resampled
+    }
+  }
+  return new AudioContext()
 }
 
 /** Whether the page may use the microphone: asked already, refused, or to be asked. */
