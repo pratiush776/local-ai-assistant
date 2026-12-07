@@ -5,12 +5,14 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type PointerEvent,
   type Ref,
 } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { timingsLine } from '../core/stopwatch'
+import { handsFree } from '../core/handsfree'
 import { useServices, useVoice, voiceQuery } from '../services'
 import { Glyph, MicIcon, SendIcon, StopIcon } from './Icons'
 
@@ -23,7 +25,6 @@ const TURN_ENDING_POLL_MS = 50
 const BUSY = 'Still working on your last message. Stop it to send another.'
 const MIC_ON = 'Microphone is on. Hold to talk.'
 const MIC_REFUSED = "Splash can't use the microphone. Allow it for this page in the browser's settings."
-const HOLD = 'Hold to talk.'
 const MISSED = "Didn't catch that."
 
 /** The message field's id: its label names it, and Splash watches it as you type. */
@@ -58,6 +59,13 @@ interface Props {
  */
 type Hold = 'idle' | 'opening' | 'listening' | 'working'
 
+/** What hands-free says under the box; it waits while Splash is busy with what was said. */
+const FREE_LINE: Record<'listening' | 'hearing' | 'waiting', string> = {
+  listening: 'Hands-free is on: just talk. Click the microphone to turn it off.',
+  hearing: 'Hearing you…',
+  waiting: 'Hands-free is on. Splash is answering.',
+}
+
 /**
  * A paper pill: the message field and one filled circle, Send or Stop. Where the backend
  * can listen, a microphone sits beside it: hold it to talk, let go to send the words as a
@@ -79,12 +87,16 @@ export function Composer({
   const [text, setText] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [hold, setHold] = useState<Hold>('idle')
+  const free = useSyncExternalStore(handsFree.subscribe, handsFree.current)
+  const [sending, setSending] = useState(false)
   const field = useRef<HTMLTextAreaElement>(null)
   const held = useRef(false)
   // The turn as it is now, for a spoken message waiting for the turn it stopped to end.
   const runningNow = useRef(running)
   const empty = text.trim() === ''
   const stopping = running || speaking
+  // What hands-free shows: it waits while Splash is busy with what was said.
+  const freeShown = free === 'off' ? null : running || speaking || sending ? 'waiting' : free
 
   useImperativeHandle(ref, () => ({ showBusy: () => setNotice(BUSY) }), [])
 
@@ -136,6 +148,39 @@ export function Composer({
     }
   }, [discard, voice])
 
+  // Hands-free listens only while Splash is neither thinking nor talking. It belongs to the
+  // page, not to this box: it stays on when a new chat opens its conversation screen.
+  useEffect(() => {
+    if (free === 'off') return
+    if (running || speaking || sending) handsFree.pause()
+    else handsFree.resume()
+  }, [free, running, speaking, sending])
+
+  /** What the person said hands-free, ended by their own pause: sent as a spoken message. */
+  useLayoutEffect(() => {
+    const heard = async (wav: Blob) => {
+      handsFree.pause()
+      setSending(true)
+      try {
+        const words = await voice.transcribe(wav)
+        if (!words || runningNow.current) return
+        // No press started this message: the voice is woken as for a typed one read aloud.
+        voice.speakTyped(ability?.sample_rate ?? null)
+        await submit(words, { speak: true })
+      } finally {
+        setSending(false)
+      }
+    }
+    return handsFree.attach(heard)
+  })
+
+  /** A click on the microphone: it stays open, and each pause sends what was said. */
+  async function startHandsFree() {
+    voice.cool()
+    voice.speakTyped(ability?.sample_rate ?? null) // the click wakes the sound for the answers
+    if ((await handsFree.start()) !== 'on') setNotice(MIC_REFUSED)
+  }
+
   /** Sends `message`; when it is not taken it returns to the field, as typed. */
   async function submit(message: string, options?: MessageOptions) {
     let taken: boolean
@@ -176,6 +221,10 @@ export function Composer({
 
   /** The microphone is pressed: the speech stops, then the turn, then capturing starts. */
   function press() {
+    if (free !== 'off') {
+      handsFree.stop()
+      return
+    }
     if (held.current || hold !== 'idle' || saving) return
     held.current = true
     setNotice(null)
@@ -197,7 +246,8 @@ export function Composer({
     setHold('working')
     try {
       const clip = await voice.release()
-      if (clip.kind === 'short') setNotice(HOLD)
+      // A click, not a hold: the microphone stays open (hands-free).
+      if (clip.kind === 'short') await startHandsFree()
       if (clip.kind !== 'clip') return
       const words = await voice.transcribe(clip.wav)
       if (!words) {
@@ -227,7 +277,7 @@ export function Composer({
 
   /** A press may come: the microphone is opened ahead of it (`Voice.warm`). */
   function warm() {
-    if (!saving) voice.warm(ability?.sample_rate ?? null)
+    if (!saving && free === 'off') voice.warm(ability?.sample_rate ?? null)
   }
 
   /** No press is coming: the warm microphone closes, unless it is held. */
@@ -269,7 +319,14 @@ export function Composer({
         {ability?.listen && (
           <button
             type="button"
-            aria-label={hold === 'listening' ? 'Listening' : 'Hold to talk'}
+            aria-label={
+              free !== 'off'
+                ? 'Hands-free is on. Click to turn it off'
+                : hold === 'listening'
+                  ? 'Listening'
+                  : 'Hold to talk, or click for hands-free'
+            }
+            aria-pressed={free !== 'off'}
             disabled={saving || hold === 'working'}
             onPointerEnter={(event) => {
               if (hovers(event)) warm()
@@ -301,7 +358,7 @@ export function Composer({
             }}
             onContextMenu={(event) => event.preventDefault()}
             className={`grid size-11.5 shrink-0 cursor-pointer touch-none place-items-center rounded-full text-ink select-none disabled:cursor-default disabled:text-ink-muted ${
-              hold === 'listening' ? 'bg-tint' : ''
+              freeShown === 'hearing' ? 'bg-ink text-paper' : hold === 'listening' || freeShown ? 'bg-tint' : ''
             }`}
           >
             <MicIcon />
@@ -324,7 +381,13 @@ export function Composer({
         </button>
       </form>
       <div aria-live="polite" className="px-5.5 text-[0.875rem] text-ink-muted">
-        {saving ? <p className="pt-2">Saving this chat to memory…</p> : notice && <p className="pt-2">{notice}</p>}
+        {saving ? (
+          <p className="pt-2">Saving this chat to memory…</p>
+        ) : notice ? (
+          <p className="pt-2">{notice}</p>
+        ) : (
+          freeShown && <p className="pt-2">{FREE_LINE[freeShown]}</p>
+        )}
       </div>
       {last && <p className="px-5.5 pt-1 text-[0.875rem] text-ink-muted">{timingsLine(last)}</p>}
     </div>
