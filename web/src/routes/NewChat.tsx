@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
 import { ChatApp } from '../components/ChatApp'
-import { Composer, MESSAGE_FIELD_ID } from '../components/Composer'
+import { Composer, MESSAGE_FIELD_ID, type MessageOptions } from '../components/Composer'
 import { Island } from '../components/Island'
 import { Splash } from '../components/Splash'
 import { appName } from '../core/apps'
@@ -79,7 +79,7 @@ interface Before {
  * chat, when there is one, so the assistant is told what is on the screen.
  */
 export function NewChat() {
-  const { api, live, draft } = useServices()
+  const { api, live, draft, voice } = useServices()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const starting = useRef(false)
@@ -179,7 +179,10 @@ export function NewChat() {
     api.prepare().catch(() => {})
   }, [api])
 
-  async function start(text: string): Promise<boolean> {
+  // A new chat starts in silence: what was still being said stops.
+  useEffect(() => voice.stopSpeaking(), [voice])
+
+  async function start(text: string, options?: MessageOptions): Promise<boolean> {
     if (starting.current) return true // a second press while the chat is being made
     starting.current = true
     try {
@@ -192,8 +195,9 @@ export function NewChat() {
       if (!chat && greeter.current) sendSplashHome(greeter.current)
       navigate(`/c/${encodeURIComponent(id)}`)
       // A new chat, or the draft, where nothing has been said: it can be neither busy nor
-      // missing, so the result needs no handling here.
-      void live.send(id, text, 0)
+      // missing, so the result needs no handling here. A spoken message's answer is read
+      // aloud in the chat it opens.
+      void live.send(id, text, 0, options?.speak ? { speak: true, onEvent: voice.follow(id) } : {})
       return true
     } catch (error) {
       // The chat could not be made. Asking for the chats again is how the page finds out,

@@ -28,6 +28,17 @@ dependencies = [
     "uvicorn[standard]>=0.54.0",
 ]
 
+[project.optional-dependencies]
+# On-device speech-in and speech-out (`assistant.voice`), on a Mac only.
+voice = [
+    "dacite==1.9.3; sys_platform == 'darwin'",
+    "libra-tts @ git+https://github.com/ekambrar100/Libra-TTS.git@2642632179db91866041ba1a90d0988705217a09 ; sys_platform == 'darwin'",
+    "mlx==0.32.5; sys_platform == 'darwin'",
+    "mlx-metal==0.32.5; sys_platform == 'darwin'",
+    "parakeet-mlx==0.8.0; sys_platform == 'darwin'",
+    "soundfile==0.14.0; sys_platform == 'darwin'",
+]
+
 [project.scripts]
 assistant = "assistant:main"
 assistant-gui = "assistant.gui:main"

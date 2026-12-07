@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -7,9 +8,22 @@ import {
   type KeyboardEvent,
   type Ref,
 } from 'react'
-import { Glyph, SendIcon, StopIcon } from './Icons'
+import { useQuery } from '@tanstack/react-query'
+import { timingsLine } from '../core/stopwatch'
+import { useServices, useVoice, voiceQuery } from '../services'
+import { Glyph, MicIcon, SendIcon, StopIcon } from './Icons'
 
-const BUSY_NOTICE_MS = 4000
+const NOTICE_MS = 4000
+
+/** How long a spoken message waits for the turn it stopped to end before it is given up. */
+const TURN_ENDING_MS = 5000
+const TURN_ENDING_POLL_MS = 50
+
+const BUSY = 'Still working on your last message. Stop it to send another.'
+const MIC_ON = 'Microphone is on. Hold to talk.'
+const MIC_REFUSED = "Splash can't use the microphone. Allow it for this page in the browser's settings."
+const HOLD = 'Hold to talk.'
+const MISSED = "Didn't catch that."
 
 /** The message field's id: its label names it, and Splash watches it as you type. */
 export const MESSAGE_FIELD_ID = 'message'
@@ -17,6 +31,11 @@ export const MESSAGE_FIELD_ID = 'message'
 export interface ComposerHandle {
   /** Says, under the field, that a turn still runs here (an answer to a card was refused). */
   showBusy(): void
+}
+
+/** How a message was given: `speak` when it was spoken, so its answer is read aloud too. */
+export interface MessageOptions {
+  speak?: boolean
 }
 
 interface Props {
@@ -27,12 +46,24 @@ interface Props {
   /** The field's placeholder: "Or say what to change" while a question card waits. */
   placeholder?: string
   /** Resolves false when the message was not taken; it then returns to the field. */
-  onSend: (text: string) => Promise<boolean>
+  onSend: (text: string, options?: MessageOptions) => Promise<boolean>
   onStop?: () => void
   ref?: Ref<ComposerHandle>
 }
 
-/** A paper pill: the message field and one filled circle, Send or Stop. */
+/**
+ * The microphone through a hold: `idle`; `opening` from the press until sound comes;
+ * `listening` while sound is captured; `working` from the release until the words are sent.
+ */
+type Hold = 'idle' | 'opening' | 'listening' | 'working'
+
+/**
+ * A paper pill: the message field and one filled circle, Send or Stop. Where the backend
+ * can listen, a microphone sits beside it: hold it to talk, let go to send the words as a
+ * spoken message, whose answer is read aloud too. While a spoken answer plays and no turn
+ * runs, the circle is Stop, for the speech. Under the field, the stopwatch of the last
+ * spoken turn.
+ */
 export function Composer({
   running,
   saving = false,
@@ -41,12 +72,24 @@ export function Composer({
   onStop,
   ref,
 }: Props) {
+  const { api, voice } = useServices()
+  const { data: ability } = useQuery(voiceQuery(api))
+  const { speaking, last } = useVoice()
   const [text, setText] = useState('')
-  const [busyNotice, setBusyNotice] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [hold, setHold] = useState<Hold>('idle')
   const field = useRef<HTMLTextAreaElement>(null)
+  const held = useRef(false)
+  // The turn as it is now, for a spoken message waiting for the turn it stopped to end.
+  const runningNow = useRef(running)
   const empty = text.trim() === ''
+  const stopping = running || speaking
 
-  useImperativeHandle(ref, () => ({ showBusy: () => setBusyNotice(true) }), [])
+  useImperativeHandle(ref, () => ({ showBusy: () => setNotice(BUSY) }), [])
+
+  useLayoutEffect(() => {
+    runningNow.current = running
+  }, [running])
 
   // Where the pointer is fine (a mouse or trackpad, so a keyboard too) the screen opens
   // with the cursor in the field, at any width; a touch screen would open its keyboard.
@@ -63,22 +106,33 @@ export function Composer({
   }, [text])
 
   useEffect(() => {
-    if (!busyNotice) return
-    const timer = setTimeout(() => setBusyNotice(false), BUSY_NOTICE_MS)
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(null), NOTICE_MS)
     return () => clearTimeout(timer)
-  }, [busyNotice])
+  }, [notice])
 
-  async function send() {
-    if (empty || saving) return
-    if (running) {
-      setBusyNotice(true)
-      return
+  /** The hold is broken off: nothing it captured is kept. */
+  const discard = useCallback(() => {
+    if (!held.current) return
+    held.current = false
+    voice.discard()
+    setHold('idle')
+  }, [voice])
+
+  // A hold is broken off when the window loses focus, or the composer goes.
+  useEffect(() => {
+    window.addEventListener('blur', discard)
+    return () => {
+      window.removeEventListener('blur', discard)
+      discard()
     }
-    const message = text
-    setText('')
+  }, [discard])
+
+  /** Sends `message`; when it is not taken it returns to the field, as typed. */
+  async function submit(message: string, options?: MessageOptions) {
     let taken: boolean
     try {
-      taken = await onSend(message)
+      taken = await onSend(message, options)
     } catch {
       // The backend can not be reached (the page says so): the message is not lost.
       setText(message)
@@ -86,8 +140,24 @@ export function Composer({
     }
     if (!taken) {
       setText(message)
-      setBusyNotice(true)
+      setNotice(BUSY)
     }
+  }
+
+  async function send() {
+    if (empty || saving) return
+    if (running) {
+      setNotice(BUSY)
+      return
+    }
+    const message = text
+    setText('')
+    await submit(message)
+  }
+
+  function stop() {
+    voice.stopSpeaking()
+    onStop?.()
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -95,6 +165,59 @@ export function Composer({
     event.preventDefault()
     void send()
   }
+
+  /** The microphone is pressed: the speech stops, then the turn, then capturing starts. */
+  function press() {
+    if (held.current || hold !== 'idle' || saving) return
+    held.current = true
+    setNotice(null)
+    voice.stopSpeaking()
+    if (running) onStop?.()
+    setHold('opening')
+    void voice
+      .press(() => setHold('listening'))
+      .then((started) => {
+        if (started === 'granted') setNotice(MIC_ON)
+        if (started === 'denied' || started === 'failed') setNotice(MIC_REFUSED)
+      })
+  }
+
+  /** The microphone is let go: the words are sent as a spoken message. */
+  async function release() {
+    if (!held.current) return
+    held.current = false
+    setHold('working')
+    try {
+      const clip = await voice.release()
+      if (clip.kind === 'short') setNotice(HOLD)
+      if (clip.kind !== 'clip') return
+      const words = await voice.transcribe(clip.wav)
+      if (!words) {
+        setNotice(MISSED)
+        return
+      }
+      if (!(await turnEnded())) {
+        setText(words)
+        setNotice(BUSY)
+        return
+      }
+      await submit(words, { speak: true })
+    } finally {
+      setHold('idle')
+    }
+  }
+
+  /** True once no turn runs in the chat (the one a press stopped has ended), within a while. */
+  async function turnEnded(): Promise<boolean> {
+    const until = performance.now() + TURN_ENDING_MS
+    while (runningNow.current) {
+      if (performance.now() > until) return false
+      await new Promise((resolve) => setTimeout(resolve, TURN_ENDING_POLL_MS))
+    }
+    return true
+  }
+
+  const isKey = (key: string) => key === ' ' || key === 'Enter'
 
   return (
     <div className="flex flex-col">
@@ -119,31 +242,57 @@ export function Composer({
           onKeyDown={onKeyDown}
           className="max-h-[calc(6lh+1.375rem)] min-w-0 flex-1 resize-none bg-transparent py-[0.6875rem] text-body leading-[1.45] text-ink outline-none placeholder:text-ink-muted disabled:cursor-default"
         />
+        {/* Held to talk: the microphone is on only while it is held. */}
+        {ability?.listen && (
+          <button
+            type="button"
+            aria-label={hold === 'listening' ? 'Listening' : 'Hold to talk'}
+            disabled={saving || hold === 'working'}
+            onPointerDown={(event) => {
+              if (event.button !== 0) return
+              event.currentTarget.setPointerCapture(event.pointerId)
+              press()
+            }}
+            onPointerUp={() => void release()}
+            onPointerCancel={discard}
+            onKeyDown={(event) => {
+              if (!isKey(event.key)) return
+              event.preventDefault()
+              if (!event.repeat) press()
+            }}
+            onKeyUp={(event) => {
+              if (!isKey(event.key)) return
+              event.preventDefault()
+              void release()
+            }}
+            onContextMenu={(event) => event.preventDefault()}
+            className={`grid size-11.5 shrink-0 cursor-pointer touch-none place-items-center rounded-full text-ink select-none disabled:cursor-default disabled:text-ink-muted ${
+              hold === 'listening' ? 'bg-tint' : ''
+            }`}
+          >
+            <MicIcon />
+          </button>
+        )}
         {/* One button, Send or Stop: its two glyphs cross-fade as a turn starts and ends. */}
         <button
-          type={running ? 'button' : 'submit'}
-          aria-label={running ? 'Stop' : 'Send'}
-          onClick={running ? onStop : undefined}
-          disabled={!running && (empty || saving)}
+          type={stopping ? 'button' : 'submit'}
+          aria-label={stopping ? 'Stop' : 'Send'}
+          onClick={stopping ? stop : undefined}
+          disabled={!stopping && (empty || saving)}
           className="grid size-11.5 shrink-0 cursor-pointer place-items-center rounded-full bg-ink text-paper disabled:cursor-default disabled:bg-tint disabled:text-ink-muted"
         >
-          <Glyph shown={!running}>
+          <Glyph shown={!stopping}>
             <SendIcon />
           </Glyph>
-          <Glyph shown={running}>
+          <Glyph shown={stopping}>
             <StopIcon />
           </Glyph>
         </button>
       </form>
       <div aria-live="polite" className="px-5.5 text-[0.875rem] text-ink-muted">
-        {saving ? (
-          <p className="pt-2">Saving this chat to memory…</p>
-        ) : (
-          busyNotice && (
-            <p className="pt-2">Still working on your last message. Stop it to send another.</p>
-          )
-        )}
+        {saving ? <p className="pt-2">Saving this chat to memory…</p> : notice && <p className="pt-2">{notice}</p>}
       </div>
+      {last && <p className="px-5.5 pt-1 text-[0.875rem] text-ink-muted">{timingsLine(last)}</p>}
     </div>
   )
 }

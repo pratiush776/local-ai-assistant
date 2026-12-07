@@ -3,7 +3,12 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
 import { Answer } from '../components/Answer'
 import { ChatApp } from '../components/ChatApp'
-import { Composer, MESSAGE_FIELD_ID, type ComposerHandle } from '../components/Composer'
+import {
+  Composer,
+  MESSAGE_FIELD_ID,
+  type ComposerHandle,
+  type MessageOptions,
+} from '../components/Composer'
 import { Island } from '../components/Island'
 import { Splash } from '../components/Splash'
 import { UserMessage } from '../components/UserMessage'
@@ -45,7 +50,7 @@ type AnswerCard = (
 ) => void
 
 function ConversationView({ threadId }: { threadId: string }) {
-  const { api, live } = useServices()
+  const { api, live, voice } = useServices()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { data: thread, error, isFetchedAfterMount } = useQuery(threadQuery(api, threadId))
@@ -80,6 +85,12 @@ function ConversationView({ threadId }: { threadId: string }) {
   useEffect(() => {
     if (error instanceof ApiError && error.status === 404) navigate('/', { replace: true })
   }, [error, navigate])
+
+  // A spoken answer plays only while its chat is on screen: leaving the chat stops it.
+  useEffect(() => {
+    voice.enter(threadId)
+    return () => voice.leave(threadId)
+  }, [voice, threadId])
 
   // A turn already running when the chat opens (a reload, another tab) is joined: from
   // its recorded parts up to its last answered question, then its events from the first.
@@ -124,12 +135,15 @@ function ConversationView({ threadId }: { threadId: string }) {
   const liveParts = entry ? shownParts(entry.turn.parts, true, replaced) : []
   const asking = waitingDecision(entry ? liveParts : (drawn.at(-1) ?? [])) !== undefined
 
-  async function send(text: string): Promise<boolean> {
+  async function send(text: string, options?: MessageOptions): Promise<boolean> {
     following.current = true
     setPressed(null)
+    // A typed message is answered in silence: what is still being said stops.
+    if (!options?.speak) voice.stopSpeaking()
     // The assistant sees the rows the person sees as they send.
     await flushWindow.current?.()
-    const result = await live.send(threadId, text, thread?.turns.length ?? 0)
+    const spoken = options?.speak ? { speak: true, onEvent: voice.follow(threadId) } : {}
+    const result = await live.send(threadId, text, thread?.turns.length ?? 0, spoken)
     if (result === 'missing') navigate('/', { replace: true })
     if (result === 'busy') {
       // Another turn runs here: reading the chat again joins it.
@@ -141,6 +155,7 @@ function ConversationView({ threadId }: { threadId: string }) {
   const answer: AnswerCard = (turn, base, requestId, choice) => {
     following.current = true
     setPressed(requestId)
+    voice.stopSpeaking()
     void live.answer(threadId, requestId, choice, base, turn).then((result) => {
       if (result === 'missing') navigate('/', { replace: true })
       if (result === 'busy') {

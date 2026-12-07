@@ -6,26 +6,32 @@ recorded instead of sent. No model server, no network: the app is driven in proc
 (Starlette's test client streams a response as the app writes it).
 """
 
+import asyncio
+import base64
+import contextlib
 import importlib.metadata
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
+import numpy as np
 import pytest
 from fake_model_server import FakeModelServer, Stalled, final, piece, reply, tool_call
 from fastapi.testclient import TestClient
 
-from assistant import mcp
+from assistant import mcp, voice
 from assistant.agent import engine, security
 from assistant.api import app as api
-from assistant.api import labels, runs
+from assistant.api import labels, runs, speech
 from assistant.conversations import record, retirement, titles
 from assistant.conversations import store as conversations
+from assistant.events import Event
 from assistant.jobs import control
 from assistant.models import gateway
 from assistant.tools import registry
@@ -1753,3 +1759,488 @@ def test_a_turn_with_no_text_does_not_name_the_chat(client, db, model_server, na
     whole_turn(client, thread_id, "When is the boiler service?", client_id="c2")
     settled()  # its first reply with text: named now
     assert listed(client, thread_id)["title"] == "Boiler service"
+
+
+# ---------- voice ----------
+
+RATE = 24_000  # the faked speech-out engine's sample rate
+SAMPLES = 240  # the faked engine's samples per sentence: 10 ms
+
+
+@pytest.fixture
+def engines(monkeypatch):
+    """The speech engines, faked: no model loads. Speech-in hears `heard`;
+    speech-out gives each sentence `SAMPLES` samples of 7 and notes it
+    (`synthesized`). Each run's speaker notes what it is told (`speakers`)."""
+    state = SimpleNamespace(
+        listen=True,
+        speak=True,
+        warmed=0,
+        clips=[],
+        heard="Remind me Thursday at four.",
+        synthesized=[],
+        speakers=[],
+    )
+
+    def warm():
+        state.warmed += 1
+
+    def recognize(clip, sample_rate=16000):
+        state.clips.append(clip)
+        return state.heard
+
+    def synthesize(sentence):
+        state.synthesized.append(sentence)
+        return RATE, np.full(SAMPLES, 7, dtype="<i2")
+
+    class Heard(speech._TimedSpeaker):
+        def __init__(self, **silence):
+            super().__init__(**silence)
+            self.silence = silence
+            self.heard = []
+            state.speakers.append(self)
+
+        def feed(self, text):
+            self.heard.append(("feed", text))
+            super().feed(text)
+
+        def flush(self):
+            self.heard.append(("flush",))
+            super().flush()
+
+        def end(self):
+            self.heard.append(("end",))
+            super().end()
+
+        def cancel(self):
+            self.heard.append(("cancel",))
+            super().cancel()
+
+    monkeypatch.setattr(voice, "stt_available", lambda: state.listen)
+    monkeypatch.setattr(voice, "tts_available", lambda: state.speak)
+    monkeypatch.setattr(voice, "warm", warm)
+    monkeypatch.setattr(voice, "recognize", recognize)
+    monkeypatch.setattr(voice.tts, "available", lambda: True)
+    monkeypatch.setattr(voice.tts, "_synth_one", synthesize)
+    monkeypatch.setattr(speech, "_TimedSpeaker", Heard)
+    return state
+
+
+@pytest.fixture
+def voiced(db, start, model_server, names, ran, engines):
+    with serving(db, voice=True) as client:
+        yield client
+
+
+def say(client, thread_id, text, client_id="c1"):
+    """Send `text` as a spoken message."""
+    return client.stream(
+        "POST",
+        f"/v0/threads/{thread_id}/messages",
+        json={"text": text, "client_id": client_id, "speak": True},
+    )
+
+
+def whole_spoken_turn(client, thread_id, text, client_id="c1"):
+    with say(client, thread_id, text, client_id) as response:
+        assert response.status_code == 200
+        return list(parse(response))
+
+
+def speech_of(client, thread_id, client_id="c1"):
+    return client.stream(
+        "GET", f"/v0/threads/{thread_id}/speech", params={"client_id": client_id}
+    )
+
+
+def heard_from(messages):
+    """What a run's speaker is told, from the messages its stream published."""
+    told = {
+        "delta": lambda m: ("feed", m["data"]["text"]),
+        "tool_call": lambda m: ("flush",),
+    }
+    heard = [told[m["event"]](m) for m in messages if m["event"] in told]
+    return [*heard, ("end",)]
+
+
+def test_voice_is_off_unless_the_app_is_made_with_it(
+    db, start, model_server, names, ran, monkeypatch
+):
+    def untouched(*args, **kwargs):
+        raise AssertionError("voice was reached while it is off")
+
+    for name in ("stt_available", "tts_available", "warm", "recognize"):
+        monkeypatch.setattr(voice, name, untouched)
+    monkeypatch.setattr(runs, "Speech", untouched)
+    model_server.script(reply("Four."))
+
+    with serving(db) as client:
+        assert client.get("/v0/voice").json() == {"listen": False, "speak": False}
+        refused = client.post(
+            "/v0/voice/transcribe",
+            content=b"RIFF....WAVE",
+            headers={"content-type": "audio/wav"},
+        )
+        assert refused.status_code == 503
+        assert refused.json() == {"error": "unavailable"}
+        thread_id = new_thread(client)
+        # the speak flag is taken and ignored: the turn is a typed one's
+        messages = whole_spoken_turn(client, thread_id, "2+2?")
+        assert [m["event"] for m in messages] == ["turn", "delta", "done"]
+        with speech_of(client, thread_id) as heard:
+            assert heard.status_code == 404
+
+
+def test_voice_on_warms_the_engines_and_says_what_it_can(
+    db, start, model_server, names, ran, engines
+):
+    with serving(db, voice=True) as client:
+        assert engines.warmed == 1
+        assert client.get("/v0/voice").json() == {"listen": True, "speak": True}
+
+    engines.speak = False
+    model_server.script(reply("Four."))
+    with serving(db, voice=True) as client:
+        assert client.get("/v0/voice").json() == {"listen": True, "speak": False}
+        thread_id = new_thread(client)
+        whole_spoken_turn(client, thread_id, "2+2?")
+        with speech_of(client, thread_id) as heard:
+            assert heard.status_code == 404
+    assert engines.speakers == []
+
+
+def test_a_clip_is_transcribed_and_its_time_is_given(voiced, engines):
+    clip = b"RIFF" + bytes(1000)
+
+    got = voiced.post(
+        "/v0/voice/transcribe", content=clip, headers={"content-type": "audio/wav"}
+    )
+
+    assert got.status_code == 200
+    body = got.json()
+    assert body["text"] == "Remind me Thursday at four."
+    assert isinstance(body["ms"], int) and body["ms"] >= 0
+    assert engines.clips == [clip]
+
+
+def test_a_clip_over_ten_megabytes_is_413(voiced, engines):
+    biggest = bytes(api.MAX_CLIP_BYTES)
+    assert api.MAX_CLIP_BYTES == 10 * 1024 * 1024
+    assert voiced.post("/v0/voice/transcribe", content=biggest).status_code == 200
+
+    refused = voiced.post("/v0/voice/transcribe", content=biggest + b"\0")
+
+    assert refused.status_code == 413
+    assert engines.clips == [biggest]  # the one over the limit never reached it
+
+
+def test_a_spoken_runs_speaker_hears_what_its_stream_publishes(
+    voiced, model_server, engines
+):
+    model_server.script(
+        piece("Let me check.")
+        + final(tool_calls=[tool_call("list_events", {"date": "2024-05-16"})]),
+        reply(pieces=["You have ", "a dentist appointment."]),
+    )
+    thread_id = new_thread(voiced)
+
+    messages = whole_spoken_turn(voiced, thread_id, "what's on thursday?")
+
+    [speaker] = engines.speakers
+    assert speaker.silence == {"lead_silence_s": 0, "tail_silence_s": 0}
+    assert speaker.heard == heard_from(messages)
+    # the lead-in is released at the look-up, then the answer, then the end
+    flushed = speaker.heard.index(("flush",))
+    assert ("feed", "Let me check.") in speaker.heard[:flushed]
+    assert speaker.heard[flushed + 1 :] == [
+        ("feed", engine.SHOWN_SEPARATOR),
+        ("feed", "You have "),
+        ("feed", "a dentist appointment."),
+        ("end",),
+    ]
+
+
+def test_a_spoken_turn_cut_off_does_not_speak_its_closing_sentence(
+    voiced, model_server, engines
+):
+    model_server.script(reply("Four, and then", done_reason="length"))
+    thread_id = new_thread(voiced)
+
+    whole_spoken_turn(voiced, thread_id, "2+2?")
+
+    [speaker] = engines.speakers
+    assert speaker.heard == [("feed", "Four, and then"), ("end",)]
+
+
+def test_a_spoken_turn_that_fails_still_ends_its_speech(voiced, model_server, engines):
+    model_server.script(httpx.ReadTimeout("slow"))
+    thread_id = new_thread(voiced)
+
+    messages = whole_spoken_turn(voiced, thread_id, "2+2?")
+
+    assert messages[-1]["data"] == {"stopped": "model_error"}
+    [speaker] = engines.speakers
+    assert speaker.heard[-1] == ("end",)
+    with speech_of(voiced, thread_id) as heard:
+        assert [m["event"] for m in parse(heard)] == ["end"]
+
+
+def test_a_spoken_turn_whose_loop_raises_still_ends_its_speech(
+    voiced, engines, monkeypatch
+):
+    def raising(*args, **kwargs):
+        yield Event("delta", "One here. Two")
+        raise RuntimeError("the loop broke")
+
+    monkeypatch.setattr(engine, "run_turn", raising)
+    thread_id = new_thread(voiced)
+
+    messages = whole_spoken_turn(voiced, thread_id, "count")
+
+    assert messages[-1]["data"] == {"stopped": "model_error"}
+    [speaker] = engines.speakers
+    assert speaker.heard == [("feed", "One here. Two"), ("end",)]
+    with speech_of(voiced, thread_id) as heard:
+        assert [m["data"].get("text") for m in parse(heard)] == [
+            "One here.",
+            "Two",
+            None,  # end
+        ]
+
+
+def test_a_spoken_question_speaks_what_was_written_and_its_answer_is_silent(
+    voiced, model_server, engines, ran
+):
+    model_server.script(
+        piece("I'll set that reminder.")
+        + final(tool_calls=[tool_call("add_reminder", REMINDER)])
+    )
+    thread_id = new_thread(voiced)
+    messages = whole_spoken_turn(voiced, thread_id, "remind me to buy milk")
+    assert messages[-1]["data"] == {"stopped": "needs_decision"}
+    [asked] = engines.speakers
+    assert asked.heard == [("feed", "I'll set that reminder."), ("end",)]
+    idle(voiced, thread_id)
+
+    answered(voiced, thread_id, messages[-2]["data"]["request_id"], "yes")
+
+    assert engines.speakers == [asked]  # the answer's run is not spoken
+    assert asked.heard[-1] == ("cancel",)  # and it cut the speech before it
+
+
+def test_stop_cancels_a_spoken_turns_speech(voiced, model_server, engines):
+    stalled = Stalled(before=piece("Rain until noon, "))
+    model_server.script(stalled)
+    thread_id = new_thread(voiced)
+
+    with say(voiced, thread_id, "the forecast?") as response:
+        stream = parse(response)
+        next(stream), next(stream)
+        assert voiced.post(f"/v0/threads/{thread_id}/stop").json() == {"stopped": True}
+        rest = list(stream)
+
+    assert rest[-1]["data"] == {"stopped": "cancelled"}
+    [speaker] = engines.speakers
+    assert speaker.heard[0] == ("feed", "Rain until noon, ")
+    assert ("end",) not in speaker.heard
+    assert speaker.heard[-1] == ("cancel",)
+
+
+def test_stop_after_the_turn_ended_still_cancels_its_speech(
+    voiced, model_server, engines
+):
+    model_server.script(reply("One here. Two here."))
+    thread_id = new_thread(voiced)
+    whole_spoken_turn(voiced, thread_id, "count")
+    [speaker] = engines.speakers
+    assert speaker.heard[-1] == ("end",)
+
+    # the turn is over: nothing to stop, but its speech is cut
+    assert voiced.post(f"/v0/threads/{thread_id}/stop").json() == {"stopped": False}
+
+    assert speaker.heard[-1] == ("cancel",)
+    with speech_of(voiced, thread_id) as heard:
+        assert [m["event"] for m in parse(heard)] == ["end"]
+    assert engines.synthesized == []
+
+
+def test_the_next_message_cancels_the_speech_before_it(voiced, model_server, engines):
+    model_server.script(reply("One here. Two here."), reply("Three."))
+    thread_id = new_thread(voiced)
+    whole_spoken_turn(voiced, thread_id, "count")
+    [speaker] = engines.speakers
+
+    whole_turn(voiced, thread_id, "and then?", client_id="c2")  # typed: not spoken
+
+    assert speaker.heard[-1] == ("cancel",)
+    assert engines.speakers == [speaker]
+
+
+def test_a_spoken_message_reaches_the_turn_and_the_model_as_a_typed_one(
+    voiced, model_server, engines, monkeypatch, db
+):
+    calls = []
+    run_turn = engine.run_turn
+
+    def spy(*args, **kwargs):
+        calls.append((args, kwargs))
+        return run_turn(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "run_turn", spy)
+    model_server.script(reply("Four."), reply("Four."))
+    typed, spoken = new_thread(voiced), new_thread(voiced)
+
+    whole_turn(voiced, typed, "2+2?")
+    whole_spoken_turn(voiced, spoken, "2+2?")
+
+    [(typed_args, typed_kwargs), (spoken_args, spoken_kwargs)] = calls
+    assert typed_args == (typed, "2+2?")
+    assert spoken_args == (spoken, "2+2?")
+    assert spoken_kwargs == typed_kwargs
+    assert spoken_kwargs["surface"] == "web"
+    # the model read the same, and the chat's record is the same
+    typed_request, spoken_request = model_server.chats
+    assert spoken_request.json == typed_request.json
+    assert recorded(spoken, db) == recorded(typed, db)
+    assert len(engines.speakers) == 1
+
+
+def recorded(thread_id, db):
+    """The chat's record, its notes by what they say (their entry numbers are the
+    database's, so they differ from chat to chat)."""
+    return [
+        (e.kind, e.payload["what"] if e.kind == "note" else e.payload)
+        for e in record.entries(thread_id, db_path=db)
+    ]
+
+
+def test_the_speech_of_a_spoken_run_is_its_sentences_then_end(
+    voiced, model_server, engines
+):
+    model_server.script(reply(pieces=["One here. ", "Two here."]))
+    thread_id = new_thread(voiced)
+    whole_spoken_turn(voiced, thread_id, "count")
+    assert engines.synthesized == []  # nothing is spoken until it is read
+
+    with speech_of(voiced, thread_id) as heard:
+        assert heard.status_code == 200
+        assert heard.headers["content-type"].startswith("text/event-stream")
+        messages = list(parse(heard))
+
+    assert [m["event"] for m in messages] == ["audio", "audio", "end"]
+    first, second, end = messages
+    assert [first["data"]["seq"], second["data"]["seq"]] == [1, 2]
+    assert [first["data"]["text"], second["data"]["text"]] == ["One here.", "Two here."]
+    for audio in (first["data"], second["data"]):
+        assert audio["sample_rate"] == RATE
+        samples = np.frombuffer(base64.b64decode(audio["pcm"]), dtype="<i2")
+        assert samples.tolist() == [7] * SAMPLES  # no silence added
+        assert audio["audio_ms"] == 10
+        assert isinstance(audio["synth_ms"], int) and audio["synth_ms"] >= 0
+        assert audio["since_start_ms"] >= audio["synth_ms"]
+    assert end["data"] == {}
+    assert engines.synthesized == ["One here.", "Two here."]
+
+
+def test_speech_is_404_unless_that_run_was_spoken(voiced, model_server, engines):
+    model_server.script(reply("Four."), reply("Five."))
+    typed, spoken = new_thread(voiced), new_thread(voiced)
+    whole_turn(voiced, typed, "2+2?")
+    whole_spoken_turn(voiced, spoken, "2+3?")
+
+    for thread_id, client_id in [
+        (typed, "c1"),  # a typed message's run
+        (spoken, "someone-else"),  # not that message's run
+        (new_thread(voiced), "c1"),  # no run
+        ("nope", "c1"),
+    ]:
+        with speech_of(voiced, thread_id, client_id) as heard:
+            assert heard.status_code == 404
+
+
+def test_a_second_reader_of_a_runs_speech_is_409(voiced, model_server, engines):
+    model_server.script(reply("One here. Two here."))
+    thread_id = new_thread(voiced)
+    whole_spoken_turn(voiced, thread_id, "count")
+
+    with speech_of(voiced, thread_id) as first:
+        assert first.status_code == 200
+        with speech_of(voiced, thread_id) as second:
+            assert second.status_code == 409
+            second.read()
+            assert second.json() == {"error": "taken"}
+        assert [m["event"] for m in parse(first)] == ["audio", "audio", "end"]
+
+
+def test_a_reader_that_goes_away_stops_the_synthesis(voiced, model_server, engines):
+    stalled = Stalled(
+        before=piece("One here. Two here. Three here. "),
+        after=piece("Four here. Five here.") + final(),
+    )
+    model_server.script(stalled)
+    thread_id = new_thread(voiced)
+
+    with say(voiced, thread_id, "count to five") as response:
+        stream = parse(response)
+        next(stream), next(stream)  # turn, then the first delta
+        with speech_of(voiced, thread_id) as heard:
+            assert next(parse(heard))["data"]["text"] == "One here."
+        # the reader has gone: its speech is cancelled, and the turn goes on
+        [speaker] = engines.speakers
+        until(lambda: ("cancel",) in speaker.heard, "the speech to be cancelled")
+        stalled.finish()
+        assert list(stream)[-1]["data"] == {"stopped": None}
+
+    # at most the sentence in flight was finished
+    assert engines.synthesized in (["One here."], ["One here.", "Two here."])
+
+
+def test_a_reader_that_goes_away_while_waiting_leaves_no_thread_waiting(engines):
+    spoken = speech.Speech(time.monotonic())
+
+    async def leave():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(1))  # one worker: the pull's
+        pull = asyncio.ensure_future(anext(spoken.read()))
+        await asyncio.sleep(0.1)  # the pull waits for text on the worker
+        assert not pull.done()
+        pull.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await pull
+        try:  # the worker is free again: the pull returned
+            await asyncio.wait_for(loop.run_in_executor(None, lambda: None), 2)
+        finally:
+            spoken.cancel()  # a pull still waiting would otherwise hang the test
+
+    asyncio.run(leave())
+    assert engines.speakers[0].heard[0] == ("cancel",)
+    assert engines.synthesized == []
+
+
+def test_a_spoken_turns_timings_are_appended_beside_the_database(voiced, db):
+    stopwatch = db.parent / "voice-timings.jsonl"
+    first = {"held_ms": 1250.5, "stt_ms": 180, "first_sentence_chars": 24}
+    second = {"release_to_first_sound_ms": 1600}
+
+    for timings in (first, second):
+        posted = voiced.post("/v0/voice/timings", json=timings)
+        assert posted.status_code == 204
+
+    lines = [json.loads(line) for line in stopwatch.read_text().splitlines()]
+    assert [{k: v for k, v in line.items() if k != "at"} for line in lines] == [
+        first,
+        second,
+    ]
+    assert all(datetime.fromisoformat(line["at"]) for line in lines)
+
+
+@pytest.mark.parametrize(
+    "timings",
+    [
+        {"held_ms": 900, "text": "Remind me Thursday at four."},  # no words, ever
+        {"held_ms": "long"},
+    ],
+)
+def test_timings_take_only_the_stopwatchs_numbers(voiced, db, timings):
+    assert voiced.post("/v0/voice/timings", json=timings).status_code == 422
+    assert not (db.parent / "voice-timings.jsonl").exists()

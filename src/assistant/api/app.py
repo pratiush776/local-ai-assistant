@@ -18,6 +18,13 @@ other `GET` outside `/v0` gets its `index.html`: the app routes in the browser.
 Only pages this server served reach it (`LocalOnly`): the conversations hold the
 user's mail and calendar, and a browser on this Mac carries any website's requests to
 the loopback address.
+
+Voice is off unless the app is made with it (`create_app(voice=True)`): then the speech
+engines that are installed are warmed at start-up, a clip the page recorded is turned
+into words (`/v0/voice/transcribe`), and the answer to a spoken message is read aloud
+on a stream of its own (`/v0/threads/{id}/speech`) while the turn streams as a typed
+message's does. The page's stopwatch of each spoken turn is appended to
+`TIMINGS_FILE`, beside the database.
 """
 
 import asyncio
@@ -39,14 +46,17 @@ from fastapi import FastAPI, Query, Request, Response
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.sse import EventSourceResponse, format_sse_event
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
+from starlette.background import BackgroundTask
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from assistant import app_view, apps, mail_view, mcp
+from assistant import voice as speech_engines
 from assistant.agent import engine
 from assistant.api import runs
+from assistant.api.speech import Speech
 from assistant.conversations import distiller, harvest, record, retirement
 from assistant.conversations import store as conversations
 from assistant.jobs import control
@@ -67,6 +77,9 @@ AHEAD_MINUTES = 3  # how often Mail's newest emails are fetched ahead (`MailAhea
 # The page is in use while its last call is younger than this: past it, Mail's newest
 # emails are no longer fetched ahead, so an app left alone does not keep asking Google.
 IN_USE_SECONDS = 600.0
+MAX_CLIP_BYTES = 10 * 1024 * 1024  # the largest clip `/v0/voice/transcribe` takes
+# The stopwatch of each spoken turn, one JSON line each, beside the database.
+TIMINGS_FILE = "voice-timings.jsonl"
 
 
 def _default_dist() -> Path:
@@ -336,9 +349,44 @@ def _stream(run: runs.Run, after: int) -> EventSourceResponse:
     )
 
 
+def _speech_stream(speech: Speech) -> EventSourceResponse:
+    """A run's speech: an ``audio`` message per sentence (`Speech.read`), then
+    ``end``. However the response ends, the speech is cancelled."""
+
+    async def lines():
+        async for audio in speech.read():
+            yield format_sse_event(data_str=json.dumps(audio), event="audio")
+        yield format_sse_event(data_str="{}", event="end")
+
+    return EventSourceResponse(
+        lines(),
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        background=BackgroundTask(speech.cancel),
+    )
+
+
 class NewMessage(BaseModel):
     text: str
     client_id: str
+    speak: bool = False  # the message was spoken: its answer is read aloud too
+
+
+class Timings(BaseModel):
+    """The stopwatch of a spoken turn, as the page measured it on its own clock, in
+    ms, from the release of the microphone unless named otherwise. Numbers only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    press_to_capture_ms: float | None = None
+    held_ms: float | None = None
+    release_to_words_ms: float | None = None
+    stt_ms: float | None = None
+    release_to_first_text_ms: float | None = None
+    release_to_first_audio_ms: float | None = None
+    release_to_first_sound_ms: float | None = None
+    first_synth_ms: float | None = None
+    first_sentence_chars: int | None = None
+    output_latency_ms: float | None = None
 
 
 class Answer(BaseModel):
@@ -399,15 +447,20 @@ def create_app(
     db_path: Path = APP_DB_PATH,
     web_dist: Path | None = None,
     distill: harvest.Distill | None = None,
+    voice: bool = False,
 ) -> FastAPI:
     """The app. Every call that reads or writes conversations uses `db_path`; the
     built web app is served from `web_dist` (default: `_default_dist`) when that
     folder exists. `distill` writes a chat's meaning into memory when it is harvested
     (default: the distiller, `distiller.distill_thread`). The scheduler of the sweeps
     is `app.state.sweeps` while the app runs. Each call under `/v0` is the page in use
-    (`MailAhead.seen`; the app's is `app.state.mail_ahead`)."""
+    (`MailAhead.seen`; the app's is `app.state.mail_ahead`). With `voice`, the app
+    listens and speaks with the speech engines that are installed; without it no
+    engine is looked for."""
     dist = web_dist if web_dist is not None else _default_dist()
-    live = runs.Runs(db_path)
+    listening = voice and speech_engines.stt_available()
+    speaking = voice and speech_engines.tts_available()
+    live = runs.Runs(db_path, speaking=speaking)
     status = ModelStatus()
     ahead = MailAhead()
     if distill is None:
@@ -420,9 +473,12 @@ def create_app(
     # One harvest at a time in this app: the sweep, or a chat saved on request (its
     # save call, or its delete with unsaved=save).
     harvesting = threading.Lock()
+    timing = threading.Lock()  # one stopwatch line written at a time
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if voice:
+            speech_engines.warm()  # on the speech engines' own thread: returns at once
         gateway.keep_loaded()
         status.warm_up()
         _open_door()  # before the read-ahead: the menu read ahead holds its tools
@@ -654,7 +710,7 @@ def create_app(
             return JSONResponse({"error": "empty"}, status_code=422)
         if chat(thread_id) is None:
             return _not_found()
-        run = live.start(thread_id, text, message.client_id)
+        run = live.start(thread_id, text, message.client_id, speak=message.speak)
         if run is None:
             return JSONResponse({"error": "busy"}, status_code=409)
         return _stream(run, 0)
@@ -763,6 +819,50 @@ def create_app(
     @app.post(f"{API}/threads/{{thread_id}}/stop")
     def stop(thread_id: str) -> dict:
         return {"stopped": live.stop(thread_id)}
+
+    @app.get(f"{API}/threads/{{thread_id}}/speech")
+    def speech(thread_id: str, client_id: str):
+        """The answer of the run that the message `client_id` started in the chat, read
+        aloud (`_speech_stream`). 404 when that run is not known here or is not
+        spoken; 409 when its speech has a reader already."""
+        run = live.get(thread_id)
+        if run is None or run.client_id != client_id or run.speech is None:
+            return _not_found()
+        if not run.speech.claim():
+            return JSONResponse({"error": "taken"}, status_code=409)
+        return _speech_stream(run.speech)
+
+    @app.get(f"{API}/voice")
+    def get_voice() -> dict:
+        """What the app can do by voice: turn speech into words (`listen`), read an
+        answer aloud (`speak`)."""
+        return {"listen": listening, "speak": speaking}
+
+    @app.post(f"{API}/voice/transcribe")
+    async def transcribe(request: Request):
+        """The words of a clip the page recorded (WAV, at most `MAX_CLIP_BYTES`), and
+        the time the engine took (`ms`). Empty words when nothing was heard."""
+        if not listening:
+            return JSONResponse({"error": "unavailable"}, status_code=503)
+        clip = bytearray()
+        async for part in request.stream():
+            clip += part
+            if len(clip) > MAX_CLIP_BYTES:
+                return JSONResponse({"error": "too_large"}, status_code=413)
+        began = time.monotonic()
+        text = await asyncio.to_thread(speech_engines.recognize, bytes(clip))
+        return {"text": text, "ms": round((time.monotonic() - began) * 1000)}
+
+    @app.post(f"{API}/voice/timings", status_code=204)
+    def timings(body: Timings) -> None:
+        """Append the stopwatch of a spoken turn to `TIMINGS_FILE`, with the time it
+        came."""
+        line = {
+            "at": datetime.now(UTC).isoformat(),
+            **body.model_dump(exclude_none=True),
+        }
+        with timing, (db_path.parent / TIMINGS_FILE).open("a") as file:
+            file.write(json.dumps(line) + "\n")
 
     @app.exception_handler(HTTPException)
     async def page_or_error(request: Request, exc: HTTPException) -> Response:

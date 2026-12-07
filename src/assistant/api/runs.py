@@ -21,6 +21,12 @@ after the generator's end; then the chat is read ahead again, since the naming c
 had the model read something else.
 
 A chat held for its delete or its save (`hold`) starts no turn until it is released.
+
+A message that was spoken (`Runs.start` with ``speak``, when speaking is on) has its
+answer read aloud too: its run has a `speech.Speech`, handed each message as it is
+published. The turn, its stream and its record are the same as a typed message's. A
+stop, and the next run in the chat, cancel the speech, which may still be going after
+the turn has ended.
 """
 
 import asyncio
@@ -35,6 +41,7 @@ from pathlib import Path
 from assistant import surface
 from assistant.agent import engine
 from assistant.api import labels
+from assistant.api.speech import Speech
 from assistant.conversations import record, titles
 from assistant.conversations import store as conversations
 from assistant.events import Event
@@ -123,7 +130,7 @@ class Run:
     the readers waiting for the next one. It ends with its ``done`` message. `text` is
     the message it answers, or the answer it continues its turn with; `client_id` is
     the message's (None for an answer's run); `answer` is the answer (None for a
-    message's run)."""
+    message's run); `speech` its answer read aloud (None when it is not)."""
 
     def __init__(
         self,
@@ -131,11 +138,13 @@ class Run:
         text: str,
         client_id: str | None,
         answer: Answer | None = None,
+        speech: Speech | None = None,
     ) -> None:
         self.thread_id = thread_id
         self.text = text
         self.client_id = client_id
         self.answer = answer
+        self.speech = speech
         self.stop_asked = False
         self.ended_at: float | None = None
         self.finished = threading.Event()
@@ -192,10 +201,12 @@ class Run:
 
 class Runs:
     """The web app's turns by thread: at most one live run per thread, and the runs that
-    ended less than `KEEP_SECONDS` ago. One lock guards it."""
+    ended less than `KEEP_SECONDS` ago. One lock guards it. A spoken message's answer
+    is read aloud only when `speaking` is on."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, *, speaking: bool = False) -> None:
         self.db_path = db_path
+        self.speaking = speaking
         self._runs: dict[str, Run] = {}
         self._naming: set[str] = set()  # chats whose written name is on its way
         # chats held for a delete or a save under way, with why: "deleting" or "saving"
@@ -260,11 +271,15 @@ class Runs:
             if gone:
                 self._runs.pop(thread_id, None)
 
-    def start(self, thread_id: str, text: str, client_id: str) -> Run | None:
+    def start(
+        self, thread_id: str, text: str, client_id: str, speak: bool = False
+    ) -> Run | None:
         """The run a message belongs to: the one `client_id` started on this thread
-        (running, or still joinable), else a new turn answering `text`. None, with
-        nothing started, while another message's turn runs there or the chat is held
-        for its delete or its save."""
+        (running, or still joinable), else a new turn answering `text`, read aloud too
+        when the message was spoken (`speak`) and `speaking` is on; the speech of the
+        chat's run before it is cancelled. None, with nothing started, while another
+        message's turn runs there or the chat is held for its delete or its save. The
+        turn is the same spoken or typed."""
         with self._lock:
             if thread_id in self._held:
                 return None
@@ -273,7 +288,10 @@ class Runs:
                 return run
             if run is not None and not run.ended:
                 return None
-            run = Run(thread_id, text, client_id)
+            if run is not None and run.speech is not None:
+                run.speech.cancel()
+            speech = Speech(time.monotonic()) if speak and self.speaking else None
+            run = Run(thread_id, text, client_id, speech=speech)
             run.publish("turn", {"thread_id": thread_id, "client_id": client_id})
             self._runs[thread_id] = run
         stream = engine.run_turn(
@@ -285,7 +303,8 @@ class Runs:
     def answer(self, thread_id: str, request_id: str, yes: bool) -> Run | str:
         """The run that continues the turn waiting on the question `request_id` with
         its answer (`engine.resolve_approval`): no ``turn`` message, the rest of the
-        turn as a message's run has it. ``"decided"`` when that question is not waiting
+        turn as a message's run has it, never read aloud; the speech of the chat's run
+        before it is cancelled. ``"decided"`` when that question is not waiting
         (answered already, or never asked); ``"busy"`` while a turn runs in the chat
         or it is held for its delete or its save. Nothing is started for either."""
         with self._lock:
@@ -306,6 +325,8 @@ class Runs:
                 return (
                     "busy"  # the unread stream holds nothing yet: dropping it is safe
                 )
+            if run is not None and run.speech is not None:
+                run.speech.cancel()
             run = Run(
                 thread_id,
                 "yes" if yes else "no",
@@ -327,9 +348,12 @@ class Runs:
         worker.start()
 
     def stop(self, thread_id: str) -> bool:
-        """Stop the thread's running turn (`engine.cancel`). False when none runs."""
+        """Stop the thread's running turn (`engine.cancel`), and its run's speech, which
+        may still be going after the turn has ended. False when no turn runs."""
         with self._lock:
             run = self._get(thread_id)
+            if run is not None and run.speech is not None:
+                run.speech.cancel()
             if run is None or run.ended:
                 return False
             run.stop_asked = True
@@ -337,9 +361,12 @@ class Runs:
         return True
 
     def stop_all(self) -> None:
-        """Stop every running turn, and wait for each to be recorded as stopped (at
-        most `SHUTDOWN_SECONDS` each)."""
+        """Stop every running turn and every run's speech, and wait for each turn to
+        be recorded as stopped (at most `SHUTDOWN_SECONDS` each)."""
         with self._lock:
+            for run in self._runs.values():
+                if run.speech is not None:
+                    run.speech.cancel()
             live = [run for run in self._runs.values() if not run.ended]
             for run in live:
                 run.stop_asked = True
@@ -351,7 +378,9 @@ class Runs:
 
     def _work(self, run: Run, stream: Iterator[Event]) -> None:
         """The worker: read the run's events to the end of its generator, then name
-        the chat when this run gave it its first reply with text."""
+        the chat when this run gave it its first reply with text. A spoken run's speech
+        hears each message as it is published, the ``done`` that always ends the run
+        included."""
         events: list[Event] = []
         answered = self._replied(run.thread_id, otherwise=True)  # by an earlier run
         naming = False
@@ -369,7 +398,7 @@ class Runs:
                         # before done is published, so the screen's read of the list
                         # at the turn's end already says a name is on its way
                         naming = self._begin_naming(run.thread_id)
-                    run.publish(*message)
+                    self._publish(run, *message)
                 if run.ended:
                     self._trace(run, events)
         except Exception:
@@ -378,9 +407,16 @@ class Runs:
             else:
                 log.exception("the turn in thread %s failed", run.thread_id)
         if not run.ended:  # it raised, or ended without done: no reader waits forever
-            run.publish("done", {"stopped": "model_error"})
+            self._publish(run, "done", {"stopped": "model_error"})
         if naming:
             self._name(run.thread_id)
+
+    @staticmethod
+    def _publish(run: Run, event: str, data: dict) -> None:
+        """Publish a message of the run, and hand it to the run's speech."""
+        run.publish(event, data)
+        if run.speech is not None:
+            run.speech.hear(event, data)
 
     def _replied(self, thread_id: str, *, otherwise: bool) -> bool:
         """True when the chat holds a reply with text (`record.messages`); `otherwise`

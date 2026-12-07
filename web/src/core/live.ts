@@ -1,6 +1,6 @@
 import type { Api } from './api'
 import { readEvents } from './sse'
-import type { Part } from './types'
+import type { Part, TurnEvent } from './types'
 import { answerStart, applyEvent, joinStart, startTurn, type LiveTurn } from './turn'
 
 /** The turn a chat is drawing from its event stream, until the chat is read again. */
@@ -25,6 +25,17 @@ export interface LiveEntry {
  * question that is no longer waiting ('decided': the chat is read again).
  */
 export type SendResult = 'started' | 'busy' | 'missing' | 'decided'
+
+/** How a message is sent. */
+export interface SendOptions {
+  /** The message was spoken: its answer is read aloud too (on a stream of its own). */
+  speak?: boolean
+  /**
+   * Told each event of the message's stream as it is drawn, with the client id the message
+   * was sent with: the id its spoken answer is asked for by.
+   */
+  onEvent?: (event: TurnEvent, clientId: string) => void
+}
 
 /** What a turn is drawn from: the message and the parts recorded for it. */
 type Recorded = { user: string; parts: Part[] }
@@ -81,13 +92,15 @@ export class LiveTurns {
    * message ('started'), refused it because a turn already runs there ('busy'), or does
    * not know the chat ('missing'). The last two leave nothing on screen.
    */
-  send(threadId: string, text: string, base: number): Promise<SendResult> {
+  send(threadId: string, text: string, base: number, options: SendOptions = {}): Promise<SendResult> {
     const clientId = crypto.randomUUID()
     const key = this.begin(threadId, text, base)
     // Sending the same client_id again joins the turn it already started (web/API.md).
-    const open = () => this.api.send(threadId, text, clientId)
+    const open = () => this.api.send(threadId, text, clientId, options.speak)
+    const { onEvent } = options
+    const told = onEvent && ((event: TurnEvent) => onEvent(event, clientId))
     return new Promise((resolve) => {
-      void this.drive(threadId, key, open, resolve)
+      void this.drive(threadId, key, open, resolve, told)
     })
   }
 
@@ -170,6 +183,7 @@ export class LiveTurns {
     key: number,
     open: (() => Promise<Response>) | null,
     report: (result: SendResult) => void,
+    told?: (event: TurnEvent) => void,
   ): Promise<void> {
     let failures = 0
     for (;;) {
@@ -204,7 +218,7 @@ export class LiveTurns {
       }
       if (res?.ok && res.body) {
         report('started')
-        const outcome = await this.consume(threadId, key, res.body)
+        const outcome = await this.consume(threadId, key, res.body, told)
         if (outcome === 'done') {
           // A message refused as busy was never recorded: reading the chat again would take
           // it off the screen. It stays, with its line and Try again. An answer refused as
@@ -238,6 +252,7 @@ export class LiveTurns {
     threadId: string,
     key: number,
     body: ReadableStream<Uint8Array>,
+    told?: (event: TurnEvent) => void,
   ): Promise<'done' | 'broken' | 'replaced'> {
     try {
       for await (const event of readEvents(body)) {
@@ -246,6 +261,7 @@ export class LiveTurns {
         const turn = applyEvent(entry.turn, event)
         if (turn === entry.turn) continue // a replayed event
         this.put(threadId, { ...entry, turn })
+        told?.(event)
         if (event.event === 'turn') this.hooks.turnStarted(threadId)
         if (turn.ended) return 'done'
       }

@@ -61,6 +61,16 @@ export function SendIcon() {
   )
 }
 
+/** On the microphone in the message box: hold it to talk. */
+export function MicIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4.5" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="6.5" y="2" width="5" height="9" rx="2.5" />
+      <path d="M4 8.5a5 5 0 0 0 10 0M9 13.5V16" />
+    </svg>
+  )
+}
+
 export function StopIcon() {
   return (
     <svg aria-hidden="true" className="size-3" viewBox="0 0 12 12">

@@ -5,6 +5,7 @@ import { ApiError, type Api } from './core/api'
 import type { SaveWatch } from './core/chats'
 import type { DraftChat } from './core/draft'
 import type { LiveEntry, LiveTurns } from './core/live'
+import type { Voice, VoiceState } from './core/voice'
 import { newestView } from './core/apps'
 import type { AppId, Thread, ThreadSummary, View } from './core/types'
 
@@ -15,6 +16,8 @@ export interface Services {
   saves: SaveWatch
   /** The new-chat screen's draft chat, where the apps opened on that screen live. */
   draft: DraftChat
+  /** The microphone held to talk, and the spoken answers played. */
+  voice: Voice
 }
 
 export const ServicesContext = createContext<Services | null>(null)
@@ -76,6 +79,16 @@ export function usePendingMessage(threadId: string | undefined): string | undefi
     threadId ? live.get(threadId)?.turn.user : undefined,
   )
 }
+
+/** The page's voice, redrawn as a spoken answer starts and stops and as a record comes. */
+export function useVoice(): VoiceState {
+  const { voice } = useServices()
+  return useSyncExternalStore(voice.subscribe, voice.current)
+}
+
+/** What the backend can do by voice, asked once. */
+export const voiceQuery = (api: Api) =>
+  queryOptions({ queryKey: ['voice'], queryFn: api.voice, staleTime: Infinity })
 
 export const threadsQuery = (api: Api) =>
   queryOptions({ queryKey: ['threads'], queryFn: api.threads })

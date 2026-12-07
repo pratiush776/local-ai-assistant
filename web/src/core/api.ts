@@ -8,6 +8,13 @@ import type {
   ViewAction,
   ViewResult,
 } from './types'
+import type { VoiceTimings } from './stopwatch'
+
+/** What the backend can do by voice: turn speech into words, read an answer aloud. */
+export interface VoiceAbility {
+  listen: boolean
+  speak: boolean
+}
 
 export class ApiError extends Error {
   readonly status: number
@@ -21,7 +28,7 @@ export class ApiError extends Error {
 
 /**
  * The calls of web/API.md. `base` is the backend's origin; an empty string means the
- * page's own origin. The three streaming calls return the raw response, because their
+ * page's own origin. The four streaming calls return the raw response, because their
  * status codes (204, 404, 409) are part of the conversation, not errors.
  */
 export function createApi(base: string) {
@@ -85,11 +92,12 @@ export function createApi(base: string) {
       throw new ApiError(res.status, `POST ${path} answered ${res.status}`)
     },
 
-    send: (id: string, text: string, clientId: string) =>
+    /** Sends a message; `speak` when it was spoken, so its answer is read aloud too. */
+    send: (id: string, text: string, clientId: string, speak?: boolean) =>
       fetch(url(`${thread(id)}/messages`), {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
-        body: JSON.stringify({ text, client_id: clientId }),
+        body: JSON.stringify(speak ? { text, client_id: clientId, speak: true } : { text, client_id: clientId }),
       }),
 
     /** Answers the question a turn waits on; the stream is the rest of that turn. */
@@ -140,6 +148,41 @@ export function createApi(base: string) {
     /** The new-chat screen is open: the backend gets a new chat's first word ready. */
     prepare: async () => {
       await fetch(url('/v0/prepare'), { method: 'POST' })
+    },
+
+    /** What the backend can do by voice; neither when it can not be asked. */
+    voice: async (): Promise<VoiceAbility> => {
+      try {
+        const ability = await json<VoiceAbility>('/v0/voice')
+        return { listen: ability.listen === true, speak: ability.speak === true }
+      } catch {
+        return { listen: false, speak: false }
+      }
+    },
+
+    /** The words of a recorded clip (WAV), and the backend's time in speech-to-text. */
+    transcribe: (wav: Blob) =>
+      json<{ text: string; ms: number }>('/v0/voice/transcribe', {
+        method: 'POST',
+        headers: { 'content-type': 'audio/wav' },
+        body: wav,
+      }),
+
+    /** The spoken answer of the message `clientId` sent in the chat: its own event stream. */
+    speech: (id: string, clientId: string, signal: AbortSignal) =>
+      fetch(url(`${thread(id)}/speech?client_id=${encodeURIComponent(clientId)}`), {
+        headers: { accept: 'text/event-stream' },
+        signal,
+      }),
+
+    /** A spoken turn's stopwatch, appended to the backend's file of them. */
+    timings: async (record: VoiceTimings) => {
+      const res = await fetch(url('/v0/voice/timings'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(record),
+      })
+      if (!res.ok) throw new ApiError(res.status, `POST /v0/voice/timings answered ${res.status}`)
     },
   }
 }
