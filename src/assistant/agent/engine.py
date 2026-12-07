@@ -80,6 +80,7 @@ import httpx
 from assistant import app_view, apps, clock
 from assistant.agent import honesty, security
 from assistant.context import builder
+from assistant.conversations import attachments as files
 from assistant.conversations import record
 from assistant.events import CONTEXT_OVERFLOW_MESSAGE, MODEL_BUSY_MESSAGE, Event
 from assistant.models import gateway
@@ -187,6 +188,20 @@ ENDINGS = {
         "or stop it, and send this again."
     ),
 }
+
+# A message with pictures, sent while the model in use does not see them (by the model
+# server's own capabilities for it, `gateway.takes`, asked at the start of the turn):
+# the message is recorded, no model is called (one that can not see would make
+# something up), and the turn ends with one of these sentences, naming the models of
+# this Mac that see pictures (`gateway.describe_models`, in the server's order). It
+# names what only this turn knows, so it is written at the turn and kept in the turn's
+# ``cleared`` note (``sentence``) beside its ``stopped``.
+UNSUPPORTED = "unsupported"
+PICK_ONE_THAT_SEES = (
+    "{model} can't see pictures. In Settings, under Model, pick one that can: {models}."
+)
+NONE_SEES = "{model} can't see pictures. No model on this Mac can see pictures."
+TAKES_PURPOSE = "takes"  # the gateway purpose of asking what a model takes
 
 # The tool that goes back to the list or closes the app on the chat's view: once it
 # has, code writes the turn's answer (`_coded_answer`).
@@ -568,6 +583,32 @@ def _latest_view(entries: Sequence[record.Entry]) -> app_view.View | None:
     )
 
 
+def _attached(entry: record.Entry) -> list[dict]:
+    """The files a message carries (its ``attachments``), none when it carries none."""
+    return entry.payload.get("attachments", [])
+
+
+def _pictures(
+    thread_id: str,
+    db_path: Path,
+    entries: Sequence[record.Entry],
+    takes: Callable[[], list[str]],
+) -> builder.Pictures | None:
+    """How the pictures the user's messages among `entries` carry reach the model
+    (`builder.build`'s `pictures`): read from the chat's files, when the model takes
+    pictures (`takes`); None when it does not. What the model takes is asked only when
+    a message there carries a picture. When the model server can not say, the model is
+    taken as one that does not see (logged): the call that follows fails as well."""
+    if not any(e.kind == "user" and files.pictures(_attached(e)) for e in entries):
+        return None
+    try:
+        sees = "image" in takes()
+    except (httpx.HTTPError, ValueError) as exc:
+        log.warning("what the model takes could not be asked: %s", exc)
+        return None
+    return partial(files.encoded, thread_id, db_path=db_path) if sees else None
+
+
 def _view(thread_id: str, db_path: Path) -> app_view.View | None:
     """The chat's app view, read from the record (None once its app is closed), with
     the rows on the person's screen (`app_view.windowed`)."""
@@ -761,6 +802,8 @@ class _Turn:
     # a change listed the app's list again (`Screen.refreshed`): at the turn's end it
     # is recorded as a new list at the newest point (`_relist`)
     relist: bool = False
+    # the kinds of attachment the model takes (`gateway.takes`), once asked in this part
+    taken: list[str] | None = None
 
     def __post_init__(self) -> None:
         self.context = self.settings.context or context_settings(self.model)
@@ -792,6 +835,14 @@ class _Turn:
         )
         return registry.menu(scope)
 
+    def takes(self) -> list[str]:
+        """The kinds of attachment the turn's model takes (`gateway.takes`), asked once
+        in this part of the turn. Raises `httpx.HTTPError` (or `ValueError` for an
+        answer it can not read) when the model server can not say."""
+        if self.taken is None:
+            self.taken = gateway.takes(self.model, purpose=TAKES_PURPOSE)
+        return self.taken
+
     def build(
         self, *, menu: bool | None = None
     ) -> builder.Request | builder.DoesNotFit:
@@ -806,6 +857,7 @@ class _Turn:
             profile="",  # the always-present profile is a later workstream (D11)
             settings=self.context,
             mail=_latest_view(entries),
+            pictures=_pictures(self.thread_id, self.db_path, entries, self.takes),
         )
 
     def plan_summary(self) -> builder.SummaryPlan | None:
@@ -817,6 +869,7 @@ class _Turn:
             profile="",
             settings=self.context,
             mail=_latest_view(entries),
+            pictures=_pictures(self.thread_id, self.db_path, entries, self.takes),
         )
 
     def tainted(self) -> bool:
@@ -918,9 +971,14 @@ def run_turn(
     surface: str,
     settings: Settings = DEFAULTS,
     requests: Sequence[dict] = (),
+    attachments: Sequence[dict] = (),
     db_path: Path = APP_DB_PATH,
 ) -> Iterator[Event]:
-    """Answer `text` in the thread `thread_id`, as events.
+    """Answer `text` in the thread `thread_id`, as events. `attachments` are the files
+    the message carries, as its record holds them (`record.append_user`): a model that
+    sees pictures is sent its pictures, on this turn and every later one; a message with
+    pictures sent while the model in use does not see them ends the turn with no model
+    call, ``stopped: "unsupported"`` (`UNSUPPORTED`).
 
     The events are the kinds surfaces already know: ``delta`` (the answer as it
     arrives; the sentence of `ENDINGS` a turn ends with when it did not end normally
@@ -969,7 +1027,12 @@ def run_turn(
         _settle_earlier(thread_id, db_path)
         turn = _Turn(thread_id, record.new_turn_id(), settings, db_path, part)
         record.append_user(
-            thread_id, turn.turn_id, text, surface=surface, db_path=db_path
+            thread_id,
+            turn.turn_id,
+            text,
+            surface=surface,
+            attachments=attachments,
+            db_path=db_path,
         )
         if settings.tools is not None:
             turn.note("scope", {"tools": list(settings.tools)})
@@ -981,6 +1044,8 @@ def run_turn(
         # a question the message was sent instead of answering no longer waits
         cleared = _no_question_on_screen(thread_id, turn.turn_id, db_path)
         body = _first_step(turn, first_step) if first_step else _advance(turn)
+        if files.pictures(attachments):
+            body = _if_it_sees(turn, body)
         if cleared is not None:
             body = _after(cleared, body)
         return turn, body
@@ -994,6 +1059,31 @@ def _after(
     """`event`, then the events of `body`; returns what `body` returns."""
     yield event
     return (yield from body)
+
+
+def _if_it_sees(
+    turn: _Turn, body: Generator[Event, None, bool]
+) -> Generator[Event, None, bool]:
+    """The turn of a message with pictures: `body`, when the turn's model sees
+    pictures (`_Turn.takes`). When it does not, `body` never starts: the turn ends at
+    once with the sentence that says so (`UNSUPPORTED`). When the model server can not
+    say, the turn ends as one whose model did not answer (``model_error``)."""
+    try:
+        sees = "image" in turn.takes()
+        offered = [] if sees else gateway.describe_models(purpose=TAKES_PURPOSE)
+    except (httpx.HTTPError, ValueError) as exc:
+        body.close()
+        return (yield from _end(turn, "model_error", error=type(exc).__name__))
+    if sees:
+        return (yield from body)
+    body.close()
+    seeing = [m["name"] for m in offered if "image" in m["takes"]]
+    sentence = (
+        PICK_ONE_THAT_SEES.format(model=turn.model, models=", ".join(seeing))
+        if seeing
+        else NONE_SEES.format(model=turn.model)
+    )
+    return (yield from _end(turn, UNSUPPORTED, sentence=sentence))
 
 
 def _check_scope(scope: tuple[str, ...] | None) -> None:
@@ -1140,7 +1230,8 @@ def history(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
     assistant message; a reply with no user message before it (a migrated thread can
     have one) has one of its own; a turn waiting for approval shows what it has shown
     so far. Tool use and notes are not part of it, except the sentence a turn ended
-    with (its ``cleared`` note's ``stopped``)."""
+    with (its ``cleared`` note's ``stopped``). It is text only: a user message's
+    pictures are each a marker after its text (`attachments.plain`)."""
     turns: dict[str, list[record.Entry]] = {}
     for entry in record.entries(thread_id, db_path=db_path):
         if entry.turn_id is not None:
@@ -1148,7 +1239,7 @@ def history(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
     shown: list[dict] = []
     for own in turns.values():
         shown += [
-            {"role": "user", "content": e.payload["text"]}
+            {"role": "user", "content": files.plain(e.payload["text"], _attached(e))}
             for e in own
             if e.kind == "user"
         ]
@@ -1160,10 +1251,13 @@ def history(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
 
 def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
     """The turns of the thread, oldest first, from the record alone, as ``{"turn_id",
-    "user", "parts", "stopped"}``: the user's message (empty for a reply with no user
-    message before it, which a migrated thread can have); what the turn showed, in
-    order, without the sentence it ended with (`_turn_parts`); and how it stopped
-    (`_stopped`), None when it ended naturally or has not ended. A turn code made for
+    "user", "user_attachments", "parts", "reply_attachments", "stopped"}``: the user's
+    message (empty for a reply with no user message before it, which a migrated thread
+    can have) and the files it carries; what the turn showed, in order, without the
+    sentence it ended with (`_turn_parts`), and the files its replies carry, in order;
+    and how it stopped (`_stopped`), None when it ended naturally or has not ended.
+    Files are as the record holds them (``{"id", "kind", "media_type"}``), ``[]`` when
+    there are none. A turn code made for
     a list the user asked for on the screen (its ``screen_call`` note) is not among
     them: nobody said anything in it. `history` is the same conversation as text, with
     that sentence in place, in messages."""
@@ -1190,7 +1284,13 @@ def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
         {
             "turn_id": turn_id,
             "user": next((e.payload["text"] for e in own if e.kind == "user"), ""),
+            "user_attachments": next(
+                (_attached(e) for e in own if e.kind == "user"), []
+            ),
             "parts": _turn_parts(own, decisions, replaced),
+            "reply_attachments": [
+                each for e in own if e.kind == "assistant" for each in _attached(e)
+            ],
             "stopped": _stopped(own),
         }
         for turn_id, own in by_turn.items()
@@ -1703,12 +1803,27 @@ def _stopped(entries: list[record.Entry]) -> str | None:
     return stopped[-1] if stopped else None
 
 
+def _written(entries: list[record.Entry]) -> str | None:
+    """The sentence written at the turn that one turn ended with (`entries` are the
+    turn's own): the ``sentence`` of its last ``cleared`` note that holds one, or
+    None (`UNSUPPORTED`)."""
+    written = [
+        e.payload["data"]["sentence"]
+        for e in entries
+        if e.kind == "note"
+        and e.payload["what"] == "cleared"
+        and "sentence" in e.payload["data"]
+    ]
+    return written[-1] if written else None
+
+
 def _shown_text(entries: list[record.Entry]) -> str:
     """What one turn showed the user (`entries` are the turn's own): every reply text
     that is not empty, in order, joined by a blank line; then, when the turn stopped
-    with a sentence of `ENDINGS`, that sentence (`_ending`)."""
+    with a sentence of `ENDINGS` or one written at the turn (`_written`), that sentence
+    (`_ending`)."""
     text = SHOWN_SEPARATOR.join(_shown_parts(entries))
-    sentence = ENDINGS.get(_stopped(entries) or "")
+    sentence = ENDINGS.get(_stopped(entries) or "") or _written(entries)
     if sentence:
         text += _ending(sentence, shown=bool(text))
     return text
@@ -2406,12 +2521,11 @@ def _asks_about_the_list(turn: _Turn) -> bool:
     """Whether the person's newest message of the turn asks something about the list
     just shown rather than only to see it (`show_or_question`); False when the turn
     has no message from them."""
-    message = next(
-        (e.payload["text"] for e in reversed(turn.own_entries()) if e.kind == "user"),
-        "",
-    )
-    if not message.strip():
+    said = next((e for e in reversed(turn.own_entries()) if e.kind == "user"), None)
+    if said is None or not said.payload["text"].strip():
         return False
+    # its pictures as markers: the call reads text only
+    message = files.plain(said.payload["text"], _attached(said))
     kind = show_or_question(message, model=turn.model, turn_id=turn.turn_id)
     return kind == "question"
 
@@ -2871,25 +2985,30 @@ def _end(
     *,
     error: str | None = None,
     spoken: str | None = None,
+    sentence: str | None = None,
 ) -> Generator[Event, None, bool]:
     """D3 step 7. Record the ``cleared`` note that ends the turn and puts its results
     into short form from the next request on; when the turn did not end naturally the
-    note says how it stopped (`stopped`, a key of `ENDINGS` or the wrap-up's reason),
-    so the conversation read back can say it too (H7). When a change listed the app's
+    note says how it stopped (`stopped`, a key of `ENDINGS`, the wrap-up's reason, or
+    `UNSUPPORTED` with the `sentence` written for it, which the note keeps), so the
+    conversation read back can say it too (H7). When a change listed the app's
     list again in the turn (`_Turn.relist`), that list is then recorded after it, at
     the newest point (`_relist`). Then the thread is free, and the sentence saying why
     the turn stopped, ``citations`` and the one ``done`` follow.
 
     The sentence's ``delta`` follows the turn's shown-text rule (`_shown_text`): set
     off as a last part when the turn showed anything, bare when it showed nothing. It
-    carries ``data={"ending": True}``; the honesty correction is part of the answer and
-    does not.
+    carries ``data={"ending": True}``, and ``"written": True`` too for a sentence
+    written at the turn (a surface can not say it in its own words); the honesty
+    correction is part of the answer and does not.
     ``done.text`` is the answer (the text since the last tool step) plus the sentence,
     set off only when that answer has text: the answer, not the transcript. A turn
     that ended on the changes it made carries their fact lines as one sentence to be
     spoken (``done.data["spoken"]``, from `_acknowledge`)."""
     answer = "".join(turn.answer)
-    sentence = ENDINGS.get(stopped or "")
+    written = sentence is not None
+    if not written:
+        sentence = ENDINGS.get(stopped or "")
     # Honesty floor: a plain-answer turn whose reply claims a write that did not run this
     # turn gets an honest correction, recorded as its own reply so the read-back and the
     # surface both show it. Skipped when the turn carries an ending sentence (it stopped,
@@ -2917,6 +3036,8 @@ def _end(
     cleared: dict = {"through": turn.own_entries()[-1].id}
     if stopped:
         cleared["stopped"] = stopped
+    if written:
+        cleared["sentence"] = sentence
     turn.note("cleared", cleared)
     if turn.relist:
         view = _view(turn.thread_id, turn.db_path)
@@ -2936,7 +3057,8 @@ def _end(
     if corrected:
         yield Event("delta", text=SHOWN_SEPARATOR + honesty.CORRECTION)
     if tail:
-        yield Event("delta", text=tail, data={"ending": True})
+        tagged = {"ending": True, "written": True} if written else {"ending": True}
+        yield Event("delta", text=tail, data=tagged)
     yield from _emit_citations(turn.evidence)
     correction = SHOWN_SEPARATOR + honesty.CORRECTION if corrected else ""
     yield Event("done", text=answer + correction + ending, data=data)
@@ -3074,6 +3196,16 @@ def _read_ahead(
         profile="",
         settings=settings.context or context_settings(model),
         mail=_latest_view(entries),
+        pictures=(
+            _pictures(
+                thread_id,
+                db_path,
+                entries,
+                partial(gateway.takes, model, purpose=TAKES_PURPOSE),
+            )
+            if thread_id
+            else None
+        ),
     )
     if not built.fits or slot.interruption():
         return False
@@ -3237,10 +3369,11 @@ def _lines(entry: record.Entry) -> list[str]:
     """One entry as plain text for the summary call. A result written by somebody
     else is named but not quoted, as in the short form the model already reads for
     it: a stranger's text must not reach the summary, which is shown at the top of
-    every later request."""
+    every later request. A user message's pictures are each a marker after its text
+    (`attachments.plain`)."""
     p = entry.payload
     if entry.kind == "user":
-        return [f"User: {p['text']}"]
+        return [f"User: {files.plain(p['text'], _attached(entry))}"]
     if entry.kind == "assistant":
         said = (
             p["text"]
@@ -3276,7 +3409,10 @@ def _summary_text(digest: str, plan: builder.SummaryPlan) -> str:
         else []
     )
     lines += [
-        "- " + entry.payload["text"].replace("\n", " ")[:USER_MESSAGE_CHARS]
+        "- "
+        + files.plain(entry.payload["text"], _attached(entry)).replace("\n", " ")[
+            :USER_MESSAGE_CHARS
+        ]
         for entry in plan.entries
         if entry.kind == "user"
     ]

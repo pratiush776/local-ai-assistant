@@ -3,8 +3,9 @@
 One function, `build`, decides what the model reads. It takes the entries of a thread
 (`assistant.conversations.record`) plus the instructions, the tool menu, the profile
 and the settings, and returns the request the gateway will send. It is a pure function:
-no clock, no database, no environment, no randomness. The same inputs give the same
-request, byte for byte.
+no clock, no database, no environment, no randomness; the pictures a message carries
+are read through the function it is handed for them (`build`'s `pictures`). The same
+inputs give the same request, byte for byte.
 
 The request is laid out from what changes least to what changes most, because the model
 server can skip re-reading only what is identical to the previous request from the very
@@ -59,7 +60,7 @@ has grown past its threshold. Writing the summary is a model call and not done h
 
 import json
 from bisect import bisect_right
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from math import ceil
 from typing import TYPE_CHECKING, ClassVar
@@ -84,6 +85,17 @@ SURFACE_HINTS: Mapping[str, str] = {
         "without lists or formatting.]"
     ),
 }
+
+# A message's pictures (its ``image`` attachments) reach a model that sees them as the
+# message's ``images``: the base64 of each, in order, which `build` is handed a way to
+# read (`Pictures`, by attachment id). A model that does not see them gets none, and
+# the message's text is followed by this one line instead (the second when it carries
+# several): an ``images`` key is never sent to it.
+CANNOT_SEE = "[The user attached a picture here. You cannot see pictures.]"
+CANNOT_SEE_SEVERAL = (
+    "[The user attached {count} pictures here. You cannot see pictures.]"
+)
+Pictures = Callable[[str], str]
 
 # Shown in place of a result that the record does not have. The wording is true both
 # while the request can still be answered and after the conversation has moved on, so
@@ -393,9 +405,21 @@ def _system_parts(instructions: str, profile: str, summary: str) -> list[str]:
     ]
 
 
-def _user_content(payload: dict, hints: Mapping[str, str]) -> str:
+def _pictures_of(payload: dict) -> list[dict]:
+    """The pictures a message carries (its ``image`` attachments), in order."""
+    return [a for a in payload.get("attachments", ()) if a["kind"] == "image"]
+
+
+def _user_content(payload: dict, hints: Mapping[str, str], *, sees: bool) -> str:
+    """A user message's text, then, for a model that does not see its pictures, the
+    line that says so (`CANNOT_SEE`), then its surface's hint."""
+    text = payload["text"]
+    count = len(_pictures_of(payload))
+    if count and not sees:
+        line = CANNOT_SEE if count == 1 else CANNOT_SEE_SEVERAL.format(count=count)
+        text = f"{text}\n{line}" if text else line
     hint = hints.get(payload["surface"])
-    return f"{payload['text']}\n\n{hint}" if hint else payload["text"]
+    return f"{text}\n\n{hint}" if hint else text
 
 
 def _delivered(payload: dict) -> str:
@@ -655,6 +679,7 @@ def _lay_out(
     profile: str,
     settings: Settings,
     mail: "View | None",
+    pictures: Pictures | None,
 ) -> _Layout:
     out = _Layout()
     clicked = _screen_event(entries)
@@ -739,12 +764,20 @@ def _lay_out(
         turn_id = entry.turn_id
 
         if entry.kind == "user":
-            content = _user_content(payload, settings.surface_hints)
+            content = _user_content(
+                payload, settings.surface_hints, sees=pictures is not None
+            )
             if clicked is not None and clicked[0] == entry.id:
                 content = f"{clicked[1]}\n{content}"
             if in_front is not None and in_front[0] == entry.id:
                 content = f"{in_front[1]}\n\n{content}"
-            add({"role": "user", "content": content}, entry.id, len(content))
+            user: dict = {"role": "user", "content": content}
+            shown = _pictures_of(payload)
+            if shown and pictures is not None:
+                # Not counted in the size: the server's own count of the next reply
+                # (`tokens_read`) is the first to include them.
+                user["images"] = [pictures(picture["id"]) for picture in shown]
+            add(user, entry.id, len(content))
             continue
 
         # A reply, and with it the whole step: the results and notes that follow it,
@@ -981,6 +1014,7 @@ def build(
     profile: str = "",
     settings: Settings,
     mail: "View | None" = None,
+    pictures: Pictures | None = None,
 ) -> Request | DoesNotFit:
     """The request for the model's next call, or why there can not be one.
 
@@ -998,16 +1032,21 @@ def build(
     clicks on the screen since their message before are one line in front of their
     newest message (neither is ever part of the stored message).
 
-    The instructions, the menu and the profile are arguments, not record: if a caller
-    passes different ones on the next call, the request changes from that point on and
-    the builder can not know. Keep them fixed for as long as a thread should be read
-    without re-reading.
+    `pictures` reads a picture a user message carries, as base64, by its attachment id,
+    when the model the request is for sees pictures: each such message is sent with
+    them (``images``). None when it does not: each such message says so in a line
+    instead (`CANNOT_SEE`). It is the one thing `build` reads besides its arguments.
+
+    The instructions, the menu, the profile and whether the model sees pictures are
+    arguments, not record: if a caller passes different ones on the next call, the
+    request changes from that point on and the builder can not know. Keep them fixed
+    for as long as a thread should be read without re-reading.
 
     Check `result.fits`: a `Request` goes to the gateway (`result.messages`,
     `result.tools`) once its `waiting_on` is empty; a `DoesNotFit` says what has to
     happen first (`result.needs`).
     """
-    layout = _lay_out(entries, instructions, profile, settings, mail)
+    layout = _lay_out(entries, instructions, profile, settings, mail, pictures)
     sizes, _ = _measure(layout, tools, settings)
     if sizes.total > sizes.limit:
         return _why_not(layout, sizes, settings)
@@ -1043,6 +1082,7 @@ def plan_summary(
     profile: str = "",
     settings: Settings,
     mail: "View | None" = None,
+    pictures: Pictures | None = None,
 ) -> SummaryPlan | None:
     """Which leading turns a summary should cover, or None when none is due.
 
@@ -1059,7 +1099,7 @@ def plan_summary(
     This only chooses the range. Writing the text is a model call; recording it is
     `record.append_note(thread, turn, "summary", {"text": ..., "through": plan.through})`.
     """
-    layout = _lay_out(entries, instructions, profile, settings, mail)
+    layout = _lay_out(entries, instructions, profile, settings, mail, pictures)
     sizes, sized = _measure(layout, tools, settings)
     if sizes.before_current_turn <= settings.summarise_above:
         return None

@@ -114,7 +114,9 @@ def test_turns_reads_each_turn_with_its_answer_and_how_it_stopped(model_server, 
     assert first == {
         "turn_id": entries[0].turn_id,
         "user": "hi",
+        "user_attachments": [],
         "parts": [{"type": "text", "text": "Hello there."}],
+        "reply_attachments": [],
         "stopped": None,
     }
     assert second["user"] == "2+2?" and second["stopped"] == "cut_off"

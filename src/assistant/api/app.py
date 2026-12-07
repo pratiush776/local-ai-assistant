@@ -20,6 +20,12 @@ aloud (`SPOKEN_REPLIES`) and the voice they are read in (`VOICE_SETTINGS`, one o
 the speech engine offers), in the same file, and signs the outside servers of this
 copy's connections settings in and out (`Connections`).
 
+A message can carry pictures: each is uploaded to its chat first
+(`/v0/threads/{id}/attachments`, at most `MAX_ATTACHMENT_BYTES`, kept beside the
+database by `attachments`), then named by its id in the message (at most
+`MAX_ATTACHMENTS`). The model that answers sees them when the model server says it can
+(`gateway.takes`); when it can not, the turn says so (`engine.UNSUPPORTED`).
+
 When the built web app is there (`web_dist`), its files are served at `/`, and any
 other `GET` outside `/v0` gets its `index.html`: the app routes in the browser.
 
@@ -67,6 +73,7 @@ from assistant import voice as speech_engines
 from assistant.agent import engine
 from assistant.api import runs
 from assistant.api.speech import Speech
+from assistant.conversations import attachments as files
 from assistant.conversations import distiller, harvest, record, retirement
 from assistant.conversations import store as conversations
 from assistant.jobs import control
@@ -92,6 +99,8 @@ AHEAD_MINUTES = 3  # how often Mail's newest emails are fetched ahead (`MailAhea
 # emails are no longer fetched ahead, so an app left alone does not keep asking Google.
 IN_USE_SECONDS = 600.0
 MAX_CLIP_BYTES = 10 * 1024 * 1024  # the largest clip `/v0/voice/transcribe` takes
+MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024  # the largest file a message can carry
+MAX_ATTACHMENTS = 4  # the most files one message can carry
 # The stopwatch of each spoken turn, one JSON line each, beside the database.
 TIMINGS_FILE = "voice-timings.jsonl"
 # What was chosen in Settings (`{"model", "spoken_replies", "voice", "voice_style",
@@ -642,9 +651,11 @@ class Preview:
 
 
 class NewMessage(BaseModel):
-    text: str
+    text: str  # may be empty when the message carries a file
     client_id: str
     speak: bool = False  # the message was spoken: its answer is read aloud too
+    # the files it carries: ids uploaded to its chat, at most `MAX_ATTACHMENTS`
+    attachments: list[str] = []
 
 
 class Timings(BaseModel):
@@ -884,8 +895,9 @@ def create_app(
 
     @app.get(f"{API}/models")
     def get_models():
-        """The models that can answer (`gateway.describe_models`) and the one that
-        does. 503 when the model server can not be reached."""
+        """The models that can answer (`gateway.describe_models`, with what each
+        takes besides text) and the one that does. 503 when the model server can not
+        be reached."""
         try:
             models = gateway.describe_models(purpose="list_models")
         except (httpx.HTTPError, ValueError) as exc:
@@ -1130,17 +1142,83 @@ def create_app(
 
     @app.post(f"{API}/threads/{{thread_id}}/messages")
     def send(thread_id: str, message: NewMessage):
+        """Send a message and start its turn (`runs.Runs.start`). Its files are ids
+        uploaded to this chat (`upload`), each once, at most `MAX_ATTACHMENTS`: any
+        other list is a 422 and nothing starts. Its text may be empty only when it
+        carries a file."""
         text = message.text.strip()
-        if not text:
+        ids = message.attachments
+        if len(ids) > MAX_ATTACHMENTS or len(set(ids)) != len(ids):
+            return JSONResponse({"error": "attachments"}, status_code=422)
+        if not text and not ids:
             return JSONResponse({"error": "empty"}, status_code=422)
         if chat(thread_id) is None:
             return _not_found()
+        attached = files.described(thread_id, ids, db_path=db_path)
+        if attached is None:
+            return JSONResponse({"error": "attachments"}, status_code=422)
         run = live.start(
-            thread_id, text, message.client_id, speak=message.speak, voice=voice_saved()
+            thread_id,
+            text,
+            message.client_id,
+            speak=message.speak,
+            voice=voice_saved(),
+            attachments=attached,
         )
         if run is None:
             return JSONResponse({"error": "busy"}, status_code=409)
         return _stream(run, 0)
+
+    @app.post(f"{API}/threads/{{thread_id}}/attachments")
+    async def upload(thread_id: str, request: Request):
+        """Keep a file for a message of the chat to carry (`attachments.save`): the
+        request's body, at most `MAX_ATTACHMENT_BYTES` (read with that cap), a picture
+        its `Content-Type` names, one of `attachments.ACCEPTED`, that its own first
+        bytes show it is. 201 ``{"id", "kind", "media_type", "bytes"}``; 415 for any
+        other type, or bytes that are not that type; 413 over the cap; 404 when there
+        is no such chat."""
+        if await asyncio.to_thread(chat, thread_id) is None:
+            return _not_found()
+        claimed = request.headers.get("content-type", "")
+        claimed = claimed.partition(";")[0].strip().lower()
+        if claimed not in files.ACCEPTED:
+            return JSONResponse({"error": "media_type"}, status_code=415)
+        body = bytearray()
+        async for part in request.stream():
+            body += part
+            if len(body) > MAX_ATTACHMENT_BYTES:
+                return JSONResponse({"error": "too_large"}, status_code=413)
+        if files.media_type(bytes(body)) != claimed:
+            return JSONResponse({"error": "media_type"}, status_code=415)
+        try:
+            saved = await asyncio.to_thread(
+                files.save, thread_id, bytes(body), db_path=db_path
+            )
+        except ValueError:  # a chat whose id can not be part of a path
+            return _not_found()
+        return JSONResponse(saved, status_code=201)
+
+    @app.get(f"{API}/threads/{{thread_id}}/attachments/{{attachment_id}}")
+    def attachment(thread_id: str, attachment_id: str):
+        """A file of the chat (`upload`), as its media type, shown in place and never
+        sniffed as another; kept by the browser for good, as it never changes. 404 for
+        any file or chat that is not there; an id `upload` could not have given is not
+        looked for."""
+        if not files.is_id(attachment_id) or chat(thread_id) is None:
+            return _not_found()
+        try:
+            data, media_type = files.read(thread_id, attachment_id, db_path=db_path)
+        except LookupError:
+            return _not_found()
+        return Response(
+            data,
+            media_type=media_type,
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Content-Disposition": "inline",
+                "Cache-Control": "private, max-age=31536000, immutable",
+            },
+        )
 
     @app.post(f"{API}/threads/{{thread_id}}/decisions/{{request_id}}")
     def decide(thread_id: str, request_id: str, body: Answer):

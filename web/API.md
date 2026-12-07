@@ -24,7 +24,9 @@ to the backend (the page still calls its own origin).
 | `GET /v0/threads/{id}` | One chat, as it was shown. | `{"thread_id", "title", "turns": [Turn], "running", "naming", "memory", "deleting", "created_at", "stats": Stats}`; `404` when there is no such chat |
 | `DELETE /v0/threads/{id}?unsaved=save\|discard` | Deletes a chat (see "Deleting a chat"). | `204` deleted; `202` `{"memory": "saving"}` it is being saved to memory and is deleted after; `409` `{"error": "not_saved" \| "saving" \| "busy"}`; `404` no such chat; `422` `{"error": "unsaved"}` when `unsaved` is anything else |
 | `POST /v0/threads/{id}/save` | Saves a chat to memory now; the chat stays (see "Saving a chat to memory now"). | `202` `{"memory": "saving"}`; `204` nothing to do; `409` `{"error": "busy"}`; `404` no such chat |
-| `POST /v0/threads/{id}/messages` | Sends a message and starts a turn. Body `{"text", "client_id"}`. | An event stream (below). `404` no such chat; `409` `{"error": "busy"}` a turn is already running there; `422` empty text |
+| `POST /v0/threads/{id}/messages` | Sends a message and starts a turn. Body `{"text", "client_id", "attachments"}`; `attachments` (optional, default `[]`) is a list of 0 to 4 ids of pictures uploaded to this chat (see "Pictures"). | An event stream (below). `404` no such chat; `409` `{"error": "busy"}` a turn is already running there; `422` empty text with no picture; `422` `{"error": "attachments"}` more than 4 ids, an id twice, or an id that is not a picture of this chat (nothing is started) |
+| `POST /v0/threads/{id}/attachments` | Uploads a picture for a message of this chat (see "Pictures"). Body: the file's bytes; header `Content-Type: image/jpeg \| image/png \| image/webp`. | `201` `{"id", "kind": "image", "media_type", "bytes"}`; `413` over 5 MB; `415` another type, or bytes that are not that type; `404` no such chat |
+| `GET /v0/threads/{id}/attachments/{attachment_id}` | A picture of this chat. | The bytes, as their media type; `404` for anything that is not there |
 | `POST /v0/threads/{id}/decisions/{request_id}` | Answers the question a turn is waiting on (see "Asking before a change"). Body `{"answer": "yes" \| "no"}`. | An event stream: the rest of that turn. `404` no such chat; `409` `{"error": "decided"}` the question is not waiting; `409` `{"error": "busy"}`; `422` `{"error": "answer"}` for any other answer |
 | `GET /v0/threads/{id}/events?after={n}` | Joins the turn that is running in the chat (or ended in the last minute), from the event after `n`. `after=0` replays it from the start. | An event stream, or `204` when there is nothing to join |
 | `POST /v0/threads/{id}/stop` | Stops the running turn. | `{"stopped": true \| false}`; the open stream then ends with `done` |
@@ -54,9 +56,14 @@ to the backend (the page still calls its own origin).
 - Opening a chat (`GET /v0/threads/{id}`) also has the model read that chat ahead, so the
   next message there is answered sooner.
 - `running` is true while a turn is running in the chat.
-- **`Turn`** is `{"turn_id", "user", "parts", "stopped"}`: the message; what the assistant
-  showed for it, in order (`parts`); and how it ended: `null` for a normal answer, or a
-  code from the table below. A **part** is either `{"type": "text", "text"}` (Markdown,
+- **`Turn`** is `{"turn_id", "user", "user_attachments", "parts", "reply_attachments",
+  "stopped"}`: the message, and the files it carries; what the assistant showed for it,
+  in order (`parts`), and the files its replies carry, in order; and how it ended:
+  `null` for a normal answer, or a code from the table below. Each file is an
+  **Attachment** `{"id", "kind", "media_type"}`, `kind` one of `"image"`, `"audio"`,
+  `"video"` (only pictures are sent today); both lists are always there, `[]` when
+  there are none. `user` is the message's text as it was typed: `""` for a message of
+  pictures alone. A **part** is either `{"type": "text", "text"}` (Markdown,
   without any closing sentence about how the turn ended; the texts of replies that follow
   one another are one part, joined by a blank line; never empty) or `{"type": "decision",
   "decision": Decision, "outcome": Outcome}`: a question asked before a change, and what
@@ -87,7 +94,7 @@ such chat. While it is being saved, a message sent to the chat is refused with `
 ## Deleting a chat
 
 A deleted chat is gone from the list and reads as `404`. Its conversation is erased from
-the chats' record. What was saved to memory from it stays (that is what saving is for).
+the chats' record, and its pictures with it, sent or not. What was saved to memory from it stays (that is what saving is for).
 The per-turn trace files (`data/traces`, kept for looking back while the product is
 built) are not touched by a delete: they carry no chat id today.
 
@@ -120,7 +127,7 @@ kind) and `data` (JSON):
 | `event` | When | `data` |
 |---|---|---|
 | `turn` | First, at once: the backend has the message. | `{"thread_id", "client_id"}` |
-| `delta` | A piece of the answer arrived. | `{"text"}`. Glued together, the deltas between two questions are one text part of the turn. |
+| `delta` | A piece of the answer arrived. | `{"text"}`. Glued together, the deltas between two questions are one text part of the turn. The one exception is `{"text", "ending": true}`: the sentence a turn ends with when it says something only the backend knows (`unsupported`, below); it is not part of the turn's text parts. |
 | `tool_call` | The assistant started looking something up, or (after a yes) making the change. | `{"name", "label"}`. `label` is the plain sentence for the screen: "Checking your calendar…", "Adding the reminder…". |
 | `tool_result` | That look-up ended. | `{"name", "ok"}` |
 | `decision` | The assistant asks before changing something. `done` with `needs_decision` follows at once. | a Decision (see "Asking before a change") |
@@ -146,11 +153,39 @@ A failure inside a turn is never an HTTP error: the stream ends with `done` and 
 | `max_steps`, `working_room` | It ran out of steps or room and answered with what it had. |
 | `needs_decision` | It asks before changing something (the `decision` just before). Answering continues the turn. |
 | `busy` | Another part of the assistant held this chat for too long. Nothing was recorded, the message included: the screen keeps the message and offers to send it again. |
+| `unsupported` | The message carries pictures and the model in use can not see them (see "Pictures"). The message is recorded; no model was asked. The stream's one `delta` with `"ending": true` holds the sentence to show. |
 
 A turn that ended with `needs_decision` reads back with that code (`Turn.stopped`) while
 its question waits, which is until it is answered or the next message is sent. Once it is
 answered, the turn reads back with how it ended after the answer. Every other code reads
 back as it was sent, except `busy`, which leaves no turn.
+
+## Pictures
+
+A message can carry up to 4 pictures. Each is uploaded to the chat first
+(`POST /v0/threads/{id}/attachments`, the file's bytes as the body), and its `id` is then
+sent in the message's `attachments`. A picture is JPEG, PNG or WebP, at most 5 MB; the
+backend reads what it is from the file's own first bytes, and the `Content-Type` must
+name the same type (anything else, SVG included, is `415`). A picture is read back with
+`GET /v0/threads/{id}/attachments/{attachment_id}` (served `inline`, never sniffed as
+another type, and cacheable for good: a picture never changes). An upload that is never
+sent stays until its chat is deleted; deleting a chat deletes its pictures.
+
+Which model answers is chosen in Settings, and **what it takes comes from the model
+server** (`takes` of `GET /v0/models`):
+
+- **A model that sees pictures** (`takes` holds `"image"`) is sent them, with the
+  message, on this turn and on every later turn of the chat: it can be asked about a
+  picture again.
+- **A model that does not**: a message with pictures gets no model call. The turn ends
+  at once with `stopped: "unsupported"` and one `delta` with `"ending": true`, written by
+  the backend: `"<model> can't see pictures. In Settings, under Model, pick one that
+  can: <names>."` (the models that see pictures), or `"<model> can't
+  see pictures. No model on this Mac can see pictures."` The message is kept: after a
+  switch to a model that sees, the next message can ask about it. Read back, the turn
+  has `stopped: "unsupported"` and no parts (the sentence is not kept for the page).
+  On later turns that model is told, in words, that a picture was there.
+- In the chat list, a first message of pictures alone is titled `[picture]`.
 
 ## Asking before a change
 
@@ -246,10 +281,12 @@ to the backend: closing the page does not stop it, and `events?after={n}` joins 
 - If one reply asks for two changes, the questions come one at a time: the stream of the
   first answer brings the second `decision`.
 
-## Voice and Settings
+## Models, voice and Settings
 
 | Call | Does | Returns |
 |---|---|---|
+| `GET /v0/models` | The models that can answer, and the one that does. | `{"current": name, "models": [{"name", "size_bytes", "parameters", "tools", "takes"}]}`; `503` `{"error": "unreachable"}` |
+| `PUT /v0/models/current` | Switches the model that answers. Body `{"model"}`. Kept across restarts. | `{"current": name}`; `404` `{"error": "unknown"}`; `422` `{"error": "no_tools"}`; `409` `{"error": "busy"}` while a turn runs or a chat is being saved or deleted; `503` `{"error": "unreachable"}` |
 | `GET /v0/voice` | What the backend can do by voice. | `{"listen": bool, "speak": bool, "sample_rate": int \| null, "voices": [{"name", "label"}], "styles": [name], "paces": [name]}` |
 | `GET /v0/settings` | What the page applies itself, and the voice answers are read in. | `{"spoken_replies": "spoken" \| "always" \| "never", "voice", "voice_style", "voice_pace": null \| "slow" \| "fast"}` |
 | `PUT /v0/settings` | Changes some of them: a body with any subset of those keys. Kept across restarts. | The full settings, as `GET` gives them. `422` `{"error": "settings"}` for a key or a value it does not know, and nothing changes |
@@ -257,6 +294,11 @@ to the backend: closing the page does not stop it, and `events?after={n}` joins 
 | `GET /v0/threads/{id}/speech?client_id={c}` | The answer of the turn that the spoken message `client_id` started, read aloud. | A speech stream. `404` when that turn is not known or was not spoken; `409` `{"error": "taken"}` when it has a reader already |
 | `POST /v0/voice/timings` | The page's stopwatch of a spoken turn, kept beside the database. | `204`; `422` for a field it does not know or a value of the wrong kind |
 
+- **A model** is described by the model server: its size on disk (`size_bytes`), its
+  parameter count as the server writes it (`parameters`, `"4.4B"`, or `null`), whether
+  it can use tools (`tools`: one that can not is shown, not chosen), and what it takes
+  besides text (`takes`: `"image"` when it sees pictures, `"audio"` when it hears sound,
+  in that order; `[]` for neither).
 - **`voices`, `styles`, `paces`** are what the speech engine offers, in its own order: a
   voice by `name` (shown as its `label`), a named style, and a pace. All three are `[]`
   when `speak` is false.

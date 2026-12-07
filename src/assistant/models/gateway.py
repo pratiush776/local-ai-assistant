@@ -975,11 +975,37 @@ def list_models(*, purpose: str, timeout: float = 5.0) -> list[str]:
     return [m["name"] for m in data.get("models", [])]
 
 
+# The server's capabilities that say what a model takes besides text, and the kind of
+# attachment each one takes, in the order `takes` lists them.
+TAKES = {"vision": "image", "audio": "audio"}
+
+
+def _takes(capabilities: list[str]) -> list[str]:
+    """The kinds of attachment a model with `capabilities` takes, in `TAKES` order."""
+    return [kind for capability, kind in TAKES.items() if capability in capabilities]
+
+
+def takes(model: str, *, purpose: str, timeout: float = 5.0) -> list[str]:
+    """The kinds of attachment `model` takes (``"image"``, ``"audio"``), from the
+    server's own capabilities for it (`TAKES`): one `/api/show` request."""
+    shown = _request(
+        "POST",
+        "/api/show",
+        {"model": model},
+        purpose=purpose,
+        lane="foreground",
+        model=model,
+        timeout=timeout,
+    )
+    return _takes(shown.get("capabilities") or [])
+
+
 def describe_models(*, purpose: str, timeout: float = 5.0) -> list[dict]:
     """The models the server has that write text (their capabilities include
     `completion`: an embedding model does not), in the server's order, each as
-    ``{"name", "size_bytes", "parameters", "tools"}``: its size on disk, its parameter
-    count as the server writes it ("4.4B"), and whether it can call tools. One request
+    ``{"name", "size_bytes", "parameters", "tools", "takes"}``: its size on disk, its
+    parameter count as the server writes it ("4.4B"), whether it can call tools, and
+    the kinds of attachment it takes (`_takes`). One request
     for the list, then one per model whose entry in it does not carry its capabilities
     (the list does from Ollama 0.40). A name the list holds twice (one model on each of
     the server's engines) is described once, from its first entry: a request names a
@@ -1021,6 +1047,7 @@ def describe_models(*, purpose: str, timeout: float = 5.0) -> list[dict]:
                 "size_bytes": listed.get("size"),
                 "parameters": details.get("parameter_size") or None,
                 "tools": "tools" in capabilities,
+                "takes": _takes(capabilities),
             }
         )
     return described

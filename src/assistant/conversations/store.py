@@ -30,6 +30,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..storage import APP_DB_PATH
+from . import attachments
 
 # A short display title is derived from the thread's first user message.
 _TITLE_CHARS = 60
@@ -281,9 +282,21 @@ def delete_chat(
     - ``none``, or ``pending`` with `discard`: the row and the record are erased
       outright. Nothing cites a chat that was never harvested.
 
+    Either way its files go too (`attachments.remove`), once the transaction is in.
+
     Returns ``"deleted"``, or why nothing was deleted: ``"not_saved"`` (``pending``
     without `discard`: what was said would be lost), ``"saving"`` (the harvest holds
     it), ``"missing"`` (no such chat: none, already deleted, or a job thread)."""
+    outcome = _delete_chat(thread_id, discard=discard, now=now, db_path=db_path)
+    if outcome == "deleted":
+        attachments.remove(thread_id, db_path=db_path)
+    return outcome
+
+
+def _delete_chat(
+    thread_id: str, *, discard: bool, now: str | None, db_path: Path
+) -> str:
+    """`delete_chat`'s transaction."""
     stamp = now or _now()
     with connect(db_path) as db:
         db.execute("BEGIN IMMEDIATE")  # read the state and delete as one step

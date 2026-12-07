@@ -34,7 +34,7 @@ import contextlib
 import logging
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -89,7 +89,11 @@ class Answer:
 def _messages(event: Event, answer: Answer | None = None) -> list[tuple[str, dict]]:
     """The stream messages an engine event becomes, none for one the screen does not
     get. A change of the chat's app view is its ``view`` (``{"view": View}``, no
-    ids; ``{"view": null}`` once its app is closed). A question ends the turn's stream:
+    ids; ``{"view": null}`` once its app is closed). The sentence a turn ends with is
+    left out (the screen says how a turn ended in its own words), except one written at
+    the turn, which names what only the backend knows (``"written"``: a model that can
+    not see the message's pictures, and those that can): it is a ``delta`` with
+    ``"ending": true``. A question ends the turn's stream:
     its ``decision``, then ``done`` with ``needs_decision``. In the run of an
     `answer`, the answered request's events say what became of it: its ``tool_call``
     is shown for a yes only (the change being made), and its ``tool_result`` becomes
@@ -98,6 +102,8 @@ def _messages(event: Event, answer: Answer | None = None) -> list[tuple[str, dic
     answered = answer is not None and event.data.get("request_id") == answer.request_id
     if event.kind == "delta":
         if event.data.get("ending"):
+            if event.data.get("written"):
+                return [("delta", {"text": event.text, "ending": True})]
             return []  # the screen says how a turn ended in its own words
         return [("delta", {"text": event.text})]
     if event.kind == "tool_call":
@@ -289,9 +295,11 @@ class Runs:
         client_id: str,
         speak: bool = False,
         voice: TTSConfig = DEFAULT_TTS,
+        attachments: Sequence[dict] = (),
     ) -> Run | None:
         """The run a message belongs to: the one `client_id` started on this thread
-        (running, or still joinable), else a new turn answering `text`, read aloud too
+        (running, or still joinable), else a new turn answering `text` and the files it
+        carries (`attachments`, as its record holds them), read aloud too
         in `voice` when the message was spoken (`speak`) and `speaking` is on; the
         speech of the chat's run before it is cancelled. None, with nothing started,
         while another message's turn runs there or the chat is held for its delete or
@@ -313,7 +321,12 @@ class Runs:
             run.publish("turn", {"thread_id": thread_id, "client_id": client_id})
             self._runs[thread_id] = run
         stream = engine.run_turn(
-            thread_id, text, surface="web", settings=settings(), db_path=self.db_path
+            thread_id,
+            text,
+            surface="web",
+            settings=settings(),
+            attachments=attachments,
+            db_path=self.db_path,
         )
         self._begin(run, stream)
         return run

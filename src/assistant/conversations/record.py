@@ -9,8 +9,11 @@ tool use teaches the model to answer a request to act with a sentence.
 Four kinds of entry, the same four things a chat model's own conversation format has:
 
 ``user``
-    ``{"text", "surface"}``. `surface` is where the message came from ("gui", "cli",
-    "voice", ...): any non-empty string.
+    ``{"text", "surface"}``, and ``"attachments"`` when it carries files. `surface` is
+    where the message came from ("gui", "cli", "voice", ...): any non-empty string.
+    `attachments` are the files the message carries, in order, each ``{"id", "kind",
+    "media_type"}`` (`attachments.described`; `kind` one of `attachments.KINDS`): never
+    empty when present.
 
 ``assistant``
     ``{"text", "requests", "stop_reason", "tokens_read", "tokens_written",
@@ -19,7 +22,8 @@ Four kinds of entry, the same four things a chat model's own conversation format
     record assigns the id. `tokens_read` and `tokens_written` are the model server's own
     counts for the call that produced this reply (None when it did not report them).
     `interrupted_after` is None when the reply reached the user in full, otherwise the
-    number of characters of `text` that had reached the user when it was stopped.
+    number of characters of `text` that had reached the user when it was stopped. A
+    reply that carries files has ``"attachments"`` as a user message does.
 
 ``tool``
     ``{"request_id", "tool_name", "result", "trusted", "fence", "is_error", "ms"}``. The
@@ -75,6 +79,7 @@ from pathlib import Path
 from ..agent import security
 from ..storage import APP_DB_PATH
 from ..tools import registry
+from . import attachments as files
 from . import store
 
 USER, ASSISTANT, TOOL, NOTE = "user", "assistant", "tool", "note"
@@ -194,6 +199,16 @@ _FIELDS: dict[str, dict[str, _Check]] = {
     NOTE: {"what": _NAME, "data": _OBJECT},
 }
 _REQUEST_FIELDS: dict[str, _Check] = {"id": _NAME, "name": _NAME, "arguments": _OBJECT}
+# The fields a payload of a kind may hold besides its own, checked when present.
+_OPTIONAL: dict[str, dict[str, _Check]] = {
+    USER: {"attachments": _LIST},
+    ASSISTANT: {"attachments": _LIST},
+}
+_ATTACHMENT_FIELDS: dict[str, _Check] = {
+    "id": (files.is_id, "an attachment id"),
+    "kind": (lambda value: value in files.KINDS, f"one of {files.KINDS}"),
+    "media_type": _NAME,
+}
 
 # What the data of a known note must hold. It may hold more; a note that is not listed
 # here may hold anything.
@@ -220,18 +235,24 @@ _APPROVAL_NOTES = ("approval_requested", "approval_granted", "approval_denied")
 
 
 def _check_fields(
-    where: str, value: object, fields: dict[str, _Check], *, exact: bool = True
+    where: str,
+    value: object,
+    fields: dict[str, _Check],
+    *,
+    exact: bool = True,
+    optional: dict[str, _Check] | None = None,
 ) -> None:
     if not isinstance(value, dict):
         raise RecordError(f"{where} must be an object, got {type(value).__name__}")
     missing = sorted(fields.keys() - value.keys())
     if missing:
         raise RecordError(f"{where} is missing {missing}")
-    unknown = sorted(str(key) for key in value.keys() - fields.keys())
+    allowed = fields | (optional or {})
+    unknown = sorted(str(key) for key in value.keys() - allowed.keys())
     if exact and unknown:
         raise RecordError(f"{where} has fields it should not have: {unknown}")
-    for name, (test, what) in fields.items():
-        if not test(value[name]):
+    for name, (test, what) in allowed.items():
+        if name in value and not test(value[name]):
             got = type(value[name]).__name__
             raise RecordError(f"{where}.{name} must be {what}, got {got}")
 
@@ -243,7 +264,11 @@ def validate_payload(kind: str, payload: dict) -> None:
     first of all) never has to defend against a half-shaped entry."""
     if kind not in KINDS:
         raise RecordError(f"kind must be one of {KINDS}, got {kind!r}")
-    _check_fields(f"a {kind} payload", payload, _FIELDS[kind])
+    _check_fields(
+        f"a {kind} payload", payload, _FIELDS[kind], optional=_OPTIONAL.get(kind)
+    )
+    if "attachments" in payload:
+        _check_attachments(payload["attachments"])
     if kind == ASSISTANT:
         for request in payload["requests"]:
             _check_fields("a tool request", request, _REQUEST_FIELDS)
@@ -260,6 +285,23 @@ def validate_payload(kind: str, payload: dict) -> None:
         _check_fields(
             f"the data of a {what} note", payload["data"], _NOTE_DATA[what], exact=False
         )
+
+
+def _check_attachments(attached: list) -> None:
+    """A message's files: at least one, each ``{"id", "kind", "media_type"}``, no id
+    twice."""
+    if not attached:
+        raise RecordError("a message's attachments are left out when there are none")
+    for each in attached:
+        _check_fields("an attachment", each, _ATTACHMENT_FIELDS)
+    ids = [each["id"] for each in attached]
+    if len(set(ids)) != len(ids):
+        raise RecordError("two attachments of one message share an id")
+
+
+def _with_attachments(payload: dict, attached: Sequence[dict]) -> dict:
+    """`payload`, with ``"attachments"`` when `attached` holds any."""
+    return {**payload, "attachments": list(attached)} if attached else payload
 
 
 # ---------- adding entries ----------
@@ -304,18 +346,23 @@ def append_user(
     text: str,
     *,
     surface: str,
+    attachments: Sequence[dict] = (),
     now: str | None = None,
     db_path: Path = APP_DB_PATH,
 ) -> Entry:
     """Record a message from the user. `turn_id` is the id of the turn it starts
-    (`new_turn_id()`); `surface` is where it came from. The thread's index row is
-    brought up to date in the same transaction (`store.message_added`)."""
+    (`new_turn_id()`); `surface` is where it came from; `attachments` are the files it
+    carries (see the module docstring). The thread's index row is brought up to date in
+    the same transaction (`store.message_added`): a message with no text is named
+    there by its picture (`attachments.MARKER`)."""
     stamp = now or _now()
+    payload = _with_attachments({"text": text, "surface": surface}, attachments)
     with store.connect(db_path) as db:
-        entry = _insert(
-            db, thread_id, turn_id, USER, {"text": text, "surface": surface}, stamp
-        )
-        store.message_added(db, thread_id, USER, text, stamp)
+        entry = _insert(db, thread_id, turn_id, USER, payload, stamp)
+        shown = text
+        if not text.strip() and files.pictures(attachments):
+            shown = files.MARKER
+        store.message_added(db, thread_id, USER, shown, stamp)
         return entry
 
 
@@ -329,10 +376,12 @@ def append_assistant(
     tokens_read: int | None = None,
     tokens_written: int | None = None,
     interrupted_after: int | None = None,
+    attachments: Sequence[dict] = (),
     now: str | None = None,
     db_path: Path = APP_DB_PATH,
 ) -> Entry:
-    """Record one reply of the model.
+    """Record one reply of the model, with the files it carries (`attachments`, as a
+    user message's).
 
     `requests` are the tools it asked for, in the order it asked, each
     ``{"name": ..., "arguments": {...}}``. The record gives each one an id,
@@ -374,6 +423,7 @@ def append_assistant(
             "tokens_written": tokens_written,
             "interrupted_after": interrupted_after,
         }
+        payload = _with_attachments(payload, attachments)
         entry = _insert(db, thread_id, turn_id, ASSISTANT, payload, stamp)
         store.message_added(db, thread_id, ASSISTANT, text, stamp)
         return entry
@@ -639,13 +689,15 @@ def messages(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[store.Messa
     strangers (a web page, an email), and this list is what the retirement recap and the
     memory distiller read. A reply that only asked for a tool has no text and is left out.
     A reply that was stopped counts as far as it reached the user (`interrupted_after`)
-    and no further: what the user never saw was not said.
+    and no further: what the user never saw was not said. A message's pictures are
+    each a marker after its text (`attachments.plain`), never their bytes.
     """
     with store.connect(db_path) as db:
         rows = db.execute(
             "SELECT id, thread_id, kind, created_at, "
             "json_extract(payload, '$.text') AS text, "
-            "json_extract(payload, '$.interrupted_after') AS reached "
+            "json_extract(payload, '$.interrupted_after') AS reached, "
+            "json_extract(payload, '$.attachments') AS attached "
             "FROM thread_entries "
             "WHERE thread_id = ? AND kind IN ('user', 'assistant') ORDER BY id",
             (thread_id,),
@@ -655,6 +707,8 @@ def messages(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[store.Messa
         text = row["text"]
         if row["kind"] == ASSISTANT and row["reached"] is not None:
             text = text[: row["reached"]]
+        if row["attached"] is not None:
+            text = files.plain(text, json.loads(row["attached"]))
         if row["kind"] == USER or text:
             said.append(
                 store.Message(

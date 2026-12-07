@@ -11,6 +11,7 @@ import base64
 import contextlib
 import importlib.metadata
 import json
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -29,6 +30,7 @@ from assistant import mcp, voice
 from assistant.agent import engine, security
 from assistant.api import app as api
 from assistant.api import labels, runs, speech
+from assistant.context import builder
 from assistant.conversations import record, retirement, titles
 from assistant.conversations import store as conversations
 from assistant.events import Event
@@ -2487,18 +2489,21 @@ def test_the_models_are_those_that_write_text_marked_by_whether_they_use_tools(
                 "size_bytes": 3_500_000_000,
                 "parameters": "4.4B",
                 "tools": True,
+                "takes": [],
             },
             {
                 "name": QWEN,
                 "size_bytes": 6_600_000_000,
                 "parameters": "9.7B",
                 "tools": True,
+                "takes": [],
             },
             {
                 "name": GEMMA,
                 "size_bytes": 8_100_000_000,
                 "parameters": "12.2B",
                 "tools": False,
+                "takes": ["image"],
             },
         ],
     }
@@ -2516,7 +2521,7 @@ def test_a_name_listed_twice_is_one_model(model_server):
     gateway.use_transport(httpx.MockTransport(route))
     described = gateway.describe_models(purpose="list_models")
     assert described == [
-        {"name": QWEN, "size_bytes": 1, "parameters": None, "tools": True}
+        {"name": QWEN, "size_bytes": 1, "parameters": None, "tools": True, "takes": []}
     ]
 
 
@@ -2716,8 +2721,20 @@ def test_tags_that_carry_capabilities_need_no_show(model_server):
 
     gateway.use_transport(httpx.MockTransport(route))
     assert gateway.describe_models(purpose="list_models") == [
-        {"name": SPARK, "size_bytes": 1, "parameters": "4.4B", "tools": True},
-        {"name": GEMMA, "size_bytes": 3, "parameters": None, "tools": False},
+        {
+            "name": SPARK,
+            "size_bytes": 1,
+            "parameters": "4.4B",
+            "tools": True,
+            "takes": [],
+        },
+        {
+            "name": GEMMA,
+            "size_bytes": 3,
+            "parameters": None,
+            "tools": False,
+            "takes": [],
+        },
     ]
 
 
@@ -3199,3 +3216,384 @@ def test_a_sign_out_forgets_the_sign_in(connector, signing):
     assert out.json() == {"name": "gmail", "service": "Gmail", "state": "needs_setup"}
     assert signing.logouts == ["gmail"]
     assert connections_of(connector)["gmail"]["state"] == "needs_setup"
+
+
+# ---------- pictures ----------
+
+SEES = "qwen3.5:9b-q4_K_M"  # sees pictures, uses tools
+HEARS = "gemma4:e4b"  # sees and hears, uses tools
+# The model server's capabilities for each model, as `/api/show` gives them.
+SIGHT = {
+    SPARK: ["tools", "thinking", "completion"],
+    SEES: ["completion", "vision", "tools", "thinking"],
+    HEARS: ["completion", "vision", "audio", "tools", "thinking"],
+    "nomic-embed-text:latest": ["embedding"],
+}
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 24
+WEBP = b"RIFF\x1c\x00\x00\x00WEBPVP8 " + b"\x00" * 16
+SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+
+
+@pytest.fixture
+def sight(model_server, names, monkeypatch):
+    """The model server with `SIGHT` (the returned dict: a test may change it), the
+    naming calls answered apart (`names`)."""
+    monkeypatch.setattr(gateway, "_primary_model", SPARK)
+    capabilities = {name: list(found) for name, found in SIGHT.items()}
+
+    def route(request):
+        path = request.url.path
+        if path == "/api/tags":
+            listed = [{"name": name, "size": 1} for name in capabilities]
+            return httpx.Response(200, json={"models": listed})
+        if path == "/api/show":
+            model = json.loads(request.content)["model"]
+            return httpx.Response(200, json={"capabilities": capabilities[model]})
+        if request.headers.get("x-assistant-purpose") == titles.PURPOSE:
+            return names.handle(request)
+        return model_server.handle(request)
+
+    gateway.use_transport(httpx.MockTransport(route))
+    return capabilities
+
+
+@pytest.fixture
+def seeing(db, start, sight, ran):
+    """The app, on `sight`'s model server; Spark answers."""
+    with serving(db) as client:
+        yield client
+
+
+def upload(client, thread_id, data, media_type="image/png"):
+    headers = {} if media_type is None else {"Content-Type": media_type}
+    return client.post(
+        f"/v0/threads/{thread_id}/attachments", content=data, headers=headers
+    )
+
+
+def uploaded(client, thread_id, data=PNG, media_type="image/png"):
+    answer = upload(client, thread_id, data, media_type)
+    assert answer.status_code == 201
+    return answer.json()["id"]
+
+
+def send_pictures(client, thread_id, text, ids, client_id="c1"):
+    with client.stream(
+        "POST",
+        f"/v0/threads/{thread_id}/messages",
+        json={"text": text, "client_id": client_id, "attachments": ids},
+    ) as response:
+        assert response.status_code == 200
+        return list(parse(response))
+
+
+def kept(db, thread_id):
+    folder = db.parent / "attachments" / thread_id
+    return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
+
+
+def encoded(data):
+    return base64.b64encode(data).decode()
+
+
+def message_saying(chat, content):
+    [found] = [m for m in chat.json["messages"] if m["content"] == content]
+    return found
+
+
+@pytest.mark.parametrize(
+    ("data", "media_type"),
+    [(PNG, "image/png"), (JPEG, "image/jpeg"), (WEBP, "image/webp")],
+)
+def test_a_picture_is_kept_beside_the_database_and_read_back(
+    client, db, data, media_type
+):
+    thread_id = new_thread(client)
+
+    answer = upload(client, thread_id, data, f"{media_type}; charset=binary")
+
+    assert answer.status_code == 201
+    saved = answer.json()
+    assert saved == {
+        "id": saved["id"],
+        "kind": "image",
+        "media_type": media_type,
+        "bytes": len(data),
+    }
+    assert re.fullmatch("[0-9a-f]{32}", saved["id"])
+    assert kept(db, thread_id) == [saved["id"]]
+    got = client.get(f"/v0/threads/{thread_id}/attachments/{saved['id']}")
+    assert got.status_code == 200
+    assert got.content == data
+    assert got.headers["content-type"] == media_type
+    assert got.headers["x-content-type-options"] == "nosniff"
+    assert got.headers["content-disposition"] == "inline"
+    assert got.headers["cache-control"] == "private, max-age=31536000, immutable"
+
+
+@pytest.mark.parametrize(
+    ("data", "media_type", "code"),
+    [
+        (PNG, "image/jpeg", 415),  # a PNG named a JPEG
+        (JPEG, "image/webp", 415),
+        (SVG, "image/svg+xml", 415),
+        (SVG, "image/png", 415),
+        (b"just some words", "text/plain", 415),
+        (b"just some words", "image/png", 415),
+        (PNG, None, 415),  # no type named
+        (PNG + b"\x00" * api.MAX_ATTACHMENT_BYTES, "image/png", 413),
+    ],
+)
+def test_an_upload_is_judged_by_its_own_bytes(client, db, data, media_type, code):
+    thread_id = new_thread(client)
+    refused = upload(client, thread_id, data, media_type)
+    assert refused.status_code == code
+    assert kept(db, thread_id) == []
+
+
+def test_a_picture_of_the_largest_size_is_taken(client, db):
+    thread_id = new_thread(client)
+    data = PNG + b"\x00" * (api.MAX_ATTACHMENT_BYTES - len(PNG))
+    assert upload(client, thread_id, data).status_code == 201
+
+
+def test_an_upload_to_a_chat_that_is_not_there_is_404(client, db):
+    assert upload(client, "nope", PNG).status_code == 404
+    thread_id = new_thread(client)
+    assert delete(client, thread_id).status_code == 204
+    assert upload(client, thread_id, PNG).status_code == 404
+    assert not (db.parent / "attachments").exists()
+
+
+@pytest.mark.parametrize(
+    "attachment_id",
+    [
+        "0" * 32,  # hex of the right length, never uploaded
+        "A" * 32,
+        "0" * 31,
+        "..%2F..%2Fapp.db",
+        "%2e%2e%2fapp.db",
+        "app.db",
+    ],
+)
+def test_a_file_that_is_not_there_is_404(client, db, monkeypatch, attachment_id):
+    thread_id = new_thread(client)
+    uploaded(client, thread_id)
+    if not re.fullmatch("[0-9a-f]{32}", attachment_id):
+        # an id an upload could not have given never reaches the disk
+        def looked(*args, **kwargs):
+            raise AssertionError("the disk was read")
+
+        monkeypatch.setattr(api.files, "read", looked)
+    got = client.get(f"/v0/threads/{thread_id}/attachments/{attachment_id}")
+    assert got.status_code == 404
+
+
+def test_a_file_is_read_back_only_from_its_own_chat(client, db):
+    mine, other = new_thread(client), new_thread(client)
+    picture = uploaded(client, mine)
+    assert client.get(f"/v0/threads/{other}/attachments/{picture}").status_code == 404
+    assert client.get(f"/v0/threads/nope/attachments/{picture}").status_code == 404
+
+
+def test_a_model_that_sees_is_sent_the_pictures_on_this_turn_and_the_next(
+    seeing, db, model_server
+):
+    gateway.set_primary_model(SEES)
+    thread_id = new_thread(seeing)
+    first = uploaded(seeing, thread_id, PNG)
+    second = uploaded(seeing, thread_id, JPEG, "image/jpeg")
+    model_server.script(reply("A cat and a dog."), reply("The cat."))
+
+    sent = send_pictures(seeing, thread_id, "what are these?", [first, second])
+    asked = whole_turn(seeing, thread_id, "which is older?", "c2")
+
+    assert glued(sent) == "A cat and a dog." and glued(asked) == "The cat."
+    this_turn, next_turn = model_server.chats
+    both = [encoded(PNG), encoded(JPEG)]
+    assert this_turn.json["messages"][-1] == {
+        "role": "user",
+        "content": "what are these?",
+        "images": both,
+    }
+    assert message_saying(next_turn, "what are these?")["images"] == both
+    assert "images" not in next_turn.json["messages"][-1]  # "which is older?"
+    # the start of the request stays as it was, so the server can reuse its reading
+    assert (
+        next_turn.json["messages"][: len(this_turn.json["messages"])]
+        == (this_turn.json["messages"])
+    )
+
+
+def test_a_model_that_can_not_see_says_so_without_a_model_call(
+    seeing, db, model_server
+):
+    thread_id = new_thread(seeing)
+    picture = uploaded(seeing, thread_id)
+
+    sent = send_pictures(seeing, thread_id, "", [picture])
+
+    sentence = (
+        f"{SPARK} can't see pictures. In Settings, under Model, pick one that can: "
+        f"{SEES}, {HEARS}."
+    )
+    assert [m["event"] for m in sent] == ["turn", "delta", "done"]
+    assert sent[1]["data"] == {"text": sentence, "ending": True}
+    assert sent[2]["data"] == {"stopped": "unsupported"}
+    assert model_server.chats == []
+    attached = [{"id": picture, "kind": "image", "media_type": "image/png"}]
+    [said] = [e for e in record.entries(thread_id, db_path=db) if e.kind == "user"]
+    assert said.payload == {"text": "", "surface": "web", "attachments": attached}
+    [turn] = read_thread(seeing, thread_id)["turns"]
+    assert turn["stopped"] == "unsupported"
+    assert (turn["user"], turn["user_attachments"]) == ("", attached)
+    assert turn["parts"] == [] and turn["reply_attachments"] == []
+    assert listed(seeing, thread_id)["title"] == "[picture]"
+    assert engine.history(thread_id, db_path=db) == [
+        {"role": "user", "content": "[picture]"},
+        {"role": "assistant", "content": sentence},
+    ]
+
+
+def test_when_no_model_sees_the_sentence_says_so(seeing, db, model_server, sight):
+    for name in (SEES, HEARS):
+        sight[name].remove("vision")
+    thread_id = new_thread(seeing)
+
+    sent = send_pictures(seeing, thread_id, "look", [uploaded(seeing, thread_id)])
+
+    assert sent[1]["data"]["text"] == (
+        f"{SPARK} can't see pictures. No model on this Mac can see pictures."
+    )
+    assert sent[-1]["data"] == {"stopped": "unsupported"}
+    assert model_server.chats == []
+
+
+def test_every_model_that_sees_is_named_tools_or_not(seeing, db, sight):
+    sight[SEES].remove("tools")
+    thread_id = new_thread(seeing)
+
+    sent = send_pictures(seeing, thread_id, "look", [uploaded(seeing, thread_id)])
+
+    assert sent[1]["data"]["text"] == (
+        f"{SPARK} can't see pictures. In Settings, under Model, pick one that can: "
+        f"{SEES}, {HEARS}."
+    )
+
+
+def test_a_picture_sent_to_a_model_that_can_not_see_is_seen_after_a_switch(
+    seeing, db, model_server, start
+):
+    thread_id = new_thread(seeing)
+    picture = uploaded(seeing, thread_id)
+    send_pictures(seeing, thread_id, "what is this?", [picture])
+
+    assert choose(seeing, SEES).status_code == 200
+    until(lambda: status_of(seeing) == "ready", "the switch's warm-up")
+    model_server.script(reply("A cat."))
+    whole_turn(seeing, thread_id, "and now?", "c2")
+
+    [seen] = model_server.chats
+    assert seen.json["model"] == SEES
+    assert message_saying(seen, "what is this?")["images"] == [encoded(PNG)]
+
+    assert choose(seeing, SPARK).status_code == 200
+    until(lambda: status_of(seeing) == "ready", "the switch back")
+    model_server.script(reply("I can't see it."))
+    whole_turn(seeing, thread_id, "describe it", "c3")
+
+    blind = model_server.chats[-1]
+    assert blind.json["model"] == SPARK
+    assert not any("images" in m for m in blind.json["messages"])
+    told = f"what is this?\n{builder.CANNOT_SEE}"
+    assert message_saying(blind, told)["role"] == "user"
+
+
+@pytest.mark.parametrize("bad", ["five", "unknown", "another_chats", "twice"])
+def test_a_bad_list_of_pictures_is_422_and_nothing_starts(
+    seeing, db, model_server, bad
+):
+    thread_id, other = new_thread(seeing), new_thread(seeing)
+    ids = {
+        "five": lambda: [uploaded(seeing, thread_id) for _ in range(5)],
+        "unknown": lambda: ["0" * 32],
+        "another_chats": lambda: [uploaded(seeing, other)],
+        "twice": lambda: [uploaded(seeing, thread_id)] * 2,
+    }[bad]()
+    refused = seeing.post(
+        f"/v0/threads/{thread_id}/messages",
+        json={"text": "look", "client_id": "c1", "attachments": ids},
+    )
+    assert refused.status_code == 422
+    assert refused.json() == {"error": "attachments"}
+    assert user_messages(db, thread_id) == []
+    assert model_server.chats == []
+
+
+def test_pictures_that_are_not_a_list_of_ids_are_422(client, db):
+    thread_id = new_thread(client)
+    for ids in ([7], "abc", {"id": "x"}):
+        refused = client.post(
+            f"/v0/threads/{thread_id}/messages",
+            json={"text": "look", "client_id": "c1", "attachments": ids},
+        )
+        assert refused.status_code == 422
+    assert user_messages(db, thread_id) == []
+
+
+def test_four_pictures_with_no_text_make_a_message(seeing, db):
+    thread_id = new_thread(seeing)
+    ids = [uploaded(seeing, thread_id) for _ in range(api.MAX_ATTACHMENTS)]
+    sent = send_pictures(seeing, thread_id, "  ", ids)
+    assert sent[-1]["data"] == {"stopped": "unsupported"}
+    [said] = [e for e in record.entries(thread_id, db_path=db) if e.kind == "user"]
+    assert [a["id"] for a in said.payload["attachments"]] == ids
+
+
+def test_a_chat_reads_back_the_files_of_both_sides(client, db):
+    thread_id = new_thread(client)
+    picture = uploaded(client, thread_id)
+    attached = [{"id": picture, "kind": "image", "media_type": "image/png"}]
+    turn = record.new_turn_id()
+    record.append_user(thread_id, turn, "draw me a cat", surface="web", db_path=db)
+    record.append_assistant(
+        thread_id,
+        turn,
+        "Here it is.",
+        stop_reason="stop",
+        attachments=attached,
+        db_path=db,
+    )
+
+    [read] = read_thread(client, thread_id)["turns"]
+
+    assert read["user"] == "draw me a cat" and read["user_attachments"] == []
+    assert read["parts"] == [{"type": "text", "text": "Here it is."}]
+    assert read["reply_attachments"] == attached
+
+
+def test_deleting_a_chat_removes_its_files_sent_or_not(seeing, db):
+    thread_id = new_thread(seeing)
+    sent, unsent = uploaded(seeing, thread_id), uploaded(seeing, thread_id)
+    send_pictures(seeing, thread_id, "look", [sent])
+    assert kept(db, thread_id) == sorted([sent, unsent])
+
+    refused = delete(seeing, thread_id)  # something unsaved: nothing is deleted
+    assert refused.status_code == 409
+    assert kept(db, thread_id) == sorted([sent, unsent])
+
+    assert delete(seeing, thread_id, "discard").status_code == 204
+    assert not (db.parent / "attachments" / thread_id).exists()
+
+
+def test_a_chat_deleted_after_its_save_loses_its_files(saving_client, db):
+    client, distill = saving_client
+    thread_id = chat_in(client, db, "pending")
+    uploaded(client, thread_id)
+
+    assert delete(client, thread_id, "save").status_code == 202
+    distill.release()
+
+    until(lambda: listed(client, thread_id) is None, "the delete")
+    assert not (db.parent / "attachments" / thread_id).exists()
