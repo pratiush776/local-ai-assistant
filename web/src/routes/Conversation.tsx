@@ -25,6 +25,7 @@ import {
   useAppView,
   useLatestThread,
   useLiveTurn,
+  useReplyVoice,
   useServices,
   useShell,
 } from '../services'
@@ -51,6 +52,7 @@ type AnswerCard = (
 
 function ConversationView({ threadId }: { threadId: string }) {
   const { api, live, voice } = useServices()
+  const replyVoice = useReplyVoice()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { data: thread, error, isFetchedAfterMount } = useQuery(threadQuery(api, threadId))
@@ -138,11 +140,12 @@ function ConversationView({ threadId }: { threadId: string }) {
   async function send(text: string, options?: MessageOptions): Promise<boolean> {
     following.current = true
     setPressed(null)
-    // A typed message is answered in silence: what is still being said stops.
-    if (!options?.speak) voice.stopSpeaking()
+    // An answer that is not read aloud (Settings' spoken replies) is answered in silence:
+    // what is still being said stops.
+    const spoken = replyVoice(threadId, options?.speak === true)
+    if (!spoken.speak) voice.stopSpeaking()
     // The assistant sees the rows the person sees as they send.
     await flushWindow.current?.()
-    const spoken = options?.speak ? { speak: true, onEvent: voice.follow(threadId) } : {}
     const result = await live.send(threadId, text, thread?.turns.length ?? 0, spoken)
     if (result === 'missing') navigate('/', { replace: true })
     if (result === 'busy') {

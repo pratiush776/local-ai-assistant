@@ -15,7 +15,9 @@ user only.
 The model that answers is the one chosen in Settings, kept in `SETTINGS_FILE` beside
 the database and read when the app is made (the default model when there is none). A
 switch (`PUT /v0/models/current`) unloads the model before it and warms the new one,
-which the status call follows.
+which the status call follows. Settings also keeps which answers the page has read
+aloud (`SPOKEN_REPLIES`, in the same file), and signs the outside servers of this
+copy's connections settings in and out (`Connections`).
 
 When the built web app is there (`web_dist`), its files are served at `/`, and any
 other `GET` outside `/v0` gets its `index.html`: the app routes in the browser.
@@ -48,7 +50,7 @@ from typing import Annotated
 
 import httpx
 from apscheduler.schedulers.background import BackgroundScheduler
-from fastapi import FastAPI, Query, Request, Response
+from fastapi import Body, FastAPI, Query, Request, Response
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.sse import EventSourceResponse, format_sse_event
@@ -67,6 +69,10 @@ from assistant.conversations import distiller, harvest, record, retirement
 from assistant.conversations import store as conversations
 from assistant.jobs import control
 from assistant.jobs.scheduler import build_scheduler
+from assistant.mcp import keychain, signin
+from assistant.mcp import settings as connection_settings
+from assistant.mcp.keychain import KeychainProblem
+from assistant.mcp.settings import Server
 from assistant.models import gateway
 from assistant.storage import APP_DB_PATH
 
@@ -86,8 +92,11 @@ IN_USE_SECONDS = 600.0
 MAX_CLIP_BYTES = 10 * 1024 * 1024  # the largest clip `/v0/voice/transcribe` takes
 # The stopwatch of each spoken turn, one JSON line each, beside the database.
 TIMINGS_FILE = "voice-timings.jsonl"
-# The model chosen in Settings (`{"model": name}`), beside the database.
+# What was chosen in Settings (`{"model", "spoken_replies"}`), beside the database.
 SETTINGS_FILE = "settings.json"
+# Which answers the page has read aloud: those to a spoken message (the default), all,
+# or none. The page applies it when it sends a message.
+SPOKEN_REPLIES = ("spoken", "always", "never")
 
 
 def _default_dist() -> Path:
@@ -249,32 +258,178 @@ class MailAhead:
             log.warning("Mail's newest emails could not be fetched ahead: %s", found)
 
 
-def _saved_model(db_path: Path) -> str:
-    """The model chosen in Settings, from `SETTINGS_FILE` beside the database; the
-    default model when there is none, or when the file can not be read (logged)."""
+def _signs_in(server: Server) -> bool:
+    """Whether the server needs a sign-in (`mcp.signin`): a url and sign-in scopes."""
+    return server.url is not None and bool(server.sign_in_scopes)
+
+
+class Connections:
+    """The servers this copy's connections settings define (`mcp.settings.load`, read
+    again at each call), as Settings lists them, and their sign-in from the page. Only
+    a server the settings define is ever named: a name from a request alone reaches
+    nothing, not even the Keychain. No client id, secret or token leaves this class.
+
+    Each entry is `{"name", "service", "state"}`, and `"detail"` (a plain sentence)
+    when the state is "problem". The states: "connected", "signed_out" (a client is
+    kept, no sign-in), "needs_setup" (no client kept: the first sign-in is done in
+    Terminal, where the client is given), "signing_in", "problem". A server that
+    needs no sign-in is "connected", or "problem" while the door finds it down.
+
+    A sign-in runs `signin.login` with the kept client on a thread of its own (it
+    opens the browser and waits for the service's answer); a sign-out runs
+    `signin.logout`. What a failed one said is the server's problem until the next
+    sign-in or sign-out, or until it is signed in. The door (`mcp`) reads the Keychain
+    at each of its connects, and connects again on its own after a wait of at most a
+    minute: nothing here tells it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._signing: set[str] = set()
+        self._problems: dict[str, str] = {}
+
+    def listed(self) -> list[dict]:
+        return [self._entry(server) for server in connection_settings.load()[0]]
+
+    def _server(self, name: str) -> Server | None:
+        found = connection_settings.load()[0]
+        return next((server for server in found if server.name == name), None)
+
+    def _entry(self, server: Server) -> dict:
+        state, detail = self._state(server)
+        entry = {
+            "name": server.name,
+            "service": server.definition.service,
+            "state": state,
+        }
+        if detail is not None:
+            entry["detail"] = detail
+        return entry
+
+    def _state(self, server: Server) -> tuple[str, str | None]:
+        name, service = server.name, server.definition.service
+        if not _signs_in(server):
+            down = any(s.name == name and s.state == "down" for s in mcp.status())
+            if down:
+                return "problem", f"{service} can't be reached just now."
+            return "connected", None
+        with self._lock:
+            if name in self._signing:
+                return "signing_in", None
+            problem = self._problems.get(name)
+        try:
+            kept = keychain.read(name)
+        except KeychainProblem as exc:
+            return "problem", f"The sign-in can't be read: {exc}."
+        if kept is not None and kept.tokens is not None:
+            return "connected", None
+        if problem is not None:
+            return "problem", problem
+        return ("needs_setup" if kept is None else "signed_out"), None
+
+    def _signing_in(self, name: str) -> tuple[Server | None, tuple[int, dict] | None]:
+        """The server `name` that signs in; else None and the refusal."""
+        server = self._server(name)
+        if server is None:
+            return None, (404, {"error": "not_found"})
+        if not _signs_in(server):
+            return None, (422, {"error": "no_sign_in"})
+        return server, None
+
+    def sign_in(self, name: str) -> tuple[int, dict]:
+        """Start the sign-in of the server `name` with its kept client: 202 and its
+        entry. Refused: no such server here (404), one that has no sign-in (422), one
+        signing in already, with no client kept, or with a Keychain that can not be
+        read (409)."""
+        server, refused = self._signing_in(name)
+        if server is None:
+            return refused
+        with self._lock:
+            if name in self._signing:
+                return 409, {"error": "signing_in"}
+            try:
+                kept = keychain.read(name)
+            except KeychainProblem:
+                return 409, {"error": "keychain"}
+            if kept is None:
+                return 409, {"error": "needs_setup"}
+            self._signing.add(name)
+            self._problems.pop(name, None)
+        client = kept.client
+        threading.Thread(
+            target=self._sign_in,
+            args=(server, client.client_id, client.client_secret or ""),
+            name=f"signin-{name}",
+            daemon=True,
+        ).start()
+        return 202, self._entry(server)
+
+    def _sign_in(self, server: Server, client_id: str, client_secret: str) -> None:
+        try:
+            outcome = signin.login(server, client_id, client_secret)
+        except Exception:
+            log.exception("the sign-in of %s failed", server.name)
+            outcome = signin.Outcome(False, f"{server.name} is not signed in.")
+        with self._lock:
+            self._signing.discard(server.name)
+            if not outcome.ok:
+                self._problems[server.name] = outcome.said
+
+    def sign_out(self, name: str) -> tuple[int, dict]:
+        """Sign the server `name` out (`signin.logout`): 200 and its entry. Refused as
+        a sign-in is, and while it signs in (409)."""
+        server, refused = self._signing_in(name)
+        if server is None:
+            return refused
+        with self._lock:
+            if name in self._signing:
+                return 409, {"error": "signing_in"}
+        outcome = signin.logout(server)
+        with self._lock:
+            self._problems.pop(name, None)
+            if not outcome.ok:
+                self._problems[name] = outcome.said
+        return 200, self._entry(server)
+
+
+def _saved_settings(db_path: Path) -> dict:
+    """What was chosen in Settings, from `SETTINGS_FILE` beside the database:
+    `{"model", "spoken_replies"}`. Each that is missing or can not be read is its
+    default (`gateway.DEFAULT_MODEL`, `SPOKEN_REPLIES[0]`); a file that can not be read
+    at all is the defaults. What can not be read is logged."""
     path = db_path.parent / SETTINGS_FILE
+    chosen = {"model": gateway.DEFAULT_MODEL, "spoken_replies": SPOKEN_REPLIES[0]}
     try:
-        model = json.loads(path.read_text())["model"]
+        saved = json.loads(path.read_text())
     except FileNotFoundError:
-        return gateway.DEFAULT_MODEL
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return chosen
+    except (OSError, ValueError) as exc:
         log.warning("the settings in %s could not be read: %r", path, exc)
-        return gateway.DEFAULT_MODEL
-    if not isinstance(model, str) or not model.strip():
+        return chosen
+    if not isinstance(saved, dict):
+        log.warning("the settings in %s are not an object", path)
+        return chosen
+    model = saved.get("model")
+    if isinstance(model, str) and model.strip():
+        chosen["model"] = model
+    else:
         log.warning("the settings in %s name no model: %r", path, model)
-        return gateway.DEFAULT_MODEL
-    return model
+    spoken = saved.get("spoken_replies", SPOKEN_REPLIES[0])
+    if spoken in SPOKEN_REPLIES:
+        chosen["spoken_replies"] = spoken
+    else:
+        log.warning("the settings in %s: unknown spoken_replies %r", path, spoken)
+    return chosen
 
 
-def _save_model(model: str, db_path: Path) -> None:
-    """Write the model chosen in Settings to `SETTINGS_FILE` beside the database, all
+def _save_settings(chosen: dict, db_path: Path) -> None:
+    """Write what was chosen in Settings to `SETTINGS_FILE` beside the database, all
     at once: a reader sees the old file or the new one, never half of one."""
     path = db_path.parent / SETTINGS_FILE
     handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{SETTINGS_FILE}.")
     written = Path(name)
     try:
         with os.fdopen(handle, "w") as file:
-            json.dump({"model": model}, file)
+            json.dump(chosen, file)
             file.flush()
             os.fsync(file.fileno())
         os.replace(written, path)
@@ -523,12 +678,14 @@ def create_app(
     listens and speaks with the speech engines that are installed; without it no
     engine is looked for."""
     dist = web_dist if web_dist is not None else _default_dist()
-    gateway.set_primary_model(_saved_model(db_path))  # before anything is warmed
+    chosen = _saved_settings(db_path)  # what Settings holds, as saved
+    gateway.set_primary_model(chosen["model"])  # before anything is warmed
     listening = voice and speech_engines.stt_available()
     speaking = voice and speech_engines.tts_available()
     live = runs.Runs(db_path, speaking=speaking)
     status = ModelStatus()
     ahead = MailAhead()
+    connections = Connections()
     if distill is None:
 
         def distill(
@@ -540,7 +697,7 @@ def create_app(
     # save call, or its delete with unsaved=save).
     harvesting = threading.Lock()
     timing = threading.Lock()  # one stopwatch line written at a time
-    choosing = threading.Lock()  # one model switch decided at a time
+    choosing = threading.Lock()  # one change of Settings (and its file) at a time
     switching = threading.Lock()  # one switch's unload and warm-up at a time
 
     @asynccontextmanager
@@ -664,11 +821,20 @@ def create_app(
     def switch(previous: str, number: int) -> None:
         """On a thread of its own, after the model was switched from `previous`: unload
         it, warm the new one up (`ModelStatus.warm`, the warm-up `number`), then read
-        ahead what a new chat begins with. One switch at a time (`switching`): a
-        quick second switch unloads this one's model only once it is loaded."""
+        ahead what a new chat begins with. Once the new model is loaded, `previous` is
+        unloaded once more when this process holds it again: a warm-up of it that was
+        still under way at the first unload (the start-up's) loads it after all. One
+        switch at a time (`switching`): a quick second switch unloads this one's model
+        only once it is loaded. A model that answers again by then is left loaded."""
+
+        def unload() -> None:
+            if gateway.primary_model() != previous:
+                gateway.release_model(previous)  # nothing when this process holds none
+
         with switching:
-            gateway.release_model(previous)
+            unload()
             status.warm(number)
+            unload()
         _read_ahead(None, db_path)
 
     @app.put(f"{API}/models/current")
@@ -684,24 +850,73 @@ def create_app(
         except (httpx.HTTPError, ValueError) as exc:
             log.warning("the models could not be listed: %s", exc)
             return JSONResponse({"error": "unreachable"}, status_code=503)
-        chosen = next((m for m in models if m["name"] == body.model), None)
-        if chosen is None:
+        offered = next((m for m in models if m["name"] == body.model), None)
+        if offered is None:
             return JSONResponse({"error": "unknown"}, status_code=404)
-        if not chosen["tools"]:
+        if not offered["tools"]:
             return JSONResponse({"error": "no_tools"}, status_code=422)
         with choosing:
             previous = gateway.primary_model()
             if body.model == previous:
                 return {"current": previous}
-            if live.any_running() or live.any_held():
+            started: list[int] = []
+
+            def change() -> None:
+                """Under the turns' lock (`runs.Runs.when_idle`): no turn starts
+                between the check and the change, so none runs on the old model."""
+                _save_settings({**chosen, "model": body.model}, db_path)
+                chosen["model"] = body.model
+                gateway.set_primary_model(body.model)
+                # before the answer: the page's next read of the status is "waking"
+                started.append(status.waking())
+
+            if not live.when_idle(change):
                 return JSONResponse({"error": "busy"}, status_code=409)
-            _save_model(body.model, db_path)
-            gateway.set_primary_model(body.model)
-            number = status.waking()  # before the answer: the next read is "waking"
             threading.Thread(
-                target=switch, args=(previous, number), name="model-switch", daemon=True
+                target=switch,
+                args=(previous, started[0]),
+                name="model-switch",
+                daemon=True,
             ).start()
         return {"current": body.model}
+
+    @app.get(f"{API}/settings")
+    def get_settings() -> dict:
+        """What the page applies itself: which answers it has read aloud."""
+        return {"spoken_replies": chosen["spoken_replies"]}
+
+    @app.put(f"{API}/settings")
+    def put_settings(body: Annotated[dict, Body()]):
+        """Change some of `get_settings`'s (the keys given), and keep them across
+        restarts (`SETTINGS_FILE`). A key or a value it does not know is a 422, and
+        nothing changes."""
+        if not set(body) <= {"spoken_replies"} or any(
+            body[key] not in SPOKEN_REPLIES for key in body
+        ):
+            return JSONResponse({"error": "settings"}, status_code=422)
+        with choosing:
+            _save_settings({**chosen, **body}, db_path)
+            chosen.update(body)
+        return get_settings()
+
+    @app.get(f"{API}/about")
+    def about() -> dict:
+        """Where this copy keeps its data: the database's folder."""
+        return {"data_folder": str(db_path.parent.resolve())}
+
+    @app.get(f"{API}/connections")
+    def list_connections() -> dict:
+        return {"connections": connections.listed()}
+
+    @app.post(f"{API}/connections/{{name}}/signin")
+    def sign_in(name: str):
+        code, body = connections.sign_in(name)
+        return JSONResponse(body, status_code=code)
+
+    @app.post(f"{API}/connections/{{name}}/signout")
+    def sign_out(name: str):
+        code, body = connections.sign_out(name)
+        return JSONResponse(body, status_code=code)
 
     @app.get(f"{API}/threads")
     def list_threads() -> dict:

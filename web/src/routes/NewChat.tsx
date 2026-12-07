@@ -13,6 +13,7 @@ import {
   threadsQuery,
   useAppView,
   useDraftChat,
+  useReplyVoice,
   useServices,
   useShell,
 } from '../services'
@@ -80,6 +81,7 @@ interface Before {
  */
 export function NewChat() {
   const { api, live, draft, voice } = useServices()
+  const replyVoice = useReplyVoice()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const starting = useRef(false)
@@ -195,9 +197,9 @@ export function NewChat() {
       if (!chat && greeter.current) sendSplashHome(greeter.current)
       navigate(`/c/${encodeURIComponent(id)}`)
       // A new chat, or the draft, where nothing has been said: it can be neither busy nor
-      // missing, so the result needs no handling here. A spoken message's answer is read
-      // aloud in the chat it opens.
-      void live.send(id, text, 0, options?.speak ? { speak: true, onEvent: voice.follow(id) } : {})
+      // missing, so the result needs no handling here. An answer read aloud (Settings'
+      // spoken replies) is read in the chat it opens.
+      void live.send(id, text, 0, replyVoice(id, options?.speak === true))
       return true
     } catch (error) {
       // The chat could not be made. Asking for the chats again is how the page finds out,

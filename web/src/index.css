@@ -144,12 +144,12 @@
   }
 
   /* A press: a button, or a chat's row when its link is pressed, gives a little under it.
-     Scale moves nothing around it. The theme switch never moves. */
-  button:not(.theme-switch),
+     Scale moves nothing around it. */
+  button,
   .chat-row {
     transition: scale var(--motion-press) var(--ease-out);
   }
-  button:not(:disabled, [data-disabled], .theme-switch):active,
+  button:not(:disabled, [data-disabled]):active,
   .chat-row:has(> a:active) {
     scale: 0.97;
   }
@@ -163,7 +163,7 @@
   /* A hover colour eases in. Only the element under the pointer takes it, so switching the
      theme still changes every colour at once. */
   @media (hover: hover) {
-    button:not(.theme-switch):hover,
+    button:hover,
     .chat-row:hover,
     .chat-row > a:hover {
       transition:

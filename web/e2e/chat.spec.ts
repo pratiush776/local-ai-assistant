@@ -119,20 +119,20 @@ test('an unknown chat, or an unknown address, goes back to a new chat', async ({
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
 })
 
-test('the theme switch turns the page dark, and the choice survives a reload', async ({ page }) => {
+test("Settings' Dark theme turns the page dark, and the choice survives a reload", async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'light' })
   await page.goto('/')
   const html = page.locator('html')
   await expect(html).toHaveAttribute('data-theme', 'light')
 
-  await page.getByRole('button', { name: 'Switch to dark theme' }).click()
+  await page.getByRole('navigation', { name: 'Conversations' }).getByRole('button', { name: 'Settings' }).click()
+  await page.getByRole('dialog', { name: 'Settings' }).getByRole('radio', { name: 'Dark' }).click()
   await expect(html).toHaveAttribute('data-theme', 'dark')
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#1c1b19')
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(28, 27, 25)')
 
   await page.reload()
   await expect(html).toHaveAttribute('data-theme', 'dark')
-  await expect(page.getByRole('button', { name: 'Switch to light theme' })).toBeVisible()
 })
 
 test('when the backend is not there the page says so, keeps the message, and recovers', async ({ page }) => {

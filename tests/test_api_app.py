@@ -33,6 +33,8 @@ from assistant.conversations import record, retirement, titles
 from assistant.conversations import store as conversations
 from assistant.events import Event
 from assistant.jobs import control
+from assistant.mcp import keychain, signin
+from assistant.mcp import settings as connection_settings
 from assistant.models import gateway
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult
@@ -2561,7 +2563,7 @@ def test_a_switch_saves_the_choice_unloads_the_old_model_and_warms_the_new(
     assert switched.status_code == 200 and switched.json() == {"current": QWEN}
     assert gateway.primary_model() == QWEN
     saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
-    assert saved == {"model": QWEN}
+    assert saved == {"model": QWEN, "spoken_replies": "spoken"}
     assert status_of(chooser) == "waking"  # from the switch's answer on
     assert chooser.get("/v0/models").json()["current"] == QWEN
     loaded.set()
@@ -2600,6 +2602,15 @@ def test_a_warm_up_begun_before_a_switch_does_not_say_ready(
         qwen_loaded.set()
         until(lambda: status_of(client) == "ready", "the new model's warm-up")
         until(lambda: len(start.read_ahead) == 2, "the read-ahead after the switch")
+    # The start-up's load of Spark ended after the switch's unload: Spark is unloaded
+    # once more after Qwen's warm-up, so it is not left pinned.
+    assert loads_and_unloads(model_server) == [
+        ("release", SPARK),
+        ("warm", SPARK),
+        ("warm", QWEN),
+        ("release", SPARK),
+    ]
+    assert gateway._loaded == {QWEN}
 
 
 def test_a_failed_warm_up_after_a_switch_is_unreachable(chooser, start, monkeypatch):
@@ -2657,3 +2668,294 @@ def test_without_a_settings_file_the_model_is_the_default(db, start, monkeypatch
     monkeypatch.setattr(gateway, "_primary_model", QWEN)
     api.create_app(db_path=db, web_dist=db.parent / "no-dist")
     assert gateway.primary_model() == SPARK
+
+
+def test_tags_that_carry_capabilities_need_no_show(model_server):
+    def route(request):
+        assert request.url.path == "/api/tags", "no /api/show for a listed capability"
+        listed = [
+            {"name": SPARK, "size": 1, "capabilities": ["completion", "tools"]},
+            {
+                "name": "nomic-embed-text:latest",
+                "size": 2,
+                "capabilities": ["embedding"],
+            },
+            {"name": GEMMA, "size": 3, "capabilities": ["completion"]},
+        ]
+        listed[0]["details"] = {"parameter_size": "4.4B"}
+        return httpx.Response(200, json={"models": listed})
+
+    gateway.use_transport(httpx.MockTransport(route))
+    assert gateway.describe_models(purpose="list_models") == [
+        {"name": SPARK, "size_bytes": 1, "parameters": "4.4B", "tools": True},
+        {"name": GEMMA, "size_bytes": 3, "parameters": None, "tools": False},
+    ]
+
+
+def test_a_turn_sent_during_a_switch_waits_for_it_and_runs_on_the_new_model(
+    chooser, model_server, monkeypatch
+):
+    changing, go_on = threading.Event(), threading.Event()
+    set_model = gateway.set_primary_model
+
+    def slow(model):
+        changing.set()
+        assert go_on.wait(5)
+        set_model(model)
+
+    monkeypatch.setattr(gateway, "set_primary_model", slow)
+    thread_id = new_thread(chooser)
+    with ThreadPoolExecutor(2) as pool:
+        switched = pool.submit(choose, chooser, QWEN)
+        assert changing.wait(5)  # the switch is between its check and its change
+        sent = pool.submit(whole_turn, chooser, thread_id, "hi")
+        time.sleep(0.2)
+        assert not sent.done()  # the turn waits for the switch...
+        assert model_server.chats == []
+        go_on.set()
+        assert switched.result(5).status_code == 200
+        sent.result(5)
+    assert {c.json["model"] for c in model_server.chats} == {
+        QWEN
+    }  # ...and runs on Qwen
+
+
+# ---------- Settings: what the page applies ----------
+
+
+def test_spoken_replies_are_kept_beside_the_model_and_survive_a_restart(
+    chooser, db, start, catalogue, ran
+):
+    assert chooser.get("/v0/settings").json() == {"spoken_replies": "spoken"}
+    changed = chooser.put("/v0/settings", json={"spoken_replies": "always"})
+    assert changed.status_code == 200
+    assert changed.json() == {"spoken_replies": "always"}
+    saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
+    assert saved == {"model": SPARK, "spoken_replies": "always"}
+    assert choose(chooser, QWEN).status_code == 200
+    saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
+    assert saved == {"model": QWEN, "spoken_replies": "always"}
+    until(lambda: len(start.read_ahead) == 2, "the read-ahead after the switch")
+
+    gateway.set_primary_model(SPARK)  # a new process starts on the default
+    with serving(db) as client:
+        assert client.get("/v0/settings").json() == {"spoken_replies": "always"}
+        assert gateway.primary_model() == QWEN
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"spoken_replies": "loudly"},
+        {"voice": "always"},
+        {"spoken_replies": "always", "voice": "on"},
+        {"spoken_replies": None},
+        ["spoken_replies"],
+    ],
+)
+def test_a_setting_or_value_it_does_not_know_is_422_and_nothing_changes(
+    chooser, db, body
+):
+    assert chooser.put("/v0/settings", json=body).status_code == 422
+    assert chooser.get("/v0/settings").json() == {"spoken_replies": "spoken"}
+    assert not (db.parent / api.SETTINGS_FILE).exists()
+
+
+def test_a_settings_file_with_only_the_model_still_loads(db, start, monkeypatch):
+    monkeypatch.setattr(gateway, "_primary_model", SPARK)
+    (db.parent / api.SETTINGS_FILE).write_text(json.dumps({"model": QWEN}))
+    with serving(db) as client:
+        assert gateway.primary_model() == QWEN
+        assert client.get("/v0/settings").json() == {"spoken_replies": "spoken"}
+
+
+def test_about_says_where_the_data_is_kept(client, db):
+    assert client.get("/v0/about").json() == {"data_folder": str(db.parent.resolve())}
+
+
+# ---------- Settings: connections ----------
+
+SECRETS = ("CLIENT-ID-1234", "CLIENT-SECRET-5678", "ACCESS-9012", "REFRESH-3456")
+KEPT_CLIENT = keychain.OAuthClientInformationFull(
+    client_id=SECRETS[0],
+    client_secret=SECRETS[1],
+    token_endpoint_auth_method="client_secret_post",
+)
+TOKENS = keychain.OAuthToken(
+    access_token=SECRETS[2], token_type="Bearer", refresh_token=SECRETS[3]
+)
+
+
+def remote(service):
+    """A server that signs in, as a connections file defines it."""
+    return {
+        "url": "http://127.0.0.1:9/mcp",
+        "sign_in": {"scopes": ["mail.read"]},
+        "definition": {"service": service, "entries": []},
+    }
+
+
+@pytest.fixture
+def signing(monkeypatch):
+    """The sign-in and sign-out, faked: no browser, no service, no real Keychain. A
+    sign-in waits for `go_on`, then keeps tokens (when `outcome` is ok) and returns
+    `outcome`; a sign-out forgets the server's item, as the real one does."""
+    seen = SimpleNamespace(
+        logins=[],
+        logouts=[],
+        go_on=threading.Event(),
+        outcome=signin.Outcome(True, "signed in"),
+    )
+
+    def login(server, client_id, client_secret):
+        seen.logins.append((server.name, client_id, client_secret))
+        assert seen.go_on.wait(5)
+        if seen.outcome.ok:
+            keychain.write(server.name, keychain.SignIn(KEPT_CLIENT, TOKENS))
+        return seen.outcome
+
+    def logout(server):
+        seen.logouts.append(server.name)
+        keychain.delete(server.name)
+        return signin.Outcome(True, f"{server.name} is signed out.")
+
+    monkeypatch.setattr(signin, "login", login)
+    monkeypatch.setattr(signin, "logout", logout)
+    return seen
+
+
+@pytest.fixture
+def connector(
+    db, start, ran, model_server, memory_keychain, signing, tmp_path, monkeypatch
+):
+    """The app with four servers defined in this copy (`gmail` signed in, `calendar`
+    with a client kept and no sign-in, `drive` with nothing kept, `notes` a local
+    server), and one more item in the Keychain for a server defined nowhere here. The
+    door is not opened: nothing is connected to. Every answer's text is kept
+    (`client.bodies`), and none may hold a secret."""
+    path = tmp_path / "connections.json"
+    servers = {
+        "gmail": remote("Gmail"),
+        "calendar": remote("Google Calendar"),
+        "drive": remote("Google Drive"),
+        "notes": {"command": "x", "definition": {"service": "Notes", "entries": []}},
+    }
+    path.write_text(json.dumps({"servers": servers}))
+    keychain.write("gmail", keychain.SignIn(KEPT_CLIENT, TOKENS))
+    keychain.write("calendar", keychain.SignIn(KEPT_CLIENT))
+    keychain.write("stranger", keychain.SignIn(KEPT_CLIENT, TOKENS))
+    monkeypatch.setattr(connection_settings, "CONNECTIONS_PATH", path)
+    monkeypatch.setattr(api, "_open_door", lambda: None)
+    bodies: list[str] = []
+    with serving(db) as client:
+        client.bodies = bodies
+        yield client
+        signing.go_on.set()
+        for thread in threading.enumerate():
+            if thread.name.startswith("signin-"):
+                thread.join(5)
+    assert bodies
+    for body in bodies:
+        for secret in SECRETS:
+            assert secret not in body, "a secret reached the page"
+
+
+def connections_of(client):
+    got = client.get("/v0/connections")
+    client.bodies.append(got.text)
+    return {c["name"]: c for c in got.json()["connections"]}
+
+
+def post(client, path):
+    done = client.post(path)
+    client.bodies.append(done.text)
+    return done
+
+
+def test_each_connection_of_this_copy_and_its_state(connector, monkeypatch):
+    assert connections_of(connector) == {
+        "gmail": {"name": "gmail", "service": "Gmail", "state": "connected"},
+        "calendar": {
+            "name": "calendar",
+            "service": "Google Calendar",
+            "state": "signed_out",
+        },
+        "drive": {"name": "drive", "service": "Google Drive", "state": "needs_setup"},
+        "notes": {"name": "notes", "service": "Notes", "state": "connected"},
+    }
+
+    def locked(name):
+        raise keychain.KeychainProblem("the Keychain is locked")
+
+    monkeypatch.setattr(keychain, "read", locked)
+    assert connections_of(connector)["gmail"] == {
+        "name": "gmail",
+        "service": "Gmail",
+        "state": "problem",
+        "detail": "The sign-in can't be read: the Keychain is locked.",
+    }
+
+
+def test_a_sign_in_uses_the_kept_client_and_reads_signing_in_until_it_ends(
+    connector, signing
+):
+    started = post(connector, "/v0/connections/calendar/signin")
+    assert started.status_code == 202
+    assert started.json()["state"] == "signing_in"
+    assert connections_of(connector)["calendar"]["state"] == "signing_in"
+    again = post(connector, "/v0/connections/calendar/signin")
+    assert again.status_code == 409 and again.json() == {"error": "signing_in"}
+    refused = post(connector, "/v0/connections/calendar/signout")
+    assert refused.status_code == 409 and refused.json() == {"error": "signing_in"}
+
+    signing.go_on.set()
+    until(
+        lambda: connections_of(connector)["calendar"]["state"] == "connected",
+        "the sign-in",
+    )
+    assert signing.logins == [("calendar", SECRETS[0], SECRETS[1])]
+
+
+def test_a_failed_sign_in_is_a_problem_in_its_own_words(connector, signing):
+    signing.outcome = signin.Outcome(
+        False, "calendar is not signed in: the browser did not come back."
+    )
+    signing.go_on.set()
+    assert post(connector, "/v0/connections/calendar/signin").status_code == 202
+    until(
+        lambda: connections_of(connector)["calendar"]["state"] == "problem",
+        "the failed sign-in",
+    )
+    assert connections_of(connector)["calendar"]["detail"] == (
+        "calendar is not signed in: the browser did not come back."
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "code", "error"),
+    [
+        ("drive", 409, "needs_setup"),  # no client kept: set up in Terminal
+        ("notes", 422, "no_sign_in"),
+        ("stranger", 404, "not_found"),  # in the Keychain, defined nowhere here
+        ("nobody", 404, "not_found"),
+    ],
+)
+def test_a_sign_in_only_for_a_server_of_this_copy_with_a_kept_client(
+    connector, signing, name, code, error
+):
+    refused = post(connector, f"/v0/connections/{name}/signin")
+    assert refused.status_code == code and refused.json() == {"error": error}
+    if name != "drive":
+        out = post(connector, f"/v0/connections/{name}/signout")
+        assert out.status_code == code and out.json() == {"error": error}
+    assert signing.logins == [] and signing.logouts == []
+    assert "stranger" not in connections_of(connector)
+
+
+def test_a_sign_out_forgets_the_sign_in(connector, signing):
+    out = post(connector, "/v0/connections/gmail/signout")
+    assert out.status_code == 200
+    # the real sign-out forgets the kept client too: the next sign-in is in Terminal
+    assert out.json() == {"name": "gmail", "service": "Gmail", "state": "needs_setup"}
+    assert signing.logouts == ["gmail"]
+    assert connections_of(connector)["gmail"]["state"] == "needs_setup"

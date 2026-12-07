@@ -1,29 +1,59 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { AlertDialog } from '@base-ui/react/alert-dialog'
 import { Dialog } from '@base-ui/react/dialog'
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { ModelInfo, Models } from '../core/types'
-import { useServices } from '../services'
+import { SPOKEN_REPLIES } from '../core/replies'
+import type {
+  Connection,
+  ModelInfo,
+  Models,
+  ModelState,
+  Settings,
+  SpokenReplies,
+} from '../core/types'
+import { permission } from '../core/voice'
+import { settingsQuery, statusQuery, useServices, voiceQuery } from '../services'
+import { ROW_HOVER } from '../theme/panel'
+import { chooseTheme, chosenTheme, subscribeTheme, type ThemeChoice } from '../theme/theme'
 import { CloseIcon, SettingsIcon } from './Icons'
 
+/** The sections, in the order the dialog lists them. */
+const SECTIONS = [
+  {
+    id: 'appearance',
+    title: 'Appearance',
+    description: 'How Splash looks on this device.',
+  },
+  {
+    id: 'model',
+    title: 'Model',
+    description:
+      'The model that answers. Splash was built and measured on Spark; another model may use its tools less reliably.',
+  },
+  {
+    id: 'voice',
+    title: 'Voice',
+    description: 'How Splash listens and speaks.',
+  },
+  {
+    id: 'connections',
+    title: 'Connections',
+    description: 'The services Splash reads for you.',
+  },
+  { id: 'about', title: 'About', description: 'This copy of Splash.' },
+] as const
+
+type SectionId = (typeof SECTIONS)[number]['id']
+
 const MODELS_KEY = ['models']
-/** How often the status is read while a model loads, in ms. */
-const LOADING_POLL_MS = 1000
+const CONNECTIONS_KEY = ['connections']
+/** How often a read is made again while something loads or signs in, in ms. */
+const POLL_MS = 1000
 
-const UNREACHABLE = "Can't reach the model server."
-const LINES = {
-  busy: 'Wait for the answer to finish, or stop it, then switch.',
-  failed: "Couldn't switch models.",
-}
-
-/** "4.4B · 3.5 GB": the parameters, then the size on disk in GB with one decimal. */
-function modelDetails(model: ModelInfo): string {
-  const size = model.size_bytes === null ? null : `${(model.size_bytes / 1e9).toFixed(1)} GB`
-  return [model.parameters, size, model.tools ? null : "can't use tools"]
-    .filter((part) => part !== null)
-    .join(' · ')
-}
+const button =
+  'min-h-11 shrink-0 cursor-pointer rounded-full px-5 text-row font-semibold disabled:cursor-default disabled:opacity-60'
 
 /**
  * The Settings button of the chats panel's foot, and the dialog it opens. Escape, the
@@ -45,8 +75,11 @@ export function SettingsButton() {
           forceRender
           className="fixed inset-0 bg-bone/80 transition-opacity duration-(--motion-base) ease-out data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:opacity-0"
         />
-        {/* Drawn and moved as the delete dialog is. */}
-        <Dialog.Popup className="fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-2rem)] w-[min(26rem,100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-5 overflow-y-auto rounded-panel border border-rule bg-paper p-6 text-ink transition-[opacity,scale] duration-(--motion-base) ease-out data-ending-style:scale-96 data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:scale-96 data-starting-style:opacity-0">
+        {/* Drawn and moved as the delete dialog is; wider, and of a fixed height, where the
+            section list sits beside the section. */}
+        <Dialog.Popup
+          className={`fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-2rem)] w-[min(26rem,100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-5 overflow-y-auto rounded-panel border border-rule bg-paper p-6 text-ink transition-[opacity,scale] duration-(--motion-base) ease-out data-ending-style:scale-96 data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:scale-96 data-starting-style:opacity-0 min-[40em]:h-[min(40rem,100dvh-2rem)] min-[40em]:w-[min(46rem,100%-2rem)] min-[40em]:overflow-hidden`}
+        >
           <div className="-mt-2 -mr-2 flex items-center justify-between gap-3">
             <Dialog.Title className="font-display text-panel-title">Settings</Dialog.Title>
             <Dialog.Close
@@ -56,11 +89,165 @@ export function SettingsButton() {
               <CloseIcon />
             </Dialog.Close>
           </div>
-          <ModelSection />
+          <SettingsBody />
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
   )
+}
+
+/**
+ * The section list and the sections: beside each other from a window 40em wide (in `em`, so
+ * zoom moves it too), one page of all five under it.
+ */
+function SettingsBody() {
+  const [shown, setShown] = useState<SectionId>('appearance')
+  const content = useRef<HTMLDivElement>(null)
+  const sections: Record<SectionId, ReactNode> = {
+    appearance: <AppearanceSection />,
+    model: <ModelSection />,
+    voice: <VoiceSection />,
+    connections: <ConnectionsSection />,
+    about: <AboutSection />,
+  }
+
+  return (
+    <div
+      className={`flex flex-col gap-8 min-[40em]:grid min-[40em]:min-h-0 min-[40em]:flex-1 min-[40em]:grid-cols-[10rem_minmax(0,1fr)] min-[40em]:gap-6`}
+    >
+      <nav aria-label="Settings sections" className={`hidden flex-col gap-0.5 min-[40em]:flex`}>
+        {SECTIONS.map((section) => (
+          <button
+            key={section.id}
+            type="button"
+            aria-current={shown === section.id ? 'true' : undefined}
+            onClick={() => {
+              setShown(section.id)
+              content.current?.scrollTo({ top: 0 })
+            }}
+            className={`flex min-h-11 cursor-pointer items-center rounded-row px-3 text-start text-row ${
+              shown === section.id ? 'bg-tint font-semibold' : `font-medium ${ROW_HOVER}`
+            }`}
+          >
+            {section.title}
+          </button>
+        ))}
+      </nav>
+      <div
+        ref={content}
+        className={`flex flex-col gap-8 min-[40em]:min-h-0 min-[40em]:overflow-y-auto`}
+      >
+        {SECTIONS.map((section) => (
+          <section
+            key={section.id}
+            aria-labelledby={`settings-${section.id}`}
+            className={`flex flex-col gap-3 ${shown === section.id ? '' : 'min-[40em]:hidden'}`}
+          >
+            <div className="flex flex-col gap-1">
+              <h3 id={`settings-${section.id}`} className="font-display text-title">
+                {section.title}
+              </h3>
+              <p className="text-meta text-ink-muted">{section.description}</p>
+            </div>
+            {sections[section.id]}
+          </section>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** One choice of a radio group: the radio, then what it says, then anything at its end. */
+function RadioRow({
+  value,
+  selected,
+  disabled = false,
+  end,
+  children,
+}: {
+  value: string
+  selected: boolean
+  disabled?: boolean
+  end?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <label
+      className={`flex min-h-11 items-center gap-3 rounded-row px-3 py-2 ${selected ? 'bg-tint' : ''} ${
+        disabled ? 'cursor-default' : 'cursor-pointer'
+      }`}
+    >
+      <Radio.Root
+        value={value}
+        disabled={disabled}
+        className="flex size-4.5 shrink-0 items-center justify-center rounded-full border border-ink-muted data-checked:border-ink data-disabled:opacity-60"
+      >
+        <Radio.Indicator className="size-2.5 rounded-full bg-ink" />
+      </Radio.Root>
+      <span className={`flex min-w-0 flex-1 flex-col ${disabled ? 'opacity-60' : ''}`}>
+        {children}
+      </span>
+      {end}
+    </label>
+  )
+}
+
+const rows = 'flex flex-col gap-0.5 -mx-3'
+
+/** A line that says something did not work. */
+function Problem({ children }: { children: ReactNode }) {
+  return (
+    <p role="alert" className="text-meta text-ink-muted">
+      {children}
+    </p>
+  )
+}
+
+// ---------- Appearance ----------
+
+const THEMES: { value: ThemeChoice; label: string }[] = [
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+  { value: 'system', label: 'Match the Mac' },
+]
+
+function AppearanceSection() {
+  const choice = useSyncExternalStore(subscribeTheme, chosenTheme)
+  return (
+    <div className="flex flex-col gap-2">
+      <h4 id="settings-theme" className="text-row font-semibold">
+        Theme
+      </h4>
+      <RadioGroup
+        aria-labelledby="settings-theme"
+        value={choice}
+        onValueChange={(value) => chooseTheme(value as ThemeChoice)}
+        className={rows}
+      >
+        {THEMES.map((theme) => (
+          <RadioRow key={theme.value} value={theme.value} selected={theme.value === choice}>
+            <span className="text-row font-medium">{theme.label}</span>
+          </RadioRow>
+        ))}
+      </RadioGroup>
+    </div>
+  )
+}
+
+// ---------- Model ----------
+
+const MODEL_LINES = {
+  busy: 'Wait for the answer to finish, or stop it, then switch.',
+  failed: "Couldn't switch models.",
+}
+const UNREACHABLE = "Can't reach the model server."
+
+/** "4.4B · 3.5 GB": the parameters, then the size on disk in GB with one decimal. */
+function modelDetails(model: ModelInfo): string {
+  const size = model.size_bytes === null ? null : `${(model.size_bytes / 1e9).toFixed(1)} GB`
+  return [model.parameters, size, model.tools ? null : "can't use tools"]
+    .filter((part) => part !== null)
+    .join(' · ')
 }
 
 /**
@@ -71,18 +258,22 @@ function ModelSection() {
   const { api } = useServices()
   const queryClient = useQueryClient()
   // Read each time the dialog opens: the dialog's content is mounted only while it shows.
-  const models = useQuery({ queryKey: MODELS_KEY, queryFn: api.models, retry: false })
+  const models = useQuery({
+    queryKey: MODELS_KEY,
+    queryFn: api.models,
+    retry: false,
+  })
   // The status, read again about once a second while it is waking. `round` counts the
   // switches made here, so each switch reads the status afresh.
   const [round, setRound] = useState(0)
   const { data: status } = useQuery({
     queryKey: ['status', 'settings', round],
     queryFn: api.status,
-    refetchInterval: (query) => (query.state.data?.model === 'waking' ? LOADING_POLL_MS : false),
+    refetchInterval: (query) => (query.state.data?.model === 'waking' ? POLL_MS : false),
     gcTime: 0,
   })
   const [picked, setPicked] = useState<string | null>(null)
-  const [line, setLine] = useState<keyof typeof LINES | null>(null)
+  const [line, setLine] = useState<keyof typeof MODEL_LINES | null>(null)
 
   const current = models.data?.current
   const selected = picked ?? current
@@ -111,53 +302,350 @@ function ModelSection() {
   const unreachable = models.isError || status?.model === 'unreachable'
 
   return (
-    <section aria-labelledby="settings-model" className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h3 id="settings-model" className="font-display text-title">
-          Model
-        </h3>
-        <p className="text-meta text-ink-muted">
-          The model that answers. Splash was built and measured on Spark; another model may use its tools less
-          reliably.
-        </p>
-      </div>
+    <>
       {models.data && (
         <RadioGroup
           aria-labelledby="settings-model"
           value={selected}
           onValueChange={(value) => void pick(value as string)}
-          className="-mx-3 flex flex-col gap-0.5"
+          className={rows}
         >
           {models.data.models.map((model) => (
-            <label
+            <RadioRow
               key={model.name}
-              className={`flex min-h-11 items-center gap-3 rounded-row px-3 py-2 ${
-                model.name === selected ? 'bg-tint' : ''
-              } ${model.tools ? 'cursor-pointer' : 'cursor-default'}`}
+              value={model.name}
+              selected={model.name === selected}
+              disabled={!model.tools}
+              end={
+                model.name === loadingRow && (
+                  <span className="shrink-0 text-meta text-ink-muted">Loading…</span>
+                )
+              }
             >
-              <Radio.Root
-                value={model.name}
-                disabled={!model.tools}
-                className="flex size-4.5 shrink-0 items-center justify-center rounded-full border border-ink-muted data-checked:border-ink data-disabled:opacity-60"
-              >
-                <Radio.Indicator className="size-2.5 rounded-full bg-ink" />
-              </Radio.Root>
-              <span className={`flex min-w-0 flex-1 flex-col ${model.tools ? '' : 'opacity-60'}`}>
-                <span className="text-row font-medium wrap-anywhere">{model.name}</span>
-                <span className="text-meta text-ink-muted">{modelDetails(model)}</span>
-              </span>
-              {model.name === loadingRow && (
-                <span className="shrink-0 text-meta text-ink-muted">Loading…</span>
-              )}
-            </label>
+              <span className="text-row font-medium wrap-anywhere">{model.name}</span>
+              <span className="text-meta text-ink-muted">{modelDetails(model)}</span>
+            </RadioRow>
           ))}
         </RadioGroup>
       )}
-      {(line || unreachable) && (
-        <p role="alert" className="text-meta text-ink-muted">
-          {line ? LINES[line] : UNREACHABLE}
-        </p>
+      {(line || unreachable) && <Problem>{line ? MODEL_LINES[line] : UNREACHABLE}</Problem>}
+    </>
+  )
+}
+
+// ---------- Voice ----------
+
+const REPLY_LABELS: Record<SpokenReplies, string> = {
+  spoken: 'When I speak',
+  always: 'Always',
+  never: 'Never',
+}
+
+const MICROPHONE: Record<PermissionState | 'unknown', string> = {
+  granted: 'Allowed',
+  denied: "Blocked: allow it for this page in the browser's settings",
+  prompt: 'Not asked yet: hold the microphone button once',
+  unknown: 'Not asked yet: hold the microphone button once',
+}
+
+function VoiceSection() {
+  const { api } = useServices()
+  const { data: ability } = useQuery(voiceQuery(api))
+  if (!ability) return null
+  if (!ability.listen && !ability.speak) {
+    return <p className="text-meta text-ink-muted">Voice is off in this copy of Splash.</p>
+  }
+  return (
+    <div className="flex flex-col gap-5">
+      {ability.speak && <SpokenReplies />}
+      {ability.listen && <Microphone />}
+    </div>
+  )
+}
+
+/** Which answers are read aloud; saved by the backend, applied by the page as it sends. */
+function SpokenReplies() {
+  const { api } = useServices()
+  const queryClient = useQueryClient()
+  const key = settingsQuery(api).queryKey
+  const { data: settings } = useQuery(settingsQuery(api))
+  const [failed, setFailed] = useState(false)
+  const choice = settings?.spoken_replies ?? 'spoken'
+
+  async function save(next: SpokenReplies) {
+    const before = settings
+    setFailed(false)
+    queryClient.setQueryData<Settings>(key, {
+      ...settings,
+      spoken_replies: next,
+    })
+    try {
+      queryClient.setQueryData<Settings>(key, await api.saveSettings({ spoken_replies: next }))
+    } catch {
+      queryClient.setQueryData<Settings | undefined>(key, before)
+      setFailed(true)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <h4 id="settings-spoken" className="text-row font-semibold">
+        Spoken replies
+      </h4>
+      <RadioGroup
+        aria-labelledby="settings-spoken"
+        value={choice}
+        onValueChange={(value) => void save(value as SpokenReplies)}
+        className={rows}
+      >
+        {SPOKEN_REPLIES.map((value) => (
+          <RadioRow key={value} value={value} selected={value === choice}>
+            <span className="text-row font-medium">{REPLY_LABELS[value]}</span>
+          </RadioRow>
+        ))}
+      </RadioGroup>
+      {failed && <Problem>Couldn't save that.</Problem>}
+    </div>
+  )
+}
+
+/** The browser's permission for this page to use the microphone, read when shown. */
+function Microphone() {
+  const [state, setState] = useState<PermissionState | 'unknown' | null>(null)
+  useEffect(() => {
+    let current = true
+    void permission().then((found) => {
+      if (current) setState(found)
+    })
+    return () => {
+      current = false
+    }
+  }, [])
+  return (
+    <div className="flex flex-col gap-1">
+      <h4 className="text-row font-semibold">Microphone</h4>
+      <p className="text-message">{state === null ? '' : MICROPHONE[state]}</p>
+    </div>
+  )
+}
+
+// ---------- Connections ----------
+
+const CONNECTION_WORDS: Record<Exclude<Connection['state'], 'problem'>, string> = {
+  connected: 'Connected',
+  signed_out: 'Signed out',
+  needs_setup: 'Not set up',
+  signing_in: 'Signing in… finish in the browser window that opened',
+}
+
+/** The Terminal command that gives a server its first sign-in, run in Splash's folder. */
+function Terminal({ name }: { name: string }) {
+  return (
+    <p className="text-meta text-ink-muted">
+      The first sign-in is done in Terminal:{' '}
+      <code className="rounded-tail border border-rule px-1.5 wrap-anywhere text-ink">
+        uv run connections login {name}
+      </code>
+    </p>
+  )
+}
+
+/**
+ * Each connection of this copy, its state and its one action. While a sign-in runs the
+ * list is read about once a second. What was signed in or out here takes effect when
+ * Splash is restarted.
+ */
+function ConnectionsSection() {
+  const { api } = useServices()
+  const queryClient = useQueryClient()
+  const { data: connections, isError } = useQuery({
+    queryKey: CONNECTIONS_KEY,
+    queryFn: api.connections,
+    refetchInterval: (query) =>
+      query.state.data?.some((connection) => connection.state === 'signing_in') ? POLL_MS : false,
+  })
+  // What was signed in (once connected) or out from here.
+  const [started, setStarted] = useState<ReadonlySet<string>>(new Set())
+  const [signedOut, setSignedOut] = useState<ReadonlySet<string>>(new Set())
+  const [failed, setFailed] = useState(false)
+
+  function put(connection: Connection) {
+    queryClient.setQueryData<Connection[]>(CONNECTIONS_KEY, (list) =>
+      list?.map((c) => (c.name === connection.name ? connection : c)),
+    )
+  }
+
+  async function act(name: string, signIn: boolean) {
+    setFailed(false)
+    try {
+      put(await (signIn ? api.signIn(name) : api.signOut(name)))
+      if (signIn) setStarted((names) => new Set(names).add(name))
+      else setSignedOut((names) => new Set(names).add(name))
+    } catch {
+      setFailed(true)
+      void queryClient.invalidateQueries({ queryKey: CONNECTIONS_KEY })
+    }
+  }
+
+  if (isError) return <Problem>Can't reach Splash on this Mac.</Problem>
+  if (!connections) return null
+  if (connections.length === 0) {
+    return (
+      <div className="flex flex-col gap-1">
+        <p className="text-message">No connections are set up in this copy of Splash.</p>
+        <Terminal name="gmail" />
+      </div>
+    )
+  }
+  return (
+    <div className="flex flex-col gap-4">
+      {connections.map((connection) => (
+        <ConnectionRow
+          key={connection.name}
+          connection={connection}
+          changed={
+            signedOut.has(connection.name) ||
+            (started.has(connection.name) && connection.state === 'connected')
+          }
+          onSignIn={() => void act(connection.name, true)}
+          onSignOut={() => act(connection.name, false)}
+        />
+      ))}
+      {failed && <Problem>That didn't work. Try again.</Problem>}
+    </div>
+  )
+}
+
+function ConnectionRow({
+  connection,
+  changed,
+  onSignIn,
+  onSignOut,
+}: {
+  connection: Connection
+  /** Signed in or out from here: Splash takes it up when it is restarted. */
+  changed: boolean
+  onSignIn: () => void
+  onSignOut: () => Promise<void>
+}) {
+  const { name, service, state } = connection
+  const words = state === 'problem' ? (connection.detail ?? '') : CONNECTION_WORDS[state]
+  return (
+    <div role="group" aria-label={service} className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5">
+        <span className="text-row font-medium">{service}</span>
+        <span className="text-meta text-ink-muted">{words}</span>
+        {changed && <span className="text-meta text-ink-muted">Restart Splash to use this.</span>}
+        {state === 'needs_setup' && <Terminal name={name} />}
+      </div>
+      {state === 'signed_out' && (
+        <button type="button" onClick={onSignIn} className={`${button} bg-tint text-ink`}>
+          Sign in
+        </button>
       )}
-    </section>
+      {state === 'connected' && <SignOut service={service} onSignOut={onSignOut} />}
+    </div>
+  )
+}
+
+/** Sign out, asked first in the house confirm pattern; Cancel and Escape change nothing. */
+function SignOut({ service, onSignOut }: { service: string; onSignOut: () => Promise<void> }) {
+  const [open, setOpen] = useState(false)
+  const [sending, setSending] = useState(false)
+  return (
+    <AlertDialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && sending) return
+        setOpen(next)
+      }}
+    >
+      <AlertDialog.Trigger className={`${button} bg-tint text-ink`}>Sign out</AlertDialog.Trigger>
+      <AlertDialog.Portal>
+        <AlertDialog.Backdrop
+          forceRender
+          className="fixed inset-0 bg-bone/80 transition-opacity duration-(--motion-base) ease-out data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:opacity-0"
+        />
+        <AlertDialog.Popup className="fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-2rem)] w-[min(26rem,100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-5 overflow-y-auto rounded-panel border border-rule bg-paper p-6 text-ink transition-[opacity,scale] duration-(--motion-base) ease-out data-ending-style:scale-96 data-ending-style:opacity-0 data-ending-style:duration-(--motion-fast) data-starting-style:scale-96 data-starting-style:opacity-0">
+          <div className="flex flex-col gap-2">
+            <AlertDialog.Title className="font-display text-panel-title">
+              Sign out of {service}?
+            </AlertDialog.Title>
+            <AlertDialog.Description className="text-message text-ink-muted">
+              Splash stops reading your mail until you sign in again.
+            </AlertDialog.Description>
+          </div>
+          {/* Cancel first in the page's order, so it holds focus when the dialog opens; the
+              filled button on top in a narrow window. */}
+          <div className="flex flex-col-reverse gap-2 wide:flex-row wide:justify-end">
+            <AlertDialog.Close disabled={sending} className={`${button} text-ink`}>
+              Cancel
+            </AlertDialog.Close>
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => {
+                setSending(true)
+                void onSignOut().finally(() => {
+                  setSending(false)
+                  setOpen(false)
+                })
+              }}
+              className={`${button} bg-ink text-paper`}
+            >
+              Sign out
+            </button>
+          </div>
+        </AlertDialog.Popup>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
+  )
+}
+
+// ---------- About ----------
+
+const MODEL_STATE: Record<ModelState, string> = {
+  ready: 'ready',
+  waking: 'waking up',
+  unreachable: "can't be reached",
+}
+
+function AboutSection() {
+  const { api } = useServices()
+  const { data: status } = useQuery(statusQuery(api))
+  const { data: models } = useQuery({
+    queryKey: MODELS_KEY,
+    queryFn: api.models,
+    retry: false,
+  })
+  const { data: ability } = useQuery(voiceQuery(api))
+  const { data: about } = useQuery({
+    queryKey: ['about'],
+    queryFn: api.about,
+    staleTime: Infinity,
+  })
+  const facts: [string, string | undefined][] = [
+    ['Version', status?.version],
+    ['Model', models && status && `${models.current} · ${MODEL_STATE[status.model]}`],
+    ['Voice', ability && (ability.listen || ability.speak ? 'On' : 'Off')],
+    ['Data', about?.data_folder],
+  ]
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-0.5">
+        <p className="text-row font-medium">Everything stays on this Mac.</p>
+        <p className="text-meta text-ink-muted">
+          Your chats, mail and reminders are read and kept here. Nothing is sent to a cloud model.
+        </p>
+      </div>
+      <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-3 gap-y-2">
+        {facts.map(([label, value]) => (
+          <div key={label} className="contents">
+            <dt className="text-meta text-ink-muted">{label}</dt>
+            <dd className="text-message wrap-anywhere">{value ?? '…'}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
   )
 }

@@ -120,6 +120,18 @@ export class Voice {
     return this.starting
   }
 
+  /**
+   * A typed message whose answer is to be read aloud (Settings' spoken replies, "Always"):
+   * what is being said stops, the context is made or woken (the send is a gesture), and the
+   * message's turn is then followed as a spoken one's is (`follow`). It keeps no stopwatch:
+   * that is for spoken turns, from the microphone's release.
+   */
+  speakTyped(sampleRate: number | null): void {
+    this.stopSpeaking()
+    this.watch = { press: performance.now(), recorded: true }
+    this.wake(sampleRate)
+  }
+
   /** The microphone is let go: the clip it captured, encoded. */
   async release(): Promise<Clip> {
     const released = performance.now()
@@ -341,7 +353,7 @@ function openContext(sampleRate: number | null): AudioContext {
 }
 
 /** Whether the page may use the microphone: asked already, refused, or to be asked. */
-async function permission(): Promise<PermissionState | 'unknown'> {
+export async function permission(): Promise<PermissionState | 'unknown'> {
   try {
     return (await navigator.permissions.query({ name: 'microphone' as PermissionName })).state
   } catch {

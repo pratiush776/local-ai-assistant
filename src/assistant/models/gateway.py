@@ -980,9 +980,10 @@ def describe_models(*, purpose: str, timeout: float = 5.0) -> list[dict]:
     `completion`: an embedding model does not), in the server's order, each as
     ``{"name", "size_bytes", "parameters", "tools"}``: its size on disk, its parameter
     count as the server writes it ("4.4B"), and whether it can call tools. One request
-    for the list, then one per model for its capabilities. A name the list holds twice
-    (one model on each of the server's engines) is described once, from its first
-    entry: a request names a model by its name alone."""
+    for the list, then one per model whose entry in it does not carry its capabilities
+    (the list does from Ollama 0.40). A name the list holds twice (one model on each of
+    the server's engines) is described once, from its first entry: a request names a
+    model by its name alone."""
     data = _request(
         "GET",
         "/api/tags",
@@ -999,15 +1000,17 @@ def describe_models(*, purpose: str, timeout: float = 5.0) -> list[dict]:
         if name in seen:
             continue
         seen.add(name)
-        shown = _request(
-            "POST",
-            "/api/show",
-            {"model": name},
-            purpose=purpose,
-            lane="foreground",
-            model=name,
-            timeout=timeout,
-        )
+        shown = listed
+        if "capabilities" not in listed:
+            shown = _request(
+                "POST",
+                "/api/show",
+                {"model": name},
+                purpose=purpose,
+                lane="foreground",
+                model=name,
+                timeout=timeout,
+            )
         capabilities = shown.get("capabilities") or []
         if "completion" not in capabilities:
             continue
@@ -1031,7 +1034,10 @@ _loaded: set[str] = set()  # models this process has asked the server to load
 def warm(model: str | None = None, *, timeout: float = 120.0) -> None:
     """Load `model` (default: the primary model) into memory now, with exactly the
     load-time settings every later call sends, so the first real call pays no load and
-    triggers no restart. An empty conversation makes the server load and return."""
+    triggers no restart. An empty conversation makes the server load and return. The
+    model counts as loaded by this process from the request on, and again once the
+    load is done: a `release_model` sent while the load was under way does not keep the
+    server from finishing it."""
     model = model or primary_model()
     _loaded.add(model)
     _request(
@@ -1043,6 +1049,7 @@ def warm(model: str | None = None, *, timeout: float = 120.0) -> None:
         model=model,
         timeout=timeout,
     )
+    _loaded.add(model)
 
 
 def release_model(model: str, *, timeout: float = 10.0) -> None:

@@ -1,8 +1,11 @@
 import type {
+  About,
+  Connection,
   DeleteResult,
   Models,
   ModelSwitch,
   SaveResult,
+  Settings,
   Status,
   Thread,
   ThreadSummary,
@@ -73,6 +76,32 @@ export function createApi(base: string) {
       }
       throw new ApiError(res.status, `PUT ${path} answered ${res.status}`)
     },
+
+    /** What Settings keeps that the page applies itself. */
+    settings: () => json<Settings>('/v0/settings'),
+
+    /** Changes some of the settings; the settings as they are now. */
+    saveSettings: (change: Partial<Settings>) =>
+      json<Settings>('/v0/settings', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(change),
+      }),
+
+    /** The outside services this copy reads, and where each stands. */
+    connections: async () =>
+      (await json<{ connections: Connection[] }>('/v0/connections')).connections,
+
+    /** Starts a connection's sign-in in the browser; the connection as it is now. */
+    signIn: (name: string) =>
+      json<Connection>(`/v0/connections/${encodeURIComponent(name)}/signin`, { method: 'POST' }),
+
+    /** Signs a connection out; the connection as it is now. */
+    signOut: (name: string) =>
+      json<Connection>(`/v0/connections/${encodeURIComponent(name)}/signout`, { method: 'POST' }),
+
+    /** Where this copy keeps its data. */
+    about: () => json<About>('/v0/about'),
 
     threads: async () => (await json<{ threads: ThreadSummary[] }>('/v0/threads')).threads,
 

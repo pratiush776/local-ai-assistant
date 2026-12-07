@@ -4,9 +4,10 @@ import { useOutletContext } from 'react-router'
 import { ApiError, type Api } from './core/api'
 import type { SaveWatch } from './core/chats'
 import type { DraftChat } from './core/draft'
-import type { LiveEntry, LiveTurns } from './core/live'
+import type { LiveEntry, LiveTurns, SendOptions } from './core/live'
 import type { Voice, VoiceState } from './core/voice'
 import { newestView } from './core/apps'
+import { speaksReply } from './core/replies'
 import type { AppId, Thread, ThreadSummary, View } from './core/types'
 
 export interface Services {
@@ -89,6 +90,30 @@ export function useVoice(): VoiceState {
 /** What the backend can do by voice, asked once. */
 export const voiceQuery = (api: Api) =>
   queryOptions({ queryKey: ['voice'], queryFn: api.voice, staleTime: Infinity })
+
+/** What Settings keeps that the page applies itself, read once and then kept up to date here. */
+export const settingsQuery = (api: Api) =>
+  queryOptions({ queryKey: ['settings'], queryFn: api.settings, staleTime: Infinity })
+
+/**
+ * How a message from this screen is sent, by Settings' spoken replies: the function gives,
+ * for the chat `threadId` and a message that was `spoken` or typed, the options to send it
+ * with. An answer read aloud is followed as a spoken message's is (`Voice.follow`); a typed
+ * message's needs the voice woken first (`Voice.speakTyped`). Where the backend can not
+ * speak, or before the settings are read, a spoken message's answer is read aloud and a
+ * typed one's is not.
+ */
+export function useReplyVoice(): (threadId: string, spoken: boolean) => SendOptions {
+  const { api, voice } = useServices()
+  const { data: ability } = useQuery(voiceQuery(api))
+  const { data: settings } = useQuery(settingsQuery(api))
+  return (threadId, spoken) => {
+    const choice = ability?.speak ? (settings?.spoken_replies ?? 'spoken') : 'spoken'
+    if (!speaksReply(choice, spoken)) return {}
+    if (!spoken) voice.speakTyped(ability?.sample_rate ?? null)
+    return { speak: true, onEvent: voice.follow(threadId) }
+  }
+}
 
 export const threadsQuery = (api: Api) =>
   queryOptions({ queryKey: ['threads'], queryFn: api.threads })

@@ -1,14 +1,20 @@
 /*
- * The theme follows the system until the switch is used; the choice is then remembered on
- * this device. index.html applies the starting theme before first paint with the same key
+ * The theme follows the system ("Match the Mac") until Light or Dark is chosen in
+ * Settings; that choice is then remembered on this device, and choosing "Match the Mac"
+ * forgets it. index.html applies the starting theme before first paint with the same key
  * and rule, so the page never shows the other theme first.
  */
 
 export type Theme = 'light' | 'dark'
 
+/** What Settings offers: a theme, or the system's (`system`). */
+export type ThemeChoice = Theme | 'system'
+
 const STORAGE_KEY = 'splash-theme'
 const darkQuery = () => window.matchMedia('(prefers-color-scheme: dark)')
 const listeners = new Set<() => void>()
+/** The choice of this page: the remembered one at start, then each made here. */
+let choice: ThemeChoice = 'system'
 
 function storedTheme(): Theme | null {
   try {
@@ -19,8 +25,13 @@ function storedTheme(): Theme | null {
   }
 }
 
-export function currentTheme(): Theme {
-  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
+function systemTheme(): Theme {
+  return darkQuery().matches ? 'dark' : 'light'
+}
+
+/** The choice in Settings. */
+export function chosenTheme(): ThemeChoice {
+  return choice
 }
 
 function applyTheme(theme: Theme): void {
@@ -38,21 +49,26 @@ export function subscribeTheme(listener: () => void): () => void {
   }
 }
 
-/** The switch: apply the theme and remember it on this device. */
-export function chooseTheme(theme: Theme): void {
+/**
+ * Settings' choice: a theme is applied and remembered on this device; `system` forgets
+ * the remembered one and follows the system again, also as it changes later.
+ */
+export function chooseTheme(next: ThemeChoice): void {
+  choice = next
   try {
-    localStorage.setItem(STORAGE_KEY, theme)
+    if (next === 'system') localStorage.removeItem(STORAGE_KEY)
+    else localStorage.setItem(STORAGE_KEY, next)
   } catch {
     // Storage is blocked: the choice holds until the page closes.
   }
-  applyTheme(theme)
+  applyTheme(next === 'system' ? systemTheme() : next)
 }
 
 /** Called once at start: applies the theme and follows the system while nothing is chosen. */
 export function startTheme(): void {
-  const query = darkQuery()
-  applyTheme(storedTheme() ?? (query.matches ? 'dark' : 'light'))
-  query.addEventListener('change', (event) => {
-    if (storedTheme() === null) applyTheme(event.matches ? 'dark' : 'light')
+  choice = storedTheme() ?? 'system'
+  applyTheme(choice === 'system' ? systemTheme() : choice)
+  darkQuery().addEventListener('change', (event) => {
+    if (choice === 'system') applyTheme(event.matches ? 'dark' : 'light')
   })
 }

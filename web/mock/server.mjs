@@ -57,7 +57,9 @@
 // seconds, and fails for a chat whose title holds "stubborn", which is then kept as it was.
 // Settings lists three models (`MODELS`), one that can not use tools. A switch is refused
 // as busy while any turn runs or any chat is being saved or deleted; otherwise the model
-// is waking for 3 s, as status says.
+// is waking for 3 s, as status says. Its spoken replies are kept (`/v0/settings`); of its
+// connections (`CONNECTIONS`) Gmail is connected, Google Calendar signed out and Google
+// Drive not set up. A sign-in runs for about 3 s, then is connected; a sign-out is at once.
 
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -671,6 +673,18 @@ const MODELS = [
   { name: 'gemma3:12b', size_bytes: 8_149_000_000, parameters: '12.2B', tools: false },
 ]
 let currentModel = MODELS[0].name
+
+/** Settings' spoken replies, kept as the backend keeps them. */
+const SPOKEN_REPLIES = ['spoken', 'always', 'never']
+const settings = { spoken_replies: 'spoken' }
+
+/** The connections of this stand-in: one of each state the page draws a button for. */
+const CONNECTIONS = [
+  { name: 'gmail', service: 'Gmail', state: 'connected' },
+  { name: 'calendar', service: 'Google Calendar', state: 'signed_out' },
+  { name: 'drive', service: 'Google Drive', state: 'needs_setup' },
+]
+const SIGN_IN_MS = 3000
 
 /** @type {Map<string, Answers>} */
 const answers = new Map()
@@ -1315,6 +1329,39 @@ async function handle(req, res) {
     currentModel = chosen.name
     wakingUntil = Date.now() + WAKE_MS
     return json(res, 200, { current: currentModel })
+  }
+  if (collection === 'settings' && !id && method === 'GET') return json(res, 200, settings)
+  if (collection === 'settings' && !id && method === 'PUT') {
+    const body = await readJson(req)
+    const fits = Object.entries(body).every(
+      ([key, value]) => key === 'spoken_replies' && SPOKEN_REPLIES.includes(value),
+    )
+    if (!fits) return json(res, 422, { error: 'settings' })
+    Object.assign(settings, body)
+    return json(res, 200, settings)
+  }
+  if (collection === 'about' && !id && method === 'GET') {
+    return json(res, 200, { data_folder: '/Users/someone/Splash/data' })
+  }
+  if (collection === 'connections' && !id && method === 'GET') {
+    return json(res, 200, { connections: CONNECTIONS })
+  }
+  if (collection === 'connections' && id && method === 'POST') {
+    const connection = CONNECTIONS.find((c) => c.name === id)
+    if (!connection) return json(res, 404, { error: 'not_found' })
+    if (connection.state === 'signing_in') return json(res, 409, { error: 'signing_in' })
+    if (action === 'signin') {
+      if (connection.state === 'needs_setup') return json(res, 409, { error: 'needs_setup' })
+      connection.state = 'signing_in'
+      setTimeout(() => {
+        connection.state = 'connected'
+      }, SIGN_IN_MS)
+      return json(res, 202, connection)
+    }
+    if (action === 'signout') {
+      connection.state = 'signed_out'
+      return json(res, 200, connection)
+    }
   }
   if (collection !== 'threads') return json(res, 404, { error: 'not_found' })
 

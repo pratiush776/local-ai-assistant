@@ -34,7 +34,7 @@ import contextlib
 import logging
 import threading
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -235,10 +235,15 @@ class Runs:
         with self._lock:
             return any(not run.ended for run in self._runs.values())
 
-    def any_held(self) -> bool:
-        """True while any chat is held for its delete or its save (`hold`)."""
+    def when_idle(self, work: Callable[[], None]) -> bool:
+        """Run `work` under the lock, so no turn starts while it runs (`start` waits),
+        when no turn runs and no chat is held for its delete or its save; True when it
+        ran."""
         with self._lock:
-            return bool(self._held)
+            if self._held or any(not run.ended for run in self._runs.values()):
+                return False
+            work()
+            return True
 
     def naming(self, thread_id: str) -> bool:
         """True while the chat's written name is on its way."""

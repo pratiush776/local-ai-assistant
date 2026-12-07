@@ -78,6 +78,40 @@ export interface Models {
  */
 export type ModelSwitch = 'switched' | 'busy'
 
+/**
+ * Which answers the page has read aloud: those to a spoken message (`spoken`, the
+ * default), every one (`always`), or none (`never`).
+ */
+export type SpokenReplies = 'spoken' | 'always' | 'never'
+
+/** What Settings keeps that the page applies itself. */
+export interface Settings {
+  spoken_replies: SpokenReplies
+}
+
+/**
+ * Where a connection stands: signed in (`connected`), a client kept and no sign-in
+ * (`signed_out`), nothing kept (`needs_setup`: the first sign-in is done in Terminal),
+ * a sign-in in the browser under way (`signing_in`), or a `problem` (said in `detail`).
+ */
+export type ConnectionState = 'connected' | 'signed_out' | 'needs_setup' | 'signing_in' | 'problem'
+
+/** An outside service this copy of Splash reads, as Settings lists it. */
+export interface Connection {
+  /** The server's name in the connections settings ("gmail"). */
+  name: string
+  /** The service, in words ("Gmail"). */
+  service: string
+  state: ConnectionState
+  /** The problem, in a plain sentence; only with `problem`. */
+  detail?: string
+}
+
+export interface About {
+  /** The folder this copy keeps its data in. */
+  data_folder: string
+}
+
 /** How a turn ended; `null` on a turn means it answered normally. */
 export type StopCode =
   | 'cancelled'
