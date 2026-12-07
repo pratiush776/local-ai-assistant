@@ -22,9 +22,21 @@ export const POPUP_MOTION =
 /** Whether the person asks for less motion. */
 export const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 
-/** A duration token of index.css (`--motion-base`), in ms. */
+/**
+ * A duration token of index.css (`--motion-base`), in ms. Every script reads one through
+ * here: the built page's CSS writes `520ms` as `.52s`.
+ */
 export function motionMs(token: string): number {
-  return parseFloat(getComputedStyle(document.documentElement).getPropertyValue(token)) || 0
+  return cssTimeMs(getComputedStyle(document.documentElement).getPropertyValue(token))
+}
+
+/** A CSS time (`520ms`, `.52s`), in ms; 0 for anything else. */
+export function cssTimeMs(value: string): number {
+  const time = value.trim().match(/^([\d.]+)(ms|s)$/)
+  if (!time) return 0
+  const number = Number(time[1])
+  if (!Number.isFinite(number)) return 0
+  return time[2] === 's' ? number * 1000 : number
 }
 
 /** A curve token of index.css (`--ease-out`), as an easing an animation takes. */

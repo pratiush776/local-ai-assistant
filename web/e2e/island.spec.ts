@@ -890,26 +890,26 @@ for (const [scheme, set, ground] of [
   [
     'light',
     { surface: '#34322E', ink: '#F3F0EA', muted: '#B9B4AB', rule: '#4B4844', tint: '#423F3B' },
-    { bone: '#F0EEEA', paper: '#FBFAF8' },
+    { bone: '#F0EEEA', paper: '#FBFAF8', rule: '#DFDCD6', ink: '#1A1A1A' },
   ],
   [
     'dark',
-    { surface: '#3D3B37', ink: '#F3F0EA', muted: '#BDB8AF', rule: '#55524D', tint: '#4A4743' },
-    { bone: '#1C1B19', paper: '#262522' },
+    { surface: '#605D58', ink: '#F3F0EA', muted: '#D9D6D0', rule: '#75726C', tint: '#55524D' },
+    { bone: '#1C1B19', paper: '#262522', rule: '#3B3936', ink: '#EDE8DF' },
   ],
 ] as const) {
-  test(`in the ${scheme} theme Splash island and Splash are a soft dark grey with light text, at least 4.5:1, and the page keeps its own colours`, async ({ page }) => {
+  test(`in the ${scheme} theme Splash island is a soft grey with light text, at least 4.5:1, standing off the page; Splash and the page keep the page's colours`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme })
     await openNewChat(page)
     await expect(page.locator('html')).toHaveAttribute('data-theme', scheme)
 
-    // Splash at rest above the message box: the island's material, its edge and its ink.
+    // Splash at rest above the message box: the page's material, its edge and its ink.
     const splash = await page.locator('.splash').evaluate((element) => ({
       fill: getComputedStyle(element.querySelector('.splash-fill')!).backgroundColor,
       edge: getComputedStyle(element.querySelector('.splash-edge')!).backgroundColor,
       eye: getComputedStyle(element.querySelector('.splash-eye')!).backgroundColor,
     }))
-    expect(splash).toEqual({ fill: rgb(set.surface), edge: rgb(set.rule), eye: rgb(set.ink) })
+    expect(splash).toEqual({ fill: rgb(ground.paper), edge: rgb(ground.rule), eye: rgb(ground.ink) })
 
     await openMail(page)
     await grown(page)
@@ -945,6 +945,7 @@ for (const [scheme, set, ground] of [
     expect(contrast(seen.text, seen.search)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(seen.placeholder, seen.search)).toBeGreaterThanOrEqual(4.5)
     expect(contrast(seen.onPill, seen.pill)).toBeGreaterThanOrEqual(4.5)
+    expect(contrast(seen.surface, rgb(ground.bone))).toBeGreaterThanOrEqual(2.5)
 
     // The page around it keeps the page's own colours.
     expect(await page.locator('body').evaluate((body) => getComputedStyle(body).backgroundColor)).toBe(rgb(ground.bone))

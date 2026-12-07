@@ -32,11 +32,12 @@
 }
 
 /*
- * Splash island's own set: a warm soft charcoal with light text, in both themes. Splash and
- * Splash island are one material (the island grows out of Splash), so both take it. Text
- * on the island and its muted text are at least 4.5:1 on the island and on its tint. The
- * strong fill (the selected tab, the app's title) is the island's ink, with the island's
- * own colour as its text.
+ * Splash island's own set: a warm soft charcoal with light text, in both themes; in the
+ * dark theme a lighter grey, so it stands off the page (at least 2.5:1). Text on the
+ * island and its muted text are at least 4.5:1 on the island and on its tint (a test reads
+ * them here). The strong fill (the app's title) is the island's ink, with the island's own
+ * colour as its text. Splash at rest is of the page's own set; the island grows out of it
+ * and takes this one as it grows (index.css).
  */
 :root {
   --island: #34322e;
@@ -47,21 +48,20 @@
 }
 
 [data-theme='dark'] {
-  --island: #3d3b37;
+  --island: #605d58;
   --island-ink: #f3f0ea;
-  --island-ink-muted: #bdb8af;
-  --island-rule: #55524d;
-  --island-tint: #4a4743;
+  --island-ink-muted: #d9d6d0;
+  --island-rule: #75726c;
+  --island-tint: #55524d;
 }
 
 /*
- * Inside Splash island and Splash the page's names take the island's values, so every part
- * drawn there, and every rule written for the page, takes its colours from the island's
- * set and never from the page's. The `--color-*` names are given again here: Tailwind
+ * Inside Splash island the page's names take the island's values, so every part drawn
+ * there, and every rule written for the page, takes its colours from the island's set and
+ * never from the page's. The `--color-*` names are given again here: Tailwind
  * resolves them once, on the root.
  */
-.island,
-.splash {
+.island {
   --paper: var(--island);
   --tint: var(--island-tint);
   --rule: var(--island-rule);

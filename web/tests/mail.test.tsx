@@ -644,15 +644,24 @@ describe('Splash', () => {
     expect(rule(".splash[data-pressed] .splash-eyes")).toContain('scale: 1 0.15;')
   })
 
-  it("is made of the island's material: paper inside a hairline edge, with ink eyes", () => {
+  it("is made of the page's material, paper inside a hairline edge with ink eyes, and the island grows out of it in those colours", () => {
     expect(splash()).toContain(
       '<span class="splash-edge"></span><span class="splash-edge"></span><span class="splash-fill"></span><span class="splash-fill"></span>',
     )
     expect(rule('.splash-edge,\n  .splash-fill')).toContain('background: var(--color-rule);')
     expect(rule('.splash-fill')).toContain('background: var(--color-paper);')
     expect(rule('.splash-eye')).toContain('background: var(--color-ink);')
-    expect(rule('.island')).toContain('background: var(--color-rule);')
-    expect(rule('.island-face')).toContain('background: var(--color-paper);')
+    // The island leaves home in Splash's colours, the page's, and takes its own open.
+    expect(rule('.island-wrap')).toContain('--home-paper: var(--color-paper);')
+    expect(rule('.island-wrap')).toContain('--home-rule: var(--color-rule);')
+    expect(rule('.island-wrap')).toContain('--home-ink: var(--color-ink);')
+    expect(rule('.island')).toContain('background: var(--home-rule);')
+    expect(rule('.island-face')).toContain('background: var(--home-paper);')
+    expect(rule('.island-eyes .splash-eye')).toContain('background: var(--home-ink);')
+    const open = ".island-wrap:is([data-phase='open'], [data-phase='pill'])"
+    expect(rule(`${open} .island`)).toContain('background: var(--color-rule);')
+    expect(rule(`${open} .island-face`)).toContain('background: var(--color-paper);')
+    expect(rule(`${open} .island-eyes .splash-eye`)).toContain('background: var(--color-ink);')
     expect(css).not.toContain('splash-ink')
   })
 

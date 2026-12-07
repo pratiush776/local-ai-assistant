@@ -369,9 +369,9 @@
   }
 
   /*
-   * Splash, the character (Splash.tsx): a small blob of Splash island's own material, paper
-   * inside a hairline edge, with two ink eyes, all in the island's set (tokens.css, where
-   * these names take the island's values). Two uneven shapes turn slowly; each is drawn
+   * Splash, the character (Splash.tsx): a small blob of the page's own material, paper
+   * inside a hairline edge, with two ink eyes, in the page's set; the island grows out of
+   * it in these colours and takes its own as it grows. Two uneven shapes turn slowly; each is drawn
    * twice, its edge under both fills, so the hairline runs round the two as one. Its home
    * is on the message box's top edge, at its left end; on the new-chat screen it sits beside
    * the greeting (`data-place`), twice as large. Its state (`data-state`: rest,
@@ -557,6 +557,15 @@
   .island-wrap {
     --island-cap: min(62dvh, 100dvh - 14rem);
     --island-floor: 20rem;
+    /* Splash's own colours, the page's (taken here, outside the island's set). */
+    --home-paper: var(--color-paper);
+    --home-rule: var(--color-rule);
+    --home-ink: var(--color-ink);
+    /* The island takes its own colours over the first third of its opening, and Splash's
+       back over the last third of its closing. */
+    --island-own-colour: calc(var(--motion-island-open) / 3) var(--ease-out);
+    --island-home-colour: calc(var(--motion-island-close) / 3) var(--ease-in-out)
+      calc(var(--motion-island-close) * 2 / 3);
     position: absolute;
     top: 1rem;
     inset-inline: 1rem;
@@ -578,7 +587,7 @@
     width: 100%;
     max-width: 50rem;
     height: var(--island-cap);
-    background: var(--color-rule);
+    background: var(--home-rule);
     color: var(--color-ink);
     transform-origin: 50% 1.05rem;
     /* The pill when no title is drawn to fold into. */
@@ -591,7 +600,8 @@
     clip-path: inset(0 calc(50% - 1.05rem) calc(100% - 2.1rem) round 1.05rem);
     transition:
       clip-path var(--motion-island-close) var(--ease-in-out-expo),
-      transform var(--motion-island-close) var(--ease-in-out);
+      transform var(--motion-island-close) var(--ease-in-out),
+      background-color var(--island-home-colour);
   }
   /* A layer of its own only for the morph: grown and at rest, a list that scrolls inside
      would otherwise be drawn past the round corners. */
@@ -604,11 +614,13 @@
     flex-direction: column;
     min-height: 0;
     overflow: hidden;
-    background: var(--color-paper);
+    background: var(--home-paper);
     clip-path: inset(
       1px calc(50% - 1.05rem + 1px) calc(100% - 2.1rem + 1px) round calc(1.05rem - 1px)
     );
-    transition: clip-path var(--motion-island-close) var(--ease-in-out-expo);
+    transition:
+      clip-path var(--motion-island-close) var(--ease-in-out-expo),
+      background-color var(--island-home-colour);
   }
   /* The app, at its own height between the floor and the face's (the cap). */
   .island-content {
@@ -637,16 +649,49 @@
       translate var(--motion-island-close) var(--ease-drawer),
       transform 300ms var(--ease-out);
   }
+  .island-eyes .splash-eye {
+    background: var(--home-ink);
+    transition:
+      background-color var(--island-home-colour),
+      scale 300ms var(--ease-out);
+  }
+  /* On the new-chat screen the Splash in sight is the one beside the greeting, which steps
+     out over the start of the opening and back over the end of the closing (NewChat): the
+     island takes its own colours once that Splash is out of sight, and gives them back
+     before it returns, so a light and a dark Splash are never seen together. */
+  .island-wrap[data-welcome] {
+    --island-own-colour: calc(var(--motion-island-open) / 3) var(--ease-out)
+      calc(var(--motion-island-open) / 5);
+    --island-home-colour: calc(var(--motion-island-close) / 3) var(--ease-in-out)
+      calc(var(--motion-island-close) * 0.15);
+  }
+  /* Open, or folded into the pill: the island's own colours. Growing out of Splash, it
+     takes them over the first third of the opening, the eyes too, before they fade. */
+  .island-wrap:is([data-phase='open'], [data-phase='pill']) .island {
+    background: var(--color-rule);
+  }
+  .island-wrap:is([data-phase='open'], [data-phase='pill']) .island-face {
+    background: var(--color-paper);
+  }
+  .island-wrap:is([data-phase='open'], [data-phase='pill']) .island-eyes .splash-eye {
+    background: var(--color-ink);
+    transition:
+      background-color var(--island-own-colour),
+      scale 300ms var(--ease-out);
+  }
   .island-wrap[data-phase='open'] .island {
     clip-path: inset(0 0 calc(100% - var(--island-h, 100%)) round 1.75rem);
     pointer-events: auto;
     transition:
       clip-path var(--motion-island-open) var(--ease-in-out-expo),
-      transform var(--motion-island-open) var(--ease-drawer);
+      transform var(--motion-island-open) var(--ease-drawer),
+      background-color var(--island-own-colour);
   }
   .island-wrap[data-phase='open'] .island-face {
     clip-path: inset(1px 1px calc(100% - var(--island-h, 100%) + 1px) round calc(1.75rem - 1px));
-    transition: clip-path var(--motion-island-open) var(--ease-in-out-expo);
+    transition:
+      clip-path var(--motion-island-open) var(--ease-in-out-expo),
+      background-color var(--island-own-colour);
   }
   /* Out of the pill (before the rules of a grown island, which take over once it is). */
   .island-wrap[data-phase='open'][data-unfolding] .island {
@@ -734,6 +779,20 @@
   .island-wrap[data-phase='pill'] .splash-eye {
     animation: island-wait 2.4s var(--ease-in-out) var(--motion-island-fold) infinite;
   }
+  /* On the island's dark surface, in the pill and as it cheers, Splash's eyes are softer
+     than the island's light ink would draw them: rounder and a little larger, each growing
+     toward the other so they sit closer together, in its muted ink. Back to Splash's own
+     as the island opens or comes home. */
+  .island-wrap:is([data-phase='pill'], [data-cheer]) .island-eyes .splash-eye {
+    scale: 1.25 1.1;
+    background: var(--color-ink-muted);
+  }
+  .island-wrap:is([data-phase='pill'], [data-cheer]) .island-eyes .splash-eye:first-child {
+    transform-origin: 100% 50%;
+  }
+  .island-wrap:is([data-phase='pill'], [data-cheer]) .island-eyes .splash-eye:nth-child(2) {
+    transform-origin: 0% 50%;
+  }
   /* Splash cheers (`data-cheer`, Island.tsx), once, when the person finishes a list: its
      eyes come over the app's title as the title fades for a beat, squint happily, and a
      few droplets of the island's ink kick out from under them. Never where motion is
@@ -789,22 +848,33 @@
   .island-tabs {
     scrollbar-width: none;
   }
-  /* The part of an app that scrolls inside the island past the cap (IslandScroll): a
-     hairline at its top edge while something is scrolled up under the pinned part, and at
-     its bottom edge while more is below. The lines are always there, clear, so showing one
-     moves nothing. */
+  /* The part of an app that scrolls inside the island past the cap (IslandScroll): what it
+     holds fades out into the island over 1.5rem at its top edge while something is
+     scrolled up under the pinned part, and at its bottom edge while more is below. No
+     line: a mask, so it is the island's own surface under it in either theme, and it goes
+     with the edge as the island's height eases. */
   .island-scroll {
+    --fade-above: 0rem;
+    --fade-below: 0rem;
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    border-block: 1px solid transparent;
   }
   .island-scroll[data-above] {
-    border-top-color: var(--color-rule);
+    --fade-above: 1.5rem;
   }
   .island-scroll[data-below] {
-    border-bottom-color: var(--color-rule);
+    --fade-below: 1.5rem;
+  }
+  .island-scroll:is([data-above], [data-below]) {
+    mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      black var(--fade-above),
+      black calc(100% - var(--fade-below)),
+      transparent
+    );
   }
 
   /* Where motion is reduced Splash is still (working, it is dimmed) and its eyes stay in
@@ -826,6 +896,10 @@
     .island {
       transform: none !important;
       opacity: 0;
+      background: var(--color-rule);
+    }
+    .island-face {
+      background: var(--color-paper);
     }
     .island,
     .island-wrap[data-phase='open'] .island,

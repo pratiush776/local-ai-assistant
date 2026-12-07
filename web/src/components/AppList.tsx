@@ -93,13 +93,15 @@ export function AppList({ view, locked, failure, feed, onTab, lead, heading, emp
   return (
     <>
       {lead}
-      {/* The tabs: one line that scrolls sideways where the island is narrow. Each tab's
-          target reaches 2.75rem through the room above and below it. */}
+      {/* The tabs: filters, quieter than the title and the rows: small muted words with no
+          outline, the chosen one on a soft tint pill (TabIndicator). One line that scrolls
+          sideways where the island is narrow. Each tab's target reaches 2.75rem through the
+          room above and below it. */}
       {view.tabs.length > 0 && (
         <div
           aria-label="Lists"
           role="group"
-          className="island-tabs relative flex shrink-0 flex-wrap gap-2 px-5 pt-3 pb-3.5 @max-[32rem]:flex-nowrap @max-[32rem]:gap-1.5 @max-[32rem]:overflow-x-auto @max-[32rem]:px-3.5 @max-[32rem]:pt-2.5 @max-[32rem]:pb-3"
+          className="island-tabs relative flex shrink-0 flex-wrap gap-1 px-5 pt-3 pb-3 @max-[32rem]:flex-nowrap @max-[32rem]:overflow-x-auto @max-[32rem]:px-3.5 @max-[32rem]:pt-2.5 @max-[32rem]:pb-2.5"
         >
           {view.tabs.map((tab) => {
             const chosen = chosenTab === tab.id
@@ -115,12 +117,10 @@ export function AppList({ view, locked, failure, feed, onTab, lead, heading, emp
                     ? undefined
                     : () => onTab(tab.id)
                 }
-                className={`relative min-h-9 shrink-0 rounded-full border px-3.5 text-[0.875rem] font-semibold whitespace-nowrap before:absolute before:inset-x-0 before:-inset-y-1 @max-[32rem]:min-h-8 @max-[32rem]:px-3 @max-[32rem]:text-meta ${
-                  // The chosen tab's fill is TabIndicator's, drawn over it.
-                  'border-rule text-ink'
-                } ${locked ? 'cursor-default' : 'cursor-pointer'} ${
-                  chosen || locked ? '' : 'pointer-fine:hover:bg-tint'
-                }`}
+                // The chosen tab's pill and ink are TabIndicator's, drawn over it.
+                className={`relative min-h-7 shrink-0 rounded-full border border-transparent px-3 text-meta font-medium whitespace-nowrap text-ink-muted before:absolute before:inset-x-0 before:-inset-y-2 ${
+                  locked ? 'cursor-default' : 'cursor-pointer'
+                } ${chosen || locked ? '' : 'pointer-fine:hover:text-ink'}`}
               >
                 {tab.label}
               </button>
@@ -186,8 +186,10 @@ export function AppList({ view, locked, failure, feed, onTab, lead, heading, emp
   )
 }
 
-/** A quiet row of words about the list: at its end, or pinned under its tabs. */
+/** A quiet row of words pinned under the tabs ("Loading…", "New mail · Show"). */
 const QUIET_ROW = 'flex min-h-12 items-center border-t border-rule px-5 text-meta text-ink-muted @max-[32rem]:px-3.5'
+/** The quiet row at a list's end. No line above it: a list does not end on a line. */
+const END_ROW = 'flex min-h-12 items-center px-5 text-meta text-ink-muted @max-[32rem]:px-3.5'
 
 /**
  * The end of a list, after its last row: while the list goes on, a quiet row that asks for
@@ -216,7 +218,7 @@ function ListEnd({ view, scroller, feed }: { view: View; scroller: RefObject<HTM
     return (
       // Never the row the browser keeps in place as rows come above it; it takes the
       // focus from "Try again" as that goes, so the focus stays at the end of the list.
-      <div ref={end} tabIndex={-1} className={`${QUIET_ROW} focus-visible:-outline-offset-2 [overflow-anchor:none]`}>
+      <div ref={end} tabIndex={-1} className={`${END_ROW} focus-visible:-outline-offset-2 [overflow-anchor:none]`}>
         {feed.batch === 'failed' ? (
           <button
             type="button"
@@ -234,7 +236,7 @@ function ListEnd({ view, scroller, feed }: { view: View; scroller: RefObject<HTM
       </div>
     )
   }
-  return atCeiling(view.rows.length, view.more) ? <p className={QUIET_ROW}>{ceilingLine(view.app)}</p> : null
+  return atCeiling(view.rows.length, view.more) ? <p className={END_ROW}>{ceilingLine(view.app)}</p> : null
 }
 
 /** Whether `end` begins within one screenful below the visible part of the scrolling `box`. */

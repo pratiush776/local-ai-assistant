@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { cssTimeMs } from '../src/theme/motion'
 
 const SRC = join(import.meta.dirname, '..', 'src')
 const TOKENS = join(SRC, 'theme', 'tokens.css')
@@ -49,7 +50,7 @@ describe('the Token Rule', () => {
     }
   })
 
-  it('Splash island has its own set in both themes, and inside it and Splash the page names take it', () => {
+  it('Splash island has its own set in both themes, and inside it (not Splash) the page names take it', () => {
     const css = readFileSync(TOKENS, 'utf8')
     /** The declarations of every block opened by `selector`, in order. */
     const blocks = (selector: string) =>
@@ -60,7 +61,9 @@ describe('the Token Rule', () => {
       const defined = [...own.matchAll(/--([a-z-]+):\s*#[0-9a-f]{6};/gi)].map((m) => m[1])
       expect(defined, selector).toEqual(island)
     }
-    const [scope] = blocks('.island,\n.splash')
+    // Splash, at rest, is of the page's own material.
+    expect(css).not.toMatch(/\.splash\b/)
+    const [scope] = blocks('.island')
     for (const [name, value] of [
       ['paper', 'island'],
       ['tint', 'island-tint'],
@@ -73,7 +76,38 @@ describe('the Token Rule', () => {
       expect(scope).toContain(`--color-${name}: var(--${name});`)
     }
   })
+
+  it("the island's text and muted text read at 4.5:1 on it and on its tint, and it stands off the page, in both themes", () => {
+    const css = readFileSync(TOKENS, 'utf8')
+    const blocks = (selector: string) =>
+      css.split(`${selector} {`).slice(1).map((rest) => rest.slice(0, rest.indexOf('}')))
+    const values = (block: string) =>
+      Object.fromEntries([...block.matchAll(/--([a-z-]+):\s*(#[0-9a-f]{6});/gi)].map((m) => [m[1], m[2]]))
+    for (const [selector, apart] of [
+      [':root', 10],
+      ["[data-theme='dark']", 2.5],
+    ] as const) {
+      const [page, island] = blocks(selector).map(values)
+      for (const text of [island['island-ink'], island['island-ink-muted']]) {
+        expect(contrast(text, island.island), `${selector} ${text}`).toBeGreaterThanOrEqual(4.5)
+        expect(contrast(text, island['island-tint']), `${selector} ${text} on tint`).toBeGreaterThanOrEqual(4.5)
+      }
+      expect(contrast(island.island, page.bone), selector).toBeGreaterThanOrEqual(apart)
+    }
+  })
 })
+
+/** The WCAG contrast ratio of two colours written `#rrggbb`. */
+function contrast(a: string, b: string): number {
+  const light = (hex: string) => {
+    const [r, g, b] = [1, 3, 5]
+      .map((at) => parseInt(hex.slice(at, at + 2), 16) / 255)
+      .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const [high, low] = [light(a), light(b)].sort((x, y) => y - x)
+  return (high + 0.05) / (low + 0.05)
+}
 
 /** A length written in pixels: `12px`, `0.5px`, `calc(1rem+22px)`. */
 const PX_LENGTH = /(?<![\w.])(\d*\.?\d+)px\b/g
@@ -123,5 +157,32 @@ describe('the Rem Rule', () => {
     ].join('\n')
     expect(remOffences(css)).toEqual([])
     expect(remOffences('<p className="px-4 max-w-[84%]" />')).toEqual([])
+  })
+})
+
+describe('motion tokens in scripts', () => {
+  // The built page's CSS writes `520ms` as `.52s`: a script that read the number alone
+  // moved the new-chat screen in half a millisecond.
+  it('a CSS time is read with its unit', () => {
+    expect(cssTimeMs('520ms')).toBe(520)
+    expect(cssTimeMs('.52s')).toBe(520)
+    expect(cssTimeMs(' 0.14s ')).toBe(140)
+    expect(cssTimeMs('')).toBe(0)
+    expect(cssTimeMs('fast')).toBe(0)
+  })
+
+  it('every script reads a motion token through motionMs', () => {
+    // A token read straight, or any custom property's value taken as a bare number.
+    const straight = [/getPropertyValue\(\s*['"`]--motion-/, /parseFloat\(.*getPropertyValue\(/]
+    const readers = files(SRC)
+      .filter((file) => /\.tsx?$/.test(file) && !file.endsWith(join('theme', 'motion.ts')))
+      .flatMap((file) =>
+        readFileSync(file, 'utf8')
+          .split('\n')
+          .flatMap((line, index) =>
+            straight.some((pattern) => pattern.test(line)) ? [`${relative(SRC, file)}:${index + 1}`] : [],
+          ),
+      )
+    expect(readers).toEqual([])
   })
 })

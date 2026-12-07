@@ -17,6 +17,7 @@ import {
   useShell,
 } from '../services'
 import { useIsland } from '../theme/island'
+import { motionMs } from '../theme/motion'
 import { sendSplashHome } from '../theme/splash'
 
 const SUGGESTIONS = [
@@ -270,7 +271,14 @@ export function NewChat() {
       </div>
 
       {draftId !== undefined && phase !== 'closed' && shown !== null && (
-        <Island ref={island} phase={phase} unfolding={unfolding} folded={folded} label={appName(shown.app)}>
+        <Island
+          ref={island}
+          phase={phase}
+          unfolding={unfolding}
+          folded={folded}
+          label={appName(shown.app)}
+          welcome
+        >
           <ChatApp
             threadId={draftId}
             view={shown}
@@ -303,16 +311,15 @@ function seen(element: Element): Seen {
  */
 function relayout(into: Layout, { box, steps }: Parts, start: Before, scroller: HTMLElement): void {
   const root = getComputedStyle(document.documentElement)
-  const time = (token: string) => parseFloat(root.getPropertyValue(token))
   const moves: Animation[] = []
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    const fade = { duration: time('--motion-fast'), easing: 'linear' }
+    const fade = { duration: motionMs('--motion-fast'), easing: 'linear' }
     moves.push(box.animate([{ opacity: 0 }, { opacity: 1 }], fade))
     steps.forEach((step, index) => {
       moves.push(step.animate([{ opacity: start.steps[index].opacity }, { opacity: into === 'chat' ? 0 : 1 }], fade))
     })
   } else {
-    const duration = time(into === 'chat' ? '--motion-island-open' : '--motion-island-close')
+    const duration = motionMs(into === 'chat' ? '--motion-island-open' : '--motion-island-close')
     const shift = (element: Element, from: Seen) => from.top - element.getBoundingClientRect().top
     moves.push(
       box.animate([{ transform: `translateY(${shift(box, start.box)}px)` }, { transform: 'none' }], {
@@ -362,13 +369,12 @@ function relayout(into: Layout, { box, steps }: Parts, start: Before, scroller: 
 function fadeIsland(into: Layout, wrap: HTMLElement, from: number): void {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
   const root = getComputedStyle(document.documentElement)
-  const time = (token: string) => parseFloat(root.getPropertyValue(token))
-  const fast = time('--motion-fast')
+  const fast = motionMs('--motion-fast')
   if (into === 'chat') {
     wrap.animate([{ opacity: from }, { opacity: 1 }], { duration: fast, easing: root.getPropertyValue('--ease-out') })
     return
   }
-  const closing = time('--motion-island-close')
+  const closing = motionMs('--motion-island-close')
   wrap.animate([{ opacity: from }, { opacity: from, offset: 1 - fast / closing }, { opacity: 0 }], {
     duration: closing,
     easing: 'linear',

@@ -11,14 +11,20 @@ interface Props {
   folded: boolean
   /** The app's name, for the region ("Splash island: Mail"). */
   label: string
+  /**
+   * On the new-chat screen, where the Splash in sight is the one beside the greeting: the
+   * island changes colour while that one is out of sight (index.css).
+   */
+  welcome?: boolean
   children: ReactNode
 }
 
 /**
  * Splash island: Splash grown into a box at the top centre of the conversation, above
- * everything, of Splash's own material (the island's soft charcoal in both themes, inside a
- * hairline edge, drawn as two clipped layers so the edge holds at every size of the morph;
- * its colours are the island's own set, tokens.css). Its size is one rule for every app: at
+ * everything, inside a hairline edge (drawn as two clipped layers so the edge holds at every
+ * size of the morph). It leaves home in Splash's colours, the page's, and takes its own as
+ * it grows (a soft charcoal; in the dark theme a lighter warm grey; tokens.css), giving
+ * them back as it comes home (index.css). Its size is one rule for every app: at
  * most 50rem wide, and as high as the app's content between a floor and a cap (index.css),
  * the height easing as the content changes. Splash's eyes ride on it while it is small and
  * give way to the app as it grows, and come back into its middle while it is folded into
@@ -27,7 +33,7 @@ interface Props {
  * droplets). It is placed against the screen beside the chats panel (Shell), so it covers
  * the top bar too. Off (inert) unless it is open.
  */
-export function Island({ ref, phase, unfolding, folded, label, children }: Props) {
+export function Island({ ref, phase, unfolding, folded, label, welcome = false, children }: Props) {
   const content = useRef<HTMLDivElement>(null)
   useIslandHeight(ref, content)
   const grown = useGrown(ref, phase)
@@ -45,6 +51,7 @@ export function Island({ ref, phase, unfolding, folded, label, children }: Props
       data-folded={folded ? '' : undefined}
       data-grown={grown ? '' : undefined}
       data-cheer={cheering ? '' : undefined}
+      data-welcome={welcome ? '' : undefined}
       inert={phase !== 'open'}
     >
       <section ref={ref} aria-label={`Splash island: ${label}`} className="island">
@@ -78,10 +85,10 @@ export function Island({ ref, phase, unfolding, folded, label, children }: Props
 
 /**
  * The part of an app that scrolls inside the island once the app reaches the cap (the
- * rows of a list, the text of an email), under the parts that stay pinned above it. A
- * hairline at its top shows that something is scrolled up under them, one at its bottom
- * that more is below. `ref` is for the scrolling box; `busy`: what it holds is being
- * replaced (`aria-busy`).
+ * rows of a list, the text of an email), under the parts that stay pinned above it. What it
+ * holds fades out at its top edge while something is scrolled up under them, and at its
+ * bottom edge while more is below (index.css). `ref` is for the scrolling box. `busy`: what it
+ * holds is being replaced (`aria-busy`).
  */
 export function IslandScroll({
   ref,

@@ -679,13 +679,13 @@ describe('the tabs', () => {
     const indicators = html.match(/<div aria-hidden="true" data-tab-indicator=""[^>]*>/g) ?? []
     expect(indicators).toHaveLength(1)
     expect(indicators[0]).toContain('pointer-events-none absolute inset-0')
-    // One solid pill of ink, gaps and all, as it slides between tabs.
-    expect(indicators[0]).toContain(' bg-ink ')
+    // One soft pill of the island's tint, gaps and all, as it slides between tabs.
+    expect(indicators[0]).toContain(' bg-tint ')
     expect(indicators[0]).toContain('transition-[clip-path] duration-(--motion-base) ease-out')
     // Until it is placed, it shows none of the tabs.
     expect(indicators[0]).toContain('[clip-path:inset(50%)]')
-    // Every tab drawn alike under it: the fill is the indicator's.
-    for (const tab of tabsOf(html)) expect(tab).toContain('border-rule text-ink')
+    // Every tab drawn alike under it, muted words with no outline: the pill is the indicator's.
+    for (const tab of tabsOf(html)) expect(tab).toContain('border-transparent px-3 text-meta font-medium whitespace-nowrap text-ink-muted')
     expect(html).toMatch(/aria-label="Lists" role="group" class="island-tabs relative /)
     expect(shell(clockView())).not.toContain('data-tab-indicator')
   })

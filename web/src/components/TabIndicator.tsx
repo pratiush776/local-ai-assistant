@@ -3,13 +3,14 @@ import type { AppTab } from '../core/types'
 
 /**
  * The chosen tab's look, one for the whole line of tabs (AppList): a layer of the island's
- * ink holding a copy of the tabs laid out as they are (their line's and each tab's
- * classes, as AppList draws them) in the paper's colour, clipped to the chosen tab alone.
- * Another tab chosen, the clip slides to it (200ms, ease-out): one solid pill, the gaps
- * between the tabs included, and the text's colour changes as it passes; a tab chosen
- * again before it got there turns it from where it is. None chosen (a search), it is not
- * drawn. Only drawn: a press goes to the tab under it, and screen readers hear the tab's
- * own `aria-pressed`. Where motion is reduced it moves at once.
+ * tint holding a copy of the tabs laid out as they are (their line's and each tab's
+ * classes, as AppList draws them) in the island's ink, clipped to the chosen tab alone: a
+ * soft pill, a filter's, not a button's. Another tab chosen, the clip slides to it (200ms,
+ * ease-out): one solid pill, the gaps between the tabs included, and the text's colour
+ * changes as it passes; a tab chosen again before it got there turns it from where it is.
+ * None chosen (a search), it is not drawn. Only drawn: a press goes to the tab under it,
+ * and screen readers hear the tab's own `aria-pressed`. Where motion is reduced it moves
+ * at once.
  */
 export function TabIndicator({ tabs, chosen }: { tabs: AppTab[]; chosen: string | null }) {
   const copy = useRef<HTMLDivElement>(null)
@@ -43,12 +44,12 @@ export function TabIndicator({ tabs, chosen }: { tabs: AppTab[]; chosen: string 
       ref={copy}
       aria-hidden="true"
       data-tab-indicator=""
-      className="pointer-events-none absolute inset-0 flex flex-wrap gap-2 bg-ink px-5 pt-3 pb-3.5 [clip-path:inset(50%)] transition-[clip-path] duration-(--motion-base) ease-out @max-[32rem]:right-auto @max-[32rem]:w-max @max-[32rem]:min-w-full @max-[32rem]:flex-nowrap @max-[32rem]:gap-1.5 @max-[32rem]:px-3.5 @max-[32rem]:pt-2.5 @max-[32rem]:pb-3"
+      className="pointer-events-none absolute inset-0 flex flex-wrap gap-1 bg-tint px-5 pt-3 pb-3 [clip-path:inset(50%)] transition-[clip-path] duration-(--motion-base) ease-out @max-[32rem]:right-auto @max-[32rem]:w-max @max-[32rem]:min-w-full @max-[32rem]:flex-nowrap @max-[32rem]:px-3.5 @max-[32rem]:pt-2.5 @max-[32rem]:pb-2.5"
     >
       {tabs.map((tab) => (
         <span
           key={tab.id}
-          className="flex min-h-9 shrink-0 items-center rounded-full border border-transparent px-3.5 text-[0.875rem] font-semibold whitespace-nowrap text-paper @max-[32rem]:min-h-8 @max-[32rem]:px-3 @max-[32rem]:text-meta"
+          className="flex min-h-7 shrink-0 items-center rounded-full border border-transparent px-3 text-meta font-medium whitespace-nowrap text-ink"
         >
           {tab.label}
         </span>

@@ -33,8 +33,8 @@ interface Props {
 }
 
 /**
- * Splash, the character: a small blob of Splash island's own material (its soft charcoal,
- * tokens.css), with a hairline edge and two eyes in the island's light ink, at home on the
+ * Splash, the character: a small blob of the page's own material (its paper, tokens.css),
+ * with a hairline edge and two eyes in the page's ink, at home on the
  * message box's top edge, at its left end (its parent is placed around the box); on the
  * new-chat screen it greets you beside the greeting, twice as large, and when the first
  * message is sent it travels from there to its home. Resting, it blinks; as you type it

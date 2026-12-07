@@ -1,4 +1,5 @@
 import { useLayoutEffect, type RefObject } from 'react'
+import { motionMs } from './motion'
 
 /** Splash at home travels from the greeting only when it left the greeting this recently. */
 const TRAVEL_FRESH_MS = 1000
@@ -39,7 +40,7 @@ export function useTravelHome(
     element.animate(
       [{ transform: `translate(${dx}px, ${dy}px) scale(${from.box.width / to.width})` }, { transform: 'none' }],
       {
-        duration: parseFloat(root.getPropertyValue('--motion-travel')),
+        duration: motionMs('--motion-travel'),
         easing: root.getPropertyValue('--ease-drawer'),
       },
     )
