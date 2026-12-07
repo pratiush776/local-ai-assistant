@@ -1,5 +1,5 @@
 import { APP_CLOSE_ID, appName, type RowAction } from '../core/apps'
-import type { AppId, View } from '../core/types'
+import type { AppId, ReminderRow, View } from '../core/types'
 import { AppList, type ListFeed } from './AppList'
 import { AppSwitcher } from './AppsMenu'
 import { CalendarRows } from './CalendarApp'
@@ -20,6 +20,10 @@ interface Props {
   /** What the list needs to load more of itself and to say which rows are on the screen. */
   feed: ListFeed
   onRow: (action: RowAction, n: number) => void
+  /** Ticks a Reminders row done or not done; true once the backend has made it. */
+  onTick: (action: 'done' | 'undone', row: ReminderRow) => Promise<boolean>
+  /** The newest question changes whether a reminder is done, and the yes was given. */
+  changing: boolean
   onBack: () => void
   onTab: (tab: string) => void
   onSearch: (query: string) => void
@@ -41,6 +45,8 @@ export function AppShell({
   failure,
   feed,
   onRow,
+  onTick,
+  changing,
   onBack,
   onTab,
   onSearch,
@@ -66,8 +72,9 @@ export function AppShell({
       break
     case 'reminders':
       body = (
-        <AppList {...list} empty={view.rows.length === 0 ? 'Nothing here.' : null}>
-          <ReminderRows view={view} locked={locked} onTick={onRow} />
+        // The rows say themselves when there are none: a row ticked off stays a moment first.
+        <AppList {...list} empty={null}>
+          <ReminderRows view={view} locked={locked} changing={changing} onTick={onTick} />
         </AppList>
       )
       break

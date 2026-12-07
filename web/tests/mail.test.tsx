@@ -73,6 +73,8 @@ function mail(view: View, options: { locked?: boolean; failure?: string | null }
         refreshed: null,
       }}
       onRow={noop}
+      onTick={async () => true}
+      changing={false}
       onBack={noop}
       onTab={noop}
       onSearch={noop}

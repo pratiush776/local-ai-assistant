@@ -4,6 +4,7 @@ import {
   APP_CLOSE_ID,
   APP_SWITCHER_ID,
   appName,
+  BUSY_LINE,
   clickView,
   failureLine,
   rowsLocked,
@@ -12,9 +13,9 @@ import {
 } from '../core/apps'
 import { listKey, loadedLine, WINDOW_PAUSE_MS, WindowReports, type ListAsk } from '../core/lists'
 import { fromKeptPage, KEPT_REREAD_MS, MAIL_BACK_ID, mailRowId } from '../core/mail'
-import { focusAfterTick } from '../core/reminders'
-import type { Thread, View } from '../core/types'
-import { threadQuery, useAppView, useServices, useShell } from '../services'
+import { changesDone, focusAfterTick, sameRow } from '../core/reminders'
+import type { ReminderRow, Thread, View } from '../core/types'
+import { threadQuery, useAppView, useLiveTurn, useServices, useShell } from '../services'
 import { afterMorph, type IslandPhase } from '../theme/island'
 import { handFocusTo } from '../theme/panel'
 import type { ListFeed } from './AppList'
@@ -43,7 +44,8 @@ interface Batch {
 /**
  * The open chat's app with its clicks, whichever app it is: a click's answer takes the
  * view's place in the chat as read; a click on an older view reads the chat again; a
- * refusal because the chat is busy changes nothing; any other failure says so in one line.
+ * refusal because the chat is busy changes nothing (but a tick's, which says so); any other
+ * failure says so in one line.
  * The app closes from its close button, from Escape while the focus is inside the island,
  * and from a press anywhere outside the island (`island`), the message box and the Apps
  * menus while the island is open or the pill; the backend closes it, and the island goes
@@ -56,7 +58,9 @@ interface Batch {
  * the app's name, the same way) takes this one's place in the island, through the pill;
  * chosen from the menu under the name, the focus is back on that name once the island is
  * open again. While the island's own menu is open, Escape and a press anywhere close that
- * menu first. Another app could not be opened: the island says so in its line.
+ * menu first. Another app could not be opened: the island says so in its line. Ticks go
+ * out one after another, each on the newest list and to its row's number there, so rows
+ * ticked in quick succession are each ticked.
  *
  * A tab pressed or a search made asks for a new list (`askList`), and the list waits for
  * it (AppList). The newest press wins: one made while another is on its way goes out once
@@ -100,6 +104,8 @@ export function ChatApp({
   const queryClient = useQueryClient()
   const { openApp, switching, closeAfterSwitch, appFailed } = useShell()
   const newest = useAppView(threadId).view
+  // The assistant's change to whether a reminder is done, approved: its row is ticked as it leaves.
+  const changing = changesDone(useLiveTurn(threadId)?.turn.parts ?? [])
   // The failed click's line and the version it failed on: the line goes once the island
   // shows anything newer.
   const [failed, setFailed] = useState<{ version: number; line: string } | null>(null)
@@ -109,6 +115,13 @@ export function ChatApp({
   // once the island is open again.
   const refocus = useRef(false)
   const key = threadQuery(api, threadId).queryKey
+  // The newest view a click can be made on: the one drawn, or a click's answer not drawn yet.
+  const known = useRef(view)
+  useEffect(() => {
+    if (view.version >= known.current.version) known.current = view
+  }, [view])
+  // The ticks on their way, one after another.
+  const ticking = useRef<Promise<unknown>>(Promise.resolve())
 
   // A new list asked for and not drawn yet; `until` is the version it was answered with,
   // as the answer reaches the drawing a moment after it comes.
@@ -189,10 +202,12 @@ export function ChatApp({
     if (phase !== 'pill') refocus.current = false
   }, [phase])
 
-  async function click(action: ViewClick, focus: FocusAfter, on: View = view) {
+  /** Sends a click made on `on`; what came of it (`view`: the backend answered with its view). */
+  async function click(action: ViewClick, focus: FocusAfter, on: View = view): Promise<ClickOutcome['kind']> {
     setFailed(null)
     const outcome = await clickView(api, threadId, on, action, running)
     if (outcome.kind === 'view') {
+      if (outcome.view) known.current = outcome.view
       queryClient.setQueryData<Thread>(key, (thread) =>
         thread ? { ...thread, view: outcome.view } : thread,
       )
@@ -203,6 +218,26 @@ export function ChatApp({
     } else if (outcome.kind === 'error') {
       setFailed({ version: on.version, line: failureLine(action.action, appName(on.app)) })
     }
+    return outcome.kind
+  }
+
+  /**
+   * Ticks the reminder of `row` done or not done, after any tick still on its way: on the
+   * newest list, at its number there; true once it is made. A ticked reminder leaves its
+   * tab: the focus goes to the row that took its number. Refused because Splash is working,
+   * the line says so; on an older list, the chat is read again and nothing is said.
+   */
+  function tick(action: 'done' | 'undone', row: ReminderRow): Promise<boolean> {
+    const sent = ticking.current.then(async () => {
+      const on = known.current
+      const now = on.app === 'reminders' ? sameRow(on.rows, row) : undefined
+      if (!now) return false
+      const made = await click({ action, row: now.n }, (after) => focusAfterTick(after, now.n), on)
+      if (made === 'none') setFailed({ version: on.version, line: BUSY_LINE })
+      return made === 'view'
+    })
+    ticking.current = sent.catch(() => false)
+    return sent
   }
 
   async function close(focus: string | null) {
@@ -429,10 +464,10 @@ export function ChatApp({
       locked={rowsLocked(view, running)}
       failure={failed?.version === view.version ? failed.line : appFailed}
       feed={feed}
-      // An email opened hands the focus to the way back; a ticked reminder leaves its tab.
-      onRow={(action, n) =>
-        void click({ action, row: n }, action === 'open' ? MAIL_BACK_ID : (after) => focusAfterTick(after, n))
-      }
+      // An email opened hands the focus to the way back.
+      onRow={(action, n) => void click({ action, row: n }, MAIL_BACK_ID)}
+      onTick={tick}
+      changing={changing}
       onBack={() =>
         void click(
           { action: 'back' },

@@ -1,11 +1,10 @@
-import { useEffect, useId, useRef, useState, type RefObject } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { receiptOf, type Receipt } from '../core/decisions'
 import type { Decision, Outcome } from '../core/types'
+import { curve, motionMs } from '../theme/motion'
 import { AlertIcon, DoneIcon, KindIcon, ShieldIcon } from './Icons'
 import { WorkingLine } from './WorkingLine'
 
-/** `--motion-fast`: how long an answered card takes to fade out under its receipt. */
-const FADE_MS = 140
 /** How long a new card's live region stays empty before the question is put in it. */
 const ANNOUNCE_MS = 100
 
@@ -32,8 +31,10 @@ interface Props {
 
 /**
  * A question asked before a change: the card while it waits or the change is made, then
- * the one-line receipt that takes its place. When a card is answered on screen, it fades
- * out over its receipt.
+ * the one-line receipt that takes its place. When a card is answered on screen, it closes
+ * up from its bottom edge to its receipt's height as it fades out over it; when the change
+ * was made, the receipt's tick is drawn in as it comes (as a reminder's tick is). A card
+ * declined, or whose change failed, settles into its receipt with nothing drawn.
  */
 export function DecisionCard({
   decision,
@@ -72,10 +73,27 @@ export function DecisionCard({
     setDrawn({ isCard, outcome: isCard ? outcome : drawn.outcome })
   }
 
-  useEffect(() => {
-    if (!leaving) return
-    const timer = setTimeout(() => setLeaving(false), FADE_MS)
-    return () => clearTimeout(timer)
+  // The card leaving closes up to the receipt's height, by its clip, as it fades; it goes
+  // when that is done.
+  useLayoutEffect(() => {
+    const card = place.current?.querySelector<HTMLElement>(':scope > section')
+    const line = place.current?.querySelector<HTMLElement>(':scope > [data-receipt]')
+    // Drawn while leaving, the card is there.
+    if (!leaving || !card) return
+    const radius = getComputedStyle(card).borderRadius
+    const cut = Math.max(card.offsetHeight - (line?.offsetHeight ?? 0), 0)
+    const closing = card.animate(
+      [
+        { clipPath: `inset(0 0 0 0 round ${radius})`, opacity: 1 },
+        { clipPath: `inset(0 0 ${cut}px 0 round ${radius})`, opacity: 0 },
+      ],
+      { duration: motionMs('--motion-base'), easing: curve('--ease-out'), fill: 'forwards' },
+    )
+    closing.finished.then(
+      () => setLeaving(false),
+      () => {},
+    )
+    return () => closing.cancel()
   }, [leaving])
 
   return (
@@ -107,7 +125,8 @@ const MOTION = {
   // As a sent message arrives: it fades in and rises 0.5rem.
   arriving:
     'transition-[opacity,translate] duration-(--motion-base) ease-out starting:translate-y-2 starting:opacity-0',
-  leaving: 'opacity-0 transition-opacity duration-(--motion-fast) ease-out',
+  // Closed up and faded by DecisionCard, as an animation: no transition here to outrank it.
+  leaving: '',
 }
 
 function Card({
@@ -244,6 +263,7 @@ function ReceiptLine({
     : ''
   const place = `col-start-1 row-start-1 self-start ${motion}`
   const focus = {
+    'data-receipt': '',
     ref: focusTarget as RefObject<HTMLDivElement | null> | undefined,
     tabIndex: focusTarget ? -1 : undefined,
   }
@@ -259,7 +279,19 @@ function ReceiptLine({
       {...focus}
       className={`${place} flex items-start gap-2.5 text-status leading-[1.45] font-normal wrap-anywhere text-ink`}
     >
-      {receipt.look === 'done' ? <DoneIcon /> : <AlertIcon />}
+      {receipt.look !== 'done' ? (
+        <AlertIcon />
+      ) : fadeIn ? (
+        // The change was made, here: its tick is drawn in, left to right, as it comes.
+        <span
+          data-draw=""
+          className="flex shrink-0 [clip-path:inset(0)] transition-[clip-path] duration-(--motion-tick) ease-out starting:[clip-path:inset(0_100%_0_0)]"
+        >
+          <DoneIcon />
+        </span>
+      ) : (
+        <DoneIcon />
+      )}
       <p className="min-w-0">
         {receipt.look === 'done' ? (
           <>

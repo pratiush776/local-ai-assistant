@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
-import { useGrown, useIslandHeight, type IslandPhase } from '../theme/island'
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { IslandCheer, useGrown, useIslandHeight, type IslandPhase } from '../theme/island'
+import { reducedMotion } from '../theme/motion'
 
 interface Props {
   ref: RefObject<HTMLElement | null>
@@ -21,14 +22,21 @@ interface Props {
  * most 50rem wide, and as high as the app's content between a floor and a cap (index.css),
  * the height easing as the content changes. Splash's eyes ride on it while it is small and
  * give way to the app as it grows, and come back into its middle while it is folded into
- * its own title, the pill between two apps (theme/island.ts). It is placed against the
- * screen beside the chats panel (Shell), so it covers the top bar too. Off (inert) unless
- * it is open.
+ * its own title, the pill between two apps (theme/island.ts), and for a beat when the
+ * person finishes a list (`IslandCheer`: over the title, squinting happily, with a few
+ * droplets). It is placed against the screen beside the chats panel (Shell), so it covers
+ * the top bar too. Off (inert) unless it is open.
  */
 export function Island({ ref, phase, unfolding, folded, label, children }: Props) {
   const content = useRef<HTMLDivElement>(null)
   useIslandHeight(ref, content)
   const grown = useGrown(ref, phase)
+  // Splash cheering for a beat (`IslandCheer`): its eyes over the title, the droplets
+  // drawn, until the eyes' own animation ends (index.css, `--motion-cheer`).
+  const [cheering, setCheering] = useState(false)
+  const cheer = useCallback(() => {
+    if (!reducedMotion()) setCheering(true)
+  }, [])
   return (
     <div
       className="island-wrap"
@@ -36,17 +44,32 @@ export function Island({ ref, phase, unfolding, folded, label, children }: Props
       data-unfolding={unfolding ? '' : undefined}
       data-folded={folded ? '' : undefined}
       data-grown={grown ? '' : undefined}
+      data-cheer={cheering ? '' : undefined}
       inert={phase !== 'open'}
     >
       <section ref={ref} aria-label={`Splash island: ${label}`} className="island">
         <div className="island-face @container">
           <div ref={content} className="island-content">
-            {children}
+            <IslandCheer value={cheer}>{children}</IslandCheer>
           </div>
         </div>
-        <span aria-hidden="true" className="island-eyes">
+        <span
+          aria-hidden="true"
+          className="island-eyes"
+          onAnimationEnd={(event) => {
+            if (event.animationName === 'island-cheer-eyes') setCheering(false)
+          }}
+        >
           <span className="splash-eye" />
           <span className="splash-eye" />
+          {cheering && (
+            <span className="island-kicks">
+              <i />
+              <i />
+              <i />
+              <i />
+            </span>
+          )}
         </span>
       </section>
     </div>

@@ -1,5 +1,7 @@
+import { useRef } from 'react'
 import { carriesDay } from '../core/time'
 import type { CalendarView } from '../core/types'
+import { listName, useRowsArrive } from '../theme/motion'
 import { ASKING } from './AppList'
 
 const ROW =
@@ -11,12 +13,15 @@ const ROW =
  * times are a column as wide as the longest one, each on one line, so the titles line up;
  * in a list of several days, where a time carries its day, it goes under the title
  * instead, quiet, so neither is squeezed. The rows are not controls; each is marked with
- * its number (AppList).
+ * its number (AppList). A new list's rows, and a batch's, come in (useRowsArrive).
  */
 export function CalendarRows({ view }: { view: CalendarView }) {
   const dated = view.rows.some((row) => carriesDay(row.when))
+  const list = useRef<HTMLUListElement>(null)
+  useRowsArrive(list, listName(view))
   return (
     <ul
+      ref={list}
       className={
         dated ? '' : 'grid grid-cols-[1.25rem_max-content_minmax(0,1fr)] gap-x-3 @max-[32rem]:gap-x-2.5'
       }

@@ -9,6 +9,9 @@
 //   "delete reminder 2"  with the Reminders list on the screen, asks to delete the
 //                  reminder of that row, which is marked (`asking`) while the question
 //                  waits; a yes deletes it and lists the tab again
+//   "mark reminder 2 done"  the same, asking to mark that reminder done (its card has a
+//                  "Status" row, as the backend's change card does); a yes marks it done
+//                  and lists the tab again
 //   "reminders"    opens Reminders on today's reminders (a `view` event), then one line
 //   "calendar"     a look-up (tool_call, tool_result), then the answer
 //   "what's on"    opens Calendar on today's events, or tomorrow's when the message says
@@ -785,6 +788,43 @@ function deleteRowQuestion(thread, view, row) {
 }
 
 /**
+ * The question about row `row` of the Reminders list on the screen (`view`): mark that
+ * reminder done? Its card is the backend's change card, with the "Status" row. A yes marks
+ * it done and lists the tab again; either answer ends the question's mark on the row.
+ */
+function doneRowQuestion(thread, view, row) {
+  return ask(
+    {
+      kind: 'reminder',
+      title: 'Change this reminder?',
+      action: 'Change reminder',
+      rows: [
+        { label: 'Reminder', value: row.text, was: null },
+        { label: 'When', value: row.when, was: null },
+        { label: 'Status', value: 'Done', was: 'Not done' },
+      ],
+      note: null,
+      warning: null,
+      done: 'Reminder changed',
+      not_done: 'Not changed',
+      failed: "Couldn't change the reminder",
+      replaces: null,
+    },
+    {
+      label: 'Changing the reminder…',
+      yes: `Marked done: "${row.text}".`,
+      no: "Okay, I'll leave it.",
+      view: (answer) => {
+        if (answer !== 'yes') return { ...thread.view, asking: null }
+        const reminder = reminderAt(thread, view, row.n)
+        if (reminder) reminder.done = true
+        return remindersView(thread, view.filter.tab)
+      },
+    },
+  )
+}
+
+/**
  * The scripted events of a turn, each with its time from the start in ms. `waiting` is the
  * question the chat's last turn waits on, which this message answers.
  */
@@ -814,6 +854,18 @@ function script(message, waiting, thread) {
   } else if (text.includes('five')) {
     const corrects = waiting?.decision.kind === 'reminder' ? waiting.decision.request_id : null
     decide(reminderQuestion('5:00 PM', corrects))
+  } else if (/mark reminder \d+ done/.test(text)) {
+    // As "delete reminder N": the row is marked while the question waits.
+    const n = Number(/mark reminder (\d+) done/.exec(text)[1])
+    const view = thread.view
+    const row = view?.app === 'reminders' ? view.rows.find((r) => r.n === n) : undefined
+    if (row) {
+      steps.push({ at, event: 'view', data: { view: { ...view, asking: n } } })
+      decide(doneRowQuestion(thread, view, row))
+    } else {
+      say(`There is no reminder ${n} on the screen.`)
+      done(null)
+    }
   } else if (/delete reminder \d+/.test(text)) {
     // A question about a row of the Reminders list on the screen: the row is marked while
     // it waits.

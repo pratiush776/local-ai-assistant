@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { createContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type { View } from '../core/types'
 
 /**
@@ -22,6 +22,14 @@ export const PILL_HOLD_MS = 120
 
 /** The app's title at the head of the island, which the island folds into. */
 export const ISLAND_TITLE = '[data-island-title]'
+
+/**
+ * Makes Splash cheer on the island, once (Island.tsx): for a beat (`--motion-cheer`) its
+ * eyes take the app's title's place, squint happily, and a few droplets kick out
+ * (index.css). For a list finished by the person (Reminders, its Today ticked empty).
+ * Nothing where motion is reduced, or outside an island.
+ */
+export const IslandCheer = createContext<() => void>(() => {})
 
 /** The island as drawn. */
 export interface IslandState {

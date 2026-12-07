@@ -79,6 +79,18 @@ const phasesSeen = (page: Page) =>
 const tick = (page: Page, text: string, done = false) =>
   island(page, 'Reminders').getByRole('button', { name: `Mark "${text}" as ${done ? 'not done' : 'done'}` })
 
+/**
+ * Ticks a row and waits for the backend's answer: the tick shows at once, before the
+ * answer, so the row's own label no longer says it was answered.
+ */
+async function tickAnswered(page: Page, text: string, done = false) {
+  const answered = page.waitForResponse(
+    (response) => response.request().method() === 'POST' && /\/view$/.test(response.url()),
+  )
+  await tick(page, text, done).click()
+  await answered
+}
+
 test('Apps lists the four apps; each opens in the island with its name, its close button and its rows', async ({ page }) => {
   await openNewChat(page)
   await page.getByRole('button', { name: 'Apps' }).click()
@@ -119,7 +131,7 @@ test('Reminders: its tabs, an overdue row said in words, and the tick, done at o
 
   // A tick is done at once: no question; the row leaves Today, and the focus goes to the
   // tick of the row that took its number.
-  await tick(page, 'Call the dentist').click()
+  await tickAnswered(page, 'Call the dentist')
   await expect(tick(page, 'Call the dentist')).toHaveCount(0)
   expect(sent.at(-1)).toMatchObject({ action: 'done', row: 2 })
   await expect(page.getByRole('button', { name: 'No', exact: true })).toHaveCount(0)
@@ -128,7 +140,7 @@ test('Reminders: its tabs, an overdue row said in words, and the tick, done at o
   // It is under Done, its tick filled; ticked again, it leaves Done.
   await app.getByRole('button', { name: 'Done', exact: true }).click()
   await expect(tick(page, 'Call the dentist', true)).toBeVisible()
-  await tick(page, 'Call the dentist', true).click()
+  await tickAnswered(page, 'Call the dentist', true)
   await expect(tick(page, 'Call the dentist', true)).toHaveCount(0)
   expect(sent.at(-1)).toMatchObject({ action: 'undone', row: 3 })
   await app.getByRole('button', { name: 'Today', exact: true }).click()
@@ -770,7 +782,7 @@ test('screenshots: each app at 640, 390 and 1280, with nothing scrolling sideway
   await openNewChat(page)
   await openApp(page, 'Reminders')
   await grown(page)
-  await tick(page, 'Submit the receipt').click()
+  await tickAnswered(page, 'Submit the receipt')
   await expect(tick(page, 'Submit the receipt')).toHaveCount(0)
   await island(page, 'Reminders').getByRole('button', { name: 'Done', exact: true }).click()
   await expect(tick(page, 'Submit the receipt', true)).toBeVisible()

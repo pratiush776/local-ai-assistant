@@ -11,6 +11,7 @@ import {
 } from '../core/lists'
 import type { RowWindow, View } from '../core/types'
 import { IslandScroll } from './Island'
+import { TabIndicator } from './TabIndicator'
 
 /** The words under the row a waiting question is about, in every app. */
 export const ASKING = 'Splash is asking about this one'
@@ -71,7 +72,8 @@ interface Props {
 
 /**
  * An app's list in the island, under its head: what the app pins above its tabs, the tabs
- * (from the view, its own selected; none for an app without tabs), the failed click's line,
+ * (from the view, its own selected; a tab pressed is selected at once, until the list it
+ * asked for comes or the press fails; none for an app without tabs), the failed click's line,
  * then the rows, the only part that scrolls once the island reaches its cap, and the end of
  * the list (`ListEnd`). Every part keeps one side inset. Where the island is narrow (a
  * phone) the tabs scroll sideways on one line.
@@ -97,7 +99,7 @@ export function AppList({ view, locked, failure, feed, onTab, lead, heading, emp
         <div
           aria-label="Lists"
           role="group"
-          className="island-tabs flex shrink-0 flex-wrap gap-2 px-5 pt-3 pb-3.5 @max-[32rem]:flex-nowrap @max-[32rem]:gap-1.5 @max-[32rem]:overflow-x-auto @max-[32rem]:px-3.5 @max-[32rem]:pt-2.5 @max-[32rem]:pb-3"
+          className="island-tabs relative flex shrink-0 flex-wrap gap-2 px-5 pt-3 pb-3.5 @max-[32rem]:flex-nowrap @max-[32rem]:gap-1.5 @max-[32rem]:overflow-x-auto @max-[32rem]:px-3.5 @max-[32rem]:pt-2.5 @max-[32rem]:pb-3"
         >
           {view.tabs.map((tab) => {
             const chosen = chosenTab === tab.id
@@ -108,9 +110,14 @@ export function AppList({ view, locked, failure, feed, onTab, lead, heading, emp
                 aria-pressed={chosen}
                 aria-disabled={locked || undefined}
                 data-disabled={locked ? '' : undefined}
-                onClick={locked ? undefined : () => onTab(tab.id)}
+                onClick={
+                  locked
+                    ? undefined
+                    : () => onTab(tab.id)
+                }
                 className={`relative min-h-9 shrink-0 rounded-full border px-3.5 text-[0.875rem] font-semibold whitespace-nowrap before:absolute before:inset-x-0 before:-inset-y-1 @max-[32rem]:min-h-8 @max-[32rem]:px-3 @max-[32rem]:text-meta ${
-                  chosen ? 'border-ink bg-ink text-paper' : 'border-rule text-ink'
+                  // The chosen tab's fill is TabIndicator's, drawn over it.
+                  'border-rule text-ink'
                 } ${locked ? 'cursor-default' : 'cursor-pointer'} ${
                   chosen || locked ? '' : 'pointer-fine:hover:bg-tint'
                 }`}
@@ -119,6 +126,7 @@ export function AppList({ view, locked, failure, feed, onTab, lead, heading, emp
               </button>
             )
           })}
+          <TabIndicator tabs={view.tabs} chosen={chosenTab} />
         </div>
       )}
       {asking !== null && slow && (

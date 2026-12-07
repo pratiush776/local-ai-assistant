@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ListFeed } from '../src/components/AppList'
 import { AppShell } from '../src/components/AppShell'
+import { TICK_HOLD_MS } from '../src/components/RemindersApp'
 import {
   APP_CLOSE_ID,
   APPS,
@@ -12,7 +15,9 @@ import {
   rowsLocked,
   startApp,
 } from '../src/core/apps'
-import { focusAfterTick, reminderTickId } from '../src/core/reminders'
+import { changesDone, focusAfterTick, keyedRows, reminderTickId, sameRow } from '../src/core/reminders'
+import { listName } from '../src/theme/motion'
+import { asked, reminder, text } from './helpers'
 import { carriesDay, clockFace } from '../src/core/time'
 import type {
   CalendarView,
@@ -130,6 +135,8 @@ function shell(view: View, options: { locked?: boolean; failure?: string | null;
       failure={options.failure ?? null}
       feed={options.feed ?? feed()}
       onRow={noop}
+      onTick={async () => true}
+      changing={false}
       onBack={noop}
       onTab={noop}
       onSearch={noop}
@@ -141,6 +148,8 @@ function shell(view: View, options: { locked?: boolean; failure?: string | null;
 
 /** The text of `html` with its tags taken out, its pieces joined by `|`. */
 const words = (html: string) => html.replace(/<[^>]+>/g, '|').split('|').filter(Boolean)
+/** The words of `html` a screen reader hears: those of an `aria-hidden` copy left out. */
+const heard = (html: string) => words(html.replace(/<span aria-hidden="true"[^>]*>[^<]*<\/span>/g, ''))
 /** The markup of each list row, in order. */
 const rowsOf = (html: string) => html.match(/<li[^>]*>[\s\S]*?<\/li>/g) ?? []
 /** The markup of each tab's button, in order. */
@@ -314,7 +323,7 @@ describe('a list waiting for a new one', () => {
   it('shows the tab pressed chosen at once, before the new list is in', () => {
     const tabs = tabsOf(shell(remindersView(), { feed: feed({ asking }) }))
     expect(tabs.map((tab) => tab.includes('aria-pressed="true"'))).toEqual([false, false, true, false])
-    expect(tabs[2]).toContain('bg-ink')
+    // The chosen tab's fill is the sliding indicator's, drawn over it: the tab itself carries no fill.
     // A search keeps the tab chosen until its list is in.
     const searching = tabsOf(shell(remindersView(), { feed: feed({ asking: { run: 1, tab: null } }) }))
     expect(searching.map((tab) => tab.includes('aria-pressed="true"'))).toEqual([true, false, false, false])
@@ -356,20 +365,20 @@ describe('Reminders in the island', () => {
   it('lists the reminders: number, tick, text and when in each row', () => {
     const rows = rowsOf(shell(remindersView()))
     expect(rows).toHaveLength(3)
-    expect(words(rows[1] ?? '')).toEqual(['2', 'Call the dentist', 'Sunday, December 6'])
+    expect(heard(rows[1] ?? '')).toEqual(['2', 'Call the dentist', 'Sunday, December 6'])
     expect(rows[1]).toContain(`id="${reminderTickId(2)}" aria-label="Mark &quot;Call the dentist&quot; as done"`)
     expect(rows[1]).toMatch(/<button type="button"[^>]*class="group flex size-11 /)
   })
 
   it('says an overdue reminder in words, its time at 600 in the same muted ink', () => {
     const [overdue, due] = rowsOf(shell(remindersView()))
-    expect(words(overdue ?? '')).toEqual(['1', 'Return the library book', 'Overdue · Saturday, December 5'])
+    expect(heard(overdue ?? '')).toEqual(['1', 'Return the library book', 'Overdue · Saturday, December 5'])
     expect(overdue).toMatch(/<span class="min-w-0 text-meta text-ink-muted tabular-nums font-semibold">Overdue · /)
     expect(due).not.toContain('Overdue')
     expect(due).not.toContain('font-semibold')
   })
 
-  it('fills the tick of a done reminder, quiets its text, and offers to mark it not done', () => {
+  it('fills the tick of a done reminder, strikes and quiets its text, and offers to mark it not done', () => {
     const [row] = rowsOf(
       shell(
         remindersView({
@@ -379,15 +388,38 @@ describe('Reminders in the island', () => {
         }),
       ),
     )
+    // Each part of the tick and the text is always drawn; what shows is a fill's scale and
+    // a clip, so ticking and unticking are transitions (RemindersApp.tsx).
+    const fill = (html = '') => /<span data-fill="" class="([^"]*)"/.exec(html)?.[1] ?? ''
+    const check = (html = '') => /<span data-check="" class="([^"]*)"><svg/.exec(html)?.[1] ?? ''
+    const struck = (html = '') => /<span aria-hidden="true" data-struck="([^"]*)" class="([^"]*)"><\/span>/.exec(html)
+    const ink = (html = '') => /<span class="([^"]*\btext-ink\b[^"]*)">([^<]*)<\/span><span aria-hidden/.exec(html)
     expect(row).toContain('aria-label="Mark &quot;Water the plants&quot; as not done"')
-    expect(row).toContain('border-ink bg-ink text-paper')
-    expect(row).toContain('<svg')
-    expect(row).toContain('text-ink-muted">Water the plants</span>')
+    expect(fill(row)).toMatch(/\bbg-ink\b/)
+    expect(fill(row)).not.toMatch(/scale-50|opacity-0/)
+    expect(check(row)).toContain('[clip-path:inset(0)]')
+    expect(check(row)).toContain('text-paper')
+    expect(struck(row)?.[2]).toMatch(/\btext-ink-muted line-through\b.*\[clip-path:inset\(0\)\]/)
+    // The struck copy is drawn from its attribute: the words are in the page once.
+    expect(struck(row)?.[1]).toBe('Water the plants')
+    expect(struck(row)?.[2]).toContain('before:content-[attr(data-struck)]')
+    expect(row?.match(/Water the plants</g)).toHaveLength(1)
+    expect(ink(row)?.[1]).toContain('[clip-path:inset(0_0_0_100%)]')
     expect(row).toContain('<span class="sr-only">Done.</span>')
     const [open] = rowsOf(shell(remindersView()))
-    expect(open).not.toContain('bg-ink')
-    expect(open).not.toContain('<svg')
-    expect(open).toContain('text-ink">Return the library book</span>')
+    expect(fill(open)).toMatch(/\bscale-50 opacity-0\b/)
+    expect(check(open)).toContain('[clip-path:inset(0_100%_0_0)]')
+    expect(struck(open)?.[2]).toContain('[clip-path:inset(0_100%_0_0)]')
+    expect(ink(open)?.[1]).toContain('[clip-path:inset(0)]')
+    expect(ink(open)?.[2]).toBe('Return the library book')
+    expect(open).not.toContain('Done.')
+  })
+
+  it('lets its tick give under a press (to 94%) while it can be pressed', () => {
+    const [row] = rowsOf(shell(remindersView()))
+    expect(row).toMatch(/<button type="button"[^>]*class="group [^"]*cursor-pointer active:scale-94"/)
+    const [locked] = rowsOf(shell(remindersView(), { locked: true }))
+    expect(locked).not.toContain('active:scale-94')
   })
 
   it('puts the time beside the text while both fit, and under it when not: one line that wraps', () => {
@@ -590,5 +622,71 @@ describe('the focus after a tick', () => {
     expect(focusAfterTick(after([]), 1)).toBe(APP_CLOSE_ID)
     expect(focusAfterTick(null, 1)).toBe(APP_CLOSE_ID)
     expect(focusAfterTick(calendarView(), 1)).toBe(APP_CLOSE_ID)
+  })
+})
+
+describe('a ticked row on its way out', () => {
+  it('keeps its name while the list is listed again and the numbers change; two alike go by their order', () => {
+    const [first] = keyedRows(remindersView().rows.slice(1))
+    const [again] = keyedRows([{ ...remindersView().rows[1], n: 1 }])
+    expect(first.key).toBe(again.key)
+    const twins = keyedRows([remindersView().rows[1], { ...remindersView().rows[1], n: 2 }])
+    expect(new Set(twins.map(({ key }) => key)).size).toBe(2)
+  })
+
+  it('is found on a newer list by its text, its time and whether it is done, not by its number', () => {
+    const dentist = remindersView().rows[1]
+    const newer = [{ ...dentist, n: 1 }, remindersView().rows[2]]
+    expect(sameRow(newer, dentist)?.n).toBe(1)
+    expect(sameRow(newer, { ...dentist, done: true })).toBeUndefined()
+  })
+
+  it("is ticked by the assistant's change once its yes was given, when the question changes whether it is done", () => {
+    const status = reminder('r1', {
+      title: 'Change this reminder?',
+      rows: [
+        { label: 'Reminder', value: 'Call the dentist', was: null },
+        { label: 'Status', value: 'Done', was: 'Not done' },
+      ],
+    })
+    expect(changesDone([text('Sure.'), asked(status, 'doing')])).toBe(true)
+    expect(changesDone([asked(status, 'done')])).toBe(true)
+    for (const outcome of ['waiting', 'declined', 'failed', 'left'] as const) {
+      expect(changesDone([asked(status, outcome)]), outcome).toBe(false)
+    }
+    // A question with no "Status" row (a delete) does not tick; nor does an older one.
+    expect(changesDone([asked(reminder('r2'), 'done')])).toBe(false)
+    expect(changesDone([asked(status, 'done'), asked(reminder('r2'), 'done')])).toBe(false)
+    expect(changesDone([])).toBe(false)
+  })
+
+  it('names a list by its app, title, tab and search, as the island keys its scrolling part', () => {
+    expect(listName(remindersView())).toBe('reminders|Today|today|null')
+    expect(listName(calendarView())).toBe('calendar|Tomorrow|tomorrow|null')
+  })
+
+  it('ticks in 180ms, and Splash cheers for 700ms', () => {
+    const css = readFileSync(join(import.meta.dirname, '..', 'src', 'index.css'), 'utf8')
+    expect(css).toContain('--motion-tick: 180ms;')
+    expect(css).toContain('--motion-cheer: 700ms;')
+    expect(TICK_HOLD_MS).toBe(600)
+  })
+})
+
+describe('the tabs', () => {
+  it("draw one indicator over the line, a copy of the tabs in the chosen look, hidden from screen readers", () => {
+    const html = shell(remindersView({ filter: { tab: 'week' } }))
+    const indicators = html.match(/<div aria-hidden="true" data-tab-indicator=""[^>]*>/g) ?? []
+    expect(indicators).toHaveLength(1)
+    expect(indicators[0]).toContain('pointer-events-none absolute inset-0')
+    // One solid pill of ink, gaps and all, as it slides between tabs.
+    expect(indicators[0]).toContain(' bg-ink ')
+    expect(indicators[0]).toContain('transition-[clip-path] duration-(--motion-base) ease-out')
+    // Until it is placed, it shows none of the tabs.
+    expect(indicators[0]).toContain('[clip-path:inset(50%)]')
+    // Every tab drawn alike under it: the fill is the indicator's.
+    for (const tab of tabsOf(html)) expect(tab).toContain('border-rule text-ink')
+    expect(html).toMatch(/aria-label="Lists" role="group" class="island-tabs relative /)
+    expect(shell(clockView())).not.toContain('data-tab-indicator')
   })
 })

@@ -123,6 +123,9 @@ export function failureLine(action: ViewAction['action'], name: string): string 
   return action === 'open' ? "Couldn't open that email." : `Could not reach ${name}.`
 }
 
+/** The one line that says a tick was refused because Splash is working on something. */
+export const BUSY_LINE = 'Splash is busy. Try again in a moment.'
+
 /** The id of the island's close button, which the focus is handed to when nothing else fits. */
 export const APP_CLOSE_ID = 'close-app'
 

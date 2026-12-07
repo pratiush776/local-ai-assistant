@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { MAIL_BACK_ID, mailRowId, senderName } from '../core/mail'
 import type { MailRow, MailView, OpenEmail } from '../core/types'
+import { listName, useRowsArrive } from '../theme/motion'
 import { ASKING, Failure } from './AppList'
 import { BackIcon, SearchIcon, StarIcon } from './Icons'
 import { IslandScroll } from './Island'
@@ -47,7 +48,10 @@ export function MailSearch({ view, onSearch }: { view: MailView; onSearch: (quer
   )
 }
 
-/** The emails of the list, each a button that opens it, each row marked with its number (AppList). */
+/**
+ * The emails of the list, each a button that opens it, each row marked with its number
+ * (AppList). A new list's rows, and a batch's, come in (useRowsArrive).
+ */
 export function MailRows({
   view,
   locked,
@@ -57,8 +61,10 @@ export function MailRows({
   locked: boolean
   onOpen: (n: number) => void
 }) {
+  const list = useRef<HTMLUListElement>(null)
+  useRowsArrive(list, listName(view))
   return (
-    <ul>
+    <ul ref={list}>
       {view.rows.map((row) => (
         <li key={row.n} className="border-t border-rule" data-row={row.n}>
           <Row row={row} asking={view.asking === row.n} locked={locked} onOpen={onOpen} />
