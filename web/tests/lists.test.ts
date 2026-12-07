@@ -1,15 +1,46 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  ASKING_SHOWN_MS,
+  askingLine,
+  askingSaid,
   atCeiling,
   ceilingLine,
   LIST_CEILING,
+  listKey,
   loadedLine,
   rowWindow,
   WINDOW_PAUSE_MS,
   WindowReports,
   type WindowReportsOptions,
 } from '../src/core/lists'
-import type { RowWindow } from '../src/core/types'
+import type { RowWindow, View } from '../src/core/types'
+
+describe('a new list on its way', () => {
+  it('shows nothing of the wait for its first 150 ms', () => {
+    expect(ASKING_SHOWN_MS).toBe(150)
+  })
+
+  it('says "Loading…" for a tab, naming it to a screen reader, and "Searching…" for a search', () => {
+    expect(askingLine({ run: 1, tab: 'unread' })).toBe('Loading…')
+    expect(askingSaid({ run: 1, tab: 'unread' }, 'Unread')).toBe('Loading Unread')
+    expect(askingLine({ run: 1, tab: null })).toBe('Searching…')
+    expect(askingSaid({ run: 1, tab: null }, undefined)).toBe('Searching…')
+  })
+
+  it('is another list for another app, tab or search; the same for more rows, a change or an email open', () => {
+    const view = {
+      app: 'mail',
+      version: 3,
+      title: 'Latest',
+      filter: { tab: 'all', search: null },
+    } as unknown as View
+    const same = { ...view, version: 4, open: { n: 1 } } as unknown as View
+    expect(listKey(same)).toBe(listKey(view))
+    expect(listKey({ ...view, title: 'Unread', filter: { tab: 'unread', search: null } } as View)).not.toBe(listKey(view))
+    expect(listKey({ ...view, filter: { tab: null, search: 'amazon' } } as View)).not.toBe(listKey(view))
+    expect(listKey({ ...view, app: 'reminders' } as View)).not.toBe(listKey(view))
+  })
+})
 
 describe('a long list', () => {
   it('stops at 200 rows, and says so in one line; Mail says how to find the rest', () => {

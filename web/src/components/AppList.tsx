@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { atCeiling, ceilingLine, rowWindow } from '../core/lists'
+import {
+  ASKING_SHOWN_MS,
+  askingLine,
+  askingSaid,
+  atCeiling,
+  ceilingLine,
+  listKey,
+  rowWindow,
+  type ListAsk,
+} from '../core/lists'
 import type { RowWindow, View } from '../core/types'
 import { IslandScroll } from './Island'
 
@@ -18,8 +27,8 @@ export function Failure({ line }: { line: string | null }) {
 }
 
 /**
- * What a list needs (from ChatApp) to load more of itself as it scrolls, and to say which
- * of its rows are on the screen.
+ * What a list needs (from ChatApp) to load more of itself as it scrolls, to say which of
+ * its rows are on the screen, to wait for a new list, and to take a newer one.
  */
 export interface ListFeed {
   /** The next batch: asked for and not in yet (`loading`), or it did not load (`failed`). */
@@ -32,6 +41,15 @@ export interface ListFeed {
   onMore: () => void
   /** The first and last rows on the screen of the list at `version` (`null`: none, or the list is gone). */
   onWindow: (version: number, rows: RowWindow | null) => void
+  /** A new list asked for (a tab pressed, a search made) and not in yet; `null`: none is. */
+  asking: ListAsk | null
+  /**
+   * Shows the newer list the backend made of this one behind it, which waits while the
+   * person reads further down; `null`: none waits.
+   */
+  onNewer: (() => void) | null
+  /** The version at which this list was listed again and taken in place of the one shown; its rows ease in. */
+  refreshed: number | null
 }
 
 interface Props {
@@ -57,9 +75,19 @@ interface Props {
  * then the rows, the only part that scrolls once the island reaches its cap, and the end of
  * the list (`ListEnd`). Every part keeps one side inset. Where the island is narrow (a
  * phone) the tabs scroll sideways on one line.
+ *
+ * While a new list is on its way (`feed.asking`) the tab pressed shows chosen, the rows
+ * stay in place but quiet and take no press, and the tabs and the search box still work;
+ * past `ASKING_SHOWN_MS` a quiet row under the tabs says it is coming, and the polite
+ * region says so once. A newer list of the same tab that waits (`feed.onNewer`) is offered
+ * by one quiet control under the tabs.
  */
 export function AppList({ view, locked, failure, feed, onTab, lead, heading, empty, children }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
+  const { asking } = feed
+  // A fast answer shows nothing of the wait.
+  const slow = useAfter(asking?.run ?? null, ASKING_SHOWN_MS)
+  const chosenTab = asking !== null && asking.tab !== null ? asking.tab : view.filter.tab
   return (
     <>
       {lead}
@@ -72,7 +100,7 @@ export function AppList({ view, locked, failure, feed, onTab, lead, heading, emp
           className="island-tabs flex shrink-0 flex-wrap gap-2 px-5 pt-3 pb-3.5 @max-[32rem]:flex-nowrap @max-[32rem]:gap-1.5 @max-[32rem]:overflow-x-auto @max-[32rem]:px-3.5 @max-[32rem]:pt-2.5 @max-[32rem]:pb-3"
         >
           {view.tabs.map((tab) => {
-            const chosen = view.filter.tab === tab.id
+            const chosen = chosenTab === tab.id
             return (
               <button
                 key={tab.id}
@@ -93,36 +121,65 @@ export function AppList({ view, locked, failure, feed, onTab, lead, heading, emp
           })}
         </div>
       )}
+      {asking !== null && slow && (
+        <p className={`${QUIET_ROW} shrink-0`}>
+          <span className="animate-ebb motion-reduce:animate-none">{askingLine(asking)}</span>
+        </p>
+      )}
+      {feed.onNewer !== null && (
+        <div className={`${QUIET_ROW} shrink-0`}>
+          <button
+            type="button"
+            onClick={feed.onNewer}
+            className="-ms-3 flex min-h-11 cursor-pointer items-center gap-1 rounded-full px-3 pointer-fine:hover:bg-tint"
+          >
+            New mail · <span className="font-medium text-ink">Show</span>
+          </button>
+        </div>
+      )}
       {heading !== undefined && (
         <h3 className="shrink-0 px-5 pt-4 pb-2.5 text-label text-ink-muted @max-[32rem]:px-3.5 @max-[32rem]:pt-3">
           {heading}
         </h3>
       )}
       <Failure line={failure} />
-      {/* Says each batch that loads. Always there and empty until then, so it is heard. */}
+      {/* Says that a new list is on its way, and each batch that loads. Always there and
+          empty until then, so it is heard. */}
       <p aria-live="polite" className="sr-only">
-        {feed.loaded && <span key={feed.loaded.id}>{feed.loaded.line}</span>}
-      </p>
-      {/* A new list (another app, tab or search) starts at its top; a row changing (a
-          star, a tick, a question) or a batch coming keeps the place. */}
-      <IslandScroll ref={scroller} key={`${view.app}|${view.title}|${view.filter.tab}|${view.filter.search}`}>
-        {empty !== null ? (
-          <p className="border-t border-rule px-5 py-4 text-message text-ink-muted @max-[32rem]:px-3.5">
-            {empty}
-          </p>
+        {asking !== null && slow ? (
+          <span key={asking.run}>{askingSaid(asking, view.tabs.find((tab) => tab.id === asking.tab)?.label)}</span>
         ) : (
-          <>
-            {children}
-            <ListEnd view={view} scroller={scroller} feed={feed} />
-          </>
+          feed.loaded && <span key={feed.loaded.id}>{feed.loaded.line}</span>
         )}
+      </p>
+      {/* A new list (another app, tab or search, or the same listed again and taken) starts
+          at its top; a row changing (a star, a tick, a question) or a batch coming keeps
+          the place. */}
+      <IslandScroll ref={scroller} key={`${listKey(view)}|${feed.refreshed ?? ''}`} busy={asking !== null}>
+        <div
+          inert={asking !== null}
+          className={`transition-opacity duration-(--motion-base) ease-out ${asking !== null ? 'opacity-45' : ''} ${
+            feed.refreshed !== null ? 'starting:opacity-0' : ''
+          }`}
+        >
+          {empty !== null ? (
+            <p className="border-t border-rule px-5 py-4 text-message text-ink-muted @max-[32rem]:px-3.5">
+              {empty}
+            </p>
+          ) : (
+            <>
+              {children}
+              <ListEnd view={view} scroller={scroller} feed={feed} />
+            </>
+          )}
+        </div>
       </IslandScroll>
     </>
   )
 }
 
-const END_ROW =
-  'flex min-h-12 items-center border-t border-rule px-5 text-meta text-ink-muted @max-[32rem]:px-3.5'
+/** A quiet row of words about the list: at its end, or pinned under its tabs. */
+const QUIET_ROW = 'flex min-h-12 items-center border-t border-rule px-5 text-meta text-ink-muted @max-[32rem]:px-3.5'
 
 /**
  * The end of a list, after its last row: while the list goes on, a quiet row that asks for
@@ -151,7 +208,7 @@ function ListEnd({ view, scroller, feed }: { view: View; scroller: RefObject<HTM
     return (
       // Never the row the browser keeps in place as rows come above it; it takes the
       // focus from "Try again" as that goes, so the focus stays at the end of the list.
-      <div ref={end} tabIndex={-1} className={`${END_ROW} focus-visible:-outline-offset-2 [overflow-anchor:none]`}>
+      <div ref={end} tabIndex={-1} className={`${QUIET_ROW} focus-visible:-outline-offset-2 [overflow-anchor:none]`}>
         {feed.batch === 'failed' ? (
           <button
             type="button"
@@ -169,7 +226,7 @@ function ListEnd({ view, scroller, feed }: { view: View; scroller: RefObject<HTM
       </div>
     )
   }
-  return atCeiling(view.rows.length, view.more) ? <p className={END_ROW}>{ceilingLine(view.app)}</p> : null
+  return atCeiling(view.rows.length, view.more) ? <p className={QUIET_ROW}>{ceilingLine(view.app)}</p> : null
 }
 
 /** Whether `end` begins within one screenful below the visible part of the scrolling `box`. */
@@ -254,6 +311,17 @@ function useRowWindow(
     for (const row of rows.shown) if (!row.isConnected) rows.shown.delete(row)
     rows.tell()
   }, [scroller, version])
+}
+
+/** Whether `id` has stayed the same for `ms` (never while it is `null`). */
+function useAfter(id: number | null, ms: number): boolean {
+  const [past, setPast] = useState<number | null>(null)
+  useEffect(() => {
+    if (id === null) return
+    const timer = setTimeout(() => setPast(id), ms)
+    return () => clearTimeout(timer)
+  }, [id, ms])
+  return id !== null && past === id
 }
 
 /** A ref that always holds the newest `value`, for listeners set up once. */

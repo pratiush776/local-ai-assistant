@@ -150,6 +150,13 @@
   .chat-row:has(> a:active) {
     scale: 0.97;
   }
+  /* A button that opens a menu loses `:active` as the menu opens on the press: its press is
+     drawn from code (`data-dipped`, AppsMenu.tsx), and not at all where motion is reduced. */
+  @media (prefers-reduced-motion: no-preference) {
+    button[data-dipped] {
+      scale: 0.97;
+    }
+  }
   /* A hover colour eases in. Only the element under the pointer takes it, so switching the
      theme still changes every colour at once. */
   @media (hover: hover) {

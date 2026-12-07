@@ -116,6 +116,9 @@ const feed = (changes: Partial<ListFeed> = {}): ListFeed => ({
   loaded: null,
   onMore: noop,
   onWindow: noop,
+  asking: null,
+  onNewer: null,
+  refreshed: null,
   ...changes,
 })
 
@@ -297,6 +300,55 @@ describe('the end of a list', () => {
     expect(live(shell(remindersView({ more: true })))).toBe('')
     const html = shell(remindersView({ more: true }), { feed: feed({ loaded: { id: 1, line: '25 more reminders loaded' } }) })
     expect(words(live(html) ?? '')).toEqual(['25 more reminders loaded'])
+  })
+})
+
+describe('a list waiting for a new one', () => {
+  /** The element that holds the rows (and the end of the list), up to its first row. */
+  const holder = (html: string) => {
+    const start = html.indexOf('>', html.indexOf('class="island-scroll')) + '><div>'.length
+    return html.slice(start, html.indexOf('>', start) + 1)
+  }
+  const asking = { run: 1, tab: 'later' }
+
+  it('shows the tab pressed chosen at once, before the new list is in', () => {
+    const tabs = tabsOf(shell(remindersView(), { feed: feed({ asking }) }))
+    expect(tabs.map((tab) => tab.includes('aria-pressed="true"'))).toEqual([false, false, true, false])
+    expect(tabs[2]).toContain('bg-ink')
+    // A search keeps the tab chosen until its list is in.
+    const searching = tabsOf(shell(remindersView(), { feed: feed({ asking: { run: 1, tab: null } }) }))
+    expect(searching.map((tab) => tab.includes('aria-pressed="true"'))).toEqual([true, false, false, false])
+  })
+
+  it('keeps its rows in place, quiet and out of reach of a press, the list busy; the tabs stay pressable', () => {
+    const html = shell(remindersView(), { feed: feed({ asking }) })
+    expect(holder(html)).toMatch(/^<div inert="" class="[^"]*\bopacity-45\b/)
+    // Busy where a screen reader still reaches it: on the list, outside what is inert.
+    expect(html).toContain('<div aria-busy="true" class="island-scroll')
+    expect(rowsOf(html)).toHaveLength(3)
+    expect(tabsOf(html).some((tab) => tab.includes('aria-disabled'))).toBe(false)
+    const calm = shell(remindersView())
+    expect(holder(calm)).not.toMatch(/inert|opacity-45/)
+    expect(holder(calm)).toContain('transition-opacity')
+    expect(calm).not.toContain('aria-busy')
+  })
+
+  it('says nothing of the wait at first: a fast answer shows no flash', () => {
+    const html = shell(remindersView(), { feed: feed({ asking }) })
+    expect(html).not.toContain('Loading…')
+    expect(/<p aria-live="polite" class="sr-only">([\s\S]*?)<\/p>/.exec(html)?.[1]).toBe('')
+  })
+
+  it('offers a newer list of the same tab with one quiet control under the tabs', () => {
+    const html = shell(remindersView(), { feed: feed({ onNewer: noop }) })
+    const start = html.indexOf('class="island-scroll')
+    expect(html.slice(0, start)).toMatch(/<button type="button"[^>]*>New mail · <span class="font-medium text-ink">Show<\/span><\/button>/)
+    expect(shell(remindersView())).not.toContain('New mail')
+  })
+
+  it('eases in the rows of a list listed again and taken in place of the one shown', () => {
+    expect(holder(shell(remindersView(), { feed: feed({ refreshed: 5 }) }))).toContain('starting:opacity-0')
+    expect(holder(shell(remindersView()))).not.toContain('starting:')
   })
 })
 

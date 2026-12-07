@@ -130,8 +130,8 @@ function Row({
 }
 
 /**
- * An email open on the list, as a ladder: the quiet way back (and where the email is in
- * the list), then the subject as the title, both pinned; then each message, its sender
+ * An email open on the list, as a ladder: the quiet way back, named after the list (and
+ * the email's number on it), then the subject as the title, both pinned; then each message, its sender
  * and time over its text at a reading measure, with room between the two. A long subject
  * wraps in full: it is never cut.
  */
@@ -159,9 +159,8 @@ export function MailOpen({
           <span className="sr-only">Back to </span>
           <span className="truncate">{view.title}</span>
         </button>
-        <span className="shrink-0 text-meta text-ink-muted tabular-nums">
-          {open.n} of {view.rows.length}
-        </span>
+        {/* Its place alone: the list may go on past the rows loaded, and Mail has no total. */}
+        <span className="shrink-0 text-meta text-ink-muted tabular-nums">Email {open.n}</span>
       </div>
       <h3 className="shrink-0 px-5 pt-1 pb-4 font-display text-panel-title leading-[1.3] wrap-break-word @max-[32rem]:px-3.5 @max-[32rem]:pb-3">
         {open.subject}

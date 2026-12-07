@@ -7,10 +7,11 @@ import {
   clickView,
   failureLine,
   rowsLocked,
+  type ClickOutcome,
   type ViewClick,
 } from '../core/apps'
-import { loadedLine, WINDOW_PAUSE_MS, WindowReports } from '../core/lists'
-import { MAIL_BACK_ID, mailRowId } from '../core/mail'
+import { listKey, loadedLine, WINDOW_PAUSE_MS, WindowReports, type ListAsk } from '../core/lists'
+import { fromKeptPage, KEPT_REREAD_MS, MAIL_BACK_ID, mailRowId } from '../core/mail'
 import { focusAfterTick } from '../core/reminders'
 import type { Thread, View } from '../core/types'
 import { threadQuery, useAppView, useServices, useShell } from '../services'
@@ -23,6 +24,12 @@ import { MESSAGE_FIELD_ID } from './Composer'
 
 /** Where the focus goes once a click is answered: an element's id, chosen by the view after it. */
 type FocusAfter = string | null | ((after: View | null) => string)
+
+/** A click that asks for a new list: a tab, or a search. */
+type ListClick = Extract<ViewClick, { action: 'tab' } | { action: 'search' }>
+
+const sameClick = (a: ListClick, b: ListClick) =>
+  a.action === 'tab' ? b.action === 'tab' && a.tab === b.tab : b.action === 'search' && a.query === b.query
 
 /**
  * The list's next batch, by the version of the view it was asked on: on its way, waiting
@@ -51,12 +58,26 @@ interface Batch {
  * open again. While the island's own menu is open, Escape and a press anywhere close that
  * menu first. Another app could not be opened: the island says so in its line.
  *
+ * A tab pressed or a search made asks for a new list (`askList`), and the list waits for
+ * it (AppList). The newest press wins: one made while another is on its way goes out once
+ * that one is answered, on its answer, which is not drawn. A list that could not be made
+ * leaves the list as it was, with the line.
+ *
  * The list loads its next batch as it scrolls (`more`): one at a time; a batch that did
  * not load says so in the line and offers to try again; one refused because the chat is
  * busy is asked for again once the turn ends; a polite line says how many came. The rows
  * on the screen are reported to the backend (`WindowReports`) once the list is still and
  * the island at rest, and at once before a message is sent (`flushRef`). Both happen only
- * while the island is open on the chat's newest view.
+ * while the island is open on the chat's newest view and no new list is on its way, and
+ * neither while a newer list is offered (the backend no longer holds the list shown: it
+ * would refuse both as stale).
+ *
+ * A Mail list shown from a page of Gmail's the backend kept (`fromKeptPage`) may be listed
+ * again behind it: the chat is read again once, `KEPT_REREAD_MS` after the list is shown,
+ * and whenever a report or a batch of it is refused as stale (`readAgain`). A newer view
+ * found there takes its place, its rows easing in; but where the person has scrolled the
+ * list, the list stays, and the newer one is offered (`ListFeed.onNewer`) and shown from
+ * its top when they ask for it.
  */
 export function ChatApp({
   threadId,
@@ -89,8 +110,29 @@ export function ChatApp({
   const refocus = useRef(false)
   const key = threadQuery(api, threadId).queryKey
 
-  // The island is open on the chat's newest view: only then does its list load or report.
-  const current = phase === 'open' && newest !== null && newest.version === view.version
+  // A new list asked for and not drawn yet; `until` is the version it was answered with,
+  // as the answer reaches the drawing a moment after it comes.
+  const [asking, setAsking] = useState<(ListAsk & { until: number | null }) | null>(null)
+  const askingNow = asking !== null && (asking.until === null || view.version < asking.until) ? asking : null
+  // The newest press not sent yet, and the one on its way.
+  const wanted = useRef<ListClick | null>(null)
+  const sending = useRef<ListClick | null>(null)
+  const runs = useRef(0)
+  // A newer view of the list, offered while the person reads further down (`on`: the
+  // version it would replace).
+  const [newer, setNewer] = useState<{ on: number; view: View } | null>(null)
+  const newerNow = newer?.on === view.version ? newer.view : null
+  // The list as listed again and taken in place of the one shown, until another list is drawn.
+  const [refreshed, setRefreshed] = useState<{ version: number; list: string } | null>(null)
+  const drawnRefresh = refreshed !== null && view.version >= refreshed.version
+  if (drawnRefresh && refreshed.list !== listKey(view)) setRefreshed(null)
+  // The list from a kept page the chat was read again for.
+  const reread = useRef<string | null>(null)
+
+  // The island is open on the chat's newest view and no new list is on its way: only then
+  // does its list load or report, and neither while a newer list is offered.
+  const current = phase === 'open' && newest !== null && newest.version === view.version && askingNow === null
+  const reporting = current && newerNow === null
   const [batch, setBatch] = useState<Batch | null>(null)
   const batchNow = batch?.version === view.version ? batch.state : null
   // What the polite line last said, for the view that batch made.
@@ -103,34 +145,34 @@ export function ChatApp({
   }
   // The batch on its way, which a report waits for.
   const landing = useRef<Promise<unknown> | null>(null)
-  // What the reports read, as of the latest drawing.
-  const latest = useRef({ current, threadId })
+  // What the reports and the reread of a list read, as of the latest drawing.
+  const latest = useRef({ reporting, threadId, readAgain, stale })
   useEffect(() => {
-    latest.current = { current, threadId }
+    latest.current = { reporting, threadId, readAgain, stale }
   })
   // One for the life of the app, made on first use (never while drawing).
   const reportsRef = useRef<WindowReports | null>(null)
   const reports = useCallback(() => {
     reportsRef.current ??= new WindowReports({
       pause: WINDOW_PAUSE_MS,
-      ready: () => latest.current.current,
+      ready: () => latest.current.reporting,
       settled: async () => {
         await Promise.all([island.current ? afterMorph(island.current) : null, landing.current])
       },
       send: async (version, rows) => {
         const id = latest.current.threadId
         const result = await api.view(id, { action: 'window', ...rows }, version)
-        // Reported on an older view: the chat is read again, and its newest list reported.
-        if (result.kind === 'stale') void queryClient.invalidateQueries({ queryKey: threadQuery(api, id).queryKey })
+        // Reported on an older view: the chat is read again (`stale`), and its newest list reported.
+        if (result.kind === 'stale') void latest.current.stale()
         return result.kind === 'view'
       },
     })
     return reportsRef.current
-  }, [api, queryClient, island])
+  }, [api, island])
 
   useEffect(() => {
-    if (current) reports().poke()
-  }, [current, reports])
+    if (reporting) reports().poke()
+  }, [reporting, reports])
 
   // Closed or gone, nothing more is reported; a message sent sends the report that waits first.
   useEffect(() => {
@@ -196,7 +238,7 @@ export function ChatApp({
       }
       setBatch(null)
     } else if (outcome.kind === 'reread') {
-      await queryClient.invalidateQueries({ queryKey: key })
+      await stale()
       setBatch(null)
     } else if (outcome.kind === 'none') {
       setBatch({ version: on.version, state: 'waiting' })
@@ -209,12 +251,128 @@ export function ChatApp({
     reports().poke()
   }
 
+  /**
+   * Asks for the new list of a tab pressed or a search made. The newest press wins: one
+   * made while another is on its way waits for that one's answer and goes out on it.
+   */
+  async function askList(press: ListClick) {
+    const last = wanted.current ?? sending.current
+    if (last !== null && sameClick(last, press)) return
+    setFailed(null)
+    wanted.current = press
+    const tab = press.action === 'tab' ? press.tab : null
+    if (sending.current !== null) {
+      setAsking((now) => now && { ...now, tab })
+      return
+    }
+    runs.current += 1
+    setAsking({ run: runs.current, tab, until: null })
+    let on = view
+    // The newest answer, drawn once no newer press waits on it.
+    let answer: View | null | undefined
+    let outcome: ClickOutcome = { kind: 'none' }
+    let next: ListClick | null = press
+    while (next !== null) {
+      wanted.current = null
+      sending.current = next
+      outcome = await clickView(api, threadId, on, next, running)
+      sending.current = null
+      // A list that could not be made changed nothing: a press that waits goes out on the same view.
+      if (outcome.kind === 'error') {
+        next = wanted.current
+        continue
+      }
+      if (outcome.kind !== 'view') break
+      answer = outcome.view
+      if (answer === null) break
+      on = answer
+      next = wanted.current
+    }
+    // A press that waited on a refusal (a stale view, a busy chat) is dropped with it.
+    wanted.current = null
+    if (answer !== undefined) {
+      const drawn = answer
+      queryClient.setQueryData<Thread>(key, (thread) => (thread ? { ...thread, view: drawn } : thread))
+    }
+    if (outcome.kind === 'reread') await queryClient.invalidateQueries({ queryKey: key })
+    if (outcome.kind === 'error') setFailed({ version: on.version, line: failureLine(press.action, appName(on.app)) })
+    const until = answer ? answer.version : null
+    setAsking((now) => (now === null || until === null ? null : { ...now, until }))
+  }
+
+  /** Takes `fresh`, the list listed again, in place of the one shown: from its top, its rows easing in. */
+  function takeFresh(fresh: View) {
+    queryClient.setQueryData<Thread>(key, (thread) =>
+      thread && (thread.view === null || thread.view.version < fresh.version) ? { ...thread, view: fresh } : thread,
+    )
+    setRefreshed({ version: fresh.version, list: listKey(fresh) })
+    setNewer(null)
+  }
+
+  /**
+   * Reads the chat again for a newer view than the list at `version` (`list`), shown from
+   * a kept page: a newer one is taken in its place, or, where the person has scrolled the
+   * list and it is the same list, offered (they keep the one they read). Nothing is done
+   * once `gone` says the list is no longer the one shown.
+   */
+  async function readAgain(version: number, list: string, gone: () => boolean = () => false) {
+    let fresh: View | null
+    try {
+      fresh = (await api.thread(threadId)).view
+    } catch {
+      return // Not read: the list stays as it is.
+    }
+    if (gone() || fresh === null || fresh.version <= version) return
+    const scrolled = (island.current?.querySelector('.island-scroll')?.scrollTop ?? 0) > 0
+    const same = fresh.app === 'mail' && fresh.open === null && listKey(fresh) === list
+    if (same && scrolled) setNewer({ on: version, view: fresh })
+    else takeFresh(fresh)
+  }
+
+  // A Mail list from a kept page, named by the list and the page (a batch loaded or an
+  // email opened and closed is the same one): the chat is read again once, a moment after
+  // it is shown, and on any refusal of the list as stale (a report of its rows, its next
+  // batch), so that the newer list reaches it the same way.
+  const kept =
+    view.app === 'mail' && view.open === null && fromKeptPage(view) ? `${listKey(view)}|${view.fetched_at}` : null
+  const shownList = listKey(view)
+  const shownVersion = view.version
+  /** The chat's view is newer than the list shown (a report or a batch was refused as stale): read the chat again. */
+  async function stale() {
+    if (kept === null) {
+      await queryClient.invalidateQueries({ queryKey: key })
+      return
+    }
+    reread.current = kept
+    await readAgain(shownVersion, shownList)
+  }
+
+  const rereadDue = current && kept !== null ? kept : null
+  useEffect(() => {
+    if (rereadDue === null || reread.current === rereadDue) return
+    let gone = false
+    const timer = setTimeout(() => {
+      // Read already, on a refusal as stale.
+      if (reread.current === rereadDue) return
+      reread.current = rereadDue
+      void latest.current.readAgain(shownVersion, shownList, () => gone)
+    }, KEPT_REREAD_MS)
+    return () => {
+      gone = true
+      clearTimeout(timer)
+    }
+  }, [rereadDue, shownList, shownVersion])
+
   const feed: ListFeed = {
     batch: batchNow === null ? null : batchNow === 'failed' ? 'failed' : 'loading',
-    ready: current,
+    // No batch of a list a newer one is offered for: it would be refused as stale.
+    ready: current && newerNow === null,
     loaded: loaded?.version === view.version ? { id: loaded.id, line: loaded.line } : null,
     onMore: () => void loadMore(),
     onWindow: (version, rows) => reports().seen(version, rows),
+    asking: askingNow && { run: askingNow.run, tab: askingNow.tab },
+    onNewer: newerNow && (() => takeFresh(newerNow)),
+    refreshed: drawnRefresh && refreshed.list === listKey(view) ? refreshed.version : null,
   }
 
   // The listeners below close the view drawn last.
@@ -282,8 +440,8 @@ export function ChatApp({
         )
       }
       // The focus stays on the tab, or in the search box.
-      onTab={(tab) => void click({ action: 'tab', tab }, null)}
-      onSearch={(query) => void click({ action: 'search', query }, null)}
+      onTab={(tab) => void askList({ action: 'tab', tab })}
+      onSearch={(query) => void askList({ action: 'search', query })}
       onSwitch={(app) => {
         refocus.current = true
         void openApp(app)

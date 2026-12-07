@@ -18,7 +18,7 @@ import {
   startApp,
 } from '../src/core/apps'
 import { LiveTurns } from '../src/core/live'
-import { senderName } from '../src/core/mail'
+import { fromKeptPage, KEPT_REREAD_MS, senderName } from '../src/core/mail'
 import { readEvents } from '../src/core/sse'
 import { applyEvent, startTurn } from '../src/core/turn'
 import type { DecisionKind, MailView, TurnEvent, View, ViewAction, ViewResult } from '../src/core/types'
@@ -32,6 +32,7 @@ function mailView(changes: Partial<MailView> = {}): MailView {
     version: 3,
     title: 'Latest',
     as_of: '2026-12-05T14:00:00Z',
+    fetched_at: '2026-12-05T14:00:00Z',
     filter: { tab: 'all', search: null },
     tabs: [
       { id: 'all', label: 'All' },
@@ -61,7 +62,16 @@ function mail(view: View, options: { locked?: boolean; failure?: string | null }
       view={view}
       locked={options.locked ?? false}
       failure={options.failure ?? null}
-      feed={{ batch: null, ready: true, loaded: null, onMore: noop, onWindow: noop }}
+      feed={{
+        batch: null,
+        ready: true,
+        loaded: null,
+        onMore: noop,
+        onWindow: noop,
+        asking: null,
+        onNewer: null,
+        refreshed: null,
+      }}
       onRow={noop}
       onBack={noop}
       onTab={noop}
@@ -742,6 +752,15 @@ describe('Mail in the island', () => {
   const cell = (row: string | undefined, text: string) =>
     row?.match(new RegExp(`<span class="([^"]*)">${text}</span>`))?.[1] ?? ''
 
+  it('tells a list shown from a page Gmail gave earlier, which the chat is read again for 1.5 s after', () => {
+    expect(fromKeptPage(mailView({ fetched_at: '2026-12-05T13:59:00Z' }))).toBe(true)
+    expect(fromKeptPage(mailView({ fetched_at: '2026-12-05T14:00:00Z' }))).toBe(false)
+    expect(fromKeptPage(mailView({ fetched_at: null }))).toBe(false)
+    // Read as times, not as text: the backend writes whole seconds, a time can carry its milliseconds.
+    expect(fromKeptPage(mailView({ as_of: '2026-12-05T14:00:00.500Z', fetched_at: '2026-12-05T14:00:00Z' }))).toBe(true)
+    expect(KEPT_REREAD_MS).toBe(1500)
+  })
+
   it("shows a sender's name, or the address when it has none", () => {
     expect(senderName('Mark Davies <mark.davies@example.com>')).toBe('Mark Davies')
     expect(senderName('"Davies, Mark" <mark.davies@example.com>')).toBe('Davies, Mark')
@@ -846,7 +865,7 @@ describe('Mail in the island', () => {
     expect(mail(mailView())).not.toContain('role="status"')
   })
 
-  it('shows an open email: back to the list, where it is, its subject and each message', () => {
+  it('shows an open email: back to the list, its number, its subject and each message', () => {
     const html = mail(
       mailView({
         open: {
@@ -859,7 +878,9 @@ describe('Mail in the island', () => {
       }),
     )
     expect(html).toMatch(/<button type="button" id="mail-back"[^>]*>.*Back to .*Latest<\/span><\/button>/)
-    expect(html).toContain('2 of 5')
+    // Its place on the list alone: Mail has no total, and the list may go on past the rows loaded.
+    expect(html).toContain('<span class="shrink-0 text-meta text-ink-muted tabular-nums">Email 2</span>')
+    expect(mail(mailView({ more: true, open: { n: 2, subject: 'Hike', messages: [] } }))).not.toMatch(/\d of \d/)
     expect(html).toContain('Dinner next week?</h3>')
     expect(html).toMatch(/<span class="text-row font-semibold">Sarah Chen<\/span><span class="text-meta text-ink-muted">Yesterday, 6:02 PM<\/span>/)
     expect(html).toMatch(/whitespace-pre-wrap[^>]*>Are you free Thursday\?\n\nSarah<\/p>/)

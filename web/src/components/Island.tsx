@@ -57,15 +57,18 @@ export function Island({ ref, phase, unfolding, folded, label, children }: Props
  * The part of an app that scrolls inside the island once the app reaches the cap (the
  * rows of a list, the text of an email), under the parts that stay pinned above it. A
  * hairline at its top shows that something is scrolled up under them, one at its bottom
- * that more is below. `ref` is for the scrolling box.
+ * that more is below. `ref` is for the scrolling box; `busy`: what it holds is being
+ * replaced (`aria-busy`).
  */
 export function IslandScroll({
   ref,
   className = '',
+  busy = false,
   children,
 }: {
   ref?: RefObject<HTMLDivElement | null>
   className?: string
+  busy?: boolean
   children: ReactNode
 }) {
   const own = useRef<HTMLDivElement>(null)
@@ -91,7 +94,7 @@ export function IslandScroll({
   }, [box])
   return (
     // `relative`: the words for screen readers inside are placed out of the flow.
-    <div ref={box} className={`island-scroll relative ${className}`}>
+    <div ref={box} aria-busy={busy || undefined} className={`island-scroll relative ${className}`}>
       <div>{children}</div>
     </div>
   )

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { Menu } from '@base-ui/react/menu'
 import { APP_SWITCHER_ID, APPS, appName } from '../core/apps'
 import type { AppId } from '../core/types'
@@ -21,6 +21,60 @@ const marked = { [APPS_MENU]: '' }
 const POPUP = `flex w-44 flex-col overflow-hidden rounded-row border border-rule bg-paper py-1 text-ink ${POPUP_MOTION}`
 const LABEL = 'px-4 pt-1.5 pb-1 text-label text-ink-muted'
 
+/** How long a press dips a menu's button at least, in ms: the press motion's own (`--motion-press`). */
+const PRESS_MS = 100
+
+/**
+ * The press of a button that opens a menu, as every other button gives under a press: the
+ * menu opens as the press starts, which takes the button's `:active` away at once, so the
+ * press is drawn from the press itself (`data-dipped`, src/index.css). A pointer dips it
+ * until it is lifted, and for `PRESS_MS` at least, so a quick click shows it too; Enter or
+ * Space dips it once, for `PRESS_MS`.
+ */
+function useDip() {
+  const [dipped, setDipped] = useState(false)
+  // Ends the press drawn now.
+  const lift = useRef<(() => void) | null>(null)
+  useEffect(() => () => lift.current?.(), [])
+
+  function dip(untilUp: boolean) {
+    lift.current?.()
+    let held = untilUp
+    let shown = false
+    const end = () => {
+      clearTimeout(timer)
+      window.removeEventListener('pointerup', up, true)
+      window.removeEventListener('pointercancel', up, true)
+      lift.current = null
+      setDipped(false)
+    }
+    const up = () => {
+      held = false
+      if (shown) end()
+    }
+    const timer = window.setTimeout(() => {
+      shown = true
+      if (!held) end()
+    }, PRESS_MS)
+    if (untilUp) {
+      window.addEventListener('pointerup', up, true)
+      window.addEventListener('pointercancel', up, true)
+    }
+    lift.current = end
+    setDipped(true)
+  }
+
+  return {
+    'data-dipped': dipped ? '' : undefined,
+    onPointerDown: (event: PointerEvent) => {
+      if (event.button === 0) dip(true)
+    },
+    onKeyDown: (event: KeyboardEvent) => {
+      if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) dip(false)
+    },
+  }
+}
+
 interface Props {
   /** The row's height and type, shared with the new-chat row. */
   size: string
@@ -39,10 +93,12 @@ interface Props {
  * the panel; in the sheet, under the button.
  */
 export function AppsMenu({ size, sheet, onOpenApp }: Props) {
+  const press = useDip()
   return (
     <Menu.Root>
       <Menu.Trigger
         {...marked}
+        {...press}
         className={`flex cursor-pointer items-center gap-2 rounded-row ps-3 pe-3 text-start font-medium hover:text-ink-muted ${ROW_HOVER} pointer-fine:data-popup-open:bg-tint ${size}`}
       >
         <GridIcon />
@@ -85,9 +141,11 @@ export function AppSwitcher({ app, locked, onOpenApp }: SwitcherProps) {
   const [open, setOpen] = useState(false)
   if (open && locked) setOpen(false)
   const name = appName(app)
+  const press = useDip()
   return (
     <Menu.Root open={open} onOpenChange={(next) => setOpen(next && !locked)}>
       <Menu.Trigger
+        {...press}
         id={APP_SWITCHER_ID}
         aria-label={`Switch app, current: ${name}`}
         aria-disabled={locked || undefined}

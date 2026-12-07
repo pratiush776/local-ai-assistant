@@ -1,7 +1,37 @@
-import type { RowWindow } from './types'
+import type { RowWindow, View } from './types'
 
 /** The most rows an app's list ever holds: past them, a search finds the rest. */
 export const LIST_CEILING = 200
+
+/**
+ * Which list a view shows (its app, title, tab and search words): another app, tab or
+ * search is another list; a batch loaded, a row changed or an email opened is the same.
+ */
+export function listKey(view: View): string {
+  return `${view.app}|${view.title}|${view.filter.tab}|${view.filter.search}`
+}
+
+/**
+ * A new list asked for and not in yet: a tab pressed (`tab`) or a search made (`tab` is
+ * `null`). `run` names the wait, which goes on while presses follow each other.
+ */
+export interface ListAsk {
+  run: number
+  tab: string | null
+}
+
+/** How long a new list may take before the list says it is on its way, in ms. */
+export const ASKING_SHOWN_MS = 150
+
+/** The quiet row under the tabs while a new list is on its way. */
+export function askingLine(ask: ListAsk): string {
+  return ask.tab === null ? 'Searching…' : 'Loading…'
+}
+
+/** What the polite live region says while a new list is on its way (`label`: the tab's). */
+export function askingSaid(ask: ListAsk, label: string | undefined): string {
+  return ask.tab === null ? 'Searching…' : `Loading ${label ?? ''}`.trim()
+}
 
 /** The rows on the screen, from the numbers of the rows that are (`null`: none is). */
 export function rowWindow(numbers: Iterable<number>): RowWindow | null {

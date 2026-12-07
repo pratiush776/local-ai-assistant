@@ -33,6 +33,10 @@
 // days (50). A view's `window` is the first and last rows on the screen: rows 1 to 8 until
 // the page reports them (none for an empty list). The report changes no version, and is
 // taken while a turn runs or a question waits.
+// A Mail view says when Gmail gave its list (`fetched_at`): at once, but for a search for
+// "library", shown from a page kept a minute; about 0.6 s later that list is listed again
+// behind it, with a newly arrived email at its top, as a new view (once per chat, while
+// the chat still shows that list, nothing open, no turn running and no question waiting).
 //   "policy"       a long Markdown answer with a list
 //   "slow"         a long stream, to stop or reload into
 //   "cut"          ends cut_off
@@ -71,6 +75,10 @@ const CEILING = 200
 const WINDOW_GUESS = 8
 /** The most rows a window holds, from its first. */
 const WINDOW_MOST = 20
+/** How old a kept page of Gmail's is when a list is shown from it. */
+const KEPT_AGE_MS = 60_000
+/** How long after a list from a kept page is shown it is listed again behind it. */
+const AGAIN_MS = 600
 const SAVING_MS = 3000
 const WINDOW_TOKENS = 16384
 /** What every chat begins with (the instructions and the tools), in tokens. */
@@ -543,7 +551,7 @@ function tabsOf(view) {
  * unread one for "unread"), or the user's search words' (`search`, matched in the sender,
  * the subject and the text).
  */
-function mailRows(tab, search) {
+function mailRows(thread, tab, search) {
   const words = search?.toLowerCase()
   const keep = words
     ? (email) =>
@@ -551,29 +559,71 @@ function mailRows(tab, search) {
           text.toLowerCase().includes(words),
         )
     : TABS.find((t) => t.id === tab).keep
-  return INBOX.filter(keep).map(({ messages: _messages, ...row }, index) => ({ n: index + 1, ...row }))
+  return mailbox(thread)
+    .filter(keep)
+    .map(({ messages: _messages, ...row }, index) => ({ n: index + 1, ...row }))
 }
 
-/** A chat's new Mail view, nothing open: the first batch of a tab's list, or of a search's. */
-function listView(thread, { tab = 'all', search = null } = {}) {
+/** A chat's mailbox, newest first: the mail that arrived while it was open, then `INBOX`. */
+function mailbox(thread) {
+  return [...thread.arrived, ...INBOX]
+}
+
+/**
+ * A chat's new Mail view, nothing open: the first batch of a tab's list, or of a search's.
+ * Gmail gave it just now (`fetched_at`), unless it came from a page kept a minute (`kept`).
+ */
+function listView(thread, { tab = 'all', search = null } = {}, kept = false) {
+  const now = new Date()
   return {
     app: 'mail',
     version: nextVersion(thread),
     title: search ? `With "${search}"` : TABS.find((t) => t.id === tab).title,
-    as_of: new Date().toISOString(),
+    as_of: now.toISOString(),
+    fetched_at: new Date(now.getTime() - (kept ? KEPT_AGE_MS : 0)).toISOString(),
     filter: { tab: search ? null : tab, search },
     tabs: TABS.map(({ id, label }) => ({ id, label })),
-    ...paged(mailRows(tab, search)),
+    ...paged(mailRows(thread, tab, search)),
     open: null,
     asking: null,
   }
+}
+
+/** The email that arrives while a search for "library" is shown from a kept page. */
+const ARRIVING = {
+  sender: 'City Library <notices@citylibrary.example>',
+  subject: 'Your reserved book is ready to collect',
+  when: '10:02 AM',
+  unread: true,
+  starred: false,
+  messages: [
+    {
+      who: 'City Library',
+      when: 'Today, 10:02 AM',
+      text: 'The book you reserved is ready. It will be kept for you at the front desk for seven days.',
+    },
+  ],
+}
+
+/**
+ * Behind a search for "library" shown from a kept page (the view at `shown`), as the
+ * backend lists a list again behind a click: Gmail has a newer email, so the list is made
+ * again as a new view, only while the chat still shows that very list, nothing open, no
+ * turn running and no question waiting, and only once (the next time the rows are the same).
+ */
+function listAgain(thread, shown) {
+  const view = thread.view
+  if (view?.version !== shown || view.open || running(thread) || waitingPart(thread)) return
+  if (thread.arrived.includes(ARRIVING)) return
+  thread.arrived.unshift(ARRIVING)
+  thread.view = listView(thread, { search: view.filter.search })
 }
 
 /** All the rows of the list a view shows, from its filter: what its next batch is cut from. */
 function allRows(thread, view) {
   if (view.app === 'reminders') return reminderRows(thread, view.filter.tab)
   if (view.app === 'calendar') return eventRows(view.filter.tab ?? NEXT_30_DAYS.id)
-  if (view.app === 'mail') return mailRows(view.filter.tab, view.filter.search)
+  if (view.app === 'mail') return mailRows(thread, view.filter.tab, view.filter.search)
   return view.rows
 }
 
@@ -600,7 +650,7 @@ function allRows(thread, view) {
  *   thread_id: string, title: string, last_message_at: string, created_at: string,
  *   turns: Turn[], run: Run | null, naming: boolean,
  *   memory: 'none' | 'pending' | 'saving' | 'saved', deleting: boolean,
- *   view: object | null, viewVersion: number
+ *   view: object | null, viewVersion: number, arrived: object[]
  * }} Thread
  */
 
@@ -1038,6 +1088,7 @@ function newThread(title = '', lastMessageAt = new Date(), memory = 'none', crea
     deleting: false,
     view: null,
     viewVersion: 0,
+    arrived: [],
   }
   threads.set(thread.thread_id, thread)
   return thread
@@ -1371,7 +1422,10 @@ async function handle(req, res) {
       return json(res, 200, { view: thread.view })
     }
     if (click === 'search') {
-      thread.view = listView(thread, { search: body.query.trim() })
+      const words = body.query.trim()
+      const kept = words.toLowerCase() === 'library'
+      thread.view = listView(thread, { search: words }, kept)
+      if (kept) setTimeout(() => listAgain(thread, thread.view.version), AGAIN_MS)
       return json(res, 200, { view: thread.view })
     }
     if (click === 'more') {
@@ -1399,7 +1453,7 @@ async function handle(req, res) {
     if (click === 'open') {
       const row = view.rows.find((r) => r.n === body.row)
       if (!row) return json(res, 422, { error: 'row' })
-      const email = INBOX.find((e) => e.sender === row.sender && e.subject === row.subject)
+      const email = mailbox(thread).find((e) => e.sender === row.sender && e.subject === row.subject)
       open = { n: row.n, subject: row.subject, messages: email.messages }
     }
     thread.view = { ...view, version: nextVersion(thread), open }

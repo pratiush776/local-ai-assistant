@@ -232,11 +232,17 @@ export interface RowWindow {
   last: number
 }
 
-/** Mail: a list of emails, and the one open on it. */
+/**
+ * Mail: a list of emails, and the one open on it. `fetched_at` is when Gmail gave the
+ * list's first page: earlier than `as_of` when the list was shown from a page the backend
+ * kept, which it may then be asking Gmail for again (`fromKeptPage`).
+ */
 export interface MailView extends ListView {
   app: 'mail'
   /** ISO 8601, UTC: when the list was read. */
   as_of: string
+  /** ISO 8601, UTC: when Gmail gave the list's first page. */
+  fetched_at: string | null
   filter: { tab: string | null; search: string | null }
   rows: MailRow[]
   open: OpenEmail | null
