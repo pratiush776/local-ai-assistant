@@ -8,8 +8,10 @@ search it. Its rows and the open email are text written by others: fenced for th
 model, and read by every turn of the chat. The user's click on a row opens that email,
 through `read_email` (`APP.act`). A list shows `BATCH` emails, and `BATCH` more each
 time the user asks for more (`APP.more`, through `find_emails`, which goes on from
-Gmail's own page token, kept in the view). Its tools are Gmail's
-(`mcp.shapers.gmail`).
+Gmail's own page token, kept in the view). Gmail answers in about 750 ms, so its
+pages are fetched ahead and kept in memory (`APP.ahead`, `fetch_ahead`): the newest
+emails, and the next page of a list shown. Its tools are Gmail's
+(`mcp.shapers.gmail`, which keeps the pages).
 """
 
 import logging
@@ -17,6 +19,7 @@ from dataclasses import dataclass
 
 from assistant import app_view
 from assistant.context import builder
+from assistant.tools.tool import ToolResult
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +118,16 @@ def _more() -> bool:
     return not found.failed
 
 
+def fetch_ahead() -> ToolResult:
+    """The newest emails (the list Mail opens on) fetched ahead into the kept pages,
+    with no chat's view held (`app_view.Screen.ahead`), through the same door as the
+    list itself: `find_emails`. Its result: failed when Gmail could not be asked."""
+    from assistant.tools import registry  # the menu holds every tool: not at import
+
+    with app_view.held(app_view.Screen(None, ahead=True)):
+        return registry.run(LIST_TOOL, {})
+
+
 def _event_line(event: dict) -> str | None:
     if event.get("event") == "opened":
         return f"[On the screen: the user opened email {event['n']}.]"
@@ -139,6 +152,7 @@ APP = app_view.App(
     act=_act,
     event_line=_event_line,
     more=_more,
+    ahead=True,
     search_arguments=lambda words: {"words": words},
     searched="mail",
     open_tool=OPEN_TOOL,
@@ -154,13 +168,18 @@ class View(app_view.View):
     "messages": [{"who", "when", "text"}]}``; `open_text` is that email's text as
     `read_email` gave it. `query` is Gmail's search words that made the list, and
     `page_token` Gmail's token for its next page (None: there is none); both stay in
-    the backend."""
+    the backend. `fetched_at` is when Gmail gave the list's first page: earlier than
+    `as_of` for a list shown from the kept pages, which the page receives too."""
 
     query: str | None = None
     page_token: str | None = None
+    fetched_at: str | None = None
 
     app = APP
     row_type = Row
+
+    def page(self) -> dict:
+        return {**super().page(), "fetched_at": self.fetched_at}
 
     def numbered(self, thread_id: str) -> int | None:
         """The number of the row showing the conversation `thread_id`, or None."""

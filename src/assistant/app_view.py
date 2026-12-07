@@ -28,10 +28,12 @@ its rows keep their numbers, the next batch is numbered on from the last, and a 
 holds `CEILING` rows at most (`View.more`: there is more to load). The page reports
 which rows are on the person's screen (the window: `WINDOW` notes, kept apart from the
 view and laid over it when it is read, `windowed`); the model is shown those rows
-(`View.visible`). What the model reads of the view (the rows in place of the result
-that made the list, a click as one line in front of the user's next message, an
-older list retired) is the request builder's (`context.builder`), which is handed the
-apps (`assistant.apps` fills its `APPS`).
+(`View.visible`). An app whose list is slow to fetch (Mail's) fetches ahead what the
+person's next action would ask for, into a cache of its own, and lists a list shown
+from that cache again (`App.ahead`). What the model reads of the view (the rows in
+place of the result that made the list, a click as one line in front of the user's
+next message, an older list retired) is the request builder's (`context.builder`),
+which is handed the apps (`assistant.apps` fills its `APPS`).
 
 Imports nothing of the package but `tools.tool` and the request builder (which imports
 nothing), so every app, the tools, the turn loop and the web calls can all use it.
@@ -112,7 +114,10 @@ class App:
     under `window_head` (with ``{loaded}``, ``{first}``, ``{last}``) and with
     `window_tail` (with ``{loaded}``) after `rows_tail`. `more` adds its next batch to
     the list held (`current`) and says whether it did; None: its list never grows.
-    `outside_text`: its rows, and what it opens, are text written by others: fenced,
+    `ahead`: its list tool fetches ahead into a cache of its own (`Screen.ahead`) and
+    lists the list held again from its source (`Screen.again`): an app whose list is
+    slow to fetch (Mail's comes over the network). `outside_text`: its rows, and what it
+    opens, are text written by others: fenced,
     and read by every turn of the chat. `always_shows`: every result of its list tool
     is a list on the screen, an empty one too; else only a result that made a view is
     one.
@@ -143,6 +148,7 @@ class App:
     act: Callable[[str, int], dict | None]
     event_line: Callable[[dict], str | None]
     more: Callable[[], bool] | None = None
+    ahead: bool = False
     empty: str | None = None
     search_arguments: Callable[[str], dict] | None = None
     searched: str = ""
@@ -340,8 +346,12 @@ class Screen:
     `lists` are the tools of the turn's requests that make a list (`apps.LISTS`), this
     request's included (none for a click). `growing`: the user asked for more of the
     list held (`App.more`), so its list tool adds the next batch to it in place of
-    making a new list. `refreshed`: the list held was listed again after a change
-    (`refresh`)."""
+    making a new list. `ahead`: code fetches ahead (`App.ahead`) what the person's
+    next action would ask for (the next batch of the list held, or, with no view held,
+    the app's first list) into the app's cache, and shows nothing. `again`: the list
+    held is listed again from its source, and shown as a new list only when its rows
+    are not the ones held (`App.ahead`). `refreshed`: the list held was listed again
+    after a change (`refresh`)."""
 
     def __init__(
         self,
@@ -352,6 +362,8 @@ class Screen:
         *,
         seen: View | None = None,
         growing: bool = False,
+        ahead: bool = False,
+        again: bool = False,
     ) -> None:
         self.view = view
         self.seen = seen
@@ -360,6 +372,8 @@ class Screen:
         self.app = view.app if view is not None else None
         self.lists = lists
         self.growing = growing
+        self.ahead = ahead
+        self.again = again
         self.changed = False
         self.refreshed = False
 

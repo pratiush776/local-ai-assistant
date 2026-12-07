@@ -209,6 +209,39 @@ def _a_list_is_shown(monkeypatch):
     monkeypatch.setattr(engine, "show_or_question", lambda message, **_: "show")
 
 
+class Behind:
+    """The work code started behind a call (`engine._behind`), held for the test."""
+
+    def __init__(self) -> None:
+        self.work: list = []
+
+    def run(self) -> None:
+        """Run the work held, in the order it was started, and any it starts."""
+        while self.work:
+            self.work.pop(0)()
+
+
+@pytest.fixture(autouse=True)
+def behind(monkeypatch):
+    """Work code starts behind a call on a thread of its own (`engine._behind`:
+    fetching Mail ahead) runs only when the test runs it (`behind.run()`), so no test
+    sees a call it did not ask for, or one made after it ended."""
+    from assistant.agent import engine
+
+    held = Behind()
+    monkeypatch.setattr(engine, "_behind", held.work.append)
+    return held
+
+
+@pytest.fixture(autouse=True)
+def _no_kept_pages():
+    """Every test starts with no Mail pages kept in memory (`gmail.PAGES`): a door
+    kept for a whole module would carry them from one test to the next."""
+    from assistant.mcp.shapers import gmail
+
+    gmail.PAGES.clear()
+
+
 @pytest.fixture(autouse=True)
 def _fresh_gateway(monkeypatch):
     """Every test starts with the gateway's process-wide state as a new process has it:

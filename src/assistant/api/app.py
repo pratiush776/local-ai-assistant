@@ -3,10 +3,12 @@ itself.
 
 `create_app` makes the app; `python -m assistant.api` serves it. At start-up it keeps
 the model loaded, warms it up for the status call (`ModelStatus`), starts the door to
-the outside servers (mail is read through it), has the model read ahead the part every
-request begins with, and starts the two sweeps that save chats to memory: idle chats
-are retired, retired chats are harvested (`_sweeps`). At shutdown it stops the sweeps
-and the turns still running, so each turn is recorded as stopped. The background jobs,
+the outside servers (mail is read through it), fetches Mail's newest emails ahead
+(`MailAhead`: again every `AHEAD_MINUTES` while the page is in use), has the model
+read ahead the part every request begins with, and starts the two sweeps that save
+chats to memory: idle chats are retired, retired chats are harvested (`_sweeps`). At
+shutdown it stops the sweeps and the turns still running, so each turn is recorded as
+stopped. The background jobs,
 the long-TTL delete and the file reader are not started here: a chat is deleted by its
 user only.
 
@@ -25,6 +27,7 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -41,7 +44,7 @@ from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from assistant import app_view, apps, mcp
+from assistant import app_view, apps, mail_view, mcp
 from assistant.agent import engine
 from assistant.api import runs
 from assistant.conversations import distiller, harvest, record, retirement
@@ -60,6 +63,10 @@ WEB_DIST_ENV = "ASSISTANT_WEB_DIST"
 HEAL_SECONDS = 10.0
 # The names a browser on this Mac reaches the server by.
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
+AHEAD_MINUTES = 3  # how often Mail's newest emails are fetched ahead (`MailAhead`)
+# The page is in use while its last call is younger than this: past it, Mail's newest
+# emails are no longer fetched ahead, so an app left alone does not keep asking Google.
+IN_USE_SECONDS = 600.0
 
 
 def _default_dist() -> Path:
@@ -159,6 +166,51 @@ def _open_door() -> None:
         log.exception("the door to the outside servers could not start")
 
 
+class MailAhead:
+    """Mail's newest emails (the list it opens on) fetched ahead into the kept pages
+    (`mail_view.fetch_ahead`), so opening Mail shows them at once: once when the app
+    starts (`fetch`), then at each tick of the sweeps' scheduler (`tick`, every
+    `AHEAD_MINUTES`) while the page is in use: its last call (`seen`) is younger than
+    `IN_USE_SECONDS`. Only while the user's own Gmail is connected
+    (`mcp.mail_connected`). Google's failure is never shown to anyone: it is logged
+    once, as the first of a run of failures, and the next tick tries again. `now` is
+    the clock the page's calls are timed by."""
+
+    def __init__(self, now: Callable[[], float] = time.monotonic) -> None:
+        self._now = now
+        self._lock = threading.Lock()
+        self._seen: float | None = None
+        self._failing = False
+
+    def seen(self) -> None:
+        """The page made a call."""
+        with self._lock:
+            self._seen = self._now()
+
+    def tick(self) -> None:
+        """The scheduler's tick: fetch, while the page is in use."""
+        with self._lock:
+            in_use = self._seen is not None and self._now() - self._seen < (
+                IN_USE_SECONDS
+            )
+        if in_use:
+            self.fetch()
+
+    def fetch(self) -> None:
+        """Fetch the newest emails ahead, when the user's own Gmail is connected."""
+        if not mcp.mail_connected():
+            return
+        try:
+            found = mail_view.fetch_ahead()
+        except Exception:  # a fault of the code, not Google's answer: each one logged
+            log.exception("fetching Mail's newest emails ahead failed")
+            return
+        with self._lock:
+            first, self._failing = not self._failing, found.failed
+        if found.failed and first:
+            log.warning("Mail's newest emails could not be fetched ahead: %s", found)
+
+
 def _read_ahead(thread_id: str | None, db_path: Path) -> None:
     """Have the model read ahead, on a thread of its own, with a web turn's settings:
     the part every request begins with (`thread_id` None), or that thread's next
@@ -223,9 +275,11 @@ def _sweeps(
     distill: harvest.Distill,
     live: runs.Runs,
     harvesting: threading.Lock,
+    ahead: MailAhead,
 ) -> BackgroundScheduler:
     """A scheduler, not started, that runs the two sweeps every
-    `retirement.SWEEP_INTERVAL_MINUTES`."""
+    `retirement.SWEEP_INTERVAL_MINUTES`, and Mail's fetch ahead every `AHEAD_MINUTES`
+    (`MailAhead.tick`)."""
     sweeps = build_scheduler()
     sweeps.add_job(
         _retire_idle,
@@ -241,6 +295,7 @@ def _sweeps(
         args=[db_path, distill, live, harvesting],
         id="conversation-harvest",
     )
+    sweeps.add_job(ahead.tick, "interval", minutes=AHEAD_MINUTES, id="mail-ahead")
     return sweeps
 
 
@@ -349,10 +404,12 @@ def create_app(
     built web app is served from `web_dist` (default: `_default_dist`) when that
     folder exists. `distill` writes a chat's meaning into memory when it is harvested
     (default: the distiller, `distiller.distill_thread`). The scheduler of the sweeps
-    is `app.state.sweeps` while the app runs."""
+    is `app.state.sweeps` while the app runs. Each call under `/v0` is the page in use
+    (`MailAhead.seen`; the app's is `app.state.mail_ahead`)."""
     dist = web_dist if web_dist is not None else _default_dist()
     live = runs.Runs(db_path)
     status = ModelStatus()
+    ahead = MailAhead()
     if distill is None:
 
         def distill(
@@ -369,14 +426,23 @@ def create_app(
         gateway.keep_loaded()
         status.warm_up()
         _open_door()  # before the read-ahead: the menu read ahead holds its tools
+        threading.Thread(target=ahead.fetch, name="mail-ahead", daemon=True).start()
         _read_ahead(None, db_path)
-        app.state.sweeps = _sweeps(db_path, distill, live, harvesting)
+        app.state.sweeps = _sweeps(db_path, distill, live, harvesting, ahead)
         app.state.sweeps.start()
         yield
         app.state.sweeps.shutdown(wait=False)
         await asyncio.to_thread(live.stop_all)
 
     app = FastAPI(title="assistant", version=VERSION, lifespan=lifespan)
+    app.state.mail_ahead = ahead
+
+    @app.middleware("http")
+    async def in_use(request: Request, call_next):
+        if request.url.path.startswith(f"{API}/"):
+            ahead.seen()
+        return await call_next(request)
+
     app.add_middleware(LocalOnly)
 
     def chat(thread_id: str) -> conversations.Thread | None:

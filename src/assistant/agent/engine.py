@@ -72,6 +72,7 @@ import time
 from collections.abc import Callable, Collection, Generator, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -602,19 +603,30 @@ def _screen(
     request_id: str | None = None,
     lists: frozenset[str] = frozenset(),
     growing: bool = False,
+    ahead: bool = False,
+    again: bool = False,
 ) -> Iterator[app_view.Screen]:
     """The chat's app view, held for the tool calls inside the block
     (`app_view.current`), with the version of its latest view, shown or closed;
     `request_id` is the request they run, whose numbers name the rows of the view its
     reply was written from (`_seen`), and `lists` the list tools its turn asked for
     (`_listed`). With no request (a click), a number names a row of the view held.
-    `growing`: the user asked for more of the list held (`app_view.Screen.growing`)."""
+    `growing`: the user asked for more of the list held (`app_view.Screen.growing`);
+    `ahead` and `again`: code fetches ahead, or lists the list held again, behind a
+    list shown (`_fetch_ahead`)."""
     note = record.latest_note(thread_id, app_view.NOTE, db_path=db_path)
     data = {} if note is None else note.payload["data"]
     view = _view(thread_id, db_path)
     seen = None if request_id is None else _seen(thread_id, request_id, db_path)
     screen = app_view.Screen(
-        view, request_id, data.get("version", 0), lists, seen=seen, growing=growing
+        view,
+        request_id,
+        data.get("version", 0),
+        lists,
+        seen=seen,
+        growing=growing,
+        ahead=ahead,
+        again=again,
     )
     with app_view.held(screen):
         yield screen
@@ -1311,10 +1323,15 @@ def screen_click(
     app already for "start"), "app" (no app has that name), "action" (the open app
     does not do that), "tab" (the open app has no such tab), "row" (no such row on the
     list), "failed" (the row action could not be done or the list could not be made:
-    logged, and nothing is recorded)."""
+    logged, and nothing is recorded).
+
+    Behind a list of an app that fetches ahead (`App.ahead`: Mail), made or grown by
+    the click, code fetches ahead once the chat is free again (`_fetch_ahead`): the
+    list again when it was shown from a kept page too old, then the next page."""
     lock = _thread_lock(thread_id)
     if not lock.acquire(blocking=False):
         return "busy"
+    behind: Callable[[], None] | None = None
     try:
         if pending_approval(thread_id, db_path=db_path) is not None:
             return "busy"
@@ -1349,7 +1366,10 @@ def screen_click(
             listed = _asked_list(thread_id, app, action, value, db_path)
             if listed is None:
                 return "failed"
-            after, event = listed
+            after, event, stale = listed
+            if app.ahead:
+                shown = after.version if stale else None
+                behind = partial(_fetch_ahead, thread_id, app, db_path, shown)
         elif action == "back":
             after = replace(view, open=None, open_text=None, open_fence=None)
             event = {"event": "back"}
@@ -1373,6 +1393,8 @@ def screen_click(
                 return "failed"
             after = screen.view
             event = {"event": "more", "loaded": len(after.rows)}
+            if app.ahead:
+                behind = partial(_fetch_ahead, thread_id, app, db_path)
         else:
             if not isinstance(value, int) or view.row(value) is None:
                 return "row"
@@ -1402,6 +1424,8 @@ def screen_click(
         return after
     finally:
         lock.release()
+        if behind is not None:
+            _behind(behind)
 
 
 def screen_window(
@@ -1441,12 +1465,13 @@ def _asked_list(
     action: str,
     value: int | str | None,
     db_path: Path,
-) -> tuple[app_view.View, dict] | None:
+) -> tuple[app_view.View, dict, bool] | None:
     """The list of `app` a click asks for ("tab", "search" or "start", see
     `screen_click`), made through the same door as its list tool under the chat's view
-    and recorded as a request of it (`_screen_call`), and the click's
-    ``screen_event`` data. None when the list could not be made (the tool's sentence
-    is logged, and nothing is recorded)."""
+    and recorded as a request of it (`_screen_call`), the click's ``screen_event``
+    data, and whether it was shown from a kept page too old (the tool's
+    ``data["stale"]``: it is to be listed again, `_fetch_ahead`). None when the list
+    could not be made (the tool's sentence is logged, and nothing is recorded)."""
     if action == "search" and app.search_arguments is not None:
         words = str(value)
         arguments = app.search_arguments(words)
@@ -1477,7 +1502,72 @@ def _asked_list(
     listed = replace(screen.view, request_id=request_id)
     if action == "search":
         listed = replace(listed, search=words)
-    return listed, event
+    return listed, event, bool((found.data or {}).get("stale"))
+
+
+def _behind(work: Callable[[], None]) -> None:
+    """Start `work` on a thread of its own, behind the call that asked for it
+    (`_fetch_ahead`): nothing waits on it."""
+    threading.Thread(target=work, name="fetch-ahead", daemon=True).start()
+
+
+def _fetch_ahead(
+    thread_id: str, app: app_view.App, db_path: Path, shown: int | None = None
+) -> None:
+    """Behind a list of `app` (one that fetches ahead: `App.ahead`) made or grown in
+    the chat, on a thread of its own (`_behind`): when the person was shown it from a
+    kept page too old (`shown`: its version), list it again (`_list_again`); then fetch
+    ahead what the list held would load next (`app_view.Screen.ahead`). Nothing waits
+    on it: a failure is logged."""
+    try:
+        if shown is not None:
+            _list_again(thread_id, app, shown, db_path)
+        with _screen(thread_id, db_path, ahead=True):
+            ahead = registry.run(app.list_tool, {})
+        if ahead.failed:
+            log.info("a %s page was not fetched ahead: %s", app.name, ahead)
+    except Exception:
+        log.exception("fetching ahead for a %s list failed", app.name)
+
+
+def _list_again(thread_id: str, app: app_view.App, shown: int, db_path: Path) -> None:
+    """The person was shown the list of `app` whose version is `shown` from a kept
+    page too old: list it again from its source (`app_view.Screen.again`, the
+    arguments of its first tab, which made it), and when its rows are not the ones
+    shown, record it as a new list the screen asked for (`_screen_call`, then its view,
+    with no screen event): the model reads the fresh rows from its next request on, and
+    the page on its next read of the chat. Only while the chat still shows that very
+    list as it was (the same version, nothing open), and, as for a click, while no
+    turn holds the chat and no question waits in it; else nothing is recorded, and the
+    fresh page stays kept."""
+    arguments = app.tab_arguments(next(iter(app.tabs), None))
+    started = time.perf_counter()
+    with _screen(thread_id, db_path, again=True) as screen:
+        found = registry.run(app.list_tool, arguments)
+    ms = round((time.perf_counter() - started) * 1000)
+    if found.failed:
+        log.info("a %s list was not listed again: %s", app.name, found)
+        return
+    if not screen.changed or screen.view is None or screen.view.version != shown + 1:
+        return  # the same rows, or the chat's view changed meanwhile
+    lock = _thread_lock(thread_id)
+    if not lock.acquire(blocking=False):
+        return
+    try:
+        if pending_approval(thread_id, db_path=db_path) is not None:
+            return
+        view = _view(thread_id, db_path)
+        if view is None or view.version != shown or view.open is not None:
+            return
+        request_id = _screen_call(
+            thread_id, app.list_tool, arguments, found, ms, db_path
+        )
+        fresh = _fenced(replace(screen.view, request_id=request_id))
+        record.append_note(
+            thread_id, None, app_view.NOTE, fresh.data(), db_path=db_path
+        )
+    finally:
+        lock.release()
 
 
 def _screen_call(
@@ -2199,7 +2289,9 @@ def _run_tool(turn: _Turn, request: dict, *, approved: bool = False) -> Iterator
     list tool's new list either carries the turn's answer for code to write
     (`_Turn.coded`) or, when the person asked something about it
     (`show_or_question`), is recorded as its rows with details for the model to answer
-    from (the result's ``details``, `builder.LIST_QUESTION`).
+    from (the result's ``details``, `builder.LIST_QUESTION`). Behind a new list of an
+    app that fetches ahead (`App.ahead`: Mail), its next page is fetched ahead
+    (`_fetch_ahead`).
 
     ``tool_call`` is handed out before the tool runs, so a surface can show a slow
     tool (a web search) while it works; ``tool_result`` after its result is recorded.
@@ -2262,6 +2354,9 @@ def _run_tool(turn: _Turn, request: dict, *, approved: bool = False) -> Iterator
         shown = _keep_view(turn.thread_id, turn.turn_id, screen.view, turn.db_path)
         if screen.view.request_id == request["id"]:  # a new list, made by it
             turn.relist = False
+            if screen.view.app.ahead:
+                app = screen.view.app
+                _behind(partial(_fetch_ahead, turn.thread_id, app, turn.db_path))
         if screen.refreshed:
             turn.relist = True
     if (

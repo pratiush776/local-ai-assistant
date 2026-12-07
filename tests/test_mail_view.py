@@ -21,6 +21,7 @@ import sys
 import time
 from contextlib import ExitStack
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from fake_model_server import final, reply, tool_call
@@ -37,6 +38,7 @@ from assistant.events import Event
 from assistant.mcp import demo, settings
 from assistant.mcp.settings import Server
 from assistant.mcp.shapers import gmail
+from assistant.models import gateway
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult
 from gmail_double.mailbox import message_id
@@ -230,6 +232,7 @@ def test_a_view_reads_back_as_kept_and_the_page_form_has_no_ids():
         "window": {"first": 1, "last": 1},
         "open": opened,
         "asking": None,
+        "fetched_at": None,
     }
 
 
@@ -2130,7 +2133,8 @@ def test_a_report_while_a_tool_runs_is_kept_and_never_lands_on_a_newer_list(
     ]
 
     # a report on the list a tab is replacing stays with that list: the new list
-    # starts from the guess
+    # starts from the guess (made while Google is asked: no page is kept)
+    gmail.PAGES.clear()
     reports[:] = [("search_threads", (40, 45, 2))]
     tab = engine.screen_click(thread, "tab", "all", 2, db_path=db)
     assert isinstance(reports[1], mail_view.View)
@@ -2160,3 +2164,383 @@ def test_a_question_about_a_long_list_reads_the_rows_on_the_screen(
     assert content.endswith(
         f"\n{builder.LIST_ANSWER_TAIL} {WINDOW_TAIL.format(loaded=25)}"
     )
+
+
+# ---------- fetched ahead ----------
+
+REAL_BEHIND = engine._behind  # the thread of its own, before a test holds the work
+NEWEST = {
+    "query": "in:inbox -category:promotions",
+    "pageSize": 25,
+    "view": "THREAD_VIEW_SUMMARY",
+}
+
+
+@pytest.fixture
+def ticks(monkeypatch):
+    """The clock kept Mail pages are aged by, moved on by the test (`ticks.now`)."""
+    moved = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(gmail, "_seconds", lambda: moved.now)
+    return moved
+
+
+@pytest.fixture
+def searches(sixty, monkeypatch):
+    """The arguments of each search the shaper sent to the double over 60 emails, in
+    order."""
+    made = []
+    real = sixty.fetch
+
+    def fetch(server_name, entry, arguments):
+        if entry.name == "search_threads":
+            made.append(dict(arguments))
+        return real(server_name, entry, arguments)
+
+    monkeypatch.setattr(sixty, "fetch", fetch)
+    return made
+
+
+def _next(token):
+    return {**NEWEST, "pageToken": token}
+
+
+def _archived(fetch):
+    """`fetch` with Note 01 archived elsewhere: Google's newest page begins at Note
+    02."""
+
+    def archived(server_name, entry, arguments):
+        found = fetch(server_name, entry, arguments)
+        if entry.name == "search_threads" and "pageToken" not in arguments:
+            found = {**found, "threads": found["threads"][1:]}
+        return found
+
+    return archived
+
+
+def test_the_newest_emails_are_fetched_ahead_at_start_and_while_the_page_is_used(
+    sixty, searches, ticks, monkeypatch, caplog
+):
+    connected = SimpleNamespace(yes=False)
+    monkeypatch.setattr(mcp, "mail_connected", lambda: connected.yes)
+    page = SimpleNamespace(now=0.0)
+    ahead = api.MailAhead(now=lambda: page.now)
+
+    # no Gmail of the user's own: nothing is fetched, at the start or at a tick
+    ahead.fetch()
+    ahead.seen()
+    ahead.tick()
+    assert searches == []
+
+    connected.yes = True
+    ahead.fetch()  # the app's start
+    assert searches == [NEWEST]
+    ahead.tick()  # kept less than a minute ago: Google is not asked again
+    assert searches == [NEWEST]
+
+    every = 60.0 * api.AHEAD_MINUTES
+    page.now += every
+    ticks.now += every
+    ahead.tick()  # the page was used 3 minutes ago
+    assert searches == [NEWEST, NEWEST]
+    page.now = api.IN_USE_SECONDS  # its last call 10 minutes ago: not in use
+    ticks.now += every
+    ahead.tick()
+    assert len(searches) == 2
+    ahead.seen()
+    ahead.tick()
+    assert len(searches) == 3
+
+    # Google's failure is logged once, however many ticks fail; tried at each one
+    real = sixty.fetch
+
+    def fails(server_name, entry, arguments):
+        real(server_name, entry, arguments)
+        return ToolResult("gmail did not answer within 20 s.", failed=True)
+
+    monkeypatch.setattr(sixty, "fetch", fails)
+    for _ in range(3):
+        ticks.now += every
+        ahead.tick()
+    assert len(searches) == 6
+    warned = [r for r in caplog.records if "fetched ahead" in r.getMessage()]
+    assert len(warned) == 1
+    assert warned[0].getMessage().endswith("gmail did not answer within 20 s.")
+    monkeypatch.setattr(sixty, "fetch", real)
+    ticks.now += every
+    ahead.tick()
+    monkeypatch.setattr(sixty, "fetch", fails)
+    ticks.now += every
+    ahead.tick()  # a new run of failures: logged again
+    warned = [r for r in caplog.records if "fetched ahead" in r.getMessage()]
+    assert len(warned) == 2
+
+
+def test_the_app_fetches_the_newest_emails_ahead_when_it_starts(
+    sixty, searches, db, monkeypatch
+):
+    monkeypatch.setattr(mcp, "mail_connected", lambda: True)
+    monkeypatch.setattr(gateway, "keep_loaded", lambda: None)
+    monkeypatch.setattr(engine, "read_ahead", lambda *a, **k: True)
+    app = api.create_app(db_path=db, web_dist=db.parent / "none")
+    with TestClient(app, base_url=HERE) as client:
+        deadline = time.monotonic() + 10
+        while not searches and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert searches == [NEWEST]
+        # each call of the page marks it in use
+        assert app.state.mail_ahead._seen is None
+        client.get("/v0/status")
+        assert app.state.mail_ahead._seen is not None
+
+
+def test_mail_counts_as_connected_only_when_the_settings_name_it_signed_in(
+    tmp_path, door_of_its_own, memory_keychain
+):
+    assert mcp.start(tmp_path / "none.json", connect=False) == []
+    assert not mcp.mail_connected()  # the demo stands in
+    mcp.stop()
+
+    path = tmp_path / "connections.json"
+    local = {"command": sys.executable, "args": ["-m", "x"], "definition": "gmail"}
+    path.write_text(json.dumps({"servers": {"gmail": local}}))
+    assert mcp.start(path, connect=False) == []
+    assert mcp.mail_connected()  # a server of its own that needs no sign-in
+    mcp.stop()
+    assert not mcp.mail_connected()  # the door stopped
+
+    remote = {
+        "url": "http://127.0.0.1:9/mcp",
+        "sign_in": {"scopes": ["mail.read"]},
+        "definition": "gmail",
+    }
+    path.write_text(json.dumps({"servers": {"gmail": remote}}))
+    assert mcp.start(path, connect=False) == []
+    assert not mcp.mail_connected()  # nobody signed in
+    mcp.stop()
+
+
+def test_opening_mail_shows_the_kept_newest_emails_without_asking_google(
+    searches, ticks, thread, db, behind
+):
+    assert not mail_view.fetch_ahead().failed
+    assert searches == [NEWEST]
+    ticks.now += 3600  # an hour later: shown at once, however old
+    view = started(thread, db)
+    assert searches == [NEWEST]
+    assert (len(view.rows), view.more, view.rows[0].subject) == (25, True, "Note 01")
+    assert view.page()["fetched_at"] == "2026-11-28T00:00:00Z"
+    behind.work.clear()  # what it starts behind the click: the next tests
+
+    # the person's other tabs are asked of Google; the All tab is kept
+    unread = engine.screen_click(thread, "tab", "unread", 1, db_path=db)
+    asked = [s["query"] for s in searches[1:]]
+    assert "in:inbox is:unread -category:promotions" in asked
+    every = engine.screen_click(thread, "tab", "all", unread.version, db_path=db)
+    assert len(searches) == 1 + len(asked)
+    assert (every.version, len(every.rows)) == (3, 25)
+
+
+def test_a_list_shown_from_a_page_kept_a_minute_is_listed_again_behind_it(
+    searches, ticks, thread, db, behind
+):
+    mail_view.fetch_ahead()
+    ticks.now += gmail.FRESH_SECONDS - 1
+    started(thread, db)
+    behind.run()  # under a minute old: the next page only
+    assert searches == [NEWEST, _next(searches[-1]["pageToken"])]
+    engine.screen_click(thread, "close", None, 1, db_path=db)
+
+    ticks.now += 1  # a minute old
+    view = started(thread, db)
+    entries = len(record.entries(thread, db_path=db))
+    assert len(behind.work) == 1 and len(searches) == 2
+    behind.run()
+    # Google asked once again (the next page is kept): the same emails, so nothing
+    # changes on the screen or in the record
+    assert searches[2:] == [NEWEST]
+    assert len(record.entries(thread, db_path=db)) == entries
+    assert engine._view(thread, db) == view
+
+
+def test_a_changed_newest_page_becomes_a_new_list_for_the_person_and_the_model(
+    sixty, searches, ticks, thread, db, behind, client, model_server, monkeypatch
+):
+    mail_view.fetch_ahead()
+    ticks.now += 120
+    shown = started(thread, db)
+    monkeypatch.setattr(sixty, "fetch", _archived(sixty.fetch))
+    before = len(record.entries(thread, db_path=db))
+    behind.run()
+
+    view = engine._view(thread, db)
+    assert (view.version, view.listed) == (shown.version + 1, shown.version + 1)
+    assert [row.subject for row in view.rows[:2]] == ["Note 02", "Note 03"]
+    assert view.page()["window"] == {"first": 1, "last": 8}  # a new list
+    added = record.entries(thread, db_path=db)[before:]
+    assert [(e.kind, e.payload.get("what")) for e in added] == [
+        ("assistant", None),
+        ("tool", None),
+        ("note", engine.SCREEN_CALL),
+        ("note", "cleared"),
+        ("note", app_view.NOTE),
+    ]
+    [request] = added[0].payload["requests"]
+    assert (request["name"], request["arguments"]) == ("find_emails", {})
+    assert view.request_id == request["id"]
+    assert screen_events(thread, db) == [{"event": "start"}]  # no click, no line
+    assert client.get(f"/v0/threads/{thread}").json()["view"] == view.page()
+    assert engine.turns(thread, db_path=db) == []
+
+    # the model reads the fresh rows, at the newest point
+    model_server.script(reply("Here they are."))
+    turn(thread, db, "anything new?")
+    rows = [
+        m["content"]
+        for m in last_request(model_server)
+        if m.get("tool_name") == "find_emails"
+    ]
+    assert "\n1. Sender 02 | Note 02 |" in rows[-1]
+    assert "Note 01" not in rows[-1]
+
+
+def test_a_fresh_page_is_not_shown_over_a_list_that_moved_on(
+    sixty, searches, ticks, thread, db, behind, monkeypatch
+):
+    real = sixty.fetch
+
+    # an email opened meanwhile: the person reads the list as it was
+    mail_view.fetch_ahead()
+    ticks.now += 120
+    started(thread, db)
+    engine.screen_click(thread, "open", 2, 1, db_path=db)
+    monkeypatch.setattr(sixty, "fetch", _archived(real))
+    behind.run()
+    view = engine._view(thread, db)
+    assert (view.version, view.rows[0].subject, view.open["n"]) == (1, "Note 01", 2)
+
+    # a turn holds the chat: nothing is recorded behind it
+    monkeypatch.setattr(sixty, "fetch", real)
+    engine.screen_click(thread, "close", None, 1, db_path=db)
+    gmail.PAGES.clear()
+    mail_view.fetch_ahead()
+    ticks.now += 120
+    shown = started(thread, db)
+    monkeypatch.setattr(sixty, "fetch", _archived(real))
+    with engine._thread_lock(thread):
+        behind.run()
+    assert engine._view(thread, db) == shown
+
+
+def test_the_model_uses_a_kept_page_only_under_a_minute_old(
+    searches, ticks, thread, db, model_server
+):
+    mail_view.fetch_ahead()
+    ticks.now += gmail.FRESH_SECONDS - 1
+    model_server.script(final(tool_calls=[tool_call("find_emails", {})]))
+    turn(thread, db, "show me my mail")
+    assert searches == [NEWEST]  # the kept page
+    with app_view.held(app_view.Screen(None, "a request")):
+        found = registry.run("find_emails", {})
+    assert (found.data["from_cache"], found.data["stale"]) == (True, False)
+    assert isinstance(found.data["ms"], int)
+
+    ticks.now += 1  # a minute old: asked of Google, and kept again
+    with app_view.held(app_view.Screen(None, "a request")):
+        found = registry.run("find_emails", {})
+    assert (found.data["from_cache"], searches) == (False, [NEWEST, NEWEST])
+    assert found.data["answer"] == "Here are your 25 latest emails."
+    model_server.script(final(tool_calls=[tool_call("find_emails", {"count": 9})]))
+    turn(thread, db, "show me my mail again")
+    assert len(searches) == 2
+
+
+def test_more_comes_from_the_page_fetched_ahead(searches, thread, db, behind):
+    view = started(thread, db)
+    assert searches == [NEWEST]
+    behind.run()  # the next page, fetched ahead
+    assert searches == [NEWEST, _next(view.page_token)]
+
+    grown = engine.screen_click(thread, "more", None, view.version, db_path=db)
+    assert len(searches) == 2  # the kept page: Google is not asked
+    assert [row.n for row in grown.rows] == list(range(1, 51))
+    assert (grown.rows[25].subject, grown.more) == ("Note 26", True)
+    behind.run()  # and the page after it
+    assert searches[2:] == [_next(grown.page_token)]
+    assert grown.page()["fetched_at"] == view.page()["fetched_at"]
+
+
+def test_a_refused_page_token_is_asked_for_afresh(
+    sixty, searches, thread, db, monkeypatch
+):
+    real = sixty.fetch
+    issued = SimpleNamespace(round=1)
+
+    def expiring(server_name, entry, arguments):
+        """Google's page tokens expire: each carries the round it was issued in, and
+        one of an earlier round is refused."""
+        token = arguments.get("pageToken")
+        if token is not None:
+            token, made = token.split("#")
+            if int(made) < issued.round:
+                said = f"Invalid page token: {arguments['pageToken']}."
+                return ToolResult(said, failed=True)
+            arguments = {**arguments, "pageToken": token}
+        found = real(server_name, entry, arguments)
+        if isinstance(found, dict) and "nextPageToken" in found:
+            token = f"{found['nextPageToken']}#{issued.round}"
+            found = {**found, "nextPageToken": token}
+        return found
+
+    monkeypatch.setattr(sixty, "fetch", expiring)
+    view = started(thread, db)
+    issued.round = 2  # the token the list keeps has expired
+    grown = engine.screen_click(thread, "more", None, view.version, db_path=db)
+    assert (len(grown.rows), grown.rows[25].subject) == (50, "Note 26")
+    assert grown.page_token.endswith("#2")
+    # the first page asked of Google again, then the next one by its fresh token
+    assert [s.get("pageToken") for s in searches[1:]] == [None, view.page_token[:-2]]
+
+    # a list of more than its first page is not found again by it: the refusal stands
+    issued.round = 3
+    refused = engine.screen_click(thread, "more", None, grown.version, db_path=db)
+    assert refused == "failed"
+    assert len(engine._view(thread, db).rows) == 50
+
+
+def test_a_change_to_the_emails_empties_the_kept_pages(
+    searches, thread, db, model_server
+):
+    started(thread, db)
+    model_server.script(
+        final(tool_calls=[tool_call("mark_emails", {"numbers": [1], "action": "star"})])
+    )
+    asked = turn(thread, db, "star 1")
+    request_id = asked[-1].data["request_id"]
+    list(engine.resolve_approval(thread, request_id, True, db_path=db))
+    view = engine._view(thread, db)
+    assert view.row(1).starred
+    listed = engine.screen_click(thread, "tab", "all", view.version, db_path=db)
+    assert searches[1:] == [NEWEST]  # asked of Google again
+    assert listed.rows[0].starred
+
+
+def test_kept_pages_never_reach_the_record_or_the_page(searches, thread, db, behind):
+    view = started(thread, db)
+    behind.run()  # emails 26 to 50 are kept, never shown
+    assert len(searches) == 2
+    kept = json.dumps([e.payload for e in record.entries(thread, db_path=db)])
+    assert "Note 26" not in kept and "This is note" not in kept
+    page = json.dumps(view.page())
+    assert view.page_token not in page and view.query not in page
+    assert not any(row.thread_id in page for row in view.rows)
+
+
+def test_the_next_page_is_fetched_on_a_thread_of_its_own(
+    searches, thread, db, monkeypatch
+):
+    monkeypatch.setattr(engine, "_behind", REAL_BEHIND)
+    view = started(thread, db)
+    deadline = time.monotonic() + 10
+    while len(searches) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert searches == [NEWEST, _next(view.page_token)]

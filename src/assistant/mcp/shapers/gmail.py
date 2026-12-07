@@ -13,7 +13,15 @@ from the next turn on, and, while an email is open, that email's text, which the
 keeps as `read_email` gave it. The list's tab (`mail_view.TABS`) is read from what was
 searched. A list holds the first `mail_view.BATCH` emails the search finds (however
 many the model's `count` asks for) and as many more each time the user asks for more
-(`_Gmail._grow`), from Google's page token kept in the view. A conversation reaches
+(`_Gmail._grow`), from Google's page token kept in the view.
+
+Google answers a search in about 750 ms, so its pages are kept in this process's
+memory (`PAGES`) and fetched ahead (`_Gmail._ahead`): the newest emails, the list Mail
+opens on, and the next page of a list shown. The person's own clicks (opening Mail,
+its All tab, more) are shown from a kept page however old it is, and a first page kept
+longer than `FRESH_SECONDS` is listed again behind it (`app_view.Screen.again`); the
+model's searches use a kept page only when it is younger than that. A change to the
+emails empties the kept pages. A conversation reaches
 the model as plain lines, never Google's JSON, cleaned of what the model can not use
 (long link addresses, image markers, quoted earlier messages, invisible characters),
 the whole within `RESULT_CHARS`. Google's search words are written here from the
@@ -34,6 +42,7 @@ import logging
 import re
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
@@ -69,6 +78,10 @@ CALLS = (
 RESULT_CHARS = 5000
 COUNT_DEFAULT = 5
 COUNT_MOST = 10
+PAGES_MOST = 6  # pages of Mail searches kept in memory at most (`PAGES`)
+# A kept page younger than this is as good as asking Google again: the model's
+# searches use it, and a list the person was shown from an older one is listed again.
+FRESH_SECONDS = 60.0
 ADVERTS_MOST = 50  # adverts counted at most; a full page is said as "50 or more"
 LINK_MOST = 80  # a longer link address is shown as its host
 OLDER_MESSAGE_CHARS = 300  # what an older message keeps when a conversation is too long
@@ -647,42 +660,64 @@ class _Gmail:
     def find(self, **arguments: Any) -> ToolResult:
         """Search, and show the first `mail_view.BATCH` emails found as the chat's
         new mail view (an empty list when nothing matched); while the screen asks for
-        more of the list held, add its next emails instead (`_grow`). The model is
-        told only how many emails are on the screen, and what Google held back. A
-        list shown with nothing held back carries the turn's one-line answer
-        (``data["answer"]``, `_listed`) for the engine, and the rows on the person's
-        screen with their previews for a question about the list
-        (``data["details"]``, `_details`)."""
+        more of the list held, add its next emails instead (`_grow`), and while it asks
+        to fetch ahead, only fetch (`_ahead`). The first page comes from the kept
+        pages (`_fetch`): for the person's own click on the newest emails (no request
+        is run: `app_view.Screen.request_id`), however old it is; for the model, and
+        when the list held is listed again (`app_view.Screen.again`), only when it is
+        younger than `FRESH_SECONDS`. Listed again, the list is shown only when its
+        emails are not the ones held, in their order. The model is told only how many
+        emails are on the screen, and what Google held back. A list shown with nothing
+        held back carries the turn's one-line answer (``data["answer"]``, `_listed`)
+        for the engine, and the rows on the person's screen with their previews for a
+        question about the list (``data["details"]``, `_details`). Every list carries
+        how long its page took (``data["ms"]``), whether it was a kept one
+        (``"from_cache"``), and whether that one was older than `FRESH_SECONDS`
+        (``"stale"``: the engine lists it again behind the person's click)."""
         screen = app_view.current.get()
         if screen is not None and screen.growing:
             return self._grow()
+        if screen is not None and screen.ahead:
+            return self._ahead()
         ask = _Ask.of(**arguments)
-        found = self.hub.fetch(
-            self.server,
-            self.search,
-            {"query": ask.query(), "pageSize": mail_view.BATCH, "view": SUMMARY},
-        )
-        if isinstance(found, ToolResult):
-            return found
-        threads = [t for t in found.get("threads") or [] if isinstance(t, dict)]
+        query = ask.query()
+        again = screen is not None and screen.again
+        clicked = screen is not None and screen.request_id is None and not again
+        most = None if clicked and query == _newest() else FRESH_SECONDS
+        started = time.perf_counter()
+        got = self._fetch(query, mail_view.BATCH, None, most)
+        if isinstance(got, ToolResult):
+            return got
+        page, kept = got
+        timing = {
+            "ms": round((time.perf_counter() - started) * 1000),
+            "from_cache": kept,
+            "stale": kept and _seconds() - page.at >= FRESH_SECONDS,
+        }
+        found = page.found
+        threads = _threads(found)
+        if again and _held_ids() == [str(t.get("id", "")) for t in threads]:
+            return ToolResult("The emails on the screen are the newest.", data=timing)
         held = _withheld(found, self.server)
-        view = _show_list(ask, threads, _token(found))
+        view = _show_list(ask, threads, _token(found), page.fetched_at)
         if threads:
             lines = [mail_view.APP.shown(len(threads), ask.what())]
             if not held:
                 answer = _listed(ask, len(threads))
                 shown = view.in_window() if view is not None else ()
                 details = _details(threads, {row.n for row in shown})
-                return ToolResult(lines[0], data={"answer": answer, "details": details})
+                return ToolResult(
+                    lines[0], data={"answer": answer, "details": details, **timing}
+                )
         elif held:  # all of it held back: not "no emails", which would contradict it
             lines = []
         else:
             missing = self._missing(ask.label) if ask.label is not None else None
             if missing is not None:
-                return ToolResult(missing)
+                return ToolResult(missing, data=timing)
             adverts = self._adverts(ask) if ask.hides_adverts else None
             lines = [_nothing(ask, adverts)]
-        return ToolResult("\n".join(lines + held))
+        return ToolResult("\n".join(lines + held), data=timing)
 
     def read(self, number: Any = None, find: Any = None) -> ToolResult:
         """Open the email numbered `number` in the list its reply was written from
@@ -733,39 +768,30 @@ class _Gmail:
         )
 
     def _grow(self) -> ToolResult:
-        """Add the next page of the Mail list held to it, from the search and the page
-        token it keeps: at most `mail_view.BATCH` emails, and never past
+        """Add the next page of the Mail list held to it (`_next`, a kept page however
+        old it is): at most `mail_view.BATCH` emails, and never past
         `app_view.CEILING`, numbered on from its last row. One page per call: Google's
         page can be short, or empty with a token still given, and the token is kept
         for the next call. A conversation already on the list is not added twice. The
         list is the next version of the same list; it can load more while Google gives
         a token and it is under the ceiling. The sentence is for the log only: no
-        request is recorded."""
+        request is recorded. It carries how long the page took and whether it was a
+        kept one (``data["ms"]``, ``"from_cache"``)."""
         screen = app_view.current.get()
         view = _view()
         if screen is None or view is None or view.query is None or not view.more:
             return ToolResult("There are no more emails to show.", failed=True)
+        started = time.perf_counter()
+        got = self._next(view, view.query, None)
+        if isinstance(got, ToolResult):
+            return got
+        page, kept = got
+        ms = round((time.perf_counter() - started) * 1000)
         held = len(view.rows)
-        found = self.hub.fetch(
-            self.server,
-            self.search,
-            {
-                "query": view.query,
-                "pageSize": min(mail_view.BATCH, app_view.CEILING - held),
-                "pageToken": view.page_token,
-                "view": SUMMARY,
-            },
-        )
-        if isinstance(found, ToolResult):
-            return found
         shown = {row.thread_id for row in view.rows}
-        threads = [
-            t
-            for t in found.get("threads") or []
-            if isinstance(t, dict) and str(t.get("id", "")) not in shown
-        ]
+        threads = [t for t in _threads(page.found) if str(t.get("id", "")) not in shown]
         rows = view.rows + tuple(row for row, _ in _rows(threads, start=held + 1))
-        token = _token(found)
+        token = _token(page.found)
         screen.show(
             replace(
                 view,
@@ -775,7 +801,69 @@ class _Gmail:
                 more=token is not None and len(rows) < app_view.CEILING,
             )
         )
-        return ToolResult(f"{mail_view.APP.count(len(rows))} are on the list.")
+        return ToolResult(
+            f"{mail_view.APP.count(len(rows))} are on the list.",
+            data={"ms": ms, "from_cache": kept},
+        )
+
+    def _ahead(self) -> ToolResult:
+        """Fetch ahead into the kept pages the page the person's next action would ask
+        for (`app_view.Screen.ahead`): with no chat's view held, the newest emails (the
+        list Mail opens on); with a Mail list held that can load more, its next page
+        (`_next`). Nothing is fetched for a page kept less than `FRESH_SECONDS` ago,
+        and nothing is shown. Failed when Google could not be asked."""
+        screen = app_view.current.get()
+        view = _view()
+        if screen is None or screen.view is None:
+            got = self._fetch(_newest(), mail_view.BATCH, None, FRESH_SECONDS)
+        elif view is not None and view.more and view.query is not None:
+            got = self._next(view, view.query, FRESH_SECONDS)
+        else:
+            return ToolResult("There is nothing to fetch ahead.")
+        if isinstance(got, ToolResult):
+            return got
+        return ToolResult("The page is kept.", data={"from_cache": got[1]})
+
+    def _fetch(
+        self, query: str, size: int, token: str | None, most: float | None
+    ) -> tuple["_Page", bool] | ToolResult:
+        """One page of the search `query`: `size` conversations from Google's page
+        `token` (None: the first page). The kept one (`PAGES`) when it was fetched less
+        than `most` seconds ago (however long ago, for None), with True; else Google's,
+        then kept, with False. Google's failure is given back, and nothing is kept."""
+        key = (self.server, query, size, token)
+        kept = PAGES.get(key, most)
+        if kept is not None:
+            return kept, True
+        arguments: dict[str, Any] = {"query": query, "pageSize": size, "view": SUMMARY}
+        if token is not None:
+            arguments["pageToken"] = token
+        found = self.hub.fetch(self.server, self.search, arguments)
+        if isinstance(found, ToolResult):
+            return found
+        return PAGES.keep(key, found), False
+
+    def _next(
+        self, view: mail_view.View, query: str, most: float | None
+    ) -> tuple["_Page", bool] | ToolResult:
+        """The page of the search `query` after the rows of `view`, from the page token
+        it keeps (`_fetch`, kept pages as `most` allows): never past `app_view.CEILING`.
+        A token Google refuses (one kept too long expires) is not the end: the first
+        page is asked of Google again and, when its emails are the rows held, in their
+        order, the page after them comes from its fresh token. Else the refusal
+        stands."""
+        size = min(mail_view.BATCH, app_view.CEILING - len(view.rows))
+        got = self._fetch(query, size, view.page_token, most)
+        if not isinstance(got, ToolResult) or not _token_refused(got):
+            return got
+        first = self._fetch(query, mail_view.BATCH, None, 0.0)  # never a kept one
+        if isinstance(first, ToolResult):
+            return got
+        token = _token(first[0].found)
+        held = [row.thread_id for row in view.rows]
+        if token is None or _ids(first[0].found) != held:
+            return got
+        return self._fetch(query, size, token, most)
 
     def _adverts(self, ask: _Ask) -> int | None:
         """How many adverts match what was asked (`ADVERTS_MOST` at most), or None when
@@ -846,13 +934,100 @@ def _token(found: dict) -> str | None:
     return token if isinstance(token, str) and token else None
 
 
+def _threads(found: dict) -> list[dict]:
+    """The conversations of a page of a search, in Google's order."""
+    return [t for t in found.get("threads") or [] if isinstance(t, dict)]
+
+
+def _ids(found: dict) -> list[str]:
+    """The ids of the conversations of a page of a search, in Google's order."""
+    return [str(t.get("id", "")) for t in _threads(found)]
+
+
+def _held_ids() -> list[str] | None:
+    """The ids of the rows of the Mail list held, in order; None when none is."""
+    view = _view()
+    return None if view is None else [row.thread_id for row in view.rows]
+
+
+def _token_refused(failed: str) -> bool:
+    """Whether Google's failure refuses a page token (it expired, or names no page),
+    in its own words or the double's."""
+    said = failed.lower()
+    return "page token" in said or "pagetoken" in said
+
+
+def _newest() -> str:
+    """The search of the newest emails: the list Mail opens on (its first tab)."""
+    return _Ask.of(**mail_view.TABS[next(iter(mail_view.TABS))][1]).query()
+
+
+def _seconds() -> float:
+    """The clock kept pages are aged by."""
+    return time.monotonic()
+
+
+def _stamp() -> str:
+    """Now, as a view's times are written for the page."""
+    return clock.now().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@dataclass(frozen=True)
+class _Page:
+    """One page of a search as Google gave it (`found`), and when: `at` on the clock
+    kept pages are aged by (`_seconds`), `fetched_at` as the page reads a time."""
+
+    found: dict
+    at: float
+    fetched_at: str
+
+
+class _Pages:
+    """Pages of Mail searches kept in this process's memory, by the exact search (the
+    server, Google's search words, the page size and the page token): at most
+    `PAGES_MOST`, the one used longest ago dropped first. Nothing of it is written
+    anywhere, and the page never receives it: a restart starts with none."""
+
+    def __init__(self) -> None:
+        self._kept: OrderedDict[tuple, _Page] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: tuple, most: float | None) -> _Page | None:
+        """The page kept for `key` when it was fetched less than `most` seconds ago
+        (however long ago, for None); else None."""
+        with self._lock:
+            page = self._kept.get(key)
+            if page is None or (most is not None and _seconds() - page.at >= most):
+                return None
+            self._kept.move_to_end(key)
+            return page
+
+    def keep(self, key: tuple, found: dict) -> _Page:
+        """Keep `found`, Google's page for `key`, fetched now."""
+        page = _Page(found, _seconds(), _stamp())
+        with self._lock:
+            self._kept[key] = page
+            self._kept.move_to_end(key)
+            while len(self._kept) > PAGES_MOST:
+                self._kept.popitem(last=False)
+        return page
+
+    def clear(self) -> None:
+        with self._lock:
+            self._kept.clear()
+
+
+PAGES = _Pages()
+
+
 def _show_list(
-    ask: _Ask, threads: list[dict], token: str | None
+    ask: _Ask, threads: list[dict], token: str | None, fetched_at: str
 ) -> mail_view.View | None:
     """Show `threads` as the chat's new mail view, in place of any app's: the version
     after the chat's latest (`Screen.version`, a closed view's too), its tab (`_tab`),
-    nothing open, no question, the search and its next page's `token` kept for more.
-    The view shown; None when no chat's view is held (`app_view.current`)."""
+    nothing open, no question, the search and its next page's `token` kept for more,
+    and when Google gave them (`fetched_at`). The view shown; None when no chat's view
+    is held (`app_view.current`)."""
     screen = app_view.current.get()
     if screen is None:
         return None
@@ -861,13 +1036,14 @@ def _show_list(
         version=screen.version + 1,
         title=ask.title(),
         what=ask.what(),
-        as_of=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+        as_of=_stamp(),
         rows=rows,
         request_id=screen.request_id,
         tab=_tab(ask),
         more=token is not None and len(rows) < app_view.CEILING,
         query=ask.query(),
         page_token=token,
+        fetched_at=fetched_at,
     )
     screen.show(view)
     return view
@@ -1276,6 +1452,8 @@ class _Marks:
                     failed=True,
                 )
         result, changed = self._change(mark, found, lines)
+        if changed:  # every kept page may show them as they were
+            PAGES.clear()
         _changed_rows(mark.action, {email.id for email in changed})
         return result
 

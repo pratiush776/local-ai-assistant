@@ -1579,6 +1579,10 @@ def test_the_sweeps_run_while_the_app_is_up(db, start, model_server, names, ran)
         } == {
             "conversation-retirement": (api._retire_idle, every),
             "conversation-harvest": (api._harvest_retired, every),
+            "mail-ahead": (
+                client.app.state.mail_ahead.tick,
+                timedelta(minutes=api.AHEAD_MINUTES),
+            ),
         }  # the long-TTL delete is not scheduled: a chat is deleted by its user only
     assert not sweeps.running  # stopped with the app
 
