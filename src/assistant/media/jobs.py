@@ -1,5 +1,6 @@
 """Pictures made in the background: one job per picture, drawn by the picture engine, a
-program outside the app's install that the app is told the path of.
+program outside the app's install that the app is told the path of, with the folder of
+the model it draws with (`Engine`).
 
 A job is a row of its own table in the app's database (`media_jobs`), never part of the
 conversation record: the chat it was asked for reads it beside the record. The table is
@@ -14,8 +15,9 @@ while the job is still ``working``, so the first ending stands.
 
 The engine runs as a process group of its own, so stopping it stops whatever it started,
 with its output in a file of the job's scratch folder (its last lines are logged when it
-fails; the person reads only the sentence). It writes a picture of each step as it goes,
-which is the job's progress (`step` of `steps`).
+fails; the person reads only the sentence). It prints a progress line as each step ends,
+which is the job's progress (`step` of `steps`): it is not asked for a picture of each
+step, which costs several times the drawing itself.
 
 At the app's start, a job an earlier run left ``waiting`` or ``working`` is ``failed``
 (`fail_unfinished`): nothing finishes it any more.
@@ -42,18 +44,28 @@ from assistant.conversations import attachments
 
 log = logging.getLogger(__name__)
 
-# The picture engine's command line, as the engine on this Mac takes it.
-MODEL = "mflux-community/flux2-klein-4b-mflux-q4"
-BASE_MODEL = "flux2-klein-4b"
-STEPS = 4
+# The picture engine's command line, as the engine on this Mac (mflux) takes it. The
+# model is a fine-tune of Qwen-Image 2.1, in a folder of the engine's own 4-bit form;
+# the folder also holds the publisher's few-step add-on (`ADDON`), which makes a
+# picture in `STEPS` steps without a second pass per step (`--guidance 1`). The add-on
+# is trained on the model's schedule without its last stretch, which the engine does
+# not have: `SCHEDULE` names it, in the folder `ENGINE_CODE` of this package. The
+# engine unloads the part that reads the description before it draws (`--low-ram`),
+# which halves the memory it needs.
+BASE_MODEL = "qwen-image-2.1"
+ADDON = "turbo-8step.safetensors"
+SCHEDULE = "plain_shift.PlainShift"
+ENGINE_CODE = Path(__file__).parent / "engine"
+STEPS = 8
 # Each size's side in pixels (the picture is square), and how long it takes on this
 # Mac, in whole seconds: measured through the chat, right after Splash has answered
-# (the large size is much slower then than the engine alone, 66 s).
+# (the engine alone, on a Mac doing nothing else, takes 38, 80 and 147).
 SIZES = {"small": 512, "medium": 768, "large": 1024}
-ABOUT_SECONDS = {"small": 23, "medium": 47, "large": 177}
+ABOUT_SECONDS = {"small": 65, "medium": 133, "large": 220}
 DEFAULT_SIZE = "small"
-# The engine's own environment, added to the app's: it never reaches the network.
-ENGINE_ENV = {"HF_HUB_OFFLINE": "1"}
+# The engine's own environment, added to the app's: it never reaches the network, and
+# the only code it is given beside its own is the schedule.
+ENGINE_ENV = {"HF_HUB_OFFLINE": "1", "PYTHONPATH": str(ENGINE_CODE)}
 
 KIND = "picture"
 STATES = ("waiting", "working", "done", "failed", "cancelled")
@@ -63,6 +75,7 @@ TIME_LIMIT_SECONDS = 600  # a job working longer is stopped and failed
 POLL_SECONDS = 0.2  # how often the worker looks at its job while the engine works
 STOP_SECONDS = 10.0  # how long the app's shutdown waits for the worker
 OUTPUT_LINES = 20  # the last lines of a failed engine's output that are logged
+PROGRESS_BYTES = 4096  # how much of the end of the engine's output is read for its step
 
 # The sentence the person reads for each way a job fails.
 FAILED = "The picture could not be made."
@@ -102,9 +115,23 @@ class Job:
     error: str | None
 
 
-def usable(engine: Path) -> bool:
-    """Whether `engine` is an existing file this process may run."""
-    return engine.is_file() and os.access(engine, os.X_OK)
+@dataclass(frozen=True)
+class Engine:
+    """The picture engine: its `command`, a file this process may run, and `model`,
+    the folder of the model it draws with (the few-step add-on `ADDON` in it)."""
+
+    command: Path
+    model: Path
+
+
+def usable(engine: Engine) -> bool:
+    """Whether the engine's command is an existing file this process may run, and its
+    model folder holds the add-on."""
+    return (
+        engine.command.is_file()
+        and os.access(engine.command, os.X_OK)
+        and (engine.model / ADDON).is_file()
+    )
 
 
 @contextmanager
@@ -335,15 +362,18 @@ def _stop(process: subprocess.Popen) -> None:
     process.wait()
 
 
-def _step(folder: Path, seed: int) -> int:
-    """The newest step the engine has written a picture of; 0 before the first."""
-    pattern = re.compile(rf"seed_{seed}_step(\d+)of\d+\.png")
+def _step(output: Path, steps: int) -> int:
+    """The newest of `steps` steps the engine has printed as done, in the last
+    progress line of its output ("| 3/8 [00:14<00:22, ..."); 0 before the first."""
     try:
-        names = [entry.name for entry in os.scandir(folder)]
-    except FileNotFoundError:
+        with output.open("rb") as printed:
+            printed.seek(0, os.SEEK_END)
+            printed.seek(max(0, printed.tell() - PROGRESS_BYTES))
+            tail = printed.read()
+    except OSError:
         return 0
-    found = [int(m.group(1)) for m in map(pattern.fullmatch, names) if m is not None]
-    return max(found, default=0)
+    found = re.findall(rb"\| *(\d+)/%d \[" % steps, tail)
+    return min(int(found[-1]), steps) if found else 0
 
 
 def _tail(output: Path) -> str:
@@ -360,7 +390,7 @@ class Worker:
     were made and has the picture engine at `engine` draw each, from `start` to
     `stop`. `add` makes a job and wakes it."""
 
-    def __init__(self, engine: Path, *, db_path: Path) -> None:
+    def __init__(self, engine: Engine, *, db_path: Path) -> None:
         self.engine = engine
         self.db_path = db_path
         self._wake = threading.Event()
@@ -413,13 +443,21 @@ class Worker:
         that went."""
         side = str(SIZES[job.size])
         final = folder / "final.png"
-        steps = folder / "steps"
         command = [
-            str(self.engine),
+            str(self.engine.command),
             "--model",
-            MODEL,
+            str(self.engine.model),
             "--base-model",
             BASE_MODEL,
+            "--lora",
+            str(self.engine.model / ADDON),
+            "1.0",
+            "--no-bake-lora",
+            "--scheduler",
+            SCHEDULE,
+            "--guidance",
+            "1",
+            "--low-ram",
             "--prompt",
             job.description,
             "--steps",
@@ -432,8 +470,6 @@ class Worker:
             side,
             "--output",
             str(final),
-            "--stepwise-image-output-dir",
-            str(steps),
         ]
         output = folder / "output.txt"
         with output.open("wb") as printed:
@@ -445,7 +481,7 @@ class Worker:
                 env={**os.environ, **ENGINE_ENV},
                 start_new_session=True,
             )
-            ended = self._watch(job, process, steps)
+            ended = self._watch(job, process, output)
         if ended != "exited":
             if ended == "time":
                 _fail(job.id, TOO_LONG, _since(began), self.db_path)
@@ -463,15 +499,15 @@ class Worker:
         error = NO_MEMORY if _OUT_OF_MEMORY.search(said) else FAILED
         _fail(job.id, error, _since(began), self.db_path)
 
-    def _watch(self, job: Job, process: subprocess.Popen, steps: Path) -> str:
+    def _watch(self, job: Job, process: subprocess.Popen, output: Path) -> str:
         """Follow the engine until it exits ("exited"), the job is no longer working
         ("gone"), it reaches the time limit ("time") or the worker stops ("stopping");
         in all but the first the engine is stopped. The job's `step` follows the
-        engine's step pictures."""
+        progress lines the engine prints in `output`."""
         deadline = time.monotonic() + TIME_LIMIT_SECONDS
         step = 0
         while True:
-            seen = _step(steps, job.seed)
+            seen = _step(output, job.steps)
             if seen > step:
                 step = seen
                 _working(job.id, self.db_path, "step = ?", (step,))

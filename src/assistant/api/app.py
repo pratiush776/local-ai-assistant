@@ -760,7 +760,7 @@ def create_app(
     web_dist: Path | None = None,
     distill: harvest.Distill | None = None,
     voice: bool = False,
-    pictures: Path | None = None,
+    pictures: media_jobs.Engine | None = None,
 ) -> FastAPI:
     """The app. Every call that reads or writes conversations uses `db_path`; the
     built web app is served from `web_dist` (default: `_default_dist`) when that
@@ -769,8 +769,8 @@ def create_app(
     is `app.state.sweeps` while the app runs. Each call under `/v0` is the page in use
     (`MailAhead.seen`; the app's is `app.state.mail_ahead`). With `voice`, the app
     listens and speaks with the speech engines that are installed; without it no
-    engine is looked for. `pictures` is the picture engine: when it is a file this
-    process may run, the model can ask for a picture (`tools.pictures`), drawn by the
+    engine is looked for. `pictures` is the picture engine: when its command is a file
+    this process may run and its model is there, the model can ask for a picture (`tools.pictures`), drawn by the
     app's picture worker (`media_jobs.Worker`) while the app runs; else pictures are
     off."""
     dist = web_dist if web_dist is not None else _default_dist()
@@ -799,7 +799,12 @@ def create_app(
     choosing = threading.Lock()  # one change of Settings (and its file) at a time
     switching = threading.Lock()  # one switch's unload and warm-up at a time
     if pictures is not None and not media_jobs.usable(pictures):
-        log.warning("the picture engine %s can not be run: pictures are off", pictures)
+        log.warning(
+            "the picture engine %s can not be run, or its model is not in %s: "
+            "pictures are off",
+            pictures.command,
+            pictures.model,
+        )
         pictures = None
     drawing = None if pictures is None else media_jobs.Worker(pictures, db_path=db_path)
 

@@ -3,8 +3,8 @@ the background (`media.jobs`), and what the web app's calls read of them (web/AP
 "Making a picture").
 
 The picture engine is a fake: a small script written into the test's folder that takes
-the real engine's flags, writes a picture of each step with a short pause, then a real
-PNG, and can be told to fail, to hang, or to print an out-of-memory line. The model is
+the real engine's flags, prints the real engine's progress line for each step with a
+short pause, then writes a real PNG, and can be told to fail, to hang, or to print an out-of-memory line. The model is
 scripted; every test has its own database. Nothing reaches a model server or the real
 picture engine.
 """
@@ -38,7 +38,7 @@ from assistant.trace import recorder
 
 HERE = "http://127.0.0.1:8000"
 FOX = "a red fox asleep in the snow, watercolour"
-STARTED = "Making your picture. It should take about 25 s."
+STARTED = "Making your picture. It should take about 1 min 5 s."
 JOB_KEYS = {
     "id",
     "kind",
@@ -79,9 +79,12 @@ import argparse, json, os, sys, time
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
-for flag in ("--model", "--base-model", "--prompt", "--steps", "--seed", "--width",
-             "--height", "--output", "--stepwise-image-output-dir"):
+for flag in ("--model", "--base-model", "--scheduler", "--guidance", "--prompt",
+             "--steps", "--seed", "--width", "--height", "--output"):
     parser.add_argument(flag, required=True)
+parser.add_argument("--lora", nargs=2, required=True)
+for flag in ("--no-bake-lora", "--low-ram"):
+    parser.add_argument(flag, action="store_true", required=True)
 args = parser.parse_args()
 mode = os.environ.get("FAKE_ENGINE_MODE", "")
 pause = float(os.environ.get("FAKE_ENGINE_PAUSE", "0.02"))
@@ -89,16 +92,18 @@ with open(os.environ["FAKE_ENGINE_LOG"], "a") as log:
     log.write(json.dumps({{
         "argv": sys.argv[1:], "pid": os.getpid(), "began": time.time(),
         "offline": os.environ.get("HF_HUB_OFFLINE"),
+        "code": os.environ.get("PYTHONPATH"),
     }}) + "\\n")
 picture = bytes.fromhex("{png}")
-steps = Path(args.stepwise_image_output_dir)
-steps.mkdir(parents=True, exist_ok=True)
 total = int(args.steps)
+print("Loading 2 files: 100%|##########| 2/2 [00:00<00:00]", file=sys.stderr)
 for k in range(total + 1):
     if mode == "hang" and k == 2:
         while True:
             time.sleep(1)
-    (steps / f"seed_{{args.seed}}_step{{k}}of{{total}}.png").write_bytes(picture)
+    # the real engine's progress line, rewritten in place as each step ends
+    sys.stderr.write(f"\\r {{100 * k // total:3d}}%|###       | {{k}}/{{total}} [00:01<00:07,  1.00s/it]")
+    sys.stderr.flush()
     time.sleep(pause)
 if mode == "fail":
     print("Traceback (most recent call last):\\nRuntimeError: it broke")
@@ -107,7 +112,6 @@ if mode == "oom":
     print("[METAL] Command buffer execution failed: Insufficient Memory "
           "(00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)")
     sys.exit(1)
-(steps / f"seed_{{args.seed}}_composite.png").write_bytes(picture)
 Path(args.output).write_bytes(picture)
 """
 
@@ -119,16 +123,20 @@ def db(tmp_path):
 
 @pytest.fixture
 def picture_engine(tmp_path, monkeypatch):
-    """The fake engine, executable, and the log of its runs (one JSON line each)."""
+    """The fake engine, executable, with a model folder that holds the add-on, and the
+    log of its runs (one JSON line each)."""
     path = tmp_path / "engine" / "draw"
     path.parent.mkdir()
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / jobs.ADDON).write_bytes(b"add-on")
     path.write_text(FAKE_ENGINE.format(python=sys.executable, png=PNG.hex()))
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     log = tmp_path / "engine.log"
     log.touch()
     monkeypatch.setenv("FAKE_ENGINE_LOG", str(log))
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)  # the app adds it
-    return SimpleNamespace(path=path, log=log)
+    return SimpleNamespace(engine=jobs.Engine(path, model), log=log)
 
 
 def runs_of(engine_) -> list[dict]:
@@ -183,10 +191,8 @@ def worker_threads():
 
 
 @contextmanager
-def serving(db, pictures_path):
-    app = api.create_app(
-        db_path=db, web_dist=db.parent / "no-dist", pictures=pictures_path
-    )
+def serving(db, engine_):
+    app = api.create_app(db_path=db, web_dist=db.parent / "no-dist", pictures=engine_)
     with TestClient(app, base_url=HERE) as client:
         yield client
     for worker in threading.enumerate():
@@ -196,7 +202,7 @@ def serving(db, pictures_path):
 
 @pytest.fixture
 def client(db, start, model_server, names, picture_engine):
-    with serving(db, picture_engine.path) as client:
+    with serving(db, picture_engine.engine) as client:
         yield client
 
 
@@ -306,12 +312,24 @@ def picture_started(client, model_server, *, thread_id=None, client_id="c1", **m
 # ---------- the menu ----------
 
 
-def test_without_an_engine_the_tool_is_not_on_the_menu(db, start, tmp_path):
+def test_without_an_engine_the_tool_is_not_on_the_menu(
+    db, start, tmp_path, picture_engine
+):
     not_runnable = tmp_path / "draw"
     not_runnable.write_text("#!/bin/sh\n")  # not executable
+    model = picture_engine.engine.model
+    no_addon = tmp_path / "no-addon"
+    no_addon.mkdir()
     before = registry.menu()
-    for engine_path in (None, tmp_path / "missing", not_runnable, tmp_path):
-        with serving(db, engine_path):
+    for engine_ in (
+        None,
+        jobs.Engine(tmp_path / "missing", model),
+        jobs.Engine(not_runnable, model),
+        jobs.Engine(tmp_path, model),
+        jobs.Engine(picture_engine.engine.command, no_addon),
+        jobs.Engine(picture_engine.engine.command, tmp_path / "missing"),
+    ):
+        with serving(db, engine_):
             assert "make_picture" not in registry.names()
             assert registry.menu() == before
         assert not worker_threads()
@@ -321,7 +339,7 @@ def test_with_an_engine_the_tool_is_last_and_leaves_with_the_app(
     db, start, picture_engine
 ):
     before = registry.menu()
-    with serving(db, picture_engine.path):
+    with serving(db, picture_engine.engine):
         menu = registry.menu()
         assert menu[-1] == {
             "type": "function",
@@ -372,14 +390,22 @@ def test_the_server_reads_the_engine_from_its_setting(monkeypatch, tmp_path):
     monkeypatch.delenv(main.VOICE_ENV, raising=False)
 
     monkeypatch.delenv(main.PICTURES_ENV, raising=False)
+    monkeypatch.delenv(main.PICTURE_MODEL_ENV, raising=False)
     main.main()
     monkeypatch.setenv(main.PICTURES_ENV, str(tmp_path / "draw"))
+    main.main()  # an engine without its model: pictures stay off
+    monkeypatch.setenv(main.PICTURE_MODEL_ENV, str(tmp_path / "model"))
     main.main()
 
     assert main.PICTURES_ENV == "ASSISTANT_PICTURE_ENGINE"
+    assert main.PICTURE_MODEL_ENV == "ASSISTANT_PICTURE_MODEL"
     assert made == [
         {"voice": False, "pictures": None},
-        {"voice": False, "pictures": tmp_path / "draw"},
+        {"voice": False, "pictures": None},
+        {
+            "voice": False,
+            "pictures": jobs.Engine(tmp_path / "draw", tmp_path / "model"),
+        },
     ]
 
 
@@ -389,7 +415,7 @@ def test_the_server_reads_the_engine_from_its_setting(monkeypatch, tmp_path):
 @pytest.fixture
 def installed(db, picture_engine):
     """The tool on the menu, with a worker that is never started."""
-    worker = jobs.Worker(picture_engine.path, db_path=db)
+    worker = jobs.Worker(picture_engine.engine, db_path=db)
     registry.install(pictures.SOURCE, pictures.tools(worker))
     yield worker
     registry.remove(pictures.SOURCE)
@@ -442,8 +468,10 @@ def test_the_card_says_what_is_drawn_and_how_long_it_takes(installed):
         ("Picture", FOX),
         ("Size", "Large"),
     ]
-    assert card.note == "About 2 min 55 s."
-    assert registry.card("make_picture", {"description": FOX}).note == ("About 25 s.")
+    assert card.note == "About 3 min 40 s."
+    assert registry.card("make_picture", {"description": FOX}).note == (
+        "About 1 min 5 s."
+    )
 
 
 # ---------- a turn that asks for a picture ----------
@@ -468,8 +496,8 @@ def test_a_clean_turn_starts_the_job_and_ends_with_its_sentence(
     assert job["kind"] == "picture" and job["state"] in ("waiting", "working")
     assert (job["size"], job["about_s"], job["steps"], job["ahead"]) == (
         "small",
-        23,
-        4,
+        65,
+        8,
         0,
     )
     assert job["description"] == FOX
@@ -485,7 +513,7 @@ def test_a_clean_turn_starts_the_job_and_ends_with_its_sentence(
     assert [e.payload["text"] for e in entries if e.kind == "assistant"][-1] == STARTED
 
     done = ended(client, job["id"])
-    assert done["state"] == "done" and done["step"] == done["steps"] == 4
+    assert done["state"] == "done" and done["step"] == done["steps"] == 8
     assert done["elapsed_s"] is not None and done["error"] is None
     picture = done["attachment"]
     assert picture == {"id": picture["id"], "kind": "image", "media_type": "image/png"}
@@ -500,15 +528,25 @@ def test_a_clean_turn_starts_the_job_and_ends_with_its_sentence(
     # the engine was run as the real one is
     [run] = runs_of(picture_engine)
     seed = jobs.get(job["id"], db_path=db).seed
-    assert run["argv"][:-4] == [
+    model = str(picture_engine.engine.model)
+    assert run["argv"][:-2] == [
         "--model",
-        "mflux-community/flux2-klein-4b-mflux-q4",
+        model,
         "--base-model",
-        "flux2-klein-4b",
+        "qwen-image-2.1",
+        "--lora",
+        f"{model}/turbo-8step.safetensors",
+        "1.0",
+        "--no-bake-lora",
+        "--scheduler",
+        "plain_shift.PlainShift",
+        "--guidance",
+        "1",
+        "--low-ram",
         "--prompt",
         FOX,
         "--steps",
-        "4",
+        "8",
         "--seed",
         str(seed),
         "--width",
@@ -516,11 +554,12 @@ def test_a_clean_turn_starts_the_job_and_ends_with_its_sentence(
         "--height",
         "512",
     ]
-    assert run["argv"][-4] == "--output" and run["argv"][-3].endswith("/final.png")
-    assert run["argv"][-2] == "--stepwise-image-output-dir"
-    assert run["argv"][-1].endswith("/steps")
+    assert run["argv"][-2] == "--output" and run["argv"][-1].endswith("/final.png")
     assert run["offline"] == "1"
-    scratch = os.path.dirname(run["argv"][-3])
+    # the only code the engine is given beside its own: the schedule the add-on needs
+    assert run["code"] == str(jobs.ENGINE_CODE)
+    assert [p.name for p in jobs.ENGINE_CODE.glob("*.py")] == ["plain_shift.py"]
+    scratch = os.path.dirname(run["argv"][-1])
     assert not os.path.exists(scratch)  # the scratch folder is removed
 
 
@@ -536,8 +575,8 @@ def test_a_turn_without_a_picture_has_no_jobs(client, model_server):
 def test_the_size_asked_for_is_drawn(client, model_server, picture_engine):
     _, messages = picture_started(client, model_server, size="large")
     job = messages[3]["data"]
-    assert (job["size"], job["about_s"]) == ("large", 177)
-    assert glued(messages) == "Making your picture. It should take about 2 min 55 s."
+    assert (job["size"], job["about_s"]) == ("large", 220)
+    assert glued(messages) == "Making your picture. It should take about 3 min 40 s."
     ended(client, job["id"])
     [run] = runs_of(picture_engine)
     at = run["argv"].index("--width")
@@ -555,7 +594,7 @@ def test_the_step_follows_the_engine(client, model_server, monkeypatch):
             assert job["elapsed_s"] is not None and job["ahead"] == 0
         time.sleep(0.05)
     assert seen == sorted(seen) and len(set(seen)) >= 3  # it rose, step by step
-    assert job["state"] == "done" and job["step"] == 4
+    assert job["state"] == "done" and job["step"] == 8
 
 
 # ---------- asking first after text written by others ----------
@@ -587,7 +626,7 @@ def test_after_text_written_by_others_it_asks_and_a_yes_starts_the_job(
         {"label": "Picture", "value": FOX, "was": None},
         {"label": "Size", "value": "Small", "was": None},
     ]
-    assert asked["note"] == "About 25 s."
+    assert asked["note"] == "About 1 min 5 s."
     assert messages[-1]["data"] == {"stopped": "needs_decision"}
     assert jobs.of_thread(thread_id, db_path=db) == []  # nothing started yet
 
@@ -686,7 +725,7 @@ def test_cancel_a_waiting_job_and_a_working_one(
 
 
 def test_a_job_cancelled_before_its_picture_is_saved_keeps_nothing(db, picture_engine):
-    worker = jobs.Worker(picture_engine.path, db_path=db)
+    worker = jobs.Worker(picture_engine.engine, db_path=db)
     job, _ = jobs.make("chat-1", "t1", FOX, "small", db_path=db)
     job = jobs._take(db)
     jobs.cancel(job.id, db_path=db)
@@ -700,7 +739,7 @@ def test_a_job_cancelled_before_its_picture_is_saved_keeps_nothing(db, picture_e
 def test_a_job_cancelled_while_its_picture_is_saved_keeps_nothing(
     db, picture_engine, monkeypatch
 ):
-    worker = jobs.Worker(picture_engine.path, db_path=db)
+    worker = jobs.Worker(picture_engine.engine, db_path=db)
     job, _ = jobs.make("chat-1", "t1", FOX, "small", db_path=db)
     job = jobs._take(db)
     save = jobs.attachments.save
@@ -723,7 +762,7 @@ def test_a_picture_saved_while_its_chat_is_deleted_leaves_no_file_and_no_folder(
 ):
     # The chat's delete removes its jobs, then its folder, between the worker's look at
     # the job and its save: the save makes the folder again, and nothing may stay in it.
-    worker = jobs.Worker(picture_engine.path, db_path=db)
+    worker = jobs.Worker(picture_engine.engine, db_path=db)
     job, _ = jobs.make("chat-1", "t1", FOX, "small", db_path=db)
     job = jobs._take(db)
     save = jobs.attachments.save
@@ -774,7 +813,7 @@ def test_an_engine_that_fails_fails_the_job_with_a_sentence(
     [turn] = read_thread(client, thread_id)["turns"]
     assert turn["reply_attachments"] == [] and turn["jobs"] == [job]
     [run] = runs_of(picture_engine)
-    assert not os.path.exists(os.path.dirname(run["argv"][-3]))
+    assert not os.path.exists(os.path.dirname(run["argv"][-1]))
 
 
 def test_a_job_past_the_time_limit_is_stopped_and_failed(
@@ -796,7 +835,7 @@ def test_stopping_the_app_stops_the_engine_and_a_restart_fails_the_unfinished(
     db, start, model_server, names, picture_engine, monkeypatch
 ):
     monkeypatch.setenv("FAKE_ENGINE_MODE", "hang")
-    with serving(db, picture_engine.path) as client:
+    with serving(db, picture_engine.engine) as client:
         thread_id, first = picture_started(client, model_server)
         working = first[3]["data"]["id"]
         until(lambda: job_of(client, working)["step"] >= 1, "the engine to work")

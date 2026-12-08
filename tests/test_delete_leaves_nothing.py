@@ -111,7 +111,7 @@ def app(db, data, sight, tools, picture_engine):
     with serving(
         db,
         distill=lambda thread, said: saved.append(thread.thread_id),
-        pictures=picture_engine.path,
+        pictures=picture_engine.engine,
     ) as client:
         yield client, saved
 
