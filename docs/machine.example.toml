@@ -1,0 +1,103 @@
+# What this Mac runs: the machine file of Splash.
+#
+# Splash reads it once, when it starts, from
+#   ~/Library/Application Support/Splash/machine.toml
+# or from the file the environment variable ASSISTANT_MACHINE names (for a test copy or
+# a scratch copy; that file must be there). Splash never writes it: the choices a person
+# makes in Settings are kept elsewhere. Installing or swapping a model or an engine is
+# an edit here and a restart, not a change to the code.
+#
+# With no file, Splash answers with the chat models below as they are written here,
+# and has no pictures and no voice. A section left out is a feature not installed
+# ([pictures], [voice]). A value of [chat] left out keeps the value shown here.
+# A file that can not be read, a value of the wrong kind, a missing value or a key
+# Splash does not know stops the start with one sentence that names the file and the
+# key: a typo never switches something off silently.
+
+# ---------- chat: the models that answer ----------
+
+[chat]
+# The model that answers when nothing is chosen in Settings, by the model server's own
+# name for it. Change it to make another installed model the one a new copy starts on.
+default = "maternion/spark-x2.6:4b"
+
+# What is known of each model the person knows, one table per model, keyed by the
+# model server's own name for it (quoted, as it holds "/", ":" and "."). Both keys are
+# optional. A model the server has that is not here still works: its name is made
+# readable from the server's name ("qwen3.5:9b-q4_K_M" reads "Qwen 3.5") and it gets
+# the default window. Listing [chat.models.*] at all replaces the whole list shown
+# here, so list every model that needs a label or a window.
+[chat.models."maternion/spark-x2.6:4b"]
+# The name a person reads for the model in the model picker. Change it to name a model
+# the way the person knows it.
+label = "Spark"
+
+[chat.models."gemma4-e4b-hauhau:q4_k_m"]
+label = "Gemma 4"
+
+[chat.models."qwen3.5:9b"]
+# The context window the model server allocates for this model, in tokens (the
+# default is 16384). Change it for a model that was validated at another size, or
+# that needs less memory.
+window = 8192
+
+# ---------- pictures: the picture engine ----------
+# Leave the whole section out on a Mac with no picture engine.
+
+[pictures]
+# The engine's program: a file this process may run. Change it when the engine is
+# installed elsewhere or another build of it is used.
+command = "/path/to/picture-engine/.venv/bin/mflux-generate-qwen-2.1"
+# The folder of the model the engine draws with, which also holds the add-on of every
+# quality below. Change it to draw with another model. When the command can not be run
+# or an add-on is missing, Splash starts with pictures off (and says so in its log).
+model = "/path/to/picture-engine/models/qwen-image-2.1-omni-q4"
+# The engine's name for the model's family (--base-model). Change it with a model of
+# another family.
+base_model = "qwen-image-2.1"
+# The schedule the add-ons were trained on (--scheduler): a class the engine can load,
+# here one shipped with Splash (src/assistant/media/engine). Change it for add-ons
+# trained on another schedule.
+schedule = "plain_shift.PlainShift"
+# Flags that follow the add-on on the command line: here, the add-on is applied as it
+# runs rather than merged into the model first. Change them with another engine.
+addon_flags = ["--no-bake-lora"]
+# Flags that follow the schedule: here, one pass per step (the few-step add-ons need
+# no second one), and the part that reads the description unloaded before drawing,
+# which halves the memory the engine needs. Change them with another engine or Mac.
+flags = ["--guidance", "1", "--low-ram"]
+
+# Each quality a person can ask for (quick, normal; both are needed, no other): how
+# many steps a picture is drawn in, and the file of the few-step add-on made for that
+# number, in the model folder. Each quality needs its own number of steps. Change them
+# with add-ons for other numbers of steps.
+[pictures.qualities.quick]
+steps = 4
+addon = "turbo-4step.safetensors"
+
+[pictures.qualities.normal]
+steps = 8
+addon = "turbo-8step.safetensors"
+
+# Each size a person can ask for (small, medium, large; all three are needed, no
+# other): the picture's side in pixels (pictures are square). Change them for a model
+# made for other sizes, or a Mac with less memory.
+[pictures.sizes]
+small = 512
+medium = 768
+large = 1024
+
+# ---------- voice: the speech engines ----------
+# Leave the whole section out on a Mac with no speech engines.
+
+[voice]
+# The model that reads answers aloud: a Hugging Face repository or a local folder.
+# Change it to speak with another model of the engine.
+speaking_model = "Ekam/Libra-TTS"
+# The voice and the style answers are read in until Settings picks others: names the
+# speaking model offers. Change them with another speaking model, or another default.
+voice = "nina"
+style = "warm"
+# The model that turns a spoken message into words: a Hugging Face repository or a
+# local folder. Change it to listen with another model of the engine.
+listening_model = "mlx-community/parakeet-tdt-0.6b-v3"

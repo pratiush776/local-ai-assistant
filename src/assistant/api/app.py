@@ -13,12 +13,12 @@ the long-TTL delete and the file reader are not started here: a chat is deleted 
 user only.
 
 The model that answers is the one chosen in Settings, kept in `SETTINGS_FILE` beside
-the database and read when the app is made (the default model when there is none). A
-switch (`PUT /v0/models/current`) unloads the model before it and warms the new one,
-which the status call follows. Settings also keeps which answers the page has read
-aloud (`SPOKEN_REPLIES`) and the voice they are read in (`VOICE_SETTINGS`, one of what
-the speech engine offers), in the same file, and signs the outside servers of this
-copy's connections settings in and out (`Connections`).
+the database and read when the app is made (the machine file's default model when
+there is none). A switch (`PUT /v0/models/current`) unloads the model before it and
+warms the new one, which the status call follows. Settings also keeps which answers the
+page has read aloud (`SPOKEN_REPLIES`) and the voice they are read in
+(`VOICE_SETTINGS`, one of what the speech engine offers), in the same file, and signs
+the outside servers of this copy's connections settings in and out (`Connections`).
 
 A message can carry pictures: each is uploaded to its chat first
 (`/v0/threads/{id}/attachments`, at most `MAX_ATTACHMENT_BYTES`, kept beside the
@@ -26,8 +26,8 @@ database by `attachments`), then named by its id in the message (at most
 `MAX_ATTACHMENTS`). The model that answers sees them when the model server says it can
 (`gateway.takes`); when it can not, the turn says so (`engine.UNSUPPORTED`).
 
-With a picture engine (`create_app(pictures=...)`), the model can make a picture: the
-turn that asks starts a job and ends at once, the app's one worker draws the jobs one
+With a picture engine (the machine file's `[pictures]`), the model can make a picture:
+the turn that asks starts a job and ends at once, the app's one worker draws the jobs one
 after another, and a done job's picture is a file of its chat (`media_jobs`). A turn
 read back carries the jobs made in it (`/v0/jobs/{id}` reads one, and cancels it). At
 start-up the jobs an earlier run left unfinished are failed.
@@ -39,7 +39,7 @@ Only pages this server served reach it (`LocalOnly`): the conversations hold the
 user's mail and calendar, and a browser on this Mac carries any website's requests to
 the loopback address.
 
-Voice is off unless the app is made with it (`create_app(voice=True)`): then the speech
+Voice is off unless the machine file installs it (`[voice]`): then the speech
 engines that are installed are warmed at start-up, a clip the page recorded is turned
 into words (`/v0/voice/transcribe`), and the answer to a spoken message is read aloud
 on a stream of its own (`/v0/threads/{id}/speech`) while the turn streams as a typed
@@ -84,6 +84,7 @@ from assistant.conversations import distiller, harvest, record, retirement
 from assistant.conversations import store as conversations
 from assistant.jobs import control
 from assistant.jobs.scheduler import build_scheduler
+from assistant.machine import Machine, Voice
 from assistant.mcp import keychain, signin
 from assistant.mcp import settings as connection_settings
 from assistant.mcp.keychain import KeychainProblem
@@ -118,13 +119,12 @@ SETTINGS_FILE = "settings.json"
 # Which answers the page has read aloud: those to a spoken message (the default), all,
 # or none. The page applies it when it sends a message.
 SPOKEN_REPLIES = ("spoken", "always", "never")
-# The voice an answer is read aloud in, with its default: a voice, a style and a pace
-# (None: the voice's own), each one of those the speech engine offers (`tts.choices`).
-VOICE_SETTINGS = {
-    "voice": speech_engines.tts.DEFAULT_TTS.voice,
-    "voice_style": speech_engines.tts.DEFAULT_TTS.style,
-    "voice_pace": speech_engines.tts.DEFAULT_TTS.pace,
-}
+# The voice an answer is read aloud in: a voice, a style and a pace (None: the voice's
+# own), each one of those the speech engine offers (`tts.choices`); their defaults are
+# the installed voice's (`_voice_defaults`).
+VOICE_SETTINGS = ("voice", "voice_style", "voice_pace")
+# What a Mac with no machine file runs: the code's chat models, no pictures, no voice.
+NO_MACHINE_FILE = Machine()
 # What the voice preview (`/v0/voice/preview`) says.
 PREVIEW_LINE = "Hi, I'm Splash. This is how I sound, and this is how fast I talk."
 
@@ -434,20 +434,37 @@ def _offered(key: str, value: object, offered: dict) -> bool:
     return isinstance(value, str) and value in names
 
 
-def _saved_settings(db_path: Path, offered: dict | None) -> dict:
+def _voice_defaults(installed: Voice | None) -> dict:
+    """The defaults of `VOICE_SETTINGS`: the installed voice's default voice and style
+    (the machine file's), at the voice's own pace; with no voice installed, those of a
+    config that names none (`tts.DEFAULT_TTS`)."""
+    default = (
+        speech_engines.tts.DEFAULT_TTS
+        if installed is None
+        else speech_engines.TTSConfig(voice=installed.voice, style=installed.style)
+    )
+    return {
+        "voice": default.voice,
+        "voice_style": default.style,
+        "voice_pace": default.pace,
+    }
+
+
+def _saved_settings(db_path: Path, offered: dict | None, voice_defaults: dict) -> dict:
     """What was chosen in Settings, from `SETTINGS_FILE` beside the database:
     `{"model", "spoken_replies", "voice", "voice_style", "voice_pace"}`. Each that is
-    missing or can not be read is its default (`gateway.DEFAULT_MODEL`,
-    `SPOKEN_REPLIES[0]`, `VOICE_SETTINGS`); a file that can not be read at all is the
-    defaults. What can not be read is logged. The voice's are checked against what the
-    speech engine `offered` (`tts.choices`); when the app can not speak (`offered` None)
-    there is nothing to check them against, and they are kept as saved when they are
-    text (a pace: text or null), so a start without voice does not lose them."""
+    missing or can not be read is its default (`gateway.default_model`,
+    `SPOKEN_REPLIES[0]`, `voice_defaults`); a file that can not be read at
+    all is the defaults. What can not be read is logged. The voice's are checked against
+    what the speech engine `offered` (`tts.choices`); when the app can not speak
+    (`offered` None) there is nothing to check them against, and they are kept as saved
+    when they are text (a pace: text or null), so a start without voice does not lose
+    them."""
     path = db_path.parent / SETTINGS_FILE
     chosen = {
-        "model": gateway.DEFAULT_MODEL,
+        "model": gateway.default_model(),
         "spoken_replies": SPOKEN_REPLIES[0],
-        **VOICE_SETTINGS,
+        **voice_defaults,
     }
     try:
         saved = json.loads(path.read_text())
@@ -469,8 +486,8 @@ def _saved_settings(db_path: Path, offered: dict | None) -> dict:
         chosen["spoken_replies"] = spoken
     else:
         log.warning("the settings in %s: unknown spoken_replies %r", path, spoken)
-    for key, default in VOICE_SETTINGS.items():
-        value = saved.get(key, default)
+    for key in VOICE_SETTINGS:
+        value = saved.get(key, voice_defaults[key])
         if offered is not None:
             readable = _offered(key, value, offered)
         else:
@@ -759,26 +776,32 @@ def create_app(
     db_path: Path = APP_DB_PATH,
     web_dist: Path | None = None,
     distill: harvest.Distill | None = None,
-    voice: bool = False,
-    pictures: media_jobs.Engine | None = None,
+    machine: Machine = NO_MACHINE_FILE,
 ) -> FastAPI:
     """The app. Every call that reads or writes conversations uses `db_path`; the
     built web app is served from `web_dist` (default: `_default_dist`) when that
     folder exists. `distill` writes a chat's meaning into memory when it is harvested
     (default: the distiller, `distiller.distill_thread`). The scheduler of the sweeps
     is `app.state.sweeps` while the app runs. Each call under `/v0` is the page in use
-    (`MailAhead.seen`; the app's is `app.state.mail_ahead`). With `voice`, the app
-    listens and speaks with the speech engines that are installed; without it no
-    engine is looked for. `pictures` is the picture engine: when its command is a file
-    this process may run and its model is there, the model can ask for a picture (`tools.pictures`), drawn by the
-    app's picture worker (`media_jobs.Worker`) while the app runs; else pictures are
-    off."""
+    (`MailAhead.seen`; the app's is `app.state.mail_ahead`). `machine` is what this
+    Mac runs (the machine file's, `machine.load`): the gateway answers with its chat
+    models. With its voice, the app listens and speaks with the speech engines that
+    are installed; without it no engine is looked for. With its picture engine, when
+    the engine's command is a file this process may run and its model folder holds
+    its add-ons, the model can ask for a picture (`tools.pictures`), drawn by the app's
+    picture worker (`media_jobs.Worker`) while the app runs; else pictures are off."""
     dist = web_dist if web_dist is not None else _default_dist()
-    listening = voice and speech_engines.stt_available()
-    speaking = voice and speech_engines.tts_available()
+    gateway.use_chat(machine.chat)
+    voice = machine.voice
+    if voice is not None:
+        speech_engines.use(voice)
+    listening = voice is not None and speech_engines.stt_available()
+    speaking = voice is not None and speech_engines.tts_available()
     # what the voice can be: the engine's voices, styles and paces
     offered = speech_engines.tts.choices() if speaking else None
-    chosen = _saved_settings(db_path, offered)  # what Settings holds, as saved
+    voice_defaults = _voice_defaults(voice)
+    # what Settings holds, as saved
+    chosen = _saved_settings(db_path, offered, voice_defaults)
     gateway.set_primary_model(chosen["model"])  # before anything is warmed
     live = runs.Runs(db_path, speaking=speaking)
     status = ModelStatus()
@@ -798,6 +821,7 @@ def create_app(
     previewing = Preview()
     choosing = threading.Lock()  # one change of Settings (and its file) at a time
     switching = threading.Lock()  # one switch's unload and warm-up at a time
+    pictures = machine.pictures
     if pictures is not None and not media_jobs.usable(pictures):
         log.warning(
             "the picture engine %s can not be run, or its model is not in %s: "
@@ -810,7 +834,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        if voice:
+        if voice is not None:
             speech_engines.warm()  # on the speech engines' own thread: returns at once
         gateway.keep_loaded()
         status.warm_up()

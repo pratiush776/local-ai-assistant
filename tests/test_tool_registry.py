@@ -715,6 +715,7 @@ def test_each_module_imports_on_its_own():
         "assistant.agent.screen",
         "assistant.agent.between_turns",
         "assistant.mcp",
+        "assistant.machine",
     )
     running = {
         module: subprocess.Popen(

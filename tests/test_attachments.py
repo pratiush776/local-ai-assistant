@@ -25,7 +25,7 @@ JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 24
 WEBP = b"RIFF\x1c\x00\x00\x00WEBPVP8 " + b"\x00" * 16
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
 SEES = "qwen3.5:9b-q4_K_M"
-SPARK = gateway.DEFAULT_MODEL
+SPARK = gateway.default_model()
 CAPABILITIES = {
     SPARK: ["tools", "thinking", "completion"],
     SEES: ["completion", "vision", "tools", "thinking"],

@@ -25,11 +25,13 @@ from .runtime import pool as _pool
 
 log = logging.getLogger(__name__)
 
-MODEL_REPO = "Ekam/Libra-TTS"
 # Libra's rate: the page opens its audio at it, so pieces are not resampled one by one.
 SAMPLE_RATE = 24000
+# The voice and style of a config that names none: Libra's `nina`, in `warm`, a real
+# Libra style for an expressive delivery. The app speaks in the machine file's default
+# voice and style instead, until Settings picks others.
 VOICE = "nina"
-STYLE = "warm"  # a real Libra style: every spoken reply gets this expressive delivery
+STYLE = "warm"
 
 
 @dataclass(frozen=True)
@@ -76,6 +78,10 @@ KNOWN_TAGS = frozenset(
 )
 
 _tts = None
+# The model that speaks (the machine file's `voice.speaking_model`) and the voice it is
+# warmed up in, set once at the start (`use`), before it is loaded.
+_model: str | None = None
+_warm_in = DEFAULT_TTS
 
 _SUB = re.compile(
     r"<sub>.*?</sub>", re.DOTALL
@@ -126,6 +132,14 @@ def _say_time(m) -> str:
     return f"{h12} {period}" if mn == 0 else f"{h12}:{mn:02d} {period}"
 
 
+def use(model: str, warm_in: TTSConfig) -> None:
+    """Speak with the model `model` (a Hugging Face repository or a local folder), and
+    warm it up in `warm_in`, its default voice and style."""
+    global _model, _warm_in
+    _model = model
+    _warm_in = warm_in
+
+
 def available() -> bool:
     """True when the TTS engine is importable in this environment."""
     try:
@@ -167,7 +181,7 @@ def choices() -> dict:
     only (the weights are not loaded), so it is cheap where the engine is installed."""
     from libra_tts.config import Config, model_dir
 
-    cfg = Config(model_dir(MODEL_REPO))
+    cfg = Config(model_dir(_model))
     return {
         "voices": [
             {"name": name, "label": v["display"]} for name, v in cfg.voices.items()
@@ -182,12 +196,12 @@ def _load():
     if _tts is None:
         from libra_tts import LibraTTS
 
-        log.info("loading TTS model %s", MODEL_REPO)
+        log.info("loading TTS model %s", _model)
         # compile left off. An A/B (2026-12-03) found compile=True gives BIT-IDENTICAL audio
         # (max sample diff 0, corr 1.0) and no speed difference that survives this machine's
         # load noise — the apparent win was a warm-kernel-cache ordering artifact. Revisit only
         # on a quiet machine if TTS latency ever needs squeezing.
-        _tts = LibraTTS(backend="mlx", compile=False)
+        _tts = LibraTTS(model=_model, backend="mlx", compile=False)
         if _tts.sample_rate != SAMPLE_RATE:
             log.warning(
                 "TTS speaks at %s Hz, not the %s Hz the page is told",
@@ -206,8 +220,10 @@ WARM_STREAM = "Warming up the voice, so that the first answer starts at once."
 def _warm_blocking() -> None:
     tts = _load()
     try:
-        tts.synthesize("Warming up.", voice=VOICE, lang="en", style=STYLE)
-        for _ in _stream_one(WARM_STREAM):
+        tts.synthesize(
+            "Warming up.", voice=_warm_in.voice, lang="en", style=_warm_in.style
+        )
+        for _ in _stream_one(WARM_STREAM, _warm_in):
             pass
     except Exception:  # a failed pre-warm only costs the first reply its compile
         log.exception("TTS pre-warm failed")

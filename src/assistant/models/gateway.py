@@ -48,6 +48,7 @@ from typing import Literal
 
 import httpx
 
+from assistant import machine
 from assistant.trace import lines
 
 log = logging.getLogger(__name__)
@@ -63,19 +64,17 @@ LANES: tuple[Lane, ...] = ("foreground", "background")
 SERVER_URL_ENV = "ASSISTANT_MODEL_SERVER_URL"
 DEFAULT_SERVER_URL = "http://localhost:11434"
 
-# The local model that answers unless Settings picks another — see primary_model().
-DEFAULT_MODEL = "maternion/spark-x2.6:4b"
+# The chat models (`machine.Chat`): the local model that answers unless Settings picks
+# another (`default_model`, see primary_model()), and what is known of each model the
+# person knows: its label and its window. The code's own, until an entry point that
+# reads the machine file hands the gateway that file's (`use_chat`), once, at its start.
+_chat = machine.Chat()
 
 # The server-side window ALLOCATION (`num_ctx`): one value per model, sent on every
-# generation request. This is how much the server reserves, not how much conversation
-# the app packs, which is smaller.
+# generation request: the model's own window in the chat models, else this one. This
+# is how much the server reserves, not how much conversation the app packs, which is
+# smaller.
 DEFAULT_WINDOW = 16384
-WINDOW_BY_MODEL: dict[str, int] = {
-    # The eval judge is a 9.7B model on the server's other (MLX) engine, used only by the
-    # evals for short grading prompts. It keeps the 8k it was validated with: doubling
-    # it buys nothing there and its memory cost at 16k was never measured.
-    "qwen3.5:9b": 8192,
-}
 
 # How long the server keeps a model in memory after a generation request. Scripts, evals
 # and tests use the finite default, so a finished process never pins memory for good;
@@ -107,7 +106,7 @@ _CALLER_OPTIONS = frozenset(
     }
 )
 
-_primary_model = DEFAULT_MODEL
+_primary_model = _chat.default
 
 
 def server_url() -> str:
@@ -128,9 +127,25 @@ def set_primary_model(model: str) -> None:
     _primary_model = model.strip()
 
 
+def use_chat(chat: machine.Chat) -> None:
+    """Use the chat models `chat` names (the machine file's) from now on: the default
+    model and what is known of each model. Called once, at an entry point's start."""
+    global _chat
+    _chat = chat
+
+
+def default_model() -> str:
+    """The model that answers unless Settings picks another."""
+    return _chat.default
+
+
 def window_for(model: str) -> int:
-    """The window allocated for `model` on every generation request."""
-    return WINDOW_BY_MODEL.get(model, DEFAULT_WINDOW)
+    """The window allocated for `model` on every generation request: its own when the
+    chat models give it one (by its exact name), else `DEFAULT_WINDOW`."""
+    known = _chat.models.get(model)
+    if known is None or known.window is None:
+        return DEFAULT_WINDOW
+    return known.window
 
 
 # ================================== errors ==================================
@@ -986,22 +1001,17 @@ def list_models(*, purpose: str, timeout: float = 5.0) -> list[str]:
     return [m["name"] for m in data.get("models", [])]
 
 
-# The models the product knows, by the name a person knows them by.
-KNOWN_LABELS = {
-    "maternion/spark-x2.6:4b": "Spark",
-    "gemma4-e4b-hauhau:q4_k_m": "Gemma 4",
-}
-
-
 def label(name: str) -> str:
     """The name a person reads for the model `name`; the name itself stays the model's
-    key everywhere else (the switch, the saved setting, traces and logs). A model of
-    `KNOWN_LABELS` is named there. Any other is named from what follows the last ``/``,
-    cut at the first ``:``, with ``-`` and ``_`` as spaces, a space between a leading
-    run of letters and the digit that follows it, and its first letter capitalised:
-    ``qwen3.5:9b-q4_K_M`` reads ``Qwen 3.5``. The rest stays as written."""
-    if name in KNOWN_LABELS:
-        return KNOWN_LABELS[name]
+    key everywhere else (the switch, the saved setting, traces and logs). A model the
+    chat models give a label is named by it. Any other is named from what follows the
+    last ``/``, cut at the first ``:``, with ``-`` and ``_`` as spaces, a space between
+    a leading run of letters and the digit that follows it, and its first letter
+    capitalised: ``qwen3.5:9b-q4_K_M`` reads ``Qwen 3.5``. The rest stays as
+    written."""
+    known = _chat.models.get(name)
+    if known is not None and known.label is not None:
+        return known.label
     words = name.rsplit("/", 1)[-1].split(":", 1)[0]
     words = re.sub(r"[-_]", " ", words)
     words = re.sub(r"^([A-Za-z]+)(?=\d)", r"\1 ", words)

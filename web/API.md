@@ -228,8 +228,9 @@ nothing. The page follows the job with
 `GET /v0/jobs/{job_id}` (or by reading the chat again); once it is `done`, its picture
 is in `attachment`, read like any picture of the chat
 (`GET /v0/threads/{id}/attachments/{attachment_id}`), and also in its turn's
-`reply_attachments`. The assistant can make pictures only when the backend has a picture
-engine.
+`reply_attachments`. The assistant can make pictures only when the backend's machine
+file installs a picture engine (`[pictures]`, see `docs/machine.example.toml`) that can
+be run.
 
 ### Job
 

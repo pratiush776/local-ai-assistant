@@ -1,6 +1,6 @@
 """Pictures made in the background: one job per picture, drawn by the picture engine, a
-program outside the app's install that the app is told the path of, with the folder of
-the model it draws with (`Engine`).
+program outside the app's install that the machine file names, with the folder of the
+model it draws with and the rest of its command line (`machine.Pictures`).
 
 A job is a row of its own table in the app's database (`media_jobs`), never part of the
 conversation record: the chat it was asked for reads it beside the record. The table is
@@ -36,35 +36,28 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from pathlib import Path
 
+from assistant import machine
 from assistant.conversations import attachments
 
 log = logging.getLogger(__name__)
 
-# The picture engine's command line, as the engine on this Mac (mflux) takes it. The
-# model is a fine-tune of Qwen-Image 2.1, in a folder of the engine's own 4-bit form;
-# the folder also holds the publisher's few-step add-ons (`ADDONS`), each of which
-# makes a picture in its own number of steps without a second pass per step
-# (`--guidance 1`). A picture is drawn at one of the `QUALITIES`, which is its number of
-# steps: ``normal`` unless a quick one was asked for. The add-ons are trained on the
-# model's schedule without its last stretch, which the engine does not have: `SCHEDULE`
-# names it, in the folder `ENGINE_CODE` of this package. The engine unloads the part
-# that reads the description before it draws (`--low-ram`), which halves the memory it
-# needs.
-BASE_MODEL = "qwen-image-2.1"
-QUALITIES = {"quick": 4, "normal": 8}
+# The picture engine's command line, as the engine on this Mac (mflux) takes it: the
+# engine, its model folder, base model, schedule and fixed flags are the machine
+# file's (`machine.Pictures`). A picture is drawn at one of the qualities
+# (`machine.QUALITIES`), which is its number of steps, with the few-step add-on made
+# for that number (in the model folder): ``normal`` unless a quick one was asked for;
+# and at one of the sizes (`machine.SIZES`), its side in pixels (the picture is
+# square): ``small`` unless another was asked for. A schedule the engine does not have
+# is in the folder `ENGINE_CODE` of this package.
 DEFAULT_QUALITY = "normal"
-ADDONS = {4: "turbo-4step.safetensors", 8: "turbo-8step.safetensors"}
-SCHEDULE = "plain_shift.PlainShift"
-ENGINE_CODE = Path(__file__).parent / "engine"
-# Each size's side in pixels (the picture is square).
-SIZES = {"small": 512, "medium": 768, "large": 1024}
 DEFAULT_SIZE = "small"
+ENGINE_CODE = Path(__file__).parent / "engine"
 # The engine's own environment, added to the app's: it never reaches the network, and
 # the only code it is given beside its own is the schedule.
 ENGINE_ENV = {"HF_HUB_OFFLINE": "1", "PYTHONPATH": str(ENGINE_CODE)}
@@ -121,22 +114,16 @@ class Job:
     error: str | None
 
 
-@dataclass(frozen=True)
-class Engine:
-    """The picture engine: its `command`, a file this process may run, and `model`,
-    the folder of the model it draws with (the few-step add-ons `ADDONS` in it)."""
-
-    command: Path
-    model: Path
-
-
-def usable(engine: Engine) -> bool:
+def usable(engine: machine.Pictures) -> bool:
     """Whether the engine's command is an existing file this process may run, and its
-    model folder holds the add-ons."""
+    model folder holds the add-on of every quality."""
     return (
         engine.command.is_file()
         and os.access(engine.command, os.X_OK)
-        and all((engine.model / addon).is_file() for addon in ADDONS.values())
+        and all(
+            (engine.model / quality.addon).is_file()
+            for quality in engine.qualities.values()
+        )
     )
 
 
@@ -203,13 +190,13 @@ def make(
     turn_id: str,
     description: str,
     size: str,
-    quality: str = DEFAULT_QUALITY,
+    steps: int,
     *,
     db_path: Path,
 ) -> tuple[Job, int]:
-    """A new ``waiting`` job for a picture of `description` at `size` and `quality`,
-    asked for in the turn `turn_id` of the chat `thread_id`, with a random seed; and
-    how many unfinished jobs are before it."""
+    """A new ``waiting`` job for a picture of `description` at `size`, drawn in
+    `steps` steps (its quality's), asked for in the turn `turn_id` of the chat
+    `thread_id`, with a random seed; and how many unfinished jobs are before it."""
     with _connect(db_path) as db:
         db.execute("BEGIN IMMEDIATE")  # the count and the new row as one step
         ahead = db.execute(
@@ -227,7 +214,7 @@ def make(
                 description,
                 size,
                 secrets.randbelow(2**31),
-                QUALITIES[quality],
+                steps,
                 _now(),
             ),
         )
@@ -326,11 +313,11 @@ def page(job: Job, *, db_path: Path) -> dict:
     }
 
 
-def quality(job: Job) -> str:
-    """The quality the job is drawn at, which is its number of steps (a job of an
-    earlier engine, with another number, reads as the default)."""
+def quality(job: Job, qualities: Mapping[str, machine.Quality]) -> str:
+    """The quality among `qualities` the job is drawn at, which is its number of steps
+    (a job of an earlier engine, with another number, reads as the default)."""
     return next(
-        (name for name, steps in QUALITIES.items() if steps == job.steps),
+        (name for name, each in qualities.items() if each.steps == job.steps),
         DEFAULT_QUALITY,
     )
 
@@ -437,10 +424,10 @@ def _tail(output: Path) -> str:
 
 class Worker:
     """The app's one worker: a thread that takes the waiting jobs in the order they
-    were made and has the picture engine at `engine` draw each, from `start` to
-    `stop`. `add` makes a job and wakes it."""
+    were made and has the picture engine `engine` draw each, from `start` to `stop`.
+    `add` makes a job and wakes it."""
 
-    def __init__(self, engine: Engine, *, db_path: Path) -> None:
+    def __init__(self, engine: machine.Pictures, *, db_path: Path) -> None:
         self.engine = engine
         self.db_path = db_path
         self._wake = threading.Event()
@@ -471,10 +458,10 @@ class Worker:
         size: str,
         quality: str = DEFAULT_QUALITY,
     ) -> tuple[Job, int]:
-        """`make` a job, and wake the worker for it."""
-        made = make(
-            thread_id, turn_id, description, size, quality, db_path=self.db_path
-        )
+        """`make` a job drawn in the steps of its `quality`, and wake the worker for
+        it."""
+        steps = self.engine.qualities[quality].steps
+        made = make(thread_id, turn_id, description, size, steps, db_path=self.db_path)
         self._wake.set()
         return made
 
@@ -498,23 +485,23 @@ class Worker:
     def _draw(self, job: Job, folder: Path, began: float) -> None:
         """Have the engine draw the job's picture in `folder`, and end the job by how
         that went."""
-        side = str(SIZES[job.size])
+        engine = self.engine
+        side = str(engine.sizes[job.size])
+        addon = {each.steps: each.addon for each in engine.qualities.values()}
         final = folder / "final.png"
         command = [
-            str(self.engine.command),
+            str(engine.command),
             "--model",
-            str(self.engine.model),
+            str(engine.model),
             "--base-model",
-            BASE_MODEL,
+            engine.base_model,
             "--lora",
-            str(self.engine.model / ADDONS[job.steps]),
+            str(engine.model / addon[job.steps]),
             "1.0",
-            "--no-bake-lora",
+            *engine.addon_flags,
             "--scheduler",
-            SCHEDULE,
-            "--guidance",
-            "1",
-            "--low-ram",
+            engine.schedule,
+            *engine.flags,
             "--prompt",
             job.description,
             "--steps",

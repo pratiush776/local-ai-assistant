@@ -21,6 +21,7 @@ import zlib
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -28,8 +29,8 @@ import pytest
 from fake_model_server import FakeModelServer, final, reply, tool_call
 from fastapi.testclient import TestClient
 
+from assistant import machine
 from assistant.agent import engine, security
-from assistant.api import __main__ as main
 from assistant.api import app as api
 from assistant.api import runs
 from assistant.conversations import record, titles
@@ -122,6 +123,35 @@ Path(args.output).write_bytes(picture)
 """
 
 
+def engine_at(command: Path, model: Path) -> machine.Pictures:
+    """The picture engine at `command`, drawing with the model folder `model`, as this
+    Mac's machine file has the rest of it."""
+    return machine.Pictures(
+        command=command,
+        model=model,
+        base_model="qwen-image-2.1",
+        schedule="plain_shift.PlainShift",
+        addon_flags=("--no-bake-lora",),
+        flags=("--guidance", "1", "--low-ram"),
+        qualities={
+            "quick": machine.Quality(steps=4, addon="turbo-4step.safetensors"),
+            "normal": machine.Quality(steps=8, addon="turbo-8step.safetensors"),
+        },
+        sizes={"small": 512, "medium": 768, "large": 1024},
+    )
+
+
+QUALITIES = engine_at(Path("draw"), Path("model")).qualities
+
+
+@pytest.fixture(autouse=True)
+def _qualities_of_this_mac(monkeypatch):
+    """The lines of the started pictures name a job's quality by the qualities of the
+    engine the tool was made for: this Mac's, in every test, also one that makes no
+    tool."""
+    monkeypatch.setattr(pictures, "_qualities", QUALITIES)
+
+
 @pytest.fixture
 def db(tmp_path):
     return tmp_path / "app.db"
@@ -129,21 +159,22 @@ def db(tmp_path):
 
 @pytest.fixture
 def picture_engine(tmp_path, monkeypatch):
-    """The fake engine, executable, with a model folder that holds the add-on, and the
+    """The fake engine, executable, with a model folder that holds the add-ons, and the
     log of its runs (one JSON line each)."""
     path = tmp_path / "engine" / "draw"
     path.parent.mkdir()
     model = tmp_path / "model"
     model.mkdir()
-    for addon in jobs.ADDONS.values():
-        (model / addon).write_bytes(b"add-on")
+    engine_ = engine_at(path, model)
+    for quality in engine_.qualities.values():
+        (model / quality.addon).write_bytes(b"add-on")
     path.write_text(FAKE_ENGINE.format(python=sys.executable, png=PNG.hex()))
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     log = tmp_path / "engine.log"
     log.touch()
     monkeypatch.setenv("FAKE_ENGINE_LOG", str(log))
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)  # the app adds it
-    return SimpleNamespace(engine=jobs.Engine(path, model), log=log)
+    return SimpleNamespace(engine=engine_, log=log)
 
 
 def runs_of(engine_) -> list[dict]:
@@ -199,7 +230,11 @@ def worker_threads():
 
 @contextmanager
 def serving(db, engine_):
-    app = api.create_app(db_path=db, web_dist=db.parent / "no-dist", pictures=engine_)
+    app = api.create_app(
+        db_path=db,
+        web_dist=db.parent / "no-dist",
+        machine=machine.Machine(pictures=engine_),
+    )
     with TestClient(app, base_url=HERE) as client:
         yield client
     for worker in threading.enumerate():
@@ -327,15 +362,15 @@ def test_without_an_engine_the_tool_is_not_on_the_menu(
     model = picture_engine.engine.model
     no_addon = tmp_path / "no-addon"  # only one of the two add-ons
     no_addon.mkdir()
-    (no_addon / jobs.ADDONS[8]).write_bytes(b"add-on")
+    (no_addon / QUALITIES["normal"].addon).write_bytes(b"add-on")
     before = registry.menu()
     for engine_ in (
         None,
-        jobs.Engine(tmp_path / "missing", model),
-        jobs.Engine(not_runnable, model),
-        jobs.Engine(tmp_path, model),
-        jobs.Engine(picture_engine.engine.command, no_addon),
-        jobs.Engine(picture_engine.engine.command, tmp_path / "missing"),
+        engine_at(tmp_path / "missing", model),
+        engine_at(not_runnable, model),
+        engine_at(tmp_path, model),
+        engine_at(picture_engine.engine.command, no_addon),
+        engine_at(picture_engine.engine.command, tmp_path / "missing"),
     ):
         with serving(db, engine_):
             assert "make_picture" not in registry.names()
@@ -395,6 +430,98 @@ def test_with_an_engine_the_tool_is_last_and_leaves_with_the_app(
     assert not worker_threads()  # the worker stops with the app
 
 
+def test_another_installed_engine_is_what_is_looked_for_worded_and_run(
+    db, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(pictures, "_qualities", {})  # as before any tool is made
+    other = machine.Pictures(
+        command=tmp_path / "paint",
+        model=tmp_path / "weights",
+        base_model="another-base",
+        schedule="other.Schedule",
+        addon_flags=("--fuse",),
+        flags=("--fast", "2"),
+        qualities={
+            "quick": machine.Quality(steps=2, addon="two.safetensors"),
+            "normal": machine.Quality(steps=6, addon="six.safetensors"),
+        },
+        sizes={"small": 256, "medium": 640, "large": 2048},
+    )
+    other.command.write_text("#!/bin/sh\n")
+    other.command.chmod(other.command.stat().st_mode | stat.S_IXUSR)
+    other.model.mkdir()
+    for addon in (
+        "turbo-4step.safetensors",
+        "turbo-8step.safetensors",
+        "two.safetensors",
+    ):
+        (other.model / addon).write_bytes(b"add-on")
+    assert not jobs.usable(other)  # its own add-ons are looked for, not this Mac's
+    (other.model / "six.safetensors").write_bytes(b"add-on")
+    assert jobs.usable(other)
+
+    worker = jobs.Worker(other, db_path=db)
+    [tool] = pictures.tools(worker)
+    size = tool.parameters["properties"]["size"]["description"]
+    quality = tool.parameters["properties"]["quality"]["description"]
+    assert size.startswith(
+        "The picture's resolution. 'small' is 256 pixels a side, 'medium' is 640 and "
+        "'large' is 2048, the highest there is."
+    )
+    assert quality.startswith(
+        "How many steps the picture is drawn in. 'normal' is 6 steps: the full "
+        "quality, and there is nothing higher. 'quick' is 2 steps: a faster draft."
+    )
+    job, _ = worker.add("chat-1", "t1", FOX, "large", "quick")
+    assert job.steps == 2
+    # the tool keeps the engine's qualities: the job's 2 steps are named quick
+    assert pictures._started(job) == (
+        f'Started making a picture of "{FOX}" (large, quick). It appears in the chat '
+        "when it is finished."
+    )
+
+    ran = []
+
+    def popen(command, **options):
+        ran.append(command)
+        raise RuntimeError("the engine is not run here")
+
+    monkeypatch.setattr(jobs.subprocess, "Popen", popen)
+    folder = tmp_path / "scratch"
+    folder.mkdir()
+    with pytest.raises(RuntimeError):
+        worker._draw(job, folder, 0.0)
+    assert ran == [
+        [
+            str(other.command),
+            "--model",
+            str(other.model),
+            "--base-model",
+            "another-base",
+            "--lora",
+            str(other.model / "two.safetensors"),
+            "1.0",
+            "--fuse",
+            "--scheduler",
+            "other.Schedule",
+            "--fast",
+            "2",
+            "--prompt",
+            FOX,
+            "--steps",
+            "2",
+            "--seed",
+            str(job.seed),
+            "--width",
+            "2048",
+            "--height",
+            "2048",
+            "--output",
+            str(folder / "final.png"),
+        ]
+    ]
+
+
 def test_the_description_is_the_sampled_wording():
     assert pictures.DESCRIPTION == (
         "Make a new picture for the user from a description: draw, paint, generate or "
@@ -405,32 +532,6 @@ def test_the_description_is_the_sampled_wording():
         "has (in an email or a file), search for it instead. A question about what "
         "something real looks like is not a request for a picture: answer it in words."
     )
-
-
-def test_the_server_reads_the_engine_from_its_setting(monkeypatch, tmp_path):
-    made = []
-    monkeypatch.setattr(main, "create_app", lambda **options: made.append(options))
-    monkeypatch.setattr(main.uvicorn, "run", lambda app, **options: None)
-    monkeypatch.delenv(main.VOICE_ENV, raising=False)
-
-    monkeypatch.delenv(main.PICTURES_ENV, raising=False)
-    monkeypatch.delenv(main.PICTURE_MODEL_ENV, raising=False)
-    main.main()
-    monkeypatch.setenv(main.PICTURES_ENV, str(tmp_path / "draw"))
-    main.main()  # an engine without its model: pictures stay off
-    monkeypatch.setenv(main.PICTURE_MODEL_ENV, str(tmp_path / "model"))
-    main.main()
-
-    assert main.PICTURES_ENV == "ASSISTANT_PICTURE_ENGINE"
-    assert main.PICTURE_MODEL_ENV == "ASSISTANT_PICTURE_MODEL"
-    assert made == [
-        {"voice": False, "pictures": None},
-        {"voice": False, "pictures": None},
-        {
-            "voice": False,
-            "pictures": jobs.Engine(tmp_path / "draw", tmp_path / "model"),
-        },
-    ]
 
 
 # ---------- the tool, apart from a turn ----------
@@ -625,11 +726,11 @@ def test_a_quick_picture_is_drawn_in_fewer_steps_with_its_own_add_on(
 
 
 def test_a_job_of_an_earlier_engine_reads_as_normal(db):
-    job, _ = jobs.make("t1", "turn1", FOX, "small", db_path=db)
+    job, _ = jobs.make("t1", "turn1", FOX, "small", 8, db_path=db)
     with jobs._connect(db) as connection:
         connection.execute("UPDATE media_jobs SET steps = 9 WHERE id = ?", (job.id,))
     old = jobs.get(job.id, db_path=db)
-    assert jobs.quality(old) == "normal"
+    assert jobs.quality(old, QUALITIES) == "normal"
 
 
 def test_the_step_follows_the_engine(client, model_server, db, monkeypatch):
@@ -665,7 +766,7 @@ def test_the_moment_each_step_ends_is_kept_and_a_jump_gives_the_steps_between_it
     db, picture_engine, tmp_path
 ):
     worker = jobs.Worker(picture_engine.engine, db_path=db)
-    jobs.make("chat-1", "t1", FOX, "small", db_path=db)
+    jobs.make("chat-1", "t1", FOX, "small", 8, db_path=db)
     job = jobs._take(db)
     output = tmp_path / "output.txt"
     output.write_bytes(b"")
@@ -865,7 +966,7 @@ def test_cancel_a_waiting_job_and_a_working_one(
 
 def test_a_job_cancelled_before_its_picture_is_saved_keeps_nothing(db, picture_engine):
     worker = jobs.Worker(picture_engine.engine, db_path=db)
-    job, _ = jobs.make("chat-1", "t1", FOX, "small", db_path=db)
+    job, _ = jobs.make("chat-1", "t1", FOX, "small", 8, db_path=db)
     job = jobs._take(db)
     jobs.cancel(job.id, db_path=db)
 
@@ -879,7 +980,7 @@ def test_a_job_cancelled_while_its_picture_is_saved_keeps_nothing(
     db, picture_engine, monkeypatch
 ):
     worker = jobs.Worker(picture_engine.engine, db_path=db)
-    job, _ = jobs.make("chat-1", "t1", FOX, "small", db_path=db)
+    job, _ = jobs.make("chat-1", "t1", FOX, "small", 8, db_path=db)
     job = jobs._take(db)
     save = jobs.attachments.save
 
@@ -902,7 +1003,7 @@ def test_a_picture_saved_while_its_chat_is_deleted_leaves_no_file_and_no_folder(
     # The chat's delete removes its jobs, then its folder, between the worker's look at
     # the job and its save: the save makes the folder again, and nothing may stay in it.
     worker = jobs.Worker(picture_engine.engine, db_path=db)
-    job, _ = jobs.make("chat-1", "t1", FOX, "small", db_path=db)
+    job, _ = jobs.make("chat-1", "t1", FOX, "small", 8, db_path=db)
     job = jobs._take(db)
     save = jobs.attachments.save
 
@@ -1035,7 +1136,7 @@ def test_every_delete_that_removes_a_chats_files_removes_its_jobs(db, delete):
                 "last_message_at = '2020-01-01' WHERE thread_id = ?",
                 (thread_id,),
             )
-        jobs.make(thread_id, "t1", FOX, "small", db_path=db)
+        jobs.make(thread_id, "t1", FOX, "small", 8, db_path=db)
         assert conversations.delete_thread_content(
             thread_id, cutoff="2021-01-01", db_path=db
         )
@@ -1047,7 +1148,7 @@ def test_every_delete_that_removes_a_chats_files_removes_its_jobs(db, delete):
                 "WHERE thread_id = ?",
                 (thread_id,),
             )
-        jobs.make(thread_id, "t1", FOX, "small", db_path=db)
+        jobs.make(thread_id, "t1", FOX, "small", 8, db_path=db)
         assert conversations.delete_job_thread(
             thread_id, cutoff="2021-01-01", db_path=db
         )
@@ -1176,7 +1277,7 @@ def a_result(entry_id: int, turn_id: str, text: str) -> record.Entry:
 def started(job: jobs.Job) -> str:
     return (
         f'Started making a picture of "{job.description}" ({job.size}, '
-        f"{jobs.quality(job)}). It appears in the chat when it is finished."
+        f"{jobs.quality(job, QUALITIES)}). It appears in the chat when it is finished."
     )
 
 
@@ -1205,7 +1306,7 @@ def test_each_result_is_shown_as_its_own_job_is_and_one_with_no_job_as_recorded(
 
 def test_the_jobs_read_are_the_chats_with_those_ahead_of_each_waiting_one(db):
     def made(thread_id):
-        return jobs.make(thread_id, "t1", FOX, "small", db_path=db)[0].id
+        return jobs.make(thread_id, "t1", FOX, "small", 8, db_path=db)[0].id
 
     first = made("chat-1")
     elsewhere = made("chat-2")  # another chat's, before ours in line

@@ -16,10 +16,13 @@ from pathlib import Path
 # So, before anything of the package is imported (every module binds its default path
 # at import): the application database and the settings of the outside servers are
 # scratch files for the whole session, and opening either live database through
-# sqlite3 fails loudly instead of succeeding.
+# sqlite3 fails loudly instead of succeeding. The machine file is an empty scratch one
+# (no pictures, no voice), never the one this Mac runs on.
 _SCRATCH = Path(tempfile.mkdtemp(prefix="assistant-tests-"))
 os.environ["ASSISTANT_DB_PATH"] = str(_SCRATCH / "assistant.db")
 os.environ["ASSISTANT_CONNECTIONS"] = str(_SCRATCH / "connections.json")
+(_SCRATCH / "machine.toml").touch()
+os.environ["ASSISTANT_MACHINE"] = str(_SCRATCH / "machine.toml")
 _LIVE_DATABASES = {
     (Path.cwd() / "data" / name).resolve() for name in ("assistant.db", "rag.db")
 }
@@ -58,7 +61,7 @@ import httpx
 import pytest
 from fake_model_server import FakeModelServer
 
-from assistant import clock, mcp, storage
+from assistant import clock, machine, mcp, storage
 from assistant.mcp import demo
 from assistant.models import gateway
 from assistant.retrieval import sqlite as retrieval_sqlite
@@ -246,8 +249,10 @@ def _no_kept_pages():
 @pytest.fixture(autouse=True)
 def _fresh_gateway(monkeypatch):
     """Every test starts with the gateway's process-wide state as a new process has it:
-    the default model, the finite keep-alive, nothing loaded, no call holding a gate."""
-    monkeypatch.setattr(gateway, "_primary_model", gateway.DEFAULT_MODEL)
+    the code's chat models and their default model, the finite keep-alive, nothing
+    loaded, no call holding a gate."""
+    monkeypatch.setattr(gateway, "_chat", machine.Chat())
+    monkeypatch.setattr(gateway, "_primary_model", machine.Chat().default)
     monkeypatch.setattr(gateway, "_keep_alive", gateway.KEEP_ALIVE_DEFAULT)
     monkeypatch.setattr(gateway, "_loaded", set())
     monkeypatch.setattr(gateway, "_gates", {})

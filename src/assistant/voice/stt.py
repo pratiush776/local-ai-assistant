@@ -25,11 +25,19 @@ from .runtime import pool as _pool
 
 log = logging.getLogger(__name__)
 
-MODEL_ID = "mlx-community/parakeet-tdt-0.6b-v3"
+# The model that listens (the machine file's `voice.listening_model`), set once at the
+# start (`use`), before it is loaded.
+_model_id: str | None = None
 
 # All MLX work (load + transcribe) runs on the one shared MLX thread (runtime.pool),
 # which it shares with speech-out so a transcription can cut in between spoken sentences.
 _model = None
+
+
+def use(model_id: str) -> None:
+    """Listen with the model `model_id` (a Hugging Face repository or a local folder)."""
+    global _model_id
+    _model_id = model_id
 
 
 def _load():
@@ -37,8 +45,8 @@ def _load():
     if _model is None:
         from parakeet_mlx import from_pretrained
 
-        log.info("loading STT model %s", MODEL_ID)
-        _model = from_pretrained(MODEL_ID)
+        log.info("loading STT model %s", _model_id)
+        _model = from_pretrained(_model_id)
     return _model
 
 

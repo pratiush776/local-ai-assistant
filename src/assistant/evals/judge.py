@@ -7,8 +7,8 @@ labels (method 5.4). Local model first; escalate to Haiku only if TPR or TNR < 0
 from ..models import gateway
 from ..models.claude import client as claude_client
 
-# The local judge has its own window entry in the gateway's table (gateway.WINDOW_BY_MODEL):
-# it keeps the allocation it was validated with.
+# The local judge has its own window among the chat models (`machine.Chat`, read by
+# `gateway.window_for`): it keeps the allocation it was validated with.
 LOCAL_JUDGE = "qwen3.5:9b"
 HAIKU_JUDGE = "claude-haiku-5-5"
 JUDGE_MODEL = LOCAL_JUDGE  # default; validation may escalate to HAIKU_JUDGE

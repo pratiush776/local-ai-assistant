@@ -1,7 +1,8 @@
 """Local, on-device voice: speech-in (STT) and expressive speech-out (TTS).
 
-Backend/frontend-agnostic: depends only on the speech engines (parakeet, libra), numpy and
-the stdlib — never on the turn loop or a GUI — so it ports into another backend or frontend by
+Backend/frontend-agnostic: depends only on the speech engines (parakeet, libra), numpy,
+the stdlib and the machine file's value of them (`machine.Voice`, handed in by `use`) —
+never on the turn loop or a GUI — so it ports into another backend or frontend by
 import. Two edges:
 
 - the TTS/STT CORE (audio edge): `synthesize(text, config)` turns text into audio, spoken
@@ -18,6 +19,8 @@ the fp32 flag both engines need before their first matmul. Availability is repor
 
 These calls block (they are CPU/GPU-bound), so an async host should run them off its event loop.
 """
+
+from assistant.machine import Voice
 
 from . import prompt, runtime, speaker, stt, tts
 from .speaker import AudioChunk, Speaker, speak
@@ -37,6 +40,17 @@ speech_instruction = prompt.speech_instruction
 # per-engine availability (a single combined flag would hide a working half)
 stt_available = stt.available
 tts_available = tts.available
+
+
+def use(installed: Voice) -> None:
+    """Listen and speak with the models the machine file names (`installed`), the
+    speaking one warmed up in its default voice and style. Called once, at the start,
+    before either engine is loaded."""
+    stt.use(installed.listening_model)
+    tts.use(
+        installed.speaking_model,
+        TTSConfig(voice=installed.voice, style=installed.style),
+    )
 
 
 def warm() -> None:
@@ -64,5 +78,6 @@ __all__ = [
     "synthesize",
     "tts",
     "tts_available",
+    "use",
     "warm",
 ]

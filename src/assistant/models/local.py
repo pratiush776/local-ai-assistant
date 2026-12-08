@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 
 from pydantic import ValidationError
 
+from assistant import machine
+
 from . import gateway
 
 log = logging.getLogger(__name__)
@@ -56,10 +58,10 @@ SPARK = LocalModel(
 PROFILES = (SPARK, QWEN)
 DEFAULT = QWEN  # profile fallback for an unrecognised model tag
 
-# The default local model, named once in the gateway. The distiller and ingestion
-# initialise from this fixed default; "which model answers" is a live setting instead —
-# gateway.primary_model(), read at each call.
-DEFAULT_LOCAL_MODEL = gateway.DEFAULT_MODEL
+# The default local model as the code names it (`machine.Chat`), not a machine file's.
+# The distiller and ingestion initialise from this fixed default; "which model answers"
+# is a live setting instead — gateway.primary_model(), read at each call.
+DEFAULT_LOCAL_MODEL = machine.Chat().default
 
 
 def profile_for(model: str) -> LocalModel:

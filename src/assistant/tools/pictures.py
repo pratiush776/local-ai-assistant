@@ -1,5 +1,7 @@
 """Making a picture for the user: the tool `make_picture`, on the menu only while the app
 has a picture engine (`media.jobs`), as a group of its own (`SOURCE`), at the menu's end.
+Its wording names each size's side in pixels and each quality's steps as that engine
+has them (`machine.Pictures`).
 
 A request starts a job and returns at once: the picture is drawn in the background and
 appears in the chat when it is done. The turn ends with the tool's own sentence (the
@@ -20,11 +22,12 @@ ended. The record keeps the sentence it was given; a job ended is shown the same
 from then on.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from assistant import machine
 from assistant.media import jobs
 from assistant.tools.tool import Card, Failure, Row, Tool, ToolResult, turn
 
@@ -35,6 +38,12 @@ SOURCE = "pictures"
 NAME = "make_picture"
 MAX_DESCRIPTION = 1000  # the most characters a description may have
 
+# The qualities of the engine the tool was made for (`tools`): a started picture's
+# result names its job's quality by them, in the turn that started it and in every
+# later request (`result_lines`, which is called without the worker). Before the tool
+# is made, none: every job reads as the default quality.
+_qualities: Mapping[str, machine.Quality] = {}
+
 DESCRIPTION = (
     "Make a new picture for the user from a description: draw, paint, generate or "
     "create an image, an illustration or a photo-like picture of something. The "
@@ -44,43 +53,60 @@ DESCRIPTION = (
     "(in an email or a file), search for it instead. A question about what something "
     "real looks like is not a request for a picture: answer it in words."
 )
-_SIDES = jobs.SIZES
-_STEPS = jobs.QUALITIES
+# The parameters' wording, with each size's side in pixels and each quality's steps as
+# the installed engine has them (`size_wording`, `quality_wording`).
 SIZE = (
-    f"The picture's resolution. 'small' is {_SIDES['small']} pixels a side, 'medium' "
-    f"is {_SIDES['medium']} and 'large' is {_SIDES['large']}, the highest there is. "
+    "The picture's resolution. 'small' is {small} pixels a side, 'medium' "
+    "is {medium} and 'large' is {large}, the highest there is. "
     "Give it only when the user's message asks for a size or a resolution: small, "
     "medium or large, or high resolution, highest, maximum, big or detailed, which all "
     "mean 'large'. Otherwise leave it out, and the picture is small."
 )
 QUALITY = (
-    f"How many steps the picture is drawn in. 'normal' is {_STEPS['normal']} steps: "
+    "How many steps the picture is drawn in. 'normal' is {normal} steps: "
     "the full quality, and there is nothing higher. 'quick' is "
-    f"{_STEPS['quick']} steps: a faster draft. Give 'quick' only when the user's "
+    "{quick} steps: a faster draft. Give 'quick' only when the user's "
     "message asks for a quick, fast or draft picture. Otherwise leave it out, and the "
     "picture is normal."
 )
-PARAMETERS = {
-    "type": "object",
-    "properties": {
-        "description": {
-            "type": "string",
-            "description": "What the picture shows, in the user's words, with any "
-            "style they asked for.",
+
+
+def size_wording(engine: machine.Pictures) -> str:
+    """`SIZE`, with the sides `engine` draws each size at."""
+    return SIZE.format(**engine.sizes)
+
+
+def quality_wording(engine: machine.Pictures) -> str:
+    """`QUALITY`, with the steps `engine` draws each quality in."""
+    return QUALITY.format(
+        **{name: quality.steps for name, quality in engine.qualities.items()}
+    )
+
+
+def parameters(engine: machine.Pictures) -> dict:
+    """The tool's parameters, as `engine` draws."""
+    return {
+        "type": "object",
+        "properties": {
+            "description": {
+                "type": "string",
+                "description": "What the picture shows, in the user's words, with any "
+                "style they asked for.",
+            },
+            "size": {
+                "type": "string",
+                "enum": list(machine.SIZES),
+                "description": size_wording(engine),
+            },
+            "quality": {
+                "type": "string",
+                "enum": list(machine.QUALITIES),
+                "description": quality_wording(engine),
+            },
         },
-        "size": {
-            "type": "string",
-            "enum": list(jobs.SIZES),
-            "description": SIZE,
-        },
-        "quality": {
-            "type": "string",
-            "enum": list(jobs.QUALITIES),
-            "description": QUALITY,
-        },
-    },
-    "required": ["description"],
-}
+        "required": ["description"],
+    }
+
 
 STARTED = "I'm on it."
 BEHIND_ONE = "Your picture is in line behind another one."
@@ -143,14 +169,14 @@ def _check(description: object, size: object = None, quality: object = None) -> 
             f"Error: the description has {len(description):,} characters; it can "
             f"have at most {MAX_DESCRIPTION:,}. Describe the picture in fewer words."
         )
-    if size is not None and size not in jobs.SIZES:
-        offered = ", ".join(f"'{name}'" for name in jobs.SIZES)
+    if size is not None and size not in machine.SIZES:
+        offered = ", ".join(f"'{name}'" for name in machine.SIZES)
         raise Failure(
             f"Error: there is no size {size!r}. Give one of {offered}, or leave size "
             "out."
         )
-    if quality is not None and quality not in jobs.QUALITIES:
-        offered = ", ".join(f"'{name}'" for name in jobs.QUALITIES)
+    if quality is not None and quality not in machine.QUALITIES:
+        offered = ", ".join(f"'{name}'" for name in machine.QUALITIES)
         raise Failure(
             f"Error: there is no quality {quality!r}. Give one of {offered}, or leave "
             "quality out."
@@ -179,8 +205,14 @@ def _card(args: dict) -> Card:
 def _started(job: jobs.Job) -> str:
     """The result recorded for the request that started `job`."""
     return STARTED_RESULT.format(
-        description=job.description, size=job.size, quality=jobs.quality(job)
+        description=job.description, size=job.size, quality=_quality_of(job)
     )
+
+
+def _quality_of(job: jobs.Job) -> str:
+    """The job's quality, by the steps of the qualities of the engine the tool was made
+    for (`tools`)."""
+    return jobs.quality(job, _qualities)
 
 
 def result_lines(
@@ -228,7 +260,7 @@ def shown(
 def line(job: jobs.Job, ahead: int, now: datetime) -> str:
     """How `job` is at the moment `now`, `ahead` the jobs before it while it waits."""
     picture = PICTURE.format(
-        description=job.description, size=job.size, quality=jobs.quality(job)
+        description=job.description, size=job.size, quality=_quality_of(job)
     )
     if job.state == "waiting":
         if ahead == 0:
@@ -288,7 +320,11 @@ def _seconds(seconds: float) -> str:
 
 
 def tools(worker: jobs.Worker) -> tuple[Tool, ...]:
-    """The group of tools of `SOURCE`, its jobs made and drawn by `worker`."""
+    """The group of tools of `SOURCE`, its jobs made and drawn by `worker`, worded as
+    its engine draws. Its engine's qualities are kept for the lines of the started
+    pictures' results (`result_lines`)."""
+    global _qualities
+    _qualities = worker.engine.qualities
 
     def make_picture(
         description: str, size: str | None = None, quality: str | None = None
@@ -316,7 +352,7 @@ def tools(worker: jobs.Worker) -> tuple[Tool, ...]:
         Tool(
             name=NAME,
             description=DESCRIPTION,
-            parameters=PARAMETERS,
+            parameters=parameters(worker.engine),
             run=make_picture,
             asks=False,
             asks_once_tainted=True,

@@ -35,6 +35,7 @@ from assistant.conversations import record, retirement, titles
 from assistant.conversations import store as conversations
 from assistant.events import Event
 from assistant.jobs import control
+from assistant.machine import Machine, Voice
 from assistant.mcp import keychain, signin
 from assistant.mcp import settings as connection_settings
 from assistant.models import gateway
@@ -1868,6 +1869,15 @@ def test_a_turn_with_no_text_does_not_name_the_chat(client, db, model_server, na
 
 RATE = 24_000  # the faked speech-out engine's sample rate
 SAMPLES = 240  # the faked engine's samples per piece: 10 ms
+# A Mac with voice installed, as its machine file says.
+VOICED = Machine(
+    voice=Voice(
+        speaking_model="speaks",
+        voice="nina",
+        style="warm",
+        listening_model="listens",
+    )
+)
 # What the faked speech-out engine offers to speak in (`tts.choices`).
 CHOICES = {
     "voices": [{"name": "nina", "label": "Nina"}, {"name": "omar", "label": "Omar"}],
@@ -1949,7 +1959,7 @@ def engines(monkeypatch):
 
 @pytest.fixture
 def voiced(db, start, model_server, names, ran, engines):
-    with serving(db, voice=True) as client:
+    with serving(db, machine=VOICED) as client:
         yield client
 
 
@@ -1990,7 +2000,7 @@ def test_voice_is_off_unless_the_app_is_made_with_it(
     def untouched(*args, **kwargs):
         raise AssertionError("voice was reached while it is off")
 
-    for name in ("stt_available", "tts_available", "warm", "recognize"):
+    for name in ("use", "stt_available", "tts_available", "warm", "recognize"):
         monkeypatch.setattr(voice, name, untouched)
     monkeypatch.setattr(voice.tts, "choices", untouched)
     monkeypatch.setattr(runs, "Speech", untouched)
@@ -2020,10 +2030,38 @@ def test_voice_is_off_unless_the_app_is_made_with_it(
             assert heard.status_code == 404
 
 
+def test_voice_speaks_and_listens_with_the_machine_files_models_and_voice(
+    db, start, model_server, names, ran, engines, monkeypatch
+):
+    monkeypatch.setattr(voice.tts, "_model", None)
+    monkeypatch.setattr(voice.tts, "_warm_in", voice.tts.DEFAULT_TTS)
+    monkeypatch.setattr(voice.stt, "_model_id", None)
+    omar = Machine(
+        voice=Voice(
+            speaking_model="another/speaker",
+            voice="omar",
+            style="calm",
+            listening_model="another/listener",
+        )
+    )
+
+    with serving(db, machine=omar) as client:
+        assert client.get("/v0/settings").json() == {
+            "spoken_replies": "spoken",
+            "voice": "omar",
+            "voice_style": "calm",
+            "voice_pace": None,
+        }
+
+    assert voice.tts._model == "another/speaker"
+    assert voice.tts._warm_in == voice.TTSConfig(voice="omar", style="calm")
+    assert voice.stt._model_id == "another/listener"
+
+
 def test_voice_on_warms_the_engines_and_says_what_it_can(
     db, start, model_server, names, ran, engines
 ):
-    with serving(db, voice=True) as client:
+    with serving(db, machine=VOICED) as client:
         assert engines.warmed == 1
         assert client.get("/v0/voice").json() == {
             "listen": True,
@@ -2034,7 +2072,7 @@ def test_voice_on_warms_the_engines_and_says_what_it_can(
 
     engines.speak = False
     model_server.script(reply("Four."))
-    with serving(db, voice=True) as client:
+    with serving(db, machine=VOICED) as client:
         assert client.get("/v0/voice").json() == {
             "listen": True,
             "speak": False,
@@ -2502,7 +2540,7 @@ def test_timings_take_only_the_stopwatchs_numbers(voiced, db, timings):
 
 # ---------- Settings: the model that answers ----------
 
-SPARK = gateway.DEFAULT_MODEL
+SPARK = gateway.default_model()
 QWEN = "qwen3.5:9b-q4"
 GEMMA = "gemma3:12b"
 # The model server's catalogue, as `/api/tags` and `/api/show` describe each model:
@@ -2954,7 +2992,7 @@ def test_the_voice_is_kept_beside_the_other_settings_and_survives_a_restart(
     paced = voiced.put("/v0/settings", json={"voice_pace": None})
     assert paced.json() == {**DEFAULTS, **chosen, "voice_pace": None}
 
-    with serving(db, voice=True) as client:
+    with serving(db, machine=VOICED) as client:
         assert client.get("/v0/settings").json() == {
             **DEFAULTS,
             **chosen,
@@ -3005,7 +3043,7 @@ def test_a_saved_voice_the_engine_does_not_offer_is_the_default(
 ):
     (db.parent / api.SETTINGS_FILE).write_text(json.dumps(written))
     with caplog.at_level("WARNING", logger="assistant.api.app"):
-        with serving(db, voice=True) as client:
+        with serving(db, machine=VOICED) as client:
             assert client.get("/v0/settings").json() == DEFAULTS
     for key in ("voice", "voice_style", "voice_pace"):
         assert f"unknown {key}" in caplog.text
@@ -3014,7 +3052,7 @@ def test_a_saved_voice_the_engine_does_not_offer_is_the_default(
 def test_a_saved_voice_is_read_back(db, start, model_server, names, ran, engines):
     chosen = {"voice": "omar", "voice_style": "calm", "voice_pace": "fast"}
     (db.parent / api.SETTINGS_FILE).write_text(json.dumps(chosen))
-    with serving(db, voice=True) as client:
+    with serving(db, machine=VOICED) as client:
         assert client.get("/v0/settings").json() == {**DEFAULTS, **chosen}
 
 
@@ -3091,7 +3129,7 @@ def test_the_preview_is_404_when_the_app_can_not_speak(
     with serving(db) as client, preview_of(client) as heard:
         assert heard.status_code == 404
     engines.speak = False
-    with serving(db, voice=True) as client, preview_of(client) as heard:
+    with serving(db, machine=VOICED) as client, preview_of(client) as heard:
         assert heard.status_code == 404
     assert engines.speakers == []
 

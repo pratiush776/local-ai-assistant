@@ -35,7 +35,7 @@ import httpx
 from assistant.models import gateway
 
 LOG = "/opt/homebrew/var/log/ollama.log"
-MODEL = gateway.DEFAULT_MODEL
+MODEL = gateway.default_model()
 SENTENCE = "The quarterly report covers revenue, costs, staffing and the product roadmap. "
 
 records: list[dict] = []
