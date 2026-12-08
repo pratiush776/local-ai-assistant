@@ -22,7 +22,7 @@ from fake_claude import Answer, FakeClaude
 from fake_model_server import Stalled, final, piece, reply, tool_call
 
 from assistant import clock, surface
-from assistant.agent import engine
+from assistant.agent import between_turns, engine
 from assistant.context import builder
 from assistant.conversations import record
 from assistant.conversations import store as conversations
@@ -570,7 +570,7 @@ def test_claude_on_a_busy_thread_shows_the_status_and_records_nothing(
     window.paid.script(Answer(["Tides follow the moon."]))
     monkeypatch.setattr(surface, "settings", lambda: engine.Settings(turn_seconds=0.2))
     thread_id = conversations.start_new(db_path=db)
-    held = engine._thread_lock(thread_id)
+    held = between_turns.thread_lock(thread_id)
     assert held.acquire(timeout=1)
     try:
         frames = send("/claude why are there tides?")

@@ -17,7 +17,7 @@ import pytest
 from fake_claude import Answer, FakeClaude
 
 from assistant import surface
-from assistant.agent import engine
+from assistant.agent import between_turns, engine
 from assistant.conversations import record
 from assistant.conversations import store as conversations
 from assistant.events import MODEL_BUSY_TAIL, Event
@@ -319,7 +319,7 @@ def test_the_paid_command_on_a_busy_thread_says_so_and_records_nothing(
 ):
     paid.script(Answer(["Tides follow the moon."]))
     monkeypatch.setattr(surface, "settings", lambda: engine.Settings(turn_seconds=0.2))
-    held = engine._thread_lock("t1")
+    held = between_turns.thread_lock("t1")
     assert held.acquire(timeout=1)
     try:
         events = ask(db, surface_name="gui")

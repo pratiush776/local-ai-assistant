@@ -307,6 +307,19 @@ def _with_attachments(payload: dict, attached: Sequence[dict]) -> dict:
 # ---------- adding entries ----------
 
 
+def _existing(db: sqlite3.Connection, thread_id: str) -> None:
+    """For a write that must never bring a deleted thread back (code recording a step
+    behind a list shown, while the chat may be deleted at any moment): the thread has
+    its row in the index, not left ``deleted`` by an older version; else RecordError.
+    Checked inside the write's own transaction, so a delete lands wholly before it (and
+    the write is refused) or wholly after it (and erases it)."""
+    row = db.execute(
+        "SELECT status FROM conversations WHERE thread_id = ?", (thread_id,)
+    ).fetchone()
+    if row is None or row["status"] == "deleted":
+        raise RecordError(f"thread {thread_id!r} is not there: it was deleted")
+
+
 def _insert(
     db: sqlite3.Connection,
     thread_id: str,
@@ -377,6 +390,7 @@ def append_assistant(
     tokens_written: int | None = None,
     interrupted_after: int | None = None,
     attachments: Sequence[dict] = (),
+    existing: bool = False,
     now: str | None = None,
     db_path: Path = APP_DB_PATH,
 ) -> Entry:
@@ -394,11 +408,14 @@ def append_assistant(
     when the reply was stopped, it is how many characters of `text` had reached them.
 
     The thread's index row is brought up to date in the same transaction
-    (`store.message_added`).
+    (`store.message_added`). With `existing`, only in a thread that is still there
+    (`_existing`).
     """
     stamp = now or _now()
     with store.connect(db_path) as db:
         db.execute("BEGIN IMMEDIATE")  # number the requests and add them as one step
+        if existing:
+            _existing(db, thread_id)
         already = sum(
             len(json.loads(row["payload"])["requests"])
             for row in db.execute(
@@ -558,10 +575,12 @@ def append_note(
     what: str,
     data: dict | None = None,
     *,
+    existing: bool = False,
     now: str | None = None,
     db_path: Path = APP_DB_PATH,
 ) -> Entry:
     """Record something the system did. `turn_id` is the turn it belongs to, or None.
+    With `existing`, only in a thread that is still there (`_existing`).
 
     Notes the context builder acts on, and what is checked for them here:
 
@@ -581,6 +600,8 @@ def append_note(
     payload = {"what": what, "data": {} if data is None else data}
     with store.connect(db_path) as db:
         db.execute("BEGIN IMMEDIATE")  # check and add as one step
+        if existing:
+            _existing(db, thread_id)
         validate_payload(NOTE, payload)
         if what in ("summary", "cleared"):
             through = payload["data"]["through"]

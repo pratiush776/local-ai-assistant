@@ -14,7 +14,7 @@ from html import escape
 
 import gradio as gr
 
-from ..agent import engine
+from ..agent import between_turns, engine
 from ..jobs import inbox
 from ..storage import APP_DB_PATH
 from .turn_view import approval_text
@@ -30,7 +30,7 @@ def _status_of(item: inbox.Item) -> str:
     if item.waiting is not None:
         return "needs your decision"
     if any(d["approved"] and d["ok"] is None for d in item.decisions) or any(
-        d["result"] == engine.UNCERTAIN_AFTER_APPROVAL for d in item.decisions
+        d["result"] == between_turns.UNCERTAIN_AFTER_APPROVAL for d in item.decisions
     ):
         return "approved, result unknown"
     if item.stopped:

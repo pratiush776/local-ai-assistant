@@ -76,7 +76,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from assistant import app_view, apps, mail_view, mcp
 from assistant import voice as speech_engines
-from assistant.agent import engine
+from assistant.agent import engine, screen
 from assistant.api import runs
 from assistant.api.speech import Speech
 from assistant.conversations import attachments as files
@@ -725,7 +725,7 @@ class Click(BaseModel):
 # The actions that are no app's row action.
 VIEW_ACTIONS = ("back", "close", "tab", "search", "more", "start")
 
-# What `engine.screen_click` says, as the call answers it.
+# What `screen.screen_click` says, as the call answers it.
 CLICK_REFUSED = {
     "busy": (409, {"error": "busy"}),
     "stale": (409, {"error": "stale"}),
@@ -1333,13 +1333,13 @@ def create_app(
         none to load the view comes back as it is), or open an app ("start", without
         a version, with `app`, Mail when none) in a chat that has no view of it, in
         place of another app's. Code does it, with no model call
-        (`engine.screen_click`); the model is told with the user's next message.
+        (`screen.screen_click`); the model is told with the user's next message.
         Refused while a turn runs or a question waits, and while the chat is being
         deleted.
 
         "window" (with `first` and `last`) is no click: the page reports the rows on
         the person's screen, which the model is shown from its next request on
-        (`engine.screen_window`). It is taken while a turn runs or a question waits,
+        (`screen.screen_window`). It is taken while a turn runs or a question waits,
         and the version stays; it is refused while the chat is being deleted."""
         action = body.action
         if action == "window":
@@ -1371,7 +1371,7 @@ def create_app(
             return _not_found()
         if live.running(thread_id) or live.deleting(thread_id):
             return JSONResponse({"error": "busy"}, status_code=409)
-        done = engine.screen_click(
+        done = screen.screen_click(
             thread_id,
             action,
             value,
@@ -1392,7 +1392,7 @@ def create_app(
             return _not_found()
         if live.deleting(thread_id):
             return JSONResponse({"error": "busy"}, status_code=409)
-        done = engine.screen_window(
+        done = screen.screen_window(
             thread_id, body.first, body.last, body.version, db_path=db_path
         )
         if isinstance(done, str):

@@ -21,7 +21,7 @@ from fake_model_server import final, reply, tool_call
 from fastapi.testclient import TestClient
 
 from assistant import app_view, clock, clock_view, mcp
-from assistant.agent import engine, security
+from assistant.agent import engine, screen, security
 from assistant.api import app as api
 from assistant.context import builder
 from assistant.conversations import record
@@ -116,7 +116,7 @@ def results(events):
 
 
 def started(thread, db):
-    return engine.screen_click(thread, "start", "clock", None, db_path=db)
+    return screen.screen_click(thread, "start", "clock", None, db_path=db)
 
 
 def last_request(model_server):
@@ -167,7 +167,7 @@ def test_the_user_opens_clock_and_the_model_reads_the_reminders_still_to_come(
         "asking": None,
         "now": "Friday, December 4 at 2:30 PM",
     }
-    assert engine._view(thread, db) == view
+    assert screen.view_of(thread, db) == view
     assert screen_events(thread, db) == [{"event": "start"}]
     # the user's own reminders: nothing fenced, nothing counted as a stranger's
     assert view.fence is None
@@ -229,7 +229,7 @@ def test_a_cut_clock_says_how_many_are_still_to_come(model_server, thread, db):
 
     # its list never grows: more gives it back as it is, and records nothing
     kept = len(record.entries(thread, db_path=db))
-    assert engine.screen_click(thread, "more", None, 1, db_path=db) == view
+    assert screen.screen_click(thread, "more", None, 1, db_path=db) == view
     assert len(record.entries(thread, db_path=db)) == kept
 
     model_server.script(reply("Task 01 is next."))
@@ -265,7 +265,7 @@ def test_no_tool_of_the_model_opens_clock(seeded, model_server, thread, db):
         False,
     )
     assert views(events) == []
-    assert engine._view(thread, db) is None
+    assert screen.view_of(thread, db) is None
 
 
 def test_current_time_says_the_time_and_opens_nothing(seeded, model_server, thread, db):
@@ -277,7 +277,7 @@ def test_current_time_says_the_time_and_opens_nothing(seeded, model_server, thre
     assert result.data["result"] == "2026-12-04 (Friday) at 14:30"
     assert views(events) == []
     assert said(events) == "It is 2:30 PM."
-    assert engine._view(thread, db) is None
+    assert screen.view_of(thread, db) is None
 
 
 def test_show_clock_outside_a_chat_opens_nothing(seeded):
@@ -336,7 +336,7 @@ def test_a_click_clock_does_not_do_is_refused(
     seeded, model_server, thread, db, action, value, version, refused
 ):
     started(thread, db)
-    assert engine.screen_click(thread, action, value, version, db_path=db) == refused
+    assert screen.screen_click(thread, action, value, version, db_path=db) == refused
     assert started(thread, db) == "stale"
     assert screen_events(thread, db) == [{"event": "start"}]
 
@@ -346,8 +346,8 @@ def test_a_click_clock_does_not_do_is_refused(
 
 def test_the_user_closes_clock_and_the_model_is_told(seeded, model_server, thread, db):
     started(thread, db)
-    assert engine.screen_click(thread, "close", None, 1, db_path=db) is None
-    assert engine._view(thread, db) is None
+    assert screen.screen_click(thread, "close", None, 1, db_path=db) is None
+    assert screen.view_of(thread, db) is None
 
     model_server.script(reply("Ok."))
     turn(thread, db, "thanks")
@@ -411,7 +411,7 @@ def test_screen_closes_clock_and_code_ends_the_turn(
     assert (result.data["result"], result.data["ok"]) == ("Clock is closed.", True)
     assert views(events) == [None]
     assert said(events) == "Closed Clock."
-    assert engine._view(thread, db) is None
+    assert screen.view_of(thread, db) is None
 
 
 def test_screen_back_refuses_with_nothing_open_on_clock(

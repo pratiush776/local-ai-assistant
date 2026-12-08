@@ -28,7 +28,7 @@ from fake_model_server import final, reply, tool_call
 from fastapi.testclient import TestClient
 
 from assistant import app_view, mail_view, mcp
-from assistant.agent import engine, security
+from assistant.agent import between_turns, engine, screen, security
 from assistant.api import app as api
 from assistant.api import runs
 from assistant.context import builder
@@ -461,7 +461,7 @@ def test_a_click_is_one_line_in_front_of_the_newest_user_message_only(
     mail, model_server, thread, db
 ):
     listed(model_server, thread, db)
-    opened = engine.screen_click(thread, "open", 2, 1, db_path=db)
+    opened = screen.screen_click(thread, "open", 2, 1, db_path=db)
     assert isinstance(opened, mail_view.View)
     assert opened.open["n"] == 2
     model_server.script(reply("Sarah asks about Thursday."), reply("Ok."))
@@ -474,8 +474,8 @@ def test_a_click_is_one_line_in_front_of_the_newest_user_message_only(
     ]
     assert engine.history(thread, db_path=db)[2]["content"] == "what does she want?"
 
-    engine.screen_click(thread, "open", 1, 1, db_path=db)
-    engine.screen_click(thread, "back", None, 1, db_path=db)
+    screen.screen_click(thread, "open", 1, 1, db_path=db)
+    screen.screen_click(thread, "back", None, 1, db_path=db)
     turn(thread, db, "fine")
     users = [m["content"] for m in last_request(model_server) if m["role"] == "user"]
     assert users == [
@@ -564,8 +564,8 @@ def test_after_the_user_opens_an_email_its_text_is_in_view_with_no_tool_call(
     mail, model_server, thread, db
 ):
     listed(model_server, thread, db)
-    engine.screen_click(thread, "open", 2, 1, db_path=db)
-    kept = engine._mail_view(thread, db)
+    screen.screen_click(thread, "open", 2, 1, db_path=db)
+    kept = screen.view_of(thread, db)
     assert kept.open_text is not None and TEXT in kept.open_text
     assert kept.open_fence[0].startswith("<untrusted_content source='read_email'")
     model_server.script(reply("Sarah asks whether Thursday works for you."))
@@ -585,24 +585,24 @@ def test_the_open_email_leaves_the_models_view_on_back_and_on_a_new_list(
     mail, model_server, thread, db
 ):
     listed(model_server, thread, db)
-    engine.screen_click(thread, "open", 2, 1, db_path=db)
+    screen.screen_click(thread, "open", 2, 1, db_path=db)
     model_server.script(reply("Ok."), reply("Ok."))
     turn(thread, db, "hm")
     assert OPEN_HEAD in tool_contents(model_server)[0]
 
-    back = engine.screen_click(thread, "back", None, 1, db_path=db)
+    back = screen.screen_click(thread, "back", None, 1, db_path=db)
     assert (back.open, back.open_text, back.open_fence) == (None, None, None)
     turn(thread, db, "and now?")
     assert "Does Thursday" not in json.dumps(last_request(model_server))
 
-    engine.screen_click(thread, "open", 2, 1, db_path=db)
+    screen.screen_click(thread, "open", 2, 1, db_path=db)
     model_server.script(
         final(tool_calls=[tool_call("find_emails", {"which": "unread"})]),
         reply("Ok."),
     )
     turn(thread, db, "only the unread ones")
     turn(thread, db, "ok")
-    assert engine._mail_view(thread, db).open_text is None
+    assert screen.view_of(thread, db).open_text is None
     assert "Does Thursday" not in json.dumps(last_request(model_server))
 
 
@@ -616,12 +616,12 @@ def test_a_turn_with_an_email_open_counts_as_having_read_it(
         return engine._read_by(own, entries)
 
     listed(model_server, thread, db)
-    engine.screen_click(thread, "open", 2, 1, db_path=db)
+    screen.screen_click(thread, "open", 2, 1, db_path=db)
     model_server.script(reply("Sure."), reply("Ok."))
     turn(thread, db, "thanks")
     assert read_in_last_turn() == ["find_emails", "read_email"]
 
-    engine.screen_click(thread, "back", None, 1, db_path=db)
+    screen.screen_click(thread, "back", None, 1, db_path=db)
     turn(thread, db, "ok")
     assert read_in_last_turn() == ["find_emails"]
 
@@ -696,7 +696,7 @@ def test_screen_back_leaves_the_open_email_and_code_ends_the_turn(
     mail, model_server, thread, db
 ):
     listed(model_server, thread, db)
-    engine.screen_click(thread, "open", 2, 1, db_path=db)
+    screen.screen_click(thread, "open", 2, 1, db_path=db)
     calls, fetched = len(model_server.chats), list(mail.calls)
     model_server.script(final(tool_calls=[tool_call("screen", {"action": "back"})]))
     events = turn(thread, db, "go back")
@@ -710,7 +710,7 @@ def test_screen_back_leaves_the_open_email_and_code_ends_the_turn(
     )
     [view] = views(events)
     assert (view["version"], view["open"], len(view["rows"])) == (1, None, 3)
-    kept = engine._mail_view(thread, db)
+    kept = screen.view_of(thread, db)
     assert (kept.open, kept.open_text, kept.open_fence) == (None, None, None)
     assert said(events) == "Back to the list."
     [done] = [e for e in events if e.kind == "done"]
@@ -726,7 +726,7 @@ def test_screen_close_ends_the_view_and_code_ends_the_turn(
     mail, model_server, thread, db
 ):
     listed(model_server, thread, db)
-    engine.screen_click(thread, "open", 2, 1, db_path=db)
+    screen.screen_click(thread, "open", 2, 1, db_path=db)
     calls, fetched = len(model_server.chats), list(mail.calls)
     model_server.script(final(tool_calls=[tool_call("screen", {"action": "close"})]))
     events = turn(thread, db, "close my emails")
@@ -739,7 +739,7 @@ def test_screen_close_ends_the_view_and_code_ends_the_turn(
     [event] = [e for e in events if e.kind == "view"]
     assert runs._messages(event) == [("view", {"view": None})]
     assert said(events) == "Closed Mail."
-    assert engine._mail_view(thread, db) is None
+    assert screen.view_of(thread, db) is None
 
     # no rows and no open text for the model; a number names nothing
     model_server.script(
@@ -760,7 +760,7 @@ def test_screen_close_ends_the_view_and_code_ends_the_turn(
     assert engine._read_by([], entries) == []  # nothing of a stranger's on the screen
 
     # Mail opens again, its version counting on from the one closed
-    started = engine.screen_click(thread, "start", None, None, db_path=db)
+    started = screen.screen_click(thread, "start", None, None, db_path=db)
     assert isinstance(started, mail_view.View) and started.version == 2
 
 
@@ -947,7 +947,7 @@ def test_read_email_opens_the_email_the_model_saw_at_its_place_on_the_list_now(
 
     read = [e for e in events if e.kind == "tool_result"][1]
     assert read.data["ok"] is True and "Does Thursday work" in read.data["result"]
-    kept = engine._mail_view(thread, db)
+    kept = screen.view_of(thread, db)
     assert [row.subject for row in kept.rows] == ["Dinner next week?"]
     assert (kept.open["n"], kept.open["subject"]) == (1, "Dinner next week?")
 
@@ -974,7 +974,7 @@ def test_an_email_a_number_named_that_the_list_now_leaves_out_is_refused_by_subj
         False,
     )
     assert "get_thread" not in mail.calls[before:]  # nothing was opened
-    assert engine._mail_view(thread, db).open is None
+    assert screen.view_of(thread, db).open is None
 
 
 def gone_from_gmail(mail, monkeypatch, thread_id):
@@ -1003,7 +1003,7 @@ def test_an_email_a_number_named_that_gmail_no_longer_has_by_its_turn_is_named(
         )
     )
     events = turn(thread, db, "star the bill and mark the first read")
-    gone_from_gmail(mail, monkeypatch, engine._mail_view(thread, db).rows[0].thread_id)
+    gone_from_gmail(mail, monkeypatch, screen.view_of(thread, db).rows[0].thread_id)
     model_server.script(reply("The hike email is gone."))
 
     after = list(
@@ -1026,7 +1026,7 @@ def test_read_email_names_an_email_gmail_no_longer_has_by_its_subject(
     mail, model_server, thread, db, monkeypatch
 ):
     listed(model_server, thread, db)
-    gone_from_gmail(mail, monkeypatch, engine._mail_view(thread, db).rows[0].thread_id)
+    gone_from_gmail(mail, monkeypatch, screen.view_of(thread, db).rows[0].thread_id)
     model_server.script(
         final(tool_calls=[tool_call("read_email", {"number": 1})]),
         reply("That email is gone."),
@@ -1038,7 +1038,7 @@ def test_read_email_names_an_email_gmail_no_longer_has_by_its_subject(
         '"Re: Hiking trip Saturday" is no longer in Gmail: it could not be opened.',
         False,
     )
-    assert engine._mail_view(thread, db).open is None
+    assert screen.view_of(thread, db).open is None
 
 
 # ---------- a list to see, or a question about it ----------
@@ -1062,7 +1062,7 @@ def test_a_question_about_the_list_reads_the_rows_and_previews_inside_the_fence(
         read.append(message)
         return "question"
 
-    monkeypatch.setattr(engine, "show_or_question", asked)
+    monkeypatch.setattr(screen, "show_or_question", asked)
     model_server.script(
         final(tool_calls=[tool_call("find_emails", {})]),
         reply("Yes, about dinner next week."),
@@ -1105,7 +1105,7 @@ def test_a_list_of_mail_only_to_see_is_shown_and_code_ends_the_turn(
 ):
     read = []
     monkeypatch.setattr(
-        engine, "show_or_question", lambda message, **_: read.append(message) or "show"
+        screen, "show_or_question", lambda message, **_: read.append(message) or "show"
     )
     events = listed(model_server, thread, db)
 
@@ -1328,15 +1328,15 @@ def test_the_list_clicks_are_told_to_the_model_in_one_line_and_only_the_last(
     mail, model_server, thread, db
 ):
     listed(model_server, thread, db)
-    engine.screen_click(thread, "tab", "unread", 1, db_path=db)
+    screen.screen_click(thread, "tab", "unread", 1, db_path=db)
     model_server.script(reply("Two are unread."), reply("Ok."))
     turn(thread, db, "anything new?")
     assert user_contents(model_server)[-1] == (
         "[On the screen: the user switched the list to Unread.]\nanything new?"
     )
 
-    engine.screen_click(thread, "tab", "starred", 2, db_path=db)
-    engine.screen_click(thread, "search", 'the "big" ' + "word " * 30, 3, db_path=db)
+    screen.screen_click(thread, "tab", "starred", 2, db_path=db)
+    screen.screen_click(thread, "search", 'the "big" ' + "word " * 30, 3, db_path=db)
     turn(thread, db, "ok")
     words = ("the big " + "word " * 30)[: builder.SEARCH_LINE_CHARS].rstrip()
     users = user_contents(model_server)
@@ -1364,7 +1364,7 @@ def spoken(model_server):
 def test_after_the_user_opens_mail_the_model_reads_the_list_as_a_find_emails_result(
     mail, model_server, thread, db
 ):
-    engine.screen_click(thread, "start", None, None, db_path=db)
+    screen.screen_click(thread, "start", None, None, db_path=db)
     model_server.script(reply("Three emails, two unread."))
     turn(thread, db, "anything important?")
 
@@ -1389,9 +1389,9 @@ def test_after_the_user_opens_mail_the_model_reads_the_list_as_a_find_emails_res
 def test_a_list_the_user_asked_for_is_a_find_emails_result_with_the_open_text_after_it(
     mail, model_server, thread, db
 ):
-    engine.screen_click(thread, "start", None, None, db_path=db)
-    engine.screen_click(thread, "tab", "unread", 1, db_path=db)
-    engine.screen_click(thread, "open", 2, 2, db_path=db)
+    screen.screen_click(thread, "start", None, None, db_path=db)
+    screen.screen_click(thread, "tab", "unread", 1, db_path=db)
+    screen.screen_click(thread, "open", 2, 2, db_path=db)
     model_server.script(reply("She asks whether Thursday works."), reply("Ok."))
     turn(thread, db, "what does it say?")
 
@@ -1421,7 +1421,7 @@ def test_a_list_the_user_asked_for_is_a_find_emails_result_with_the_open_text_af
 def test_a_list_the_user_asked_for_is_recorded_as_the_screens_and_is_no_turn(
     mail, model_server, thread, db
 ):
-    engine.screen_click(thread, "start", None, None, db_path=db)
+    screen.screen_click(thread, "start", None, None, db_path=db)
     asked, result, mark, cleared = record.entries(thread, db_path=db)[:4]
     assert asked.kind == "assistant"
     assert (asked.payload["text"], asked.payload["stop_reason"]) == ("", None)
@@ -1431,14 +1431,14 @@ def test_a_list_the_user_asked_for_is_recorded_as_the_screens_and_is_no_turn(
     assert (result.payload["trusted"], result.payload["is_error"]) == (False, False)
     assert result.payload["fence"][0].startswith("<untrusted_content source=")
     assert mark.payload == {
-        "what": engine.SCREEN_CALL,
+        "what": screen.SCREEN_CALL,
         "data": {"request_id": request["id"]},
     }
     assert cleared.payload == {"what": "cleared", "data": {"through": result.id}}
     assert {asked.turn_id, result.turn_id, mark.turn_id, cleared.turn_id} == {
         asked.turn_id
     }
-    assert engine._mail_view(thread, db).request_id == request["id"]
+    assert screen.view_of(thread, db).request_id == request["id"]
     assert engine.turns(thread, db_path=db) == []  # nobody said anything
     assert engine.history(thread, db_path=db) == []
 
@@ -1457,7 +1457,7 @@ def test_a_list_that_could_not_be_made_records_nothing(
     monkeypatch.setattr(
         engine.registry, "run", lambda name, arguments: ToolResult("Down.", failed=True)
     )
-    assert engine.screen_click(thread, "start", None, None, db_path=db) == "failed"
+    assert screen.screen_click(thread, "start", None, None, db_path=db) == "failed"
     assert record.entries(thread, db_path=db) == []
 
 
@@ -1788,7 +1788,7 @@ def twelve(tmp_path, monkeypatch):
 
 def started(thread, db):
     """Mail opened by the user on the screen (its first list, version 1)."""
-    return engine.screen_click(thread, "start", None, None, db_path=db)
+    return screen.screen_click(thread, "start", None, None, db_path=db)
 
 
 WINDOW_TAIL = (
@@ -1826,22 +1826,22 @@ def test_more_adds_the_next_page_and_the_numbers_shown_stay(sixty, thread, db):
     assert first.page_token not in json.dumps(first.page())
     assert {"page_token", "query"}.isdisjoint(first.page())
 
-    grown = engine.screen_click(thread, "more", None, 1, db_path=db)
+    grown = screen.screen_click(thread, "more", None, 1, db_path=db)
     assert (grown.version, len(grown.rows), grown.more) == (2, 50, True)
     assert grown.rows[:25] == first.rows
     assert [row.n for row in grown.rows] == list(range(1, 51))
     assert [row.subject for row in grown.rows[24:26]] == ["Note 25", "Note 26"]
     assert grown.page_token not in json.dumps(grown.page())
 
-    last = engine.screen_click(thread, "more", None, 2, db_path=db)
+    last = screen.screen_click(thread, "more", None, 2, db_path=db)
     assert (last.version, len(last.rows), last.more) == (3, 60, False)
     assert (last.rows[-1].n, last.rows[-1].subject) == (60, "Note 60")
     assert last.page_token is None
-    assert engine._view(thread, db) == last
+    assert screen.view_of(thread, db) == last
 
     # nothing more to load: the view as it is, the same version, nothing recorded
     kept = len(record.entries(thread, db_path=db))
-    assert engine.screen_click(thread, "more", None, 3, db_path=db) == last
+    assert screen.screen_click(thread, "more", None, 3, db_path=db) == last
     assert len(record.entries(thread, db_path=db)) == kept
     assert screen_events(thread, db) == [
         {"event": "start"},
@@ -1861,10 +1861,10 @@ def test_more_adds_the_next_page_and_the_numbers_shown_stay(sixty, thread, db):
 def test_a_list_stops_at_the_ceiling(sixty, thread, db, monkeypatch):
     monkeypatch.setattr(app_view, "CEILING", 30)
     started(thread, db)
-    grown = engine.screen_click(thread, "more", None, 1, db_path=db)
+    grown = screen.screen_click(thread, "more", None, 1, db_path=db)
     assert (len(grown.rows), grown.more) == (30, False)
     assert grown.page_token is not None  # Gmail has more; the list holds no more
-    assert engine.screen_click(thread, "more", None, 2, db_path=db) == grown
+    assert screen.screen_click(thread, "more", None, 2, db_path=db) == grown
 
 
 def test_more_answers_with_the_codes_of_a_click(
@@ -1897,8 +1897,8 @@ def test_more_is_one_line_for_the_model_and_a_later_more_replaces_it(
     sixty, model_server, thread, db
 ):
     started(thread, db)
-    engine.screen_click(thread, "more", None, 1, db_path=db)
-    engine.screen_click(thread, "more", None, 2, db_path=db)
+    screen.screen_click(thread, "more", None, 1, db_path=db)
+    screen.screen_click(thread, "more", None, 2, db_path=db)
     model_server.script(reply("Ok."))
     turn(thread, db, "ok")
     assert user_contents(model_server) == [
@@ -1910,9 +1910,9 @@ def test_the_model_reads_the_rows_on_the_persons_screen(
     sixty, model_server, thread, db
 ):
     started(thread, db)
-    engine.screen_click(thread, "more", None, 1, db_path=db)
-    view = engine.screen_click(thread, "more", None, 2, db_path=db)
-    reported = engine.screen_window(thread, 26, 34, 3, db_path=db)
+    screen.screen_click(thread, "more", None, 1, db_path=db)
+    view = screen.screen_click(thread, "more", None, 2, db_path=db)
+    reported = screen.screen_window(thread, 26, 34, 3, db_path=db)
     assert (reported.version, reported.page()["window"]) == (
         3,
         {"first": 26, "last": 34},
@@ -1950,7 +1950,7 @@ def test_with_every_row_on_the_screen_the_wording_is_as_for_any_list(
     )
     assert "Note 08" in shown and "Note 09" not in shown
 
-    engine.screen_window(thread, 1, 12, 1, db_path=db)
+    screen.screen_window(thread, 1, 12, 1, db_path=db)
     turn(thread, db, "and now?")
     [shown] = tool_contents(model_server)
     head, rest = shown.split("\n", 1)
@@ -1961,7 +1961,7 @@ def test_with_every_row_on_the_screen_the_wording_is_as_for_any_list(
 
 def test_a_number_beyond_the_screen_names_its_row(sixty, model_server, thread, db):
     started(thread, db)
-    engine.screen_click(thread, "more", None, 1, db_path=db)
+    screen.screen_click(thread, "more", None, 1, db_path=db)
     model_server.script(
         final(tool_calls=[tool_call("read_email", {"number": 40})]),
         reply("It is note 40."),
@@ -1990,17 +1990,17 @@ def test_the_window_is_kept_on_more_and_back_and_a_new_list_starts_from_the_gues
 ):
     started(thread, db)
     assert isinstance(
-        engine.screen_window(thread, 17, 25, 1, db_path=db), mail_view.View
+        screen.screen_window(thread, 17, 25, 1, db_path=db), mail_view.View
     )
-    grown = engine.screen_click(thread, "more", None, 1, db_path=db)
+    grown = screen.screen_click(thread, "more", None, 1, db_path=db)
     assert grown.page()["window"] == {"first": 17, "last": 25}
-    engine.screen_click(thread, "open", 22, 2, db_path=db)
-    back = engine.screen_click(thread, "back", None, 2, db_path=db)
+    screen.screen_click(thread, "open", 22, 2, db_path=db)
+    back = screen.screen_click(thread, "back", None, 2, db_path=db)
     assert back.page()["window"] == {"first": 17, "last": 25}
 
-    tab = engine.screen_click(thread, "tab", "all", 2, db_path=db)
+    tab = screen.screen_click(thread, "tab", "all", 2, db_path=db)
     assert (tab.version, tab.page()["window"]) == (3, {"first": 1, "last": 8})
-    assert engine._view(thread, db).page()["window"] == {"first": 1, "last": 8}
+    assert screen.view_of(thread, db).page()["window"] == {"first": 1, "last": 8}
 
 
 def test_the_window_report_is_checked_and_taken_while_busy(
@@ -2014,7 +2014,7 @@ def test_the_window_report_is_checked_and_taken_while_busy(
 
     assert post(first=1, last=8, version=1) == (404, {"error": "not_found"})
     started(thread, db)
-    engine.screen_click(thread, "more", None, 1, db_path=db)
+    screen.screen_click(thread, "more", None, 1, db_path=db)
     entries = len(record.entries(thread, db_path=db))
 
     status, body = post(first=26, last=34, version=2)
@@ -2055,9 +2055,9 @@ def test_the_window_report_is_checked_and_taken_while_busy(
     )
     asked = turn(thread, db, "star 30")
     assert post(first=10, last=18, version=2)[0] == 200
-    with engine._thread_lock(thread):
+    with between_turns.thread_lock(thread):
         assert post(first=12, last=20, version=2)[0] == 200
-    assert engine._view(thread, db).page()["window"] == {"first": 12, "last": 20}
+    assert screen.view_of(thread, db).page()["window"] == {"first": 12, "last": 20}
 
     # the question is answered as without the reports, and the turn ends as usual
     answered = list(
@@ -2065,7 +2065,7 @@ def test_the_window_report_is_checked_and_taken_while_busy(
     )
     [done] = [e for e in answered if e.kind == "done"]
     assert "stopped" not in done.data
-    view = engine._view(thread, db)
+    view = screen.view_of(thread, db)
     assert view.row(30).starred is True
     assert view.page()["window"] == {"first": 12, "last": 20}
     [star] = engine.turns(thread, db_path=db)
@@ -2080,7 +2080,7 @@ def test_a_report_while_a_tool_runs_is_kept_and_never_lands_on_a_newer_list(
     sixty, model_server, thread, db, monkeypatch
 ):
     started(thread, db)
-    engine.screen_click(thread, "more", None, 1, db_path=db)
+    screen.screen_click(thread, "more", None, 1, db_path=db)
     real = sixty.fetch
     reports = []
 
@@ -2088,7 +2088,7 @@ def test_a_report_while_a_tool_runs_is_kept_and_never_lands_on_a_newer_list(
         """The report `reports[0]` names, made the moment its call is fetched."""
         call, window = reports[0]
         if entry.name == call and len(reports) == 1:
-            reports.append(engine.screen_window(thread, *window, db_path=db))
+            reports.append(screen.screen_window(thread, *window, db_path=db))
         return real(server_name, entry, arguments)
 
     monkeypatch.setattr(sixty, "fetch", fetch)
@@ -2100,7 +2100,7 @@ def test_a_report_while_a_tool_runs_is_kept_and_never_lands_on_a_newer_list(
     )
     events = turn(thread, db, "open 31")
     assert isinstance(reports[1], mail_view.View)
-    view = engine._view(thread, db)
+    view = screen.view_of(thread, db)
     assert (view.open["n"], view.page()["window"]) == (31, {"first": 30, "last": 38})
     # the report, made mid-turn, leaves the turn as it would be without it
     [done] = [e for e in events if e.kind == "done"]
@@ -2136,16 +2136,16 @@ def test_a_report_while_a_tool_runs_is_kept_and_never_lands_on_a_newer_list(
     # starts from the guess (made while Google is asked: no page is kept)
     gmail.PAGES.clear()
     reports[:] = [("search_threads", (40, 45, 2))]
-    tab = engine.screen_click(thread, "tab", "all", 2, db_path=db)
+    tab = screen.screen_click(thread, "tab", "all", 2, db_path=db)
     assert isinstance(reports[1], mail_view.View)
     assert (tab.version, tab.page()["window"]) == (3, {"first": 1, "last": 8})
-    assert engine._view(thread, db).page()["window"] == {"first": 1, "last": 8}
+    assert screen.view_of(thread, db).page()["window"] == {"first": 1, "last": 8}
 
 
 def test_a_question_about_a_long_list_reads_the_rows_on_the_screen(
     sixty, model_server, thread, db, monkeypatch
 ):
-    monkeypatch.setattr(engine, "show_or_question", lambda message, **_: "question")
+    monkeypatch.setattr(screen, "show_or_question", lambda message, **_: "question")
     model_server.script(
         final(tool_calls=[tool_call("find_emails", {})]),
         reply("Note 01 is the newest."),
@@ -2168,7 +2168,7 @@ def test_a_question_about_a_long_list_reads_the_rows_on_the_screen(
 
 # ---------- fetched ahead ----------
 
-REAL_BEHIND = engine._behind  # the thread of its own, before a test holds the work
+REAL_BEHIND = screen._behind  # the thread of its own, before a test holds the work
 NEWEST = {
     "query": "in:inbox -category:promotions",
     "pageSize": 25,
@@ -2332,10 +2332,10 @@ def test_opening_mail_shows_the_kept_newest_emails_without_asking_google(
     behind.work.clear()  # what it starts behind the click: the next tests
 
     # the person's other tabs are asked of Google; the All tab is kept
-    unread = engine.screen_click(thread, "tab", "unread", 1, db_path=db)
+    unread = screen.screen_click(thread, "tab", "unread", 1, db_path=db)
     asked = [s["query"] for s in searches[1:]]
     assert "in:inbox is:unread -category:promotions" in asked
-    every = engine.screen_click(thread, "tab", "all", unread.version, db_path=db)
+    every = screen.screen_click(thread, "tab", "all", unread.version, db_path=db)
     assert len(searches) == 1 + len(asked)
     assert (every.version, len(every.rows)) == (3, 25)
 
@@ -2348,7 +2348,7 @@ def test_a_list_shown_from_a_page_kept_a_minute_is_listed_again_behind_it(
     started(thread, db)
     behind.run()  # under a minute old: the next page only
     assert searches == [NEWEST, _next(searches[-1]["pageToken"])]
-    engine.screen_click(thread, "close", None, 1, db_path=db)
+    screen.screen_click(thread, "close", None, 1, db_path=db)
 
     ticks.now += 1  # a minute old
     view = started(thread, db)
@@ -2359,7 +2359,7 @@ def test_a_list_shown_from_a_page_kept_a_minute_is_listed_again_behind_it(
     # changes on the screen or in the record
     assert searches[2:] == [NEWEST]
     assert len(record.entries(thread, db_path=db)) == entries
-    assert engine._view(thread, db) == view
+    assert screen.view_of(thread, db) == view
 
 
 def test_a_changed_newest_page_becomes_a_new_list_for_the_person_and_the_model(
@@ -2372,7 +2372,7 @@ def test_a_changed_newest_page_becomes_a_new_list_for_the_person_and_the_model(
     before = len(record.entries(thread, db_path=db))
     behind.run()
 
-    view = engine._view(thread, db)
+    view = screen.view_of(thread, db)
     assert (view.version, view.listed) == (shown.version + 1, shown.version + 1)
     assert [row.subject for row in view.rows[:2]] == ["Note 02", "Note 03"]
     assert view.page()["window"] == {"first": 1, "last": 8}  # a new list
@@ -2380,7 +2380,7 @@ def test_a_changed_newest_page_becomes_a_new_list_for_the_person_and_the_model(
     assert [(e.kind, e.payload.get("what")) for e in added] == [
         ("assistant", None),
         ("tool", None),
-        ("note", engine.SCREEN_CALL),
+        ("note", screen.SCREEN_CALL),
         ("note", "cleared"),
         ("note", app_view.NOTE),
     ]
@@ -2412,23 +2412,73 @@ def test_a_fresh_page_is_not_shown_over_a_list_that_moved_on(
     mail_view.fetch_ahead()
     ticks.now += 120
     started(thread, db)
-    engine.screen_click(thread, "open", 2, 1, db_path=db)
+    screen.screen_click(thread, "open", 2, 1, db_path=db)
     monkeypatch.setattr(sixty, "fetch", _archived(real))
     behind.run()
-    view = engine._view(thread, db)
+    view = screen.view_of(thread, db)
     assert (view.version, view.rows[0].subject, view.open["n"]) == (1, "Note 01", 2)
 
     # a turn holds the chat: nothing is recorded behind it
     monkeypatch.setattr(sixty, "fetch", real)
-    engine.screen_click(thread, "close", None, 1, db_path=db)
+    screen.screen_click(thread, "close", None, 1, db_path=db)
     gmail.PAGES.clear()
     mail_view.fetch_ahead()
     ticks.now += 120
     shown = started(thread, db)
     monkeypatch.setattr(sixty, "fetch", _archived(real))
-    with engine._thread_lock(thread):
+    with between_turns.thread_lock(thread):
         behind.run()
-    assert engine._view(thread, db) == shown
+    assert screen.view_of(thread, db) == shown
+
+
+# The writes that record a list listed again, in order: its request, its result, the
+# note that marks it the screen's, the note that clears it, and the chat's new view.
+RELIST_WRITES = (
+    "append_assistant",
+    "append_tool_result",
+    "append_note",
+    "append_note",
+    "append_note",
+)
+
+
+@pytest.mark.parametrize("before", range(len(RELIST_WRITES)))
+def test_a_chat_deleted_while_its_list_is_listed_again_keeps_nothing_of_it(
+    sixty, searches, ticks, thread, db, behind, monkeypatch, caplog, before
+):
+    # The newest page changed, so the list shown is listed again behind it; the chat is
+    # deleted after that started, just before one of its writes (`before`).
+    mail_view.fetch_ahead()
+    ticks.now += 120
+    started(thread, db)
+    monkeypatch.setattr(sixty, "fetch", _archived(sixty.fetch))
+    writes = []
+    logged = len(caplog.records)
+
+    def deleting_first(name, real):
+        def write(*args, **kwargs):
+            if len(writes) == before:
+                deleted = conversations.delete_chat(thread, discard=True, db_path=db)
+                assert deleted == "deleted"
+            writes.append(name)
+            return real(*args, **kwargs)
+
+        return write
+
+    for name in set(RELIST_WRITES):
+        monkeypatch.setattr(record, name, deleting_first(name, getattr(record, name)))
+    behind.run()
+
+    assert writes[: before + 1] == list(RELIST_WRITES[: before + 1])
+    assert conversations.get_thread(thread, db_path=db) is None
+    assert record.entries(thread, db_path=db) == []
+    files = sorted(db.parent.glob(f"{db.name}*"))
+    assert files and [f.name for f in files if thread.encode() in f.read_bytes()] == []
+    # nothing of the chat in the log either: no line with its id, and no traceback
+    # (whose text would carry it)
+    said = [r.getMessage() for r in caplog.records[logged:]]
+    assert [line for line in said if thread in line] == []
+    assert [r for r in caplog.records[logged:] if r.exc_info] == []
 
 
 def test_the_model_uses_a_kept_page_only_under_a_minute_old(
@@ -2460,7 +2510,7 @@ def test_more_comes_from_the_page_fetched_ahead(searches, thread, db, behind):
     behind.run()  # the next page, fetched ahead
     assert searches == [NEWEST, _next(view.page_token)]
 
-    grown = engine.screen_click(thread, "more", None, view.version, db_path=db)
+    grown = screen.screen_click(thread, "more", None, view.version, db_path=db)
     assert len(searches) == 2  # the kept page: Google is not asked
     assert [row.n for row in grown.rows] == list(range(1, 51))
     assert (grown.rows[25].subject, grown.more) == ("Note 26", True)
@@ -2494,7 +2544,7 @@ def test_a_refused_page_token_is_asked_for_afresh(
     monkeypatch.setattr(sixty, "fetch", expiring)
     view = started(thread, db)
     issued.round = 2  # the token the list keeps has expired
-    grown = engine.screen_click(thread, "more", None, view.version, db_path=db)
+    grown = screen.screen_click(thread, "more", None, view.version, db_path=db)
     assert (len(grown.rows), grown.rows[25].subject) == (50, "Note 26")
     assert grown.page_token.endswith("#2")
     # the first page asked of Google again, then the next one by its fresh token
@@ -2502,9 +2552,9 @@ def test_a_refused_page_token_is_asked_for_afresh(
 
     # a list of more than its first page is not found again by it: the refusal stands
     issued.round = 3
-    refused = engine.screen_click(thread, "more", None, grown.version, db_path=db)
+    refused = screen.screen_click(thread, "more", None, grown.version, db_path=db)
     assert refused == "failed"
-    assert len(engine._view(thread, db).rows) == 50
+    assert len(screen.view_of(thread, db).rows) == 50
 
 
 def test_a_change_to_the_emails_empties_the_kept_pages(
@@ -2517,9 +2567,9 @@ def test_a_change_to_the_emails_empties_the_kept_pages(
     asked = turn(thread, db, "star 1")
     request_id = asked[-1].data["request_id"]
     list(engine.resolve_approval(thread, request_id, True, db_path=db))
-    view = engine._view(thread, db)
+    view = screen.view_of(thread, db)
     assert view.row(1).starred
-    listed = engine.screen_click(thread, "tab", "all", view.version, db_path=db)
+    listed = screen.screen_click(thread, "tab", "all", view.version, db_path=db)
     assert searches[1:] == [NEWEST]  # asked of Google again
     assert listed.rows[0].starred
 
@@ -2538,7 +2588,7 @@ def test_kept_pages_never_reach_the_record_or_the_page(searches, thread, db, beh
 def test_the_next_page_is_fetched_on_a_thread_of_its_own(
     searches, thread, db, monkeypatch
 ):
-    monkeypatch.setattr(engine, "_behind", REAL_BEHIND)
+    monkeypatch.setattr(screen, "_behind", REAL_BEHIND)
     view = started(thread, db)
     deadline = time.monotonic() + 10
     while len(searches) < 2 and time.monotonic() < deadline:

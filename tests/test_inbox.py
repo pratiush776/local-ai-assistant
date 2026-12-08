@@ -11,7 +11,7 @@ import httpx
 import pytest
 from fake_model_server import reply
 
-from assistant.agent import engine
+from assistant.agent import between_turns, engine
 from assistant.conversations import people_harvest, record
 from assistant.conversations import store as convstore
 from assistant.jobs import inbox, run_job
@@ -188,7 +188,7 @@ def test_decide_runs_the_write_once_and_the_turn_ends_without_the_caller(
 def test_a_decision_on_a_busy_thread_decides_nothing(db, ran, mark):
     thread_id = ask(db, mark)
     request_id = waiting_id(db, thread_id)
-    held = engine._thread_lock(thread_id)  # another turn is running in the thread
+    held = between_turns.thread_lock(thread_id)  # another turn is running in the thread
     assert held.acquire(timeout=1)
     started = time.monotonic()
     try:

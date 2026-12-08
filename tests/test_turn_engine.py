@@ -24,7 +24,7 @@ from fake_model_server import Stalled, final, overflow, piece, reply, tool_call
 
 from assistant import clock
 from assistant import events as shared_events  # the tests' own `events` are lists
-from assistant.agent import engine, honesty, security
+from assistant.agent import between_turns, engine, honesty, security
 from assistant.context import builder
 from assistant.conversations import record
 from assistant.models import local
@@ -441,7 +441,8 @@ TWO_ASKED = final(
 
 
 # What the first of the two is answered with when the user sends a new message instead
-# of deciding. Written out in full: the wording is the measured one (`engine.NOT_DECIDED`).
+# of deciding. Written out in full: the wording is the measured one
+# (`between_turns.NOT_DECIDED`).
 CALL_DANA_NOT_DECIDED = (
     'Not run. The request was add_reminder(text="call Dana", date="2024-05-16"), and '
     "the user answered with a new message instead of deciding. If that message "
@@ -609,7 +610,7 @@ def test_a_new_message_settles_the_pending_requests_first(model_server, db, ran)
         ("tool", "list_reminders"),
         ("note", "cleared"),
     ]
-    settled = [CALL_DANA_NOT_DECIDED, engine.NOT_RUN_MOVED_ON]
+    settled = [CALL_DANA_NOT_DECIDED, between_turns.NOT_RUN_MOVED_ON]
     assert [r["result"] for r in results(db)] == settled
     sent = model_server.chats[1]
     assert_paired_and_settled(sent)
@@ -640,7 +641,9 @@ def test_the_undecided_request_is_read_whole_in_the_next_turn_and_short_after(
 
     turn(db, "actually, five")
 
-    said = engine.NOT_DECIDED.format(request=engine._as_asked("add_reminder", reminder))
+    said = between_turns.NOT_DECIDED.format(
+        request=between_turns._as_asked("add_reminder", reminder)
+    )
     assert said.startswith(
         'Not run. The request was add_reminder(text="Submit the receipt for the '
         "offsite dinner to finance, with the signed approval form and the list of "
@@ -661,15 +664,15 @@ def test_the_undecided_request_is_read_whole_in_the_next_turn_and_short_after(
 
 def test_a_long_value_is_pointed_at_not_repeated():
     body = "Dear Dana, " + "thank you for the notes. " * 20
-    asked = engine._as_asked(
+    asked = between_turns._as_asked(
         "draft_email", {"to": "dana@example.com", "subject": "Notes", "body": body}
     )
     assert asked == (
         'draft_email(to="dana@example.com", subject="Notes", '
         'body="(as in the request above)")'
     )
-    assert engine._as_asked("list_reminders", {}) == "list_reminders()"
-    assert engine._as_asked("add_reminder", {"text": "café", "done": True}) == (
+    assert between_turns._as_asked("list_reminders", {}) == "list_reminders()"
+    assert between_turns._as_asked("add_reminder", {"text": "café", "done": True}) == (
         'add_reminder(text="café", done=true)'
     )
 
@@ -1890,7 +1893,7 @@ def test_h4_a_summary_that_finishes_while_a_turn_holds_the_thread_records_nothin
         db_path=db,
     )
     until(first, "done")  # the turn has ended; its summary has not started yet
-    held = engine._thread_lock(THREAD)
+    held = between_turns.thread_lock(THREAD)
     assert held.acquire(timeout=1), "the ended turn still holds its thread"
     try:
         rest = list(first)  # the summary is written while the thread is taken
@@ -2881,7 +2884,7 @@ def test_e4_a_request_left_open_gets_its_not_run_result_first(model_server, db, 
     ]
     assert [r["result"] for r in results(db)] == [
         CALL_DANA_NOT_DECIDED,
-        engine.NOT_RUN_MOVED_ON,
+        between_turns.NOT_RUN_MOVED_ON,
     ]
     assert engine.pending_approval(THREAD, db_path=db) is None
     assert record.unanswered_requests(THREAD, db_path=db) == []
@@ -3904,9 +3907,9 @@ def test_an_approved_request_with_no_result_is_settled_as_uncertain(
     turn(db, "and something else")
 
     approved, undecided = (r for r in results(db) if r["tool_name"] == "add_reminder")
-    assert approved["result"] == engine.UNCERTAIN_AFTER_APPROVAL
+    assert approved["result"] == between_turns.UNCERTAIN_AFTER_APPROVAL
     assert approved["is_error"] is True
-    assert undecided["result"] == engine.NOT_DECIDED.format(
+    assert undecided["result"] == between_turns.NOT_DECIDED.format(
         request='add_reminder(text="pay rent", date="2024-06-01")'
     )
     assert ran.calls == []

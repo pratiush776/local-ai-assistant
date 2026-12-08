@@ -150,7 +150,7 @@ RETIRED = (
 RETIRED_LIST = RETIRED.format(title="Mail")
 OPENED_EMAIL = "This email is now open on the screen and the user can see it."
 SEARCH_LINE_CHARS = 80  # the user's search words, at most, in the line about it
-# A list the person asked something about (the engine's `show_or_question`): the
+# A list the person asked something about (`agent.screen.show_or_question`): the
 # ``list_question`` note names its request and holds the line above it (``head``), and,
 # when the list holds more rows than are on the person's screen, the sentence after
 # `LIST_ANSWER_TAIL` that says the others can be named too (``tail``). While its result

@@ -6,8 +6,14 @@ model reads is built from the record by `assistant.context.builder`. The engine 
 nothing about a conversation in memory between calls: a turn paused for approval is
 continued from the record alone (`resolve_approval`), in this process or the next. The
 only state held in memory is what one thread needs to reach another's turn: the turns
-running (for `cancel`), one lock per thread, and the work done while nobody waits
-(summaries being written, read-aheads).
+running (for `cancel`), one lock per thread (`between_turns.thread_lock`), and the
+work done while nobody waits (summaries being written, read-aheads).
+
+What is on the chat's screen (its app view, held for the tools of a request, the
+person's clicks on it, the lists fetched ahead behind it, and whether a list shown
+answers the person's message) is `assistant.agent.screen`, which the engine calls; what
+both need of a chat (its lock, whether a question waits, settling what an earlier turn
+left open) is `assistant.agent.between_turns`.
 
 One instruction text and one tool menu on every call of a turn (the whole menu, unless
 the turn's scope names fewer tools); no router, no thinking-level classifier. The model
@@ -77,8 +83,8 @@ from pathlib import Path
 
 import httpx
 
-from assistant import app_view, apps, clock
-from assistant.agent import honesty, security
+from assistant import app_view, clock
+from assistant.agent import between_turns, honesty, screen, security
 from assistant.context import builder
 from assistant.conversations import attachments as files
 from assistant.conversations import record
@@ -144,31 +150,10 @@ INSTRUCTIONS = (
 
 NOT_AVAILABLE = "Tool '{name}' is not available in this run."
 DECLINED = "The user declined to run '{name}'."
-NOT_RUN_MOVED_ON = (
-    "Not run: the user sent a new message before this request was settled."
-)
-# The request was waiting for the user's decision, and the user sent a new message
-# instead. The model reads its own request again in full beside one instruction: on the
-# owner's "at four ... actually, five" it then asked again with only the time changed in
-# 27 of 30 tries (16 of 30 with the plain sentence above; a shorter form did worse), and
-# a change of subject was never taken for a correction.
-NOT_DECIDED = (
-    "Not run. The request was {request}, and the user answered with a new message "
-    "instead of deciding. If that message corrects the request, ask again with the "
-    "same arguments, changing only what the user corrected. If it asks for something "
-    "else, do that instead."
-)
 NOT_RUN_OUT_OF_STEPS = "Not run: this turn is out of steps."
 NOT_RUN_REPEAT = "Not run: the turn stopped because a request was repeated."
 NOT_RUN_CANCELLED = "Not run: the user stopped the turn."
 NOT_RUN_TIME = "Not run: the turn ran out of time."
-# A request approved and started whose result was never recorded (the process stopped
-# between the decision and the result): it may have run.
-UNCERTAIN_AFTER_APPROVAL = (
-    "This was approved and started, but its result was not recorded: it may or may "
-    "not have run. Check before doing it again."
-)
-
 # ---------- how a turn that did not end with an answer says so ----------
 
 # `stopped` -> the plain sentence the user is shown; the two after "empty" are the
@@ -205,13 +190,6 @@ PICK_ONE_THAT_SEES = (
 NONE_SEES = "{model} can't see pictures. No model on this Mac can see pictures."
 TAKES_PURPOSE = "takes"  # the gateway purpose of asking what a model takes
 
-# The tool that goes back to the list or closes the app on the chat's view: once it
-# has, code writes the turn's answer (`_coded_answer`).
-SCREEN_TOOL = "screen"
-# The note that marks a turn code made for a list the user asked for on the screen: its
-# request of the app's list tool is the screen's, not the model's (`_screen_call`).
-SCREEN_CALL = "screen_call"
-
 # Between two replies of one turn that both show text (a sentence before a tool request,
 # then the answer), and before the sentence above when the turn showed anything: what
 # the user was shown, live and read back (`history`), by one rule (`_shown_text`).
@@ -230,27 +208,6 @@ CONFIRMED = "confirmed"
 # The note that names the reply holding the fact lines of a turn that ended so, and the
 # words the person was shown in its place (`ACKNOWLEDGEMENTS`).
 ACKNOWLEDGED = "acknowledged"
-
-# Before a lone list tool's new list ends the turn with its one line (`_coded_answer`),
-# one small call reads the person's newest message: whether seeing the list answers it
-# ("show") or it asks something about it ("question": the model answers from the list
-# with details, `builder.LIST_QUESTION`). Sampled: keep byte for byte.
-SHOW_OR_QUESTION = (
-    "The user said something to their assistant. The assistant looked up a list "
-    "(emails, calendar events or reminders) and that whole list is now on the user's "
-    "screen. Decide whether the list on the screen is already the full answer.\n"
-    "show = yes: they asked what there is, or to see, open, list or check it. Seeing "
-    'the list answers them. Examples: "show me my emails", "what\'s on my calendar '
-    'tomorrow?", "what are my reminders today?", "any unread mail?", "what do I have '
-    'this week?".\n'
-    "question = no: they asked about one particular thing and need a sentence back: "
-    "yes or no, who, when, what time, how many, what does it say, is there one about "
-    'something. Examples: "am I free at 3pm tomorrow?", "who is in the 2pm meeting?", '
-    '"did Lily email me?", "how many unread emails do I have?".\n'
-    "Answer with exactly one word: show or question."
-)
-SHOW_OR_QUESTION_TOKENS = 8  # num_predict of that call
-SHOW_OR_QUESTION_SECONDS = 60  # the whole call, gate included: past it, "question"
 
 # ---------- the summary of the oldest turns ----------
 
@@ -411,10 +368,6 @@ class _Running:
 _running: dict[str, _Running] = {}
 _running_lock = threading.Lock()
 
-# One lock per thread id: held by the part of a turn running on that thread.
-_thread_locks: dict[str, threading.Lock] = {}
-_thread_locks_lock = threading.Lock()
-
 # The work done while nobody waits (the summaries written after a turn, and reading
 # ahead), each with its thread (None for a read-ahead of no thread), and how many parts
 # of turns have started in this process. Both under one lock, so that work that begins
@@ -422,11 +375,6 @@ _thread_locks_lock = threading.Lock()
 _background: dict[_Running, str | None] = {}
 _background_lock = threading.Lock()
 _parts_started = 0
-
-
-def _thread_lock(thread_id: str) -> threading.Lock:
-    with _thread_locks_lock:
-        return _thread_locks.setdefault(thread_id, threading.Lock())
 
 
 def cancel(thread_id: str) -> bool:
@@ -502,7 +450,7 @@ class _Part:
         self.running = _Running()
         self.over = False  # True once `end` ran: the turn's end (or pause) is recorded
         self.ended_at = 0  # the count of parts started when this one ended
-        self._lock = _thread_lock(thread_id)
+        self._lock = between_turns.thread_lock(thread_id)
         self._timer: threading.Timer | None = None
 
     def begin(self) -> bool:
@@ -559,7 +507,7 @@ def _read_by(own: list[record.Entry], entries: Sequence[record.Entry]) -> list[s
     and the open item's text are shown in every request of the chat, so such a chat
     has read them in every turn. An app whose rows are the user's own adds nothing."""
     read = _tainted(own)
-    view = _latest_view(entries)
+    view = screen.latest_view(entries)
     if view is None or not view.app.outside_text:
         return read
     if view.rows and view.app.list_tool not in read:
@@ -568,21 +516,6 @@ def _read_by(own: list[record.Entry], entries: Sequence[record.Entry]) -> list[s
     if view.open is not None and opener is not None and opener not in read:
         read.append(opener)
     return read
-
-
-def _latest_view(entries: Sequence[record.Entry]) -> app_view.View | None:
-    """The chat's app view: what its latest ``app_view`` note among the thread's
-    `entries` keeps (`apps.kept`), with the rows on the person's screen the latest
-    `app_view.WINDOW` note reports (`app_view.windowed`), or None."""
-    notes = [entry for entry in reversed(entries) if entry.kind == "note"]
-    view = next((e for e in notes if e.payload["what"] == app_view.NOTE), None)
-    if view is None:
-        return None
-    window = next((e for e in notes if e.payload["what"] == app_view.WINDOW), None)
-    return app_view.windowed(
-        apps.kept(view.payload["data"]),
-        None if window is None else window.payload["data"],
-    )
 
 
 def _attached(entry: record.Entry) -> list[dict]:
@@ -633,162 +566,6 @@ def _reader(thread_id: str, db_path: Path) -> builder.Pictures:
     return read
 
 
-def _view(thread_id: str, db_path: Path) -> app_view.View | None:
-    """The chat's app view, read from the record (None once its app is closed), with
-    the rows on the person's screen (`app_view.windowed`)."""
-    note = record.latest_note(thread_id, app_view.NOTE, db_path=db_path)
-    if note is None:
-        return None
-    window = record.latest_note(thread_id, app_view.WINDOW, db_path=db_path)
-    return app_view.windowed(
-        apps.kept(note.payload["data"]),
-        None if window is None else window.payload["data"],
-    )
-
-
-_mail_view = _view  # the name the Mail tests (tests/test_mail_view.py) read
-
-
-def _listed(own: list[record.Entry]) -> frozenset[str]:
-    """The tools that make a list (`apps.LISTS`) among the requests of the turn whose
-    entries are `own`: of every step so far, the one running included."""
-    return frozenset(
-        request["name"]
-        for e in own
-        if e.kind == "assistant"
-        for request in e.payload["requests"]
-        if request["name"] in apps.LISTS
-    )
-
-
-@contextmanager
-def _screen(
-    thread_id: str,
-    db_path: Path,
-    request_id: str | None = None,
-    lists: frozenset[str] = frozenset(),
-    growing: bool = False,
-    ahead: bool = False,
-    again: bool = False,
-) -> Iterator[app_view.Screen]:
-    """The chat's app view, held for the tool calls inside the block
-    (`app_view.current`), with the version of its latest view, shown or closed;
-    `request_id` is the request they run, whose numbers name the rows of the view its
-    reply was written from (`_seen`), and `lists` the list tools its turn asked for
-    (`_listed`). With no request (a click), a number names a row of the view held.
-    `growing`: the user asked for more of the list held (`app_view.Screen.growing`);
-    `ahead` and `again`: code fetches ahead, or lists the list held again, behind a
-    list shown (`_fetch_ahead`)."""
-    note = record.latest_note(thread_id, app_view.NOTE, db_path=db_path)
-    data = {} if note is None else note.payload["data"]
-    view = _view(thread_id, db_path)
-    seen = None if request_id is None else _seen(thread_id, request_id, db_path)
-    screen = app_view.Screen(
-        view,
-        request_id,
-        data.get("version", 0),
-        lists,
-        seen=seen,
-        growing=growing,
-        ahead=ahead,
-        again=again,
-    )
-    with app_view.held(screen):
-        yield screen
-
-
-def _keep_seen(turn: "_Turn", requests: list[dict]) -> None:
-    """Record, before any of `requests` (one reply's, as recorded) is checked, the
-    chat's app view as the reply was written from it (`app_view.SEEN`): the rows their
-    numbers name, with each item's id and what it is called, from then on, whatever
-    the view becomes while they run or wait for the user. What is open on it, and the
-    fences, are left out: a number names a row. Nothing is recorded when the chat has
-    no view: their numbers name nothing (`_seen`)."""
-    view = _view(turn.thread_id, turn.db_path)
-    if view is None:
-        return
-    view = replace(view, fence=None, open=None, open_text=None, open_fence=None)
-    turn.note(
-        app_view.SEEN,
-        {"requests": [request["id"] for request in requests], "view": view.data()},
-    )
-
-
-def _seen(thread_id: str, request_id: str, db_path: Path) -> app_view.View | None:
-    """The app view the reply of the request `request_id` was written from, as its
-    `app_view.SEEN` note keeps it (`_keep_seen`); None when no note names the request:
-    the chat had no view then."""
-    for entry in reversed(record.entries(thread_id, db_path=db_path)):
-        if (
-            entry.kind == "note"
-            and entry.payload["what"] == app_view.SEEN
-            and request_id in entry.payload["data"]["requests"]
-        ):
-            return apps.kept(entry.payload["data"]["view"])
-    return None
-
-
-def _view_event(view: app_view.View | None) -> Event:
-    """The ``view`` event: the view as the page receives it, None once its app is
-    closed."""
-    return Event("view", data={"view": None if view is None else view.page()})
-
-
-def _fenced(view: app_view.View) -> app_view.View:
-    """`view` with the untrusted-data fences it lacks (`record.fence_for`), each made
-    once, here, when its app's rows are outside text: around its rows, and around the
-    text of the item open on it."""
-    app = view.app
-    if not app.outside_text:
-        return view
-    if view.rows and view.fence is None:
-        view = replace(view, fence=record.fence_for(app.list_tool))
-    if view.open_text is not None and view.open_fence is None and app.open_tool:
-        view = replace(view, open_fence=record.fence_for(app.open_tool))
-    return view
-
-
-def _keep_view(
-    thread_id: str, turn_id: str | None, view: app_view.View, db_path: Path
-) -> Event:
-    """Record `view` as the chat's app view, its fences made (`_fenced`); the
-    ``view`` event saying so."""
-    view = _fenced(view)
-    record.append_note(thread_id, turn_id, app_view.NOTE, view.data(), db_path=db_path)
-    return _view_event(view)
-
-
-def _keep_closed(
-    thread_id: str,
-    turn_id: str | None,
-    version: int,
-    app: app_view.App,
-    db_path: Path,
-) -> Event:
-    """Record that `app` was closed (`app_view.closed`, the view of `version` closed):
-    the chat has no view from now on; the ``view`` event saying so."""
-    record.append_note(
-        thread_id,
-        turn_id,
-        app_view.NOTE,
-        app_view.closed(version, app),
-        db_path=db_path,
-    )
-    return _view_event(None)
-
-
-def _no_question_on_screen(
-    thread_id: str, turn_id: str | None, db_path: Path
-) -> Event | None:
-    """When the chat's app view marks a row as asked about (`asking`) and no question
-    waits any more (it was answered, or a new message was sent instead): the view
-    without it, recorded, as its ``view`` event. None when nothing was marked."""
-    view = _view(thread_id, db_path)
-    if view is None or view.asking is None:
-        return None
-    return _keep_view(thread_id, turn_id, replace(view, asking=None), db_path)
-
-
 def _read(names: list[str]) -> list[tuple[str, str | None]]:
     """Each tool of `names` with the outside server it runs on (None for a built-in, or
     a tool no longer on the menu), as `security.taint_warning` reads them."""
@@ -825,7 +602,7 @@ class _Turn:
     # the turn's last sentence (`_coded_answer`)
     coded: str | None = None
     # a change listed the app's list again (`Screen.refreshed`): at the turn's end it
-    # is recorded as a new list at the newest point (`_relist`)
+    # is recorded as a new list at the newest point (`screen.relist`)
     relist: bool = False
     # the kinds of attachment the model takes (`gateway.takes`), once asked in this part
     taken: list[str] | None = None
@@ -881,7 +658,7 @@ class _Turn:
             tools=(self.schemas() or None) if with_menu else None,
             profile="",  # the always-present profile is a later workstream (D11)
             settings=self.context,
-            mail=_latest_view(entries),
+            mail=screen.latest_view(entries),
             pictures=_pictures(self.thread_id, self.db_path, entries, self.takes),
         )
 
@@ -893,7 +670,7 @@ class _Turn:
             tools=self.schemas() or None,
             profile="",
             settings=self.context,
-            mail=_latest_view(entries),
+            mail=screen.latest_view(entries),
             pictures=_pictures(self.thread_id, self.db_path, entries, self.takes),
         )
 
@@ -1049,7 +826,7 @@ def run_turn(
     first_step = _checked_first_step(requests, settings.tools)
 
     def begin(part: _Part) -> tuple[_Turn, Generator[Event, None, bool]]:
-        _settle_earlier(thread_id, db_path)
+        between_turns.settle_earlier(thread_id, db_path)
         turn = _Turn(thread_id, record.new_turn_id(), settings, db_path, part)
         record.append_user(
             thread_id,
@@ -1067,7 +844,7 @@ def run_turn(
         # back across an approval pause (even in another process).
         turn.note("trust_eligible", {"addresses": sorted(security.known_contacts())})
         # a question the message was sent instead of answering no longer waits
-        cleared = _no_question_on_screen(thread_id, turn.turn_id, db_path)
+        cleared = screen.no_question_on_screen(thread_id, turn.turn_id, db_path)
         body = _first_step(turn, first_step) if first_step else _advance(turn)
         if files.pictures(attachments):
             body = _if_it_sees(turn, body)
@@ -1218,18 +995,18 @@ def add_exchange(
 
     It holds the thread as a part of a turn does (the same lock and the same wait, at
     most `settings.turn_seconds`), so it never lands inside a running turn, and it
-    settles what an earlier turn left open first (`_settle_earlier`). The next
-    request shows the exchange as a plain user message and assistant message; the
+    settles what an earlier turn left open first (`between_turns.settle_earlier`). The
+    next request shows the exchange as a plain user message and assistant message; the
     note changes nothing in it. True once recorded; False, with nothing recorded,
     when the thread stayed busy for the whole wait."""
     part = _Part(thread_id, settings.turn_seconds)
     if not part.begin():
         return False
     try:
-        _settle_earlier(thread_id, db_path)
+        between_turns.settle_earlier(thread_id, db_path)
         turn_id = record.new_turn_id()
         record.append_user(thread_id, turn_id, text, surface=surface, db_path=db_path)
-        _no_question_on_screen(thread_id, turn_id, db_path)  # no stream to tell
+        screen.no_question_on_screen(thread_id, turn_id, db_path)  # no stream to tell
         record.append_assistant(
             thread_id, turn_id, reply, stop_reason="stop", db_path=db_path
         )
@@ -1323,7 +1100,9 @@ def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
             "ending": _written(own),
         }
         for turn_id, own in by_turn.items()
-        if not any(e.kind == "note" and e.payload["what"] == SCREEN_CALL for e in own)
+        if not any(
+            e.kind == "note" and e.payload["what"] == screen.SCREEN_CALL for e in own
+        )
     ]
 
 
@@ -1386,7 +1165,7 @@ def _outcome(own: list[record.Entry], request_id: str, replaced: set[str]) -> st
     if "approval_granted" in decided:
         if result is None:
             return "doing"
-        if result["result"] == UNCERTAIN_AFTER_APPROVAL:
+        if result["result"] == between_turns.UNCERTAIN_AFTER_APPROVAL:
             return "uncertain"
         return "failed" if result["is_error"] else "done"
     if result is not None:
@@ -1403,7 +1182,7 @@ def pending_approval(thread_id: str, *, db_path: Path = APP_DB_PATH) -> dict | N
     the data of the ``approval_request`` event without ``timing``, plus the tool's
     ``name``. ``decision`` is the question as it was asked, kept in the record."""
     for waiting in record.unanswered_requests(thread_id, db_path=db_path):
-        if waiting.still_open and _undecided(thread_id, waiting, db_path):
+        if waiting.still_open and between_turns.undecided(thread_id, waiting, db_path):
             request = {
                 "id": waiting.id,
                 "name": waiting.name,
@@ -1416,370 +1195,6 @@ def pending_approval(thread_id: str, *, db_path: Path = APP_DB_PATH) -> dict | N
                 "name": waiting.name,
             }
     return None
-
-
-def screen_click(
-    thread_id: str,
-    action: str,
-    value: int | str | None,
-    version: int | None,
-    *,
-    db_path: Path = APP_DB_PATH,
-) -> app_view.View | None | str:
-    """A click on the chat's app view, made by code with no model call. `action` is
-    one of the open app's row actions on the row numbered `value` (Mail's "open",
-    Reminders' "done" and "undone": `App.act`), "back" (to the list), "close" (the app
-    closed: the chat has no view from then on), "tab" (the list of the open app's tab
-    whose id is `value`), "search" (the open app searched for the user's words
-    `value`, for an app that has a search), "more" (the next rows of the list held
-    added at its end, as the next version of the same list: `App.more`; with no more
-    to load, the view is given back as it is and nothing is recorded) or "start" (the
-    app named `value`, the
-    default one when None, opened on its first tab, or on none when it has none, in a
-    chat that has no view of it: none yet, its app was closed, or another app's view
-    is open, which it replaces;
-    `version` is None). A list is made through the same door as the app's list tool
-    (that tool, run under the chat's view) and recorded as a request of it
-    (`_screen_call`), so the model reads its rows where it reads any list's; a row
-    action that lists the list again is recorded the same way (`_relist`); "more"
-    records no request (its rows are read where the list's are). The new view and the
-    click (a ``screen_event`` note, for the model to be told with the user's next
-    message) are recorded as notes of no turn.
-
-    Returns the view after the click (None after "close"), or why nothing was done:
-    "busy" (a turn holds the thread, or a question waits in it), "missing" (the chat
-    has no view), "stale" (`version` is not the view's, or the chat has a view of that
-    app already for "start"), "app" (no app has that name), "action" (the open app
-    does not do that), "tab" (the open app has no such tab), "row" (no such row on the
-    list), "failed" (the row action could not be done or the list could not be made:
-    logged, and nothing is recorded).
-
-    Behind a list of an app that fetches ahead (`App.ahead`: Mail), made or grown by
-    the click, code fetches ahead once the chat is free again (`_fetch_ahead`): the
-    list again when it was shown from a kept page too old, then the next page."""
-    lock = _thread_lock(thread_id)
-    if not lock.acquire(blocking=False):
-        return "busy"
-    behind: Callable[[], None] | None = None
-    try:
-        if pending_approval(thread_id, db_path=db_path) is not None:
-            return "busy"
-        view = _view(thread_id, db_path)
-        if action == "start":
-            app = apps.named(apps.DEFAULT if value is None else str(value))
-            if app is None:
-                return "app"
-            if view is not None and view.app is app:
-                return "stale"
-        else:
-            if view is None:
-                return "missing"
-            if version != view.version:
-                return "stale"
-            app = view.app
-            if action == "tab" and value not in app.tabs:
-                return "tab"
-            if action == "search" and app.search_arguments is None:
-                return "action"
-            if action not in (
-                "back",
-                "close",
-                "tab",
-                "search",
-                "more",
-                *app.row_actions,
-            ):
-                return "action"
-        refreshed = False  # a row action listed the list again (`_relist`)
-        if view is None or action in ("start", "tab", "search"):
-            listed = _asked_list(thread_id, app, action, value, db_path)
-            if listed is None:
-                return "failed"
-            after, event, stale = listed
-            if app.ahead:
-                shown = after.version if stale else None
-                behind = partial(_fetch_ahead, thread_id, app, db_path, shown)
-        elif action == "back":
-            after = replace(view, open=None, open_text=None, open_fence=None)
-            event = {"event": "back"}
-        elif action == "close":
-            _keep_closed(thread_id, None, view.version, app, db_path)
-            record.append_note(
-                thread_id,
-                None,
-                builder.SCREEN_EVENT,
-                {"event": "closed"},
-                db_path=db_path,
-            )
-            return None
-        elif action == "more":
-            if not view.more or app.more is None:
-                return view
-            with _screen(thread_id, db_path, growing=True) as screen:
-                grown = app.more()
-            if not grown or not screen.changed or screen.view is None:
-                log.warning("more rows of a %s view could not be listed", app.name)
-                return "failed"
-            after = screen.view
-            event = {"event": "more", "loaded": len(after.rows)}
-            if app.ahead:
-                behind = partial(_fetch_ahead, thread_id, app, db_path)
-        else:
-            if not isinstance(value, int) or view.row(value) is None:
-                return "row"
-            with _screen(thread_id, db_path) as screen:
-                done = app.act(action, value)
-            if done is None or not screen.changed or screen.view is None:
-                log.warning(
-                    "%s on row %s of a %s view could not be done",
-                    action,
-                    value,
-                    app.name,
-                )
-                return "failed"
-            after, event = screen.view, done
-            refreshed = screen.refreshed
-        after = _fenced(after)
-        relisted = _relist(thread_id, after, db_path) if refreshed else None
-        if relisted is not None:
-            after = relisted
-        else:
-            record.append_note(
-                thread_id, None, app_view.NOTE, after.data(), db_path=db_path
-            )
-        record.append_note(
-            thread_id, None, builder.SCREEN_EVENT, event, db_path=db_path
-        )
-        return after
-    finally:
-        lock.release()
-        if behind is not None:
-            _behind(behind)
-
-
-def screen_window(
-    thread_id: str,
-    first: int,
-    last: int,
-    version: int,
-    *,
-    db_path: Path = APP_DB_PATH,
-) -> app_view.View | str:
-    """The page's report that rows `first` to `last` of the chat's list are on the
-    person's screen (cut to `app_view.WINDOW_MOST` rows from `first`), recorded as an
-    `app_view.WINDOW` note of no turn: from the model's next request on it is shown
-    those rows. It is no click: the version stays, no request, turn or screen event is
-    recorded, and it is taken while a turn runs or a question waits, since it changes
-    nothing a turn has read and the view's own note is left as it is (`_view` lays the
-    window over it).
-
-    Returns the view with that window, or why nothing was done: "missing" (the chat
-    has no view), "stale" (`version` is not the view's), "window" (they are not rows
-    of the list, or `first` comes after `last`)."""
-    view = _view(thread_id, db_path)
-    if view is None:
-        return "missing"
-    if version != view.version:
-        return "stale"
-    window = app_view.reported(view, first, last)
-    if window is None:
-        return "window"
-    record.append_note(thread_id, None, app_view.WINDOW, window, db_path=db_path)
-    return app_view.windowed(view, window)
-
-
-def _asked_list(
-    thread_id: str,
-    app: app_view.App,
-    action: str,
-    value: int | str | None,
-    db_path: Path,
-) -> tuple[app_view.View, dict, bool] | None:
-    """The list of `app` a click asks for ("tab", "search" or "start", see
-    `screen_click`), made through the same door as its list tool under the chat's view
-    and recorded as a request of it (`_screen_call`), the click's ``screen_event``
-    data, and whether it was shown from a kept page too old (the tool's
-    ``data["stale"]``: it is to be listed again, `_fetch_ahead`). None when the list
-    could not be made (the tool's name is logged, and nothing is recorded)."""
-    if action == "search" and app.search_arguments is not None:
-        words = str(value)
-        arguments = app.search_arguments(words)
-        event: dict = {"event": "search", "query": words}
-    else:
-        tab = next(iter(app.tabs), None) if action == "start" else str(value)
-        arguments = app.tab_arguments(tab)
-        event = (
-            {"event": "start"}
-            if action == "start"
-            else {"event": "tab", "tab": tab, "label": app.tabs[tab]}
-        )
-    started = time.perf_counter()
-    with _screen(thread_id, db_path) as screen:
-        found = registry.run(app.list_tool, arguments)
-    ms = round((time.perf_counter() - started) * 1000)
-    if (
-        found.failed
-        or not screen.changed
-        or screen.view is None
-        or screen.view.app is not app
-    ):
-        # the tool's name, never its result: that is the chat's, and a log outlives it
-        log.warning(
-            "a %s list asked for on the screen could not be made: %s %s",
-            app.name,
-            app.list_tool,
-            "failed" if found.failed else "made no list of it",
-        )
-        return None
-    request_id = _screen_call(thread_id, app.list_tool, arguments, found, ms, db_path)
-    listed = replace(screen.view, request_id=request_id)
-    if action == "search":
-        listed = replace(listed, search=words)
-    return listed, event, bool((found.data or {}).get("stale"))
-
-
-def _behind(work: Callable[[], None]) -> None:
-    """Start `work` on a thread of its own, behind the call that asked for it
-    (`_fetch_ahead`): nothing waits on it."""
-    threading.Thread(target=work, name="fetch-ahead", daemon=True).start()
-
-
-def _fetch_ahead(
-    thread_id: str, app: app_view.App, db_path: Path, shown: int | None = None
-) -> None:
-    """Behind a list of `app` (one that fetches ahead: `App.ahead`) made or grown in
-    the chat, on a thread of its own (`_behind`): when the person was shown it from a
-    kept page too old (`shown`: its version), list it again (`_list_again`); then fetch
-    ahead what the list held would load next (`app_view.Screen.ahead`). Nothing waits
-    on it: a failure is logged."""
-    try:
-        if shown is not None:
-            _list_again(thread_id, app, shown, db_path)
-        with _screen(thread_id, db_path, ahead=True):
-            ahead = registry.run(app.list_tool, {})
-        if ahead.failed:
-            log.info(
-                "a %s page was not fetched ahead: %s failed", app.name, app.list_tool
-            )
-    except Exception:
-        log.exception("fetching ahead for a %s list failed", app.name)
-
-
-def _list_again(thread_id: str, app: app_view.App, shown: int, db_path: Path) -> None:
-    """The person was shown the list of `app` whose version is `shown` from a kept
-    page too old: list it again from its source (`app_view.Screen.again`, the
-    arguments of its first tab, which made it), and when its rows are not the ones
-    shown, record it as a new list the screen asked for (`_screen_call`, then its view,
-    with no screen event): the model reads the fresh rows from its next request on, and
-    the page on its next read of the chat. Only while the chat still shows that very
-    list as it was (the same version, nothing open), and, as for a click, while no
-    turn holds the chat and no question waits in it; else nothing is recorded, and the
-    fresh page stays kept."""
-    arguments = app.tab_arguments(next(iter(app.tabs), None))
-    started = time.perf_counter()
-    with _screen(thread_id, db_path, again=True) as screen:
-        found = registry.run(app.list_tool, arguments)
-    ms = round((time.perf_counter() - started) * 1000)
-    if found.failed:
-        log.info("a %s list was not listed again: %s failed", app.name, app.list_tool)
-        return
-    if not screen.changed or screen.view is None or screen.view.version != shown + 1:
-        return  # the same rows, or the chat's view changed meanwhile
-    lock = _thread_lock(thread_id)
-    if not lock.acquire(blocking=False):
-        return
-    try:
-        if pending_approval(thread_id, db_path=db_path) is not None:
-            return
-        view = _view(thread_id, db_path)
-        if view is None or view.version != shown or view.open is not None:
-            return
-        request_id = _screen_call(
-            thread_id, app.list_tool, arguments, found, ms, db_path
-        )
-        fresh = _fenced(replace(screen.view, request_id=request_id))
-        record.append_note(
-            thread_id, None, app_view.NOTE, fresh.data(), db_path=db_path
-        )
-    finally:
-        lock.release()
-
-
-def _screen_call(
-    thread_id: str, tool: str, arguments: dict, found: str, ms: int, db_path: Path
-) -> str:
-    """Record a list the user asked for on the screen the way a list the model asked
-    for is recorded: a reply with no text that asks the list tool `tool` with
-    `arguments`, and its result `found` (fenced when that tool reads others' text, as
-    every such result is), in a turn of its own with no user message. A
-    ``screen_call`` note marks the request as the screen's, not the model's, and the
-    turn's ``cleared`` note ends it at once, so from the model's next request on the
-    list's rows are shown in place of that result, exactly as for a list the model
-    made. Requests an earlier turn left open get their result first
-    (`_settle_earlier`), as when a message comes. Returns the request's id."""
-    _settle_earlier(thread_id, db_path)
-    turn_id = record.new_turn_id()
-    reply = record.append_assistant(
-        thread_id,
-        turn_id,
-        "",
-        requests=[{"name": tool, "arguments": arguments}],
-        stop_reason=None,
-        db_path=db_path,
-    )
-    [request] = reply.payload["requests"]
-    result = record.append_tool_result(
-        thread_id,
-        request["id"],
-        found,
-        trusted=_trusted(tool),
-        ms=ms,
-        db_path=db_path,
-    )
-    record.append_note(
-        thread_id, turn_id, SCREEN_CALL, {"request_id": request["id"]}, db_path=db_path
-    )
-    record.append_note(
-        thread_id, turn_id, "cleared", {"through": result.id}, db_path=db_path
-    )
-    return request["id"]
-
-
-def _relist(thread_id: str, view: app_view.View, db_path: Path) -> app_view.View | None:
-    """Record `view`, its app's list listed again after a change to its items
-    (`Screen.refresh`), as a list the screen asked for at this point of the
-    conversation (`_screen_call`: its app's list tool, with the arguments of the
-    request that made the list, and the sentence a list of these rows gets: its app's
-    `empty` one when there are none). From the model's next request on, the rows as
-    they are now are shown in that newest result, directly before what comes next,
-    and the list's earlier result is retired. Then `view`, made by that request, is
-    the chat's view: same version, as nothing changed on the screen. Returns it.
-
-    The arguments are read from the record; when the request that made the list is not
-    there, nothing is recorded (logged) and None is returned: the caller keeps `view`
-    as it is."""
-    arguments = next(
-        (
-            request["arguments"]
-            for entry in reversed(record.entries(thread_id, db_path=db_path))
-            if entry.kind == "assistant"
-            for request in entry.payload["requests"]
-            if request["id"] == view.request_id
-        ),
-        None,
-    )
-    if arguments is None:
-        log.warning("the request of a %s list is not in the record", view.app.name)
-        return None
-    app = view.app
-    if not view.rows and app.empty is not None:
-        found = app.empty.format(what=view.what)
-    else:
-        found = app.shown(len(view.rows), view.what, view.total)
-    request_id = _screen_call(thread_id, app.list_tool, arguments, found, 0, db_path)
-    relisted = replace(view, request_id=request_id)
-    record.append_note(thread_id, None, app_view.NOTE, relisted.data(), db_path=db_path)
-    return relisted
 
 
 # ---------- what a turn showed ----------
@@ -1932,7 +1347,7 @@ def _dropped(turn: _Turn) -> None:
                 turn.thread_id,
                 waiting.id,
                 NOT_RUN_CANCELLED,
-                trusted=_trusted(waiting.name),
+                trusted=between_turns.trusted(waiting.name),
                 is_error=True,
                 db_path=turn.db_path,
             )
@@ -1945,8 +1360,9 @@ def _dropped(turn: _Turn) -> None:
 
 def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, bool]:
     """The caller's first step (`run_turn`'s `requests`): recorded as a reply with no
-    text, the view it was made from kept (`_keep_seen`), resolved against the whole
-    menu, then the turn goes on as after any tool step. Returns as `_advance` does."""
+    text, the view it was made from kept (`screen.keep_seen`), resolved against the
+    whole menu, then the turn goes on as after any tool step. Returns as `_advance`
+    does."""
     entry = record.append_assistant(
         turn.thread_id,
         turn.turn_id,
@@ -1955,7 +1371,9 @@ def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, boo
         stop_reason=None,
         db_path=turn.db_path,
     )
-    _keep_seen(turn, entry.payload["requests"])
+    screen.keep_seen(
+        turn.thread_id, turn.turn_id, entry.payload["requests"], turn.db_path
+    )
     outcome = yield from _resolve(
         turn, entry.payload["requests"], menu=registry.names()
     )
@@ -2003,7 +1421,9 @@ def _advance(turn: _Turn) -> Generator[Event, None, bool]:
                 return (yield from _end(turn, "time"))
             if turn.wrap_reason is None:
                 turn.coded = None
-                _keep_seen(turn, reply.requests)
+                screen.keep_seen(
+                    turn.thread_id, turn.turn_id, reply.requests, turn.db_path
+                )
                 outcome = yield from _resolve(turn, reply.requests)
                 if outcome == "paused":
                     return False
@@ -2387,9 +1807,9 @@ def _resolve(
     or when a guard refuses it (`security.check_call`).
 
     A number in a request names a row of the app view its reply was written from,
-    kept before the first of the reply's requests was checked (`_keep_seen`): one that
-    follows a change that listed the list again, or that waited behind a question,
-    names the item the model saw, never the row that took its number since.
+    kept before the first of the reply's requests was checked (`screen.keep_seen`):
+    one that follows a change that listed the list again, or that waited behind a
+    question, names the item the model saw, never the row that took its number since.
 
     A request asks for approval when its tool asks (`registry.asks`), when its tool is
     sensitive and the turn has read text written by others (`security.taint_warning`),
@@ -2414,13 +1834,16 @@ def _resolve(
             said = NOT_AVAILABLE.format(name=name)
             yield from _result(turn, request, said, is_error=True)
             continue
-        with _screen(turn.thread_id, turn.db_path, request["id"]):
+        # One reading of the thread for the view the check runs under and for what the
+        # turn has read: nothing is recorded between the two.
+        entries = turn.entries()
+        with screen.held(turn.thread_id, turn.db_path, request["id"], entries=entries):
             refused = registry.check(name, args)
         if refused is not None:
             yield from _result(turn, request, refused, is_error=True)
             continue
         tool = registry.get(name)
-        read = _read_by(turn.own_entries(), turn.entries())
+        read = _read_by(turn.own_entries(), entries)
         blocked = security.check_call(
             tool, args, tainted=bool(read), eligible=turn.trust_eligible()
         )
@@ -2433,7 +1856,7 @@ def _resolve(
             or warning is not None
             or (tool.asks_once_tainted and bool(read))
         ):
-            yield from _ask_approval(turn, request)
+            yield from _ask_approval(turn, request, entries)
             return "paused"
         yield from _run_tool(turn, request)
     return "done"
@@ -2453,10 +1876,10 @@ def _run_tool(
     carries (an app's change made while its list is on the screen), else one made from
     its question (`_fact_line`). A lone list tool's new list either carries the turn's
     answer for code to write (`_Turn.coded`) or, when the person asked something about
-    it (`show_or_question`), is recorded as its rows with details for the model to
-    answer from (the result's ``details``, `builder.LIST_QUESTION`). Behind a new list
-    of an app that fetches ahead (`App.ahead`: Mail), its next page is fetched ahead
-    (`_fetch_ahead`).
+    it (`screen.show_or_question`), is recorded as its rows with details for the model
+    to answer from (the result's ``details``, `builder.LIST_QUESTION`). Behind a new
+    list of an app that fetches ahead (`App.ahead`: Mail), its next page is fetched
+    ahead (`screen.fetch_ahead_behind`).
 
     ``tool_call`` is handed out before the tool runs, so a surface can show a slow
     tool (a web search) while it works; ``tool_result`` after its result is recorded.
@@ -2470,7 +1893,7 @@ def _run_tool(
     Whether the result is trusted is settled from the tool as it is before it runs, so
     a result the tool returned is never trusted because the tool left the list since."""
     tool = registry.get(request["name"])
-    trusted = _trusted(request["name"])
+    trusted = between_turns.trusted(request["name"])
     if tool is not None:
         blocked = security.check_call(
             tool,
@@ -2483,9 +1906,9 @@ def _run_tool(
             return
     yield _tool_call(request)
     started = time.perf_counter()
-    lists = _listed(turn.own_entries())
+    lists = screen.listed(turn.own_entries())
     with (
-        _screen(turn.thread_id, turn.db_path, request["id"], lists) as screen,
+        screen.held(turn.thread_id, turn.db_path, request["id"], lists) as chat_screen,
         in_turn(turn.thread_id, turn.turn_id),
     ):
         result = registry.run(request["name"], request["arguments"])
@@ -2494,42 +1917,54 @@ def _run_tool(
         turn.evidence.extend(result.data["evidence"])
     answer = (result.data or {}).get("answer")
     listed = (
-        screen.changed
-        and screen.view is not None
-        and request["name"] == screen.view.app.list_tool
+        chat_screen.changed
+        and chat_screen.view is not None
+        and request["name"] == chat_screen.view.app.list_tool
         and not result.failed
-        and screen.view.request_id == request["id"]
-        and bool(screen.view.rows)
+        and chat_screen.view.request_id == request["id"]
+        and bool(chat_screen.view.rows)
         and isinstance(answer, str)
     )
     details = (result.data or {}).get("details")
-    asked = listed and isinstance(details, str) and _asks_about_the_list(turn)
+    asked = (
+        listed
+        and isinstance(details, str)
+        and screen.asks_about_the_list(
+            turn.own_entries(), model=turn.model, turn_id=turn.turn_id
+        )
+    )
     text = details if asked else result
     _record_result(turn, request, text, trusted=trusted, ms=ms, is_error=result.failed)
     if asked:
         turn.note(
             builder.LIST_QUESTION,
-            {"request_id": request["id"], **_question_lines(screen.view)},
+            {"request_id": request["id"], **screen.question_lines(chat_screen.view)},
         )
     elif listed:
         turn.coded = answer
     shown = None
-    if screen.changed and screen.view is None and screen.app is not None:
-        shown = _keep_closed(
-            turn.thread_id, turn.turn_id, screen.version, screen.app, turn.db_path
+    if chat_screen.changed and chat_screen.view is None and chat_screen.app is not None:
+        shown = screen.keep_closed(
+            turn.thread_id,
+            turn.turn_id,
+            chat_screen.version,
+            chat_screen.app,
+            turn.db_path,
         )
-    elif screen.changed and screen.view is not None:
-        shown = _keep_view(turn.thread_id, turn.turn_id, screen.view, turn.db_path)
-        if screen.view.request_id == request["id"]:  # a new list, made by it
+    elif chat_screen.changed and chat_screen.view is not None:
+        shown = screen.keep_view(
+            turn.thread_id, turn.turn_id, chat_screen.view, turn.db_path
+        )
+        if chat_screen.view.request_id == request["id"]:  # a new list, made by it
             turn.relist = False
-            if screen.view.app.ahead:
-                app = screen.view.app
-                _behind(partial(_fetch_ahead, turn.thread_id, app, turn.db_path))
-        if screen.refreshed:
+            if chat_screen.view.app.ahead:
+                app = chat_screen.view.app
+                screen.fetch_ahead_behind(turn.thread_id, app, turn.db_path)
+        if chat_screen.refreshed:
             turn.relist = True
     if (
-        request["name"] == SCREEN_TOOL
-        and screen.changed
+        request["name"] == screen.SCREEN_TOOL
+        and chat_screen.changed
         and not result.failed
         and isinstance(answer, str)
     ):
@@ -2553,73 +1988,6 @@ def _run_tool(
     return result
 
 
-def _question_lines(view: app_view.View) -> dict:
-    """The lines around the details of the list `view` the person asked something
-    about (a ``list_question`` note's ``head``, and its ``tail`` when it has one): how
-    many it shows (`app_view.DETAILS_HEAD`), or, when it holds more rows than are on
-    the person's screen (the details are of those only), which rows of how many are on
-    the screen (`App.window_head`) and that the others can be named too
-    (`App.window_tail`)."""
-    app, shown = view.app, view.in_window()
-    if len(shown) == len(view.rows):
-        head = app_view.DETAILS_HEAD.format(
-            title=app.title,
-            count=app.counted(len(view.rows), view.total),
-            what=view.what,
-        )
-        return {"head": head}
-    loaded = len(view.rows)
-    return {
-        "head": app.window_head.format(
-            loaded=loaded, first=shown[0].n, last=shown[-1].n
-        ),
-        "tail": app.window_tail.format(loaded=loaded),
-    }
-
-
-def _asks_about_the_list(turn: _Turn) -> bool:
-    """Whether the person's newest message of the turn asks something about the list
-    just shown rather than only to see it (`show_or_question`); False when the turn
-    has no message from them."""
-    said = next((e for e in reversed(turn.own_entries()) if e.kind == "user"), None)
-    if said is None or not said.payload["text"].strip():
-        return False
-    # its pictures as markers: the call reads text only
-    message = files.plain(said.payload["text"], _attached(said))
-    kind = show_or_question(message, model=turn.model, turn_id=turn.turn_id)
-    return kind == "question"
-
-
-def show_or_question(message: str, *, model: str, turn_id: str | None) -> str:
-    """ "question" when the person's `message` asks something about the list on the
-    screen, else "show": one call with no tools, thinking off, at temperature 0, at most
-    `SHOW_OR_QUESTION_TOKENS` out (`SHOW_OR_QUESTION`, with `message` as it was
-    written). Its reply is read trimmed, lower-cased and without a closing full stop;
-    any other reply is "show". A call that failed or ran over `SHOW_OR_QUESTION_SECONDS`
-    is "question" (logged): an answer said over a list costs a sentence, a question
-    left unanswered costs the answer (measured 2026-12-06: with the model server
-    shared, 14 calls timed out at 20 s and every one hid an answer)."""
-    try:
-        reply = gateway.chat(
-            [
-                {"role": "system", "content": SHOW_OR_QUESTION},
-                {"role": "user", "content": message},
-            ],
-            purpose="show_or_question",
-            model=model,
-            lane="foreground",
-            turn_id=turn_id,
-            think=False,
-            options={"temperature": 0, "num_predict": SHOW_OR_QUESTION_TOKENS},
-            timeout=SHOW_OR_QUESTION_SECONDS,
-        )
-    except (gateway.ContextOverflow, httpx.HTTPError) as exc:
-        log.warning("whether a list answers the message could not be asked: %s", exc)
-        return "question"
-    said = reply.content.strip().lower().removesuffix(".")
-    return "question" if said == "question" else "show"
-
-
 def _result(
     turn: _Turn,
     request: dict,
@@ -2630,17 +1998,10 @@ def _result(
     """Record the result of a request that did not run (a guard refused it, it is
     not on the menu, the user declined it, the turn stopped first) and tell the
     surface: both events come together, after the result is recorded."""
-    trusted = _trusted(request["name"])
+    trusted = between_turns.trusted(request["name"])
     _record_result(turn, request, text, trusted=trusted, is_error=is_error)
     yield _tool_call(request)
     yield _tool_result(request, text, None, ok=False, trusted=trusted)
-
-
-def _trusted(name: str) -> bool:
-    """Whether a result of the tool `name` may be recorded as trusted: the tool is
-    unknown, or it does not read text written by others."""
-    tool = registry.get(name)
-    return tool is None or not tool.outside_text
 
 
 def _record_result(
@@ -2653,8 +2014,8 @@ def _record_result(
     is_error: bool = False,
 ) -> None:
     """Record one request's result. `ms` is None when the tool did not run. `trusted`
-    is `_trusted` of its tool: a tool that reads text written by others is never
-    recorded as trusted, whatever its result says."""
+    is `between_turns.trusted` of its tool: a tool that reads text written by others
+    is never recorded as trusted, whatever its result says."""
     record.append_tool_result(
         turn.thread_id,
         request["id"],
@@ -2689,7 +2050,7 @@ def _tool_result(
     request: dict, text: str, ms: int | None, *, ok: bool, trusted: bool
 ) -> Event:
     """`ok`: the tool ran and did not fail. `untrusted`: the result is not trusted
-    (see `_trusted`)."""
+    (see `between_turns.trusted`)."""
     return Event(
         "tool_result",
         text=request["name"],
@@ -2708,7 +2069,9 @@ def _not_run(turn: _Turn, requests: list[dict], said: str) -> Iterator[Event]:
         yield from _result(turn, request, said, is_error=True)
 
 
-def _ask_approval(turn: _Turn, request: dict) -> Iterator[Event]:
+def _ask_approval(
+    turn: _Turn, request: dict, entries: list[record.Entry]
+) -> Iterator[Event]:
     """Pause the turn on `request`. The pause is a note in the record, so it
     survives a restart; the note also carries what this part of the turn spent that
     the record does not otherwise hold (model time, calls that left no reply). The
@@ -2720,9 +2083,12 @@ def _ask_approval(turn: _Turn, request: dict) -> Iterator[Event]:
 
     A question about a row on the screen (an email, a reminder) marks it in the
     chat's app view (`asking`); that ``view`` event comes before the question, which
-    ends the stream."""
-    with _screen(turn.thread_id, turn.db_path, request["id"]) as screen:
-        decision = _decision(request, turn.own_entries(), turn.entries())
+    ends the stream. `entries` are the thread's as `_resolve` has just read them:
+    nothing is recorded between that reading and the question."""
+    with screen.held(
+        turn.thread_id, turn.db_path, request["id"], entries=entries
+    ) as chat_screen:
+        decision = _decision(request, turn.own_entries(), entries)
     turn.note(
         "approval_requested",
         {
@@ -2732,8 +2098,10 @@ def _ask_approval(turn: _Turn, request: dict) -> Iterator[Event]:
         },
     )
     shown = None
-    if screen.changed and screen.view is not None:
-        shown = _keep_view(turn.thread_id, turn.turn_id, screen.view, turn.db_path)
+    if chat_screen.changed and chat_screen.view is not None:
+        shown = screen.keep_view(
+            turn.thread_id, turn.turn_id, chat_screen.view, turn.db_path
+        )
     data = {
         **_approval(turn.thread_id, request, turn.own_entries(), turn.entries()),
         "timing": turn.totals(),  # the cost so far, so a pause is never invisible
@@ -2897,31 +2265,6 @@ def _replaced(before: list[record.Entry], request: dict) -> dict | None:
     return None
 
 
-def _as_asked(name: str, arguments: dict) -> str:
-    """A request on one line, `name(key="value", ...)`, as the model is shown it again.
-    A value too long to repeat is pointed at where it stands in full, in the request
-    itself just above."""
-
-    def shown(value: object) -> str:
-        text = json.dumps(value, ensure_ascii=False)
-        return text if len(text) <= 200 else '"(as in the request above)"'
-
-    given = ", ".join(f"{key}={shown(value)}" for key, value in arguments.items())
-    return f"{name}({given})"
-
-
-def _undecided(thread_id: str, waiting: record.ToolRequest, db_path: Path) -> bool:
-    """Approval was asked for `waiting` and not yet given or refused."""
-    notes = {
-        e.payload["what"]
-        for e in record.turn_entries(thread_id, waiting.turn_id, db_path=db_path)
-        if e.kind == "note" and e.payload["data"].get("request_id") == waiting.id
-    }
-    return "approval_requested" in notes and not (
-        {"approval_granted", "approval_denied"} & notes
-    )
-
-
 def _waiting_for_approval(
     thread_id: str, request_id: str, db_path: Path
 ) -> record.ToolRequest:
@@ -2935,7 +2278,7 @@ def _waiting_for_approval(
         ),
         None,
     )
-    if waiting is not None and _undecided(thread_id, waiting, db_path):
+    if waiting is not None and between_turns.undecided(thread_id, waiting, db_path):
         return waiting
     raise ApprovalError(
         f"request {request_id!r} of thread {thread_id!r} is not waiting for approval"
@@ -2961,7 +2304,7 @@ def _resume(
             reply = (result.data or {}).get("reply")
     else:
         yield from _result(turn, request, DECLINED.format(name=waiting.name))
-    cleared = _no_question_on_screen(turn.thread_id, turn.turn_id, turn.db_path)
+    cleared = screen.no_question_on_screen(turn.thread_id, turn.turn_id, turn.db_path)
     if cleared is not None:
         yield cleared
     rest = [
@@ -2991,67 +2334,6 @@ def _requests_of(turn: _Turn, waiting: record.ToolRequest) -> list[dict]:
 # ---------- the start and the end of a turn ----------
 
 
-def _settle_earlier(thread_id: str, db_path: Path) -> None:
-    """D3 step 1. A request left open by an earlier turn (it was waiting for
-    approval, or that turn was cut short) gets a result saying it was not run, before
-    anything else: the record accepts no result once the conversation moves on, and
-    the model must never read a request without one. One that was waiting for the
-    user's decision is given back in full with what to do about the new message
-    (`NOT_DECIDED`): the message may be a correction of it. One that was approved has no
-    result because the process stopped between the decision and the result: it may
-    have run, and its result says so (`UNCERTAIN_AFTER_APPROVAL`). If that left the
-    earlier turn without its ``cleared`` note, it gets one now, as if it had ended
-    normally, so none of its results (a stranger's text least of all) stays in full.
-
-    The note stops before the results written here. They are written for the turn
-    that is starting, which has to read them whole (a short form keeps the first
-    characters only, and would cut the instruction off a longer request), and they
-    are closed with that turn, like its own results."""
-    reach = record.entries(thread_id, db_path=db_path)
-    for waiting in record.unanswered_requests(thread_id, db_path=db_path):
-        if waiting.still_open:
-            approved = any(
-                e.kind == "note"
-                and e.payload["what"] == "approval_granted"
-                and e.payload["data"].get("request_id") == waiting.id
-                for e in record.turn_entries(
-                    thread_id, waiting.turn_id, db_path=db_path
-                )
-            )
-            if approved:
-                said = UNCERTAIN_AFTER_APPROVAL
-            elif _undecided(thread_id, waiting, db_path):
-                request = _as_asked(waiting.name, waiting.arguments)
-                said = NOT_DECIDED.format(request=request)
-            else:
-                said = NOT_RUN_MOVED_ON
-            record.append_tool_result(
-                thread_id,
-                waiting.id,
-                said,
-                trusted=_trusted(waiting.name),
-                is_error=True,
-                db_path=db_path,
-            )
-    entries = record.entries(thread_id, db_path=db_path)
-    cleared = max(
-        (
-            e.payload["data"]["through"]
-            for e in entries
-            if e.kind == "note" and e.payload["what"] == "cleared"
-        ),
-        default=0,
-    )
-    if any(e.kind == "tool" and e.id > cleared for e in entries):
-        record.append_note(
-            thread_id,
-            entries[-1].turn_id,
-            "cleared",
-            {"through": reach[-1].id},
-            db_path=db_path,
-        )
-
-
 def _end(
     turn: _Turn,
     stopped: str | None,
@@ -3066,8 +2348,8 @@ def _end(
     `UNSUPPORTED` with the `sentence` written for it, which the note keeps), so the
     conversation read back can say it too (H7). When a change listed the app's
     list again in the turn (`_Turn.relist`), that list is then recorded after it, at
-    the newest point (`_relist`). Then the thread is free, and the sentence saying why
-    the turn stopped, ``citations`` and the one ``done`` follow.
+    the newest point (`screen.relist`). Then the thread is free, and the sentence
+    saying why the turn stopped, ``citations`` and the one ``done`` follow.
 
     The sentence's ``delta`` follows the turn's shown-text rule (`_shown_text`): set
     off as a last part when the turn showed anything, bare when it showed nothing. It
@@ -3113,9 +2395,9 @@ def _end(
         cleared["sentence"] = sentence
     turn.note("cleared", cleared)
     if turn.relist:
-        view = _view(turn.thread_id, turn.db_path)
+        view = screen.view_of(turn.thread_id, turn.db_path)
         if view is not None:
-            _relist(turn.thread_id, view, turn.db_path)
+            screen.relist(turn.thread_id, view, turn.db_path)
     stop_reason, cut_off = turn.stop_state()
     data = {**turn.totals(), "stop_reason": stop_reason, "cut_off": cut_off}
     if stopped:
@@ -3268,7 +2550,7 @@ def _read_ahead(
         tools=registry.menu(settings.tools) or None,
         profile="",
         settings=settings.context or context_settings(model),
-        mail=_latest_view(entries),
+        mail=screen.latest_view(entries),
         pictures=(
             _pictures(
                 thread_id,
@@ -3375,7 +2657,7 @@ def _note_between_turns(turn: _Turn, slot: _Running, what: str, data: dict) -> b
     and no part of a turn holds the thread now (it is taken for the write alone). So
     the note never lands inside a later turn, between its user message and its
     reply, where it would change that turn's requests half-way."""
-    lock = _thread_lock(turn.thread_id)
+    lock = between_turns.thread_lock(turn.thread_id)
     if not lock.acquire(blocking=False):
         return False
     try:

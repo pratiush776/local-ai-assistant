@@ -11,7 +11,7 @@ import httpx
 import pytest
 from fake_model_server import Stalled, final, overflow, piece, reply, tool_call
 
-from assistant.agent import engine, honesty, security
+from assistant.agent import between_turns, engine, honesty, security
 from assistant.conversations import record
 from assistant.tools import registry, store
 from assistant.tools.tool import ToolResult
@@ -204,7 +204,7 @@ def test_every_closing_sentence_the_engine_emits_is_tagged(model_server, db, sto
 
 
 def test_the_busy_sentence_is_tagged_and_nothing_is_recorded(db):
-    held = engine._thread_lock(THREAD)
+    held = between_turns.thread_lock(THREAD)
     held.acquire()
     try:
         events = turn(db, "and my calendar?", turn_seconds=0.1)

@@ -24,7 +24,7 @@ from fake_model_server import final, reply, tool_call
 from fastapi.testclient import TestClient
 
 from assistant import app_view, calendar_view, mcp, reminders_view
-from assistant.agent import engine, security
+from assistant.agent import engine, screen, security
 from assistant.api import app as api
 from assistant.context import builder
 from assistant.conversations import record
@@ -208,7 +208,7 @@ def test_a_lone_list_shows_the_view_tells_only_how_many_and_code_ends_the_turn(
     assert said(events) == "You have 2 events tomorrow."
     [done] = [e for e in events if e.kind == "done"]
     assert done.text == "You have 2 events tomorrow." and "stopped" not in done.data
-    kept = engine._view(thread, db)
+    kept = screen.view_of(thread, db)
     assert isinstance(kept, calendar_view.View)
     assert [r.event_id for r in kept.rows] == ["3", "4"]
     # the user's own calendar: nothing fenced, nothing counted as a stranger's
@@ -336,7 +336,7 @@ def test_nothing_found_opens_nothing_and_the_model_answers(model_server, thread,
     [result] = results(events)
     assert result.data["result"] == "No events on 2026-12-05 (Saturday)."
     assert said(events) == "Nothing tomorrow."  # the model's words
-    assert engine._view(thread, db) is None
+    assert screen.view_of(thread, db) is None
 
     # on a later turn its result is what it said, not a retired list
     model_server.script(reply("Ok."))
@@ -361,7 +361,7 @@ def test_another_list_tool_in_the_turn_opens_nothing(seeded, model_server, threa
     assert "#3 · 10:00–11:00 · Dentist" in listing.data["result"]  # today's words
     assert "open on the screen" not in listing.data["result"]
     assert said(events) == "Two events and no reminders."
-    assert engine._view(thread, db) is None
+    assert screen.view_of(thread, db) is None
 
 
 # ---------- changing an event by its number ----------
@@ -827,7 +827,7 @@ def test_a_list_of_one_app_replaces_the_others_view_and_retires_its_list(
 
     # the user opens Reminders: it replaces Calendar, whose list is retired, and
     # Calendar's numbers name nothing
-    started = engine.screen_click(thread, "start", "reminders", None, db_path=db)
+    started = screen.screen_click(thread, "start", "reminders", None, db_path=db)
     assert isinstance(started, reminders_view.View) and started.version == 3
     model_server.script(
         final(tool_calls=[tool_call("delete_event", {"number": 1})]), reply("No.")
@@ -845,12 +845,12 @@ def test_a_list_of_one_app_replaces_the_others_view_and_retires_its_list(
 def test_the_user_opens_calendar_and_switches_tab_and_the_model_is_told(
     seeded, model_server, thread, db
 ):
-    started = engine.screen_click(thread, "start", "calendar", None, db_path=db)
+    started = screen.screen_click(thread, "start", "calendar", None, db_path=db)
     assert isinstance(started, calendar_view.View)
     assert (started.version, started.title, started.tab) == (1, "Today", "today")
     assert [r.title for r in started.rows] == ["Standup", "Lunch with Sam"]
 
-    tomorrow = engine.screen_click(thread, "tab", "tomorrow", 1, db_path=db)
+    tomorrow = screen.screen_click(thread, "tab", "tomorrow", 1, db_path=db)
     assert (tomorrow.version, tomorrow.title) == (2, "Tomorrow")
     assert screen_events(thread, db) == [
         {"event": "start"},
@@ -868,7 +868,7 @@ def test_the_user_opens_calendar_and_switches_tab_and_the_model_is_told(
 
 
 def test_the_user_opens_calendar_on_an_empty_day(model_server, thread, db):
-    started = engine.screen_click(thread, "start", "calendar", None, db_path=db)
+    started = screen.screen_click(thread, "start", "calendar", None, db_path=db)
     assert (started.version, started.rows) == (1, ())
 
     model_server.script(reply("Nothing today."))
@@ -895,9 +895,9 @@ def test_a_click_calendar_does_not_do_is_refused(
     seeded, model_server, thread, db, action, value, version, refused
 ):
     listed(model_server, thread, db)
-    assert engine.screen_click(thread, action, value, version, db_path=db) == refused
+    assert screen.screen_click(thread, action, value, version, db_path=db) == refused
     assert screen_events(thread, db) == []
-    assert engine.screen_click(thread, "start", "calendar", None, db_path=db) == (
+    assert screen.screen_click(thread, "start", "calendar", None, db_path=db) == (
         "stale"
     )
 
@@ -959,7 +959,7 @@ def test_screen_closes_calendar_and_code_ends_the_turn(
     assert (result.data["result"], result.data["ok"]) == ("Calendar is closed.", True)
     assert views(events) == [None]
     assert said(events) == "Closed Calendar."
-    assert engine._view(thread, db) is None
+    assert screen.view_of(thread, db) is None
 
     model_server.script(reply("Ok."))
     turn(thread, db, "thanks")
@@ -1062,7 +1062,7 @@ def question(monkeypatch):
         read.append(message)
         return "question"
 
-    monkeypatch.setattr(engine, "show_or_question", asked)
+    monkeypatch.setattr(screen, "show_or_question", asked)
     return read
 
 
@@ -1080,7 +1080,7 @@ def test_a_list_only_to_see_is_shown_and_code_ends_the_turn(
 ):
     read = []
     monkeypatch.setattr(
-        engine, "show_or_question", lambda message, **_: read.append(message) or "show"
+        screen, "show_or_question", lambda message, **_: read.append(message) or "show"
     )
     events = listed(model_server, thread, db)
 
@@ -1106,7 +1106,7 @@ def test_a_question_about_the_list_opens_it_and_the_model_answers_from_its_detai
         "Team sync",
         "Client presentation",
     ]
-    assert engine._view(thread, db).rows[2].title == "Client presentation"
+    assert screen.view_of(thread, db).rows[2].title == "Client presentation"
     assert said(events) == "Ana Ruiz and Ben Okafor."  # the model's words
     assert tool_contents(model_server) == [PRESENTATION_DETAILS]
     assert "#" not in PRESENTATION_DETAILS  # no ids
@@ -1158,14 +1158,14 @@ def test_more_events_come_in_calendar_order_numbered_on(model_server, thread, db
         hour = f"{8 + i // 7:02d}"
         add(str(i + 1), f"Meeting {i + 1:02d}", f"{day}T{hour}:00", f"{day}T{hour}:30")
     listed(model_server, thread, db, {"date": TODAY, "until": "2026-12-10"})
-    first = engine._view(thread, db)
+    first = screen.view_of(thread, db)
     assert (len(first.rows), first.total, first.more) == (25, 30, True)
 
-    grown = engine.screen_click(thread, "more", None, 1, db_path=db)
+    grown = screen.screen_click(thread, "more", None, 1, db_path=db)
     assert (grown.version, len(grown.rows), grown.more) == (2, 30, False)
     assert grown.rows[:25] == first.rows
     assert [row.n for row in grown.rows] == list(range(1, 31))
     # the same order as one list of all of them
     whole = calendar_view._rows(calendar_view._asked(TODAY, "2026-12-10"), most=30)[0]
     assert [row.event_id for row in grown.rows] == [row.event_id for row in whole]
-    assert engine.screen_click(thread, "more", None, 2, db_path=db) == grown
+    assert screen.screen_click(thread, "more", None, 2, db_path=db) == grown

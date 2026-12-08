@@ -29,10 +29,10 @@ from fake_model_server import final, reply, tool_call
 from fastapi.testclient import TestClient
 
 from assistant import app_view, mail_view, mcp, reminders_view
-from assistant.agent import engine, security
+from assistant.agent import engine, screen, security
 
 # The small call itself, as the engine has it before the suite's fake takes its place.
-from assistant.agent.engine import show_or_question as asked_show_or_question
+from assistant.agent.screen import show_or_question as asked_show_or_question
 from assistant.api import app as api
 from assistant.context import builder
 from assistant.conversations import record
@@ -204,7 +204,7 @@ def test_a_lone_list_shows_the_view_tells_only_how_many_and_code_ends_the_turn(
     assert said(events) == "You have 3 reminders today."
     [done] = [e for e in events if e.kind == "done"]
     assert done.text == "You have 3 reminders today." and "stopped" not in done.data
-    kept = engine._view(thread, db)
+    kept = screen.view_of(thread, db)
     assert isinstance(kept, reminders_view.View)
     assert [r.reminder_id for r in kept.rows] == [
         seeded["Call the bank"],
@@ -320,7 +320,7 @@ def test_the_next_turn_reads_the_rows_from_the_view_in_place_of_the_result(
 
     # the rows are the view's as it is now: a reminder marked done leaves them, and
     # the list is read again at the newest point, the first one retired
-    engine.screen_click(thread, "done", 1, 1, db_path=db)
+    screen.screen_click(thread, "done", 1, 1, db_path=db)
     model_server.script(reply("Ok."))
     turn(thread, db, "and now?")
     [retired, shown] = tool_contents(model_server)
@@ -344,7 +344,7 @@ def test_nothing_found_opens_nothing_and_the_model_answers(model_server, thread,
     [result] = results(events)
     assert result.data["result"] == "No reminders on 2026-12-04 (Friday)."
     assert said(events) == "Nothing is due today."  # the model's words
-    assert engine._view(thread, db) is None
+    assert screen.view_of(thread, db) is None
 
     # on a later turn its result is what it said, not a retired list
     model_server.script(reply("Ok."))
@@ -369,7 +369,7 @@ def test_another_list_tool_in_the_turn_opens_nothing(seeded, model_server, threa
     assert "Pay rent" in reminders.data["result"]
     assert "open on the screen" not in reminders.data["result"]
     assert said(events) == "Two reminders today and no events."
-    assert engine._view(thread, db) is None
+    assert screen.view_of(thread, db) is None
 
 
 # ---------- changing a reminder by its number ----------
@@ -490,7 +490,7 @@ def test_after_approved_changes_the_list_as_it_is_now_is_the_newest_result(
         after = answered(model_server, thread, db, events, True)
         # the version rises with the change; the page sees nothing else
         assert views(after)[-1]["asking"] is None
-    assert engine._view(thread, db).version == 3
+    assert screen.view_of(thread, db).version == 3
 
     model_server.script(reply("Which day?"))
     turn(thread, db, "move the last one to Saturday")
@@ -545,7 +545,7 @@ def test_after_the_users_row_action_the_list_as_it_is_now_is_the_newest_result(
     seeded, model_server, thread, db
 ):
     listed(model_server, thread, db)
-    after = engine.screen_click(thread, "done", 2, 1, db_path=db)
+    after = screen.screen_click(thread, "done", 2, 1, db_path=db)
     assert after.version == 2
 
     model_server.script(reply("Ok."))
@@ -575,15 +575,15 @@ def test_after_the_users_row_action_the_list_as_it_is_now_is_the_newest_result(
         "what is left?",
     ]
     # the next click is on the list as it is now
-    assert engine._view(thread, db).version == 2
-    assert engine.screen_click(thread, "done", 1, 2, db_path=db).version == 3
+    assert screen.view_of(thread, db).version == 2
+    assert screen.screen_click(thread, "done", 1, 2, db_path=db).version == 3
 
 
 def screen_calls(thread, db):
     return [
         e
         for e in record.entries(thread, db_path=db)
-        if e.kind == "note" and e.payload["what"] == engine.SCREEN_CALL
+        if e.kind == "note" and e.payload["what"] == screen.SCREEN_CALL
     ]
 
 
@@ -634,11 +634,11 @@ def test_a_row_action_on_a_list_whose_request_is_not_in_the_record_keeps_the_vie
     seeded, model_server, thread, db, caplog
 ):
     listed(model_server, thread, db)
-    lost = replace(engine._view(thread, db), request_id="not-in-the-record")
+    lost = replace(screen.view_of(thread, db), request_id="not-in-the-record")
     record.append_note(thread, None, app_view.NOTE, lost.data(), db_path=db)
 
-    after = engine.screen_click(thread, "done", 2, 1, db_path=db)
-    kept = engine._view(thread, db)
+    after = screen.screen_click(thread, "done", 2, 1, db_path=db)
+    kept = screen.view_of(thread, db)
     assert (kept.version, kept.request_id) == (2, "not-in-the-record")
     assert kept.rows == after.rows and len(kept.rows) == 2
     assert screen_calls(thread, db) == []
@@ -968,14 +968,14 @@ def test_the_user_marks_a_row_done_and_the_model_is_told_in_one_line(
     listed(model_server, thread, db)
     calls = len(model_server.chats)
 
-    after = engine.screen_click(thread, "done", 2, 1, db_path=db)
+    after = screen.screen_click(thread, "done", 2, 1, db_path=db)
 
     assert len(model_server.chats) == calls  # no model call
     assert isinstance(after, reminders_view.View) and after.version == 2
     assert [r.text for r in after.rows] == ["Call the bank", "Pick up the parcel"]
     assert stored(seeded["Pay rent"])["done"] == 1
     assert screen_events(thread, db) == [{"event": "done", "n": 2, "text": "Pay rent"}]
-    assert engine._view(thread, db) == after
+    assert screen.view_of(thread, db) == after
 
     model_server.script(reply("Nice."))
     turn(thread, db, "thanks")
@@ -986,7 +986,7 @@ def test_the_user_marks_a_row_done_and_the_model_is_told_in_one_line(
 
 def test_the_user_marks_a_done_row_not_done(seeded, model_server, thread, db):
     listed(model_server, thread, db, {"done": True})
-    after = engine.screen_click(thread, "undone", 1, 1, db_path=db)
+    after = screen.screen_click(thread, "undone", 1, 1, db_path=db)
 
     assert after.version == 2 and after.rows == ()
     assert stored(seeded["Buy milk"])["done"] == 0
@@ -1015,7 +1015,7 @@ def test_the_last_reminder_marked_done_leaves_an_empty_list_the_model_reads(
 ):
     add("Pay rent", TODAY, "09:00")
     listed(model_server, thread, db)
-    after = engine.screen_click(thread, "done", 1, 1, db_path=db)
+    after = screen.screen_click(thread, "done", 1, 1, db_path=db)
     assert (after.version, after.rows) == (2, ())
 
     model_server.script(reply("All done."))
@@ -1040,7 +1040,7 @@ def test_a_click_reminders_does_not_do_is_refused(
     seeded, model_server, thread, db, action, value, version, refused
 ):
     listed(model_server, thread, db)
-    assert engine.screen_click(thread, action, value, version, db_path=db) == refused
+    assert screen.screen_click(thread, action, value, version, db_path=db) == refused
     assert screen_events(thread, db) == []
 
 
@@ -1048,16 +1048,16 @@ def test_the_user_switches_tab_and_the_model_reads_that_list(
     seeded, model_server, thread, db
 ):
     listed(model_server, thread, db)
-    week = engine.screen_click(thread, "tab", "week", 1, db_path=db)
+    week = screen.screen_click(thread, "tab", "week", 1, db_path=db)
 
     assert (week.version, week.title, week.tab) == (2, "This week", "week")
     assert [r.text for r in week.rows] == ["Pay rent", "Pick up the parcel", "Dentist"]
     assert screen_events(thread, db) == [
         {"event": "tab", "tab": "week", "label": "This week"}
     ]
-    later = engine.screen_click(thread, "tab", "later", 2, db_path=db)
+    later = screen.screen_click(thread, "tab", "later", 2, db_path=db)
     assert [r.text for r in later.rows] == ["Renew the passport"]
-    week = engine.screen_click(thread, "tab", "week", 3, db_path=db)
+    week = screen.screen_click(thread, "tab", "week", 3, db_path=db)
 
     model_server.script(reply("Ok."))
     turn(thread, db, "and the dentist?")
@@ -1159,7 +1159,7 @@ def test_a_list_of_one_app_replaces_the_others_view_and_retires_its_list(
     )
 
     # the user opens Mail: it replaces Reminders, whose list is retired
-    started = engine.screen_click(thread, "start", "mail", None, db_path=db)
+    started = screen.screen_click(thread, "start", "mail", None, db_path=db)
     assert isinstance(started, mail_view.View) and started.version == 3
     model_server.script(
         final(tool_calls=[tool_call("delete_reminder", {"number": 1})]), reply("No.")
@@ -1174,10 +1174,10 @@ def test_a_list_of_one_app_replaces_the_others_view_and_retires_its_list(
     )
 
     # and Reminders again, replacing Mail
-    back = engine.screen_click(thread, "start", "reminders", None, db_path=db)
+    back = screen.screen_click(thread, "start", "reminders", None, db_path=db)
     assert isinstance(back, reminders_view.View)
     assert (back.version, back.tab) == (4, "today")
-    assert engine.screen_click(thread, "start", "reminders", None, db_path=db) == (
+    assert screen.screen_click(thread, "start", "reminders", None, db_path=db) == (
         "stale"
     )
 
@@ -1197,7 +1197,7 @@ def test_a_list_the_screen_could_not_make_is_logged_by_its_tool_not_its_text(
     monkeypatch.setattr(registry, "run", failing)
 
     assert isinstance(
-        engine.screen_click(thread, "start", "reminders", None, db_path=db), str
+        screen.screen_click(thread, "start", "reminders", None, db_path=db), str
     )
 
     assert "list_reminders failed" in caplog.text
@@ -1217,13 +1217,13 @@ def test_screen_closes_reminders_and_code_ends_the_turn(
     assert (result.data["result"], result.data["ok"]) == ("Reminders is closed.", True)
     assert views(events) == [None]
     assert said(events) == "Closed Reminders."
-    assert engine._view(thread, db) is None
+    assert screen.view_of(thread, db) is None
 
     model_server.script(reply("Ok."))
     turn(thread, db, "thanks")
     assert tool_contents(model_server) == [RETIRED_REMINDERS]
 
-    started = engine.screen_click(thread, "start", "reminders", None, db_path=db)
+    started = screen.screen_click(thread, "start", "reminders", None, db_path=db)
     assert isinstance(started, reminders_view.View) and started.version == 2
 
 
@@ -1361,7 +1361,7 @@ def question(monkeypatch):
         read.append(message)
         return "question"
 
-    monkeypatch.setattr(engine, "show_or_question", asked)
+    monkeypatch.setattr(screen, "show_or_question", asked)
     return read
 
 
@@ -1372,7 +1372,7 @@ def test_the_small_call_reads_the_message_alone_after_its_sampled_instruction(
     kind = asked_show_or_question("did Lily email me?", model="m", turn_id="t")
 
     assert kind == "question"
-    assert engine.SHOW_OR_QUESTION == SAMPLED_SHOW_OR_QUESTION
+    assert screen.SHOW_OR_QUESTION == SAMPLED_SHOW_OR_QUESTION
     [call] = model_server.chats
     assert call.json["messages"] == [
         {"role": "system", "content": SAMPLED_SHOW_OR_QUESTION},
@@ -1416,7 +1416,7 @@ def test_a_list_only_to_see_is_shown_and_code_ends_the_turn(
 ):
     read = []
     monkeypatch.setattr(
-        engine, "show_or_question", lambda message, **_: read.append(message) or "show"
+        screen, "show_or_question", lambda message, **_: read.append(message) or "show"
     )
     events = listed(model_server, thread, db)
 
@@ -1457,7 +1457,7 @@ def test_a_question_after_a_click_reads_the_message_without_the_clicks_line(
     seeded, model_server, thread, db, question
 ):
     listed(model_server, thread, db)
-    engine.screen_click(thread, "tab", "week", 1, db_path=db)
+    screen.screen_click(thread, "tab", "week", 1, db_path=db)
     model_server.script(
         final(tool_calls=[tool_call("list_reminders", {"date": TODAY})]),
         reply("No."),
@@ -1480,10 +1480,10 @@ def test_more_reminders_come_in_their_order_and_a_change_lists_as_many_again(
     model_server, thread, db
 ):
     many(70)
-    first = engine.screen_click(thread, "start", "reminders", None, db_path=db)
+    first = screen.screen_click(thread, "start", "reminders", None, db_path=db)
     assert (len(first.rows), first.total, first.more) == (25, 70, True)
 
-    grown = engine.screen_click(thread, "more", None, 1, db_path=db)
+    grown = screen.screen_click(thread, "more", None, 1, db_path=db)
     assert (grown.version, len(grown.rows), grown.total, grown.more) == (
         2,
         50,
@@ -1497,10 +1497,10 @@ def test_more_reminders_come_in_their_order_and_a_change_lists_as_many_again(
         (27, "Task 27"),
     ]
     assert screen_events(thread, db)[-1] == {"event": "more", "loaded": 50}
-    engine.screen_window(thread, 30, 38, 2, db_path=db)
+    screen.screen_window(thread, 30, 38, 2, db_path=db)
 
     # a change lists it again: as many rows as it held, the rows on the screen kept
-    after = engine.screen_click(thread, "done", 40, 2, db_path=db)
+    after = screen.screen_click(thread, "done", 40, 2, db_path=db)
     assert (len(after.rows), after.total, after.more) == (50, 69, True)
     assert after.row(40).text == "Task 41"
     assert after.page()["window"] == {"first": 30, "last": 38}
@@ -1520,16 +1520,16 @@ def test_more_reminders_come_in_their_order_and_a_change_lists_as_many_again(
 
 def test_a_reminders_list_stops_at_the_ceiling_and_at_its_end(thread, db, monkeypatch):
     many(40)
-    engine.screen_click(thread, "start", "reminders", None, db_path=db)
+    screen.screen_click(thread, "start", "reminders", None, db_path=db)
     monkeypatch.setattr(app_view, "CEILING", 30)
-    grown = engine.screen_click(thread, "more", None, 1, db_path=db)
+    grown = screen.screen_click(thread, "more", None, 1, db_path=db)
     assert (len(grown.rows), grown.total, grown.more) == (30, 40, False)
-    assert engine.screen_click(thread, "more", None, 2, db_path=db) == grown
+    assert screen.screen_click(thread, "more", None, 2, db_path=db) == grown
 
     monkeypatch.setattr(app_view, "CEILING", 200)
     other = conversations.create_thread(db_path=db)
-    engine.screen_click(other, "start", "reminders", None, db_path=db)
-    end = engine.screen_click(other, "more", None, 1, db_path=db)
+    screen.screen_click(other, "start", "reminders", None, db_path=db)
+    end = screen.screen_click(other, "more", None, 1, db_path=db)
     assert (len(end.rows), end.more, end.rows[-1].text) == (40, False, "Task 40")
 
 
@@ -1537,11 +1537,11 @@ def test_a_refresh_keeps_the_first_row_on_the_screen_within_the_rows_left(
     model_server, thread, db
 ):
     many(12)
-    engine.screen_click(thread, "start", "reminders", None, db_path=db)
-    engine.screen_window(thread, 10, 12, 1, db_path=db)
-    after = engine.screen_click(thread, "done", 12, 1, db_path=db)
+    screen.screen_click(thread, "start", "reminders", None, db_path=db)
+    screen.screen_window(thread, 10, 12, 1, db_path=db)
+    after = screen.screen_click(thread, "done", 12, 1, db_path=db)
     assert after.page()["window"] == {"first": 10, "last": 11}
-    after = engine.screen_click(thread, "done", 11, after.version, db_path=db)
+    after = screen.screen_click(thread, "done", 11, after.version, db_path=db)
     assert after.page()["window"] == {"first": 10, "last": 10}
-    after = engine.screen_click(thread, "done", 10, after.version, db_path=db)
+    after = screen.screen_click(thread, "done", 10, after.version, db_path=db)
     assert (len(after.rows), after.page()["window"]) == (9, {"first": 9, "last": 9})
