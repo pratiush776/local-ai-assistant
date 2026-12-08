@@ -46,22 +46,29 @@ log = logging.getLogger(__name__)
 
 # The picture engine's command line, as the engine on this Mac (mflux) takes it. The
 # model is a fine-tune of Qwen-Image 2.1, in a folder of the engine's own 4-bit form;
-# the folder also holds the publisher's few-step add-on (`ADDON`), which makes a
-# picture in `STEPS` steps without a second pass per step (`--guidance 1`). The add-on
-# is trained on the model's schedule without its last stretch, which the engine does
-# not have: `SCHEDULE` names it, in the folder `ENGINE_CODE` of this package. The
-# engine unloads the part that reads the description before it draws (`--low-ram`),
-# which halves the memory it needs.
+# the folder also holds the publisher's few-step add-ons (`ADDONS`), each of which
+# makes a picture in its own number of steps without a second pass per step
+# (`--guidance 1`). A picture is drawn at one of the `QUALITIES`, which is its number of
+# steps: ``normal`` unless a quick one was asked for. The add-ons are trained on the
+# model's schedule without its last stretch, which the engine does not have: `SCHEDULE`
+# names it, in the folder `ENGINE_CODE` of this package. The engine unloads the part
+# that reads the description before it draws (`--low-ram`), which halves the memory it
+# needs.
 BASE_MODEL = "qwen-image-2.1"
-ADDON = "turbo-8step.safetensors"
+QUALITIES = {"quick": 4, "normal": 8}
+DEFAULT_QUALITY = "normal"
+ADDONS = {4: "turbo-4step.safetensors", 8: "turbo-8step.safetensors"}
 SCHEDULE = "plain_shift.PlainShift"
 ENGINE_CODE = Path(__file__).parent / "engine"
-STEPS = 8
 # Each size's side in pixels (the picture is square), and how long it takes on this
-# Mac, in whole seconds: measured through the chat, right after Splash has answered
-# (the engine alone, on a Mac doing nothing else, takes 38, 80 and 147).
+# Mac at each quality, in whole seconds: measured through the chat, right after Splash
+# has answered, one run each (large at normal is the engine alone, 147, plus the few
+# seconds the chat adds: it was not run again after the Mac's memory had settled).
 SIZES = {"small": 512, "medium": 768, "large": 1024}
-ABOUT_SECONDS = {"small": 65, "medium": 133, "large": 220}
+ABOUT_SECONDS = {
+    "normal": {"small": 39, "medium": 84, "large": 150},
+    "quick": {"small": 28, "medium": 46, "large": 81},
+}
 DEFAULT_SIZE = "small"
 # The engine's own environment, added to the app's: it never reaches the network, and
 # the only code it is given beside its own is the schedule.
@@ -118,7 +125,7 @@ class Job:
 @dataclass(frozen=True)
 class Engine:
     """The picture engine: its `command`, a file this process may run, and `model`,
-    the folder of the model it draws with (the few-step add-on `ADDON` in it)."""
+    the folder of the model it draws with (the few-step add-ons `ADDONS` in it)."""
 
     command: Path
     model: Path
@@ -126,11 +133,11 @@ class Engine:
 
 def usable(engine: Engine) -> bool:
     """Whether the engine's command is an existing file this process may run, and its
-    model folder holds the add-on."""
+    model folder holds the add-ons."""
     return (
         engine.command.is_file()
         and os.access(engine.command, os.X_OK)
-        and (engine.model / ADDON).is_file()
+        and all((engine.model / addon).is_file() for addon in ADDONS.values())
     )
 
 
@@ -178,11 +185,17 @@ def _job(row: sqlite3.Row) -> Job:
 
 
 def make(
-    thread_id: str, turn_id: str, description: str, size: str, *, db_path: Path
+    thread_id: str,
+    turn_id: str,
+    description: str,
+    size: str,
+    quality: str = DEFAULT_QUALITY,
+    *,
+    db_path: Path,
 ) -> tuple[Job, int]:
-    """A new ``waiting`` job for a picture of `description` at `size`, asked for in
-    the turn `turn_id` of the chat `thread_id`, with a random seed; and how many
-    unfinished jobs are before it."""
+    """A new ``waiting`` job for a picture of `description` at `size` and `quality`,
+    asked for in the turn `turn_id` of the chat `thread_id`, with a random seed; and
+    how many unfinished jobs are before it."""
     with _connect(db_path) as db:
         db.execute("BEGIN IMMEDIATE")  # the count and the new row as one step
         ahead = db.execute(
@@ -200,7 +213,7 @@ def make(
                 description,
                 size,
                 secrets.randbelow(2**31),
-                STEPS,
+                QUALITIES[quality],
                 _now(),
             ),
         )
@@ -275,7 +288,7 @@ def page(job: Job, *, db_path: Path) -> dict:
         "state": job.state,
         "step": job.step,
         "steps": job.steps,
-        "about_s": ABOUT_SECONDS[job.size],
+        "about_s": about_seconds(job.size, quality(job)),
         "elapsed_s": _elapsed(job),
         "ahead": _ahead(job, db_path) if job.state == "waiting" else 0,
         "size": job.size,
@@ -283,6 +296,20 @@ def page(job: Job, *, db_path: Path) -> dict:
         "attachment": attachment(job),
         "error": job.error if job.state == "failed" else None,
     }
+
+
+def quality(job: Job) -> str:
+    """The quality the job is drawn at, which is its number of steps (a job of an
+    earlier engine, with another number, reads as the default)."""
+    return next(
+        (name for name, steps in QUALITIES.items() if steps == job.steps),
+        DEFAULT_QUALITY,
+    )
+
+
+def about_seconds(size: str, quality: str) -> int:
+    """How long a picture of `size` at `quality` takes, in whole seconds."""
+    return ABOUT_SECONDS[quality][size]
 
 
 def _elapsed(job: Job) -> float | None:
@@ -414,10 +441,17 @@ class Worker:
                 log.warning("the picture worker did not stop in time")
 
     def add(
-        self, thread_id: str, turn_id: str, description: str, size: str
+        self,
+        thread_id: str,
+        turn_id: str,
+        description: str,
+        size: str,
+        quality: str = DEFAULT_QUALITY,
     ) -> tuple[Job, int]:
         """`make` a job, and wake the worker for it."""
-        made = make(thread_id, turn_id, description, size, db_path=self.db_path)
+        made = make(
+            thread_id, turn_id, description, size, quality, db_path=self.db_path
+        )
         self._wake.set()
         return made
 
@@ -450,7 +484,7 @@ class Worker:
             "--base-model",
             BASE_MODEL,
             "--lora",
-            str(self.engine.model / ADDON),
+            str(self.engine.model / ADDONS[job.steps]),
             "1.0",
             "--no-bake-lora",
             "--scheduler",

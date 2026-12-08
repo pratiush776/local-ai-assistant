@@ -38,7 +38,7 @@ from assistant.trace import recorder
 
 HERE = "http://127.0.0.1:8000"
 FOX = "a red fox asleep in the snow, watercolour"
-STARTED = "Making your picture. It should take about 1 min 5 s."
+STARTED = "Making your picture. It should take about 40 s."
 JOB_KEYS = {
     "id",
     "kind",
@@ -129,7 +129,8 @@ def picture_engine(tmp_path, monkeypatch):
     path.parent.mkdir()
     model = tmp_path / "model"
     model.mkdir()
-    (model / jobs.ADDON).write_bytes(b"add-on")
+    for addon in jobs.ADDONS.values():
+        (model / addon).write_bytes(b"add-on")
     path.write_text(FAKE_ENGINE.format(python=sys.executable, png=PNG.hex()))
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     log = tmp_path / "engine.log"
@@ -318,8 +319,9 @@ def test_without_an_engine_the_tool_is_not_on_the_menu(
     not_runnable = tmp_path / "draw"
     not_runnable.write_text("#!/bin/sh\n")  # not executable
     model = picture_engine.engine.model
-    no_addon = tmp_path / "no-addon"
+    no_addon = tmp_path / "no-addon"  # only one of the two add-ons
     no_addon.mkdir()
+    (no_addon / jobs.ADDONS[8]).write_bytes(b"add-on")
     before = registry.menu()
     for engine_ in (
         None,
@@ -359,6 +361,13 @@ def test_with_an_engine_the_tool_is_last_and_leaves_with_the_app(
                             "enum": ["small", "medium", "large"],
                             "description": "Only when the user's message says small, "
                             "medium or large. Otherwise leave it out.",
+                        },
+                        "quality": {
+                            "type": "string",
+                            "enum": ["quick", "normal"],
+                            "description": "'quick' only when the user's message "
+                            "asks for a quick, fast or draft picture. Otherwise "
+                            "leave it out.",
                         },
                     },
                     "required": ["description"],
@@ -436,6 +445,10 @@ def test_check_refuses_what_can_not_be_drawn_in_words_the_model_can_act_on(insta
         "Error: there is no size 'huge'. Give one of 'small', 'medium', 'large', or "
         "leave size out."
     )
+    assert check(description=FOX, quality="best") == (
+        "Error: there is no quality 'best'. Give one of 'quick', 'normal', or leave "
+        "quality out."
+    )
     assert "description" in check()  # the schema's own refusal comes first
     assert jobs.of_thread("any", db_path=installed.db_path) == []
 
@@ -467,10 +480,17 @@ def test_the_card_says_what_is_drawn_and_how_long_it_takes(installed):
     assert [(row.label, row.value) for row in card.rows] == [
         ("Picture", FOX),
         ("Size", "Large"),
+        ("Quality", "Normal"),
     ]
-    assert card.note == "About 3 min 40 s."
-    assert registry.card("make_picture", {"description": FOX}).note == (
-        "About 1 min 5 s."
+    assert card.note == "About 2 min 30 s."
+    assert registry.card("make_picture", {"description": FOX}).note == "About 40 s."
+    quick = registry.card("make_picture", {"description": FOX, "quality": "quick"})
+    assert [(row.label, row.value) for row in quick.rows][1:] == [
+        ("Size", "Small"),
+        ("Quality", "Quick"),
+    ]
+    assert (
+        quick.note == f"About {pictures.about(jobs.ABOUT_SECONDS['quick']['small'])}."
     )
 
 
@@ -496,7 +516,7 @@ def test_a_clean_turn_starts_the_job_and_ends_with_its_sentence(
     assert job["kind"] == "picture" and job["state"] in ("waiting", "working")
     assert (job["size"], job["about_s"], job["steps"], job["ahead"]) == (
         "small",
-        65,
+        39,
         8,
         0,
     )
@@ -575,12 +595,49 @@ def test_a_turn_without_a_picture_has_no_jobs(client, model_server):
 def test_the_size_asked_for_is_drawn(client, model_server, picture_engine):
     _, messages = picture_started(client, model_server, size="large")
     job = messages[3]["data"]
-    assert (job["size"], job["about_s"]) == ("large", 220)
-    assert glued(messages) == "Making your picture. It should take about 3 min 40 s."
+    assert (job["size"], job["about_s"]) == ("large", 150)
+    assert glued(messages) == "Making your picture. It should take about 2 min 30 s."
     ended(client, job["id"])
     [run] = runs_of(picture_engine)
     at = run["argv"].index("--width")
     assert run["argv"][at : at + 4] == ["--width", "1024", "--height", "1024"]
+
+
+def test_a_quick_picture_is_drawn_in_fewer_steps_with_its_own_add_on(
+    client, model_server, db, picture_engine
+):
+    thread_id, messages = picture_started(client, model_server, quality="quick")
+    job = messages[3]["data"]
+    took = jobs.ABOUT_SECONDS["quick"]["small"]
+    assert (job["size"], job["about_s"], job["steps"]) == ("small", took, 4)
+    assert glued(messages) == (
+        f"Making your picture. It should take about {pictures.about(took)}."
+    )
+    [result] = [e for e in record.entries(thread_id, db_path=db) if e.kind == "tool"]
+    assert "(small, quick)" in result.payload["result"]
+    done = ended(client, job["id"])
+    assert done["state"] == "done" and done["step"] == done["steps"] == 4
+    [run] = runs_of(picture_engine)
+    model = str(picture_engine.engine.model)
+    at = run["argv"].index("--lora")
+    assert run["argv"][at : at + 3] == [
+        "--lora",
+        f"{model}/turbo-4step.safetensors",
+        "1.0",
+    ]
+    at = run["argv"].index("--steps")
+    assert run["argv"][at : at + 2] == ["--steps", "4"]
+
+
+def test_a_job_of_an_earlier_engine_reads_as_normal(db):
+    job, _ = jobs.make("t1", "turn1", FOX, "small", db_path=db)
+    with jobs._connect(db) as connection:
+        connection.execute("UPDATE media_jobs SET steps = 9 WHERE id = ?", (job.id,))
+    old = jobs.get(job.id, db_path=db)
+    assert jobs.quality(old) == "normal"
+    assert (
+        jobs.page(old, db_path=db)["about_s"] == jobs.ABOUT_SECONDS["normal"]["small"]
+    )
 
 
 def test_the_step_follows_the_engine(client, model_server, monkeypatch):
@@ -625,8 +682,9 @@ def test_after_text_written_by_others_it_asks_and_a_yes_starts_the_job(
     assert asked["rows"] == [
         {"label": "Picture", "value": FOX, "was": None},
         {"label": "Size", "value": "Small", "was": None},
+        {"label": "Quality", "value": "Normal", "was": None},
     ]
-    assert asked["note"] == "About 1 min 5 s."
+    assert asked["note"] == "About 40 s."
     assert messages[-1]["data"] == {"stopped": "needs_decision"}
     assert jobs.of_thread(thread_id, db_path=db) == []  # nothing started yet
 

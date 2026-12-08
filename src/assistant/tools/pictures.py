@@ -41,6 +41,12 @@ PARAMETERS = {
             "description": "Only when the user's message says small, medium or "
             "large. Otherwise leave it out.",
         },
+        "quality": {
+            "type": "string",
+            "enum": list(jobs.QUALITIES),
+            "description": "'quick' only when the user's message asks for a quick, "
+            "fast or draft picture. Otherwise leave it out.",
+        },
     },
     "required": ["description"],
 }
@@ -65,7 +71,11 @@ def _size(size: str | None) -> str:
     return jobs.DEFAULT_SIZE if size is None else size
 
 
-def _check(description: object, size: object = None) -> None:
+def _quality(quality: str | None) -> str:
+    return jobs.DEFAULT_QUALITY if quality is None else quality
+
+
+def _check(description: object, size: object = None, quality: object = None) -> None:
     if not isinstance(description, str) or not description.strip():
         raise Failure(
             "Error: make_picture needs a description: what the picture shows."
@@ -81,10 +91,17 @@ def _check(description: object, size: object = None) -> None:
             f"Error: there is no size {size!r}. Give one of {offered}, or leave size "
             "out."
         )
+    if quality is not None and quality not in jobs.QUALITIES:
+        offered = ", ".join(f"'{name}'" for name in jobs.QUALITIES)
+        raise Failure(
+            f"Error: there is no quality {quality!r}. Give one of {offered}, or leave "
+            "quality out."
+        )
 
 
 def _card(args: dict) -> Card:
     size = _size(args.get("size"))
+    quality = _quality(args.get("quality"))
     return Card(
         kind="other",
         title="Make this picture?",
@@ -92,8 +109,9 @@ def _card(args: dict) -> Card:
         rows=(
             Row("Picture", args["description"].strip()),
             Row("Size", size.capitalize()),
+            Row("Quality", quality.capitalize()),
         ),
-        note=f"About {about(jobs.ABOUT_SECONDS[size])}.",
+        note=f"About {about(jobs.about_seconds(size, quality))}.",
         done="Picture started",
         not_done="Not made",
         failed="Couldn't start the picture",
@@ -103,22 +121,27 @@ def _card(args: dict) -> Card:
 def tools(worker: jobs.Worker) -> tuple[Tool, ...]:
     """The group of tools of `SOURCE`, its jobs made and drawn by `worker`."""
 
-    def make_picture(description: str, size: str | None = None) -> ToolResult:
+    def make_picture(
+        description: str, size: str | None = None, quality: str | None = None
+    ) -> ToolResult:
         place = turn()
         if place is None:
             raise Failure(NO_CHAT)
         thread_id, turn_id = place
         described = description.strip()
-        job, ahead = worker.add(thread_id, turn_id, described, _size(size))
+        job, ahead = worker.add(
+            thread_id, turn_id, described, _size(size), _quality(quality)
+        )
+        drawn = jobs.quality(job)
         if ahead == 0:
-            reply = STARTED.format(about=about(jobs.ABOUT_SECONDS[job.size]))
+            reply = STARTED.format(about=about(jobs.about_seconds(job.size, drawn)))
         elif ahead == 1:
             reply = BEHIND_ONE
         else:
             reply = BEHIND.format(ahead=ahead)
         return ToolResult(
-            f'Started making a picture of "{described}" ({job.size}). It appears in '
-            "the chat when it is finished.",
+            f'Started making a picture of "{described}" ({job.size}, {drawn}). It '
+            "appears in the chat when it is finished.",
             {"reply": reply, "job": jobs.page(job, db_path=worker.db_path)},
         )
 
