@@ -21,11 +21,28 @@ MAX_DESCRIPTION = 1000  # the most characters a description may have
 
 DESCRIPTION = (
     "Make a new picture for the user from a description: draw, paint, generate or "
-    "create an image, an illustration or a photo-like picture of something. It takes "
-    "about a minute, and the picture then appears in the chat. Only for making a NEW "
-    "picture: to find a picture or a photo the user already has (in an email or a "
-    "file), search for it instead. A question about what something real looks like is "
-    "not a request for a picture: answer it in words."
+    "create an image, an illustration or a photo-like picture of something. The "
+    "picture is square. It takes from half a minute to a few minutes, by its size, "
+    "and then appears in the chat. Only for making a NEW picture: it can not change a "
+    "picture the user attached, and to find a picture or a photo the user already has "
+    "(in an email or a file), search for it instead. A question about what something "
+    "real looks like is not a request for a picture: answer it in words."
+)
+_SIDES = jobs.SIZES
+_STEPS = jobs.QUALITIES
+SIZE = (
+    f"The picture's resolution. 'small' is {_SIDES['small']} pixels a side, 'medium' "
+    f"is {_SIDES['medium']} and 'large' is {_SIDES['large']}, the highest there is. "
+    "Give it only when the user's message asks for a size or a resolution: small, "
+    "medium or large, or high resolution, highest, maximum, big or detailed, which all "
+    "mean 'large'. Otherwise leave it out, and the picture is small."
+)
+QUALITY = (
+    f"How many steps the picture is drawn in. 'normal' is {_STEPS['normal']} steps: "
+    "the full quality, and there is nothing higher. 'quick' is "
+    f"{_STEPS['quick']} steps: a faster draft. Give 'quick' only when the user's "
+    "message asks for a quick, fast or draft picture. Otherwise leave it out, and the "
+    "picture is normal."
 )
 PARAMETERS = {
     "type": "object",
@@ -38,14 +55,12 @@ PARAMETERS = {
         "size": {
             "type": "string",
             "enum": list(jobs.SIZES),
-            "description": "Only when the user's message says small, medium or "
-            "large. Otherwise leave it out.",
+            "description": SIZE,
         },
         "quality": {
             "type": "string",
             "enum": list(jobs.QUALITIES),
-            "description": "'quick' only when the user's message asks for a quick, "
-            "fast or draft picture. Otherwise leave it out.",
+            "description": QUALITY,
         },
     },
     "required": ["description"],

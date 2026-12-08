@@ -359,15 +359,23 @@ def test_with_an_engine_the_tool_is_last_and_leaves_with_the_app(
                         "size": {
                             "type": "string",
                             "enum": ["small", "medium", "large"],
-                            "description": "Only when the user's message says small, "
-                            "medium or large. Otherwise leave it out.",
+                            "description": "The picture's resolution. 'small' is 512 "
+                            "pixels a side, 'medium' is 768 and 'large' is 1024, the "
+                            "highest there is. Give it only when the user's message "
+                            "asks for a size or a resolution: small, medium or large, "
+                            "or high resolution, highest, maximum, big or detailed, "
+                            "which all mean 'large'. Otherwise leave it out, and the "
+                            "picture is small.",
                         },
                         "quality": {
                             "type": "string",
                             "enum": ["quick", "normal"],
-                            "description": "'quick' only when the user's message "
-                            "asks for a quick, fast or draft picture. Otherwise "
-                            "leave it out.",
+                            "description": "How many steps the picture is drawn in. "
+                            "'normal' is 8 steps: the full quality, and there is "
+                            "nothing higher. 'quick' is 4 steps: a faster draft. Give "
+                            "'quick' only when the user's message asks for a quick, "
+                            "fast or draft picture. Otherwise leave it out, and the "
+                            "picture is normal.",
                         },
                     },
                     "required": ["description"],
@@ -384,11 +392,12 @@ def test_with_an_engine_the_tool_is_last_and_leaves_with_the_app(
 def test_the_description_is_the_sampled_wording():
     assert pictures.DESCRIPTION == (
         "Make a new picture for the user from a description: draw, paint, generate or "
-        "create an image, an illustration or a photo-like picture of something. It "
-        "takes about a minute, and the picture then appears in the chat. Only for "
-        "making a NEW picture: to find a picture or a photo the user already has (in an "
-        "email or a file), search for it instead. A question about what something real "
-        "looks like is not a request for a picture: answer it in words."
+        "create an image, an illustration or a photo-like picture of something. The "
+        "picture is square. It takes from half a minute to a few minutes, by its size, "
+        "and then appears in the chat. Only for making a NEW picture: it can not change "
+        "a picture the user attached, and to find a picture or a photo the user already "
+        "has (in an email or a file), search for it instead. A question about what "
+        "something real looks like is not a request for a picture: answer it in words."
     )
 
 
