@@ -43,14 +43,14 @@ from assistant.conversations import attachments
 log = logging.getLogger(__name__)
 
 # The picture engine's command line, as the engine on this Mac takes it.
-MODEL = "filipstrand/Z-Image-Turbo-mflux-4bit"
-BASE_MODEL = "z-image-turbo"
-STEPS = 9
+MODEL = "mflux-community/flux2-klein-4b-mflux-q4"
+BASE_MODEL = "flux2-klein-4b"
+STEPS = 4
 # Each size's side in pixels (the picture is square), and how long it takes on this
 # Mac, measured, in whole seconds.
 SIZES = {"small": 512, "medium": 768, "large": 1024}
-ABOUT_SECONDS = {"small": 40, "medium": 77, "large": 135}
-DEFAULT_SIZE = "medium"
+ABOUT_SECONDS = {"small": 21, "medium": 37, "large": 66}
+DEFAULT_SIZE = "small"
 # The engine's own environment, added to the app's: it never reaches the network.
 ENGINE_ENV = {"HF_HUB_OFFLINE": "1"}
 

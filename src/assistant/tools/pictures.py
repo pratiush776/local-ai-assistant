@@ -38,7 +38,8 @@ PARAMETERS = {
         "size": {
             "type": "string",
             "enum": list(jobs.SIZES),
-            "description": "Leave out unless the user asked for a size.",
+            "description": "Only when the user's message says small, medium or "
+            "large. Otherwise leave it out.",
         },
     },
     "required": ["description"],

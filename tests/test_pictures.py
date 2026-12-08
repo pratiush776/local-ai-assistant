@@ -38,7 +38,7 @@ from assistant.trace import recorder
 
 HERE = "http://127.0.0.1:8000"
 FOX = "a red fox asleep in the snow, watercolour"
-STARTED = "Making your picture. It should take about 1 min 15 s."
+STARTED = "Making your picture. It should take about 20 s."
 JOB_KEYS = {
     "id",
     "kind",
@@ -339,8 +339,8 @@ def test_with_an_engine_the_tool_is_last_and_leaves_with_the_app(
                         "size": {
                             "type": "string",
                             "enum": ["small", "medium", "large"],
-                            "description": "Leave out unless the user asked for a "
-                            "size.",
+                            "description": "Only when the user's message says small, "
+                            "medium or large. Otherwise leave it out.",
                         },
                     },
                     "required": ["description"],
@@ -442,10 +442,8 @@ def test_the_card_says_what_is_drawn_and_how_long_it_takes(installed):
         ("Picture", FOX),
         ("Size", "Large"),
     ]
-    assert card.note == "About 2 min 15 s."
-    assert registry.card("make_picture", {"description": FOX}).note == (
-        "About 1 min 15 s."
-    )
+    assert card.note == "About 1 min 5 s."
+    assert registry.card("make_picture", {"description": FOX}).note == ("About 20 s.")
 
 
 # ---------- a turn that asks for a picture ----------
@@ -469,9 +467,9 @@ def test_a_clean_turn_starts_the_job_and_ends_with_its_sentence(
     assert set(job) == JOB_KEYS
     assert job["kind"] == "picture" and job["state"] in ("waiting", "working")
     assert (job["size"], job["about_s"], job["steps"], job["ahead"]) == (
-        "medium",
-        77,
-        9,
+        "small",
+        21,
+        4,
         0,
     )
     assert job["description"] == FOX
@@ -487,7 +485,7 @@ def test_a_clean_turn_starts_the_job_and_ends_with_its_sentence(
     assert [e.payload["text"] for e in entries if e.kind == "assistant"][-1] == STARTED
 
     done = ended(client, job["id"])
-    assert done["state"] == "done" and done["step"] == done["steps"] == 9
+    assert done["state"] == "done" and done["step"] == done["steps"] == 4
     assert done["elapsed_s"] is not None and done["error"] is None
     picture = done["attachment"]
     assert picture == {"id": picture["id"], "kind": "image", "media_type": "image/png"}
@@ -504,19 +502,19 @@ def test_a_clean_turn_starts_the_job_and_ends_with_its_sentence(
     seed = jobs.get(job["id"], db_path=db).seed
     assert run["argv"][:-4] == [
         "--model",
-        "filipstrand/Z-Image-Turbo-mflux-4bit",
+        "mflux-community/flux2-klein-4b-mflux-q4",
         "--base-model",
-        "z-image-turbo",
+        "flux2-klein-4b",
         "--prompt",
         FOX,
         "--steps",
-        "9",
+        "4",
         "--seed",
         str(seed),
         "--width",
-        "768",
+        "512",
         "--height",
-        "768",
+        "512",
     ]
     assert run["argv"][-4] == "--output" and run["argv"][-3].endswith("/final.png")
     assert run["argv"][-2] == "--stepwise-image-output-dir"
@@ -536,14 +534,14 @@ def test_a_turn_without_a_picture_has_no_jobs(client, model_server):
 
 
 def test_the_size_asked_for_is_drawn(client, model_server, picture_engine):
-    _, messages = picture_started(client, model_server, size="small")
+    _, messages = picture_started(client, model_server, size="large")
     job = messages[3]["data"]
-    assert (job["size"], job["about_s"]) == ("small", 40)
-    assert glued(messages) == "Making your picture. It should take about 40 s."
+    assert (job["size"], job["about_s"]) == ("large", 66)
+    assert glued(messages) == "Making your picture. It should take about 1 min 5 s."
     ended(client, job["id"])
     [run] = runs_of(picture_engine)
     at = run["argv"].index("--width")
-    assert run["argv"][at : at + 4] == ["--width", "512", "--height", "512"]
+    assert run["argv"][at : at + 4] == ["--width", "1024", "--height", "1024"]
 
 
 def test_the_step_follows_the_engine(client, model_server, monkeypatch):
@@ -557,7 +555,7 @@ def test_the_step_follows_the_engine(client, model_server, monkeypatch):
             assert job["elapsed_s"] is not None and job["ahead"] == 0
         time.sleep(0.05)
     assert seen == sorted(seen) and len(set(seen)) >= 3  # it rose, step by step
-    assert job["state"] == "done" and job["step"] == 9
+    assert job["state"] == "done" and job["step"] == 4
 
 
 # ---------- asking first after text written by others ----------
@@ -587,9 +585,9 @@ def test_after_text_written_by_others_it_asks_and_a_yes_starts_the_job(
     )
     assert asked["rows"] == [
         {"label": "Picture", "value": FOX, "was": None},
-        {"label": "Size", "value": "Medium", "was": None},
+        {"label": "Size", "value": "Small", "was": None},
     ]
-    assert asked["note"] == "About 1 min 15 s."
+    assert asked["note"] == "About 20 s."
     assert messages[-1]["data"] == {"stopped": "needs_decision"}
     assert jobs.of_thread(thread_id, db_path=db) == []  # nothing started yet
 
