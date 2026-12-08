@@ -16,13 +16,15 @@ while the job is still ``working``, so the first ending stands.
 The engine runs as a process group of its own, so stopping it stops whatever it started,
 with its output in a file of the job's scratch folder (its last lines are logged when it
 fails; the person reads only the sentence). It prints a progress line as each step ends,
-which is the job's progress (`step` of `steps`): it is not asked for a picture of each
-step, which costs several times the drawing itself.
+which is the job's progress (`step` of `steps`), and the worker keeps the moment each step
+ended (`step_ends`): it is not asked for a picture of each step, which costs several
+times the drawing itself.
 
 At the app's start, a job an earlier run left ``waiting`` or ``working`` is ``failed``
 (`fail_unfinished`): nothing finishes it any more.
 """
 
+import json
 import logging
 import os
 import re
@@ -60,15 +62,8 @@ DEFAULT_QUALITY = "normal"
 ADDONS = {4: "turbo-4step.safetensors", 8: "turbo-8step.safetensors"}
 SCHEDULE = "plain_shift.PlainShift"
 ENGINE_CODE = Path(__file__).parent / "engine"
-# Each size's side in pixels (the picture is square), and how long it takes on this
-# Mac at each quality, in whole seconds: measured through the chat, right after Splash
-# has answered, one run each (large at normal is the engine alone, 147, plus the few
-# seconds the chat adds: it was not run again after the Mac's memory had settled).
+# Each size's side in pixels (the picture is square).
 SIZES = {"small": 512, "medium": 768, "large": 1024}
-ABOUT_SECONDS = {
-    "normal": {"small": 39, "medium": 84, "large": 150},
-    "quick": {"small": 28, "medium": 46, "large": 81},
-}
 DEFAULT_SIZE = "small"
 # The engine's own environment, added to the app's: it never reaches the network, and
 # the only code it is given beside its own is the schedule.
@@ -83,6 +78,8 @@ POLL_SECONDS = 0.2  # how often the worker looks at its job while the engine wor
 STOP_SECONDS = 10.0  # how long the app's shutdown waits for the worker
 OUTPUT_LINES = 20  # the last lines of a failed engine's output that are logged
 PROGRESS_BYTES = 4096  # how much of the end of the engine's output is read for its step
+# A job's `step_ends`, as its column: a JSON list of seconds.
+_STEP_ENDS = "step_ends TEXT NOT NULL DEFAULT '[]'"
 
 # The sentence the person reads for each way a job fails.
 FAILED = "The picture could not be made."
@@ -99,8 +96,9 @@ _OUT_OF_MEMORY = re.compile(
 @dataclass(frozen=True)
 class Job:
     """One job, as its row holds it. `n` is its place in the order jobs were made;
-    `seconds` how long it really worked, once it is ``done``; `attachment_id` its
-    picture, once it is ``done``; `error` the sentence for the person, once it is
+    `step_ends` the seconds since it started at which each of its finished steps ended,
+    in order; `seconds` how long it really worked, once it is ``done``; `attachment_id`
+    its picture, once it is ``done``; `error` the sentence for the person, once it is
     ``failed``."""
 
     n: int
@@ -114,6 +112,7 @@ class Job:
     state: str
     step: int
     steps: int
+    step_ends: tuple[float, ...]
     made_at: str
     started_at: str | None
     ended_at: str | None
@@ -161,6 +160,7 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
                 state         TEXT NOT NULL CHECK (state IN {STATES}),
                 step          INTEGER NOT NULL DEFAULT 0,
                 steps         INTEGER NOT NULL,
+                {_STEP_ENDS},
                 made_at       TEXT NOT NULL,
                 started_at    TEXT,
                 ended_at      TEXT,
@@ -173,7 +173,19 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
             "CREATE INDEX IF NOT EXISTS idx_media_jobs_thread "
             "ON media_jobs(thread_id, n)"
         )
+        if not _has_step_ends(db):  # a table made before jobs kept their step ends
+            db.execute("BEGIN IMMEDIATE")  # one connection adds the column
+            if not _has_step_ends(db):
+                db.execute(f"ALTER TABLE media_jobs ADD COLUMN {_STEP_ENDS}")
+            db.commit()
         yield db
+
+
+def _has_step_ends(db: sqlite3.Connection) -> bool:
+    found = db.execute(
+        "SELECT 1 FROM pragma_table_info('media_jobs') WHERE name = 'step_ends'"
+    )
+    return found.fetchone() is not None
 
 
 def _now() -> str:
@@ -181,7 +193,9 @@ def _now() -> str:
 
 
 def _job(row: sqlite3.Row) -> Job:
-    return Job(**{field.name: row[field.name] for field in fields(Job)})
+    values = {field.name: row[field.name] for field in fields(Job)}
+    values["step_ends"] = tuple(json.loads(values["step_ends"]))
+    return Job(**values)
 
 
 def make(
@@ -237,6 +251,21 @@ def of_thread(thread_id: str, *, db_path: Path) -> list[Job]:
     return [_job(row) for row in rows]
 
 
+def with_ahead(thread_id: str, *, db_path: Path) -> list[tuple[Job, int]]:
+    """The chat's jobs, in the order they were made, each with how many unfinished jobs
+    (of any chat) are before it while it waits, else 0: one query."""
+    with _connect(db_path) as db:
+        rows = db.execute(
+            "SELECT job.*, CASE WHEN job.state = 'waiting' THEN ("
+            " SELECT COUNT(*) FROM media_jobs AS other"
+            " WHERE other.state IN (?, ?) AND other.n < job.n"
+            ") ELSE 0 END AS ahead "
+            "FROM media_jobs AS job WHERE job.thread_id = ? ORDER BY job.n",
+            (*UNFINISHED, thread_id),
+        ).fetchall()
+    return [(_job(row), row["ahead"]) for row in rows]
+
+
 def cancel(job_id: str, *, db_path: Path) -> Job | None:
     """Cancel the job `job_id` when it is ``waiting`` or ``working`` (the worker stops
     the engine of a working one); an ended job is left as it is. The job as it is
@@ -278,17 +307,16 @@ def attachment(job: Job) -> dict | None:
 
 
 def page(job: Job, *, db_path: Path) -> dict:
-    """The job as the page reads it (web/API.md, Job): how long its size takes
-    (`about_s`), how long it has worked (`elapsed_s`, from its start to its end or to
-    now; null before it started), how many unfinished jobs are before it while it waits
-    (`ahead`), its picture once done and its sentence once failed."""
+    """The job as the page reads it (web/API.md, Job): how long it has worked
+    (`elapsed_s`, from its start to its end or to now; null before it started), how
+    many unfinished jobs are before it while it waits (`ahead`), its picture once done
+    and its sentence once failed."""
     return {
         "id": job.id,
         "kind": job.kind,
         "state": job.state,
         "step": job.step,
         "steps": job.steps,
-        "about_s": about_seconds(job.size, quality(job)),
         "elapsed_s": _elapsed(job),
         "ahead": _ahead(job, db_path) if job.state == "waiting" else 0,
         "size": job.size,
@@ -305,11 +333,6 @@ def quality(job: Job) -> str:
         (name for name, steps in QUALITIES.items() if steps == job.steps),
         DEFAULT_QUALITY,
     )
-
-
-def about_seconds(size: str, quality: str) -> int:
-    """How long a picture of `size` at `quality` takes, in whole seconds."""
-    return ABOUT_SECONDS[quality][size]
 
 
 def _elapsed(job: Job) -> float | None:
@@ -515,7 +538,7 @@ class Worker:
                 env={**os.environ, **ENGINE_ENV},
                 start_new_session=True,
             )
-            ended = self._watch(job, process, output)
+            ended = self._watch(job, process, output, began)
         if ended != "exited":
             if ended == "time":
                 _fail(job.id, TOO_LONG, _since(began), self.db_path)
@@ -533,18 +556,27 @@ class Worker:
         error = NO_MEMORY if _OUT_OF_MEMORY.search(said) else FAILED
         _fail(job.id, error, _since(began), self.db_path)
 
-    def _watch(self, job: Job, process: subprocess.Popen, output: Path) -> str:
+    def _watch(
+        self, job: Job, process: subprocess.Popen, output: Path, began: float
+    ) -> str:
         """Follow the engine until it exits ("exited"), the job is no longer working
         ("gone"), it reaches the time limit ("time") or the worker stops ("stopping");
         in all but the first the engine is stopped. The job's `step` follows the
-        progress lines the engine prints in `output`."""
+        progress lines the engine prints in `output`, and its `step_ends` gain the
+        seconds since `began` at which the step rose, one for each step it rose by: the
+        steps finished between two looks end at the same moment."""
         deadline = time.monotonic() + TIME_LIMIT_SECONDS
-        step = 0
+        ends: list[float] = []
         while True:
             seen = _step(output, job.steps)
-            if seen > step:
-                step = seen
-                _working(job.id, self.db_path, "step = ?", (step,))
+            if seen > len(ends):
+                ends.extend([_since(began)] * (seen - len(ends)))
+                _working(
+                    job.id,
+                    self.db_path,
+                    "step = ?, step_ends = ?",
+                    (seen, json.dumps(ends)),
+                )
             if process.poll() is not None:
                 return "exited"
             if self._stopping.is_set():

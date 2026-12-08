@@ -3,15 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, createApi, readJob } from '../src/core/api'
 import {
   announcement,
-  COUNT_AHEAD_S,
   endedWords,
   madePictures,
   newestJob,
-  secondsLeft,
   stepShare,
   stepWords,
   tiledJobs,
-  timeLeftWords,
   waitingWords,
   withMadePictures,
 } from '../src/core/jobs'
@@ -35,7 +32,6 @@ function job(changes: Partial<Job> = {}): Job {
     state: 'working',
     step: 4,
     steps: 9,
-    about_s: 75,
     elapsed_s: 33,
     ahead: 0,
     size: 'medium',
@@ -53,50 +49,6 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('the time left', () => {
-  it.each([
-    [42, 'about 40 seconds left'],
-    [38, 'about 40 seconds left'],
-    [12, 'about 10 seconds left'],
-    [8, 'about 10 seconds left'],
-    [7, 'a few seconds left'],
-    [3, 'a few seconds left'],
-    [0, 'a few seconds left'],
-    // A job that runs past its expected time never says less.
-    [-20, 'a few seconds left'],
-    [57, 'about 55 seconds left'],
-    [58, 'about a minute left'],
-    [75, 'about a minute left'],
-    [89, 'about a minute left'],
-    [90, 'about 2 minutes left'],
-    [200, 'about 3 minutes left'],
-  ])('%s seconds read "%s"', (seconds, words) => {
-    expect(timeLeftWords(seconds)).toBe(words)
-  })
-
-  it('is the expected duration less the time so far, counted down between reads', () => {
-    const working = job({ about_s: 75, elapsed_s: 33 })
-    expect(secondsLeft(working, 0)).toBe(42)
-    expect(secondsLeft(working, 1)).toBe(41)
-    expect(secondsLeft(working, 2)).toBe(40)
-  })
-
-  it('never counts down further than a little past the last read', () => {
-    const working = job({ about_s: 75, elapsed_s: 33 })
-    expect(COUNT_AHEAD_S).toBe(2)
-    expect(secondsLeft(working, 3)).toBe(40)
-    expect(secondsLeft(working, 60)).toBe(40)
-    // A read with a new time starts the count from it again.
-    expect(secondsLeft(job({ elapsed_s: 41 }), 0)).toBe(34)
-  })
-
-  it('is not there before the job works, nor once it has ended', () => {
-    expect(secondsLeft(job({ state: 'waiting', elapsed_s: null }), 0)).toBeNull()
-    expect(secondsLeft(job({ elapsed_s: null }), 0)).toBeNull()
-    expect(secondsLeft(job({ state: 'cancelled' }), 0)).toBeNull()
-  })
-})
-
 describe("a job's words", () => {
   it('says its place in line while it waits', () => {
     expect(waitingWords(0)).toBe('Your picture is next')
@@ -104,10 +56,14 @@ describe("a job's words", () => {
     expect(waitingWords(2)).toBe('2 pictures ahead of yours')
   })
 
-  it('says its step while it works, and none before the first', () => {
-    expect(stepWords(job())).toBe('Step 4 of 9')
-    expect(stepWords(job({ step: 0 }))).toBeNull()
+  it('says the step it is drawing while it works, from its first, and at most its last', () => {
+    expect(stepWords(job())).toBe('Step 5 of 9')
+    expect(stepWords(job({ step: 0 }))).toBe('Step 1 of 9')
+    expect(stepWords(job({ step: 8 }))).toBe('Step 9 of 9')
+    expect(stepWords(job({ step: 9 }))).toBe('Step 9 of 9')
     expect(stepWords(job({ step: 12 }))).toBe('Step 9 of 9')
+    expect(stepWords(job({ state: 'waiting', step: 0 }))).toBeNull()
+    expect(stepWords(job({ state: 'done', step: 9 }))).toBeNull()
   })
 
   it('fills its line by step', () => {

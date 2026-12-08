@@ -512,6 +512,32 @@ def test_the_same_inputs_give_the_same_request_twice(cases):
         assert case.entries == before and tools_before == TOOLS
 
 
+def test_a_result_given_a_line_is_shown_as_it_and_nothing_else_changes(cases):
+    line = 'Picture of "a fox" (small, normal): done, it took 41 s. It is in the chat.'
+    tried = 0
+    for case in cases[:40]:
+        without = make(case.entries)
+        results = [
+            i
+            for i, (message, entry_id) in enumerate(
+                zip(without.messages, without.entry_ids, strict=True)
+            )
+            if message["role"] == "tool" and entry_id is not None
+        ]
+        if not results:
+            continue
+        tried += 1
+        at = results[len(results) // 2]  # a result in full or in short form
+        given = make(case.entries, result_lines={without.entry_ids[at]: line})
+
+        assert given.messages[at] == {**without.messages[at], "content": line}
+        assert given.messages[:at] == without.messages[:at], case.seed
+        assert given.messages[at + 1 :] == without.messages[at + 1 :], case.seed
+        # a result it does not name is shown as usual
+        assert make(case.entries, result_lines={-1: line}).messages == without.messages
+    assert tried >= 20
+
+
 PURE_IMPORTS = {"json", "bisect", "collections.abc", "dataclasses", "math", "typing"}
 
 

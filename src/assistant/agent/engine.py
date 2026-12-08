@@ -92,6 +92,7 @@ from assistant.events import CONTEXT_OVERFLOW_MESSAGE, MODEL_BUSY_MESSAGE, Event
 from assistant.models import gateway
 from assistant.models.local import sampling_for
 from assistant.storage import APP_DB_PATH
+from assistant.tools import pictures as picture_tools
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult, in_turn
 
@@ -606,6 +607,9 @@ class _Turn:
     relist: bool = False
     # the kinds of attachment the model takes (`gateway.takes`), once asked in this part
     taken: list[str] | None = None
+    # how the started pictures' results are shown (`picture_tools.result_lines`), read
+    # at this part's first request, so its later requests begin the same
+    picture_lines: dict[int, str] | None = None
 
     def __post_init__(self) -> None:
         self.context = self.settings.context or context_settings(self.model)
@@ -660,7 +664,16 @@ class _Turn:
             settings=self.context,
             mail=screen.latest_view(entries),
             pictures=_pictures(self.thread_id, self.db_path, entries, self.takes),
+            result_lines=self.pictures_shown(entries),
         )
+
+    def pictures_shown(self, entries: list[record.Entry]) -> dict[int, str]:
+        """The lines of the started pictures' results among `entries`, read once."""
+        if self.picture_lines is None:
+            self.picture_lines = picture_tools.result_lines(
+                self.thread_id, entries, db_path=self.db_path
+            )
+        return self.picture_lines
 
     def plan_summary(self) -> builder.SummaryPlan | None:
         entries = self.entries()
@@ -672,6 +685,7 @@ class _Turn:
             settings=self.context,
             mail=screen.latest_view(entries),
             pictures=_pictures(self.thread_id, self.db_path, entries, self.takes),
+            result_lines=self.pictures_shown(entries),
         )
 
     def tainted(self) -> bool:
@@ -2561,6 +2575,7 @@ def _read_ahead(
             if thread_id
             else None
         ),
+        result_lines=picture_tools.result_lines(thread_id, entries, db_path=db_path),
     )
     if not built.fits or slot.interruption():
         return False

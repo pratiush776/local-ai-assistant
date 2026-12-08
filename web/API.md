@@ -211,17 +211,20 @@ server** (`takes` of `GET /v0/models`):
 ## Making a picture
 
 The person asks for a picture in the chat ("draw me a fox in the snow"); the assistant
-asks for it with its tool, and **a job draws it in the background**: about 40 s for a
-small picture, 1 min 15 s for a medium one (the default), 2 min 15 s for a large one. The
-turn does not wait for it. Its stream is `tool_call` and `tool_result` as for any tool,
-then one `job` event with the Job, then the reply as ordinary `delta` text, written by
-the backend (`"Making your picture. It should take about 1 min 15 s."`, or, when other
-pictures are being drawn first, `"Your picture is in line behind another one."`), then
-`done`. One picture is drawn at a time; the others wait in the order they were asked
-for. When the assistant read text written by someone else earlier in the turn (an email,
-a web page, a file), it asks first, with the usual `decision` ("Make this picture?", the
-description and the size, and how long it takes in its `note`); the `job` event then
-follows the yes, and a no starts nothing. The page follows the job with
+asks for it with its tool, and **a job draws it in the background**. There is no
+predicted time: how long a picture takes is not known in advance, so the backend and the
+page say where a job is (in line, or the step it is on), never when it will be done. In
+the chat, the assistant can say which step a picture is on, how long its finished steps
+took and how long the current one has been running. The turn does not wait for it. Its
+stream is `tool_call` and `tool_result` as for any tool, then one `job` event with the
+Job, then the reply as ordinary `delta` text, written by the backend
+(`"I'm on it."`, or, when other pictures are being drawn first,
+`"Your picture is in line behind another one."`), then `done`. One picture is drawn at a
+time; the others wait in the order they were asked for. When the assistant read text
+written by someone else earlier in the turn (an email, a web page, a file), it asks
+first, with the usual `decision` ("Make this picture?", the description, the size and
+the quality, and no `note`); the `job` event then follows the yes, and a no starts
+nothing. The page follows the job with
 `GET /v0/jobs/{job_id}` (or by reading the chat again); once it is `done`, its picture
 is in `attachment`, read like any picture of the chat
 (`GET /v0/threads/{id}/attachments/{attachment_id}`), and also in its turn's
@@ -236,9 +239,8 @@ engine.
   "kind": "picture",
   "state": "working",
   "step": 4,
-  "steps": 9,
-  "about_s": 77,
-  "elapsed_s": 31.6,
+  "steps": 8,
+  "elapsed_s": 35.6,
   "ahead": 0,
   "size": "medium",
   "description": "a red fox asleep in the snow, watercolour",
@@ -249,10 +251,12 @@ engine.
 
 - `state`: `"waiting"` (in line), `"working"` (being drawn), `"done"`, `"failed"` or
   `"cancelled"`.
-- `step` of `steps`: how far the drawing is (0 until it starts; `steps` when done).
-- `about_s`: how long a picture of its size and quality (quick or normal, read from
-  `steps`: 4 or 8) takes, in whole seconds. `elapsed_s`: seconds
-  since it started being drawn, to its end once it has ended; `null` before it started.
+- `step` of `steps`: how many steps are finished (0 until the first ends; `steps` when
+  done). `steps` is 4 for a quick picture and 8 for a normal one. While it works, the
+  step being drawn is one more than `step`, at most `steps`: the page and the assistant
+  both name that one ("Step 5 of 8" once 4 are finished).
+- `elapsed_s`: seconds since it started being drawn, to its end once it has ended;
+  `null` before it started.
 - `ahead`: how many jobs are before it while it waits; `0` otherwise.
 - `size`: `"small"`, `"medium"` or `"large"`. `description`: what is drawn, as the
   assistant asked for it.

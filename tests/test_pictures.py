@@ -11,13 +11,16 @@ picture engine.
 
 import json
 import os
+import sqlite3
 import stat
 import struct
 import sys
 import threading
 import time
 import zlib
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
@@ -28,6 +31,7 @@ from fastapi.testclient import TestClient
 from assistant.agent import engine, security
 from assistant.api import __main__ as main
 from assistant.api import app as api
+from assistant.api import runs
 from assistant.conversations import record, titles
 from assistant.conversations import store as conversations
 from assistant.media import jobs
@@ -36,16 +40,18 @@ from assistant.tools import pictures, registry
 from assistant.tools.tool import Tool
 from assistant.trace import recorder
 
+# The engine's own read-ahead: the app's start-up here (`start`) puts a stand-in in its
+# place.
+READ_AHEAD = engine.read_ahead
 HERE = "http://127.0.0.1:8000"
 FOX = "a red fox asleep in the snow, watercolour"
-STARTED = "Making your picture. It should take about 40 s."
+STARTED = "I'm on it."
 JOB_KEYS = {
     "id",
     "kind",
     "state",
     "step",
     "steps",
-    "about_s",
     "elapsed_s",
     "ahead",
     "size",
@@ -393,8 +399,8 @@ def test_the_description_is_the_sampled_wording():
     assert pictures.DESCRIPTION == (
         "Make a new picture for the user from a description: draw, paint, generate or "
         "create an image, an illustration or a photo-like picture of something. The "
-        "picture is square. It takes from half a minute to a few minutes, by its size, "
-        "and then appears in the chat. Only for making a NEW picture: it can not change "
+        "picture is square. It is drawn in the background, and appears in the chat when "
+        "it is done. Only for making a NEW picture: it can not change "
         "a picture the user attached, and to find a picture or a photo the user already "
         "has (in an email or a file), search for it instead. A question about what "
         "something real looks like is not a request for a picture: answer it in words."
@@ -469,17 +475,7 @@ def test_outside_a_turn_the_tool_fails_plainly(installed, db):
         assert connection.execute("SELECT COUNT(*) FROM media_jobs").fetchone()[0] == 0
 
 
-def test_the_time_in_words_is_to_the_nearest_five_seconds():
-    assert [pictures.about(s) for s in (40, 77, 135, 120, 3)] == [
-        "40 s",
-        "1 min 15 s",
-        "2 min 15 s",
-        "2 min",
-        "5 s",
-    ]
-
-
-def test_the_card_says_what_is_drawn_and_how_long_it_takes(installed):
+def test_the_card_says_what_is_drawn_and_no_time(installed):
     card = registry.card("make_picture", {"description": f" {FOX} ", "size": "large"})
     assert (card.kind, card.title, card.action) == (
         "other",
@@ -491,16 +487,14 @@ def test_the_card_says_what_is_drawn_and_how_long_it_takes(installed):
         ("Size", "Large"),
         ("Quality", "Normal"),
     ]
-    assert card.note == "About 2 min 30 s."
-    assert registry.card("make_picture", {"description": FOX}).note == "About 40 s."
+    assert card.note is None
+    assert registry.card("make_picture", {"description": FOX}).note is None
     quick = registry.card("make_picture", {"description": FOX, "quality": "quick"})
     assert [(row.label, row.value) for row in quick.rows][1:] == [
         ("Size", "Small"),
         ("Quality", "Quick"),
     ]
-    assert (
-        quick.note == f"About {pictures.about(jobs.ABOUT_SECONDS['quick']['small'])}."
-    )
+    assert quick.note is None
 
 
 # ---------- a turn that asks for a picture ----------
@@ -523,12 +517,7 @@ def test_a_clean_turn_starts_the_job_and_ends_with_its_sentence(
     job = messages[3]["data"]
     assert set(job) == JOB_KEYS
     assert job["kind"] == "picture" and job["state"] in ("waiting", "working")
-    assert (job["size"], job["about_s"], job["steps"], job["ahead"]) == (
-        "small",
-        39,
-        8,
-        0,
-    )
+    assert (job["size"], job["steps"], job["ahead"]) == ("small", 8, 0)
     assert job["description"] == FOX
     assert (job["attachment"], job["error"]) == (None, None)
     assert glued(messages) == STARTED
@@ -604,8 +593,8 @@ def test_a_turn_without_a_picture_has_no_jobs(client, model_server):
 def test_the_size_asked_for_is_drawn(client, model_server, picture_engine):
     _, messages = picture_started(client, model_server, size="large")
     job = messages[3]["data"]
-    assert (job["size"], job["about_s"]) == ("large", 150)
-    assert glued(messages) == "Making your picture. It should take about 2 min 30 s."
+    assert job["size"] == "large"
+    assert glued(messages) == STARTED
     ended(client, job["id"])
     [run] = runs_of(picture_engine)
     at = run["argv"].index("--width")
@@ -617,11 +606,8 @@ def test_a_quick_picture_is_drawn_in_fewer_steps_with_its_own_add_on(
 ):
     thread_id, messages = picture_started(client, model_server, quality="quick")
     job = messages[3]["data"]
-    took = jobs.ABOUT_SECONDS["quick"]["small"]
-    assert (job["size"], job["about_s"], job["steps"]) == ("small", took, 4)
-    assert glued(messages) == (
-        f"Making your picture. It should take about {pictures.about(took)}."
-    )
+    assert (job["size"], job["steps"]) == ("small", 4)
+    assert glued(messages) == STARTED
     [result] = [e for e in record.entries(thread_id, db_path=db) if e.kind == "tool"]
     assert "(small, quick)" in result.payload["result"]
     done = ended(client, job["id"])
@@ -644,12 +630,9 @@ def test_a_job_of_an_earlier_engine_reads_as_normal(db):
         connection.execute("UPDATE media_jobs SET steps = 9 WHERE id = ?", (job.id,))
     old = jobs.get(job.id, db_path=db)
     assert jobs.quality(old) == "normal"
-    assert (
-        jobs.page(old, db_path=db)["about_s"] == jobs.ABOUT_SECONDS["normal"]["small"]
-    )
 
 
-def test_the_step_follows_the_engine(client, model_server, monkeypatch):
+def test_the_step_follows_the_engine(client, model_server, db, monkeypatch):
     monkeypatch.setenv("FAKE_ENGINE_PAUSE", "0.15")
     _, messages = picture_started(client, model_server)
     job_id = messages[3]["data"]["id"]
@@ -658,9 +641,98 @@ def test_the_step_follows_the_engine(client, model_server, monkeypatch):
         if job["state"] == "working":
             seen.append(job["step"])
             assert job["elapsed_s"] is not None and job["ahead"] == 0
+            # one moment for each finished step, in order
+            kept = jobs.get(job_id, db_path=db)
+            if kept.state == "working":
+                assert len(kept.step_ends) == kept.step
+                assert list(kept.step_ends) == sorted(kept.step_ends)
         time.sleep(0.05)
     assert seen == sorted(seen) and len(set(seen)) >= 3  # it rose, step by step
     assert job["state"] == "done" and job["step"] == 8
+
+
+class Running:
+    """The engine's process as the worker follows it: running until `returncode` is
+    set."""
+
+    returncode: int | None = None
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+
+def test_the_moment_each_step_ends_is_kept_and_a_jump_gives_the_steps_between_it(
+    db, picture_engine, tmp_path
+):
+    worker = jobs.Worker(picture_engine.engine, db_path=db)
+    jobs.make("chat-1", "t1", FOX, "small", db_path=db)
+    job = jobs._take(db)
+    output = tmp_path / "output.txt"
+    output.write_bytes(b"")
+    process = Running()
+    began = time.monotonic() - 10.0  # the job began ten seconds ago
+    watching = threading.Thread(
+        target=worker._watch, args=(job, process, output, began)
+    )
+    watching.start()
+
+    def printed(step):
+        with output.open("ab") as printing:
+            printing.write(f"\r 12%|#  | {step}/8 [00:01<00:07,  1.00s/it]".encode())
+        until(lambda: jobs.get(job.id, db_path=db).step == step, f"step {step}")
+
+    printed(1)
+    time.sleep(0.5)
+    printed(3)  # two steps ended between two looks
+    process.returncode = 0
+    watching.join(5)
+
+    ends = jobs.get(job.id, db_path=db).step_ends
+    assert len(ends) == 3
+    assert 10.0 <= ends[0] < 12.0
+    assert ends[1] == ends[2] and ends[1] - ends[0] >= 0.4
+    # the page is not sent them: it shows the step, never a time
+    assert "step_ends" not in jobs.page(jobs.get(job.id, db_path=db), db_path=db)
+
+
+def test_a_table_made_before_jobs_kept_their_step_ends_gains_the_column(db):
+    with closing(sqlite3.connect(db)) as old, old:
+        old.execute("""
+            CREATE TABLE media_jobs (
+                n             INTEGER PRIMARY KEY AUTOINCREMENT,
+                id            TEXT NOT NULL UNIQUE,
+                thread_id     TEXT NOT NULL,
+                turn_id       TEXT NOT NULL,
+                kind          TEXT NOT NULL,
+                description   TEXT NOT NULL,
+                size          TEXT NOT NULL,
+                seed          INTEGER NOT NULL,
+                state         TEXT NOT NULL,
+                step          INTEGER NOT NULL DEFAULT 0,
+                steps         INTEGER NOT NULL,
+                made_at       TEXT NOT NULL,
+                started_at    TEXT,
+                ended_at      TEXT,
+                seconds       REAL,
+                attachment_id TEXT,
+                error         TEXT
+            )
+        """)
+        old.execute(
+            "INSERT INTO media_jobs (id, thread_id, turn_id, kind, description, size, "
+            "seed, state, step, steps, made_at, ended_at, seconds) VALUES ('old', "
+            "'chat-1', 't1', 'picture', ?, 'small', 7, 'done', 8, 8, "
+            "'2026-12-07T10:00:00+00:00', '2026-12-07T10:01:00+00:00', 41.0)",
+            (FOX,),
+        )
+
+    job = jobs.get("old", db_path=db)
+
+    assert (job.state, job.step, job.step_ends, job.seconds) == ("done", 8, (), 41.0)
+    with closing(sqlite3.connect(db)) as opened:
+        columns = [row[1] for row in opened.execute("PRAGMA table_info(media_jobs)")]
+    assert columns.count("step_ends") == 1
+    jobs.get("old", db_path=db)  # opened again: the column is not added twice
 
 
 # ---------- asking first after text written by others ----------
@@ -693,7 +765,7 @@ def test_after_text_written_by_others_it_asks_and_a_yes_starts_the_job(
         {"label": "Size", "value": "Small", "was": None},
         {"label": "Quality", "value": "Normal", "was": None},
     ]
-    assert asked["note"] == "About 40 s."
+    assert asked["note"] is None
     assert messages[-1]["data"] == {"stopped": "needs_decision"}
     assert jobs.of_thread(thread_id, db_path=db) == []  # nothing started yet
 
@@ -980,3 +1052,311 @@ def test_every_delete_that_removes_a_chats_files_removes_its_jobs(db, delete):
             thread_id, cutoff="2021-01-01", db_path=db
         )
     assert jobs.of_thread(thread_id, db_path=db) == []
+
+
+# ---------- how the pictures are doing, as the model reads it ----------
+
+NOW = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC)
+PICTURE = f'Picture of "{FOX}" (small, normal)'
+
+
+def a_job(started: float | None = None, **changes) -> jobs.Job:
+    """A job of the chat ``chat-1``, working at step 0 of 8, begun `started` seconds
+    before `NOW`, with any field changed."""
+    job = jobs.Job(
+        n=1,
+        id="job-1",
+        thread_id="chat-1",
+        turn_id="t1",
+        kind="picture",
+        description=FOX,
+        size="small",
+        seed=7,
+        state="working",
+        step=0,
+        steps=8,
+        step_ends=(),
+        made_at=(NOW - timedelta(minutes=5)).isoformat(),
+        started_at=None
+        if started is None
+        else (NOW - timedelta(seconds=started)).isoformat(),
+        ended_at=None,
+        seconds=None,
+        attachment_id=None,
+        error=None,
+    )
+    return replace(job, **changes)
+
+
+def said(job: jobs.Job, ahead: int = 0) -> str:
+    """The line the model reads of `job` at `NOW`."""
+    return pictures.line(job, ahead, NOW)
+
+
+def test_a_working_picture_before_its_first_step_ends_is_on_step_one():
+    assert said(a_job(started=9.4)) == (
+        f"{PICTURE}: being drawn, on step 1 of 8, which also loads the picture model. "
+        "It has been running for 9 s."
+    )
+
+
+def test_a_working_picture_after_one_step_says_what_that_step_took():
+    job = a_job(started=24.6, step=1, step_ends=(21.2,))
+    assert said(job) == (
+        f"{PICTURE}: being drawn, on step 2 of 8 (1 finished). Step 1 took 21 s, as "
+        "it also loads the picture model. Step 2 has been running for 3 s."
+    )
+
+
+def test_after_two_steps_the_second_is_said_on_its_own():
+    job = a_job(started=28.0, step=2, step_ends=(21.0, 25.0))
+    assert said(job) == (
+        f"{PICTURE}: being drawn, on step 3 of 8 (2 finished). Step 1 took 21 s, as "
+        "it also loads the picture model; step 2 took 4 s. Step 3 has been running "
+        "for 3 s."
+    )
+
+
+def test_after_several_steps_the_average_leaves_the_first_out():
+    # steps 2 to 4 took 4.1, 3.9 and 4.2 s: about 4 s each; the first took 21 s
+    job = a_job(started=36.4, step=4, step_ends=(21.0, 25.1, 29.0, 33.2))
+    assert said(job) == (
+        f"{PICTURE}: being drawn, on step 5 of 8 (4 finished). Step 1 took 21 s, as "
+        "it also loads the picture model; steps 2 to 4 took about 4 s each. Step 5 "
+        "has been running for 3 s."
+    )
+
+
+def test_a_picture_whose_steps_are_all_finished_is_on_its_last_step():
+    ends = (60.0, 64.0, 68.0, 72.0)
+    job = a_job(started=75.0, step=4, steps=4, step_ends=ends)
+    assert said(job) == (
+        'Picture of "' + FOX + '" (small, quick): being drawn, on step 4 of 4: all its '
+        "steps are finished, and the picture is being finished. Step 1 took 1 min, as "
+        "it also loads the picture model; steps 2 to 4 took about 4 s each."
+    )
+
+
+@pytest.mark.parametrize(
+    ("ahead", "line"),
+    [
+        (0, "waiting, and it is next."),
+        (1, "waiting, behind 1 other picture."),
+        (3, "waiting, behind 3 other pictures."),
+    ],
+)
+def test_a_waiting_picture_says_how_many_are_ahead(ahead, line):
+    assert said(a_job(state="waiting"), ahead) == f"{PICTURE}: {line}"
+
+
+def test_an_ended_picture_says_how_it_ended():
+    done = a_job(started=100.0, state="done", step=8, seconds=75.4)
+    assert said(done) == f"{PICTURE}: done, it took 1 min 15 s. It is in the chat."
+    failed = a_job(state="failed", error=jobs.NO_MEMORY)
+    assert said(failed) == (
+        f"{PICTURE}: failed. There was not enough memory to make the picture."
+    )
+    assert said(a_job(state="cancelled")) == f"{PICTURE}: cancelled."
+
+
+def a_result(entry_id: int, turn_id: str, text: str) -> record.Entry:
+    """A recorded result of `make_picture`."""
+    payload = {
+        "request_id": f"call_{entry_id}",
+        "tool_name": "make_picture",
+        "result": text,
+        "trusted": True,
+        "fence": None,
+        "is_error": False,
+        "ms": 3,
+    }
+    return record.Entry(entry_id, "chat-1", turn_id, "tool", payload, "")
+
+
+def started(job: jobs.Job) -> str:
+    return (
+        f'Started making a picture of "{job.description}" ({job.size}, '
+        f"{jobs.quality(job)}). It appears in the chat when it is finished."
+    )
+
+
+def test_each_result_is_shown_as_its_own_job_is_and_one_with_no_job_as_recorded():
+    one = a_job(n=1, id="job-1", state="done", seconds=40.0)
+    two = a_job(n=2, id="job-2", state="waiting")  # the same picture, asked twice
+    cat = a_job(n=3, id="job-3", turn_id="t2", description="a cat", state="cancelled")
+    declined = "The user declined to run 'make_picture'."
+    gone = started(a_job(turn_id="t3", description="an owl"))  # its job was removed
+    results = [
+        a_result(10, "t1", started(one)),
+        a_result(11, "t1", started(two)),
+        a_result(12, "t1", declined),
+        a_result(20, "t2", started(cat)),
+        a_result(30, "t3", gone),
+    ]
+
+    lines = pictures.shown(results, [(one, 0), (two, 1), (cat, 0)], NOW)
+
+    assert lines == {
+        10: f"{PICTURE}: done, it took 40 s. It is in the chat.",
+        11: f"{PICTURE}: waiting, behind 1 other picture.",
+        20: 'Picture of "a cat" (small, normal): cancelled.',
+    }
+
+
+def test_the_jobs_read_are_the_chats_with_those_ahead_of_each_waiting_one(db):
+    def made(thread_id):
+        return jobs.make(thread_id, "t1", FOX, "small", db_path=db)[0].id
+
+    first = made("chat-1")
+    elsewhere = made("chat-2")  # another chat's, before ours in line
+    working, waiting = made("chat-1"), made("chat-1")
+    jobs.cancel(first, db_path=db)
+    with jobs._connect(db) as connection:
+        connection.execute(
+            "UPDATE media_jobs SET state = 'working' WHERE id = ?", (working,)
+        )
+
+    found = jobs.with_ahead("chat-1", db_path=db)
+
+    assert [(job.id, job.state, ahead) for job, ahead in found] == [
+        (first, "cancelled", 0),
+        (working, "working", 0),
+        (waiting, "waiting", 2),  # the other chat's and the working one
+    ]
+    assert [job.id for job, _ in jobs.with_ahead("chat-2", db_path=db)] == [elsewhere]
+    assert jobs.with_ahead("chat-3", db_path=db) == []
+
+
+@pytest.fixture
+def reads(monkeypatch):
+    """The chats whose jobs were read for a request (`jobs.with_ahead`), in order."""
+    read = []
+    with_ahead = jobs.with_ahead
+
+    def counted(thread_id, *, db_path):
+        read.append(thread_id)
+        return with_ahead(thread_id, db_path=db_path)
+
+    monkeypatch.setattr(jobs, "with_ahead", counted)
+    return read
+
+
+def tool_messages(chat) -> list[str]:
+    return [m["content"] for m in chat.json["messages"] if m["role"] == "tool"]
+
+
+def user_messages(chat) -> list[str]:
+    return [m["content"] for m in chat.json["messages"] if m["role"] == "user"]
+
+
+def test_a_chat_without_a_started_picture_reads_no_job(client, model_server, reads):
+    picture_started(client, model_server)  # another chat's picture
+    reads.clear()
+    model_server.script(
+        final(tool_calls=[tool_call("calculate", {"expression": "2+2"})]),
+        reply("It is 4."),
+    )
+    thread_id = new_thread(client)
+    whole_turn(client, thread_id, "what is 2+2?")
+    idle(client, thread_id)
+    assert reads == []
+    assert user_messages(model_server.chats[-1]) == ["what is 2+2?"]
+
+
+def test_a_started_pictures_result_is_shown_as_its_job_is_read_once_a_turn(
+    client, model_server, db, reads
+):
+    thread_id, first = picture_started(client, model_server)
+    done = jobs.get(ended(client, first[3]["data"]["id"])["id"], db_path=db)
+    reads.clear()
+    model_server.script(
+        final(tool_calls=[tool_call("calculate", {"expression": "2+2"})]),
+        asks_for("a cat"),
+    )
+
+    messages = whole_turn(client, thread_id, "how is my fox?", "c2")
+    idle(client, thread_id)
+
+    one, two = model_server.chats[-2:]
+    line = pictures.line(done, 0, datetime.now(UTC))
+    assert line.startswith(f"{PICTURE}: done, it took ")
+    assert tool_messages(one) == [line]  # in place of the recorded sentence
+    assert user_messages(one) == ["draw me a fox", "how is my fox?"]
+    # one read for the turn: both of its calls show the same line
+    assert reads == [thread_id]
+    assert tool_messages(two)[0] == line
+    # code's account of its own job: the turn has not read text written by others
+    assert "job" in events(messages) and "decision" not in events(messages)
+    # the record keeps the sentence it was given
+    [kept, _, _] = [
+        e for e in record.entries(thread_id, db_path=db) if e.kind == "tool"
+    ]
+    assert kept.payload["result"] == started(done)
+
+
+def test_a_picture_being_drawn_is_shown_on_its_step(
+    client, model_server, db, monkeypatch
+):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "hang")  # stops after its first step
+    thread_id, first = picture_started(client, model_server)
+    working = first[3]["data"]["id"]
+    until(lambda: job_of(client, working)["step"] >= 1, "the first step")
+    model_server.script(reply("It is on its way."))
+
+    whole_turn(client, thread_id, "how is it going?", "c2")
+    idle(client, thread_id)
+
+    [shown] = tool_messages(model_server.chats[-1])
+    assert shown.startswith(
+        f"{PICTURE}: being drawn, on step 2 of 8 (1 finished). Step 1 took "
+    )
+    assert "Step 2 has been running for " in shown
+
+
+def test_once_its_job_has_ended_the_request_begins_the_same_from_turn_to_turn(
+    client, model_server, db
+):
+    thread_id, first = picture_started(client, model_server)
+    ended(client, first[3]["data"]["id"])
+    model_server.script(reply("Hello."), reply("You are welcome."))
+
+    whole_turn(client, thread_id, "hi", "c2")
+    idle(client, thread_id)
+    whole_turn(client, thread_id, "thanks", "c3")
+    idle(client, thread_id)
+
+    earlier, later = (chat.json["messages"] for chat in model_server.chats[-2:])
+    assert json.dumps(later[: len(earlier)]) == json.dumps(earlier)
+    assert len(later) == len(earlier) + 2  # the reply to "hi", then "thanks"
+
+
+def test_a_result_whose_job_is_gone_is_shown_as_recorded(client, model_server, db):
+    thread_id, first = picture_started(client, model_server)
+    ended(client, first[3]["data"]["id"])
+    jobs.forget(thread_id, db_path=db)
+    model_server.script(reply("Hello."))
+
+    whole_turn(client, thread_id, "hi", "c2")
+    idle(client, thread_id)
+
+    recorded = (
+        f'Started making a picture of "{FOX}" (small, normal). It appears in the chat '
+        "when it is finished."
+    )
+    assert tool_messages(model_server.chats[-1]) == [recorded]
+
+
+def test_the_read_ahead_shows_the_lines_the_next_turn_shows(client, model_server, db):
+    thread_id, first = picture_started(client, model_server)
+    ended(client, first[3]["data"]["id"])
+    model_server.script(
+        reply("Ok", done_reason="length", output_tokens=1), reply("Hello.")
+    )
+
+    assert READ_AHEAD(thread_id, settings=runs.settings(), db_path=db)
+    whole_turn(client, thread_id, "hi", "c2")
+    idle(client, thread_id)
+
+    ahead, turn = (chat.json["messages"] for chat in model_server.chats[-2:])
+    assert tool_messages(model_server.chats[-2])[0].startswith(f"{PICTURE}: done")
+    assert json.dumps(turn[: len(ahead)]) == json.dumps(ahead)

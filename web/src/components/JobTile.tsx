@@ -1,20 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import {
-  announcement,
-  endedWords,
-  MISSING_WORDS,
-  secondsLeft,
-  stepShare,
-  stepWords,
-  timeLeftWords,
-  waitingWords,
-} from '../core/jobs'
+import { announcement, endedWords, MISSING_WORDS, stepShare, stepWords, waitingWords } from '../core/jobs'
 import type { Job } from '../core/types'
 import { jobKey, tookJob, useServices, type ShownJob } from '../services'
-
-/** The tick of the time left between two reads. */
-const TICK_MS = 1000
 
 interface Props {
   threadId: string
@@ -25,9 +13,9 @@ interface Props {
 
 /**
  * A picture being made: quiet, like the working line, under the answer's text. While it
- * waits, its place in line; while it works, its step, the time left and a thin line that
- * fills by step; either way what is being made, one line, and Cancel. One that failed or
- * was cancelled is one line, as a turn's ending is.
+ * waits, its place in line; while it works, the step it is drawing and a thin line that
+ * fills by the steps finished (no time is foretold); either way what is being made, one
+ * line, and Cancel. One that failed or was cancelled is one line, as a turn's ending is.
  */
 export function JobTile({ threadId, shown, arriving }: Props) {
   const { job, missing } = shown
@@ -51,13 +39,7 @@ export function JobTile({ threadId, shown, arriving }: Props) {
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-baseline gap-x-2 text-status text-ink">
             <span>{working ? 'Making your picture' : waitingWords(job.ahead)}</span>
-            {working && (step !== null || job.elapsed_s !== null) && (
-              <span className="text-meta text-ink-muted">
-                {step}
-                {step !== null && job.elapsed_s !== null && ' · '}
-                {job.elapsed_s !== null && <TimeLeft job={job} />}
-              </span>
-            )}
+            {working && step !== null && <span className="text-meta text-ink-muted">{step}</span>}
           </p>
           {/* One line, cut with an ellipsis; a screen reader reads it whole. */}
           <p className="truncate text-meta text-ink-muted">{job.description}</p>
@@ -73,23 +55,6 @@ export function JobTile({ threadId, shown, arriving }: Props) {
       </div>
     </div>
   )
-}
-
-/**
- * The time left in words, from the job's last read, counted down here between reads
- * (`secondsLeft` stops the count a little past the read, so it never runs ahead of the
- * backend for long).
- */
-function TimeLeft({ job }: { job: Job }) {
-  // The ticks since the read that gave this time; a read with a new time starts them again.
-  const [since, setSince] = useState({ elapsed: job.elapsed_s, ticks: 0 })
-  if (since.elapsed !== job.elapsed_s) setSince({ elapsed: job.elapsed_s, ticks: 0 })
-  useEffect(() => {
-    const timer = setInterval(() => setSince((s) => ({ ...s, ticks: s.ticks + 1 })), TICK_MS)
-    return () => clearInterval(timer)
-  }, [job.elapsed_s])
-  const left = secondsLeft(job, (since.ticks * TICK_MS) / 1000)
-  return left === null ? null : <>{timeLeftWords(left)}</>
 }
 
 /** Cancels the job: off while the call is out; the tile then takes the job the backend answers with. */

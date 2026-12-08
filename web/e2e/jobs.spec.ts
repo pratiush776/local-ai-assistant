@@ -4,12 +4,13 @@ import { expect, test } from './fixtures'
 
 // A picture made in the background, against the stand-in backend (mock/server.mjs): a
 // message that starts with "draw" sets one to be made. The job waits 2.5 s, works through 9
-// steps of 0.7 s, and is done with a square picture; "hold" keeps it at step 4 of 9, "fail"
-// fails it at step 3. Each chat has its own line of jobs.
+// steps of 0.7 s, and is done with a square picture; "hold" stops it once 4 steps are
+// finished (its tile says "Step 5 of 9"), "fail" fails it as its third step ends. Each chat
+// has its own line of jobs.
 
 const WIDTHS = [720, 320, 390, 864, 1024, 1440, 1920]
 const HEIGHT = 900
-const REPLY = 'Making your picture. It should take about 1 min 15 s.'
+const REPLY = "I'm on it."
 const FAILED = 'The picture engine stopped before the picture was finished.'
 
 const main = (page: Page) => page.getByRole('main')
@@ -49,7 +50,7 @@ async function send(page: Page, words: string) {
   await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
 }
 
-/** The step a tile shows ("Step 4 of 9" is 4), or 0 when it shows none. */
+/** The step a tile shows ("Step 5 of 9" is 5), or 0 when it shows none. */
 async function stepOf(tile: Locator): Promise<number> {
   const words = (await tile.textContent()) ?? ''
   return Number(/Step (\d+) of 9/.exec(words)?.[1] ?? 0)
@@ -135,9 +136,10 @@ test('a picture asked for shows its tile with the reply, steps on, and is replac
   await quiet(400)
   expect(await page.evaluate(() => (window as unknown as { risen: number }).risen)).toBe(0)
 
-  // It works, step by step, with the time left.
+  // It works, step by step, and foretells no time.
   await expect(tile).toContainText('Making your picture', { timeout: 10_000 })
-  await expect(tile).toContainText(/Step \d of 9 · about (a minute|\d+ seconds) left|a few seconds left/)
+  await expect(tile).toContainText(/Step \d of 9/)
+  await expect(tile).not.toContainText(/left|second|minute|about/)
   await expect(said(page)).toHaveText('Making your picture.')
   const first = await stepOf(tile)
   await expect.poll(() => stepOf(tile), { timeout: 10_000 }).toBeGreaterThan(first)
@@ -217,11 +219,10 @@ test('a chat reloaded while its picture is made shows the tile, and it keeps goi
 test('Cancel while it works: off while asked, then the tile says so and the reads stop', async ({ page }) => {
   await askForPicture(page, 'Draw a lighthouse in the fog hold')
   const tile = tiles(page)
-  await expect(tile).toContainText('Step 4 of 9', { timeout: 10_000 })
-  await expect(tile).toContainText('about 40 seconds left')
-  // The thin line is filled by step: 4 of 9.
-  const fill = await tile.locator('.h-1 > div').evaluate((el) => Number.parseFloat(getComputedStyle(el).scale))
-  expect(fill).toBeCloseTo(4 / 9, 3)
+  await expect(tile).toContainText('Step 5 of 9', { timeout: 10_000 })
+  // The thin line is filled by the steps finished: 4 of 9, once its move there has ended.
+  const fill = () => tile.locator('.h-1 > div').evaluate((el) => Number.parseFloat(getComputedStyle(el).scale))
+  await expect.poll(fill).toBeCloseTo(4 / 9, 3)
 
   await page.route('**/v0/jobs/*/cancel', async (route) => {
     await quiet(600)
@@ -266,13 +267,13 @@ test("a picture that fails says the backend's sentence, as an ending line", asyn
 
 test('two pictures in one chat both show, the second waiting behind the first', async ({ page }) => {
   await askForPicture(page, 'Draw a fox in the snow hold')
-  await expect(tiles(page)).toContainText('Step 4 of 9', { timeout: 10_000 })
+  await expect(tiles(page)).toContainText('Step 5 of 9', { timeout: 10_000 })
   await send(page, 'Draw an owl on a branch')
   const [first, second] = [tiles(page).first(), tiles(page).nth(1)]
   await expect(tiles(page)).toHaveCount(2)
   await expect(second).toContainText('1 picture ahead of yours')
   await expect(second).toContainText('An owl on a branch')
-  await expect(first).toContainText('Step 4 of 9')
+  await expect(first).toContainText('Step 5 of 9')
   // The first cancelled, the second goes on.
   await first.getByRole('button', { name: 'Cancel' }).click()
   await expect(line(page, 'Cancelled.')).toBeVisible()
@@ -283,7 +284,7 @@ test('two pictures in one chat both show, the second waiting behind the first', 
 
 test('reads stop while the chat is left or the page is hidden, and start again on return', async ({ page }) => {
   const address = await askForPicture(page, 'Draw a bridge at night hold')
-  await expect(tiles(page)).toContainText('Step 4 of 9', { timeout: 10_000 })
+  await expect(tiles(page)).toContainText('Step 5 of 9', { timeout: 10_000 })
   const reads = countJobReads(page)
   await quiet(2200)
   expect(reads.count()).toBeGreaterThanOrEqual(1)
@@ -298,7 +299,7 @@ test('reads stop while the chat is left or the page is hidden, and start again o
 
   await page.goBack()
   await expect(page).toHaveURL(address)
-  await expect(tiles(page)).toContainText('Step 4 of 9')
+  await expect(tiles(page)).toContainText('Step 5 of 9')
   await expect.poll(() => reads.count(), { timeout: 3000 }).toBeGreaterThan(away + 1)
 
   // The page hidden, as another tab is chosen.
@@ -316,7 +317,7 @@ test('a read that fails keeps the tile as it was and is tried again; a job no lo
 }) => {
   await askForPicture(page, 'Draw a garden in spring hold')
   const tile = tiles(page)
-  await expect(tile).toContainText('Step 4 of 9', { timeout: 10_000 })
+  await expect(tile).toContainText('Step 5 of 9', { timeout: 10_000 })
 
   let failing = 0
   await page.route(/\/v0\/jobs\/[^/]+$/, async (route) => {
@@ -327,10 +328,10 @@ test('a read that fails keeps the tile as it was and is tried again; a job no lo
     return route.continue()
   })
   await expect.poll(() => failing, { timeout: 6000 }).toBe(3)
-  await expect(tile).toContainText('Step 4 of 9')
+  await expect(tile).toContainText('Step 5 of 9')
   const reads = countJobReads(page)
   await expect.poll(() => reads.count(), { timeout: 3000 }).toBeGreaterThanOrEqual(2)
-  await expect(tile).toContainText('Step 4 of 9')
+  await expect(tile).toContainText('Step 5 of 9')
 
   await page.unrouteAll()
   await page.route(/\/v0\/jobs\/[^/]+$/, (route) => route.fulfill({ status: 404, json: { error: 'not_found' } }))
@@ -341,16 +342,16 @@ test('a read that fails keeps the tile as it was and is tried again; a job no lo
   expect(after.count()).toBe(0)
 })
 
-/** The chats of the four states the screenshots show: working at step 4, waiting behind another, failed, made. */
+/** The chats of the four states the screenshots show: working on step 5, waiting behind another, failed, made. */
 async function jobStates(page: Page): Promise<Record<string, string>> {
   const made = await askForPicture(page, 'Draw a sailing boat on a calm lake at dawn')
   await expect(main(page).getByRole('button', { name: 'Picture 1 of 1' })).toBeVisible({ timeout: 15_000 })
   const failed = await askForPicture(page, 'Draw a castle on a hill at sunrise fail')
   await expect(line(page, FAILED)).toBeVisible({ timeout: 15_000 })
   const working = await askForPicture(page, 'Draw a red fox curled up asleep in fresh snow at dusk, with soft light hold')
-  await expect(tiles(page)).toContainText('Step 4 of 9', { timeout: 10_000 })
+  await expect(tiles(page)).toContainText('Step 5 of 9', { timeout: 10_000 })
   const waiting = await askForPicture(page, 'Draw a lighthouse on a cliff in the fog hold')
-  await expect(tiles(page)).toContainText('Step 4 of 9', { timeout: 10_000 })
+  await expect(tiles(page)).toContainText('Step 5 of 9', { timeout: 10_000 })
   await send(page, 'Draw an owl on a branch under the moon')
   await expect(tiles(page).nth(1)).toContainText('1 picture ahead of yours')
   return { working, waiting, failed, made }
@@ -358,7 +359,7 @@ async function jobStates(page: Page): Promise<Record<string, string>> {
 
 /** What each state's screen shows once it is drawn. */
 async function drawn(page: Page, name: string) {
-  if (name === 'working') await expect(tiles(page)).toContainText('about 40 seconds left')
+  if (name === 'working') await expect(tiles(page)).toContainText('Step 5 of 9')
   if (name === 'waiting') await expect(tiles(page).nth(1)).toContainText('1 picture ahead of yours')
   if (name === 'failed') await expect(line(page, FAILED)).toBeVisible()
   if (name === 'made') await expect(main(page).getByRole('img', { name: 'Picture 1 of 1' })).toHaveJSProperty('complete', true)

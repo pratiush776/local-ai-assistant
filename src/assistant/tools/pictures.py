@@ -3,27 +3,43 @@ has a picture engine (`media.jobs`), as a group of its own (`SOURCE`), at the me
 
 A request starts a job and returns at once: the picture is drawn in the background and
 appears in the chat when it is done. The turn ends with the tool's own sentence (the
-result's ``reply``: how long it takes, or that it waits behind others), with no other
-model call, and the page is handed the job (the result's ``job``). The model reads that
-a picture of the description was started, so a later request can build on it.
+result's ``reply``: that it is under way, or that it waits behind others), with no
+other model call, and the page is handed the job (the result's ``job``). The model reads
+that a picture of the description was started (`STARTED_RESULT`), so a later request
+can build on it. No time is foretold: how long a picture takes is not known in advance.
 
 It does not ask: the user asked for the picture. In a turn that has read text written
 by others it asks after all (`Tool.asks_once_tainted`), since a planted instruction
 could have asked for it. It runs only inside a turn of a chat (`tool.turn`): the job
 belongs to that turn.
+
+In each later request, the recorded result of a request that started a picture is
+shown as its job is at that moment (`result_lines`): waiting, the step being drawn
+with how long the finished steps took and how long the current one has run, or how it
+ended. The record keeps the sentence it was given; a job ended is shown the same way
+from then on.
 """
+
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from assistant.media import jobs
 from assistant.tools.tool import Card, Failure, Row, Tool, ToolResult, turn
 
+if TYPE_CHECKING:
+    from assistant.conversations.record import Entry
+
 SOURCE = "pictures"
+NAME = "make_picture"
 MAX_DESCRIPTION = 1000  # the most characters a description may have
 
 DESCRIPTION = (
     "Make a new picture for the user from a description: draw, paint, generate or "
     "create an image, an illustration or a photo-like picture of something. The "
-    "picture is square. It takes from half a minute to a few minutes, by its size, "
-    "and then appears in the chat. Only for making a NEW picture: it can not change a "
+    "picture is square. It is drawn in the background, and appears in the chat when "
+    "it is done. Only for making a NEW picture: it can not change a "
     "picture the user attached, and to find a picture or a photo the user already has "
     "(in an email or a file), search for it instead. A question about what something "
     "real looks like is not a request for a picture: answer it in words."
@@ -66,20 +82,47 @@ PARAMETERS = {
     "required": ["description"],
 }
 
-STARTED = "Making your picture. It should take about {about}."
+STARTED = "I'm on it."
 BEHIND_ONE = "Your picture is in line behind another one."
 BEHIND = "Your picture is in line behind {ahead} others."
 NO_CHAT = "Error: a picture can only be made in a chat."
+# The result the model reads when a picture was started, as it is recorded.
+STARTED_RESULT = (
+    'Started making a picture of "{description}" ({size}, {quality}). It appears in the '
+    "chat when it is finished."
+)
 
-
-def about(seconds: int) -> str:
-    """A duration as the person reads it, to the nearest 5 seconds: '40 s',
-    '1 min 15 s', '2 min'."""
-    rounded = 5 * round(seconds / 5)
-    minutes, rest = divmod(rounded, 60)
-    if not minutes:
-        return f"{rest} s"
-    return f"{minutes} min {rest} s" if rest else f"{minutes} min"
+# A started picture's result as the model reads it later (`result_lines`): which picture
+# it is (`PICTURE`), then how its job is now. Only what has happened is said: the step
+# being drawn (one after those finished, the step the page shows), the time the
+# finished steps took and the time the current one has run, never when it will be done.
+PICTURE = 'Picture of "{description}" ({size}, {quality})'
+WAITING_NEXT = "{picture}: waiting, and it is next."
+WAITING_BEHIND_ONE = "{picture}: waiting, behind 1 other picture."
+WAITING_BEHIND = "{picture}: waiting, behind {ahead} other pictures."
+FIRST_STEP = (
+    "{picture}: being drawn, on step 1 of {steps}, which also loads the picture model. "
+    "It has been running for {running}."
+)
+ON_STEP = (
+    "{picture}: being drawn, on step {current} of {steps} ({finished} finished). "
+    "{took} Step {current} has been running for {running}."
+)
+LAST_STEPS_DONE = (
+    "{picture}: being drawn, on step {steps} of {steps}: all its steps are finished, and "
+    "the picture is being finished. {took}"
+)
+TOOK_FIRST = "Step 1 took {first}, as it also loads the picture model."
+TOOK_SECOND = (
+    "Step 1 took {first}, as it also loads the picture model; step 2 took {each}."
+)
+TOOK_EACH = (
+    "Step 1 took {first}, as it also loads the picture model; steps 2 to {finished} "
+    "took about {each} each."
+)
+DONE = "{picture}: done, it took {took}. It is in the chat."
+FAILED = "{picture}: failed. {error}"
+CANCELLED = "{picture}: cancelled."
 
 
 def _size(size: str | None) -> str:
@@ -126,11 +169,122 @@ def _card(args: dict) -> Card:
             Row("Size", size.capitalize()),
             Row("Quality", quality.capitalize()),
         ),
-        note=f"About {about(jobs.about_seconds(size, quality))}.",
+        note=None,
         done="Picture started",
         not_done="Not made",
         failed="Couldn't start the picture",
     )
+
+
+def _started(job: jobs.Job) -> str:
+    """The result recorded for the request that started `job`."""
+    return STARTED_RESULT.format(
+        description=job.description, size=job.size, quality=jobs.quality(job)
+    )
+
+
+def result_lines(
+    thread_id: str | None, entries: Sequence["Entry"], *, db_path: Path
+) -> dict[int, str]:
+    """For each result among the chat's `entries` of a request that started a picture,
+    by its entry id, the line that shows how its job is now (`shown`). No read when
+    `entries` hold no result of `NAME` that is not an error; else one read of the chat's
+    jobs (`jobs.with_ahead`)."""
+    results = [
+        entry
+        for entry in entries
+        if entry.kind == "tool"
+        and entry.payload["tool_name"] == NAME
+        and not entry.payload["is_error"]
+    ]
+    if thread_id is None or not results:
+        return {}
+    found = jobs.with_ahead(thread_id, db_path=db_path)
+    return shown(results, found, datetime.now(UTC))
+
+
+def shown(
+    results: Sequence["Entry"], found: list[tuple[jobs.Job, int]], now: datetime
+) -> dict[int, str]:
+    """The line of each of `results` (results of `NAME`) whose job is among `found`
+    (jobs, each with how many are before it while it waits), at the moment `now`. A
+    result's job is the one of its turn whose started sentence (`STARTED_RESULT`) is the
+    result, taken in the order the jobs were made; a result with no such job (one that
+    started nothing, or whose job is gone) has no line."""
+    of_turn: dict[str | None, list[tuple[jobs.Job, int]]] = {}
+    for job, ahead in found:
+        of_turn.setdefault(job.turn_id, []).append((job, ahead))
+    lines: dict[int, str] = {}
+    for entry in results:
+        unmatched = of_turn.get(entry.turn_id, [])
+        for at, (job, ahead) in enumerate(unmatched):
+            if _started(job) == entry.payload["result"]:
+                lines[entry.id] = line(job, ahead, now)
+                del unmatched[at]
+                break
+    return lines
+
+
+def line(job: jobs.Job, ahead: int, now: datetime) -> str:
+    """How `job` is at the moment `now`, `ahead` the jobs before it while it waits."""
+    picture = PICTURE.format(
+        description=job.description, size=job.size, quality=jobs.quality(job)
+    )
+    if job.state == "waiting":
+        if ahead == 0:
+            return WAITING_NEXT.format(picture=picture)
+        if ahead == 1:
+            return WAITING_BEHIND_ONE.format(picture=picture)
+        return WAITING_BEHIND.format(picture=picture, ahead=ahead)
+    if job.state == "working":
+        return _working(job, picture, now)
+    if job.state == "done":
+        return DONE.format(picture=picture, took=_seconds(job.seconds or 0.0))
+    if job.state == "failed":
+        return FAILED.format(picture=picture, error=job.error or jobs.FAILED)
+    return CANCELLED.format(picture=picture)
+
+
+def _working(job: jobs.Job, picture: str, now: datetime) -> str:
+    """A working job's line: the step it is on (one after those finished, at most its
+    last), what the finished ones took, and how long the current one has been
+    running."""
+    ends = job.step_ends
+    finished = len(ends)
+    since_start = (
+        0.0
+        if job.started_at is None
+        else (now - datetime.fromisoformat(job.started_at)).total_seconds()
+    )
+    running = _seconds(since_start - (ends[-1] if ends else 0.0))
+    if not finished:
+        return FIRST_STEP.format(picture=picture, steps=job.steps, running=running)
+    first = _seconds(ends[0])
+    if finished == 1:
+        took = TOOK_FIRST.format(first=first)
+    else:
+        # the first step is left out: it also loads the picture model
+        each = _seconds((ends[-1] - ends[0]) / (finished - 1))
+        wording = TOOK_SECOND if finished == 2 else TOOK_EACH
+        took = wording.format(first=first, each=each, finished=finished)
+    if finished >= job.steps:
+        return LAST_STEPS_DONE.format(picture=picture, steps=job.steps, took=took)
+    return ON_STEP.format(
+        picture=picture,
+        current=finished + 1,
+        steps=job.steps,
+        finished=finished,
+        took=took,
+        running=running,
+    )
+
+
+def _seconds(seconds: float) -> str:
+    """A time that has passed, in whole seconds: '4 s', '1 min 15 s', '2 min'."""
+    minutes, rest = divmod(max(0, round(seconds)), 60)
+    if not minutes:
+        return f"{rest} s"
+    return f"{minutes} min {rest} s" if rest else f"{minutes} min"
 
 
 def tools(worker: jobs.Worker) -> tuple[Tool, ...]:
@@ -147,22 +301,20 @@ def tools(worker: jobs.Worker) -> tuple[Tool, ...]:
         job, ahead = worker.add(
             thread_id, turn_id, described, _size(size), _quality(quality)
         )
-        drawn = jobs.quality(job)
         if ahead == 0:
-            reply = STARTED.format(about=about(jobs.about_seconds(job.size, drawn)))
+            reply = STARTED
         elif ahead == 1:
             reply = BEHIND_ONE
         else:
             reply = BEHIND.format(ahead=ahead)
         return ToolResult(
-            f'Started making a picture of "{described}" ({job.size}, {drawn}). It '
-            "appears in the chat when it is finished.",
+            _started(job),
             {"reply": reply, "job": jobs.page(job, db_path=worker.db_path)},
         )
 
     return (
         Tool(
-            name="make_picture",
+            name=NAME,
             description=DESCRIPTION,
             parameters=PARAMETERS,
             run=make_picture,

@@ -22,11 +22,12 @@
 //   "email"        finds the five latest emails: the chat's Mail view (a `view` event),
 //                  then one line.
 //   "draw …"       (a message that starts with "draw") sets a picture to be made: a
-//                  look-up, a `job` event, then "Making your picture. It should take about
-//                  1 min 15 s." The job waits 2.5 s, then works through 9 steps, 0.7 s
-//                  each, and is done with a small square picture, which the turn's
-//                  `reply_attachments` then hold. "hold" in the message keeps it at step 4
-//                  of 9 until it is cancelled; "fail" makes it fail at step 3. Each chat
+//                  look-up, a `job` event, then "I'm on it." The job waits 2.5 s, then
+//                  works through 9 steps, 0.7 s each, and is done with a small square
+//                  picture, which the turn's `reply_attachments` then hold. "hold" in
+//                  the message stops it once 4 of its 9 steps are finished (drawing step
+//                  5) until it is cancelled; "fail" makes it fail as its third step
+//                  ends. Each chat
 //                  has its own line of jobs (so a job held in one test never holds up
 //                  another's): a second picture asked for in a chat waits behind the first,
 //                  its `ahead` saying how many. `GET /v0/jobs/{id}` reads a job and
@@ -136,9 +137,8 @@ const CUT_ANSWER =
 
 const SHORT_ANSWER = 'Here is a short answer from the stand-in backend. Nothing was looked up.'
 
-/** A picture job: its steps, its expected duration, and the stand-in's pace through them. */
+/** A picture job: its steps, and the stand-in's pace through them. */
 const JOB_STEPS = 9
-const JOB_ABOUT_S = 75
 /** How long a job first in line waits before it starts working. */
 const JOB_WAIT_MS = 2500
 const JOB_STEP_MS = 700
@@ -146,7 +146,7 @@ const JOB_STEP_MS = 700
 const JOB_HOLD_STEP = 4
 const JOB_FAIL_STEP = 3
 const JOB_ERROR = 'The picture engine stopped before the picture was finished.'
-const JOB_REPLY = 'Making your picture. It should take about 1 min 15 s.'
+const JOB_REPLY = "I'm on it."
 /** The side of the pictures the stand-in makes, in pixels: they are square. */
 const PICTURE_SIDE = 256
 
@@ -757,7 +757,7 @@ const jobActive = (job) => job.state === 'waiting' || job.state === 'working'
 /** A chat's jobs still in line or being made, in order. */
 const lineOf = (thread) => [...jobs.values()].filter((job) => job.thread === thread && jobActive(job))
 
-/** A job as web/API.md gives it. Its time so far follows its step. */
+/** A job as web/API.md gives it. Its time so far follows its step, at the stand-in's pace. */
 function publicJob(job) {
   return {
     id: job.id,
@@ -765,8 +765,7 @@ function publicJob(job) {
     state: job.state,
     step: job.step,
     steps: JOB_STEPS,
-    about_s: JOB_ABOUT_S,
-    elapsed_s: job.state === 'waiting' ? null : Math.round((job.step / JOB_STEPS) * JOB_ABOUT_S * 10) / 10,
+    elapsed_s: job.state === 'waiting' ? null : (job.step * JOB_STEP_MS) / 1000,
     ahead: job.state === 'waiting' ? lineOf(job.thread).indexOf(job) : 0,
     size: 'medium',
     description: job.description,
@@ -804,7 +803,10 @@ function newJob(thread, turn, message) {
   return job
 }
 
-/** The chat's first job in line starts working after a short wait, unless one works already. */
+/**
+ * The chat's first job in line starts working after a short wait, unless one works already:
+ * with no step finished, as the backend's does, and its first step ends a step's time later.
+ */
 function nextInLine(thread) {
   const first = lineOf(thread)[0]
   if (!first || first.state === 'working' || first.timer) return
@@ -812,7 +814,10 @@ function nextInLine(thread) {
     first.timer = null
     if (first.state !== 'waiting') return
     first.state = 'working'
-    nextStep(first)
+    first.timer = setTimeout(() => {
+      first.timer = null
+      nextStep(first)
+    }, JOB_STEP_MS)
   }, JOB_WAIT_MS)
 }
 

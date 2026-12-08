@@ -229,8 +229,6 @@ export interface Job {
   state: JobState
   step: number
   steps: number
-  /** The whole job's expected duration for its size, in seconds. */
-  about_s: number
   /** Seconds since it started working; `null` before. */
   elapsed_s: number | null
   /** How many jobs are before it while it waits; 0 otherwise. */

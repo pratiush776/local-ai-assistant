@@ -8,13 +8,6 @@ import type { Attachment, Job } from './types'
 /** How often a job that is waiting or working is read again. */
 export const POLL_MS = 1000
 
-/**
- * How far past its last read the page counts a job's time on by itself, in seconds: a
- * little more than one read apart, so the count goes on between reads and stops soon
- * after the reads do.
- */
-export const COUNT_AHEAD_S = 2
-
 /** A job still in line or being made; any other has ended for good. */
 export const isActive = (job: Job): boolean => job.state === 'waiting' || job.state === 'working'
 
@@ -63,39 +56,19 @@ export function waitingWords(ahead: number): string {
   return ahead === 1 ? '1 picture ahead of yours' : `${ahead} pictures ahead of yours`
 }
 
-/** A working job's step ("Step 4 of 9"); `null` before its first step. */
+/**
+ * The step a working job is drawing ("Step 5 of 9" once 4 are finished, "Step 1 of 9" from
+ * its start), at most its last: the step the assistant names too. `null` for one not working.
+ */
 export function stepWords(job: Job): string | null {
-  if (job.step < 1 || job.steps < 1) return null
-  return `Step ${Math.min(job.step, job.steps)} of ${job.steps}`
+  if (job.state !== 'working' || job.steps < 1) return null
+  return `Step ${Math.min(Math.max(job.step, 0) + 1, job.steps)} of ${job.steps}`
 }
 
 /** How much of a working job is done, from 0 to 1, by its step. */
 export function stepShare(job: Job): number {
   if (job.state !== 'working' || job.steps < 1) return 0
   return Math.min(Math.max(job.step / job.steps, 0), 1)
-}
-
-/**
- * The seconds a working job has left, `sinceReadS` seconds after it was read: its expected
- * duration less its time so far, counted on past the read by at most `COUNT_AHEAD_S`.
- * `null` for a job that is not working or has no time yet.
- */
-export function secondsLeft(job: Job, sinceReadS: number): number | null {
-  if (job.state !== 'working' || job.elapsed_s === null) return null
-  return job.about_s - job.elapsed_s - Math.min(Math.max(sinceReadS, 0), COUNT_AHEAD_S)
-}
-
-/**
- * Time left in words: "about 40 seconds left" to the nearest 5 seconds, "about a minute
- * left" and "about 3 minutes left" to the nearest minute from a minute on, and never under
- * "a few seconds left".
- */
-export function timeLeftWords(seconds: number): string {
-  const rounded = Math.round(seconds / 5) * 5
-  if (rounded <= 5) return 'a few seconds left'
-  if (rounded < 60) return `about ${rounded} seconds left`
-  const minutes = Math.max(1, Math.round(seconds / 60))
-  return minutes === 1 ? 'about a minute left' : `about ${minutes} minutes left`
 }
 
 /** The line a job that ended without its picture is drawn as, or `null` for any other. */

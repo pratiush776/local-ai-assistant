@@ -33,7 +33,9 @@ the entries added since. The builder never shortens or summarises anything on it
 initiative; only a recorded note does. (The exceptions: `Request.waiting_on`, and
 the chat's app view, passed in as `mail`: the rows of the list on the screen and the
 text of the item open on it change with the view, and a click's line, and a list the
-user asked for on the screen, move to the newest user message, see `build`.)
+user asked for on the screen, move to the newest user message, see `build`; and a
+result passed in `result_lines`, shown as its line, which follows the work it started
+until that work has ended.)
 
 **Rule 2: old results in short form, by note.** A tool result covered by a ``cleared``
 note is shown as a stub: tool, arguments, size, and for a trusted result its first
@@ -689,6 +691,7 @@ def _lay_out(
     settings: Settings,
     mail: "View | None",
     pictures: Pictures | None,
+    result_lines: Mapping[int, str],
 ) -> _Layout:
     out = _Layout()
     clicked = _screen_event(entries)
@@ -843,7 +846,7 @@ def _lay_out(
             result = results.pop(request["id"], None)
             if result is not None:
                 short = result.id <= cleared_through
-                content = _shown_result(
+                content = result_lines.get(result.id) or _shown_result(
                     result.payload,
                     request,
                     short,
@@ -1030,6 +1033,7 @@ def build(
     settings: Settings,
     mail: "View | None" = None,
     pictures: Pictures | None = None,
+    result_lines: Mapping[int, str] | None = None,
 ) -> Request | DoesNotFit:
     """The request for the model's next call, or why there can not be one.
 
@@ -1054,6 +1058,11 @@ def build(
     picture it can not read (it raises LookupError) is left out, and its message says
     so in a line (`PICTURE_GONE`); saying so in the log is the reader's to do.
 
+    `result_lines` holds, by the id of a result's entry, the line it is shown as in
+    place of what was recorded, in full or in short form: the caller's account of work
+    the result started that goes on after it (how a picture is doing). The record is
+    not changed; a result it does not name is shown as usual.
+
     The instructions, the menu, the profile and whether the model sees pictures are
     arguments, not record: if a caller passes different ones on the next call, the
     request changes from that point on and the builder can not know. Keep them fixed
@@ -1063,7 +1072,9 @@ def build(
     `result.tools`) once its `waiting_on` is empty; a `DoesNotFit` says what has to
     happen first (`result.needs`).
     """
-    layout = _lay_out(entries, instructions, profile, settings, mail, pictures)
+    layout = _lay_out(
+        entries, instructions, profile, settings, mail, pictures, result_lines or {}
+    )
     sizes, _ = _measure(layout, tools, settings)
     if sizes.total > sizes.limit:
         return _why_not(layout, sizes, settings)
@@ -1100,6 +1111,7 @@ def plan_summary(
     settings: Settings,
     mail: "View | None" = None,
     pictures: Pictures | None = None,
+    result_lines: Mapping[int, str] | None = None,
 ) -> SummaryPlan | None:
     """Which leading turns a summary should cover, or None when none is due.
 
@@ -1116,7 +1128,9 @@ def plan_summary(
     This only chooses the range. Writing the text is a model call; recording it is
     `record.append_note(thread, turn, "summary", {"text": ..., "through": plan.through})`.
     """
-    layout = _lay_out(entries, instructions, profile, settings, mail, pictures)
+    layout = _lay_out(
+        entries, instructions, profile, settings, mail, pictures, result_lines or {}
+    )
     sizes, sized = _measure(layout, tools, settings)
     if sizes.before_current_turn <= settings.summarise_above:
         return None

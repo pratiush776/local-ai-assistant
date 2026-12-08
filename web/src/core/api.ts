@@ -83,7 +83,6 @@ export function readJob(item: unknown): Job | null {
     state,
     step: count(job.step),
     steps: count(job.steps),
-    about_s: count(job.about_s),
     elapsed_s: typeof job.elapsed_s === 'number' && Number.isFinite(job.elapsed_s) ? job.elapsed_s : null,
     ahead: count(job.ahead),
     size: job.size as Job['size'],
