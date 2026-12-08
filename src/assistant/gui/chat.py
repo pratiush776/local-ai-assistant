@@ -322,7 +322,8 @@ def _drive(stream: Iterator, ctx: dict, turn_cites):
         for ev in stream:
             ctx["events"].append(ev)
             if ev.kind == "approval_request":
-                capture(ctx["text"], ctx["events"])  # the part before the pause
+                # the part before the pause
+                capture(ctx["text"], ctx["events"], thread_id=thread_id)
                 yield _ask_frame(ctx, ev, turn_cites)
                 return
             _fold(ev, ctx)
@@ -343,7 +344,8 @@ def _drive(stream: Iterator, ctx: dict, turn_cites):
     finally:
         _let_go(thread_id, stream)
         if "done" in ctx:
-            capture(ctx["text"], ctx["events"])  # diagnostic trace; never fatal
+            # diagnostic trace; never fatal
+            capture(ctx["text"], ctx["events"], thread_id=thread_id)
             surface.finish_in_background(stream)
         else:
             # Before `done` the loop records the turn as stopped, with what was shown.

@@ -109,7 +109,7 @@ def chat() -> None:
             _trace("stopped")
         except engine.ApprovalError:
             _trace("that request is no longer waiting for a decision")
-        capture(user_msg, events)
+        capture(user_msg, events, thread_id=thread_id)
         answer = state["answer"]
         if answer and not state["started"]:  # nothing streamed — print once
             print(f"assistant › {answer}")

@@ -11,9 +11,11 @@ away changes nothing, and the turn runs to its end and is recorded. Only `Runs.s
 (`engine.cancel`) stops a turn: the engine's generator is never closed early, since a
 generator closed before ``done`` records the turn as stopped.
 
-At the engine's ``done`` the run publishes ``done``, ends, and its trace is captured;
-the worker then reads the generator to its end without publishing (the summary the loop
-writes after an answer). An ended run can still be joined for `KEEP_SECONDS`.
+At the engine's ``done`` the turn's trace is captured, labelled with its chat, and then
+the run publishes ``done`` and ends: a chat may be deleted from ``done`` on, and its
+trace is on disk by then. The worker then reads the generator to its end without
+publishing (the summary the loop writes after an answer), which a delete stops and waits
+for (`Runs.settle`). An ended run can still be joined for `KEEP_SECONDS`.
 
 A run that gave its chat the first reply with text also gives the chat a written name
 (`titles`): the chat is `naming` from that turn's ``done`` until the name is written,
@@ -140,7 +142,9 @@ class Run:
     the readers waiting for the next one. It ends with its ``done`` message. `text` is
     the message it answers, or the answer it continues its turn with; `client_id` is
     the message's (None for an answer's run); `answer` is the answer (None for a
-    message's run); `speech` its answer read aloud (None when it is not)."""
+    message's run); `speech` its answer read aloud (None when it is not). `drained` is
+    set once its worker has read the engine's generator to the end (the work after the
+    answer included)."""
 
     def __init__(
         self,
@@ -158,6 +162,7 @@ class Run:
         self.stop_asked = False
         self.ended_at: float | None = None
         self.finished = threading.Event()
+        self.drained = threading.Event()
         self._messages: list[Message] = []
         self._waiting: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
         self._lock = threading.Lock()
@@ -224,10 +229,16 @@ class Runs:
         self._lock = threading.Lock()
 
     def _get(self, thread_id: str) -> Run | None:
-        """Under the lock: drop the runs past their keep time, then the thread's."""
+        """Under the lock: drop the runs past their keep time, then the thread's. A run
+        whose generator is still being read (a summary after the answer) is kept, so a
+        delete can wait for it (`settle`)."""
         now = time.monotonic()
         for kept, run in list(self._runs.items()):
-            if run.ended_at is not None and now - run.ended_at >= KEEP_SECONDS:
+            if (
+                run.ended_at is not None
+                and now - run.ended_at >= KEEP_SECONDS
+                and run.drained.is_set()
+            ):
                 del self._runs[kept]
         return self._runs.get(thread_id)
 
@@ -290,6 +301,16 @@ class Runs:
             self._held.pop(thread_id, None)
             if gone:
                 self._runs.pop(thread_id, None)
+
+    def settle(self, thread_id: str) -> bool:
+        """For a chat held for its delete, before it is erased: stop the work the
+        engine still does in it after an answer (the summaries, a read-ahead:
+        `engine.cancel`), and wait for the chat's run to read its generator to the end,
+        at most `SHUTDOWN_SECONDS`, so nothing that work writes (a summary's model-call
+        record) lands after the erase. False when it did not end in time."""
+        engine.cancel(thread_id)
+        run = self.get(thread_id)
+        return run is None or run.drained.wait(SHUTDOWN_SECONDS)
 
     def start(
         self,
@@ -428,18 +449,22 @@ class Runs:
                     # thread did not reach it
                     engine.cancel(run.thread_id)
                 for message in _messages(event, run.answer):
-                    if message[0] == "done" and not answered:
-                        # before done is published, so the screen's read of the list
-                        # at the turn's end already says a name is on its way
-                        naming = self._begin_naming(run.thread_id)
+                    if message[0] == "done":
+                        # before done is published: from done on, the chat may be
+                        # deleted, and its trace must not land after that
+                        self._trace(run, events)
+                        if not answered:
+                            # so the screen's read of the list at the turn's end
+                            # already says a name is on its way
+                            naming = self._begin_naming(run.thread_id)
                     self._publish(run, *message)
-                if run.ended:
-                    self._trace(run, events)
         except Exception:
             if run.ended:
                 log.exception("the loop failed after the answer in %s", run.thread_id)
             else:
                 log.exception("the turn in thread %s failed", run.thread_id)
+        finally:
+            run.drained.set()
         if not run.ended:  # it raised, or ended without done: no reader waits forever
             self._publish(run, "done", {"stopped": "model_error"})
         if naming:
@@ -494,9 +519,9 @@ class Runs:
 
     @staticmethod
     def _trace(run: Run, events: list[Event]) -> None:
-        """Record the turn's trace. A trace is for looking back: one that can not be
-        written is logged, and the loop's work after the answer still runs."""
+        """Record the turn's trace, labelled with its chat. A trace is for looking back:
+        one that can not be written is logged, and the turn goes on."""
         try:
-            recorder.capture(run.text, events)
+            recorder.capture(run.text, events, thread_id=run.thread_id)
         except Exception:
             log.exception("the trace of the turn in %s was not written", run.thread_id)

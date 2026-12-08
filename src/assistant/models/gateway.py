@@ -40,13 +40,15 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
 import httpx
+
+from assistant.trace import lines
 
 log = logging.getLogger(__name__)
 
@@ -198,6 +200,15 @@ def log_call(record: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
+
+
+def erase_calls(turn_ids: Collection[str]) -> None:
+    """Take the records of the calls made for the turns `turn_ids` out of every daily
+    file of the log, as their chat is deleted. A record of no turn stays: it carries
+    nothing of a chat. Raises OSError when a file can not be rewritten."""
+    with _log_lock:
+        for path in sorted(CALL_LOG_DIR.glob("????-??-??.jsonl")):
+            lines.drop(path, lambda record: record.get("turn_id") in turn_ids)
 
 
 _listeners: list[Callable[[dict], None]] = [log_call]

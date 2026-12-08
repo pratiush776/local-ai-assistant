@@ -22,11 +22,11 @@ to the backend (the page still calls its own origin).
 | `GET /v0/threads` | The chats, newest first (at most 100). Threads started by background jobs are not listed. | `{"threads": [{"thread_id", "title", "last_message_at", "running", "naming", "memory", "deleting"}]}` |
 | `POST /v0/threads` | A fresh, empty chat. | `201` `{"thread_id"}` |
 | `GET /v0/threads/{id}` | One chat, as it was shown. | `{"thread_id", "title", "turns": [Turn], "running", "naming", "memory", "deleting", "created_at", "stats": Stats}`; `404` when there is no such chat |
-| `DELETE /v0/threads/{id}?unsaved=save\|discard` | Deletes a chat (see "Deleting a chat"). | `204` deleted; `202` `{"memory": "saving"}` it is being saved to memory and is deleted after; `409` `{"error": "not_saved" \| "saving" \| "busy"}`; `404` no such chat; `422` `{"error": "unsaved"}` when `unsaved` is anything else |
+| `DELETE /v0/threads/{id}?unsaved=save\|discard` | Deletes a chat (see "Deleting a chat"). | `204` deleted; `202` `{"memory": "saving"}` it is being saved to memory and is deleted after; `409` `{"error": "not_saved" \| "saving" \| "busy"}`; `404` no such chat; `422` `{"error": "unsaved"}` when `unsaved` is anything else; `500` `{"error": "leftovers"}` deleted, but not everything of it could be erased |
 | `POST /v0/threads/{id}/save` | Saves a chat to memory now; the chat stays (see "Saving a chat to memory now"). | `202` `{"memory": "saving"}`; `204` nothing to do; `409` `{"error": "busy"}`; `404` no such chat |
 | `POST /v0/threads/{id}/messages` | Sends a message and starts a turn. Body `{"text", "client_id", "attachments"}`; `attachments` (optional, default `[]`) is a list of 0 to 4 ids of pictures uploaded to this chat (see "Pictures"). | An event stream (below). `404` no such chat; `409` `{"error": "busy"}` a turn is already running there; `422` empty text with no picture; `422` `{"error": "attachments"}` more than 4 ids, an id twice, or an id that is not a picture of this chat (nothing is started) |
-| `POST /v0/threads/{id}/attachments` | Uploads a picture for a message of this chat (see "Pictures"). Body: the file's bytes; header `Content-Type: image/jpeg \| image/png \| image/webp`. | `201` `{"id", "kind": "image", "media_type", "bytes"}`; `413` over 5 MB; `415` another type, or bytes that are not that type; `404` no such chat |
-| `GET /v0/threads/{id}/attachments/{attachment_id}` | A picture of this chat. | The bytes, as their media type; `404` for anything that is not there |
+| `POST /v0/threads/{id}/attachments` | Uploads a picture for a message of this chat (see "Pictures"). Body: the file's bytes; header `Content-Type: image/jpeg \| image/png \| image/webp`. | `201` `{"id", "kind": "image", "media_type", "bytes"}`; `413` over 5 MB; `415` another type, or bytes that are not that type; `404` no such chat; `409` `{"error": "busy"}` while the chat is being deleted |
+| `GET /v0/threads/{id}/attachments/{attachment_id}` | A picture of this chat. | The bytes, as their media type, with `Cache-Control: no-store` (the browser keeps no copy); `404` for anything that is not there |
 | `POST /v0/threads/{id}/decisions/{request_id}` | Answers the question a turn is waiting on (see "Asking before a change"). Body `{"answer": "yes" \| "no"}`. | An event stream: the rest of that turn. `404` no such chat; `409` `{"error": "decided"}` the question is not waiting; `409` `{"error": "busy"}`; `422` `{"error": "answer"}` for any other answer |
 | `GET /v0/threads/{id}/events?after={n}` | Joins the turn that is running in the chat (or ended in the last minute), from the event after `n`. `after=0` replays it from the start. | An event stream, or `204` when there is nothing to join |
 | `POST /v0/threads/{id}/stop` | Stops the running turn. | `{"stopped": true \| false}`; the open stream then ends with `done` |
@@ -100,10 +100,17 @@ such chat. While it is being saved, a message sent to the chat is refused with `
 
 ## Deleting a chat
 
-A deleted chat is gone from the list and reads as `404`. Its conversation is erased from
-the chats' record, and its pictures with it, sent or not. What was saved to memory from it stays (that is what saving is for).
-The per-turn trace files (`data/traces`, kept for looking back while the product is
-built) are not touched by a delete: they carry no chat id today.
+A deleted chat is gone from the list and reads as `404`, and nothing of it is left to
+retrieve: its row and its conversation are erased from the database (and overwritten in
+the database file), with its pictures, sent or not, its picture jobs, its per-turn trace
+records (`data/traces`) and the records of its model calls (`data/traces/model_calls`).
+What was saved to memory from it stays (that is what saving is for).
+
+If the chat is deleted but something of it could not be erased, the answer is `500`
+`{"error": "leftovers"}`: the chat is gone all the same, and deleting it again (which
+answers `404`) erases what it can still find of it: its pictures, its picture jobs and
+the turn records that name it, but not the model-call records of its turns, which are
+found only through the chat's record.
 
 What `DELETE /v0/threads/{id}` does depends on the chat's `memory`:
 
@@ -115,8 +122,9 @@ What `DELETE /v0/threads/{id}` does depends on the chat's `memory`:
 
 - A chat is never deleted unsaved by accident: that takes the explicit `unsaved=discard`.
 - `409` `{"error": "busy"}` while a turn is running in the chat (stop it first).
-- From a `202` until the chat is gone, `deleting` is true and a message sent to the chat
-  is refused with `409` `{"error": "busy"}`.
+- From a `202` until the chat is gone, `deleting` is true and a message sent to the chat,
+  a picture uploaded to it and a click on its app view are refused with `409`
+  `{"error": "busy"}`.
 - If the saving fails, the chat is kept: `memory` is `"pending"` again and `deleting` false.
 - Saving is model work and can take a minute; the turn of another chat may wait behind it.
 
@@ -176,9 +184,9 @@ sent in the message's `attachments`. A picture is JPEG, PNG or WebP, at most 5 M
 backend reads what it is from the file's own first bytes, and the `Content-Type` must
 name the same type (anything else, SVG included, is `415`). A picture is read back with
 `GET /v0/threads/{id}/attachments/{attachment_id}` (served `inline`, never sniffed as
-another type, and cacheable for good: a picture never changes). An upload that is never
-sent stays until its chat is deleted; deleting a chat deletes its pictures, whether the
-user deletes it or its text expires.
+another type, and never stored by the browser, so a deleted chat's pictures are not left
+in its cache). An upload that is never sent stays until its chat is deleted; deleting a
+chat deletes its pictures, whether the user deletes it or its time is up.
 
 Which model answers is chosen in Settings, and **what it takes comes from the model
 server** (`takes` of `GET /v0/models`):

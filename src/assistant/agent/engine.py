@@ -1598,7 +1598,7 @@ def _asked_list(
     and recorded as a request of it (`_screen_call`), the click's ``screen_event``
     data, and whether it was shown from a kept page too old (the tool's
     ``data["stale"]``: it is to be listed again, `_fetch_ahead`). None when the list
-    could not be made (the tool's sentence is logged, and nothing is recorded)."""
+    could not be made (the tool's name is logged, and nothing is recorded)."""
     if action == "search" and app.search_arguments is not None:
         words = str(value)
         arguments = app.search_arguments(words)
@@ -1621,8 +1621,12 @@ def _asked_list(
         or screen.view is None
         or screen.view.app is not app
     ):
+        # the tool's name, never its result: that is the chat's, and a log outlives it
         log.warning(
-            "a %s list asked for on the screen could not be made: %s", app.name, found
+            "a %s list asked for on the screen could not be made: %s %s",
+            app.name,
+            app.list_tool,
+            "failed" if found.failed else "made no list of it",
         )
         return None
     request_id = _screen_call(thread_id, app.list_tool, arguments, found, ms, db_path)
@@ -1652,7 +1656,9 @@ def _fetch_ahead(
         with _screen(thread_id, db_path, ahead=True):
             ahead = registry.run(app.list_tool, {})
         if ahead.failed:
-            log.info("a %s page was not fetched ahead: %s", app.name, ahead)
+            log.info(
+                "a %s page was not fetched ahead: %s failed", app.name, app.list_tool
+            )
     except Exception:
         log.exception("fetching ahead for a %s list failed", app.name)
 
@@ -1673,7 +1679,7 @@ def _list_again(thread_id: str, app: app_view.App, shown: int, db_path: Path) ->
         found = registry.run(app.list_tool, arguments)
     ms = round((time.perf_counter() - started) * 1000)
     if found.failed:
-        log.info("a %s list was not listed again: %s", app.name, found)
+        log.info("a %s list was not listed again: %s failed", app.name, app.list_tool)
         return
     if not screen.changed or screen.view is None or screen.view.version != shown + 1:
         return  # the same rows, or the chat's view changed meanwhile

@@ -31,7 +31,9 @@ def test_the_gui_ignores_a_model_call_event(monkeypatch):
     from assistant.gui import chat
 
     traced = []
-    monkeypatch.setattr(chat, "capture", lambda text, events: traced.append(events))
+    monkeypatch.setattr(
+        chat, "capture", lambda text, events, thread_id: traced.append(events)
+    )
     monkeypatch.setattr(chat.surface, "finish_in_background", lambda stream: None)
     display = [
         {"role": "user", "content": "q"},

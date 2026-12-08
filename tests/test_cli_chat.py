@@ -62,7 +62,7 @@ def cli(db, monkeypatch):
     monkeypatch.setattr(
         assistant,
         "capture",
-        lambda text, events: state["traces"].append((text, events)),
+        lambda text, events, thread_id: state["traces"].append((text, events)),
     )
 
     def typed(prompt=""):

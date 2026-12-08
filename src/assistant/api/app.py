@@ -879,16 +879,21 @@ def create_app(
 
     def save_then_delete(thread_id: str) -> None:
         """On a worker thread: harvest the chat (`harvested`), and delete it if it was
-        saved. If the harvest fails or is not won, the chat is kept and the failure is
-        logged. The chat's hold ends either way."""
+        saved, once the engine's work in it has ended (`runs.Runs.settle`). If the
+        harvest fails or is not won, or that work does not end in time, the chat is kept
+        and the failure is logged. Something of the deleted chat that could not be
+        erased is logged as an error by the delete. The chat's hold ends either way."""
         gone = False
         try:
             if not harvested(thread_id):
                 return
+            if not live.settle(thread_id):
+                log.warning("the saved chat %s was not deleted: busy", thread_id)
+                return
             outcome = conversations.delete_chat(
                 thread_id, discard=False, db_path=db_path
             )
-            gone = outcome == "deleted"
+            gone = outcome in ("deleted", "leftovers")
             if not gone:
                 log.warning("the saved chat %s was not deleted: %s", thread_id, outcome)
         except Exception:
@@ -1109,12 +1114,20 @@ def create_app(
     def delete(thread_id: str, unsaved: str | None = None) -> Response:
         """Delete a chat; what it does follows the chat's `memory` and `unsaved`
         (web/API.md, "Deleting a chat"). The chat is held for its delete (no turn starts
-        in it) until it is gone or kept. A chat with something unsaved is never deleted
-        unsaved without ``unsaved=discard``: `conversations.delete_chat` refuses it."""
+        in it) until it is gone or kept, and the engine's work in it after its last
+        answer is stopped and waited for (`runs.Runs.settle`) before it is erased. A
+        chat with something unsaved is never deleted unsaved without
+        ``unsaved=discard``: `conversations.delete_chat` refuses it.
+
+        A chat deleted but not wholly erased answers 500 ``{"error": "leftovers"}``
+        (the store logs what was left); it reads as gone, and deleting it again (a 404)
+        erases what it can still find of it (`conversations.delete_chat`)."""
         if unsaved not in (None, "save", "discard"):
             return JSONResponse({"error": "unsaved"}, status_code=422)
-        thread = chat(thread_id)
-        if thread is None or thread.job_id is not None:
+        thread = conversations.get_thread(thread_id, db_path=db_path)
+        if thread is not None and (
+            thread.status == "deleted" or thread.job_id is not None
+        ):
             return _not_found()
         held = live.hold(thread_id, "deleting")
         if held == "busy":
@@ -1126,19 +1139,28 @@ def create_app(
         gone = handed_over = False
         try:
             thread = chat(thread_id)  # as it is now that it is held
-            if thread is None:
-                return _not_found()
-            stored = conversations.memory_states([thread], db_path=db_path)[thread_id]
+            stored = (
+                None
+                if thread is None
+                else conversations.memory_states([thread], db_path=db_path)[thread_id]
+            )
             if unsaved == "save" and stored == "pending":
                 in_background(save_then_delete, thread_id)
                 handed_over = True  # the worker ends the hold
                 return JSONResponse({"memory": "saving"}, status_code=202)
+            refused = stored == "saving" or (
+                stored == "pending" and unsaved != "discard"
+            )  # by `delete_chat`, which decides: nothing needs to settle for it
+            if not refused and not live.settle(thread_id):
+                return JSONResponse({"error": "busy"}, status_code=409)
             outcome = conversations.delete_chat(
                 thread_id, discard=unsaved == "discard", db_path=db_path
             )
-            gone = outcome == "deleted"
-            if gone:
+            gone = outcome in ("deleted", "leftovers")
+            if outcome == "deleted":
                 return Response(status_code=204)
+            if outcome == "leftovers":
+                return JSONResponse({"error": "leftovers"}, status_code=500)
             if outcome == "missing":
                 return _not_found()
             return JSONResponse({"error": outcome}, status_code=409)
@@ -1211,9 +1233,13 @@ def create_app(
         its `Content-Type` names, one of `attachments.ACCEPTED`, that its own first
         bytes show it is. 201 ``{"id", "kind", "media_type", "bytes"}``; 415 for any
         other type, or bytes that are not that type; 413 over the cap; 404 when there
-        is no such chat."""
+        is no such chat; 409 ``{"error": "busy"}`` while it is being deleted. A chat
+        deleted while its file was saved keeps nothing: it is looked at again once the
+        file is saved (its delete has erased its row before it removes its files)."""
         if await asyncio.to_thread(chat, thread_id) is None:
             return _not_found()
+        if live.deleting(thread_id):
+            return JSONResponse({"error": "busy"}, status_code=409)
         claimed = request.headers.get("content-type", "")
         claimed = claimed.partition(";")[0].strip().lower()
         if claimed not in files.ACCEPTED:
@@ -1231,14 +1257,22 @@ def create_app(
             )
         except ValueError:  # a chat whose id can not be part of a path
             return _not_found()
+        if await asyncio.to_thread(chat, thread_id) is None:
+            await asyncio.to_thread(files.remove, thread_id, db_path=db_path)
+            return _not_found()
+        if live.deleting(thread_id):
+            await asyncio.to_thread(
+                files.discard, thread_id, saved["id"], db_path=db_path
+            )
+            return JSONResponse({"error": "busy"}, status_code=409)
         return JSONResponse(saved, status_code=201)
 
     @app.get(f"{API}/threads/{{thread_id}}/attachments/{{attachment_id}}")
     def attachment(thread_id: str, attachment_id: str):
         """A file of the chat (`upload`), as its media type, shown in place and never
-        sniffed as another; kept by the browser for good, as it never changes. 404 for
-        any file or chat that is not there; an id `upload` could not have given is not
-        looked for."""
+        sniffed as another; never stored by the browser, so a deleted chat's pictures
+        are not left in its cache. 404 for any file or chat that is not there; an id
+        `upload` could not have given is not looked for."""
         if not files.is_id(attachment_id) or chat(thread_id) is None:
             return _not_found()
         try:
@@ -1251,7 +1285,7 @@ def create_app(
             headers={
                 "X-Content-Type-Options": "nosniff",
                 "Content-Disposition": "inline",
-                "Cache-Control": "private, max-age=31536000, immutable",
+                "Cache-Control": "no-store",
             },
         )
 
@@ -1295,12 +1329,13 @@ def create_app(
         a version, with `app`, Mail when none) in a chat that has no view of it, in
         place of another app's. Code does it, with no model call
         (`engine.screen_click`); the model is told with the user's next message.
-        Refused while a turn runs or a question waits.
+        Refused while a turn runs or a question waits, and while the chat is being
+        deleted.
 
         "window" (with `first` and `last`) is no click: the page reports the rows on
         the person's screen, which the model is shown from its next request on
         (`engine.screen_window`). It is taken while a turn runs or a question waits,
-        and the version stays."""
+        and the version stays; it is refused while the chat is being deleted."""
         action = body.action
         if action == "window":
             return _window(thread_id, body)
@@ -1329,7 +1364,7 @@ def create_app(
             value = body.query.strip()
         if chat(thread_id) is None:
             return _not_found()
-        if live.running(thread_id):
+        if live.running(thread_id) or live.deleting(thread_id):
             return JSONResponse({"error": "busy"}, status_code=409)
         done = engine.screen_click(
             thread_id,
@@ -1350,6 +1385,8 @@ def create_app(
             return JSONResponse({"error": "window"}, status_code=422)
         if chat(thread_id) is None:
             return _not_found()
+        if live.deleting(thread_id):
+            return JSONResponse({"error": "busy"}, status_code=409)
         done = engine.screen_window(
             thread_id, body.first, body.last, body.version, db_path=db_path
         )

@@ -122,11 +122,8 @@ def test_delete_clears_only_harvested_threads_past_the_ttl(db):
 
     cleared = harvest.delete_expired(NOW, long_ttl=timedelta(days=30), db_path=db)
     assert cleared == [tid]
-    t = store.get_thread(tid, db_path=db)
-    assert t.status == "deleted"
     assert record.entries(tid, db_path=db) == []  # raw content gone
-    # but the tombstone remains so a citation 'from your chat …' still resolves
-    assert t.title and t.thread_id == tid
+    assert store.get_thread(tid, db_path=db) is None  # and its row: no tombstone
 
 
 def test_delete_never_touches_an_unharvested_thread(db):
@@ -148,12 +145,10 @@ def test_delete_rechecks_eligibility_inside_the_transaction(db):
     )  # eligible at scan time
 
     store.set_pinned(tid, True, db_path=db)  # ...then pinned, after the scan
-    acted = store.delete_thread_content(
-        tid, cutoff=cutoff, now=NOW.isoformat(), db_path=db
-    )
-    assert acted is False  # the guarded UPDATE matched no row
+    acted = store.delete_thread_content(tid, cutoff=cutoff, db_path=db)
+    assert acted is False  # the guarded DELETE matched no row
     assert len(record.messages(tid, db_path=db)) == 2  # content preserved
-    assert store.get_thread(tid, db_path=db).status != "deleted"
+    assert store.get_thread(tid, db_path=db).status == "retired"  # row kept
 
 
 def test_delete_respects_pins_and_the_ttl(db):
@@ -250,29 +245,19 @@ def _harvested(db) -> str:
     return tid
 
 
-def test_delete_removes_the_threads_text_from_the_record_behind_its_gate(db):
+def test_delete_removes_the_thread_and_its_text_from_the_record_behind_its_gate(db):
     tid = _harvested(db)
     other = _retired_thread(db)  # not harvested: never deletable
-    kept_entries = record.entries(other, db_path=db)
-    before = _row(db, tid)
+    kept_entries, kept_row = record.entries(other, db_path=db), _row(db, other)
     assert record.entries(tid, db_path=db) and kept_entries
     assert "conversation_messages" not in _tables(db)
 
-    assert store.delete_thread_content(
-        tid, cutoff=CUTOFF, now=NOW.isoformat(), db_path=db
-    )
+    assert store.delete_thread_content(tid, cutoff=CUTOFF, db_path=db)
 
     assert record.entries(tid, db_path=db) == []  # every kind, tool results too
+    assert _row(db, tid) is None  # no tombstone: nothing of it is kept
     assert record.entries(other, db_path=db) == kept_entries  # others untouched
-    # the tombstone is as it always was: only the status changes
-    after = _row(db, tid)
-    changed = {
-        name
-        for name, old, new in zip(before.keys(), before, after, strict=True)
-        if old != new
-    }
-    assert changed == {"status"}
-    assert store.get_thread(tid, db_path=db).status == "deleted"
+    assert _row(db, other) == kept_row
     assert "conversation_messages" not in _tables(db)  # nothing made on the way
 
 
@@ -281,22 +266,32 @@ def test_a_refused_delete_removes_nothing(db):
     store.set_pinned(tid, True, db_path=db)  # the gate now refuses
     entries, row = record.entries(tid, db_path=db), _row(db, tid)
 
-    assert not store.delete_thread_content(
-        tid, cutoff=CUTOFF, now=NOW.isoformat(), db_path=db
-    )
+    assert not store.delete_thread_content(tid, cutoff=CUTOFF, db_path=db)
 
     assert record.entries(tid, db_path=db) == entries and entries
     assert _row(db, tid) == row
 
 
-def test_a_message_brings_a_deleted_thread_back_to_life(db):
+def _left_deleted(db, tid):
+    """What an older version left of a deleted chat: its row, status ``deleted``, title
+    and dates kept; its record erased."""
+    with store.connect(db) as con:
+        con.execute(
+            "UPDATE conversations SET status = 'deleted' WHERE thread_id = ?", (tid,)
+        )
+        con.execute("DELETE FROM thread_entries WHERE thread_id = ?", (tid,))
+
+
+@pytest.mark.parametrize("left", ["nothing", "an older version's row"])
+def test_a_message_brings_a_deleted_thread_back_to_life(db, left):
     # The text of a thread the delete rule expired is gone for good. If the thread is
     # written to again, the new text must not sit in the record unseen and unexpiring:
     # the thread is a live conversation again and goes through the whole cycle.
     tid = _harvested(db)
-    assert store.delete_thread_content(
-        tid, cutoff=CUTOFF, now=NOW.isoformat(), db_path=db
-    )
+    if left == "nothing":
+        assert store.delete_thread_content(tid, cutoff=CUTOFF, db_path=db)
+    else:
+        _left_deleted(db, tid)
     assert tid not in [t.thread_id for t in store.list_threads(db_path=db)]
 
     turn = record.new_turn_id()
@@ -341,9 +336,7 @@ def test_a_refused_delete_keeps_the_threads_pictures(db):
     folder = _with_a_picture(db, tid)
     store.set_pinned(tid, True, db_path=db)
 
-    assert not store.delete_thread_content(
-        tid, cutoff=CUTOFF, now=NOW.isoformat(), db_path=db
-    )
+    assert not store.delete_thread_content(tid, cutoff=CUTOFF, db_path=db)
 
     assert folder.exists()
 
@@ -510,32 +503,36 @@ def _entries(db, tid):
     return record.entries(tid, db_path=db)
 
 
-def test_deleting_a_saved_chat_leaves_its_tombstone_and_no_entries(db):
+def test_deleting_a_saved_chat_leaves_no_row_and_no_entries(db):
     *_, saved = _chats_in_every_state(db)
     store.set_pinned(saved, True, db_path=db)  # neither a pin nor its age keeps it
-    before = store.get_thread(saved, db_path=db)
 
     assert store.delete_chat(saved, discard=False, db_path=db) == "deleted"
 
-    after = store.get_thread(saved, db_path=db)
-    assert after.status == "deleted"
-    assert (after.title, after.extracted_at, after.retired_at) == (
-        before.title,
-        before.extracted_at,
-        before.retired_at,  # kept
-    )
+    assert store.get_thread(saved, db_path=db) is None  # no tombstone
     assert _entries(db, saved) == []
 
 
-def test_a_saved_chat_without_a_retirement_time_gets_one(db):
+def test_a_saved_chat_without_a_retirement_time_is_deleted_all_the_same(db):
     *_, saved = _chats_in_every_state(db)
     with store.connect(db) as con:
         con.execute(
             "UPDATE conversations SET retired_at = NULL WHERE thread_id = ?", (saved,)
         )
-    stamp = "2026-12-03T10:00:00+00:00"
-    assert store.delete_chat(saved, discard=False, now=stamp, db_path=db) == "deleted"
-    assert store.get_thread(saved, db_path=db).retired_at == stamp
+    assert store.delete_chat(saved, discard=False, db_path=db) == "deleted"
+    assert store.get_thread(saved, db_path=db) is None
+
+
+def test_a_delete_takes_the_live_chat_cursor_off_the_chat(db):
+    current = store.start_new(db_path=db)
+    other = store.create_thread(db_path=db)
+
+    assert store.delete_chat(other, discard=True, db_path=db) == "deleted"
+    assert store.current_thread_id(db_path=db) == current  # another chat's: kept
+
+    assert store.delete_chat(current, discard=True, db_path=db) == "deleted"
+    assert store.current_thread_id(db_path=db) is None
+    assert store.ensure_current_thread(db_path=db) != current  # a new one is opened
 
 
 @pytest.mark.parametrize("discard", [False, True])
@@ -573,12 +570,27 @@ def test_deleting_what_is_not_a_chat_does_nothing(db):
     store.delete_chat(saved, discard=False, db_path=db)
     job = _job_thread(db)
     said = _entries(db, job)
+    old = _retired_thread(db)
+    _left_deleted(db, old)
+    left = _row(db, old)
 
-    for tid in (saved, job, "no-such-thread"):
+    for tid in (saved, job, old, "no-such-thread"):
         assert store.delete_chat(tid, discard=True, db_path=db) == "missing"
-    assert store.get_thread(saved, db_path=db).status == "deleted"
+    assert store.get_thread(saved, db_path=db) is None
     assert store.get_thread(job, db_path=db) is not None
     assert _entries(db, job) == said
+    assert _row(db, old) == left  # an older version's row reads as no chat
+
+
+def test_a_row_an_older_version_left_deleted_is_no_chat(db):
+    old = _harvested(db)
+    _left_deleted(db, old)
+    far = (NOW + timedelta(days=400)).isoformat()
+
+    assert store.deletable_thread_ids(far, db_path=db) == []
+    assert not store.delete_thread_content(old, cutoff=far, db_path=db)
+    assert old not in [t.thread_id for t in store.list_threads(db_path=db)]
+    assert store.get_thread(old, db_path=db).status == "deleted"
 
 
 # ---------- one chat retired, one claim released ----------
@@ -684,9 +696,13 @@ def test_set_title_names_a_thread_and_leaves_a_deleted_one_alone(db):
 
     *_, saved = _chats_in_every_state(db)
     store.delete_chat(saved, discard=False, db_path=db)
-    title = store.get_thread(saved, db_path=db).title
     assert store.set_title(saved, "Renamed", db_path=db) is False
-    assert store.get_thread(saved, db_path=db).title == title
+    assert store.get_thread(saved, db_path=db) is None  # no row is made for it
+    old = _retired_thread(db)
+    _left_deleted(db, old)
+    title = store.get_thread(old, db_path=db).title
+    assert store.set_title(old, "Renamed", db_path=db) is False
+    assert store.get_thread(old, db_path=db).title == title
     assert store.set_title("no-such-thread", "x", db_path=db) is False
 
 

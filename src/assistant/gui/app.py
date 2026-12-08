@@ -599,7 +599,7 @@ def main() -> None:
         replace_existing=True,
     )
     # Harvest retired threads into memory + the detail store (the deliberate distiller),
-    # then delete long-idle harvested threads' raw content (D4) and expired job threads.
+    # then delete long-idle harvested threads (D4) and expired job threads.
     _scheduler.add_job(
         _run_harvest,
         "interval",

@@ -17,8 +17,11 @@ is listed apart (`list_threads(jobs=True)`) and deleted outright once it has bee
 for its own TTL (`expired_job_thread_ids`, `delete_job_thread`), also after the user
 has replied in it.
 
-Lifecycle status:  active -> retired -> deleted. `extracting` is the harvest's claim
-state: a retired thread being harvested right now (see the harvest lifecycle below).
+Lifecycle status:  active -> retired. `extracting` is the harvest's claim state: a
+retired thread being harvested right now (see the harvest lifecycle below). A deleted
+thread leaves nothing behind (`delete_chat`): no row, no record, no files, no turn
+records, no bytes in the database file. What was saved to memory from it stays. A row
+an older version left with status ``deleted`` reads everywhere as no thread.
 """
 
 import logging
@@ -31,7 +34,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..media import jobs
+from ..models import gateway
 from ..storage import APP_DB_PATH
+from ..trace import recorder
 from . import attachments
 
 log = logging.getLogger(__name__)
@@ -44,7 +49,7 @@ _TITLE_CHARS = 60
 class Thread:
     thread_id: str
     title: str
-    status: str  # active | retired | extracting | deleted
+    status: str  # active | retired | extracting (deleted: a row an older version left)
     pinned: bool
     extracted_at: (
         str | None
@@ -72,10 +77,13 @@ def connect(path: Path) -> Iterator[sqlite3.Connection]:
     thread index (`conversations`), the live-chat cursor, and the thread record
     (`thread_entries`, whose rules live in `record.py`). One schema, made in one place,
     so a database opened through either module has all of it. The connection commits
-    when the block ends and rolls back if it raises."""
+    when the block ends and rolls back if it raises. What it deletes or overwrites is
+    overwritten with zeros in the file (``secure_delete``), so a deleted chat's text is
+    not left in the file's free space."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA secure_delete = ON")
         db.execute("""
             CREATE TABLE IF NOT EXISTS conversations (
                 thread_id       TEXT PRIMARY KEY,
@@ -220,8 +228,9 @@ def set_pinned(thread_id: str, pinned: bool, *, db_path: Path = APP_DB_PATH) -> 
 
 
 def set_title(thread_id: str, title: str, *, db_path: Path = APP_DB_PATH) -> bool:
-    """Give a thread the name written for it (`titles.py`). A deleted thread keeps the
-    title it has. True when it was written."""
+    """Give a thread the name written for it (`titles.py`). A thread that is gone (no
+    row, or a row an older version left ``deleted``) gets none. True when it was
+    written."""
     with connect(db_path) as db:
         cur = db.execute(
             "UPDATE conversations SET title = ? "
@@ -270,57 +279,104 @@ def memory_states(
     }
 
 
-def delete_chat(
-    thread_id: str,
-    *,
-    discard: bool,
-    now: str | None = None,
-    db_path: Path = APP_DB_PATH,
-) -> str:
-    """The user deletes a chat, in one transaction. What it does follows the chat's
-    `memory`, read inside the same transaction:
+def delete_chat(thread_id: str, *, discard: bool, db_path: Path = APP_DB_PATH) -> str:
+    """The user deletes a chat, in one transaction. Whether it may follows the chat's
+    `memory`, read inside the same transaction: a chat whose memory is ``none`` or
+    ``saved``, or ``pending`` with `discard`, is deleted, its row and its record erased
+    outright. What was saved to memory from it stays; nothing else of it does: once the
+    transaction is in, the rest of it is erased too (`_erase_remains`).
 
-    - ``saved``: its record is erased and the row stays as the tombstone memory's
-      citations resolve to (status ``deleted``, `retired_at` kept or set), as the
-      long-TTL delete leaves it (`delete_thread_content`), whatever its age or pin.
-    - ``none``, or ``pending`` with `discard`: the row and the record are erased
-      outright. Nothing cites a chat that was never harvested.
+    A chat with no row at all is one already deleted: what may be left of it (by a
+    delete whose erase failed) is erased again, and it is ``"missing"``. That finds its
+    files, its picture jobs and the turn records that carry its id; the model-call
+    records of its turns are found by the turn ids of its record, which is gone.
 
-    Either way its files go too (`_remove_files`), once the transaction is in.
-
-    Returns ``"deleted"``, or why nothing was deleted: ``"not_saved"`` (``pending``
-    without `discard`: what was said would be lost), ``"saving"`` (the harvest holds
-    it), ``"missing"`` (no such chat: none, already deleted, or a job thread)."""
-    outcome = _delete_chat(thread_id, discard=discard, now=now, db_path=db_path)
-    if outcome == "deleted":
-        _remove_files(thread_id, db_path=db_path)
+    Returns ``"deleted"``; ``"leftovers"`` when the chat is deleted but something of it
+    could not be erased (logged as an error); or why
+    nothing was deleted: ``"not_saved"`` (``pending`` without `discard`: what was said
+    would be lost), ``"saving"`` (the harvest holds it), ``"missing"`` (no such chat:
+    none, already deleted, or a job thread)."""
+    outcome, turn_ids = _delete_chat(thread_id, discard=discard, db_path=db_path)
+    if turn_ids is not None and not _erase_remains(
+        thread_id, turn_ids, db_path=db_path
+    ):
+        return "leftovers"
     return outcome
 
 
-def _remove_files(thread_id: str, *, db_path: Path) -> None:
-    """The picture jobs of a deleted thread (`jobs.forget`: one waiting is never
-    taken, one working is stopped), then the files its messages carried and the
-    pictures made for it (`attachments`), removed. Every delete that erases a thread's
-    record calls it once its transaction is in, so a file never outlives the record
-    that names it. The delete stands even when the removal fails: that is logged, and
-    the jobs or the files are left."""
-    try:
-        jobs.forget(thread_id, db_path=db_path)
-    except sqlite3.Error:
-        log.warning(
-            "the picture jobs of deleted thread %s could not be removed", thread_id
-        )
-    try:
-        attachments.remove(thread_id, db_path=db_path)
-    except OSError:
-        log.warning("the files of deleted thread %s could not be removed", thread_id)
+def _erase(db: sqlite3.Connection, thread_id: str) -> set[str]:
+    """Inside a delete's transaction: the ids of the thread's turns, collected from its
+    record and from its picture jobs (`media_jobs`, once the database has that table)
+    before the record is erased; then its record erased, and the live-chat cursor taken
+    off it. Returns those ids."""
+    rows = db.execute(
+        "SELECT DISTINCT turn_id FROM thread_entries "
+        "WHERE thread_id = ? AND turn_id IS NOT NULL",
+        (thread_id,),
+    ).fetchall()
+    turn_ids = {row["turn_id"] for row in rows}
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'media_jobs'"
+    ).fetchone():
+        rows = db.execute(
+            "SELECT DISTINCT turn_id FROM media_jobs WHERE thread_id = ?", (thread_id,)
+        ).fetchall()
+        turn_ids |= {row["turn_id"] for row in rows}
+    db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
+    db.execute(
+        "UPDATE conversation_cursor SET thread_id = NULL WHERE thread_id = ?",
+        (thread_id,),
+    )
+    return turn_ids
+
+
+def _erase_remains(thread_id: str, turn_ids: set[str], *, db_path: Path) -> bool:
+    """Once a delete's transaction is in, the rest of the thread erased: its picture
+    jobs (`jobs.forget`: one waiting is never taken, one working is stopped), the files
+    its messages carried and the pictures made for it (`attachments`), the turn records
+    of it (`recorder.erase_chat`) and the records of its turns' model calls
+    (`gateway.erase_calls`), then the database's write-ahead log, when it has one, so
+    the deleted rows' old pages are not left in it (`_checkpoint`). Every delete that
+    erases a thread's record calls it, with the thread's turn ids (`_erase`).
+
+    Each step is tried even when one before it failed. The delete stands when one
+    fails: that is logged as an error, and False is returned."""
+    steps = (
+        ("the picture jobs", lambda: jobs.forget(thread_id, db_path=db_path)),
+        ("the files", lambda: attachments.remove(thread_id, db_path=db_path)),
+        ("the turn records", lambda: recorder.erase_chat(thread_id, turn_ids)),
+        ("the model-call records", lambda: gateway.erase_calls(turn_ids)),
+        ("the write-ahead log", lambda: _checkpoint(db_path)),
+    )
+    erased = True
+    for what, step in steps:
+        try:
+            step()
+        except Exception:
+            log.exception(
+                "%s of deleted thread %s could not be erased", what, thread_id
+            )
+            erased = False
+    return erased
+
+
+def _checkpoint(db_path: Path) -> None:
+    """When the database keeps a write-ahead log, copy it into the database and empty
+    it (``wal_checkpoint(TRUNCATE)``). RuntimeError when another connection kept that
+    from finishing."""
+    with closing(sqlite3.connect(db_path)) as db:
+        if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+            return
+        busy, _, _ = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    if busy:
+        raise RuntimeError("the write-ahead log could not be emptied")
 
 
 def _delete_chat(
-    thread_id: str, *, discard: bool, now: str | None, db_path: Path
-) -> str:
-    """`delete_chat`'s transaction."""
-    stamp = now or _now()
+    thread_id: str, *, discard: bool, db_path: Path
+) -> tuple[str, set[str] | None]:
+    """`delete_chat`'s transaction: its outcome, and the turn ids of what it erased
+    (None when it erased nothing)."""
     with connect(db_path) as db:
         db.execute("BEGIN IMMEDIATE")  # read the state and delete as one step
         row = db.execute(
@@ -328,27 +384,21 @@ def _delete_chat(
             "WHERE thread_id = ?",
             (thread_id,),
         ).fetchone()
-        if row is None or row["status"] == "deleted" or row["job_id"] is not None:
-            return "missing"
+        if row is None:
+            return "missing", _erase(db, thread_id)
+        if row["status"] == "deleted" or row["job_id"] is not None:
+            return "missing", None
         said = db.execute(
             f"SELECT 1 FROM thread_entries WHERE thread_id = ? AND {_SAID} LIMIT 1",
             (thread_id,),
         ).fetchone()
         memory = _memory(row["status"], row["extracted_at"], said is not None)
         if memory == "saving":
-            return "saving"
+            return "saving", None
         if memory == "pending" and not discard:
-            return "not_saved"
-        if memory == "saved":
-            db.execute(
-                "UPDATE conversations SET status = 'deleted', "
-                "retired_at = COALESCE(retired_at, ?) WHERE thread_id = ?",
-                (stamp, thread_id),
-            )
-        else:
-            db.execute("DELETE FROM conversations WHERE thread_id = ?", (thread_id,))
-        db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
-        return "deleted"
+            return "not_saved", None
+        db.execute("DELETE FROM conversations WHERE thread_id = ?", (thread_id,))
+        return "deleted", _erase(db, thread_id)
 
 
 # ---------- the index follows the record ----------
@@ -365,7 +415,7 @@ def message_added(
     never created, since the turn started is kept under the same id). The thread's
     clock moves to `stamp`. A *retired* thread is reactivated (the user returned) and
     its extraction mark cleared, so the now-longer thread is re-harvested after it next
-    retires. So is a *deleted* one: its
+    retires. So is a row an older version left *deleted*: its
     old text is gone for good, but what is said now is a live conversation again, and
     must be listed, retired, harvested and deleted in its turn (left as `deleted`, the
     new text would sit in the record unseen and never expire). A thread being harvested
@@ -419,7 +469,8 @@ def start_new(*, db_path: Path = APP_DB_PATH) -> str:
 
 def ensure_current_thread(*, db_path: Path = APP_DB_PATH) -> str:
     """The current live thread id, opening one if none is set or the current one is gone
-    (missing, or deleted: its old text is gone, so it is not carried on).
+    (missing, or a row an older version left deleted: its old text is gone, so it is
+    not carried on).
     Call at turn START to capture the turn's ORIGINATING thread, and record the turn
     under that id, so a mid-turn thread switch can't misroute the result."""
     thread_id = current_thread_id(db_path=db_path)
@@ -536,7 +587,7 @@ def release_claim(thread_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
 
 
 def deletable_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[str]:
-    """Chats whose raw content may be dropped: already harvested (extracted_at set),
+    """Chats that may be deleted: already harvested (extracted_at set),
     idle past the long TTL, and not pinned. A thread is NEVER deletable before its
     meaning is in memory — that is the D4 safety gate. A job thread is never one (see
     `expired_job_thread_ids`)."""
@@ -551,35 +602,30 @@ def deletable_thread_ids(cutoff: str, *, db_path: Path = APP_DB_PATH) -> list[st
 
 
 def delete_thread_content(
-    thread_id: str, *, cutoff: str, now: str | None = None, db_path: Path = APP_DB_PATH
+    thread_id: str, *, cutoff: str, db_path: Path = APP_DB_PATH
 ) -> bool:
-    """Drop a harvested thread's raw content, leaving a light
-    tombstone (status='deleted', title + dates kept) so citations that reference it
-    ('from your chat …') still resolve.
-
-    The raw content is everything the thread record holds for it (messages, replies,
-    tool results, notes): text the delete rule has expired must not survive anywhere.
-    Row and record change in this one transaction; the files its messages carried go
-    once it is in (`_remove_files`).
+    """Delete a harvested chat whose time is up, as the user's delete does
+    (`delete_chat`): its row and everything the thread record holds for it (messages,
+    replies, tool results, notes) in this one transaction, then the rest of it once it
+    is in (`_erase_remains`, whose failure is logged as an error). Text the delete rule
+    has expired must not survive anywhere; what was saved to memory from it stays.
 
     Eligibility is RE-CHECKED inside this transaction against `cutoff`, using the same D4
     predicate as `deletable_thread_ids`: a thread pinned, re-activated, given a new message,
-    or already deleted since the sweep scanned it is left untouched. The guarded UPDATE is
-    the gate — if it changes no row, nothing is deleted. Returns True iff it cleared the
-    content."""
-    stamp = now or _now()
+    or already deleted since the sweep scanned it is left untouched. The guarded DELETE is
+    the gate — if it removes no row, nothing is deleted. Returns True iff it deleted
+    the chat."""
     with connect(db_path) as db:
         gated = db.execute(
-            "UPDATE conversations SET status = 'deleted', "
-            "retired_at = COALESCE(retired_at, ?) "
+            "DELETE FROM conversations "
             "WHERE thread_id = ? AND extracted_at IS NOT NULL AND pinned = 0 "
             "AND status != 'deleted' AND job_id IS NULL AND last_message_at < ?",
-            (stamp, thread_id, cutoff),
+            (thread_id, cutoff),
         )
         if gated.rowcount == 0:
             return False  # no longer eligible — content left intact
-        db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
-    _remove_files(thread_id, db_path=db_path)
+        turn_ids = _erase(db, thread_id)
+    _erase_remains(thread_id, turn_ids, db_path=db_path)
     return True
 
 
@@ -602,8 +648,8 @@ def delete_job_thread(
     thread_id: str, *, cutoff: str, db_path: Path = APP_DB_PATH
 ) -> bool:
     """Delete a job thread outright: its index row and every entry the record holds for
-    it, in one transaction, then the files its messages carried (`_remove_files`). No
-    tombstone: nothing cites a job thread. Re-checked inside the transaction against
+    it, in one transaction, then the rest of it once it is in (`_erase_remains`, whose
+    failure is logged as an error). Re-checked inside the transaction against
     `cutoff`, so a thread with new activity since the scan is left as it is. Returns
     True when it was deleted."""
     with connect(db_path) as db:
@@ -614,6 +660,6 @@ def delete_job_thread(
         )
         if gone.rowcount == 0:
             return False
-        db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
-    _remove_files(thread_id, db_path=db_path)
+        turn_ids = _erase(db, thread_id)
+    _erase_remains(thread_id, turn_ids, db_path=db_path)
     return True

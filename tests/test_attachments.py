@@ -270,14 +270,23 @@ def test_a_delete_stands_when_its_files_can_not_be_removed(
 ):
     record.append_user(thread, record.new_turn_id(), "hi", surface="web", db_path=db)
     files.save(thread, PNG, db_path=db)
+    folder = db.parent / files.FOLDER / thread
+    real = files.remove
 
     def stuck(thread_id, *, db_path):
         raise PermissionError("in use")
 
     monkeypatch.setattr(files, "remove", stuck)
-    assert conversations.delete_chat(thread, discard=True, db_path=db) == "deleted"
-    assert conversations.get_thread(thread, db_path=db) is None
-    assert "could not be removed" in caplog.text
+    assert conversations.delete_chat(thread, discard=True, db_path=db) == "leftovers"
+    assert conversations.get_thread(thread, db_path=db) is None  # deleted all the same
+    assert record.entries(thread, db_path=db) == []
+    assert folder.exists()
+    [failed] = [r for r in caplog.records if "could not be erased" in r.getMessage()]
+    assert failed.levelname == "ERROR" and "the files" in failed.getMessage()
+
+    monkeypatch.setattr(files, "remove", real)  # deleting it again erases what is left
+    assert conversations.delete_chat(thread, discard=True, db_path=db) == "missing"
+    assert not folder.exists()
 
 
 # ---------- what the model is sent ----------

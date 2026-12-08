@@ -62,7 +62,9 @@ def window(db, monkeypatch):
     monkeypatch.setattr(
         chat,
         "capture",
-        lambda text, events: state.traces.append(recorder.record_turn(text, events)),
+        lambda text, events, thread_id: state.traces.append(
+            recorder.record_turn(text, events, thread_id=thread_id)
+        ),
     )
 
     monkeypatch.setattr(claude, "client", state.paid)

@@ -1,0 +1,583 @@
+"""A deleted chat leaves nothing behind (the product owner's rule): no row, no record, no
+picture, no turn record, no model-call record, and no bytes of it in the database file.
+What was saved to memory stays; nothing is saved to memory here (the distiller is a
+stub).
+
+Each test plants long tokens of its own in everything a chat holds (the user's message,
+the reply, a tool result, the chat's written name, a picture's description, an uploaded
+picture), checks that each is found where it is kept, deletes the chat by one of the
+paths that erase a chat, and then reads the raw bytes and the names of every file under
+the test's data folder (the database and its sidecar files, the turn records, the
+per-call log, the pictures): none of the tokens, the chat's id, its turn ids or its
+pictures' ids may be left.
+
+The app runs as `tests/test_api_app.py` runs it; the picture engine is
+`tests/test_pictures.py`'s fake.
+"""
+
+import json
+import logging
+import secrets
+import sqlite3
+import time
+from contextlib import closing
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+import test_api_app
+import test_pictures
+from fake_model_server import Stalled, final, reply, tool_call
+from test_api_app import (
+    delete,
+    gone,
+    named,
+    new_thread,
+    parse,
+    send,
+    serving,
+    until,
+    upload,
+    whole_turn,
+    workers,
+)
+from test_pictures import PNG
+
+from assistant import clock, storage
+from assistant.agent import engine
+from assistant.api import runs
+from assistant.context import builder
+from assistant.conversations import harvest, record
+from assistant.conversations import store as conversations
+from assistant.jobs import Job, run_job
+from assistant.media import jobs as media_jobs
+from assistant.models import gateway
+from assistant.tools import registry
+from assistant.tools.tool import ToolResult
+from assistant.trace import recorder
+
+# The fixtures taken from the app's tests (`names` is the one `sight` uses) and from the
+# pictures' tests.
+start, names, sight = test_api_app.start, test_api_app.names, test_api_app.sight
+picture_engine = test_pictures.picture_engine
+
+LONG = 9_000  # characters of filler after the tool result's token: past one page
+READ_AHEAD = reply("Ok", done_reason="length", output_tokens=1)
+
+
+def token(what: str) -> str:
+    return f"zq{what}{secrets.token_hex(12)}"
+
+
+@pytest.fixture
+def db(tmp_path):
+    """The app's database, in a data folder of its own: the fake picture engine and its
+    log (which holds the description it was asked for) stay outside it."""
+    return tmp_path / "data" / "app.db"
+
+
+@pytest.fixture
+def data(db, start, monkeypatch):
+    """The data folder: the database, the pictures beside it, the turn records and the
+    per-call log (switched back on for the test)."""
+    folder = db.parent
+    monkeypatch.setattr(recorder, "TRACE_DIR", folder / "traces")
+    monkeypatch.setattr(gateway, "CALL_LOG_DIR", folder / "traces" / "model_calls")
+    gateway.add_listener(gateway.log_call)
+    yield folder
+    gateway.remove_listener(gateway.log_call)
+
+
+@pytest.fixture
+def tools(monkeypatch):
+    """Every tool returns `results[name]`, but the picture tool, which runs as it is and
+    starts a job for the fake engine."""
+    results: dict[str, str] = {}
+    real = registry.run
+
+    def execute(name, args):
+        if name == "make_picture":
+            return real(name, args)
+        return ToolResult(results.get(name, f"{name} ok"))
+
+    monkeypatch.setattr(registry, "run", execute)
+    return results
+
+
+@pytest.fixture
+def app(db, data, sight, tools, picture_engine):
+    saved = []
+    with serving(
+        db,
+        distill=lambda thread, said: saved.append(thread.thread_id),
+        pictures=picture_engine.path,
+    ) as client:
+        yield client, saved
+
+
+# ---------- where the tokens are looked for ----------
+
+
+def found(roots: list[Path], needles: dict[str, str]) -> dict[str, list[str]]:
+    """Each needle that is in the bytes of a file, or in the name of a file or folder,
+    among `roots` (files, or folders read whole), with where."""
+    hits: dict[str, list[str]] = {}
+    for root in roots:
+        for path in [root] if root.is_file() else sorted(root.rglob("*")):
+            data = path.read_bytes() if path.is_file() else b""
+            for name, needle in needles.items():
+                if needle in path.name or needle.encode() in data:
+                    hits.setdefault(name, []).append(str(path))
+    return hits
+
+
+def database_files(folder: Path) -> list[Path]:
+    return sorted(folder.glob("app.db*"))
+
+
+def under(folder: Path) -> list[Path]:
+    return [folder] if folder.exists() else []
+
+
+def everything(folder: Path) -> list[Path]:
+    """The test's data folder, and the session's scratch folder the code's default
+    paths point at: a write that missed its `db_path` would land there."""
+    return [folder, storage.APP_DB_PATH.parent]
+
+
+def turn_ids(db: Path, thread_id: str) -> set[str]:
+    """The turn ids of the chat's record, and of its picture jobs."""
+    with closing(sqlite3.connect(db)) as con:
+        tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master")}
+        ids = {
+            row[0]
+            for row in con.execute(
+                "SELECT turn_id FROM thread_entries WHERE thread_id = ? "
+                "AND turn_id IS NOT NULL",
+                (thread_id,),
+            )
+        }
+        if "media_jobs" in tables:
+            ids |= {
+                row[0]
+                for row in con.execute(
+                    "SELECT turn_id FROM media_jobs WHERE thread_id = ?", (thread_id,)
+                )
+            }
+    return ids
+
+
+def traced_ids(folder: Path, thread_id: str) -> set[str]:
+    """The turn ids of the chat's turn records."""
+    ids = set()
+    for path in (folder / "traces").glob("????-??-??.jsonl"):
+        for line in path.read_text().splitlines():
+            record = json.loads(line)
+            if record.get("thread_id") == thread_id:
+                ids.add(record["turn_id"])
+    return ids
+
+
+def picture_ids(db: Path, thread_id: str) -> set[str]:
+    folder = db.parent / "attachments" / thread_id
+    return {p.name for p in folder.iterdir()} if folder.exists() else set()
+
+
+# ---------- a chat with something of it everywhere ----------
+
+
+def summary_due_after_each_turn(monkeypatch):
+    """The builder's settings for every model, with the summary planned once the part
+    before the current turn passes a little more than the instructions and the menu:
+    a summary is written after each turn, while nobody waits."""
+    fixed = builder.build(
+        [],
+        instructions=f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}",
+        tools=registry.menu(),
+        settings=engine.context_settings(gateway.primary_model()),
+    ).sizes.before_current_turn
+    real = engine.context_settings
+    monkeypatch.setattr(
+        engine,
+        "context_settings",
+        lambda model: replace(
+            real(model),
+            summarise_above=fixed + 500,
+            summarise_down_to=fixed + 150,
+            summary_allowance=60,
+        ),
+    )
+
+
+class Answers:
+    """Answers every call by its purpose: the answering calls from `queue`, in order; a
+    summary with a reply that never comes (`stalled`, one per summary call); a
+    read-ahead with its one token."""
+
+    def __init__(self, *queue: bytes) -> None:
+        self.queue = list(queue)
+        self.stalled: list[Stalled] = []
+
+    def __call__(self, seen):
+        if seen.purpose == "summary":
+            self.stalled.append(Stalled())
+            return self.stalled[-1]
+        if seen.purpose == "read_ahead":
+            return READ_AHEAD
+        return self.queue.pop(0)
+
+
+def planted(client, db, model_server, names, tools, *, after_done=None):
+    """A chat holding every kind of thing a chat holds, each with a token of its own:
+    a turn that asks for a picture (its description), named by the model after it (its
+    name); a picture uploaded and sent, and one uploaded and never sent; a turn with a
+    tool result and a reply; then a short last turn. `after_done` is called from inside
+    the last turn's stream as soon as its ``done`` arrives. The chat's id and its
+    tokens."""
+    tokens = {
+        what: token(what)
+        for what in ("message", "second", "third", "reply", "result", "name", "picture")
+    }
+    thread_id = new_thread(client)
+    tools["calculate"] = f"{tokens['result']} " + "x" * LONG
+    answers = Answers(
+        final(
+            tool_calls=[
+                tool_call(
+                    "make_picture", {"description": f"a fox, {tokens['picture']}"}
+                )
+            ]
+        ),
+        final(tool_calls=[tool_call("calculate", {"expression": "2+2"})]),
+        reply(f"It is four, {tokens['reply']}. " + "y" * 4_000),
+        reply("You are welcome."),
+    )
+    model_server.script(*[answers] * 20)
+    names.script(named(f"Trip {tokens['name']}"))
+
+    first = whole_turn(client, thread_id, f"draw a fox {tokens['message']}")
+    [job] = [m["data"] for m in first if m["event"] == "job"]
+    until(
+        lambda: media_jobs.get(job["id"], db_path=db).state == "done",
+        "the picture",
+        10,
+    )
+    until(
+        lambda: conversations.get_thread(thread_id, db_path=db).title.startswith(
+            "Trip"
+        ),
+        "the name",
+    )
+    until(lambda: not workers(), "the workers to end")
+
+    sent = upload(client, thread_id, PNG).json()["id"]
+    upload(client, thread_id, PNG)  # never sent
+    with client.stream(
+        "POST",
+        f"/v0/threads/{thread_id}/messages",
+        json={"text": "and this one", "client_id": "c2", "attachments": [sent]},
+    ) as response:
+        assert response.status_code == 200
+        list(parse(response))
+    until(lambda: not workers(), "the workers to end")
+
+    whole_turn(client, thread_id, f"what is 2+2 {tokens['second']}", "c3")
+    until(lambda: not workers(), "the workers to end")
+
+    with send(client, thread_id, f"thanks {tokens['third']}", "c4") as response:
+        for message in parse(response):
+            if message.get("event") == "done" and after_done is not None:
+                after_done(thread_id, tokens)
+    return thread_id, tokens, answers
+
+
+def needles(db, data, thread_id, tokens):
+    """What must not be left of the chat: its tokens, its id, its turn ids (from its
+    record, its picture jobs and its turn records) and its pictures' ids."""
+    return {
+        **tokens,
+        "thread_id": thread_id,
+        **{
+            f"turn {t}": t
+            for t in turn_ids(db, thread_id) | traced_ids(data, thread_id)
+        },
+        **{f"picture {p}": p for p in picture_ids(db, thread_id)},
+    }
+
+
+def assert_kept_everywhere(db, data, wanted):
+    """Before the delete: each location holds what it is meant to hold of the chat,
+    so the scan after it can not pass for having looked in the wrong place."""
+    texts = {
+        k: wanted[k]
+        for k in ("message", "second", "third", "reply", "result", "picture")
+    }
+    in_database = found(database_files(data), {**texts, "name": wanted["name"]})
+    assert set(in_database) == {*texts, "name"}, in_database
+    in_traces = found([data / "traces"], {**texts, "thread_id": wanted["thread_id"]})
+    assert set(in_traces) == {*texts, "thread_id"}, in_traces
+    turns = {k: v for k, v in wanted.items() if k.startswith("turn ")}
+    assert found(under(data / "traces" / "model_calls"), turns), "no call record"
+    pictures = {k: v for k, v in wanted.items() if k.startswith("picture ")}
+    assert len(pictures) == 3  # two uploaded, one drawn
+    assert set(found([data / "attachments"], pictures)) == set(pictures)
+
+
+def app_log(caplog, since: int = 0) -> str:
+    """What the app's own loggers wrote, from record `since` on."""
+    return "\n".join(
+        record.getMessage()
+        for record in caplog.records[since:]
+        if record.name.startswith("assistant")
+    )
+
+
+def assert_nothing_left(data, wanted, caplog, deleted_at):
+    """Nothing of the chat under the data folder; nothing it said in the app's log,
+    and nothing of it at all in what the app logged from the delete on."""
+    assert found(everything(data), wanted) == {}
+    assert not (data / "attachments" / wanted["thread_id"]).exists()
+    said = {k: v for k, v in wanted.items() if not k.startswith(("turn ", "picture "))}
+    said.pop("thread_id")
+    assert [k for k, v in said.items() if v in app_log(caplog)] == []
+    assert [k for k, v in wanted.items() if v in app_log(caplog, deleted_at)] == []
+
+
+# ---------- the user's delete, and the long-TTL delete ----------
+
+
+THE_CHATS = {"conversations", "thread_entries", "conversation_cursor", "media_jobs"}
+
+
+def memory(db: Path) -> dict[str, list]:
+    """Every row of every table but the chats' own: what was saved to memory, and the
+    rest of the assistant's state, which a delete leaves as it is. A reminder and a
+    draft are planted first, so there is something to keep."""
+    with conversations.connect(db) as con:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY "
+            "AUTOINCREMENT, text TEXT, date TEXT, time TEXT, done INTEGER DEFAULT 0)"
+        )
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "recipient TEXT, subject TEXT, body TEXT, reply_to TEXT, changed TEXT, "
+            "asked INTEGER DEFAULT 0)"
+        )
+        if not con.execute("SELECT 1 FROM reminders").fetchone():
+            con.execute("INSERT INTO reminders (text) VALUES ('call the dentist')")
+            con.execute("INSERT INTO drafts (subject) VALUES ('the dentist')")
+        tables = [
+            row[0]
+            for row in con.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            )
+            if row[0] not in THE_CHATS
+        ]
+        return {
+            table: sorted(
+                repr(tuple(row)) for row in con.execute(f'SELECT * FROM "{table}"')
+            )
+            for table in tables
+        }
+
+
+def harvested(db, thread_id):
+    """The chat saved to memory (by a stub: memory is not written here)."""
+    stamp = datetime.now(UTC).isoformat()
+    assert conversations.retire_chat(thread_id, stamp, db_path=db)
+    assert conversations.claim_for_extraction(thread_id, db_path=db)
+    conversations.mark_extracted(thread_id, db_path=db)
+
+
+@pytest.mark.parametrize("how", ["saved", "discard", "save", "expired"])
+def test_a_deleted_chat_leaves_nothing(
+    app,
+    db,
+    data,
+    model_server,
+    names,
+    tools,
+    caplog,
+    how,
+):
+    caplog.set_level(logging.INFO)
+    client, saved = app
+    thread_id, tokens, _ = planted(client, db, model_server, names, tools)
+    wanted = needles(db, data, thread_id, tokens)
+    assert_kept_everywhere(db, data, wanted)
+    kept = memory(db)
+    assert kept["reminders"] and kept["drafts"]
+
+    deleted_at = len(caplog.records)
+    if how == "saved":  # nothing unsaved
+        harvested(db, thread_id)
+        assert delete(client, thread_id).status_code == 204
+    elif how == "discard":
+        assert delete(client, thread_id, "discard").status_code == 204
+    elif how == "save":
+        assert delete(client, thread_id, "save").status_code == 202
+        until(lambda: client.get(f"/v0/threads/{thread_id}").status_code == 404, "it")
+        assert saved == [thread_id]
+    else:  # its time is up
+        harvested(db, thread_id)
+        with conversations.connect(db) as con:
+            con.execute(
+                "UPDATE conversations SET last_message_at = '2020-01-01' "
+                "WHERE thread_id = ?",
+                (thread_id,),
+            )
+        assert harvest.delete_expired(datetime.now(UTC), db_path=db) == [thread_id]
+    until(lambda: not workers(), "the workers to end")
+
+    assert gone(client, db, thread_id)
+    assert_nothing_left(data, wanted, caplog, deleted_at)
+    assert memory(db) == kept
+
+
+@pytest.mark.parametrize("kept", ["joinable", "past its keep time"])
+def test_a_chat_deleted_as_soon_as_its_turn_is_done_leaves_nothing(
+    kept,
+    app,
+    db,
+    data,
+    model_server,
+    names,
+    tools,
+    caplog,
+    monkeypatch,
+):
+    # A summary is written after the last turn, while nobody waits; the delete comes in
+    # while its call is still out. The turn's record is on disk before `done` is sent,
+    # and the delete stops the summary and waits for it before it erases, also when
+    # the run's time to be joined is over.
+    caplog.set_level(logging.INFO)
+    client, _ = app
+    summary_due_after_each_turn(monkeypatch)
+    if kept == "past its keep time":
+        monkeypatch.setattr(runs, "KEEP_SECONDS", 0.0)
+
+    def late(record):
+        # the stopped summary's record is written a moment after the stop, so only a
+        # delete that waits for it erases it
+        if record["purpose"] == "summary":
+            time.sleep(0.3)
+        gateway.log_call(record)
+
+    monkeypatch.setattr(gateway, "_listeners", [late])
+    seen = {}
+
+    def delete_now(thread_id, tokens):
+        # the last turn's record is on disk already, with the rest of the chat
+        seen["wanted"] = needles(db, data, thread_id, tokens)
+        assert_kept_everywhere(db, data, seen["wanted"])
+        seen["deleted_at"] = len(caplog.records)
+        seen["answer"] = delete(client, thread_id, "discard")
+
+    thread_id, _, answers = planted(
+        client, db, model_server, names, tools, after_done=delete_now
+    )
+
+    assert seen["answer"].status_code == 204
+    assert answers.stalled and all(s.closed.is_set() for s in answers.stalled)
+    until(lambda: not workers(), "the workers to end")
+    assert gone(client, db, thread_id)
+    assert_nothing_left(data, seen["wanted"], caplog, seen["deleted_at"])
+
+
+# ---------- a database that keeps a write-ahead log ----------
+
+
+@pytest.fixture
+def logged_db(tmp_path):
+    """A database in write-ahead-log mode, and a second connection kept open on it, as
+    another part of the app keeps one: the log is not removed when a connection of the
+    delete closes, so what it holds stays on disk."""
+    db = tmp_path / "app.db"
+    with closing(sqlite3.connect(db)) as con:
+        con.execute("PRAGMA journal_mode = WAL")
+    other = sqlite3.connect(db)
+    other.execute("SELECT 1").fetchall()
+    yield db, other
+    other.close()
+
+
+def chat_saying(db, words):
+    thread_id = conversations.create_thread(db_path=db)
+    turn = record.new_turn_id()
+    record.append_user(thread_id, turn, words, surface="web", db_path=db)
+    record.append_assistant(
+        thread_id, turn, "noted " + "y" * LONG, stop_reason="stop", db_path=db
+    )
+    return thread_id
+
+
+def test_a_write_ahead_log_keeps_no_page_of_a_deleted_chat(logged_db, caplog):
+    db, _ = logged_db
+    words = token("message")
+    thread_id = chat_saying(db, words)
+    assert (db.parent / "app.db-wal").stat().st_size > 0
+    assert found(database_files(db.parent), {"message": words})
+
+    assert conversations.delete_chat(thread_id, discard=True, db_path=db) == "deleted"
+
+    assert found(database_files(db.parent), {"message": words, "id": thread_id}) == {}
+
+
+def test_a_write_ahead_log_another_reader_holds_is_a_leftover(logged_db, caplog):
+    db, other = logged_db
+    thread_id = chat_saying(db, token("message"))
+    other.execute("BEGIN")
+    other.execute("SELECT COUNT(*) FROM conversations").fetchall()  # a read under way
+
+    assert conversations.delete_chat(thread_id, discard=True, db_path=db) == "leftovers"
+
+    assert conversations.get_thread(thread_id, db_path=db) is None
+    assert "the write-ahead log of deleted thread" in caplog.text
+    other.rollback()
+    assert conversations.delete_chat(thread_id, discard=True, db_path=db) == "missing"
+
+
+# ---------- a job thread's delete ----------
+
+
+def test_a_deleted_job_thread_leaves_nothing(
+    db,
+    data,
+    model_server,
+    tools,
+    caplog,
+):
+    caplog.set_level(logging.INFO)
+    tokens = {what: token(what) for what in ("message", "reply", "result")}
+    tools["calculate"] = f"{tokens['result']} " + "x" * LONG
+    model_server.script(reply(f"Your day, {tokens['reply']}."))
+    job = Job(
+        id="canary",
+        title="Brief",
+        prompt=f"write the brief {tokens['message']}",
+        requests=lambda: [{"name": "calculate", "arguments": {"expression": "1+1"}}],
+    )
+    thread_id = run_job(job, db_path=db)
+    wanted = {
+        **tokens,
+        "thread_id": thread_id,
+        **{f"turn {t}": t for t in turn_ids(db, thread_id)},
+    }
+    database = found(database_files(data), tokens)
+    assert set(database) == set(tokens)
+    assert set(found([data / "traces"], {**tokens, "thread_id": thread_id})) == {
+        *tokens,
+        "thread_id",
+    }
+    assert found(under(data / "traces" / "model_calls"), wanted)
+
+    deleted_at = len(caplog.records)
+    later = datetime.now(UTC) + timedelta(days=400)
+    assert harvest.expire_job_threads(later, db_path=db) == [thread_id]
+
+    assert conversations.get_thread(thread_id, db_path=db) is None
+    assert found(everything(data), wanted) == {}
+    assert [k for k, v in tokens.items() if v in app_log(caplog)] == []
+    assert [k for k, v in wanted.items() if v in app_log(caplog, deleted_at)] == []

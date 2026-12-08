@@ -718,6 +718,29 @@ def test_a_job_cancelled_while_its_picture_is_saved_keeps_nothing(
     assert list((db.parent / "attachments" / "chat-1").iterdir()) == []
 
 
+def test_a_picture_saved_while_its_chat_is_deleted_leaves_no_file_and_no_folder(
+    db, picture_engine, monkeypatch
+):
+    # The chat's delete removes its jobs, then its folder, between the worker's look at
+    # the job and its save: the save makes the folder again, and nothing may stay in it.
+    worker = jobs.Worker(picture_engine.path, db_path=db)
+    job, _ = jobs.make("chat-1", "t1", FOX, "small", db_path=db)
+    job = jobs._take(db)
+    save = jobs.attachments.save
+
+    def deleted_meanwhile(thread_id, data, *, db_path):
+        jobs.forget(thread_id, db_path=db_path)
+        jobs.attachments.remove(thread_id, db_path=db_path)
+        return save(thread_id, data, db_path=db_path)
+
+    monkeypatch.setattr(jobs.attachments, "save", deleted_meanwhile)
+
+    worker._keep(job, PNG, 1.0)
+
+    assert jobs.get(job.id, db_path=db) is None
+    assert not (db.parent / "attachments" / "chat-1").exists()
+
+
 def test_cancelling_a_done_job_changes_nothing(client, model_server):
     _, messages = picture_started(client, model_server)
     done = ended(client, messages[3]["data"]["id"])

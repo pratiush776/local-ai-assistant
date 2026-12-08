@@ -64,12 +64,13 @@ from assistant.models import gateway
 from assistant.retrieval import sqlite as retrieval_sqlite
 from assistant.trace import recorder
 
-# The other places the code writes by default: the knowledge index and the per-turn
-# traces. Module variables read at each call, so setting them here moves them for the
-# whole session.
+# The other places the code writes by default: the knowledge index, the per-turn traces
+# and the per-call log (which a delete rewrites, even with its listener off). Module
+# variables read at each call, so setting them here moves them for the whole session.
 assert storage.APP_DB_PATH == _SCRATCH / "assistant.db", storage.APP_DB_PATH
 retrieval_sqlite.DB_PATH = _SCRATCH / "rag.db"
 recorder.TRACE_DIR = _SCRATCH / "traces"
+gateway.CALL_LOG_DIR = _SCRATCH / "traces" / "model_calls"
 
 
 def _no_model_server(request: httpx.Request) -> httpx.Response:

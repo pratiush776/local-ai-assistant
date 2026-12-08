@@ -1107,7 +1107,7 @@ def test_a_request_this_servers_own_page_sent_is_served(client, db, headers):
 def test_a_trace_that_fails_is_logged_and_the_turn_is_whole(
     client, model_server, monkeypatch, caplog
 ):
-    def full_disk(query, events):
+    def full_disk(query, events, *, thread_id):
         raise OSError("no space left on device")
 
     monkeypatch.setattr(recorder, "capture", full_disk)
@@ -1121,6 +1121,40 @@ def test_a_trace_that_fails_is_logged_and_the_turn_is_whole(
     assert (glued(first), glued(second)) == ("One.", "Two.")
     assert "the trace of the turn" in caplog.text
     assert "the loop failed after the answer" not in caplog.text
+
+
+def test_a_turns_trace_is_on_disk_with_its_chat_before_its_done_is_sent(
+    client, model_server, monkeypatch, tmp_path
+):
+    # A chat may be deleted from `done` on: its trace must not land after that. Both
+    # parts of a turn that asked first are recorded, each before its own `done`.
+    def traced():
+        return [
+            json.loads(line)
+            for path in sorted((tmp_path / "traces").glob("*.jsonl"))
+            for line in path.read_text().splitlines()
+        ]
+
+    at_done = []
+    publish = runs.Run.publish
+
+    def watched(run, event, data):
+        if event == "done":
+            at_done.append(traced())
+        publish(run, event, data)
+
+    monkeypatch.setattr(runs.Run, "publish", watched)
+    thread_id, request_id = asking(client, model_server, reply("Added."))
+    answered(client, thread_id, request_id, "yes")
+
+    first, second = at_done
+    assert [(r["thread_id"], r["query"]) for r in first] == [
+        (thread_id, "remind me to buy milk")
+    ]
+    assert [(r["thread_id"], r["query"]) for r in second] == [
+        (thread_id, "remind me to buy milk"),
+        (thread_id, "yes"),
+    ]
 
 
 # ---------- helpers for a chat's memory, its delete and its name ----------
@@ -1259,11 +1293,7 @@ def test_a_chat_with_nothing_unsaved_is_deleted(client, db, memory, unsaved):
 
     assert answer.status_code == 204 and answer.content == b""
     assert gone(client, db, thread_id)
-    row = conversations.get_thread(thread_id, db_path=db)
-    if memory == "saved":  # the tombstone memory's citations resolve to
-        assert row.status == "deleted" and row.extracted_at is not None
-    else:
-        assert row is None
+    assert conversations.get_thread(thread_id, db_path=db) is None  # saved or not
 
 
 def test_a_chat_not_saved_is_kept_unless_it_is_discarded(client, db):
@@ -1356,6 +1386,76 @@ def test_a_deleted_chat_can_not_be_joined_or_written_to(client, db, model_server
     assert gone(client, db, thread_id)
 
 
+def test_a_delete_that_leaves_something_says_so_and_a_second_one_erases_it(
+    client, db, model_server, monkeypatch, tmp_path, caplog
+):
+    model_server.script(reply("Hello."))
+    thread_id = new_thread(client)
+    whole_turn(client, thread_id, "hi")
+    settled()
+    traces = tmp_path / "traces"
+    assert thread_id in "".join(p.read_text() for p in traces.glob("*.jsonl"))
+
+    def stuck(thread_id, turn_ids):
+        raise PermissionError("in use")
+
+    real = recorder.erase_chat
+    monkeypatch.setattr(recorder, "erase_chat", stuck)
+    answer = delete(client, thread_id, "discard")
+
+    assert answer.status_code == 500 and answer.json() == {"error": "leftovers"}
+    assert gone(client, db, thread_id)  # deleted all the same
+    assert thread_id in "".join(p.read_text() for p in traces.glob("*.jsonl"))
+    assert "the turn records of deleted thread" in caplog.text
+
+    monkeypatch.setattr(recorder, "erase_chat", real)
+    assert delete(client, thread_id, "discard").status_code == 404
+    assert thread_id not in "".join(p.read_text() for p in traces.glob("*.jsonl"))
+
+
+def test_a_chat_being_deleted_takes_no_picture_and_no_click(saving_client, db):
+    client, distill = saving_client
+    thread_id = chat_in(client, db, "pending")
+    assert delete(client, thread_id, "save").status_code == 202  # held until saved
+    until(lambda: distill.calls, "the distiller")
+
+    refused = [
+        upload(client, thread_id, PNG),
+        client.post(
+            f"/v0/threads/{thread_id}/view", json={"action": "start", "app": "mail"}
+        ),
+        client.post(
+            f"/v0/threads/{thread_id}/view",
+            json={"action": "window", "first": 1, "last": 2, "version": 1},
+        ),
+    ]
+
+    assert [(r.status_code, r.json()) for r in refused] == [
+        (409, {"error": "busy"})
+    ] * 3
+    assert kept(db, thread_id) == []
+    distill.release()
+    until(lambda: listed(client, thread_id) is None, "the delete")
+
+
+def test_a_picture_uploaded_while_its_chat_is_deleted_is_not_kept(
+    client, db, monkeypatch
+):
+    # The chat is deleted between the upload's look at it and its save: the save makes
+    # the chat's folder again, and it is removed once the upload sees the chat is gone.
+    thread_id = new_thread(client)
+    save = api.files.save
+
+    def deleted_meanwhile(thread_id, data, *, db_path):
+        conversations.delete_chat(thread_id, discard=True, db_path=db_path)
+        return save(thread_id, data, db_path=db_path)
+
+    monkeypatch.setattr(api.files, "save", deleted_meanwhile)
+
+    assert upload(client, thread_id, PNG).status_code == 404
+    assert not (db.parent / "attachments" / thread_id).exists()
+
+
 # ---------- save, then delete ----------
 
 
@@ -1415,8 +1515,7 @@ def test_save_then_delete(saving_client, db):
 
     until(lambda: listed(client, thread_id) is None, "the delete")
     assert gone(client, db, thread_id)
-    tombstone = conversations.get_thread(thread_id, db_path=db)
-    assert tombstone.status == "deleted" and tombstone.extracted_at is not None
+    assert conversations.get_thread(thread_id, db_path=db) is None  # no tombstone
     assert distill.calls == [(thread_id, "extracting", 2)]  # once
     assert user_messages(db, thread_id) == []
 
@@ -3329,7 +3428,7 @@ def test_a_picture_is_kept_beside_the_database_and_read_back(
     assert got.headers["content-type"] == media_type
     assert got.headers["x-content-type-options"] == "nosniff"
     assert got.headers["content-disposition"] == "inline"
-    assert got.headers["cache-control"] == "private, max-age=31536000, immutable"
+    assert got.headers["cache-control"] == "no-store"  # a deleted chat's: no copy
 
 
 @pytest.mark.parametrize(

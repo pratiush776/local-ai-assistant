@@ -40,6 +40,7 @@ from assistant.conversations import store as conversations
 from assistant.mcp import demo, settings
 from assistant.mcp.settings import Server
 from assistant.tools import registry, store
+from assistant.tools.tool import ToolResult
 
 TODAY = "2026-12-04"  # a Friday
 HERE = "http://127.0.0.1:8000"
@@ -1179,6 +1180,28 @@ def test_a_list_of_one_app_replaces_the_others_view_and_retires_its_list(
     assert engine.screen_click(thread, "start", "reminders", None, db_path=db) == (
         "stale"
     )
+
+
+def test_a_list_the_screen_could_not_make_is_logged_by_its_tool_not_its_text(
+    thread, db, monkeypatch, caplog
+):
+    # What a tool says is the chat's: a log line outlives the chat's delete.
+    real = registry.run
+    said = "zqsaid5e1f the list of Ann's medicines"
+
+    def failing(name, arguments):
+        if name == "list_reminders":
+            return ToolResult(said, failed=True)
+        return real(name, arguments)
+
+    monkeypatch.setattr(registry, "run", failing)
+
+    assert isinstance(
+        engine.screen_click(thread, "start", "reminders", None, db_path=db), str
+    )
+
+    assert "list_reminders failed" in caplog.text
+    assert "zqsaid5e1f" not in caplog.text
 
 
 def test_screen_closes_reminders_and_code_ends_the_turn(

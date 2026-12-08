@@ -62,7 +62,7 @@ def run_job(job: Job, *, db_path: Path = APP_DB_PATH) -> str:
             db_path=db_path,
         )
     )
-    write_trace(record_turn(job.prompt, events))
+    write_trace(record_turn(job.prompt, events, thread_id=thread_id))
     done = next((e for e in events if e.kind == "done"), None)
     if job.notify and done is not None and not done.data.get("stopped"):
         notify(job.title, done.text)

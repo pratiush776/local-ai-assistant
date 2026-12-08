@@ -69,6 +69,7 @@ export function DeleteChat({ thread, isOpen, open, onOpenChange, returnFocus }: 
         saves.watch(id, 'delete')
         onOpenChange(false)
         if (isOpen) navigate('/')
+        queryClient.removeQueries({ queryKey: threadQuery(api, id).queryKey })
         void readList()
         break
       case 'refused':

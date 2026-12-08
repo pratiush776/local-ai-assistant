@@ -86,18 +86,15 @@ def harvest_chat(
 def delete_expired(
     now: datetime, *, long_ttl: timedelta = LONG_TTL, db_path: Path = APP_DB_PATH
 ) -> list[str]:
-    """Drop raw messages + recap for harvested threads idle past `long_ttl` (pinned
-    exempt), leaving a light tombstone so citations still resolve. It can NEVER touch an
-    un-harvested thread — the `extracted_at` gate is the D4 safety rule. Returns the ids
-    cleared."""
+    """Delete the harvested threads idle past `long_ttl` (pinned exempt), leaving
+    nothing of them but what was saved to memory. It can NEVER touch an un-harvested
+    thread — the `extracted_at` gate is the D4 safety rule. Returns the ids deleted."""
     cutoff = (now - long_ttl).isoformat()
     cleared: list[str] = []
     for thread_id in store.deletable_thread_ids(cutoff, db_path=db_path):
         # delete_thread_content re-checks eligibility against `cutoff` inside its own
         # transaction, so a thread that changed since the scan is skipped (returns False).
-        if store.delete_thread_content(
-            thread_id, cutoff=cutoff, now=now.isoformat(), db_path=db_path
-        ):
+        if store.delete_thread_content(thread_id, cutoff=cutoff, db_path=db_path):
             cleared.append(thread_id)
     return cleared
 
@@ -105,8 +102,8 @@ def delete_expired(
 def expire_job_threads(
     now: datetime, *, ttl: timedelta = JOB_THREAD_TTL, db_path: Path = APP_DB_PATH
 ) -> list[str]:
-    """Delete every job thread idle past `ttl`: its index row and all its entries, no
-    tombstone. Returns the ids deleted."""
+    """Delete every job thread idle past `ttl`, leaving nothing of it. Returns the ids
+    deleted."""
     cutoff = (now - ttl).isoformat()
     return [
         thread_id

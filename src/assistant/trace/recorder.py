@@ -2,14 +2,18 @@
 
 import json
 import logging
+import threading
 import time
 import uuid
+from collections.abc import Collection
 from datetime import date
 from pathlib import Path
 
 from ..events import Event
+from . import lines
 
 TRACE_DIR = Path("data/traces")
+_lock = threading.Lock()  # a record is appended, and a chat's records erased, under it
 
 # The turn's totals, carried by its `done` event: the turn loop's (`agent/engine.py`)
 # cost and how the last call stopped, and the paid-model command's token counts and
@@ -28,13 +32,18 @@ TOTALS = (
 )
 
 
-def record_turn(user_msg: str, events: list[Event]) -> dict:
-    """The trace record of one turn. Every tool call and result is kept in full under
-    `steps`, every model call's record under `model_calls`; the totals come from `done`.
-    `model` is the model `done` names (the paid-model command names it), else the last
-    model the turn's model calls name. Event kinds it does not know are ignored."""
+def record_turn(
+    user_msg: str, events: list[Event], *, thread_id: str | None = None
+) -> dict:
+    """The trace record of one turn of the thread `thread_id` (None for a turn of no
+    thread: an eval's), which it carries, so the record goes with its thread
+    (`erase_chat`). Every tool call and result is kept in full under `steps`, every
+    model call's record under `model_calls`; the totals come from `done`. `model` is
+    the model `done` names (the paid-model command names it), else the last model the
+    turn's model calls name. Event kinds it does not know are ignored."""
     rec = {
         "turn_id": uuid.uuid4().hex[:12],
+        "thread_id": thread_id,
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "query": user_msg,
         "model": None,
@@ -88,15 +97,35 @@ def record_turn(user_msg: str, events: list[Event]) -> dict:
 
 
 def write_trace(record: dict) -> Path:
-    TRACE_DIR.mkdir(parents=True, exist_ok=True)
     path = TRACE_DIR / f"{date.today()}.jsonl"
-    with path.open("a") as f:
-        f.write(json.dumps(record) + "\n")
+    with _lock:
+        TRACE_DIR.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as f:
+            f.write(json.dumps(record) + "\n")
     return path
 
 
-def capture(user_msg: str, events: list[Event]) -> dict:
-    """One call both surfaces make after a turn: fold, then persist.
+def erase_chat(thread_id: str, turn_ids: Collection[str]) -> None:
+    """Take the records of the thread `thread_id` out of every daily file: those that
+    carry its id, and those of its turns (`turn_ids`), which is how a record written
+    without the thread's id is found. Raises OSError when a file can not be
+    rewritten."""
+    with _lock:
+        for path in sorted(TRACE_DIR.glob("????-??-??.jsonl")):
+            lines.drop(
+                path,
+                lambda record: (
+                    record.get("thread_id") == thread_id
+                    or record.get("turn_id") in turn_ids
+                ),
+            )
+
+
+def capture(
+    user_msg: str, events: list[Event], *, thread_id: str | None = None
+) -> dict:
+    """One call both surfaces make after a turn: fold, then persist. `thread_id` is the
+    turn's thread (`record_turn`).
 
     Best-effort by contract: a trace is diagnostic, so nothing here may propagate and take
     down the turn — or, on a surface that saves chat history right after, the history itself.
@@ -106,7 +135,7 @@ def capture(user_msg: str, events: list[Event]) -> dict:
     retirement, not per turn."""
     rec: dict = {}
     try:
-        rec = record_turn(user_msg, events)
+        rec = record_turn(user_msg, events, thread_id=thread_id)
         write_trace(rec)
     except Exception:
         logging.getLogger(__name__).exception("trace capture failed; turn not traced")

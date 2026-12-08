@@ -111,6 +111,8 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
         db.row_factory = sqlite3.Row
+        # a job's description is the chat's: what is deleted is overwritten with zeros
+        db.execute("PRAGMA secure_delete = ON")
         db.execute(f"""
             CREATE TABLE IF NOT EXISTS media_jobs (
                 n             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -498,7 +500,7 @@ class Worker:
             _fail(job.id, FAILED, seconds, self.db_path)
             return
         if saved["media_type"] != PICTURE_TYPE:
-            attachments.discard(job.thread_id, saved["id"], db_path=self.db_path)
+            self._unsave(job, saved["id"])
             log.warning("the picture engine wrote no PNG for job %s", job.id)
             _fail(job.id, FAILED, seconds, self.db_path)
             return
@@ -510,7 +512,15 @@ class Worker:
             (saved["id"], _now(), seconds),
         )
         if not done:  # cancelled or gone while it was saved
-            attachments.discard(job.thread_id, saved["id"], db_path=self.db_path)
+            self._unsave(job, saved["id"])
+
+    def _unsave(self, job: Job, attachment_id: str) -> None:
+        """Remove the picture `attachment_id` saved for the job and not kept. When the
+        job is gone, its chat was deleted while the picture was saved, and the chat's
+        folder, which the save made again, goes too: a deleted chat keeps no file."""
+        attachments.discard(job.thread_id, attachment_id, db_path=self.db_path)
+        if _state(job.id, self.db_path) is None:
+            attachments.remove(job.thread_id, db_path=self.db_path)
 
 
 def _since(began: float) -> float:
