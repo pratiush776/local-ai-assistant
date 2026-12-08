@@ -36,7 +36,21 @@ if TYPE_CHECKING:
 
 SOURCE = "pictures"
 NAME = "make_picture"
-MAX_DESCRIPTION = 1000  # the most characters a description may have
+# The most characters a description may have: room for a long, detailed prompt, and
+# well inside what the picture engine reads (2,048 tokens).
+MAX_DESCRIPTION = 4000
+# What the model is told to write as the picture's description: the user's request
+# built out into a full prompt, since this picture model draws better from a long,
+# specific description than from a few words.
+PROMPT = (
+    "The full prompt for the picture: a long, detailed description of what it shows. "
+    "Keep everything the user asked for, in their words, and build it out: the subject "
+    "and what it is doing, the setting and background, the composition and viewpoint, "
+    "the light, the colours, the mood, and the style or medium (a photograph, an oil "
+    "painting, an illustration). Write several full sentences: a long, specific "
+    "description makes a better picture. When the user wrote a detailed description "
+    f"themselves, pass all of it. At most {MAX_DESCRIPTION:,} characters."
+)
 
 # The qualities of the engine the tool was made for (`tools`): a started picture's
 # result names its job's quality by them, in the turn that started it and in every
@@ -90,8 +104,7 @@ def parameters(engine: machine.Pictures) -> dict:
         "properties": {
             "description": {
                 "type": "string",
-                "description": "What the picture shows, in the user's words, with any "
-                "style they asked for.",
+                "description": PROMPT,
             },
             "size": {
                 "type": "string",

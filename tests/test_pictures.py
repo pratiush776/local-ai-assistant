@@ -394,8 +394,16 @@ def test_with_an_engine_the_tool_is_last_and_leaves_with_the_app(
                     "properties": {
                         "description": {
                             "type": "string",
-                            "description": "What the picture shows, in the user's "
-                            "words, with any style they asked for.",
+                            "description": "The full prompt for the picture: a long, "
+                            "detailed description of what it shows. Keep everything "
+                            "the user asked for, in their words, and build it out: the "
+                            "subject and what it is doing, the setting and background, "
+                            "the composition and viewpoint, the light, the colours, "
+                            "the mood, and the style or medium (a photograph, an oil "
+                            "painting, an illustration). Write several full sentences: "
+                            "a long, specific description makes a better picture. When "
+                            "the user wrote a detailed description themselves, pass "
+                            "all of it. At most 4,000 characters.",
                         },
                         "size": {
                             "type": "string",
@@ -554,8 +562,9 @@ def test_check_refuses_what_can_not_be_drawn_in_words_the_model_can_act_on(insta
     assert check(description="x" * 1000, size="large") is None
     assert "needs a description" in check(description="   ")
     assert "needs a description" in check(description=7)
-    too_long = check(description="x" * 1001)
-    assert "1,001 characters" in too_long and "at most 1,000" in too_long
+    assert check(description="x" * 4000) is None  # a long, detailed prompt is taken
+    too_long = check(description="x" * 4001)
+    assert "4,001 characters" in too_long and "at most 4,000" in too_long
     unknown = check(description=FOX, size="huge")
     assert unknown == (
         "Error: there is no size 'huge'. Give one of 'small', 'medium', 'large', or "
