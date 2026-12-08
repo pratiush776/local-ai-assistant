@@ -38,7 +38,7 @@ from assistant.trace import recorder
 
 HERE = "http://127.0.0.1:8000"
 FOX = "a red fox asleep in the snow, watercolour"
-STARTED = "Making your picture. It should take about 20 s."
+STARTED = "Making your picture. It should take about 25 s."
 JOB_KEYS = {
     "id",
     "kind",
@@ -442,8 +442,8 @@ def test_the_card_says_what_is_drawn_and_how_long_it_takes(installed):
         ("Picture", FOX),
         ("Size", "Large"),
     ]
-    assert card.note == "About 1 min 5 s."
-    assert registry.card("make_picture", {"description": FOX}).note == ("About 20 s.")
+    assert card.note == "About 2 min 55 s."
+    assert registry.card("make_picture", {"description": FOX}).note == ("About 25 s.")
 
 
 # ---------- a turn that asks for a picture ----------
@@ -468,7 +468,7 @@ def test_a_clean_turn_starts_the_job_and_ends_with_its_sentence(
     assert job["kind"] == "picture" and job["state"] in ("waiting", "working")
     assert (job["size"], job["about_s"], job["steps"], job["ahead"]) == (
         "small",
-        21,
+        23,
         4,
         0,
     )
@@ -536,8 +536,8 @@ def test_a_turn_without_a_picture_has_no_jobs(client, model_server):
 def test_the_size_asked_for_is_drawn(client, model_server, picture_engine):
     _, messages = picture_started(client, model_server, size="large")
     job = messages[3]["data"]
-    assert (job["size"], job["about_s"]) == ("large", 66)
-    assert glued(messages) == "Making your picture. It should take about 1 min 5 s."
+    assert (job["size"], job["about_s"]) == ("large", 177)
+    assert glued(messages) == "Making your picture. It should take about 2 min 55 s."
     ended(client, job["id"])
     [run] = runs_of(picture_engine)
     at = run["argv"].index("--width")
@@ -587,7 +587,7 @@ def test_after_text_written_by_others_it_asks_and_a_yes_starts_the_job(
         {"label": "Picture", "value": FOX, "was": None},
         {"label": "Size", "value": "Small", "was": None},
     ]
-    assert asked["note"] == "About 20 s."
+    assert asked["note"] == "About 25 s."
     assert messages[-1]["data"] == {"stopped": "needs_decision"}
     assert jobs.of_thread(thread_id, db_path=db) == []  # nothing started yet
 

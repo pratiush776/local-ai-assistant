@@ -1,7 +1,8 @@
 """Serve the web app's backend on the loopback address only: `python -m assistant.api`.
 The port is `ASSISTANT_API_PORT`, 8000 when it is not set. Voice is on when
 `ASSISTANT_VOICE` is ``1``. Pictures are on when `ASSISTANT_PICTURE_ENGINE` is the path
-of the picture engine, a file this process may run."""
+of the picture engine, a file this process may run. The server writes no line per
+request: a request's address names its chat, and a log outlives a deleted chat."""
 
 import os
 from pathlib import Path
@@ -30,6 +31,7 @@ def main() -> None:
         host=HOST,
         port=int(os.environ.get(PORT_ENV, "8000")),
         timeout_graceful_shutdown=GRACE_SECONDS,
+        access_log=False,
     )
 
 

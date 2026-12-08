@@ -47,9 +47,10 @@ MODEL = "mflux-community/flux2-klein-4b-mflux-q4"
 BASE_MODEL = "flux2-klein-4b"
 STEPS = 4
 # Each size's side in pixels (the picture is square), and how long it takes on this
-# Mac, measured, in whole seconds.
+# Mac, in whole seconds: measured through the chat, right after Splash has answered
+# (the large size is much slower then than the engine alone, 66 s).
 SIZES = {"small": 512, "medium": 768, "large": 1024}
-ABOUT_SECONDS = {"small": 21, "medium": 37, "large": 66}
+ABOUT_SECONDS = {"small": 23, "medium": 47, "large": 177}
 DEFAULT_SIZE = "small"
 # The engine's own environment, added to the app's: it never reaches the network.
 ENGINE_ENV = {"HF_HUB_OFFLINE": "1"}
