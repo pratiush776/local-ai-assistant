@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import type { Page, Request } from '@playwright/test'
+import type { Locator, Page, Request } from '@playwright/test'
 import { expect, SETTINGS_AT_START, test, VOICE_ON } from './fixtures'
 
 // The Settings dialog and its five sections against the stand-in backend (mock/server.mjs:
@@ -11,6 +11,8 @@ import { expect, SETTINGS_AT_START, test, VOICE_ON } from './fixtures'
 const SPARK = 'maternion/spark-x2.6:4b'
 const QWEN = 'qwen3.5:9b-q4_K_M'
 const GEMMA = 'gemma3:12b'
+/** Each model by the name it is shown by, the stand-in's `label`. */
+const LABELS: Record<string, string> = { [SPARK]: 'Spark', [QWEN]: 'Qwen 3.5', [GEMMA]: 'Gemma 3' }
 const SECTIONS = ['Appearance', 'Model', 'Voice', 'Connections', 'About'] as const
 type Section = (typeof SECTIONS)[number]
 
@@ -39,15 +41,45 @@ async function openModels(page: Page) {
   await expect(section(page, 'Model').getByRole('radio')).toHaveCount(3)
 }
 
-/** The model that answers, as the dialog shows it once nothing is loading. */
+/** The model that answers, as the dialog selects it once nothing is loading. */
 async function current(page: Page): Promise<string> {
   await expect(dialog(page).getByText('Loading…')).toHaveCount(0, {
     timeout: 10_000,
   })
-  const checked = section(page, 'Model').locator('label', {
-    has: page.locator('[role="radio"][aria-checked="true"]'),
+  for (const model of Object.keys(LABELS)) {
+    const checked = await row(page, model).getByRole('radio').getAttribute('aria-checked')
+    if (checked === 'true') return model
+  }
+  throw new Error('no model is selected')
+}
+
+/** The setting `name`'s button in `where`, which shows its choice and opens its menu. */
+const setting = (page: Page, where: Section, name: string) =>
+  section(page, where).getByRole('button', { name: new RegExp(`^${name} `) })
+
+/** Picks `choice` from the menu of the setting `name` in `where`, by pointer. */
+async function choose(page: Page, where: Section, name: string, choice: string) {
+  await setting(page, where, name).click()
+  await page
+    .getByRole('menu', { name })
+    .getByRole('menuitemradio', { name: choice, exact: true })
+    .click()
+  await expect(page.getByRole('menu', { name })).toHaveCount(0)
+  await expect(setting(page, where, name)).toHaveAccessibleName(`${name} ${choice}`)
+}
+
+/**
+ * The box `locator` may draw in: that of the nearest box around it that clips what it
+ * holds (one that scrolls), within its scroll bar.
+ */
+function clipOf(locator: Locator) {
+  return locator.evaluate((element) => {
+    let box = element.parentElement
+    while (box && getComputedStyle(box).overflowY === 'visible') box = box.parentElement
+    if (!box) throw new Error('nothing clips it')
+    const { left } = box.getBoundingClientRect()
+    return { left: left + box.clientLeft, right: left + box.clientLeft + box.clientWidth }
   })
-  return (await checked.locator('span.text-row').innerText()).trim()
 }
 
 /** Picks `model` and waits for it to be loaded and selected. */
@@ -123,9 +155,18 @@ test.describe('at 1440 wide', () => {
         'The model that answers. Splash was built and measured on Spark; another model may use its tools less reliably.',
       ),
     ).toBeVisible()
-    await expect(row(page, SPARK)).toContainText('4.4B · 3.5 GB')
-    await expect(row(page, QWEN)).toContainText('9.7B · 6.6 GB')
-    await expect(row(page, GEMMA)).toContainText("12.2B · 8.1 GB · can't use tools")
+    // Each row: the model's label, then what is known of it and its own name.
+    for (const [model, details] of [
+      [SPARK, `4.4B · 3.5 GB · ${SPARK}`],
+      [QWEN, `9.7B · 6.6 GB · ${QWEN}`],
+      [GEMMA, `12.2B · 8.1 GB · can't use tools · ${GEMMA}`],
+    ]) {
+      const lines = row(page, model).locator('span.text-row, span.text-meta')
+      await expect(lines).toHaveText([LABELS[model], details])
+      await expect(row(page, model).getByRole('radio')).toHaveAccessibleName(
+        `${LABELS[model]} ${details}`,
+      )
+    }
     await expect(row(page, GEMMA).getByRole('radio')).toHaveAttribute('aria-disabled', 'true')
     await expect(row(page, SPARK).getByRole('radio')).toBeEnabled()
 
@@ -188,21 +229,40 @@ test.describe('at 1440 wide', () => {
     await page.emulateMedia({ colorScheme: 'light' })
     await page.goto('/')
     const html = page.locator('html')
-    const radio = (name: string) => section(page, 'Appearance').getByRole('radio', { name })
+    const theme = () => setting(page, 'Appearance', 'Theme')
     const stored = () => page.evaluate(() => localStorage.getItem('splash-theme'))
     await open(page, 'Appearance')
     // Nothing chosen yet: the page follows the Mac.
-    await expect(radio('Match the Mac')).toHaveAttribute('aria-checked', 'true')
-
-    await radio('Dark').click()
+    await expect(theme()).toHaveAccessibleName('Theme Match the Mac')
+    await theme().click()
+    const menu = page.getByRole('menu', { name: 'Theme' })
+    await expect(menu.getByRole('menuitemradio')).toHaveText(['Light', 'Dark', 'Match the Mac'])
+    await expect(menu.getByRole('menuitemradio', { name: 'Match the Mac' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
+    await menu.getByRole('menuitemradio', { name: 'Dark' }).click()
+    await expect(menu).toHaveCount(0)
+    await expect(theme()).toHaveAccessibleName('Theme Dark')
     await expect(html).toHaveAttribute('data-theme', 'dark')
     expect(await stored()).toBe('dark')
     await page.reload()
     await expect(html).toHaveAttribute('data-theme', 'dark')
     await open(page, 'Appearance')
-    await expect(radio('Dark')).toHaveAttribute('aria-checked', 'true')
+    await expect(theme()).toHaveAccessibleName('Theme Dark')
 
-    await radio('Light').click()
+    // By keyboard; Escape in the menu closes the menu, not Settings.
+    await theme().focus()
+    await page.keyboard.press('Enter')
+    await expect(menu.getByRole('menuitemradio', { name: 'Light' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(menu).toHaveCount(0)
+    await expect(dialog(page)).toBeVisible()
+    await expect(theme()).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(menu.getByRole('menuitemradio', { name: 'Light' })).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(theme()).toHaveAccessibleName('Theme Light')
     await expect(html).toHaveAttribute('data-theme', 'light')
     await page.emulateMedia({ colorScheme: 'dark' })
     await expect(html).toHaveAttribute('data-theme', 'light') // a choice is not moved by the Mac
@@ -210,7 +270,7 @@ test.describe('at 1440 wide', () => {
     await expect(html).toHaveAttribute('data-theme', 'light')
 
     await open(page, 'Appearance')
-    await radio('Match the Mac').click()
+    await choose(page, 'Appearance', 'Theme', 'Match the Mac')
     await expect(html).toHaveAttribute('data-theme', 'dark')
     expect(await stored()).toBeNull()
     await page.emulateMedia({ colorScheme: 'light' })
@@ -220,7 +280,7 @@ test.describe('at 1440 wide', () => {
     await page.emulateMedia({ colorScheme: 'dark' })
     await expect(html).toHaveAttribute('data-theme', 'dark')
     await open(page, 'Appearance')
-    await expect(radio('Match the Mac')).toHaveAttribute('aria-checked', 'true')
+    await expect(theme()).toHaveAccessibleName('Theme Match the Mac')
   })
 
   test('without a voice build the Voice section says voice is off', async ({ page }) => {
@@ -229,7 +289,7 @@ test.describe('at 1440 wide', () => {
     await expect(
       section(page, 'Voice').getByText('Voice is off in this copy of Splash.'),
     ).toBeVisible()
-    await expect(section(page, 'Voice').getByRole('radio')).toHaveCount(0)
+    await expect(section(page, 'Voice').getByRole('button')).toHaveCount(0)
   })
 
   test('with voice, spoken replies and the microphone are shown; the choice is kept', async ({
@@ -239,29 +299,28 @@ test.describe('at 1440 wide', () => {
     await page.goto('/')
     await open(page, 'Voice')
     const voice = section(page, 'Voice')
-    await expect(voice.getByRole('radio')).toHaveCount(3)
-    await expect(voice.getByRole('radio', { name: 'When I speak' })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    )
+    const replies = setting(page, 'Voice', 'Spoken replies')
+    await expect(replies).toHaveAccessibleName('Spoken replies When I speak')
     await expect(voice.getByText('Microphone', { exact: true })).toBeVisible()
     await expect(voice.getByText('Not asked yet: hold the microphone button once')).toBeVisible()
 
-    await voice.getByRole('radio', { name: 'Never' }).click()
-    await expect(voice.getByRole('radio', { name: 'Never' })).toHaveAttribute(
+    await replies.click()
+    const menu = page.getByRole('menu', { name: 'Spoken replies' })
+    await expect(menu.getByRole('menuitemradio')).toHaveText(['When I speak', 'Always', 'Never'])
+    await expect(menu.getByRole('menuitemradio', { name: 'When I speak' })).toHaveAttribute(
       'aria-checked',
       'true',
     )
+    const saved = page.waitForRequest(
+      (request) => request.method() === 'PUT' && request.url().endsWith('/v0/settings'),
+    )
+    await menu.getByRole('menuitemradio', { name: 'Never' }).click()
+    expect((await saved).postDataJSON()).toEqual({ spoken_replies: 'never' })
+    await expect(replies).toHaveAccessibleName('Spoken replies Never')
     await page.reload()
     await open(page, 'Voice')
-    await expect(section(page, 'Voice').getByRole('radio', { name: 'Never' })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    )
-    await section(page, 'Voice').getByRole('radio', { name: 'When I speak' }).click()
-    await expect(
-      section(page, 'Voice').getByRole('radio', { name: 'When I speak' }),
-    ).toHaveAttribute('aria-checked', 'true')
+    await expect(replies).toHaveAccessibleName('Spoken replies Never')
+    await choose(page, 'Voice', 'Spoken replies', 'When I speak')
   })
 
   test('a typed message asks for its answer to be spoken only under Always', async ({ page }) => {
@@ -274,11 +333,7 @@ test.describe('at 1440 wide', () => {
       ] as const) {
         await page.goto('/')
         await open(page, 'Voice')
-        await section(page, 'Voice').getByRole('radio', { name: choice }).click()
-        await expect(section(page, 'Voice').getByRole('radio', { name: choice })).toHaveAttribute(
-          'aria-checked',
-          'true',
-        )
+        await choose(page, 'Voice', 'Spoken replies', choice)
         await page.keyboard.press('Escape')
         const field = page.getByLabel('Message Splash')
         await field.fill(`A short one ${Date.now()}`)
@@ -427,7 +482,6 @@ test.describe('at 1440 wide', () => {
     await open(page, 'Voice')
     const voice = section(page, 'Voice')
     await expect(voice.getByText('Microphone', { exact: true })).toBeVisible()
-    await expect(voice.getByRole('radio')).toHaveCount(0)
     await expect(voice.getByRole('button')).toHaveCount(0)
   })
 
@@ -531,7 +585,11 @@ test.describe('at 1440 wide', () => {
     )
     await expect(about.locator('dt')).toHaveText(['Version', 'Model', 'Voice', 'Data'])
     await expect(about.locator('dd').nth(0)).toHaveText('stand-in')
-    await expect(about.locator('dd').nth(1)).toHaveText(/ · (ready|waking up)$/)
+    // The model by its label.
+    const { current: answering } = await (await page.request.get('/v0/models')).json()
+    await expect(about.locator('dd').nth(1)).toHaveText(
+      new RegExp(`^${LABELS[answering]} · (ready|waking up)$`),
+    )
     await expect(about.locator('dd').nth(2)).toHaveText('Off')
     await expect(about.locator('dd').nth(3)).toHaveText('/Users/someone/Splash/data')
   })
@@ -590,6 +648,84 @@ test('in a narrow window Settings is one page of the five sections, scrolled as 
   expect((await scroll()).top).toBeGreaterThan(0)
 })
 
+test('the selected model row keeps its corners and padding at every width, its radio under the heading', async ({
+  page,
+}) => {
+  // The focus ring reaches 2px + 2px out (index.css).
+  const RING = 4
+  // Half of a split screen first, then a phone and a wide window.
+  for (const width of [720, 390, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/')
+    if (width < 896) {
+      await page.getByRole('button', { name: 'Chats' }).click()
+      await page
+        .getByRole('dialog', { name: 'Chats' })
+        .getByRole('button', { name: 'Settings' })
+        .click()
+    } else {
+      await settingsButton(page).click()
+    }
+    const beside = await sectionList(page).isVisible()
+    if (beside) await sectionList(page).getByRole('button', { name: 'Model', exact: true }).click()
+    await expect(section(page, 'Model').getByRole('radio')).toHaveCount(3)
+    const selected = row(page, await current(page))
+    await selected.scrollIntoViewIfNeeded()
+    const clip = await clipOf(selected)
+    const box = (await selected.boundingBox())!
+    expect(box.x, `the row's left at ${width}`).toBeGreaterThanOrEqual(clip.left)
+    expect(box.x + box.width, `the row's right at ${width}`).toBeLessThanOrEqual(clip.right)
+    const radio = (await selected.getByRole('radio').boundingBox())!
+    const heading = (await section(page, 'Model')
+      .getByRole('heading', { name: 'Model', exact: true })
+      .boundingBox())!
+    expect(Math.abs(radio.x - heading.x), `the radio under the heading at ${width}`).toBeLessThan(1)
+
+    // A menu button flush with the column's right edge keeps its whole focus ring.
+    if (beside) await sectionList(page).getByRole('button', { name: 'Appearance' }).click()
+    const theme = setting(page, 'Appearance', 'Theme')
+    await theme.scrollIntoViewIfNeeded()
+    const button = (await theme.boundingBox())!
+    expect(button.x + button.width + RING, `the ring at ${width}`).toBeLessThanOrEqual(
+      (await clipOf(theme)).right,
+    )
+  }
+})
+
+test('beside the list, scrolled to its end, the button that ends a section keeps its focus ring', async ({
+  page,
+}) => {
+  // A short window, so the sections scroll; a backend that speaks and does not listen, so
+  // Hear it ends Voice.
+  await page.setViewportSize({ width: 720, height: 340 })
+  await page.route('**/v0/voice', (route) =>
+    route.fulfill({ json: { ...VOICE_ON, listen: false } }),
+  )
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Chats' }).click()
+  await page.getByRole('dialog', { name: 'Chats' }).getByRole('button', { name: 'Settings' }).click()
+  await sectionList(page).getByRole('button', { name: 'Voice', exact: true }).click()
+  const hear = section(page, 'Voice').getByRole('button', { name: 'Hear it' })
+  await setting(page, 'Voice', 'Pace').focus()
+  await page.keyboard.press('Tab')
+  await expect(hear).toBeFocused()
+  const { scrolls, ring, end } = await hear.evaluate((element) => {
+    let box = element.parentElement
+    while (box && getComputedStyle(box).overflowY === 'visible') box = box.parentElement
+    if (!box) throw new Error('nothing clips it')
+    box.scrollTop = box.scrollHeight
+    const style = getComputedStyle(element)
+    const out = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)
+    return {
+      scrolls: box.scrollHeight > box.clientHeight,
+      ring: element.getBoundingClientRect().bottom + out,
+      end: box.getBoundingClientRect().top + box.clientTop + box.clientHeight,
+    }
+  })
+  expect(scrolls).toBe(true)
+  expect(ring).toBeLessThanOrEqual(end)
+})
+
 test('the Voice section fits every check width in both themes, its menus too; screenshots', async ({
   page,
 }) => {
@@ -623,7 +759,13 @@ test('the Voice section fits every check width in both themes, its menus too; sc
       const rem = await page.evaluate(() =>
         parseFloat(getComputedStyle(document.documentElement).fontSize),
       )
-      for (const control of ['Voice Nina', 'Style Warm', 'Pace Normal', 'Hear it']) {
+      for (const control of [
+        'Spoken replies When I speak',
+        'Voice Nina',
+        'Style Warm',
+        'Pace Normal',
+        'Hear it',
+      ]) {
         const box = (await voice.getByRole('button', { name: control }).boundingBox())!
         // Every target is 2.75rem or more (web/DESIGN.md).
         expect(box.height, `${control} at ${width}`).toBeGreaterThanOrEqual(2.75 * rem - 0.5)
@@ -671,7 +813,13 @@ test.describe('the Voice section at 1440 wide and 200% zoom', () => {
       await sectionList(page).getByRole('button', { name: 'Voice', exact: true }).click()
       const voice = section(page, 'Voice')
       await voice.getByRole('button', { name: 'Hear it' }).scrollIntoViewIfNeeded()
-      for (const control of ['Voice Nina', 'Style Warm', 'Pace Normal', 'Hear it']) {
+      for (const control of [
+        'Spoken replies When I speak',
+        'Voice Nina',
+        'Style Warm',
+        'Pace Normal',
+        'Hear it',
+      ]) {
         const box = (await voice.getByRole('button', { name: control }).boundingBox())!
         expect(box.x + box.width, control).toBeLessThanOrEqual(720)
       }

@@ -126,7 +126,8 @@ test("Settings' Dark theme turns the page dark, and the choice survives a reload
   await expect(html).toHaveAttribute('data-theme', 'light')
 
   await page.getByRole('navigation', { name: 'Conversations' }).getByRole('button', { name: 'Settings' }).click()
-  await page.getByRole('dialog', { name: 'Settings' }).getByRole('radio', { name: 'Dark' }).click()
+  await page.getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: /^Theme / }).click()
+  await page.getByRole('menu', { name: 'Theme' }).getByRole('menuitemradio', { name: 'Dark' }).click()
   await expect(html).toHaveAttribute('data-theme', 'dark')
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#1c1b19')
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(28, 27, 25)')

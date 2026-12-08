@@ -2585,6 +2585,7 @@ def test_the_models_are_those_that_write_text_marked_by_whether_they_use_tools(
         "models": [
             {
                 "name": SPARK,
+                "label": "Spark",
                 "size_bytes": 3_500_000_000,
                 "parameters": "4.4B",
                 "tools": True,
@@ -2592,6 +2593,7 @@ def test_the_models_are_those_that_write_text_marked_by_whether_they_use_tools(
             },
             {
                 "name": QWEN,
+                "label": "Qwen 3.5",
                 "size_bytes": 6_600_000_000,
                 "parameters": "9.7B",
                 "tools": True,
@@ -2599,6 +2601,7 @@ def test_the_models_are_those_that_write_text_marked_by_whether_they_use_tools(
             },
             {
                 "name": GEMMA,
+                "label": "Gemma 3",
                 "size_bytes": 8_100_000_000,
                 "parameters": "12.2B",
                 "tools": False,
@@ -2620,7 +2623,14 @@ def test_a_name_listed_twice_is_one_model(model_server):
     gateway.use_transport(httpx.MockTransport(route))
     described = gateway.describe_models(purpose="list_models")
     assert described == [
-        {"name": QWEN, "size_bytes": 1, "parameters": None, "tools": True, "takes": []}
+        {
+            "name": QWEN,
+            "label": "Qwen 3.5",
+            "size_bytes": 1,
+            "parameters": None,
+            "tools": True,
+            "takes": [],
+        }
     ]
 
 
@@ -2822,6 +2832,7 @@ def test_tags_that_carry_capabilities_need_no_show(model_server):
     assert gateway.describe_models(purpose="list_models") == [
         {
             "name": SPARK,
+            "label": "Spark",
             "size_bytes": 1,
             "parameters": "4.4B",
             "tools": True,
@@ -2829,6 +2840,7 @@ def test_tags_that_carry_capabilities_need_no_show(model_server):
         },
         {
             "name": GEMMA,
+            "label": "Gemma 3",
             "size_bytes": 3,
             "parameters": None,
             "tools": False,
@@ -3534,8 +3546,8 @@ def test_a_model_that_can_not_see_says_so_without_a_model_call(
     sent = send_pictures(seeing, thread_id, "", [picture])
 
     sentence = (
-        f"{SPARK} can't see pictures. In Settings, under Model, pick one that can: "
-        f"{SEES}, {HEARS}."
+        "Spark can't see pictures. In Settings, under Model, pick one that can: "
+        "Qwen 3.5, Gemma 4."
     )
     assert [m["event"] for m in sent] == ["turn", "delta", "done"]
     assert sent[1]["data"] == {"text": sentence, "ending": True}
@@ -3560,7 +3572,7 @@ def test_the_sentence_reads_back_after_the_run_is_gone(db, start, sight, ran):
         thread_id = new_thread(first)
         sent = send_pictures(first, thread_id, "look", [uploaded(first, thread_id)])
     sentence = sent[1]["data"]["text"]
-    assert sentence.startswith(f"{SPARK} can't see pictures.")
+    assert sentence.startswith("Spark can't see pictures.")
 
     with serving(db) as restarted:  # a new app: no run of that turn is held
         [turn] = read_thread(restarted, thread_id)["turns"]
@@ -3577,7 +3589,7 @@ def test_when_no_model_sees_the_sentence_says_so(seeing, db, model_server, sight
     sent = send_pictures(seeing, thread_id, "look", [uploaded(seeing, thread_id)])
 
     assert sent[1]["data"]["text"] == (
-        f"{SPARK} can't see pictures. No model on this Mac can see pictures."
+        "Spark can't see pictures. No model on this Mac can see pictures."
     )
     assert sent[-1]["data"] == {"stopped": "unsupported"}
     assert model_server.chats == []
@@ -3590,8 +3602,8 @@ def test_every_model_that_sees_is_named_tools_or_not(seeing, db, sight):
     sent = send_pictures(seeing, thread_id, "look", [uploaded(seeing, thread_id)])
 
     assert sent[1]["data"]["text"] == (
-        f"{SPARK} can't see pictures. In Settings, under Model, pick one that can: "
-        f"{SEES}, {HEARS}."
+        "Spark can't see pictures. In Settings, under Model, pick one that can: "
+        "Qwen 3.5, Gemma 4."
     )
 
 

@@ -986,6 +986,28 @@ def list_models(*, purpose: str, timeout: float = 5.0) -> list[str]:
     return [m["name"] for m in data.get("models", [])]
 
 
+# The models the product knows, by the name a person knows them by.
+KNOWN_LABELS = {
+    "maternion/spark-x2.6:4b": "Spark",
+    "gemma4-e4b-hauhau:q4_k_m": "Gemma 4",
+}
+
+
+def label(name: str) -> str:
+    """The name a person reads for the model `name`; the name itself stays the model's
+    key everywhere else (the switch, the saved setting, traces and logs). A model of
+    `KNOWN_LABELS` is named there. Any other is named from what follows the last ``/``,
+    cut at the first ``:``, with ``-`` and ``_`` as spaces, a space between a leading
+    run of letters and the digit that follows it, and its first letter capitalised:
+    ``qwen3.5:9b-q4_K_M`` reads ``Qwen 3.5``. The rest stays as written."""
+    if name in KNOWN_LABELS:
+        return KNOWN_LABELS[name]
+    words = name.rsplit("/", 1)[-1].split(":", 1)[0]
+    words = re.sub(r"[-_]", " ", words)
+    words = re.sub(r"^([A-Za-z]+)(?=\d)", r"\1 ", words)
+    return words[:1].upper() + words[1:]
+
+
 # The server's capabilities that say what a model takes besides text, and the kind of
 # attachment each one takes, in the order `takes` lists them.
 TAKES = {"vision": "image", "audio": "audio"}
@@ -1014,9 +1036,10 @@ def takes(model: str, *, purpose: str, timeout: float = 5.0) -> list[str]:
 def describe_models(*, purpose: str, timeout: float = 5.0) -> list[dict]:
     """The models the server has that write text (their capabilities include
     `completion`: an embedding model does not), in the server's order, each as
-    ``{"name", "size_bytes", "parameters", "tools", "takes"}``: its size on disk, its
-    parameter count as the server writes it ("4.4B"), whether it can call tools, and
-    the kinds of attachment it takes (`_takes`). One request
+    ``{"name", "label", "size_bytes", "parameters", "tools", "takes"}``: the name a
+    person reads for it (`label`), its size on disk, its parameter count as the server
+    writes it ("4.4B"), whether it can call tools, and the kinds of attachment it takes
+    (`_takes`). One request
     for the list, then one per model whose entry in it does not carry its capabilities
     (the list does from Ollama 0.40). A name the list holds twice (one model on each of
     the server's engines) is described once, from its first entry: a request names a
@@ -1055,6 +1078,7 @@ def describe_models(*, purpose: str, timeout: float = 5.0) -> list[dict]:
         described.append(
             {
                 "name": name,
+                "label": label(name),
                 "size_bytes": listed.get("size"),
                 "parameters": details.get("parameter_size") or None,
                 "tools": "tools" in capabilities,

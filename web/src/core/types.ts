@@ -56,7 +56,10 @@ export type SaveResult = 'saving' | 'nothing' | 'busy' | 'missing'
 
 /** A model that can answer, as the backend lists it in Settings. */
 export interface ModelInfo {
+  /** The model server's own name: the model's key (the switch, `current`). */
   name: string
+  /** The name shown for it ("Spark", "Qwen 3.5"), made by the backend. */
+  label: string
   /** Its size on disk; `null` when the model server does not say. */
   size_bytes: number | null
   /** Its parameter count as the model server writes it ("4.4B"); `null` when it does not say. */

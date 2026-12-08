@@ -198,7 +198,8 @@ server** (`takes` of `GET /v0/models`):
   at once with `stopped: "unsupported"` and one `delta` with `"ending": true`, written by
   the backend: `"<model> can't see pictures. In Settings, under Model, pick one that
   can: <names>."` (the models that see pictures), or `"<model> can't
-  see pictures. No model on this Mac can see pictures."` The message is kept: after a
+  see pictures. No model on this Mac can see pictures."`, each model named by its
+  `label` (see "Models, voice and Settings"). The message is kept: after a
   switch to a model that sees, the next message can ask about it. Read back, the turn
   has `stopped: "unsupported"`, no parts, and the same sentence as its `ending`.
   On later turns that model is told, in words, that a picture was there.
@@ -361,7 +362,7 @@ to the backend: closing the page does not stop it, and `events?after={n}` joins 
 
 | Call | Does | Returns |
 |---|---|---|
-| `GET /v0/models` | The models that can answer, and the one that does. | `{"current": name, "models": [{"name", "size_bytes", "parameters", "tools", "takes"}]}`; `503` `{"error": "unreachable"}` |
+| `GET /v0/models` | The models that can answer, and the one that does. | `{"current": name, "models": [{"name", "label", "size_bytes", "parameters", "tools", "takes"}]}`; `503` `{"error": "unreachable"}` |
 | `PUT /v0/models/current` | Switches the model that answers. Body `{"model"}`. Kept across restarts. | `{"current": name}`; `404` `{"error": "unknown"}`; `422` `{"error": "no_tools"}`; `409` `{"error": "busy"}` while a turn runs or a chat is being saved or deleted; `503` `{"error": "unreachable"}` |
 | `GET /v0/voice` | What the backend can do by voice. | `{"listen": bool, "speak": bool, "sample_rate": int \| null, "voices": [{"name", "label"}], "styles": [name], "paces": [name]}` |
 | `GET /v0/settings` | What the page applies itself, and the voice answers are read in. | `{"spoken_replies": "spoken" \| "always" \| "never", "voice", "voice_style", "voice_pace": null \| "slow" \| "fast"}` |
@@ -370,7 +371,11 @@ to the backend: closing the page does not stop it, and `events?after={n}` joins 
 | `GET /v0/threads/{id}/speech?client_id={c}` | The answer of the turn that the spoken message `client_id` started, read aloud. | A speech stream. `404` when that turn is not known or was not spoken; `409` `{"error": "taken"}` when it has a reader already |
 | `POST /v0/voice/timings` | The page's stopwatch of a spoken turn, kept beside the database. | `204`; `422` for a field it does not know or a value of the wrong kind |
 
-- **A model** is described by the model server: its size on disk (`size_bytes`), its
+- **A model** is known by its `name`, the model server's own: the key of
+  `PUT /v0/models/current` and of `current`. It is shown by its `label`, a readable name
+  the backend makes of it (`"maternion/spark-x2.6:4b"` reads `"Spark"`,
+  `"qwen3.5:9b-q4_K_M"` reads `"Qwen 3.5"`). The rest is described by the model server:
+  its size on disk (`size_bytes`), its
   parameter count as the server writes it (`parameters`, `"4.4B"`, or `null`), whether
   it can use tools (`tools`: one that can not is shown, not chosen), and what it takes
   besides text (`takes`: `"image"` when it sees pictures, `"audio"` when it hears sound,

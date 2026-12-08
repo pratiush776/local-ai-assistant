@@ -139,9 +139,13 @@ function SettingsBody() {
           </button>
         ))}
       </nav>
+      {/* Scrolled on its own beside the list, so it clips what it holds: it reaches further
+          out, and is padded back, by 0.75rem each side for the rows that reach out as far
+          (`rows`) and the focus rings at its sides, and by 0.25rem at the end, as far as a
+          focus ring reaches. */}
       <div
         ref={content}
-        className={`flex flex-col gap-8 min-[40em]:min-h-0 min-[40em]:overflow-y-auto`}
+        className={`flex flex-col gap-8 min-[40em]:-mx-3 min-[40em]:-mb-1 min-[40em]:min-h-0 min-[40em]:overflow-y-auto min-[40em]:px-3 min-[40em]:pb-1`}
       >
         {SECTIONS.map((section) => (
           <section
@@ -198,6 +202,7 @@ function RadioRow({
   )
 }
 
+/** The rows reach 0.75rem out each side, so a row's radio lines up with the heading. */
 const rows = 'flex flex-col gap-0.5 -mx-3'
 
 /** A line that says something did not work. */
@@ -220,23 +225,13 @@ const THEMES: { value: ThemeChoice; label: string }[] = [
 function AppearanceSection() {
   const choice = useSyncExternalStore(subscribeTheme, chosenTheme)
   return (
-    <div className="flex flex-col gap-2">
-      <h4 id="settings-theme" className="text-row font-semibold">
-        Theme
-      </h4>
-      <RadioGroup
-        aria-labelledby="settings-theme"
-        value={choice}
-        onValueChange={(value) => chooseTheme(value as ThemeChoice)}
-        className={rows}
-      >
-        {THEMES.map((theme) => (
-          <RadioRow key={theme.value} value={theme.value} selected={theme.value === choice}>
-            <span className="text-row font-medium">{theme.label}</span>
-          </RadioRow>
-        ))}
-      </RadioGroup>
-    </div>
+    <Choice
+      id="settings-theme"
+      label="Theme"
+      value={choice}
+      choices={THEMES}
+      onChoose={(value) => chooseTheme(value as ThemeChoice)}
+    />
   )
 }
 
@@ -248,12 +243,16 @@ const MODEL_LINES = {
 }
 const UNREACHABLE = "Can't reach the model server."
 
-/** "4.4B · 3.5 GB": the parameters, then the size on disk in GB with one decimal. */
+/**
+ * "4.4B · 3.5 GB · ": the parameters, the size on disk in GB with one decimal and "can't
+ * use tools", those known, each ending in the dot that leads to the model's own name.
+ */
 function modelDetails(model: ModelInfo): string {
   const size = model.size_bytes === null ? null : `${(model.size_bytes / 1e9).toFixed(1)} GB`
   return [model.parameters, size, model.tools ? null : "can't use tools"]
     .filter((part) => part !== null)
-    .join(' · ')
+    .map((part) => `${part} · `)
+    .join('')
 }
 
 /**
@@ -328,8 +327,11 @@ function ModelSection() {
                 )
               }
             >
-              <span className="text-row font-medium wrap-anywhere">{model.name}</span>
-              <span className="text-meta text-ink-muted">{modelDetails(model)}</span>
+              <span className="text-row font-medium wrap-break-word">{model.label}</span>
+              <span className="text-meta text-ink-muted">
+                {modelDetails(model)}
+                <span className="wrap-anywhere">{model.name}</span>
+              </span>
             </RadioRow>
           ))}
         </RadioGroup>
@@ -346,6 +348,7 @@ const REPLY_LABELS: Record<SpokenReplies, string> = {
   always: 'Always',
   never: 'Never',
 }
+const REPLIES = SPOKEN_REPLIES.map((value) => ({ value, label: REPLY_LABELS[value] }))
 
 const MICROPHONE: Record<PermissionState | 'unknown', string> = {
   granted: 'Allowed',
@@ -416,22 +419,14 @@ function SpokenReplies() {
   const choice = settings?.spoken_replies ?? 'spoken'
 
   return (
-    <div className="flex flex-col gap-2">
-      <h4 id="settings-spoken" className="text-row font-semibold">
-        Spoken replies
-      </h4>
-      <RadioGroup
-        aria-labelledby="settings-spoken"
+    <div className="flex flex-col gap-1">
+      <Choice
+        id="settings-spoken"
+        label="Spoken replies"
         value={choice}
-        onValueChange={(value) => void save({ spoken_replies: value as SpokenReplies })}
-        className={rows}
-      >
-        {SPOKEN_REPLIES.map((value) => (
-          <RadioRow key={value} value={value} selected={value === choice}>
-            <span className="text-row font-medium">{REPLY_LABELS[value]}</span>
-          </RadioRow>
-        ))}
-      </RadioGroup>
+        choices={REPLIES}
+        onChoose={(value) => void save({ spoken_replies: value as SpokenReplies })}
+      />
       {failed && <Problem>Couldn't save that.</Problem>}
     </div>
   )
@@ -774,6 +769,11 @@ const MODEL_STATE: Record<ModelState, string> = {
   unreachable: "can't be reached",
 }
 
+/** The label of the model that answers; its own name when it is not among those listed. */
+function modelLabel({ current, models }: Models): string {
+  return models.find((model) => model.name === current)?.label ?? current
+}
+
 function AboutSection() {
   const { api } = useServices()
   const { data: status } = useQuery(statusQuery(api))
@@ -790,7 +790,7 @@ function AboutSection() {
   })
   const facts: [string, string | undefined][] = [
     ['Version', status?.version],
-    ['Model', models && status && `${models.current} · ${MODEL_STATE[status.model]}`],
+    ['Model', models && status && `${modelLabel(models)} · ${MODEL_STATE[status.model]}`],
     ['Voice', ability && (ability.listen || ability.speak ? 'On' : 'Off')],
     ['Data', about?.data_folder],
   ]

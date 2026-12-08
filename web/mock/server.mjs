@@ -852,9 +852,9 @@ function publicTurn({ jobIds, ...turn }) {
 
 /** The models Settings offers: one of them can not use tools, one takes no pictures. */
 const MODELS = [
-  { name: 'maternion/spark-x2.6:4b', size_bytes: 3_461_000_000, parameters: '4.4B', tools: true, takes: ['image'] },
-  { name: 'qwen3.5:9b-q4_K_M', size_bytes: 6_591_000_000, parameters: '9.7B', tools: true, takes: [] },
-  { name: 'gemma3:12b', size_bytes: 8_149_000_000, parameters: '12.2B', tools: false, takes: ['image'] },
+  { name: 'maternion/spark-x2.6:4b', label: 'Spark', size_bytes: 3_461_000_000, parameters: '4.4B', tools: true, takes: ['image'] },
+  { name: 'qwen3.5:9b-q4_K_M', label: 'Qwen 3.5', size_bytes: 6_591_000_000, parameters: '9.7B', tools: true, takes: [] },
+  { name: 'gemma3:12b', label: 'Gemma 3', size_bytes: 8_149_000_000, parameters: '12.2B', tools: false, takes: ['image'] },
 ]
 
 /** The largest picture a chat takes. */
@@ -863,8 +863,9 @@ const MOST_PICTURE_BYTES = 5 * 1024 * 1024
 const MOST_PICTURES = 4
 /** The sentence of a turn whose model (`model`) can not take the message's pictures. */
 function unsupported(model) {
-  const seeing = MODELS.filter((m) => m.tools && m.takes.includes('image')).map((m) => m.name)
-  return `${model} can't see pictures. Choose one that can in Settings: ${seeing.join(', ')}.`
+  const seeing = MODELS.filter((m) => m.tools && m.takes.includes('image')).map((m) => m.label)
+  const { label } = MODELS.find((m) => m.name === model)
+  return `${label} can't see pictures. Choose one that can in Settings: ${seeing.join(', ')}.`
 }
 
 /** Whether `bytes` begin as a file of `type` does. */

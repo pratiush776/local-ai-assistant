@@ -1061,6 +1061,25 @@ def test_embeddings_and_the_model_list(model_server):
     assert model_server.requests[-1].method == "GET"
 
 
+@pytest.mark.parametrize(
+    ("name", "label"),
+    [
+        (SPARK, "Spark"),
+        ("gemma4:e4b", "Gemma 4"),
+        ("gemma3:12b", "Gemma 3"),
+        ("qwen3.5:9b-q4_K_M", "Qwen 3.5"),
+        (
+            "hf.co/HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive:Q4_K_M",
+            "Gemma 4 E4B Uncensored HauhauCS Aggressive",
+        ),
+        ("gemma4-e4b-hauhau:q4_k_m", "Gemma 4"),  # a name the product knows
+        ("gemma4-e4b-other:q4_k_m", "Gemma 4 e4b other"),
+    ],
+)
+def test_a_model_is_shown_by_a_readable_name(name, label):
+    assert gateway.label(name) == label
+
+
 # ---------------------------------------------------------------------------
 # 8. The single door
 # ---------------------------------------------------------------------------

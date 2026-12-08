@@ -37,10 +37,13 @@ test('a spoken message asks for its answer to be spoken, except under Never', as
         .click()
       await settings.getByRole('button', { name: 'Voice', exact: true }).click()
       await expect(voice.getByText('Allowed')).toBeVisible()
-      await voice.getByRole('radio', { name: choice }).click()
-      await expect(voice.getByRole('radio', { name: choice })).toHaveAttribute(
-        'aria-checked',
-        'true',
+      await voice.getByRole('button', { name: /^Spoken replies / }).click()
+      await page
+        .getByRole('menu', { name: 'Spoken replies' })
+        .getByRole('menuitemradio', { name: choice })
+        .click()
+      await expect(voice.getByRole('button', { name: /^Spoken replies / })).toHaveAccessibleName(
+        `Spoken replies ${choice}`,
       )
       await page.keyboard.press('Escape')
       await expect(settings).toHaveCount(0)

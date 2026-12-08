@@ -194,7 +194,8 @@ ENDINGS = {
 # server's own capabilities for it, `gateway.takes`, asked at the start of the turn):
 # the message is recorded, no model is called (one that can not see would make
 # something up), and the turn ends with one of these sentences, naming the models of
-# this Mac that see pictures (`gateway.describe_models`, in the server's order). It
+# this Mac that see pictures (`gateway.describe_models`, in the server's order). Each
+# model is named by the name a person reads for it (`gateway.label`). It
 # names what only this turn knows, so it is written at the turn and kept in the turn's
 # ``cleared`` note (``sentence``) beside its ``stopped``.
 UNSUPPORTED = "unsupported"
@@ -1101,11 +1102,12 @@ def _if_it_sees(
     if sees:
         return (yield from body)
     body.close()
-    seeing = [m["name"] for m in offered if "image" in m["takes"]]
+    seeing = [m["label"] for m in offered if "image" in m["takes"]]
+    model = gateway.label(turn.model)
     sentence = (
-        PICK_ONE_THAT_SEES.format(model=turn.model, models=", ".join(seeing))
+        PICK_ONE_THAT_SEES.format(model=model, models=", ".join(seeing))
         if seeing
-        else NONE_SEES.format(model=turn.model)
+        else NONE_SEES.format(model=model)
     )
     return (yield from _end(turn, UNSUPPORTED, sentence=sentence))
 

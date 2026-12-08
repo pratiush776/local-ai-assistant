@@ -290,7 +290,8 @@ test('an upload that fails says so on its picture, holds the message, and can be
 test("a model that takes no pictures ends the turn with the backend's sentence, once, live and read back", async ({
   page,
 }) => {
-  const SENTENCE = /^qwen3\.5:9b-q4_K_M can't see pictures\./
+  // The models named by their labels: the one in use, then those that see pictures.
+  const SENTENCE = /^Qwen 3\.5 can't see pictures\. Choose one that can in Settings: Spark\.$/
   const switched = await page.request.put('/v0/models/current', { data: { model: 'qwen3.5:9b-q4_K_M' } })
   expect(switched.ok()).toBe(true)
   try {
