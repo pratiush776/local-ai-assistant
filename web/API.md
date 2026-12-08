@@ -249,7 +249,8 @@ engine.
 - `state`: `"waiting"` (in line), `"working"` (being drawn), `"done"`, `"failed"` or
   `"cancelled"`.
 - `step` of `steps`: how far the drawing is (0 until it starts; `steps` when done).
-- `about_s`: how long a picture of its size takes, in whole seconds. `elapsed_s`: seconds
+- `about_s`: how long a picture of its size and quality (quick or normal, read from
+  `steps`: 4 or 8) takes, in whole seconds. `elapsed_s`: seconds
   since it started being drawn, to its end once it has ended; `null` before it started.
 - `ahead`: how many jobs are before it while it waits; `0` otherwise.
 - `size`: `"small"`, `"medium"` or `"large"`. `description`: what is drawn, as the
