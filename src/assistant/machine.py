@@ -1,18 +1,18 @@
-"""What this Mac runs: the chat models the person knows, the picture engine and the
-speech engines. It is written in one file per Mac (`PATH`, or the file
+"""What this Mac runs: the chat models the person knows, the picture engine, the video
+engine and the speech engines. It is written in one file per Mac (`PATH`, or the file
 `ASSISTANT_MACHINE` names), which the app reads once, at its start (`load`), and never
 writes; `docs/machine.example.toml` shows every key. What the product does with them
 (the sizes and qualities a person can ask for, limits, wording) stays in the code.
 
 The file's sections are the features: a section left out is a feature not installed
-(`Machine.pictures`, `Machine.voice` are None), and a chat value left out keeps its
-default (`Chat`). The file's models are merged into the code's, model by model and key
-by key: a key the file gives replaces the code's, a key it leaves out keeps the code's,
-and a model the code does not know starts from the values every model shares
-(`Model`). With no file at `PATH` the app runs on the code's values, with no pictures
-and no voice. A file that can not be read, or is not shaped as the example
-shows (a key it does not know included), stops the start with one sentence that names
-the file, the key and what was expected (`MachineError`).
+(`Machine.pictures`, `Machine.video`, `Machine.voice` are None), and a chat value left
+out keeps its default (`Chat`). The file's models are merged into the code's, model by
+model and key by key: a key the file gives replaces the code's, a key it leaves out
+keeps the code's, and a model the code does not know starts from the values every model
+shares (`Model`). With no file at `PATH` the app runs on the code's values, with no
+pictures, no video and no voice. A file that can not be read, or is not shaped as the
+example shows (a key it does not know included), stops the start with one sentence that
+names the file, the key and what was expected (`MachineError`).
 """
 
 import os
@@ -153,6 +153,25 @@ class Pictures:
 
 
 @dataclass(frozen=True)
+class Video:
+    """The video engine: `python`, the engine environment's Python, a file this process
+    may run, and `model`, the folder of the model pack it makes videos with; the size
+    of a video in pixels (`width`, `height`) and its frames a second (`fps`); the
+    seconds of each piece a video is made of (`piece_seconds`), the frames of the end of
+    one piece the next continues from (`carry_frames`), and the lengths in seconds a
+    person may ask a video in (`lengths`, in the order they are offered)."""
+
+    python: Path
+    model: Path
+    width: int
+    height: int
+    fps: int
+    piece_seconds: int
+    carry_frames: int
+    lengths: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class Voice:
     """The speech engines: the model that speaks (`speaking_model`) with its default
     `voice` and `style`, and the model that listens (`listening_model`), each a
@@ -170,6 +189,7 @@ class Machine:
 
     chat: Chat = field(default_factory=Chat)
     pictures: Pictures | None = None
+    video: Video | None = None
     voice: Voice | None = None
 
 
@@ -225,13 +245,15 @@ class _Reader:
         self.file = file
 
     def machine(self, data: dict) -> Machine:
-        self.only(data, "", ("chat", "pictures", "voice"))
+        self.only(data, "", ("chat", "pictures", "video", "voice"))
         chat = self.table(data, "", "chat", required=False)
         pictures = self.table(data, "", "pictures", required=False)
+        video = self.table(data, "", "video", required=False)
         voice = self.table(data, "", "voice", required=False)
         return Machine(
             chat=Chat() if chat is None else self.chat(chat),
             pictures=None if pictures is None else self.pictures(pictures),
+            video=None if video is None else self.video(video),
             voice=None if voice is None else self.voice(voice),
         )
 
@@ -333,6 +355,24 @@ class _Reader:
             sizes=MappingProxyType(
                 {name: self.count(sizes, "pictures.sizes", name) for name in SIZES}
             ),
+        )
+
+    def video(self, data: dict) -> Video:
+        counts = ("width", "height", "fps", "piece_seconds", "carry_frames")
+        self.only(data, "video", ("python", "model", *counts, "lengths"))
+        python = self.text(data, "video", "python")
+        model = self.text(data, "video", "model")
+        each = {key: self.count(data, "video", key) for key in counts}
+        lengths = self.value(
+            data, "video", "lengths", list, "a list of whole numbers above 0", True
+        )
+        if not lengths or not all(
+            isinstance(length, int) and not isinstance(length, bool) and length > 0
+            for length in lengths
+        ):
+            self.wrong("video.lengths", "a list of whole numbers above 0", lengths)
+        return Video(
+            python=Path(python), model=Path(model), lengths=tuple(lengths), **each
         )
 
     def voice(self, data: dict) -> Voice:

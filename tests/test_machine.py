@@ -183,8 +183,22 @@ def test_the_committed_example_is_this_macs_file_with_placeholder_paths(
     command = found.pictures.command
     model = found.pictures.model
     assert str(command).startswith("/path/to/") and str(model).startswith("/path/to/")
+    python, pack = found.video.python, found.video.model
+    assert str(python).startswith("/path/to/") and str(pack).startswith("/path/to/")
     assert found == machine.Machine(
-        chat=machine.Chat(), pictures=engine_at(command, model), voice=VOICE
+        chat=machine.Chat(),
+        pictures=engine_at(command, model),
+        video=machine.Video(
+            python=python,
+            model=pack,
+            width=512,
+            height=320,
+            fps=24,
+            piece_seconds=4,
+            carry_frames=25,
+            lengths=(4, 8, 15, 30),
+        ),
+        voice=VOICE,
     )
     assert str(Path.home()) not in EXAMPLE.read_text()
 

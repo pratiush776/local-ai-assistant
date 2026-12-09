@@ -1,17 +1,20 @@
-"""Pictures made in the background: one job per picture, drawn by the picture engine, a
-program outside the app's install that the machine file names, with the folder of the
-model it draws with and the rest of its command line (`machine.Pictures`).
+"""Pictures and videos made in the background: one job per picture, drawn by the picture
+engine, a program outside the app's install that the machine file names, with the
+folder of the model it draws with and the rest of its command line (`machine.Pictures`);
+and one job per video, made by the video engine, run with the Python of its own
+environment and the model pack the machine file names (`machine.Video`).
 
 A job is a row of its own table in the app's database (`media_jobs`), never part of the
 conversation record: the chat it was asked for reads it beside the record. The table is
 the only truth about a job. A turn makes it ``waiting`` (`make`); the one worker of the
-app (`Worker`) takes the jobs in the order they were made, one at a time, makes each
-``working``, and ends it ``done`` with its picture saved as a file of its chat
-(`attachments.save`), or ``failed`` with a sentence for the person. A job is
-``cancelled`` by writing so (`cancel`), and a chat's jobs go with the chat (`forget`):
-the worker reads its job's row a few times a second while the engine works and stops
-the engine when the job is cancelled or gone. Every write that ends a job is made only
-while the job is still ``working``, so the first ending stands.
+app (`Worker`) takes the jobs in the order they were made, one at a time (a picture and
+a video are never made at once), makes each ``working``, and ends it ``done`` with its
+picture or video saved as a file of its chat (`attachments.save`), or ``failed`` with a
+sentence for the person. A job is ``cancelled`` by writing so (`cancel`), and a chat's
+jobs go with the chat (`forget`): the worker reads its job's row a few times a second
+while the engine works and stops the engine when the job is cancelled or gone. Every
+write that ends a job is made only while the job is still ``working``, so the first
+ending stands.
 
 The engine runs as a process group of its own, so stopping it stops whatever it started,
 with its output in a file of the job's scratch folder (its last lines are logged when it
@@ -20,8 +23,22 @@ which is the job's progress (`step` of `steps`), and the worker keeps the moment
 ended (`step_ends`): it is not asked for a picture of each step, which costs several
 times the drawing itself.
 
+A video is made in pieces of `machine.Video.piece_seconds` (`_film`): the first from the
+description, each next one continuing from the last `carry_frames` frames of the one
+before, all with the job's description and seed; the pieces are then joined (`join`).
+Each piece is drawn in two passes of the engine (8 steps, then 3 that sharpen it), so a
+video's `steps` are 11 a piece, counted across its pieces, and its `stage` follows the
+engine's own lines (`STAGES`). Between pieces the worker looks at the row again: a
+cancelled or deleted job never starts its next piece. A video job's `size` holds its
+length in seconds, as text.
+
+Everything a job makes on the way (the engine's output, a video's pieces and the frames
+carried between them) is in the job's scratch folder beside the database (`SCRATCH`),
+removed when the job ends in any way.
+
 At the app's start, a job an earlier run left ``waiting`` or ``working`` is ``failed``
-(`fail_unfinished`): nothing finishes it any more.
+(`fail_unfinished`): nothing finishes it any more, and what it left in its scratch
+folder is removed.
 """
 
 import json
@@ -33,10 +50,9 @@ import shutil
 import signal
 import sqlite3
 import subprocess
-import tempfile
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
@@ -63,27 +79,64 @@ ENGINE_CODE = Path(__file__).parent / "engine"
 ENGINE_ENV = {"HF_HUB_OFFLINE": "1", "PYTHONPATH": str(ENGINE_CODE)}
 
 KIND = "picture"
+VIDEO = "video"  # the kind of a video job
 STATES = ("waiting", "working", "done", "failed", "cancelled")
+# What a video job is doing, as the page shows it: waiting to be taken; the engine
+# reading the description, drawing a piece's frames, sharpening them, making the
+# piece's sound and its file; and the pieces being joined.
+STAGES = ("waiting", "reading", "drawing", "sharpening", "sound", "joining")
 UNFINISHED = ("waiting", "working")
 PICTURE_TYPE = "image/png"  # what the engine writes
+VIDEO_TYPE = "video/mp4"  # what the video engine writes, and a joined video is
 TIME_LIMIT_SECONDS = 600  # a job working longer is stopped and failed
+PIECE_LIMIT_SECONDS = 900  # a video piece taking longer is stopped and its job failed
 POLL_SECONDS = 0.2  # how often the worker looks at its job while the engine works
 STOP_SECONDS = 10.0  # how long the app's shutdown waits for the worker
 OUTPUT_LINES = 20  # the last lines of a failed engine's output that are logged
 PROGRESS_BYTES = 4096  # how much of the end of the engine's output is read for its step
-# A job's `step_ends`, as its column: a JSON list of seconds.
-_STEP_ENDS = "step_ends TEXT NOT NULL DEFAULT '[]'"
+# Where the jobs make what they make on the way, beside the database: a folder per job.
+SCRATCH = "media-scratch"
+
+# The video engine's launcher, shipped with the app and run with the engine's Python:
+# it reads the description in two steps, which needs far less memory.
+VIDEO_CODE = ENGINE_CODE / "video_lowpeak.py"
+FFMPEG = "ffmpeg"  # cuts the frames a piece continues from, and joins the pieces
+# The engine's passes over a piece: the steps each prints as its total, and the steps
+# of the piece before it.
+PASSES = {8: 0, 3: 8}
+PIECE_STEPS = 11
+LATENT_FRAMES = 8  # the frames of the video in one of the engine's own frames
+CROSSFADE_SECONDS = 0.1  # the sound of two pieces is blended over this at each join
+
+# The columns added to a table made before them, by name.
+_STEP_ENDS = "step_ends TEXT NOT NULL DEFAULT '[]'"  # a JSON list of seconds
+_STAGE = "stage TEXT NOT NULL DEFAULT 'waiting'"
+_ADDED = {"step_ends": _STEP_ENDS, "stage": _STAGE}
 
 # The sentence the person reads for each way a job fails.
 FAILED = "The picture could not be made."
 NO_MEMORY = "There was not enough memory to make the picture."
 TOO_LONG = "The picture took too long and was stopped."
 RESTARTED = "Splash was restarted before the picture was finished."
+VIDEO_FAILED = "The video could not be made."
+VIDEO_NO_MEMORY = "There was not enough memory to make the video."
+VIDEO_RESTARTED = "Splash was restarted before the video was finished."
 
-# What the engine prints when the Mac had too little memory for it.
+# What an engine prints when the Mac had too little memory for it.
 _OUT_OF_MEMORY = re.compile(
     r"out of memory|outofmemory|insufficient memory", re.IGNORECASE
 )
+# The video engine's lines that begin a stage, by how they start.
+_PHASES = (
+    (b"[Loading text encoder", "reading"),
+    (b"[Encoding prompt", "reading"),
+    (b"[Loading transformer", "drawing"),
+    (b"[Loading decoders", "sound"),
+    (b"[Decoding video", "sound"),
+)
+_PROGRESS = re.compile(rb"\| *(\d+)/(\d+) \[")
+# How a cut or a joined video is written: near-lossless pictures, AAC sound.
+_ENCODING = ("-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", "-c:a", "aac")
 
 
 @dataclass(frozen=True)
@@ -91,8 +144,8 @@ class Job:
     """One job, as its row holds it. `n` is its place in the order jobs were made;
     `step_ends` the seconds since it started at which each of its finished steps ended,
     in order; `seconds` how long it really worked, once it is ``done``; `attachment_id`
-    its picture, once it is ``done``; `error` the sentence for the person, once it is
-    ``failed``."""
+    its picture or video, once it is ``done``; `error` the sentence for the person,
+    once it is ``failed``; `stage` what a video job is doing (one of `STAGES`)."""
 
     n: int
     id: str
@@ -112,6 +165,7 @@ class Job:
     seconds: float | None
     attachment_id: str | None
     error: str | None
+    stage: str = "waiting"
 
 
 def usable(engine: machine.Pictures) -> bool:
@@ -124,6 +178,17 @@ def usable(engine: machine.Pictures) -> bool:
             (engine.model / quality.addon).is_file()
             for quality in engine.qualities.values()
         )
+    )
+
+
+def video_usable(video: machine.Video) -> bool:
+    """Whether the video engine's Python is an existing file this process may run, its
+    model pack folder is there, and ffmpeg is found."""
+    return (
+        video.python.is_file()
+        and os.access(video.python, os.X_OK)
+        and video.model.is_dir()
+        and shutil.which(FFMPEG) is not None
     )
 
 
@@ -148,6 +213,7 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
                 step          INTEGER NOT NULL DEFAULT 0,
                 steps         INTEGER NOT NULL,
                 {_STEP_ENDS},
+                {_STAGE},
                 made_at       TEXT NOT NULL,
                 started_at    TEXT,
                 ended_at      TEXT,
@@ -160,17 +226,18 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
             "CREATE INDEX IF NOT EXISTS idx_media_jobs_thread "
             "ON media_jobs(thread_id, n)"
         )
-        if not _has_step_ends(db):  # a table made before jobs kept their step ends
-            db.execute("BEGIN IMMEDIATE")  # one connection adds the column
-            if not _has_step_ends(db):
-                db.execute(f"ALTER TABLE media_jobs ADD COLUMN {_STEP_ENDS}")
-            db.commit()
+        for name, column in _ADDED.items():
+            if not _has(db, name):  # a table made before jobs had the column
+                db.execute("BEGIN IMMEDIATE")  # one connection adds the column
+                if not _has(db, name):
+                    db.execute(f"ALTER TABLE media_jobs ADD COLUMN {column}")
+                db.commit()
         yield db
 
 
-def _has_step_ends(db: sqlite3.Connection) -> bool:
+def _has(db: sqlite3.Connection, column: str) -> bool:
     found = db.execute(
-        "SELECT 1 FROM pragma_table_info('media_jobs') WHERE name = 'step_ends'"
+        "SELECT 1 FROM pragma_table_info('media_jobs') WHERE name = ?", (column,)
     )
     return found.fetchone() is not None
 
@@ -193,10 +260,12 @@ def make(
     steps: int,
     *,
     db_path: Path,
+    kind: str = KIND,
 ) -> tuple[Job, int]:
     """A new ``waiting`` job for a picture of `description` at `size`, drawn in
     `steps` steps (its quality's), asked for in the turn `turn_id` of the chat
-    `thread_id`, with a random seed; and how many unfinished jobs are before it."""
+    `thread_id`, with a random seed; and how many unfinished jobs are before it. A job
+    of the `kind` `VIDEO` is a video of `description`, `size` its length in seconds."""
     with _connect(db_path) as db:
         db.execute("BEGIN IMMEDIATE")  # the count and the new row as one step
         ahead = db.execute(
@@ -210,7 +279,7 @@ def make(
                 job_id,
                 thread_id,
                 turn_id,
-                KIND,
+                kind,
                 description,
                 size,
                 secrets.randbelow(2**31),
@@ -275,21 +344,25 @@ def forget(thread_id: str, *, db_path: Path) -> None:
 
 def fail_unfinished(*, db_path: Path) -> int:
     """At the app's start: every job an earlier run left ``waiting`` or ``working`` is
-    ``failed`` with `RESTARTED`. How many were."""
+    ``failed`` with `RESTARTED` (`VIDEO_RESTARTED` for a video), and what the jobs left
+    in their scratch folders is removed. How many were."""
     with _connect(db_path) as db:
         changed = db.execute(
-            "UPDATE media_jobs SET state = 'failed', error = ?, ended_at = ? "
-            "WHERE state IN (?, ?)",
-            (RESTARTED, _now(), *UNFINISHED),
+            "UPDATE media_jobs SET state = 'failed', ended_at = ?, "
+            "error = CASE kind WHEN ? THEN ? ELSE ? END WHERE state IN (?, ?)",
+            (_now(), VIDEO, VIDEO_RESTARTED, RESTARTED, *UNFINISHED),
         )
+    shutil.rmtree(db_path.parent / SCRATCH, ignore_errors=True)
     return changed.rowcount
 
 
 def attachment(job: Job) -> dict | None:
-    """A done job's picture as a turn's files are read (``{"id", "kind",
+    """A done job's picture or video as a turn's files are read (``{"id", "kind",
     "media_type"}``); None for a job that is not done."""
     if job.state != "done" or job.attachment_id is None:
         return None
+    if job.kind == VIDEO:
+        return {"id": job.attachment_id, "kind": "video", "media_type": VIDEO_TYPE}
     return {"id": job.attachment_id, "kind": "image", "media_type": PICTURE_TYPE}
 
 
@@ -297,8 +370,9 @@ def page(job: Job, *, db_path: Path) -> dict:
     """The job as the page reads it (web/API.md, Job): how long it has worked
     (`elapsed_s`, from its start to its end or to now; null before it started), how
     many unfinished jobs are before it while it waits (`ahead`), its picture once done
-    and its sentence once failed."""
-    return {
+    and its sentence once failed. A video job also carries its `stage`, its length in
+    seconds (`length_s`), and the piece being made (`piece`, from 1) of its `pieces`."""
+    shown = {
         "id": job.id,
         "kind": job.kind,
         "state": job.state,
@@ -311,6 +385,15 @@ def page(job: Job, *, db_path: Path) -> dict:
         "attachment": attachment(job),
         "error": job.error if job.state == "failed" else None,
     }
+    if job.kind == VIDEO:
+        pieces = job.steps // PIECE_STEPS
+        shown |= {
+            "stage": job.stage,
+            "length_s": int(job.size),
+            "piece": min(job.step // PIECE_STEPS + 1, pieces),
+            "pieces": pieces,
+        }
+    return shown
 
 
 def quality(job: Job, qualities: Mapping[str, machine.Quality]) -> str:
@@ -413,6 +496,157 @@ def _step(output: Path, steps: int) -> int:
     return min(int(found[-1]), steps) if found else 0
 
 
+def _piece_progress(output: Path) -> tuple[int, str]:
+    """How far the video engine is with a piece, from the end of its output: the steps
+    of the piece it has printed as done (both passes counted, at most `PIECE_STEPS`) and
+    its stage (`STAGES`); ``reading`` before its first line, as it starts by reading
+    the description. Its own estimates of the time left are not read."""
+    try:
+        with output.open("rb") as printed:
+            printed.seek(0, os.SEEK_END)
+            printed.seek(max(0, printed.tell() - PROGRESS_BYTES))
+            tail = printed.read()
+    except OSError:
+        return 0, "reading"
+    step, stage = 0, None
+    for line in reversed(re.split(rb"[\r\n]", tail)):
+        line = line.strip()
+        found = _PROGRESS.search(line) if line.startswith(b"Denoising") else None
+        if found and int(found[2]) in PASSES:
+            done = PASSES[int(found[2])] + min(int(found[1]), int(found[2]))
+            step = max(step, done)
+            stage = stage or ("drawing" if int(found[2]) == 8 else "sharpening")
+            break
+        if stage is None:
+            stage = next(
+                (named for start, named in _PHASES if line.startswith(start)), None
+            )
+    if stage == "sound":
+        step = PIECE_STEPS
+    return step, stage or "reading"
+
+
+def _first_frames(video: machine.Video) -> int:
+    """The frames of a video's first piece: its seconds, and one."""
+    return video.piece_seconds * video.fps + 1
+
+
+def _carried_frames(video: machine.Video) -> int:
+    """The frames of each next piece as the engine writes it: those it continues from,
+    then its own seconds."""
+    return video.carry_frames + video.piece_seconds * video.fps
+
+
+def pieces(seconds: int, video: machine.Video) -> int:
+    """The pieces a video of `seconds` is made of."""
+    return -(-seconds // video.piece_seconds)
+
+
+def _ffmpeg(command: list[str]) -> None:
+    """Run ffmpeg; RuntimeError, with its last lines logged, when it fails."""
+    done = subprocess.run(
+        command,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=PIECE_LIMIT_SECONDS,
+        check=False,
+    )
+    if done.returncode != 0:
+        said = done.stderr.decode(errors="replace").splitlines()
+        log.warning(
+            "ffmpeg failed (exit %s):\n%s",
+            done.returncode,
+            "\n".join(said[-OUTPUT_LINES:]),
+        )
+        raise RuntimeError(f"ffmpeg failed (exit {done.returncode})")
+
+
+def _cut(
+    piece: Path, tail: Path, start: int, video: machine.Video, *, ffmpeg: str = FFMPEG
+) -> None:
+    """Write the frames of `piece` from the frame `start` on, with their sound, to
+    `tail`: what the next piece continues from."""
+    _ffmpeg(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-y",
+            "-i",
+            str(piece),
+            "-vf",
+            f"select=gte(n\\,{start}),setpts=PTS-STARTPTS",
+            "-af",
+            f"atrim=start={start / video.fps:.6f},asetpts=PTS-STARTPTS",
+            *_ENCODING,
+            str(tail),
+        ]
+    )
+
+
+def join(
+    made: Sequence[Path],
+    joined: Path,
+    seconds: int,
+    video: machine.Video,
+    *,
+    ffmpeg: str = FFMPEG,
+) -> None:
+    """Join the pieces `made` into the video `joined`, exactly `seconds` long. The
+    pictures are cut hard: the first piece whole, then each next piece's own frames
+    (after those it continued from). Each next piece's sound starts with the sound of
+    the frames it continued from, so its own is taken from `CROSSFADE_SECONDS` before
+    the join and blended over that time with the sound before it: the whole is as
+    long as the pieces' own pictures (a piece's sound shorter than its pictures is
+    padded with silence, so the joins stay where the pictures join). RuntimeError when
+    ffmpeg fails."""
+    fps = video.fps
+    first, after = _first_frames(video), _carried_frames(video)
+    carry = video.carry_frames
+    graph = [
+        f"[0:v]trim=end_frame={first},setpts=PTS-STARTPTS[v0]",
+        f"[0:a]apad,atrim=end={first / fps:.6f},asetpts=PTS-STARTPTS[a0]",
+    ]
+    for n in range(1, len(made)):
+        start = carry / fps - CROSSFADE_SECONDS
+        graph.append(
+            f"[{n}:v]trim=start_frame={carry}:end_frame={after},"
+            f"setpts=PTS-STARTPTS[v{n}]"
+        )
+        graph.append(
+            f"[{n}:a]apad,atrim=start={start:.6f}:end={after / fps:.6f},"
+            f"asetpts=PTS-STARTPTS[a{n}]"
+        )
+    pictures = "".join(f"[v{n}]" for n in range(len(made)))
+    graph.append(
+        f"{pictures}concat=n={len(made)}:v=1:a=0,"
+        f"trim=end_frame={seconds * fps},setpts=PTS-STARTPTS[v]"
+    )
+    sound = "a0"
+    for n in range(1, len(made)):
+        graph.append(f"[{sound}][a{n}]acrossfade=d={CROSSFADE_SECONDS}[x{n}]")
+        sound = f"x{n}"
+    graph.append(f"[{sound}]atrim=end={seconds},asetpts=PTS-STARTPTS[a]")
+    inputs = [part for piece in made for part in ("-i", str(piece))]
+    _ffmpeg(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-y",
+            *inputs,
+            "-filter_complex",
+            ";".join(graph),
+            "-map",
+            "[v]",
+            "-map",
+            "[a]",
+            *_ENCODING,
+            str(joined),
+        ]
+    )
+
+
 def _tail(output: Path) -> str:
     """The last lines the engine printed."""
     try:
@@ -424,11 +658,21 @@ def _tail(output: Path) -> str:
 
 class Worker:
     """The app's one worker: a thread that takes the waiting jobs in the order they
-    were made and has the picture engine `engine` draw each, from `start` to `stop`.
-    `add` makes a job and wakes it."""
+    were made and has the picture engine `engine` draw each picture, and the video
+    engine `video` make each video, from `start` to `stop`; either engine may be None
+    (not installed). `add` makes a picture job and `add_video` a video job, and each
+    wakes it. ffmpeg is run as `ffmpeg`."""
 
-    def __init__(self, engine: machine.Pictures, *, db_path: Path) -> None:
+    def __init__(
+        self,
+        engine: machine.Pictures | None,
+        video: machine.Video | None = None,
+        *,
+        db_path: Path,
+    ) -> None:
         self.engine = engine
+        self.video = video
+        self.ffmpeg = FFMPEG
         self.db_path = db_path
         self._wake = threading.Event()
         self._stopping = threading.Event()
@@ -448,7 +692,7 @@ class Worker:
         if self._thread is not None:
             self._thread.join(STOP_SECONDS)
             if self._thread.is_alive():
-                log.warning("the picture worker did not stop in time")
+                log.warning("the media worker did not stop in time")
 
     def add(
         self,
@@ -465,6 +709,27 @@ class Worker:
         self._wake.set()
         return made
 
+    def add_video(
+        self, thread_id: str, turn_id: str, description: str, seconds: int
+    ) -> tuple[Job, int]:
+        """`make` a video job of `description`, `seconds` long (one of the engine's
+        `lengths`), and wake the worker for it. ValueError for a length the engine
+        does not offer, or with no video engine."""
+        if self.video is None or seconds not in self.video.lengths:
+            raise ValueError(f"no video of {seconds} seconds can be made")
+        steps = pieces(seconds, self.video) * PIECE_STEPS
+        made = make(
+            thread_id,
+            turn_id,
+            description,
+            str(seconds),
+            steps,
+            db_path=self.db_path,
+            kind=VIDEO,
+        )
+        self._wake.set()
+        return made
+
     def _loop(self) -> None:
         while not self._stopping.is_set():
             job = _take(self.db_path)
@@ -473,12 +738,17 @@ class Worker:
                 self._wake.clear()
                 continue
             began = time.monotonic()
-            folder = Path(tempfile.mkdtemp(prefix="splash-picture-"))
+            folder = self.db_path.parent / SCRATCH / job.id
+            failed = VIDEO_FAILED if job.kind == VIDEO else FAILED
             try:
-                self._draw(job, folder, began)
+                folder.mkdir(parents=True)
+                if job.kind == VIDEO:
+                    self._film(job, folder, began)
+                else:
+                    self._draw(job, folder, began)
             except Exception:
-                log.exception("the picture job %s failed", job.id)
-                _fail(job.id, FAILED, _since(began), self.db_path)
+                log.exception("the %s job %s failed", job.kind, job.id)
+                _fail(job.id, failed, _since(began), self.db_path)
             finally:
                 shutil.rmtree(folder, ignore_errors=True)
 
@@ -544,25 +814,45 @@ class Worker:
         _fail(job.id, error, _since(began), self.db_path)
 
     def _watch(
-        self, job: Job, process: subprocess.Popen, output: Path, began: float
+        self,
+        job: Job,
+        process: subprocess.Popen,
+        output: Path,
+        began: float,
+        ends: list[float] | None = None,
     ) -> str:
         """Follow the engine until it exits ("exited"), the job is no longer working
         ("gone"), it reaches the time limit ("time") or the worker stops ("stopping");
         in all but the first the engine is stopped. The job's `step` follows the
         progress lines the engine prints in `output`, and its `step_ends` gain the
         seconds since `began` at which the step rose, one for each step it rose by: the
-        steps finished between two looks end at the same moment."""
-        deadline = time.monotonic() + TIME_LIMIT_SECONDS
-        ends: list[float] = []
+        steps finished between two looks end at the same moment. For a video the
+        engine makes one piece, the time limit is the piece's, `ends` holds the steps
+        of the pieces before it (and gains this one's), and the job's `stage` follows
+        the engine's lines too."""
+        filming = job.kind == VIDEO
+        limit = PIECE_LIMIT_SECONDS if filming else TIME_LIMIT_SECONDS
+        deadline = time.monotonic() + limit
+        ends = [] if ends is None else ends
+        first, shown = len(ends), None
         while True:
-            seen = _step(output, job.steps)
+            if filming:
+                within, stage = _piece_progress(output)
+                seen = first + within
+            else:
+                seen, stage = _step(output, job.steps), None
+            changed: dict[str, object] = {}
             if seen > len(ends):
                 ends.extend([_since(began)] * (seen - len(ends)))
+                changed |= {"step": seen, "step_ends": json.dumps(ends)}
+            if stage is not None and stage != shown:
+                shown = changed["stage"] = stage
+            if changed:
                 _working(
                     job.id,
                     self.db_path,
-                    "step = ?, step_ends = ?",
-                    (seen, json.dumps(ends)),
+                    ", ".join(f"{column} = ?" for column in changed),
+                    tuple(changed.values()),
                 )
             if process.poll() is not None:
                 return "exited"
@@ -578,21 +868,118 @@ class Worker:
             _stop(process)
             return ended
 
+    def _film(self, job: Job, folder: Path, began: float) -> None:
+        """Have the video engine make the job's video in `folder`, piece by piece, join
+        the pieces, and end the job by how that went. A job no longer working before a
+        piece starts ends there."""
+        video = self.video
+        if video is None:
+            raise RuntimeError("no video engine is installed")
+        engine = [str(video.python), str(VIDEO_CODE)]
+        common = ["--distilled", "--low-ram", "--model", str(video.model)]
+        common += ["-p", job.description]
+        ends: list[float] = []
+        made: list[Path] = []
+        for n in range(job.steps // PIECE_STEPS):
+            piece = folder / f"piece-{n + 1}.mp4"
+            if n == 0:
+                command = [
+                    *engine,
+                    "generate",
+                    *common,
+                    "-H",
+                    str(video.height),
+                    "-W",
+                    str(video.width),
+                    "-f",
+                    str(_first_frames(video)),
+                    "--frame-rate",
+                    str(video.fps),
+                ]
+            else:
+                tail = folder / f"tail-{n + 1}.mp4"
+                written = _first_frames(video) if n == 1 else _carried_frames(video)
+                start = written - video.carry_frames
+                _cut(made[-1], tail, start, video, ffmpeg=self.ffmpeg)
+                new = video.piece_seconds * video.fps // LATENT_FRAMES
+                command = [
+                    *engine,
+                    "extend",
+                    *common,
+                    "-v",
+                    str(tail),
+                    "--extend-frames",
+                    str(new),
+                ]
+            command += ["--seed", str(job.seed), "-o", str(piece)]
+            if self._stopping.is_set() or _state(job.id, self.db_path) != "working":
+                return  # cancelled, gone with its chat, or the app is stopping
+            output = folder / f"output-{n + 1}.txt"
+            with output.open("wb") as printed:
+                process = subprocess.Popen(
+                    command,
+                    stdin=subprocess.DEVNULL,
+                    stdout=printed,
+                    stderr=subprocess.STDOUT,
+                    env={**os.environ, **ENGINE_ENV},
+                    start_new_session=True,
+                )
+                ended = self._watch(job, process, output, began, ends)
+            if ended != "exited":
+                if ended == "time":
+                    _fail(job.id, VIDEO_FAILED, _since(began), self.db_path)
+                return  # cancelled, gone with its chat, or the app is stopping
+            if process.returncode != 0 or not piece.is_file():
+                said = _tail(output)
+                log.warning(
+                    "the video engine failed on piece %s of job %s (exit %s):\n%s",
+                    n + 1,
+                    job.id,
+                    process.returncode,
+                    said,
+                )
+                error = VIDEO_NO_MEMORY if _OUT_OF_MEMORY.search(said) else VIDEO_FAILED
+                _fail(job.id, error, _since(began), self.db_path)
+                return
+            made.append(piece)
+            done = (n + 1) * PIECE_STEPS  # its last lines may have come as it exited
+            if len(ends) < done:
+                ends.extend([_since(began)] * (done - len(ends)))
+                _working(
+                    job.id,
+                    self.db_path,
+                    "step = ?, step_ends = ?",
+                    (done, json.dumps(ends)),
+                )
+        _working(job.id, self.db_path, "stage = ?", ("joining",))
+        joined = folder / "video.mp4"
+        join(made, joined, int(job.size), video, ffmpeg=self.ffmpeg)
+        self._keep(job, joined.read_bytes(), _since(began))
+
     def _keep(self, job: Job, data: bytes, seconds: float) -> None:
-        """Save the picture as a file of the job's chat and end the job ``done``. A job
-        cancelled or gone by then keeps nothing."""
+        """Save the picture or the video as a file of the job's chat and end the job
+        ``done``. A job cancelled or gone by then keeps nothing."""
         if _state(job.id, self.db_path) != "working":
             return
+        filming = job.kind == VIDEO
+        failed = VIDEO_FAILED if filming else FAILED
         try:
             saved = attachments.save(job.thread_id, data, db_path=self.db_path)
         except ValueError:
-            log.warning("the picture engine wrote no picture for job %s", job.id)
-            _fail(job.id, FAILED, seconds, self.db_path)
+            log.warning(
+                "the %s engine wrote no %s for job %s", job.kind, job.kind, job.id
+            )
+            _fail(job.id, failed, seconds, self.db_path)
             return
-        if saved["media_type"] != PICTURE_TYPE:
+        if saved["media_type"] != (VIDEO_TYPE if filming else PICTURE_TYPE):
             self._unsave(job, saved["id"])
-            log.warning("the picture engine wrote no PNG for job %s", job.id)
-            _fail(job.id, FAILED, seconds, self.db_path)
+            log.warning(
+                "the %s engine wrote no %s for job %s",
+                job.kind,
+                "MP4" if filming else "PNG",
+                job.id,
+            )
+            _fail(job.id, failed, seconds, self.db_path)
             return
         done = _working(
             job.id,
@@ -605,9 +992,9 @@ class Worker:
             self._unsave(job, saved["id"])
 
     def _unsave(self, job: Job, attachment_id: str) -> None:
-        """Remove the picture `attachment_id` saved for the job and not kept. When the
-        job is gone, its chat was deleted while the picture was saved, and the chat's
-        folder, which the save made again, goes too: a deleted chat keeps no file."""
+        """Remove the file `attachment_id` saved for the job and not kept. When the job
+        is gone, its chat was deleted while the file was saved, and the chat's folder,
+        which the save made again, goes too: a deleted chat keeps no file."""
         attachments.discard(job.thread_id, attachment_id, db_path=self.db_path)
         if _state(job.id, self.db_path) is None:
             attachments.remove(job.thread_id, db_path=self.db_path)

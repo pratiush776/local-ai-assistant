@@ -8,11 +8,11 @@
 # an edit here and a restart, not a change to the code.
 #
 # With no file, Splash answers with the chat models below as they are written here,
-# and has no pictures and no voice. A section left out is a feature not installed
-# ([pictures], [voice]). A value of [chat] left out keeps the value shown here.
-# A file that can not be read, a value of the wrong kind, a missing value or a key
-# Splash does not know stops the start with one sentence that names the file and the
-# key: a typo never switches something off silently.
+# and has no pictures, no video and no voice. A section left out is a feature not
+# installed ([pictures], [video], [voice]). A value of [chat] left out keeps the value
+# shown here. A file that can not be read, a value of the wrong kind, a missing value
+# or a key Splash does not know stops the start with one sentence that names the file
+# and the key: a typo never switches something off silently.
 
 # ---------- chat: the models that answer ----------
 
@@ -112,6 +112,32 @@ addon = "turbo-8step.safetensors"
 small = 512
 medium = 768
 large = 1024
+
+# ---------- video: the video engine ----------
+# Leave the whole section out on a Mac with no video engine.
+
+[video]
+# The Python of the engine's own environment (ltx-2-mlx is installed in it): a file
+# this process may run. Splash runs its own small launcher with it
+# (src/assistant/media/engine/video_lowpeak.py), which reads the description in two
+# steps so the engine needs less memory. Change it when the engine is installed
+# elsewhere. When it can not be run, the model folder is not there or ffmpeg is not
+# found, Splash starts with video off (and says so in its log).
+python = "/path/to/video-engine/.venv/bin/python"
+# The folder of the model pack the engine makes videos with. Change it to make videos
+# with another pack.
+model = "/path/to/video-engine/pack"
+# The size of a video in pixels, and its frames a second. Change them for a pack made
+# for other sizes, or a Mac with more memory.
+width = 512
+height = 320
+fps = 24
+# A video is made in pieces of this many seconds, each continuing from the last
+# carry_frames frames of the one before, and joined. Change them with another engine.
+piece_seconds = 4
+carry_frames = 25
+# The lengths a person can ask a video in, in seconds, in the order they are offered.
+lengths = [4, 8, 15, 30]
 
 # ---------- voice: the speech engines ----------
 # Leave the whole section out on a Mac with no speech engines.

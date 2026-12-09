@@ -1,4 +1,5 @@
-"""The files a chat's messages carry: pictures, so far.
+"""The files of a chat: the pictures its messages carry, and the pictures and videos
+Splash made for it.
 
 A file is uploaded to a chat before the message that carries it is sent, and kept beside
 the database, under ``attachments/<thread_id>/<id>`` (`FOLDER`): `id` is random hex the
@@ -6,11 +7,12 @@ server makes (`save`), so nothing a request says becomes part of a path but the 
 id, and that only once the database knows the chat. A message names its files by id; its
 record holds each as ``{"id", "kind", "media_type"}`` (`described`), `kind` one of
 `KINDS`. The kind and the media type are read from the file's own first bytes
-(`media_type`), when it is uploaded and again whenever it is read back, so no second
-store of what a file is is kept.
+(`media_type`), when it is kept and again whenever it is read back, so no second store
+of what a file is is kept. A person uploads pictures only, and a message carries only
+those (`ACCEPTED`); the app keeps those and the videos it made (`KEPT`).
 
-The files of a chat go with the chat (`remove`, from `store.delete_chat`). A picture
-Splash made for the chat is one of its files too (`media.jobs`).
+The files of a chat go with the chat (`remove`, from `store.delete_chat`). A picture or
+a video Splash made for the chat is one of its files too (`media.jobs`).
 
 A path that reads only text (the memory writer, the naming call, a summary) gets the
 message's text with a short marker per picture (`plain`), never the bytes.
@@ -27,23 +29,28 @@ from pathlib import Path
 
 FOLDER = "attachments"  # beside the database
 KINDS = ("image", "audio", "video")
-# What an upload may be, by the media type its first bytes show (`media_type`), with
-# its kind.
+# What an upload may be, and what a message may carry, by the media type its first
+# bytes show (`media_type`), with its kind.
 ACCEPTED = {"image/jpeg": "image", "image/png": "image", "image/webp": "image"}
+# What the app may keep as a file of a chat: what is uploaded, and the videos Splash
+# makes.
+KEPT = {**ACCEPTED, "video/mp4": "video"}
 MARKER = "[picture]"  # a picture, where only text is read
 _ID = re.compile(r"[0-9a-f]{32}")
 _THREAD = re.compile(r"[0-9A-Za-z_-]{1,64}")
 
 
 def media_type(data: bytes) -> str | None:
-    """The media type of `data` by its first bytes, among `ACCEPTED`; None for
-    anything else."""
+    """The media type of `data` by its first bytes, among `KEPT`; None for anything
+    else. An MP4 file starts with its ``ftyp`` box."""
     if data.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
+    if len(data) >= 12 and data[4:8] == b"ftyp":
+        return "video/mp4"
     return None
 
 
@@ -64,7 +71,7 @@ def _folder(thread_id: str, db_path: Path) -> Path | None:
 def save(thread_id: str, data: bytes, *, db_path: Path) -> dict:
     """Keep `data` as a file of the chat `thread_id`: ``{"id", "kind", "media_type",
     "bytes"}``. ValueError, with nothing kept, when its first bytes are none of
-    `ACCEPTED`, or the chat's id is not a plain token (`_folder`). The file appears
+    `KEPT`, or the chat's id is not a plain token (`_folder`). The file appears
     whole or not at all."""
     found = media_type(data)
     if found is None:
@@ -84,7 +91,7 @@ def save(thread_id: str, data: bytes, *, db_path: Path) -> dict:
         raise
     return {
         "id": attachment_id,
-        "kind": ACCEPTED[found],
+        "kind": KEPT[found],
         "media_type": found,
         "bytes": len(data),
     }
@@ -111,12 +118,15 @@ def described(
     thread_id: str, ids: Sequence[str], *, db_path: Path
 ) -> list[dict] | None:
     """The chat's files `ids`, in order, as a message's record holds them: ``{"id",
-    "kind", "media_type"}`` each. None when any id is not a file of this chat."""
+    "kind", "media_type"}`` each. None when any id is not a file of this chat that a
+    message may carry (`ACCEPTED`)."""
     found = []
     for attachment_id in ids:
         try:
             _, stored = read(thread_id, attachment_id, db_path=db_path)
         except LookupError:
+            return None
+        if stored not in ACCEPTED:
             return None
         found.append(
             {"id": attachment_id, "kind": ACCEPTED[stored], "media_type": stored}

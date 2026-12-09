@@ -5,14 +5,14 @@ stub).
 
 Each test plants long tokens of its own in everything a chat holds (the user's message,
 the reply, a tool result, the chat's written name, a picture's description, an uploaded
-picture), checks that each is found where it is kept, deletes the chat by one of the
+picture, a video's description), checks that each is found where it is kept, deletes the chat by one of the
 paths that erase a chat, and then reads the raw bytes and the names of every file under
 the test's data folder (the database and its sidecar files, the turn records, the
 per-call log, the pictures): none of the tokens, the chat's id, its turn ids or its
 pictures' ids may be left.
 
 The app runs as `tests/test_api_app.py` runs it; the picture engine is
-`tests/test_pictures.py`'s fake.
+`tests/test_pictures.py`'s fake, and the video engine and ffmpeg `tests/test_video.py`'s.
 """
 
 import json
@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 import test_api_app
 import test_pictures
+import test_video
 from fake_model_server import Stalled, final, reply, tool_call
 from test_api_app import (
     delete,
@@ -62,6 +63,7 @@ from assistant.trace import recorder
 # pictures' tests.
 start, names, sight = test_api_app.start, test_api_app.names, test_api_app.sight
 picture_engine = test_pictures.picture_engine
+video_engine, ffmpeg = test_video.engine, test_video.ffmpeg
 
 LONG = 9_000  # characters of filler after the tool result's token: past one page
 READ_AHEAD = reply("Ok", done_reason="length", output_tokens=1)
@@ -583,3 +585,43 @@ def test_a_deleted_job_thread_leaves_nothing(
     assert found(everything(data), wanted) == {}
     assert [k for k, v in tokens.items() if v in app_log(caplog)] == []
     assert [k for k, v in wanted.items() if v in app_log(caplog, deleted_at)] == []
+
+
+def test_a_deleted_chat_with_a_finished_video_leaves_nothing(
+    app, db, data, caplog, video_engine, ffmpeg
+):
+    caplog.set_level(logging.INFO)
+    client, _ = app
+    thread_id = new_thread(client)
+    description, turn = token("video"), token("turn")
+    worker = media_jobs.Worker(None, video_engine.video, db_path=db)
+    worker.ffmpeg = ffmpeg.path
+    worker.start()
+    try:
+        job, _ = worker.add_video(thread_id, turn, f"an otter, {description}", 4)
+        until(lambda: media_jobs.get(job.id, db_path=db).state == "done", "the video")
+    finally:
+        worker.stop()
+    video = media_jobs.get(job.id, db_path=db).attachment_id
+    wanted = {
+        "video": description,
+        "thread_id": thread_id,
+        f"turn {turn}": turn,
+        f"turn {job.id}": job.id,
+        f"picture {video}": video,
+    }
+    # before the delete: the description in the database, the video beside it, and
+    # nothing of the pieces left
+    assert set(found(database_files(data), {"video": description})) == {"video"}
+    assert found([data / "attachments"], {"video": video}) == {
+        "video": [str(data / "attachments" / thread_id / video)]
+    }
+    assert list((data / media_jobs.SCRATCH).iterdir()) == []
+
+    deleted_at = len(caplog.records)
+    assert delete(client, thread_id, "discard").status_code == 204
+    until(lambda: not workers(), "the workers to end")
+
+    assert gone(client, db, thread_id)
+    assert media_jobs.of_thread(thread_id, db_path=db) == []
+    assert_nothing_left(data, wanted, caplog, deleted_at)

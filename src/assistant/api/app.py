@@ -812,10 +812,12 @@ def create_app(
     models. With its voice, the app listens and speaks with the speech engines that
     are installed, while voice is switched on and the engines are loaded; without it
     no engine is looked for. With its picture engine, when the engine's command is a
-    file this process may run and its model folder holds its add-ons, the app's
-    picture worker (`media_jobs.Worker`) runs while the app runs, and the model can ask
-    for a picture (`tools.pictures`) while pictures are switched on; else pictures are
-    off."""
+    file this process may run and its model folder holds its add-ons, the app's media
+    worker (`media_jobs.Worker`) runs while the app runs, and the model can ask for a
+    picture (`tools.pictures`) while pictures are switched on; else pictures are off.
+    With its video engine, when the engine's Python is a file this process may run,
+    its model folder is there and ffmpeg is found, the same worker makes videos; else
+    video is off."""
     dist = web_dist if web_dist is not None else _default_dist()
     gateway.use_chat(machine.chat)
     voice = machine.voice
@@ -867,7 +869,20 @@ def create_app(
             pictures.model,
         )
         pictures = None
-    drawing = None if pictures is None else media_jobs.Worker(pictures, db_path=db_path)
+    video = machine.video
+    if video is not None and not media_jobs.video_usable(video):
+        log.warning(
+            "the video engine %s can not be run, its model is not in %s, or ffmpeg is "
+            "not found: video is off",
+            video.python,
+            video.model,
+        )
+        video = None
+    drawing = (
+        None
+        if pictures is None and video is None
+        else media_jobs.Worker(pictures, video, db_path=db_path)
+    )
     # the group of `picture_tools.SOURCE` for each place of the pictures' switch: the
     # tool, or its stand-in that says where to switch pictures on
     picture_groups: dict[bool, tuple] = {}
@@ -881,8 +896,9 @@ def create_app(
         _open_door()  # before the read-ahead: the menu read ahead holds its tools
         media_jobs.fail_unfinished(db_path=db_path)  # nothing finishes them any more
         try:
-            if drawing is not None:  # after the door: at the menu's end
+            if drawing is not None:
                 drawing.start()
+            if pictures is not None:  # after the door: at the menu's end
                 # made whatever the switch: it keeps the engine's qualities for the
                 # lines of the pictures already started (`picture_tools.result_lines`)
                 picture_groups[True] = picture_tools.tools(drawing)
@@ -898,8 +914,9 @@ def create_app(
             app.state.sweeps.shutdown(wait=False)
             await asyncio.to_thread(live.stop_all)
         finally:
-            if drawing is not None:  # once no turn runs: none reads the menu
+            if pictures is not None:  # once no turn runs: none reads the menu
                 registry.remove(picture_tools.SOURCE)
+            if drawing is not None:
                 await asyncio.to_thread(drawing.stop)
 
     app = FastAPI(title="assistant", version=VERSION, lifespan=lifespan)
@@ -1115,7 +1132,7 @@ def create_app(
             chosen.update(body)
         return get_settings()
 
-    installed = {"voice": voice is not None, "pictures": drawing is not None}
+    installed = {"voice": voice is not None, "pictures": pictures is not None}
 
     def voice_state() -> str:
         """Where voice is: "off" when it is not installed or not switched on; "away"
