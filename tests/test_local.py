@@ -1,16 +1,21 @@
-"""The local-model handler: profile selection and structured_output dispatch.
+"""The local-model handler: a model's facts, looked up by its exact name, and
+structured_output's dispatch.
 
-Proves swapping qwen<->spark changes only the method the handler uses — a tool call with
-thinking on for qwen, constrained JSON with thinking off for Spark — behind one call, and
-that a malformed roll is retried. The model is a scripted server behind the gateway, so
-each test reads back exactly what went on the wire.
+Proves a model's facts change only the method the handler uses — a tool call with
+thinking on for qwen3.5:9b, constrained JSON with thinking off for Spark — behind one
+call, that a model in no table gets the values every model shares and never another
+model's, and that a malformed roll is retried. The model is a scripted server behind the
+gateway, so each test reads back exactly what went on the wire.
 """
 
 import pytest
 from fake_model_server import final, overflow, reply, tool_call
 from pydantic import BaseModel
 
+from assistant import machine
 from assistant.models import gateway, local
+
+SPARK = "maternion/spark-x2.6:4b"
 
 
 class Demo(BaseModel):
@@ -21,26 +26,59 @@ SCHEMA = Demo.model_json_schema()
 MESSAGES = [{"role": "user", "content": "report x"}]
 
 
-def test_profile_picks_method_and_sampling():
-    assert local.profile_for("qwen3.5:9b").structured_via == "tool_call"
-    assert local.profile_for("maternion/spark-x2.6:4b").structured_via == "json"
-    # an unknown model falls back to the qwen-shaped default
-    assert local.profile_for("mystery:7b").structured_via == "tool_call"
-    # qwen uses the server default (empty); Spark carries its card-recommended sampling
+def test_a_models_facts_are_looked_up_by_its_exact_name():
+    assert gateway.model_facts("qwen3.5:9b").structured == "tool_call"
+    assert gateway.model_facts("qwen3.5:9b").structured_think is True
+    assert gateway.model_facts(SPARK).structured == "json"
+    assert gateway.model_facts(SPARK).structured_think is False
+    # qwen uses the server's sampling (empty); Spark carries its card-recommended values
     assert local.sampling_for("qwen3.5:9b") == {}
-    assert local.sampling_for("spark-x2.6:4b")["temperature"] == 1.0
+    assert local.sampling_for(SPARK) == {"temperature": 1.0, "top_p": 0.95, "top_k": 0}
 
 
-def test_a_profile_carries_sampling_and_never_a_window():
-    # A free-generation call's options are the model's recommended sampling and nothing
-    # else: Spark carries its card values, qwen uses the server default. The window is not
-    # a profile's (or any caller's) to choose — the gateway adds the one window.
-    spark = local.sampling_for("maternion/spark-x2.6:4b")
-    assert spark == {"temperature": 1.0, "top_p": 0.95, "top_k": 0}
-    assert local.sampling_for("qwen3.5:9b") == {}
+@pytest.mark.parametrize(
+    "name",
+    [
+        "qwen3.5:9b-q4_K_M",  # another tag of the judge is another model
+        "spark-x2.6:4b",  # Spark's name without its namespace
+        "gemma4-e4b-hauhau:q4_k_m",  # in the table with a label only
+        "gemma4:e4b",
+        "mystery:7b",
+    ],
+)
+def test_a_model_no_table_drives_gets_the_shared_values_never_another_models(name):
+    facts = gateway.model_facts(name)
+    assert (facts.structured, facts.structured_think) == ("json", False)
+    assert local.sampling_for(name) == {}
+
+
+def test_a_model_in_no_table_returns_a_shape_as_json_without_thinking(model_server):
+    model_server.script(reply('{"x": 3}'))
+    out = local.structured_output(
+        "qwen3.5:9b-q4_K_M",
+        MESSAGES,
+        SCHEMA,
+        Demo.model_validate,
+        tool_name="report",
+        description="d",
+        purpose="eval",
+    )
+    assert out.x == 3
+    sent = model_server.chats[-1]
+    assert sent.json["think"] is False and sent.json["format"] == SCHEMA
+    assert "tools" not in sent.json
+    assert sent.json["options"] == {"temperature": 0, "num_ctx": gateway.DEFAULT_WINDOW}
+
+
+def test_a_models_sampling_is_options_a_caller_may_send_and_never_a_window():
+    # A free-generation call's options are the model's sampling and nothing else. The
+    # window is not a model fact's (or any caller's) to choose — the gateway adds the one
+    # window.
+    assert set(machine.SAMPLING) <= gateway._CALLER_OPTIONS
+    assert "num_ctx" not in machine.SAMPLING
     assert not hasattr(local, "gen_options")
-    for profile in local.PROFILES:
-        assert "num_ctx" not in profile.sampling
+    for name in machine.Chat().models:
+        assert set(local.sampling_for(name)) <= set(machine.SAMPLING)
 
 
 def test_structured_output_tool_call_for_qwen(model_server):
@@ -69,7 +107,7 @@ def test_structured_output_tool_call_for_qwen(model_server):
 def test_structured_output_constrained_json_for_spark(model_server):
     model_server.script(reply('{"x": 7}'))
     out = local.structured_output(
-        "spark-x2.6:4b",
+        SPARK,
         MESSAGES,
         SCHEMA,
         Demo.model_validate,
@@ -85,7 +123,7 @@ def test_structured_output_constrained_json_for_spark(model_server):
         sent.json["think"] is False and sent.json["format"] == SCHEMA
     )  # JSON, no thinking
     assert "tools" not in sent.json
-    # greedy for fidelity, the profile's top_p/top_k, the caller's cap — and the window
+    # greedy for fidelity, Spark's top_p/top_k, the caller's cap — and the window
     # is the gateway's, never the caller's
     assert sent.json["options"] == {
         "temperature": 0,
@@ -101,7 +139,7 @@ def test_structured_output_retries_then_raises(model_server):
     model_server.script(*[reply("not valid json")] * 3)
     with pytest.raises(ValueError):
         local.structured_output(
-            "spark-x2.6:4b",
+            SPARK,
             MESSAGES,
             SCHEMA,
             Demo.model_validate,
@@ -118,7 +156,7 @@ def test_structured_output_does_not_retry_a_prompt_that_cannot_fit(model_server)
     model_server.script(overflow(20000, 16384))
     with pytest.raises(gateway.ContextOverflow):
         local.structured_output(
-            "spark-x2.6:4b",
+            SPARK,
             MESSAGES,
             SCHEMA,
             Demo.model_validate,
@@ -133,7 +171,7 @@ def test_structured_output_does_not_retry_a_prompt_that_cannot_fit(model_server)
 def test_structured_output_has_no_window_of_its_own():
     with pytest.raises(TypeError):
         local.structured_output(
-            "spark-x2.6:4b",
+            SPARK,
             MESSAGES,
             SCHEMA,
             Demo.model_validate,

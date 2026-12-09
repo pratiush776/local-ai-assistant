@@ -8,6 +8,7 @@ import pytest
 from fake_model_server import reply as model_reply
 
 from assistant.ingest import dating
+from assistant.models import gateway
 
 
 @pytest.mark.parametrize(
@@ -36,7 +37,7 @@ def test_extract_date_calls_model_and_normalizes(model_server):
     # the model call, as it goes on the wire: background work, a short greedy reply
     sent = model_server.chats[-1]
     assert (sent.purpose, sent.lane) == ("ingest_date", "background")
-    assert sent.json["model"] == dating.GEN_MODEL
+    assert sent.json["model"] == gateway.primary_model()
     assert sent.json["options"]["temperature"] == 0
     assert sent.json["options"]["num_predict"] == 16
     assert sent.json["messages"][1]["content"] == "a policy dated March 2021"

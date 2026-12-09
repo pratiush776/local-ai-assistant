@@ -5,7 +5,7 @@ streams the answer; this file only does I/O. The turn loop (`agent/engine.py`) a
 and keeps each run's conversation in a thread of its own in the record.
 """
 
-from . import surface
+from . import machine, surface
 from .agent import engine
 from .conversations import store
 from .models import gateway
@@ -121,4 +121,8 @@ def chat() -> None:
 
 
 def main() -> None:
+    # the chat models this Mac's machine file gives, and the one it answers with
+    models = machine.load_or_exit().chat
+    gateway.use_chat(models)
+    gateway.set_primary_model(models.default)
     chat()

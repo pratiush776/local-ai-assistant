@@ -27,7 +27,7 @@ from ..agent import security
 from ..ingest import ingest_text
 from ..memory import store as memory
 from ..models import gateway
-from ..models.local import DEFAULT_LOCAL_MODEL, structured_output
+from ..models.local import structured_output
 from ..storage import APP_DB_PATH
 from . import people_harvest, record
 from .store import Message, Thread
@@ -43,14 +43,11 @@ class DistillationError(RuntimeError):
     drop a conversation nothing was ever learned from."""
 
 
-# The background write pass runs on the default local model (Spark-X2.6-4B): ~2x faster than
-# qwen3.5:9b, half the memory (3.5 vs 6.6 GB), near-identical recall (23/32 vs 25/32 on the
-# prepared probes). It shares the ONE loaded copy of the model with the foreground agent —
-# the model server runs a single instance with a single slot — so its calls go through the
-# gateway's background lane and wait behind a chat turn's. Spark can't reason on a long
-# single-shot transcript (its thinking never converges), so distill_thread drives it with
-# constrained JSON + thinking off; qwen stays supported on the tool-call path.
-DISTILL_MODEL = DEFAULT_LOCAL_MODEL
+# The background write pass runs on the model chosen in Settings (gateway.primary_model(),
+# read at each of its calls), so it shares the ONE loaded copy of the model with the
+# foreground agent — the model server runs a single instance with a single slot — and its
+# calls go through the gateway's background lane and wait behind a chat turn's. How the
+# model returns the report is one of its facts (see models/local.py).
 DISTILL_ATTEMPTS = (
     3  # retries for an occasional malformed roll in the structured output
 )
@@ -139,8 +136,8 @@ Return two things:
 
 A thread may yield takeaways only, a reference only, both, or neither."""
 
-# The report shape. structured_output turns this into a tool (qwen) or a response-`format`
-# schema (Spark) per the model's profile — the distiller doesn't care which.
+# The report shape. structured_output turns this into a tool or a response-`format`
+# schema, as the model's facts say — the distiller doesn't care which.
 DISTILL_SCHEMA = Distillation.model_json_schema()
 # Force `subject` into the model's output. It has a default (so a non-model caller may omit
 # it), which would otherwise leave it out of the schema's `required`; constrained JSON would
@@ -180,11 +177,13 @@ def distill_thread(
     thread: Thread,
     messages: list[Message],
     *,
-    model: str = DISTILL_MODEL,
+    model: str | None = None,
     path: Path = APP_DB_PATH,
 ) -> dict:
     """Distil one retired thread into memory + the detail store. Returns a small summary
-    of what was written (for logging/tests)."""
+    of what was written (for logging/tests). Every model call, the report and each
+    memory write decision, goes to `model`, else to the model chosen in Settings as of
+    that call."""
     transcript = _transcript(messages)
     if not transcript.strip():
         return {"takeaways": 0, "reference": None}
@@ -196,9 +195,8 @@ def distill_thread(
     # it without the model being restarted for this call. The structured output is
     # occasionally flaky (a missing/stray call for qwen; a rare malformed roll for Spark),
     # and a silent failure loses the whole thread's knowledge — so retry a few times. How
-    # each model reliably returns the report (qwen: a tool call with thinking on; Spark:
-    # constrained JSON with thinking off) is the profile's job, not the distiller's — see
-    # models/local.py.
+    # each model reliably returns the report (a tool call or constrained JSON, thinking or
+    # not) is one of the model's facts, not the distiller's job — see models/local.py.
     try:
         dist = structured_output(
             model,

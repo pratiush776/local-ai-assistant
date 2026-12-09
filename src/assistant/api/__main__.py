@@ -21,12 +21,8 @@ GRACE_SECONDS = 1
 
 
 def main() -> None:
-    try:
-        installed = machine.load()
-    except machine.MachineError as error:
-        raise SystemExit(str(error)) from None
     uvicorn.run(
-        create_app(machine=installed),
+        create_app(machine=machine.load_or_exit()),
         host=HOST,
         port=int(os.environ.get(PORT_ENV, "8000")),
         timeout_graceful_shutdown=GRACE_SECONDS,

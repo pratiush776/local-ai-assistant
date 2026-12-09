@@ -16,7 +16,6 @@ and a careful, grounded prompt (accuracy over latency).
 import re
 from datetime import date
 
-from ..knowledge.rag import GEN_MODEL
 from ..models import gateway
 
 _SAMPLE_CHARS = 4000  # the opening of the document carries the date it is dated with
@@ -56,10 +55,10 @@ def _normalize(out: str) -> str:
     return iso
 
 
-def extract_date(text: str, *, model: str = GEN_MODEL) -> str:
+def extract_date(text: str) -> str:
     """The one date the document is about as ISO `YYYY-MM-DD`, or '' if the text is
     empty, the model is unreachable, or no date is shown (dating must never fail an
-    ingest)."""
+    ingest). Asked of the model chosen in Settings as of the call."""
     sample = text.strip()[:_SAMPLE_CHARS]
     if not sample:
         return ""
@@ -69,7 +68,7 @@ def extract_date(text: str, *, model: str = GEN_MODEL) -> str:
                 {"role": "system", "content": _DATE_SYSTEM},
                 {"role": "user", "content": sample},
             ],
-            model=model,
+            model=gateway.primary_model(),
             purpose="ingest_date",
             lane="background",  # the ingestion worker: nobody is waiting on a date
             options={"temperature": 0, "num_predict": 16},

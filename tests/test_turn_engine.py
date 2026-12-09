@@ -27,7 +27,7 @@ from assistant import events as shared_events  # the tests' own `events` are lis
 from assistant.agent import between_turns, engine, honesty, security
 from assistant.context import builder
 from assistant.conversations import record
-from assistant.models import local
+from assistant.models import gateway, local
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult
 from assistant.trace import recorder
@@ -899,6 +899,26 @@ def test_every_answering_call_carries_its_output_cap(model_server, db, ran):
         assert sent.json["options"]["temperature"] == 1.0  # the model's own sampling
     assert off.json["think"] is False
     assert off.json["options"]["num_predict"] == 512
+
+
+def test_a_turn_on_a_model_no_table_drives_asks_the_server_once_with_no_sampling(
+    model_server, db, ran
+):
+    # A model's facts are looked up in memory: the turn's one request to the model
+    # server is its answer, and a model in no table sends the server's own sampling.
+    gateway.set_primary_model("gemma4-e4b-hauhau:q4_k_m")
+    model_server.script(reply("Hi."))
+    turn(db, "hi", thinking="off", output_cap=512)
+
+    assert [(sent.path, sent.purpose) for sent in model_server.requests] == [
+        ("/api/chat", "agent_step")
+    ]
+    [sent] = model_server.chats
+    assert sent.json["model"] == "gemma4-e4b-hauhau:q4_k_m"
+    assert sent.json["options"] == {
+        "num_predict": 512,
+        "num_ctx": gateway.DEFAULT_WINDOW,
+    }
 
 
 def test_thinking_past_its_budget_is_cancelled_and_asked_again_without(

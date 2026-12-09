@@ -35,8 +35,7 @@ const SECTIONS = [
   {
     id: 'model',
     title: 'Model',
-    description:
-      'The model that answers. Splash was built and measured on Spark; another model may use its tools less reliably.',
+    description: 'The model that answers you, and writes your memories in the background.',
   },
   {
     id: 'voice',

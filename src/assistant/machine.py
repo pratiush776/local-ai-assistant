@@ -6,8 +6,11 @@ writes; `docs/machine.example.toml` shows every key. What the product does with 
 
 The file's sections are the features: a section left out is a feature not installed
 (`Machine.pictures`, `Machine.voice` are None), and a chat value left out keeps its
-default (`Chat`). With no file at `PATH` the app runs on those defaults, with no
-pictures and no voice. A file that can not be read, or is not shaped as the example
+default (`Chat`). The file's models are merged into the code's, model by model and key
+by key: a key the file gives replaces the code's, a key it leaves out keeps the code's,
+and a model the code does not know starts from the values every model shares
+(`Model`). With no file at `PATH` the app runs on the code's values, with no pictures
+and no voice. A file that can not be read, or is not shaped as the example
 shows (a key it does not know included), stops the start with one sentence that names
 the file, the key and what was expected (`MachineError`).
 """
@@ -15,7 +18,7 @@ the file, the key and what was expected (`MachineError`).
 import os
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import NoReturn
@@ -28,29 +31,67 @@ PATH_ENV = "ASSISTANT_MACHINE"
 SIZES = ("small", "medium", "large")
 QUALITIES = ("quick", "normal")
 
+# How a model returns a fixed shape: as JSON the server constrains to the shape, or as
+# the arguments of a call to a tool shaped like it.
+STRUCTURED = ("json", "tool_call")
+# The server's sampling options a model's `sampling` may set, each a number.
+SAMPLING = (
+    "temperature",
+    "top_p",
+    "top_k",
+    "min_p",
+    "typical_p",
+    "repeat_penalty",
+    "repeat_last_n",
+    "presence_penalty",
+    "frequency_penalty",
+)
+
 
 @dataclass(frozen=True)
 class Model:
-    """What is known of one chat model: the name a person reads for it (`label`), and
-    the window the model server allocates for it (`window`, in tokens). Either may be
-    None: the gateway then makes the label from the model's name, and gives the
-    default window."""
+    """What is known of one chat model, by the model server's exact name for it: the
+    name a person reads for it (`label`); the window the model server allocates for it
+    (`window`, in tokens); the sampling options sent with its free generation
+    (`sampling`); how it returns a fixed shape (`structured`, one of `STRUCTURED`), and
+    whether it thinks while it does (`structured_think`).
+
+    The values here are the ones a model gets for a key no table sets, the same for
+    every model: no label (the gateway makes one from the model's name), the gateway's
+    default window, no sampling (the server's own), JSON the server constrains (its main
+    engine does so for any model), and no thinking."""
 
     label: str | None = None
     window: int | None = None
+    sampling: Mapping[str, float] = field(default_factory=lambda: MappingProxyType({}))
+    structured: str = "json"
+    structured_think: bool = False
 
 
 def _known_models() -> Mapping[str, Model]:
-    """The models the code knows, used when no machine file names any."""
+    """The models the code knows, by exact name, before a machine file adds to them."""
     return MappingProxyType(
         {
-            "maternion/spark-x2.6:4b": Model(label="Spark"),
+            # Greedy decoding makes Spark loop, so its free generation uses its card's
+            # sampling. Its thinking never converges on a long single-shot input, so a
+            # fixed shape comes back as constrained JSON with thinking off.
+            "maternion/spark-x2.6:4b": Model(
+                label="Spark",
+                sampling=MappingProxyType(
+                    {"temperature": 1.0, "top_p": 0.95, "top_k": 0}
+                ),
+                structured="json",
+                structured_think=False,
+            ),
             "gemma4-e4b-hauhau:q4_k_m": Model(label="Gemma 4"),
             # The eval judge, a 9.7B model on the server's other (MLX) engine, used only
             # by the evals for short grading prompts. It keeps the 8k it was validated
             # with: doubling it buys nothing there and its memory cost at 16k was never
-            # measured.
-            "qwen3.5:9b": Model(window=8192),
+            # measured. That engine can not constrain JSON, so a fixed shape comes back
+            # as a tool call, with thinking on: its reasoning is what grounds the result.
+            "qwen3.5:9b": Model(
+                window=8192, structured="tool_call", structured_think=True
+            ),
         }
     )
 
@@ -59,7 +100,7 @@ def _known_models() -> Mapping[str, Model]:
 class Chat:
     """The chat models: the one that answers unless Settings picks another
     (`default`), and what is known of the models the person knows, by the model
-    server's name (`models`)."""
+    server's exact name (`models`)."""
 
     default: str = "maternion/spark-x2.6:4b"
     models: Mapping[str, Model] = field(default_factory=_known_models)
@@ -149,6 +190,15 @@ def load() -> Machine:
     return _Reader(file).machine(data)
 
 
+def load_or_exit() -> Machine:
+    """`load`, at the start of a command: a file that can not be read ends the command
+    with the one sentence of its `MachineError`."""
+    try:
+        return load()
+    except MachineError as error:
+        raise SystemExit(str(error)) from None
+
+
 class _Reader:
     """Reads the file's data, each value checked; the first that is wrong is the
     `MachineError`."""
@@ -172,26 +222,44 @@ class _Reader:
         default = Chat()
         named = self.text(data, "chat", "default", required=False)
         models = self.table(data, "chat", "models", required=False)
-        if models is None:
-            known = default.models
-        else:
-            known = MappingProxyType(
-                {
-                    name: self.model(models, f"chat.models.{_quoted(name)}", name)
-                    for name in models
-                }
-            )
-        return Chat(default=default.default if named is None else named, models=known)
+        known = dict(default.models)
+        for name in models or {}:
+            key = f"chat.models.{_quoted(name)}"
+            known[name] = self.model(models, key, name, known.get(name, Model()))
+        return Chat(
+            default=default.default if named is None else named,
+            models=MappingProxyType(known),
+        )
 
-    def model(self, models: dict, key: str, name: str) -> Model:
+    def model(self, models: dict, key: str, name: str, known: Model) -> Model:
+        """The model `name` as the file gives it: each key the file sets replaces that
+        key of `known` (a `sampling` table replaces the whole of `known.sampling`)."""
         data = models[name]
         if not isinstance(data, dict):
             self.wrong(key, "a table", data)
-        self.only(data, key, ("label", "window"))
-        return Model(
-            label=self.text(data, key, "label", required=False),
-            window=self.count(data, key, "window", required=False),
+        self.only(
+            data, key, ("label", "window", "sampling", "structured", "structured_think")
         )
+        given = {
+            "label": self.text(data, key, "label", required=False),
+            "window": self.count(data, key, "window", required=False),
+            "sampling": self.sampling(data, key),
+            "structured": self.choice(data, key, "structured", STRUCTURED),
+            "structured_think": self.flag(data, key, "structured_think"),
+        }
+        return replace(known, **{fact: given[fact] for fact in given if fact in data})
+
+    def sampling(self, data: dict, at: str) -> Mapping[str, float] | None:
+        table = self.table(data, at, "sampling", required=False)
+        if table is None:
+            return None
+        key = f"{at}.sampling"
+        self.only(table, key, SAMPLING)
+        for option, value in table.items():
+            # a TOML true or false is a bool, which Python also counts as an int
+            if not isinstance(value, int | float) or isinstance(value, bool):
+                self.wrong(_joined(key, option), "a number", value)
+        return MappingProxyType(dict(table))
 
     def pictures(self, data: dict) -> Pictures:
         keys = ("command", "model", "base_model", "schedule", "addon_flags", "flags")
@@ -265,6 +333,21 @@ class _Reader:
         value = self.value(data, at, key, int, "a whole number above 0", required)
         if value is not None and value < 1:
             self.wrong(_joined(at, key), "a whole number above 0", value)
+        return value
+
+    def choice(self, data: dict, at: str, key: str, choices: tuple[str, ...]):
+        expected = " or ".join(f'"{choice}"' for choice in choices)
+        value = self.value(data, at, key, str, expected, False)
+        if value is not None and value not in choices:
+            self.wrong(_joined(at, key), expected, value)
+        return value
+
+    def flag(self, data: dict, at: str, key: str) -> bool | None:
+        if key not in data:
+            return None
+        value = data[key]
+        if not isinstance(value, bool):
+            self.wrong(_joined(at, key), "true or false", value)
         return value
 
     def words(self, data: dict, at: str, key: str) -> tuple[str, ...]:

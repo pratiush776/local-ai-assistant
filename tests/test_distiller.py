@@ -131,7 +131,7 @@ def test_distiller_grounds_takeaways_and_files_a_reference(monkeypatch):
             "markdown": "# Civic P0420 diagnosis\n## Problem\nP0420.\n## Conclusion\nConverter.",
         },
     }
-    # The model profile (tool-call vs constrained JSON) is structured_output's job; here we
+    # How the model returns it (tool call or constrained JSON) is structured_output's job; we
     # hand the distiller the parsed report and check the grounding + filing it does with it.
     monkeypatch.setattr(
         distiller,

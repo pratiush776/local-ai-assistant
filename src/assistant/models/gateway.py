@@ -66,8 +66,9 @@ DEFAULT_SERVER_URL = "http://localhost:11434"
 
 # The chat models (`machine.Chat`): the local model that answers unless Settings picks
 # another (`default_model`, see primary_model()), and what is known of each model the
-# person knows: its label and its window. The code's own, until an entry point that
-# reads the machine file hands the gateway that file's (`use_chat`), once, at its start.
+# person knows (`model_facts`): its label, its window, its sampling and how it returns a
+# fixed shape. The code's own, until an entry point that reads the machine file hands
+# the gateway the file's merged into them (`use_chat`), once, at its start.
 _chat = machine.Chat()
 
 # The server-side window ALLOCATION (`num_ctx`): one value per model, sent on every
@@ -139,13 +140,19 @@ def default_model() -> str:
     return _chat.default
 
 
+def model_facts(model: str) -> machine.Model:
+    """What is known of `model`, looked up by its exact name: its entry in the chat
+    models, else the values every model shares (`machine.Model`). Nothing matches a
+    piece of a name: a model's other tags are other models."""
+    known = _chat.models.get(model)
+    return machine.Model() if known is None else known
+
+
 def window_for(model: str) -> int:
     """The window allocated for `model` on every generation request: its own when the
-    chat models give it one (by its exact name), else `DEFAULT_WINDOW`."""
-    known = _chat.models.get(model)
-    if known is None or known.window is None:
-        return DEFAULT_WINDOW
-    return known.window
+    chat models give it one, else `DEFAULT_WINDOW`."""
+    window = model_facts(model).window
+    return DEFAULT_WINDOW if window is None else window
 
 
 # ================================== errors ==================================
@@ -1009,9 +1016,9 @@ def label(name: str) -> str:
     a leading run of letters and the digit that follows it, and its first letter
     capitalised: ``qwen3.5:9b-q4_K_M`` reads ``Qwen 3.5``. The rest stays as
     written."""
-    known = _chat.models.get(name)
-    if known is not None and known.label is not None:
-        return known.label
+    known = model_facts(name).label
+    if known is not None:
+        return known
     words = name.rsplit("/", 1)[-1].split(":", 1)[0]
     words = re.sub(r"[-_]", " ", words)
     words = re.sub(r"^([A-Za-z]+)(?=\d)", r"\1 ", words)

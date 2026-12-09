@@ -290,7 +290,7 @@ def _grade(row: dict, answer: str, memories: tuple[str, ...]) -> dict:
 
 
 def _answer(row: dict, memories: tuple[str, ...], answer_model: str) -> dict:
-    # The profile's free-generation sampling: Spark's recommended values, qwen greedy.
+    # The model's free-generation sampling (its facts), else greedy.
     sampling = sampling_for(answer_model) or {"temperature": 0}
     answer = gateway.chat(
         [

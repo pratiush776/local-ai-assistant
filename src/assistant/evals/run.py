@@ -20,9 +20,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from .. import mcp
+from .. import machine, mcp
 from ..knowledge import rag
 from ..mcp import demo
+from ..models import gateway
 from ..tools import store
 from ..trace import record_turn
 from . import agent_eval, checks
@@ -333,6 +334,11 @@ OPTIONS = frozenset(
 def main() -> None:
     import sys
 
+    # The chat models this Mac's machine file gives, and the one it answers with, for
+    # every eval below (the memory eval's model options default to it).
+    models = machine.load_or_exit().chat
+    gateway.use_chat(models)
+    gateway.set_primary_model(models.default)
     if "--replay" in sys.argv:
         from .replay import cli
 

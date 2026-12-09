@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta
 import gradio as gr
 import httpx
 
-from .. import surface
+from .. import machine, surface
 from ..conversations import harvest as conv_harvest
 from ..conversations import retirement as conv_retirement
 from ..conversations import store as conversations
@@ -569,6 +569,9 @@ def main() -> None:
     # day by exporting ASSISTANT_TODAY=YYYY-MM-DD before launch (e.g. to reproduce a dated
     # scenario); a stale data/assistant.db keeps its already-seeded dates, so delete it to
     # re-seed onto the current window.
+    # What this Mac's machine file says of each chat model. The model that answers stays
+    # the one the Settings panel was built showing (the gateway's at import).
+    gateway.use_chat(machine.load_or_exit().chat)
     # Keep the local model in memory for as long as the app is up, start loading it now on
     # a background thread (the UI comes up meanwhile), and unload it on a clean exit. Before
     # this the GUI never warmed the model, and the server dropped it after five idle

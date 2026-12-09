@@ -22,15 +22,32 @@
 default = "maternion/spark-x2.6:4b"
 
 # What is known of each model the person knows, one table per model, keyed by the
-# model server's own name for it (quoted, as it holds "/", ":" and "."). Both keys are
-# optional. A model the server has that is not here still works: its name is made
-# readable from the server's name ("qwen3.5:9b-q4_K_M" reads "Qwen 3.5") and it gets
-# the default window. Listing [chat.models.*] at all replaces the whole list shown
-# here, so list every model that needs a label or a window.
+# model server's exact name for it (quoted, as it holds "/", ":" and "."); another tag
+# of the same model is another model. Every key is optional. The models below are the
+# ones Splash knows, with its values: a table here changes only the keys it gives, and
+# a key it leaves out keeps the value shown here. A model that is not here at all still
+# works, with the values every model shares: its name made readable from the server's
+# name ("qwen3.5:9b-q4_K_M" reads "Qwen 3.5"), the default window, the server's own
+# sampling, and a fixed shape returned as constrained JSON, thinking off.
 [chat.models."maternion/spark-x2.6:4b"]
 # The name a person reads for the model in the model picker. Change it to name a model
 # the way the person knows it.
 label = "Spark"
+# How a fixed shape (a memory, a summary) comes back: "json", constrained by the model
+# server, or "tool_call", as a call to a tool shaped like it, for an engine that can not
+# constrain JSON. And whether the model thinks while it does (true or false). Change
+# them for a model that returns the shape reliably only the other way.
+structured = "json"
+structured_think = false
+
+# The sampling the model answers with (the server's options temperature, top_p, top_k,
+# min_p, typical_p, repeat_penalty, repeat_last_n, presence_penalty, frequency_penalty).
+# A sampling table given here replaces the whole of the one shown. Change it with the
+# values the model's card recommends.
+[chat.models."maternion/spark-x2.6:4b".sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 0
 
 [chat.models."gemma4-e4b-hauhau:q4_k_m"]
 label = "Gemma 4"
@@ -40,6 +57,8 @@ label = "Gemma 4"
 # default is 16384). Change it for a model that was validated at another size, or
 # that needs less memory.
 window = 8192
+structured = "tool_call"
+structured_think = true
 
 # ---------- pictures: the picture engine ----------
 # Leave the whole section out on a Mac with no picture engine.

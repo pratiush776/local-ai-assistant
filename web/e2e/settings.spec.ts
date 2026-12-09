@@ -151,9 +151,7 @@ test.describe('at 1440 wide', () => {
     await page.goto('/')
     await openModels(page)
     await expect(
-      dialog(page).getByText(
-        'The model that answers. Splash was built and measured on Spark; another model may use its tools less reliably.',
-      ),
+      dialog(page).getByText('The model that answers you, and writes your memories in the background.'),
     ).toBeVisible()
     // Each row: the model's label, then what is known of it and its own name.
     for (const [model, details] of [

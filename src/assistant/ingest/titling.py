@@ -11,7 +11,6 @@ Runs in the background worker, so we can use the full generation model and a car
 prompt (accuracy over latency). Grounded: it must only name what the text shows.
 """
 
-from ..knowledge.rag import GEN_MODEL
 from ..models import gateway
 
 _SAMPLE_CHARS = 4000  # the opening of the document is plenty to name it
@@ -25,9 +24,10 @@ _TITLE_SYSTEM = (
 )
 
 
-def make_title(text: str, *, model: str = GEN_MODEL) -> str:
+def make_title(text: str) -> str:
     """A one-line description of the document, or '' if the text is empty / the model
-    is unreachable (titling must never fail an ingest)."""
+    is unreachable (titling must never fail an ingest). Asked of the model chosen in
+    Settings as of the call."""
     sample = text.strip()[:_SAMPLE_CHARS]
     if not sample:
         return ""
@@ -37,7 +37,7 @@ def make_title(text: str, *, model: str = GEN_MODEL) -> str:
                 {"role": "system", "content": _TITLE_SYSTEM},
                 {"role": "user", "content": sample},
             ],
-            model=model,
+            model=gateway.primary_model(),
             purpose="ingest_title",
             lane="background",  # the ingestion worker: nobody is waiting on a title
             options={"temperature": 0, "num_predict": 40},

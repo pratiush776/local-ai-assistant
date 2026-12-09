@@ -38,7 +38,7 @@ NEWER = datetime(2023, 11, 30, tzinfo=UTC)
 def test_decide_write_checks_the_model_proposal(
     monkeypatch, action, target_id, observed_at, evidence, expected
 ):
-    # The model profile owns HOW the proposal comes back; here we hand decide_write the
+    # The model's facts decide HOW the proposal comes back; here we hand decide_write the
     # parsed proposal and check the date/scope guards it applies on top.
     def propose(*args, **kwargs):
         return WriteDecision(action=action, target_id=target_id)
