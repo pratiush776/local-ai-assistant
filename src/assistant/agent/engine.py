@@ -101,7 +101,8 @@ log = logging.getLogger(__name__)
 # ---------- the one instruction text ----------
 
 # Short and concrete: a 4B model follows a few plain rules better than many qualified
-# ones. The date line is added per turn (`_Turn.instructions`).
+# ones. A model's own end block and the date line are added per turn
+# (`instructions_for`).
 INSTRUCTIONS = (
     # Who it is, what a change is, how it speaks: measured 2026-12-06 on real requests
     # ("Who are you?" 0 of 48 -> 18 of 18 saying Splash; "tmr" 0 of 48 -> 18 of 18).
@@ -146,6 +147,18 @@ INSTRUCTIONS = (
     'A reminder\'s text is the task alone, without its day or time ("Call mom", not '
     '"Call mom tomorrow at 9am"). "tmr" and "tmrw" mean tomorrow.'
 )
+
+
+def instructions_for(model: str) -> str:
+    """The instruction text a turn on `model` starts with: `INSTRUCTIONS`, then the
+    model's own end block when its facts give one (`machine.Model.instructions_end`),
+    then today's date line. A turn and a read-ahead both build it here, so the
+    read-ahead primes the server with the text the turn sends."""
+    end = gateway.model_facts(model).instructions_end
+    if end is None:
+        return f"{INSTRUCTIONS}\n\n{clock.date_line()}"
+    return f"{INSTRUCTIONS}\n\n{end}\n\n{clock.date_line()}"
+
 
 # ---------- what a request that did not run is answered with ----------
 
@@ -613,8 +626,9 @@ class _Turn:
 
     def __post_init__(self) -> None:
         self.context = self.settings.context or context_settings(self.model)
-        # Once per turn (and per resumed part): today, the weekday, the week ahead.
-        self.instructions = f"{INSTRUCTIONS}\n\n{clock.date_line()}"
+        # Once per turn (and per resumed part): the model's instruction text, with
+        # today, the weekday, the week ahead.
+        self.instructions = instructions_for(self.model)
         self.think = self.settings.think
 
     @property
@@ -2554,13 +2568,13 @@ def _read_ahead(
 ) -> bool:
     """The body of `read_ahead`, under a slot already registered. The request is
     built as a turn starting now with `settings` builds its own (`_Turn.build`): the
-    primary model of now, the instruction text with today's date line, the menu of
+    primary model of now, its instruction text (`instructions_for`), the menu of
     `settings.tools`; and it is sent with the thinking setting such a turn sends."""
     model = gateway.primary_model()
     entries = record.entries(thread_id, db_path=db_path) if thread_id else []
     built = builder.build(
         entries,
-        instructions=f"{INSTRUCTIONS}\n\n{clock.date_line()}",
+        instructions=instructions_for(model),
         tools=registry.menu(settings.tools) or None,
         profile="",
         settings=settings.context or context_settings(model),

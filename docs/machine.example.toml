@@ -28,7 +28,8 @@ default = "maternion/spark-x2.6:4b"
 # a key it leaves out keeps the value shown here. A model that is not here at all still
 # works, with the values every model shares: its name made readable from the server's
 # name ("qwen3.5:9b-q4_K_M" reads "Qwen 3.5"), the default window, the server's own
-# sampling, and a fixed shape returned as constrained JSON, thinking off.
+# sampling, a fixed shape returned as constrained JSON, thinking off, and nothing added
+# to the shared instructions.
 [chat.models."maternion/spark-x2.6:4b"]
 # The name a person reads for the model in the model picker. Change it to name a model
 # the way the person knows it.
@@ -55,6 +56,16 @@ top_k = 0
 
 [chat.models."gemma4-e4b-hauhau:q4_k_m"]
 label = "Gemma 4"
+window = 16384
+# Text added to the shared instructions, after them and before the date line, for this
+# model only (a model with none reads the shared instructions alone). Change it with a
+# wording measured on this model.
+instructions_end = """
+Four things to get right every time:
+- A question about the user themselves ("What's my name?"): answer from "What you know about the user" if it is given below; if it is not, say you do not know and ask. Never call a tool for it.
+- Asked whether you can send an email, reply: "I can write a draft for you to send. Who is it to, and what should it say?"
+- Asked what you can do: answer in two or three short sentences. No list.
+- Telling the user about an email they opened: one or two short sentences, who it is from and what it wants. Never read the email out."""
 
 # ---------- pictures: the picture engine ----------
 # Leave the whole section out on a Mac with no picture engine.

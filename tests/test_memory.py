@@ -25,7 +25,9 @@ NEWER = datetime(2023, 11, 30, tzinfo=UTC)
         ("UPDATE", 7, OLDER, None, WriteDecision(action="NOOP")),
         ("UPDATE", 99, NEWER, None, WriteDecision(action="NOOP")),
         ("DELETE", 7, NEWER, None, WriteDecision(action="NOOP")),
-        ("ADD", 7, NEWER, None, WriteDecision(action="NOOP")),
+        ("ADD", None, NEWER, None, WriteDecision(action="ADD")),
+        # an ADD is kept when the model also names a target, and the target is dropped
+        ("ADD", 7, NEWER, None, WriteDecision(action="ADD")),
         (
             "UPDATE",
             7,

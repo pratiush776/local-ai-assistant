@@ -39,7 +39,7 @@ def test_a_models_facts_are_looked_up_by_its_exact_name():
     [
         "qwen3.5:9b",  # removed from this Mac on 7 December: in no table now
         "spark-x2.6:4b",  # Spark's name without its namespace
-        "gemma4-e4b-hauhau:q4_k_m",  # in the table with a label only
+        "gemma4-e4b-hauhau:q4_k_m",  # in the table, with no sampling or shape of its own
         "gemma4:e4b",
         "mystery:7b",
     ],

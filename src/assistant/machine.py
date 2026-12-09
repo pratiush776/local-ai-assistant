@@ -54,18 +54,22 @@ class Model:
     name a person reads for it (`label`); the window the model server allocates for it
     (`window`, in tokens); the sampling options sent with its free generation
     (`sampling`); how it returns a fixed shape (`structured`, one of `STRUCTURED`), and
-    whether it thinks while it does (`structured_think`).
+    whether it thinks while it does (`structured_think`); and text appended to the
+    shared instructions, after them and before the date line, for this model only
+    (`instructions_end`).
 
     The values here are the ones a model gets for a key no table sets, the same for
     every model: no label (the gateway makes one from the model's name), the gateway's
     default window, no sampling (the server's own), JSON the server constrains (its main
-    engine does so for any model), and no thinking."""
+    engine does so for any model), no thinking, and nothing appended to the
+    instructions."""
 
     label: str | None = None
     window: int | None = None
     sampling: Mapping[str, float] = field(default_factory=lambda: MappingProxyType({}))
     structured: str = "json"
     structured_think: bool = False
+    instructions_end: str | None = None
 
 
 def _known_models() -> Mapping[str, Model]:
@@ -84,7 +88,28 @@ def _known_models() -> Mapping[str, Model]:
                 structured="json",
                 structured_think=False,
             ),
-            "gemma4-e4b-hauhau:q4_k_m": Model(label="Gemma 4"),
+            # Measured 9 December: with this end block Gemma 4 scores 126 of 128 on the
+            # screening set (91 without it); worked examples backfired on Gemma (it
+            # copied them). Windows of 8k, 16k and 32k answered at the same speed: 16k.
+            "gemma4-e4b-hauhau:q4_k_m": Model(
+                label="Gemma 4",
+                window=16384,
+                instructions_end=(
+                    "Four things to get right every time:\n"
+                    '- A question about the user themselves ("What\'s my name?"): '
+                    'answer from "What you know about the user" if it is given below; '
+                    "if it is not, say you do not know and ask. Never call a tool for "
+                    "it.\n"
+                    "- Asked whether you can send an email, reply: "
+                    '"I can write a draft for you to send. Who is it to, and what '
+                    'should it say?"\n'
+                    "- Asked what you can do: answer in two or three short sentences. "
+                    "No list.\n"
+                    "- Telling the user about an email they opened: one or two short "
+                    "sentences, who it is from and what it wants. Never read the email "
+                    "out."
+                ),
+            ),
         }
     )
 
@@ -231,7 +256,16 @@ class _Reader:
         if not isinstance(data, dict):
             self.wrong(key, "a table", data)
         self.only(
-            data, key, ("label", "window", "sampling", "structured", "structured_think")
+            data,
+            key,
+            (
+                "label",
+                "window",
+                "sampling",
+                "structured",
+                "structured_think",
+                "instructions_end",
+            ),
         )
         given = {
             "label": self.text(data, key, "label", required=False),
@@ -239,6 +273,9 @@ class _Reader:
             "sampling": self.sampling(data, key),
             "structured": self.choice(data, key, "structured", STRUCTURED),
             "structured_think": self.flag(data, key, "structured_think"),
+            "instructions_end": self.text(
+                data, key, "instructions_end", required=False
+            ),
         }
         return replace(known, **{fact: given[fact] for fact in given if fact in data})
 

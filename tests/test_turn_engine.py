@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fake_model_server import Stalled, final, overflow, piece, reply, tool_call
+from test_machine import GEMMA_END
 
 from assistant import clock
 from assistant import events as shared_events  # the tests' own `events` are lists
@@ -34,6 +35,7 @@ from assistant.trace import recorder
 
 THREAD = "thread-1"
 CONTACT = "dana@example.org"
+GEMMA = "gemma4-e4b-hauhau:q4_k_m"
 DONE_KEYS = {
     "steps",
     "model_ms",
@@ -277,6 +279,19 @@ def test_the_instruction_text_is_short_and_says_what_the_brief_asks():
         "list_reminders",
     ):
         assert name in text and name in menu_names()
+
+
+def test_gemma_reads_its_end_block_between_the_instructions_and_the_date_line():
+    assert engine.instructions_for(GEMMA) == (
+        f"{engine.INSTRUCTIONS}\n\n{GEMMA_END}\n\n{clock.date_line()}"
+    )
+
+
+@pytest.mark.parametrize("model", ["maternion/spark-x2.6:4b", "mystery:7b"])
+def test_a_model_with_no_end_block_reads_the_instructions_and_the_date_line(model):
+    assert engine.instructions_for(model) == (
+        f"{engine.INSTRUCTIONS}\n\n{clock.date_line()}"
+    )
 
 
 # ---------- W3c-E 1. the events come from the shared module ----------
@@ -2958,6 +2973,24 @@ def test_e5_reading_ahead_for_no_thread_leads_a_first_turn(model_server, db, ran
     answering = model_server.chats[-1]
     assert_read_ahead_leads(ahead, answering)
     assert messages(answering)[1:] == [{"role": "user", "content": "hello"}]
+
+
+def test_e5_reading_ahead_on_gemma_sends_the_system_text_its_turn_sends(
+    model_server, db, ran
+):
+    gateway.set_primary_model(GEMMA)
+    model_server.script(READ_AHEAD_REPLY, reply("Hello!"))
+
+    assert engine.read_ahead(db_path=db) is True
+    turn(db, "hello")
+
+    ahead, answering = model_server.chats
+    assert_is_a_read_ahead(ahead)
+    assert_read_ahead_leads(ahead, answering)
+    assert answering.json["model"] == GEMMA
+    assert messages(answering)[0]["content"] == (
+        f"{engine.INSTRUCTIONS}\n\n{GEMMA_END}\n\n{clock.date_line()}"
+    )
 
 
 def test_e5_reading_ahead_for_a_thread_leads_its_next_turn(model_server, db, ran):

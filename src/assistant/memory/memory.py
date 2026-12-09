@@ -109,8 +109,10 @@ def decide_write(
         num_predict=128,
         attempts=3,  # ride out an occasional flaky tool-call roll (as the distiller does)
     )
-    if decision.action == "ADD" and decision.target_id is None:
-        return decision
+    if decision.action == "ADD":
+        # An ADD writes a row of its own: a target the model names with it is dropped
+        # (Gemma fills the field in for every action).
+        return WriteDecision(action="ADD")
     if decision.action == "UPDATE" and decision.target_id is not None:
         target = rows_by_id.get(decision.target_id)
         if (
