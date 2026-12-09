@@ -2,6 +2,7 @@ import type {
   About,
   Attachment,
   AttachmentKind,
+  Away,
   Connection,
   DeleteResult,
   FeatureName,
@@ -11,12 +12,15 @@ import type {
   JobState,
   Models,
   ModelSwitch,
+  PictureJob,
   SaveResult,
   Settings,
   Status,
   Thread,
   ThreadSummary,
   Turn,
+  VideoJob,
+  VideoStage,
   View,
   ViewAction,
   ViewResult,
@@ -85,37 +89,72 @@ const attachments = (list: unknown): Attachment[] => (Array.isArray(list) ? list
 
 const JOB_STATES: readonly string[] = ['waiting', 'working', 'done', 'failed', 'cancelled'] satisfies JobState[]
 
-/** The sentence of a failed job the backend gave none for. */
-const NOT_MADE = 'The picture could not be made.'
+const VIDEO_STAGES: readonly string[] = [
+  'waiting',
+  'reading',
+  'drawing',
+  'sharpening',
+  'sound',
+  'joining',
+] satisfies VideoStage[]
+
+/** The sentence of a failed job the backend gave none for, by its kind. */
+const NOT_MADE = { picture: 'The picture could not be made.', video: 'The video could not be made.' }
 
 const count = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
 
 /**
  * A job as read: `null` for one of a kind or state the page does not know, as an
- * attachment of an unknown kind is dropped. Counts that are not numbers read as 0.
+ * attachment of an unknown kind is dropped. Counts that are not numbers read as 0; a
+ * video's stage the page does not know reads as the one its state says (`waiting`, or
+ * `reading` once it works).
  */
 export function readJob(item: unknown): Job | null {
-  const job = item as Partial<Record<keyof Job, unknown>> | null
-  if (typeof job?.id !== 'string' || job.kind !== 'picture' || !JOB_STATES.includes(job.state as string)) {
+  const job = item as Partial<Record<keyof PictureJob | keyof VideoJob, unknown>> | null
+  const kind = job?.kind
+  if (
+    typeof job?.id !== 'string' ||
+    (kind !== 'picture' && kind !== 'video') ||
+    !JOB_STATES.includes(job.state as string)
+  ) {
     return null
   }
   const state = job.state as JobState
   const attachment = isAttachment(job.attachment)
     ? { id: job.attachment.id, kind: job.attachment.kind, media_type: job.attachment.media_type }
     : null
-  return {
+  const shared = {
     id: job.id,
-    kind: 'picture',
     state,
     step: count(job.step),
     steps: count(job.steps),
     elapsed_s: typeof job.elapsed_s === 'number' && Number.isFinite(job.elapsed_s) ? job.elapsed_s : null,
     ahead: count(job.ahead),
-    size: job.size as Job['size'],
     description: typeof job.description === 'string' ? job.description : '',
     attachment: state === 'done' ? attachment : null,
-    error: state === 'failed' ? (typeof job.error === 'string' && job.error ? job.error : NOT_MADE) : null,
+    error: state === 'failed' ? (typeof job.error === 'string' && job.error ? job.error : NOT_MADE[kind]) : null,
   }
+  if (kind === 'picture') return { ...shared, kind, size: job.size as PictureJob['size'] }
+  const stage = VIDEO_STAGES.includes(job.stage as string)
+    ? (job.stage as VideoStage)
+    : state === 'waiting'
+      ? 'waiting'
+      : 'reading'
+  return {
+    ...shared,
+    kind,
+    stage,
+    length_s: count(job.length_s),
+    piece: count(job.piece),
+    pieces: count(job.pieces),
+  }
+}
+
+/** What Splash is away making, as `/v0/status` says it: `null` when it is not away, or says it in a shape the page does not know. */
+function readAway(item: unknown): Away | null {
+  const away = item as Partial<Record<keyof Away, unknown>> | null
+  if (typeof away?.job_id !== 'string' || typeof away.thread_id !== 'string' || away.kind !== 'video') return null
+  return { job_id: away.job_id, thread_id: away.thread_id, kind: 'video' }
 }
 
 /** A turn's jobs as read: those the page knows; none when the list is not there. */
@@ -165,7 +204,10 @@ export function createApi(base: string) {
   }
 
   return {
-    status: () => json<Status>('/v0/status'),
+    status: async (): Promise<Status> => {
+      const status = await json<Status>('/v0/status')
+      return { ...status, away: readAway(status.away) }
+    },
 
     /** The models that can answer, and the one that does. */
     models: () => json<Models>('/v0/models'),

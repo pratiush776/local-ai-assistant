@@ -23,10 +23,11 @@ export interface LiveEntry {
 
 /**
  * How the backend took a message or an answer: 'started', refused because a turn already
- * runs there ('busy'), a chat it does not know ('missing'), or, for an answer only, a
- * question that is no longer waiting ('decided': the chat is read again).
+ * runs there ('busy'), refused because Splash is away making a video ('away'), a chat it
+ * does not know ('missing'), or, for an answer only, a question that is no longer waiting
+ * ('decided': the chat is read again).
  */
-export type SendResult = 'started' | 'busy' | 'missing' | 'decided'
+export type SendResult = 'started' | 'busy' | 'away' | 'missing' | 'decided'
 
 /** How a message is sent. */
 export interface SendOptions {
@@ -59,7 +60,7 @@ const RETRY_DELAY_MS = 1000
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-/** The `error` of a refusal's body (`{"error": "busy" | "decided"}`), if it names one. */
+/** The `error` of a refusal's body (`{"error": "busy" | "away" | "decided"}`), if it names one. */
 async function refusal(res: Response): Promise<unknown> {
   const body: unknown = await res.json().catch(() => null)
   return (body as { error?: unknown } | null)?.error
@@ -93,8 +94,9 @@ export class LiveTurns {
 
   /**
    * Sends `text` as a new turn; it shows at once. Resolves when the backend has taken the
-   * message ('started'), refused it because a turn already runs there ('busy'), or does
-   * not know the chat ('missing'). The last two leave nothing on screen.
+   * message ('started'), refused it because a turn already runs there ('busy') or Splash
+   * is away making a video ('away'), or does not know the chat ('missing'). All but the
+   * first leave nothing on screen.
    */
   send(threadId: string, text: string, base: number, options: SendOptions = {}): Promise<SendResult> {
     const clientId = crypto.randomUUID()
@@ -200,7 +202,8 @@ export class LiveTurns {
         res = null // the backend could not be reached: tried again below
       }
 
-      if (res?.status === 409 && (await refusal(res)) === 'decided') {
+      const refused = res?.status === 409 ? await refusal(res) : null
+      if (refused === 'decided') {
         // The question was answered already: the chat as it is now says how.
         report('decided')
         await this.settle(threadId, key)
@@ -208,7 +211,7 @@ export class LiveTurns {
       }
       if (res?.status === 409 || res?.status === 404) {
         this.drop(threadId, key)
-        report(res.status === 409 ? 'busy' : 'missing')
+        report(res.status === 404 ? 'missing' : refused === 'away' ? 'away' : 'busy')
         return
       }
       if (res?.status === 204) {

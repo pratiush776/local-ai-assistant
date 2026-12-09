@@ -12,6 +12,7 @@ import {
 import { Island } from '../components/Island'
 import { Splash } from '../components/Splash'
 import { UserMessage } from '../components/UserMessage'
+import { WaitingStack } from '../components/WaitingStack'
 import { ApiError } from '../core/api'
 import { appName } from '../core/apps'
 import { replacedIds, shownParts, waitingDecision } from '../core/decisions'
@@ -20,11 +21,14 @@ import type { LiveEntry } from '../core/live'
 import { momentOf } from '../core/turn'
 import type { Attachment, Job, Part } from '../core/types'
 import {
+  AWAY_PLACEHOLDER,
+  refusedAsAway,
   statusQuery,
   threadQuery,
   useAppView,
   useLatestThread,
   useLiveTurn,
+  useMessagesWait,
   useReplyVoice,
   useServices,
   useShell,
@@ -51,8 +55,9 @@ type AnswerCard = (
 ) => void
 
 function ConversationView({ threadId }: { threadId: string }) {
-  const { api, live, voice } = useServices()
+  const { api, live, voice, waiting } = useServices()
   const replyVoice = useReplyVoice()
+  const messagesWait = useMessagesWait()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { data: thread, error, isFetchedAfterMount } = useQuery(threadQuery(api, threadId))
@@ -144,6 +149,11 @@ function ConversationView({ threadId }: { threadId: string }) {
   async function send(text: string, options?: MessageOptions): Promise<boolean> {
     following.current = true
     setPressed(null)
+    // Splash is away making a video, or messages wait already: this one waits after them.
+    if (messagesWait.waits) {
+      waiting.add(threadId, text, options)
+      return true
+    }
     // An answer that is not read aloud (Settings' spoken replies) is answered in silence:
     // what is still being said stops.
     const spoken = replyVoice(threadId, options?.speak === true)
@@ -154,6 +164,11 @@ function ConversationView({ threadId }: { threadId: string }) {
       ...spoken,
       attachments: options?.attachments,
     })
+    if (result === 'away') {
+      waiting.add(threadId, text, options)
+      refusedAsAway(queryClient, api, waiting)
+      return true
+    }
     if (result === 'missing') navigate('/', { replace: true })
     if (result === 'busy') {
       // Another turn runs here: reading the chat again joins it.
@@ -168,6 +183,8 @@ function ConversationView({ threadId }: { threadId: string }) {
     voice.stopSpeaking()
     void live.answer(threadId, requestId, choice, base, turn).then((result) => {
       if (result === 'missing') navigate('/', { replace: true })
+      // Splash is away making a video: the card stays as it was, to be answered once it is back.
+      if (result === 'away') refusedAsAway(queryClient, api, waiting)
       if (result === 'busy') {
         // A turn runs here: the card stays as it was, the line under the field says so, and
         // reading the chat again joins that turn.
@@ -238,6 +255,9 @@ function ConversationView({ threadId }: { threadId: string }) {
       </div>
 
       <div className="mt-2 mb-4 px-side wide:mb-3">
+        <div className="mx-auto w-full max-w-column">
+          <WaitingStack threadId={threadId} />
+        </div>
         {/* `relative`: Splash's home is placed against the message box. */}
         <div className="relative mx-auto w-full max-w-column">
           <Splash
@@ -251,7 +271,7 @@ function ConversationView({ threadId }: { threadId: string }) {
             ref={composer}
             running={running}
             saving={saving}
-            placeholder={asking ? 'Or say what to change' : undefined}
+            placeholder={messagesWait.away ? AWAY_PLACEHOLDER : asking ? 'Or say what to change' : undefined}
             chat={() => Promise.resolve(threadId)}
             onSend={send}
             onStop={() => void live.stop(threadId)}

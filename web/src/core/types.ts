@@ -5,6 +5,15 @@ export type ModelState = 'waking' | 'ready' | 'unreachable'
 export interface Status {
   model: ModelState
   version: string
+  /** A video is being made: Splash takes no message and no answer until it ends. `null` otherwise. */
+  away: Away | null
+}
+
+/** What Splash is away making: a video job, of a chat. */
+export interface Away {
+  job_id: string
+  thread_id: string
+  kind: 'video'
 }
 
 /**
@@ -168,7 +177,16 @@ export type StopCode =
   | 'unsupported'
 
 /** What a question is about; it picks the card's icon. `other` is a tool of an outside service. */
-export type DecisionKind = 'reminder' | 'event' | 'person' | 'draft' | 'email' | 'file' | 'other'
+export type DecisionKind =
+  | 'reminder'
+  | 'event'
+  | 'person'
+  | 'draft'
+  | 'email'
+  | 'file'
+  | 'picture'
+  | 'video'
+  | 'other'
 
 /** One value the change saves, in plain words. */
 export interface DecisionRow {
@@ -247,25 +265,46 @@ export interface Attachment {
  */
 export type JobState = 'waiting' | 'working' | 'done' | 'failed' | 'cancelled'
 
-/** A picture being made in the background for a turn (web/API.md, the job contract). */
-export interface Job {
+/** What every job carries, a picture's or a video's (web/API.md, the job contract). */
+interface JobBase {
   id: string
-  kind: 'picture'
   state: JobState
+  /** The steps finished; a video's are counted across all its pieces. */
   step: number
   steps: number
   /** Seconds since it started working; `null` before. */
   elapsed_s: number | null
   /** How many jobs are before it while it waits; 0 otherwise. */
   ahead: number
-  size: 'small' | 'medium' | 'large'
-  /** What is being made, in a short sentence. */
+  /** What is being made: a picture's short sentence, a video's whole prompt. */
   description: string
-  /** The picture, once `done`. */
+  /** The picture or the video, once `done`. */
   attachment: Attachment | null
   /** The sentence that says why, once `failed`. */
   error: string | null
 }
+
+/** A picture being made in the background for a turn. */
+export interface PictureJob extends JobBase {
+  kind: 'picture'
+  size: 'small' | 'medium' | 'large'
+}
+
+/** What a video job is doing. */
+export type VideoStage = 'waiting' | 'reading' | 'drawing' | 'sharpening' | 'sound' | 'joining'
+
+/** A video being made in the background for a turn, in pieces of equal steps. */
+export interface VideoJob extends JobBase {
+  kind: 'video'
+  stage: VideoStage
+  /** Its length in seconds. */
+  length_s: number
+  /** The piece being made, from 1, of its `pieces`. */
+  piece: number
+  pieces: number
+}
+
+export type Job = PictureJob | VideoJob
 
 export interface Turn {
   turn_id: string
@@ -275,7 +314,7 @@ export interface Turn {
   parts: Part[]
   /** The files attached to Splash's replies in the turn, in order. */
   reply_attachments: Attachment[]
-  /** The pictures the turn set to be made, in order; a done one's picture is in `reply_attachments` too. */
+  /** The pictures and videos the turn set to be made, in order; a done one's file is in `reply_attachments` too. */
   jobs: Job[]
   stopped: StopCode | null
   /** The sentence the turn ended with, when the backend keeps one (an `unsupported` turn's). */
@@ -495,7 +534,7 @@ export type TurnEvent =
     }
   /** The chat's app view changed; `null`: the assistant closed the app. */
   | { id: number; event: 'view'; data: { view: View | null } }
-  /** A picture was set to be made: the job as it stands. */
+  /** A picture or a video was set to be made: the job as it stands. */
   | { id: number; event: 'job'; data: Job }
   | { id: number; event: 'done'; data: { stopped: StopCode | null } }
 

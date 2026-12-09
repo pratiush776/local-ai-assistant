@@ -1,4 +1,4 @@
-import { copyText } from '../core/decisions'
+import { copyText, mediaStarted } from '../core/decisions'
 import type { Ending } from '../core/endings'
 import { madePictures, tiledJobs, withMadePictures } from '../core/jobs'
 import type { Attachment, Job, Part } from '../core/types'
@@ -17,7 +17,7 @@ interface Props {
   attachments: Attachment[]
   /** What the assistant showed, in order; each question with the outcome it is drawn with. */
   parts: Part[]
-  /** The pictures the turn set to be made: each not done has a tile under the text. */
+  /** The pictures and videos the turn set to be made: each but a done picture has a tile under the text. */
   jobs: Job[]
   /** The jobs from this index on arrived live: their tiles rise in. */
   jobsArrivedFrom?: number
@@ -64,12 +64,13 @@ export function Answer({
 }: Props) {
   const doing = parts.some((part) => part.type === 'decision' && part.outcome === 'doing')
   const copy = copyText(parts)
-  const shown = parts.length > 0
+  // A picture or a video started on a yes leaves nothing in its card's place: its tile is the receipt.
+  const shown = parts.some((part) => !mediaStarted(part))
   const caret = live && working === undefined && !ending && !finished
   // While the turn runs, the text still to come has its polite live region in place before
   // its first words arrive, so they are read out; the text part then takes it over.
   const nextText = live && !finished && parts.at(-1)?.type !== 'text'
-  // Each job as it stands now; a done one's picture is among the attachments.
+  // Each job as it stands now; a done picture is among the attachments, a done video in its tile.
   const made = useJobs(threadId, jobs)
   const madeJobs = made.map(({ job }) => job)
   const pictures = withMadePictures(attachments, madeJobs)
@@ -100,6 +101,7 @@ export function Answer({
                 </div>
               )
             }
+            if (mediaStarted(part)) return null
             const { decision } = part
             return (
               <DecisionCard
@@ -120,9 +122,9 @@ export function Answer({
       {tiles.length > 0 && (
         <div className={`flex flex-col gap-3 ${shown || nextText ? 'mt-3' : ''}`}>
           {made.map((each, index) =>
-            each.job.state === 'done' ? null : (
+            tiles.includes(each.job) ? (
               <JobTile key={each.job.id} threadId={threadId} shown={each} arriving={index >= jobsArrivedFrom} />
-            ),
+            ) : null,
           )}
         </div>
       )}

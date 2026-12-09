@@ -15,7 +15,7 @@ import {
 import { LiveTurns } from '../src/core/live'
 import { readEvents } from '../src/core/sse'
 import { applyEvent, startTurn } from '../src/core/turn'
-import type { Attachment, Job, TurnEvent } from '../src/core/types'
+import type { Attachment, PictureJob, TurnEvent } from '../src/core/types'
 import { jobKey, threadQuery, tookJob } from '../src/services'
 import { sse, streamOf } from './helpers'
 
@@ -25,7 +25,7 @@ import { sse, streamOf } from './helpers'
 const picture = (id: string): Attachment => ({ id, kind: 'image', media_type: 'image/png' })
 
 /** A job of the contract, working at step 4 of 9, with any field changed. */
-function job(changes: Partial<Job> = {}): Job {
+function job(changes: Partial<PictureJob> = {}): PictureJob {
   return {
     id: 'job_1',
     kind: 'picture',
@@ -109,7 +109,7 @@ describe('reading jobs', () => {
         user_attachments: [],
         parts: [],
         reply_attachments: [],
-        jobs: [job(), { ...job({ id: 'job_2' }), state: 'paused' }, { ...job({ id: 'job_3' }), kind: 'video' }, null],
+        jobs: [job(), { ...job({ id: 'job_2' }), state: 'paused' }, { ...job({ id: 'job_3' }), kind: 'song' }, null],
         stopped: null,
         ending: null,
       },
@@ -170,7 +170,7 @@ describe("a live turn's jobs", () => {
   })
 
   it('does not draw a job event of a kind it does not know', () => {
-    const turn = applyEvent(startTurn('Draw a fox'), jobEvent(1, { ...job(), kind: 'video' }))
+    const turn = applyEvent(startTurn('Draw a fox'), jobEvent(1, { ...job(), kind: 'song' }))
     expect(turn.jobs).toEqual([])
     expect(turn.lastId).toBe(1)
   })

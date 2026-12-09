@@ -45,6 +45,16 @@ export function copyText(parts: Part[]): string {
     .join('\n\n')
 }
 
+/** A card that asks to make something that is then made as a job: a picture or a video. */
+export const asksForMedia = (decision: Decision): boolean => decision.kind === 'picture' || decision.kind === 'video'
+
+/**
+ * A picture or a video started on a yes (outcome `done`): nothing is drawn in its card's
+ * place, as the job's tile that follows is its receipt. Any other outcome keeps its line.
+ */
+export const mediaStarted = (part: Part): boolean =>
+  part.type === 'decision' && part.outcome === 'done' && asksForMedia(part.decision)
+
 /**
  * The one line that takes an answered card's place (web/API.md, the Outcome table): `done`
  * a tick, the words and the values; `quiet` a muted line; `alert` a circled "!" and the

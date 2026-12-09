@@ -18,6 +18,7 @@ import {
   threadQuery,
   threadsQuery,
   useAppView,
+  useAwayFollower,
   useDraftChat,
   useLatestThread,
   usePendingMessage,
@@ -53,6 +54,7 @@ export function Shell() {
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
   const open = useAppView(onScreen)
   useVoiceFollowsFeatures()
+  useAwayFollower()
   // An app could not be opened from the Apps menu (or, while one was being switched,
   // closed): one line says so, with the app's name, for a few seconds.
   const [appFailed, setAppFailed] = useState<string | null>(null)

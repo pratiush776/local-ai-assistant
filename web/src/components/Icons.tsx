@@ -174,6 +174,12 @@ export function KindIcon({ kind }: { kind: DecisionKind }) {
           <path d="M10.5 2.5H5.5a1.5 1.5 0 0 0-1.5 1.5v10a1.5 1.5 0 0 0 1.5 1.5h7a1.5 1.5 0 0 0 1.5-1.5V6z" />
           <path d="M10.5 2.5V6H14" />
         </>
+      ) : kind === 'video' ? (
+        // A film camera.
+        <>
+          <rect x="2.25" y="4.5" width="9.75" height="9" rx="1.875" />
+          <path d="M12 7.875l3.75-2.25v6.75L12 10.125" />
+        </>
       ) : (
         // Anything else (a tool of an outside service): a dot in a circle.
         <>

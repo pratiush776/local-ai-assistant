@@ -8,7 +8,10 @@ import { Splash } from '../components/Splash'
 import { appName } from '../core/apps'
 import { greeting } from '../core/time'
 import {
+  AWAY_PLACEHOLDER,
   createChat,
+  refusedAsAway,
+  useMessagesWait,
   threadQuery,
   threadsQuery,
   useAppView,
@@ -80,8 +83,9 @@ interface Before {
  * chat, when there is one, so the assistant is told what is on the screen.
  */
 export function NewChat() {
-  const { api, live, draft, voice } = useServices()
+  const { api, live, draft, voice, waiting } = useServices()
   const replyVoice = useReplyVoice()
+  const messagesWait = useMessagesWait()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const starting = useRef(false)
@@ -196,10 +200,22 @@ export function NewChat() {
       // the chat. With an app open it is the island already, and stays the island there.
       if (!chat && greeter.current) sendSplashHome(greeter.current)
       navigate(`/c/${encodeURIComponent(id)}`)
+      // Splash is away making a video, or messages wait already: this one waits after them,
+      // above the new chat's message box.
+      if (messagesWait.waits) {
+        waiting.add(id, text, options)
+        return true
+      }
       // A new chat, or the draft, where nothing has been said: it can be neither busy nor
-      // missing, so the result needs no handling here. An answer read aloud (Settings'
-      // spoken replies) is read in the chat it opens.
-      void live.send(id, text, 0, { ...replyVoice(id, options?.speak === true), attachments: options?.attachments })
+      // missing. Refused as away, it waits in line. An answer read aloud (Settings' spoken
+      // replies) is read in the chat it opens.
+      void live
+        .send(id, text, 0, { ...replyVoice(id, options?.speak === true), attachments: options?.attachments })
+        .then((result) => {
+          if (result !== 'away') return
+          waiting.add(id, text, options)
+          refusedAsAway(queryClient, api, waiting)
+        })
       return true
     } catch (error) {
       // The chat could not be made. Asking for the chats again is how the page finds out,
@@ -256,6 +272,7 @@ export function NewChat() {
                 where the message then goes too. */}
             <Composer
               running={false}
+              placeholder={messagesWait.away ? AWAY_PLACEHOLDER : undefined}
               chat={() => draft.make(() => createChat(api, queryClient))}
               onSend={start}
             />

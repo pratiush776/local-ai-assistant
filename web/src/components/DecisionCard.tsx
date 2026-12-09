@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { receiptOf, type Receipt } from '../core/decisions'
+import { asksForMedia, receiptOf, type Receipt } from '../core/decisions'
 import type { Decision, Outcome } from '../core/types'
 import { curve, motionMs } from '../theme/motion'
 import { AlertIcon, DoneIcon, KindIcon, ShieldIcon } from './Icons'
@@ -182,14 +182,18 @@ function Card({
           <div key={index} className="contents">
             <dt className="pt-0.5 text-meta wrap-anywhere text-ink-muted">{row.label}</dt>
             <dd className="min-w-0 text-message">
-              {/* Never cut: a value longer than eight lines scrolls inside its own box. */}
-              <span
-                className={`block max-h-[8lh] overflow-y-auto whitespace-pre-wrap wrap-anywhere text-ink ${
-                  row.was !== null ? 'font-semibold' : ''
-                }`}
-              >
-                {row.value}
-              </span>
+              {index === 0 && asksForMedia(decision) ? (
+                <PromptValue value={row.value} changed={row.was !== null} />
+              ) : (
+                // Never cut: a value longer than eight lines scrolls inside its own box.
+                <span
+                  className={`block max-h-[8lh] overflow-y-auto whitespace-pre-wrap wrap-anywhere text-ink ${
+                    row.was !== null ? 'font-semibold' : ''
+                  }`}
+                >
+                  {row.value}
+                </span>
+              )}
               {row.was !== null && (
                 <span className="block text-meta wrap-anywhere text-ink-muted">Was {row.was}</span>
               )}
@@ -244,6 +248,54 @@ function Card({
         )}
       </div>
     </section>
+  )
+}
+
+/**
+ * The prompt of a card that asks for a picture or a video (its first row): two lines, cut
+ * with an ellipsis, and "Show full prompt" under them opens it whole, so all of it is one
+ * press away before the yes; open, a prompt longer than eight lines scrolls inside its own
+ * box, and "Show less" closes it. The button is there only while the prompt is longer than
+ * its two lines (measured as it is drawn, and again when its width changes). A screen
+ * reader reads it whole either way.
+ */
+function PromptValue({ value, changed }: { value: string; changed: boolean }) {
+  const [open, setOpen] = useState(false)
+  const [long, setLong] = useState(true)
+  const box = useRef<HTMLSpanElement>(null)
+  const id = useId()
+  useLayoutEffect(() => {
+    const element = box.current
+    if (!element || open) return
+    const measure = () => setLong(element.scrollHeight > element.clientHeight + 1)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [open, value])
+  return (
+    <>
+      <span
+        ref={box}
+        id={id}
+        className={`whitespace-pre-wrap wrap-anywhere text-ink ${
+          open ? 'block max-h-[8lh] overflow-y-auto' : 'line-clamp-2'
+        } ${changed ? 'font-semibold' : ''}`}
+      >
+        {value}
+      </span>
+      {(long || open) && (
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={() => setOpen(!open)}
+          className="min-h-11 cursor-pointer text-meta font-semibold text-ink underline underline-offset-[0.1875rem]"
+        >
+          {open ? 'Show less' : 'Show full prompt'}
+        </button>
+      )}
+    </>
   )
 }
 

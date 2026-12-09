@@ -479,7 +479,13 @@ goes: what will change, in plain words, and two buttons. The words come from the
 - **Rows:** 1rem under the head, a grid of label and value: the label in `meta`,
   `ink-muted`, in a 5rem column; the value in `message`, `ink`, wrapping and keeping its
   line breaks, never cut (a value longer than eight lines scrolls inside its own box). A
-  value that changed is at weight 600, with "Was …" under it in `meta`, `ink-muted`.
+  value that changed is at weight 600, with "Was …" under it in `meta`, `ink-muted`. The
+  one exception is the prompt of a picture or a video card (`kind` `picture` or `video`,
+  its first row): two lines with an ellipsis, and under them "Show full prompt" (underlined
+  ink, `meta` at weight 600, a 2.75rem target) opens it whole, as any value is shown;
+  "Show less" closes it. The button is there only while the prompt is longer than two
+  lines, so the whole prompt is always one press away before the yes. A video card's icon
+  is a film camera.
 - **Note:** one `meta` line in `ink-muted`, 0.75rem under the rows.
 - **Warning:** 1rem under the rows or note: a `tint` box (0.75rem corners, padding 0.75rem
   0.875rem) with a shield icon and the sentence in `chip` size, weight 400, `ink`.
@@ -511,13 +517,41 @@ Outcome table):
 | failed, uncertain | A circled "!" in `ink`, then the sentence in `status` size, `ink` |
 
 The text Splash writes after it follows as an answer does. A chat read back draws each
-answered question as its receipt and a waiting one as its card.
+answered question as its receipt and a waiting one as its card. A picture or a video
+started on a yes (`done`) leaves nothing in its card's place: the job's tile that follows
+is its receipt. Its other outcomes keep their lines.
+
+### A picture or a video being made
+A quiet tile under the answer, at most 24rem wide: a line in `status` (what it is doing),
+the detail beside it in `meta`, `ink-muted`; what is made, one `meta` line cut with an
+ellipsis; **Cancel** (underlined ink, weight 600); and a 0.25rem `rule` line that fills in
+`ink-muted` by the steps finished, by its scale alone. No time is foretold.
+
+- **A picture:** "Your picture is next" (or how many are ahead) while it waits; "Making
+  your picture" and "Step 5 of 9" while it works. Done, it is drawn with the answer's
+  attachments.
+- **A video:** its stage in words ("Waiting", "Reading the prompt", "Drawing",
+  "Sharpening", "Adding sound", "Joining the pieces") and, while it works, "piece 2 of 4 ·
+  step 3 of 11"; the line fills over all its pieces. Done, the tile is the video: a player
+  in a 16:10 frame at the tile's width, on `tint` with a hairline and `bubble` corners
+  (its box is there before it loads), and "Show prompt" under it opens its length and its
+  prompt ("Hide prompt" closes them).
+- Failed or cancelled: one `meta` line in `ink-muted`, like an ending line.
 
 ### Composer
 A paper pill: the message field ("Message Splash") and **one** filled circle whose icon
 changes with the moment: send (disabled on `tint` while empty), or stop while a turn runs.
 The field grows from one line to six. A microphone joins it when voice is real. While a
 question card waits in the chat, the placeholder is "Or say what to change".
+
+**While a video is made** Splash takes no message. The placeholder is "Message Splash: it
+waits for the video", and a message sent then waits in a stack above the message box: a
+`paper` box with a `rule` hairline and `card` corners, a `meta` heading in `ink-muted`
+("Sent when the video is done", or "3 messages, sent when the video is done"), and one row
+per message, its text on one line with an ellipsis and an × (2.75rem, "Remove: …") that
+takes it out. The stack sits 2.5rem above the box, so Splash stays on the box's edge in
+between. When the video is done, failed or is cancelled, the messages are sent in order,
+each once the answer before it has ended. The page alone keeps them: a reload loses them.
 
 ### Suggestions (new chat)
 Three, and each is always a fair thing to ask of this person's own data: "What's on my

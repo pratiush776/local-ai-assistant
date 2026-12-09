@@ -1,12 +1,13 @@
-import { createContext, useContext, useEffect, useSyncExternalStore } from 'react'
+import { createContext, useContext, useEffect, useRef, useSyncExternalStore } from 'react'
 import { queryOptions, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useOutletContext } from 'react-router'
 import { ApiError, type Api } from './core/api'
 import type { SaveWatch } from './core/chats'
 import type { DraftChat } from './core/draft'
-import type { LiveEntry, LiveTurns, SendOptions } from './core/live'
+import type { LiveEntry, LiveTurns, SendOptions, SendResult } from './core/live'
 import type { LocalPictures } from './core/tray'
 import type { Voice, VoiceState } from './core/voice'
+import type { WaitingMessage, WaitingMessages } from './core/waiting'
 import { newestView } from './core/apps'
 import { isActive, newestJob, POLL_MS } from './core/jobs'
 import { speaksReply } from './core/replies'
@@ -23,6 +24,8 @@ export interface Services {
   voice: Voice
   /** The pictures of messages sent from this page, drawn from this device until the backend's are. */
   pictures: LocalPictures
+  /** The messages sent while Splash is away making a video, posted once it is back. */
+  waiting: WaitingMessages
 }
 
 export const ServicesContext = createContext<Services | null>(null)
@@ -197,6 +200,126 @@ export const threadQuery = (api: Api, id: string) =>
   queryOptions({ queryKey: ['thread', id], queryFn: () => api.thread(id) })
 
 export const statusQuery = (api: Api) => queryOptions({ queryKey: ['status'], queryFn: api.status })
+
+/**
+ * The status as read for whether Splash is away making a video: a key of its own, so a
+ * turn's "Waking up" never reads it.
+ */
+export const awayQuery = (api: Api) => queryOptions({ queryKey: ['away'], queryFn: api.status })
+
+/** The composer's placeholder while Splash is away making a video. */
+export const AWAY_PLACEHOLDER = 'Message Splash: it waits for the video'
+
+/**
+ * Whether a message sent now waits instead of being posted: Splash is away making a video
+ * (as the status last read says, or a refusal since), or messages already wait (they go first).
+ */
+export function useMessagesWait(): { away: boolean; waits: boolean } {
+  const { api, waiting } = useServices()
+  const { data: status } = useQuery(awayQuery(api))
+  const refused = useSyncExternalStore(waiting.subscribe, waiting.refused)
+  const queued = useSyncExternalStore(waiting.subscribe, waiting.all).length > 0
+  const away = (status?.away ?? null) !== null || refused
+  return { away, waits: away || queued }
+}
+
+/**
+ * A message the backend refused as away: it waits in line, and the status is read again,
+ * so the page follows the video to its end.
+ */
+export function refusedAsAway(queryClient: QueryClient, api: Api, waiting: WaitingMessages): void {
+  waiting.refuse()
+  void queryClient.invalidateQueries({ queryKey: awayQuery(api).queryKey })
+}
+
+/** A video job is drawn on the screen and has not ended. */
+function videoShown(queryClient: QueryClient): boolean {
+  return queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ['job'] })
+    .some((query) => {
+      const job = query.state.data as Job | undefined
+      return query.getObserversCount() > 0 && job?.kind === 'video' && isActive(job)
+    })
+}
+
+/** Resolves once the chat's live turn has ended, or is gone. */
+function turnOver(live: LiveTurns, threadId: string): Promise<void> {
+  return new Promise((resolve) => {
+    let stop = () => {}
+    const check = () => {
+      const entry = live.get(threadId)
+      if (entry && !entry.turn.ended) return
+      stop()
+      resolve()
+    }
+    stop = live.subscribe(check)
+    check()
+  })
+}
+
+/**
+ * While the page is open, it follows whether Splash is away making a video: the status is
+ * read as the page opens, and about once a second while a video job is drawn and not ended,
+ * while Splash is away, and while messages wait. When it is back, voice comes back on the
+ * page (the features and the voice are read again, since they are read again by themselves
+ * only while voice loads), then the waiting messages are posted in order, each once the
+ * turn before it has ended. A page that is hidden does not read, so it posts them when it
+ * is seen again.
+ */
+export function useAwayFollower(): void {
+  const { api, live, waiting } = useServices()
+  const queryClient = useQueryClient()
+  const replyVoice = useReplyVoice()
+  const queued = useSyncExternalStore(waiting.subscribe, waiting.all).length > 0
+  const refused = useSyncExternalStore(waiting.subscribe, waiting.refused)
+  const shown = useSyncExternalStore(queryClient.getQueryCache().subscribe, () => videoShown(queryClient))
+  const { data: status, dataUpdatedAt } = useQuery({
+    ...awayQuery(api),
+    refetchInterval: (query) =>
+      (query.state.data?.away ?? null) !== null || refused || queued || shown ? POLL_MS : false,
+  })
+  const wasAway = useRef(false)
+  // What posts a waiting message, as of the latest drawing.
+  const post = useRef<(message: WaitingMessage) => Promise<SendResult>>(async () => 'busy')
+  useEffect(() => {
+    post.current = async (message) => {
+      let base: number
+      try {
+        base = (await queryClient.fetchQuery({ ...threadQuery(api, message.threadId), staleTime: 0 })).turns.length
+      } catch (error) {
+        if (isMissing(error)) return 'missing'
+        throw error
+      }
+      const result = await live.send(message.threadId, message.text, base, {
+        ...replyVoice(message.threadId, message.speak),
+        attachments: message.attachments,
+      })
+      if (result === 'started') await turnOver(live, message.threadId)
+      return result
+    }
+  })
+  useEffect(() => {
+    if (status === undefined) return
+    if (status.away !== null) {
+      wasAway.current = true
+      waiting.settle()
+      return
+    }
+    const back = waiting.settle() || wasAway.current
+    wasAway.current = false
+    void (async () => {
+      if (back) {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: featuresQuery(api).queryKey }),
+          queryClient.invalidateQueries({ queryKey: voiceQuery(api).queryKey }),
+        ])
+      }
+      await waiting.flush((message) => post.current(message))
+    })()
+    // Each read of the status, not only a change of it: a flush refused is tried again at the next.
+  }, [status, dataUpdatedAt, waiting, queryClient, api])
+}
 
 /** Where the page keeps a job as it last read it: from its reads and its cancel. */
 export const jobKey = (id: string) => ['job', id] as const

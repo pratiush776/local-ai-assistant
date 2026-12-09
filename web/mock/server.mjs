@@ -32,6 +32,17 @@
 //                  another's): a second picture asked for in a chat waits behind the first,
 //                  its `ahead` saying how many. `GET /v0/jobs/{id}` reads a job and
 //                  `POST /v0/jobs/{id}/cancel` cancels it; an unknown id is a 404.
+//   "video …"      (a message that starts with "video") asks first: a card of kind
+//                  "video" with the prompt (the message, built out long) and its length
+//                  ("8 seconds" in the message, at the nearest of 4, 8, 15 and 30; else
+//                  15). A yes sets the video to be made and says nothing: the `job` event,
+//                  then `done`. It waits in its chat's line, like a picture; while it works
+//                  Splash is away (status `away`; a message, an answer or a model switch is
+//                  refused with 409 `away`). Each 4-second piece is read, drawn (8 steps),
+//                  sharpened (3) and given its sound, about 2.1 s a piece, then the pieces
+//                  are joined and it is done with a video file (MP4 bytes that play
+//                  nothing). "hold" stops it at piece 2's first step until it is
+//                  cancelled; "fail" fails it once 5 steps are finished.
 // A view the assistant opens takes the place of any other app's. Through `POST …/view`
 // Mail's rows open and close, a Reminders row is ticked done or not done (at once; the
 // tab is listed again, so the row leaves it), each app's tabs make new lists, Mail's
@@ -154,6 +165,25 @@ const JOB_REPLY = "I'm on it."
 const PICTURES_OFF = 'Pictures are off. You can turn them on in Settings, under Pictures.'
 /** The side of the pictures the stand-in makes, in pixels: they are square. */
 const PICTURE_SIDE = 256
+
+/** The lengths a video may be, in seconds, and the one taken when the message names none. */
+const VIDEO_LENGTHS = [4, 8, 15, 30]
+const VIDEO_LENGTH = 15
+/** A video is made in pieces of this many seconds, each of 8 drawing and 3 sharpening steps. */
+const PIECE_SECONDS = 4
+const PIECE_STEPS = 11
+/** The stand-in's pace through a video: each step, and each stage that has no steps. */
+const VIDEO_STEP_MS = 120
+const VIDEO_STAGE_MS = 400
+/** Where a video asked to "hold" stays (piece 2's first step), and where one asked to "fail" fails. */
+const VIDEO_HOLD_STEP = PIECE_STEPS
+const VIDEO_FAIL_STEP = 5
+const VIDEO_ERROR = 'The video could not be made.'
+/** What the stand-in adds to the words of a video asked for: a prompt as long as a real one. */
+const VIDEO_DETAIL =
+  ', filmed as a slow, steady close-up with a shallow depth of field. Soft natural light, gentle colours and a little haze; the camera drifts a short way to the side as the scene moves. Sound: quiet ambience that fits the place, nothing louder than the scene itself.'
+/** The first bytes of an MP4 file: what the stand-in keeps as a video it made (it plays nothing). */
+const VIDEO_BYTES = Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0, 0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x32])
 
 /**
  * Older mail, read and unstarred, two a day back from November 9: newsletters and notices
@@ -696,8 +726,10 @@ function allRows(thread, view) {
  */
 /**
  * What the stand-in does after an answer: the sentence of the change, what it says after
- * a yes and after a no, and, for a question about a row on the screen, the view after it.
- * @typedef {{ label: string, yes: string, no: string, view?: (answer: string) => object }} Answers
+ * a yes and after a no (nothing when empty), for a question about a row on the screen, the
+ * view after it, and for a question before a video, the job a yes starts.
+ * @typedef {{ label: string, yes: string, no: string, view?: (answer: string) => object,
+ *   job?: (run: Run) => object }} Answers
  */
 /**
  * @typedef {{
@@ -714,14 +746,23 @@ const threads = new Map()
 let wakingUntil = 0
 
 /**
- * The picture jobs, by id: each with its chat and turn, where it stands, and the timer that
- * moves it on.
- * @type {Map<string, { id: string, thread: Thread, turn: Turn, state: string, step: number,
- *   description: string, hold: boolean, fail: boolean, attachment: Attachment | null,
- *   error: string | null, timer: ReturnType<typeof setTimeout> | null }>}
+ * The picture and video jobs, by id: each with its chat and turn, where it stands, and the
+ * timer that moves it on. A video has its length, its stage and the moves still to make.
+ * @type {Map<string, { id: string, kind: 'picture' | 'video', thread: Thread, turn: Turn,
+ *   state: string, step: number, description: string, hold: boolean, fail: boolean,
+ *   attachment: Attachment | null, error: string | null,
+ *   timer: ReturnType<typeof setTimeout> | null, seconds?: number, stage?: string,
+ *   moves?: { stage: string, steps: number, ms: number }[] }>}
  */
 const jobs = new Map()
 let lastJob = 0
+
+/**
+ * What Splash is away making while a video job works: messages, answers and a model switch
+ * are refused (`409 away`) and the status says it; `null` otherwise.
+ * @type {{ job_id: string, thread_id: string, kind: 'video' } | null}
+ */
+let away = null
 
 /** A PNG of `side` by `side` pixels: a soft gradient from amber to plum. */
 function squarePng(side) {
@@ -762,21 +803,92 @@ const jobActive = (job) => job.state === 'waiting' || job.state === 'working'
 /** A chat's jobs still in line or being made, in order. */
 const lineOf = (thread) => [...jobs.values()].filter((job) => job.thread === thread && jobActive(job))
 
-/** A job as web/API.md gives it. Its time so far follows its step, at the stand-in's pace. */
+/**
+ * A job as web/API.md gives it. Its time so far follows its step, at the stand-in's pace. A
+ * video's `size` is its seconds, its steps are counted across its pieces, and it carries
+ * its stage, length and piece.
+ */
 function publicJob(job) {
-  return {
+  const video = job.kind === 'video'
+  const pieces = video ? job.seconds / PIECE_SECONDS : 0
+  const shown = {
     id: job.id,
-    kind: 'picture',
+    kind: job.kind,
     state: job.state,
     step: job.step,
-    steps: JOB_STEPS,
-    elapsed_s: job.state === 'waiting' ? null : (job.step * JOB_STEP_MS) / 1000,
+    steps: video ? pieces * PIECE_STEPS : JOB_STEPS,
+    elapsed_s: job.state === 'waiting' ? null : (job.step * (video ? VIDEO_STEP_MS : JOB_STEP_MS)) / 1000,
     ahead: job.state === 'waiting' ? lineOf(job.thread).indexOf(job) : 0,
-    size: 'medium',
+    size: video ? String(job.seconds) : 'medium',
     description: job.description,
     attachment: job.attachment,
     error: job.error,
   }
+  if (!video) return shown
+  return {
+    ...shown,
+    stage: job.stage,
+    length_s: job.seconds,
+    piece: Math.min(Math.floor(job.step / PIECE_STEPS) + 1, pieces),
+    pieces,
+  }
+}
+
+/**
+ * Sets a video of `seconds` to be made for the chat's turn, from `description`: "hold" and
+ * "fail" in the message say how it goes. Each piece is read, drawn in 8 steps, sharpened in
+ * 3 and given its sound; then the pieces are joined. It waits in its chat's line.
+ */
+function newVideoJob(thread, turn, message, description, seconds) {
+  lastJob += 1
+  const moves = []
+  for (let piece = 0; piece < seconds / PIECE_SECONDS; piece++) {
+    moves.push({ stage: 'reading', steps: 0, ms: VIDEO_STAGE_MS })
+    for (let step = 0; step < 8; step++) moves.push({ stage: 'drawing', steps: 1, ms: VIDEO_STEP_MS })
+    for (let step = 0; step < 3; step++) moves.push({ stage: 'sharpening', steps: 1, ms: VIDEO_STEP_MS })
+    moves.push({ stage: 'sound', steps: 0, ms: VIDEO_STAGE_MS })
+  }
+  moves.push({ stage: 'joining', steps: 0, ms: VIDEO_STAGE_MS })
+  const job = {
+    id: `job_${lastJob}`,
+    kind: 'video',
+    thread,
+    turn,
+    state: 'waiting',
+    step: 0,
+    stage: 'waiting',
+    seconds,
+    moves,
+    description,
+    hold: /\bhold\b/i.test(message),
+    fail: /\bfail\b/i.test(message),
+    attachment: null,
+    error: null,
+    timer: null,
+  }
+  jobs.set(job.id, job)
+  nextInLine(thread)
+  return job
+}
+
+/** A working video's next move: held, failed, on to the next; past the last, done with its video. */
+function nextVideoMove(job) {
+  if (job.fail && job.step === VIDEO_FAIL_STEP) return end(job, 'failed')
+  if (job.hold && job.step === VIDEO_HOLD_STEP && job.stage === 'drawing') return
+  const move = job.moves.shift()
+  if (!move) {
+    const attachment = { id: randomUUID().replaceAll('-', ''), kind: 'video', media_type: 'video/mp4' }
+    job.thread.files.set(attachment.id, { ...attachment, bytes: VIDEO_BYTES })
+    job.turn.reply_attachments.push(attachment)
+    job.attachment = attachment
+    return end(job, 'done')
+  }
+  job.stage = move.stage
+  job.timer = setTimeout(() => {
+    job.timer = null
+    job.step += move.steps
+    nextVideoMove(job)
+  }, move.ms)
 }
 
 /**
@@ -792,6 +904,7 @@ function newJob(thread, turn, message) {
     .trim()
   const job = {
     id: `job_${lastJob}`,
+    kind: 'picture',
     thread,
     turn,
     state: 'waiting',
@@ -819,6 +932,11 @@ function nextInLine(thread) {
     first.timer = null
     if (first.state !== 'waiting') return
     first.state = 'working'
+    if (first.kind === 'video') {
+      // Splash is away while the video is made.
+      away = { job_id: first.id, thread_id: first.thread.thread_id, kind: 'video' }
+      return nextVideoMove(first)
+    }
     first.timer = setTimeout(() => {
       first.timer = null
       nextStep(first)
@@ -851,7 +969,8 @@ function end(job, state) {
   clearTimeout(job.timer)
   job.timer = null
   job.state = state
-  if (state === 'failed') job.error = JOB_ERROR
+  if (state === 'failed') job.error = job.kind === 'video' ? VIDEO_ERROR : JOB_ERROR
+  if (away?.job_id === job.id) away = null
   nextInLine(job.thread)
 }
 
@@ -1105,6 +1224,51 @@ function doneRowQuestion(thread, view, row) {
 }
 
 /**
+ * The question before a video ("video …", a message that starts with "video"): its prompt
+ * is the rest of the message, built out as long as a real one, and its length the seconds
+ * the message names ("8 seconds"), at the nearest offered length (a tie goes to the
+ * longer), else 15. A yes sets the video to be made and says nothing.
+ */
+function videoQuestion(message) {
+  const words = message
+    .replace(/^video\b(\s+of\b)?/i, '')
+    .replace(/\b(hold|fail)\b/gi, '')
+    .replace(/,?\s*\b\d+\s*seconds?\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.,;:]+$/, '')
+  const description = `${words ? words.charAt(0).toUpperCase() + words.slice(1) : 'A quiet scene'}${VIDEO_DETAIL}`
+  const named = /\b(\d+)\s*seconds?\b/i.exec(message)
+  const asked = named ? Number(named[1]) : VIDEO_LENGTH
+  const seconds = VIDEO_LENGTHS.reduce((best, length) =>
+    Math.abs(length - asked) <= Math.abs(best - asked) ? length : best,
+  )
+  return ask(
+    {
+      kind: 'video',
+      title: 'Make this video?',
+      action: 'Make video',
+      rows: [
+        { label: 'Video', value: description, was: null },
+        { label: 'Length', value: `${seconds} seconds`, was: null },
+      ],
+      note: "Splash pauses everything else until it's done.",
+      warning: null,
+      done: 'Video started',
+      not_done: 'No video',
+      failed: "Couldn't start the video",
+      replaces: null,
+    },
+    {
+      label: 'Starting your video…',
+      yes: '',
+      no: 'Okay, no video.',
+      job: (run) => publicJob(newVideoJob(run.thread, run.turn, message, description, seconds)),
+    },
+  )
+}
+
+/**
  * The scripted events of a turn, each with its time from the start in ms. `waiting` is the
  * question the chat's last turn waits on, which this message answers.
  */
@@ -1147,6 +1311,11 @@ function script(message, waiting, thread, pictures = 0) {
     at += 300
     say(JOB_REPLY)
     done(null)
+  } else if (/^video\b/.test(text)) {
+    steps.push({ at, event: 'tool_call', data: { name: 'make_video', label: 'Setting up your video…' } })
+    at += 300
+    steps.push({ at, event: 'tool_result', data: { name: 'make_video', ok: true } })
+    decide(videoQuestion(message))
   } else if (text.includes('electricity')) {
     steps.push({ at, event: 'tool_call', data: { name: 'mail_search', label: 'Reading your mail…' } })
     at += LOOKUP_MS
@@ -1266,6 +1435,8 @@ function answerScript(requestId, answer) {
     steps.push({ at, event: 'tool_call', data: { name: 'change', label: after.label } })
     at += LOOKUP_MS
     steps.push({ at, event: 'outcome', data: { request_id: requestId, outcome: 'done' } })
+    // A picture or a video started: the job, made when it is sent.
+    if (after.job) steps.push({ at, event: 'job', data: after.job })
   } else {
     steps.push({ at, event: 'outcome', data: { request_id: requestId, outcome: 'declined' } })
   }
@@ -1648,6 +1819,7 @@ async function handle(req, res) {
     return json(res, 200, {
       model: Date.now() < wakingUntil ? 'waking' : 'ready',
       version: 'stand-in',
+      away,
     })
   }
   if (collection === 'prepare' && !id && method === 'POST') {
@@ -1663,6 +1835,7 @@ async function handle(req, res) {
     if (!chosen) return json(res, 404, { error: 'unknown' })
     if (!chosen.tools) return json(res, 422, { error: 'no_tools' })
     if (chosen.name === currentModel) return json(res, 200, { current: currentModel })
+    if (away) return json(res, 409, { error: 'away' })
     const held = [...threads.values()].some((t) => running(t) || t.memory === 'saving' || t.deleting)
     if (held) return json(res, 409, { error: 'busy' })
     currentModel = chosen.name
@@ -1840,6 +2013,7 @@ async function handle(req, res) {
       return stream(res, thread.run, 0)
     }
     if (running(thread)) return json(res, 409, { error: 'busy' })
+    if (away) return json(res, 409, { error: 'away' })
     if (thread.turns.length === 0) thread.title = text ? titleOf(text) : '[picture]'
     thread.last_message_at = new Date().toISOString()
     thread.memory = 'pending'
@@ -1876,6 +2050,7 @@ async function handle(req, res) {
     if (running(thread) || thread.deleting || thread.memory === 'saving') {
       return json(res, 409, { error: 'busy' })
     }
+    if (away) return json(res, 409, { error: 'away' })
     thread.last_message_at = new Date().toISOString()
     thread.memory = 'pending'
     // Recorded at once, so a join reads from here: doing for a yes, declined for a no.

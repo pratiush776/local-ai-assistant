@@ -12,6 +12,7 @@ import { DraftChat } from './core/draft'
 import { LiveTurns } from './core/live'
 import { LocalPictures } from './core/tray'
 import { Voice } from './core/voice'
+import { WaitingMessages } from './core/waiting'
 import { retryUnlessMissing, ServicesContext, threadQuery, threadsQuery, voiceQuery } from './services'
 import { startPanel } from './theme/panel'
 import { startTheme } from './theme/theme'
@@ -44,6 +45,8 @@ const voice = new Voice(api, () => void queryClient.invalidateQueries({ queryKey
 
 const pictures = new LocalPictures()
 
+const waiting = new WaitingMessages()
+
 // Read into the page as it is checked, so the new-chat screen draws its app, if it has
 // one open, from the start.
 const draft = new DraftChat()
@@ -51,7 +54,7 @@ draft.restore((id) => queryClient.fetchQuery(threadQuery(api, id)))
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ServicesContext value={{ api, live, saves, draft, voice, pictures }}>
+    <ServicesContext value={{ api, live, saves, draft, voice, pictures, waiting }}>
       <QueryClientProvider client={queryClient}>
         <RouterProvider router={router} />
       </QueryClientProvider>
