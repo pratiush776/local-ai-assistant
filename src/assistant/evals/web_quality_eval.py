@@ -33,7 +33,7 @@ from ..mcp import demo
 from ..tools import store
 from ..trace import capture
 from . import agent_eval
-from .judge import LOCAL_JUDGE, judge_one
+from .judge import judge_one
 from .stats import wilson
 from .web_eval import WEB_TOOLS
 
@@ -66,7 +66,7 @@ def run_task(task: dict) -> dict:
     answer = next((e.text for e in reversed(events) if e.kind == "done"), "")
     used_web = any(e.text in WEB_TOOLS for e in events if e.kind == "tool_call")
     cited = _cited_url(events, answer)
-    verdict, reason = judge_one(task["request"], task["expected"], answer, LOCAL_JUDGE)
+    verdict, reason = judge_one(task["request"], task["expected"], answer)
     capture(f"[web-quality {task['id']}] {task['request']}", events)
     return {
         "id": task["id"],

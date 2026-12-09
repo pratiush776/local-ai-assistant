@@ -26,6 +26,7 @@ from fake_model_server import (
     tool_call,
 )
 
+from assistant import machine
 from assistant.models import gateway
 
 MSG = [{"role": "user", "content": "hi"}]
@@ -129,15 +130,17 @@ def test_a_caller_cannot_choose_the_window(model_server):
     assert model_server.requests == []  # refused before anything was sent
 
 
-def test_the_window_table_is_the_one_place_a_window_is_decided(model_server):
-    from assistant.evals import judge
-
+def test_the_window_table_is_the_one_place_a_window_is_decided(
+    model_server, monkeypatch
+):
     assert gateway.window_for(SPARK) == 16384
     assert gateway.window_for("some-other-model:1b") == 16384
-    assert gateway.window_for(judge.LOCAL_JUDGE) == 8192  # the judge's own entry
+    small = machine.Model(window=4096)
+    monkeypatch.setattr(gateway, "_chat", machine.Chat(models={"small:1b": small}))
+    assert gateway.window_for("small:1b") == 4096  # a model's own entry
 
-    gateway.chat(MSG, purpose="eval", model=judge.LOCAL_JUDGE)
-    assert model_server.chats[-1].json["options"]["num_ctx"] == 8192
+    gateway.chat(MSG, purpose="eval", model="small:1b")
+    assert model_server.chats[-1].json["options"]["num_ctx"] == 4096
 
 
 def test_every_request_about_a_model_carries_the_same_load_time_settings(

@@ -27,19 +27,17 @@ MESSAGES = [{"role": "user", "content": "report x"}]
 
 
 def test_a_models_facts_are_looked_up_by_its_exact_name():
-    assert gateway.model_facts("qwen3.5:9b").structured == "tool_call"
-    assert gateway.model_facts("qwen3.5:9b").structured_think is True
     assert gateway.model_facts(SPARK).structured == "json"
     assert gateway.model_facts(SPARK).structured_think is False
-    # qwen uses the server's sampling (empty); Spark carries its card-recommended values
-    assert local.sampling_for("qwen3.5:9b") == {}
+    # Spark carries its card-recommended values; Gemma, a label only, the server's own
     assert local.sampling_for(SPARK) == {"temperature": 1.0, "top_p": 0.95, "top_k": 0}
+    assert local.sampling_for("gemma4-e4b-hauhau:q4_k_m") == {}
 
 
 @pytest.mark.parametrize(
     "name",
     [
-        "qwen3.5:9b-q4_K_M",  # another tag of the judge is another model
+        "qwen3.5:9b",  # removed from this Mac on 7 December: in no table now
         "spark-x2.6:4b",  # Spark's name without its namespace
         "gemma4-e4b-hauhau:q4_k_m",  # in the table with a label only
         "gemma4:e4b",
@@ -81,10 +79,14 @@ def test_a_models_sampling_is_options_a_caller_may_send_and_never_a_window():
         assert set(local.sampling_for(name)) <= set(machine.SAMPLING)
 
 
-def test_structured_output_tool_call_for_qwen(model_server):
+def test_structured_output_tool_call_when_the_models_facts_say_so(
+    model_server, monkeypatch
+):
+    tools = machine.Model(structured="tool_call", structured_think=True)
+    monkeypatch.setattr(gateway, "_chat", machine.Chat(models={"tools:1b": tools}))
     model_server.script(final(tool_calls=[tool_call("report", {"x": 5})]))
     out = local.structured_output(
-        "qwen3.5:9b",
+        "tools:1b",
         MESSAGES,
         SCHEMA,
         Demo.model_validate,

@@ -33,12 +33,10 @@ default = "maternion/spark-x2.6:4b"
 
 [chat.models."maternion/spark-x2.6:4b"]
 label = "Spark"
+window = 16384
 
 [chat.models."gemma4-e4b-hauhau:q4_k_m"]
 label = "Gemma 4"
-
-[chat.models."qwen3.5:9b"]
-window = 8192
 
 [pictures]
 command = "{command}"
@@ -69,11 +67,11 @@ listening_model = "mlx-community/parakeet-tdt-0.6b-v3"
 """
 SPARK = machine.Model(
     label="Spark",
+    window=16384,
     sampling={"temperature": 1.0, "top_p": 0.95, "top_k": 0},
     structured="json",
     structured_think=False,
 )
-QWEN_JUDGE = machine.Model(window=8192, structured="tool_call", structured_think=True)
 VOICE = machine.Voice(
     speaking_model="Ekam/Libra-TTS",
     voice="nina",
@@ -117,7 +115,6 @@ def test_no_file_is_the_codes_chat_models_with_no_pictures_and_no_voice(
         "maternion/spark-x2.6:4b": SPARK,
         # Gemma has a label and the shared values for everything else
         "gemma4-e4b-hauhau:q4_k_m": machine.Model(label="Gemma 4"),
-        "qwen3.5:9b": QWEN_JUDGE,
     }
     # the values every model shares, for a key no table sets
     assert machine.Model() == machine.Model(
@@ -128,8 +125,9 @@ def test_no_file_is_the_codes_chat_models_with_no_pictures_and_no_voice(
     assert gateway.label("maternion/spark-x2.6:4b") == "Spark"
     assert gateway.label("gemma4-e4b-hauhau:q4_k_m") == "Gemma 4"
     assert gateway.label("qwen3.5:9b-q4_K_M") == "Qwen 3.5"
-    assert gateway.window_for("qwen3.5:9b") == 8192
-    assert gateway.window_for("qwen3.5:9b-q4_K_M") == gateway.DEFAULT_WINDOW
+    assert gateway.window_for("maternion/spark-x2.6:4b") == 16384
+    # Qwen 3.5 was removed from this Mac (7 December): its name is a model in no table
+    assert gateway.window_for("qwen3.5:9b") == gateway.DEFAULT_WINDOW
 
 
 def test_the_default_path_is_the_macs_own():
@@ -229,7 +227,7 @@ def test_a_model_is_one_table_and_all_of_its_keys_are_optional(named):
     assert (gateway.label("c:2"), gateway.window_for("c:2")) == ("C", 16384)
     assert gateway.model_facts("c:2") == machine.Model()
     assert gateway.label("maternion/spark-x2.6:4b") == "Spark"
-    assert gateway.window_for("qwen3.5:9b") == 8192
+    assert gateway.window_for("maternion/spark-x2.6:4b") == 16384
 
 
 def test_a_file_that_gives_spark_only_a_label_keeps_its_sampling_and_shape(named):
@@ -241,6 +239,7 @@ def test_a_file_that_gives_spark_only_a_label_keeps_its_sampling_and_shape(named
     spark = found.chat.models["maternion/spark-x2.6:4b"]
     assert spark == machine.Model(
         label="Spark (this Mac)",
+        window=SPARK.window,
         sampling=SPARK.sampling,
         structured=SPARK.structured,
         structured_think=SPARK.structured_think,
@@ -248,23 +247,25 @@ def test_a_file_that_gives_spark_only_a_label_keeps_its_sampling_and_shape(named
     gateway.use_chat(found.chat)
     assert local.sampling_for("maternion/spark-x2.6:4b") == dict(SPARK.sampling)
     # the models the file does not name are the code's
-    assert found.chat.models["qwen3.5:9b"] == QWEN_JUDGE
+    assert found.chat.models["gemma4-e4b-hauhau:q4_k_m"] == machine.Model(
+        label="Gemma 4"
+    )
 
 
 def test_a_key_the_file_gives_replaces_the_codes_and_the_rest_stay(named):
     named(
-        '[chat.models."qwen3.5:9b"]\nstructured_think = false\n'
+        '[chat.models."gemma4-e4b-hauhau:q4_k_m"]\nstructured_think = true\n'
         '[chat.models."maternion/spark-x2.6:4b".sampling]\ntemperature = 0.8\n'
     )
 
     found = machine.load()
 
-    assert found.chat.models["qwen3.5:9b"] == machine.Model(
-        window=8192, structured="tool_call", structured_think=False
+    assert found.chat.models["gemma4-e4b-hauhau:q4_k_m"] == machine.Model(
+        label="Gemma 4", structured_think=True
     )
     # a sampling table is one key: it replaces the whole of the code's
     assert found.chat.models["maternion/spark-x2.6:4b"] == machine.Model(
-        label="Spark", sampling={"temperature": 0.8}, structured="json"
+        label="Spark", window=16384, sampling={"temperature": 0.8}, structured="json"
     )
 
 
@@ -385,10 +386,10 @@ def test_a_file_that_is_not_utf8_text_is_an_error(named):
             "In the machine file FILE, voice.voice must be text, not ''.",
         ),
         (
-            ("window = 8192", "window = 8192.0"),
+            ("window = 16384", "window = 16384.0"),
             (
-                'In the machine file FILE, chat.models."qwen3.5:9b".window must be a whole '
-                "number above 0, not 8192.0."
+                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".window must be a whole '
+                "number above 0, not 16384.0."
             ),
         ),
         (
@@ -403,44 +404,44 @@ def test_a_file_that_is_not_utf8_text_is_an_error(named):
             "In the machine file FILE, chat.default must be text, not [].",
         ),
         (
-            ("window = 8192", "structured = 'xml'"),
+            ("window = 16384", "structured = 'xml'"),
             (
-                'In the machine file FILE, chat.models."qwen3.5:9b".structured must be '
+                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".structured must be '
                 '"json" or "tool_call", not \'xml\'.'
             ),
         ),
         (
-            ("window = 8192", "structured = true"),
+            ("window = 16384", "structured = true"),
             (
-                'In the machine file FILE, chat.models."qwen3.5:9b".structured must be '
+                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".structured must be '
                 '"json" or "tool_call", not True.'
             ),
         ),
         (
-            ("window = 8192", "structured_think = 'yes'"),
+            ("window = 16384", "structured_think = 'yes'"),
             (
-                'In the machine file FILE, chat.models."qwen3.5:9b".structured_think '
+                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".structured_think '
                 "must be true or false, not 'yes'."
             ),
         ),
         (
-            ("window = 8192", "sampling = 1.0"),
+            ("window = 16384", "sampling = 1.0"),
             (
-                'In the machine file FILE, chat.models."qwen3.5:9b".sampling must be a '
+                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".sampling must be a '
                 "table, not 1.0."
             ),
         ),
         (
-            ("window = 8192", "sampling = {temperature = 'hot'}"),
+            ("window = 16384", "sampling = {temperature = 'hot'}"),
             (
-                'In the machine file FILE, chat.models."qwen3.5:9b".sampling.temperature '
+                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".sampling.temperature '
                 "must be a number, not 'hot'."
             ),
         ),
         (
-            ("window = 8192", "sampling = {top_k = false}"),
+            ("window = 16384", "sampling = {top_k = false}"),
             (
-                'In the machine file FILE, chat.models."qwen3.5:9b".sampling.top_k must '
+                'In the machine file FILE, chat.models."maternion/spark-x2.6:4b".sampling.top_k must '
                 "be a number, not False."
             ),
         ),
@@ -470,10 +471,10 @@ def test_a_value_of_the_wrong_kind_is_an_error(named, change, sentence):
             "The machine file FILE has a key it can not have: pictures.sizes.huge.",
         ),
         (
-            ("window = 8192", "window = 8192\nprovider = 'x'"),
+            ("window = 16384", "window = 16384\nprovider = 'x'"),
             (
                 "The machine file FILE has a key it can not have: "
-                'chat.models."qwen3.5:9b".provider.'
+                'chat.models."maternion/spark-x2.6:4b".provider.'
             ),
         ),
         (
@@ -481,17 +482,17 @@ def test_a_value_of_the_wrong_kind_is_an_error(named, change, sentence):
             "The machine file FILE has a key it can not have: chat.windows.",
         ),
         (
-            ("window = 8192", "sampling = {num_ctx = 4096}"),
+            ("window = 16384", "sampling = {num_ctx = 4096}"),
             (
                 "The machine file FILE has a key it can not have: "
-                'chat.models."qwen3.5:9b".sampling.num_ctx.'
+                'chat.models."maternion/spark-x2.6:4b".sampling.num_ctx.'
             ),
         ),
         (
-            ("window = 8192", "sampling = {seed = 1}"),
+            ("window = 16384", "sampling = {seed = 1}"),
             (
                 "The machine file FILE has a key it can not have: "
-                'chat.models."qwen3.5:9b".sampling.seed.'
+                'chat.models."maternion/spark-x2.6:4b".sampling.seed.'
             ),
         ),
     ],

@@ -27,7 +27,7 @@ from ..models import gateway
 from ..tools import store
 from ..trace import record_turn
 from . import agent_eval, checks
-from .judge import HAIKU_JUDGE, LOCAL_JUDGE, agreement, judge_one
+from .judge import HAIKU_JUDGE, agreement, judge_one
 from .stats import mcnemar, wilson
 
 GOLDEN = Path("data/assets/evals/golden.jsonl")
@@ -138,9 +138,11 @@ def label_rows() -> None:
     print(f"\nSaved. {done}/{len(rows)} rows labelled.")
 
 
-def validate_judge(model: str = LOCAL_JUDGE) -> None:
-    """Run the judge over my hand-labelled rows and score it against my labels.
-    Trust gate (method 5.4): both TPR and TNR must clear 0.80."""
+def validate_judge(model: str | None = None) -> None:
+    """Run the judge (`model`, else the model chosen in Settings) over my hand-labelled
+    rows and score it against my labels. Trust gate (method 5.4): both TPR and TNR must
+    clear 0.80."""
+    model = model or gateway.primary_model()
     rows = [json.loads(line) for line in LABELS.open() if line.strip()]
     rows = [r for r in rows if r.get("label", "").strip().upper() in ("PASS", "FAIL")]
     if not rows:
@@ -193,7 +195,7 @@ def run_golden(rows: list[dict]) -> tuple[list[dict], float]:
     results, t0 = [], time.perf_counter()
     for i, row in enumerate(rows, 1):
         r = run_row(row)
-        v, _ = judge_one(r["question"], r["expected_answer"], r["answer"], LOCAL_JUDGE)
+        v, _ = judge_one(r["question"], r["expected_answer"], r["answer"])
         r["judge"] = v
         results.append(r)
         print(
@@ -405,7 +407,7 @@ def main() -> None:
         label_rows()
         return
     if "--validate-judge" in sys.argv:
-        model = HAIKU_JUDGE if "--haiku" in sys.argv else LOCAL_JUDGE
+        model = HAIKU_JUDGE if "--haiku" in sys.argv else None
         validate_judge(model)
         return
     if "--compare" in sys.argv:
@@ -461,7 +463,7 @@ def main() -> None:
     print("=" * 58)
     print(f"\nSaved {out}  ({dur:.0f}s)")
     if LABELS.exists() and not limit and "--rerank" not in sys.argv:
-        validate_judge(LOCAL_JUDGE)  # judge agreement, against my hand labels
+        validate_judge()  # judge agreement, against my hand labels
 
 
 if __name__ == "__main__":

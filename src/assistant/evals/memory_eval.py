@@ -13,7 +13,6 @@ from ..knowledge.rag import EMBED_MODEL
 from ..memory.store import RECALL_MAX_DISTANCE, rank_memories
 from ..models import gateway
 from ..models.local import sampling_for
-from .judge import LOCAL_JUDGE
 
 PROBES = Path("data/assets/memory/longmemeval_32.json")
 OUT_DIR = Path("data/evals")
@@ -273,8 +272,7 @@ def _grade(row: dict, answer: str, memories: tuple[str, ...]) -> dict:
                 ),
             },
         ],
-        model=LOCAL_JUDGE,
-        purpose="eval",
+        purpose="eval",  # graded by the model chosen in Settings
         options={"temperature": 0, "num_predict": 120},
     ).content
     lines = [line.strip() for line in reply.splitlines() if line.strip()]
@@ -432,7 +430,7 @@ def run(argv: list[str]) -> None:
         "answer_model": args.answer_model,
         "backend": args.backend,
         "writer_model": args.writer_model,
-        "judge": LOCAL_JUDGE,
+        "judge": gateway.primary_model(),
         # the window the server really allocates for the answering model (the gateway's)
         "context_window": gateway.window_for(args.answer_model),
         "answer_system": ANSWER_SYSTEM,

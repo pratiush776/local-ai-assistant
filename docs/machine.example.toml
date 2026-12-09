@@ -33,6 +33,10 @@ default = "maternion/spark-x2.6:4b"
 # The name a person reads for the model in the model picker. Change it to name a model
 # the way the person knows it.
 label = "Spark"
+# The context window the model server allocates for this model, in tokens (the
+# default is 16384). Change it for a model that was validated at another size, or
+# that needs less memory.
+window = 16384
 # How a fixed shape (a memory, a summary) comes back: "json", constrained by the model
 # server, or "tool_call", as a call to a tool shaped like it, for an engine that can not
 # constrain JSON. And whether the model thinks while it does (true or false). Change
@@ -51,14 +55,6 @@ top_k = 0
 
 [chat.models."gemma4-e4b-hauhau:q4_k_m"]
 label = "Gemma 4"
-
-[chat.models."qwen3.5:9b"]
-# The context window the model server allocates for this model, in tokens (the
-# default is 16384). Change it for a model that was validated at another size, or
-# that needs less memory.
-window = 8192
-structured = "tool_call"
-structured_think = true
 
 # ---------- pictures: the picture engine ----------
 # Leave the whole section out on a Mac with no picture engine.

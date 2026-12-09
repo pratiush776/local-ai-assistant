@@ -77,6 +77,7 @@ def _known_models() -> Mapping[str, Model]:
             # fixed shape comes back as constrained JSON with thinking off.
             "maternion/spark-x2.6:4b": Model(
                 label="Spark",
+                window=16384,
                 sampling=MappingProxyType(
                     {"temperature": 1.0, "top_p": 0.95, "top_k": 0}
                 ),
@@ -84,14 +85,6 @@ def _known_models() -> Mapping[str, Model]:
                 structured_think=False,
             ),
             "gemma4-e4b-hauhau:q4_k_m": Model(label="Gemma 4"),
-            # The eval judge, a 9.7B model on the server's other (MLX) engine, used only
-            # by the evals for short grading prompts. It keeps the 8k it was validated
-            # with: doubling it buys nothing there and its memory cost at 16k was never
-            # measured. That engine can not constrain JSON, so a fixed shape comes back
-            # as a tool call, with thinking on: its reasoning is what grounds the result.
-            "qwen3.5:9b": Model(
-                window=8192, structured="tool_call", structured_think=True
-            ),
         }
     )
 

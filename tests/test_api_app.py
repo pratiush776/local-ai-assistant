@@ -26,7 +26,7 @@ import pytest
 from fake_model_server import FakeModelServer, Stalled, final, piece, reply, tool_call
 from fastapi.testclient import TestClient
 
-from assistant import mcp, voice
+from assistant import machine, mcp, voice
 from assistant.agent import engine, security
 from assistant.api import app as api
 from assistant.api import labels, runs, speech
@@ -1276,10 +1276,10 @@ def test_stats_are_the_servers_counts_of_the_latest_answer(client, db, model_ser
 
 def test_the_window_is_the_answering_models_at_each_call(client, monkeypatch):
     thread_id = new_thread(client)
-    monkeypatch.setattr(gateway, "_primary_model", "qwen3.5:9b")
-    assert read_thread(client, thread_id)["stats"]["window_tokens"] == (
-        gateway.window_for("qwen3.5:9b")
-    )
+    small = machine.Model(window=4096)
+    monkeypatch.setattr(gateway, "_chat", machine.Chat(models={"small:1b": small}))
+    monkeypatch.setattr(gateway, "_primary_model", "small:1b")
+    assert read_thread(client, thread_id)["stats"]["window_tokens"] == 4096
 
 
 # ---------- deleting a chat: the contract's table, cell by cell ----------

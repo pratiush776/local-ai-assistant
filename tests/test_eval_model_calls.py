@@ -14,7 +14,7 @@ from assistant.models import gateway
 SPARK = "maternion/spark-x2.6:4b"
 
 
-def test_the_judge_goes_through_the_gateway_and_keeps_its_window(model_server):
+def test_the_judge_is_the_chosen_model_through_the_gateway(model_server):
     model_server.script(reply("PASS\nSame amount, different wording."))
 
     verdict, reason = judge.judge_one("What is the copay?", "$20", "twenty dollars")
@@ -22,11 +22,10 @@ def test_the_judge_goes_through_the_gateway_and_keeps_its_window(model_server):
     assert (verdict, reason) == ("PASS", "Same amount, different wording.")
     sent = model_server.chats[-1]
     assert (sent.purpose, sent.lane) == ("eval", "foreground")
-    assert sent.json["model"] == judge.LOCAL_JUDGE == "qwen3.5:9b"
+    assert sent.json["model"] == gateway.primary_model() == SPARK
     assert sent.json["think"] is False
-    # greedy, and the judge's own entry in the gateway's window table
-    assert sent.json["options"] == {"temperature": 0, "num_ctx": 8192}
-    assert gateway.window_for(judge.LOCAL_JUDGE) == 8192
+    # greedy, with the chosen model's window from the gateway
+    assert sent.json["options"] == {"temperature": 0, "num_ctx": 16384}
 
 
 def test_the_memory_eval_answers_and_grades_through_the_gateway(model_server):
@@ -44,7 +43,9 @@ def test_the_memory_eval_answers_and_grades_through_the_gateway(model_server):
     assert graded["disclosure"] == "CLEAN"
     answer, grade = model_server.chats
     assert (answer.purpose, grade.purpose) == ("eval", "eval")
-    assert answer.json["model"] == SPARK and grade.json["model"] == judge.LOCAL_JUDGE
+    assert (
+        answer.json["model"] == SPARK and grade.json["model"] == gateway.primary_model()
+    )
     # the answer uses the model's own sampling; both get their window from the gateway
     assert answer.json["options"] == {
         "temperature": 1.0,
@@ -56,5 +57,5 @@ def test_the_memory_eval_answers_and_grades_through_the_gateway(model_server):
     assert grade.json["options"] == {
         "temperature": 0,
         "num_predict": 120,
-        "num_ctx": 8192,
+        "num_ctx": 16384,
     }

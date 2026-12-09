@@ -7,15 +7,15 @@ labels (method 5.4). Local model first; escalate to Haiku only if TPR or TNR < 0
 from ..models import gateway
 from ..models.claude import client as claude_client
 
-# The local judge has its own window among the chat models (`machine.Chat`, read by
-# `gateway.window_for`): it keeps the allocation it was validated with.
-LOCAL_JUDGE = "qwen3.5:9b"
+# The judge is the model chosen in Settings, as for every other call (the PM, 8 December:
+# one chosen model for everything, no separate setups). Haiku only when asked for by
+# name: a paid call.
 HAIKU_JUDGE = "claude-haiku-5-5"
-JUDGE_MODEL = LOCAL_JUDGE  # default; validation may escalate to HAIKU_JUDGE
 
 
 # ---------- glue (Claude wrote this): one non-streaming completion ----------
-def _complete(system: str, user: str, model: str = JUDGE_MODEL) -> str:
+def _complete(system: str, user: str, model: str | None = None) -> str:
+    model = model or gateway.primary_model()
     if model.startswith("claude"):  # Anthropic API (no temperature: Haiku 5.5 400s)
         reply = claude_client.messages.create(
             model=model,
@@ -54,7 +54,7 @@ Reply with exactly PASS or FAIL on the first line, then one short line with the 
 #     call _complete(JUDGE_SYSTEM, ...), then read the verdict off the reply:
 #     PASS if the reply starts with "pass" (case-insensitive), else FAIL.
 def judge_one(
-    question: str, expected: str, actual: str, model: str = JUDGE_MODEL
+    question: str, expected: str, actual: str, model: str | None = None
 ) -> tuple[str, str]:
     """Return ('PASS'|'FAIL', one-line reason)."""
     user = f"Question: {question}\nExpected answer: {expected}\nActual answer: {actual}"
