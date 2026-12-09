@@ -128,6 +128,10 @@ RESTARTED = "Splash was restarted before the picture was finished."
 VIDEO_FAILED = "The video could not be made."
 VIDEO_NO_MEMORY = "There was not enough memory to make the video."
 VIDEO_RESTARTED = "Splash was restarted before the video was finished."
+VIDEO_NO_DISK = "There was not enough free disk space to make the video."
+# A video stops before its next piece when the disk has less free space than this: the Mac moves
+# memory to the disk while a video is made, and a full disk freezes it (the PM, 9 December).
+DISK_FLOOR_BYTES = 10 * 1000**3
 
 # What an engine prints when the Mac had too little memory for it.
 _OUT_OF_MEMORY = re.compile(
@@ -909,6 +913,9 @@ class Worker:
         ends: list[float] = []
         made: list[Path] = []
         for n in range(job.steps // PIECE_STEPS):
+            if shutil.disk_usage(folder).free < DISK_FLOOR_BYTES:
+                _fail(job.id, VIDEO_NO_DISK, _since(began), self.db_path)
+                return
             piece = folder / f"piece-{n + 1}.mp4"
             if n == 0:
                 command = [
