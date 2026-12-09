@@ -39,18 +39,10 @@ NAME = "make_picture"
 # The most characters a description may have: room for a long, detailed prompt, and
 # well inside what the picture engine reads (2,048 tokens).
 MAX_DESCRIPTION = 4000
-# What the model is told to write as the picture's description: the user's request
-# built out into a full prompt, since this picture model draws better from a long,
-# specific description than from a few words.
-PROMPT = (
-    "The full prompt for the picture: a long, detailed description of what it shows. "
-    "Keep everything the user asked for, in their words, and build it out: the subject "
-    "and what it is doing, the setting and background, the composition and viewpoint, "
-    "the light, the colours, the mood, and the style or medium (a photograph, an oil "
-    "painting, an illustration). Write several full sentences: a long, specific "
-    "description makes a better picture. When the user wrote a detailed description "
-    f"themselves, pass all of it. At most {MAX_DESCRIPTION:,} characters."
-)
+# The picture's description field. The instruction to build the user's request out into
+# a long prompt lives in the tool's description (`DESCRIPTION`), because one model
+# (Gemma 4) ignores a field's wording; measured 9 December.
+PROMPT = f"The long prompt you wrote for the picture. At most {MAX_DESCRIPTION:,} characters."
 
 # The qualities of the engine the tool was made for (`tools`): a started picture's
 # result names its job's quality by them, in the turn that started it and in every
@@ -65,7 +57,12 @@ DESCRIPTION = (
     "it is done. Only for making a NEW picture: it can not change a "
     "picture the user attached, and to find a picture or a photo the user already has "
     "(in an email or a file), search for it instead. A question about what something "
-    "real looks like is not a request for a picture: answer it in words."
+    "real looks like is not a request for a picture: answer it in words. "
+    "The description you give must be a long prompt you write yourself, at least four "
+    "sentences: what the user asked for, then the setting, the light, the colours, "
+    "the mood, the viewpoint and the style. Never pass on only the user's few words. "
+    "Give a size or a quality only when the user's own message names one; a long "
+    "prompt is not a reason for a larger size."
 )
 # The parameters' wording, with each size's side in pixels and each quality's steps as
 # the installed engine has them (`size_wording`, `quality_wording`).

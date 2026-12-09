@@ -388,22 +388,30 @@ def test_with_an_engine_the_tool_is_last_and_leaves_with_the_app(
             "type": "function",
             "function": {
                 "name": "make_picture",
-                "description": pictures.DESCRIPTION,
+                "description": (
+                    "Make a new picture for the user from a description: draw, paint, "
+                    "generate or create an image, an illustration or a photo-like "
+                    "picture of something. The picture is square. It is drawn in the "
+                    "background, and appears in the chat when it is done. Only for "
+                    "making a NEW picture: it can not change a picture the user "
+                    "attached, and to find a picture or a photo the user already has "
+                    "(in an email or a file), search for it instead. A question about "
+                    "what something real looks like is not a request for a picture: "
+                    "answer it in words. The description you give must be a long "
+                    "prompt you write yourself, at least four sentences: what the "
+                    "user asked for, then the setting, the light, the colours, the "
+                    "mood, the viewpoint and the style. Never pass on only the user's "
+                    "few words. Give a size or a quality only when the user's own "
+                    "message names one; a long prompt is not a reason for a larger "
+                    "size."
+                ),
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "description": {
                             "type": "string",
-                            "description": "The full prompt for the picture: a long, "
-                            "detailed description of what it shows. Keep everything "
-                            "the user asked for, in their words, and build it out: the "
-                            "subject and what it is doing, the setting and background, "
-                            "the composition and viewpoint, the light, the colours, "
-                            "the mood, and the style or medium (a photograph, an oil "
-                            "painting, an illustration). Write several full sentences: "
-                            "a long, specific description makes a better picture. When "
-                            "the user wrote a detailed description themselves, pass "
-                            "all of it. At most 4,000 characters.",
+                            "description": "The long prompt you wrote for the picture. At most "
+                            "4,000 characters.",
                         },
                         "size": {
                             "type": "string",
@@ -534,11 +542,16 @@ def test_the_description_is_the_sampled_wording():
     assert pictures.DESCRIPTION == (
         "Make a new picture for the user from a description: draw, paint, generate or "
         "create an image, an illustration or a photo-like picture of something. The "
-        "picture is square. It is drawn in the background, and appears in the chat when "
-        "it is done. Only for making a NEW picture: it can not change "
-        "a picture the user attached, and to find a picture or a photo the user already "
-        "has (in an email or a file), search for it instead. A question about what "
-        "something real looks like is not a request for a picture: answer it in words."
+        "picture is square. It is drawn in the background, and appears in the chat "
+        "when it is done. Only for making a NEW picture: it can not change a picture "
+        "the user attached, and to find a picture or a photo the user already has (in "
+        "an email or a file), search for it instead. A question about what something "
+        "real looks like is not a request for a picture: answer it in words. The "
+        "description you give must be a long prompt you write yourself, at least four "
+        "sentences: what the user asked for, then the setting, the light, the "
+        "colours, the mood, the viewpoint and the style. Never pass on only the "
+        "user's few words. Give a size or a quality only when the user's own message "
+        "names one; a long prompt is not a reason for a larger size."
     )
 
 
