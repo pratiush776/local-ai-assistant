@@ -23,7 +23,10 @@ which is the job's progress (`step` of `steps`), and the worker keeps the moment
 ended (`step_ends`): it is not asked for a picture of each step, which costs several
 times the drawing itself.
 
-A video is made in pieces of `machine.Video.piece_seconds` (`_film`): the first from the
+A video is made inside the app's keeper (`keeper.Keeper.making`), which first puts the
+chat models and the voice away for the memory; a video job cancelled or deleted before
+they are put away ends there. It is made in pieces of `machine.Video.piece_seconds`
+(`_film`): the first from the
 description, each next one continuing from the last `carry_frames` frames of the one
 before, all with the job's description and seed; the pieces are then joined (`join`).
 Each piece is drawn in two passes of the engine (8 steps, then 3 that sharpen it), so a
@@ -57,9 +60,13 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from assistant import machine
 from assistant.conversations import attachments
+
+if TYPE_CHECKING:
+    from assistant.media.keeper import Keeper
 
 log = logging.getLogger(__name__)
 
@@ -661,7 +668,9 @@ class Worker:
     were made and has the picture engine `engine` draw each picture, and the video
     engine `video` make each video, from `start` to `stop`; either engine may be None
     (not installed). `add` makes a picture job and `add_video` a video job, and each
-    wakes it. ffmpeg is run as `ffmpeg`."""
+    wakes it. ffmpeg is run as `ffmpeg`. A video is made inside `keeper`
+    (`Keeper.making`), which puts the chat models and the voice away meanwhile; None:
+    nothing is put away."""
 
     def __init__(
         self,
@@ -669,9 +678,11 @@ class Worker:
         video: machine.Video | None = None,
         *,
         db_path: Path,
+        keeper: "Keeper | None" = None,
     ) -> None:
         self.engine = engine
         self.video = video
+        self.keeper = keeper
         self.ffmpeg = FFMPEG
         self.db_path = db_path
         self._wake = threading.Event()
@@ -743,7 +754,7 @@ class Worker:
             try:
                 folder.mkdir(parents=True)
                 if job.kind == VIDEO:
-                    self._film(job, folder, began)
+                    self._kept(job, folder, began)
                 else:
                     self._draw(job, folder, began)
             except Exception:
@@ -751,6 +762,23 @@ class Worker:
                 _fail(job.id, failed, _since(began), self.db_path)
             finally:
                 shutil.rmtree(folder, ignore_errors=True)
+
+    def _kept(self, job: Job, folder: Path, began: float) -> None:
+        """Make the video job inside the keeper (`Keeper.making`): once everything is
+        put away, `_film`; a job cancelled or deleted, or a worker stopping, before
+        that makes nothing."""
+        if self.keeper is None:
+            self._film(job, folder, began)
+            return
+
+        def ended() -> bool:
+            return _state(job.id, self.db_path) != "working"
+
+        with self.keeper.making(
+            job.id, job.thread_id, ended=ended, stopping=self._stopping
+        ) as ready:
+            if ready:
+                self._film(job, folder, began)
 
     def _draw(self, job: Job, folder: Path, began: float) -> None:
         """Have the engine draw the job's picture in `folder`, and end the job by how

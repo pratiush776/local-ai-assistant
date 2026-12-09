@@ -26,6 +26,9 @@ Why one door:
 
 Transport failures are raised as the `httpx` errors the rest of the app already catches;
 `ContextOverflow` is deliberately NOT one, so it can never be mistaken for a busy model.
+
+While the models are put away (`put_away`: a video is being made and needs the memory),
+every call that would load a model fails at once with `Away`, never waiting on a clock.
 """
 
 import atexit
@@ -175,6 +178,16 @@ class ModelServerError(httpx.HTTPError):
     """The server failed in a way that is not an HTTP status: an error in the middle of
     a stream, or a stream that ended before its final chunk. An `httpx.HTTPError`, so
     the app's existing "the model didn't respond" paths handle it."""
+
+
+class Away(httpx.HTTPError):
+    """The models are put away (`put_away`): a generation (also one waiting at the
+    gate), a warm-up or an embedding asked for meanwhile is refused at once. An
+    `httpx.HTTPError`, so the app's existing "the model didn't respond" paths handle
+    it."""
+
+    def __init__(self) -> None:
+        super().__init__("the models are put away while a video is made")
 
 
 # ============================== per-call records ==============================
@@ -397,16 +410,22 @@ class _Gate:
 
     def enter(self, call: "_Call", timeout: float) -> bool:
         """Wait for `call`'s turn. True once it holds the gate; False if it was
-        cancelled while waiting; `httpx.PoolTimeout` after `timeout` seconds."""
+        cancelled while waiting; `Away` at once while the models are put away, also
+        when they are put away while it waits; `httpx.PoolTimeout` after `timeout`
+        seconds."""
         give_up = time.monotonic() + timeout
         line = self._waiting[call.lane]
         with self._changed:
             line.append(call)
             try:
+                if _away:
+                    raise Away()
                 # Pre-emption plugs in here: a foreground arrival that finds a
                 # background call in `self._running` can cancel() it and then wait as
                 # usual. Nothing else in the gate has to change.
                 while self._running is not None or self._next() is not call:
+                    if _away:
+                        raise Away()
                     if call.cancelled:
                         return False
                     left = give_up - time.monotonic()
@@ -437,6 +456,11 @@ class _Gate:
     def waiting(self) -> dict[str, int]:
         with self._changed:
             return {lane: len(self._waiting[lane]) for lane in LANES}
+
+    def busy(self) -> bool:
+        """Whether a generation holds the gate."""
+        with self._changed:
+            return self._running is not None
 
 
 _gates: dict[str, _Gate] = {}
@@ -980,7 +1004,10 @@ def embed(
 ) -> list[list[float]]:
     """One vector per input. The embedding model is a different model with its own slot,
     so these never queue behind generation. They follow the server's own defaults for
-    how long the embedding model stays loaded and for over-long inputs."""
+    how long the embedding model stays loaded and for over-long inputs. `Away` while
+    the models are put away."""
+    if _away:
+        raise Away()
     data = _request(
         "POST",
         "/api/embed",
@@ -1108,6 +1135,7 @@ def describe_models(*, purpose: str, timeout: float = 5.0) -> list[dict]:
 # ====================== kept loaded, warmed, released ======================
 
 _loaded: set[str] = set()  # models this process has asked the server to load
+_warming = 0  # warm-ups under way (`warm`), guarded by `_gates_lock`
 
 
 def warm(model: str | None = None, *, timeout: float = 120.0) -> None:
@@ -1116,18 +1144,27 @@ def warm(model: str | None = None, *, timeout: float = 120.0) -> None:
     triggers no restart. An empty conversation makes the server load and return. The
     model counts as loaded by this process from the request on, and again once the
     load is done: a `release_model` sent while the load was under way does not keep the
-    server from finishing it."""
+    server from finishing it. `Away` while the models are put away."""
+    global _warming
     model = model or primary_model()
-    _loaded.add(model)
-    _request(
-        "POST",
-        "/api/chat",
-        {**_common(model), "messages": [], "stream": False},
-        purpose="warm",
-        lane="background",
-        model=model,
-        timeout=timeout,
-    )
+    with _gates_lock:
+        if _away:
+            raise Away()
+        _loaded.add(model)
+        _warming += 1
+    try:
+        _request(
+            "POST",
+            "/api/chat",
+            {**_common(model), "messages": [], "stream": False},
+            purpose="warm",
+            lane="background",
+            model=model,
+            timeout=timeout,
+        )
+    finally:
+        with _gates_lock:
+            _warming -= 1
     _loaded.add(model)
 
 
@@ -1184,3 +1221,43 @@ def keep_loaded() -> threading.Thread:
     thread = threading.Thread(target=_warm_quietly, name="model-warm", daemon=True)
     thread.start()
     return thread
+
+
+# ================================ put away ================================
+
+_away = False  # the models are put away (`put_away`); set under `_gates_lock`
+
+
+def put_away() -> None:
+    """Put the models away, for a video that needs the memory: from now on a generation
+    (also one already waiting at the gate), a warm-up and an embedding fail at once with
+    `Away`. What is under way already finishes (`settled` says when); then `release`
+    unloads the models. Until `bring_back`."""
+    global _away
+    with _gates_lock:
+        _away = True
+        gates = list(_gates.values())
+    for gate in gates:
+        gate.nudge()  # a call waiting at the gate is refused now
+
+
+def settled() -> bool:
+    """Whether no generation holds a gate and no warm-up is under way: once the models
+    are put away, nothing will load them again from here."""
+    with _gates_lock:
+        if _warming:
+            return False
+        gates = list(_gates.values())
+    return not any(gate.busy() for gate in gates)
+
+
+def bring_back() -> None:
+    """End `put_away`: model calls are made again. Nothing is loaded here."""
+    global _away
+    with _gates_lock:
+        _away = False
+
+
+def away() -> bool:
+    """Whether the models are put away (`put_away`)."""
+    return _away

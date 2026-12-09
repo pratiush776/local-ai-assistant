@@ -23,6 +23,9 @@ after the generator's end; then the chat is read ahead again, since the naming c
 had the model read something else.
 
 A chat held for its delete or its save (`hold`) starts no turn until it is released.
+While Splash is away (a video is being made: `media.keeper`), no turn starts and no
+question is answered; that is decided under the same lock that registers a run, so the
+keeper's wait for the running turns sees every turn that started.
 
 A message that was spoken (`Runs.start` with ``speak``, when speaking is on as its run
 starts) has its
@@ -218,13 +221,19 @@ class Run:
 class Runs:
     """The web app's turns by thread: at most one live run per thread, and the runs that
     ended less than `KEEP_SECONDS` ago. One lock guards it. A spoken message's answer
-    is read aloud only when `speaking()` says so as its run starts."""
+    is read aloud only when `speaking()` says so as its run starts. While `away()`, no
+    run starts (`start`, `answer`)."""
 
     def __init__(
-        self, db_path: Path, *, speaking: Callable[[], bool] = lambda: False
+        self,
+        db_path: Path,
+        *,
+        speaking: Callable[[], bool] = lambda: False,
+        away: Callable[[], bool] = lambda: False,
     ) -> None:
         self.db_path = db_path
         self.speaking = speaking
+        self.away = away
         self._runs: dict[str, Run] = {}
         self._naming: set[str] = set()  # chats whose written name is on its way
         # chats held for a delete or a save under way, with why: "deleting" or "saving"
@@ -323,22 +332,25 @@ class Runs:
         speak: bool = False,
         voice: TTSConfig = DEFAULT_TTS,
         attachments: Sequence[dict] = (),
-    ) -> Run | None:
+    ) -> Run | str:
         """The run a message belongs to: the one `client_id` started on this thread
         (running, or still joinable), else a new turn answering `text` and the files it
         carries (`attachments`, as its record holds them), read aloud too
         in `voice` when the message was spoken (`speak`) and `speaking()` is true; the
-        speech of the chat's run before it is cancelled. None, with nothing started,
-        while another message's turn runs there or the chat is held for its delete or
-        its save. The turn is the same spoken or typed."""
+        speech of the chat's run before it is cancelled. With nothing started:
+        ``"away"`` while `away()`, ``"busy"`` while another message's turn runs there
+        or the chat is held for its delete or its save. The turn is the same spoken or
+        typed."""
         with self._lock:
             if thread_id in self._held:
-                return None
+                return "busy"
             run = self._get(thread_id)
             if run is not None and run.client_id == client_id:
                 return run
+            if self.away():
+                return "away"
             if run is not None and not run.ended:
-                return None
+                return "busy"
             if run is not None and run.speech is not None:
                 run.speech.cancel()
             speech = (
@@ -362,10 +374,13 @@ class Runs:
         """The run that continues the turn waiting on the question `request_id` with
         its answer (`engine.resolve_approval`): no ``turn`` message, the rest of the
         turn as a message's run has it, never read aloud; the speech of the chat's run
-        before it is cancelled. ``"decided"`` when that question is not waiting
-        (answered already, or never asked); ``"busy"`` while a turn runs in the chat
-        or it is held for its delete or its save. Nothing is started for either."""
+        before it is cancelled. ``"away"`` while `away()`; ``"decided"`` when that
+        question is not waiting (answered already, or never asked); ``"busy"`` while a
+        turn runs in the chat or it is held for its delete or its save. Nothing is
+        started for any of them."""
         with self._lock:
+            if self.away():
+                return "away"
             if thread_id in self._held:
                 return "busy"
             try:

@@ -1498,7 +1498,10 @@ def _coded_answer(turn: _Turn, text: str) -> Generator[Event, None, bool]:
     only how many rows are on the screen, so it has nothing to go on but to list them
     again; after a move on the screen, or a picture started, there is nothing more to
     say. Recorded as a reply and handed out as ``delta`` text like a model's answer, so
-    the record, the page and the next request see a normal answer."""
+    the record, the page and the next request see a normal answer. An empty `text` (a
+    video started: its job is the answer) ends the turn with no reply and no words."""
+    if not text:
+        return (yield from _end(turn, None))
     record.append_assistant(
         turn.thread_id, turn.turn_id, text, stop_reason="stop", db_path=turn.db_path
     )

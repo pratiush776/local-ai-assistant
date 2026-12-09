@@ -45,7 +45,8 @@ class Row:
 class Card:
     """The question asked before a tool changes something, in plain words, written by
     the tool from the values it will run with: what the change is (`kind`: "reminder",
-    "event", "person", "draft", "file", "email" or "other"), the question (`title`), the
+    "event", "person", "draft", "file", "email", "video" or "other"), the question
+    (`title`), the
     words of the yes button (`action`), the change (`rows`), one sentence about its
     consequence (`note`), and the receipt's words for each way it can end (`done`,
     `not_done`, `failed`)."""

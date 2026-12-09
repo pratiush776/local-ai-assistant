@@ -18,16 +18,16 @@ to the backend (the page still calls its own origin).
 
 | Call | Does | Returns |
 |---|---|---|
-| `GET /v0/status` | Is the model ready? | `{"model": "waking" \| "ready" \| "unreachable", "version": "<backend version>"}` |
+| `GET /v0/status` | Is the model ready, and is Splash away (see "Making a video")? | `{"model": "waking" \| "ready" \| "unreachable", "version": "<backend version>", "away": null \| {"job_id", "thread_id", "kind": "video"}}` |
 | `GET /v0/threads` | The chats, newest first (at most 100). Threads started by background jobs are not listed. | `{"threads": [{"thread_id", "title", "last_message_at", "running", "naming", "memory", "deleting"}]}` |
 | `POST /v0/threads` | A fresh, empty chat. | `201` `{"thread_id"}` |
 | `GET /v0/threads/{id}` | One chat, as it was shown. | `{"thread_id", "title", "turns": [Turn], "running", "naming", "memory", "deleting", "created_at", "stats": Stats}`; `404` when there is no such chat |
 | `DELETE /v0/threads/{id}?unsaved=save\|discard` | Deletes a chat (see "Deleting a chat"). | `204` deleted; `202` `{"memory": "saving"}` it is being saved to memory and is deleted after; `409` `{"error": "not_saved" \| "saving" \| "busy"}`; `404` no such chat; `422` `{"error": "unsaved"}` when `unsaved` is anything else; `500` `{"error": "leftovers"}` deleted, but not everything of it could be erased |
 | `POST /v0/threads/{id}/save` | Saves a chat to memory now; the chat stays (see "Saving a chat to memory now"). | `202` `{"memory": "saving"}`; `204` nothing to do; `409` `{"error": "busy"}`; `404` no such chat |
-| `POST /v0/threads/{id}/messages` | Sends a message and starts a turn. Body `{"text", "client_id", "attachments"}`; `attachments` (optional, default `[]`) is a list of 0 to 4 ids of pictures uploaded to this chat (see "Pictures"). | An event stream (below). `404` no such chat; `409` `{"error": "busy"}` a turn is already running there; `422` empty text with no picture; `422` `{"error": "attachments"}` more than 4 ids, an id twice, or an id that is not a picture of this chat (nothing is started) |
+| `POST /v0/threads/{id}/messages` | Sends a message and starts a turn. Body `{"text", "client_id", "attachments"}`; `attachments` (optional, default `[]`) is a list of 0 to 4 ids of pictures uploaded to this chat (see "Pictures"). | An event stream (below). `404` no such chat; `409` `{"error": "busy"}` a turn is already running there; `409` `{"error": "away"}` while a video is made (see "Making a video"); `422` empty text with no picture; `422` `{"error": "attachments"}` more than 4 ids, an id twice, or an id that is not a picture of this chat (nothing is started) |
 | `POST /v0/threads/{id}/attachments` | Uploads a picture for a message of this chat (see "Pictures"). Body: the file's bytes; header `Content-Type: image/jpeg \| image/png \| image/webp`. | `201` `{"id", "kind": "image", "media_type", "bytes"}`; `413` over 5 MB; `415` another type, or bytes that are not that type; `404` no such chat; `409` `{"error": "busy"}` while the chat is being deleted |
-| `GET /v0/threads/{id}/attachments/{attachment_id}` | A picture of this chat. | The bytes, as their media type, with `Cache-Control: no-store` (the browser keeps no copy); `404` for anything that is not there |
-| `POST /v0/threads/{id}/decisions/{request_id}` | Answers the question a turn is waiting on (see "Asking before a change"). Body `{"answer": "yes" \| "no"}`. | An event stream: the rest of that turn. `404` no such chat; `409` `{"error": "decided"}` the question is not waiting; `409` `{"error": "busy"}`; `422` `{"error": "answer"}` for any other answer |
+| `GET /v0/threads/{id}/attachments/{attachment_id}` | A picture or a video of this chat. A `Range: bytes=a-b` (or `a-`, or `-n` for the last n) asks for one piece of it. | The bytes, as their media type, with `Cache-Control: no-store` (the browser keeps no copy) and `Accept-Ranges: bytes`; for a range, `206` with that piece and `Content-Range: bytes a-b/<size>`; `416` with `Content-Range: bytes */<size>` for a range that starts past the end; several ranges, or one that can not be read, get the whole file; `404` for anything that is not there |
+| `POST /v0/threads/{id}/decisions/{request_id}` | Answers the question a turn is waiting on (see "Asking before a change"). Body `{"answer": "yes" \| "no"}`. | An event stream: the rest of that turn. `404` no such chat; `409` `{"error": "decided"}` the question is not waiting; `409` `{"error": "busy"}`; `409` `{"error": "away"}` while a video is made; `422` `{"error": "answer"}` for any other answer |
 | `GET /v0/threads/{id}/events?after={n}` | Joins the turn that is running in the chat (or ended in the last minute), from the event after `n`. `after=0` replays it from the start. | An event stream, or `204` when there is nothing to join |
 | `POST /v0/threads/{id}/stop` | Stops the running turn. | `{"stopped": true \| false}`; the open stream then ends with `done` |
 | `GET /v0/jobs/{job_id}` | One picture job (see "Making a picture"). | a Job; `404` when there is no such job |
@@ -146,7 +146,7 @@ kind) and `data` (JSON):
 | `tool_call` | The assistant started looking something up, or (after a yes) making the change. | `{"name", "label"}`. `label` is the plain sentence for the screen: "Checking your calendar…", "Adding the reminder…". |
 | `tool_result` | That look-up ended. | `{"name", "ok"}` |
 | `decision` | The assistant asks before changing something. `done` with `needs_decision` follows at once. | a Decision (see "Asking before a change") |
-| `job` | The turn started a picture job: right after its `tool_result` (or, after a yes, its `outcome`), before the reply. | a Job (see "Making a picture") |
+| `job` | The turn started a picture or a video job: right after its `tool_result` (or, after a yes, its `outcome`), before the reply. | a Job (see "Making a picture", "Making a video") |
 | `outcome` | What became of the question just answered. Only in the stream of an answer, after the change (for a yes) and before the assistant writes again. | `{"request_id", "outcome": "done" \| "failed" \| "declined"}` |
 | `done` | The turn ended. Always last; the stream then closes. | `{"stopped": null \| "<code>"}` |
 
@@ -271,6 +271,59 @@ be run.
   `"Splash was restarted before the picture was finished."`.
 - Deleting a chat cancels its jobs and removes them: they then read as `404`.
 
+## Making a video
+
+The person asks for a video in the chat ("make a video of an otter floating"); the
+assistant asks for it with its tool, which **always asks first**, and a job makes it in
+the background, in the same line as the pictures (one job at a time, in the order asked).
+The assistant can make videos only when the backend's machine file installs a video
+engine (`[video]`) that can be run; there is no switch for it.
+
+- **The question** is a Decision with `kind` `"video"`, `title` "Make this video?",
+  `action` "Make video", `rows` `[{"label": "Video", "value": <the whole description>},
+  {"label": "Length", "value": "<n> seconds"}]`, `note` "Splash pauses everything else
+  until it's done.", `done` "Video started", `not_done` "No video", `failed` "Couldn't
+  start the video". `warning` follows the usual rule (it is `null` for a video: making
+  one sends nothing, removes nothing and changes no trust). To change the length the
+  person says so ("make it 8 seconds"): the assistant asks again, with `replaces` and
+  `was`.
+- **The length** is one of the lengths this Mac offers (this Mac: 4, 8, 15 or 30
+  seconds): a length the person names is taken to the nearest offered one (a tie goes to
+  the longer); with none named, 15 seconds.
+- **A yes**: the answer's stream is `tool_call`, `outcome` (`"done"`), one `job` event
+  with the Job, then `done`. There is **no reply text**: the job is the answer. A no:
+  `outcome` (`"declined"`), then the assistant goes on as after any no.
+- **The Job** of a video has `kind` `"video"`, and besides the picture's fields:
+  `stage` (`"waiting"`, `"reading"` the description, `"drawing"` a piece, `"sharpening"`
+  it, `"sound"` making its sound and its file, `"joining"` the pieces), `length_s` (its
+  length in seconds; `size` holds the same number as text), and the piece being made,
+  `piece` (from 1) of `pieces`. A video is made in 4-second pieces of 11 steps each, so
+  `steps` is 11 for each piece, counted across the pieces. Once `done`, `attachment` is
+  `{"id", "kind": "video", "media_type": "video/mp4"}`, read like any file of the chat
+  (with `Range`, as a video player asks). Its `error` sentences: `"The video could not be
+  made."`, `"There was not enough memory to make the video."`, `"Splash was restarted
+  before the video was finished."`.
+
+**While a video is made, Splash is away.** The answering model and the voice need the
+memory the video takes, so from the moment the worker takes the video job until it ends
+(done, failed or cancelled, its chat deleted, or the backend stopping):
+
+- `GET /v0/status` has `away` `{"job_id", "thread_id", "kind": "video"}` (else `null`).
+- A new message (`POST /v0/threads/{id}/messages`), the answer to a question
+  (`POST /v0/threads/{id}/decisions/{request_id}`) and a model switch
+  (`PUT /v0/models/current`) are refused with `409` `{"error": "away"}`. Rejoining a
+  turn (the same `client_id` again) is not refused. The voice and pictures switches
+  (`PUT /v0/features/...`) still answer: a voice switch made meanwhile applies when the
+  voice comes back.
+- The backend first waits for the turns that are running to end, then unloads the
+  answering model and puts the voice away (`state` `"away"` in `/v0/features`), then
+  makes the video. Its background work (saving idle chats to memory, Mail's fetch ahead,
+  the model's reading ahead) waits.
+- When the video ends in any way, the voice comes back, the chosen model is loaded again
+  in the background (`model` reads `"waking"`, then `"ready"`), and `away` is `null`.
+- Cancelling the job (`POST /v0/jobs/{job_id}/cancel`) or deleting its chat ends it, also
+  while the backend still waits for the turns to end.
+
 ## Asking before a change
 
 Nothing changes without a yes. The assistant works with all of its tools; one that would
@@ -305,8 +358,8 @@ One thing is written without asking: an email draft. A draft is never sent.
   never by the model. They are kept with the question when it is asked, so a chat read
   back later shows what was asked, even when the thing it named has changed since.
 - `kind`: `"reminder"`, `"event"`, `"person"`, `"draft"`, `"file"`, `"email"` (a change to
-  the user's mail in Gmail: archive, add or remove a label) or `"other"` (another tool of
-  an outside service). It picks the card's icon; a kind the page does not know yet shows
+  the user's mail in Gmail: archive, add or remove a label), `"video"` (see "Making a
+  video") or `"other"` (another tool of an outside service, or a picture). It picks the card's icon; a kind the page does not know yet shows
   the generic icon.
 - `title`: the question. `action`: the words of the yes button.
 - `rows`: the change in plain words. **Every value that changes something is there**, as
@@ -370,7 +423,7 @@ to the backend: closing the page does not stop it, and `events?after={n}` joins 
 | Call | Does | Returns |
 |---|---|---|
 | `GET /v0/models` | The models that can answer, and the one that does. | `{"current": name, "models": [{"name", "label", "size_bytes", "parameters", "tools", "takes"}]}`; `503` `{"error": "unreachable"}` |
-| `PUT /v0/models/current` | Switches the model that answers. Body `{"model"}`. Kept across restarts. | `{"current": name}`; `404` `{"error": "unknown"}`; `422` `{"error": "no_tools"}`; `409` `{"error": "busy"}` while a turn runs or a chat is being saved or deleted; `503` `{"error": "unreachable"}` |
+| `PUT /v0/models/current` | Switches the model that answers. Body `{"model"}`. Kept across restarts. | `{"current": name}`; `404` `{"error": "unknown"}`; `422` `{"error": "no_tools"}`; `409` `{"error": "busy"}` while a turn runs or a chat is being saved or deleted; `409` `{"error": "away"}` while a video is made; `503` `{"error": "unreachable"}` |
 | `GET /v0/features` | Voice and pictures: installed on this Mac, switched on, and where voice is (see "Switching voice and pictures"). | `{"voice": {"installed": bool, "on": bool, "state": "off" \| "loading" \| "ready" \| "away" \| "failed"}, "pictures": {"installed": bool, "on": bool}}` |
 | `PUT /v0/features/voice`, `PUT /v0/features/pictures` | Switches the feature on or off. Body exactly `{"on": true \| false}`. Kept across restarts. | The features, as `GET` gives them. `409` `{"error": "busy"}` while a turn runs or a chat is being saved or deleted (nothing is saved); `422` `{"error": "not_installed"}` for `{"on": true}` when this Mac does not install it (`{"on": false}` is a `200` that changes nothing); `422` `{"error": "features"}` for any other body; `404` another feature |
 | `GET /v0/voice` | What the backend can do by voice at the moment. | `{"listen": bool, "speak": bool, "state", "sample_rate": int \| null, "voices": [{"name", "label"}], "styles": [name], "paces": [name]}` |

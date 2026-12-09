@@ -135,6 +135,7 @@ STARTED_RESULT = (
 # being drawn (one after those finished, the step the page shows), the time the
 # finished steps took and the time the current one has run, never when it will be done.
 PICTURE = 'Picture of "{description}" ({size}, {quality})'
+VIDEO = 'Video of "{description}" ({seconds} seconds)'
 WAITING_NEXT = "{picture}: waiting, and it is next."
 WAITING_BEHIND_ONE = "{picture}: waiting, behind 1 other picture."
 WAITING_BEHIND = "{picture}: waiting, behind {ahead} other pictures."
@@ -279,10 +280,14 @@ def shown(
 
 
 def line(job: jobs.Job, ahead: int, now: datetime) -> str:
-    """How `job` is at the moment `now`, `ahead` the jobs before it while it waits."""
-    picture = PICTURE.format(
-        description=job.description, size=job.size, quality=_quality_of(job)
-    )
+    """How `job` is at the moment `now`, `ahead` the jobs before it while it waits. A
+    video job is named as a video, with its length (`VIDEO`)."""
+    if job.kind == jobs.VIDEO:
+        picture = VIDEO.format(description=job.description, seconds=job.size)
+    else:
+        picture = PICTURE.format(
+            description=job.description, size=job.size, quality=_quality_of(job)
+        )
     if job.state == "waiting":
         if ahead == 0:
             return WAITING_NEXT.format(picture=picture)

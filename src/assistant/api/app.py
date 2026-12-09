@@ -40,6 +40,15 @@ pictures already asked for are still drawn. A turn
 read back carries the jobs made in it (`/v0/jobs/{id}` reads one, and cancels it). At
 start-up the jobs an earlier run left unfinished are failed.
 
+With a video engine (the machine file's `[video]`) the model can ask for a video, always
+asking first (`tools.videos`); the same worker makes it. While a video is made Splash is
+away (`media.keeper.Keeper`): the door closes (a new message, a decision's answer and a
+model switch are refused with `409 {"error": "away"}`, and the sweeps, Mail's fetch
+ahead, the model's read-ahead and its warm-ups skip their turn), the running turns end,
+then the chat models and the voice are put away; all of it comes back when the video
+ends in any way. `GET /v0/status` says while it is (`away`). A chat's file is read in
+pieces too (`Range`), as a video player seeks.
+
 When the built web app is there (`web_dist`), its files are served at `/`, and any
 other `GET` outside `/v0` gets its `index.html`: the app routes in the browser.
 
@@ -101,10 +110,12 @@ from assistant.mcp import settings as connection_settings
 from assistant.mcp.keychain import KeychainProblem
 from assistant.mcp.settings import Server
 from assistant.media import jobs as media_jobs
+from assistant.media.keeper import Keeper
 from assistant.models import gateway
 from assistant.storage import APP_DB_PATH
 from assistant.tools import pictures as picture_tools
 from assistant.tools import registry
+from assistant.tools import videos as video_tools
 
 log = logging.getLogger(__name__)
 
@@ -198,11 +209,14 @@ class ModelStatus:
             if number == self._round:
                 self._state, self._warming = state, False
 
-    def read(self) -> str:
+    def read(self, *, heal: bool = True) -> str:
+        """The state; while it is unreachable, one more warm-up may start, unless
+        `heal` is false (Splash is away: nothing is loaded)."""
         with self._lock:
             state = self._state
             heal = (
-                state == "unreachable"
+                heal
+                and state == "unreachable"
                 and not self._warming
                 and time.monotonic() - self._tried_at >= HEAL_SECONDS
             )
@@ -265,10 +279,16 @@ class MailAhead:
     `IN_USE_SECONDS`. Only while the user's own Gmail is connected
     (`mcp.mail_connected`). Google's failure is never shown to anyone: it is logged
     once, as the first of a run of failures, and the next tick tries again. `now` is
-    the clock the page's calls are timed by."""
+    the clock the page's calls are timed by. A tick while `away()` (a video is being
+    made) fetches nothing."""
 
-    def __init__(self, now: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        now: Callable[[], float] = time.monotonic,
+        away: Callable[[], bool] = lambda: False,
+    ) -> None:
         self._now = now
+        self._away = away
         self._lock = threading.Lock()
         self._seen: float | None = None
         self._failing = False
@@ -279,7 +299,11 @@ class MailAhead:
             self._seen = self._now()
 
     def tick(self) -> None:
-        """The scheduler's tick: fetch, while the page is in use."""
+        """The scheduler's tick: fetch, while the page is in use and Splash is not
+        away."""
+        if self._away():
+            log.info("Mail's fetch ahead skipped: Splash is away")
+            return
         with self._lock:
             in_use = self._seen is not None and self._now() - self._seen < (
                 IN_USE_SECONDS
@@ -540,10 +564,12 @@ def _save_settings(chosen: dict, db_path: Path) -> None:
         raise
 
 
-def _read_ahead(thread_id: str | None, db_path: Path) -> None:
+def _read_ahead(thread_id: str | None, db_path: Path, keeper: Keeper) -> None:
     """Have the model read ahead, on a thread of its own, with a web turn's settings:
     the part every request begins with (`thread_id` None), or that thread's next
-    request. A failure is logged."""
+    request. Nothing while Splash is away (`keeper`). A failure is logged."""
+    if keeper.away() is not None:
+        return
 
     def read() -> None:
         try:
@@ -554,11 +580,15 @@ def _read_ahead(thread_id: str | None, db_path: Path) -> None:
     threading.Thread(target=read, name="read-ahead", daemon=True).start()
 
 
-def _retire_idle(db_path: Path) -> None:
+def _retire_idle(db_path: Path, keeper: Keeper) -> None:
     """The retirement sweep (`retirement.run_sweep`): a state change, no model call.
-    Nothing while background jobs are paused; a failure is logged."""
+    Nothing while background jobs are paused or Splash is away (`keeper`); a failure
+    is logged."""
     if not control.jobs_enabled():
         log.info("retirement skipped: background jobs are paused")
+        return
+    if keeper.away() is not None:
+        log.info("retirement skipped: Splash is away")
         return
     try:
         retired = retirement.run_sweep(db_path=db_path)
@@ -573,13 +603,18 @@ def _harvest_retired(
     distill: harvest.Distill,
     live: runs.Runs,
     harvesting: threading.Lock,
+    keeper: Keeper,
 ) -> None:
     """The harvest sweep (`harvest.harvest_pending`) with the app's distiller. Nothing
-    while background jobs are paused, while a web turn runs (the model has one slot),
-    or while a chat is being saved on request (`harvesting`: the sweep begins by
-    releasing every harvest claim, that chat's included). A failure is logged."""
+    while background jobs are paused, while Splash is away (`keeper`), while a web turn
+    runs (the model has one slot), or while a chat is being saved on request
+    (`harvesting`: the sweep begins by releasing every harvest claim, that chat's
+    included). A failure is logged."""
     if not control.jobs_enabled():
         log.info("harvest skipped: background jobs are paused")
+        return
+    if keeper.away() is not None:
+        log.info("harvest skipped: Splash is away")
         return
     if live.any_running():
         log.info("harvest skipped: a turn is running")
@@ -605,6 +640,7 @@ def _sweeps(
     live: runs.Runs,
     harvesting: threading.Lock,
     ahead: MailAhead,
+    keeper: Keeper,
 ) -> BackgroundScheduler:
     """A scheduler, not started, that runs the two sweeps every
     `retirement.SWEEP_INTERVAL_MINUTES`, and Mail's fetch ahead every `AHEAD_MINUTES`
@@ -614,14 +650,14 @@ def _sweeps(
         _retire_idle,
         "interval",
         minutes=retirement.SWEEP_INTERVAL_MINUTES,
-        args=[db_path],
+        args=[db_path, keeper],
         id="conversation-retirement",
     )
     sweeps.add_job(
         _harvest_retired,
         "interval",
         minutes=retirement.SWEEP_INTERVAL_MINUTES,
-        args=[db_path, distill, live, harvesting],
+        args=[db_path, distill, live, harvesting, keeper],
         id="conversation-harvest",
     )
     sweeps.add_job(ahead.tick, "interval", minutes=AHEAD_MINUTES, id="mail-ahead")
@@ -639,6 +675,36 @@ def _page(dist: Path, path: str) -> Path | None:
         return wanted
     index = root / "index.html"
     return index if index.is_file() else None
+
+
+def _byte_range(header: str | None, size: int) -> tuple[int, int] | str | None:
+    """The one range of a file of `size` bytes that the `Range` header asks for, as its
+    first and last byte: ``bytes=a-b`` (b past the end is the end), ``bytes=a-`` or
+    ``bytes=-n`` (the last n). ``"unsatisfiable"`` for a range that starts past the
+    end, or the last 0 bytes; None for no header, several ranges, or one it can not
+    read: the whole file is sent."""
+    if header is None or not header.startswith("bytes="):
+        return None
+    spec = header[len("bytes=") :].strip()
+    start, dash, end = spec.partition("-")
+    if not dash or "," in spec:
+        return None
+    start, end = start.strip(), end.strip()
+    if not (start.isdigit() or start == "") or not (end.isdigit() or end == ""):
+        return None
+    if start == "":
+        if end == "":
+            return None
+        if int(end) == 0 or size == 0:
+            return "unsatisfiable"
+        return max(0, size - int(end)), size - 1
+    first = int(start)
+    last = size - 1 if end == "" else min(int(end), size - 1)
+    if first >= size:
+        return "unsatisfiable"
+    if last < first:
+        return None
+    return first, last
 
 
 def _not_found() -> JSONResponse:
@@ -842,9 +908,15 @@ def create_app(
             and speech_engines.state() == speech_engines.lifecycle.READY
         )
 
-    live = runs.Runs(db_path, speaking=lambda: speaking and voice_ready())
     status = ModelStatus()
-    ahead = MailAhead()
+    # the door, the models and the voice, while a video is made
+    keeper = Keeper(running=lambda: live.any_running(), warm=status.warm_up)
+
+    def away() -> bool:
+        return keeper.away() is not None
+
+    live = runs.Runs(db_path, speaking=lambda: speaking and voice_ready(), away=away)
+    ahead = MailAhead(away=away)
     connections = Connections()
     if distill is None:
 
@@ -881,7 +953,7 @@ def create_app(
     drawing = (
         None
         if pictures is None and video is None
-        else media_jobs.Worker(pictures, video, db_path=db_path)
+        else media_jobs.Worker(pictures, video, db_path=db_path, keeper=keeper)
     )
     # the group of `picture_tools.SOURCE` for each place of the pictures' switch: the
     # tool, or its stand-in that says where to switch pictures on
@@ -906,9 +978,13 @@ def create_app(
                 registry.install(
                     picture_tools.SOURCE, picture_groups[chosen["pictures_on"]]
                 )
+            if video is not None:  # after the pictures: at the menu's end
+                registry.install(video_tools.SOURCE, video_tools.tools(drawing))
             threading.Thread(target=ahead.fetch, name="mail-ahead", daemon=True).start()
-            _read_ahead(None, db_path)
-            app.state.sweeps = _sweeps(db_path, distill, live, harvesting, ahead)
+            _read_ahead(None, db_path, keeper)
+            app.state.sweeps = _sweeps(
+                db_path, distill, live, harvesting, ahead, keeper
+            )
             app.state.sweeps.start()
             yield
             app.state.sweeps.shutdown(wait=False)
@@ -916,6 +992,8 @@ def create_app(
         finally:
             if pictures is not None:  # once no turn runs: none reads the menu
                 registry.remove(picture_tools.SOURCE)
+            if video is not None:
+                registry.remove(video_tools.SOURCE)
             if drawing is not None:
                 await asyncio.to_thread(drawing.stop)
 
@@ -1023,7 +1101,14 @@ def create_app(
 
     @app.get(f"{API}/status")
     def get_status() -> dict:
-        return {"model": status.read(), "version": VERSION}
+        """Is the model ready, the version, and while Splash is away, the video it is
+        away for (`Keeper.away`), else null."""
+        held = keeper.away()
+        return {
+            "model": status.read(heal=held is None),
+            "version": VERSION,
+            "away": held,
+        }
 
     @app.get(f"{API}/models")
     def get_models():
@@ -1054,16 +1139,17 @@ def create_app(
             unload()
             status.warm(number)
             unload()
-        _read_ahead(None, db_path)
+        _read_ahead(None, db_path, keeper)
 
     @app.put(f"{API}/models/current")
     def set_model(body: ModelChoice):
         """Switch the model that answers to one of `get_models`'s, and keep the choice
         across restarts (`SETTINGS_FILE`). Answered at once; the status reads "waking"
         until the new model is loaded. Refused: a model not offered (404), one that can
-        not use tools (422: Splash acts through tools), and any switch while a turn runs
-        or a chat is held for its save or its delete (409): the model never changes
-        under a turn. The model that answers already: nothing happens."""
+        not use tools (422: Splash acts through tools), any switch while a turn runs
+        or a chat is held for its save or its delete (409 ``busy``): the model never
+        changes under a turn, and any switch while Splash is away (409 ``away``). The
+        model that answers already: nothing happens."""
         try:
             models = gateway.describe_models(purpose="list_models")
         except (httpx.HTTPError, ValueError) as exc:
@@ -1082,7 +1168,11 @@ def create_app(
 
             def change() -> None:
                 """Under the turns' lock (`runs.Runs.when_idle`): no turn starts
-                between the check and the change, so none runs on the old model."""
+                between the check and the change, so none runs on the old model.
+                Nothing while Splash is away: it looks at the turns after it closed
+                its door, under this lock, so no switch is made after that."""
+                if away():
+                    return
                 _save_settings({**chosen, "model": body.model}, db_path)
                 chosen["model"] = body.model
                 gateway.set_primary_model(body.model)
@@ -1091,6 +1181,8 @@ def create_app(
 
             if not live.when_idle(change):
                 return JSONResponse({"error": "busy"}, status_code=409)
+            if not started:
+                return JSONResponse({"error": "away"}, status_code=409)
             threading.Thread(
                 target=switch,
                 args=(previous, started[0]),
@@ -1198,7 +1290,8 @@ def create_app(
             if not live.when_idle(change):
                 return JSONResponse({"error": "busy"}, status_code=409)
         if name == "pictures":
-            _read_ahead(None, db_path)  # the menu changed: what a new chat begins with
+            # the menu changed: what a new chat begins with
+            _read_ahead(None, db_path, keeper)
         return get_features()
 
     @app.put(f"{API}/features/{{name}}")
@@ -1276,7 +1369,7 @@ def create_app(
             return _not_found()
         running = live.running(thread_id)
         if not running:  # a read-ahead would wait on the turn's own calls
-            _read_ahead(thread_id, db_path)
+            _read_ahead(thread_id, db_path, keeper)
         stored = conversations.memory_states([thread], db_path=db_path)[thread_id]
         return {
             "thread_id": thread_id,
@@ -1386,7 +1479,8 @@ def create_app(
         """Send a message and start its turn (`runs.Runs.start`). Its files are ids
         uploaded to this chat (`upload`), each once, at most `MAX_ATTACHMENTS`: any
         other list is a 422 and nothing starts. Its text may be empty only when it
-        carries a file."""
+        carries a file. 409 ``away`` while Splash is away, ``busy`` while a turn runs
+        in the chat or it is held."""
         text = message.text.strip()
         ids = message.attachments
         if len(ids) > MAX_ATTACHMENTS or len(set(ids)) != len(ids):
@@ -1406,8 +1500,8 @@ def create_app(
             voice=voice_saved(),
             attachments=attached,
         )
-        if run is None:
-            return JSONResponse({"error": "busy"}, status_code=409)
+        if isinstance(run, str):
+            return JSONResponse({"error": run}, status_code=409)
         return _stream(run, 0)
 
     @app.post(f"{API}/threads/{{thread_id}}/attachments")
@@ -1452,25 +1546,40 @@ def create_app(
         return JSONResponse(saved, status_code=201)
 
     @app.get(f"{API}/threads/{{thread_id}}/attachments/{{attachment_id}}")
-    def attachment(thread_id: str, attachment_id: str):
+    def attachment(thread_id: str, attachment_id: str, request: Request):
         """A file of the chat (`upload`), as its media type, shown in place and never
         sniffed as another; never stored by the browser, so a deleted chat's pictures
         are not left in its cache. 404 for any file or chat that is not there; an id
-        `upload` could not have given is not looked for."""
+        `upload` could not have given is not looked for. One range of its bytes
+        (`Range: bytes=a-b`, `a-` or `-n`) is answered 206 with its `Content-Range`, as
+        a video player seeks; a range that starts past the end is 416; any other
+        `Range` is answered with the whole file."""
         if not files.is_id(attachment_id) or chat(thread_id) is None:
             return _not_found()
         try:
             data, media_type = files.read(thread_id, attachment_id, db_path=db_path)
         except LookupError:
             return _not_found()
+        headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": "inline",
+            "Cache-Control": "no-store",
+            "Accept-Ranges": "bytes",
+        }
+        size = len(data)
+        wanted = _byte_range(request.headers.get("range"), size)
+        if wanted == "unsatisfiable":
+            return Response(
+                status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"}
+            )
+        if wanted is None:
+            return Response(data, media_type=media_type, headers=headers)
+        first, last = wanted
         return Response(
-            data,
+            data[first : last + 1],
+            status_code=206,
             media_type=media_type,
-            headers={
-                "X-Content-Type-Options": "nosniff",
-                "Content-Disposition": "inline",
-                "Cache-Control": "no-store",
-            },
+            headers={**headers, "Content-Range": f"bytes {first}-{last}/{size}"},
         )
 
     @app.get(f"{API}/jobs/{{job_id}}")
@@ -1592,7 +1701,7 @@ def create_app(
         a new chat begins with, so its first word comes sooner. Not while a turn runs:
         the model answers one thing at a time."""
         if not live.any_running():
-            _read_ahead(None, db_path)
+            _read_ahead(None, db_path, keeper)
 
     @app.post(f"{API}/threads/{{thread_id}}/stop")
     def stop(thread_id: str) -> dict:

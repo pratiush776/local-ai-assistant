@@ -227,6 +227,7 @@ def test_status_is_waking_while_the_start_up_warm_up_runs_then_ready(
         assert client.get("/v0/status").json() == {
             "model": "waking",
             "version": api.VERSION,
+            "away": None,
         }
         release.set()
         until(lambda: client.get("/v0/status").json()["model"] == "ready", "ready")
