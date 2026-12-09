@@ -77,7 +77,10 @@
 // as busy while any turn runs or any chat is being saved or deleted; otherwise the model
 // is waking for 3 s, as status says. Its spoken replies and voice are kept (`/v0/settings`).
 // Voice is off (`/v0/voice` is not served: a test that wants it on stands it in), but the
-// sample line of Settings is spoken (`/v0/voice/preview`: about 2.4 s of silence). Of its
+// sample line of Settings is spoken (`/v0/voice/preview`: about 2.4 s of silence). Of the
+// features (`/v0/features`), voice is not installed and pictures are installed and switched
+// on; switched off, a "draw …" message ends with the stand-in's sentence (`PICTURES_OFF`)
+// and makes no picture. A switch is refused as busy as a model switch is. Of its
 // connections (`CONNECTIONS`) Gmail is connected, Google Calendar signed out and Google
 // Drive not set up. A sign-in runs for about 3 s, then is connected; a sign-out is at once.
 
@@ -147,6 +150,8 @@ const JOB_HOLD_STEP = 4
 const JOB_FAIL_STEP = 3
 const JOB_ERROR = 'The picture engine stopped before the picture was finished.'
 const JOB_REPLY = "I'm on it."
+/** What a turn that asks for a picture says while pictures are switched off. */
+const PICTURES_OFF = 'Pictures are off. You can turn them on in Settings, under Pictures.'
 /** The side of the pictures the stand-in makes, in pixels: they are square. */
 const PICTURE_SIDE = 256
 
@@ -912,6 +917,11 @@ const SETTING_VALUES = {
   voice_pace: [null, ...VOICE_PACES],
 }
 const settings = { spoken_replies: 'spoken', voice: 'nina', voice_style: 'warm', voice_pace: null }
+/** Voice and pictures, as `/v0/features` gives them. */
+const features = {
+  voice: { installed: false, on: false, state: 'off' },
+  pictures: { installed: true, on: true },
+}
 
 /** The sample line of Settings: pieces of this many ms, sent this far apart. */
 const PREVIEW_PIECES = [
@@ -1121,7 +1131,14 @@ function script(message, waiting, thread, pictures = 0) {
     done('needs_decision')
   }
 
-  if (/^draw\b/.test(text)) {
+  if (/^draw\b/.test(text) && !features.pictures.on) {
+    steps.push({ at, event: 'tool_call', data: { name: 'make_picture', label: 'Setting up your picture…' } })
+    at += 300
+    steps.push({ at, event: 'tool_result', data: { name: 'make_picture', ok: true } })
+    at += 300
+    say(PICTURES_OFF)
+    done(null)
+  } else if (/^draw\b/.test(text)) {
     steps.push({ at, event: 'tool_call', data: { name: 'make_picture', label: 'Setting up your picture…' } })
     at += 300
     steps.push({ at, event: 'tool_result', data: { name: 'make_picture', ok: true } })
@@ -1661,6 +1678,28 @@ async function handle(req, res) {
     if (!fits) return json(res, 422, { error: 'settings' })
     Object.assign(settings, body)
     return json(res, 200, settings)
+  }
+  if (collection === 'features' && !id && method === 'GET') return json(res, 200, features)
+  if (collection === 'features' && id && !action && method === 'PUT') {
+    if (!Object.hasOwn(features, id)) return json(res, 404, { error: 'not_found' })
+    const feature = features[id]
+    const body = await readJson(req)
+    const fits =
+      body !== null &&
+      typeof body === 'object' &&
+      !Array.isArray(body) &&
+      Object.keys(body).length === 1 &&
+      typeof body.on === 'boolean'
+    if (!fits) return json(res, 422, { error: 'features' })
+    if (!feature.installed) {
+      return body.on ? json(res, 422, { error: 'not_installed' }) : json(res, 200, features)
+    }
+    if (feature.on === body.on) return json(res, 200, features)
+    const held = [...threads.values()].some((t) => running(t) || t.memory === 'saving' || t.deleting)
+    if (held) return json(res, 409, { error: 'busy' })
+    feature.on = body.on
+    if (id === 'voice') feature.state = body.on ? 'ready' : 'off'
+    return json(res, 200, features)
   }
   if (collection === 'voice' && id === 'preview' && !action && method === 'POST') {
     return preview(res)

@@ -24,7 +24,8 @@ had the model read something else.
 
 A chat held for its delete or its save (`hold`) starts no turn until it is released.
 
-A message that was spoken (`Runs.start` with ``speak``, when speaking is on) has its
+A message that was spoken (`Runs.start` with ``speak``, when speaking is on as its run
+starts) has its
 answer read aloud too, in the voice it was started with: its run has a
 `speech.Speech`, handed each message as it is published. The turn, its stream and its
 record are the same as a typed message's. A stop, and the next run in the chat, cancel
@@ -217,9 +218,11 @@ class Run:
 class Runs:
     """The web app's turns by thread: at most one live run per thread, and the runs that
     ended less than `KEEP_SECONDS` ago. One lock guards it. A spoken message's answer
-    is read aloud only when `speaking` is on."""
+    is read aloud only when `speaking()` says so as its run starts."""
 
-    def __init__(self, db_path: Path, *, speaking: bool = False) -> None:
+    def __init__(
+        self, db_path: Path, *, speaking: Callable[[], bool] = lambda: False
+    ) -> None:
         self.db_path = db_path
         self.speaking = speaking
         self._runs: dict[str, Run] = {}
@@ -324,7 +327,7 @@ class Runs:
         """The run a message belongs to: the one `client_id` started on this thread
         (running, or still joinable), else a new turn answering `text` and the files it
         carries (`attachments`, as its record holds them), read aloud too
-        in `voice` when the message was spoken (`speak`) and `speaking` is on; the
+        in `voice` when the message was spoken (`speak`) and `speaking()` is true; the
         speech of the chat's run before it is cancelled. None, with nothing started,
         while another message's turn runs there or the chat is held for its delete or
         its save. The turn is the same spoken or typed."""
@@ -339,7 +342,7 @@ class Runs:
             if run is not None and run.speech is not None:
                 run.speech.cancel()
             speech = (
-                Speech(time.monotonic(), voice) if speak and self.speaking else None
+                Speech(time.monotonic(), voice) if speak and self.speaking() else None
             )
             run = Run(thread_id, text, client_id, speech=speech)
             run.publish("turn", {"thread_id": thread_id, "client_id": client_id})

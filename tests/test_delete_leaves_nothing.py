@@ -109,6 +109,7 @@ def tools(monkeypatch):
 @pytest.fixture
 def app(db, data, sight, tools, picture_engine):
     saved = []
+    test_pictures.switched_on(db)
     with serving(
         db,
         distill=lambda thread, said: saved.append(thread.thread_id),

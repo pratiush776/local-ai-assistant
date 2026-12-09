@@ -219,8 +219,10 @@ took and how long the current one has been running. The turn does not wait for i
 stream is `tool_call` and `tool_result` as for any tool, then one `job` event with the
 Job, then the reply as ordinary `delta` text, written by the backend
 (`"I'm on it."`, or, when other pictures are being drawn first,
-`"Your picture is in line behind another one."`), then `done`. One picture is drawn at a
-time; the others wait in the order they were asked for. When the assistant read text
+`"Your picture is in line behind another one."`), then `done`. While pictures are
+switched off (see "Switching voice and pictures"), the same request starts no job: the
+reply is `"Pictures are off. You can turn them on in Settings, under Pictures."` One
+picture is drawn at a time; the others wait in the order they were asked for. When the assistant read text
 written by someone else earlier in the turn (an email, a web page, a file), it asks
 first, with the usual `decision` ("Make this picture?", the description, the size and
 the quality, and no `note`); the `job` event then follows the yes, and a no starts
@@ -369,10 +371,12 @@ to the backend: closing the page does not stop it, and `events?after={n}` joins 
 |---|---|---|
 | `GET /v0/models` | The models that can answer, and the one that does. | `{"current": name, "models": [{"name", "label", "size_bytes", "parameters", "tools", "takes"}]}`; `503` `{"error": "unreachable"}` |
 | `PUT /v0/models/current` | Switches the model that answers. Body `{"model"}`. Kept across restarts. | `{"current": name}`; `404` `{"error": "unknown"}`; `422` `{"error": "no_tools"}`; `409` `{"error": "busy"}` while a turn runs or a chat is being saved or deleted; `503` `{"error": "unreachable"}` |
-| `GET /v0/voice` | What the backend can do by voice. | `{"listen": bool, "speak": bool, "sample_rate": int \| null, "voices": [{"name", "label"}], "styles": [name], "paces": [name]}` |
+| `GET /v0/features` | Voice and pictures: installed on this Mac, switched on, and where voice is (see "Switching voice and pictures"). | `{"voice": {"installed": bool, "on": bool, "state": "off" \| "loading" \| "ready" \| "away" \| "failed"}, "pictures": {"installed": bool, "on": bool}}` |
+| `PUT /v0/features/voice`, `PUT /v0/features/pictures` | Switches the feature on or off. Body exactly `{"on": true \| false}`. Kept across restarts. | The features, as `GET` gives them. `409` `{"error": "busy"}` while a turn runs or a chat is being saved or deleted (nothing is saved); `422` `{"error": "not_installed"}` for `{"on": true}` when this Mac does not install it (`{"on": false}` is a `200` that changes nothing); `422` `{"error": "features"}` for any other body; `404` another feature |
+| `GET /v0/voice` | What the backend can do by voice at the moment. | `{"listen": bool, "speak": bool, "state", "sample_rate": int \| null, "voices": [{"name", "label"}], "styles": [name], "paces": [name]}` |
 | `GET /v0/settings` | What the page applies itself, and the voice answers are read in. | `{"spoken_replies": "spoken" \| "always" \| "never", "voice", "voice_style", "voice_pace": null \| "slow" \| "fast"}` |
 | `PUT /v0/settings` | Changes some of them: a body with any subset of those keys. Kept across restarts. | The full settings, as `GET` gives them. `422` `{"error": "settings"}` for a key or a value it does not know, and nothing changes |
-| `POST /v0/voice/preview` | Speaks one fixed line ("Hi, I'm Splash. This is how I sound, and this is how fast I talk.") in the saved voice. No body. | A speech stream (below). `404` when the backend can not speak |
+| `POST /v0/voice/preview` | Speaks one fixed line ("Hi, I'm Splash. This is how I sound, and this is how fast I talk.") in the saved voice. No body. | A speech stream (below). `404` when this Mac has no speech-out engine; `409` `{"error": "voice_off"}` while voice is not switched on or its engines are not loaded (`state` is not `"ready"`) |
 | `GET /v0/threads/{id}/speech?client_id={c}` | The answer of the turn that the spoken message `client_id` started, read aloud. | A speech stream. `404` when that turn is not known or was not spoken; `409` `{"error": "taken"}` when it has a reader already |
 | `POST /v0/voice/timings` | The page's stopwatch of a spoken turn, kept beside the database. | `204`; `422` for a field it does not know or a value of the wrong kind |
 
@@ -385,16 +389,49 @@ to the backend: closing the page does not stop it, and `events?after={n}` joins 
   it can use tools (`tools`: one that can not is shown, not chosen), and what it takes
   besides text (`takes`: `"image"` when it sees pictures, `"audio"` when it hears sound,
   in that order; `[]` for neither).
+- **`listen`** and **`speak`** are true only while voice is switched on and its engines
+  are loaded (`state` `"ready"`, as in `/v0/features`): the page shows the microphone and
+  reads answers aloud only then. A spoken message's answer is read aloud only when
+  `speak` is true as its turn starts.
 - **`voices`, `styles`, `paces`** are what the speech engine offers, in its own order: a
-  voice by `name` (shown as its `label`), a named style, and a pace. All three are `[]`
-  when `speak` is false.
+  voice by `name` (shown as its `label`), a named style, and a pace. They, and
+  `sample_rate`, are given whenever this Mac has a speech-out engine, switched on or
+  not; all three are `[]` (and `sample_rate` `null`) when it has none.
 - **The voice settings** are one of those: `voice` (default `"nina"`), `voice_style`
-  (default `"warm"`) and `voice_pace` (default `null`, the voice's own pace). When the
-  backend can not speak, any `voice*` key in a `PUT` is a `422`.
+  (default `"warm"`) and `voice_pace` (default `null`, the voice's own pace). They can be
+  chosen while voice is switched off. When this Mac has no speech-out engine, any
+  `voice*` key in a `PUT` is a `422`. The switches are not settings: `voice_on` or
+  `pictures_on` in a `PUT /v0/settings` is a `422`.
 - A spoken answer is read in the voice saved when its turn started; a change during the
   turn applies from the next one.
 - **One preview at a time**: a new preview ends the one before it (its stream ends with
   `end`). A preview does not touch a turn's speech.
+
+### Switching voice and pictures
+
+Each feature has three layers. **Installed**: this Mac's machine file has it (read at
+the start). **On**: the person's switch, kept with the settings; an installed feature
+starts off until it is switched on. **Loaded**, for voice: its speech engines are in
+memory, about 3 GB, so they are loaded only while voice is on.
+
+- **Voice on** answers at once with `state` `"loading"`; the engines load in the
+  background, and `state` turns `"ready"` (or `"failed"`: switch off and on to try
+  again). **Voice off** stops anything being read aloud (its speech stream ends with
+  `end`) and unloads the engines.
+- **`state`** of voice: `"off"` when it is not installed or not switched on; `"away"`
+  when it is on but put away for a while (a video being made needs the memory: the
+  engines are unloaded, and load again by themselves after); else `"loading"`,
+  `"ready"` or `"failed"`. A switch made while voice is away is kept and applies when it
+  comes back.
+- **Pictures on** puts the picture tool on the menu the model reads; **pictures off**
+  puts a stand-in in its place, which ends a turn that asks for a picture with "Pictures
+  are off. You can turn them on in Settings, under Pictures." Pictures already asked
+  for are still drawn and still shown.
+- A switch waits for a quiet moment, as the model switch does: `409` `{"error": "busy"}`
+  while a turn runs or a chat is being saved or deleted. A switch to where it already is
+  changes nothing.
+- `POST /v0/voice/transcribe` is `409` `{"error": "voice_off"}` while `state` is not
+  `"ready"`, and `503` `{"error": "unavailable"}` when this Mac has no speech-in engine.
 
 ### The speech stream
 

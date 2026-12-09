@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 # Importing runtime sets MLX_ENABLE_TF32 (Libra's codec head needs exact fp32) before any
 # matmul, and gives us the one shared MLX worker thread.
+from .runtime import NotLoaded
 from .runtime import pool as _pool
 
 log = logging.getLogger(__name__)
@@ -192,6 +193,7 @@ def choices() -> dict:
 
 
 def _load():
+    """Load Libra; only the warm-up does (`lifecycle.load`)."""
     global _tts
     if _tts is None:
         from libra_tts import LibraTTS
@@ -208,6 +210,14 @@ def _load():
                 _tts.sample_rate,
                 SAMPLE_RATE,
             )
+    return _tts
+
+
+def _loaded():
+    """Libra as the warm-up loaded it; `NotLoaded` while it is not (never loaded here,
+    so speech asked for after an unload does not load it again)."""
+    if _tts is None:
+        raise NotLoaded("the speech-out model is not loaded")
     return _tts
 
 
@@ -229,19 +239,12 @@ def _warm_blocking() -> None:
         log.exception("TTS pre-warm failed")
 
 
-def warm() -> None:
-    """Load + pre-compile Libra on the shared MLX thread so the first spoken reply is
-    fast. No-op when the TTS engine isn't installed (base env)."""
-    if available():
-        _pool.submit(_warm_blocking)
-
-
 def _synth_one(text: str, config: TTSConfig = DEFAULT_TTS):
     """Synthesize one piece of text on the CURRENT thread (callers put it on the shared MLX
     worker via `synthesize` or `runtime.run`). Speaks `text` verbatim — no shaping here."""
     import numpy as np
 
-    tts = _load()
+    tts = _loaded()
     # nothing to say -> empty audio, never an error (mirrors recognize's "" for "nothing said")
     if not text:
         return tts.sample_rate, np.zeros(0, dtype="<i2")
@@ -269,11 +272,11 @@ def _stream_one(
     sentence). With `tail_s`, at most that much near-silence follows the last voiced
     sound. Each `next()` does its work on the CURRENT thread: callers pull on the shared
     MLX worker (`runtime.run`); closing the generator stops the synthesis."""
+    tts = _loaded()  # before the streaming code is imported: it needs MLX
     import numpy as np
 
     from . import libra_stream
 
-    tts = _load()
     if not text:
         return
     for audio in libra_stream.stream(

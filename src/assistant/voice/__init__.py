@@ -17,12 +17,19 @@ All MLX work (STT and TTS) runs on the ONE shared worker thread in `runtime`, wh
 the fp32 flag both engines need before their first matmul. Availability is reported per engine
 (`stt_available` / `tts_available`) so a host can use whichever half is installed.
 
+The engines are loaded and unloaded by one owner (`lifecycle`): `load` warms both up in the
+background, `unload` stops all speaking and gives their memory back, `hold`/`release` put them
+away for a while without changing whether they are asked for, and `state` says where they are.
+Nothing else loads them: speech asked for while they are not loaded fails with `NotLoaded`.
+
 These calls block (they are CPU/GPU-bound), so an async host should run them off its event loop.
 """
 
 from assistant.machine import Voice
 
-from . import prompt, runtime, speaker, stt, tts
+from . import lifecycle, prompt, runtime, speaker, stt, tts
+from .lifecycle import held, hold, load, release, state, unload
+from .runtime import NotLoaded
 from .speaker import AudioChunk, Speaker, speak
 
 # the TTS/STT core — text <-> audio, verbatim, config-driven
@@ -53,31 +60,31 @@ def use(installed: Voice) -> None:
     )
 
 
-def warm() -> None:
-    """Pre-load and compile both engines on the shared MLX thread so first use is fast.
-    Each half is a no-op when that engine isn't installed."""
-    stt.warm()
-    tts.warm()
-
-
 __all__ = [
     "KNOWN_TAGS",
     "AudioChunk",
+    "NotLoaded",
     "Speaker",
     "TTSConfig",
     "clean_for_speech",
+    "held",
+    "hold",
+    "lifecycle",
+    "load",
     "prompt",
     "recognize",
+    "release",
     "runtime",
     "sentences",
     "speak",
     "speaker",
     "speech_instruction",
+    "state",
     "stt",
     "stt_available",
     "synthesize",
     "tts",
     "tts_available",
+    "unload",
     "use",
-    "warm",
 ]

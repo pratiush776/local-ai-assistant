@@ -20,15 +20,23 @@ page has read aloud (`SPOKEN_REPLIES`) and the voice they are read in
 (`VOICE_SETTINGS`, one of what the speech engine offers), in the same file, and signs
 the outside servers of this copy's connections settings in and out (`Connections`).
 
+Voice and pictures are each switched on and off while the app runs (`/v0/features`):
+a feature the machine file installs starts off until the person switches it on, and
+the switch is kept in the same file (`SWITCHES`). A switch waits for a moment when no
+turn runs, as the model switch does.
+
 A message can carry pictures: each is uploaded to its chat first
 (`/v0/threads/{id}/attachments`, at most `MAX_ATTACHMENT_BYTES`, kept beside the
 database by `attachments`), then named by its id in the message (at most
 `MAX_ATTACHMENTS`). The model that answers sees them when the model server says it can
 (`gateway.takes`); when it can not, the turn says so (`engine.UNSUPPORTED`).
 
-With a picture engine (the machine file's `[pictures]`), the model can make a picture:
-the turn that asks starts a job and ends at once, the app's one worker draws the jobs one
-after another, and a done job's picture is a file of its chat (`media_jobs`). A turn
+With a picture engine (the machine file's `[pictures]`) and pictures switched on, the
+model can make a picture: the turn that asks starts a job and ends at once, the app's one
+worker draws the jobs one after another, and a done job's picture is a file of its chat
+(`media_jobs`). The worker runs while the app runs, whatever the switch: switched off,
+a stand-in takes the tool's place on the menu (`picture_tools.switched_off`), and the
+pictures already asked for are still drawn. A turn
 read back carries the jobs made in it (`/v0/jobs/{id}` reads one, and cancels it). At
 start-up the jobs an earlier run left unfinished are failed.
 
@@ -39,13 +47,16 @@ Only pages this server served reach it (`LocalOnly`): the conversations hold the
 user's mail and calendar, and a browser on this Mac carries any website's requests to
 the loopback address.
 
-Voice is off unless the machine file installs it (`[voice]`): then the speech
-engines that are installed are warmed at start-up, a clip the page recorded is turned
-into words (`/v0/voice/transcribe`), and the answer to a spoken message is read aloud
-on a stream of its own (`/v0/threads/{id}/speech`) while the turn streams as a typed
-message's does, in the voice saved when the turn started. The saved voice can be heard
-on its own (`/v0/voice/preview`). The page's stopwatch of each spoken turn is appended
-to `TIMINGS_FILE`, beside the database.
+Voice is off unless the machine file installs it (`[voice]`) and the person switches
+it on: then the speech engines that are installed are loaded in the background
+(`voice.load`; switched off, `voice.unload` stops all speaking and gives their memory
+back), a clip the page recorded is turned into words (`/v0/voice/transcribe`), and the
+answer to a spoken message is read aloud on a stream of its own
+(`/v0/threads/{id}/speech`) while the turn streams as a typed message's does, in the
+voice saved when the turn started. The saved voice can be heard on its own
+(`/v0/voice/preview`). Each of these needs the engines loaded (`voice.state` ready).
+The page's stopwatch of each spoken turn is appended to `TIMINGS_FILE`, beside the
+database.
 """
 
 import asyncio
@@ -114,8 +125,11 @@ MAX_ATTACHMENTS = 4  # the most files one message can carry
 # The stopwatch of each spoken turn, one JSON line each, beside the database.
 TIMINGS_FILE = "voice-timings.jsonl"
 # What was chosen in Settings (`{"model", "spoken_replies", "voice", "voice_style",
-# "voice_pace"}`), beside the database.
+# "voice_pace", "voice_on", "pictures_on"}`), beside the database.
 SETTINGS_FILE = "settings.json"
+# Each feature switched on and off (`/v0/features`), and its switch in `SETTINGS_FILE`:
+# true or false, false when missing.
+SWITCHES = {"voice": "voice_on", "pictures": "pictures_on"}
 # Which answers the page has read aloud: those to a spoken message (the default), all,
 # or none. The page applies it when it sends a message.
 SPOKEN_REPLIES = ("spoken", "always", "never")
@@ -452,11 +466,12 @@ def _voice_defaults(installed: Voice | None) -> dict:
 
 def _saved_settings(db_path: Path, offered: dict | None, voice_defaults: dict) -> dict:
     """What was chosen in Settings, from `SETTINGS_FILE` beside the database:
-    `{"model", "spoken_replies", "voice", "voice_style", "voice_pace"}`. Each that is
-    missing or can not be read is its default (`gateway.default_model`,
-    `SPOKEN_REPLIES[0]`, `voice_defaults`); a file that can not be read at
-    all is the defaults. What can not be read is logged. The voice's are checked against
-    what the speech engine `offered` (`tts.choices`); when the app can not speak
+    `{"model", "spoken_replies", "voice", "voice_style", "voice_pace", "voice_on",
+    "pictures_on"}`. Each that is missing or can not be read is its default
+    (`gateway.default_model`, `SPOKEN_REPLIES[0]`, `voice_defaults`, a switch off); a
+    file that can not be read at all is the defaults. What can not be read is logged.
+    The voice's are checked against what the speech engine `offered` (`tts.choices`),
+    read whether voice is switched on or not; when the app can not speak
     (`offered` None) there is nothing to check them against, and they are kept as saved
     when they are text (a pace: text or null), so a start without voice does not lose
     them."""
@@ -465,6 +480,7 @@ def _saved_settings(db_path: Path, offered: dict | None, voice_defaults: dict) -
         "model": gateway.default_model(),
         "spoken_replies": SPOKEN_REPLIES[0],
         **voice_defaults,
+        **dict.fromkeys(SWITCHES.values(), False),
     }
     try:
         saved = json.loads(path.read_text())
@@ -496,6 +512,14 @@ def _saved_settings(db_path: Path, offered: dict | None, voice_defaults: dict) -
             chosen[key] = value
         else:
             log.warning("the settings in %s: unknown %s %r", path, key, value)
+    for key in SWITCHES.values():
+        value = saved.get(key, False)
+        if isinstance(value, bool):
+            chosen[key] = value
+        else:
+            log.warning(
+                "the settings in %s: %s is not true or false: %r", path, key, value
+            )
     return chosen
 
 
@@ -786,24 +810,37 @@ def create_app(
     (`MailAhead.seen`; the app's is `app.state.mail_ahead`). `machine` is what this
     Mac runs (the machine file's, `machine.load`): the gateway answers with its chat
     models. With its voice, the app listens and speaks with the speech engines that
-    are installed; without it no engine is looked for. With its picture engine, when
-    the engine's command is a file this process may run and its model folder holds
-    its add-ons, the model can ask for a picture (`tools.pictures`), drawn by the app's
-    picture worker (`media_jobs.Worker`) while the app runs; else pictures are off."""
+    are installed, while voice is switched on and the engines are loaded; without it
+    no engine is looked for. With its picture engine, when the engine's command is a
+    file this process may run and its model folder holds its add-ons, the app's
+    picture worker (`media_jobs.Worker`) runs while the app runs, and the model can ask
+    for a picture (`tools.pictures`) while pictures are switched on; else pictures are
+    off."""
     dist = web_dist if web_dist is not None else _default_dist()
     gateway.use_chat(machine.chat)
     voice = machine.voice
     if voice is not None:
         speech_engines.use(voice)
+    # the engines installed, loaded or not
     listening = voice is not None and speech_engines.stt_available()
     speaking = voice is not None and speech_engines.tts_available()
-    # what the voice can be: the engine's voices, styles and paces
+    # what the voice can be: the engine's voices, styles and paces, read from its
+    # files (nothing is loaded), so they are known while voice is switched off
     offered = speech_engines.tts.choices() if speaking else None
     voice_defaults = _voice_defaults(voice)
     # what Settings holds, as saved
     chosen = _saved_settings(db_path, offered, voice_defaults)
     gateway.set_primary_model(chosen["model"])  # before anything is warmed
-    live = runs.Runs(db_path, speaking=speaking)
+
+    def voice_ready() -> bool:
+        """Voice is installed, switched on, and its engines are loaded (not held)."""
+        return (
+            voice is not None
+            and chosen["voice_on"]
+            and speech_engines.state() == speech_engines.lifecycle.READY
+        )
+
+    live = runs.Runs(db_path, speaking=lambda: speaking and voice_ready())
     status = ModelStatus()
     ahead = MailAhead()
     connections = Connections()
@@ -831,11 +868,14 @@ def create_app(
         )
         pictures = None
     drawing = None if pictures is None else media_jobs.Worker(pictures, db_path=db_path)
+    # the group of `picture_tools.SOURCE` for each place of the pictures' switch: the
+    # tool, or its stand-in that says where to switch pictures on
+    picture_groups: dict[bool, tuple] = {}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        if voice is not None:
-            speech_engines.warm()  # on the speech engines' own thread: returns at once
+        if voice is not None and chosen["voice_on"]:
+            speech_engines.load()  # on the speech engines' own thread: returns at once
         gateway.keep_loaded()
         status.warm_up()
         _open_door()  # before the read-ahead: the menu read ahead holds its tools
@@ -843,7 +883,13 @@ def create_app(
         try:
             if drawing is not None:  # after the door: at the menu's end
                 drawing.start()
-                registry.install(picture_tools.SOURCE, picture_tools.tools(drawing))
+                # made whatever the switch: it keeps the engine's qualities for the
+                # lines of the pictures already started (`picture_tools.result_lines`)
+                picture_groups[True] = picture_tools.tools(drawing)
+                picture_groups[False] = picture_tools.switched_off()
+                registry.install(
+                    picture_tools.SOURCE, picture_groups[chosen["pictures_on"]]
+                )
             threading.Thread(target=ahead.fetch, name="mail-ahead", daemon=True).start()
             _read_ahead(None, db_path)
             app.state.sweeps = _sweeps(db_path, distill, live, harvesting, ahead)
@@ -1068,6 +1114,98 @@ def create_app(
             _save_settings({**chosen, **body}, db_path)
             chosen.update(body)
         return get_settings()
+
+    installed = {"voice": voice is not None, "pictures": drawing is not None}
+
+    def voice_state() -> str:
+        """Where voice is: "off" when it is not installed or not switched on; "away"
+        when it is on and held (`voice.hold`); else the engines' state: "loading",
+        "ready" or "failed". The engines are asked to load whenever voice is switched
+        on and not held, so they read as loading until that load has begun (the
+        start-up's)."""
+        if voice is None or not chosen["voice_on"]:
+            return "off"
+        if speech_engines.held():
+            return "away"
+        engines = speech_engines.state()
+        if engines == speech_engines.lifecycle.UNLOADED:
+            return "loading"
+        return engines
+
+    @app.get(f"{API}/features")
+    def get_features() -> dict:
+        """Voice and pictures: whether this Mac installs each, whether the person has
+        switched it on, and for voice, where its engines are (`voice_state`)."""
+        return {
+            "voice": {
+                "installed": installed["voice"],
+                "on": chosen["voice_on"],
+                "state": voice_state(),
+            },
+            "pictures": {
+                "installed": installed["pictures"],
+                "on": chosen["pictures_on"],
+            },
+        }
+
+    def apply_switch(name: str, on: bool) -> None:
+        """Under the turns' lock: voice on loads the engines in the background (none
+        while held), off stops all speaking and unloads them; pictures swap the tool
+        and its stand-in."""
+        if name == "voice":
+            if on:
+                speech_engines.load()
+            else:
+                speech_engines.unload()
+        else:
+            registry.swap(picture_tools.SOURCE, picture_groups[on])
+
+    def switch_feature(name: str, on: bool):
+        with choosing:
+            if not installed[name]:
+                if on:
+                    return JSONResponse({"error": "not_installed"}, status_code=422)
+                return get_features()
+            key = SWITCHES[name]
+            if chosen[key] == on:
+                return get_features()
+
+            def change() -> None:
+                """Under the turns' lock (`runs.Runs.when_idle`): no turn starts
+                between the check and the change, so none sees the feature change
+                under it."""
+                _save_settings({**chosen, key: on}, db_path)
+                chosen[key] = on
+                apply_switch(name, on)
+
+            if not live.when_idle(change):
+                return JSONResponse({"error": "busy"}, status_code=409)
+        if name == "pictures":
+            _read_ahead(None, db_path)  # the menu changed: what a new chat begins with
+        return get_features()
+
+    @app.put(f"{API}/features/{{name}}")
+    async def put_feature(name: str, request: Request):
+        """Switch voice or pictures on or off, with the body ``{"on": true|false}``,
+        and keep the switch across restarts (`SETTINGS_FILE`); answered with
+        `get_features`. Refused, with nothing saved: a body that is anything else
+        (422 ``features``), switching on a feature this Mac does not install (422
+        ``not_installed``; off is answered and changes nothing), and any switch while
+        a turn runs or a chat is held for its save or its delete (409 ``busy``), as
+        the model switch is. A switch to where it is already changes nothing."""
+        if name not in SWITCHES:
+            return _not_found()
+        try:
+            body = json.loads(await request.body())
+        except ValueError:
+            body = None
+        if not (
+            isinstance(body, dict)
+            and body.keys() == {"on"}
+            and isinstance(body["on"], bool)
+        ):
+            return JSONResponse({"error": "features"}, status_code=422)
+        return await asyncio.to_thread(switch_feature, name, body["on"])
 
     @app.get(f"{API}/about")
     def about() -> dict:
@@ -1457,13 +1595,18 @@ def create_app(
 
     @app.get(f"{API}/voice")
     def get_voice() -> dict:
-        """What the app can do by voice: turn speech into words (`listen`), read an
-        answer aloud (`speak`), the sample rate of that speech (null when it can not
-        speak), and the voices, styles and paces it can speak in, in the engine's
-        order (none when it can not speak)."""
+        """What the app can do by voice at the moment: turn speech into words
+        (`listen`) and read an answer aloud (`speak`), each while its engine is
+        installed, voice is switched on and the engines are loaded; where voice is
+        (`voice_state`); and,
+        whenever the speech-out engine is installed, the sample rate of its speech
+        (else null) and the voices, styles and paces it can speak in, in the engine's
+        order (else none)."""
+        ready = voice_ready()
         return {
-            "listen": listening,
-            "speak": speaking,
+            "listen": listening and ready,
+            "speak": speaking and ready,
+            "state": voice_state(),
             "sample_rate": speech_engines.tts.SAMPLE_RATE if speaking else None,
             "voices": offered["voices"] if offered else [],
             "styles": offered["styles"] if offered else [],
@@ -1473,25 +1616,37 @@ def create_app(
     @app.post(f"{API}/voice/preview")
     def preview():
         """The saved voice, heard: `PREVIEW_LINE` read aloud in it, as a run's speech
-        is (`_speech_stream`), timed from this request. 404 when the app can not
-        speak. A preview cancels the one before it; a run's speech is not touched."""
+        is (`_speech_stream`), timed from this request. 404 when the speech-out engine
+        is not installed; 409 ``voice_off`` while voice is not switched on or its
+        engines are not loaded. A preview cancels the one before it; a run's speech is
+        not touched."""
         if not speaking:
             return _not_found()
+        if not voice_ready():
+            return JSONResponse({"error": "voice_off"}, status_code=409)
         return _speech_stream(previewing.start(voice_saved()))
 
     @app.post(f"{API}/voice/transcribe")
     async def transcribe(request: Request):
         """The words of a clip the page recorded (WAV, at most `MAX_CLIP_BYTES`), and
-        the time the engine took (`ms`). Empty words when nothing was heard."""
+        the time the engine took (`ms`). Empty words when nothing was heard. 503 when
+        the speech-in engine is not installed; 409 ``voice_off`` while voice is not
+        switched on or its engines are not loaded (also when they are unloaded while
+        the clip waits for the engine)."""
         if not listening:
             return JSONResponse({"error": "unavailable"}, status_code=503)
+        if not voice_ready():
+            return JSONResponse({"error": "voice_off"}, status_code=409)
         clip = bytearray()
         async for part in request.stream():
             clip += part
             if len(clip) > MAX_CLIP_BYTES:
                 return JSONResponse({"error": "too_large"}, status_code=413)
         began = time.monotonic()
-        text = await asyncio.to_thread(speech_engines.recognize, bytes(clip))
+        try:
+            text = await asyncio.to_thread(speech_engines.recognize, bytes(clip))
+        except speech_engines.NotLoaded:
+            return JSONResponse({"error": "voice_off"}, status_code=409)
         return {"text": text, "ms": round((time.monotonic() - began) * 1000)}
 
     @app.post(f"{API}/voice/timings", status_code=204)

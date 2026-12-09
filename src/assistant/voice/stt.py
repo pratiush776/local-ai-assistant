@@ -21,6 +21,7 @@ import os
 import tempfile
 import wave
 
+from .runtime import NotLoaded
 from .runtime import pool as _pool
 
 log = logging.getLogger(__name__)
@@ -41,6 +42,7 @@ def use(model_id: str) -> None:
 
 
 def _load():
+    """Load the model; only the warm-up does (`lifecycle.load`)."""
     global _model
     if _model is None:
         from parakeet_mlx import from_pretrained
@@ -78,16 +80,16 @@ def _warm_blocking() -> None:
         log.exception("STT pre-warm failed")
 
 
-def warm() -> None:
-    """Start loading + pre-compiling the model on the worker thread so the first real
-    command is fast. Returns at once; the UI comes up meanwhile (mirrors
-    gateway.keep_loaded())."""
-    if available():
-        _pool.submit(_warm_blocking)
+def _loaded():
+    """The model the warm-up loaded; `NotLoaded` while there is none (never loaded here,
+    so a clip sent after an unload does not load it again)."""
+    if _model is None:
+        raise NotLoaded("the speech-in model is not loaded")
+    return _model
 
 
 def _transcribe(path: str) -> str:
-    return _load().transcribe(path).text.strip()
+    return _loaded().transcribe(path).text.strip()
 
 
 def _normalise_to_wav(audio, sample_rate: int) -> tuple[str, bool]:
@@ -132,13 +134,16 @@ def _recognise_blocking(audio, sample_rate: int) -> str:
 def recognize(audio, sample_rate: int = 16000) -> str:
     """Transcribe a mic clip to text. `audio` is a WAV file path (str/PathLike), WAV bytes,
     or a mono PCM ndarray (int16, or float in [-1, 1]) at `sample_rate`. Empty string for no
-    audio or any failure — the caller treats that as 'nothing was said' and runs nothing."""
+    audio or any failure — the caller treats that as 'nothing was said' and runs nothing —
+    but `NotLoaded` while the model is not loaded."""
     if not available() or audio is None:
         return ""
     if isinstance(audio, (str, bytes, bytearray)) and len(audio) == 0:
         return ""
     try:
         return _pool.submit(_recognise_blocking, audio, sample_rate).result()
+    except NotLoaded:
+        raise
     except Exception:  # a bad clip must never break the turn
         log.exception("transcription failed")
         return ""

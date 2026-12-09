@@ -21,6 +21,10 @@ from concurrent.futures import ThreadPoolExecutor
 pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlx")
 
 
+class NotLoaded(RuntimeError):
+    """An engine was used while it is not loaded: only `lifecycle.load` loads them."""
+
+
 def run(fn, *args, **kwargs):
     """Run `fn` on the shared MLX worker and block for its result — the only safe way to
     touch MLX from another thread."""

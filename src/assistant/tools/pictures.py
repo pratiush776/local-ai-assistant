@@ -1,7 +1,9 @@
 """Making a picture for the user: the tool `make_picture`, on the menu only while the app
-has a picture engine (`media.jobs`), as a group of its own (`SOURCE`), at the menu's end.
-Its wording names each size's side in pixels and each quality's steps as that engine
-has them (`machine.Pictures`).
+has a picture engine (`media.jobs`) and pictures are switched on, as a group of its own
+(`SOURCE`), at the menu's end. Its wording names each size's side in pixels and each
+quality's steps as that engine has them (`machine.Pictures`). While pictures are
+switched off, a stand-in of the same name takes its place (`switched_off`): it starts
+nothing, and the turn ends with the sentence that says where to switch them on.
 
 A request starts a job and returns at once: the picture is drawn in the background and
 appears in the chat when it is done. The turn ends with the tool's own sentence (the
@@ -159,6 +161,15 @@ TOOK_EACH = (
 DONE = "{picture}: done, it took {took}. It is in the chat."
 FAILED = "{picture}: failed. {error}"
 CANCELLED = "{picture}: cancelled."
+
+
+# The stand-in's description and the sentence its turn ends with (`switched_off`).
+OFF_DESCRIPTION = (
+    "Pictures are switched off in Settings. When the user asks you to draw, paint, "
+    "generate or create a picture or an image, call this: it tells them how to switch "
+    "pictures on."
+)
+OFF = "Pictures are off. You can turn them on in Settings, under Pictures."
 
 
 def _size(size: str | None) -> str:
@@ -368,6 +379,32 @@ def tools(worker: jobs.Worker) -> tuple[Tool, ...]:
             asks_once_tainted=True,
             card=_card,
             check=_check,
+            source=SOURCE,
+        ),
+    )
+
+
+def switched_off() -> tuple[Tool, ...]:
+    """The group of `SOURCE` while pictures are switched off: a stand-in `make_picture`
+    that starts nothing and has code end the turn with `OFF` (its result's ``reply``),
+    with no other model call: left to word it, a model answered empty. It takes no
+    arguments, and a request that carries some (a description copied from an earlier
+    picture's request) is recorded without them, so it runs all the same."""
+
+    def make_picture() -> ToolResult:
+        return ToolResult(OFF, {"reply": OFF})
+
+    def settle(args: dict) -> tuple[str, dict]:
+        return NAME, {}
+
+    return (
+        Tool(
+            name=NAME,
+            description=OFF_DESCRIPTION,
+            parameters={"type": "object", "properties": {}, "required": []},
+            run=make_picture,
+            asks=False,
+            settle=settle,
             source=SOURCE,
         ),
     )

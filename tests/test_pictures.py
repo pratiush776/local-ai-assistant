@@ -26,7 +26,14 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from fake_model_server import FakeModelServer, final, reply, tool_call
+from fake_model_server import (
+    FakeModelServer,
+    Stalled,
+    final,
+    piece,
+    reply,
+    tool_call,
+)
 from fastapi.testclient import TestClient
 
 from assistant import machine
@@ -228,8 +235,24 @@ def worker_threads():
     return [t for t in threading.enumerate() if t.name == "media-jobs"]
 
 
+def switched_on(db):
+    """The settings file beside `db`, with pictures switched on, as a person left it."""
+    path = db.parent / api.SETTINGS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    saved = (
+        json.loads(path.read_text())
+        if path.exists()
+        else {"model": gateway.default_model()}
+    )
+    path.write_text(json.dumps({**saved, "pictures_on": True}))
+
+
 @contextmanager
-def serving(db, engine_):
+def serving(db, engine_, *, pictures_on=False):
+    """The app on a Mac with the picture engine `engine_` (None: none), with pictures
+    switched on when `pictures_on`."""
+    if pictures_on:
+        switched_on(db)
     app = api.create_app(
         db_path=db,
         web_dist=db.parent / "no-dist",
@@ -244,7 +267,7 @@ def serving(db, engine_):
 
 @pytest.fixture
 def client(db, start, model_server, names, picture_engine):
-    with serving(db, picture_engine.engine) as client:
+    with serving(db, picture_engine.engine, pictures_on=True) as client:
         yield client
 
 
@@ -382,7 +405,7 @@ def test_with_an_engine_the_tool_is_last_and_leaves_with_the_app(
     db, start, picture_engine
 ):
     before = registry.menu()
-    with serving(db, picture_engine.engine):
+    with serving(db, picture_engine.engine, pictures_on=True):
         menu = registry.menu()
         assert menu[-1] == {
             "type": "function",
@@ -1097,7 +1120,7 @@ def test_stopping_the_app_stops_the_engine_and_a_restart_fails_the_unfinished(
     db, start, model_server, names, picture_engine, monkeypatch
 ):
     monkeypatch.setenv("FAKE_ENGINE_MODE", "hang")
-    with serving(db, picture_engine.engine) as client:
+    with serving(db, picture_engine.engine, pictures_on=True) as client:
         thread_id, first = picture_started(client, model_server)
         working = first[3]["data"]["id"]
         until(lambda: job_of(client, working)["step"] >= 1, "the engine to work")
@@ -1118,6 +1141,180 @@ def test_stopping_the_app_stops_the_engine_and_a_restart_fails_the_unfinished(
             )
         turns = read_thread(client, thread_id)["turns"]
         assert [j["id"] for t in turns for j in t["jobs"]] == [working, waiting]
+
+
+# ---------- pictures switched on and off ----------
+
+# The stand-in on the menu while pictures are switched off, as the model reads it.
+STAND_IN = {
+    "type": "function",
+    "function": {
+        "name": "make_picture",
+        "description": (
+            "Pictures are switched off in Settings. When the user asks you to draw, "
+            "paint, generate or create a picture or an image, call this: it tells them "
+            "how to switch pictures on."
+        ),
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+}
+OFF = "Pictures are off. You can turn them on in Settings, under Pictures."
+
+
+def switch(client, on):
+    return client.put("/v0/features/pictures", json={"on": on})
+
+
+@pytest.fixture
+def read_ahead(monkeypatch):
+    """The read-aheads asked for: the thread each was for (None: a new chat)."""
+    asked = []
+
+    def read(thread_id, **kwargs):
+        asked.append(thread_id)
+        return True
+
+    monkeypatch.setattr(engine, "read_ahead", read)
+    return asked
+
+
+@pytest.fixture
+def switched_off(db, start, model_server, names, picture_engine):
+    """The app on a Mac with the picture engine, pictures never switched on."""
+    with serving(db, picture_engine.engine) as client:
+        yield client
+
+
+def test_installed_pictures_with_no_saved_switch_offer_the_stand_in(
+    db, start, model_server, names, picture_engine
+):
+    before = registry.menu()
+    with serving(db, picture_engine.engine) as client:
+        menu = registry.menu()
+        assert menu[-1] == STAND_IN
+        assert menu[:-1] == before
+        assert client.get("/v0/features").json()["pictures"] == {
+            "installed": True,
+            "on": False,
+        }
+        assert len(worker_threads()) == 1  # the worker runs whatever the switch
+    assert "make_picture" not in registry.names()
+    assert not worker_threads()
+
+
+def test_asked_for_a_picture_while_pictures_are_off_the_turn_says_where_to_switch(
+    switched_off, model_server, db
+):
+    model_server.script(final(tool_calls=[tool_call("make_picture", {})]))
+    thread_id = new_thread(switched_off)
+
+    messages = whole_turn(switched_off, thread_id, "draw me a fox")
+
+    assert events(messages) == ["turn", "tool_call", "tool_result", "delta", "done"]
+    assert messages[2]["data"] == {"name": "make_picture", "ok": True}
+    assert glued(messages) == OFF
+    assert len(model_server.chats) == 1  # no second model call
+    entries = record.entries(thread_id, db_path=db)
+    [result] = [e for e in entries if e.kind == "tool"]
+    assert result.payload["result"] == OFF
+    assert jobs.of_thread(thread_id, db_path=db) == []  # nothing started
+    idle(switched_off, thread_id)
+
+
+def test_the_stand_in_asked_with_arguments_drops_them_and_says_where_to_switch(
+    switched_off, model_server, db
+):
+    # a request copied from an earlier picture's: its arguments are dropped
+    model_server.script(asks_for("a fox", size="large"))
+    thread_id = new_thread(switched_off)
+
+    messages = whole_turn(switched_off, thread_id, "draw me a fox")
+
+    assert events(messages) == ["turn", "tool_call", "tool_result", "delta", "done"]
+    assert messages[2]["data"] == {"name": "make_picture", "ok": True}
+    assert glued(messages) == OFF
+    assert len(model_server.chats) == 1  # no second model call
+    [result] = [e for e in record.entries(thread_id, db_path=db) if e.kind == "tool"]
+    assert result.payload["result"] == OFF
+    assert jobs.of_thread(thread_id, db_path=db) == []
+    idle(switched_off, thread_id)
+
+
+def test_the_switch_swaps_the_tool_and_its_stand_in_in_their_place(
+    switched_off, db, read_ahead, reader
+):
+    registry.remove("notes")  # put back after the stand-in: a group installed later
+    registry.install("notes", [reader])
+    menu = registry.menu()
+    assert menu[-2] == STAND_IN
+    read_ahead.clear()
+
+    switched = switch(switched_off, True)
+
+    assert switched.status_code == 200
+    assert switched.json()["pictures"] == {"installed": True, "on": True}
+    turned_on = registry.menu()
+    assert turned_on[-2]["function"]["name"] == "make_picture"
+    assert turned_on[-2]["function"]["description"] == pictures.DESCRIPTION
+    assert turned_on[:-2] + turned_on[-1:] == menu[:-2] + menu[-1:]
+    until(lambda: read_ahead == [None], "the read-ahead after the switch")
+    saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
+    assert saved["pictures_on"] is True
+
+    assert switch(switched_off, False).json()["pictures"]["on"] is False
+
+    assert registry.menu() == menu
+    until(lambda: read_ahead == [None, None], "the read-ahead after the switch")
+    saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
+    assert saved["pictures_on"] is False
+
+
+def test_a_picture_asked_for_before_the_switch_is_off_is_still_drawn(
+    client, model_server, monkeypatch
+):
+    monkeypatch.setenv("FAKE_ENGINE_PAUSE", "0.3")  # still drawing at the switch
+    _, messages = picture_started(client, model_server)
+    job = messages[3]["data"]
+    assert job["state"] in ("waiting", "working")
+
+    assert switch(client, False).status_code == 200
+
+    assert job_of(client, job["id"])["state"] in ("waiting", "working")  # unfinished
+    assert registry.menu()[-1] == STAND_IN
+    assert ended(client, job["id"])["state"] == "done"
+
+
+def test_the_qualities_are_kept_for_the_started_pictures_while_pictures_are_off(
+    db, start, model_server, names, picture_engine, monkeypatch
+):
+    monkeypatch.setattr(pictures, "_qualities", {})  # as before any app
+    quick = jobs.Worker(picture_engine.engine, db_path=db)
+    with serving(db, picture_engine.engine):
+        assert pictures._qualities == picture_engine.engine.qualities
+        job, _ = quick.add("chat-1", "t1", FOX, "small", "quick")
+        assert pictures._started(job) == (
+            f'Started making a picture of "{FOX}" (small, quick). It appears in the '
+            "chat when it is finished."
+        )
+
+
+def test_no_picture_switch_while_a_turn_runs(switched_off, db, model_server):
+    stalled = Stalled(before=piece("Working "), after=piece("on it.") + final())
+    model_server.script(stalled)
+    thread_id = new_thread(switched_off)
+    with switched_off.stream(
+        "POST",
+        f"/v0/threads/{thread_id}/messages",
+        json={"text": "summarise my week", "client_id": "c1"},
+    ) as response:
+        stream = parse(response)
+        next(stream), next(stream)  # turn, then the first delta
+        refused = switch(switched_off, True)
+        stalled.finish()
+        list(stream)
+    assert refused.status_code == 409 and refused.json() == {"error": "busy"}
+    assert registry.menu()[-1] == STAND_IN
+    assert not (db.parent / api.SETTINGS_FILE).exists()
 
 
 # ---------- deleting a chat ----------

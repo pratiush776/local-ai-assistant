@@ -12,13 +12,14 @@ import contextlib
 import importlib.metadata
 import json
 import re
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import httpx
 import numpy as np
@@ -1886,17 +1887,28 @@ CHOICES = {
 }
 
 
+# What the faked engines load: stand-ins for the models.
+LISTENER, SPEAKER = object(), object()
+
+
 @pytest.fixture
 def engines(monkeypatch):
-    """The speech engines, faked: no model loads. Speech-in hears `heard`;
+    """The speech engines, faked: no model loads. Loading them (`voice.load`) warms up
+    each installed one on the MLX thread, which notes it (`warmed`: "stt", "tts") and
+    puts a stand-in model in place; a load waits while `loading` is clear, and raises
+    when `fail` is set. A drop clears MLX's cache (`cleared`). Speech-in hears `heard`;
     speech-out offers `CHOICES`, speaks each sentence as `pieces` pieces of `SAMPLES`
     samples (of 7, then 8, ...) and notes the sentence as its synthesis starts
     (`synthesized`, with the voice it is spoken in in `configs`) and as its stream is
-    closed (`closed`). Each run's speaker notes what it is told (`speakers`)."""
+    closed (`closed`). Each run's speaker notes what it is told (`speakers`). The
+    engines start unloaded and are unloaded after the test."""
     state = SimpleNamespace(
         listen=True,
         speak=True,
-        warmed=0,
+        warmed=[],
+        loading=threading.Event(),
+        fail=False,
+        cleared=0,
         clips=[],
         heard="Remind me Thursday at four.",
         pieces=1,
@@ -1905,9 +1917,36 @@ def engines(monkeypatch):
         closed=[],
         speakers=[],
     )
+    state.loading.set()
 
-    def warm():
-        state.warmed += 1
+    def warmer(name, module, attribute, model):
+        def warm():
+            assert state.loading.wait(5)
+            if state.fail:
+                raise RuntimeError(f"the {name} model is not there")
+            state.warmed.append(name)
+            setattr(module, attribute, model)
+
+        return warm
+
+    def clear_cache():
+        state.cleared += 1
+
+    mlx = ModuleType("mlx")
+    mlx.core = SimpleNamespace(clear_cache=clear_cache)
+    monkeypatch.setitem(sys.modules, "mlx", mlx)
+    monkeypatch.setitem(sys.modules, "mlx.core", mlx.core)
+    monkeypatch.setattr(voice.lifecycle, "_state", voice.lifecycle.UNLOADED)
+    monkeypatch.setattr(voice.lifecycle, "_wanted", False)
+    monkeypatch.setattr(voice.lifecycle, "_holds", set())
+    monkeypatch.setattr(voice.stt, "_model", None)
+    monkeypatch.setattr(voice.tts, "_tts", None)
+    monkeypatch.setattr(
+        voice.stt, "_warm_blocking", warmer("stt", voice.stt, "_model", LISTENER)
+    )
+    monkeypatch.setattr(
+        voice.tts, "_warm_blocking", warmer("tts", voice.tts, "_tts", SPEAKER)
+    )
 
     def recognize(clip, sample_rate=16000):
         state.clips.append(clip)
@@ -1948,17 +1987,46 @@ def engines(monkeypatch):
 
     monkeypatch.setattr(voice, "stt_available", lambda: state.listen)
     monkeypatch.setattr(voice, "tts_available", lambda: state.speak)
-    monkeypatch.setattr(voice, "warm", warm)
+    monkeypatch.setattr(voice.stt, "available", lambda: state.listen)
     monkeypatch.setattr(voice, "recognize", recognize)
     monkeypatch.setattr(voice.tts, "available", lambda: True)
     monkeypatch.setattr(voice.tts, "choices", lambda: CHOICES)
     monkeypatch.setattr(voice.tts, "_stream_one", synthesize)
     monkeypatch.setattr(speech, "_TimedSpeaker", Heard)
-    return state
+    yield state
+    state.loading.set()
+    voice.unload()
+    voice.runtime.run(lambda: None)  # what was queued on the MLX thread has run
+
+
+def switched_on(db, *switches):
+    """The settings file beside `db`, with each of `switches` ("voice_on",
+    "pictures_on") on, as a person left them."""
+    path = db.parent / api.SETTINGS_FILE
+    saved = (
+        json.loads(path.read_text())
+        if path.exists()
+        else {"model": gateway.default_model()}
+    )
+    path.write_text(json.dumps({**saved, **dict.fromkeys(switches, True)}))
+
+
+def voice_state(client):
+    return client.get("/v0/features").json()["voice"]["state"]
 
 
 @pytest.fixture
 def voiced(db, start, model_server, names, ran, engines):
+    """The app on a Mac with voice installed and switched on, its engines loaded."""
+    switched_on(db, "voice_on")
+    with serving(db, machine=VOICED) as client:
+        until(lambda: voice_state(client) == "ready", "the engines to load")
+        yield client
+
+
+@pytest.fixture
+def voice_off(db, start, model_server, names, ran, engines):
+    """The app on a Mac with voice installed, never switched on."""
     with serving(db, machine=VOICED) as client:
         yield client
 
@@ -2000,16 +2068,29 @@ def test_voice_is_off_unless_the_app_is_made_with_it(
     def untouched(*args, **kwargs):
         raise AssertionError("voice was reached while it is off")
 
-    for name in ("use", "stt_available", "tts_available", "warm", "recognize"):
+    for name in (
+        "use",
+        "stt_available",
+        "tts_available",
+        "load",
+        "unload",
+        "state",
+        "held",
+        "hold",
+        "release",
+        "recognize",
+    ):
         monkeypatch.setattr(voice, name, untouched)
     monkeypatch.setattr(voice.tts, "choices", untouched)
     monkeypatch.setattr(runs, "Speech", untouched)
     model_server.script(reply("Four."))
+    switched_on(db, "voice_on")  # switched on on another Mac: nothing to switch on here
 
     with serving(db) as client:
         assert client.get("/v0/voice").json() == {
             "listen": False,
             "speak": False,
+            "state": "off",
             "sample_rate": None,
             "voices": [],
             "styles": [],
@@ -2061,11 +2142,14 @@ def test_voice_speaks_and_listens_with_the_machine_files_models_and_voice(
 def test_voice_on_warms_the_engines_and_says_what_it_can(
     db, start, model_server, names, ran, engines
 ):
+    switched_on(db, "voice_on")
     with serving(db, machine=VOICED) as client:
-        assert engines.warmed == 1
+        until(lambda: voice_state(client) == "ready", "the engines to load")
+        assert engines.warmed == ["stt", "tts"]
         assert client.get("/v0/voice").json() == {
             "listen": True,
             "speak": True,
+            "state": "ready",
             "sample_rate": 24000,
             **CHOICES,
         }
@@ -2073,9 +2157,11 @@ def test_voice_on_warms_the_engines_and_says_what_it_can(
     engines.speak = False
     model_server.script(reply("Four."))
     with serving(db, machine=VOICED) as client:
+        until(lambda: voice_state(client) == "ready", "the engines to load")
         assert client.get("/v0/voice").json() == {
             "listen": True,
             "speak": False,
+            "state": "ready",
             "sample_rate": None,
             "voices": [],
             "styles": [],
@@ -2744,7 +2830,7 @@ def test_a_switch_saves_the_choice_unloads_the_old_model_and_warms_the_new(
     assert switched.status_code == 200 and switched.json() == {"current": QWEN}
     assert gateway.primary_model() == QWEN
     saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
-    assert saved == {"model": QWEN, **DEFAULTS}
+    assert saved == {"model": QWEN, **DEFAULTS, **SWITCHED_OFF}
     assert status_of(chooser) == "waking"  # from the switch's answer on
     assert chooser.get("/v0/models").json()["current"] == QWEN
     loaded.set()
@@ -2924,6 +3010,8 @@ DEFAULTS = {
     "voice_style": "warm",
     "voice_pace": None,
 }
+# The switches of the features in the settings file, when nothing was switched on.
+SWITCHED_OFF = {"voice_on": False, "pictures_on": False}
 
 
 def test_spoken_replies_are_kept_beside_the_model_and_survive_a_restart(
@@ -2934,10 +3022,20 @@ def test_spoken_replies_are_kept_beside_the_model_and_survive_a_restart(
     assert changed.status_code == 200
     assert changed.json() == {**DEFAULTS, "spoken_replies": "always"}
     saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
-    assert saved == {"model": SPARK, **DEFAULTS, "spoken_replies": "always"}
+    assert saved == {
+        "model": SPARK,
+        **DEFAULTS,
+        "spoken_replies": "always",
+        **SWITCHED_OFF,
+    }
     assert choose(chooser, QWEN).status_code == 200
     saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
-    assert saved == {"model": QWEN, **DEFAULTS, "spoken_replies": "always"}
+    assert saved == {
+        "model": QWEN,
+        **DEFAULTS,
+        "spoken_replies": "always",
+        **SWITCHED_OFF,
+    }
     until(lambda: len(start.read_ahead) == 2, "the read-ahead after the switch")
 
     gateway.set_primary_model(SPARK)  # a new process starts on the default
@@ -2979,18 +3077,27 @@ def test_a_settings_file_with_only_the_model_still_loads(db, start, monkeypatch)
 
 
 def test_the_voice_is_kept_beside_the_other_settings_and_survives_a_restart(
-    voiced, db, engines
+    voice_off, db, engines
 ):
-    assert voiced.get("/v0/settings").json() == DEFAULTS
+    # voice is installed and switched off: its engines are not loaded, but what it
+    # can be is known, and the voice it would speak in can be chosen
+    assert voice_state(voice_off) == "off"
+    assert voice_off.get("/v0/settings").json() == DEFAULTS
     chosen = {"voice": "omar", "voice_style": "calm", "voice_pace": "slow"}
-    changed = voiced.put("/v0/settings", json=chosen)
+    changed = voice_off.put("/v0/settings", json=chosen)
     assert changed.status_code == 200
     assert changed.json() == {**DEFAULTS, **chosen}
     saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
-    assert saved == {"model": gateway.primary_model(), **DEFAULTS, **chosen}
+    assert saved == {
+        "model": gateway.primary_model(),
+        **DEFAULTS,
+        **chosen,
+        **SWITCHED_OFF,
+    }
     # back to the voice's own pace
-    paced = voiced.put("/v0/settings", json={"voice_pace": None})
+    paced = voice_off.put("/v0/settings", json={"voice_pace": None})
     assert paced.json() == {**DEFAULTS, **chosen, "voice_pace": None}
+    assert engines.warmed == []
 
     with serving(db, machine=VOICED) as client:
         assert client.get("/v0/settings").json() == {
@@ -3014,11 +3121,13 @@ def test_the_voice_is_kept_beside_the_other_settings_and_survives_a_restart(
         {"voice": "omar", "accent": "scottish"},
     ],
 )
-def test_a_voice_the_engine_does_not_offer_is_422_and_nothing_changes(voiced, db, body):
-    refused = voiced.put("/v0/settings", json=body)
+def test_a_voice_the_engine_does_not_offer_is_422_and_nothing_changes(
+    voice_off, db, body
+):
+    refused = voice_off.put("/v0/settings", json=body)
     assert refused.status_code == 422
     assert refused.json() == {"error": "settings"}
-    assert voiced.get("/v0/settings").json() == DEFAULTS
+    assert voice_off.get("/v0/settings").json() == DEFAULTS
     assert not (db.parent / api.SETTINGS_FILE).exists()
 
 
@@ -3129,6 +3238,7 @@ def test_the_preview_is_404_when_the_app_can_not_speak(
     with serving(db) as client, preview_of(client) as heard:
         assert heard.status_code == 404
     engines.speak = False
+    switched_on(db, "voice_on")
     with serving(db, machine=VOICED) as client, preview_of(client) as heard:
         assert heard.status_code == 404
     assert engines.speakers == []
@@ -3173,6 +3283,313 @@ def test_a_preview_does_not_touch_a_runs_speech(voiced, model_server, engines):
     assert texts == ["One here.", "Two here."]
     run_speaker = engines.speakers[0]
     assert ("feed", api.PREVIEW_LINE) not in run_speaker.heard
+
+
+# ---------- voice switched on and off ----------
+
+
+def features_of(client):
+    return client.get("/v0/features").json()
+
+
+def switch(client, name, on):
+    return client.put(f"/v0/features/{name}", json={"on": on})
+
+
+def transcribed(client):
+    return client.post(
+        "/v0/voice/transcribe",
+        content=b"RIFF" + bytes(100),
+        headers={"content-type": "audio/wav"},
+    )
+
+
+def saved_switches(db):
+    saved = json.loads((db.parent / api.SETTINGS_FILE).read_text())
+    return {key: saved.get(key) for key in SWITCHED_OFF}
+
+
+def test_installed_voice_with_no_saved_switch_is_off(voice_off, model_server, engines):
+    assert features_of(voice_off) == {
+        "voice": {"installed": True, "on": False, "state": "off"},
+        "pictures": {"installed": False, "on": False},
+    }
+    assert engines.warmed == []  # nothing loaded at the start
+    assert voice_off.get("/v0/voice").json() == {
+        "listen": False,
+        "speak": False,
+        "state": "off",
+        "sample_rate": 24000,
+        **CHOICES,  # what it can be is known while it is off
+    }
+    refused = transcribed(voice_off)
+    assert refused.status_code == 409 and refused.json() == {"error": "voice_off"}
+    with preview_of(voice_off) as heard:
+        assert heard.status_code == 409
+        assert json.loads(heard.read()) == {"error": "voice_off"}
+    model_server.script(reply("Four."))
+    thread_id = new_thread(voice_off)
+    whole_spoken_turn(voice_off, thread_id, "2+2?")  # not read aloud
+    with speech_of(voice_off, thread_id) as heard:
+        assert heard.status_code == 404
+    assert engines.speakers == [] and engines.clips == []
+
+
+def test_switching_voice_on_loads_the_engines_in_the_background(voice_off, db, engines):
+    engines.loading.clear()
+
+    switched = switch(voice_off, "voice", True)
+
+    assert switched.status_code == 200
+    assert switched.json()["voice"] == {
+        "installed": True,
+        "on": True,
+        "state": "loading",
+    }
+    assert saved_switches(db) == {"voice_on": True, "pictures_on": False}
+    assert voice_off.get("/v0/voice").json()["listen"] is False  # not loaded yet
+    engines.loading.set()
+    until(lambda: voice_state(voice_off) == "ready", "the engines to load")
+    assert engines.warmed == ["stt", "tts"]
+    assert voice_off.get("/v0/voice").json()["listen"] is True
+    assert transcribed(voice_off).status_code == 200
+    again = switch(voice_off, "voice", True)  # on already: nothing happens
+    assert again.status_code == 200 and again.json()["voice"]["state"] == "ready"
+    voice.runtime.run(lambda: None)
+    assert engines.warmed == ["stt", "tts"]
+
+
+def test_switching_voice_off_stops_its_speech_and_unloads_the_engines(
+    voiced, db, model_server, engines
+):
+    model_server.script(reply("One here. Two here."))
+    thread_id = new_thread(voiced)
+    whole_spoken_turn(voiced, thread_id, "count")  # its speech is not read yet
+    [speaker] = engines.speakers
+
+    switched = switch(voiced, "voice", False)
+
+    assert switched.status_code == 200
+    assert switched.json()["voice"] == {"installed": True, "on": False, "state": "off"}
+    assert speaker.heard[-1] == ("cancel",)
+    with speech_of(voiced, thread_id) as heard:
+        assert [m["event"] for m in parse(heard)] == ["end"]  # nothing more is said
+    voice.runtime.run(lambda: None)
+    assert voice.stt._model is None and voice.tts._tts is None
+    assert engines.cleared == 1
+    assert saved_switches(db) == SWITCHED_OFF
+    assert voice.state() == "unloaded"
+    assert transcribed(voiced).status_code == 409
+
+
+def test_a_load_that_ends_after_voice_is_switched_off_leaves_nothing_loaded(
+    voice_off, engines
+):
+    engines.loading.clear()
+    assert switch(voice_off, "voice", True).json()["voice"]["state"] == "loading"
+
+    assert switch(voice_off, "voice", False).json()["voice"]["state"] == "off"
+    engines.loading.set()
+    voice.runtime.run(lambda: None)
+
+    assert engines.warmed == ["stt", "tts"]  # it loaded, then was let go
+    assert voice.state() == "unloaded"
+    assert voice.stt._model is None and voice.tts._tts is None
+
+
+def test_while_the_engines_load_a_clip_and_a_preview_are_409_and_load_nothing(
+    voice_off, engines, monkeypatch
+):
+    def loads():
+        raise AssertionError("an engine was loaded by a use")
+
+    monkeypatch.setattr(voice.stt, "_load", loads)
+    monkeypatch.setattr(voice.tts, "_load", loads)
+    engines.loading.clear()
+    switch(voice_off, "voice", True)
+
+    refused = transcribed(voice_off)
+    assert refused.status_code == 409 and refused.json() == {"error": "voice_off"}
+    with preview_of(voice_off) as heard:
+        assert heard.status_code == 409
+    assert engines.clips == [] and engines.speakers == []
+
+
+def test_a_clip_whose_engine_was_unloaded_meanwhile_is_409(voiced, monkeypatch):
+    def unloaded(clip, sample_rate=16000):
+        raise voice.NotLoaded("the speech-in model is not loaded")
+
+    monkeypatch.setattr(voice, "recognize", unloaded)
+
+    refused = transcribed(voiced)
+
+    assert refused.status_code == 409 and refused.json() == {"error": "voice_off"}
+
+
+def test_a_failed_load_says_so(voice_off, engines):
+    engines.fail = True
+
+    switch(voice_off, "voice", True)
+
+    until(lambda: voice_state(voice_off) == "failed", "the load to fail")
+    assert voice_off.get("/v0/voice").json()["speak"] is False
+
+
+def test_a_hold_puts_voice_away_without_changing_the_switch(voiced, db, engines):
+    assert voice.hold("video") is True
+
+    assert features_of(voiced)["voice"] == {
+        "installed": True,
+        "on": True,
+        "state": "away",
+    }
+    assert voiced.get("/v0/voice").json()["listen"] is False
+    assert transcribed(voiced).status_code == 409
+    voice.runtime.run(lambda: None)
+    assert voice.stt._model is None and voice.tts._tts is None
+    assert saved_switches(db)["voice_on"] is True
+    # switched off and on again while held: saved, nothing loads
+    assert switch(voiced, "voice", False).json()["voice"]["state"] == "off"
+    assert switch(voiced, "voice", True).json()["voice"]["state"] == "away"
+    assert saved_switches(db)["voice_on"] is True
+    voice.runtime.run(lambda: None)
+    assert engines.warmed == ["stt", "tts"]
+
+    voice.release("video")
+
+    until(lambda: voice_state(voiced) == "ready", "the engines to load again")
+    assert engines.warmed == ["stt", "tts"] * 2
+    assert saved_switches(db)["voice_on"] is True
+
+
+def test_a_release_after_voice_was_switched_off_loads_nothing(voiced, db, engines):
+    voice.hold("video")
+    switch(voiced, "voice", False)
+
+    voice.release("video")
+    voice.runtime.run(lambda: None)
+
+    assert features_of(voiced)["voice"]["state"] == "off"
+    assert voice.state() == "unloaded"
+    assert engines.warmed == ["stt", "tts"]
+    assert saved_switches(db)["voice_on"] is False
+
+
+def test_no_feature_switch_while_a_turn_runs(voice_off, db, model_server, engines):
+    stalled = Stalled(before=piece("Working "), after=piece("on it.") + final())
+    model_server.script(stalled)
+    thread_id = new_thread(voice_off)
+    with send(voice_off, thread_id, "summarise my week") as response:
+        stream = parse(response)
+        next(stream), next(stream)  # turn, then the first delta
+        refused = switch(voice_off, "voice", True)
+        stalled.finish()
+        list(stream)
+    assert refused.status_code == 409 and refused.json() == {"error": "busy"}
+    assert not (db.parent / api.SETTINGS_FILE).exists()
+    assert features_of(voice_off)["voice"]["on"] is False
+    assert engines.warmed == []
+
+
+def test_a_feature_this_mac_does_not_install_can_not_be_switched_on(client, db):
+    for name in ("voice", "pictures"):
+        refused = switch(client, name, True)
+        assert refused.status_code == 422
+        assert refused.json() == {"error": "not_installed"}
+        off = switch(client, name, False)  # off: answered, nothing changes
+        assert off.status_code == 200
+        assert off.json() == {
+            "voice": {"installed": False, "on": False, "state": "off"},
+            "pictures": {"installed": False, "on": False},
+        }
+    assert not (db.parent / api.SETTINGS_FILE).exists()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"on": 1},
+        {"on": "yes"},
+        {"on": None},
+        {"on": True, "now": True},
+        {"enabled": True},
+        [True],
+        True,
+    ],
+)
+def test_a_switch_that_is_not_on_true_or_false_is_422(voice_off, db, body):
+    refused = voice_off.put("/v0/features/voice", json=body)
+
+    assert refused.status_code == 422 and refused.json() == {"error": "features"}
+    assert not (db.parent / api.SETTINGS_FILE).exists()
+
+
+def test_a_switch_that_is_not_json_is_422_and_an_unknown_feature_404(voice_off):
+    refused = voice_off.put("/v0/features/voice", content=b"on")
+    assert refused.status_code == 422 and refused.json() == {"error": "features"}
+    assert switch(voice_off, "video", True).status_code == 404
+
+
+@pytest.mark.parametrize("key", ["voice_on", "pictures_on"])
+def test_the_switches_are_not_settings(voice_off, db, key):
+    refused = voice_off.put("/v0/settings", json={key: True})
+
+    assert refused.status_code == 422
+    assert voice_off.get("/v0/settings").json() == DEFAULTS
+    assert not (db.parent / api.SETTINGS_FILE).exists()
+
+
+def test_the_switch_survives_a_restart(db, start, model_server, names, ran, engines):
+    with serving(db, machine=VOICED) as client:
+        switch(client, "voice", True)
+        until(lambda: voice_state(client) == "ready", "the engines to load")
+    voice.unload()  # a new process starts with nothing loaded
+
+    with serving(db, machine=VOICED) as client:
+        until(lambda: voice_state(client) == "ready", "the engines to load")
+        assert features_of(client)["voice"]["on"] is True
+        switch(client, "voice", False)
+
+    with serving(db, machine=VOICED) as client:
+        assert features_of(client)["voice"] == {
+            "installed": True,
+            "on": False,
+            "state": "off",
+        }
+    assert engines.warmed == ["stt", "tts"] * 2
+
+
+@pytest.mark.parametrize("value", ["yes", 1, None, ["on"]])
+def test_a_saved_switch_that_is_not_true_or_false_is_off(
+    db, start, model_server, names, ran, engines, caplog, value
+):
+    (db.parent / api.SETTINGS_FILE).write_text(
+        json.dumps({"model": gateway.default_model(), "voice_on": value})
+    )
+    with caplog.at_level("WARNING", logger="assistant.api.app"):
+        with serving(db, machine=VOICED) as client:
+            assert features_of(client)["voice"]["on"] is False
+    assert "voice_on is not true or false" in caplog.text
+    assert engines.warmed == []
+
+
+def test_a_saved_voice_survives_a_start_with_voice_off(
+    db, start, model_server, names, ran, engines
+):
+    chosen = {"voice": "omar", "voice_style": "calm", "voice_pace": "fast"}
+    (db.parent / api.SETTINGS_FILE).write_text(json.dumps(chosen))
+    with serving(db, machine=VOICED) as client:
+        assert features_of(client)["voice"]["on"] is False
+        assert client.get("/v0/settings").json() == {**DEFAULTS, **chosen}
+        assert client.put("/v0/settings", json={"voice": "nina"}).status_code == 200
+        switch(client, "voice", True)
+        until(lambda: voice_state(client) == "ready", "the engines to load")
+        assert client.get("/v0/settings").json() == {
+            **DEFAULTS,
+            **chosen,
+            "voice": "nina",
+        }
 
 
 def test_about_says_where_the_data_is_kept(client, db):

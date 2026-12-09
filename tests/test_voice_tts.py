@@ -32,8 +32,9 @@ class _FakeEngine:
 
 @pytest.fixture
 def fake_engine(monkeypatch):
+    """The engine, faked, as the warm-up leaves it: loaded."""
     eng = _FakeEngine()
-    monkeypatch.setattr(voice.tts, "_load", lambda: eng)
+    monkeypatch.setattr(voice.tts, "_tts", eng)
     return eng
 
 

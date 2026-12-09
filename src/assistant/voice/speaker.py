@@ -47,6 +47,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import weakref
 from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -116,6 +117,21 @@ def _opening(raw: str) -> int | None:
     return None
 
 
+# The speakers that may still speak: an unload of the engines cancels them (`cancel_all`).
+# A speaker leaves once it is cancelled or its chunks have all been read.
+_live: weakref.WeakSet[Speaker] = weakref.WeakSet()
+_live_lock = threading.Lock()
+
+
+def cancel_all() -> bool:
+    """Cancel every speaker that may still speak. True when there was one."""
+    with _live_lock:
+        speakers = list(_live)
+    for live in speakers:
+        live.cancel()
+    return bool(speakers)
+
+
 @dataclass(frozen=True)
 class AudioChunk:
     """One piece of the sound of a released item (a sentence, or the turn's opening clause).
@@ -151,6 +167,8 @@ class Speaker:
         self._cancelled = False
         self._emitted = False
         self._cv = threading.Condition()
+        with _live_lock:
+            _live.add(self)
 
     def _sentences(self) -> list[str]:
         if not self._raw:
@@ -225,6 +243,8 @@ class Speaker:
             self._queue.clear()
             self._raw = ""
             self._cv.notify_all()
+        with _live_lock:
+            _live.discard(self)
 
     def _take(self) -> tuple[str, bool] | None:
         """Block for the next (sentence, is_last); None once cancelled, or ended and drained."""
@@ -241,6 +261,13 @@ class Speaker:
 
     def chunks(self):
         """Yield an AudioChunk per piece. Silent (no yields) when TTS is unavailable."""
+        try:
+            yield from self._chunks()
+        finally:
+            with _live_lock:
+                _live.discard(self)
+
+    def _chunks(self):
         if not tts.available():
             return
         import numpy as np

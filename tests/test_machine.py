@@ -667,6 +667,7 @@ def test_the_file_is_read_once_for_a_whole_run(
 
     monkeypatch.setattr(Path, "open", counting)
     db = tmp_path / "app.db"
+    test_pictures.switched_on(db)
     monkeypatch.setattr(
         main,
         "create_app",
