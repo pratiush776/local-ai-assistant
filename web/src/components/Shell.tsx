@@ -22,6 +22,7 @@ import {
   useLatestThread,
   usePendingMessage,
   useServices,
+  useVoiceFollowsFeatures,
   type ShellContext,
 } from '../services'
 import { afterTransitions, slideFrom } from '../theme/motion'
@@ -51,6 +52,7 @@ export function Shell() {
   const pending = usePendingMessage(threadId)
   const docked = useSyncExternalStore(subscribePanel, currentPanel) === 'open'
   const open = useAppView(onScreen)
+  useVoiceFollowsFeatures()
   // An app could not be opened from the Apps menu (or, while one was being switched,
   // closed): one line says so, with the app's name, for a few seconds.
   const [appFailed, setAppFailed] = useState<string | null>(null)

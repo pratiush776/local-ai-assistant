@@ -1,19 +1,20 @@
 import { join } from 'node:path'
 import type { Locator, Page, Request } from '@playwright/test'
-import { expect, SETTINGS_AT_START, test, VOICE_ON } from './fixtures'
+import { expect, SETTINGS_AT_START, test, VOICE_ON, VOICE_READY, voiceOn } from './fixtures'
 
-// The Settings dialog and its five sections against the stand-in backend (mock/server.mjs:
+// The Settings dialog and its six sections against the stand-in backend (mock/server.mjs:
 // three models, one that can not use tools, a switch busy while a turn runs; spoken replies
-// and the voice kept, a sample line spoken; Gmail connected, Google Calendar signed out,
-// Google Drive not set up). The stand-in keeps what is chosen across tests, so none assumes
-// which model answers, and each test that changes a setting or a connection puts it back.
+// and the voice kept, a sample line spoken; voice not installed, pictures installed and on;
+// Gmail connected, Google Calendar signed out, Google Drive not set up). The stand-in keeps
+// what is chosen across tests, so none assumes which model answers, and each test that
+// changes a setting, a switch or a connection puts it back.
 
 const SPARK = 'maternion/spark-x2.6:4b'
 const QWEN = 'qwen3.5:9b-q4_K_M'
 const GEMMA = 'gemma3:12b'
 /** Each model by the name it is shown by, the stand-in's `label`. */
 const LABELS: Record<string, string> = { [SPARK]: 'Spark', [QWEN]: 'Qwen 3.5', [GEMMA]: 'Gemma 3' }
-const SECTIONS = ['Appearance', 'Model', 'Voice', 'Connections', 'About'] as const
+const SECTIONS = ['Appearance', 'Model', 'Voice', 'Pictures', 'Connections', 'About'] as const
 type Section = (typeof SECTIONS)[number]
 
 const settingsButton = (page: Page) =>
@@ -106,10 +107,39 @@ async function settled(page: Page) {
 const isMessage = (request: Request) =>
   request.method() === 'POST' && /\/v0\/threads\/[^/]+\/messages$/.test(request.url())
 
+/** The switch of the feature `name`, in its own section, named by its row. */
+const switchOf = (page: Page, name: 'Voice' | 'Pictures') =>
+  section(page, name).getByRole('switch', { name, exact: true })
+
+/** Where voice is, as `/v0/features` gives it. */
+type VoiceAt = 'off' | 'loading' | 'ready' | 'away' | 'failed'
+
+/** `/v0/voice` while voice is not ready: it lists what it speaks in, and does neither. */
+const voiceAt = (state: VoiceAt) =>
+  state === 'ready' ? VOICE_ON : { ...VOICE_ON, listen: false, speak: false, state }
+
+/** `/v0/features` with voice installed and at `state` (on unless off); pictures on. */
+const featuresAt = (state: VoiceAt) => ({
+  ...VOICE_READY,
+  voice: { installed: true, on: state !== 'off', state },
+})
+
+/** Stands in a backend whose voice is installed and at `state`. */
+async function voiceStandsAt(page: Page, state: VoiceAt) {
+  await page.route('**/v0/voice', (route) => route.fulfill({ json: voiceAt(state) }))
+  await page.route('**/v0/features', (route) => route.fulfill({ json: featuresAt(state) }))
+}
+
+/** Puts the stand-in's pictures back on. */
+async function picturesBackOn(page: Page) {
+  const res = await page.request.put('/v0/features/pictures', { data: { on: true } })
+  expect(res.status()).toBe(200)
+}
+
 test.describe('at 1440 wide', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
-  test('Settings opens on Appearance, with the five sections listed in order', async ({ page }) => {
+  test('Settings opens on Appearance, with the six sections listed in order', async ({ page }) => {
     await page.goto('/')
     await settingsButton(page).click()
     await expect(dialog(page).getByRole('heading', { name: 'Settings' })).toBeVisible()
@@ -281,19 +311,241 @@ test.describe('at 1440 wide', () => {
     await expect(theme()).toHaveAccessibleName('Theme Match the Mac')
   })
 
-  test('without a voice build the Voice section says voice is off', async ({ page }) => {
+  test('where voice is not set up, its switch is off and can not be pressed, and no voice rows show', async ({
+    page,
+  }) => {
+    const puts: string[] = []
+    page.on('request', (request) => {
+      if (request.method() === 'PUT' && request.url().includes('/v0/features/')) puts.push(request.url())
+    })
     await page.goto('/')
     await open(page, 'Voice')
-    await expect(
-      section(page, 'Voice').getByText('Voice is off in this copy of Splash.'),
-    ).toBeVisible()
-    await expect(section(page, 'Voice').getByRole('button')).toHaveCount(0)
+    const voice = section(page, 'Voice')
+    await expect(voice.getByText('How Splash listens and speaks.')).toBeVisible()
+    await expect(switchOf(page, 'Voice')).toHaveAttribute('aria-checked', 'false')
+    await expect(switchOf(page, 'Voice')).toHaveAttribute('aria-disabled', 'true')
+    await expect(switchOf(page, 'Voice')).toHaveAccessibleDescription('Not set up on this Mac.')
+    await expect(voice.getByText('Not set up on this Mac.')).toBeVisible()
+    await switchOf(page, 'Voice').click({ force: true })
+    await expect(switchOf(page, 'Voice')).toHaveAttribute('aria-checked', 'false')
+    await expect(voice.getByRole('button')).toHaveCount(0)
+    await expect(voice.getByText('Microphone', { exact: true })).toHaveCount(0)
+    await expect(voice.getByRole('alert')).toHaveCount(0)
+    expect(puts).toEqual([])
+  })
+
+  test('the Voice switch shows where voice is: off, loading, ready, away, failed', async ({
+    page,
+  }) => {
+    const voice = section(page, 'Voice')
+    const rows = voice.locator('[inert]')
+    const speaking = voice.getByRole('button', { name: /^Spoken replies / })
+    for (const state of ['off', 'loading', 'ready', 'away', 'failed'] as const) {
+      await page.unrouteAll()
+      await voiceStandsAt(page, state)
+      await page.goto('/')
+      await open(page, 'Voice')
+      const toggle = switchOf(page, 'Voice')
+      await expect(toggle, state).toHaveAttribute('aria-checked', state === 'off' ? 'false' : 'true')
+      await expect(toggle, state).not.toHaveAttribute('aria-disabled', 'true')
+      const line = {
+        off: 'Splash listens and speaks, on this Mac.',
+        loading: 'Loading…',
+        ready: 'Splash listens and speaks, on this Mac.',
+        away: 'Away during a video',
+        failed: 'Splash listens and speaks, on this Mac.',
+      }[state]
+      await expect(toggle, state).toHaveAccessibleDescription(line)
+      if (state === 'off' || state === 'failed') {
+        await expect(voice.getByText('Spoken replies'), state).toHaveCount(0)
+        await expect(voice.getByText('Microphone', { exact: true }), state).toHaveCount(0)
+      }
+      if (state === 'failed') {
+        await expect(voice.getByRole('alert')).toHaveText(
+          "Voice couldn't start. Switch it off and on to try again.",
+        )
+      } else {
+        await expect(voice.getByRole('alert'), state).toHaveCount(0)
+      }
+      if (state === 'ready') {
+        await expect(speaking).toBeVisible()
+        await expect(voice.getByText('Microphone', { exact: true })).toBeVisible()
+        await expect(rows).toHaveCount(0)
+      }
+      if (state === 'loading' || state === 'away') {
+        // The rows of the spoken answers, dimmed and out of reach; no microphone.
+        await expect(rows, state).toHaveCount(1)
+        await expect(rows.getByText('Spoken replies'), state).toBeVisible()
+        await expect(rows, state).toHaveCSS('opacity', '0.45')
+        await expect(voice.getByText('Microphone', { exact: true }), state).toHaveCount(0)
+        // Out of reach: the keyboard goes past them.
+        await toggle.focus()
+        await page.keyboard.press('Tab')
+        expect(await page.evaluate(() => document.activeElement?.closest('[inert]') ?? null), state).toBeNull()
+      }
+      if (state === 'loading') {
+        const dot = voice.locator('.animate-breathe')
+        await expect(dot).toBeVisible()
+        await expect(dot).toHaveCSS('animation-duration', '1.6s')
+      }
+    }
+  })
+
+  test('switched on, voice loads with Settings closed too; then the microphone and the rows come, and the reads stop', async ({
+    page,
+  }) => {
+    let state: VoiceAt = 'off'
+    let reads = 0
+    let loadingReads = 0
+    await page.route('**/v0/voice', (route) => route.fulfill({ json: voiceAt(state) }))
+    await page.route('**/v0/features', (route) => {
+      reads += 1
+      if (state === 'loading' && (loadingReads += 1) >= 3) state = 'ready'
+      return route.fulfill({ json: featuresAt(state) })
+    })
+    const sent: unknown[] = []
+    await page.route('**/v0/features/voice', (route) => {
+      sent.push(route.request().postDataJSON())
+      state = 'loading'
+      return route.fulfill({ json: featuresAt('loading') })
+    })
+    await page.goto('/')
+    await expect(page.getByRole('button', { name: /^Hold to talk/ })).toHaveCount(0)
+    await open(page, 'Voice')
+    await switchOf(page, 'Voice').click()
+    await expect(switchOf(page, 'Voice')).toHaveAttribute('aria-checked', 'true')
+    await expect(section(page, 'Voice').getByText('Loading…')).toBeVisible()
+    expect(sent).toEqual([{ on: true }])
+
+    await page.keyboard.press('Escape')
+    await expect(dialog(page)).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /^Hold to talk/ })).toBeVisible({ timeout: 10_000 })
+    const settledReads = reads
+    await page.waitForTimeout(2500)
+    expect(reads, 'reads after voice is ready').toBe(settledReads)
+
+    await open(page, 'Voice')
+    await expect(section(page, 'Voice').getByRole('button', { name: /^Spoken replies / })).toBeVisible()
+    await expect(section(page, 'Voice').getByText('Microphone', { exact: true })).toBeVisible()
+  })
+
+  test('switched off, voice goes from Settings and from the message box', async ({ page }) => {
+    let state: VoiceAt = 'ready'
+    await page.route('**/v0/voice', (route) => route.fulfill({ json: voiceAt(state) }))
+    await page.route('**/v0/features', (route) => route.fulfill({ json: featuresAt(state) }))
+    await page.route('**/v0/features/voice', (route) => {
+      state = route.request().postDataJSON().on ? 'loading' : 'off'
+      return route.fulfill({ json: featuresAt(state) })
+    })
+    await page.goto('/')
+    await expect(page.getByRole('button', { name: /^Hold to talk/ })).toBeVisible()
+    await open(page, 'Voice')
+    await switchOf(page, 'Voice').click()
+    await expect(switchOf(page, 'Voice')).toHaveAttribute('aria-checked', 'false')
+    await expect(section(page, 'Voice').getByText('Spoken replies')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('button', { name: /^Hold to talk/ })).toHaveCount(0)
+  })
+
+  test('Pictures has its own switch, kept by the backend, and About follows it', async ({ page }) => {
+    const sent: unknown[] = []
+    page.on('request', (request) => {
+      if (request.method() === 'PUT' && request.url().endsWith('/v0/features/pictures'))
+        sent.push(request.postDataJSON())
+    })
+    try {
+      await page.goto('/')
+      await open(page, 'Pictures')
+      const pictures = section(page, 'Pictures')
+      await expect(pictures.getByText('Pictures Splash draws for you.')).toBeVisible()
+      await expect(switchOf(page, 'Pictures')).toHaveAttribute('aria-checked', 'true')
+      await expect(switchOf(page, 'Pictures')).toHaveAccessibleDescription(
+        'Splash draws a picture when you ask for one, on this Mac.',
+      )
+      await switchOf(page, 'Pictures').click()
+      await expect(switchOf(page, 'Pictures')).toHaveAttribute('aria-checked', 'false')
+      await expect.poll(() => sent).toEqual([{ on: false }])
+      await expect(pictures.getByRole('alert')).toHaveCount(0)
+      await sectionList(page).getByRole('button', { name: 'About', exact: true }).click()
+      await expect(section(page, 'About').locator('dd').nth(3)).toHaveText('Off')
+
+      await page.reload()
+      await open(page, 'Pictures')
+      await expect(switchOf(page, 'Pictures')).toHaveAttribute('aria-checked', 'false')
+      // By keyboard: Space turns it back on.
+      await switchOf(page, 'Pictures').focus()
+      await page.keyboard.press('Space')
+      await expect(switchOf(page, 'Pictures')).toHaveAttribute('aria-checked', 'true')
+      await expect.poll(() => sent).toEqual([{ on: false }, { on: true }])
+      await sectionList(page).getByRole('button', { name: 'About', exact: true }).click()
+      await expect(section(page, 'About').locator('dd').nth(3)).toHaveText('On')
+    } finally {
+      await picturesBackOn(page)
+    }
+  })
+
+  test('where pictures are not set up, their switch is off and can not be pressed', async ({ page }) => {
+    await page.route('**/v0/features', (route) =>
+      route.fulfill({
+        json: {
+          voice: { installed: false, on: false, state: 'off' },
+          pictures: { installed: false, on: false },
+        },
+      }),
+    )
+    await page.goto('/')
+    await open(page, 'Pictures')
+    await expect(switchOf(page, 'Pictures')).toHaveAttribute('aria-checked', 'false')
+    await expect(switchOf(page, 'Pictures')).toHaveAttribute('aria-disabled', 'true')
+    await expect(switchOf(page, 'Pictures')).toHaveCSS('opacity', '0.45')
+    await expect(switchOf(page, 'Pictures')).toHaveAccessibleDescription('Not set up on this Mac.')
+    await sectionList(page).getByRole('button', { name: 'About', exact: true }).click()
+    await expect(section(page, 'About').locator('dd').nth(3)).toHaveText('Not set up')
+  })
+
+  test('while an answer is written, a switch steps back with a line; it clears on the next change', async ({
+    page,
+  }) => {
+    try {
+      await page.goto('/')
+      const field = page.getByLabel('Message Splash')
+      await field.fill(`Tell me something slow ${Date.now()}`)
+      await field.press('Enter')
+      await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
+
+      await open(page, 'Pictures')
+      const pictures = section(page, 'Pictures')
+      await switchOf(page, 'Pictures').click()
+      await expect(pictures.getByRole('alert')).toHaveText('Splash is answering. Try again in a moment.')
+      await expect(switchOf(page, 'Pictures')).toHaveAttribute('aria-checked', 'true')
+
+      await page.keyboard.press('Escape')
+      await page.getByRole('button', { name: 'Stop' }).click()
+      await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
+      await open(page, 'Pictures')
+      await switchOf(page, 'Pictures').click()
+      await expect(switchOf(page, 'Pictures')).toHaveAttribute('aria-checked', 'false')
+      await expect(pictures.getByRole('alert')).toHaveCount(0)
+    } finally {
+      await picturesBackOn(page)
+    }
+  })
+
+  test("a switch the backend did not take steps back with Couldn't save that.", async ({ page }) => {
+    await page.route('**/v0/features/pictures', (route) =>
+      route.fulfill({ status: 500, json: { error: 'internal' } }),
+    )
+    await page.goto('/')
+    await open(page, 'Pictures')
+    await switchOf(page, 'Pictures').click()
+    await expect(section(page, 'Pictures').getByRole('alert')).toHaveText("Couldn't save that.")
+    await expect(switchOf(page, 'Pictures')).toHaveAttribute('aria-checked', 'true')
   })
 
   test('with voice, spoken replies and the microphone are shown; the choice is kept', async ({
     page,
   }) => {
-    await page.route('**/v0/voice', (route) => route.fulfill({ json: VOICE_ON }))
+    await voiceOn(page)
     await page.goto('/')
     await open(page, 'Voice')
     const voice = section(page, 'Voice')
@@ -322,7 +574,7 @@ test.describe('at 1440 wide', () => {
   })
 
   test('a typed message asks for its answer to be spoken only under Always', async ({ page }) => {
-    await page.route('**/v0/voice', (route) => route.fulfill({ json: VOICE_ON }))
+    await voiceOn(page)
     try {
       for (const [choice, speak] of [
         ['Always', true],
@@ -352,7 +604,7 @@ test.describe('at 1440 wide', () => {
   test('a voice, style and pace are picked from small menus, saved, and heard at once', async ({
     page,
   }) => {
-    await page.route('**/v0/voice', (route) => route.fulfill({ json: VOICE_ON }))
+    await voiceOn(page)
     const saved: unknown[] = []
     const previews: string[] = []
     page.on('request', (request) => {
@@ -447,7 +699,7 @@ test.describe('at 1440 wide', () => {
   })
 
   test('a voice the backend did not save is put back, and no sample plays', async ({ page }) => {
-    await page.route('**/v0/voice', (route) => route.fulfill({ json: VOICE_ON }))
+    await voiceOn(page)
     await page.route('**/v0/settings', (route) =>
       route.request().method() === 'PUT'
         ? route.fulfill({ status: 422, json: { error: 'settings' } })
@@ -471,11 +723,15 @@ test.describe('at 1440 wide', () => {
   test('where the backend can listen but not speak, only the microphone is shown', async ({
     page,
   }) => {
-    await page.route('**/v0/voice', (route) =>
-      route.fulfill({
-        json: { listen: true, speak: false, sample_rate: null, voices: [], styles: [], paces: [] },
-      }),
-    )
+    await voiceOn(page, {
+      listen: true,
+      speak: false,
+      state: 'ready',
+      sample_rate: null,
+      voices: [],
+      styles: [],
+      paces: [],
+    })
     await page.goto('/')
     await open(page, 'Voice')
     const voice = section(page, 'Voice')
@@ -571,7 +827,7 @@ test.describe('at 1440 wide', () => {
     }
   })
 
-  test('About: everything stays on this Mac, then the version, model, voice and data folder', async ({
+  test('About: everything stays on this Mac, then the version, model, voice, pictures and data folder', async ({
     page,
   }) => {
     await page.goto('/')
@@ -581,15 +837,31 @@ test.describe('at 1440 wide', () => {
     await expect(about).toContainText(
       'Your chats, mail and reminders are read and kept here. Nothing is sent to a cloud model.',
     )
-    await expect(about.locator('dt')).toHaveText(['Version', 'Model', 'Voice', 'Data'])
+    await expect(about.locator('dt')).toHaveText(['Version', 'Model', 'Voice', 'Pictures', 'Data'])
     await expect(about.locator('dd').nth(0)).toHaveText('stand-in')
     // The model by its label.
     const { current: answering } = await (await page.request.get('/v0/models')).json()
     await expect(about.locator('dd').nth(1)).toHaveText(
       new RegExp(`^${LABELS[answering]} · (ready|waking up)$`),
     )
-    await expect(about.locator('dd').nth(2)).toHaveText('Off')
-    await expect(about.locator('dd').nth(3)).toHaveText('/Users/someone/Splash/data')
+    await expect(about.locator('dd').nth(2)).toHaveText('Not set up')
+    await expect(about.locator('dd').nth(3)).toHaveText('On')
+    await expect(about.locator('dd').nth(4)).toHaveText('/Users/someone/Splash/data')
+  })
+
+  test('About names where voice is: On, Off, Loading, Away', async ({ page }) => {
+    for (const [state, fact] of [
+      ['ready', 'On'],
+      ['off', 'Off'],
+      ['loading', 'Loading'],
+      ['away', 'Away'],
+    ] as const) {
+      await page.unrouteAll()
+      await voiceStandsAt(page, state)
+      await page.goto('/')
+      await open(page, 'About')
+      await expect(section(page, 'About').locator('dd').nth(2), state).toHaveText(fact)
+    }
   })
 })
 
@@ -623,7 +895,7 @@ test('in the chats sheet, Escape closes only Settings and focus returns to its b
   await expect(sheet.getByRole('button', { name: 'Settings' })).toBeFocused()
 })
 
-test('in a narrow window Settings is one page of the five sections, scrolled as one', async ({
+test('in a narrow window Settings is one page of the six sections, scrolled as one', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 })
@@ -696,9 +968,7 @@ test('beside the list, scrolled to its end, the button that ends a section keeps
   // A short window, so the sections scroll; a backend that speaks and does not listen, so
   // Hear it ends Voice.
   await page.setViewportSize({ width: 720, height: 340 })
-  await page.route('**/v0/voice', (route) =>
-    route.fulfill({ json: { ...VOICE_ON, listen: false } }),
-  )
+  await voiceOn(page, { ...VOICE_ON, listen: false })
   await page.goto('/')
   await page.getByRole('button', { name: 'Chats' }).click()
   await page.getByRole('dialog', { name: 'Chats' }).getByRole('button', { name: 'Settings' }).click()
@@ -728,7 +998,7 @@ test('the Voice section fits every check width in both themes, its menus too; sc
   page,
 }) => {
   test.setTimeout(180_000)
-  await page.route('**/v0/voice', (route) => route.fulfill({ json: VOICE_ON }))
+  await voiceOn(page)
   const screens = join(test.info().project.outputDir, 'screens')
   for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: scheme })
@@ -798,7 +1068,7 @@ test.describe('the Voice section at 1440 wide and 200% zoom', () => {
   test.use({ viewport: { width: 720, height: 450 }, deviceScaleFactor: 2 })
 
   test('its controls fit and are reached by scrolling the dialog; screenshots', async ({ page }) => {
-    await page.route('**/v0/voice', (route) => route.fulfill({ json: VOICE_ON }))
+    await voiceOn(page)
     const screens = join(test.info().project.outputDir, 'screens')
     for (const scheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme: scheme })
@@ -837,7 +1107,7 @@ test('every section fits a narrow, a half-screen and a wide window in both theme
   page,
 }) => {
   test.setTimeout(180_000)
-  await page.route('**/v0/voice', (route) => route.fulfill({ json: VOICE_ON }))
+  await voiceOn(page)
   const screens = join(test.info().project.outputDir, 'screens')
   for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: scheme })
@@ -866,8 +1136,9 @@ test('every section fits a narrow, a half-screen and a wide window in both theme
         if (name === 'Model') await expect(section(page, name).getByRole('radio')).toHaveCount(3)
         if (name === 'Connections')
           await expect(section(page, name).getByRole('group')).toHaveCount(3)
+        if (name === 'Pictures') await expect(switchOf(page, 'Pictures')).toBeVisible()
         if (name === 'About')
-          await expect(section(page, name).locator('dd').nth(3)).not.toHaveText('…')
+          await expect(section(page, name).locator('dd').nth(4)).not.toHaveText('…')
         const sideways = await page.evaluate(() => {
           const root = document.documentElement
           return root.scrollWidth > root.clientWidth
@@ -882,5 +1153,120 @@ test('every section fits a narrow, a half-screen and a wide window in both theme
         })
       }
     }
+  }
+})
+
+test('the switch rows fit every check width in both themes, the switch keeping its size', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme })
+    // Half of a split screen first, then the rest of web/DESIGN.md's check widths.
+    for (const width of [720, 320, 390, 864, 1024, 1440, 1920]) {
+      await page.unrouteAll()
+      await voiceStandsAt(page, 'loading')
+      await page.setViewportSize({ width, height: 900 })
+      await page.goto('/')
+      await expect(page.locator('html')).toHaveAttribute('data-theme', scheme)
+      if (width < 896) {
+        await page.getByRole('button', { name: 'Chats' }).click()
+        await page.getByRole('dialog', { name: 'Chats' }).getByRole('button', { name: 'Settings' }).click()
+      } else {
+        await settingsButton(page).click()
+      }
+      const rem = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))
+      for (const name of ['Voice', 'Pictures'] as const) {
+        if (await sectionList(page).isVisible()) {
+          await sectionList(page).getByRole('button', { name, exact: true }).click()
+        }
+        const toggle = switchOf(page, name)
+        await toggle.scrollIntoViewIfNeeded()
+        const box = (await toggle.boundingBox())!
+        expect(box.width, `${name} switch width at ${width}`).toBeCloseTo(2.6 * rem, 0)
+        expect(box.height, `${name} switch height at ${width}`).toBeCloseTo(1.5 * rem, 0)
+        // What takes a press is 2.75rem each way (web/DESIGN.md), around the drawn track.
+        const target = await toggle.evaluate((element) => {
+          const style = getComputedStyle(element, '::before')
+          return { width: parseFloat(style.width), height: parseFloat(style.height) }
+        })
+        expect(target.width, `${name} target width at ${width}`).toBeGreaterThanOrEqual(2.75 * rem - 0.5)
+        expect(target.height, `${name} target height at ${width}`).toBeGreaterThanOrEqual(2.75 * rem - 0.5)
+        const hit = await page.evaluate(
+          ([x, y]) => document.elementFromPoint(x, y)?.closest('[role="switch"]') !== null,
+          [box.x + box.width / 2, box.y - 0.5 * rem] as const,
+        )
+        expect(hit, `${name} pressed just above its track at ${width}`).toBe(true)
+        expect(box.x + box.width, `${name} switch at ${width}`).toBeLessThanOrEqual(width)
+        // The label sits left of the switch, not under it.
+        const label = (await section(page, name).getByText(name, { exact: true }).last().boundingBox())!
+        expect(label.x + label.width, `${name} label at ${width}`).toBeLessThanOrEqual(box.x)
+        const sideways = await page.evaluate(() => {
+          const root = document.documentElement
+          return root.scrollWidth > root.clientWidth
+        })
+        expect(sideways, `sideways scroll at ${width}, ${scheme}`).toBe(false)
+      }
+    }
+  }
+})
+
+test('the Voice section in each state and Pictures, at the half-screen width in both themes; screenshots', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
+  const screens = join(test.info().project.outputDir, 'screens')
+  /** Opens `name` at 720 wide, beside the section list. */
+  async function show(name: 'Voice' | 'Pictures') {
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Chats' }).click()
+    await page.getByRole('dialog', { name: 'Chats' }).getByRole('button', { name: 'Settings' }).click()
+    await sectionList(page).getByRole('button', { name, exact: true }).click()
+    await expect(switchOf(page, name)).toBeVisible()
+  }
+  await page.setViewportSize({ width: 720, height: 900 })
+  try {
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: scheme })
+      for (const state of ['off', 'loading', 'ready', 'away', 'failed'] as const) {
+        await page.unrouteAll()
+        await voiceStandsAt(page, state)
+        await show('Voice')
+        await settled(page)
+        await page.screenshot({ path: join(screens, `voice-switch-${state}-720-${scheme}.png`) })
+      }
+      await page.unrouteAll()
+      await show('Voice') // the stand-in: voice not set up
+      await expect(switchOf(page, 'Voice')).toHaveAttribute('aria-disabled', 'true')
+      await settled(page)
+      await page.screenshot({ path: join(screens, `voice-switch-not-set-up-720-${scheme}.png`) })
+
+      await show('Pictures')
+      await settled(page)
+      await page.screenshot({ path: join(screens, `pictures-on-720-${scheme}.png`) })
+      await page.route('**/v0/features/pictures', (route) =>
+        route.fulfill({ status: 409, json: { error: 'busy' } }),
+      )
+      await switchOf(page, 'Pictures').click()
+      await expect(section(page, 'Pictures').getByRole('alert')).toBeVisible()
+      await switchOf(page, 'Pictures').blur()
+      await settled(page)
+      await page.screenshot({ path: join(screens, `pictures-busy-720-${scheme}.png`) })
+      await page.unrouteAll()
+      await page.route('**/v0/features', (route) =>
+        route.fulfill({
+          json: {
+            voice: { installed: false, on: false, state: 'off' },
+            pictures: { installed: false, on: false },
+          },
+        }),
+      )
+      await show('Pictures')
+      await settled(page)
+      await page.screenshot({ path: join(screens, `pictures-not-set-up-720-${scheme}.png`) })
+      await page.unrouteAll()
+    }
+  } finally {
+    await picturesBackOn(page)
   }
 })

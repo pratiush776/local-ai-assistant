@@ -12,7 +12,7 @@ import { DraftChat } from './core/draft'
 import { LiveTurns } from './core/live'
 import { LocalPictures } from './core/tray'
 import { Voice } from './core/voice'
-import { retryUnlessMissing, ServicesContext, threadQuery, threadsQuery } from './services'
+import { retryUnlessMissing, ServicesContext, threadQuery, threadsQuery, voiceQuery } from './services'
 import { startPanel } from './theme/panel'
 import { startTheme } from './theme/theme'
 
@@ -39,7 +39,8 @@ const live = new LiveTurns(api, {
 
 const saves = new SaveWatch()
 
-const voice = new Voice(api)
+// Voice refused as off (switched off, or away): what the page can do by voice is read again.
+const voice = new Voice(api, () => void queryClient.invalidateQueries({ queryKey: voiceQuery(api).queryKey }))
 
 const pictures = new LocalPictures()
 

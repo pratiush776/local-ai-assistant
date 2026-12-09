@@ -9,6 +9,8 @@ import type { VoiceAbility } from '../core/api'
 import { SPOKEN_REPLIES } from '../core/replies'
 import type {
   Connection,
+  FeatureName,
+  Features,
   ModelInfo,
   Models,
   ModelState,
@@ -17,13 +19,22 @@ import type {
   VoicePace,
 } from '../core/types'
 import { permission } from '../core/voice'
-import { settingsQuery, statusQuery, useServices, useVoice, voiceQuery } from '../services'
+import {
+  featuresQuery,
+  settingsQuery,
+  statusQuery,
+  switchFeature,
+  useServices,
+  useVoice,
+  voiceQuery,
+} from '../services'
 import { POPUP_MOTION } from '../theme/motion'
 import { ROW_HOVER } from '../theme/panel'
 import { rem } from '../theme/rem'
 import { chooseTheme, chosenTheme, subscribeTheme, type ThemeChoice } from '../theme/theme'
 import { MENU_ITEM } from './ChatMenu'
 import { ChevronIcon, CloseIcon, SettingsIcon, TickIcon } from './Icons'
+import { SwitchRow } from './SwitchRow'
 
 /** The sections, in the order the dialog lists them. */
 const SECTIONS = [
@@ -41,6 +52,11 @@ const SECTIONS = [
     id: 'voice',
     title: 'Voice',
     description: 'How Splash listens and speaks.',
+  },
+  {
+    id: 'pictures',
+    title: 'Pictures',
+    description: 'Pictures Splash draws for you.',
   },
   {
     id: 'connections',
@@ -103,7 +119,7 @@ export function SettingsButton() {
 
 /**
  * The section list and the sections: beside each other from a window 40em wide (in `em`, so
- * zoom moves it too), one page of all five under it.
+ * zoom moves it too), one page of all six under it.
  */
 function SettingsBody() {
   const [shown, setShown] = useState<SectionId>('appearance')
@@ -112,6 +128,7 @@ function SettingsBody() {
     appearance: <AppearanceSection />,
     model: <ModelSection />,
     voice: <VoiceSection />,
+    pictures: <PicturesSection />,
     connections: <ConnectionsSection />,
     about: <AboutSection />,
   }
@@ -140,11 +157,11 @@ function SettingsBody() {
       </nav>
       {/* Scrolled on its own beside the list, so it clips what it holds: it reaches further
           out, and is padded back, by 0.75rem each side for the rows that reach out as far
-          (`rows`) and the focus rings at its sides, and by 0.25rem at the end, as far as a
-          focus ring reaches. */}
+          (`rows`) and the focus rings at its sides, and by 0.375rem at the end, past where a
+          focus ring reaches at the smallest root size. */}
       <div
         ref={content}
-        className={`flex flex-col gap-8 min-[40em]:-mx-3 min-[40em]:-mb-1 min-[40em]:min-h-0 min-[40em]:overflow-y-auto min-[40em]:px-3 min-[40em]:pb-1`}
+        className={`flex flex-col gap-8 min-[40em]:-mx-3 min-[40em]:-mb-1.5 min-[40em]:min-h-0 min-[40em]:overflow-y-auto min-[40em]:px-3 min-[40em]:pb-1.5`}
       >
         {SECTIONS.map((section) => (
           <section
@@ -367,18 +384,95 @@ const PACE_LABELS: Record<VoicePace | typeof NORMAL_PACE, string> = {
 
 const capitalised = (word: string) => word.charAt(0).toUpperCase() + word.slice(1)
 
+const NOT_SET_UP = 'Not set up on this Mac.'
+const SWITCH_LINES = {
+  busy: 'Splash is answering. Try again in a moment.',
+  failed: "Couldn't save that.",
+}
+
+/**
+ * Switches a feature: the switch moves at once and is put back when the backend does not
+ * take it, with a line that says why, until a change is taken.
+ */
+function useSwitchFeature(name: FeatureName) {
+  const { api } = useServices()
+  const queryClient = useQueryClient()
+  const [line, setLine] = useState<keyof typeof SWITCH_LINES | null>(null)
+
+  async function flip(on: boolean) {
+    setLine(await switchFeature(queryClient, api, name, on))
+  }
+
+  return { flip, line: line && SWITCH_LINES[line] }
+}
+
+/** The breathing amber dot and "Loading…", while voice loads. */
+function Loading() {
+  return (
+    <span className="flex items-center gap-2">
+      <span
+        aria-hidden="true"
+        className="size-2.5 shrink-0 animate-breathe rounded-full bg-amber motion-reduce:animate-none"
+      />
+      Loading…
+    </span>
+  )
+}
+
+/**
+ * The Voice switch, then the voice's own rows: shown while voice is ready; shown dimmed,
+ * and out of reach, while it loads or is away (those of the spoken answers, which this Mac
+ * lists whenever it can speak); hidden while it is off, failed or not set up.
+ */
 function VoiceSection() {
   const { api } = useServices()
+  const { data: features, isError } = useQuery(featuresQuery(api))
   const { data: ability } = useQuery(voiceQuery(api))
-  if (!ability) return null
-  if (!ability.listen && !ability.speak) {
-    return <p className="text-meta text-ink-muted">Voice is off in this copy of Splash.</p>
-  }
+  const { flip, line } = useSwitchFeature('voice')
+  if (isError && !features) return <Problem>Can't reach Splash on this Mac.</Problem>
+  if (!features || !ability) return null
+  const { installed, on, state } = features.voice
+  const waiting = state === 'loading' || state === 'away'
+
   return (
     <div className="flex flex-col gap-5">
-      {ability.speak && <SpokenReplies />}
-      {ability.speak && <SpeakingVoice ability={ability} />}
-      {ability.listen && <Microphone />}
+      <div className="flex flex-col gap-1">
+        <SwitchRow
+          id="settings-voice-switch"
+          label="Voice"
+          line={
+            !installed ? (
+              NOT_SET_UP
+            ) : state === 'loading' ? (
+              <Loading />
+            ) : state === 'away' ? (
+              'Away during a video'
+            ) : (
+              'Splash listens and speaks, on this Mac.'
+            )
+          }
+          checked={installed && on}
+          disabled={!installed}
+          onCheckedChange={(next) => void flip(next)}
+        />
+        {state === 'failed' && (
+          <Problem>Voice couldn't start. Switch it off and on to try again.</Problem>
+        )}
+        {line && <Problem>{line}</Problem>}
+      </div>
+      {state === 'ready' && (ability.speak || ability.listen) && (
+        <div className="flex flex-col gap-5">
+          {ability.speak && <SpokenReplies />}
+          {ability.speak && <SpeakingVoice ability={ability} />}
+          {ability.listen && <Microphone />}
+        </div>
+      )}
+      {waiting && ability.sample_rate !== null && (
+        <div inert className="flex flex-col gap-5 opacity-45">
+          <SpokenReplies />
+          <SpeakingVoice ability={ability} />
+        </div>
+      )}
     </div>
   )
 }
@@ -587,6 +681,30 @@ function Microphone() {
   )
 }
 
+// ---------- Pictures ----------
+
+function PicturesSection() {
+  const { api } = useServices()
+  const { data: features, isError } = useQuery(featuresQuery(api))
+  const { flip, line } = useSwitchFeature('pictures')
+  if (isError && !features) return <Problem>Can't reach Splash on this Mac.</Problem>
+  if (!features) return null
+  const { installed, on } = features.pictures
+  return (
+    <div className="flex flex-col gap-1">
+      <SwitchRow
+        id="settings-pictures-switch"
+        label="Pictures"
+        line={installed ? 'Splash draws a picture when you ask for one, on this Mac.' : NOT_SET_UP}
+        checked={installed && on}
+        disabled={!installed}
+        onCheckedChange={(next) => void flip(next)}
+      />
+      {line && <Problem>{line}</Problem>}
+    </div>
+  )
+}
+
 // ---------- Connections ----------
 
 const CONNECTION_WORDS: Record<Exclude<Connection['state'], 'problem'>, string> = {
@@ -768,6 +886,21 @@ const MODEL_STATE: Record<ModelState, string> = {
   unreachable: "can't be reached",
 }
 
+/** Voice in About's words; a start that failed reads Off, as nothing listens or speaks. */
+const VOICE_FACT: Record<Features['voice']['state'], string> = {
+  off: 'Off',
+  loading: 'Loading',
+  ready: 'On',
+  away: 'Away',
+  failed: 'Off',
+}
+
+const voiceFact = ({ installed, state }: Features['voice']) =>
+  installed ? VOICE_FACT[state] : 'Not set up'
+
+const picturesFact = ({ installed, on }: Features['pictures']) =>
+  !installed ? 'Not set up' : on ? 'On' : 'Off'
+
 /** The label of the model that answers; its own name when it is not among those listed. */
 function modelLabel({ current, models }: Models): string {
   return models.find((model) => model.name === current)?.label ?? current
@@ -781,7 +914,7 @@ function AboutSection() {
     queryFn: api.models,
     retry: false,
   })
-  const { data: ability } = useQuery(voiceQuery(api))
+  const { data: features } = useQuery(featuresQuery(api))
   const { data: about } = useQuery({
     queryKey: ['about'],
     queryFn: api.about,
@@ -790,7 +923,8 @@ function AboutSection() {
   const facts: [string, string | undefined][] = [
     ['Version', status?.version],
     ['Model', models && status && `${modelLabel(models)} · ${MODEL_STATE[status.model]}`],
-    ['Voice', ability && (ability.listen || ability.speak ? 'On' : 'Off')],
+    ['Voice', features && voiceFact(features.voice)],
+    ['Pictures', features && picturesFact(features.pictures)],
     ['Data', about?.data_folder],
   ]
   return (

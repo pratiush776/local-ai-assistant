@@ -416,6 +416,33 @@ Before the chat's first answer the ring is empty and Context reads "Nothing yet"
 A 2.75rem ghost circle at the foot of the chats panel: a moon in the light theme ("Switch to
 dark theme"), a sun in the dark theme ("Switch to light theme").
 
+### Settings: a switch row
+One row for a feature switched on and off: its name (`row`, weight 500), one muted line
+under it (`meta`, `ink-muted`), and the switch at the row's end, named by the row's name.
+In a narrow window the name and the line wrap; the switch never shrinks.
+
+- **The switch:** a track 2.6rem by 1.5rem, fully rounded: `rule` when off, `ink` when on.
+  Its thumb is a `paper` circle of 1.1rem, 0.2rem inside the track, that moves across in
+  150ms `ease-out`; under reduced motion it moves without animating. What takes a press
+  reaches 2.75rem each way around the track, as every target does. Focus shows the
+  page's 2px ring. Disabled (the feature is not set up on this Mac): 45% opacity, and it
+  does not move.
+- **Saving:** a switch moves at once and takes the backend's answer as the truth. Refused
+  while Splash answers, it moves back and a line under the row says "Splash is answering.
+  Try again in a moment."; any other failure moves it back with "Couldn't save that." The
+  line goes at the next change that is taken.
+- **Voice** (first in its section): "Splash listens and speaks, on this Mac." Off, only the
+  switch row shows. Loading, the line is the working dot, breathing, and "Loading…"; away,
+  "Away during a video": the rows of the spoken answers show under it at 45% opacity, out
+  of reach. Ready, the voice's rows show as they are. Failed, a line says "Voice couldn't
+  start. Switch it off and on to try again." and no rows show. Not set up: disabled, off,
+  "Not set up on this Mac.", no rows.
+- **Pictures** has its own section, after Voice: "Pictures Splash draws for you.", one row
+  "Pictures" / "Splash draws a picture when you ask for one, on this Mac."; not set up,
+  disabled with "Not set up on this Mac."
+- **About** names each: Voice On, Off, Loading, Away or Not set up; Pictures On, Off or
+  Not set up.
+
 ### Your message
 A bubble (`bubble`, with `on-bubble` text), right-aligned.
 

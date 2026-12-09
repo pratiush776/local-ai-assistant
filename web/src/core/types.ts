@@ -104,6 +104,31 @@ export interface Settings {
 }
 
 /**
+ * Where voice is: `off` (not installed, or not switched on), `loading` its engines after it
+ * was switched on, `ready` to listen and speak, `away` while a video needs the memory (it
+ * comes back by itself), or `failed` to start (switching it off and on tries again).
+ */
+export type VoiceReadiness = 'off' | 'loading' | 'ready' | 'away' | 'failed'
+
+/** The features switched on and off in Settings. */
+export type FeatureName = 'voice' | 'pictures'
+
+/**
+ * Voice and pictures: installed on this Mac (the machine file has it), switched on by the
+ * person, and, for voice, where its engines are.
+ */
+export interface Features {
+  voice: { installed: boolean; on: boolean; state: VoiceReadiness }
+  pictures: { installed: boolean; on: boolean }
+}
+
+/**
+ * A feature switched on or off: the features as the backend has them after it, or `busy`
+ * (an answer is being written, or a chat is being saved or deleted: nothing was saved).
+ */
+export type FeatureSwitch = Features | 'busy'
+
+/**
  * Where a connection stands: signed in (`connected`), a client kept and no sign-in
  * (`signed_out`), nothing kept (`needs_setup`: the first sign-in is done in Terminal),
  * a sign-in in the browser under way (`signing_in`), or a `problem` (said in `detail`).

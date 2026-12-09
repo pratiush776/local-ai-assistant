@@ -191,6 +191,20 @@ export function Composer({
     }
   }, [discard, voice])
 
+  // Voice switched off or put away: hands-free ends, a hold is dropped and the microphone
+  // closes; what is being said stops.
+  const listen = ability?.listen
+  const speak = ability?.speak
+  useEffect(() => {
+    if (listen !== false) return
+    if (handsFree.current() !== 'off') handsFree.stop()
+    discard()
+    voice.cool()
+  }, [listen, discard, voice])
+  useEffect(() => {
+    if (speak === false) voice.stopSpeaking()
+  }, [speak, voice])
+
   // Hands-free listens only while Splash is neither thinking nor talking. It belongs to the
   // page, not to this box: it stays on when a new chat opens its conversation screen.
   useEffect(() => {
@@ -319,6 +333,8 @@ export function Composer({
       if (clip.kind === 'short') await startHandsFree()
       if (clip.kind !== 'clip') return
       const words = await voice.transcribe(clip.wav)
+      // Voice is off: the microphone goes as the page reads that again.
+      if (words === null) return
       if (!words) {
         setNotice(MISSED)
         return

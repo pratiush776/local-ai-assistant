@@ -1,4 +1,4 @@
-import { test as base, expect } from '@playwright/test'
+import { test as base, expect, type Page } from '@playwright/test'
 
 /**
  * Every test fails if the page asked anything of another origin: the page loads nothing
@@ -24,12 +24,14 @@ export const test = base.extend<{ sameOrigin: void }>({
 export { expect }
 
 /**
- * `/v0/voice` of a backend that can listen and speak, as the voice build answers: its
- * voices, styles and paces are those the stand-in's settings take (mock/server.mjs).
+ * `/v0/voice` of a backend that can listen and speak, voice switched on and ready, as the
+ * voice build answers: its voices, styles and paces are those the stand-in's settings take
+ * (mock/server.mjs).
  */
 export const VOICE_ON = {
   listen: true,
   speak: true,
+  state: 'ready',
   sample_rate: 24000,
   voices: ['nina', 'leo', 'ava', 'max', 'iris', 'theo', 'mira', 'owen'].map((name) => ({
     name,
@@ -58,4 +60,19 @@ export const SETTINGS_AT_START = {
   voice: 'nina',
   voice_style: 'warm',
   voice_pace: null,
+}
+
+/** `/v0/features` of a backend whose voice is installed, switched on and ready; pictures on. */
+export const VOICE_READY = {
+  voice: { installed: true, on: true, state: 'ready' },
+  pictures: { installed: true, on: true },
+}
+
+/**
+ * Stands in a backend with voice switched on and ready: `/v0/voice` answers `ability`
+ * (`VOICE_ON` unless given), and `/v0/features` says voice is ready.
+ */
+export async function voiceOn(page: Page, ability: object = VOICE_ON) {
+  await page.route('**/v0/voice', (route) => route.fulfill({ json: ability }))
+  await page.route('**/v0/features', (route) => route.fulfill({ json: VOICE_READY }))
 }

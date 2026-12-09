@@ -1,4 +1,4 @@
-import type { Api } from './api'
+import { isVoiceOff, type Api } from './api'
 import { Player } from './player'
 import { readSpeech, samplesOf, type SpeechAudio } from './speech'
 import { timingsOf, type Marks, type VoiceTimings } from './stopwatch'
@@ -89,9 +89,13 @@ export interface VoiceState {
  * stopwatch shows at its first sound, and is sent to the backend when its speech has
  * finished playing or is stopped, so its breaks are counted; it is the screens' last record
  * for this session. The sample line of Settings (`preview`) plays the same way, untimed.
+ *
+ * A clip's words or the sample line refused because voice is not switched on and ready
+ * (`voice_off`) is no error: `off` is told, so the page reads again what voice can do.
  */
 export class Voice {
   private readonly api: Api
+  private readonly off: () => void
   private readonly listeners = new Set<() => void>()
   private state: VoiceState = { speaking: false, last: null }
   private context: AudioContext | null = null
@@ -123,8 +127,9 @@ export class Voice {
   private abort: AbortController | null = null
   private streaming = false
 
-  constructor(api: Api) {
+  constructor(api: Api, off: () => void) {
     this.api = api
+    this.off = off
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -259,11 +264,19 @@ export class Voice {
     })
   }
 
-  /** The words of a clip; empty when none were heard or they could not be had. */
-  async transcribe(wav: Blob): Promise<string> {
+  /**
+   * The words of a clip; empty when none were heard or they could not be had; null when
+   * voice is not switched on and ready (`off` is told).
+   */
+  async transcribe(wav: Blob): Promise<string | null> {
     const watch = this.watch
     try {
-      const { text, ms } = await this.api.transcribe(wav)
+      const heard = await this.api.transcribe(wav)
+      if (heard === 'voice_off') {
+        this.off()
+        return null
+      }
+      const { text, ms } = heard
       if (watch) Object.assign(watch, { words: performance.now(), sttMs: ms })
       return text.trim()
     } catch {
@@ -297,7 +310,11 @@ export class Voice {
   preview(sampleRate: number | null): Promise<void> {
     this.stopSpeaking()
     this.wake(sampleRate)
-    return this.play((signal) => this.api.preview(signal), null)
+    return this.play(async (signal) => {
+      const res = await this.api.preview(signal)
+      if (await isVoiceOff(res)) this.off()
+      return res
+    }, null)
   }
 
   /** Silences the spoken answer at once, and closes its stream; its stopwatch is recorded. */

@@ -4,6 +4,9 @@ import type {
   AttachmentKind,
   Connection,
   DeleteResult,
+  FeatureName,
+  Features,
+  FeatureSwitch,
   Job,
   JobState,
   Models,
@@ -17,6 +20,7 @@ import type {
   View,
   ViewAction,
   ViewResult,
+  VoiceReadiness,
 } from './types'
 import type { VoiceTimings } from './stopwatch'
 
@@ -27,13 +31,15 @@ export interface VoiceName {
 }
 
 /**
- * What the backend can do by voice: turn speech into words, read an answer aloud, the
- * sample rate of that speech (null when it can not speak), and the voices, styles and
- * paces it speaks in (empty when it can not speak).
+ * What the backend can do by voice: turn speech into words and read an answer aloud (both
+ * only while voice is switched on and ready), where voice is (`state`, as the features
+ * give it), the sample rate of its speech, and the voices, styles and paces it speaks in
+ * (null and empty when this Mac has no speech-out engine).
  */
 export interface VoiceAbility {
   listen: boolean
   speak: boolean
+  state: VoiceReadiness
   sample_rate: number | null
   voices: VoiceName[]
   styles: string[]
@@ -43,6 +49,26 @@ export interface VoiceAbility {
 const isVoiceName = (voice: unknown): voice is VoiceName =>
   typeof (voice as VoiceName | null)?.name === 'string' &&
   typeof (voice as VoiceName | null)?.label === 'string'
+
+const VOICE_STATES: readonly string[] = ['off', 'loading', 'ready', 'away', 'failed'] satisfies VoiceReadiness[]
+
+/** What the page knows of voice when the backend can not be asked: nothing it can do. */
+const NO_VOICE: VoiceAbility = {
+  listen: false,
+  speak: false,
+  state: 'off',
+  sample_rate: null,
+  voices: [],
+  styles: [],
+  paces: [],
+}
+
+/** The backend refused a voice call because voice is not switched on and ready (409 `voice_off`). */
+export async function isVoiceOff(res: Response): Promise<boolean> {
+  if (res.status !== 409) return false
+  const body: unknown = await res.json().catch(() => null)
+  return (body as { error?: unknown } | null)?.error === 'voice_off'
+}
 
 const strings = (list: unknown): string[] =>
   Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : []
@@ -173,6 +199,28 @@ export function createApi(base: string) {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(change),
       }),
+
+    /** Voice and pictures: installed, switched on, and where voice is. */
+    features: () => json<Features>('/v0/features'),
+
+    /**
+     * Switches a feature on or off. Throws when the backend can not be reached or refuses
+     * it for any reason but `busy`.
+     */
+    setFeature: async (name: FeatureName, on: boolean): Promise<FeatureSwitch> => {
+      const path = `/v0/features/${name}`
+      const res = await fetch(url(path), {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ on }),
+      })
+      if (res.ok) return (await res.json()) as Features
+      if (res.status === 409) {
+        const body: unknown = await res.json().catch(() => null)
+        if ((body as { error?: unknown } | null)?.error === 'busy') return 'busy'
+      }
+      throw new ApiError(res.status, `PUT ${path} answered ${res.status}`)
+    },
 
     /** The outside services this copy reads, and where each stands. */
     connections: async () =>
@@ -343,23 +391,33 @@ export function createApi(base: string) {
         return {
           listen: ability.listen === true,
           speak: ability.speak === true,
+          state: VOICE_STATES.includes(ability.state as string) ? (ability.state as VoiceReadiness) : 'off',
           sample_rate: typeof rate === 'number' && rate > 0 ? rate : null,
           voices: Array.isArray(ability.voices) ? ability.voices.filter(isVoiceName) : [],
           styles: strings(ability.styles),
           paces: strings(ability.paces),
         }
       } catch {
-        return { listen: false, speak: false, sample_rate: null, voices: [], styles: [], paces: [] }
+        return NO_VOICE
       }
     },
 
-    /** The words of a recorded clip (WAV), and the backend's time in speech-to-text. */
-    transcribe: (wav: Blob) =>
-      json<{ text: string; ms: number }>('/v0/voice/transcribe', {
+    /**
+     * The words of a recorded clip (WAV), and the backend's time in speech-to-text;
+     * `voice_off` while voice is not switched on and ready. Throws on any other refusal,
+     * and when the backend can not be reached.
+     */
+    transcribe: async (wav: Blob): Promise<{ text: string; ms: number } | 'voice_off'> => {
+      const path = '/v0/voice/transcribe'
+      const res = await fetch(url(path), {
         method: 'POST',
         headers: { 'content-type': 'audio/wav' },
         body: wav,
-      }),
+      })
+      if (res.ok) return (await res.json()) as { text: string; ms: number }
+      if (await isVoiceOff(res)) return 'voice_off'
+      throw new ApiError(res.status, `POST ${path} answered ${res.status}`)
+    },
 
     /** The spoken answer of the message `clientId` sent in the chat: its own event stream. */
     speech: (id: string, clientId: string, signal: AbortSignal) =>

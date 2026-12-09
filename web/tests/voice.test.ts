@@ -293,7 +293,7 @@ describe('the spoken answer', () => {
         records.push(record)
       },
     } as unknown as Api
-    const voice = new Voice(api)
+    const voice = new Voice(api, () => {})
     await voice.press(() => {}, 24000)
     voice.follow('t')({ id: 1, event: 'turn', data: { thread_id: 't', client_id: 'c1' } }, 'c1')
     const send = async (data: unknown) => {
@@ -406,7 +406,7 @@ describe('the sample line', () => {
         records.push(record)
       },
     } as unknown as Api
-    return { voice: new Voice(api), context, sources, streams, signals, records }
+    return { voice: new Voice(api, () => {}), context, sources, streams, signals, records }
   }
 
   it('plays as a spoken answer does, speaking until it is over, and keeps no stopwatch', async () => {
@@ -461,7 +461,7 @@ describe('the sample line', () => {
         }
       },
     )
-    const voice = new Voice({ preview: async () => new Response(null, { status: 404 }) } as unknown as Api)
+    const voice = new Voice({ preview: async () => new Response(null, { status: 404 }) } as unknown as Api, () => {})
     await voice.preview(null)
     expect(voice.current().speaking).toBe(false)
   })
@@ -534,7 +534,7 @@ function microphoneRig(options: { state?: PermissionState; noiseSuppression?: bo
       records.push(record)
     },
   } as unknown as Api
-  const voice = new Voice(api)
+  const voice = new Voice(api, () => {})
   return {
     voice,
     permission,
@@ -841,17 +841,18 @@ describe('the voice read and the sample call', () => {
     vi.unstubAllGlobals()
   })
 
-  it('reads the voices, styles and paces, and has them empty where they are not given', async () => {
+  it('reads the voices, styles and paces, and has them empty where they are not given; a state it does not know is off', async () => {
     const answers = [
       {
         listen: true,
         speak: true,
+        state: 'ready',
         sample_rate: 24000,
         voices: [{ name: 'nina', label: 'Nina' }, { name: 7 }],
         styles: ['warm', 3],
         paces: ['slow', 'fast'],
       },
-      { listen: true, speak: false, sample_rate: null },
+      { listen: true, speak: false, state: 'sleeping', sample_rate: null },
     ]
     vi.stubGlobal('fetch', async () => Response.json(answers.shift()))
     const api = createApi('')
@@ -859,6 +860,7 @@ describe('the voice read and the sample call', () => {
     expect(await api.voice()).toEqual({
       listen: true,
       speak: true,
+      state: 'ready',
       sample_rate: 24000,
       voices: [{ name: 'nina', label: 'Nina' }],
       styles: ['warm'],
@@ -867,6 +869,7 @@ describe('the voice read and the sample call', () => {
     expect(await api.voice()).toEqual({
       listen: true,
       speak: false,
+      state: 'off',
       sample_rate: null,
       voices: [],
       styles: [],

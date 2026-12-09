@@ -1,4 +1,4 @@
-import { createContext, useContext, useSyncExternalStore } from 'react'
+import { createContext, useContext, useEffect, useSyncExternalStore } from 'react'
 import { queryOptions, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useOutletContext } from 'react-router'
 import { ApiError, type Api } from './core/api'
@@ -10,7 +10,7 @@ import type { Voice, VoiceState } from './core/voice'
 import { newestView } from './core/apps'
 import { isActive, newestJob, POLL_MS } from './core/jobs'
 import { speaksReply } from './core/replies'
-import type { AppId, Job, Thread, ThreadSummary, View } from './core/types'
+import type { AppId, FeatureName, Features, Job, Thread, ThreadSummary, View } from './core/types'
 
 export interface Services {
   api: Api
@@ -91,9 +91,80 @@ export function useVoice(): VoiceState {
   return useSyncExternalStore(voice.subscribe, voice.current)
 }
 
-/** What the backend can do by voice, asked once. */
+/**
+ * What the backend can do by voice, asked once, and again when voice changes: switched in
+ * Settings, loaded, or refused as off (`useVoiceFollowsFeatures`, `Voice`).
+ */
 export const voiceQuery = (api: Api) =>
   queryOptions({ queryKey: ['voice'], queryFn: api.voice, staleTime: Infinity })
+
+/** How often the features are read again while voice loads, in ms. */
+export const FEATURES_POLL_MS = 1000
+
+/** How soon the features are read again: about once a second while voice loads, else not. */
+export const featuresPoll = (features: Features | undefined): number | false =>
+  features?.voice.state === 'loading' ? FEATURES_POLL_MS : false
+
+/** Voice and pictures, as Settings switches them; read again about once a second while voice loads. */
+export const featuresQuery = (api: Api) =>
+  queryOptions({
+    queryKey: ['features'],
+    queryFn: api.features,
+    refetchInterval: (query) => featuresPoll(query.state.data),
+  })
+
+/**
+ * Switches the feature `name` on or off: shown at once, then shown as the backend answers.
+ * Refused (`busy`) or failed, it is shown back as it was. Resolves `null` when it was
+ * taken, else the refusal or the failure.
+ */
+export async function switchFeature(
+  queryClient: QueryClient,
+  api: Api,
+  name: FeatureName,
+  on: boolean,
+): Promise<'busy' | 'failed' | null> {
+  const key = featuresQuery(api).queryKey
+  const shown = (value: boolean) =>
+    queryClient.setQueryData<Features>(key, (features) => features && { ...features, [name]: { ...features[name], on: value } })
+  // A read under way would draw the switch where it was.
+  await queryClient.cancelQueries({ queryKey: key })
+  shown(on)
+  let answer: Features | 'busy'
+  try {
+    answer = await api.setFeature(name, on)
+  } catch {
+    shown(!on)
+    return 'failed'
+  }
+  if (answer === 'busy') {
+    shown(!on)
+    return 'busy'
+  }
+  queryClient.setQueryData<Features>(key, answer)
+  return null
+}
+
+/**
+ * While the page is open, what it can do by voice follows the features: whenever the
+ * features read give voice another state than the voice read had, the voice is read
+ * again, so the microphone, hands-free and spoken replies follow the switch. The features
+ * are read as the page opens, and about once a second while voice loads, also with
+ * Settings closed.
+ */
+export function useVoiceFollowsFeatures(): void {
+  const { api } = useServices()
+  const queryClient = useQueryClient()
+  const { data: features } = useQuery(featuresQuery(api))
+  const { data: ability } = useQuery(voiceQuery(api))
+  const featured = features?.voice.state
+  const read = ability?.state
+  useEffect(() => {
+    if (featured && read && featured !== read) {
+      void queryClient.invalidateQueries({ queryKey: voiceQuery(api).queryKey })
+    }
+  }, [featured, read, queryClient, api])
+}
 
 /** What Settings keeps that the page applies itself, read once and then kept up to date here. */
 export const settingsQuery = (api: Api) =>

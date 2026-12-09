@@ -1,5 +1,5 @@
-import type { Request } from '@playwright/test'
-import { expect, test, VOICE_ON } from './fixtures'
+import type { Page, Request } from '@playwright/test'
+import { expect, test, VOICE_ON, VOICE_READY, voiceOn } from './fixtures'
 
 // Settings' spoken replies, applied to a message held to talk, and the microphone opened
 // before the press by a pointer over it, against the stand-in backend with voice on and its
@@ -18,7 +18,7 @@ const isMessage = (request: Request) =>
   request.method() === 'POST' && /\/v0\/threads\/[^/]+\/messages$/.test(request.url())
 
 test('a spoken message asks for its answer to be spoken, except under Never', async ({ page }) => {
-  await page.route('**/v0/voice', (route) => route.fulfill({ json: VOICE_ON }))
+  await voiceOn(page)
   await page.route('**/v0/voice/transcribe', (route) =>
     route.fulfill({ json: { text: `A spoken one ${Date.now()}`, ms: 5 } }),
   )
@@ -65,7 +65,7 @@ test('a spoken message asks for its answer to be spoken, except under Never', as
 test('a pointer over the microphone opens it before the press, so the clip starts at once', async ({
   page,
 }) => {
-  await page.route('**/v0/voice', (route) => route.fulfill({ json: VOICE_ON }))
+  await voiceOn(page)
   await page.route('**/v0/voice/transcribe', (route) =>
     route.fulfill({ json: { text: `A warm one ${Date.now()}`, ms: 5 } }),
   )
@@ -123,7 +123,7 @@ test('a pointer over the microphone opens it before the press, so the clip start
 test('a spoken message never carries the pictures in the tray: they stay for the next typed one', async ({
   page,
 }) => {
-  await page.route('**/v0/voice', (route) => route.fulfill({ json: VOICE_ON }))
+  await voiceOn(page)
   await page.route('**/v0/voice/transcribe', (route) =>
     route.fulfill({ json: { text: `A spoken one ${Date.now()}`, ms: 5 } }),
   )
@@ -162,4 +162,82 @@ test('a spoken message never carries the pictures in the tray: they stay for the
   await field.press('Enter')
   expect((await typed).postDataJSON().attachments).toHaveLength(1)
   await expect(tray).toHaveCount(0)
+})
+
+/** `/v0/voice` and `/v0/features` of a backend whose voice is where `at()` says. */
+async function voiceSwitchable(page: Page, at: () => 'ready' | 'off' | 'away') {
+  await page.route('**/v0/voice', (route) =>
+    route.fulfill({
+      json: at() === 'ready' ? VOICE_ON : { ...VOICE_ON, listen: false, speak: false, state: at() },
+    }),
+  )
+  await page.route('**/v0/features', (route) =>
+    route.fulfill({
+      json: { ...VOICE_READY, voice: { installed: true, on: at() !== 'off', state: at() } },
+    }),
+  )
+}
+
+test('hands-free ends, its microphone closed, when voice is switched off', async ({ page }) => {
+  let state: 'ready' | 'off' = 'ready'
+  await voiceSwitchable(page, () => state)
+  await page.route('**/v0/features/voice', (route) => {
+    state = route.request().postDataJSON().on ? 'ready' : 'off'
+    return route.fulfill({
+      json: { ...VOICE_READY, voice: { installed: true, on: state === 'ready', state } },
+    })
+  })
+  // Each microphone the page opens is kept where the test can see whether it is on.
+  await page.addInitScript(() => {
+    const opened: MediaStream[] = []
+    Object.assign(window, { openedMicrophones: opened })
+    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      const stream = await open(constraints)
+      opened.push(stream)
+      return stream
+    }
+  })
+  const live = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { openedMicrophones: MediaStream[] }).openedMicrophones.filter(
+          (stream) => stream.getTracks()[0].readyState === 'live',
+        ).length,
+    )
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Hold to talk' }).click()
+  await expect(page.getByRole('button', { name: 'Hands-free is on. Click to turn it off' })).toBeVisible()
+  await expect(page.getByText('Hands-free is on: just talk.', { exact: false })).toBeVisible()
+  await expect.poll(live).toBeGreaterThan(0)
+
+  await page.getByRole('navigation', { name: 'Conversations' }).getByRole('button', { name: 'Settings' }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings' })
+  const toggle = settings.getByRole('switch', { name: 'Voice', exact: true })
+  await settings.getByRole('button', { name: 'Voice', exact: true }).click()
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await page.keyboard.press('Escape')
+
+  await expect(page.getByRole('button', { name: /^Hands-free|^Hold to talk/ })).toHaveCount(0)
+  await expect(page.getByText('Hands-free is on', { exact: false })).toHaveCount(0)
+  await expect.poll(live).toBe(0)
+})
+
+test('a clip refused because voice is off is no error: the microphone goes', async ({ page }) => {
+  let state: 'ready' | 'away' = 'ready'
+  await voiceSwitchable(page, () => state)
+  await page.route('**/v0/voice/transcribe', (route) => {
+    state = 'away'
+    return route.fulfill({ status: 409, json: { error: 'voice_off' } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Hold to talk' }).focus()
+  await page.keyboard.down(' ')
+  await expect(page.getByRole('button', { name: 'Listening' })).toBeVisible()
+  await page.waitForTimeout(600) // held past the shortest hold
+  await page.keyboard.up(' ')
+  await expect(page.getByRole('button', { name: /^Hold to talk|^Listening/ })).toHaveCount(0)
+  // Read once, not waited on: a notice would go by itself after a few seconds.
+  expect(await page.locator('[aria-live="polite"]').allTextContents()).toEqual([''])
 })
