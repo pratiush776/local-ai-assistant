@@ -463,6 +463,15 @@ export interface Show {
   open: OpenEmail | null
 }
 
+/**
+ * The `show` that closes the island: the assistant closed the app on the screen. It is no
+ * part of its turn, so it makes no "Show" offer.
+ */
+export interface ShowClosed {
+  app: null
+  open: null
+}
+
 /** A show as a chat records it: its rows read again with the chat, the item open on it by its ref. */
 export interface ShownList extends Omit<Show, 'open'> {
   open: Ref | null
@@ -516,8 +525,8 @@ export type TurnEvent =
       event: 'outcome'
       data: { request_id: string; outcome: 'done' | 'failed' | 'declined' }
     }
-  /** A list made, or an item opened, for the person. */
-  | { id: number; event: 'show'; data: Show }
+  /** A list made, or an item opened, for the person; or the island closed. */
+  | { id: number; event: 'show'; data: Show | ShowClosed }
   /** Items the assistant changed. */
   | { id: number; event: 'changed'; data: { refs: Ref[] } }
   /** A picture or a video was set to be made: the job as it stands. */

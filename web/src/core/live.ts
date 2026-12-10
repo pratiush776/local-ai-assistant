@@ -1,6 +1,6 @@
 import type { Api } from './api'
 import { readEvents } from './sse'
-import type { Attachment, Job, Part, Ref, Screen, Show, TurnEvent } from './types'
+import type { Attachment, Job, Part, Ref, Screen, Show, ShowClosed, TurnEvent } from './types'
 import { answerStart, applyEvent, joinStart, startTurn, withoutMail, type LiveTurn } from './turn'
 
 /** The turn a chat is drawing from its event stream, until the chat is read again. */
@@ -55,11 +55,11 @@ export interface LiveHooks {
   /** The backend stopped answering in the middle of a turn. */
   unreachable(threadId: string): void
   /**
-   * The assistant showed a list or an item (`show`). `live`: on a stream this page opened
-   * (a message, an answer) or joined again after it broke; not on a turn joined from its
-   * start (`join`, after a reload), where it is history.
+   * The assistant showed a list or an item, or closed the app (`show`). `live`: on a
+   * stream this page opened (a message, an answer) or joined again after it broke; not on
+   * a turn joined from its start (`join`, after a reload), where it is history.
    */
-  shown(threadId: string, show: Show, live: boolean): void
+  shown(threadId: string, show: Show | ShowClosed, live: boolean): void
   /** The assistant changed these items (`changed`). */
   changed(refs: Ref[]): void
 }

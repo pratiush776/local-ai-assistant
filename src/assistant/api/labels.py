@@ -18,6 +18,7 @@ LABELS = {
     "find_emails": "Searching your email…",
     "read_email": "Reading an email…",
     "mark_emails": "Changing your emails…",
+    "screen": "Moving around the app…",
     "list_drafts": "Checking your drafts…",
     "draft_email": "Writing a draft…",
     "update_draft": "Changing the draft…",

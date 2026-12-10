@@ -483,6 +483,34 @@
  {
   "type": "function",
   "function": {
+   "name": "screen",
+   "description": "Move around the app that is open on the screen, when the user asks: back = leave the open item and go back to its list; close = close the app; tab = show one of its tabs, such as Unread. It only changes what is shown. To show emails use find_emails; to open one use read_email.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "back",
+       "close",
+       "tab"
+      ],
+      "description": "back = from the open item to the list; close = close the app; tab = to the tab named in tab."
+     },
+     "tab": {
+      "type": "string",
+      "description": "For tab: the tab's name, as the app shows it (such as Unread)."
+     }
+    },
+    "required": [
+     "action"
+    ]
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
    "name": "find_emails",
    "description": "Find or list the user's emails, newest first: the newest ones, the unread ones, emails from a person or a company, emails about a topic, emails with one of the user's labels or starred, or what someone wrote to the user (\"what did Mark say about...\"). Codes, receipts, bookings and confirmations arrive by email: look for them here. With nothing filled in it gives the newest emails, read and unread. Fill in only what the user asked for. It shows the emails to the user on the screen as a numbered list, and gives you each email's number, sender, subject and date. Adverts are left out unless include_promotions is true.",
    "parameters": {

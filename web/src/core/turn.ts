@@ -99,6 +99,8 @@ export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
       return { ...next, parts, label: null }
     }
     case 'show':
+      // The island closed is no part: there is nothing to show again.
+      if (event.data.app === null) return next
       return { ...next, parts: [...turn.parts, shownPart(event.data)] }
     case 'changed':
       return next

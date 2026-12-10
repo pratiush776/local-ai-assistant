@@ -20,6 +20,11 @@
 //                  list; a message with no `screen` key (Terminal, a harness) is read against
 //                  that last list, and asks only when the chat has none; a screen of another
 //                  app, or no row at that position, makes it say so.
+//   "go back", "close it", "go to unread"  move the island (the `screen` tool) on the app
+//                  the message's `screen` has open: back from the open email to its list (a
+//                  `show` of that list, nothing open), closed (the `show` `{"app": null,
+//                  "open": null}`, no part), or a tab's first batch; then one line. With
+//                  nothing open, nothing back to, or no such tab, it says so.
 //   "still open"   shows every reminder not done, a list that is neither a tab nor a
 //                  search (a `show`), then one line
 //   "reminders"    shows today's reminders (a `show`), then one line
@@ -641,8 +646,8 @@ const mailConnected = () => CONNECTIONS.find((c) => c.name === 'gmail').state ==
 /**
  * What a chat was shown, by reference and position only: by a message's `screen`
  * (`source` "screen") or by a `show` (`source` "tool"). `what` is `null` for an item opened
- * with no list.
- * @typedef {{ id: string, source: 'screen' | 'tool', app: string,
+ * with no list; `app` is `null` for the island closed.
+ * @typedef {{ id: string, source: 'screen' | 'tool', app: string | null,
  *   what: { tab: string | null, q: string | null, label: string } | null,
  *   rows: { ref: Ref, pos: number }[], open: Ref | null }} Snapshot
  */
@@ -939,6 +944,12 @@ function newSnapshot(thread, source, app, what, rows, open) {
   const snapshot = { id: `s_${lastSnapshot.toString(16).padStart(4, '0')}`, source, app, what, rows, open }
   thread.snapshots.push(snapshot)
   return snapshot
+}
+
+/** The chat's last list, which a message with no `screen` key has as its screen; `null` once its app was closed. */
+function lastList(thread) {
+  const last = thread.snapshots.at(-1)
+  return last && last.app !== null ? last : null
 }
 
 /** The item of `ref` in its app's store, if it is still there. */
@@ -1312,6 +1323,51 @@ function videoQuestion(message) {
 const ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth']
 const OPEN_NTH = new RegExp(`\\bopen (?:the |email )?(${ORDINALS.join('|')}|\\d+)\\b`)
 
+/** The island closed, as a `show` gives it. */
+const CLOSED = { app: null, open: null }
+
+/**
+ * What the `screen` tool does for the message `text` ("go back", "close it", "go to
+ * unread") on the app `screen` has open, as the backend does: its `show` (made as it is
+ * sent: a list is recorded with the chat, and so is a close, after which no list is on the
+ * screen), or `null` when it does nothing, and what is said after it. Back with an email
+ * open gives the list it is on: the rows the screen sent, else a tab's first batch, else
+ * the rows of that list the chat was last shown.
+ */
+function move(text, screen, thread) {
+  if (!screen) return { show: null, said: 'Nothing is open on the screen.' }
+  const app = APPS[screen.app]
+  if (/\bgo back\b/.test(text)) {
+    if (!screen.open) return { show: null, said: 'The list is already showing.' }
+    const { what } = screen
+    const rows = () => {
+      if (screen.rows.length > 0) return screen.rows
+      if (what?.tab) return rowsOf(screen.app, app.list(what.tab, null).slice(0, BATCH), what.tab)
+      const before = thread.snapshots.findLast(
+        (s) => s.app === screen.app && s.what?.label === what?.label && s.rows.length > 0,
+      )
+      return before?.rows ?? []
+    }
+    return { show: () => shows(thread, screen.app, what, rows(), null), said: 'Back to the list.' }
+  }
+  if (/\bclose it\b/.test(text)) {
+    const close = () => {
+      newSnapshot(thread, 'tool', null, null, [], null)
+      return CLOSED
+    }
+    return { show: close, said: `Closed ${app.title}.` }
+  }
+  const named = /\bgo to (\w+)/.exec(text)[1]
+  if (app.tabs.length === 0) return { show: null, said: `${app.title} has no tabs.` }
+  const tab = app.tabs.find((t) => [t.id, t.label.toLowerCase(), t.words].includes(named))
+  if (!tab) {
+    const tabs = app.tabs.map((t) => t.label).join(', ')
+    return { show: null, said: `${app.title} has no tab called "${named}". Its tabs: ${tabs}.` }
+  }
+  const rows = () => rowsOf(screen.app, app.list(tab.id, null).slice(0, BATCH), tab.id)
+  return { show: () => shows(thread, screen.app, whatOf(screen.app, tab.id, null), rows(), null), said: `Switched to ${tab.label}.` }
+}
+
 /**
  * The scripted events of a turn, each with its time from the start in ms. `waiting` is the
  * question the chat's last turn waits on, which this message answers; `screen` is what the
@@ -1351,7 +1407,7 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
    */
   const rowAt = (n, app, noun) => {
     if (!screen) {
-      const last = thread.snapshots.at(-1)
+      const last = thread.snapshots.findLast((s) => s.what !== null)
       say(
         last?.what
           ? `Which list do you mean: the ${last.what.label} from a moment ago, or something else?`
@@ -1385,6 +1441,16 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     at += 300
     steps.push({ at, event: 'tool_result', data: { name: 'make_video', ok: true } })
     decide(videoQuestion(message))
+  } else if (/\bgo back\b|\bclose it\b|\bgo to \w+/.test(text)) {
+    // The `screen` tool, on the app the message's screen has open: back, close, or a tab.
+    steps.push({ at, event: 'tool_call', data: { name: 'screen', label: 'Moving around the app…' } })
+    at += 300
+    const moved = move(text, screen, thread)
+    steps.push({ at, event: 'tool_result', data: { name: 'screen', ok: moved.show !== null } })
+    if (moved.show) steps.push({ at, event: 'show', data: moved.show })
+    at += 300
+    say(moved.said)
+    done(null)
   } else if (text.includes('electricity')) {
     steps.push({ at, event: 'tool_call', data: { name: 'mail_search', label: 'Reading your mail…' } })
     at += LOOKUP_MS
@@ -1598,7 +1664,8 @@ class Run {
       const part = decisionPart(this.thread, data.request_id)
       if (part) part.outcome = data.outcome
     }
-    if (event === 'show') this.turn.parts.push({ type: 'shown', id: data.id })
+    // The island closed is no part: there is nothing to show again.
+    if (event === 'show' && data.app !== null) this.turn.parts.push({ type: 'shown', id: data.id })
     if (event === 'job' && !this.turn.jobIds.includes(data.id)) this.turn.jobIds.push(data.id)
     if (event === 'done') {
       this.ended = true
@@ -2284,7 +2351,7 @@ async function handle(req, res) {
       ? newSnapshot(thread, 'screen', screen.app, screen.what, screen.rows, screen.open)
       : sent
         ? null
-        : (thread.snapshots.at(-1) ?? null)
+        : lastList(thread)
     thread.run = new Run(thread, turn, clientId, script(text, waiting, thread, attachments.length, seen))
     thread.run.start()
     return stream(res, thread.run, 0)

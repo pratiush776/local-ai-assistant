@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ApiError, type Api } from '../src/core/api'
 import { LiveTurns } from '../src/core/live'
 import { Looks } from '../src/core/looks'
-import type { AppInfo, Items, OpenEmail, Part, Ref, Row, Show, ShownPart, Thread } from '../src/core/types'
+import type { AppInfo, Items, OpenEmail, Part, Ref, Row, Show, ShowClosed, ShownPart, Thread } from '../src/core/types'
 import {
   addHandLine,
   assistantChanged,
@@ -271,6 +271,65 @@ describe('a show', () => {
     expect(showLive(queryClient, api, looks, 't', show, false)).toBe(false)
     expect(looks.get('t')).toBeNull()
     expect(queryClient.getQueryData(itemQuery(api, 'mail', 'm2').queryKey)).toBeUndefined()
+  })
+
+  const closed: ShowClosed = { app: null, open: null }
+
+  it('closes the island when the assistant closed the app, live for the chat in view only', () => {
+    const queryClient = new QueryClient()
+    const looks = new Looks()
+    const onMail = { app: 'mail' as const, list: { tab: 'unread' }, open: null }
+    looks.set('t', onMail)
+    looks.enter('other')
+    expect(showLive(queryClient, api, looks, 't', closed, true)).toBe(false)
+    looks.enter('t')
+    expect(showLive(queryClient, api, looks, 't', closed, false)).toBe(false)
+    expect(looks.get('t')).toBe(onMail)
+    expect(showLive(queryClient, api, looks, 't', closed, true)).toBe(true)
+    expect(looks.get('t')).toBeNull()
+  })
+
+  /** An island on the Unread tab with the email at position 2 open, the page holding `held` of that tab. */
+  function emailOpen(held: Row[]) {
+    const queryClient = new QueryClient()
+    const looks = new Looks()
+    looks.enter('t')
+    const key = itemsQuery(api, 'mail', { tab: 'unread' }).queryKey
+    const kept = { pages: [{ rows: held, next: 'more', what: 'unread emails' }], pageParams: [null] }
+    queryClient.setQueryData(key, kept)
+    looks.set('t', { app: 'mail', list: { tab: 'unread' }, open: { ref: open.ref, pos: 2 } })
+    return { queryClient, looks, key, kept }
+  }
+
+  it('goes back to the list the email is on, keeping the rows the page holds', () => {
+    // the page sends no rows while an email is open: a back may carry none
+    for (const rows of [[], show.rows]) {
+      const { queryClient, looks, key, kept } = emailOpen([...show.rows, { ...show.rows[0], ref: { kind: 'mail', id: 'm3' }, pos: 3 }])
+      expect(showLive(queryClient, api, looks, 't', { ...show, rows, open: null }, true)).toBe(true)
+      expect(looks.get('t')).toEqual({ app: 'mail', list: { tab: 'unread' }, open: null })
+      expect(queryClient.getQueryData(key)).toBe(kept)
+    }
+  })
+
+  it('reads the rows of a back again when they differ from the ones the page holds', () => {
+    const { queryClient, looks, key } = emailOpen([show.rows[1], { ...show.rows[0], pos: 2 }])
+    showLive(queryClient, api, looks, 't', { ...show, open: null }, true)
+    expect(looks.get('t')).toEqual({ app: 'mail', list: { tab: 'unread' }, open: null })
+    expect(queryClient.getQueryData(key)).toEqual({
+      pages: [{ rows: show.rows, next: null, what: 'unread emails' }],
+      pageParams: [null],
+    })
+  })
+
+  it('goes back on a list the assistant showed, keeping that list whole', () => {
+    const queryClient = new QueryClient()
+    const looks = new Looks()
+    looks.enter('t')
+    const made = { ...show, id: 's_1', what: { tab: null, q: null, label: 'emails from Mara' }, open: null }
+    looks.set('t', { app: 'mail', list: { shown: made }, open: { ref: open.ref, pos: 2 } })
+    // each show of it has an id of its own
+    showLive(queryClient, api, looks, 't', { ...made, id: 's_2', rows: [] }, true)
+    expect(looks.get('t')).toEqual({ app: 'mail', list: { shown: made }, open: null })
   })
 })
 

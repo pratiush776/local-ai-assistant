@@ -24,6 +24,7 @@ from assistant.tools import (
     mail,
     people,
     reminders,
+    screen,
     store,
     web,
 )
@@ -52,6 +53,7 @@ BUILT_IN: tuple[Tool, ...] = (
     reminders.add_reminder_from_now,
     reminders.update_reminder,
     reminders.delete_reminder,
+    screen.screen,  # on any app: before the mail tools that sit before draft_email
     mail.draft_email,
     mail.list_drafts,
     mail.update_draft,

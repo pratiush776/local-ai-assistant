@@ -14,7 +14,7 @@ import { ApiError, type Api, type ListQuery } from './core/api'
 import type { SaveWatch } from './core/chats'
 import type { LiveEntry, LiveTurns, SendOptions, SendResult } from './core/live'
 import { LIST_CEILING } from './core/lists'
-import { lookOfShow, refKey, type Look, type Looks } from './core/looks'
+import { allHeld, backFrom, lookOfShow, refKey, type Look, type Looks } from './core/looks'
 import type { LocalPictures } from './core/tray'
 import type { Voice, VoiceState } from './core/voice'
 import type { WaitingMessage, WaitingMessages } from './core/waiting'
@@ -30,6 +30,7 @@ import type {
   Job,
   Ref,
   Show,
+  ShowClosed,
   Thread,
   ThreadSummary,
 } from './core/types'
@@ -573,16 +574,35 @@ export function readFailed(
  * once; a tab or search it shows takes its rows as its first batch, in place of any the
  * page kept, so the island holds the rows the answer numbers); otherwise it is the "Show"
  * offer under its answer. True when it was drawn.
+ *
+ * The island closed (`ShowClosed`) closes it, and the focus stays where it is. Back from
+ * the item open to the list it is on (`backFrom`) is the person's own back: the list as
+ * the page holds it (ChatApp brings the row that was open into sight), its rows taken
+ * from the show only when they differ from the page's (`allHeld`).
  */
 export function showLive(
   queryClient: QueryClient,
   api: Api,
   looks: Looks,
   threadId: string,
-  show: Show,
+  show: Show | ShowClosed,
   live: boolean,
 ): boolean {
   if (!live || looks.inView() !== threadId) return false
+  if (show.app === null) {
+    looks.set(threadId, null)
+    return true
+  }
+  const before = looks.get(threadId)
+  const back = backFrom(before, show)
+  if (back !== null && before?.open) {
+    const { list } = back
+    const held = 'shown' in list ? list.shown.rows : rowsOf(queryClient.getQueryData(itemsQuery(api, show.app, list).queryKey))
+    if (allHeld(show.rows, held)) {
+      looks.set(threadId, back)
+      return true
+    }
+  }
   const look = lookOfShow({ ...show, open: show.open?.ref ?? null })
   if (show.open) queryClient.setQueryData(itemQuery(api, show.app, show.open.ref.id).queryKey, show.open)
   const { list } = look

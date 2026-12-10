@@ -5,8 +5,10 @@ the list is, the rows with their list positions, the open item, all by reference
 `from_screen`), or that nothing is open; a message from a surface with no screen at all
 (`NO_SCREEN`) has the chat's newest snapshot as its screen (`as_screen`). A tool that
 makes a list or opens an item for the person says so in its result
-(``data["shown"]``). Either is a `Snapshot`: references and positions, never content,
-kept as a ``snapshot`` note with its turn (`record`).
+(``data["shown"]``), and one that closes the app on the screen says that (`CLOSED`).
+Either is a `Snapshot`: references and positions, never content, kept as a
+``snapshot`` note with its turn (`record`); a close is one with no app, after which
+nothing is on the screen.
 
 The model reads a snapshot in full only in its own turn: beside the person's message,
 or after the result of the tool that made it (`render`, the one place its wording
@@ -15,7 +17,8 @@ lives, the rows read from the app's provider). From the end of its turn on (its 
 message stays as the model server read it. `texts` lays both out for the request
 builder. A number in a request names a row of the snapshot its reply was written from
 (`written_from`, `resolve`): a tool asks for it through `number`, and reads that
-snapshot through `seen`, under the request the turn engine runs (`request`); with
+snapshot through `seen` (and the rows of a list as the chat was last shown it through
+`listed_before`), under the request the turn engine runs (`request`); with
 none, Splash asks, naming the chat's last list of that kind. A question asked before a
 change names the items its yes acts on (`asked`).
 
@@ -103,18 +106,23 @@ HAND_LINES = {
 }
 HAND_OTHER = 'You changed "{name}" ({action}).'
 
+# A tool's ``data["shown"]`` that closes the app on the screen, and the data of the
+# ``show`` event that tells the page so.
+CLOSED = {"app": None, "open": None}
+
 
 @dataclass(frozen=True)
 class Snapshot:
     """What was on the screen, or shown: `id` (sent back by the page as ``{"shown":
     id}``), `source` ("screen": the message's; "tool": a tool's result, `request_id`
-    its request), the `app`, what the list is (`what`; None for an item opened with no
-    list), its rows by ref with their list positions, and the open item's ref."""
+    its request), the `app` (None: a tool closed the app, and nothing is on the
+    screen), what the list is (`what`; None for an item opened with no list), its rows
+    by ref with their list positions, and the open item's ref."""
 
     id: str
     source: str
     request_id: str | None
-    app: str
+    app: str | None
     what: What | None
     rows: tuple[tuple[Ref, int], ...]
     open: Ref | None
@@ -269,8 +277,8 @@ def from_screen(thread_id: str, screen: object, *, db_path: Path) -> Snapshot | 
 
 def from_tool(request_id: str, shown: dict) -> Snapshot:
     """A tool's ``data["shown"]`` (``{"app", "what", "rows": [(Ref, pos)], "open"}``;
-    each of `what`, a row and `open` may also be in its page form) as the snapshot to
-    record with its result."""
+    each of `what`, a row and `open` may also be in its page form; `CLOSED` for a
+    close) as the snapshot to record with its result."""
     what = shown.get("what")
     if isinstance(what, dict):
         what = What(what.get("tab"), what.get("q"), what["label"])
@@ -354,9 +362,10 @@ def as_screen(thread_id: str, *, db_path: Path) -> Snapshot | None:
     """For a message from a surface with no screen (`NO_SCREEN`): the chat's newest
     snapshot (`last`) as the screen of the message's turn, under an id of its own, so
     it is kept with that turn and read beside the message, and a number in its
-    replies names its rows; None when the chat was shown nothing."""
+    replies names its rows; None when the chat was shown nothing, or its app was
+    closed since."""
     newest = last(thread_id, db_path=db_path)
-    if newest is None:
+    if newest is None or newest.app is None:
         return None
     return replace(newest, id=new_id(), source="screen", request_id=None)
 
@@ -393,6 +402,22 @@ def seen() -> Snapshot | None:
         return None
     thread_id, request_id, db_path = place
     return written_from(thread_id, request_id, db_path=db_path)
+
+
+def listed_before(app: str, what: What) -> Snapshot | None:
+    """Under `request`: the chat's newest snapshot of the list `what` of `app` that
+    holds rows (the page sends none while an item is open on it); None outside a
+    request, or when the chat was shown none."""
+    place = _running.get()
+    if place is None:
+        return None
+    thread_id, _, db_path = place
+    for entry in reversed(thread_record.entries(thread_id, db_path=db_path)):
+        if _is(entry, NOTE):
+            kept = Snapshot.of(entry.payload["data"])
+            if kept.app == app and kept.what == what and kept.rows:
+                return kept
+    return None
 
 
 def asked() -> tuple[Ref, ...] | None:
@@ -620,8 +645,9 @@ def texts(
     result already holds it: a tool's list the person asked something about, read in
     full as that result's details (`builder.LIST_QUESTION`); and the item an app's open
     tool opened (Mail's `read_email`), whose result is its text, beside the list it was
-    opened from, which its turn already read with the snapshot it came from. Also: the
-    tools whose text written by others the full ones carry (`_reads`)."""
+    opened from, which its turn already read with the snapshot it came from. A close
+    adds nothing: its result says it. Also: the tools whose text written by others the
+    full ones carry (`_reads`)."""
     ended = {e.turn_id for e in entries if _is(e, "cleared")}
     asked = {
         e.payload["data"]["request_id"]
@@ -659,6 +685,8 @@ def texts(
         if not _is(e, NOTE):
             continue
         snapshot = Snapshot.of(e.payload["data"])
+        if snapshot.app is None:
+            continue
         if snapshot.source == "screen":
             target = messages.get(e.turn_id)
         else:
@@ -713,7 +741,9 @@ def _page(snapshot: Snapshot, opened: dict | None, *, fetch: bool = True) -> dic
 
 def show(snapshot: Snapshot) -> Event:
     """The ``show`` event: the rows still there with their fields, the open item in
-    full as the page shows it (without the model's text)."""
+    full as the page shows it (without the model's text); `CLOSED` for a close."""
+    if snapshot.app is None:
+        return Event("show", data=dict(CLOSED))
     opened = None
     if snapshot.open is not None:
         provider = apps.PROVIDERS.get(snapshot.app)
@@ -728,9 +758,10 @@ def show(snapshot: Snapshot) -> Event:
 
 
 def shown_part(snapshot: Snapshot) -> dict:
-    """A tool's snapshot as a part of its turn read back: its rows resolved now from
-    what this Mac holds, with no call out (an item gone since, or not held, is left
-    out; `count` keeps how many were shown), the open item by its ref."""
+    """A tool's snapshot of a list or an item (not a close, which is no part) as a part
+    of its turn read back: its rows resolved now from what this Mac holds, with no call
+    out (an item gone since, or not held, is left out; `count` keeps how many were
+    shown), the open item by its ref."""
     opened = None if snapshot.open is None else snapshot.open.page()
     return {
         "type": "shown",

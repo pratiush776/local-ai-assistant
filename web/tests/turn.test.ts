@@ -104,6 +104,12 @@ describe('the live turn', () => {
     expect(momentOf(turn)).toEqual({ kind: 'ended' })
   })
 
+  it('makes no part of the island closed: it has nothing to "Show"', () => {
+    const turn = run([turnEvent, { id: 2, event: 'show', data: { app: null, open: null } }])
+    expect(turn.parts).toEqual([])
+    expect(turn.lastId).toBe(2)
+  })
+
   it('takes nothing after `done`', () => {
     const ended = run([turnEvent, { id: 2, event: 'done', data: { stopped: null } }])
     expect(applyEvent(ended, { id: 3, event: 'delta', data: { text: 'late' } })).toBe(ended)

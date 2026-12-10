@@ -1,5 +1,5 @@
 import type { ListQuery } from './api'
-import type { AppId, AppInfo, Ref, Row, Screen, ShownList } from './types'
+import type { AppId, AppInfo, Ref, Row, Screen, Show, ShownList, What } from './types'
 
 /**
  * Which list of an app the island shows: one of its tabs (`null` before the app's tabs
@@ -48,6 +48,34 @@ export function lookOfShow(show: ShownList): Look {
     pos: show.rows.find((row) => sameRef(row.ref, show.open as Ref))?.pos ?? null,
   }
   return { app: show.app, list, open }
+}
+
+/**
+ * Whether `what` (of a `show`) names the list `look` shows: the same tab, the same search
+ * words, or, for a list the assistant showed, one with the same words (each show of it has
+ * an id of its own).
+ */
+function sameList(look: Look, what: What | null): boolean {
+  const { list } = look
+  if (what === null) return 'shown' in list && list.shown.what === null
+  if (what.tab !== null) return 'tab' in list && list.tab === what.tab
+  if (what.q !== null) return 'q' in list && list.q === what.q
+  return 'shown' in list && list.shown.what?.label === what.label
+}
+
+/**
+ * The look after the assistant went back (`show`, with nothing open) from the item open on
+ * `look` to the list it is on: `look` with nothing open, its list as it was. `null` when
+ * the show is not that: another app or list, or nothing open on `look`.
+ */
+export function backFrom(look: Look | null, show: Show): Look | null {
+  if (look === null || look.open === null || show.open !== null || look.app !== show.app) return null
+  return sameList(look, show.what) ? { ...look, open: null } : null
+}
+
+/** Whether every row of `rows` is in `held` at the same position. */
+export function allHeld(rows: readonly Row[], held: readonly Row[]): boolean {
+  return rows.every((row) => held.some((each) => each.pos === row.pos && sameRef(each.ref, row.ref)))
 }
 
 /**

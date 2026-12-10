@@ -231,6 +231,47 @@ test('"Show" pressed puts the focus on the app’s name in the island once it is
   await expect(offer).toBeFocused()
 })
 
+test('asked, Splash goes back from the open email to its list, and closes the island; the next message says nothing is open', async ({ page }) => {
+  await openNewChat(page)
+  const screens: unknown[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && /\/v0\/threads\/[^/]+\/messages$/.test(new URL(request.url()).pathname)) {
+      screens.push((request.postDataJSON() as { screen: unknown }).screen)
+    }
+  })
+  await openMail(page)
+  await grown(page)
+  await tab(page, 'Starred').click()
+  await island(page).getByRole('button', { name: /People Team/ }).click()
+  await expect(island(page).getByRole('heading', { name: 'The new travel policy, in full' })).toBeVisible()
+
+  const field = page.getByLabel('Message Splash')
+  await field.click()
+  await page.keyboard.type('go back')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('main').getByText('Back to the list.')).toBeVisible()
+  // The list the email is on, as the page holds it; the focus stays in the message field.
+  await expect(page.locator('#mail-back')).toHaveCount(0)
+  await expect(tab(page, 'Starred')).toHaveAttribute('aria-pressed', 'true')
+  await expect(island(page).getByRole('button', { name: /People Team/ })).toBeVisible()
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  await expect(field).toBeFocused()
+  expect(screens[0]).toMatchObject({ app: 'mail', what: { tab: 'starred' }, rows: [], open: { kind: 'mail' } })
+
+  await page.keyboard.type('close it')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('main').getByText('Closed Mail.')).toBeVisible()
+  await closed(page)
+  await expect(field).toBeFocused()
+  expect(screens[1]).toMatchObject({ app: 'mail', what: { tab: 'starred' }, open: null })
+
+  await page.keyboard.type('thanks')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
+  await expect.poll(() => screens.length).toBe(3)
+  expect(screens[2]).toBeNull()
+})
+
 test('after a reload a list the assistant showed is only offered, also on a turn joined while it runs', async ({ page }) => {
   // A turn running when the page loads is joined from its start: its list is history.
   const id = await openNewChat(page)

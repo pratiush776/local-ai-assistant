@@ -154,7 +154,7 @@ kind) and `data` (JSON):
 | `tool_result` | That look-up ended. | `{"name", "ok"}` |
 | `decision` | The assistant asks before changing something. `done` with `needs_decision` follows at once. | a Decision (see "Asking before a change") |
 | `job` | The turn started a picture or a video job: right after its `tool_result` (or, after a yes, its `outcome`), before the reply. | a Job (see "Making a picture", "Making a video") |
-| `show` | A tool made a list, or opened an item, for the person. Right after its `tool_result`, before the reply. | a Show (see "The island's apps") |
+| `show` | A tool made a list, opened an item, or closed the island, for the person. Right after its `tool_result`, before the reply. | a Show, or `{"app": null, "open": null}` for the island closed (see "The island's apps") |
 | `changed` | After any change the assistant made: after the `outcome` of a yes, or after a tool that changes without asking (a draft). | `{"refs": [Ref]}` |
 | `outcome` | What became of the question just answered. Only in the stream of an answer, after the change (for a yes) and before the assistant writes again. | `{"request_id", "outcome": "done" \| "failed" \| "declined"}` |
 | `done` | The turn ended. Always last; the stream then closes. | `{"stopped": null \| "<code>"}` |
@@ -649,12 +649,28 @@ An email opened ("open the second one") carries the list it was opened from and,
 `q`; `null` for a list that is neither. An item opened with no list before it has
 `"rows": []` and `"what": null`.
 
+Asked to move the island ("go back", "close it", "go to unread"), the assistant does what
+the person's own presses do, and says so with a `show` too:
+
+- Back from the open email: a Show of the list it is on, `"open": null`. Its rows are the
+  rows the message's `screen` sent, else the tab's first batch, else the rows of that list
+  the chat was last shown, else `[]`. The page goes back to the list as it holds it (its rows, the row
+  that was open brought into sight) and takes the show's rows only when they differ from
+  the rows it holds at those positions.
+- A tab: a Show of that tab's list, its first batch, as a list the assistant made.
+- Closed: the island closes. No `id`, `what`, `rows` or `next`, and no part of its turn
+  (no "Show" offer); the next message from the page carries `"screen": null`:
+
+```json
+{"app": null, "open": null}
+```
+
 - **The page draws a `show` in the island only when it arrives live for the chat on the
   screen**: on a stream the page opened itself (a message, an answer), or joined again
   after that stream broke, while that chat is the one shown. A `show` on a turn joined
   from its start (`events?after=0`, after a reload), or for a chat not on the screen, is
   not drawn: it is the "Show" offer under the answer.
-- Every `show` is also a part of its turn, `{"type": "shown", "show", "count"}`, where its
+- Every `show` but the island closed is also a part of its turn, `{"type": "shown", "show", "count"}`, where its
   result is; read back, its rows are resolved at read time (an item gone since is left out;
   `count` keeps how many were shown) and its `open` is the ref only (the page reads the
   item when "Show" is pressed):

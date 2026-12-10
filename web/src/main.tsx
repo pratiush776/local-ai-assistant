@@ -58,7 +58,8 @@ const live = new LiveTurns(api, {
   // Asking for the chats again is how the page finds out, and says, that the backend is
   // not there (Shell).
   unreachable: () => void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey }),
-  // A list or an item the assistant showed: drawn in the island of the chat in view, live.
+  // A list or an item the assistant showed, or the app it closed: drawn in the island of
+  // the chat in view, live.
   shown: (threadId, show, isLive) => void showLive(queryClient, api, looks, threadId, show, isLive),
   // Items the assistant changed: the lists and items that hold them are read again, and a
   // list it showed lets them go.

@@ -164,6 +164,18 @@ export function ChatApp({
     }
   }, [screenRef, looks, place])
 
+  // Back from an open item to its list, by hand or by the assistant: the row that was
+  // open is brought into sight, near where the list was when it was opened (the list is
+  // drawn again from its top). The focus is not moved here.
+  const lastLook = useRef(look)
+  useEffect(() => {
+    const was = lastLook.current
+    lastLook.current = look
+    const pos = was.open?.pos ?? null
+    if (look.open !== null || pos === null || listName(was) !== listName(look)) return
+    document.querySelector(`[data-row="${pos}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [look])
+
   // Another app was chosen from the menu under the app's name: its name takes the focus
   // once the island is open again.
   const refocus = useRef(false)

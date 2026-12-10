@@ -25,6 +25,7 @@ READS = frozenset(
         "list_reminders",
         "find_emails",
         "read_email",
+        "screen",
         "list_drafts",
         "find_people",
         "recent_people_notes",

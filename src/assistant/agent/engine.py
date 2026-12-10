@@ -95,6 +95,7 @@ from assistant.models.local import sampling_for
 from assistant.storage import APP_DB_PATH
 from assistant.tools import pictures as picture_tools
 from assistant.tools import registry
+from assistant.tools import screen as screen_tool
 from assistant.tools.tool import ToolResult, in_turn
 
 log = logging.getLogger(__name__)
@@ -1187,7 +1188,7 @@ def _turn_parts(
             )
         elif e.kind == "note" and e.payload["what"] == snapshot.NOTE:
             shown = snapshot.Snapshot.of(e.payload["data"])
-            if shown.source == "tool":
+            if shown.source == "tool" and shown.app is not None:  # a close is none
                 text_part()
                 parts.append(snapshot.shown_part(shown))
         elif e.kind == "note" and e.payload["what"] == snapshot.HAND:
@@ -1937,7 +1938,9 @@ def _run_tool(
     (`show_or_question`), is recorded as its rows with details for the model to
     answer from (the result's ``details``, `builder.LIST_QUESTION`). Beside other
     requests it is neither: the model answers from all their results, the list read
-    beside its result as any snapshot is.
+    beside its result as any snapshot is. So too `screen` (back, close, a tab): alone
+    in its reply, its result carries the turn's answer for code to write, with no
+    call to ask whether the person asked something.
 
     ``tool_call`` is handed out before the tool runs, so a surface can show a slow
     tool (a web search) while it works; ``tool_result`` after its result is recorded.
@@ -2006,6 +2009,13 @@ def _run_tool(
         turn.note(builder.LIST_QUESTION, {"request_id": request["id"], "head": head})
     elif listed:
         turn.coded = answer
+    elif (
+        request["name"] == screen_tool.NAME
+        and not result.failed
+        and isinstance(answer, str)
+        and _alone(turn, request)
+    ):
+        turn.coded = answer  # back, close, a tab: nothing more to say
     changed = None
     if isinstance(data.get("changed"), list):  # a partly failed change too
         changed = snapshot.changed(data["changed"])
