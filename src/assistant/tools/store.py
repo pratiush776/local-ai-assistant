@@ -1,4 +1,5 @@
-"""The tools' own tables: events, reminders, the drafts — and the People tables, whose
+"""The tools' own tables: events (and the last event id given out, `new_event_id`),
+reminders, the drafts — and the People tables, whose
 schema is owned by `assistant.people` and created here so one database holds them all.
 
 They live in the application database (data/assistant.db), with the events seeded from
@@ -88,6 +89,7 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS reminders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, date TEXT, time TEXT,
                 done INTEGER DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS event_ids (last INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS drafts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT, subject TEXT,
                 body TEXT, reply_to TEXT, changed TEXT, asked INTEGER DEFAULT 0);
@@ -116,6 +118,31 @@ def init_db() -> None:
                 f"INSERT INTO events ({EVENT_COLS}) VALUES (?,?,?,?,?,?,?)",
                 _event_rows(seed),
             )
+        # the last event id given out starts at the largest the calendar holds
+        if conn.execute("SELECT COUNT(*) FROM event_ids").fetchone()[0] == 0:
+            conn.execute(
+                "INSERT INTO event_ids (last) VALUES (?)", (_largest_event_id(conn),)
+            )
+
+
+def _largest_event_id(conn: sqlite3.Connection) -> int:
+    """The largest numeric event id in the table; 0 when it holds none."""
+    (largest,) = conn.execute(
+        "SELECT MAX(CAST(id AS INTEGER)) FROM events "
+        "WHERE id GLOB '[0-9]*' AND id NOT GLOB '*[^0-9]*'"
+    ).fetchone()
+    return largest or 0
+
+
+def new_event_id(conn: sqlite3.Connection) -> str:
+    """The id of an event about to be stored with `conn`, inside its transaction: one
+    more than the last given out (`event_ids`, kept from when the tables were made)
+    and than the largest numeric id in the table, so an id is never given to a second
+    event, even after the newest one was deleted."""
+    (last,) = conn.execute("SELECT last FROM event_ids").fetchone()
+    given = max(last, _largest_event_id(conn)) + 1
+    conn.execute("UPDATE event_ids SET last = ?", (given,))
+    return str(given)
 
 
 _db_ready = False

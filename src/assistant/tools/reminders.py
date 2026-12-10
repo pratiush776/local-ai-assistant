@@ -9,14 +9,15 @@ out is refused before the user is asked to approve it. A reminder some minutes f
 when the request is received (its `settle`), so the card shows and the yes saves the
 same moment.
 
-Reminders is an app on the chat's screen (`assistant.reminders_view`): a list that
-`list_reminders` finds is shown there as a numbered list when it is the only tool of
-the turn that makes one, and the model is told only how many; `update_reminder` and
-`delete_reminder` take a row's number on it as well as an id (a number of the list the
-model's reply was written from, however the list changed since), their question marks
-that row, and after any change the list on the screen is listed again. While the list
-is on the screen a change names its reminder by its text, not its id, and once the
-user said yes code writes its fact line for the model (`reminders_view.said`).
+Reminders is an app the island holds (`assistant.reminders_view`). In a chat turn a
+list that `list_reminders` finds is shown to the person (its result's ``shown``) and
+the model is told only how many; `update_reminder` and `delete_reminder` take a row's
+number as well as an id: a number of the list the model's reply was written from
+(`snapshot.number`; Clock's rows are reminders too), however the list changed since,
+so the question and the yes name that reminder (the card's ``refs``). Every change
+says which reminder it changed (its result's ``changed``), and in a chat turn names
+its reminder by its text, not its id, and brings the fact line code writes for the
+model once the user said yes (`reminders_view.said`).
 """
 
 import re
@@ -25,9 +26,19 @@ from datetime import date as Day
 from datetime import timedelta
 from typing import NoReturn
 
-from assistant import app_view, clock, reminders_view
+from assistant import clock, reminders_view
+from assistant.agent import snapshot
+from assistant.app_view import Ref
 from assistant.tools import store, when
-from assistant.tools.tool import Card, Failure, Row, Tool, ToolResult, listing
+from assistant.tools.tool import (
+    Card,
+    Failure,
+    Row,
+    Tool,
+    ToolResult,
+    listing,
+    turn,
+)
 
 SHOWN = 20  # the longest list given back whole
 NOT_A_RANGE = "Give date and until as the first and the last day of a range."
@@ -42,6 +53,7 @@ NOT_SETTLED = (
     "Error: add_reminder_from_now was not turned into a reminder at a date and time "
     "when the request was received."
 )
+GONE = "Reminder {n} is no longer there."
 
 
 def _when(day: str, time: str | None) -> str:
@@ -69,6 +81,10 @@ def _time(value: object) -> str | None:
     return when.time_of_day(value)
 
 
+def _ref(reminder_id: int) -> Ref:
+    return Ref(reminders_view.KIND, str(reminder_id))
+
+
 def _row(reminder_id) -> sqlite3.Row | None:
     """The reminder `reminder_id` names (coerced from whatever the model passed), or
     None when there is no such row."""
@@ -91,18 +107,18 @@ def _existing(reminder_id) -> sqlite3.Row:
 
 
 def _named(reminder_id, number) -> sqlite3.Row:
-    """The reminder a request names: by its number in the Reminders list its reply was
-    written from when it gives one (`reminders_view.numbered`; the number wins over an
-    id), else by its id. Naming none, or one that is not there, is a `Failure`; a
-    numbered reminder that is gone since is named by its text (`app_view.gone`)."""
+    """The reminder a request names: by its number in the list its reply was written
+    from when it gives one (`snapshot.number`; the number wins over an id), else by its
+    id. Naming none, or one that is not there, is a `Failure`; a numbered reminder that
+    is gone since is said so (`GONE`)."""
     if number is not None:
         n = _whole(number)
         if n is None:
             raise Failure(NOT_A_NUMBER)
-        row = reminders_view.numbered(n)
-        stored = _row(row.reminder_id)
+        ref = snapshot.number(n, reminders_view.KIND)
+        stored = _row(ref.id)
         if stored is None:
-            raise Failure(app_view.gone(row.text))
+            raise Failure(GONE.format(n=n))
         return stored
     if reminder_id is None:
         raise Failure(NOT_NAMED)
@@ -115,9 +131,9 @@ def _named(reminder_id, number) -> sqlite3.Row:
 def _list_reminders(
     date: str | None = None, until: str | None = None, done: bool | None = None
 ) -> str | ToolResult:
-    """The reminders asked for, as lines for the model; or, when the Reminders view
-    shows them (`reminders_view.show`), only how many are on the screen, with the
-    turn's one-line answer."""
+    """The reminders asked for: in a chat turn, shown to the person, the model told
+    only how many, with the turn's one-line answer (`reminders_view.receipt`); else,
+    and when none is found, as lines for the model."""
     if until is not None and date is None:
         raise Failure(NOT_A_RANGE)
     where, params = ["done = ?"], [1 if done is True else 0]
@@ -135,9 +151,9 @@ def _list_reminders(
             "ORDER BY date,time,id",
             params,
         ).fetchall()
-    shown = reminders_view.show(date, until, done)
-    if shown is not None and shown.rows:
-        return reminders_view.receipt(shown)
+    shown = reminders_view.receipt(date, until, done) if turn() is not None else None
+    if shown is not None:
+        return shown
     if rows:
         lines = [
             f"#{r['id']} · {_when(r['date'], r['time'])} · {r['text']}" for r in rows
@@ -169,21 +185,25 @@ def _check_add(text: str, date: str, time: str | None = None) -> None:
 
 
 def _add_reminder(text: str, date: str, time: str | None = None) -> str | ToolResult:
-    """Add it; the Reminders list on the screen, when there is one, is listed again,
-    and the result is said as it is while the list is on the screen
-    (`reminders_view.said`)."""
+    """Add it; the result names the new reminder (`changed`), said in a chat turn as
+    `reminders_view.said` says it."""
     text, day, at = _new(text, date, time)
     with store.connect() as conn:
         rid = conn.execute(
             "INSERT INTO reminders (text,date,time) VALUES (?,?,?)", (text, day, at)
         ).lastrowid
-    reminders_view.refresh()
-    shown = reminders_view.said(
-        reminders_view.ADDED, text, when=_in_words(day, at), stored=_when(day, at)
+    changed = [_ref(rid)]
+    if turn() is not None:
+        return reminders_view.said(
+            reminders_view.ADDED,
+            text,
+            changed,
+            when=_in_words(day, at),
+            stored=_when(day, at),
+        )
+    return ToolResult(
+        f"Reminder #{rid} set for {_when(day, at)}: {text}", data={"changed": changed}
     )
-    if shown is not None:
-        return shown
-    return f"Reminder #{rid} set for {_when(day, at)}: {text}"
 
 
 def _card_add(args: dict) -> Card:
@@ -317,37 +337,36 @@ def _update_reminder(
     done: bool | None = None,
     number=None,
 ) -> str | ToolResult:
-    """Change it; the Reminders list on the screen, when there is one, is listed
-    again, and the result is said as it is while the list is on the screen
-    (`reminders_view.said`: marked done when that is all that changed)."""
+    """Change it; the result names the reminder (`changed`), said in a chat turn as
+    `reminders_view.said` says it (marked done when that is all that changed)."""
     row, columns, changes = _change(reminder_id, number, text, date, time, done)
     with store.connect() as conn:
         conn.execute(
             f"UPDATE reminders SET {', '.join(f'{c}=?' for c in columns)} WHERE id=?",
             [*columns.values(), row["id"]],
         )
-    reminders_view.refresh()
     now = {**dict(row), **columns}
-    shown = reminders_view.said(
-        reminders_view.MARKED_DONE
-        if set(columns) == {"done"}
-        else reminders_view.CHANGED,
-        now["text"],
-        changes=", ".join(changes),
-        when=_in_words(now["date"], now["time"]),
-    )
-    if shown is not None:
-        return shown
-    return (
+    changed = [_ref(row["id"])]
+    if turn() is not None:
+        return reminders_view.said(
+            reminders_view.MARKED_DONE
+            if set(columns) == {"done"}
+            else reminders_view.CHANGED,
+            now["text"],
+            changed,
+            changes=", ".join(changes),
+            when=_in_words(now["date"], now["time"]),
+        )
+    return ToolResult(
         f"Reminder #{row['id']} changed ({', '.join(changes)}). "
-        f"It is now {_when(now['date'], now['time'])}: {now['text']}"
+        f"It is now {_when(now['date'], now['time'])}: {now['text']}",
+        data={"changed": changed},
     )
 
 
 def _card_update(args: dict) -> Card:
     """The question before a reminder is changed: the reminder as it will be, each
-    value that changes with what it is now. Its row on the screen, when it is there,
-    is marked as the one asked about."""
+    value that changes with what it is now; a yes acts on that reminder (`refs`)."""
     row, columns, _ = _change(
         args.get("reminder_id"),
         args.get("number"),
@@ -356,7 +375,6 @@ def _card_update(args: dict) -> Card:
         args.get("time"),
         args.get("done"),
     )
-    reminders_view.ask(row["id"])
     now = {**dict(row), **columns}
     when_now = _in_words(now["date"], now["time"])
     when_was = _in_words(row["date"], row["time"])
@@ -375,6 +393,7 @@ def _card_update(args: dict) -> Card:
         done="Reminder changed",
         not_done="Not changed",
         failed="Couldn't change the reminder",
+        refs=(_ref(row["id"]),),
     )
 
 
@@ -387,24 +406,24 @@ def _check_delete(reminder_id=None, number=None) -> None:
 
 def _delete_reminder(reminder_id=None, number=None) -> str | ToolResult:
     """Delete exactly one reminder (`_named`). The echo names what was removed so the
-    trace stays legible. The Reminders list on the screen, when there is one, is
-    listed again, and the result is said as it is while the list is on the screen
-    (`reminders_view.said`)."""
+    trace stays legible, and the result names it (`changed`), said in a chat turn as
+    `reminders_view.said` says it."""
     row = _named(reminder_id, number)
     with store.connect() as conn:
         conn.execute("DELETE FROM reminders WHERE id=?", (row["id"],))
-    reminders_view.refresh()
-    shown = reminders_view.said(reminders_view.DELETED, row["text"])
-    if shown is not None:
-        return shown
-    return f"Deleted reminder #{row['id']} ({row['date']}: {row['text']})."
+    changed = [_ref(row["id"])]
+    if turn() is not None:
+        return reminders_view.said(reminders_view.DELETED, row["text"], changed)
+    return ToolResult(
+        f"Deleted reminder #{row['id']} ({row['date']}: {row['text']}).",
+        data={"changed": changed},
+    )
 
 
 def _card_delete(args: dict) -> Card:
-    """The question before a reminder is deleted: the reminder as it is now. Its row
-    on the screen, when it is there, is marked as the one asked about."""
+    """The question before a reminder is deleted: the reminder as it is now; a yes acts
+    on that reminder (`refs`)."""
     row = _named(args.get("reminder_id"), args.get("number"))
-    reminders_view.ask(row["id"])
     return Card(
         kind="reminder",
         title="Delete this reminder?",
@@ -417,6 +436,7 @@ def _card_delete(args: dict) -> Card:
         done="Reminder deleted",
         not_done="Not deleted",
         failed="Couldn't delete the reminder",
+        refs=(_ref(row["id"]),),
     )
 
 

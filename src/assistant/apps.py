@@ -9,4 +9,8 @@ APPS: dict[str, app_view.App] = {
     app.name: app
     for app in (mail_view.APP, reminders_view.APP, calendar_view.APP, clock_view.APP)
 }
-PROVIDERS: dict[str, app_view.Provider] = {}
+PROVIDERS: dict[str, app_view.Provider] = {
+    "reminders": reminders_view.PROVIDER,
+    "calendar": calendar_view.PROVIDER,
+    "clock": clock_view.PROVIDER,
+}

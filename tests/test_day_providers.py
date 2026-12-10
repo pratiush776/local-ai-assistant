@@ -1,0 +1,298 @@
+"""Reminders, Calendar and Clock as the page reads them (`app_view.Provider`): each tab
+lists its rows by reference with the fields the page draws, a batch's cursor neither
+skips nor repeats a row when the list changes between batches, items are read by id (a
+gone one left out), and a reminder is marked done or not done by hand.
+
+Every test runs on a fresh in-memory database; the suite pins today to 2024-05-15. No
+model, no network.
+"""
+
+import json
+from datetime import datetime
+
+import pytest
+
+from assistant import apps, calendar_view, clock, clock_view, reminders_view
+from assistant.app_view import BadRequest, NotFound, Ref
+from assistant.tools import store
+
+REMINDERS = reminders_view.PROVIDER
+CALENDAR = calendar_view.PROVIDER
+CLOCK = clock_view.PROVIDER
+
+
+@pytest.fixture
+def conn(tmp_path, monkeypatch):
+    """A fresh in-memory database with no events seeded."""
+    monkeypatch.setattr(store, "CALENDAR_SEED", tmp_path / "no-seed.json")
+    with store.temporary_database() as conn:
+        yield conn
+
+
+def remind(conn, text, date, time=None, done=0) -> str:
+    rid = conn.execute(
+        "INSERT INTO reminders (text,date,time,done) VALUES (?,?,?,?)",
+        (text, date, time, done),
+    ).lastrowid
+    return str(rid)
+
+
+def event(conn, event_id, title, start, end, location="") -> str:
+    conn.execute(
+        "INSERT INTO events (id,title,start,end,location) VALUES (?,?,?,?,?)",
+        (event_id, title, start, end, location),
+    )
+    return event_id
+
+
+def page(listed) -> list[dict]:
+    """A batch's rows as the page receives them, without their positions."""
+    return [{"ref": item.ref.page(), **item.fields} for item in listed.items]
+
+
+def ids(listed) -> list[str]:
+    return [item.ref.id for item in listed.items]
+
+
+def test_the_three_apps_are_offered_after_mail():
+    assert apps.PROVIDERS["reminders"] is REMINDERS
+    assert apps.PROVIDERS["calendar"] is CALENDAR
+    assert apps.PROVIDERS["clock"] is CLOCK
+    assert (REMINDERS.kind, CALENDAR.kind, CLOCK.kind) == (
+        "reminder",
+        "event",
+        "reminder",
+    )
+    assert REMINDERS.actions == ("done", "undone")
+    assert CALENDAR.actions == CLOCK.actions == ()
+    assert not any(p.opens or p.search for p in (REMINDERS, CALENDAR, CLOCK))
+
+
+# ---------- Reminders ----------
+
+
+def test_each_reminders_tab_lists_its_rows_with_their_fields(conn):
+    late = remind(conn, "Call the bank", "2024-05-14", "17:00")
+    today = remind(conn, "Submit the receipt", "2024-05-15", "16:00")
+    untimed = remind(conn, "Water the plants", "2024-05-15")
+    week = remind(conn, "Pay rent", "2024-05-18")
+    later = remind(conn, "Renew the passport", "2024-06-30", "09:00")
+    done = remind(conn, "Buy milk", "2024-05-15", done=1)
+
+    first = REMINDERS.list(None, None, None)
+
+    assert page(first) == [
+        {
+            "ref": {"kind": "reminder", "id": late},
+            "text": "Call the bank",
+            "when": "Tuesday, May 14 at 5:00 PM",
+            "done": False,
+            "overdue": True,
+        },
+        {
+            "ref": {"kind": "reminder", "id": untimed},
+            "text": "Water the plants",
+            "when": "Wednesday, May 15",
+            "done": False,
+            "overdue": False,
+        },
+        {
+            "ref": {"kind": "reminder", "id": today},
+            "text": "Submit the receipt",
+            "when": "Wednesday, May 15 at 4:00 PM",
+            "done": False,
+            "overdue": False,
+        },
+    ]
+    assert (first.what, first.next) == ("today", None)
+    assert first.items[0].line == "Call the bank | Tuesday, May 14 at 5:00 PM | overdue"
+    assert ids(REMINDERS.list("week", None, None)) == [untimed, today, week]
+    assert ids(REMINDERS.list("later", None, None)) == [later]
+    finished = REMINDERS.list("done", None, None)
+    assert ids(finished) == [done] and finished.items[0].fields["done"] is True
+    assert finished.what == "done"
+
+
+def test_a_reminders_list_refuses_what_it_does_not_take(conn):
+    with pytest.raises(BadRequest, match="tab"):
+        REMINDERS.list("someday", None, None)
+    with pytest.raises(BadRequest, match="query"):
+        REMINDERS.list(None, "bank", None)
+    for cursor in ("not json", json.dumps(["2024-05-15", "", "7"]), json.dumps([1])):
+        with pytest.raises(BadRequest, match="cursor"):
+            REMINDERS.list("today", None, cursor)
+
+
+def test_a_reminders_cursor_neither_skips_nor_repeats_when_the_list_changes(conn):
+    made = [
+        remind(conn, f"Task {n}", "2024-05-15", f"{6 + n // 4:02d}:{n % 4 * 15:02d}")
+        for n in range(30)
+    ]
+    first = REMINDERS.list("today", None, None)
+    assert ids(first) == made[:25] and first.next is not None
+
+    # between the batches: two already shown are done, one new comes before the
+    # cursor, one new after it (by place in the list, a row would be skipped)
+    conn.execute("UPDATE reminders SET done=1 WHERE id IN (?,?)", made[:2])
+    before = remind(conn, "Early one", "2024-05-15", "05:00")
+    after = remind(conn, "Late one", "2024-05-15", "23:00")
+    second = REMINDERS.list("today", None, first.next)
+
+    assert ids(second) == [*made[25:], after]
+    assert before not in ids(second) and second.next is None
+
+
+def test_reminders_are_read_by_id_and_a_gone_one_is_left_out(conn):
+    kept = remind(conn, "Call the bank", "2024-05-15", "09:00")
+    gone = remind(conn, "Pay rent", "2024-05-16")
+    conn.execute("DELETE FROM reminders WHERE id=?", (gone,))
+
+    found = REMINDERS.get([kept, gone, "nonsense"])
+
+    assert list(found) == [kept]
+    assert found[kept].ref == Ref("reminder", kept)
+    assert found[kept].fields["text"] == "Call the bank"
+    assert REMINDERS.open(kept) is None
+
+
+def test_a_reminder_is_marked_done_and_not_done_by_hand(conn):
+    rid = remind(conn, "Call the bank", "2024-05-15", "09:00")
+
+    def done() -> int:
+        return conn.execute("SELECT done FROM reminders WHERE id=?", (rid,)).fetchone()[
+            0
+        ]
+
+    assert REMINDERS.act(rid, "done") == [Ref("reminder", rid)]
+    assert done() == 1
+    assert REMINDERS.act(rid, "undone") == [Ref("reminder", rid)]
+    assert done() == 0
+    with pytest.raises(BadRequest, match="action"):
+        REMINDERS.act(rid, "delete")
+    with pytest.raises(NotFound):
+        REMINDERS.act("999", "done")
+    with pytest.raises(NotFound):
+        REMINDERS.act("x", "done")
+    assert done() == 0
+
+
+# ---------- Calendar ----------
+
+
+def test_each_calendar_tab_lists_its_events_with_their_fields(conn):
+    dentist = event(
+        conn, "10", "Dentist", "2024-05-15T10:00", "2024-05-15T11:00", "12 Main St"
+    )
+    call = event(conn, "9", "Call with Theo", "2024-05-16T14:00", "2024-05-16T14:30")
+    hike = event(conn, "3", "Hike", "2024-05-18T08:00", "2024-05-18T12:00")
+    event(conn, "4", "Next month", "2024-06-15T08:00", "2024-06-15T09:00")
+
+    today = CALENDAR.list(None, None, None)
+
+    assert page(today) == [
+        {
+            "ref": {"kind": "event", "id": dentist},
+            "title": "Dentist",
+            "when": "10:00–11:00 AM",
+            "where": "12 Main St",
+        }
+    ]
+    assert (today.what, today.next) == ("today", None)
+    assert today.items[0].line == "Dentist | 10:00–11:00 AM | 12 Main St"
+    tomorrow = CALENDAR.list("tomorrow", None, None)
+    assert page(tomorrow) == [
+        {
+            "ref": {"kind": "event", "id": call},
+            "title": "Call with Theo",
+            "when": "2:00–2:30 PM",
+            "where": None,
+        }
+    ]
+    week = CALENDAR.list("week", None, None)
+    assert ids(week) == [dentist, call, hike]
+    assert week.what == "this week"
+    assert week.items[2].fields["when"] == "Saturday, May 18, 8:00 AM–12:00 PM"
+
+
+def test_a_calendar_cursor_neither_skips_nor_repeats_when_the_list_changes(conn):
+    made = [
+        event(
+            conn,
+            str(n),
+            f"Slot {n}",
+            f"2024-05-15T{n // 2:02d}:{n % 2 * 30:02d}",
+            f"2024-05-15T{n // 2:02d}:{n % 2 * 30 + 20:02d}",
+        )
+        for n in range(1, 31)
+    ]
+    first = CALENDAR.list("today", None, None)
+    assert ids(first) == made[:25] and first.next is not None
+
+    conn.execute("DELETE FROM events WHERE id IN (?,?)", made[3:5])
+    event(conn, "40", "Before", "2024-05-15T00:01", "2024-05-15T00:10")
+    event(conn, "41", "After", "2024-05-15T23:00", "2024-05-15T23:30")
+    second = CALENDAR.list("today", None, first.next)
+
+    assert ids(second) == [*made[25:], "41"]
+    assert second.next is None
+    with pytest.raises(BadRequest, match="cursor"):
+        CALENDAR.list("today", None, "[]")
+    with pytest.raises(BadRequest, match="tab"):
+        CALENDAR.list("later", None, None)
+
+
+def test_events_are_read_by_id_and_take_no_change_by_hand(conn):
+    kept = event(conn, "10", "Dentist", "2024-05-15T10:00", "2024-05-15T11:00")
+
+    found = CALENDAR.get([kept, "11"])
+
+    assert list(found) == [kept]
+    assert found[kept].fields == {
+        "title": "Dentist",
+        "when": "Wednesday, May 15, 10:00–11:00 AM",
+        "where": None,
+    }
+    assert CALENDAR.open(kept) is None
+    with pytest.raises(BadRequest, match="action"):
+        CALENDAR.act(kept, "done")
+
+
+# ---------- Clock ----------
+
+
+def test_clock_lists_todays_reminders_still_to_come(conn, monkeypatch):
+    now = datetime(2024, 5, 15, 12, 0).astimezone()
+    monkeypatch.setattr(clock, "_wall_clock", lambda: now)
+    remind(conn, "Past", "2024-05-15", "09:00")
+    later = remind(conn, "Pick up the parcel", "2024-05-15", "17:00")
+    sooner = remind(conn, "Call Sam", "2024-05-15", "13:30")
+    remind(conn, "Untimed", "2024-05-15")
+    remind(conn, "Done", "2024-05-15", "18:00", done=1)
+    remind(conn, "Tomorrow", "2024-05-16", "10:00")
+
+    listed = CLOCK.list(None, None, None)
+
+    assert page(listed) == [
+        {
+            "ref": {"kind": "reminder", "id": sooner},
+            "text": "Call Sam",
+            "when": "1:30 PM",
+        },
+        {
+            "ref": {"kind": "reminder", "id": later},
+            "text": "Pick up the parcel",
+            "when": "5:00 PM",
+        },
+    ]
+    assert (listed.what, listed.next) == ("still to come today", None)
+    assert listed.items[0].line == "Call Sam | 1:30 PM"
+    assert list(CLOCK.get([later, "999"])) == [later]
+    for refused, word in (
+        (("today", None, None), "tab"),
+        ((None, "x", None), "query"),
+        ((None, None, "c"), "cursor"),
+    ):
+        with pytest.raises(BadRequest, match=word):
+            CLOCK.list(*refused)
+    with pytest.raises(BadRequest, match="action"):
+        CLOCK.act(later, "done")
