@@ -388,8 +388,8 @@ export function createApi(base: string) {
 
     /**
      * Sends a message, with the ids of the pictures uploaded for it (`attachments`); `speak`
-     * when it was spoken, so its answer is read aloud too; `screen`, what is on the screen
-     * when an app is open.
+     * when it was spoken, so its answer is read aloud too; `screen`, what is on the screen:
+     * always sent, `null` when no app is open (the key left out is a surface with no screen).
      */
     send: (
       id: string,
@@ -407,7 +407,7 @@ export function createApi(base: string) {
           client_id: clientId,
           ...(speak ? { speak: true } : {}),
           ...(attachments.length > 0 ? { attachments } : {}),
-          ...(screen ? { screen } : {}),
+          screen,
         }),
       }),
 

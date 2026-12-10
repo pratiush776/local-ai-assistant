@@ -294,7 +294,7 @@ try {
     }
   })
 
-  await check('"open the second one": against the screen, with no screen it asks', async () => {
+  await check('"open the second one": against the screen; with nothing open it asks', async () => {
     const id = await chat(null)
     const unread = (await get('/v0/apps/mail/items?tab=unread')).body.rows
     const screen = { app: 'mail', what: { tab: 'unread' }, rows: unread.slice(0, 3).map(({ ref: r, pos }) => ({ ref: r, pos })), open: null }
@@ -312,10 +312,24 @@ try {
     const third = await events(`/v0/threads/${id}/messages`, { text: 'open the third one', client_id: 'o2', screen: again })
     assert.deepEqual(third.find((e) => e.event === 'show').data.open.ref, unread[2].ref)
 
-    const bare = await events(`/v0/threads/${id}/messages`, { text: 'open the second one', client_id: 'o3' })
+    const bare = await events(`/v0/threads/${id}/messages`, { text: 'open the second one', client_id: 'o3', screen: null })
     assert.ok(!bare.some((e) => e.event === 'show'), 'no show with nothing on screen')
     const said = bare.filter((e) => e.event === 'delta').map((e) => e.data.text).join('')
     assert.match(said, /^Which list do you mean: the unread emails from a moment ago/)
+  })
+
+  await check('no `screen` key: the chat\'s last list counts as the screen; with no list it asks', async () => {
+    const id = await chat(null)
+    const none = await events(`/v0/threads/${id}/messages`, { text: 'open the second one', client_id: 'k1' })
+    assert.ok(!none.some((e) => e.event === 'show'), 'no list yet: no show')
+    const asked = none.filter((e) => e.event === 'delta').map((e) => e.data.text).join('')
+    assert.equal(asked, 'Which list do you mean? Open it and ask again.')
+    const latest = await events(`/v0/threads/${id}/messages`, { text: 'Show me my latest email', client_id: 'k2' })
+    const shown = latest.find((e) => e.event === 'show').data
+    const opened = await events(`/v0/threads/${id}/messages`, { text: 'open the second one', client_id: 'k3' })
+    const { data } = opened.find((e) => e.event === 'show')
+    assert.deepEqual(data.open.ref, shown.rows[1].ref, 'position 2 of the list shown last')
+    assert.deepEqual(data.what, shown.what)
   })
 
   await check('"Summarize the second one" stays a short answer', async () => {
@@ -380,8 +394,8 @@ try {
     const done = (await get('/v0/apps/reminders/items?tab=done')).body.rows
     assert.ok(done.some((r) => r.ref.id === after[0].ref.id && r.done), 'marked done')
 
-    const bare = await events(`/v0/threads/${id}/messages`, { text: 'delete reminder 2', client_id: 'd3' })
-    assert.ok(!bare.some((e) => e.event === 'decision'), 'with no screen it asks')
+    const bare = await events(`/v0/threads/${id}/messages`, { text: 'delete reminder 2', client_id: 'd3', screen: null })
+    assert.ok(!bare.some((e) => e.event === 'decision'), 'with nothing open it asks')
 
     const add = await events(`/v0/threads/${id}/messages`, { text: 'remind me', client_id: 'd4' })
     assert.deepEqual(add.find((e) => e.event === 'decision').data.refs, [], 'an add binds nothing')
@@ -411,6 +425,24 @@ try {
     await refused(get('/v0/apps/mail/items?tab=unread'), 409, 'not_connected', 'list')
     await refused(get(`/v0/apps/mail/items/${email.ref.id}`), 409, 'not_connected', 'open')
     assert.equal((await get('/v0/apps/reminders/items')).status, 200, 'other apps still read')
+  })
+
+  await check('POST /__reset: the stand-in as it starts', async () => {
+    const id = await chat(null)
+    const today = (await get('/v0/apps/reminders/items?tab=today')).body.rows
+    await events(`/v0/threads/${id}/messages`, {
+      text: 'delete reminder 1', client_id: 'r1',
+      screen: { app: 'reminders', what: { tab: 'today' }, rows: [{ ref: today[0].ref, pos: 1 }], open: null },
+    })
+    assert.ok((await get('/v0/waiting')).body.waiting.some((w) => w.thread_id === id), 'a question waits')
+    const reset = await fetch(`${base}/__reset`, { method: 'POST' })
+    assert.equal(reset.status, 204)
+    assert.deepEqual((await get('/v0/waiting')).body, { waiting: [] }, 'no question waits')
+    assert.equal((await get(`/v0/threads/${id}`)).status, 404, 'the chats are the examples again')
+    assert.equal((await get('/v0/apps/mail/items')).status, 200, 'Gmail is signed in again')
+    const again = (await get('/v0/apps/reminders/items?tab=today')).body.rows
+    assert.ok(again.some((r) => r.text === 'Call the dentist'), 'the reminders deleted before are back')
+    assert.ok(!(await get('/v0/apps/reminders/items?tab=done')).body.rows.some((r) => r.text === 'Return the library book'))
   })
 
   console.log(`\nAll ${checks} checks passed.`)

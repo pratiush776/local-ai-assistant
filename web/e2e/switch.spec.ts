@@ -1,11 +1,11 @@
 import { join } from 'node:path'
-import type { Page, Route } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 
 // Switching the app open in the island goes through the pill: the island folds in its
-// place into a pill with Splash's eyes, holds there while the next app's view is on its
-// way, then opens out of it. Against the stand-in backend (mock/server.mjs); a slow or
-// refused answer is made here, by holding or answering the page's request.
+// place into a pill with Splash's eyes, holds there for its beat, then opens out of it. The
+// switch is the page's own: nothing is sent for it. Against the stand-in backend
+// (mock/server.mjs); the pill is held here by stopping the page's transitions once folded.
 
 /** A new, empty chat, opened. Returns its id. */
 async function openNewChat(page: Page): Promise<string> {
@@ -47,52 +47,13 @@ async function grown(page: Page) {
   await settled(page)
 }
 
-/** The chat's view as the stand-in has it. */
-async function viewOf(page: Page, id: string): Promise<{ app: string; version: number } | null> {
-  const read = await page.request.get(`/v0/threads/${id}`)
-  return ((await read.json()) as { view: { app: string; version: number } | null }).view
-}
-
-/**
- * The bodies of the clicks the page sends from now on. (The report of the rows on the
- * screen goes to the same route and is no click: lists.spec.ts covers it.)
- */
-function clicksSent(page: Page): { action: string; app?: string; version?: number | null }[] {
-  const sent: { action: string; app?: string; version?: number | null }[] = []
+/** The writes the page sends from now on: every request but a read. */
+function writesSent(page: Page): string[] {
+  const sent: string[] = []
   page.on('request', (request) => {
-    if (request.method() === 'POST' && /\/v0\/threads\/[^/]+\/view$/.test(request.url())) {
-      const body = request.postDataJSON() as { action: string }
-      if (body.action !== 'window') sent.push(body)
-    }
+    if (request.method() !== 'GET') sent.push(`${request.method()} ${new URL(request.url()).pathname}`)
   })
   return sent
-}
-
-/**
- * Holds every `start` the page sends from now on until `release` is called: the backend
- * sees it only then. `refuse` answers the held starts with the backend's 422 instead.
- */
-async function holdStarts(page: Page) {
-  let open!: () => void
-  const gate = new Promise<void>((resolve) => (open = resolve))
-  let refusing = false
-  let held = 0
-  await page.route('**/v0/threads/*/view', async (route: Route) => {
-    const body = route.request().postDataJSON() as { action: string }
-    if (body.action !== 'start') return route.fallback()
-    held += 1
-    await gate
-    if (refusing) return route.fulfill({ status: 422, json: { error: 'app' } })
-    return route.fallback()
-  })
-  return {
-    held: () => held,
-    release: () => open(),
-    refuse: () => {
-      refusing = true
-      open()
-    },
-  }
 }
 
 /** One frame of the island, as recorded on the page. */
@@ -251,6 +212,26 @@ const timings = (page: Page) =>
     ),
   )
 
+/**
+ * Switches from `from` to `to` and holds the island in the pill as it has just folded, at
+ * `from`'s title: every transition runs at a twentieth of its speed through the fold
+ * (`folding` is called as it starts) and is stopped once folded, so the pill never opens out
+ * until `release`, which runs them on at full speed.
+ */
+async function switchAndHold(page: Page, from: string, to: string, folding?: () => Promise<void>) {
+  await island(page, from).getByRole('button', { name: `Switch app, current: ${from}` }).click()
+  const item = page.getByRole('menuitemradio', { name: to })
+  await expect(item).toBeVisible()
+  await settled(page)
+  await slowMotion(page, 0.05)
+  await item.click()
+  await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
+  await folding?.()
+  await expect(wrap(page)).toHaveAttribute('data-folded', '', { timeout: 20_000 })
+  await slowMotion(page, 0)
+  return { release: () => slowMotion(page, 1) }
+}
+
 const EXPO = 'cubic-bezier(0.87,0,0.13,1)'
 const IN_OUT = 'cubic-bezier(0.77,0,0.175,1)'
 const OUT = 'cubic-bezier(0.23,1,0.32,1)'
@@ -277,34 +258,31 @@ function handOver(frames: (Frame | null)[], from: string, to: string) {
   return { first, lastSeen, firstFrame: drawn[first] }
 }
 
-test('switching app folds the island in its place into its own title, holds there while the next app is on its way, then opens out of the next one’s', async ({ page }) => {
+test('switching app folds the island in its place into its own title, holds there for its beat, then opens out of the next one’s; nothing is sent', async ({ page }) => {
   await frameTools(page)
-  const id = await openNewChat(page)
+  await openNewChat(page)
   await openApp(page, 'Mail')
   await grown(page)
   const top = (await page.locator('.island').boundingBox())!.y
   const before = await islandBox(page)
   const mail = await titleBox(page, 'Mail')
-  const starts = await holdStarts(page)
+  const sent = writesSent(page)
   await recordFrames(page)
 
-  await switchTo(page, 'Mail', 'Reminders')
-  await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
-  // It folds in 400ms on easeInOutExpo; the app leaves over its slow first half, and the
-  // eyes come in as it closes round them.
-  const folding = await timings(page)
-  expect(folding['island clip-path']).toEqual({ duration: 400, delay: 0, easing: EXPO })
-  expect(folding['island-face clip-path']).toEqual({ duration: 400, delay: 0, easing: EXPO })
-  expect(folding['island-content opacity']).toEqual({ duration: 200, delay: 0, easing: IN_OUT })
-  expect(folding['island-eyes opacity']).toEqual({ duration: 140, delay: 240, easing: OUT })
-  await settled(page)
+  const held = await switchAndHold(page, 'Mail', 'Reminders', async () => {
+    // It folds in 400ms on easeInOutExpo; the app leaves over its slow first half, and the
+    // eyes come in as it closes round them.
+    const folding = await timings(page)
+    expect(folding['island clip-path']).toEqual({ duration: 400, delay: 0, easing: EXPO })
+    expect(folding['island-face clip-path']).toEqual({ duration: 400, delay: 0, easing: EXPO })
+    expect(folding['island-content opacity']).toEqual({ duration: 200, delay: 0, easing: IN_OUT })
+    expect(folding['island-eyes opacity']).toEqual({ duration: 140, delay: 240, easing: OUT })
+  })
 
-  // The pill: Mail's title, its size, its round corners and its place, Splash's eyes in
-  // its middle, looking about; it holds while the answer is held back.
-  await page.waitForTimeout(700)
+  // The pill, held as it has folded: Mail's title, its size, its round corners and its
+  // place, Splash's eyes in its middle, looking about.
+  await page.waitForTimeout(300)
   await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
-  await expect(wrap(page)).toHaveAttribute('data-folded', '')
-  expect(starts.held()).toBe(1)
   const pill = await islandBox(page)
   sameBox(pill, mail, 'the pill is Mail’s title')
   expect(Math.abs(pill.radius - mail.height / 2)).toBeLessThanOrEqual(1)
@@ -321,11 +299,12 @@ test('switching app folds the island in its place into its own title, holds ther
       .first()
       .evaluate((el) => el.getAnimations().map((a) => (a as CSSAnimation).animationName)),
   ).toEqual(['island-wait'])
-  await expect(island(page, 'Mail')).toHaveAttribute('aria-label', 'Splash island: Mail')
+  // Folded, it draws Reminders, out of sight.
+  await expect(island(page, 'Reminders')).toBeAttached()
 
-  // The answer comes: the pill eases to Reminders' title, then opens out of it in 560ms on
-  // the same curve, the next app fading in over the last third.
-  starts.release()
+  // Let go: the pill eases to Reminders' title, then opens out of it in 560ms on the same
+  // curve, the next app fading in over the last third.
+  await held.release()
   await expect(wrap(page)).toHaveAttribute('data-unfolding', '')
   await expect(wrap(page)).toHaveAttribute('data-phase', 'open')
   const opening = await timings(page)
@@ -334,7 +313,7 @@ test('switching app folds the island in its place into its own title, holds ther
   expect(opening['island-eyes opacity']).toMatchObject({ duration: 140, delay: 224 })
   await grown(page)
   await expect(island(page, 'Reminders').getByText('Call the dentist', { exact: true })).toBeVisible()
-  expect((await viewOf(page, id))?.app).toBe('reminders')
+  expect(sent).toEqual([])
   const reminders = await titleBox(page, 'Reminders')
   expect(reminders.width).toBeGreaterThan(mail.width + 10)
 
@@ -387,30 +366,23 @@ test('the assistant replacing one app with another goes through the pill too', a
   expect(lastSeen).toBeGreaterThanOrEqual(0)
   expect(lastSeen).toBeLessThan(first)
   expect(firstFrame?.content).toBe(0)
-  // The view came at once, but the pill, folded, still held its beat (120ms) before it opened.
+  // The list came at once, but the pill, folded, still held its beat (120ms) before it opened.
   expect(drawn[opened].t - drawn[folded].t).toBeGreaterThanOrEqual(100)
 })
 
-test('a third app chosen while the island is the pill takes the second one’s place: one request at a time, the last one wins', async ({ page }) => {
+test('a third app chosen while the island is the pill takes the second one’s place: the last one wins', async ({ page }) => {
   await frameTools(page)
-  const id = await openNewChat(page)
-  const sent = clicksSent(page)
+  await openNewChat(page)
   await openApp(page, 'Mail')
   await grown(page)
-  const starts = await holdStarts(page)
   await recordFrames(page)
 
-  await switchTo(page, 'Mail', 'Reminders')
-  await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
+  const held = await switchAndHold(page, 'Mail', 'Reminders')
   // The island is off while it is the pill: the third comes from the chats panel.
   await openApp(page, 'Calendar')
-  await page.waitForTimeout(300)
-  expect(starts.held()).toBe(1)
-  starts.release()
+  await held.release()
   await expect(island(page, 'Calendar').getByText('Dentist', { exact: true })).toBeVisible()
   await grown(page)
-  expect(sent.map((click) => click.app ?? click.action)).toEqual(['mail', 'reminders', 'calendar'])
-  expect((await viewOf(page, id))?.app).toBe('calendar')
   // Reminders was never opened out: the island went from the pill to Calendar.
   const apps = (await framesOf(page)).filter((frame) => frame?.phase === 'open').map((frame) => frame!.app)
   expect(new Set(apps)).toEqual(new Set(['Mail', 'Calendar']))
@@ -418,7 +390,7 @@ test('a third app chosen while the island is the pill takes the second one’s p
 
 test('a choice while it opens out of the pill turns it back from where it is, without a jump', async ({ page }) => {
   await frameTools(page)
-  const id = await openNewChat(page)
+  await openNewChat(page)
   await openApp(page, 'Mail')
   await grown(page)
   // Every transition at a tenth of its speed, so the next choice lands mid-way.
@@ -453,33 +425,21 @@ test('a choice while it opens out of the pill turns it back from where it is, wi
   await slowMotion(page, 1)
   await expect(island(page, 'Calendar').getByText('Dentist', { exact: true })).toBeVisible()
   await grown(page)
-  expect((await viewOf(page, id))?.app).toBe('calendar')
 })
 
-test('closing while it is the pill folds it home from there once the switch is answered, and on the new view; it never opens out on the way', async ({ page }) => {
+test('closing while it is the pill folds it home from there; it never opens out on the way', async ({ page }) => {
   await frameTools(page)
-  const id = await openNewChat(page)
-  const sent = clicksSent(page)
+  await openNewChat(page)
   await openApp(page, 'Mail')
   await grown(page)
-  const starts = await holdStarts(page)
   await recordFrames(page)
 
-  await switchTo(page, 'Mail', 'Reminders')
-  await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
+  const held = await switchAndHold(page, 'Mail', 'Reminders')
   // The empty conversation, under the island.
   await page.mouse.click(700, 560)
-  await page.waitForTimeout(300)
-  expect(sent.map((click) => click.action)).toEqual(['start', 'start'])
-  const answered = page.waitForResponse((response) => response.request().postDataJSON()?.app === 'reminders')
-  starts.release()
-  const reminders = ((await (await answered).json()) as { view: { version: number } }).view
+  await held.release()
   await expect(wrap(page)).toHaveCount(0)
-  await expect.poll(() => viewOf(page, id)).toBeNull()
   await expect(page.locator('.splash')).not.toHaveAttribute('data-away', '')
-  // The close went out after the start was answered, on the view it answered with.
-  expect(sent.map((click) => click.action)).toEqual(['start', 'start', 'close'])
-  expect(sent[2].version).toBe(reminders.version)
   const phases = (await framesOf(page)).map((frame) => frame?.phase ?? 'gone')
   const pillAt = phases.indexOf('pill')
   expect(pillAt).toBeGreaterThan(0)
@@ -488,7 +448,7 @@ test('closing while it is the pill folds it home from there once the switch is a
 })
 
 test('closing while it opens out of the pill closes it from where it is', async ({ page }) => {
-  const id = await openNewChat(page)
+  await openNewChat(page)
   await openApp(page, 'Mail')
   await grown(page)
   await slowMotion(page, 0.1)
@@ -499,61 +459,6 @@ test('closing while it opens out of the pill closes it from where it is', async 
   await expect(wrap(page)).toHaveAttribute('data-phase', 'closing')
   await slowMotion(page, 1)
   await expect(wrap(page)).toHaveCount(0)
-  await expect.poll(() => viewOf(page, id)).toBeNull()
-})
-
-test('a switch the backend refuses opens back out to the app that was open, which says so in its line', async ({ page }) => {
-  const id = await openNewChat(page)
-  await openApp(page, 'Mail')
-  await grown(page)
-  const starts = await holdStarts(page)
-  await switchTo(page, 'Mail', 'Reminders')
-  await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
-  await settled(page)
-  starts.refuse()
-  await expect(wrap(page)).toHaveAttribute('data-unfolding', '')
-  await grown(page)
-  const app = island(page, 'Mail')
-  await expect(app.getByRole('button', { name: /Mark Davies/ })).toBeVisible()
-  const line = app.getByRole('status').filter({ hasText: 'Could not reach Reminders.' })
-  await expect(line).toBeVisible()
-  // Said once, in the island, where it is seen: nothing covers it.
-  await expect(page.getByRole('status').filter({ hasText: 'Could not reach Reminders.' })).toHaveCount(1)
-  const box = (await line.boundingBox())!
-  expect(
-    await page.evaluate(
-      ({ x, y }) => document.elementFromPoint(x, y)?.textContent,
-      { x: box.x + box.width / 2, y: box.y + box.height / 2 },
-    ),
-  ).toBe('Could not reach Reminders.')
-  expect((await viewOf(page, id))?.app).toBe('mail')
-})
-
-test('another app from the chats panel while a turn runs is refused as busy: the island opens back out to the open app, saying nothing', async ({ page }) => {
-  await frameTools(page)
-  const id = await openNewChat(page)
-  await openApp(page, 'Mail')
-  await grown(page)
-  const field = page.getByLabel('Message Splash')
-  await field.focus()
-  await page.keyboard.type('Write me something slow')
-  await page.keyboard.press('Enter')
-  await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
-  await recordFrames(page)
-  await openApp(page, 'Reminders')
-  await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
-  await grown(page)
-  await expect(island(page, 'Mail').getByRole('button', { name: /Mark Davies/ })).toBeVisible()
-  await expect(page.getByRole('status').filter({ hasText: 'Could not reach' })).toHaveCount(0)
-  expect((await viewOf(page, id))?.app).toBe('mail')
-  // The refusal came at once, and the title stayed Mail's, so nothing eased: the pill
-  // still held its beat (120ms) before it opened.
-  const drawn = (await framesOf(page)).filter((frame): frame is Frame => frame !== null)
-  const folded = drawn.findIndex((frame) => frame.folded)
-  const opened = drawn.findIndex((frame) => frame.unfolding)
-  expect(drawn.slice(folded, opened).some((frame) => frame.clipping)).toBe(false)
-  expect(drawn[opened].t - drawn[folded].t).toBeGreaterThanOrEqual(100)
-  await page.getByRole('button', { name: 'Stop' }).click()
 })
 
 test.describe('on a phone', () => {
@@ -567,17 +472,15 @@ test.describe('on a phone', () => {
     for (const [index, app] of apps.entries()) {
       const next = apps[(index + 1) % apps.length]
       const title = await titleBox(page, app)
-      await page.unrouteAll()
-      const starts = await holdStarts(page)
+      await recordFrames(page)
       await switchTo(page, app, next)
-      await expect(wrap(page)).toHaveAttribute('data-folded', '')
-      await settled(page)
-      const pill = await islandBox(page)
-      sameBox(pill, title, `${app}’s title`)
-      expect(Math.abs(pill.radius - title.height / 2), `${app}’s corners`).toBeLessThanOrEqual(1)
-      starts.release()
       await expect(island(page, next)).toBeVisible()
       await grown(page)
+      // The frame it folded on: the pill, before it eases to the next app's title.
+      const pill = (await framesOf(page)).find((frame) => frame?.folded) as (Frame & Box) | undefined
+      expect(pill, `${app} folded`).toBeDefined()
+      sameBox(pill!, title, `${app}’s title`)
+      expect(Math.abs(pill!.radius - title.height / 2), `${app}’s corners`).toBeLessThanOrEqual(1)
     }
   })
 })
@@ -590,7 +493,6 @@ test('where motion is reduced the island keeps its size: the app fades out, Spla
   await expect(wrap(page)).toHaveAttribute('data-phase', 'open')
   await settled(page)
   const mail = await islandBox(page)
-  const starts = await holdStarts(page)
   await recordFrames(page)
 
   await switchTo(page, 'Mail', 'Reminders')
@@ -598,17 +500,13 @@ test('where motion is reduced the island keeps its size: the app fades out, Spla
   const fading = await timings(page)
   expect(fading['island-content opacity']).toEqual({ duration: 150, delay: 0, easing: 'linear' })
   expect(fading['island clip-path']).toBeUndefined()
-  await settled(page)
-  await page.waitForTimeout(300)
-  expect(await islandBox(page)).toEqual(mail)
-  await expect(page.locator('.island-eyes')).toBeVisible()
-  expect(await page.locator('.island-content').evaluate((el) => getComputedStyle(el).opacity)).toBe('0')
 
-  starts.release()
   await expect(island(page, 'Reminders').getByText('Call the dentist', { exact: true })).toBeVisible()
   await settled(page)
   await expect(page.locator('.island-eyes')).toBeHidden()
   const frames = (await framesOf(page)).filter((frame): frame is Frame => frame !== null)
+  // In between, a frame of the eyes alone: the app gone, Splash's eyes shown.
+  expect(frames.some((frame) => frame.phase === 'pill' && frame.content === 0 && frame.eyes > 0)).toBe(true)
   // Never the pill, never a moving clip: the width held, and the height went straight from
   // Mail's to Reminders'.
   expect(frames.every((frame) => Math.abs(frame.width - mail.width) < 0.5)).toBe(true)
@@ -636,7 +534,7 @@ test('chosen by keyboard from the menu under the app’s name, the focus is on t
   await expect(wrap(page)).toHaveCount(0)
 })
 
-test('on the new-chat screen the draft’s app switches through the pill too', async ({ page }) => {
+test('on the new-chat screen its app switches through the pill too', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
   await openApp(page, 'Mail')
@@ -673,7 +571,9 @@ async function still(page: Page) {
 /** Stops Splash's eyes in the pill at the start of their look about, for a still frame. */
 const eyesStill = (page: Page) =>
   page.locator('.island-eyes').evaluate((eyes) => {
-    for (const animation of eyes.getAnimations({ subtree: true })) {
+    // Their look about only: a transition paused would never end, and the pill opens out
+    // only once its transitions have.
+    for (const animation of eyes.getAnimations({ subtree: true }).filter((a) => a instanceof CSSAnimation)) {
       animation.pause()
       animation.currentTime = 0
     }
@@ -710,17 +610,11 @@ async function openAppAnyWidth(page: Page, name: string) {
   await still(page)
 }
 
-/**
- * In a new chat, Mail open, then Reminders asked for and held back: the island folds into
- * the pill and stays there. Returns the held start.
- */
+/** In a new chat, Mail open, then Reminders chosen: the island folds into the pill and is held there. */
 async function toPill(page: Page) {
   await openNewChat(page)
   await openAppAnyWidth(page, 'Mail')
-  const starts = await holdStarts(page)
-  await switchTo(page, 'Mail', 'Reminders')
-  await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
-  return starts
+  return switchAndHold(page, 'Mail', 'Reminders')
 }
 
 /** Where the screenshots go: beside the web app's other screenshots, not in this run's output folder. */
@@ -736,25 +630,19 @@ test('screenshots: a Mail → Reminders switch in eight frames at 640, 390 and 1
   // inside at another moment than the island's edge.
   for (const width of WIDTHS) {
     await page.setViewportSize({ width, height: HEIGHT })
-    await page.unrouteAll()
     await openNewChat(page)
     await openAppAnyWidth(page, 'Mail')
-    const starts = await holdStarts(page)
-    await slowMotion(page, 0.05)
-    await switchTo(page, 'Mail', 'Reminders')
-    await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
-    for (const [index, ms] of [100, 200, 300].entries()) {
-      await reached(page, ms)
-      await page.screenshot({ path: screens(`${width}-${index + 1}-folding-${ms}ms.png`) })
-    }
-    await slowMotion(page, 1)
-    await settled(page)
-    await page.waitForTimeout(300)
+    await switchAndHold(page, 'Mail', 'Reminders', async () => {
+      await slowMotion(page, 0.05)
+      for (const [index, ms] of [100, 200, 300].entries()) {
+        await reached(page, ms)
+        await page.screenshot({ path: screens(`${width}-${index + 1}-folding-${ms}ms.png`) })
+      }
+    })
     await eyesStill(page)
     await page.screenshot({ path: screens(`${width}-4-pill.png`) })
     await slowMotion(page, 0.05)
-    starts.release()
-    await expect(wrap(page)).toHaveAttribute('data-unfolding', '')
+    await expect(wrap(page)).toHaveAttribute('data-unfolding', '', { timeout: 20_000 })
     await expect(wrap(page)).toHaveAttribute('data-phase', 'open')
     for (const [index, ms] of [140, 280, 420, 560].entries()) {
       await reached(page, ms)
@@ -770,8 +658,6 @@ test('screenshots: a Mail → Reminders switch in eight frames at 640, 390 and 1
     const close = await dense.newPage()
     await close.emulateMedia({ colorScheme: 'light' })
     await toPill(close)
-    await settled(close)
-    await close.waitForTimeout(300)
     await eyesStill(close)
     // The pill is Mail's title, drawn out of sight inside it.
     const box = (await close.locator('[data-island-title]').boundingBox())!

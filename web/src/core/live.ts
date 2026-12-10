@@ -35,7 +35,7 @@ export interface SendOptions {
   speak?: boolean
   /** The pictures uploaded for the message, which it carries. */
   attachments?: Attachment[]
-  /** What is on the screen as it is sent, when an app is open: sent again with a retry. */
+  /** What is on the screen as it is sent (`null`: no app open): sent again with a retry. */
   screen?: Screen | null
   /**
    * Told each event of the message's stream as it is drawn, with the client id the message

@@ -6,9 +6,14 @@ import { expect, test } from './fixtures'
 // reminder's tick (drawn at once, held, then the row leaves and the rows close up), the
 // finished day (Today ticked empty: a line, and Splash cheering once), the card that
 // becomes its receipt, the tabs' one sliding indicator, and a new list's rows coming in;
-// each where motion is reduced too. Each chat ticks its own copy of the stand-in's
-// reminders: Today lists "Return the library book", "Call the dentist" and "Submit the
-// receipt".
+// each where motion is reduced too. The stand-in's reminders are one store for every chat,
+// as it starts with each test: Today lists "Return the library book", "Call the dentist"
+// and "Submit the receipt".
+
+/** The stand-in as it starts again, for a part of a test that needs Today whole. */
+async function restart(page: Page) {
+  expect((await page.request.post('/__reset')).status()).toBe(204)
+}
 
 /** A new, empty chat, opened. */
 async function openNewChat(page: Page) {
@@ -65,15 +70,25 @@ const tick = (page: Page, text: string, done = false) =>
 /** The row of the list showing `text`, the one leaving included (hidden from screen readers). */
 const row = (page: Page, text: string): Locator => island(page).locator('li').filter({ hasText: text })
 
-/** The bodies of the clicks the page sends from now on. */
-function clicksSent(page: Page): unknown[] {
-  const sent: unknown[] = []
+/** A tick sent by hand: `POST /v0/apps/{app}/items/{id}/act`. */
+const ACT = '**/v0/apps/*/items/*/act'
+
+/** The ticks the page sends from now on: the item, and the action. */
+function ticksSent(page: Page): { id: string; action: string }[] {
+  const sent: { id: string; action: string }[] = []
   page.on('request', (request: Request) => {
-    if (request.method() === 'POST' && /\/v0\/threads\/[^/]+\/view$/.test(request.url())) {
-      sent.push(request.postDataJSON())
+    const match = /\/v0\/apps\/[^/]+\/items\/([^/]+)\/act$/.exec(new URL(request.url()).pathname)
+    if (request.method() === 'POST' && match) {
+      sent.push({ id: decodeURIComponent(match[1]), action: (request.postDataJSON() as { action: string }).action })
     }
   })
   return sent
+}
+
+/** Presses a button of the conversation from the keyboard: a press there would be a press outside the island. */
+async function pressInChat(page: Page, name: string) {
+  await page.locator('main').getByRole('button', { name, exact: true }).focus()
+  await page.keyboard.press('Enter')
 }
 
 /** A clip-path's four insets in px (top, right, bottom, left). */
@@ -153,9 +168,9 @@ test('a tick shows at once, before the backend answers, and is drawn back out wh
   await openReminders(page)
   let release = () => {}
   const held = new Promise<void>((resolve) => (release = resolve))
-  await page.route('**/v0/threads/*/view', async (route) => {
+  await page.route(ACT, async (route) => {
     await held
-    await route.fulfill({ status: 502, contentType: 'application/json', body: '{"error":"not_reached"}' })
+    await route.fulfill({ status: 502, contentType: 'application/json', body: '{"error":"unreachable"}' })
   })
   // What moves inside the row in the frame after the press.
   await page.evaluate(() => {
@@ -193,31 +208,12 @@ test('a tick shows at once, before the backend answers, and is drawn back out wh
   await expect(island(page).locator('li')).toHaveCount(3)
 })
 
-test('a tick refused because Splash is busy is drawn back out and says so once; on an older list the chat is read again and nothing is said', async ({ page }) => {
+test('a tick refused is drawn back out and says why, once', async ({ page }) => {
   await openReminders(page)
-  await page.route('**/v0/threads/*/view', (route) =>
-    route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"busy"}' }),
-  )
+  await page.route(ACT, (route) => route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"busy"}' }))
   await tick(page, 'Call the dentist').click()
   await expect(tick(page, 'Call the dentist')).toBeVisible()
   await expect(island(page).getByRole('status')).toHaveText('Splash is busy. Try again in a moment.')
-  await expect(island(page).locator('li')).toHaveCount(3)
-  await page.unrouteAll({ behavior: 'ignoreErrors' })
-
-  // On an older list: drawn back out, the chat read again, no line.
-  const reads: string[] = []
-  page.on('request', (request) => {
-    if (request.method() === 'GET' && /\/v0\/threads\/[^/?]+$/.test(request.url())) reads.push(request.url())
-  })
-  await page.route(
-    '**/v0/threads/*/view',
-    (route) => route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":"stale"}' }),
-    { times: 1 },
-  )
-  await tick(page, 'Submit the receipt').click()
-  await expect.poll(() => reads.length).toBeGreaterThan(0)
-  await expect(tick(page, 'Submit the receipt')).toBeVisible()
-  await expect(island(page).getByRole('status')).toHaveCount(0)
   await expect(island(page).locator('li')).toHaveCount(3)
 })
 
@@ -248,9 +244,8 @@ test('a ticked row holds 600ms, then fades, and the rows under it close up by tr
 })
 
 test('several rows ticked one after another each leave; Today ticked empty says so and Splash cheers once; opened empty, it only says Nothing here', async ({ page }) => {
-  const clicks = clicksSent(page)
+  const ticks = ticksSent(page)
   await openReminders(page)
-  const opened = clicks.length
   await watchCheers(page)
   const app = island(page)
 
@@ -258,11 +253,11 @@ test('several rows ticked one after another each leave; Today ticked empty says 
     await tick(page, text).click()
   }
   await expect(app.getByText('All done for today.')).toBeVisible()
-  // Each tick went to its row's number on the newest list: always 1 here.
-  expect(clicks.slice(opened)).toEqual([
-    expect.objectContaining({ action: 'done', row: 1 }),
-    expect.objectContaining({ action: 'done', row: 1 }),
-    expect.objectContaining({ action: 'done', row: 1 }),
+  // Each tick names its own item.
+  expect(ticks).toEqual([
+    { id: '1', action: 'done' },
+    { id: '2', action: 'done' },
+    { id: '3', action: 'done' },
   ])
   await expect.poll(() => cheers(page)).toEqual([4])
   await expect(page.locator('.island-wrap')).not.toHaveAttribute('data-cheer')
@@ -308,7 +303,7 @@ test("the assistant's approved change ticks its row before it leaves, and the ca
     }).observe(main, { childList: true, subtree: true })
   })
 
-  await page.getByRole('button', { name: 'Change reminder' }).click()
+  await pressInChat(page, 'Change reminder')
   await expect(page.locator('main').getByText('Reminder changed')).toBeVisible()
   // The receipt's tick is drawn in, as the card closes up to its height and fades.
   await expect(page.locator('[data-receipt] [data-draw]')).toHaveCount(1)
@@ -333,11 +328,12 @@ test("the assistant's approved change ticks its row before it leaves, and the ca
   await expect(island(page).locator('li')).toHaveCount(2)
 
   // Declined: the receipt comes with nothing drawn, and the row stays.
+  await restart(page)
   await openNewChat(page)
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
   await grown(page)
   await say(page, 'Please delete reminder 2', "This can't be undone.")
-  await page.getByRole('button', { name: 'No', exact: true }).click()
+  await pressInChat(page, 'No')
   await expect(page.locator('main').getByText('Not deleted')).toBeVisible()
   await expect(page.locator('[data-draw]')).toHaveCount(0)
   await expect(tick(page, 'Call the dentist')).toBeVisible()
@@ -352,14 +348,14 @@ test("Today emptied by the assistant's approved change says it is all done, and 
   for (const text of ['Return the library book', 'Submit the receipt']) await tick(page, text).click()
   await expect(island(page).locator('li')).toHaveCount(1)
   await say(page, 'Please mark reminder 1 done', 'Change this reminder?')
-  await page.getByRole('button', { name: 'Change reminder' }).click()
+  await pressInChat(page, 'Change reminder')
   await expect(island(page).getByText('All done for today.')).toBeVisible()
   await page.waitForTimeout(800)
   expect(await cheers(page)).toEqual([])
   await expect(page.locator('.island-wrap')).not.toHaveAttribute('data-cheer')
 })
 
-test('the tabs have one indicator: it moves to the tab pressed at once, before its list comes, goes back when the press fails, and turns from where it is when another is pressed on the way', async ({ page }) => {
+test('the tabs have one indicator: it moves to the tab pressed at once, before its list comes, and turns from where it is when another is pressed on the way', async ({ page }) => {
   await openReminders(page)
   const app = island(page)
   const indicator = page.locator('[data-tab-indicator]')
@@ -387,7 +383,7 @@ test('the tabs have one indicator: it moves to the tab pressed at once, before i
   // Pressed: chosen, and the indicator on its way, while the list it asked for is held.
   let release = () => {}
   const held = new Promise<void>((resolve) => (release = resolve))
-  await page.route('**/v0/threads/*/view', async (route) => {
+  await page.route('**/v0/apps/reminders/items?tab=week', async (route) => {
     await held
     await route.continue()
   })
@@ -401,17 +397,6 @@ test('the tabs have one indicator: it moves to the tab pressed at once, before i
   await expect(app.getByText('Pay the electricity bill')).toBeVisible()
   await expect.poll(at).toBe(true)
   await page.unrouteAll({ behavior: 'ignoreErrors' })
-
-  // A press that fails: the line says so, and the indicator goes back to the list shown.
-  await page.route(
-    '**/v0/threads/*/view',
-    (route) => route.fulfill({ status: 502, contentType: 'application/json', body: '{"error":"not_reached"}' }),
-    { times: 1 },
-  )
-  await tab('Later').click()
-  await expect(app.getByRole('status')).toHaveText('Could not reach Reminders.')
-  await expect(tab('This week')).toHaveAttribute('aria-pressed', 'true')
-  await expect.poll(at).toBe(true)
 
   // Later, its slide held part way; then Done.
   await tab('Later').click()
@@ -460,24 +445,32 @@ test("a new list's rows come in one after another; not as the island opens, nor 
   await page.evaluate(() => {
     const arrivals: { text: string; delay: number; frames: string }[][] = []
     ;(window as unknown as { arrivals: typeof arrivals }).arrivals = arrivals
+    // A list drawn anew, or rows drawn into the list already there.
     new MutationObserver((records) => {
+      const drawn = new Map<Element, Element[]>()
       for (const record of records) {
         for (const node of record.addedNodes) {
           if (!(node instanceof Element)) continue
+          const parent = node.parentElement
+          if (node.matches('li') && parent?.matches('.island ul') && !drawn.has(parent)) drawn.set(parent, [])
+          if (node.matches('li') && parent?.matches('.island ul')) drawn.get(parent)!.push(node)
           for (const list of [node, ...node.querySelectorAll('ul')].filter((e) => e.matches('.island ul'))) {
-            arrivals.push(
-              [...list.children].map((li) => {
-                const [move] = li.getAnimations()
-                const timing = move?.effect?.getTiming()
-                return {
-                  text: (li.textContent ?? '').slice(0, 24),
-                  delay: Number(timing?.delay ?? -1),
-                  frames: move ? (move.effect as KeyframeEffect).getKeyframes().map((f) => `${String(f.opacity)} ${String(f.transform)}`).join(' > ') : '',
-                }
-              }),
-            )
+            drawn.set(list, [...list.children])
           }
         }
+      }
+      for (const rows of drawn.values()) {
+        arrivals.push(
+          rows.map((li) => {
+            const [move] = li.getAnimations()
+            const timing = move?.effect?.getTiming()
+            return {
+              text: (li.textContent ?? '').slice(0, 24),
+              delay: Number(timing?.delay ?? -1),
+              frames: move ? (move.effect as KeyframeEffect).getKeyframes().map((f) => `${String(f.opacity)} ${String(f.transform)}`).join(' > ') : '',
+            }
+          }),
+        )
       }
     }).observe(document.body, { childList: true, subtree: true })
   })
@@ -488,10 +481,15 @@ test("a new list's rows come in one after another; not as the island opens, nor 
   // As the island opens, its app fades in with it: the rows themselves do not move.
   expect((await arrivals()).flat().every((row) => row.frames === '')).toBe(true)
 
+  const before = (await arrivals()).length
   await mail.getByRole('button', { name: 'Unread', exact: true }).click()
-  await expect.poll(async () => (await arrivals()).length).toBe(2)
-  const unread = (await arrivals())[1]
-  expect(unread.length).toBeGreaterThan(8)
+  // The list on the screen may be drawn again while Unread is on its way: its rows were
+  // seen already, and stay still.
+  await expect.poll(async () => (await arrivals()).slice(before).some((list) => list.length > 8)).toBe(true)
+  const pressed = (await arrivals()).slice(before)
+  const unread = pressed.find((list) => list.length > 8)!
+  expect(pressed.filter((list) => list !== unread).flat().every((row) => row.frames === '')).toBe(true)
+  const shown = (await arrivals()).length
   const moving = unread.filter((row) => row.frames !== '')
   expect(moving).toHaveLength(8)
   expect(moving.map((row) => row.delay)).toEqual([0, 30, 60, 90, 120, 150, 180, 210])
@@ -501,8 +499,8 @@ test("a new list's rows come in one after another; not as the island opens, nor 
   await mail.getByRole('listitem').first().getByRole('button').click()
   await expect(mail.getByRole('heading', { level: 3 })).toBeVisible()
   await mail.getByRole('button', { name: 'Back to Unread' }).click()
-  await expect.poll(async () => (await arrivals()).length).toBe(3)
-  expect((await arrivals())[2].every((row) => row.frames === '')).toBe(true)
+  await expect.poll(async () => (await arrivals()).length).toBeGreaterThan(shown)
+  expect((await arrivals()).slice(shown).flat().every((row) => row.frames === '')).toBe(true)
 })
 
 test("a batch's rows come in as the list loads more: the first eight of them, one after another; the rows already there stay still", async ({ page }) => {
@@ -589,10 +587,11 @@ test('where motion is reduced: the tick and the strike are at once, a row leavin
   expect(await cheers(page)).toEqual([])
 
   // A card answered: its receipt at once, nothing drawn.
+  await restart(page)
   await openNewChat(page)
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
   await say(page, 'Please delete reminder 2', "This can't be undone.")
-  await page.getByRole('button', { name: 'Delete reminder' }).click()
+  await pressInChat(page, 'Delete reminder')
   await expect(page.locator('main').getByText('Reminder deleted')).toBeVisible()
   await expect(page.locator('main section[role="group"]')).toHaveCount(0)
   const draw = await page.locator('[data-draw]').evaluate((element) => element.getAnimations().length)
@@ -649,7 +648,7 @@ test('screenshots: the tick drawing, a row leaving, the finished day, a card set
   // together, as its ease-out does most of the drawing early.
   let release = () => {}
   const held = new Promise<void>((resolve) => (release = resolve))
-  await page.route('**/v0/threads/*/view', async (route) => {
+  await page.route(ACT, async (route) => {
     await held
     await route.continue()
   })
@@ -700,6 +699,7 @@ test('screenshots: the tick drawing, a row leaving, the finished day, a card set
 
   // A card settling into its receipt, in a chat with more above it: the card; 40ms into
   // closing up, its receipt's tick drawing; the receipt.
+  await restart(page)
   await openNewChat(page)
   await say(page, 'Show me my latest email', 'Here are your 5 latest emails.')
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
@@ -714,7 +714,7 @@ test('screenshots: the tick drawing, a row leaving, the finished day, a card set
     })
   }
   await cardShot('card-1-asked')
-  await page.getByRole('button', { name: 'Delete reminder' }).click()
+  await pressInChat(page, 'Delete reminder')
   const settling = 'main div:has(> [data-receipt])'
   await holdAt(page, settling, 40)
   await cardShot('card-2-closing-up')

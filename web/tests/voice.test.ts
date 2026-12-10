@@ -908,8 +908,8 @@ describe('a spoken message', () => {
     await api.send('t', 'Hi', 'c2', true)
 
     expect(bodies).toEqual([
-      { text: 'Hi', client_id: 'c1' },
-      { text: 'Hi', client_id: 'c2', speak: true },
+      { text: 'Hi', client_id: 'c1', screen: null },
+      { text: 'Hi', client_id: 'c2', speak: true, screen: null },
     ])
   })
 

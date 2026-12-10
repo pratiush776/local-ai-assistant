@@ -1,10 +1,21 @@
 import { test as base, expect, type Page } from '@playwright/test'
 
 /**
- * Every test fails if the page asked anything of another origin: the page loads nothing
- * from a third party (fonts are bundled, the calls go to its own origin).
+ * Every test starts on the stand-in as it starts (`POST /__reset`, passed on by the dev
+ * server): its mail, reminders, chats, questions and Gmail sign-in are one store for every
+ * chat, so a test never sees what the one before it changed. And every test fails if the
+ * page asked anything of another origin: the page loads nothing from a third party (fonts
+ * are bundled, the calls go to its own origin).
  */
-export const test = base.extend<{ sameOrigin: void }>({
+export const test = base.extend<{ fresh: void; sameOrigin: void }>({
+  fresh: [
+    async ({ request }, use) => {
+      const reset = await request.post('/__reset')
+      expect(reset.status(), 'the stand-in was reset').toBe(204)
+      await use()
+    },
+    { auto: true },
+  ],
   sameOrigin: [
     async ({ page, baseURL }, use) => {
       const origin = new URL(baseURL ?? '').origin

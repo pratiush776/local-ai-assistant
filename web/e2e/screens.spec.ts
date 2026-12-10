@@ -80,28 +80,31 @@ async function welcome(page: Page) {
 test('screenshots: Splash island’s apps, the switch pill, Splash at rest and the new-chat screen, at 640, 390 and 1280, light and dark', async ({ page }) => {
   test.setTimeout(400_000)
 
-  // The chats the screenshots read back, each holding its app's view.
-  await openNewChat(page)
-  await say(page, 'Show me my latest email', 'Here are your 5 latest emails.')
-  const mailList = page.url()
-  await openNewChat(page)
-  await say(page, 'Show me my latest email', 'Here are your 5 latest emails.')
-  await grown(page)
-  await island(page, 'Mail').getByRole('button', { name: /Mark Davies/ }).click()
-  await expect(island(page, 'Mail').getByRole('heading', { level: 3 })).toBeVisible()
-  const mailOpen = page.url()
-  await openNewChat(page)
-  await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
-  await say(page, 'Please delete reminder 2', "This can't be undone.")
-  const reminders = page.url()
-  await openNewChat(page)
-  await say(page, "What's on tomorrow?", 'You have 3 events tomorrow.')
-  const calendar = page.url()
-  await openNewChat(page)
-  await say(page, 'What time is it?', /^It's /)
-  const clock = page.url()
-  await openNewChat(page)
-  const resting = page.url()
+  // Each state is made in a chat of its own as it is shot: a chat read back after a reload
+  // shows no island, only what was offered.
+  const mailList = async () => {
+    await openNewChat(page)
+    await say(page, 'Show me my latest email', 'Here are your 5 latest emails.')
+  }
+  const mailOpen = async () => {
+    await mailList()
+    await grown(page)
+    await island(page, 'Mail').getByRole('button', { name: /Mark Davies/ }).click()
+    await expect(island(page, 'Mail').getByRole('heading', { level: 3 })).toBeVisible()
+  }
+  const reminders = async () => {
+    await openNewChat(page)
+    await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
+    await say(page, 'Please delete reminder 2', "This can't be undone.")
+  }
+  const calendar = async () => {
+    await openNewChat(page)
+    await say(page, "What's on tomorrow?", 'You have 3 events tomorrow.')
+  }
+  const clock = async () => {
+    await openNewChat(page)
+    await say(page, 'What time is it?', /^It's /)
+  }
 
   const states = [
     ['mail-list', mailList],
@@ -118,32 +121,36 @@ test('screenshots: Splash island’s apps, the switch pill, Splash at rest and t
       let index = 1
       const next = (name: string) => shot(`${String(index++).padStart(2, '0')}-${name}`)
 
-      for (const [name, address] of states) {
-        await page.goto(address)
+      for (const [name, make] of states) {
+        await make()
         await expect(page.locator('html')).toHaveAttribute('data-theme', scheme)
         await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
         await still(page)
         await page.screenshot({ path: next(name) })
       }
 
-      // The pill with Splash's eyes, held while the next app is asked for.
+      // The pill with Splash's eyes, held as it has folded: the page's transitions run at a
+      // twentieth of their speed through the fold and stop once it has folded.
       await openNewChat(page)
       await openApp(page, 'Mail')
       await grown(page)
-      await page.route('**/v0/threads/*/view', async (route) => {
-        await new Promise((resolve) => setTimeout(resolve, 4000))
-        await route.continue().catch(() => {})
-      })
       await island(page, 'Mail').getByRole('button', { name: 'Switch app, current: Mail' }).click()
-      await page.getByRole('menuitemradio', { name: 'Reminders' }).click()
-      await expect(page.locator('.island-wrap')).toHaveAttribute('data-folded', '')
+      await expect(page.getByRole('menuitemradio', { name: 'Reminders' })).toBeVisible()
       await still(page)
+      const motion = await page.context().newCDPSession(page)
+      await motion.send('Animation.enable')
+      await motion.send('Animation.setPlaybackRate', { playbackRate: 0.05 })
+      await page.getByRole('menuitemradio', { name: 'Reminders' }).click()
+      await expect(page.locator('.island-wrap')).toHaveAttribute('data-folded', '', { timeout: 20_000 })
+      await motion.send('Animation.setPlaybackRate', { playbackRate: 0 })
+      await page.waitForTimeout(300)
       await page.screenshot({ path: next('switch-pill') })
-      await page.unrouteAll({ behavior: 'ignoreErrors' })
+      await motion.send('Animation.setPlaybackRate', { playbackRate: 1 })
+      await motion.detach()
 
       // Splash at rest above the message box, and close up: its eyes back in the middle
       // once nothing has been done for a few seconds.
-      await page.goto(resting)
+      await openNewChat(page)
       await expect(page.locator('.splash')).toBeVisible()
       await still(page)
       await page.waitForTimeout(3200)

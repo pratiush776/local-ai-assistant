@@ -1,16 +1,12 @@
 import { join } from 'node:path'
-import type { Locator, Page, Request, Route } from '@playwright/test'
+import type { Locator, Page, Route } from '@playwright/test'
 import { expect, test } from './fixtures'
 
 // The button of a menu dips under a press as every other button does; a tab pressed or a
 // search made shows at once that its list is on the way; an open email says its number
-// alone; a Mail list shown from a page the backend kept is read again, and the newer list
-// found there is taken, or offered where the person has scrolled. Against the stand-in
-// (mock/server.mjs): Mail's Unread tab is long and its Starred tab holds two; a search for
-// "library" (31 emails) is shown from a page kept a minute, and listed again behind it
-// with a newly arrived email at its top; one for "Garden Weekly" (30) is fetched at once.
+// alone. Against the stand-in (mock/server.mjs): Mail's Unread tab is long and its Starred
+// tab holds two.
 
-const VIEW = '**/v0/threads/*/view'
 const WIDTHS = [640, 390, 1280]
 const HEIGHT = 820
 
@@ -70,46 +66,35 @@ const rows = (page: Page) => page.locator('.island-scroll [data-row]')
 /** The polite region of the list. */
 const live = (page: Page) => island(page).locator('p[aria-live="polite"]')
 
-interface Click {
-  action: string
-  version?: number
-  tab?: string
-  query?: string
-}
+/** Whether `url` reads the first batch of a list: of tab `tab` (any tab: `true`), or a search. */
+const listRead = (url: URL, ask: { tab: string | true } | { q: true }) =>
+  /^\/v0\/apps\/[^/]+\/items$/.test(url.pathname) &&
+  !url.searchParams.has('cursor') &&
+  ('q' in ask ? url.searchParams.has('q') : ask.tab === true ? url.searchParams.has('tab') : url.searchParams.get('tab') === ask.tab)
 
-/** The bodies of the clicks (and reports) the page sends from now on. */
-function viewsSent(page: Page): Click[] {
-  const sent: Click[] = []
-  page.on('request', (request: Request) => {
-    if (request.method() === 'POST' && /\/v0\/threads\/[^/]+\/view$/.test(request.url())) {
-      sent.push(request.postDataJSON() as Click)
-    }
+/** The tabs and searches whose lists the page reads from now on, in order. */
+function listsRead(page: Page): string[] {
+  const read: string[] = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (request.method() !== 'GET' || !/^\/v0\/apps\/[^/]+\/items$/.test(url.pathname) || url.searchParams.has('cursor')) return
+    read.push(url.searchParams.get('tab') ?? url.searchParams.get('q') ?? '')
   })
-  return sent
-}
-const asked = (sent: Click[], action: string) => sent.filter((click) => click.action === action)
-
-/** The reads of chat `id` the page makes from now on, each with when it was made. */
-function readsOf(page: Page, id: string): number[] {
-  const reads: number[] = []
-  page.on('request', (request: Request) => {
-    if (request.method() === 'GET' && new URL(request.url()).pathname === `/v0/threads/${id}`) reads.push(Date.now())
-  })
-  return reads
+  return read
 }
 
-/** Holds every click `action` from now on until `release`, which sends them on. */
-async function hold(page: Page, action: string) {
+/** Holds every read of a list's first batch (a tab's, or a search's) from now on until `release`. */
+async function hold(page: Page, ask: { tab: string | true } | { q: true }) {
   const held: Route[] = []
   const handler = async (route: Route) => {
-    if ((route.request().postDataJSON() as Click).action !== action) return route.fallback()
     held.push(route)
   }
-  await page.route(VIEW, handler)
+  const matches = (url: URL) => listRead(url, ask)
+  await page.route(matches, handler)
   return {
     held,
     release: async () => {
-      await page.unroute(VIEW, handler)
+      await page.unroute(matches, handler)
       for (const route of held.splice(0)) await route.fallback()
     },
   }
@@ -223,21 +208,33 @@ test.describe('the button of a menu under a press', () => {
     const section = page.locator('.island')
     const head = (await section.boundingBox())!
     const rest = (await island(page).locator('[data-island-title]').boundingBox())!
-    const starts = await hold(page, 'start')
+    // The moment it starts to fold (the switch waits on nothing, so it is over in a beat),
+    // recorded in the page: whether the switcher was still dipped, and the box the pill
+    // folds into, in the island's own pixels.
+    await section.evaluate((element) => {
+      const wrap = element.closest('.island-wrap')!
+      const switcher = element.querySelector('[aria-label^="Switch app"]')!
+      new MutationObserver((_, observer) => {
+        if (wrap.getAttribute('data-phase') !== 'pill') return
+        observer.disconnect()
+        ;(window as unknown as { fold: unknown }).fold = {
+          scale: getComputedStyle(switcher).scale,
+          pill: ['--title-x', '--title-y', '--title-w', '--title-h'].map((name) =>
+            parseFloat((element as HTMLElement).style.getPropertyValue(name)),
+          ),
+        }
+      }).observe(wrap, { attributes: true, attributeFilter: ['data-phase'] })
+    })
     await pressDown(page, switcher)
     await expect.poll(() => scaleOf(switcher)).toBe('0.97')
     await page.getByRole('menuitemradio', { name: 'Reminders' }).focus()
     await page.keyboard.press('Enter')
-    await expect(page.locator('.island-wrap')).toHaveAttribute('data-folded', '')
-    expect(await scaleOf(switcher)).toBe('0.97')
-    // The box the pill folds into, in the island's own pixels.
-    const pill = await section.evaluate((element) =>
-      ['--title-x', '--title-y', '--title-w', '--title-h'].map((name) => parseFloat(element.style.getPropertyValue(name))),
-    )
+    const fold = await page.waitForFunction(() => (window as unknown as { fold?: { scale: string; pill: number[] } }).fold)
+    const { scale, pill } = (await fold.jsonValue())!
+    expect(scale).toBe('0.97')
     const expected = [rest.x - head.x, rest.y - head.y, rest.width, rest.height]
     pill.forEach((value, index) => expect(Math.abs(value - expected[index]!)).toBeLessThanOrEqual(0.5))
     await page.mouse.up()
-    await starts.release()
     await expect(island(page, 'Reminders')).toBeVisible()
   })
 
@@ -262,8 +259,7 @@ test.describe('the button of a menu under a press', () => {
 test.describe('a new list on its way', () => {
   test('the tab pressed is chosen at once; the rows stay, quiet, busy and out of reach; past 150 ms a quiet row says so', async ({ page }) => {
     await openMail(page)
-    const sent = viewsSent(page)
-    const gate = await hold(page, 'tab')
+    const gate = await hold(page, { tab: true })
     await watchList(page)
     const pressedAt = await page.evaluate(() => performance.now())
     await tab(page, 'Unread').click()
@@ -291,23 +287,25 @@ test.describe('a new list on its way', () => {
     const first = (await rows(page).first().boundingBox())!
     await page.mouse.click(first.x + first.width / 2, first.y + first.height / 2)
     await page.waitForTimeout(200)
-    expect(asked(sent, 'open')).toEqual([])
+    await expect(page.locator('#mail-back')).toHaveCount(0)
 
     await gate.release()
     await expect(island(page).getByRole('button', { name: /Insurance Desk/ })).toBeAttached()
     await expect(scroller(page)).not.toHaveAttribute('aria-busy')
     await expect(loading).toHaveCount(0)
-    expect(await opacity(holder(page))).toBe('1')
+    await expect.poll(() => opacity(holder(page))).toBe('1')
     expect(await scroller(page).evaluate((box) => box.scrollTop)).toBe(0)
   })
 
   test('an answer faster than 150 ms shows no flash of the wait', async ({ page }) => {
     await openMail(page)
-    await page.route(VIEW, async (route) => {
-      if ((route.request().postDataJSON() as Click).action !== 'tab') return route.fallback()
-      await new Promise((resolve) => setTimeout(resolve, 60))
-      await route.fallback()
-    })
+    await page.route(
+      (url) => listRead(url, { tab: 'starred' }),
+      async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        await route.fallback()
+      },
+    )
     await watchList(page)
     await tab(page, 'Starred').click()
     await expect(rows(page)).toHaveCount(2)
@@ -318,74 +316,56 @@ test.describe('a new list on its way', () => {
 
   test('presses in a row: only the last one wins, the answers before it are never drawn', async ({ page }) => {
     await openMail(page)
-    const sent = viewsSent(page)
-    const gate = await hold(page, 'tab')
+    const read = listsRead(page)
+    const gate = await hold(page, { tab: true })
     await watchList(page)
     await tab(page, 'Unread').click()
     await tab(page, 'Starred').click()
     await expect(tab(page, 'Starred')).toHaveAttribute('aria-pressed', 'true')
     await expect(tab(page, 'Unread')).toHaveAttribute('aria-pressed', 'false')
-    // The second waits for the first one's answer.
-    await page.waitForTimeout(300)
-    expect(asked(sent, 'tab')).toHaveLength(1)
+    await expect.poll(() => gate.held.length).toBe(2)
 
     await gate.release()
     await expect(rows(page)).toHaveCount(2)
     await expect(island(page).getByRole('button', { name: /People Team/ })).toBeVisible()
-    const [unread, starred] = asked(sent, 'tab')
-    expect([unread?.tab, starred?.tab]).toEqual(['unread', 'starred'])
-    expect(starred!.version).toBe(unread!.version! + 1)
+    expect(read).toEqual(['unread', 'starred'])
     // The Unread list (it holds the insurance email) was never drawn.
+    await page.waitForTimeout(300)
     expect((await seenTexts(page)).some((entry) => entry.text.includes('Insurance Desk'))).toBe(false)
 
     // Changing one's mind back to the list on the screen wins too.
-    const again = await hold(page, 'tab')
+    const again = await hold(page, { tab: 'unread' })
     await tab(page, 'Unread').click()
     await tab(page, 'Starred').click()
-    await again.release()
     await expect(tab(page, 'Starred')).toHaveAttribute('aria-pressed', 'true')
     await expect(scroller(page)).not.toHaveAttribute('aria-busy')
     await expect(rows(page)).toHaveCount(2)
-    expect(asked(sent, 'tab').slice(2).map((click) => click.tab)).toEqual(['unread', 'starred'])
+    await again.release()
+    await page.waitForTimeout(300)
+    await expect(rows(page)).toHaveCount(2)
   })
 
-  test('a list that could not be made: the tab goes back, the rows wake, and the line says so', async ({ page }) => {
+  test('a list that could not be read: the tab stays chosen, the rows wake, and the line says so; another tab is read as ever', async ({ page }) => {
     await openMail(page)
-    await page.route(VIEW, async (route) => {
-      if ((route.request().postDataJSON() as Click).action !== 'tab') return route.fallback()
-      await new Promise((resolve) => setTimeout(resolve, 300))
-      await route.fulfill({ status: 502, contentType: 'application/json', body: '{"error":"not_opened"}' })
-    })
+    await page.route(
+      (url) => listRead(url, { tab: 'unread' }),
+      async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        await route.fulfill({ status: 502, json: { error: 'unreachable' } })
+      },
+    )
     await tab(page, 'Unread').click()
     await expect(tab(page, 'Unread')).toHaveAttribute('aria-pressed', 'true')
     await expect(island(page).getByText('Loading…', { exact: true })).toBeVisible()
-    await expect(island(page).getByText('Could not reach Mail.')).toBeVisible()
-    await expect(tab(page, 'All')).toHaveAttribute('aria-pressed', 'true')
-    await expect(tab(page, 'Unread')).toHaveAttribute('aria-pressed', 'false')
+    // A failure is read again a few times before it is said.
+    await expect(island(page).getByText('Could not reach Mail.')).toBeVisible({ timeout: 15_000 })
+    await expect(tab(page, 'Unread')).toHaveAttribute('aria-pressed', 'true')
     await expect(scroller(page)).not.toHaveAttribute('aria-busy')
     await expect(island(page).getByText('Loading…', { exact: true })).toHaveCount(0)
-    await expect(rows(page)).toHaveCount(5)
-  })
 
-  test('a press that waits on one that fails still goes out, and wins', async ({ page }) => {
-    await openMail(page)
-    const sent = viewsSent(page)
-    let first = true
-    await page.route(VIEW, async (route) => {
-      if ((route.request().postDataJSON() as Click).action !== 'tab' || !first) return route.fallback()
-      first = false
-      await new Promise((resolve) => setTimeout(resolve, 300))
-      await route.fulfill({ status: 502, contentType: 'application/json', body: '{"error":"not_opened"}' })
-    })
-    await tab(page, 'Unread').click()
     await tab(page, 'Starred').click()
     await expect(rows(page)).toHaveCount(2)
-    await expect(tab(page, 'Starred')).toHaveAttribute('aria-pressed', 'true')
     await expect(island(page).getByText('Could not reach Mail.')).toHaveCount(0)
-    const [unread, starred] = asked(sent, 'tab')
-    expect([unread?.tab, starred?.tab]).toEqual(['unread', 'starred'])
-    // The failed one changed nothing: the next goes out on the same view.
-    expect(starred!.version).toBe(unread!.version)
   })
 
   test('Reminders and Calendar wait for a new list the same way', async ({ page }) => {
@@ -396,7 +376,7 @@ test.describe('a new list on its way', () => {
       await openNewChat(page)
       await openApp(page, app)
       await grown(page)
-      const gate = await hold(page, 'tab')
+      const gate = await hold(page, { tab: true })
       await island(page, app).getByRole('button', { name: pressed, exact: true }).click()
       await expect(island(page, app).getByRole('button', { name: pressed, exact: true })).toHaveAttribute('aria-pressed', 'true')
       await expect(scroller(page)).toHaveAttribute('aria-busy', 'true')
@@ -410,8 +390,8 @@ test.describe('a new list on its way', () => {
 
   test('a search says "Searching…" as it waits; the box and the tabs stay usable, and the last ask wins', async ({ page }) => {
     await openMail(page)
-    const sent = viewsSent(page)
-    const gate = await hold(page, 'search')
+    const read = listsRead(page)
+    const gate = await hold(page, { q: true })
     const box = island(page).getByLabel('Search mail')
     await box.fill('policy')
     await box.press('Enter')
@@ -419,19 +399,20 @@ test.describe('a new list on its way', () => {
     await expect(island(page).getByText('Searching…', { exact: true }).first()).toBeVisible()
     await expect(live(page)).toHaveText('Searching…')
     await expect(scroller(page)).toHaveAttribute('aria-busy', 'true')
-    // The person changes their mind: the box takes more words, a tab takes a press.
+    // The person changes their mind: the box takes more words, a tab takes a press, and its
+    // list is drawn while the search is still on its way.
     await box.fill('policy in full')
     await expect(box).toHaveValue('policy in full')
     await tab(page, 'Starred').click()
     await expect(tab(page, 'Starred')).toHaveAttribute('aria-pressed', 'true')
-    await expect(island(page).getByText('Loading…', { exact: true })).toBeVisible()
-    await gate.release()
     await expect(rows(page)).toHaveCount(2)
+    // The search's answer, come late, is never drawn.
+    await gate.release()
+    await page.waitForTimeout(300)
+    await expect(rows(page)).toHaveCount(2)
+    await expect(tab(page, 'Starred')).toHaveAttribute('aria-pressed', 'true')
     await expect(scroller(page)).not.toHaveAttribute('aria-busy')
-    expect([...asked(sent, 'search'), ...asked(sent, 'tab')].map((click) => click.query ?? click.tab)).toEqual([
-      'policy',
-      'starred',
-    ])
+    expect(read).toEqual(['policy', 'starred'])
   })
 })
 
@@ -443,115 +424,7 @@ test('an open email says its number alone; the way back is named after the list'
   await expect(island(page).getByText(/\d+ of \d+/)).toHaveCount(0)
 })
 
-test.describe('a Mail list from a page the backend kept', () => {
-  /** Searches Mail for `query`, and waits for its first 25. */
-  async function search(page: Page, query: string) {
-    const box = island(page).getByLabel('Search mail')
-    await box.fill(query)
-    await box.press('Enter')
-    await expect(rows(page)).toHaveCount(25)
-  }
-  const firstRow = (page: Page) => rows(page).first()
-
-  test('is read again once, 1.5 s after it shows; the newer list takes its place from the top, its rows easing in', async ({ page }) => {
-    const id = await openMail(page)
-    const reads = readsOf(page, id)
-    // Each list drawn: whether its rows came in on an opacity transition.
-    await page.evaluate(() => {
-      const eased: boolean[] = []
-      ;(window as unknown as { eased: boolean[] }).eased = eased
-      new MutationObserver((changes) => {
-        for (const change of changes) {
-          for (const node of change.addedNodes) {
-            if (!(node instanceof HTMLElement) || !node.classList.contains('island-scroll')) continue
-            const rowsHolder = node.querySelector(':scope > div > div')
-            eased.push(!!rowsHolder?.getAnimations().some((a) => a instanceof CSSTransition && a.transitionProperty === 'opacity'))
-          }
-        }
-      }).observe(document.querySelector('.island')!, { childList: true, subtree: true })
-    })
-    await search(page, 'library')
-    const shownAt = Date.now()
-    await expect(firstRow(page)).toContainText('Two books are due next week')
-
-    await expect(firstRow(page)).toContainText('Your reserved book is ready to collect', { timeout: 4000 })
-    expect(reads).toHaveLength(1)
-    expect(reads[0]! - shownAt).toBeGreaterThan(1200)
-    expect(await scroller(page).evaluate((box) => box.scrollTop)).toBe(0)
-    expect(await page.evaluate(() => (window as unknown as { eased: boolean[] }).eased)).toEqual([false, true])
-    await expect(island(page).getByRole('button', { name: /New mail/ })).toHaveCount(0)
-
-    // Once: not read again.
-    await page.waitForTimeout(2000)
-    expect(reads).toHaveLength(1)
-    // The page holds the newer list's version: its rows open.
-    await firstRow(page).getByRole('button').click()
-    await expect(island(page).getByRole('heading', { name: 'Your reserved book is ready to collect' })).toBeVisible()
-    await expect(island(page).getByText('Email 1', { exact: true })).toBeVisible()
-  })
-
-  test('scrolled, the list being read stays, the newer one is offered, and "Show" takes it from the top', async ({ page }) => {
-    const id = await openMail(page)
-    const reads = readsOf(page, id)
-    const sent = viewsSent(page)
-    await search(page, 'library')
-    await scroller(page).evaluate((box) => box.scrollTo({ top: 200 }))
-    const show = island(page).getByRole('button', { name: 'New mail · Show' })
-    await expect(show).toBeVisible({ timeout: 4000 })
-    expect(reads).toHaveLength(1)
-    const offeredAt = sent.length
-    await expect(firstRow(page)).toContainText('Two books are due next week')
-    expect(await scroller(page).evaluate((box) => box.scrollTop)).toBe(200)
-
-    // Read on, to the very end: the list stays, nothing of it is reported, and no more of
-    // it is asked for (the backend no longer holds it); its end says more is to come.
-    await scroller(page).evaluate((box) => box.scrollTo({ top: box.scrollHeight }))
-    await page.waitForTimeout(1200)
-    await expect(show).toBeVisible()
-    await expect(firstRow(page)).toContainText('Two books are due next week')
-    await expect(rows(page)).toHaveCount(25)
-    await expect(island(page).getByText('Loading more…')).toBeVisible()
-    expect(sent.slice(offeredAt)).toEqual([])
-
-    await show.click()
-    await expect(firstRow(page)).toContainText('Your reserved book is ready to collect')
-    expect(await scroller(page).evaluate((box) => box.scrollTop)).toBe(0)
-    await expect(show).toHaveCount(0)
-    expect(reads).toHaveLength(1)
-  })
-
-  test('scrolled after the backend listed it again: the refused report brings the newer list, offered', async ({ page }) => {
-    const id = await openMail(page)
-    const reads = readsOf(page, id)
-    const sent = viewsSent(page)
-    await search(page, 'library')
-    const shownAt = Date.now()
-    // The stand-in lists it again 0.6 s after it is shown; the person scrolls after that.
-    await page.waitForTimeout(800)
-    await scroller(page).evaluate((box) => box.scrollTo({ top: 200 }))
-    const show = island(page).getByRole('button', { name: 'New mail · Show' })
-    await expect(show).toBeVisible()
-    // Read at the refusal, before the reread due 1.5 s after the list showed, and once.
-    expect(reads).toHaveLength(1)
-    expect(reads[0]! - shownAt).toBeLessThan(1500)
-    expect(asked(sent, 'window').length).toBeGreaterThan(0)
-    await expect(firstRow(page)).toContainText('Two books are due next week')
-    expect(await scroller(page).evaluate((box) => box.scrollTop)).toBe(200)
-    await page.waitForTimeout(1500)
-    expect(reads).toHaveLength(1)
-    await expect(show).toBeVisible()
-  })
-
-  test('a list Gmail gave just now is not read again', async ({ page }) => {
-    const id = await openMail(page)
-    const reads = readsOf(page, id)
-    await search(page, 'Garden Weekly')
-    await page.waitForTimeout(2500)
-    expect(reads).toEqual([])
-  })
-})
-
-test('screenshots: a tab on its way at 640, 390 and 1280; Apps mid-dip; "Email 3"; "New mail · Show"', async ({ page }) => {
+test('screenshots: a tab on its way at 640, 390 and 1280; Apps mid-dip; "Email 3"', async ({ page }) => {
   test.setTimeout(120_000)
   // Beside the other screenshots of the web app, not in this run's own output folder.
   const screens = join(test.info().project.testDir, '..', 'test-results', 'apps-scroll-2')
@@ -567,47 +440,28 @@ test('screenshots: a tab on its way at 640, 390 and 1280; Apps mid-dip; "Email 3
   await page.mouse.up()
   await page.keyboard.press('Escape')
 
-  // The chats, opened where the Apps menu is docked, each shown later at its width.
-  await openMail(page)
-  const chat = page.url()
-  await openMail(page)
-  const opened = page.url()
-  await openMail(page)
-  const searched = page.url()
-  /** Chat `address` at `width`, its island open and still. */
-  const at = async (address: string, width: number) => {
+  // At each width a page of its own (a list read once is kept, and shows at once after),
+  // opened where the Apps menu is docked.
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ width: 1280, height: HEIGHT })
+    await openMail(page)
     await page.setViewportSize({ width, height: HEIGHT })
-    await page.goto(address)
-    await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
     await expect(rows(page).first()).toBeVisible()
     await still(page)
-  }
-  let next = 'Unread'
-  for (const width of WIDTHS) {
-    await at(chat, width)
-    const gate = await hold(page, 'tab')
-    await tab(page, next).click()
+    const gate = await hold(page, { tab: 'unread' })
+    await tab(page, 'Unread').click()
     await expect(island(page).getByText('Loading…', { exact: true })).toBeVisible()
     await still(page)
     await page.screenshot({ path: join(screens, `tab-loading-${width}.png`) })
     await gate.release()
     await expect(scroller(page)).not.toHaveAttribute('aria-busy')
-    next = next === 'Unread' ? 'All' : 'Unread'
   }
 
-  await at(opened, 640)
+  await page.setViewportSize({ width: 1280, height: HEIGHT })
+  await openMail(page)
+  await page.setViewportSize({ width: 640, height: HEIGHT })
   await island(page).getByRole('button', { name: /Your order has shipped/ }).click()
   await expect(island(page).getByText('Email 3', { exact: true })).toBeVisible()
   await still(page)
   await page.screenshot({ path: join(screens, 'email-3-640.png') })
-
-  await at(searched, 640)
-  const box = island(page).getByLabel('Search mail')
-  await box.fill('library')
-  await box.press('Enter')
-  await expect(rows(page)).toHaveCount(25)
-  await scroller(page).evaluate((list) => list.scrollTo({ top: 200 }))
-  await expect(island(page).getByRole('button', { name: 'New mail · Show' })).toBeVisible({ timeout: 4000 })
-  await still(page)
-  await page.screenshot({ path: join(screens, 'new-mail-show-640.png') })
 })

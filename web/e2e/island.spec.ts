@@ -2,10 +2,11 @@ import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 
 // Mail's island and the Splash character, against the stand-in backend (mock/server.mjs).
-// The island is open exactly while the chat has a view, so each close is also read back
-// from the stand-in. The fixture fails any test whose page asked another origin. The
-// stand-in's Starred tab holds two emails, its Unread tab enough to scroll, and a search
-// for "policy" finds a long email.
+// The island is the page's: what is open in each chat's island is kept by the page alone,
+// and a list the assistant shows opens in it only when it arrives live for the chat on the
+// screen. The fixture fails any test whose page asked another origin. The stand-in's
+// Starred tab holds two emails, its Unread tab enough to scroll, and a search for "policy"
+// finds a long email.
 
 /** A new, empty chat, opened. Returns its id. */
 async function openNewChat(page: Page): Promise<string> {
@@ -16,19 +17,12 @@ async function openNewChat(page: Page): Promise<string> {
   return id
 }
 
-/** The chat's view as the stand-in has it. */
-async function viewOf(page: Page, id: string): Promise<unknown> {
-  const read = await page.request.get(`/v0/threads/${id}`)
-  return ((await read.json()) as { view: unknown }).view
-}
-
-/** The clicks of one `action` the page sends from now on. */
-function clicksTo(page: Page, action: string): unknown[] {
-  const sent: unknown[] = []
+/** Every call the page makes from now on that is not a read: method and path. */
+function writesSent(page: Page): string[] {
+  const sent: string[] = []
   page.on('request', (request) => {
-    if (request.method() !== 'POST' || !/\/v0\/threads\/[^/]+\/view$/.test(request.url())) return
-    const body = request.postDataJSON() as { action: string }
-    if (body.action === action) sent.push(body)
+    const url = new URL(request.url())
+    if (request.method() !== 'GET' && url.pathname.startsWith('/v0/')) sent.push(`${request.method()} ${url.pathname}`)
   })
   return sent
 }
@@ -53,24 +47,23 @@ async function grown(page: Page) {
   )
 }
 
-/** The island is gone and the chat has no view; Splash is home. */
-async function closed(page: Page, id: string) {
+/** The island is gone; Splash is home. */
+async function closed(page: Page) {
   await expect(page.locator('.island-wrap')).toHaveCount(0)
   await expect(page.locator('.splash')).not.toHaveAttribute('data-away', '')
-  expect(await viewOf(page, id)).toBeNull()
 }
 
 test('Splash is no launcher: a press on it opens nothing', async ({ page }) => {
-  const id = await openNewChat(page)
+  await openNewChat(page)
   await page.locator('.splash').click()
   await page.waitForTimeout(600)
   await expect(page.locator('.island-wrap')).toHaveCount(0)
-  expect(await viewOf(page, id)).toBeNull()
   await expect(page.locator('.splash')).not.toHaveAttribute('role', /./)
 })
 
-test('Apps → Mail opens the island from Splash; its close button closes it', async ({ page }) => {
-  const id = await openNewChat(page)
+test('Apps → Mail opens the island from Splash, with each sender by name; its close button closes it; nothing is sent', async ({ page }) => {
+  await openNewChat(page)
+  const sent = writesSent(page)
   await openMail(page)
   await grown(page)
   await expect(page.locator('.splash')).toHaveAttribute('data-away', '')
@@ -81,13 +74,13 @@ test('Apps → Mail opens the island from Splash; its close button closes it', a
   await expect(island(page).getByRole('button', { name: /billing@acme-accounting\.example/ })).toBeVisible()
 
   await island(page).getByRole('button', { name: 'Close Mail' }).click()
-  await closed(page, id)
+  await closed(page)
   await expect(page.getByLabel('Message Splash')).toBeFocused()
+  expect(sent).toEqual([])
 })
 
 test('a press on the message box keeps it open: the field takes the focus, and a message is typed and sent with the app in view', async ({ page }) => {
-  const id = await openNewChat(page)
-  const closes = clicksTo(page, 'close')
+  await openNewChat(page)
   await openMail(page)
   await grown(page)
   const field = page.getByLabel('Message Splash')
@@ -103,48 +96,30 @@ test('a press on the message box keeps it open: the field takes the focus, and a
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
   await expect(island(page).getByRole('button', { name: /Mark Davies/ })).toBeVisible()
   await expect(page.locator('.splash')).toHaveAttribute('data-away', '')
-  expect(await viewOf(page, id)).not.toBeNull()
-  expect(closes).toEqual([])
 })
 
 test('a press outside closes it, and so does Escape inside it', async ({ page }) => {
-  const id = await openNewChat(page)
+  await openNewChat(page)
   await openMail(page)
   await grown(page)
   // The empty conversation, under the island and over the message box.
   await page.mouse.click(700, 560)
-  await closed(page, id)
+  await closed(page)
 
   await openMail(page)
   await grown(page)
   await island(page).getByLabel('Search mail').focus()
   await page.keyboard.press('Escape')
-  await closed(page, id)
+  await closed(page)
   await expect(page.getByLabel('Message Splash')).toBeFocused()
 })
 
 test('a press while it grows turns it back home', async ({ page }) => {
-  const id = await openNewChat(page)
+  await openNewChat(page)
   await openMail(page)
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
   await page.mouse.click(700, 400)
-  await closed(page, id)
-})
-
-test('the assistant closes it: a view event with no view', async ({ page }) => {
-  const id = await openNewChat(page)
-  await openMail(page)
-  await grown(page)
-  // Typed from the keyboard, so no press lands outside the island.
-  const field = page.getByLabel('Message Splash')
-  await field.focus()
-  await page.keyboard.type('Please close my mail')
-  await page.keyboard.press('Enter')
-  await expect(page.getByText('Closed Mail.')).toBeVisible()
-  await closed(page, id)
-  // Closed by the assistant, Mail opens again from the Apps menu.
-  await openMail(page)
-  await grown(page)
+  await closed(page)
 })
 
 test('Mail the assistant opens grows out of Splash, and closes', async ({ page }) => {
@@ -155,8 +130,7 @@ test('Mail the assistant opens grows out of Splash, and closes', async ({ page }
   await page.keyboard.type('Show me my latest email')
   await page.keyboard.press('Enter')
   await expect(page).toHaveURL(/\/c\/[^/]+$/)
-  const id = decodeURIComponent(new URL(page.url()).pathname.split('/c/')[1])
-  // The island moves as it opens: the view came while you were in the chat.
+  // The island moves as it opens: the list came live while you were in the chat.
   await page.waitForFunction(() =>
     document
       .querySelector('.island')
@@ -165,52 +139,99 @@ test('Mail the assistant opens grows out of Splash, and closes', async ({ page }
   )
   await expect(page.getByText('Here are your 5 latest emails.')).toBeVisible()
   await grown(page)
+  // Its "Show" offer is under the answer all the same, so it reads the same read back.
+  await expect(page.locator('main').getByRole('button', { name: 'Latest emails Show' })).toBeVisible()
   await island(page).getByRole('button', { name: 'Close Mail' }).click()
-  await closed(page, id)
+  await closed(page)
 })
 
 const panel = (page: Page) => page.getByRole('navigation', { name: 'Conversations' })
 
-test('leaving a chat for another closes its app, and coming back opens nothing', async ({ page }) => {
+/** How many transitions run on the island and on Splash. */
+const moving = (page: Page) =>
+  page.evaluate(
+    () =>
+      [...document.querySelectorAll('.island-wrap, .splash')]
+        .flatMap((element) => element.getAnimations({ subtree: true }))
+        .filter((animation) => animation instanceof CSSTransition).length,
+  )
+
+test('coming back to a chat draws its island as it was left, at once and with no motion; the new-chat screen keeps its own', async ({ page }) => {
   const id = await openNewChat(page)
   await openMail(page)
   await grown(page)
+  await tab(page, 'Starred').click()
+  await island(page).getByRole('button', { name: /People Team/ }).click()
+  await expect(island(page).getByRole('heading', { name: 'The new travel policy, in full' })).toBeVisible()
+
   // Left from the keyboard, so no press lands outside the island first.
   await panel(page).getByRole('link', { name: 'Travel policy changes' }).focus()
   await page.keyboard.press('Enter')
   await expect(page).not.toHaveURL(new RegExp(`/c/${id}$`))
-  await expect.poll(() => viewOf(page, id)).toBeNull()
   await expect(page.locator('.island-wrap')).toHaveCount(0)
-  await page.goBack()
-  await expect(page).toHaveURL(new RegExp(`/c/${id}$`))
-  await page.waitForTimeout(600)
-  await expect(page.locator('.island-wrap')).toHaveCount(0)
-})
 
-test('starting a new chat closes the app of the chat left', async ({ page }) => {
-  const id = await openNewChat(page)
-  await openMail(page)
-  await grown(page)
+  // The new-chat screen: an island of its own, closed.
   await panel(page).getByRole('button', { name: 'New chat' }).focus()
   await page.keyboard.press('Enter')
   await expect(page).toHaveURL(/\/$/)
-  await expect.poll(() => viewOf(page, id)).toBeNull()
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+
+  await page.goBack()
+  await page.goBack()
+  await expect(page).toHaveURL(new RegExp(`/c/${id}$`))
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  expect(await moving(page)).toBe(0)
+  await expect(page.locator('.splash')).toHaveAttribute('data-away', '')
+  await expect(island(page).getByRole('heading', { name: 'The new travel policy, in full' })).toBeVisible()
+  await page.locator('#mail-back').click()
+  await expect(tab(page, 'Starred')).toHaveAttribute('aria-pressed', 'true')
 })
 
-test('arriving in a chat that has a view shows the island open, with no motion', async ({ page }) => {
-  const created = await page.request.post('/v0/threads')
-  const { thread_id: id } = (await created.json()) as { thread_id: string }
-  await page.request.post(`/v0/threads/${id}/view`, { data: { action: 'start' } })
-  await page.goto(`/c/${id}`)
-  await expect(island(page)).toBeVisible()
-  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
-  const moving = await page.evaluate(() =>
-    [...document.querySelectorAll('.island-wrap, .splash')]
-      .flatMap((element) => element.getAnimations({ subtree: true }))
-      .filter((animation) => animation instanceof CSSTransition).length,
-  )
-  expect(moving).toBe(0)
-  await expect(page.locator('.splash')).toHaveAttribute('data-away', '')
+test('a list the assistant shows for a chat not on the screen is only offered: "Show" opens it in that chat', async ({ page }) => {
+  const id = await openNewChat(page)
+  const field = page.getByLabel('Message Splash')
+  await field.focus()
+  await page.keyboard.type('Show me my latest email')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
+  // Away before its list comes (the look-up takes about two seconds).
+  await panel(page).getByRole('link', { name: 'Travel policy changes' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(page).not.toHaveURL(new RegExp(`/c/${id}$`))
+  await page.waitForTimeout(3000)
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+
+  await page.goBack()
+  await expect(page).toHaveURL(new RegExp(`/c/${id}$`))
+  await expect(page.locator('main').getByText('Here are your 5 latest emails.')).toBeVisible()
+  await page.waitForTimeout(400)
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+  await page.locator('main').getByRole('button', { name: 'Latest emails Show' }).click()
+  await grown(page)
+  await expect(island(page).getByRole('button', { name: /Mark Davies/ })).toBeVisible()
+})
+
+test('after a reload a list the assistant showed is only offered, also on a turn joined while it runs', async ({ page }) => {
+  // A turn running when the page loads is joined from its start: its list is history.
+  const id = await openNewChat(page)
+  await page.request.post(`/v0/threads/${id}/messages`, { data: { text: 'hello', client_id: 'first' } })
+  const running = page.request.post(`/v0/threads/${id}/messages`, {
+    data: { text: 'Show me my latest email', client_id: 'elsewhere' },
+  })
+  await page.reload()
+  await expect(page.locator('main').getByText('Here are your 5 latest emails.')).toBeVisible()
+  await page.waitForTimeout(400)
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+  await running
+
+  // Read back after it ended: the same.
+  await page.reload()
+  await expect(page.locator('main').getByRole('button', { name: 'Latest emails Show' })).toBeVisible()
+  await page.waitForTimeout(400)
+  await expect(page.locator('.island-wrap')).toHaveCount(0)
+  await page.locator('main').getByRole('button', { name: 'Latest emails Show' }).click()
+  await grown(page)
+  await expect(island(page).getByRole('button', { name: /Mark Davies/ })).toBeVisible()
 })
 
 /** The island's size now: shown (its clip), laid out (always the cap), its content's, and the floor. */
@@ -360,7 +381,7 @@ test('a change of height eases on the clip, from where it is; the box itself nev
 })
 
 test('opening takes 680ms and closing 520ms, on the strong curves, the app fading in over the last third', async ({ page }) => {
-  const id = await openNewChat(page)
+  await openNewChat(page)
   /** The island's running transitions, by property, with their timing. */
   const timings = () =>
     page.locator('.island').evaluate((el) =>
@@ -403,11 +424,11 @@ test('opening takes 680ms and closing 520ms, on the strong curves, the app fadin
   const closing = await timings()
   expect(closing['island transform']).toEqual({ duration: 520, delay: 0, easing: IN_OUT })
   expect(closing['island clip-path']).toEqual({ duration: 520, delay: 0, easing: EXPO })
-  await closed(page, id)
+  await closed(page)
 })
 
 test('a press inside the island’s box but under its shown edge is a press outside', async ({ page }) => {
-  const id = await openNewChat(page)
+  await openNewChat(page)
   await openMail(page)
   await grown(page)
   await tab(page, 'Starred').click()
@@ -417,18 +438,8 @@ test('a press inside the island’s box but under its shown edge is a press outs
   const box = (await page.locator('.island').boundingBox())!
   expect(size.top + size.shown + 40).toBeLessThan(box.y + box.height)
   await page.mouse.click(box.x + box.width / 2, size.top + size.shown + 40)
-  await closed(page, id)
+  await closed(page)
 })
-
-/** The chat the page's clicks on an island go to from now on, as the clicks name it. */
-function clickedChats(page: Page): string[] {
-  const ids: string[] = []
-  page.on('request', (request) => {
-    const match = /\/v0\/threads\/([^/]+)\/view$/.exec(new URL(request.url()).pathname)
-    if (request.method() === 'POST' && match) ids.push(decodeURIComponent(match[1]))
-  })
-  return ids
-}
 
 /** A point on the screen. */
 type Point = { x: number; y: number }
@@ -521,7 +532,7 @@ test('on the new-chat screen Apps → Mail opens Splash island over it in a chat
   await expect(heading).toHaveText(/^Good /)
   const form = page.getByLabel('Message Splash').locator('xpath=ancestor::form')
   const centred = (await form.boundingBox())!
-  const chats = clickedChats(page)
+  const sent = writesSent(page)
   await watchFrames(page)
   await openMail(page)
   await page.waitForFunction(() =>
@@ -550,12 +561,9 @@ test('on the new-chat screen Apps → Mail opens Splash island over it in a chat
   expect(bottom.y).toBeGreaterThan(centred.y + 100)
   await expect(page.locator('.splash:not([data-place])')).toHaveAttribute('data-away', '')
   await expect(island(page).getByRole('button', { name: /Mark Davies/ })).toBeVisible()
-  const [id] = chats
-  expect(await viewOf(page, id)).not.toBeNull()
-  // It stays open: no read from before the start takes the view back.
+  // It stays open.
   await page.waitForTimeout(800)
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
-  expect(await viewOf(page, id)).not.toBeNull()
 
   // Closed, the box glides back to the middle over the island's closing, and the island
   // folds onto Splash at home where the box arrives, with Splash beside the greeting again.
@@ -572,8 +580,9 @@ test('on the new-chat screen Apps → Mail opens Splash island over it in a chat
   await expect.poll(async () => Math.abs((await form.boundingBox())!.y - centred.y)).toBeLessThan(1)
   await expect(page.locator('.splash')).toHaveCount(1)
   await expect(page.locator('.splash[data-place="greeting"]')).not.toHaveAttribute('data-away', '')
-  expect(await viewOf(page, id)).toBeNull()
   await expect(page.getByLabel('Message Splash')).toBeFocused()
+  await expect(page).toHaveURL(/\/$/)
+  expect(sent).toEqual([])
 })
 
 /**
@@ -777,7 +786,6 @@ test('at 640 wide, Apps → Mail in the chats sheet of the new-chat screen opens
   await page.setViewportSize({ width: 640, height: 800 })
   await page.goto('/')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
-  const chats = clickedChats(page)
   await page.getByRole('button', { name: 'Chats', exact: true }).click()
   const sheet = page.getByRole('dialog', { name: 'Chats' })
   await sheet.getByRole('button', { name: 'Apps' }).click()
@@ -788,7 +796,6 @@ test('at 640 wide, Apps → Mail in the chats sheet of the new-chat screen opens
   await expect(island(page).getByRole('button', { name: /Mark Davies/ })).toBeVisible()
   await page.waitForTimeout(800)
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
-  expect(await viewOf(page, chats[0])).not.toBeNull()
 })
 
 test('Splash greets on the new-chat screen at twice its size, looks around, and goes home with the first message', async ({ page }) => {
@@ -857,14 +864,14 @@ for (const viewport of [
 
 test('where motion is reduced, the island fades in its place and does not travel', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  const id = await openNewChat(page)
+  await openNewChat(page)
   await openMail(page)
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
   const transform = await page.locator('.island').evaluate((el) => getComputedStyle(el).transform)
   expect(transform).toBe('none')
   // It fades out in its place too, and Splash is home again.
   await island(page).getByRole('button', { name: 'Close Mail' }).click()
-  await closed(page, id)
+  await closed(page)
 })
 
 /** A colour written in hex, as the page computes it. */

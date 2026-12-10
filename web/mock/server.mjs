@@ -15,9 +15,11 @@
 //   "open the second one"  (or "open email 2", first to tenth) opens the email at that
 //                  position of the Mail list the `screen` carries: a `show` of that list
 //                  with the email open, then one line
-//                  For these three, a message with no `screen` makes the assistant ask which
-//                  list is meant, naming the chat's last list; a screen of another app, or
-//                  no row at that position, makes it say so.
+//                  For these three, a message whose `screen` is `null` (a page with nothing
+//                  open) makes the assistant ask which list is meant, naming the chat's last
+//                  list; a message with no `screen` key (Terminal, a harness) is read against
+//                  that last list, and asks only when the chat has none; a screen of another
+//                  app, or no row at that position, makes it say so.
 //   "reminders"    shows today's reminders (a `show`), then one line
 //   "calendar"     a look-up (tool_call, tool_result), then the answer
 //   "what's on"    shows today's events, or tomorrow's when the message says "tomorrow",
@@ -92,6 +94,8 @@
 // and makes no picture. A switch is refused as busy as a model switch is. Of its
 // connections (`CONNECTIONS`) Gmail is connected, Google Calendar signed out and Google
 // Drive not set up. A sign-in runs for about 3 s, then is connected; a sign-out is at once.
+// `POST /__reset` (the browser tests', before each test; not in web/API.md) puts all of it
+// back as it starts.
 
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -352,6 +356,16 @@ const INBOX = [
  */
 const MAIL = INBOX.map((email, index) => ({ id: `18c2${(0x4a9b7e01d55 - index * 0x1d3).toString(16).padStart(12, '0')}`, ...email }))
 
+/**
+ * A sender as a row gives it (the shapes, roadmap 09q): the name of `Name <address>`,
+ * unquoted, or the address of a sender with no name.
+ */
+function senderName(sender) {
+  const parts = /^(.*)<([^<>]*)>\s*$/.exec(sender)
+  if (!parts) return sender.trim()
+  return parts[1].trim().replace(/^"(.*)"$/, '$1').trim() || parts[2].trim()
+}
+
 /** The emails the All tab shows: the newest ones. */
 const LATEST = 5
 
@@ -363,10 +377,10 @@ const MAIL_TABS = [
 ]
 
 /**
- * The reminders, as the backend keeps them: their id, their text, their day (in days from
- * today), the time of day if any, and whether they are done. One store for every chat.
+ * The reminders as the stand-in starts with them: their id, their text, their day (in days
+ * from today), the time of day if any, and whether they are done.
  */
-const reminders = [
+const REMINDERS_AT_START = [
   { text: 'Return the library book', day: -1, time: null, done: false },
   { text: 'Call the dentist', day: 0, time: null, done: false },
   { text: 'Submit the receipt', day: 0, time: '5:00 PM', done: false },
@@ -396,7 +410,10 @@ const reminders = [
       done: false,
     })),
   ),
-].map((reminder, index) => ({ id: String(index + 1), ...reminder }))
+].map((reminder, index) => Object.freeze({ id: String(index + 1), ...reminder }))
+
+/** The reminders as the backend keeps them: one store for every chat, changed in place. */
+const reminders = REMINDERS_AT_START.map((reminder) => ({ ...reminder }))
 
 /**
  * The Reminders tabs, in order, each with what it lists: Today (due today, and the overdue
@@ -513,7 +530,7 @@ const APPS = {
       )
     },
     fields: (email) => ({
-      sender: email.sender,
+      sender: senderName(email.sender),
       subject: email.subject,
       when: email.when,
       unread: email.unread,
@@ -1039,6 +1056,8 @@ const CONNECTIONS = [
   { name: 'drive', service: 'Google Drive', state: 'needs_setup' },
 ]
 const SIGN_IN_MS = 3000
+/** The timer of the sign-in under way, if any. */
+let signingIn
 
 /** @type {Map<string, Answers>} */
 const answers = new Map()
@@ -1293,7 +1312,8 @@ const OPEN_NTH = new RegExp(`\\bopen (?:the |email )?(${ORDINALS.join('|')}|\\d+
 /**
  * The scripted events of a turn, each with its time from the start in ms. `waiting` is the
  * question the chat's last turn waits on, which this message answers; `screen` is what the
- * message said is on the person's screen (its unknown rows dropped), or `null`. A step's
+ * message said is on the person's screen (its unknown rows dropped), the chat's last list
+ * for a message with no `screen` key, or `null` (nothing open, or no list yet). A step's
  * data may be a function, called as it is sent; when it gives `null`, no event is sent.
  */
 function script(message, waiting, thread, pictures = 0, screen = null) {
@@ -1322,7 +1342,7 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
   const show = (app, what, rows, open = null) =>
     steps.push({ at, event: 'show', data: () => shows(thread, app, what, rows(), open) })
   /**
-   * The row at position `n` of the `app` list on the person's screen. With no screen sent,
+   * The row at position `n` of the `app` list on the person's screen. With nothing on it,
    * the assistant asks which list is meant, naming the chat's last list; with no such row
    * there, it says so.
    */
@@ -2007,6 +2027,11 @@ async function handle(req, res) {
   const parts = url.pathname.split('/').filter(Boolean)
   const [v0, collection, id, action, requestId, ...rest] = parts
   const method = req.method ?? 'GET'
+  if (url.pathname === '/__reset' && method === 'POST') {
+    reset()
+    res.writeHead(204)
+    return res.end()
+  }
   if (v0 === 'v0' && (collection === 'apps' || collection === 'waiting')) {
     return handleApps(req, res, method, parts.slice(1), url.searchParams)
   }
@@ -2092,7 +2117,7 @@ async function handle(req, res) {
     if (action === 'signin') {
       if (connection.state === 'needs_setup') return json(res, 409, { error: 'needs_setup' })
       connection.state = 'signing_in'
-      setTimeout(() => {
+      signingIn = setTimeout(() => {
         connection.state = 'connected'
       }, SIGN_IN_MS)
       return json(res, 202, connection)
@@ -2207,10 +2232,11 @@ async function handle(req, res) {
       ids.every((id) => typeof id === 'string' && thread.files.has(id))
     if (!known) return json(res, 422, { error: 'attachments' })
     if (!text && ids.length === 0) return json(res, 422, { error: 'empty' })
-    const screen = body.screen === undefined || body.screen === null ? null : screenOf(thread, body.screen)
-    if (body.screen !== undefined && body.screen !== null && screen === null) {
-      return json(res, 422, { error: 'screen' })
-    }
+    // `screen` absent: a surface with no screen (Terminal, a test harness), so the chat's
+    // last list counts as the screen. `null`: a page with nothing open, so a number asks.
+    const sent = Object.hasOwn(body, 'screen')
+    const screen = sent && body.screen !== null ? screenOf(thread, body.screen) : null
+    if (sent && body.screen !== null && screen === null) return json(res, 422, { error: 'screen' })
     if (thread.deleting || thread.memory === 'saving') return json(res, 409, { error: 'busy' })
     // The same client_id again (a retry after a lost connection) joins its turn.
     if (thread.run && thread.run.clientId === clientId && thread.run.joinable()) {
@@ -2241,7 +2267,11 @@ async function handle(req, res) {
       ending: null,
     }
     thread.turns.push(turn)
-    const seen = screen && newSnapshot(thread, 'screen', screen.app, screen.what, screen.rows, screen.open)
+    const seen = screen
+      ? newSnapshot(thread, 'screen', screen.app, screen.what, screen.rows, screen.open)
+      : sent
+        ? null
+        : (thread.snapshots.at(-1) ?? null)
     thread.run = new Run(thread, turn, clientId, script(text, waiting, thread, attachments.length, seen))
     thread.run.start()
     return stream(res, thread.run, 0)
@@ -2280,6 +2310,42 @@ async function handle(req, res) {
   }
 
   return json(res, 404, { error: 'not_found' })
+}
+
+/** What `settings`, `features` and `CONNECTIONS` hold at the start, for `reset`. */
+const SETTINGS_AT_START = structuredClone(settings)
+const FEATURES_AT_START = structuredClone(features)
+const CONNECTIONS_AT_START = structuredClone(CONNECTIONS)
+
+/**
+ * `POST /__reset`, for the browser tests only (not part of web/API.md): the stand-in as it
+ * starts. Every turn and job stops where it is (its readers' streams end, its timers are
+ * cleared, so nothing set going before lands after), the chats are the example chats again
+ * (so no question waits anywhere), the reminders are back as they started, and the model,
+ * settings, switches and connections (Gmail signed in) are as they were. The mailbox and
+ * the calendar are never changed by the stand-in.
+ */
+function reset() {
+  for (const thread of threads.values()) {
+    const run = thread.run
+    if (!run) continue
+    for (const timer of run.timers) clearTimeout(timer)
+    run.ended = true
+    for (const reader of [...run.readers]) reader.end()
+  }
+  threads.clear()
+  for (const job of jobs.values()) clearTimeout(job.timer)
+  jobs.clear()
+  away = null
+  wakingUntil = 0
+  answers.clear()
+  clearTimeout(signingIn)
+  reminders.splice(0, reminders.length, ...REMINDERS_AT_START.map((reminder) => ({ ...reminder })))
+  currentModel = MODELS[0].name
+  Object.assign(settings, structuredClone(SETTINGS_AT_START))
+  for (const [name, feature] of Object.entries(structuredClone(FEATURES_AT_START))) Object.assign(features[name], feature)
+  CONNECTIONS.forEach((connection, index) => Object.assign(connection, CONNECTIONS_AT_START[index]))
+  seed()
 }
 
 /** Starts the stand-in on 127.0.0.1:`port`, with the example chats. */

@@ -307,7 +307,7 @@ describe('the app routes', () => {
     expect(fetch.mock.calls[0]?.[0]).toBe('/v0/waiting')
   })
 
-  it('send what is on the screen with a message, and nothing when no app is open', async () => {
+  it('send what is on the screen with a message, and null when no app is open', async () => {
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }))
     vi.stubGlobal('fetch', fetch)
     const screen: Screen = {
@@ -321,7 +321,7 @@ describe('the app routes', () => {
     await api.send('t', 'hello', 'm-7f3d')
     const bodies = fetch.mock.calls.map((call) => JSON.parse(String(call[1]?.body)) as Record<string, unknown>)
     expect(bodies[0]?.screen).toEqual(screen)
-    expect(bodies[1]).not.toHaveProperty('screen')
+    expect(bodies[1]).toHaveProperty('screen', null)
   })
 })
 

@@ -384,10 +384,13 @@ test.describe('a list in the island', () => {
     const list = page.locator('.island-scroll').first()
     await expect(list.locator('[data-row]')).toHaveCount(25)
     // While the next batch is on its way the list ends on its loading line.
-    await page.route('**/v0/threads/*/view', async (route) => {
-      if ((route.request().postData() ?? '').includes('"more"')) await new Promise((resolve) => setTimeout(resolve, 1500))
-      await route.continue().catch(() => {})
-    })
+    await page.route(
+      (url) => url.pathname === '/v0/apps/mail/items' && url.searchParams.has('cursor'),
+      async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 1500))
+        await route.continue().catch(() => {})
+      },
+    )
     await list.evaluate((element) => element.scrollTo(0, element.scrollHeight))
     const loading = island(page, 'Mail').getByText('Loading more…')
     await expect(loading).toBeVisible()
