@@ -218,7 +218,7 @@ def test_every_body_agrees_with_its_schema(tool):
         (
             "read_email",
             {"threadId": "x"},
-            ("Error: read_email was called without 'id'. It needs: id."),
+            ("Error: read_email was called without 'number'. It needs: number."),
         ),
         (
             "find_emails",
@@ -249,7 +249,7 @@ def test_every_body_agrees_with_its_schema(tool):
         ("add_reminder", {"text": "x", "date": "2024-05-16"}, None),
         ("add_event", {"title": "x", "date": "2024-05-16", "time": "09:00"}, None),
         ("list_reminders", {}, None),
-        ("read_email", {"id": 20}, None),  # values are not checked here
+        ("read_email", {"number": 20}, None),  # values are not checked here
     ],
 )
 def test_check_says_why_a_request_can_not_run_as_asked(name, args, refused):
@@ -579,11 +579,12 @@ def world(tmp_path, monkeypatch):
             ),
         ),
         (
+            # outside a chat turn no list was shown: a number names nothing
             "read_email",
-            {"id": "0123456789abcdef"},
+            {"number": 3},
             (
-                "No email has the id 0123456789abcdef. Copy the id exactly from a "
-                "find_emails result."
+                "There is no list of emails on the screen, so 3 names nothing. Ask "
+                "the user which one they mean."
             ),
         ),
         (
@@ -712,7 +713,7 @@ def test_each_module_imports_on_its_own():
         "assistant.tools.registry",
         "assistant.tools.mail",
         "assistant.agent.engine",
-        "assistant.agent.screen",
+        "assistant.agent.snapshot",
         "assistant.agent.between_turns",
         "assistant.mcp",
         "assistant.machine",

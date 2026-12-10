@@ -121,7 +121,7 @@
     "properties": {
      "event_id": {
       "type": "integer",
-      "description": "Its id: the number after '#' in list_events or find_event."
+      "description": "Its id: the number after '#' where a result gives one (find_event). For an event in the list on the screen, give number instead."
      },
      "title": {
       "type": "string",
@@ -138,11 +138,13 @@
      "duration_min": {
       "type": "integer",
       "description": "New length in minutes."
+     },
+     "number": {
+      "type": "integer",
+      "description": "The event's number in the list on the screen."
      }
     },
-    "required": [
-     "event_id"
-    ]
+    "required": []
    }
   }
  },
@@ -156,12 +158,14 @@
     "properties": {
      "event_id": {
       "type": "integer",
-      "description": "Its id: the number after '#' in list_events or find_event."
+      "description": "Its id: the number after '#' where a result gives one (find_event). For an event in the list on the screen, give number instead."
+     },
+     "number": {
+      "type": "integer",
+      "description": "The event's number in the list on the screen."
      }
     },
-    "required": [
-     "event_id"
-    ]
+    "required": []
    }
   }
  },
@@ -428,7 +432,7 @@
     "properties": {
      "reminder_id": {
       "type": "integer",
-      "description": "Its id: the number after '#' in list_reminders."
+      "description": "Its id: the number after '#' where a result gives one. For a reminder in the list on the screen, give number instead."
      },
      "text": {
       "type": "string",
@@ -445,11 +449,13 @@
      "done": {
       "type": "boolean",
       "description": "true when the user has done it."
+     },
+     "number": {
+      "type": "integer",
+      "description": "The reminder's number in the list on the screen."
      }
     },
-    "required": [
-     "reminder_id"
-    ]
+    "required": []
    }
   }
  },
@@ -463,12 +469,14 @@
     "properties": {
      "reminder_id": {
       "type": "integer",
-      "description": "Its id: the number after '#' in list_reminders."
+      "description": "Its id: the number after '#' where a result gives one. For a reminder in the list on the screen, give number instead."
+     },
+     "number": {
+      "type": "integer",
+      "description": "The reminder's number in the list on the screen."
      }
     },
-    "required": [
-     "reminder_id"
-    ]
+    "required": []
    }
   }
  },
@@ -476,7 +484,7 @@
   "type": "function",
   "function": {
    "name": "find_emails",
-   "description": "Find or list the user's emails, newest first: the newest ones, the unread ones, emails from a person or a company, emails about a topic, emails with one of the user's labels or starred, or what someone wrote to the user (\"what did Mark say about...\"). Codes, receipts, bookings and confirmations arrive by email: look for them here. With nothing filled in it gives the newest emails, read and unread. Fill in only what the user asked for. Returns each email's id, sender, subject, date, labels and a preview, plus the full text of the best match. Adverts are left out unless include_promotions is true.",
+   "description": "Find or list the user's emails, newest first: the newest ones, the unread ones, emails from a person or a company, emails about a topic, emails with one of the user's labels or starred, or what someone wrote to the user (\"what did Mark say about...\"). Codes, receipts, bookings and confirmations arrive by email: look for them here. With nothing filled in it gives the newest emails, read and unread. Fill in only what the user asked for. It shows the emails to the user on the screen as a numbered list, and gives you each email's number, sender, subject and date. Adverts are left out unless include_promotions is true.",
    "parameters": {
     "type": "object",
     "properties": {
@@ -526,13 +534,13 @@
   "type": "function",
   "function": {
    "name": "read_email",
-   "description": "Open one email conversation and read its full text. Give the id from a find_emails result.",
+   "description": "Open one email on the screen and read its full text. Give the email's number from the list on the screen.",
    "parameters": {
     "type": "object",
     "properties": {
-     "id": {
-      "type": "string",
-      "description": "The email's id, copied exactly from a find_emails result."
+     "number": {
+      "type": "integer",
+      "description": "The email's number in the list on the screen: the number at the start of its line."
      },
      "find": {
       "type": "string",
@@ -540,7 +548,7 @@
      }
     },
     "required": [
-     "id"
+     "number"
     ]
    }
   }
@@ -549,7 +557,7 @@
   "type": "function",
   "function": {
    "name": "mark_emails",
-   "description": "Change emails in Gmail: mark them read or unread, star or unstar them, archive them (out of the inbox, kept in All Mail), move them back to the inbox, or add or remove one of the user's labels. Say which emails the way the user did: who sent them, words they contain (\"the invoice\" = words: invoice), unread or not; it finds them itself, newest first. Acts on the whole conversation and says which emails it changed.",
+   "description": "Change emails in Gmail: mark them read or unread, star or unstar them, archive them (out of the inbox, kept in All Mail), move them back to the inbox, or add or remove one of the user's labels. Say which emails: for emails in the list on the screen, give their numbers; otherwise describe them the way the user did (who sent them, words they contain, unread or not) and it finds them itself, newest first. Acts on the whole conversation and says which emails it changed.",
    "parameters": {
     "type": "object",
     "properties": {
@@ -579,12 +587,12 @@
       "type": "integer",
       "description": "How many of the matching emails, newest first: 1 for \"the email\" (the default), 2 for \"the two\", 10 for \"all of them\"."
      },
-     "ids": {
+     "numbers": {
       "type": "array",
       "items": {
-       "type": "string"
+       "type": "integer"
       },
-      "description": "Instead of describing them: the emails' ids from a find_emails result of this turn."
+      "description": "The numbers of emails in the list on the screen (the number at the start of each line)."
      },
      "action": {
       "type": "string",

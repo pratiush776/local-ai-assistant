@@ -28,7 +28,7 @@ from fake_model_server import FakeModelServer, Stalled, final, piece, reply, too
 from fastapi.testclient import TestClient
 
 from assistant import machine, mcp, voice
-from assistant.agent import engine, security
+from assistant.agent import engine, security, snapshot
 from assistant.api import app as api
 from assistant.api import labels, runs, speech
 from assistant.context import builder
@@ -41,6 +41,7 @@ from assistant.mcp import keychain, signin
 from assistant.mcp import settings as connection_settings
 from assistant.models import gateway
 from assistant.tools import registry
+from assistant.tools import store as tool_store
 from assistant.tools.tool import ToolResult
 from assistant.trace import recorder
 
@@ -315,7 +316,10 @@ def test_threads_are_created_listed_newest_first_and_read(client, db, model_serv
             "summaries": 0,
         },
     }
-    model_server.script(reply("Hello there."))
+    # a chat with no message from the user in it is not listed yet
+    assert client.get("/v0/threads").json()["threads"] == []
+    model_server.script(reply("Hi."), reply("Hello there."))
+    whole_turn(client, second, "Hi")
     whole_turn(client, first, "Say hello to me")
 
     listed = client.get("/v0/threads").json()["threads"]
@@ -333,7 +337,16 @@ def test_threads_are_created_listed_newest_first_and_read(client, db, model_serv
     assert listed[0]["last_message_at"].endswith("+00:00")  # ISO 8601, UTC
     shown = read_thread(client, first)
     [only] = shown["turns"]
-    assert set(only) == {"turn_id", "user", "parts", "stopped"}
+    assert set(only) == {
+        "turn_id",
+        "user",
+        "user_attachments",
+        "parts",
+        "reply_attachments",
+        "jobs",
+        "stopped",
+        "ending",
+    }
     assert only["parts"] == [{"type": "text", "text": "Hello there."}]
     assert (only["user"], text_of(only), only["stopped"]) == (
         "Say hello to me",
@@ -497,6 +510,7 @@ def test_a_change_stops_at_the_question_and_nothing_is_changed(
         "not_done": "Not added",
         "failed": "Couldn't add the reminder",
         "replaces": None,
+        "refs": [],  # an add acts on nothing that exists yet
     }
     assert messages[-1]["data"] == {"stopped": "needs_decision"}
     assert ran.calls == []
@@ -1416,26 +1430,34 @@ def test_a_delete_that_leaves_something_says_so_and_a_second_one_erases_it(
     assert thread_id not in "".join(p.read_text() for p in traces.glob("*.jsonl"))
 
 
-def test_a_chat_being_deleted_takes_no_picture_and_no_click(saving_client, db):
+def test_a_chat_being_deleted_takes_no_picture_and_no_line_of_a_change_by_hand(
+    saving_client, db
+):
     client, distill = saving_client
     thread_id = chat_in(client, db, "pending")
     assert delete(client, thread_id, "save").status_code == 202  # held until saved
     until(lambda: distill.calls, "the distiller")
 
-    refused = [
-        upload(client, thread_id, PNG),
-        client.post(
-            f"/v0/threads/{thread_id}/view", json={"action": "start", "app": "mail"}
-        ),
-        client.post(
-            f"/v0/threads/{thread_id}/view",
-            json={"action": "window", "first": 1, "last": 2, "version": 1},
-        ),
-    ]
+    refused = upload(client, thread_id, PNG)
 
-    assert [(r.status_code, r.json()) for r in refused] == [
-        (409, {"error": "busy"})
-    ] * 3
+    assert (refused.status_code, refused.json()) == (409, {"error": "busy"})
+    with tool_store.temporary_database() as reminders:
+        made = reminders.execute(
+            "INSERT INTO reminders (text,date,time,done) VALUES (?,?,?,?)",
+            ("Call the bank", "2024-05-16", None, 0),
+        ).lastrowid
+        acted = client.post(
+            f"/v0/apps/reminders/items/{made}/act",
+            json={"action": "done", "thread_id": thread_id},
+        )
+    # the change is made; the chat being deleted gets no quiet line of it
+    assert (acted.status_code, acted.json()["line"]) == (200, None)
+    notes = [
+        e.payload["what"]
+        for e in record.entries(thread_id, db_path=db)
+        if e.kind == "note"
+    ]
+    assert snapshot.HAND not in notes
     assert kept(db, thread_id) == []
     distill.release()
     until(lambda: listed(client, thread_id) is None, "the delete")
@@ -1691,10 +1713,7 @@ def test_the_sweeps_run_while_the_app_is_up(db, start, model_server, names, ran)
         } == {
             "conversation-retirement": (api._retire_idle, every),
             "conversation-harvest": (api._harvest_retired, every),
-            "mail-ahead": (
-                client.app.state.mail_ahead.tick,
-                timedelta(minutes=api.AHEAD_MINUTES),
-            ),
+            "mail-sync": (api._sync_mail, timedelta(minutes=api.MAIL_SYNC_MINUTES)),
         }  # the long-TTL delete is not scheduled: a chat is deleted by its user only
     assert not sweeps.running  # stopped with the app
 

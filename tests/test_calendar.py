@@ -13,6 +13,7 @@ import pytest
 from fake_model_server import final, reply, tool_call
 
 from assistant.agent import engine
+from assistant.app_view import Ref
 from assistant.tools import registry, store
 from assistant.tools.tool import Card, Row
 
@@ -259,16 +260,25 @@ def test_an_added_event_takes_the_next_id(calendar):
     )
 
 
-def test_the_first_event_of_an_empty_table_is_1_and_other_ids_do_not_count(
-    calendar,
+def test_the_first_event_of_a_new_calendar_is_1_and_other_ids_do_not_count(
+    tmp_path, monkeypatch
 ):
-    calendar.execute("DELETE FROM events")
-    calendar.execute(
-        "INSERT INTO events (id,title,start,end) VALUES "
-        "('local-1733000000000000','Old','2024-05-18T09:00','2024-05-18T10:00')"
-    )
-    assert run("add_event", title="Gym", date="2024-05-22")[0].startswith("Added #1 ")
-    assert run("add_event", title="Swim", date="2024-05-22")[0].startswith("Added #2 ")
+    seed = tmp_path / "calendar.json"
+    old = {
+        "id": "local-1733000000000000",
+        "title": "Old",
+        "start": "2024-05-18T09:00",
+        "end": "2024-05-18T10:00",
+    }
+    seed.write_text(json.dumps({"events": [old]}))
+    monkeypatch.setattr(store, "CALENDAR_SEED", seed)
+    with store.temporary_database():
+        assert run("add_event", title="Gym", date="2024-05-22")[0].startswith(
+            "Added #1 "
+        )
+        assert run("add_event", title="Swim", date="2024-05-22")[0].startswith(
+            "Added #2 "
+        )
 
 
 def test_create_calendar_event_names_the_participants(calendar):
@@ -559,6 +569,7 @@ def test_the_card_of_a_change_shows_the_event_as_it_will_be_and_as_it_is(calenda
         done="Event changed",
         not_done="Not changed",
         failed="Couldn't change the event",
+        refs=(Ref("event", "10"),),
     )
     # what does not change has no was; the event is named by its title, not its number
     assert card("update_event", event_id=10, time="11:00").rows == (
@@ -603,6 +614,7 @@ def test_the_card_of_a_cancel_names_the_event(calendar):
         done="Event deleted",
         not_done="Not deleted",
         failed="Couldn't delete the event",
+        refs=(Ref("event", "9"),),
     )
     # a number that names no event (the check refuses it before anybody is asked)
     assert card("delete_event", event_id=99).kind == "other"

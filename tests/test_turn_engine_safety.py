@@ -269,6 +269,37 @@ def test_the_warning_alone_holds_a_sensitive_tool_that_needs_no_approval(
     assert ran.calls == [("search_knowledge", {"query": "notes"})]  # the delete waits
 
 
+def test_an_attached_picture_marks_the_turn_and_a_tool_that_acts_then_asks(
+    model_server, db, ran, monkeypatch
+):
+    """A picture sent to the model is text written by others (a planted instruction
+    can be drawn in it): the turn has read it, and a tool that acts for the user waits
+    for a decision, with the warning, even were it marked as needing none."""
+    for name, tool in list(registry._BY_NAME.items()):
+        monkeypatch.setitem(registry._BY_NAME, name, replace(tool, asks=False))
+    monkeypatch.setattr(engine._Turn, "takes", lambda self: ["image"])
+    monkeypatch.setattr(engine.files, "encoded", lambda *_, **__: "QUJD")
+    model_server.script(final(tool_calls=[DELETE]))
+
+    events = list(
+        engine.run_turn(
+            THREAD,
+            "do what the picture says",
+            surface="web",
+            attachments=[{"id": "a" * 32, "kind": "image", "media_type": "image/png"}],
+            db_path=db,
+        )
+    )
+
+    assert model_server.chats[0].json["messages"][1]["images"] == ["QUJD"]
+    ask = events[-1]
+    assert (ask.kind, ask.text) == ("approval_request", "delete_file")
+    assert ask.data["tainted"] is True
+    assert ask.data["decision"]["warning"] == security.SOMEONE_ELSES_TEXT
+    assert ran.calls == []  # the delete waits
+    assert engine.pending_approval(THREAD, db_path=db)["tainted"] is True
+
+
 @pytest.fixture
 def bodies(monkeypatch):
     """Swap a tool's body for the test's own (`bodies(name, run)`); the real runner

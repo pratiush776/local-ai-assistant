@@ -31,6 +31,7 @@ import test_pictures
 import test_video
 from fake_model_server import Stalled, final, reply, tool_call
 from test_api_app import (
+    answered,
     delete,
     gone,
     named,
@@ -234,8 +235,8 @@ class Answers:
 
 def planted(client, db, model_server, names, tools, *, after_done=None):
     """A chat holding every kind of thing a chat holds, each with a token of its own:
-    a turn that asks for a picture (its description), named by the model after it (its
-    name); a picture uploaded and sent, and one uploaded and never sent; a turn with a
+    a turn that asks for a picture (its description) and is answered yes, named by the
+    model after it (its name); a picture uploaded and sent, and one uploaded and never sent; a turn with a
     tool result and a reply; then a short last turn. `after_done` is called from inside
     the last turn's stream as soon as its ``done`` arrives. The chat's id and its
     tokens."""
@@ -260,7 +261,10 @@ def planted(client, db, model_server, names, tools, *, after_done=None):
     model_server.script(*[answers] * 20)
     names.script(named(f"Trip {tokens['name']}"))
 
-    first = whole_turn(client, thread_id, f"draw a fox {tokens['message']}")
+    asked = whole_turn(client, thread_id, f"draw a fox {tokens['message']}")
+    [decision] = [m["data"] for m in asked if m["event"] == "decision"]
+    # a picture is drawn only after the yes to its card
+    first = answered(client, thread_id, decision["request_id"], "yes")
     [job] = [m["data"] for m in first if m["event"] == "job"]
     until(
         lambda: media_jobs.get(job["id"], db_path=db).state == "done",

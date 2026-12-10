@@ -1,6 +1,6 @@
 """How many times a turn calls a read function of the chat's record
 (`assistant.conversations.record`), for three kinds of turn: an ordinary turn in a
-chat with no view, up to its first model call; a turn in a chat with a list on its
+chat that was shown nothing, up to its first model call; a turn in a chat with a list on its
 screen, up to its first model call; a turn whose first reply asks for a list, to its
 end. Each count is pinned exactly: a change that reads the record more often on the
 way to the first word of a reply shows up here.
@@ -91,10 +91,12 @@ def list_shown(model_server, thread, db):
         final(tool_calls=[tool_call("list_reminders", {"date": TODAY})])
     )
     events = turn(thread, db, "what are my reminders today?")
-    assert [e.data["view"]["app"] for e in events if e.kind == "view"] == ["reminders"]
+    assert [e.data["app"] for e in events if e.kind == "show"] == ["reminders"]
 
 
-def test_an_ordinary_turn_in_a_chat_with_no_view(model_server, thread, db, reads):
+def test_an_ordinary_turn_in_a_chat_that_was_shown_nothing(
+    model_server, thread, db, reads
+):
     kept = until_the_first_call(model_server, reads)
     turn(thread, db, "hello")
     [counted] = kept
@@ -107,9 +109,9 @@ def test_a_turn_in_a_chat_with_a_list_on_its_screen(model_server, thread, db, re
     kept = until_the_first_call(model_server, reads)
     turn(thread, db, "thanks")
     [counted] = kept
-    assert sum(counted.values()) == 9, counted
+    assert sum(counted.values()) == 8, counted
 
 
 def test_a_turn_whose_first_reply_asks_for_a_list(model_server, thread, db, reads):
     list_shown(model_server, thread, db)
-    assert sum(reads.values()) == 26, reads
+    assert sum(reads.values()) == 21, reads

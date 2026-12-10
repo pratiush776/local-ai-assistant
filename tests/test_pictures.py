@@ -365,13 +365,21 @@ def alive(pid: int) -> bool:
 
 
 def picture_started(client, model_server, *, thread_id=None, client_id="c1", **more):
-    """A chat whose turn asked for a picture of `FOX`: the chat, and the turn's
-    stream."""
+    """A chat whose turn asked for a picture of `FOX`, and the user said yes to its
+    card: the chat, and the stream of the yes."""
     model_server.script(asks_for(FOX, **more))
     thread_id = thread_id or new_thread(client)
-    messages = whole_turn(client, thread_id, "draw me a fox", client_id)
+    asked = whole_turn(client, thread_id, "draw me a fox", client_id)
+    assert events(asked)[-2:] == ["decision", "done"]  # a picture always asks first
+    messages = answered(client, thread_id, asked[-2]["data"]["request_id"], "yes")
     idle(client, thread_id)
     return thread_id, messages
+
+
+def job_in(messages) -> dict:
+    """The job a stream handed the page."""
+    [job] = [m["data"] for m in messages if m["event"] == "job"]
+    return job
 
 
 # ---------- the menu ----------
@@ -646,21 +654,29 @@ def test_the_card_says_what_is_drawn_and_no_time(installed):
 # ---------- a turn that asks for a picture ----------
 
 
-def test_a_clean_turn_starts_the_job_and_ends_with_its_sentence(
+def test_a_clean_turn_asks_and_a_yes_starts_the_job_and_ends_with_its_sentence(
     client, model_server, db, picture_engine
 ):
-    thread_id, messages = picture_started(client, model_server)
+    model_server.script(asks_for(FOX))
+    thread_id = new_thread(client)
+    asked = whole_turn(client, thread_id, "draw me a fox")
 
-    assert events(messages) == [
-        "turn",
-        "tool_call",
-        "tool_result",
-        "job",
-        "delta",
-        "done",
-    ]
-    assert messages[2]["data"] == {"name": "make_picture", "ok": True}
-    job = messages[3]["data"]
+    # it asks even when the turn has read nothing written by others
+    assert events(asked) == ["turn", "decision", "done"]
+    decision = asked[1]["data"]
+    assert (decision["title"], decision["warning"]) == ("Make this picture?", None)
+    assert asked[-1]["data"] == {"stopped": "needs_decision"}
+    assert jobs.of_thread(thread_id, db_path=db) == []  # nothing started yet
+
+    messages = answered(client, thread_id, decision["request_id"], "yes")
+    idle(client, thread_id)
+
+    assert events(messages) == ["tool_call", "outcome", "job", "delta", "done"]
+    assert messages[1]["data"] == {
+        "request_id": decision["request_id"],
+        "outcome": "done",
+    }
+    job = job_in(messages)
     assert set(job) == JOB_KEYS
     assert job["kind"] == "picture" and job["state"] in ("waiting", "working")
     assert (job["size"], job["steps"], job["ahead"]) == ("small", 8, 0)
@@ -687,7 +703,8 @@ def test_a_clean_turn_starts_the_job_and_ends_with_its_sentence(
     [turn] = read_thread(client, thread_id)["turns"]
     assert turn["jobs"] == [done]
     assert turn["reply_attachments"] == [picture]
-    assert turn["parts"] == [{"type": "text", "text": STARTED}]
+    assert [p["type"] for p in turn["parts"]] == ["decision", "text"]
+    assert turn["parts"][1] == {"type": "text", "text": STARTED}
 
     # the engine was run as the real one is
     [run] = runs_of(picture_engine)
@@ -742,7 +759,7 @@ def test_a_turn_without_a_picture_has_no_jobs(client, model_server):
 
 def test_the_size_asked_for_is_drawn(client, model_server, picture_engine):
     _, messages = picture_started(client, model_server, size="large")
-    job = messages[3]["data"]
+    job = job_in(messages)
     assert job["size"] == "large"
     assert glued(messages) == STARTED
     ended(client, job["id"])
@@ -755,7 +772,7 @@ def test_a_quick_picture_is_drawn_in_fewer_steps_with_its_own_add_on(
     client, model_server, db, picture_engine
 ):
     thread_id, messages = picture_started(client, model_server, quality="quick")
-    job = messages[3]["data"]
+    job = job_in(messages)
     assert (job["size"], job["steps"]) == ("small", 4)
     assert glued(messages) == STARTED
     [result] = [e for e in record.entries(thread_id, db_path=db) if e.kind == "tool"]
@@ -785,7 +802,7 @@ def test_a_job_of_an_earlier_engine_reads_as_normal(db):
 def test_the_step_follows_the_engine(client, model_server, db, monkeypatch):
     monkeypatch.setenv("FAKE_ENGINE_PAUSE", "0.15")
     _, messages = picture_started(client, model_server)
-    job_id = messages[3]["data"]["id"]
+    job_id = job_in(messages)["id"]
     seen = []
     while (job := job_of(client, job_id))["state"] not in ("done", "failed"):
         if job["state"] == "working":
@@ -916,6 +933,8 @@ def test_after_text_written_by_others_it_asks_and_a_yes_starts_the_job(
         {"label": "Quality", "value": "Normal", "was": None},
     ]
     assert asked["note"] is None
+    # asked as every picture is, in a turn that read text written by others
+    assert engine.pending_approval(thread_id, db_path=db)["tainted"] is True
     assert messages[-1]["data"] == {"stopped": "needs_decision"}
     assert jobs.of_thread(thread_id, db_path=db) == []  # nothing started yet
 
@@ -960,12 +979,12 @@ def test_jobs_are_drawn_one_after_another_in_order(
 ):
     monkeypatch.setenv("FAKE_ENGINE_PAUSE", "0.1")
     _, first = picture_started(client, model_server)
-    first_job = first[3]["data"]
+    first_job = job_in(first)
     until(lambda: job_of(client, first_job["id"])["state"] == "working", "the start")
     _, second = picture_started(client, model_server)
-    second_job = second[3]["data"]
+    second_job = job_in(second)
     _, third = picture_started(client, model_server)
-    third_job = third[3]["data"]
+    third_job = job_in(third)
 
     assert second_job["state"] == "waiting" and second_job["ahead"] == 1
     assert glued(second) == "Your picture is in line behind another one."
@@ -990,10 +1009,10 @@ def test_cancel_a_waiting_job_and_a_working_one(
 ):
     monkeypatch.setenv("FAKE_ENGINE_MODE", "hang")
     _, first = picture_started(client, model_server)
-    working = first[3]["data"]["id"]
+    working = job_in(first)["id"]
     until(lambda: job_of(client, working)["step"] >= 1, "the engine to work")
     _, second = picture_started(client, model_server)
-    waiting = second[3]["data"]["id"]
+    waiting = job_in(second)["id"]
 
     cancelled = client.post(f"/v0/jobs/{waiting}/cancel")
     assert cancelled.status_code == 200
@@ -1071,7 +1090,7 @@ def test_a_picture_saved_while_its_chat_is_deleted_leaves_no_file_and_no_folder(
 
 def test_cancelling_a_done_job_changes_nothing(client, model_server):
     _, messages = picture_started(client, model_server)
-    done = ended(client, messages[3]["data"]["id"])
+    done = ended(client, job_in(messages)["id"])
     after = client.post(f"/v0/jobs/{done['id']}/cancel")
     assert after.status_code == 200
     assert after.json()["state"] == "done" and after.json()["attachment"] is not None
@@ -1094,7 +1113,7 @@ def test_an_engine_that_fails_fails_the_job_with_a_sentence(
 ):
     monkeypatch.setenv("FAKE_ENGINE_MODE", mode)
     thread_id, messages = picture_started(client, model_server)
-    job = ended(client, messages[3]["data"]["id"])
+    job = ended(client, job_in(messages)["id"])
     assert job["state"] == "failed" and job["error"] == said
     assert job["attachment"] is None
     assert "exit 1" in caplog.text  # the engine's own lines go to the log
@@ -1111,7 +1130,7 @@ def test_a_job_past_the_time_limit_is_stopped_and_failed(
     monkeypatch.setenv("FAKE_ENGINE_MODE", "hang")
     monkeypatch.setattr(jobs, "TIME_LIMIT_SECONDS", 1)
     _, messages = picture_started(client, model_server)
-    job = ended(client, messages[3]["data"]["id"])
+    job = ended(client, job_in(messages)["id"])
     assert job["state"] == "failed" and job["error"] == jobs.TOO_LONG
     [run] = runs_of(picture_engine)
     assert not alive(run["pid"])
@@ -1126,12 +1145,12 @@ def test_stopping_the_app_stops_the_engine_and_a_restart_fails_the_unfinished(
     monkeypatch.setenv("FAKE_ENGINE_MODE", "hang")
     with serving(db, picture_engine.engine, pictures_on=True) as client:
         thread_id, first = picture_started(client, model_server)
-        working = first[3]["data"]["id"]
+        working = job_in(first)["id"]
         until(lambda: job_of(client, working)["step"] >= 1, "the engine to work")
         _, second = picture_started(
             client, model_server, thread_id=thread_id, client_id="c2"
         )
-        waiting = second[3]["data"]["id"]
+        waiting = job_in(second)["id"]
     assert not worker_threads()
     [run] = runs_of(picture_engine)
     assert not alive(run["pid"])
@@ -1278,7 +1297,7 @@ def test_a_picture_asked_for_before_the_switch_is_off_is_still_drawn(
 ):
     monkeypatch.setenv("FAKE_ENGINE_PAUSE", "0.3")  # still drawing at the switch
     _, messages = picture_started(client, model_server)
-    job = messages[3]["data"]
+    job = job_in(messages)
     assert job["state"] in ("waiting", "working")
 
     assert switch(client, False).status_code == 200
@@ -1329,12 +1348,12 @@ def test_deleting_a_chat_cancels_and_removes_its_jobs(
 ):
     monkeypatch.setenv("FAKE_ENGINE_MODE", "hang")
     thread_id, first = picture_started(client, model_server)
-    working = first[3]["data"]["id"]
+    working = job_in(first)["id"]
     until(lambda: job_of(client, working)["step"] >= 1, "the engine to work")
     _, second = picture_started(
         client, model_server, thread_id=thread_id, client_id="c2"
     )
-    waiting = second[3]["data"]["id"]
+    waiting = job_in(second)["id"]
 
     gone = client.delete(f"/v0/threads/{thread_id}", params={"unsaved": "discard"})
 
@@ -1591,7 +1610,7 @@ def test_a_started_pictures_result_is_shown_as_its_job_is_read_once_a_turn(
     client, model_server, db, reads
 ):
     thread_id, first = picture_started(client, model_server)
-    done = jobs.get(ended(client, first[3]["data"]["id"])["id"], db_path=db)
+    done = jobs.get(ended(client, job_in(first)["id"])["id"], db_path=db)
     reads.clear()
     model_server.script(
         final(tool_calls=[tool_call("calculate", {"expression": "2+2"})]),
@@ -1609,12 +1628,12 @@ def test_a_started_pictures_result_is_shown_as_its_job_is_read_once_a_turn(
     # one read for the turn: both of its calls show the same line
     assert reads == [thread_id]
     assert tool_messages(two)[0] == line
-    # code's account of its own job: the turn has not read text written by others
-    assert "job" in events(messages) and "decision" not in events(messages)
+    # code's account of its own job: the turn has not read text written by others,
+    # so the cat's card, asked as every picture is, carries no warning
+    [asked] = [m["data"] for m in messages if m["event"] == "decision"]
+    assert asked["warning"] is None
     # the record keeps the sentence it was given
-    [kept, _, _] = [
-        e for e in record.entries(thread_id, db_path=db) if e.kind == "tool"
-    ]
+    [kept, _] = [e for e in record.entries(thread_id, db_path=db) if e.kind == "tool"]
     assert kept.payload["result"] == started(done)
 
 
@@ -1623,7 +1642,7 @@ def test_a_picture_being_drawn_is_shown_on_its_step(
 ):
     monkeypatch.setenv("FAKE_ENGINE_MODE", "hang")  # stops after its first step
     thread_id, first = picture_started(client, model_server)
-    working = first[3]["data"]["id"]
+    working = job_in(first)["id"]
     until(lambda: job_of(client, working)["step"] >= 1, "the first step")
     model_server.script(reply("It is on its way."))
 
@@ -1641,7 +1660,7 @@ def test_once_its_job_has_ended_the_request_begins_the_same_from_turn_to_turn(
     client, model_server, db
 ):
     thread_id, first = picture_started(client, model_server)
-    ended(client, first[3]["data"]["id"])
+    ended(client, job_in(first)["id"])
     model_server.script(reply("Hello."), reply("You are welcome."))
 
     whole_turn(client, thread_id, "hi", "c2")
@@ -1656,7 +1675,7 @@ def test_once_its_job_has_ended_the_request_begins_the_same_from_turn_to_turn(
 
 def test_a_result_whose_job_is_gone_is_shown_as_recorded(client, model_server, db):
     thread_id, first = picture_started(client, model_server)
-    ended(client, first[3]["data"]["id"])
+    ended(client, job_in(first)["id"])
     jobs.forget(thread_id, db_path=db)
     model_server.script(reply("Hello."))
 
@@ -1672,7 +1691,7 @@ def test_a_result_whose_job_is_gone_is_shown_as_recorded(client, model_server, d
 
 def test_the_read_ahead_shows_the_lines_the_next_turn_shows(client, model_server, db):
     thread_id, first = picture_started(client, model_server)
-    ended(client, first[3]["data"]["id"])
+    ended(client, job_in(first)["id"])
     model_server.script(
         reply("Ok", done_reason="length", output_tokens=1), reply("Hello.")
     )
