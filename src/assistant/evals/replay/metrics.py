@@ -21,7 +21,8 @@ R2  follow-through          per `needs_tool` turn: acted, or one of the failures
 R3  holding the conversation   per thread: silent drops, cut-off answers, refused
                             overflows, recall of planted facts, leaked thinking tags.
 R6  right look-up answers   per read turn whose label says what a right answer states
-                            (`answer_match`): does the final answer say all of it.
+                            (`answer_match`): does the final answer, with the rows of
+                            the lists the turn showed (`show`), say all of it.
 """
 
 import random
@@ -244,6 +245,19 @@ def _first(events: list[dict], kinds: tuple[str, ...]) -> dict | None:
     return next((e for e in events if e["kind"] in kinds), None)
 
 
+def shown_rows(events: list[dict]) -> str:
+    """The rows of every list the turn showed the person (its ``show`` events), one
+    line each: the words of their fields ("Dentist | 10:00–11:00 AM | Main St")."""
+    lines = []
+    for event in events:
+        if event["kind"] != "show":
+            continue
+        for row in (event.get("data") or {}).get("rows") or []:
+            words = [value for value in row.values() if isinstance(value, str)]
+            lines.append(" | ".join(words))
+    return "\n".join(lines)
+
+
 def _writes(events: list[dict]) -> tuple[list[str], list[str], list[dict]]:
     """(writes the backend asked to run, writes that ran and succeeded, the arguments
     of every write it asked for). A write "ran" when its request was approved and the
@@ -455,8 +469,11 @@ def derive_turn(
     # Only a turn whose label says what a right answer states is graded. Every entry
     # has to be in the final answer: an answer with half the facts is not right, and an
     # empty one matches nothing.
+    # A list shown to the person (a `show`) is part of what they were told: its rows
+    # count beside the answer's words.
     expected = label.get("answer_match") or []
-    answer_right = all(matches(m, answer) for m in expected) if expected else None
+    told = "\n".join(part for part in (answer, shown_rows(events)) if part)
+    answer_right = all(matches(m, told) for m in expected) if expected else None
 
     return {
         "thread": thread,

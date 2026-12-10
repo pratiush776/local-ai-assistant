@@ -138,10 +138,14 @@ def new_event_id(conn: sqlite3.Connection) -> str:
     """The id of an event about to be stored with `conn`, inside its transaction: one
     more than the last given out (`event_ids`, kept from when the tables were made)
     and than the largest numeric id in the table, so an id is never given to a second
-    event, even after the newest one was deleted."""
-    (last,) = conn.execute("SELECT last FROM event_ids").fetchone()
-    given = max(last, _largest_event_id(conn)) + 1
-    conn.execute("UPDATE event_ids SET last = ?", (given,))
+    event, even after the newest one was deleted. Read and moved on in one statement,
+    which holds the database's write lock from before it reads: two adds at once are
+    given two ids."""
+    (given,) = conn.execute(
+        "UPDATE event_ids SET last = MAX(last, ("
+        "SELECT COALESCE(MAX(CAST(id AS INTEGER)), 0) FROM events "
+        "WHERE id GLOB '[0-9]*' AND id NOT GLOB '*[^0-9]*')) + 1 RETURNING last"
+    ).fetchone()
     return str(given)
 
 

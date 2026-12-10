@@ -13,6 +13,7 @@ import json
 import logging
 import sqlite3
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -154,7 +155,7 @@ def box(tmp_path, db, monkeypatch):
 
 
 def ids_of(box: Mailbox, name: str) -> list[str]:
-    found, _ = mail_copy.listed(box.door, name, 0, 1000)
+    found, _ = mail_copy.listed(box.door, name, None, 1000)
     return [summary["id"] for summary in found]
 
 
@@ -219,7 +220,9 @@ def test_a_moved_history_mark_refetches_only_that_text(box):
     assert starred in ids_of(box, "starred")
 
 
-def test_a_text_is_kept_at_the_searchs_mark_whatever_the_opening_says(box, monkeypatch):
+def test_a_text_is_kept_at_its_own_mark_and_not_fetched_again_at_the_same_list_mark(
+    box, monkeypatch
+):
     fetch = box.hub.fetch
 
     def other_mark(server_name, entry, arguments):
@@ -236,6 +239,14 @@ def test_a_text_is_kept_at_the_searchs_mark_whatever_the_opening_says(box, monke
     mail_copy.sync()
 
     assert before and len(box.hub.named("get_thread")) == before
+    with mail_copy._db() as conn:
+        marks = {row[0] for row in conn.execute("SELECT thread_mark FROM mail_copy")}
+    assert marks == {"999999"}  # the text's own mark, never the search's
+    # a text at another mark than the list's is not taken for current: read, it is
+    # fetched from Gmail
+    some = ids_of(box, "all")[0]
+    mail_copy.fetched(box.door, some)
+    assert len(box.hub.named("get_thread")) == before + 1
 
 
 def test_the_window_is_listed_over_pages_and_ends_there(box, monkeypatch):
@@ -297,6 +308,125 @@ def test_a_sign_out_of_the_mail_server_erases_the_copy(box, db, memory_keychain)
     assert rows(db) == []
 
 
+@pytest.mark.parametrize("how", ["no sign-in kept", "the Keychain fails", "a sign-in"])
+def test_the_copy_goes_whenever_the_mail_sign_in_changes(
+    box, db, memory_keychain, monkeypatch, how
+):
+    mail_copy.sync()
+    assert rows(db)
+    server = Server(
+        name="gmail",
+        definition=settings.definition("gmail"),
+        url="https://gmail.example.invalid/mcp",
+        sign_in_scopes=("https://mail.google.com/",),
+    )
+
+    if how == "no sign-in kept":  # another copy of the app signed out first
+        assert signin.logout(server).ok
+    elif how == "the Keychain fails":
+
+        def locked(name):
+            raise keychain.KeychainProblem("the Keychain is locked")
+
+        monkeypatch.setattr(keychain, "read", locked)
+        assert not signin.logout(server).ok
+    else:  # a sign-in, maybe of another account; no browser, no network
+
+        async def no_browser(server):
+            return None
+
+        monkeypatch.setattr(signin, "_sign_in", no_browser)
+        signin.login(server, "client", "secret")
+
+    assert rows(db) == []
+
+
+def test_an_answer_read_under_one_sign_in_is_never_kept_under_another(box, db):
+    mark = {"now": "first"}
+    door = box.door
+
+    def fetch(name, arguments):  # the sign-in changes while Gmail answers
+        found = door.fetch(name, arguments)
+        mark["now"] = "second"
+        return found
+
+    changing = mail_copy.Door(
+        door.mailbox, door.server, door.lists, fetch, lambda: mark["now"]
+    )
+
+    found = mail_copy.search(changing, "e04", 5, None)
+    assert mail_copy.threads(found)  # the person gets the answer...
+    assert rows(db) == []  # ...but the copy does not keep it
+    mark["now"] = "first"
+    opened = mail_copy.fetched(changing, message_id("e04"))
+    assert opened["id"] == message_id("e04") and rows(db) == []
+    mark["now"] = "first"
+    with pytest.MonkeyPatch.context() as patch:  # the sync, through the same door
+        patch.setattr(mail_copy, "door", lambda: changing)
+        mail_copy.sync()
+    assert rows(db) == []
+
+
+def test_a_conversation_on_no_list_goes_once_it_was_not_read_for_a_while(box, db):
+    advert = message_id("e07")  # on no synced list
+    mail_copy.search(box.door, "e07", 5, None)
+    mail_copy.sync()
+    assert advert in {row["id"] for row in rows(db)}  # read just now: kept
+
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "UPDATE mail_copy SET read_at = ? WHERE id = ?",
+            (time.time() - mail_copy.OFF_LIST_SECONDS - 1, advert),
+        )
+    mail_copy.sync()
+
+    left = {row["id"] for row in rows(db)}
+    assert advert not in left
+    assert set(ids_of(box, "all")) <= left  # the lists' rows stay, read or not
+
+
+def test_a_failed_text_is_not_tried_again_at_its_mark_and_the_rest_are_fetched(
+    box, db, monkeypatch
+):
+    failing = message_id("e00")
+    fetch = box.hub.fetch
+
+    def one_fails(server_name, entry, arguments):
+        if entry.name == "get_thread" and arguments["threadId"] == failing:
+            box.hub.calls.append((entry.name, dict(arguments)))
+            return ToolResult("gmail did not answer within 20 s.", failed=True)
+        return fetch(server_name, entry, arguments)
+
+    monkeypatch.setattr(box.hub, "fetch", one_fails)
+    mail_copy.sync()
+
+    texts = {row["id"]: row["thread"] for row in rows(db)}
+    assert texts[failing] is None
+    assert all(text for id, text in texts.items() if id != failing)  # went on past it
+    tried = len(box.hub.named("get_thread"))
+    mail_copy.sync()
+    assert len(box.hub.named("get_thread")) == tried  # not again at the same mark
+    box.hub.double.unlabel_thread({"threadId": failing, "labelIds": ["UNREAD"]})
+    mail_copy.sync()  # its mark moved: tried again
+    again = [a["threadId"] for a in box.hub.named("get_thread")[tried:]]
+    assert failing in again
+
+
+def test_a_sync_stops_fetching_texts_after_a_few_failures(box, monkeypatch):
+    fetch = box.hub.fetch
+
+    def texts_fail(server_name, entry, arguments):
+        if entry.name == "get_thread":
+            box.hub.calls.append((entry.name, dict(arguments)))
+            return ToolResult("gmail did not answer within 20 s.", failed=True)
+        return fetch(server_name, entry, arguments)
+
+    monkeypatch.setattr(box.hub, "fetch", texts_fail)
+    mail_copy.sync()
+
+    assert len(box.hub.named("get_thread")) == mail_copy.FAILURES_MOST
+
+
 def test_the_rows_of_another_mailbox_are_never_read_and_go_at_the_next_sync(
     box, db, tmp_path, monkeypatch
 ):
@@ -305,7 +435,7 @@ def test_the_rows_of_another_mailbox_are_never_read_and_go_at_the_next_sync(
     folder.mkdir()
     other = Mailbox(folder, mailbox_of(3))
     assert other.door.mailbox != box.door.mailbox
-    assert mail_copy.listed(other.door, "all", 0, 100) == ([], 0)
+    assert mail_copy.listed(other.door, "all", None, 100) == ([], 0)
     monkeypatch.setattr(mail_copy, "door", lambda: other.door)
 
     mail_copy.sync()
@@ -367,18 +497,17 @@ def test_a_list_google_held_some_of_back_is_not_kept(box):
 
     mail_copy.sync()
 
-    assert mail_copy.listed(box.door, "unread", 0, 100) == ([], 0)
+    assert mail_copy.listed(box.door, "unread", None, 100) == ([], 0)
     assert ids_of(box, "starred")
 
 
 def test_nothing_is_written_once_signed_out(box, db, monkeypatch):
-    signed = {"in": False}
     door = box.door
     monkeypatch.setattr(
         mail_copy,
         "door",
         lambda: mail_copy.Door(
-            door.mailbox, door.server, door.lists, door.fetch, lambda: signed["in"]
+            door.mailbox, door.server, door.lists, door.fetch, lambda: None
         ),
     )
 
@@ -395,21 +524,21 @@ def test_a_sign_out_during_a_sync_leaves_no_row_written_after_it(box, db, monkey
         signed["in"] = False
         mail_copy.erase()
 
-    def signed_in() -> bool:
+    def sign_in() -> str | None:
         signed["asked"] += 1
         if signed["asked"] == 2:  # the check before the first write: signed in...
             out.append(threading.Thread(target=sign_out))
             out[0].start()  # ...and at that moment the person signs out
             out[0].join(timeout=0.5)
-            return True
-        return signed["in"]
+            return ""
+        return "" if signed["in"] else None
 
     door = box.door
     monkeypatch.setattr(
         mail_copy,
         "door",
         lambda: mail_copy.Door(
-            door.mailbox, door.server, door.lists, door.fetch, signed_in
+            door.mailbox, door.server, door.lists, door.fetch, sign_in
         ),
     )
 

@@ -16,7 +16,7 @@ from datetime import date as Day
 from datetime import time
 
 from assistant import app_view, clock, reminders_view
-from assistant.app_view import BadRequest, Item, Listed, Ref
+from assistant.app_view import BadRequest, Item, Listed, Ref, What
 from assistant.tools import store, when
 
 KIND = reminders_view.KIND
@@ -60,6 +60,7 @@ class Clock:
     app = "clock"
     kind = KIND
     tabs = TABS
+    labels = TABS
     search = False
     actions: tuple[str, ...] = ()
     opens = False
@@ -83,7 +84,11 @@ class Clock:
             ).fetchall()
         return Listed(tuple(_item(row) for row in found), None, WHAT)
 
-    def get(self, ids: Sequence[str]) -> dict[str, Item]:
+    def get(
+        self, ids: Sequence[str], what: What | None = None, *, fetch: bool = True
+    ) -> dict[str, Item]:
+        """The reminders still there, by id, as Clock shows them (`what` and `fetch`
+        change nothing: they are read from this Mac)."""
         return {id: _item(row) for id, row in reminders_view.stored(ids).items()}
 
     def open(self, id: str) -> None:

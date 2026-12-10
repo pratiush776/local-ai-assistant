@@ -13,6 +13,7 @@ tools are Gmail's (`mcp.shapers.gmail`, which writes its rows and its open email
 Google's answers).
 """
 
+import json
 from collections.abc import Sequence
 
 from assistant import app_view, mail_copy
@@ -31,8 +32,8 @@ TABS = {
     "unread": ("Unread", {"which": "unread"}),
     "starred": ("Starred", {"which": "starred"}),
 }
-# What each tab's list is called on the page (`Listed.what`).
-TAB_WHAT = {
+# What each tab's list is called (`Listed.what`, and the label the model is told).
+LABELS = {
     "all": "newest emails",
     "unread": "unread emails",
     "starred": "starred emails",
@@ -47,10 +48,12 @@ ROWS_TAIL = builder.ROWS_TAIL
 OPEN_EMAIL_HEAD = builder.OPEN_EMAIL_HEAD
 OPEN_EMAIL_TAIL = builder.OPEN_EMAIL_TAIL
 
-# A cursor of the provider's (`app_view.Listed.next`): `COPIED` and the offset of the
-# next batch in the copy's list; `PAST` alone: the batch after the copy's end, from
-# Gmail; `GMAIL`, how many emails come before the next page, ":" and Google's page
-# token: the next page of a list read from Gmail.
+# A cursor of the provider's (`app_view.Listed.next`): `COPIED` and, as JSON, the place
+# of the last email given in the copy's order (`mail_copy.place`) and the position of
+# the next one; `PAST` and the position of the next one: the batch after the copy's
+# end, from Gmail; `GMAIL`, how many emails come before the next page, ":" and Google's
+# page token: the next page of a list read from Gmail. Each carries the position the
+# next batch starts at, so positions never repeat within one listing.
 COPIED = "c"
 PAST = "e"
 GMAIL = "g"
@@ -84,42 +87,54 @@ class Provider:
 
     def __init__(self) -> None:
         self.tabs = dict(APP.tabs)
+        self.labels = dict(LABELS)
 
     def list(
         self, tab: str | None, q: str | None, cursor: str | None
     ) -> app_view.Listed:
         """One batch of a tab's list or of the person's search `q`: from the copy
-        while it holds that list, past its end and for a search from Gmail."""
+        while it holds that list (by the place of the last email given, so an email
+        added or removed before it shifts nothing), past its end and for a search from
+        Gmail."""
         door = _door()
         if q is not None:
             return _from_gmail(door, _search_words(q), cursor, SEARCHED.format(q=q))
         if tab is None or tab not in TABS:
             raise app_view.BadRequest("tab")
-        what = TAB_WHAT[tab]
+        what = self.labels[tab]
         query = door.lists[tab]
+        if cursor is not None and cursor.startswith(PAST):
+            return _past_the_copy(door, query, what, _past(cursor))
         if cursor is not None and not cursor.startswith(COPIED):
-            if cursor == PAST:
-                return _past_the_copy(door, query, what)
             return _from_gmail(door, query, cursor, what)
-        offset = _offset(cursor)
-        found, kept = mail_copy.listed(door, tab, offset, BATCH)
+        after, first = _copied(cursor)
+        found, kept = mail_copy.listed(door, tab, after, BATCH + 1)
         if not kept:  # the copy does not hold this list: Gmail's
             if cursor is not None:
                 raise app_view.BadRequest("cursor")
             return _from_gmail(door, query, None, what)
-        after = offset + len(found)
-        if after < kept:
-            following: str | None = f"{COPIED}{after}"
-        else:  # the copy's end: Gmail's list goes on past a full window
-            following = PAST if kept >= mail_copy.WINDOW else None
-        return app_view.Listed(_items(found), following, what, first=offset + 1)
+        batch = found[:BATCH]
+        following: str | None = None
+        if len(found) > BATCH:
+            place = [*mail_copy.place(batch[-1]), first + len(batch)]
+            following = COPIED + json.dumps(place)
+        elif kept >= mail_copy.WINDOW:  # Gmail's list goes on past a full window
+            following = f"{PAST}{first + len(batch)}"
+        return app_view.Listed(_items(batch), following, what, first=first)
 
-    def get(self, ids: Sequence[str]) -> dict[str, app_view.Item]:
-        """The emails still there, by id: from the copy; one it lacks fetched from
-        Gmail once (and kept), left out when Gmail no longer has it."""
+    def get(
+        self,
+        ids: Sequence[str],
+        what: app_view.What | None = None,
+        *,
+        fetch: bool = True,
+    ) -> dict[str, app_view.Item]:
+        """The emails still there, by id: from the copy; with `fetch`, one it lacks
+        fetched from Gmail once (and kept), left out when Gmail no longer has it;
+        without, left out. `what` (the list they are of) changes nothing here."""
         door = _door()
         found = mail_copy.summaries(door, ids)
-        for id in ids:
+        for id in ids if fetch else ():
             if id in found:
                 continue
             fetched = mail_copy.fetched(door, id)
@@ -177,16 +192,28 @@ def _items(found: list[dict]) -> tuple[app_view.Item, ...]:
     return tuple(_item(summary) for summary in found)
 
 
-def _offset(cursor: str | None) -> int:
+def _copied(cursor: str | None) -> tuple[tuple[int, str] | None, int]:
+    """The place a `COPIED` cursor holds (None for no cursor) and the position its
+    batch starts at. Any other is a `BadRequest` ("cursor")."""
     if cursor is None:
-        return 0
+        return None, 1
     try:
-        offset = int(cursor[len(COPIED) :])
-    except ValueError:
+        newest, id, first = json.loads(cursor[len(COPIED) :])
+    except (ValueError, TypeError):
         raise app_view.BadRequest("cursor") from None
-    if offset < 0:
+    if not (type(newest) is int and isinstance(id, str) and type(first) is int):
         raise app_view.BadRequest("cursor")
-    return offset
+    if first < 1:
+        raise app_view.BadRequest("cursor")
+    return (newest, id), first
+
+
+def _past(cursor: str) -> int:
+    """The position a `PAST` cursor's batch starts at."""
+    said = cursor[len(PAST) :]
+    if not said.isdigit() or int(said) < 1:
+        raise app_view.BadRequest("cursor")
+    return int(said)
 
 
 def _gmail_cursor(before: int, token: str | None) -> str | None:
@@ -215,10 +242,14 @@ def _from_gmail(
     return app_view.Listed(items, following, what, first=before + 1)
 
 
-def _past_the_copy(door: mail_copy.Door, query: str, what: str) -> app_view.Listed:
-    """The batch after the copy's end of the list `query`, from Gmail: its pages are
-    walked to the copy's window (Google's page token can not be jumped to), then the
-    emails after it given, and added to the copy."""
+def _past_the_copy(
+    door: mail_copy.Door, query: str, what: str, first: int
+) -> app_view.Listed:
+    """The batch after the copy's end of the list `query`, from Gmail, its first email
+    at position `first`: its pages are walked to the copy's window (Google's page
+    token can not be jumped to), then the emails after it given, and added to the
+    copy."""
+    box = door.box()
     walked: list[dict] = []
     token = None
     while len(walked) < mail_copy.WINDOW:
@@ -236,6 +267,6 @@ def _past_the_copy(door: mail_copy.Door, query: str, what: str) -> app_view.List
             raise app_view.Unreachable(str(page))
         rest = mail_copy.threads(page)
         token = mail_copy.token(page)
-    mail_copy.add(door, rest)
-    following = _gmail_cursor(mail_copy.WINDOW + len(rest), token)
-    return app_view.Listed(_items(rest), following, what, first=mail_copy.WINDOW + 1)
+    mail_copy.add(door, box, rest)
+    following = _gmail_cursor(first - 1 + len(rest), token)
+    return app_view.Listed(_items(rest), following, what, first=first)

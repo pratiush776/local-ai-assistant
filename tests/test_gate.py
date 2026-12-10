@@ -7,6 +7,9 @@ The apps' providers are fakes (`test_snapshot.Shelf`), the model is scripted, th
 are stubbed; no model server, no network, every test on a database of its own.
 """
 
+import logging
+import sqlite3
+
 import pytest
 import test_api_app
 from fake_model_server import final, reply, tool_call
@@ -14,9 +17,10 @@ from test_api_app import new_thread, read_thread, until, whole_turn
 from test_snapshot import mail, reminders, rows
 
 from assistant import apps, machine
-from assistant.agent import snapshot
+from assistant.agent import engine, snapshot
 from assistant.app_view import Ref
 from assistant.conversations import record
+from assistant.conversations import store as conversations
 from assistant.media import jobs
 from assistant.tools import pictures, registry
 from assistant.tools.tool import Card, Row, Tool
@@ -286,6 +290,67 @@ def test_a_change_by_hand_is_refused_while_a_question_waits_on_its_item(
         answered.read()
     until(lambda: not read_thread(client, thread_id)["running"], "the answer's turn")
     assert client.get("/v0/waiting").json()["waiting"] == []
+
+
+def test_a_question_kept_before_cards_named_items_names_none(
+    client, db, shelves, model_server, deleting
+):
+    thread_id = new_thread(client)
+    model_server.script(final(tool_calls=[tool_call("delete_it", {})]))
+    whole_turn(client, thread_id, "delete the bank one")
+    with sqlite3.connect(db) as conn:  # as an older version kept it: no refs
+        conn.execute("DROP TRIGGER thread_entries_append_only")  # made again at open
+        conn.execute(
+            "UPDATE thread_entries SET payload = "
+            "json_remove(payload, '$.data.decision.refs') "
+            "WHERE json_extract(payload, '$.what') = 'approval_requested'"
+        )
+
+    waiting = client.get("/v0/waiting")
+
+    assert waiting.status_code == 200
+    [asked] = waiting.json()["waiting"]
+    assert asked["refs"] == []
+    # the card the page draws again names none either: the contract's field is there
+    pending = engine.pending_approval(thread_id, db_path=db)
+    assert pending["decision"]["refs"] == []
+
+
+def test_the_app_starts_when_the_one_time_clean_up_fails(
+    db, start, model_server, names, ran, monkeypatch, caplog
+):
+    def broken(*, db_path):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(conversations, "drop_screen_state", broken)
+    with caplog.at_level(logging.ERROR, logger="assistant.api.app"):
+        with test_api_app.serving(db) as started:
+            assert started.get("/v0/status").status_code == 200
+
+    assert any("was not dropped" in r.getMessage() for r in caplog.records)
+
+
+def test_an_item_id_written_another_way_than_its_stores_is_not_found(
+    client, db, shelves, model_server, deleting
+):
+    shelf = shelves["reminders"]
+
+    def loose(ids, what=None, *, fetch=True):  # reads "r01" as r1, as SQLite "042"
+        named = {i: "r" + i[1:].lstrip("0") for i in ids}
+        return {i: shelf._item(n) for i, n in named.items() if n in shelf.texts}
+
+    shelf.get = loose
+    thread_id = new_thread(client)
+    model_server.script(final(tool_calls=[tool_call("delete_it", {})]))
+    whole_turn(client, thread_id, "delete the bank one")  # a question waits on r1
+
+    other = client.post(
+        "/v0/apps/reminders/items/r01/act",
+        json={"action": "done", "thread_id": thread_id},
+    )
+
+    assert (other.status_code, other.json()) == (404, {"error": "not_found"})
+    assert shelf.acted == []  # r1 is not changed while its question waits
 
 
 # ---------- a picture always asks ----------

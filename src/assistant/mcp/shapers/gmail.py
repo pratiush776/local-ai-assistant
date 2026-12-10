@@ -75,8 +75,7 @@ CALLS = (
 # One result as a whole, in characters: it fits the share of the model's context a
 # tool result is given (`Settings.result_cap`, 1,500 tokens, in `context/builder.py`).
 RESULT_CHARS = 5000
-COUNT_DEFAULT = 5
-COUNT_MOST = 10
+COUNT_MOST = 10  # emails `mark_emails` changes by a description, at most
 ADVERTS_MOST = 50  # adverts counted at most; a full page is said as "50 or more"
 LINK_MOST = 80  # a longer link address is shown as its host
 OLDER_MESSAGE_CHARS = 300  # what an older message keeps when a conversation is too long
@@ -138,10 +137,6 @@ FIND_PARAMETERS = {
             "description": 'One of the user\'s own labels (such as "Taxes"), or '
             '"starred": only the emails that have it, from all mail, not only the '
             "inbox.",
-        },
-        "count": {
-            "type": "integer",
-            "description": "How many emails to return (default 5, most 10).",
         },
         "include_promotions": {
             "type": "boolean",
@@ -236,8 +231,8 @@ MARK_PARAMETERS = {
 # ---------- marking: the constants ----------
 
 NUMBERS_MOST = 10
-# How long the emails a question was asked about are kept for the yes (a description
-# is found again then, and must find the same emails).
+# How long the emails a request's check found are kept for its card (the yes changes
+# the card's own emails, `_asked`).
 ASKED_SECONDS = 3600.0
 LABEL_NOT_FOUND = "labelId not found"  # Google's answer for an unknown label id
 USER = "USER"  # the `labelType` of a label the user made
@@ -352,7 +347,7 @@ def tools(server: "Server", hub: "Hub") -> tuple[Tool, ...]:
             for tab, (_, arguments) in mail_view.TABS.items()
         },
         fetch=lambda name, arguments: hub.fetch(server.name, entries[name], arguments),
-        signed_in=lambda: _signed_in(server),
+        sign_in=lambda: _sign_in(server),
     )
     gmail = _Gmail(door)
     marks = _Marks(door, hub)
@@ -396,16 +391,25 @@ def _mailbox(server: "Server") -> str:
     return hashlib.sha256(f"{server.name}\n{where}".encode()).hexdigest()[:16]
 
 
-def _signed_in(server: "Server") -> bool:
-    """Whether the mailbox may be read now: a server that needs a sign-in has one
-    kept. A Keychain that can not be read counts as none (logged)."""
+def _sign_in(server: "Server") -> str | None:
+    """The mark of the sign-in the mailbox is read under now (`mail_copy.Door`): ""
+    for a server that needs no sign-in; for one that does, a digest of the kept
+    client and its refresh token (the access token when it has none), which a new
+    sign-in, of this account or another, changes; None when none is kept. Which
+    account it is is not known without a call to Google, so a new sign-in is taken
+    for another account. A Keychain that can not be read counts as none (logged)."""
     if not server.sign_in_scopes:
-        return True
+        return ""
     try:
-        return keychain.signed_in(server.name)
+        kept = keychain.read(server.name)
     except KeychainProblem as problem:
         log.warning("the sign-in of %s could not be read: %s", server.name, problem)
-        return False
+        return None
+    if kept is None or kept.tokens is None:
+        return None
+    secret = kept.tokens.refresh_token or kept.tokens.access_token
+    said = f"{kept.client.client_id}\n{secret}".encode()
+    return hashlib.sha256(said).hexdigest()[:16]
 
 
 # ---------- the arguments ----------
@@ -454,7 +458,8 @@ _POSSESSIVE = re.compile(r"^(?:my|the)\s+", re.IGNORECASE)
 
 @dataclass(frozen=True)
 class _Ask:
-    """What `find_emails` was asked, its arguments made plain."""
+    """What `find_emails` was asked, its arguments made plain; for `mark_emails`'
+    description, also how many of the matches (`count`, newest first)."""
 
     words: str | None
     sender: str | None
@@ -502,7 +507,7 @@ class _Ask:
             unread=which == "unread",
             read=which == "read",
             attachment=_yes(has_attachment, "has_attachment"),
-            count=COUNT_DEFAULT if number is None else min(max(number, 1), COUNT_MOST),
+            count=1 if number is None else min(max(number, 1), COUNT_MOST),
             promotions=_yes(include_promotions, "include_promotions"),
             label=named,
             starred=starred,
@@ -611,6 +616,29 @@ class _Ask:
             )
         return " ".join(parts)
 
+    def listed_as(self) -> str:
+        """The list's label (`app_view.What.label`), as Mail's tabs are named: "newest
+        emails", "emails from Northwind Books", "unread emails from Amazon from the
+        last 7 days"."""
+        if self.plain:
+            return mail_view.LABELS["all"]
+        kinds = (("unread", self.unread), ("read", self.read))
+        before = [word for word, on in (*kinds, ("starred", self.starred)) if on]
+        after = []
+        if self.label is not None:
+            after.append(f'labelled "{self.label}"')
+        if self.sender is not None:
+            after.append(f"from {self.sender}")
+        if self.words is not None:
+            after.append(f'with "{self.words}"')
+        if self.attachment:
+            after.append("with an attachment")
+        if self.days is not None:
+            after.append(
+                "from today" if self.days == 1 else f"from the last {self.days} days"
+            )
+        return " ".join([*before, "emails", *after])
+
 
 # ---------- the tools ----------
 
@@ -634,7 +662,7 @@ class _Gmail:
         held: list[str] = []
         kept = 0
         if tab is not None:
-            found, kept = mail_copy.listed(self.door, tab, 0, mail_view.BATCH)
+            found, kept = mail_copy.listed(self.door, tab, None, mail_view.BATCH)
         if not kept:
             page = mail_copy.search(self.door, ask.query(), mail_view.BATCH, None)
             if isinstance(page, ToolResult):
@@ -645,7 +673,11 @@ class _Gmail:
             said = mail_view.APP.shown(len(found), ask.what())
             shown = {
                 "app": mail_view.APP.name,
-                "what": app_view.What(tab, None, ask.what()),
+                "what": app_view.What(
+                    tab,
+                    None,
+                    mail_view.LABELS[tab] if tab is not None else ask.listed_as(),
+                ),
                 "rows": [
                     (app_view.Ref(mail_view.KIND, str(t["id"])), n)
                     for n, t in enumerate(found, start=1)
@@ -738,6 +770,14 @@ def _numbered(n: int) -> app_view.Ref:
     from assistant.agent import snapshot  # it reads the apps: not at import
 
     return snapshot.number(n, mail_view.KIND)
+
+
+def _asked() -> tuple[app_view.Ref, ...] | None:
+    """The emails the question asked about the request being run named, which a yes
+    to it changes (`agent.snapshot.asked`); None before any question."""
+    from assistant.agent import snapshot  # it reads the apps: not at import
+
+    return snapshot.asked()
 
 
 def _opened_from(ref: app_view.Ref) -> dict:
@@ -1021,6 +1061,15 @@ class _Mark:
         return json.dumps([self.action, self.label, self.ids, about])
 
 
+def _kept_for(mark: _Mark) -> str:
+    """What the emails a request's check found are kept under: the request being run
+    (`agent.snapshot.running`) and what it asks, so a later request, however alike,
+    looks again."""
+    from assistant.agent import snapshot  # it reads the apps: not at import
+
+    return json.dumps([snapshot.running(), mark.key])
+
+
 def _not_the_users(action: str, name: str) -> str:
     """The refusal of one of Gmail's own labels, with the action to use instead."""
     said = f"\"{name}\" is one of Gmail's own labels, not one of the user's."
@@ -1031,8 +1080,8 @@ def _not_the_users(action: str, name: str) -> str:
 
 
 class _Kept:
-    """Values kept by key, each for `seconds`: the emails a question was asked about
-    (so the yes changes those). A failed look-up is not kept."""
+    """Values kept by key, each for `seconds`: the emails a request's check found
+    (so its card names those without looking again). A failed look-up is not kept."""
 
     def __init__(self, seconds: float | Callable[[], float]) -> None:
         self._seconds = seconds
@@ -1065,8 +1114,10 @@ class _Marks:
 
     def check(self, **arguments: Any) -> None:
         """Raise `Failure` when the request can not be carried out: its arguments,
-        the permission of the kept sign-in, the label it names, and the emails it is
-        about (found once, and kept for the yes). Sends nothing."""
+        the permission of the kept sign-in, the label it names, and, before its
+        question, the emails it is about (found once, and kept for the card). After
+        the question (`_asked`) they are its emails: nothing is looked for again.
+        Sends nothing."""
         mark = _Mark.of(**arguments)
         self._permitted(CHANGE_SCOPES)
         if mark.label is not None:
@@ -1075,18 +1126,19 @@ class _Marks:
                 if mark.action == "unlabel":
                     raise Failure(_no_label(labels, mark.label))
                 self._permitted(CREATE_SCOPES)
-        if self.asked.get(mark.key) is None:
-            self.asked.keep(mark.key, self._found(mark))
+        key = _kept_for(mark)
+        if _asked() is None and self.asked.get(key) is None:
+            self.asked.keep(key, self._found(mark))
 
     def card(self, arguments: dict) -> Card:
         """The question before any change: two rows per email, `Email` (its number on
         the list, when it has one, and its subject) and `From`; its `refs` are the
         emails the yes changes."""
         mark = _Mark.of(**arguments)
-        found = self.asked.get(mark.key)
+        found = self.asked.get(_kept_for(mark))
         if found is None:
             found = self._found(mark)
-            self.asked.keep(mark.key, found)
+            self.asked.keep(_kept_for(mark), found)
         rows: list[Row] = []
         for email in found.emails:
             shown = email.subject if email.n is None else f"{email.n} · {email.subject}"
@@ -1154,20 +1206,44 @@ class _Marks:
 
     def run(self, **arguments: Any) -> ToolResult:
         """One change per conversation, in order. The result names each email
-        changed and each not changed. It changes the emails the user was asked about:
-        when its description now finds other emails, nothing is changed."""
+        changed and each not changed. After the user's yes it changes exactly the
+        emails the question named (`_asked`: its card's refs), each found by its id,
+        never by its description again; one Gmail no longer has is said so. Run with
+        no question asked, it changes the emails the request names now."""
         mark = _Mark.of(**arguments)
-        found = self.asked.get(mark.key) or self._found(mark)
-        if mark.about is not None:
-            now = self._found(mark)
-            if [e.id for e in now.emails] != [e.id for e in found.emails]:
-                return ToolResult(
-                    "The emails that match are not the ones the user was asked "
-                    "about any more (new mail arrived). Nothing was changed; ask "
-                    "the user again.",
-                    failed=True,
+        refs = _asked()
+        if refs is None:
+            found = self.asked.get(_kept_for(mark)) or self._found(mark)
+            return self._change(mark, found)
+        if not refs:
+            return ToolResult(
+                "The question named no emails. Nothing was changed; ask the user "
+                "again.",
+                failed=True,
+            )
+        numbered = dict(zip(mark.ids, mark.numbers, strict=True))
+        emails: list[_Email] = []
+        gone: list[str] = []
+        for ref in refs:
+            email = self._asked_email(ref.id, numbered.get(ref.id))
+            if email is None:
+                n = numbered.get(ref.id)
+                said = (
+                    f"email {n}"
+                    if n is not None
+                    else "an email the user was asked about"
                 )
-        return self._change(mark, found)
+                gone.append(f"Not changed: {said} (it is no longer in Gmail).")
+            else:
+                emails.append(email)
+        if not emails:
+            return ToolResult("\n".join(gone), failed=True)
+        result = self._change(mark, _Found(tuple(emails)))
+        if not gone:
+            return result
+        text = "\n".join([str(result), *gone])
+        data = {k: v for k, v in (result.data or {}).items() if k != "answer"}
+        return ToolResult(text, data or None, failed=True)
 
     def _change(self, mark: _Mark, found: _Found) -> ToolResult:
         """Make the change on each of `found`, and in the copy of the mailbox at once
@@ -1279,10 +1355,19 @@ class _Marks:
             )
 
     def _email(self, thread_id: str, n: int) -> _Email:
-        """The email number `n`, conversation `thread_id`: its sender and subject from
-        the copy, else from Gmail (`mail_copy.fetched`, then kept). `Failure` when it
-        can not be opened (one Gmail no longer has is named by its number), or when
-        Google holds its messages back (it could not be named)."""
+        """The email number `n`, conversation `thread_id` (`_asked_email`); `Failure`
+        when Gmail no longer has it, named by its number."""
+        email = self._asked_email(thread_id, n)
+        if email is None:
+            raise Failure(f"Email {n} is no longer in Gmail. Nothing was changed.")
+        return email
+
+    def _asked_email(self, thread_id: str, n: int | None) -> _Email | None:
+        """The email of the conversation `thread_id` (number `n` on the list, or
+        None): its sender and subject from the copy, else from Gmail
+        (`mail_copy.fetched`, then kept); None when Gmail no longer has it. `Failure`
+        when it can not be opened, or when Google holds its messages back (it could
+        not be named)."""
         found: dict | ToolResult | None = mail_copy.summaries(
             self.door, [thread_id]
         ).get(thread_id)
@@ -1290,7 +1375,7 @@ class _Marks:
             found = mail_copy.fetched(self.door, thread_id)
         if isinstance(found, ToolResult):
             if mail_copy.NOT_FOUND in found:
-                raise Failure(f"Email {n} is no longer in Gmail. Nothing was changed.")
+                return None
             raise Failure(str(found))
         if not found.get("messages"):
             raise Failure(

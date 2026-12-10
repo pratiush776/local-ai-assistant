@@ -16,7 +16,8 @@ message stays as the model server read it. `texts` lays both out for the request
 builder. A number in a request names a row of the snapshot its reply was written from
 (`written_from`, `resolve`): a tool asks for it through `number`, and reads that
 snapshot through `seen`, under the request the turn engine runs (`request`); with
-none, Splash asks, naming the chat's last list (`last`).
+none, Splash asks, naming the chat's last list of that kind. A question asked before a
+change names the items its yes acts on (`asked`).
 
 Here too: the ``show`` and ``changed`` events of a turn's stream (`show`, `changed`),
 the ``shown`` and ``hand`` parts of a chat read back (`shown_part`, `hand_part`), the
@@ -39,6 +40,7 @@ from assistant.app_view import (
     KINDS,
     OUTSIDE_KINDS,
     App,
+    BadRequest,
     Item,
     NotConnected,
     NotFound,
@@ -70,6 +72,9 @@ GONE_ROW = "[{noun} {pos} is no longer there.]"
 GONE_OPEN = "[The open {noun} is no longer there.]"
 OPEN_ALONE = "This {noun} is open on the screen. The user is reading it. Its full text:"
 UNREADABLE = "[{title} is open on the screen, but its {nouns} could not be read now.]"
+ROWS_NOT_KNOWN = (
+    "[{title} is open on the screen ({what}), but which {nouns} it shows is not known.]"
+)
 LINE = "[A list of {count} was shown here{what}. Its numbers no longer apply.]"
 LINE_OPEN = "[One {noun} was shown here. Its number no longer applies.]"
 HAND_SEEN = "[On the user's screen, by hand: {line}]"
@@ -80,6 +85,11 @@ NO_SUCH_ROW = (
 NOTHING_NAMED = (
     "There is no list of {nouns} on the screen, so {n} names nothing. Ask the user "
     "whether they mean the list of {count} you showed a moment ago ({label}), or "
+    "something else."
+)
+NOTHING_OPENED = (
+    "There is no list of {nouns} on the screen, so {n} names nothing. Ask the user "
+    "whether they mean the list of {count} they had open a moment ago ({label}), or "
     "something else."
 )
 NOTHING_AT_ALL = (
@@ -204,12 +214,14 @@ def _what(
             return (What(None, None, words.title if words else app),)
         if not isinstance(value, str) or value not in provider.tabs:
             return None
-        return (What(value, None, provider.tabs[value].lower()),)
+        return (What(value, None, provider.labels[value]),)
     if form == "q":
         if not isinstance(value, str) or not value.strip() or not provider.search:
             return None
         words = value.strip()
-        return (What(None, words, f'{_nouns(app)} matching "{words}"'),)
+        # the person's words reach the model as the list's label: made plain (no
+        # quotes, `ITEM_CHARS` at most), as a line code writes quotes them
+        return (What(None, words, f'{_nouns(app)} matching "{plain(words)}"'),)
     if form == "shown":
         kept = _kept(thread_id, value, db_path) if isinstance(value, str) else None
         if kept is None or kept.app != app:
@@ -366,6 +378,12 @@ def request(thread_id: str, request_id: str, db_path: Path) -> Iterator[None]:
         _running.reset(token)
 
 
+def running() -> str | None:
+    """The id of the request being run (`request`), or None outside one."""
+    place = _running.get()
+    return None if place is None else place[1]
+
+
 def seen() -> Snapshot | None:
     """The snapshot the reply holding the request being run was written from
     (`written_from`), under `request`; None outside one, or when it was written from
@@ -377,12 +395,32 @@ def seen() -> Snapshot | None:
     return written_from(thread_id, request_id, db_path=db_path)
 
 
+def asked() -> tuple[Ref, ...] | None:
+    """The items the question asked about the request being run names (its card's
+    ``refs``, as its ``approval_requested`` note keeps them), under `request`: what a
+    yes to it acts on, and nothing else. None outside a request, or before any
+    question was asked about it (its check, its card being made); none at all for a
+    question kept without them."""
+    place = _running.get()
+    if place is None:
+        return None
+    thread_id, request_id, db_path = place
+    for entry in reversed(thread_record.entries(thread_id, db_path=db_path)):
+        data = entry.payload.get("data") if entry.kind == "note" else None
+        if _is(entry, "approval_requested") and data.get("request_id") == request_id:
+            decision = data.get("decision") or {}
+            return tuple(Ref(**ref) for ref in decision.get("refs", []))
+    return None
+
+
 def number(n: int, kind: str) -> Ref:
     """The item of `kind` that the number `n` of the request being run names, in the
     snapshot its reply was written from (`seen`, `resolve`). Naming none is a
     `Failure` the model reads: no such row (`NO_SUCH_ROW`), or, when its reply was
     written from no list of that kind, a question for the user that names the chat's
-    last list (`NOTHING_NAMED`): there is no silent fall-back to an older list."""
+    last list of that kind (`_last_of`): one Splash showed (`NOTHING_NAMED`), or one
+    the person had open (`NOTHING_OPENED`); there is no silent fall-back to an older
+    list."""
     place = _running.get()
     seen_from = seen()
     ref = resolve(seen_from, n, kind)
@@ -399,18 +437,30 @@ def number(n: int, kind: str) -> Ref:
         (app.nouns for app in apps.APPS.values() if _kind_of(app.name) == kind),
         "items",
     )
-    shown = None if place is None else last(place[0], db_path=place[2])
+    shown = None if place is None else _last_of(place[0], kind, db_path=place[2])
     if shown is None:
         raise Failure(NOTHING_AT_ALL.format(nouns=nouns, n=n))
     words = _words(shown.app)
+    said = NOTHING_OPENED if shown.source == "screen" else NOTHING_NAMED
     raise Failure(
-        NOTHING_NAMED.format(
+        said.format(
             nouns=nouns,
             n=n,
             count=words.count(len(shown.rows)) if words else len(shown.rows),
             label=shown.what.label if shown.what is not None else shown.app,
         )
     )
+
+
+def _last_of(thread_id: str, kind: str, *, db_path: Path) -> Snapshot | None:
+    """The chat's most recent snapshot with rows of `kind`, which the question about
+    a bare number of that kind names; None when it showed none."""
+    for entry in reversed(thread_record.entries(thread_id, db_path=db_path)):
+        if _is(entry, NOTE):
+            kept = Snapshot.of(entry.payload["data"])
+            if any(ref.kind == kind for ref, _ in kept.rows):
+                return kept
+    return None
 
 
 def _kind_of(app: str) -> str | None:
@@ -442,7 +492,7 @@ def render(snapshot: Snapshot) -> Rendered:
         if provider is None:
             raise NotConnected(snapshot.app)
         wanted = [ref.id for ref, _ in snapshot.rows]
-        found: dict[str, Item] = provider.get(wanted) if wanted else {}
+        found: dict[str, Item] = provider.get(wanted, snapshot.what) if wanted else {}
     except (Unreachable, NotConnected) as exc:
         log.warning("the rows of a %s snapshot could not be read: %r", words.name, exc)
         text = UNREADABLE.format(title=words.title, nouns=words.nouns)
@@ -459,7 +509,13 @@ def render(snapshot: Snapshot) -> Rendered:
         else:
             shown.append((pos, item))
     parts: list[str] = []
-    if shown or snapshot.open is None:
+    if not snapshot.rows and snapshot.open is None and not _empty(provider, snapshot):
+        # no rows given, and the list is not known to be empty: still loading, say
+        label = snapshot.what.label if snapshot.what is not None else words.nouns
+        parts.append(
+            ROWS_NOT_KNOWN.format(title=words.title, what=label, nouns=words.nouns)
+        )
+    elif shown or snapshot.open is None:
         if not shown and words.empty is not None and snapshot.what is not None:
             parts.append(words.empty.format(what=snapshot.what.label))
         else:
@@ -488,6 +544,25 @@ def render(snapshot: Snapshot) -> Rendered:
         opened_text is not None and snapshot.open.kind in OUTSIDE_KINDS
     )
     return Rendered("\n\n".join(parts), read_outside, tuple(gone))
+
+
+def _empty(provider, snapshot: Snapshot) -> bool:
+    """Whether the app's own list that `snapshot` is of (a tab, or the one list of an
+    app with none) has nothing on it now. False when that is not known: a list Splash
+    made, the person's search (known only by searching again, which a request is not
+    made to wait on), or one that can not be read (which is logged). A screen with no
+    rows is also sent while a list is loading or an email is open."""
+    what = snapshot.what
+    if what is None or provider is None or what.q is not None:
+        return False
+    if what.tab is None and (provider.tabs or provider.search):
+        return False
+    try:
+        listed = provider.list(what.tab, what.q, None)
+    except (BadRequest, NotFound, Unreachable, NotConnected) as exc:
+        log.warning("the list of a %s snapshot could not be read: %r", what.label, exc)
+        return False
+    return not listed.items
 
 
 def _opened_text(provider, ref: Ref) -> str | None:
@@ -604,14 +679,15 @@ def texts(
 # ---------- what the page is sent ----------
 
 
-def _rows(snapshot: Snapshot) -> list[dict]:
-    """The rows of `snapshot` still there, as the page draws them."""
+def _rows(snapshot: Snapshot, *, fetch: bool = True) -> list[dict]:
+    """The rows of `snapshot` still there, as the page draws them; without `fetch`,
+    only those this Mac holds (`Provider.get`)."""
     provider = apps.PROVIDERS.get(snapshot.app)
     wanted = [ref.id for ref, _ in snapshot.rows]
     if provider is None or not wanted:
         return []
     try:
-        found = provider.get(wanted)
+        found = provider.get(wanted, snapshot.what, fetch=fetch)
     except (Unreachable, NotConnected) as exc:
         log.warning(
             "the rows of a %s snapshot could not be read: %r", snapshot.app, exc
@@ -624,12 +700,12 @@ def _rows(snapshot: Snapshot) -> list[dict]:
     ]
 
 
-def _page(snapshot: Snapshot, opened: dict | None) -> dict:
+def _page(snapshot: Snapshot, opened: dict | None, *, fetch: bool = True) -> dict:
     return {
         "id": snapshot.id,
         "app": snapshot.app,
         "what": None if snapshot.what is None else snapshot.what.page(),
-        "rows": _rows(snapshot),
+        "rows": _rows(snapshot, fetch=fetch),
         "next": None,
         "open": opened,
     }
@@ -652,13 +728,13 @@ def show(snapshot: Snapshot) -> Event:
 
 
 def shown_part(snapshot: Snapshot) -> dict:
-    """A tool's snapshot as a part of its turn read back: its rows resolved now (an
-    item gone since is left out, `count` keeps how many were shown), the open item by
-    its ref."""
+    """A tool's snapshot as a part of its turn read back: its rows resolved now from
+    what this Mac holds, with no call out (an item gone since, or not held, is left
+    out; `count` keeps how many were shown), the open item by its ref."""
     opened = None if snapshot.open is None else snapshot.open.page()
     return {
         "type": "shown",
-        "show": _page(snapshot, opened),
+        "show": _page(snapshot, opened, fetch=False),
         "count": len(snapshot.rows),
     }
 

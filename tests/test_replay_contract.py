@@ -913,8 +913,14 @@ def test_the_whole_suite_runs_the_new_loop_in_a_worker(live, tmp_path):
     rescored = suite.rescore(as_today, say=lambda _: None)
     old_first = next(t for t in rescored["turns"] if t["derived"]["kind"] == "thread")
     # read by shape alone, as every run of that driver always was: one token is a
-    # classifier; the turn's own answering calls are counted as before
-    assert old_first["derived"]["calls_by_kind"] == {"classifier": 2, "agent": 2}
+    # classifier; the turn's own calls are counted as before: its one answering call,
+    # and the small call that reads whether the person asked about the list (no menu,
+    # 8 tokens: plain by its shape)
+    assert old_first["derived"]["calls_by_kind"] == {
+        "classifier": 2,
+        "agent": 1,
+        "plain": 1,
+    }
     assert rescored["summary"]["health"]["calls"]["classifier"] == 2
     for part in ("r2", "r3", "r6"):
         assert rescored["summary"][part] == results["summary"][part], part

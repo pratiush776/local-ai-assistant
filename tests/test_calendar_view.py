@@ -706,8 +706,9 @@ def test_a_reminders_number_names_nothing_while_calendar_was_shown_last(
     [refused] = results(turn(thread, db, "delete the first reminder"))
 
     assert refused.data["ok"] is False
-    assert refused.data["result"] == snapshot.NOTHING_NAMED.format(
-        nouns="reminders", n=1, count="2 events", label="tomorrow"
+    # the chat showed no list of reminders: the list of events is not offered
+    assert refused.data["result"] == snapshot.NOTHING_AT_ALL.format(
+        nouns="reminders", n=1
     )
 
 

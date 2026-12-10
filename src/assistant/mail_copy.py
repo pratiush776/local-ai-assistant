@@ -3,30 +3,38 @@ each kept in step with Gmail by its own search, and each conversation once, whic
 lists hold it. Mail's lists and emails, and Splash's mail tools, read it.
 
 One table in the app's database (`TABLE`, opened as the tools' tables are,
-`tools.store`): a row per conversation, of one mailbox (`mailbox`: which Gmail, or the
-demo mailbox), with Google's summary of it as a search gives it (its newest message:
-sender, subject, date, labels; `summary`), when that message was sent (`newest`), its
-history mark (`mark`: the newest message's `historyId`, which Gmail moves whenever the
-conversation changes), its whole text as `get_thread` gave it once fetched (`thread`,
-and the copy's mark when it was fetched, `thread_mark`), and its position in each synced list
-that holds it (`pos_all`, `pos_unread`, `pos_starred`; none when that list does not).
+`tools.store`): a row per conversation, of one mailbox under one sign-in (`mailbox`:
+which Gmail, or the demo mailbox, and the sign-in it was read under, `Door.box`), with
+Google's summary of it as a search gives it (its newest message: sender, subject, date,
+labels; `summary`), when that message was sent (`newest`), its history mark (`mark`:
+the newest message's `historyId`, which Gmail moves whenever the conversation changes),
+its whole text as `get_thread` gave it once fetched (`thread`, and that text's own
+mark, `thread_mark`), its position in each synced list that holds it (`pos_all`,
+`pos_unread`, `pos_starred`; none when that list does not), when it was last read
+(`read_at`: added by a search, served by id, opened) and the listed mark at which the
+sync last fetched its text (`tried_mark`: it failed, was held back, or was kept).
 
 `sync` (no arguments: on the app's timer, and after a change Splash makes) lists the
 newest `WINDOW` conversations of each synced list again through the Gmail door (`Door`)
 and fetches the text of those that are new or whose mark moved, at most
-`TEXTS_PER_RUN` a run, so the first fill trickles in. One run at a time; it never
-raises; a run of failing syncs is logged once. A list of which Google held some
-conversations back (until the user allows this assistant to read them) is not kept: it
-is read from Gmail, which says so. Gmail refuses a burst of calls (about 28 in 6 s were
-seen refused), so every call through the door waits for its turn (`PACE`), and the
-sync's own calls leave room for the person's.
+`TEXTS_PER_RUN` a run, so the first fill trickles in; a text is not fetched again at
+the same mark (one that failed, was held back, or came at another mark is fetched when
+read), and a run stops after `FAILURES_MOST` failed
+texts. At its end a conversation on no list that was not read for `OFF_LIST_SECONDS` is
+deleted. One run at a time; it never raises; a run of failing syncs is logged once. A
+list of which Google held some conversations back (until the user allows this
+assistant to read them) is not kept: it is read from Gmail, which says so. Gmail
+refuses a burst of calls (about 28 in 6 s were seen refused), so every call through the
+door waits for its turn (`PACE`), and the sync's own calls leave room for the person's.
 
 A search's conversations are added to the copy, on no list (`search`); a text not yet
 fetched is fetched when it is read, and kept (`fetched`). Our own changes (`changed`)
-update the copy at once. `erase` empties it (a sign-out). The door is the one of the
-mail tools on the menu now (`door`): the user's own Gmail, or the demo mailbox (the
-Gmail double) standing in for it; a row of another mailbox is never read, and the next
-sync removes it.
+update the copy at once. Every write is made under the sign-in the Gmail answer it
+keeps was read under, and only while that sign-in is still the one kept
+(`_kept_while_signed_in`). `erase` empties it (a sign-out, a sign-in). The door is the
+one of the mail tools on the menu now (`door`): the user's own Gmail, or the demo
+mailbox (the Gmail double) standing in for it; a row of another mailbox, or of another
+sign-in, is never read, and the next sync removes it.
 """
 
 import json
@@ -47,6 +55,9 @@ LISTS = ("all", "unread", "starred")  # the synced lists: Mail's tabs, in order
 WINDOW = 300  # the newest conversations of each synced list kept
 PAGE = 50  # the most conversations Google gives for one page of a search
 TEXTS_PER_RUN = 60  # conversations' texts one sync fetches at most
+FAILURES_MOST = 3  # failed texts after which a sync stops fetching texts
+# How long a conversation on no synced list (a search's) is kept after it was last read.
+OFF_LIST_SECONDS = 7 * 24 * 3600.0
 PACE_SECONDS = 6.0  # the stretch of time Google's burst limit is counted over
 PACE_MOST = 24  # calls through the door in that stretch, at most
 SYNC_MOST = 12  # of them, the sync's own: the rest are left for the person's calls
@@ -67,9 +78,13 @@ CREATE TABLE IF NOT EXISTS mail_copy (
     pos_all INTEGER,
     pos_unread INTEGER,
     pos_starred INTEGER,
+    read_at REAL,
+    tried_mark TEXT,
     PRIMARY KEY (mailbox, id)
 )
 """
+# The columns a table made before them lacks: added when the table is opened.
+ADDED = {"read_at": "REAL", "tried_mark": "TEXT"}
 _ON_A_LIST = " OR ".join(f"pos_{name} IS NOT NULL" for name in LISTS)
 _FIRST_POS = "MIN(" + ", ".join(f"COALESCE(pos_{name}, 1e9)" for name in LISTS) + ")"
 
@@ -112,14 +127,28 @@ class Door:
     `mailbox` names the mailbox (the same for every door to it), `server` is the
     server's name, `lists` each synced list's Gmail search words by its tab, `fetch`
     makes one call of an entry by its name (`Hub.fetch`: Google's structured answer,
-    or a failed result saying why), and `signed_in` says whether the mailbox may be
-    read now (a Gmail that needs a sign-in has one kept)."""
+    or a failed result saying why), and `sign_in` gives the mark of the sign-in the
+    mailbox is read under now: None when it may not be read (a Gmail that needs a
+    sign-in has none kept), "" for a mailbox that needs none."""
 
     mailbox: str
     server: str
     lists: dict[str, str]
     fetch: Callable[[str, dict], dict | ToolResult]
-    signed_in: Callable[[], bool]
+    sign_in: Callable[[], str | None]
+
+    def signed_in(self) -> bool:
+        """Whether the mailbox may be read now."""
+        return self.sign_in() is not None
+
+    def box(self) -> str | None:
+        """What the copy keeps the mailbox's rows under now: the mailbox and the mark
+        of its sign-in (the mailbox alone when it needs none), so the rows read under
+        one sign-in are never read under another; None when it may not be read."""
+        mark = self.sign_in()
+        if mark is None:
+            return None
+        return f"{self.mailbox}:{mark}" if mark else self.mailbox
 
     def call(
         self, name: str, arguments: dict, *, most: int = PACE_MOST
@@ -163,6 +192,10 @@ def _db() -> Iterator:
     store.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with store.connect() as conn:
         conn.execute(TABLE)
+        have = {row[1] for row in conn.execute("PRAGMA table_info(mail_copy)")}
+        for column, kind in ADDED.items():
+            if column not in have:
+                conn.execute(f"ALTER TABLE mail_copy ADD COLUMN {column} {kind}")
         yield conn
 
 
@@ -225,10 +258,16 @@ def _summary_of(conversation: dict) -> dict:
     return {"id": str(conversation.get("id", "")), "messages": [newest]}
 
 
+def _held_back(conversation: dict) -> bool:
+    """Google held something of the conversation back (until the user allows this
+    assistant to read it), or gave none of its messages."""
+    return bool(conversation.get("omittedContent")) or not conversation.get("messages")
+
+
 # ---------- kept ----------
 
 
-def _keep(conn, mailbox: str, summary: dict) -> None:
+def _keep(conn, box: str, summary: dict) -> None:
     """Keep a conversation's summary (and its mark), its text and positions as they
     were."""
     conn.execute(
@@ -236,7 +275,7 @@ def _keep(conn, mailbox: str, summary: dict) -> None:
         "VALUES (?, ?, ?, ?, ?) ON CONFLICT (mailbox, id) DO UPDATE SET "
         "summary = excluded.summary, newest = excluded.newest, mark = excluded.mark",
         (
-            mailbox,
+            box,
             str(summary["id"]),
             json.dumps(summary),
             _sent(summary),
@@ -245,121 +284,190 @@ def _keep(conn, mailbox: str, summary: dict) -> None:
     )
 
 
-def _keep_list(conn, mailbox: str, name: str, summaries: list[dict] | None) -> None:
-    """The synced list `name` is `summaries`, newest first (None: not kept)."""
-    column = f"pos_{name}"
-    conn.execute(f"UPDATE mail_copy SET {column} = NULL WHERE mailbox = ?", (mailbox,))
-    for pos, summary in enumerate(summaries or (), start=1):
-        _keep(conn, mailbox, summary)
-        conn.execute(
-            f"UPDATE mail_copy SET {column} = ? WHERE mailbox = ? AND id = ?",
-            (pos, mailbox, str(summary["id"])),
-        )
-
-
-def _keep_thread(conn, mailbox: str, conversation: dict) -> None:
-    """Keep a conversation's whole text, at the copy's mark; one of which Google held
-    something back is not kept (it is fetched again when read)."""
-    if conversation.get("omittedContent") or not conversation.get("messages"):
-        return
-    id = str(conversation.get("id", ""))
-    found = conn.execute(
-        "SELECT 1 FROM mail_copy WHERE mailbox = ? AND id = ?", (mailbox, id)
-    ).fetchone()
-    if found is None:
-        _keep(conn, mailbox, _summary_of(conversation))
-    # At the mark the copy holds (a search's), so the two are compared as one call of
-    # Google's gave them.
+def _read_now(conn, box: str, ids: Sequence[str]) -> None:
+    """The conversations `ids` were read now (`read_at`)."""
+    marks = ", ".join("?" for _ in ids)
     conn.execute(
-        "UPDATE mail_copy SET thread = ?, thread_mark = mark "
-        "WHERE mailbox = ? AND id = ?",
-        (json.dumps(conversation), mailbox, id),
+        f"UPDATE mail_copy SET read_at = ? WHERE mailbox = ? AND id IN ({marks})",
+        (time.time(), box, *ids),
     )
 
 
-def _kept_while_signed_in(gmail: Door, keep: Callable[..., None], *args) -> bool:
-    """`keep(conn, *args)`, in one transaction that holds the database's write lock
-    from before it asks whether the mailbox may still be read until the rows are
-    written. A sign-out removes the sign-in before it erases the copy
-    (`mcp.signin.logout`), and the erase waits for that lock: so a sync running
-    through a sign-out writes nothing back after the erase, in this process or in
-    another (the terminal's). False, with nothing written, once signed out."""
+def _keep_found(conn, box: str, found: Sequence[dict]) -> None:
+    """Keep the summaries `found` (a search's), read now."""
+    for summary in found:
+        _keep(conn, box, summary)
+    if found:
+        _read_now(conn, box, [str(summary["id"]) for summary in found])
+
+
+def _keep_list(conn, box: str, name: str, summaries: list[dict] | None) -> None:
+    """The synced list `name` is `summaries`, newest first (None: not kept)."""
+    column = f"pos_{name}"
+    conn.execute(f"UPDATE mail_copy SET {column} = NULL WHERE mailbox = ?", (box,))
+    for pos, summary in enumerate(summaries or (), start=1):
+        _keep(conn, box, summary)
+        conn.execute(
+            f"UPDATE mail_copy SET {column} = ? WHERE mailbox = ? AND id = ?",
+            (pos, box, str(summary["id"])),
+        )
+
+
+def _keep_thread(conn, box: str, conversation: dict) -> None:
+    """Keep a conversation's whole text, at its own mark (the newest message's as this
+    answer gave it, so a text is never taken for newer than it is); one of which
+    Google held something back is not kept (it is fetched again when read)."""
+    if _held_back(conversation):
+        return
+    id = str(conversation.get("id", ""))
+    found = conn.execute(
+        "SELECT 1 FROM mail_copy WHERE mailbox = ? AND id = ?", (box, id)
+    ).fetchone()
+    if found is None:
+        _keep(conn, box, _summary_of(conversation))
+    conn.execute(
+        "UPDATE mail_copy SET thread = ?, thread_mark = ? WHERE mailbox = ? AND id = ?",
+        (json.dumps(conversation), _mark(conversation), box, id),
+    )
+
+
+def _keep_opened(conn, box: str, conversation: dict) -> None:
+    """Keep the text of a conversation just opened, read now."""
+    _keep_thread(conn, box, conversation)
+    _read_now(conn, box, [str(conversation.get("id", ""))])
+
+
+def _keep_fetched(conn, box: str, conversation: dict, mark: str) -> None:
+    """Keep a text the sync fetched for the conversation listed at `mark`, tried at
+    that mark: a text whose own mark is not the listed one is not fetched again by the
+    sync until the listed mark moves (it is fetched when read)."""
+    _keep_thread(conn, box, conversation)
+    _tried(conn, box, str(conversation.get("id", "")), mark)
+
+
+def _tried(conn, box: str, id: str, mark: str) -> None:
+    """Fetching the text of the conversation `id` at `mark` was tried (it failed, was
+    held back, or gave a text at another mark): the sync does not try it again until
+    its mark moves."""
+    conn.execute(
+        "UPDATE mail_copy SET tried_mark = ? WHERE mailbox = ? AND id = ?",
+        (mark, box, id),
+    )
+
+
+def _kept_while_signed_in(
+    door: Door, box: str | None, keep: Callable[..., None], *args
+) -> bool:
+    """`keep(conn, box, *args)`, in one transaction that holds the database's write
+    lock from before it asks whether the mailbox is still read under the sign-in `box`
+    names (the one the Gmail answer being kept was read under, `Door.box`, taken
+    before that call) until the rows are written. A sign-out removes the sign-in before
+    it erases the copy (`mcp.signin.logout`), a sign-in erases it once the new one is
+    kept (`mcp.signin.login`), and the erase waits for that lock: so an answer read
+    under one sign-in is never written after the erase, or under another sign-in, in
+    this process or in another (the terminal's). False, with nothing written, when the
+    sign-in is not that one any more (or there was none)."""
+    if box is None:
+        return False
     with _db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        if not gmail.signed_in():
+        if door.box() != box:
             return False
-        keep(conn, *args)
+        keep(conn, box, *args)
     return True
 
 
-def listed(door: Door, name: str, offset: int, size: int) -> tuple[list[dict], int]:
-    """`size` conversations of the synced list `name` from `offset`, as their
-    summaries, and how many the copy holds of it (0: it holds none, the list is read
-    from Gmail)."""
+def listed(
+    door: Door, name: str, after: tuple[int, str] | None, size: int
+) -> tuple[list[dict], int]:
+    """`size` conversations of the synced list `name`, newest first, as their
+    summaries: from its start, or after the conversation whose place in that order is
+    `after` (when its newest message was sent, and its id), so a conversation added or
+    removed before it does not shift the rest; and how many the copy holds of the
+    list (0: it holds none, the list is read from Gmail)."""
     column = f"pos_{name}"
     if name not in LISTS:
         raise ValueError(f"no synced list is called {name!r}")
+    box = door.box()
+    if box is None:
+        return [], 0
+    since, params = "", [box]
+    if after is not None:
+        since = " AND (newest < ? OR (newest = ? AND id > ?))"
+        params += [after[0], after[0], after[1]]
     with _db() as conn:
         count = conn.execute(
             f"SELECT COUNT(*) FROM mail_copy WHERE mailbox = ? AND {column} IS NOT NULL",
-            (door.mailbox,),
+            (box,),
         ).fetchone()[0]
         rows = conn.execute(
-            f"SELECT summary FROM mail_copy WHERE mailbox = ? AND {column} IS NOT NULL "
-            f"ORDER BY {column} LIMIT ? OFFSET ?",
-            (door.mailbox, size, offset),
+            f"SELECT summary FROM mail_copy WHERE mailbox = ? AND {column} IS NOT NULL"
+            f"{since} ORDER BY newest DESC, id LIMIT ?",
+            (*params, size),
         ).fetchall()
     return [json.loads(row[0]) for row in rows], count
 
 
+def place(summary: dict) -> tuple[int, str]:
+    """Where a conversation sits in a synced list's order (`listed`'s `after`)."""
+    return _sent(summary), str(summary.get("id", ""))
+
+
 def summaries(door: Door, ids: Sequence[str]) -> dict[str, dict]:
-    """The summaries the copy holds of the conversations `ids`, by id."""
-    if not ids:
+    """The summaries the copy holds of the conversations `ids`, by id (read now)."""
+    box = door.box()
+    if not ids or box is None:
         return {}
     marks = ", ".join("?" for _ in ids)
     with _db() as conn:
         rows = conn.execute(
             f"SELECT id, summary FROM mail_copy WHERE mailbox = ? AND id IN ({marks})",
-            (door.mailbox, *ids),
+            (box, *ids),
         ).fetchall()
-    return {row[0]: json.loads(row[1]) for row in rows}
+    found = {row[0]: json.loads(row[1]) for row in rows}
+    if found:
+        _kept_while_signed_in(door, box, _read_now, list(found))
+    return found
 
 
 def search(door: Door, query: str, size: int, after: str | None) -> dict | ToolResult:
     """One page of Gmail's search `query` (from the page token `after`), its
     conversations added to the copy, on no list. Google's answer, or why there is
     none."""
+    box = door.box()
     found = door.search(query, size, after)
     if isinstance(found, ToolResult):
         return found
-    add(door, threads(found))
+    add(door, box, threads(found))
     return found
 
 
-def add(door: Door, found: Sequence[dict]) -> None:
-    """Keep the conversations' summaries `found` (as a search gives them)."""
-    with _db() as conn:
-        for summary in found:
-            _keep(conn, door.mailbox, summary)
+def add(door: Door, box: str | None, found: Sequence[dict]) -> None:
+    """Keep the conversations' summaries `found` (as a search gives them), read under
+    the sign-in `box` names (`Door.box`, taken before the search)."""
+    _kept_while_signed_in(door, box, _keep_found, list(found))
 
 
 def fetched(door: Door, id: str) -> dict | ToolResult:
     """The conversation `id` with its messages' text: the copy's, while it is as
     Gmail holds it (fetched at the mark the copy last saw); else Gmail's, then kept.
     Why there is none, when Gmail could not give it."""
-    with _db() as conn:
-        row = conn.execute(
-            "SELECT thread FROM mail_copy WHERE mailbox = ? AND id = ? "
-            "AND thread IS NOT NULL AND thread_mark = mark",
-            (door.mailbox, id),
-        ).fetchone()
+    box = door.box()
+    row = None
+    if box is not None:
+        with _db() as conn:
+            row = conn.execute(
+                "SELECT thread FROM mail_copy WHERE mailbox = ? AND id = ? "
+                "AND thread IS NOT NULL AND thread_mark = mark",
+                (box, id),
+            ).fetchone()
     if row is not None:
+        _kept_while_signed_in(door, box, _read_now, [id])
         return json.loads(row[0])
     found = door.thread(id)
     if isinstance(found, ToolResult):
         return found
-    with _db() as conn:
-        _keep_thread(conn, door.mailbox, found)
+    _kept_while_signed_in(door, box, _keep_opened, found)
     return found
 
 
@@ -367,43 +475,44 @@ def changed(door: Door, ids: Sequence[str], *, on: str = "", off: str = "") -> N
     """Our own change to the conversations `ids` (the label `on` put on, or `off`
     taken off, every message), in the copy at once: their labels, and the synced
     lists that hold them now (a conversation that joins one is placed by its date)."""
-    with _db() as conn:
-        for id in ids:
-            row = conn.execute(
-                "SELECT summary, newest FROM mail_copy WHERE mailbox = ? AND id = ?",
-                (door.mailbox, id),
-            ).fetchone()
-            if row is None:
-                continue
-            summary, newest = json.loads(row[0]), row[1]
-            for message in summary.get("messages") or []:
-                labels = [x for x in message.get("labelIds") or [] if x != off]
-                if on and on not in labels:
-                    labels.append(on)
-                message["labelIds"] = labels
-            conn.execute(
-                "UPDATE mail_copy SET summary = ? WHERE mailbox = ? AND id = ?",
-                (json.dumps(summary), door.mailbox, id),
-            )
-            for name in LISTS:
-                _place(
-                    conn, door.mailbox, id, name, newest, _holds(name, _labels(summary))
-                )
+    _kept_while_signed_in(door, door.box(), _change, list(ids), on, off)
 
 
-def _place(conn, mailbox: str, id: str, name: str, newest: int, held: bool) -> None:
+def _change(conn, box: str, ids: Sequence[str], on: str, off: str) -> None:
+    for id in ids:
+        row = conn.execute(
+            "SELECT summary, newest FROM mail_copy WHERE mailbox = ? AND id = ?",
+            (box, id),
+        ).fetchone()
+        if row is None:
+            continue
+        summary, newest = json.loads(row[0]), row[1]
+        for message in summary.get("messages") or []:
+            labels = [x for x in message.get("labelIds") or [] if x != off]
+            if on and on not in labels:
+                labels.append(on)
+            message["labelIds"] = labels
+        conn.execute(
+            "UPDATE mail_copy SET summary = ? WHERE mailbox = ? AND id = ?",
+            (json.dumps(summary), box, id),
+        )
+        for name in LISTS:
+            _place(conn, box, id, name, newest, _holds(name, _labels(summary)))
+
+
+def _place(conn, box: str, id: str, name: str, newest: int, held: bool) -> None:
     """Put the conversation `id` on the synced list `name` (`held`) or take it off.
     One that joins it goes before the first one sent earlier; a list the copy does
     not hold (read from Gmail) is left so."""
     column = f"pos_{name}"
     pos = conn.execute(
-        f"SELECT {column} FROM mail_copy WHERE mailbox = ? AND id = ?", (mailbox, id)
+        f"SELECT {column} FROM mail_copy WHERE mailbox = ? AND id = ?", (box, id)
     ).fetchone()[0]
     if not held:
         if pos is not None:
             conn.execute(
                 f"UPDATE mail_copy SET {column} = NULL WHERE mailbox = ? AND id = ?",
-                (mailbox, id),
+                (box, id),
             )
         return
     if pos is not None:
@@ -411,7 +520,7 @@ def _place(conn, mailbox: str, id: str, name: str, newest: int, held: bool) -> N
     last, after = conn.execute(
         f"SELECT MAX({column}), MIN(CASE WHEN newest < ? THEN {column} END) "
         f"FROM mail_copy WHERE mailbox = ? AND {column} IS NOT NULL",
-        (newest, mailbox),
+        (newest, box),
     ).fetchone()
     if last is None:
         return
@@ -419,11 +528,11 @@ def _place(conn, mailbox: str, id: str, name: str, newest: int, held: bool) -> N
     conn.execute(
         f"UPDATE mail_copy SET {column} = {column} + 1 "
         f"WHERE mailbox = ? AND {column} >= ?",
-        (mailbox, at),
+        (box, at),
     )
     conn.execute(
         f"UPDATE mail_copy SET {column} = ? WHERE mailbox = ? AND id = ?",
-        (at, mailbox, id),
+        (at, box, id),
     )
 
 
@@ -442,9 +551,10 @@ _failing = False  # the last sync failed: the next failure is not logged again
 def sync() -> None:
     """Bring the copy up to date with Gmail (the door's mailbox), when it may be read:
     each synced list's newest `WINDOW` conversations listed again, then the texts of
-    those new or changed fetched (at most `TEXTS_PER_RUN`). Nothing while another sync
-    runs. Never raises: Google's failure is logged once for a run of failing syncs, a
-    fault of the code each time."""
+    those new or changed fetched (at most `TEXTS_PER_RUN`), then the conversations on
+    no list not read for `OFF_LIST_SECONDS` deleted. Nothing while another sync runs.
+    Never raises: Google's failure is logged once for a run of failing syncs, a fault
+    of the code each time."""
     global _failing
     if not _running.acquire(blocking=False):
         return
@@ -466,37 +576,49 @@ def sync() -> None:
 def _sync() -> list[str]:
     """One sync; what failed, in plain words."""
     gmail = door()
-    if gmail is None or not gmail.signed_in():
+    box = None if gmail is None else gmail.box()
+    if gmail is None or box is None:
         return []
     with _db() as conn:
-        conn.execute("DELETE FROM mail_copy WHERE mailbox != ?", (gmail.mailbox,))
+        conn.execute("DELETE FROM mail_copy WHERE mailbox != ?", (box,))
     failures: list[str] = []
     for name in LISTS:
         found = _window(gmail, gmail.lists[name])
         if isinstance(found, ToolResult):
             failures.append(f"the {name} list: {found}")
             continue
-        if not _kept_while_signed_in(gmail, _keep_list, gmail.mailbox, name, found):
+        if not _kept_while_signed_in(gmail, box, _keep_list, name, found):
             return failures  # signed out meanwhile: nothing is written back
     with _db() as conn:
-        stale = [
-            row[0]
-            for row in conn.execute(
-                f"SELECT id FROM mail_copy WHERE mailbox = ? AND ({_ON_A_LIST}) "
-                "AND (thread IS NULL OR thread_mark IS NOT mark) "
-                f"ORDER BY {_FIRST_POS} LIMIT ?",
-                (gmail.mailbox, TEXTS_PER_RUN),
-            )
-        ]
-    for id in stale:
+        stale = conn.execute(
+            f"SELECT id, mark FROM mail_copy WHERE mailbox = ? AND ({_ON_A_LIST}) "
+            "AND (thread IS NULL OR thread_mark IS NOT mark) "
+            "AND (tried_mark IS NULL OR tried_mark IS NOT mark) "
+            f"ORDER BY {_FIRST_POS} LIMIT ?",
+            (box, TEXTS_PER_RUN),
+        ).fetchall()
+    failed = 0
+    for id, mark in stale:
         found = gmail.thread(id, most=SYNC_MOST)
-        if isinstance(found, ToolResult):
-            if NOT_FOUND in found:
-                continue  # gone from Gmail: the next listing leaves it off its lists
-            failures.append(f"a conversation's text: {found}")
-            break
-        if not _kept_while_signed_in(gmail, _keep_thread, gmail.mailbox, found):
+        if isinstance(found, ToolResult) and NOT_FOUND in found:
+            continue  # gone from Gmail: the next listing leaves it off its lists
+        if isinstance(found, ToolResult) or _held_back(found):
+            if not _kept_while_signed_in(gmail, box, _tried, id, mark):
+                return failures
+            if isinstance(found, ToolResult):
+                failures.append(f"a conversation's text: {found}")
+                failed += 1
+                if failed >= FAILURES_MOST:
+                    break
+            continue
+        if not _kept_while_signed_in(gmail, box, _keep_fetched, found, mark):
             return failures
+    with _db() as conn:
+        conn.execute(
+            f"DELETE FROM mail_copy WHERE mailbox = ? AND NOT ({_ON_A_LIST}) "
+            "AND (read_at IS NULL OR read_at < ?)",
+            (box, time.time() - OFF_LIST_SECONDS),
+        )
     return failures
 
 

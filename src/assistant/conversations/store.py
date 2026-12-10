@@ -408,19 +408,30 @@ def _delete_chat(
 # note that marked a turn code made for a list asked for on the screen.
 _SCREEN_NOTES = ("app_view", "app_view_seen", "app_window", "screen_event")
 _SCREEN_CALL = "screen_call"
+# The clean-ups done once in a database, by name (`ONCE`): the mark that one was done.
+ONCE = "CREATE TABLE IF NOT EXISTS done_once (name TEXT PRIMARY KEY, done_at TEXT)"
+_SCREEN_STATE = "screen_state_dropped"
 
 
 def drop_screen_state(*, db_path: Path = APP_DB_PATH) -> tuple[int, int]:
-    """Once, at start-up: the page owns the screen now, so what an older version kept
-    of each chat's own screen goes. In one transaction, every entry of a turn code
-    made for a list asked for on the screen (its ``screen_call`` note) and every note
-    of `_SCREEN_NOTES` are dropped; then every hidden draft (a chat with neither a
-    message from the user nor a reply, that is not the live-chat cursor's) is deleted
-    as the user deletes a chat (`delete_chat`). Doing it again finds nothing.
+    """Once in a database's life (its ``done_once`` mark): the page owns the screen,
+    so what an older version kept of each chat's own screen goes. In one transaction,
+    every entry of a turn code made for a list asked for on the screen (its
+    ``screen_call`` note) and every note of `_SCREEN_NOTES` are dropped; then every
+    hidden draft (a chat with neither a message from the user nor a reply, that is
+    not the live-chat cursor's) is deleted as the user deletes a chat (`delete_chat`);
+    then the mark is kept. Once marked it does nothing, so a chat of this version that
+    holds no message yet (a picture not sent) is never taken for a hidden draft.
     Returns how many entries and drafts went."""
     marks = ",".join("?" * len(_SCREEN_NOTES))
     with connect(db_path) as db:
         db.execute("BEGIN IMMEDIATE")
+        db.execute(ONCE)
+        done = db.execute(
+            "SELECT 1 FROM done_once WHERE name = ?", (_SCREEN_STATE,)
+        ).fetchone()
+        if done is not None:
+            return 0, 0
         dropped = db.execute(
             "DELETE FROM thread_entries WHERE turn_id IN ("
             "SELECT turn_id FROM thread_entries WHERE kind = 'note' "
@@ -446,6 +457,12 @@ def drop_screen_state(*, db_path: Path = APP_DB_PATH) -> tuple[int, int]:
         delete_chat(thread_id, discard=True, db_path=db_path) == "deleted"
         for thread_id in drafts
     )
+    with connect(db_path) as db:
+        db.execute(ONCE)
+        db.execute(
+            "INSERT OR IGNORE INTO done_once (name, done_at) VALUES (?, ?)",
+            (_SCREEN_STATE, _now()),
+        )
     if dropped:
         _checkpoint(db_path)
     return dropped, deleted

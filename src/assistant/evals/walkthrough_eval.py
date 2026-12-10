@@ -18,7 +18,8 @@ its time (null for none), whether it is done and, where it must be an existing o
 id.
 
 The two text checks read different text on purpose. `shows` reads everything shown
-since the user's last message, before a decision card and after it: asked to "show
+since the user's last message (the reply's words and the rows of the lists put on the
+screen), before a decision card and after it: asked to "show
 Thursday's and add one for rent", the assistant lists Thursday's, asks about the rent,
 and after the decision only confirms it, and the user has been shown both. `answer_lacks`
 reads the closing answer alone: before the card "moving it from 4:00 PM to 5:00 PM" is
@@ -97,6 +98,7 @@ def play(case: dict) -> dict:
             )
             answer = next((e.text for e in events if e.kind == "done"), answer)
             shown += "".join(e.text for e in events if e.kind == "delta")
+            shown += "".join(_rows(e) for e in events if e.kind == "show")
             tools += [e.text for e in events if e.kind == "tool_call"]
         after = _reminders(conn)
         drafts_after = _drafts(conn)
@@ -111,6 +113,15 @@ def play(case: dict) -> dict:
         "problems": problems,
         "left_waiting": waiting is not None,
     }
+
+
+def _rows(event) -> str:
+    """The rows a ``show`` event put on the person's screen, one line each: the words
+    of their fields."""
+    rows = (event.data or {}).get("rows") or []
+    return "".join(
+        "\n" + " | ".join(v for v in row.values() if isinstance(v, str)) for row in rows
+    )
 
 
 def _is(expected: dict, row: dict) -> bool:

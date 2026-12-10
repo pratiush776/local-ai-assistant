@@ -89,7 +89,7 @@ def test_the_brief_is_four_reads_and_one_model_call_with_no_menu(
     assert ran.calls == [
         ("list_events", {"date": clock.today()}),
         ("list_reminders", {}),
-        ("find_emails", {"which": "unread", "count": 6}),
+        ("find_emails", {"which": "unread"}),
         ("recent_people_notes", {}),
     ]
     assert shape(db, thread_id) == [

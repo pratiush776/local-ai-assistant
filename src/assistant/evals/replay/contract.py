@@ -98,6 +98,9 @@ def normalise(event) -> tuple[str, str, dict]:
                 "request_id": data.get("request_id"),
             },
         )
+    if kind == "show":
+        # the rows a list showed the person are part of what they were told (R6)
+        return kind, text, {"rows": [_scalars(row) for row in data.get("rows") or []]}
     if kind == "compaction":
         kept = {k: v for k, v in data.items() if k not in ("history", "summary")}
         return kind, text, {"replaced_history": "history" in data, **_scalars(kept)}

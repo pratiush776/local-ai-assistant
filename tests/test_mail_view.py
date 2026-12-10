@@ -228,15 +228,13 @@ def test_the_page_and_the_model_read_the_same_sender_for_each_row(mail):
     assert "\n".join(f"{n}. {items[ref.id].line}" for ref, n in rows) == ROWS
 
 
-def test_the_first_list_is_one_batch_however_many_the_model_asked_for(
-    tmp_path, monkeypatch
-):
+def test_the_first_list_is_one_batch(tmp_path, monkeypatch):
     many = [
         _email(f"m{n:02}", timestamp=f"2026-11-{27 - n // 24:02}T{n % 24:02}:00:00")
         for n in range(mail_view.BATCH + 5)
     ]
     for _ in _double(tmp_path, monkeypatch, many):
-        found = registry.run("find_emails", {"count": 3})
+        found = registry.run("find_emails", {})
 
     assert len(found.data["shown"]["rows"]) == mail_view.BATCH
     assert [n for _, n in found.data["shown"]["rows"]] == list(
@@ -294,7 +292,7 @@ def test_the_next_message_reads_the_list_beside_it_and_an_ended_list_reads_as_a_
 
     model_server.script(reply("Ok."))
     turn(thread, db, "ok")
-    line = snapshot.LINE.format(count="3 emails", what=" (the newest)")
+    line = snapshot.LINE.format(count="3 emails", what=" (newest emails)")
     earlier = [m["content"] for m in last_request(model_server)[:-1]]
     assert any(line in content for content in earlier)  # ended: one line
     assert ROWS in newest_message(model_server)  # still the screen of the message
@@ -456,7 +454,7 @@ def test_a_question_about_the_list_reads_the_rows_and_previews_inside_the_fence(
         for m in last_request(model_server)
         if m.get("tool_name") == "find_emails"
     ]
-    head = "Mail is now open on the screen, showing 3 emails (the newest):"
+    head = "Mail is now open on the screen, showing 3 emails (newest emails):"
     assert content.startswith(f"{head}\n<untrusted_content source='find_emails'")
     assert content.endswith(f"\n{builder.LIST_ANSWER_TAIL}")
     inside = content.index(DETAILS)

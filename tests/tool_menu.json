@@ -518,10 +518,6 @@
       "type": "string",
       "description": "One of the user's own labels (such as \"Taxes\"), or \"starred\": only the emails that have it, from all mail, not only the inbox."
      },
-     "count": {
-      "type": "integer",
-      "description": "How many emails to return (default 5, most 10)."
-     },
      "include_promotions": {
       "type": "boolean",
       "description": "true to include adverts and promotions."

@@ -25,7 +25,7 @@ def brief_requests() -> list[dict]:
     return [
         {"name": "list_events", "arguments": {"date": clock.today()}},
         {"name": "list_reminders", "arguments": {}},
-        {"name": "find_emails", "arguments": {"which": "unread", "count": 6}},
+        {"name": "find_emails", "arguments": {"which": "unread"}},
         {"name": "recent_people_notes", "arguments": {}},
     ]
 

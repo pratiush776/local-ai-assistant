@@ -485,6 +485,8 @@ class _Layout:
     counted: list[tuple[int, int, int]] = field(default_factory=list)
     # ^ (entry id, message index, tokens_read) of every reply the server counted
     result_ids: list[int] = field(default_factory=list)  # ids of the results shown
+    # ids of the messages shown with what was on the screen beside them (`snapshots`)
+    beside_ids: list[int] = field(default_factory=list)
     cleared: list[tuple[int, int]] = field(default_factory=list)  # (note id, through)
     summary: "Entry | None" = None
     covered: int = 0  # the summary's reach: entries up to this id are not shown
@@ -580,6 +582,9 @@ def _lay_out(
             )
             if entry.id in snapshots:
                 content = f"{snapshots[entry.id]}\n\n{content}"
+                # its snapshot shrinks to one line once its turn is cleared, as a
+                # result goes short
+                out.beside_ids.append(entry.id)
             user: dict = {"role": "user", "content": content}
             if images:
                 # Not counted in the size: the server's own count of the next reply
@@ -676,9 +681,11 @@ def _counted_prefix(layout: _Layout) -> tuple[int, int] | None:
     The server counted the request that produced that reply: everything before the
     reply, as it was shown then. The count still holds if nothing before the reply is
     shown differently now, that is, if no later note has changed it: the reply is newer
-    than the summary note, and no result before it has been turned into a stub by a
-    ``cleared`` note recorded after it.
+    than the summary note, and no result before it has been turned into a stub, and no
+    message's snapshot (`build`'s `snapshots`, read in full until its turn's
+    ``cleared`` note) into its one line, by a ``cleared`` note recorded after it.
     """
+    shrunk = sorted(layout.result_ids + layout.beside_ids)
     cleared_now = max((through for _, through in layout.cleared), default=0)
     note_ids = [note_id for note_id, _ in layout.cleared]
     reach_so_far: list[int] = []  # the furthest any cleared note reached, note by note
@@ -691,9 +698,9 @@ def _counted_prefix(layout: _Layout) -> tuple[int, int] | None:
             return None  # this reply and every older one predate the summary
         notes_before = bisect_right(note_ids, entry_id)
         cleared_then = reach_so_far[notes_before - 1] if notes_before else 0
-        newly_stubbed = bisect_right(
-            layout.result_ids, min(cleared_now, entry_id - 1)
-        ) - bisect_right(layout.result_ids, cleared_then)
+        newly_stubbed = bisect_right(shrunk, min(cleared_now, entry_id - 1)) - (
+            bisect_right(shrunk, cleared_then)
+        )
         if newly_stubbed <= 0:
             return message_index, tokens_read
     return None

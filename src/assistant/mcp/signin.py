@@ -308,7 +308,15 @@ def login(server: Server, client_id: str, client_secret: str) -> Outcome:
     place of any earlier sign-in, then sign in: connect and list the server's tools,
     so the provider finds the service's sign-in page, sends the browser there, and
     keeps the tokens it gets. When the sign-in fails the client stays kept (a retry
-    does not ask for it again) and no tokens are."""
+    does not ask for it again) and no tokens are. For the mail server the copy of the
+    mailbox is erased, however it ends: the new sign-in may be another account's."""
+    try:
+        return _login(server, client_id, client_secret)
+    finally:
+        _erase_copy(server)
+
+
+def _login(server: Server, client_id: str, client_secret: str) -> Outcome:
     client = OAuthClientInformationFull(
         client_id=client_id,
         client_secret=client_secret,
@@ -359,8 +367,17 @@ def _why(exc: BaseException) -> str:
 def logout(server: Server) -> Outcome:
     """Revoke the sign-in of `server` at the service, as far as it can be, and remove
     it from the Keychain; for the mail server, erase the copy of the mailbox
-    (`mail_copy.erase`). A failed revocation does not stop the removal; the outcome
-    says which happened."""
+    (`mail_copy.erase`) whatever became of the sign-in: also when there was none to
+    remove (another copy of the app, which shares the Keychain, signed out) and when
+    the Keychain could not be used. A failed revocation does not stop the removal; the
+    outcome says which happened."""
+    try:
+        return _logout(server)
+    finally:
+        _erase_copy(server)
+
+
+def _logout(server: Server) -> Outcome:
     try:
         kept = keychain.read(server.name)
     except KeychainProblem as problem:
@@ -372,13 +389,20 @@ def logout(server: Server) -> Outcome:
         keychain.delete(server.name)
     except KeychainProblem as problem:
         return Outcome(False, f"{server.name} was not signed out: {problem}.")
-    if server.name == MAIL:
-        mail_copy.erase()  # the copy of the mailbox goes with the sign-in
     return Outcome(
         True,
         f"{server.name} is signed out: its sign-in was removed from the Keychain; "
         f"{revoked}.",
     )
+
+
+def _erase_copy(server: Server) -> None:
+    """For the mail server, erase the copy of the mailbox (`mail_copy.erase`): it never
+    outlives the sign-in it was read under, nor is read under another. Its writes are
+    made only under the sign-in still kept, so this comes once the Keychain holds the
+    new state."""
+    if server.name == MAIL:
+        mail_copy.erase()
 
 
 def _revoke(server: Server, kept: keychain.SignIn) -> str:

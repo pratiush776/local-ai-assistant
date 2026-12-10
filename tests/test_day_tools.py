@@ -9,6 +9,8 @@ model is scripted; no model server, no network.
 """
 
 import json
+import sqlite3
+import threading
 
 import pytest
 from fake_model_server import final, reply, tool_call
@@ -320,6 +322,30 @@ def test_the_id_of_a_deleted_newest_event_is_never_given_again(conn):
 
     assert third.data["changed"] == [Ref("event", "3")]
     assert str(third).startswith("Added #3 'C'")
+
+
+def test_two_events_added_at_once_are_given_two_ids(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "app.db")
+    monkeypatch.setattr(store, "CALENDAR_SEED", tmp_path / "no-seed.json")
+    store.init_db()
+    # two adds, each in its own transaction as `calendar._insert` makes it (another
+    # copy of the app, or the terminal, on the same database)
+    first, second = (
+        sqlite3.connect(store.DB_PATH, timeout=5, check_same_thread=False)
+        for _ in range(2)
+    )
+    given = [store.new_event_id(first)]  # its transaction is still open
+    other = threading.Thread(target=lambda: given.append(store.new_event_id(second)))
+    other.start()
+    other.join(0.3)
+    assert other.is_alive()  # the second waits for the first's write to end
+    first.commit()
+    other.join(5)
+    second.commit()
+    first.close()
+    second.close()
+
+    assert given == ["1", "2"]
 
 
 def test_an_existing_calendar_keeps_its_ids_and_counts_on_from_its_largest(

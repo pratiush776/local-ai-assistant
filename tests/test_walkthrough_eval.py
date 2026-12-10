@@ -174,8 +174,9 @@ def test_unchanged_reminders_and_what_the_answer_must_and_must_not_say(model_ser
     )
     listing = final(tool_calls=[tool_call("list_reminders", {})])
 
-    assert wrong(asked, model_server, listing, reply("Submit the receipt.")) == []
-    assert wrong(asked, model_server, listing, reply("Call the Landlord.")) == [
+    # the list ends its turn on code's line; the rows it put on the screen are shown
+    assert wrong(asked, model_server, listing) == []
+    assert wrong(asked, model_server, reply("Call the Landlord.")) == [
         "the reply never shows 'receipt'",
         "the answer says 'landlord'",
     ]
@@ -194,16 +195,16 @@ def test_a_request_left_waiting_changes_nothing_and_an_approved_one_does(model_s
 
 
 def test_what_was_shown_before_the_decision_card_counts_as_shown(model_server):
-    # "show them and add one": the list is shown before the card, the closing answer
-    # only confirms. Shown counts both; what the closing answer must not say reads the
-    # closing answer alone; a new message starts the count again.
+    # "show them and add one", both asked in one reply: the list's rows are shown
+    # before the card, the closing answer only confirms. Shown counts both; what the
+    # closing answer must not say reads the closing answer alone; a new message starts
+    # the count again.
     seed = [{"text": "Submit the receipt", "date": "2024-05-16"}]
-    listing = final(tool_calls=[tool_call("list_reminders", {})])
-    asking = reply("You have: Submit the receipt. Adding it.", tool_calls=[ADD])
+    asking = final(tool_calls=[tool_call("list_reminders", {}), ADD])
     steps = [{"say": "show them and remind me friday"}, {"decide": "approve"}]
     both = [{"id": 1, "text": "receipt", "date": "2024-05-16", "time": None, "done": 0}]
     both.append(STORED)
-    script = (listing, asking, reply("Done."))
+    script = (asking, reply("Done."))
 
     shown = case(steps, both, seed=seed, shows=["receipt"], answer_lacks=["receipt"])
     assert wrong(shown, model_server, *script) == []

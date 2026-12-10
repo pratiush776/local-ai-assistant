@@ -116,7 +116,28 @@ def test_a_bare_number_with_no_screen_in_its_turn_is_asked_about(
     assert ticked == []
     last = results(db)[-1]
     assert last["is_error"]
-    assert last["result"] == snapshot.NOTHING_NAMED.format(
+    # the list was the person's own screen: worded as the one they had open
+    assert last["result"] == snapshot.NOTHING_OPENED.format(
+        nouns="reminders", n=1, count="2 reminders", label="today"
+    )
+
+
+def test_a_bare_number_is_asked_about_with_the_last_list_of_its_kind(
+    model_server, db, shelves, ticked
+):
+    model_server.script(
+        reply("Sure."),
+        reply("Two emails."),
+        final(tool_calls=[tool_call("tick", {"n": 1})]),
+        reply("Which list do you mean?"),
+    )
+
+    turn(db, "what is on today?", screen())
+    turn(db, "and my mail?", screen("mail", "mail", ("m1", "m2"), tab="all"))
+    turn(db, "tick 1")  # a reminder's number: the mail shown since is not offered
+
+    assert ticked == []
+    assert results(db)[-1]["result"] == snapshot.NOTHING_OPENED.format(
         nouns="reminders", n=1, count="2 reminders", label="today"
     )
 

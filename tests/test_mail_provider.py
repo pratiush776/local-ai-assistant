@@ -22,6 +22,7 @@ from assistant.app_view import NotConnected, NotFound, Ref, What
 from assistant.conversations import record
 from assistant.conversations import store as conversations
 from assistant.mcp import demo
+from assistant.mcp.shapers import gmail
 from assistant.tools import store
 from assistant.tools.tool import Failure
 from gmail_double.mailbox import message_id
@@ -87,7 +88,7 @@ def test_past_the_copys_end_the_list_goes_on_from_gmail(box, monkeypatch):
     box.hub.calls.clear()
 
     kept = PROVIDER.list("all", None, None)
-    assert kept.next == mail_view.PAST
+    assert kept.next.startswith(mail_view.PAST)
     past = PROVIDER.list("all", None, kept.next)
 
     assert ids(kept) == gmail_order[:10]
@@ -95,6 +96,38 @@ def test_past_the_copys_end_the_list_goes_on_from_gmail(box, monkeypatch):
     assert (kept.first, past.first) == (1, 11)  # positions go on past the copy
     assert box.hub.named("search_threads")
     assert set(ids(past)) <= set(mail_copy.summaries(box.door, ids(past)))
+
+
+def test_a_later_batch_goes_on_after_the_last_email_shown_whatever_arrived(
+    box, monkeypatch
+):
+    monkeypatch.setattr(mail_view, "BATCH", 4)
+    mail_copy.sync()
+    first = PROVIDER.list("all", None, None)
+    # between the batches: new mail at the top, and one email shown is archived
+    box.now_holds([email("new", day=30), *mailbox_of()])
+    mail_copy.sync()
+    mail_copy.changed(box.door, [ids(first)[1]], off="INBOX")
+
+    second = PROVIDER.list("all", None, first.next)
+
+    order = box.listed(box.door.lists["all"])
+    after = order.index(ids(first)[-1]) + 1
+    assert ids(second) == order[after : after + 4]  # nothing skipped, nothing again
+    assert second.first == 5  # numbered on from the batch the person saw
+
+
+def test_mails_tabs_and_a_description_are_labelled_as_lists_of_emails(synced):
+    assert PROVIDER.labels == {
+        "all": "newest emails",
+        "unread": "unread emails",
+        "starred": "starred emails",
+    }
+    assert PROVIDER.list("unread", None, None).what == "unread emails"
+    ask = gmail._Ask.of(sender="Northwind Books")
+    assert ask.listed_as() == "emails from Northwind Books"
+    shown = synced.tools["find_emails"].run(sender="Sender e04").data["shown"]
+    assert shown["what"].label == "emails from Sender e04"
 
 
 def test_a_tab_the_copy_does_not_hold_is_read_from_gmail_and_kept(box):
@@ -137,6 +170,7 @@ def test_items_by_id_and_one_the_copy_lacks_fetched_once(box):
     kept, lacking = message_id("e00"), message_id("e01")
     mail_copy.add(
         box.door,
+        box.door.box(),
         box.hub.double.call(
             "search_threads", {"query": "e00", "view": "THREAD_VIEW_SUMMARY"}
         )["threads"],
@@ -151,6 +185,27 @@ def test_items_by_id_and_one_the_copy_lacks_fetched_once(box):
     assert [a["threadId"] for a in box.hub.named("get_thread")] == [lacking, unknown]
     assert set(again) == {lacking}  # kept: not asked of Gmail again
     assert len(box.hub.named("get_thread")) == 2
+
+
+def test_a_list_read_back_with_its_chat_reads_only_the_copy(box):
+    kept, lacking = message_id("e00"), message_id("e01")
+    mail_copy.search(box.door, "e00", 5, None)
+    box.hub.calls.clear()
+    shown = snapshot.from_tool(
+        "call_0",
+        {
+            "app": "mail",
+            "what": What("all", None, "newest emails"),
+            "rows": [(Ref("mail", kept), 1), (Ref("mail", lacking), 2)],
+            "open": None,
+        },
+    )
+
+    part = snapshot.shown_part(shown)
+
+    assert box.hub.calls == []  # a chat read back never waits on Gmail
+    assert [row["ref"]["id"] for row in part["show"]["rows"]] == [kept]
+    assert part["count"] == 2
 
 
 def test_the_open_email_quotes_its_senders_words(synced):
@@ -173,7 +228,7 @@ def test_with_no_mailbox_to_read_it_is_not_connected(box, monkeypatch):
         PROVIDER.list("all", None, None)
     door = box.door
     signed_out = mail_copy.Door(
-        door.mailbox, door.server, door.lists, door.fetch, lambda: False
+        door.mailbox, door.server, door.lists, door.fetch, lambda: None
     )
     monkeypatch.setattr(mail_copy, "door", lambda: signed_out)
     for call in (
@@ -195,7 +250,7 @@ def test_find_emails_reads_a_tab_from_the_copy_and_says_what_it_showed(synced):
     assert synced.hub.calls == []
     shown = found.data["shown"]
     assert shown["app"] == "mail" and shown["open"] is None
-    assert shown["what"] == What("unread", None, "unread")
+    assert shown["what"] == What("unread", None, "unread emails")
     order = synced.listed(synced.door.lists["unread"])
     assert shown["rows"] == [(Ref("mail", i), n) for n, i in enumerate(order, 1)]
     assert found.data["answer"] == f"{len(order)} emails unread are on the screen."
@@ -315,10 +370,54 @@ def test_mark_emails_carries_what_it_changed_and_names_it_by_number(synced, chat
     assert done.data["answer"] == "Marked as read: email 3."
     assert "Subject" not in done.data["answer"]
     assert unread not in [
-        s["id"] for s in mail_copy.listed(synced.door, "unread", 0, 99)[0]
+        s["id"] for s in mail_copy.listed(synced.door, "unread", None, 99)[0]
     ]
     labels = synced.hub.double.call("get_thread", {"threadId": unread})
     assert "UNREAD" not in labels["messages"][-1]["labelIds"]
+
+
+def test_a_yes_changes_the_emails_its_question_named_and_says_one_gone(
+    synced, chat, monkeypatch
+):
+    thread, db = chat
+    arguments = {"which": "unread", "action": "read", "count": 2}
+    request = requested(chat, "mark_emails", arguments)
+    mark = synced.tools["mark_emails"]
+    with snapshot.request(thread, request, db):
+        mark.check(**arguments)
+        card = mark.card(arguments)
+    kept, gone = [ref.id for ref in card.refs]
+    # as the turn engine keeps the question: its card's refs, with its note
+    asked = {"request_id": request, "decision": {"refs": [r.page() for r in card.refs]}}
+    record.append_note(thread, "t1", "approval_requested", asked, db_path=db)
+    # while the question waits: what was found is forgotten, new unread mail arrives,
+    # and one of the emails asked about is deleted
+    monkeypatch.setattr(gmail, "ASKED_SECONDS", 0.0)
+    newest = email("new", day=30, read=False)
+    left = [e for e in mailbox_of() if message_id(e["id"]) != gone]
+    synced.now_holds([newest, *left])
+    synced.hub.calls.clear()
+
+    with snapshot.request(thread, request, db):
+        done = mark.run(**arguments)
+
+    assert synced.hub.named("search_threads") == []  # never searched again
+    assert done.data["changed"] == [Ref("mail", kept)]
+    assert "Not changed: Sender e03: Subject e03 (it is no longer in Gmail)." in done
+
+    def unread(id):
+        found = synced.hub.double.call("get_thread", {"threadId": id})
+        return "UNREAD" in found["messages"][-1]["labelIds"]
+
+    assert not unread(kept)
+    assert unread(message_id("new"))  # matched the words, never asked about
+
+    # the same request asked again: it looks again, whatever the first one found
+    monkeypatch.setattr(gmail, "ASKED_SECONDS", 3600.0)
+    again = requested(chat, "mark_emails", arguments)
+    with snapshot.request(thread, again, db):
+        mark.check(**arguments)
+        assert Ref("mail", message_id("new")) in mark.card(arguments).refs
 
 
 def test_mark_emails_by_description_names_how_many_never_the_subject(synced):
@@ -331,7 +430,7 @@ def test_mark_emails_by_description_names_how_many_never_the_subject(synced):
     assert done.data["answer"] == "Starred: 1 email."
     assert done.data["changed"] == [Ref("mail", message_id("e03"))]
     assert message_id("e03") in [
-        s["id"] for s in mail_copy.listed(synced.door, "starred", 0, 99)[0]
+        s["id"] for s in mail_copy.listed(synced.door, "starred", None, 99)[0]
     ]
 
 

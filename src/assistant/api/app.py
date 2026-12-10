@@ -945,13 +945,18 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        # once: the screen state an older version kept with each chat
-        dropped, drafts = conversations.drop_screen_state(db_path=db_path)
-        log.info(
-            "screen state: %d old entries dropped, %d hidden drafts deleted",
-            dropped,
-            drafts,
-        )
+        # once in the database's life: the screen state an older version kept with
+        # each chat; a failure is logged and the app starts all the same
+        try:
+            dropped, drafts = conversations.drop_screen_state(db_path=db_path)
+        except Exception:
+            log.exception("the screen state an older version kept was not dropped")
+        else:
+            log.info(
+                "screen state: %d old entries dropped, %d hidden drafts deleted",
+                dropped,
+                drafts,
+            )
         if voice is not None and chosen["voice_on"]:
             speech_engines.load()  # on the speech engines' own thread: returns at once
         gateway.keep_loaded()
@@ -1712,7 +1717,15 @@ def create_app(
             return JSONResponse({"error": "busy"}, status_code=409)
         if thread_id is not None and live.deleting(thread_id):
             thread_id = None  # no line: the chat is being deleted
-        ref = app_view.Ref(provider.kind, item_id)
+        # The item as its store names it: an id written another way ("042" for 42)
+        # names no item, so the ref checked below is the one the change acts on.
+        try:
+            item = provider.get([item_id]).get(item_id)
+        except _PROVIDER_ERRORS as exc:
+            return _refused(exc)
+        if item is None or item.ref.id != item_id:
+            return _not_found()
+        ref = item.ref
         if snapshot.is_waiting(ref, db_path=db_path):
             return JSONResponse({"error": "waiting"}, status_code=409)
         try:

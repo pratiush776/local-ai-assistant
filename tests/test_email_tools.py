@@ -103,8 +103,8 @@ def test_a_search_by_sender_finds_what_they_sent():
     assert ids(found) == [message_id("20"), message_id("18")]  # newest first
 
 
-def test_a_long_search_shows_one_batch_however_many_were_asked_for():
-    found = run("find_emails", {"words": "emma", "count": 5})
+def test_a_long_search_shows_one_batch():
+    found = run("find_emails", {"words": "emma"})
     assert len(ids(found)) == 25
     assert str(found) == (
         'Mail is now open on the screen, showing 25 emails (with "emma"). The user '

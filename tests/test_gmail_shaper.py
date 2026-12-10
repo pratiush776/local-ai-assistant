@@ -214,9 +214,6 @@ def opened(chat, found: ToolResult, number: int, **arguments) -> ToolResult:
             [INVOICE],
         ),
         ({"include_promotions": True}, "in:inbox", [INVOICE, PARTY, SALE, TRIP]),
-        # however many the model asks for, a list is one batch
-        ({"count": 1}, "in:inbox -category:promotions", [INVOICE, PARTY, TRIP]),
-        ({"count": "50"}, "in:inbox -category:promotions", [INVOICE, PARTY, TRIP]),
         (
             {"words": " ", "sender": "", "which": ""},
             "in:inbox -category:promotions",
@@ -276,7 +273,6 @@ def test_a_failed_count_of_the_adverts_says_nothing_about_them(synthetic, monkey
 @pytest.mark.parametrize(
     ("arguments", "said"),
     [
-        ({"count": "many"}, "count is a whole number, such as 5."),
         ({"newer_than_days": True}, "newer_than_days is a whole number, such as 5."),
         ({"which": "flagged"}, "which is all, unread, read or starred."),
         ({"has_attachment": "maybe"}, "has_attachment is true or false."),
@@ -286,6 +282,13 @@ def test_an_argument_that_can_not_be_read_is_a_failed_result(calls, arguments, s
     result = find(**arguments)
     assert (result.failed, str(result)) == (True, said)
     assert calls == []
+
+
+def test_a_list_is_one_batch_and_how_many_is_not_an_argument(calls):
+    result = find(count=3)
+    assert result.failed and "has no argument 'count'" in str(result)
+    assert calls == []
+    assert "count" not in registry.get("find_emails").parameters["properties"]
 
 
 # ---------- (b) the text the model reads ----------
@@ -1330,9 +1333,8 @@ def test_a_description_finds_the_email_itself_and_names_it(marking):
 
     assert str(result) == changed("Starred", BILL, by_number=False)
     assert result.data["answer"] == "Starred: 1 email."  # how many, never the subject
-    # all mail, adverts too: the user pointed at it; found for the question, and again
-    # at the yes
-    assert searched(marking) == ["bill", "bill"]
+    # all mail, adverts too: the user pointed at it; found once, and those changed
+    assert searched(marking) == ["bill"]
     assert labels_now(marking, BILL)[0] == ["INBOX", "STARRED"]
 
 
@@ -1340,13 +1342,13 @@ def test_a_sender_finds_their_newest_email(marking):
     assert str(describe("read", sender="Mark")) == changed(
         "Marked read", HIKE, by_number=False
     )
-    assert searched(marking) == ["from:Mark", "from:Mark"]
+    assert searched(marking) == ["from:Mark"]
 
 
 def test_count_takes_the_newest_matches_and_says_when_more_matched(marking):
     both = describe("read", which="unread", count=10)
     assert str(both) == changed("Marked read", HIKE, SHOP, by_number=False)
-    assert searched(marking) == ["in:inbox is:unread", "in:inbox is:unread"]
+    assert searched(marking) == ["in:inbox is:unread"]
 
     one = describe("star", which="all")  # count 1, of three in the inbox
     assert str(one) == (
@@ -1371,7 +1373,7 @@ def test_starred_is_a_which_in_marking_and_finding(marking):
     assert str(describe("unstar", which="starred")) == changed(
         "Unstarred", BILL, by_number=False
     )
-    assert searched(marking) == ["is:starred", "is:starred", "is:starred"]
+    assert searched(marking) == ["is:starred", "is:starred"]
 
 
 def test_numbers_win_over_a_description(marking):
@@ -1384,42 +1386,64 @@ def test_numbers_win_over_a_description(marking):
     assert searched(marking) == []
 
 
+def asked_then_run(chat: Chat, arguments: dict, between=lambda: None):
+    """`mark_emails` asked about as the turn engine asks (its check and card under
+    the request, the card's refs kept in the request's ``approval_requested`` note),
+    `between` run while the question waits, then run at the yes. (card, result)."""
+    asked = record.append_assistant(
+        chat.thread,
+        "t1",
+        "",
+        requests=[{"name": "mark_emails", "arguments": arguments}],
+        stop_reason=None,
+        db_path=chat.db,
+    )
+    request_id = asked.payload["requests"][0]["id"]
+    with snapshot.request(chat.thread, request_id, chat.db):
+        assert registry.check("mark_emails", arguments) is None
+        card = registry.card("mark_emails", arguments)
+    record.append_note(
+        chat.thread,
+        "t1",
+        "approval_requested",
+        {
+            "request_id": request_id,
+            "decision": {"refs": [ref.page() for ref in card.refs]},
+        },
+        db_path=chat.db,
+    )
+    between()
+    with snapshot.request(chat.thread, request_id, chat.db):
+        return card, registry.run("mark_emails", arguments)
+
+
 def test_an_asked_description_changes_the_emails_the_question_named(marking):
-    arguments = {"action": "archive", "words": "bill"}
-    assert registry.check("mark_emails", arguments) is None
-    card = registry.card("mark_emails", arguments)
+    card, result = asked_then_run(marking.chat, {"action": "archive", "words": "bill"})
+
     assert (card.title, card.rows, card.refs) == (
         "Archive this email?",
         (Row("Email", "Your bill"), Row("From", "billing@power.example")),
         (Ref("mail", BILL),),
     )
-
-    result = registry.run("mark_emails", arguments)
-
     assert str(result) == changed("Archived", BILL, by_number=False)
     assert labels_now(marking, BILL)[0] == []
-    # found once for the question, once again at the yes: never more
-    assert searched(marking) == ["bill", "bill"]
+    # found once for the question; the yes acts on the card's emails, no search
+    assert searched(marking) == ["bill"]
 
 
-def test_new_mail_that_matches_after_the_question_changes_nothing(marking):
+def test_new_mail_that_matches_after_the_question_is_left_alone(marking):
     arguments = {"action": "archive", "which": "unread", "count": 10}
-    assert registry.check("mark_emails", arguments) is None
-    asked = registry.card("mark_emails", arguments)
-    assert asked.refs == (Ref("mail", HIKE), Ref("mail", SHOP))
 
-    mark(marking, [BILL], "unread")  # now the bill matches too
-    result = registry.run("mark_emails", arguments)
-
-    assert (result.failed, str(result)) == (
-        True,
-        (
-            "The emails that match are not the ones the user was asked about any "
-            "more (new mail arrived). Nothing was changed; ask the user again."
-        ),
+    card, result = asked_then_run(
+        marking.chat,
+        arguments,
+        between=lambda: mark(marking, [BILL], "unread"),  # now the bill matches too
     )
-    assert "unlabel_thread" not in sent(marking)
-    assert labels_now(marking, HIKE)[0] == ["INBOX", "UNREAD"]
+
+    assert card.refs == (Ref("mail", HIKE), Ref("mail", SHOP))
+    assert str(result) == changed("Archived", HIKE, SHOP, by_number=False)
+    assert labels_now(marking, BILL)[0] == ["INBOX", "UNREAD"]  # not asked about
+    assert searched(marking) == ["in:inbox is:unread"]
 
 
 def test_marking_names_emails_so_its_result_is_outside_text():

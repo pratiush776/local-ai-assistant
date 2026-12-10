@@ -1418,7 +1418,8 @@ def _dropped(turn: _Turn) -> None:
 def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, bool]:
     """The caller's first step (`run_turn`'s `requests`): recorded as a reply with no
     text, resolved against the whole menu, then the turn goes on as after any tool
-    step. Returns as `_advance` does."""
+    step: a step that carries the turn's answer for code to write (`_Turn.coded`)
+    ends it with that, as in `_advance`. Returns as `_advance` does."""
     entry = record.append_assistant(
         turn.thread_id,
         turn.turn_id,
@@ -1427,6 +1428,7 @@ def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, boo
         stop_reason=None,
         db_path=turn.db_path,
     )
+    turn.coded = None
     outcome = yield from _resolve(
         turn, entry.payload["requests"], menu=registry.names()
     )
@@ -1434,6 +1436,8 @@ def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, boo
         return False
     if outcome != "done":
         return (yield from _end(turn, outcome))
+    if turn.coded is not None and not _failed(turn, entry.payload["requests"]):
+        return (yield from _coded_answer(turn, turn.coded))
     return (yield from _advance(turn))
 
 
@@ -1927,11 +1931,13 @@ def _run_tool(
     A result that showed a list or an item (``data["shown"]``) is kept as a snapshot
     with the turn (`snapshot.record`) and handed out as a ``show`` event; one that
     changed items (``data["changed"]``) as a ``changed`` event, also when it failed
-    for others of its items. A list its app's list
-    tool showed either carries the turn's answer for code to write (`_Turn.coded`) or,
-    when the person asked something about it (`show_or_question`), is recorded as its
-    rows with details for the model to answer from (the result's ``details``,
-    `builder.LIST_QUESTION`).
+    for others of its items. A list its app's list tool showed, as the only request
+    of its reply (`_alone`), either carries the turn's answer for code to write
+    (`_Turn.coded`) or, when the person asked something about it
+    (`show_or_question`), is recorded as its rows with details for the model to
+    answer from (the result's ``details``, `builder.LIST_QUESTION`). Beside other
+    requests it is neither: the model answers from all their results, the list read
+    beside its result as any snapshot is.
 
     ``tool_call`` is handed out before the tool runs, so a surface can show a slow
     tool (a web search) while it works; ``tool_result`` after its result is recorded.
@@ -1977,6 +1983,7 @@ def _run_tool(
         and request["name"] == words.list_tool
         and bool(shown.rows)
         and isinstance(answer, str)
+        and _alone(turn, request)
     )
     details = data.get("details")
     asked = (
@@ -2021,6 +2028,16 @@ def _run_tool(
     if changed is not None:
         yield changed
     return result
+
+
+def _alone(turn: _Turn, request: dict) -> bool:
+    """Whether `request` is the only request of the reply that asked for it."""
+    return any(
+        e.kind == "assistant"
+        and len(e.payload["requests"]) == 1
+        and e.payload["requests"][0]["id"] == request["id"]
+        for e in turn.own_entries()
+    )
 
 
 def _result(
@@ -2157,8 +2174,9 @@ def _approval(
 
 def _kept_decision(request: dict, entries: list[record.Entry]) -> dict:
     """The question asked about `request`, as it was kept with its
-    ``approval_requested`` note among the thread's `entries`. A note kept without one
-    has it made now (`_decision`), from the turn as it was when it was asked."""
+    ``approval_requested`` note among the thread's `entries`; one kept before its card
+    named the items it acts on has ``refs`` empty. A note kept without one has it made
+    now (`_decision`), from the turn as it was when it was asked."""
     asked = next(
         e
         for e in entries
@@ -2168,7 +2186,7 @@ def _kept_decision(request: dict, entries: list[record.Entry]) -> dict:
     )
     kept = asked.payload["data"].get("decision")
     if kept is not None:
-        return kept
+        return {**kept, "refs": kept.get("refs", [])}
     own = [e for e in entries if e.turn_id == asked.turn_id and e.id <= asked.id]
     return _decision(request, own, entries)
 

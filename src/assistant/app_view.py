@@ -73,8 +73,8 @@ class Item:
 class Listed:
     """One batch of a list: its items in order, the cursor of the next batch (None at
     the list's end), the list's label, and the position in the list of its first item
-    (`first`, from 1), counted from what precedes the batch in the list as it is now:
-    so a row keeps its position from one batch to the next when a row before the
+    (`first`, from 1): the one after the batch before it, carried by the cursor, so
+    two rows of one listing never share a position, also when a row before the
     cursor was added or removed in between."""
 
     items: tuple[Item, ...]
@@ -104,22 +104,30 @@ class NotConnected(Exception):
 class Provider(Protocol):
     """What one app offers to read and change its items. `app` is its name, `kind`
     the kind of its items, `tabs` its tabs in order (id: label; the first is where it
-    opens), `search` whether it takes the person's search words, `actions` the changes
-    by hand it takes, `opens` whether it has an open item."""
+    opens), `labels` each tab's list in the app's own words ("unread emails", the
+    `What.label` of that tab's list), `search` whether it takes the person's search
+    words, `actions` the changes by hand it takes, `opens` whether it has an open
+    item."""
 
     app: str
     kind: str
     tabs: dict[str, str]
+    labels: dict[str, str]
     search: bool
     actions: tuple[str, ...]
     opens: bool
 
     def list(self, tab: str | None, q: str | None, cursor: str | None) -> Listed:
-        """One batch of a list; `what` is its label."""
+        """One batch of a list; `what` is its label. Positions run on from batch to
+        batch of one listing (the cursor carries where the next batch starts)."""
         ...
 
-    def get(self, ids: Sequence[str]) -> dict[str, Item]:
-        """The items still there, by id."""
+    def get(
+        self, ids: Sequence[str], what: What | None = None, *, fetch: bool = True
+    ) -> dict[str, Item]:
+        """The items still there, by id, as the list `what` shows them (None: no
+        list says what they are of). Without `fetch`, read from this Mac only: an
+        item that is not there is left out (a chat read back)."""
         ...
 
     def open(self, id: str) -> dict | None:

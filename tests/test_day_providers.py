@@ -142,18 +142,20 @@ def test_a_reminders_cursor_neither_skips_nor_repeats_when_the_list_changes(conn
     assert before not in ids(second) and second.next is None
 
 
-def test_a_later_batchs_positions_count_the_rows_before_it_as_they_are_now(conn):
+def test_a_later_batchs_positions_run_on_from_the_batch_before_it(conn):
+    # the page numbers the rows it holds from the first batch on: a row added or
+    # removed before the cursor must not renumber the batch the person is reading next
     made = [
         remind(conn, f"Task {n}", "2024-05-15", f"{6 + n // 4:02d}:{n % 4 * 15:02d}")
         for n in range(30)
     ]
     first = REMINDERS.list("today", None, None)
-    assert first.first == 1
+    assert (first.first, len(first.items)) == (1, 25)
 
     remind(conn, "Early one", "2024-05-15", "05:00")  # one more before the cursor
-    assert REMINDERS.list("today", None, first.next).first == 27
+    assert REMINDERS.list("today", None, first.next).first == 26
     conn.execute("DELETE FROM reminders WHERE id IN (?,?)", made[:2])  # two fewer
-    assert REMINDERS.list("today", None, first.next).first == 25
+    assert REMINDERS.list("today", None, first.next).first == 26
 
     events = [
         event(
@@ -167,7 +169,7 @@ def test_a_later_batchs_positions_count_the_rows_before_it_as_they_are_now(conn)
     ]
     shown = CALENDAR.list("today", None, None)
     conn.execute("DELETE FROM events WHERE id=?", (events[0],))
-    assert CALENDAR.list("today", None, shown.next).first == 25
+    assert CALENDAR.list("today", None, shown.next).first == len(shown.items) + 1
 
 
 def test_reminders_are_read_by_id_and_a_gone_one_is_left_out(conn):

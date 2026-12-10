@@ -37,7 +37,9 @@ LAST_DAY = (
 
 # The tabs along the top of the list, in order: each one's id and its label.
 TABS = {"today": "Today", "week": "This week", "later": "Later", "done": "Done"}
-# What each tab's list is, in plain words for the model.
+# Each tab's list as the page and a message's screen name it (`What.label`).
+LABELS = {tab: label.lower() for tab, label in TABS.items()}
+# What each tab's list is, in plain words for the model, when a tool lists it.
 WHAT = {
     "today": "due today or overdue",
     "week": "for the next 7 days",
@@ -177,22 +179,25 @@ def _what(asked: _Asked, tab: str | None) -> str:
     return days or "not done"
 
 
-def _cursor(row: sqlite3.Row) -> str:
-    return json.dumps(list(_place(row)))
+def _cursor(row: sqlite3.Row, following: int) -> str:
+    """The cursor of the batch after `row`, which starts at position `following`."""
+    return json.dumps([*_place(row), following])
 
 
-def _after(cursor: str | None) -> tuple[str, str, int] | None:
-    """The place a cursor of `_cursor` holds; None for no cursor. Any other is a
-    `BadRequest` ("cursor")."""
+def _after(cursor: str | None) -> tuple[tuple[str, str, int] | None, int]:
+    """The place a cursor of `_cursor` holds (None for no cursor) and the position
+    its batch starts at. Any other is a `BadRequest` ("cursor")."""
     if cursor is None:
-        return None
+        return None, 1
     try:
-        day, at, rid = json.loads(cursor)
+        day, at, rid, first = json.loads(cursor)
     except (ValueError, TypeError):
         raise BadRequest("cursor") from None
     if not (isinstance(day, str) and isinstance(at, str) and type(rid) is int):
         raise BadRequest("cursor")
-    return day, at, rid
+    if type(first) is not int or first < 1:
+        raise BadRequest("cursor")
+    return (day, at, rid), first
 
 
 def reminder_id(id: str) -> int | None:
@@ -222,34 +227,37 @@ class Reminders:
     app = "reminders"
     kind = KIND
     tabs = TABS
+    labels = LABELS
     search = False
     actions = ("done", "undone")
     opens = False
 
     def list(self, tab: str | None, q: str | None, cursor: str | None) -> Listed:
         """One batch of a tab's list (the first tab with none), from the cursor's place
-        on, numbered from the rows before that place; its label is the tab's."""
+        on, numbered on from the batch before it; its label is the tab's."""
         if q is not None:
             raise BadRequest("query")
         tab = next(iter(TABS)) if tab is None else tab
         if tab not in TABS:
             raise BadRequest("tab")
-        after = _after(cursor)
+        after, first = _after(cursor)
         found = _found(_tab_asked(tab), tab)
-        before = 0  # the rows of the list before the batch, as it is now
         if after is not None:
-            rest = [row for row in found if _place(row) > after]
-            before, found = len(found) - len(rest), rest
+            found = [row for row in found if _place(row) > after]
         batch = found[:BATCH]
         more = len(found) > BATCH
         return Listed(
             tuple(_item(row) for row in batch),
-            _cursor(batch[-1]) if more else None,
-            TABS[tab].lower(),
-            first=before + 1,
+            _cursor(batch[-1], first + len(batch)) if more else None,
+            LABELS[tab],
+            first=first,
         )
 
-    def get(self, ids: Sequence[str]) -> dict[str, Item]:
+    def get(
+        self, ids: Sequence[str], what: What | None = None, *, fetch: bool = True
+    ) -> dict[str, Item]:
+        """The reminders still there, by id (`what` and `fetch` change nothing: they
+        are read from this Mac, the same in every list)."""
         return {id: _item(row) for id, row in stored(ids).items()}
 
     def open(self, id: str) -> None:

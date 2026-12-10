@@ -33,7 +33,9 @@ BATCH = 25  # rows a list gives at once
 
 # The tabs along the top of the list, in order: each one's id and its label.
 TABS = {"today": "Today", "tomorrow": "Tomorrow", "week": "This week"}
-# What each tab's list is, in plain words for the model.
+# Each tab's list as the page and a message's screen name it (`What.label`).
+LABELS = {tab: label.lower() for tab, label in TABS.items()}
+# What each tab's list is, in plain words for the model, when a tool lists it.
 WHAT = {"today": "today", "tomorrow": "tomorrow", "week": "this week"}
 
 # The lines around the rows for the model (`agent.snapshot.render`). Provisional: to be
@@ -158,24 +160,38 @@ def _what(asked: _Asked, tab: str | None) -> str:
     return f"from {first} to {when.in_words(asked.last)}"
 
 
-def _cursor(row: sqlite3.Row) -> str:
-    return json.dumps(list(_place(row)))
+def _one_day(what: What | None) -> bool:
+    """Whether the list `what` is of one day: one of the one-day tabs, or a list
+    `list_events` made of one day (`_what` names it "on <day>")."""
+    if what is None:
+        return False
+    if what.tab is not None:
+        asked = _tab_asked(what.tab) if what.tab in TABS else None
+        return asked is not None and asked.first == asked.last
+    return what.q is None and what.label.startswith("on ")
 
 
-def _after(cursor: str | None) -> tuple[str, int, str] | None:
-    """The place a cursor of `_cursor` holds; None for no cursor. Any other is a
-    `BadRequest` ("cursor")."""
+def _cursor(row: sqlite3.Row, following: int) -> str:
+    """The cursor of the batch after `row`, which starts at position `following`."""
+    return json.dumps([*_place(row), following])
+
+
+def _after(cursor: str | None) -> tuple[tuple[str, int, str] | None, int]:
+    """The place a cursor of `_cursor` holds (None for no cursor) and the position
+    its batch starts at. Any other is a `BadRequest` ("cursor")."""
     if cursor is None:
-        return None
+        return None, 1
     try:
-        start, number, event_id = json.loads(cursor)
+        start, number, event_id, first = json.loads(cursor)
     except (ValueError, TypeError):
         raise BadRequest("cursor") from None
     if not (
         isinstance(start, str) and type(number) is int and isinstance(event_id, str)
     ):
         raise BadRequest("cursor")
-    return start, number, event_id
+    if type(first) is not int or first < 1:
+        raise BadRequest("cursor")
+    return (start, number, event_id), first
 
 
 class Calendar:
@@ -184,38 +200,41 @@ class Calendar:
     app = "calendar"
     kind = KIND
     tabs = TABS
+    labels = LABELS
     search = False
     actions: tuple[str, ...] = ()
     opens = False
 
     def list(self, tab: str | None, q: str | None, cursor: str | None) -> Listed:
         """One batch of a tab's list (the first tab with none), from the cursor's place
-        on, numbered from the rows before that place; its label is the tab's."""
+        on, numbered on from the batch before it; its label is the tab's."""
         if q is not None:
             raise BadRequest("query")
         tab = next(iter(TABS)) if tab is None else tab
         if tab not in TABS:
             raise BadRequest("tab")
-        after = _after(cursor)
+        after, first = _after(cursor)
         asked = _tab_asked(tab)
         found = _found(asked)
-        before = 0  # the rows of the list before the batch, as it is now
         if after is not None:
-            rest = [row for row in found if _place(row) > after]
-            before, found = len(found) - len(rest), rest
+            found = [row for row in found if _place(row) > after]
         batch = found[:BATCH]
         more = len(found) > BATCH
         one_day = asked.first == asked.last
         return Listed(
             tuple(_item(row, one_day) for row in batch),
-            _cursor(batch[-1]) if more else None,
-            TABS[tab].lower(),
-            first=before + 1,
+            _cursor(batch[-1], first + len(batch)) if more else None,
+            LABELS[tab],
+            first=first,
         )
 
-    def get(self, ids: Sequence[str]) -> dict[str, Item]:
-        """The events of `ids` still there, each with its day (no list says which day
-        it is of)."""
+    def get(
+        self, ids: Sequence[str], what: What | None = None, *, fetch: bool = True
+    ) -> dict[str, Item]:
+        """The events of `ids` still there, as the list `what` shows them: in a list
+        of one day (`_one_day`) by their times alone, else each with its day (`fetch`
+        changes nothing: they are read from this Mac)."""
+        one_day = _one_day(what)
         wanted = list(dict.fromkeys(ids))
         if not wanted:
             return {}
@@ -226,7 +245,7 @@ class Calendar:
                 f"WHERE id IN ({','.join('?' * len(wanted))})",
                 wanted,
             ).fetchall()
-        return {str(row["id"]): _item(row, one_day=False) for row in found}
+        return {str(row["id"]): _item(row, one_day) for row in found}
 
     def open(self, id: str) -> None:
         """Calendar has no open item."""
