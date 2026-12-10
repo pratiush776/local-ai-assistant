@@ -1,7 +1,7 @@
 """Reminders as an app (`assistant.reminders_view`) in a chat turn, on the real store:
 `list_reminders` in a chat turn shows its list (a ``show`` event and a snapshot), tells
-the model only how many, and code writes the turn's one line; nothing found opens
-nothing; the rows are the user's own text, never counted as a stranger's; a later
+the model only how many, and code writes the turn's one line; nothing found opens the
+empty list, and the model answers; the rows are the user's own text, never counted as a stranger's; a later
 message with no screen reads the chat's last list beside it, as the store has it now;
 `update_reminder` and `delete_reminder` take a row's number from the list the reply was
 written from, ask with that reminder named (the card's ``refs``), and the yes ends the
@@ -294,23 +294,37 @@ def test_the_next_turn_reads_the_list_beside_its_message_as_the_store_has_it_now
     assert newest.endswith("\n\nand now?")
 
 
-def test_nothing_found_opens_nothing_and_the_model_answers(model_server, thread, db):
+EMPTY_TODAY = "[An empty list of reminders was shown here (due today or overdue).]"
+
+
+def test_nothing_found_opens_the_empty_list_and_the_model_answers(
+    model_server, thread, db
+):
     model_server.script(
         final(tool_calls=[tool_call("list_reminders", {"date": TODAY})]),
         reply("Nothing is due today."),
     )
     events = turn(thread, db, "what are my reminders today?")
 
-    assert shows(events) == []
+    # the island opens on the empty list, where the page says there is nothing
+    [show] = shows(events)
+    assert show["app"] == "reminders"
+    assert show["what"] == {"tab": "today", "q": None, "label": "due today or overdue"}
+    assert (show["rows"], show["open"]) == ([], None)
     [result] = results(events)
     assert result.data["result"] == "No reminders on 2026-12-04 (Friday)."
     assert said(events) == "Nothing is due today."  # the model's words
-    assert snapshot.last(thread, db_path=db) is None
+    # in its turn the model reads only the result: it says there is nothing
+    assert tool_contents(model_server) == ["No reminders on 2026-12-04 (Friday)."]
+    kept = snapshot.last(thread, db_path=db)
+    assert (kept.source, kept.rows, kept.open) == ("tool", (), None)
 
-    # on a later turn its result is what it said
+    # on a later turn its result, and the empty list it showed
     model_server.script(reply("Ok."))
     turn(thread, db, "thanks")
-    assert tool_contents(model_server) == ["No reminders on 2026-12-04 (Friday)."]
+    assert tool_contents(model_server) == [
+        f"No reminders on 2026-12-04 (Friday).\n\n{EMPTY_TODAY}"
+    ]
 
 
 def test_with_another_list_tool_in_the_turn_the_model_answers_from_both(

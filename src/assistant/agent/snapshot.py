@@ -80,6 +80,7 @@ ROWS_NOT_KNOWN = (
 )
 LINE = "[A list of {count} was shown here{what}. Its numbers no longer apply.]"
 LINE_OPEN = "[One {noun} was shown here. Its number no longer applies.]"
+LINE_EMPTY = "[An empty list of {nouns} was shown here{what}.]"
 HAND_SEEN = "[On the user's screen, by hand: {line}]"
 # What a tool is told when a number names nothing (`number`): the model asks.
 NO_SUCH_ROW = (
@@ -607,14 +608,18 @@ def _opened_text(provider, ref: Ref) -> str | None:
 
 def line(snapshot: Snapshot) -> str:
     """The one-line form of a snapshot whose turn has ended: "[A list of 8 emails was
-    shown here (unread). Its numbers no longer apply.]". Read from the snapshot alone,
-    so it is the same on every later request."""
+    shown here (unread). Its numbers no longer apply.]"; a list with no rows and
+    nothing open is said to be empty (`LINE_EMPTY`). Read from the snapshot alone, so
+    it is the same on every later request."""
     words = _words(snapshot.app)
+    label = snapshot.what.label if snapshot.what is not None else ""
+    if not snapshot.rows and snapshot.open is None:
+        nouns = words.nouns if words else "items"
+        return LINE_EMPTY.format(nouns=nouns, what=f" ({label})" if label else "")
     if not snapshot.rows or (snapshot.source == "tool" and snapshot.open is not None):
         # an item a tool opened: the list it was opened from has a line of its own
         return LINE_OPEN.format(noun=words.noun if words else "item")
     count = words.count(len(snapshot.rows)) if words else f"{len(snapshot.rows)} items"
-    label = snapshot.what.label if snapshot.what is not None else ""
     return LINE.format(count=count, what=f" ({label})" if label else "")
 
 
@@ -645,9 +650,9 @@ def texts(
     result already holds it: a tool's list the person asked something about, read in
     full as that result's details (`builder.LIST_QUESTION`); and the item an app's open
     tool opened (Mail's `read_email`), whose result is its text, beside the list it was
-    opened from, which its turn already read with the snapshot it came from. A close
-    adds nothing: its result says it. Also: the tools whose text written by others the
-    full ones carry (`_reads`)."""
+    opened from, which its turn already read with the snapshot it came from. Neither do
+    a close and the empty list of an app's list tool: their results say it. Also: the
+    tools whose text written by others the full ones carry (`_reads`)."""
     ended = {e.turn_id for e in entries if _is(e, "cleared")}
     asked = {
         e.payload["data"]["request_id"]
@@ -664,6 +669,11 @@ def texts(
         request_id
         for request_id, name in tools.items()
         if any(name == words.open_tool for words in apps.APPS.values())
+    }
+    listing = {
+        request_id
+        for request_id, name in tools.items()
+        if any(name == words.list_tool for words in apps.APPS.values())
     }
     messages: dict[str, int] = {}
     results: dict[str, int] = {}
@@ -693,10 +703,15 @@ def texts(
             target = results.get(snapshot.request_id)
         if target is None:
             continue
+        found_none = (
+            snapshot.request_id in listing
+            and not snapshot.rows
+            and snapshot.open is None
+        )
         if e.turn_id in ended:
             beside.setdefault(target, []).append(line(snapshot))
         elif snapshot.source == "screen" or not (
-            snapshot.request_id in asked or snapshot.request_id in opened
+            snapshot.request_id in asked or snapshot.request_id in opened or found_none
         ):
             full = rendered(snapshot)
             beside.setdefault(target, []).append(full.text)

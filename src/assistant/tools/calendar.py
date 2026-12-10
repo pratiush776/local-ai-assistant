@@ -6,8 +6,8 @@ result outside a chat turn, so a request to move or cancel one says which event 
 means. An id is never given to a second event (`store.new_event_id`).
 
 Calendar is an app the island holds (`assistant.calendar_view`). In a chat turn a list
-that `list_events` finds is shown to the person (its result's ``shown``) and the model
-is told only how many; `update_event` and `delete_event` take a row's number as well as
+that `list_events` finds, an empty one too, is shown to the person (its result's
+``shown``) and the model is told only how many; `update_event` and `delete_event` take a row's number as well as
 an id: a number of the list the model's reply was written from (`snapshot.number`),
 however the list changed since, so the question and the yes name that event (the
 card's ``refs``). Every change says which event it changed (its result's ``changed``),
@@ -209,8 +209,9 @@ def _ref(event_id: object) -> Ref:
 
 def _list_events(date: str, until: str | None = None) -> str | ToolResult:
     """The events asked for: in a chat turn, shown to the person, the model told only
-    how many, with the turn's one-line answer (`calendar_view.receipt`); else, and
-    when none is found, as lines for the model."""
+    how many, with the turn's one-line answer (`calendar_view.receipt`); else as
+    lines for the model. None found, the model is told so, and in a chat turn the
+    list is shown empty."""
     first = when.day(date)
     last = first if until is None else when.day(until)
     if last < first:
@@ -225,14 +226,15 @@ def _list_events(date: str, until: str | None = None) -> str | ToolResult:
             f"WHERE substr(start, 1, 10) BETWEEN ? AND ? {_ORDER}",
             (first.isoformat(), last.isoformat()),
         ).fetchall()
-    shown = calendar_view.receipt(date, until) if turn() is not None else None
-    if shown is not None:
-        return shown
+    if last == first:
+        none = f"No events on {when.label(first)}."
+    else:
+        none = f"No events from {first} to {last}."
+    if turn() is not None:
+        return calendar_view.receipt(date, until, none=none)
     if rows:
         return _listing(rows, "give a shorter range")
-    if last == first:
-        return f"No events on {when.label(first)}."
-    return f"No events from {first} to {last}."
+    return none
 
 
 def _find_event(title: str) -> str:

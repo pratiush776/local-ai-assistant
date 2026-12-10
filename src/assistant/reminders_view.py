@@ -8,8 +8,8 @@ as a stranger's. The page reads them through `PROVIDER` (a tab's list in batches
 `BATCH`, by a cursor that holds the last row's place in the list's order, so a reminder
 added or removed between batches is neither skipped nor shown twice; reminders by id; a
 reminder marked done or not done by hand). A list `list_reminders` finds in a chat turn
-is shown to the person (`receipt`: the result's ``shown``), and the model is told only
-how many; a list asked with a tab's arguments is that tab's list, so the model's list of
+is shown to the person (`receipt`: the result's ``shown``), also when it is empty, and
+the model is told only how many (none: what it asked for found nothing); a list asked with a tab's arguments is that tab's list, so the model's list of
 today holds the overdue ones too. A change made in a chat turn names its reminder by its
 text, never by an id the model could take for a row's number, and brings its fact line,
 which the model reads as the turn's reply once the user said yes to it (`said`).
@@ -285,21 +285,27 @@ PROVIDER = Reminders()
 
 
 def receipt(
-    date: str | None = None, until: str | None = None, done=None
-) -> ToolResult | None:
-    """What `list_reminders` tells the model when it finds reminders in a chat turn
-    (its arguments; the tab's list when they are a tab's): how many it shows
-    (`app_view.SHOWN`: how many matched too, when the list was cut at `BATCH`), with
-    the turn's one-line answer (``data["answer"]``), the rows as the model reads them
-    for a question about the list (``data["details"]``), and the list shown to the
-    person (``data["shown"]``). None when it finds none."""
+    date: str | None = None, until: str | None = None, done=None, *, none: str
+) -> ToolResult:
+    """What `list_reminders` tells the model in a chat turn (its arguments; the tab's
+    list when they are a tab's): how many it shows (`app_view.SHOWN`: how many matched
+    too, when the list was cut at `BATCH`), with the turn's one-line answer
+    (``data["answer"]``), the rows as the model reads them for a question about the
+    list (``data["details"]``), and the list shown to the person (``data["shown"]``).
+    When it finds none, `none` (what the model is told) and the list shown empty."""
     asked = _asked(date, until, done)
     tab = _tab(asked)
     found = _found(asked, tab)
-    if not found:
-        return None
     items = [_item(row) for row in found[:BATCH]]
     what = _what(asked, tab)
+    shown = {
+        "app": APP.name,
+        "what": What(tab, None, what),
+        "rows": [(item.ref, n) for n, item in enumerate(items, 1)],
+        "open": None,
+    }
+    if not found:
+        return ToolResult(none, data={"shown": shown})
     count, total = len(items), len(found)
     if total > count and tab == "today":
         answer = LISTED_TODAY_CUT.format(count=APP.count(total), shown=count)
@@ -312,12 +318,6 @@ def receipt(
     else:
         answer = LISTED.format(count=APP.count(count), what=what)
     details = "\n".join(f"{n}. {item.line}" for n, item in enumerate(items, 1))
-    shown = {
-        "app": APP.name,
-        "what": What(tab, None, what),
-        "rows": [(item.ref, n) for n, item in enumerate(items, 1)],
-        "open": None,
-    }
     return ToolResult(
         APP.shown(count, what, total),
         data={"answer": answer, "details": details, "shown": shown},

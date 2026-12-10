@@ -24,7 +24,13 @@
 //                  the message's `screen` has open: back from the open email to its list (a
 //                  `show` of that list, nothing open), closed (the `show` `{"app": null,
 //                  "open": null}`, no part), or a tab's first batch; then one line. With
-//                  nothing open, nothing back to, or no such tab, it says so.
+//                  nothing open, nothing back to, or no such tab, it says so. A tab is
+//                  named loosely, as the backend names it ("go to unread tabs").
+//   "open the clock", "open mail", "show me my reminders app"  open that app (the
+//                  `screen` tool's open), whatever is on the screen: a `show` of its
+//                  first tab's first batch (Clock: its own list), then one line
+//   "open my calendar on the day after tomorrow"  a day with nothing on: a `show` of
+//                  that day's list, empty, then the model's line saying so
 //   "still open"   shows every reminder not done, a list that is neither a tab nor a
 //                  search (a `show`), then one line
 //   "reminders"    shows today's reminders (a `show`), then one line
@@ -1357,16 +1363,50 @@ function move(text, screen, thread) {
     }
     return { show: close, said: `Closed ${app.title}.` }
   }
-  const named = /\bgo to (\w+)/.exec(text)[1]
+  const named = /\bgo to (.+?)[.!?]*$/.exec(text)[1]
   if (app.tabs.length === 0) return { show: null, said: `${app.title} has no tabs.` }
-  const tab = app.tabs.find((t) => [t.id, t.label.toLowerCase(), t.words].includes(named))
-  if (!tab) {
+  const found = app.tabs.filter((t) => plainName(named) !== '' && [t.id, t.label, t.words].some((n) => plainName(n) === plainName(named)))
+  if (found.length !== 1) {
     const tabs = app.tabs.map((t) => t.label).join(', ')
-    return { show: null, said: `${app.title} has no tab called "${named}". Its tabs: ${tabs}.` }
+    const said = found.length === 0 ? `${app.title} has no tab called "${named}".` : `"${named}" names more than one tab of ${app.title}.`
+    return { show: null, said: `${said} Its tabs: ${tabs}.` }
   }
+  const [tab] = found
   const rows = () => rowsOf(screen.app, app.list(tab.id, null).slice(0, BATCH), tab.id)
   return { show: () => shows(thread, screen.app, whatOf(screen.app, tab.id, null), rows(), null), said: `Switched to ${tab.label}.` }
 }
+
+/**
+ * A tab's or an app's name as the backend compares it: in lower case, without "the", a
+ * leading "my", and a closing "tab", "tabs", "emails", "ones", "list" or "app", as long as
+ * one word is left ("the unread tab", "unread emails", "my reminders app").
+ */
+function plainName(said) {
+  const words = said.toLowerCase().split(/\s+/).filter((word) => word !== '' && word !== 'the')
+  while (words.length > 1 && words[0] === 'my') words.shift()
+  while (words.length > 1 && ['tab', 'tabs', 'emails', 'ones', 'list', 'app'].includes(words.at(-1))) words.pop()
+  return words.join(' ')
+}
+
+/**
+ * What the `screen` tool's open does for "open the clock" ("open mail", "open my reminders
+ * app"), on any screen: the app's first tab, or Clock's own list, nothing open, as a `show`
+ * (made as it is sent), and what is said after it; `null` for no app of that name.
+ */
+function openApp(named, thread) {
+  const id = Object.keys(APPS).find((app) => [app, APPS[app].title].some((n) => plainName(n) === plainName(named)))
+  if (!id) return null
+  const app = APPS[id]
+  const tab = app.tabs[0]?.id ?? null
+  const rows = () => rowsOf(id, app.list(tab, null).slice(0, BATCH), tab)
+  return { show: () => shows(thread, id, whatOf(id, tab, null), rows(), null), said: `Opened ${app.title}.` }
+}
+
+/** "open the clock", "open mail", "show me my reminders app": the `screen` tool's open, by the app's name. */
+const OPEN_APP = /^(?:open ((?:the |my )?(?:mail|reminders|calendar|clock)(?: app)?)|show me ((?:the |my )?(?:mail|reminders|calendar|clock) app))[.!?]*$/
+
+/** The day the stand-in's calendar has nothing on: the day after tomorrow. */
+const EMPTY_DAY = 2
 
 /**
  * The scripted events of a turn, each with its time from the start in ms. `waiting` is the
@@ -1450,6 +1490,28 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     if (moved.show) steps.push({ at, event: 'show', data: moved.show })
     at += 300
     say(moved.said)
+    done(null)
+  } else if (OPEN_APP.test(text.trim())) {
+    // The `screen` tool's open: the app by its name, whatever is on the screen.
+    steps.push({ at, event: 'tool_call', data: { name: 'screen', label: 'Moving around the app…' } })
+    at += 300
+    const [, opens, shown] = OPEN_APP.exec(text.trim())
+    const opened = openApp(opens ?? shown, thread)
+    steps.push({ at, event: 'tool_result', data: { name: 'screen', ok: true } })
+    steps.push({ at, event: 'show', data: opened.show })
+    at += 300
+    say(opened.said)
+    done(null)
+  } else if (text.includes('open my calendar on the day after tomorrow')) {
+    // A day with nothing on: the list is shown empty, a list that is no tab, and the
+    // model says there is nothing.
+    const what = { tab: null, q: null, label: `on ${dayInWords(EMPTY_DAY)}` }
+    steps.push({ at, event: 'tool_call', data: { name: 'list_events', label: 'Checking your calendar…' } })
+    at += LOOKUP_MS
+    steps.push({ at, event: 'tool_result', data: { name: 'list_events', ok: true } })
+    show('calendar', what, () => [])
+    at += 300
+    say(`Nothing is on for ${dayInWords(EMPTY_DAY)}.`)
     done(null)
   } else if (text.includes('electricity')) {
     steps.push({ at, event: 'tool_call', data: { name: 'mail_search', label: 'Reading your mail…' } })

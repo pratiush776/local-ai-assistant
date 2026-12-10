@@ -655,7 +655,8 @@ class _Gmail:
         (``data["shown"]``); with nothing held back, also the turn's one-line answer
         (``data["answer"]``, `_listed`) and the rows with their previews for a question
         about the list (``data["details"]``, `_details`). A search that found nothing
-        shows nothing: the model is told what was asked, and the adverts left out."""
+        shows its list empty: the model is told what was asked, and the adverts left
+        out."""
         ask = _Ask.of(**arguments)
         tab = _tab(self.door, ask)
         found: list[dict] = []
@@ -669,21 +670,21 @@ class _Gmail:
                 return page
             found = mail_copy.threads(page)
             held = _withheld(page, self.door.server)
+        shown = {
+            "app": mail_view.APP.name,
+            "what": app_view.What(
+                tab,
+                None,
+                mail_view.LABELS[tab] if tab is not None else ask.listed_as(),
+            ),
+            "rows": [
+                (app_view.Ref(mail_view.KIND, str(t["id"])), n)
+                for n, t in enumerate(found, start=1)
+            ],
+            "open": None,
+        }
         if found:
             said = mail_view.APP.shown(len(found), ask.what())
-            shown = {
-                "app": mail_view.APP.name,
-                "what": app_view.What(
-                    tab,
-                    None,
-                    mail_view.LABELS[tab] if tab is not None else ask.listed_as(),
-                ),
-                "rows": [
-                    (app_view.Ref(mail_view.KIND, str(t["id"])), n)
-                    for n, t in enumerate(found, start=1)
-                ],
-                "open": None,
-            }
             if held:
                 return ToolResult("\n".join([said, *held]), data={"shown": shown})
             data = {
@@ -693,12 +694,12 @@ class _Gmail:
             }
             return ToolResult(said, data=data)
         if held:  # all of it held back: not "no emails", which would contradict it
-            return ToolResult("\n".join(held))
+            return ToolResult("\n".join(held), data={"shown": shown})
         missing = self._missing(ask.label) if ask.label is not None else None
         if missing is not None:
-            return ToolResult(missing)
+            return ToolResult(missing, data={"shown": shown})
         adverts = self._adverts(ask) if ask.hides_adverts else None
-        return ToolResult(_nothing(ask, adverts))
+        return ToolResult(_nothing(ask, adverts), data={"shown": shown})
 
     def read(self, number: Any = None, find: Any = None) -> ToolResult:
         """Open the email numbered `number` on the list its reply was written from

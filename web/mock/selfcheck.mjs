@@ -332,6 +332,65 @@ try {
     assert.deepEqual(data.what, shown.what)
   })
 
+  await check('the `screen` tool: back, a tab named loosely, close; an app opened by its name', async () => {
+    const id = await chat(null)
+    const said = (sent) => sent.filter((e) => e.event === 'delta').map((e) => e.data.text).join('')
+    const send = (text, screen, client) => events(`/v0/threads/${id}/messages`, { text, client_id: client, screen })
+    const starred = (await get('/v0/apps/mail/items?tab=starred')).body.rows
+    const open = { app: 'mail', what: { tab: 'starred' }, rows: [], open: starred[0].ref }
+
+    const back = await send('go back', open, 'm1')
+    const list = back.find((e) => e.event === 'show').data
+    show(list, 'mail', 'back')
+    assert.equal(list.open, null, 'back: nothing open')
+    assert.deepEqual(list.what, { tab: 'starred', q: null, label: 'starred emails' })
+    assert.equal(said(back), 'Back to the list.')
+
+    const onList = { app: 'mail', what: { tab: 'starred' }, rows: [], open: null }
+    const tab = await send('go to unread tabs', onList, 'm2')
+    const unread = tab.find((e) => e.event === 'show').data
+    show(unread, 'mail', 'tab')
+    assert.equal(unread.what.tab, 'unread', '"unread tabs" names Unread')
+    assert.equal(said(tab), 'Switched to Unread.')
+    const spam = await send('go to spam', onList, 'm3')
+    assert.ok(!spam.some((e) => e.event === 'show'), 'no such tab: no show')
+    assert.equal(said(spam), 'Mail has no tab called "spam". Its tabs: All, Unread, Starred.')
+
+    const close = await send('close it', onList, 'm4')
+    assert.deepEqual(close.find((e) => e.event === 'show').data, { app: null, open: null })
+    assert.equal(said(close), 'Closed Mail.')
+    const parts = (await get(`/v0/threads/${id}`)).body.turns.at(-1).parts
+    assert.ok(!parts.some((p) => p.type === 'shown'), 'a close is no part')
+
+    for (const [text, app, tab] of [
+      ['open the clock', 'clock', null],
+      ['open mail', 'mail', 'all'],
+      ['show me my reminders app', 'reminders', 'today'],
+    ]) {
+      const sent = await send(text, null, text)
+      const at = sent.findIndex((e) => e.event === 'show')
+      assert.equal(sent[at - 1].event, 'tool_result', `${text}: after its tool result`)
+      show(sent[at].data, app, text)
+      assert.equal(sent[at].data.what.tab, tab, `${text}: its first tab`)
+      assert.equal(sent[at].data.open, null)
+      assert.equal(said(sent), `Opened ${app.charAt(0).toUpperCase()}${app.slice(1)}.`)
+    }
+    const listed = await send('Show me my reminders', null, 'm5')
+    assert.equal(listed.find((e) => e.event === 'tool_result').data.name, 'list_reminders', 'a list, not the app opened')
+  })
+
+  await check('a list that finds nothing is still shown, empty', async () => {
+    const id = await chat(null)
+    const text = 'open my calendar on the day after tomorrow'
+    const sent = await events(`/v0/threads/${id}/messages`, { text, client_id: 'e1' })
+    const { data } = sent.find((e) => e.event === 'show')
+    show(data, 'calendar', 'empty day')
+    assert.deepEqual(data.rows, [], 'empty day: no rows')
+    assert.equal(data.what.tab, null, 'a day that is no tab')
+    const part = (await get(`/v0/threads/${id}`)).body.turns[0].parts.find((p) => p.type === 'shown')
+    assert.equal(part.count, 0, 'its part shows it empty')
+  })
+
   await check('"Summarize the second one" stays a short answer', async () => {
     const id = await chat(null)
     const sent = await events(`/v0/threads/${id}/messages`, { text: 'Summarize the second one', client_id: 's1' })

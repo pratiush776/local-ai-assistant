@@ -1,25 +1,27 @@
 """`screen`: Splash moves the island when the person asks, as their own clicks would:
-back from the open email to its list, close the app, the list of one of its tabs. It
-keeps nothing: it reads what is on the screen from the snapshot its reply was written
-from, and says what it shows (``data["shown"]``), which the turn engine records and
-sends the page as a ``show``; a close is the ``show`` with no app. Alone in its reply,
-the turn ends on its one coded line, with no second model call.
+back from the open email to its list, close the app, the list of one of its tabs, and
+any app opened by its name, also with nothing open. A tab or an app is named as a
+person names it. It keeps nothing: it reads what is on the screen from the snapshot its
+reply was written from, and says what it shows (``data["shown"]``), which the turn
+engine records and sends the page as a ``show``; a close is the ``show`` with no app.
+Alone in its reply, the turn ends on its one coded line, with no second model call.
 
 The apps' providers are fakes (`test_snapshot.Shelf`), the model is scripted; no model
 server, no network.
 """
 
+import pytest
 import test_snapshot
 from fake_model_server import final, reply, tool_call
 from test_screen_context import results, ticked  # noqa: F401 (a fixture)
 from test_snapshot import THREAD, screen, turn
 
-from assistant import apps
+from assistant import apps, calendar_view, mail_view, reminders_view
 from assistant.agent import engine, snapshot
 from assistant.app_view import Ref, What
 from assistant.tools import registry
 from assistant.tools import screen as screen_tool
-from assistant.tools.tool import ToolResult
+from assistant.tools.tool import Failure, ToolResult
 
 shelves = test_snapshot.shelves  # the apps' providers, fakes
 db = test_snapshot.db
@@ -199,6 +201,64 @@ def test_a_tab_is_named_by_its_name_in_any_case(model_server, db, shelves):
     assert show["what"]["tab"] == "unread"
 
 
+def tabs_of(view) -> dict:
+    """An app's tabs as `screen` names them: each by its id, name and list's words."""
+    names = view.APP.tabs
+    return {tab: (tab, name, view.LABELS[tab]) for tab, name in names.items()}
+
+
+@pytest.mark.parametrize(
+    ("view", "said", "tab"),
+    [
+        (mail_view, "unread tabs", "unread"),
+        (mail_view, "Unread", "unread"),
+        (mail_view, "unread emails", "unread"),
+        (mail_view, "the unread tab", "unread"),
+        (mail_view, "the Unread ones", "unread"),
+        (mail_view, "starred list", "starred"),
+        (mail_view, "newest emails", "all"),
+        (calendar_view, "this week", "week"),
+        (calendar_view, "week", "week"),
+        (calendar_view, "This Week tab", "week"),
+        (calendar_view, "tomorrow", "tomorrow"),
+        (reminders_view, "the done ones", "done"),
+    ],
+)
+def test_a_tab_is_named_as_a_person_names_it(view, said, tab):
+    assert screen_tool._named(said, tabs_of(view)) == {tab}
+
+
+@pytest.mark.parametrize("said", ["spam", "tab", "the", "unread starred", "emails"])
+def test_words_that_name_no_tab_name_none(said):
+    assert screen_tool._named(said, tabs_of(mail_view)) == set()
+
+
+def test_a_loosely_named_tab_is_switched_to(model_server, db, shelves):
+    model_server.script(asked("tab", tab="unread tabs"))
+
+    events = turn(db, "go to unread tabs", email_open())
+
+    [show] = shows(events)
+    assert show["what"]["tab"] == "unread"
+    assert said(events) == "Switched to Unread."
+
+
+def test_a_name_two_tabs_answer_to_is_refused_naming_the_tabs(
+    model_server, db, shelves
+):
+    shelves["mail"].tabs = {"new": "New", "newest": "New list"}
+    model_server.script(asked("tab", tab="new"), reply("Which one?"))
+
+    events = turn(db, "go to new", screen("mail", "mail", ("m1",), tab="new"))
+
+    last = results(db)[-1]
+    assert last["is_error"]
+    assert last["result"] == (
+        '"new" names more than one tab of Mail. Its tabs: New, New list.'
+    )
+    assert shows(events) == []
+
+
 def test_an_unknown_tab_names_the_tabs_there_are(model_server, db, shelves):
     model_server.script(asked("tab", tab="Spam"), reply("There is no Spam tab."))
 
@@ -223,6 +283,106 @@ def test_an_app_with_no_tabs_says_so(model_server, db, shelves, monkeypatch):
     turn(db, "go to today", on_clock)
 
     assert results(db)[-1]["result"] == "Clock has no tabs."
+
+
+# ---------- open ----------
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Clock's provider, a fake with no tabs: one reminder still to come today."""
+    shelf = test_snapshot.Shelf("clock", "reminder", {"r1": "Call the bank"})
+    monkeypatch.setitem(apps.PROVIDERS, "clock", shelf)
+    return shelf
+
+
+def test_open_the_clock_with_nothing_on_the_screen(model_server, db, shelves, clock):
+    model_server.script(asked("open", app="the clock"))
+
+    events = turn(db, "open the clock")  # nothing is open
+
+    [show] = shows(events)
+    assert show["app"] == "clock"
+    assert show["what"] == {"tab": None, "q": None, "label": "all"}  # the fake's
+    assert [(row["ref"]["id"], row["pos"]) for row in show["rows"]] == [("r1", 1)]
+    assert show["open"] is None
+    assert results(db)[-1]["result"] == apps.APPS["clock"].shown(1, "all")
+    # alone in its reply: code ends the turn
+    assert said(events) == "Opened Clock."
+    assert len(model_server.chats) == 1
+    assert snapshot.last(THREAD, db_path=db).app == "clock"
+
+
+@pytest.mark.parametrize(
+    ("app", "name", "tab"),
+    [
+        ("Mail", "mail", "all"),
+        ("the mail app", "mail", "all"),
+        ("my Reminders app", "reminders", "today"),
+        ("REMINDERS", "reminders", "today"),
+    ],
+)
+def test_open_shows_the_first_tab_of_the_app_named(
+    model_server, db, shelves, app, name, tab
+):
+    model_server.script(asked("open", app=app))
+
+    events = turn(db, "open it", screen())  # another list is open: it is left
+
+    [show] = shows(events)
+    assert (show["app"], show["what"]["tab"], show["open"]) == (name, tab, None)
+    assert said(events) == f"Opened {apps.APPS[name].title}."
+
+
+def test_open_an_app_whose_list_is_empty_shows_it_empty(
+    model_server, db, shelves, monkeypatch
+):
+    empty = test_snapshot.Shelf(
+        "calendar", "event", {}, tabs={"today": "Today", "week": "This week"}
+    )
+    monkeypatch.setitem(apps.PROVIDERS, "calendar", empty)
+    model_server.script(asked("open", app="Calendar"))
+
+    events = turn(db, "open my calendar")
+
+    [show] = shows(events)
+    assert show["app"] == "calendar"
+    assert show["what"] == {"tab": "today", "q": None, "label": "today"}
+    assert show["rows"] == []
+    assert said(events) == "Opened Calendar."
+    # once the turn ended, the model reads it as the empty list it was
+    kept = snapshot.last(THREAD, db_path=db)
+    assert snapshot.line(kept) == "[An empty list of events was shown here (today).]"
+
+
+def test_an_unknown_app_is_refused_naming_the_apps(model_server, db, shelves):
+    model_server.script(asked("open", app="Photos"), reply("There is no Photos app."))
+
+    events = turn(db, "open photos")
+
+    last = results(db)[-1]
+    assert last["is_error"]
+    assert last["result"] == (
+        'There is no app called "Photos". The apps: Mail, Reminders, Calendar, Clock.'
+    )
+    assert shows(events) == []
+
+
+def test_open_with_no_app_says_which_to_name():
+    with pytest.raises(Failure) as refused:
+        screen_tool.move("open")
+    assert str(refused.value) == (
+        "Say which app in app: Mail, Reminders, Calendar, Clock."
+    )
+
+
+def test_an_empty_list_reads_as_empty_once_its_turn_ended():
+    empty = snapshot.Snapshot(
+        "s1", "tool", "c1", "mail", What("unread", None, "unread emails"), (), None
+    )
+    assert snapshot.line(empty) == (
+        "[An empty list of emails was shown here (unread emails).]"
+    )
 
 
 # ---------- nothing on the screen ----------

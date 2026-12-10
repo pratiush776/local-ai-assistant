@@ -1,7 +1,7 @@
 """Calendar as an app (`assistant.calendar_view`) in a chat turn, on the real store:
 `list_events` in a chat turn shows its list (a ``show`` event and a snapshot), tells
-the model only how many, and code writes the turn's one line; nothing found opens
-nothing; the rows are the user's own calendar, never counted as a stranger's; a
+the model only how many, and code writes the turn's one line; nothing found opens the
+empty list, and the model answers; the rows are the user's own calendar, never counted as a stranger's; a
 message's screen is read beside it; `update_event` and `delete_event` take a row's
 number from the list the reply was written from, ask with that event named (the
 card's ``refs``), and the yes ends the turn with code's line naming it, as an add
@@ -284,23 +284,55 @@ def test_an_event_past_midnight_names_its_days_in_a_list_of_one_day(
     ]
 
 
-def test_nothing_found_opens_nothing_and_the_model_answers(model_server, thread, db):
+def test_nothing_found_opens_the_empty_list_and_the_model_answers(
+    model_server, thread, db
+):
     model_server.script(
         final(tool_calls=[tool_call("list_events", {"date": TOMORROW})]),
         reply("Nothing tomorrow."),
     )
     events = turn(thread, db, "what's on my calendar tomorrow?")
 
-    assert shows(events) == []
+    # the island opens on the empty list, where the page says there is nothing
+    [show] = shows(events)
+    assert show["app"] == "calendar"
+    assert show["what"] == {"tab": "tomorrow", "q": None, "label": "tomorrow"}
+    assert (show["rows"], show["open"]) == ([], None)
     [result] = results(events)
     assert result.data["result"] == "No events on 2026-12-05 (Saturday)."
     assert said(events) == "Nothing tomorrow."  # the model's words
-    assert snapshot.last(thread, db_path=db) is None
+    # in its turn the model reads only the result: it says there is nothing
+    assert tool_contents(model_server) == ["No events on 2026-12-05 (Saturday)."]
+    kept = snapshot.last(thread, db_path=db)
+    assert (kept.source, kept.rows, kept.open) == ("tool", (), None)
 
-    # on a later turn its result is what it said
+    # on a later turn its result, and the empty list it showed
     model_server.script(reply("Ok."))
     turn(thread, db, "thanks")
-    assert tool_contents(model_server) == ["No events on 2026-12-05 (Saturday)."]
+    empty = "[An empty list of events was shown here (tomorrow).]"
+    assert tool_contents(model_server) == [
+        f"No events on 2026-12-05 (Saturday).\n\n{empty}"
+    ]
+
+
+def test_nothing_found_on_a_day_that_is_no_tab_opens_that_empty_list(
+    model_server, thread, db
+):
+    model_server.script(
+        final(tool_calls=[tool_call("list_events", {"date": "2026-12-20"})]),
+        reply("Nothing that day."),
+    )
+    events = turn(thread, db, "anything on the 20th?")
+
+    [show] = shows(events)
+    assert show["what"] == {
+        "tab": None,
+        "q": None,
+        "label": "on Sunday, December 20",
+    }
+    assert show["rows"] == []
+    # not "which events it shows is not known": the model reads only its result
+    assert tool_contents(model_server) == ["No events on 2026-12-20 (Sunday)."]
 
 
 def test_with_another_list_tool_in_the_turn_the_model_answers_from_both(

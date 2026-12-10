@@ -647,7 +647,9 @@ An email opened ("open the second one") carries the list it was opened from and,
 `open`, the item in full (as `GET .../items/{id}` gives it). `id` is sent back in a later
 `screen` as `{"shown": id}`. `next` is a cursor for `GET .../items` with `what`'s `tab` or
 `q`; `null` for a list that is neither. An item opened with no list before it has
-`"rows": []` and `"what": null`.
+`"rows": []` and `"what": null`. A list that holds nothing ("what's on Sunday?" on a day
+with nothing on) is still a Show, with `"rows": []` and `"open": null`: the island opens on
+it and says in the app's own words that it is empty.
 
 Asked to move the island ("go back", "close it", "go to unread"), the assistant does what
 the person's own presses do, and says so with a `show` too:
@@ -657,7 +659,11 @@ the person's own presses do, and says so with a `show` too:
   the chat was last shown, else `[]`. The page goes back to the list as it holds it (its rows, the row
   that was open brought into sight) and takes the show's rows only when they differ from
   the rows it holds at those positions.
-- A tab: a Show of that tab's list, its first batch, as a list the assistant made.
+- A tab: a Show of that tab's list, its first batch, as a list the assistant made. A tab is
+  named as a person names it ("unread", "the unread tab", "unread emails").
+- An app opened by its name ("open the clock", "open mail"), whatever is open: a Show of
+  its first tab's first batch; Clock's is its one list, `"what": {"tab": null, "q": null,
+  "label": "still to come today"}`.
 - Closed: the island closes. No `id`, `what`, `rows` or `next`, and no part of its turn
   (no "Show" offer); the next message from the page carries `"screen": null`:
 

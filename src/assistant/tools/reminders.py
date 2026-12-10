@@ -10,8 +10,8 @@ when the request is received (its `settle`), so the card shows and the yes saves
 same moment.
 
 Reminders is an app the island holds (`assistant.reminders_view`). In a chat turn a
-list that `list_reminders` finds is shown to the person (its result's ``shown``) and
-the model is told only how many; `update_reminder` and `delete_reminder` take a row's
+list that `list_reminders` finds, an empty one too, is shown to the person (its
+result's ``shown``) and the model is told only how many; `update_reminder` and `delete_reminder` take a row's
 number as well as an id: a number of the list the model's reply was written from
 (`snapshot.number`; Clock's rows are reminders too), however the list changed since,
 so the question and the yes name that reminder (the card's ``refs``). Every change
@@ -132,8 +132,9 @@ def _list_reminders(
     date: str | None = None, until: str | None = None, done: bool | None = None
 ) -> str | ToolResult:
     """The reminders asked for: in a chat turn, shown to the person, the model told
-    only how many, with the turn's one-line answer (`reminders_view.receipt`); else,
-    and when none is found, as lines for the model."""
+    only how many, with the turn's one-line answer (`reminders_view.receipt`); else as
+    lines for the model. None found, the model is told so (`_none_found`), and in a
+    chat turn the list is shown empty."""
     if until is not None and date is None:
         raise Failure(NOT_A_RANGE)
     where, params = ["done = ?"], [1 if done is True else 0]
@@ -151,21 +152,27 @@ def _list_reminders(
             "ORDER BY date,time,id",
             params,
         ).fetchall()
-    shown = reminders_view.receipt(date, until, done) if turn() is not None else None
-    if shown is not None:
-        return shown
+    none = _none_found(date, until, done)
+    if turn() is not None:
+        return reminders_view.receipt(date, until, done, none=none)
     if rows:
         lines = [
             f"#{r['id']} · {_when(r['date'], r['time'])} · {r['text']}" for r in rows
         ]
         return listing(lines, SHOWN, "give a date or a range")
+    return none
+
+
+def _none_found(date: str | None, until: str | None, done: bool | None) -> str:
+    """What `list_reminders` says when it finds none (its arguments, already read)."""
     if done is True:
         return "No reminders are done."
     if date is None:
         return "No reminders set."
+    first = when.day(date)
     if until is None:
         return f"No reminders on {when.label(first)}."
-    return f"No reminders from {first.isoformat()} to {last.isoformat()}."
+    return f"No reminders from {first.isoformat()} to {when.day(until).isoformat()}."
 
 
 # ---------- add ----------

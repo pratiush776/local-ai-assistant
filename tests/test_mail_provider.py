@@ -268,11 +268,21 @@ def test_find_emails_searches_gmail_for_anything_else_and_keeps_what_it_found(sy
     assert message_id("e04") in mail_copy.summaries(synced.door, [message_id("e04")])
 
 
-def test_find_emails_shows_nothing_when_nothing_matched(synced):
+def test_find_emails_shows_its_list_empty_when_nothing_matched(synced):
     found = synced.tools["find_emails"].run(words="nothingmatches")
 
-    assert "No emails matched" in found
-    assert found.data is None
+    assert found == (
+        "No emails matched (words: nothingmatches). Try other or fewer words."
+    )
+    # the island opens on the empty list; the model answers from the result
+    assert found.data == {
+        "shown": {
+            "app": "mail",
+            "what": app_view.What(None, None, 'emails with "nothingmatches"'),
+            "rows": [],
+            "open": None,
+        }
+    }
 
 
 @pytest.fixture

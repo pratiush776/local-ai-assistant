@@ -7,7 +7,8 @@ as a stranger's. The page reads them through `PROVIDER` (a tab's list in batches
 `BATCH`, by a cursor that holds the last row's place in calendar order, so an event
 added or removed between batches is neither skipped nor shown twice; events by id). It
 takes no change by hand. A list `list_events` finds in a chat turn is shown to the
-person (`receipt`: the result's ``shown``), and the model is told only how many; a list
+person (`receipt`: the result's ``shown``), also when it is empty, and the model is told
+only how many (none: what it asked for found nothing); a list
 asked with a tab's arguments is that tab's list. A change made in a chat turn names its
 event by its title, never by an id the model could take for a row's number, and brings
 its fact line, which the model reads as the turn's reply once the user said yes to it
@@ -258,33 +259,34 @@ class Calendar:
 PROVIDER = Calendar()
 
 
-def receipt(date: str, until: str | None = None) -> ToolResult | None:
-    """What `list_events` tells the model when it finds events in a chat turn (its
-    arguments; the tab's list when they are a tab's): how many it shows
-    (`app_view.SHOWN`: how many matched too, when the list was cut at `BATCH`), with
-    the turn's one-line answer (``data["answer"]``), the rows with details for a
-    question about the list (``data["details"]``, `_details`), and the list shown to
-    the person (``data["shown"]``). None when it finds none."""
+def receipt(date: str, until: str | None = None, *, none: str) -> ToolResult:
+    """What `list_events` tells the model in a chat turn (its arguments; the tab's
+    list when they are a tab's): how many it shows (`app_view.SHOWN`: how many matched
+    too, when the list was cut at `BATCH`), with the turn's one-line answer
+    (``data["answer"]``), the rows with details for a question about the list
+    (``data["details"]``, `_details`), and the list shown to the person
+    (``data["shown"]``). When it finds none, `none` (what the model is told) and the
+    list shown empty."""
     asked = _asked(date, until)
     tab = _tab(asked)
     found = _found(asked)
-    if not found:
-        return None
     rows = found[:BATCH]
     one_day = asked.first == asked.last
     items = [_item(row, one_day) for row in rows]
     what = _what(asked, tab)
-    shown, total = len(items), len(found)
-    if total > shown:
-        answer = LISTED_CUT.format(count=APP.count(total), what=what, shown=shown)
-    else:
-        answer = LISTED.format(count=APP.count(shown), what=what)
     listed = {
         "app": APP.name,
         "what": What(tab, None, what),
         "rows": [(item.ref, n) for n, item in enumerate(items, 1)],
         "open": None,
     }
+    if not found:
+        return ToolResult(none, data={"shown": listed})
+    shown, total = len(items), len(found)
+    if total > shown:
+        answer = LISTED_CUT.format(count=APP.count(total), what=what, shown=shown)
+    else:
+        answer = LISTED.format(count=APP.count(shown), what=what)
     return ToolResult(
         APP.shown(shown, what, total),
         data={"answer": answer, "details": _details(rows, items), "shown": listed},
