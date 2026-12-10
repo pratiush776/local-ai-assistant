@@ -37,12 +37,14 @@ from mcp.shared.auth import (
     OAuthClientMetadata,
 )
 
+from assistant import mail_copy
 from assistant.mcp import keychain
 from assistant.mcp.keychain import KeychainProblem
 from assistant.mcp.settings import Server
 
 CALLBACK_SECONDS = 300.0  # how long `login` waits for the browser to come back
 REQUEST_SECONDS = 10.0  # for one request: logout's to the service, a browser's to us
+MAIL = "gmail"  # the server mail is read from: its sign-out erases the mailbox's copy
 AUTH_METHOD = "client_secret_post"  # the secret goes in the token request's body
 # The app's provider never sends the person anywhere, but the toolkit's client
 # metadata needs a redirect address all the same.
@@ -356,7 +358,8 @@ def _why(exc: BaseException) -> str:
 
 def logout(server: Server) -> Outcome:
     """Revoke the sign-in of `server` at the service, as far as it can be, and remove
-    it from the Keychain. A failed revocation does not stop the removal; the outcome
+    it from the Keychain; for the mail server, erase the copy of the mailbox
+    (`mail_copy.erase`). A failed revocation does not stop the removal; the outcome
     says which happened."""
     try:
         kept = keychain.read(server.name)
@@ -369,6 +372,8 @@ def logout(server: Server) -> Outcome:
         keychain.delete(server.name)
     except KeychainProblem as problem:
         return Outcome(False, f"{server.name} was not signed out: {problem}.")
+    if server.name == MAIL:
+        mail_copy.erase()  # the copy of the mailbox goes with the sign-in
     return Outcome(
         True,
         f"{server.name} is signed out: its sign-in was removed from the Keychain; "

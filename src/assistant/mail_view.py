@@ -1,137 +1,58 @@
-"""Mail as an app on the chat's screen (`assistant.app_view`): the list of emails, held
-by code.
+"""Mail as an app the island holds (`assistant.app_view`): its words for the model
+(`APP`) and what it offers the page (`PROVIDER`, `assistant.apps.PROVIDERS["mail"]`).
 
-Its view's rows are emails, each with its real Gmail thread id (which never leaves the
-backend); one email can be open, with its text as the model reads it (what `read_email`
-gives). Its tabs show the newest, the unread and the starred emails; the user can also
-search it. Its rows and the open email are text written by others: fenced for the
-model, and read by every turn of the chat. The user's click on a row opens that email,
-through `read_email` (`APP.act`). A list shows `BATCH` emails, and `BATCH` more each
-time the user asks for more (`APP.more`, through `find_emails`, which goes on from
-Gmail's own page token, kept in the view). Gmail answers in about 750 ms, so its
-pages are fetched ahead and kept in memory (`APP.ahead`, `fetch_ahead`): the newest
-emails, and the next page of a list shown. Its tools are Gmail's
-(`mcp.shapers.gmail`, which keeps the pages).
+Its items are emails (whole conversations, each by its Gmail thread id), its tabs the
+newest, the unread and the starred emails (`TABS`), and the person can search it. Its
+lists are read from the copy of the mailbox kept on this Mac (`assistant.mail_copy`):
+a tab's list from the copy while it holds that list, `BATCH` emails at a time; past the
+copy's end, and any search, from Gmail, whose emails are then added to the copy. An
+email is read the same way, and opened with its text. Its rows and its open email are
+text written by others. With neither the person's Gmail nor the demo mailbox to read,
+it refuses (`app_view.NotConnected`); Gmail not reached, `app_view.Unreachable`. Its
+tools are Gmail's (`mcp.shapers.gmail`, which writes its rows and its open email from
+Google's answers).
 """
 
-import logging
-from dataclasses import dataclass
+from collections.abc import Sequence
 
-from assistant import app_view
+from assistant import app_view, mail_copy
 from assistant.context import builder
 from assistant.tools.tool import ToolResult
 
-log = logging.getLogger(__name__)
-
 LIST_TOOL = "find_emails"
 OPEN_TOOL = "read_email"
-BATCH = 25  # emails a list shows first, and adds each time the user asks for more
+KIND = "mail"
+BATCH = 25  # emails a list gives at a time
 
 # The tabs along the top of the list, in order: each one's id, its label, and the
-# `find_emails` arguments that make its list.
+# `find_emails` arguments that make its list (the copy keeps each, `mail_copy.LISTS`).
 TABS = {
     "all": ("All", {}),
     "unread": ("Unread", {"which": "unread"}),
     "starred": ("Starred", {"which": "starred"}),
 }
+# What each tab's list is called on the page (`Listed.what`).
+TAB_WHAT = {
+    "all": "newest emails",
+    "unread": "unread emails",
+    "starred": "starred emails",
+}
+SEARCHED = 'emails matching "{q}"'
 
-# The view as the model reads it: the lines around the rows, the lines around the open
-# email's text, and the sentence after `read_email`'s result. Sampled wording, kept in
-# the request builder where it has always been (`context.builder`).
+# The lines around the rows and around the open email's text as the model reads them.
+# Sampled wording, kept in the request builder where it has always been
+# (`context.builder`).
 ROWS_HEAD = builder.ROWS_HEAD
 ROWS_TAIL = builder.ROWS_TAIL
 OPEN_EMAIL_HEAD = builder.OPEN_EMAIL_HEAD
 OPEN_EMAIL_TAIL = builder.OPEN_EMAIL_TAIL
-OPENED_EMAIL = builder.OPENED_EMAIL
-# The lines around the rows on the person's screen when the list holds more
-# (`app_view.App.window_head`, `window_tail`). Provisional: to be sampled.
-WINDOW_HEAD = (
-    "Mail is open on the screen. The user is looking at a list of {loaded} emails. "
-    "Rows {first} to {last} are on their screen now:"
-)
-WINDOW_TAIL = (
-    "The other rows are a scroll away: the user may name any of the {loaded} by its "
-    "number."
-)
 
-
-@dataclass(frozen=True)
-class Row:
-    """One email of the list: its number, its conversation's id (backend only), and
-    how it is shown: `when` for the person, `said` (the date) for the model."""
-
-    n: int
-    thread_id: str
-    sender: str
-    subject: str
-    when: str
-    said: str
-    unread: bool
-    starred: bool
-
-    def line(self) -> str:
-        """The row as the model reads it: `1. Mark Davies | Re: Hike | today 09:27 |
-        unread`."""
-        parts = [f"{self.n}. {self.sender}", self.subject]
-        if self.said:
-            parts.append(self.said)
-        if self.unread:
-            parts.append("unread")
-        if self.starred:
-            parts.append("starred")
-        return " | ".join(parts)
-
-    def page(self) -> dict:
-        return {
-            "n": self.n,
-            "sender": self.sender,
-            "subject": self.subject,
-            "when": self.when,
-            "unread": self.unread,
-            "starred": self.starred,
-        }
-
-
-def _act(action: str, n: int) -> dict | None:
-    """The user's click on row `n` of the list held (`app_view.current`): "open"
-    opens that email through the same door as `read_email`. The screen event's data,
-    or None when it could not be opened (the tool's sentence is logged)."""
-    from assistant.tools import registry  # the menu holds every tool: not at import
-
-    opened = registry.run(OPEN_TOOL, {"number": n})
-    if opened.failed:
-        log.warning("email %s of a mail view could not be opened: %s", n, opened)
-        return None
-    return {"event": "opened", "n": n}
-
-
-def _more() -> bool:
-    """The next emails of the list held added to it (`app_view.App.more`), through
-    the same door as the search that made it: `find_emails`, run while the screen asks
-    for more (`app_view.Screen.growing`). Whether they were (the tool's sentence is
-    logged when not)."""
-    from assistant.tools import registry  # the menu holds every tool: not at import
-
-    found = registry.run(LIST_TOOL, {})
-    if found.failed:
-        log.warning("more emails of a mail view could not be listed: %s", found)
-    return not found.failed
-
-
-def fetch_ahead() -> ToolResult:
-    """The newest emails (the list Mail opens on) fetched ahead into the kept pages,
-    with no chat's view held (`app_view.Screen.ahead`), through the same door as the
-    list itself: `find_emails`. Its result: failed when Gmail could not be asked."""
-    from assistant.tools import registry  # the menu holds every tool: not at import
-
-    with app_view.held(app_view.Screen(None, ahead=True)):
-        return registry.run(LIST_TOOL, {})
-
-
-def _event_line(event: dict) -> str | None:
-    if event.get("event") == "opened":
-        return f"[On the screen: the user opened email {event['n']}.]"
-    return None
+# A cursor of the provider's (`app_view.Listed.next`): `COPIED` and the offset of the
+# next batch in the copy's list; `PAST` alone: the batch after the copy's end, from
+# Gmail; `GMAIL` and Google's page token: the next page of a list read from Gmail.
+COPIED = "c"
+PAST = "e"
+GMAIL = "g"
 
 
 APP = app_view.App(
@@ -141,51 +62,183 @@ APP = app_view.App(
     nouns="emails",
     list_tool=LIST_TOOL,
     tabs={tab: label for tab, (label, _) in TABS.items()},
-    tab_arguments=lambda tab: TABS[tab][1],
     rows_head=ROWS_HEAD,
     rows_tail=ROWS_TAIL,
-    window_head=WINDOW_HEAD,
-    window_tail=WINDOW_TAIL,
     outside_text=True,
-    always_shows=True,  # an empty list is shown too
-    row_actions=("open",),
-    act=_act,
-    event_line=_event_line,
-    more=_more,
-    ahead=True,
-    search_arguments=lambda words: {"words": words},
-    searched="mail",
     open_tool=OPEN_TOOL,
     open_head=OPEN_EMAIL_HEAD,
     open_tail=OPEN_EMAIL_TAIL,
-    opened=OPENED_EMAIL,
+    # The `App` fields that retire at the join, which nothing of Mail's reads.
+    tab_arguments=lambda tab: {},
+    window_head="",
+    window_tail="",
+    always_shows=False,
+    row_actions=(),
+    act=lambda action, n: None,
+    event_line=lambda event: None,
 )
 
 
-@dataclass(frozen=True)
-class View(app_view.View):
-    """The chat's view while it is Mail's. `open` is None or ``{"n", "subject",
-    "messages": [{"who", "when", "text"}]}``; `open_text` is that email's text as
-    `read_email` gave it. `query` is Gmail's search words that made the list, and
-    `page_token` Gmail's token for its next page (None: there is none); both stay in
-    the backend. `fetched_at` is when Gmail gave the list's first page: earlier than
-    `as_of` for a list shown from the kept pages, which the page receives too."""
+class Provider:
+    """Mail's items for the page and the conversation (`app_view.Provider`). No
+    change by hand in this build (`actions` is empty)."""
 
-    query: str | None = None
-    page_token: str | None = None
-    fetched_at: str | None = None
+    app = APP.name
+    kind = KIND
+    search = True
+    actions: tuple[str, ...] = ()
+    opens = True
 
-    app = APP
-    row_type = Row
+    def __init__(self) -> None:
+        self.tabs = dict(APP.tabs)
 
-    def page(self) -> dict:
-        return {**super().page(), "fetched_at": self.fetched_at}
+    def list(
+        self, tab: str | None, q: str | None, cursor: str | None
+    ) -> app_view.Listed:
+        """One batch of a tab's list or of the person's search `q`: from the copy
+        while it holds that list, past its end and for a search from Gmail."""
+        door = _door()
+        if q is not None:
+            return _from_gmail(door, _search_words(q), cursor, SEARCHED.format(q=q))
+        if tab is None or tab not in TABS:
+            raise app_view.BadRequest("tab")
+        what = TAB_WHAT[tab]
+        query = door.lists[tab]
+        if cursor is not None and not cursor.startswith(COPIED):
+            if cursor == PAST:
+                return _past_the_copy(door, query, what)
+            return _from_gmail(door, query, cursor, what)
+        offset = _offset(cursor)
+        found, kept = mail_copy.listed(door, tab, offset, BATCH)
+        if not kept:  # the copy does not hold this list: Gmail's
+            if cursor is not None:
+                raise app_view.BadRequest("cursor")
+            return _from_gmail(door, query, None, what)
+        after = offset + len(found)
+        if after < kept:
+            following: str | None = f"{COPIED}{after}"
+        else:  # the copy's end: Gmail's list goes on past a full window
+            following = PAST if kept >= mail_copy.WINDOW else None
+        return app_view.Listed(_items(found), following, what)
 
-    def numbered(self, thread_id: str) -> int | None:
-        """The number of the row showing the conversation `thread_id`, or None."""
-        return next((row.n for row in self.rows if row.thread_id == thread_id), None)
+    def get(self, ids: Sequence[str]) -> dict[str, app_view.Item]:
+        """The emails still there, by id: from the copy; one it lacks fetched from
+        Gmail once (and kept), left out when Gmail no longer has it."""
+        door = _door()
+        found = mail_copy.summaries(door, ids)
+        for id in ids:
+            if id in found:
+                continue
+            fetched = mail_copy.fetched(door, id)
+            if isinstance(fetched, ToolResult):
+                if mail_copy.NOT_FOUND in fetched:
+                    continue
+                raise app_view.Unreachable(str(fetched))
+            if fetched.get("messages"):
+                found[id] = fetched
+        return {id: _item(summary) for id, summary in found.items()}
+
+    def open(self, id: str) -> dict | None:
+        """The email `id` opened: its subject and messages as the page shows them, and
+        its text as the model reads it (``"text"``)."""
+        door = _door()
+        found = mail_copy.fetched(door, id)
+        if isinstance(found, ToolResult):
+            if mail_copy.NOT_FOUND in found:
+                raise app_view.NotFound(id)
+            raise app_view.Unreachable(str(found))
+        from assistant.mcp.shapers import gmail  # Google's answers: not at import
+
+        return gmail.opened(found, door.server)
+
+    def act(self, id: str, action: str) -> Sequence[app_view.Ref]:
+        raise app_view.BadRequest("action")
 
 
-# The framework's, under the names the Mail tests (tests/test_mail_view.py) read.
-Screen = app_view.Screen
-held = app_view.held
+PROVIDER = Provider()
+
+
+def _door() -> mail_copy.Door:
+    """The Gmail door to read by; `app_view.NotConnected` when there is none, or the
+    mailbox may not be read now (signed out)."""
+    door = mail_copy.door()
+    if door is None or not door.signed_in():
+        raise app_view.NotConnected(APP.name)
+    return door
+
+
+def _search_words(q: str) -> str:
+    """Google's search words for the person's own words `q`."""
+    from assistant.mcp.shapers import gmail  # Google's answers: not at import
+
+    return gmail.search_words(q)
+
+
+def _item(summary: dict) -> app_view.Item:
+    from assistant.mcp.shapers import gmail  # Google's answers: not at import
+
+    return gmail.item(summary)
+
+
+def _items(found: list[dict]) -> tuple[app_view.Item, ...]:
+    return tuple(_item(summary) for summary in found)
+
+
+def _offset(cursor: str | None) -> int:
+    if cursor is None:
+        return 0
+    try:
+        offset = int(cursor[len(COPIED) :])
+    except ValueError:
+        raise app_view.BadRequest("cursor") from None
+    if offset < 0:
+        raise app_view.BadRequest("cursor")
+    return offset
+
+
+def _from_gmail(
+    door: mail_copy.Door, query: str, cursor: str | None, what: str
+) -> app_view.Listed:
+    """One page of Gmail's search `query` (from the cursor's page token), its emails
+    added to the copy."""
+    token = None
+    if cursor is not None:
+        if not cursor.startswith(GMAIL) or len(cursor) == len(GMAIL):
+            raise app_view.BadRequest("cursor")
+        token = cursor[len(GMAIL) :]
+    found = mail_copy.search(door, query, BATCH, token)
+    if isinstance(found, ToolResult):
+        raise app_view.Unreachable(str(found))
+    following = mail_copy.token(found)
+    return app_view.Listed(
+        _items(mail_copy.threads(found)),
+        None if following is None else f"{GMAIL}{following}",
+        what,
+    )
+
+
+def _past_the_copy(door: mail_copy.Door, query: str, what: str) -> app_view.Listed:
+    """The batch after the copy's end of the list `query`, from Gmail: its pages are
+    walked to the copy's window (Google's page token can not be jumped to), then the
+    emails after it given, and added to the copy."""
+    walked: list[dict] = []
+    token = None
+    while len(walked) < mail_copy.WINDOW:
+        page = door.search(query, mail_copy.PAGE, token)
+        if isinstance(page, ToolResult):
+            raise app_view.Unreachable(str(page))
+        walked += mail_copy.threads(page)
+        token = mail_copy.token(page)
+        if token is None:
+            break
+    rest = walked[mail_copy.WINDOW :]
+    if not rest and token is not None:
+        page = door.search(query, BATCH, token)
+        if isinstance(page, ToolResult):
+            raise app_view.Unreachable(str(page))
+        rest = mail_copy.threads(page)
+        token = mail_copy.token(page)
+    mail_copy.add(door, rest)
+    return app_view.Listed(
+        _items(rest), None if token is None else f"{GMAIL}{token}", what
+    )

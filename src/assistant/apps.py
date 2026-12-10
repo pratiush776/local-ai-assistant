@@ -10,6 +10,7 @@ APPS: dict[str, app_view.App] = {
     for app in (mail_view.APP, reminders_view.APP, calendar_view.APP, clock_view.APP)
 }
 PROVIDERS: dict[str, app_view.Provider] = {
+    "mail": mail_view.PROVIDER,
     "reminders": reminders_view.PROVIDER,
     "calendar": calendar_view.PROVIDER,
     "clock": clock_view.PROVIDER,

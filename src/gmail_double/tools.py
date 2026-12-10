@@ -13,7 +13,8 @@ Every message has labels: Gmail's system labels (`SYSTEM_LABELS`) and the labels
 user made (`create_label`). A message starts with what the mailbox file says (in the
 inbox or sent, unread, starred, its category); `label_thread` and `unlabel_thread`
 change them on every message of a conversation, for the life of the double, and a
-search sees the change.
+search sees the change. A message's `historyId` moves each time its labels change, as
+Gmail's history mark does, so a copy kept in step can tell what changed.
 """
 
 import hashlib
@@ -196,6 +197,8 @@ class Double:
         # each message's label ids, in the order they were put on
         self._labels = {email.id: _first_labels(email) for email in self.emails}
         self._made: list[_Label] = []  # the labels the user made, in that order
+        # how many times each message's labels changed, which moves its `historyId`
+        self._changes: dict[str, int] = {}
 
     def call(
         self,
@@ -278,11 +281,13 @@ class Double:
         thread, labels = self._labelling(arguments)
         for email in thread.messages:
             had = self._labels[email.id]
+            before = list(had)
             for label in labels:
                 if label.startswith(CATEGORY):  # the category it had is replaced
                     had[:] = [x for x in had if not x.startswith(CATEGORY)]
                 if label not in had:
                     had.append(label)
+            self._changed(email, before)
         return {}
 
     def unlabel_thread(
@@ -294,7 +299,9 @@ class Double:
             raise Refused(f"{kept[0]} can not be removed with this tool.")
         for email in thread.messages:
             had = self._labels[email.id]
+            before = list(had)
             had[:] = [x for x in had if x not in labels]
+            self._changed(email, before)
         return {}
 
     def create_label(
@@ -366,6 +373,11 @@ class Double:
         if fixed:
             raise Refused(f"{fixed[0]} is set by Gmail and can not be changed.")
         return thread, labels
+
+    def _changed(self, email: Email, before: list[str]) -> None:
+        """Move the message's history mark when its labels are not `before` any more."""
+        if self._labels[email.id] != before:
+            self._changes[email.id] = self._changes.get(email.id, 0) + 1
 
     def _labels_of(self, email: Email) -> list[str]:
         return self._labels[email.id]
@@ -524,7 +536,7 @@ class Double:
             "viewUrl": self._url(thread.id, email.id),
             "threadId": thread.id,
             "internalDate": str(int(date.timestamp()) * 1000),
-            "historyId": _history_id(email.id),
+            "historyId": _history_id(email.id, self._changes.get(email.id, 0)),
             "sizeEstimate": _size(email, body),
             "plaintextBody": body,
             "attachmentIds": attachment_ids,
@@ -598,9 +610,10 @@ def _size(email: Email, body: str) -> int:
     return size
 
 
-def _history_id(message_id: str) -> str:
-    """A six-digit decimal, fixed for a message."""
-    return str(100000 + int(message_id, 16) % 900000)
+def _history_id(message_id: str, changes: int) -> str:
+    """A six-digit decimal, fixed for a message until its labels change: each of its
+    `changes` moves it on by one."""
+    return str(100000 + (int(message_id, 16) + changes) % 900000)
 
 
 def _attachment_id(message_id: str, n: int) -> str:
