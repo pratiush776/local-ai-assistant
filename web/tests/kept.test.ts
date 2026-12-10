@@ -1,19 +1,25 @@
 import { QueryClient, type InfiniteData } from '@tanstack/react-query'
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError, type Api } from '../src/core/api'
+import { LiveTurns } from '../src/core/live'
 import { Looks } from '../src/core/looks'
-import type { AppInfo, Items, OpenEmail, Show, Thread } from '../src/core/types'
+import type { AppInfo, Items, OpenEmail, Part, Ref, Row, Show, ShownPart, Thread } from '../src/core/types'
 import {
   addHandLine,
-  forgetMail,
+  assistantChanged,
+  chatDeleted,
+  gmailSignedOut,
   invalidateRefs,
   itemQuery,
   itemsQuery,
   LIST_REFRESH_MS,
   readFailed,
+  rowsOf,
   showLive,
   threadQuery,
+  waitingQuery,
 } from '../src/services'
+import { asked, reminder, text } from './helpers'
 
 const api = {} as Api
 
@@ -53,6 +59,24 @@ describe('the lists the page keeps', () => {
     expect(retry(0, new ApiError(502, 'unreachable', 'unreachable'))).toBe(true)
   })
 
+  it('are, for a search, not read again on focus nor every 5 minutes: each read goes to Gmail', () => {
+    const options = itemsQuery(api, 'mail', { q: 'invoice' })
+    expect(options.refetchInterval).toBe(false)
+    expect(options.refetchOnWindowFocus).toBe(false)
+  })
+
+  it('hold an item once, where it came first, when two batches overlap', () => {
+    const row = (id: string, pos: number) => ({ ref: { kind: 'mail', id }, pos }) as Items['rows'][number]
+    const data: InfiniteData<Items> = {
+      pages: [
+        { rows: [row('a', 1), row('b', 2)], next: 'more', what: 'all' },
+        { rows: [row('b', 3), row('c', 4)], next: null, what: 'all' },
+      ],
+      pageParams: [null, 'more'],
+    }
+    expect(rowsOf(data).map((each) => [each.ref.id, each.pos])).toEqual([['a', 1], ['b', 2], ['c', 4]])
+  })
+
   it('stop asking for the next batch at 200 rows', () => {
     const options = itemsQuery(api, 'mail', { tab: 'all' })
     const batch = (rows: number): Items => ({ rows: Array.from({ length: rows }) as Items['rows'], next: 'more', what: 'all' })
@@ -71,6 +95,28 @@ describe('the lists the page keeps', () => {
     expect([stale(keys.mail), stale(keys.email)]).toEqual([true, true])
   })
 
+  it("let go of the rows the assistant changed from a list it showed, the others keeping the assistant's numbers", async () => {
+    const { queryClient, keys, stale } = kept()
+    const looks = new Looks()
+    const listener = vi.fn()
+    const email = (id: string, pos: number) => ({ ref: { kind: 'mail', id }, pos }) as Row
+    const rows = [email('m1', 1), email('m2', 2), email('m3', 3)]
+    const list = { id: 's1', app: 'mail' as const, what: null, rows, next: null, open: null }
+    const tab = { app: 'mail' as const, list: { tab: 'all' }, open: null }
+    looks.set('a', { app: 'mail', list: { shown: list }, open: null })
+    looks.set('b', tab)
+    looks.subscribe(listener)
+    await assistantChanged(queryClient, APPS, looks, [{ kind: 'mail', id: 'm2' }])
+    const left = looks.get('a')?.list as { shown: { rows: Row[] } }
+    expect(left.shown.rows.map((row) => [row.ref.id, row.pos])).toEqual([['m1', 1], ['m3', 3]])
+    expect(looks.get('b')).toBe(tab)
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(stale(keys.mail)).toBe(true)
+    // A change to none of its rows leaves the list as it is.
+    await assistantChanged(queryClient, APPS, looks, [{ kind: 'reminder', id: 'm1' }])
+    expect(listener).toHaveBeenCalledTimes(1)
+  })
+
   it('are all read again on a change while the apps are not known', async () => {
     const { queryClient, keys, stale } = kept()
     await invalidateRefs(queryClient, undefined, [{ kind: 'event', id: '1' }])
@@ -79,36 +125,99 @@ describe('the lists the page keeps', () => {
 })
 
 describe("Mail's rows and emails", () => {
-  it('leave the page on a Gmail sign-out, and no island keeps an email open or a list of them', async () => {
+  const mailRow = {
+    ref: { kind: 'mail' as const, id: 'm1' },
+    pos: 1,
+    sender: 'Mara',
+    subject: 'Hike',
+    when: '9:27 AM',
+    unread: true,
+    starred: false,
+  }
+  const reminderRow = {
+    ref: { kind: 'reminder' as const, id: '42' },
+    pos: 1,
+    text: 'Call the bank',
+    when: 'Today',
+    done: false,
+    overdue: false,
+  }
+  /** A list the assistant showed, as a chat records it. */
+  const shown = (app: 'mail' | 'reminders', rows: Row[], open: Ref | null = null): ShownPart => ({
+    type: 'shown',
+    show: { id: `s-${app}`, app, what: { tab: null, q: null, label: `${app} shown` }, rows, next: null, open },
+    count: rows.length,
+  })
+  const question = asked(reminder('r1'))
+
+  /** A live turn, waiting on its question, holding `parts` before it. */
+  function liveWith(parts: Part[]): LiveTurns {
+    const api = { answer: async () => new Response(new ReadableStream()) } as unknown as Api
+    const live = new LiveTurns(api, {
+      turnStarted() {},
+      turnEnded: async () => {},
+      unreachable() {},
+      shown() {},
+      changed() {},
+    })
+    void live.answer('t2', 'r1', 'no', 0, { user: 'hi', user_attachments: [], parts: [...parts, question], jobs: [] })
+    return live
+  }
+
+  it('leave the page on a Gmail sign-out: kept lists and emails, every Mail island, and the lists Splash showed', async () => {
     const { queryClient, keys } = kept()
     const looks = new Looks()
     looks.set('a', { app: 'mail', list: { tab: 'unread' }, open: { ref: { kind: 'mail', id: 'm1' }, pos: 1 } })
     looks.set('b', {
       app: 'mail',
-      list: { shown: { id: 's1', app: 'mail', what: null, rows: [], next: null, open: null } },
+      list: { shown: { id: 's1', app: 'mail', what: null, rows: [mailRow], next: null, open: null } },
       open: null,
     })
     const reminders = { app: 'reminders' as const, list: { tab: 'today' }, open: null }
     looks.set('c', reminders)
-    await forgetMail(queryClient, looks)
+    const starred = { app: 'mail' as const, list: { tab: 'starred' }, open: null }
+    looks.set('d', starred)
+    const chatKey = threadQuery(api, 't1').queryKey
+    const recorded = [text('Here.'), shown('mail', [mailRow], mailRow.ref), shown('reminders', [reminderRow])]
+    queryClient.setQueryData(chatKey, { thread_id: 't1', turns: [{ turn_id: 'u1', parts: recorded }] } as unknown as Thread)
+    const live = liveWith([shown('mail', [mailRow])])
+
+    await gmailSignedOut(queryClient, looks, live)
     expect(queryClient.getQueryData(keys.mail)).toBeUndefined()
     expect(queryClient.getQueryData(keys.email)).toBeUndefined()
     expect(queryClient.getQueryData(keys.reminders)).toEqual(page('kept'))
-    expect(looks.get('a')).toEqual({ app: 'mail', list: { tab: 'unread' }, open: null })
-    expect(looks.get('b')).toEqual({ app: 'mail', list: { tab: null }, open: null })
+    // Every island showing Mail is closed; the others stay as they were.
+    expect([looks.get('a'), looks.get('b'), looks.get('d')]).toEqual([null, null, null])
     expect(looks.get('c')).toBe(reminders)
+    // A "Show" offer of emails keeps its words and holds no email; one of reminders is kept.
+    const parts = queryClient.getQueryData<Thread>(chatKey)?.turns[0]?.parts
+    expect(parts).toEqual([text('Here.'), { ...shown('mail', [], null), count: 1 }, recorded[2]])
+    expect(live.get('t2')?.turn.parts).toEqual([{ ...shown('mail', []), count: 1 }, question])
   })
 
-  it('leave the page when a mail read answers not_connected, and only then', async () => {
+  it('leave the page when a mail read answers not_connected, and only then; a Mail island on a tab stays to say so', async () => {
     const { queryClient, keys } = kept()
     const looks = new Looks()
-    readFailed(queryClient, looks, new ApiError(502, 'unreachable', 'unreachable'), keys.mail)
-    readFailed(queryClient, looks, new ApiError(409, 'refused', 'not_connected'), keys.reminders)
+    const starred = { app: 'mail' as const, list: { tab: 'starred' }, open: null }
+    looks.set('a', { app: 'mail', list: { tab: 'unread' }, open: { ref: { kind: 'mail', id: 'm1' }, pos: 1 } })
+    looks.set('d', starred)
+    const chatKey = threadQuery(api, 't1').queryKey
+    const turns = [{ turn_id: 'u1', parts: [shown('mail', [mailRow])] }]
+    queryClient.setQueryData(chatKey, { thread_id: 't1', turns } as unknown as Thread)
+    const live = liveWith([shown('mail', [mailRow])])
+    readFailed(queryClient, looks, live, new ApiError(502, 'unreachable', 'unreachable'), keys.mail)
+    readFailed(queryClient, looks, live, new ApiError(409, 'refused', 'not_connected'), keys.reminders)
     expect(queryClient.getQueryData(keys.mail)).toEqual(page('kept'))
-    readFailed(queryClient, looks, new ApiError(409, 'refused', 'not_connected'), keys.mail)
+    expect(looks.get('a')).not.toBeNull()
+    readFailed(queryClient, looks, live, new ApiError(409, 'refused', 'not_connected'), keys.mail)
     await vi.waitFor(() => expect(queryClient.getQueryData(keys.email)).toBeUndefined())
     expect(queryClient.getQueryData(keys.mail)).toBeUndefined()
     expect(queryClient.getQueryData(keys.reminders)).toEqual(page('kept'))
+    // The island with an email open closes; the one on a tab stays, its rows gone with the store's.
+    expect(looks.get('a')).toBeNull()
+    expect(looks.get('d')).toBe(starred)
+    expect(queryClient.getQueryData<Thread>(chatKey)?.turns[0]?.parts).toEqual([{ ...shown('mail', []), count: 1 }])
+    expect(live.get('t2')?.turn.parts).toEqual([{ ...shown('mail', []), count: 1 }, question])
   })
 })
 
@@ -137,6 +246,22 @@ describe('a show', () => {
     expect(list?.pages[0]?.rows).toEqual(show.rows)
   })
 
+  it('takes the place of the rows the page kept of its tab, so the island holds the rows the answer numbers', () => {
+    const queryClient = new QueryClient()
+    const looks = new Looks()
+    looks.enter('t')
+    const key = itemsQuery(api, 'mail', { tab: 'unread' }).queryKey
+    queryClient.setQueryData(key, {
+      pages: [page('old'), page('old')].map((each) => each.pages[0]),
+      pageParams: [null, 'more'],
+    })
+    showLive(queryClient, api, looks, 't', show, true)
+    expect(queryClient.getQueryData(key)).toEqual({
+      pages: [{ rows: show.rows, next: null, what: 'unread emails' }],
+      pageParams: [null],
+    })
+  })
+
   it('is not drawn for a chat not in view, nor when it is history (a joined turn): only offered', () => {
     const queryClient = new QueryClient()
     const looks = new Looks()
@@ -146,6 +271,24 @@ describe('a show', () => {
     expect(showLive(queryClient, api, looks, 't', show, false)).toBe(false)
     expect(looks.get('t')).toBeNull()
     expect(queryClient.getQueryData(itemQuery(api, 'mail', 'm2').queryKey)).toBeUndefined()
+  })
+})
+
+describe('a chat deleted', () => {
+  it('leaves nothing of it on the page, its island closed, and the waiting questions are read again', () => {
+    const queryClient = new QueryClient()
+    const looks = new Looks()
+    const chatKey = threadQuery(api, 't').queryKey
+    queryClient.setQueryData(chatKey, { thread_id: 't', turns: [] } as unknown as Thread)
+    queryClient.setQueryData(waitingQuery(api).queryKey, [])
+    const other = { app: 'reminders' as const, list: { tab: 'today' }, open: null }
+    looks.set('t', { app: 'mail', list: { tab: 'all' }, open: null })
+    looks.set('u', other)
+    chatDeleted(queryClient, api, looks, 't')
+    expect(queryClient.getQueryData(chatKey)).toBeUndefined()
+    expect(looks.get('t')).toBeNull()
+    expect(looks.get('u')).toBe(other)
+    expect(queryClient.getQueryState(waitingQuery(api).queryKey)?.isInvalidated).toBe(true)
   })
 })
 

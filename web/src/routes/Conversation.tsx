@@ -14,7 +14,7 @@ import { Splash } from '../components/Splash'
 import { UserMessage } from '../components/UserMessage'
 import { WaitingStack } from '../components/WaitingStack'
 import { ApiError } from '../core/api'
-import { appName } from '../core/apps'
+import { APP_SWITCHER_ID, appName } from '../core/apps'
 import { replacedIds, shownParts, waitingDecision } from '../core/decisions'
 import { endingFor } from '../core/endings'
 import type { LiveEntry } from '../core/live'
@@ -34,6 +34,7 @@ import {
   useServices,
 } from '../services'
 import { useIsland } from '../theme/island'
+import { handFocusTo } from '../theme/panel'
 
 const WAKING = 'Waking up. The first message takes a few seconds.'
 
@@ -80,6 +81,19 @@ function ConversationView({ threadId }: { threadId: string }) {
   // What is on the screen, for a message (ChatApp); `null` while no app is drawn.
   const screen = useRef<(() => Screen | null) | null>(null)
   const { phase, shown, folded, unfolding, island } = useIsland(look, splash)
+
+  // A "Show" offer pressed: once the island is open on what it showed, the focus is on the
+  // app's name there, so a screen reader says the island and its app once; closing the
+  // island from its button or Escape gives the focus back to the offer (`shownFrom`).
+  const shownFrom = useRef<HTMLElement | null>(null)
+  const focusShown = useRef(false)
+  useEffect(() => {
+    if (phase === 'open' && focusShown.current) {
+      focusShown.current = false
+      handFocusTo(APP_SWITCHER_ID)
+    }
+    if (phase === 'closed') shownFrom.current = null
+  }, [phase, shown])
 
   // The chat on the screen: a `show` for it, arriving live, is drawn in its island.
   useEffect(() => {
@@ -177,7 +191,11 @@ function ConversationView({ threadId }: { threadId: string }) {
   }
 
   /** A "Show" offer pressed: the list or the item the assistant showed opens in this chat's island. */
-  const showList = (show: ShownList) => looks.set(threadId, lookOfShow(show))
+  const showList = (show: ShownList, offer: HTMLElement) => {
+    shownFrom.current = offer
+    focusShown.current = true
+    looks.set(threadId, lookOfShow(show))
+  }
 
   const answer: AnswerCard = (turn, base, requestId, choice) => {
     following.current = true
@@ -292,6 +310,7 @@ function ConversationView({ threadId }: { threadId: string }) {
             island={island}
             phase={phase}
             screenRef={screen}
+            opener={shownFrom}
           />
         </Island>
       )}
@@ -320,7 +339,7 @@ function LiveTurnView({
   onRetry: () => void
   onAnswer: (requestId: string, answer: 'yes' | 'no') => void
   pressed: string | null
-  onShow: (show: ShownList) => void
+  onShow: (show: ShownList, offer: HTMLElement) => void
 }) {
   const { api } = useServices()
   const moment = momentOf(entry.turn)

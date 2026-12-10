@@ -89,6 +89,7 @@ function shell(app: string, options: Drawn = {}) {
       look={look}
       name={listName(look)}
       rows={options.rows ?? []}
+      rowsIn
       tabs={options.tabs ?? []}
       chosen={chosen}
       more={options.more ?? false}

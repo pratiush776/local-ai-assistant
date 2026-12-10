@@ -31,6 +31,12 @@ interface Props {
   name: string
   /** The list's rows, the same array until they change. */
   rows: readonly Row[]
+  /**
+   * A list is drawn: its rows are in, or the list before's stay while a new one comes.
+   * While none is (read for the first time, or not read), no row and no "empty" line is
+   * drawn: the list's waiting or failed line says why.
+   */
+  rowsIn: boolean
   /** The app's tabs, and the list's own. */
   tabs: AppTab[]
   chosen: string | null
@@ -69,6 +75,7 @@ export function AppShell({
   look,
   name,
   rows,
+  rowsIn,
   tabs,
   chosen,
   more,
@@ -89,7 +96,7 @@ export function AppShell({
   const list = { app: look.app, name, rows, tabs, chosen, more, failure, feed, onTab }
   // The list is read and holds nothing: it says so in its own words (not while a list is
   // on its way, nor beside a line that says it could not be read).
-  const none = rows.length === 0 && feed.asking === null && failure === null
+  const none = rowsIn && rows.length === 0 && feed.asking === null && failure === null
   let body
   switch (look.app) {
     case 'mail':
@@ -101,7 +108,7 @@ export function AppShell({
           lead={<MailSearch q={'q' in look.list ? look.list.q : null} onSearch={onSearch} />}
           empty={none ? 'No emails here.' : null}
         >
-          <MailRows rows={rows as MailRow[]} name={name} wait={wait} onOpen={onOpen} />
+          {rowsIn && <MailRows rows={rows as MailRow[]} name={name} wait={wait} onOpen={onOpen} />}
         </AppList>
       )
       break
@@ -109,21 +116,23 @@ export function AppShell({
       body = (
         // The rows say themselves when there are none: a row ticked off stays a moment first.
         <AppList {...list} empty={null}>
-          <ReminderRows
-            rows={rows as ReminderRow[]}
-            name={name}
-            tab={chosen}
-            wait={wait}
-            changing={changing}
-            onTick={onTick}
-          />
+          {rowsIn && (
+            <ReminderRows
+              rows={rows as ReminderRow[]}
+              name={name}
+              tab={chosen}
+              wait={wait}
+              changing={changing}
+              onTick={onTick}
+            />
+          )}
         </AppList>
       )
       break
     case 'calendar':
       body = (
         <AppList {...list} empty={none ? 'Nothing on.' : null}>
-          <CalendarRows rows={rows as CalendarRow[]} name={name} wait={wait} />
+          {rowsIn && <CalendarRows rows={rows as CalendarRow[]} name={name} wait={wait} />}
         </AppList>
       )
       break
@@ -135,7 +144,7 @@ export function AppShell({
           heading="Still to come today"
           empty={none ? 'Nothing else today.' : null}
         >
-          <ClockRows rows={rows as ClockRow[]} wait={wait} />
+          {rowsIn && <ClockRows rows={rows as ClockRow[]} wait={wait} />}
         </AppList>
       )
       break

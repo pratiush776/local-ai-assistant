@@ -141,17 +141,47 @@ export class Looks {
   }
 
   /**
-   * Mail's own words leave every island: a list of emails the assistant showed goes back to
-   * Mail's first tab, and no email stays open (Gmail was signed out, or is not connected).
+   * Every island showing an email closes: one open, or a list of emails the assistant
+   * showed, kept here whole (Gmail was signed out, or is not connected). An island on a
+   * tab or a search of Mail stays: its rows are the page's store's, emptied with it, and
+   * its refused read says why.
    */
   forgetMail(): void {
+    this.closeWhere((look) => look.app === 'mail' && (look.open !== null || 'shown' in look.list))
+  }
+
+  /** Every island showing `app` closes. */
+  closeApp(app: AppId): void {
+    this.closeWhere((look) => look.app === app)
+  }
+
+  private closeWhere(closes: (look: Look) => boolean): void {
     let changed = false
     for (const [place, look] of this.looks) {
-      if (look.app !== 'mail' || (look.open === null && !('shown' in look.list))) continue
-      this.looks.set(place, { app: 'mail', list: 'shown' in look.list ? { tab: null } : look.list, open: null })
+      if (!closes(look)) continue
+      this.looks.delete(place)
       changed = true
     }
     if (changed) this.emit()
+  }
+
+  /**
+   * The assistant changed `refs`: a list it showed (kept here whole, never read again)
+   * holds none of them any more. The other rows keep their positions, the ones the
+   * assistant numbered.
+   */
+  dropRows(refs: readonly Ref[]): void {
+    const changed = new Set(refs.map(refKey))
+    let dropped = false
+    for (const [place, look] of this.looks) {
+      if (!('shown' in look.list)) continue
+      const { shown } = look.list
+      const rows = shown.rows.filter((row) => !changed.has(refKey(row.ref)))
+      if (rows.length === shown.rows.length) continue
+      this.looks.set(place, { ...look, list: { shown: { ...shown, rows } } })
+      dropped = true
+    }
+    if (dropped) this.emit()
   }
 
   private emit(): void {

@@ -299,6 +299,60 @@ test('a message says which rows are in sight, by ref and position, and none whil
   expect(screens.at(-1)).toMatchObject({ app: 'mail', rows: [], open: { kind: 'mail', id: expect.any(String) } })
 })
 
+test('a list not in yet is never said to be empty, and a message says the list drawn: none, or the one before a tab', async ({ page }) => {
+  const screens: unknown[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith('/messages')) {
+      screens.push((request.postDataJSON() as { screen: unknown }).screen)
+    }
+  })
+  const send = async (text: string) => {
+    await type(page, text)
+    await page.keyboard.press('Enter')
+    await expect(page.locator('main').getByText(text)).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+  }
+  // Every read of a Reminders list is held until let go.
+  const LIST = /\/v0\/apps\/reminders\/items(\?|$)/
+  const held: Route[] = []
+  const hold = async (route: Route) => {
+    held.push(route)
+  }
+  const letGo = async () => {
+    await page.unroute(LIST, hold)
+    for (const route of held.splice(0)) await route.fallback()
+  }
+  const reminders = island(page, 'Reminders')
+
+  // Opened with nothing kept (the page reads each app's first tab as it starts; held from
+  // before it does): the list waits, and is not empty.
+  await page.route(LIST, hold)
+  await openNewChat(page)
+  await openApp(page, 'Reminders')
+  await grown(page)
+  await expect(reminders.getByText('Loading…')).toBeVisible()
+  await expect(reminders.getByText('Nothing here.')).toHaveCount(0)
+  await expect(reminders.locator('li')).toHaveCount(0)
+  await send('Hello there')
+  expect(screens.at(-1)).toEqual({ app: 'reminders', what: { tab: 'today' }, rows: [], open: null })
+  await letGo()
+  await expect(reminders.locator('li')).toHaveCount(3)
+  await page.waitForTimeout(400)
+
+  // A tab pressed, its list held: Today's rows stay drawn, quiet, and are the ones said.
+  await page.route(LIST, hold)
+  await reminders.getByRole('button', { name: 'Later', exact: true }).click()
+  await expect(reminders.getByRole('button', { name: 'Later', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(reminders.getByText('Loading…')).toBeVisible()
+  await expect(reminders.locator('li')).toHaveCount(3)
+  await send('Hello again')
+  const said = screens.at(-1) as { app: string; what: unknown; rows: { pos: number }[] }
+  expect(said).toMatchObject({ app: 'reminders', what: { tab: 'today' }, open: null })
+  expect(said.rows.map((row) => row.pos)).toEqual([1, 2, 3])
+  await letGo()
+  await expect(reminders.locator('li')).not.toHaveCount(3)
+})
+
 test.describe('in a wide window', () => {
   const panel = (page: Page) => page.getByRole('navigation', { name: 'Conversations' })
 

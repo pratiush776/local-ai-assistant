@@ -27,6 +27,22 @@ export function shownPart(show: Show): ShownPart {
   return { type: 'shown', show: { ...show, open: show.open?.ref ?? null }, count: show.rows.length }
 }
 
+/** A list of emails shown that still holds an email: a row, or the one open on it. */
+const holdsMail = (part: Part): boolean =>
+  part.type === 'shown' && part.show.app === 'mail' && (part.show.rows.length > 0 || part.show.open !== null)
+
+/**
+ * `parts` with Mail's rows taken out (Gmail was signed out, or is not connected): a list of
+ * emails shown keeps its words and how many it showed, and holds no row and no email open,
+ * so its "Show" offer draws none. The same array when no part holds an email.
+ */
+export function withoutMail(parts: Part[]): Part[] {
+  if (!parts.some(holdsMail)) return parts
+  return parts.map((part) =>
+    part.type === 'shown' && holdsMail(part) ? { ...part, show: { ...part.show, rows: [], open: null } } : part,
+  )
+}
+
 /** A turn drawn live from `parts` and `jobs` on: nothing (a message just sent) or what was recorded. */
 export function startTurn(
   user: string,

@@ -7,7 +7,7 @@ import { loadedLine } from '../core/lists'
 import { listName, listQuery, sameRef, screenOf, type Look } from '../core/looks'
 import { MAIL_BACK_ID, mailRowId } from '../core/mail'
 import { doneChanging, focusAfterTick } from '../core/reminders'
-import type { MailRow, ReminderRow, Screen } from '../core/types'
+import type { MailRow, ReminderRow, Row, Screen } from '../core/types'
 import {
   addHandLine,
   appsQuery,
@@ -27,6 +27,9 @@ import { AppShell, type RowWait } from './AppShell'
 import { APPS_MENU } from './AppsMenu'
 import { MESSAGE_FIELD_ID } from './Composer'
 
+/** The rows of a list not drawn: one array, so it compares as unchanged. */
+const NO_ROWS: readonly Row[] = []
+
 /** The first letter of `words` made capital, for a label that begins a line. */
 const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
 
@@ -43,8 +46,9 @@ const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1
  * The app closes from its close button, from Escape while the focus is inside the island,
  * and from a press anywhere outside the island (`island`), the message box and the Apps
  * menus while the island is open or the pill. The button and Escape hand the focus to the
- * message field; a press outside leaves it where the press put it. A press on the message
- * box is not outside: an app is open to be looked at while you type about it. A press on
+ * message field, or back to the "Show" offer the island was opened from (`opener`); a
+ * press outside leaves it where the press put it. A press on the message box is not
+ * outside: an app is open to be looked at while you type about it. A press on
  * an Apps menu is not outside either: another app chosen there takes this one's place in
  * the island, through the pill; chosen from the menu under the app's name, the focus is
  * back on that name once the island is open again.
@@ -60,6 +64,7 @@ export function ChatApp({
   island,
   phase,
   screenRef,
+  opener,
 }: {
   place: string
   /** The chat on the screen; `null` on the new-chat screen. */
@@ -70,6 +75,11 @@ export function ChatApp({
   phase: IslandPhase
   /** Set to what says what is on the screen (`screenOf`), while this app is drawn. */
   screenRef: RefObject<(() => Screen | null) | null>
+  /**
+   * The control the island was opened from, when it was a "Show" offer: closing the island
+   * from its button or Escape gives the focus back to it, not to the message field.
+   */
+  opener?: RefObject<HTMLElement | null>
 }) {
   const { api, looks } = useServices()
   const queryClient = useQueryClient()
@@ -88,7 +98,21 @@ export function ChatApp({
     enabled: ask !== null,
     placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[1] === look.app ? previous : undefined),
   })
-  const rows = useMemo(() => (shownList ? shownList.rows : rowsOf(items.data)), [shownList, items.data])
+  // The look's own rows are in (read, kept, or the assistant's list). Until they are, the
+  // list drawn is the one before, `drawnLook`, under its own name and quiet, when it was a
+  // tab or a search of this app (`before`); else no list is drawn, and no list is said to
+  // be empty.
+  const listIn = ask === null || (items.data !== undefined && !items.isPlaceholderData)
+  const [drawnLook, setDrawnLook] = useState(look)
+  if (listIn && drawnLook !== look) setDrawnLook(look)
+  const drawnAsk = listQuery(drawnLook, info)
+  const before = items.isPlaceholderData && drawnAsk !== null
+  const onScreen = before ? drawnLook : look
+  const drawnName = before ? listName({ ...drawnLook, list: drawnAsk }) : name
+  const rows = useMemo(
+    () => (shownList ? shownList.rows : listIn || before ? rowsOf(items.data) : NO_ROWS),
+    [shownList, listIn, before, items.data],
+  )
   const opened = useQuery({
     ...itemQuery(api, look.app, look.open?.ref.id ?? ''),
     enabled: look.open !== null,
@@ -117,21 +141,28 @@ export function ChatApp({
 
   // The positions of the rows in sight, as the list last said them.
   const seen = useRef<number[]>([])
-  const latest = useRef({ look, info, rows, asking: asking !== null })
+  const latest = useRef({ look: onScreen, apps, rows, phase })
   useEffect(() => {
-    latest.current = { look, info, rows, asking: asking !== null }
+    latest.current = { look: onScreen, apps, rows, phase }
   })
   useEffect(() => {
-    // While a new list is on its way, the rows in sight are the list before's: none are said.
+    // What is said is the list drawn: while a new list is on its way, the one before with
+    // its rows in sight; with none drawn, the look's list and no rows (not known yet).
+    // Between two apps (the island is the pill, before and after it has folded), it is the
+    // app being opened, its rows not known yet.
     const say = () => {
       const now = latest.current
-      return screenOf(now.look, now.info, now.asking ? [] : now.rows, seen.current)
+      const opening = looks.get(place)
+      if (opening !== null && (now.phase === 'pill' || opening.app !== now.look.app)) {
+        return screenOf(opening, now.apps?.find((each) => each.app === opening.app), [], [])
+      }
+      return screenOf(now.look, now.apps?.find((each) => each.app === now.look.app), now.rows, seen.current)
     }
     screenRef.current = say
     return () => {
       if (screenRef.current === say) screenRef.current = null
     }
-  }, [screenRef])
+  }, [screenRef, looks, place])
 
   // Another app was chosen from the menu under the app's name: its name takes the focus
   // once the island is open again.
@@ -148,11 +179,16 @@ export function ChatApp({
     return { onGoTo: there === threadId ? null : () => void navigate(`/c/${encodeURIComponent(there)}`) }
   }
 
-  /** Shows `next` in this place's island; the focus goes to `focus` once it is drawn. */
+  /**
+   * Shows `next` in this place's island; the focus goes to `focus` once it is drawn, or,
+   * closing an island a "Show" offer opened, back to that offer.
+   */
   function show(next: Look | null, focus: string | null) {
     setSaid(null)
     looks.set(place, next)
-    if (focus !== null) handFocusTo(focus)
+    const back = next === null && focus !== null ? opener?.current : null
+    if (back?.isConnected) requestAnimationFrame(() => back.focus())
+    else if (focus !== null) handFocusTo(focus)
   }
 
   /**
@@ -266,8 +302,9 @@ export function ChatApp({
   return (
     <AppShell
       look={look}
-      name={name}
+      name={drawnName}
       rows={rows}
+      rowsIn={shownList !== null || listIn || before}
       tabs={tabs}
       chosen={chosen}
       more={ask !== null && items.hasNextPage}

@@ -100,6 +100,20 @@ test('a row a question waits on in another chat is locked, with its line and a w
   await expect(page.locator('main').getByText("This can't be undone.")).toBeVisible()
 })
 
+test('a tick in a list Splash showed is ticked there, and the row takes a press again once it is made', async ({ page }) => {
+  await openNewChat(page)
+  await say(page, 'Which reminders are still open?', /reminders are still open\./)
+  const reminders = island(page, 'Reminders')
+  await tick(page, 'Call the dentist').click()
+  const untick = reminders.getByRole('button', { name: 'Mark "Call the dentist" as not done' })
+  await expect(page.locator('main').getByText('You marked "Call the dentist" done.', { exact: true })).toBeVisible()
+  await expect(untick).toBeVisible()
+  await expect(untick).not.toHaveAttribute('data-disabled')
+  await untick.click()
+  await expect(tick(page, 'Call the dentist')).toBeVisible()
+  await expect(tick(page, 'Call the dentist')).not.toHaveAttribute('data-disabled')
+})
+
 test('a list is read again when the window takes the focus', async ({ page }) => {
   await openNewChat(page)
   await openApp(page, 'Reminders')

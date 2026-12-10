@@ -21,7 +21,7 @@ import type {
 import { permission } from '../core/voice'
 import {
   featuresQuery,
-  forgetMail,
+  gmailSignedOut,
   settingsQuery,
   statusQuery,
   switchFeature,
@@ -733,7 +733,7 @@ function Terminal({ name }: { name: string }) {
  * Splash is restarted.
  */
 function ConnectionsSection() {
-  const { api, looks } = useServices()
+  const { api, live, looks } = useServices()
   const queryClient = useQueryClient()
   const { data: connections, isError } = useQuery({
     queryKey: CONNECTIONS_KEY,
@@ -759,7 +759,7 @@ function ConnectionsSection() {
       if (signIn) setStarted((names) => new Set(names).add(name))
       else setSignedOut((names) => new Set(names).add(name))
       // Signed out of Gmail: nothing the page kept of the mailbox stays on it.
-      if (!signIn && name === 'gmail') void forgetMail(queryClient, looks)
+      if (!signIn && name === 'gmail') void gmailSignedOut(queryClient, looks, live)
     } catch {
       setFailed(true)
       void queryClient.invalidateQueries({ queryKey: CONNECTIONS_KEY })

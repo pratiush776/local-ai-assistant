@@ -211,6 +211,26 @@ test('a list the assistant shows for a chat not on the screen is only offered: "
   await expect(island(page).getByRole('button', { name: /Mark Davies/ })).toBeVisible()
 })
 
+test('"Show" pressed puts the focus on the app’s name in the island once it is open; closing gives it back to the offer', async ({ page }) => {
+  await openNewChat(page)
+  await page.getByLabel('Message Splash').focus()
+  await page.keyboard.type('Show me my latest email')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('main').getByText('Here are your 5 latest emails.')).toBeVisible()
+  await grown(page)
+  await island(page).getByRole('button', { name: 'Close Mail' }).click()
+  await closed(page)
+
+  const offer = page.locator('main').getByRole('button', { name: 'Latest emails Show' })
+  await offer.focus()
+  await page.keyboard.press('Enter')
+  await grown(page)
+  await expect(island(page).getByRole('button', { name: 'Switch app, current: Mail' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await closed(page)
+  await expect(offer).toBeFocused()
+})
+
 test('after a reload a list the assistant showed is only offered, also on a turn joined while it runs', async ({ page }) => {
   // A turn running when the page loads is joined from its start: its list is history.
   const id = await openNewChat(page)

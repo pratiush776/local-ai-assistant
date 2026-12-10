@@ -20,6 +20,8 @@
 //                  list; a message with no `screen` key (Terminal, a harness) is read against
 //                  that last list, and asks only when the chat has none; a screen of another
 //                  app, or no row at that position, makes it say so.
+//   "still open"   shows every reminder not done, a list that is neither a tab nor a
+//                  search (a `show`), then one line
 //   "reminders"    shows today's reminders (a `show`), then one line
 //   "calendar"     a look-up (tool_call, tool_result), then the answer
 //   "what's on"    shows today's events, or tomorrow's when the message says "tomorrow",
@@ -588,6 +590,7 @@ const APPS = {
 function wordsOf(app, tab, q) {
   if (q !== null) return `emails matching "${q}"`
   if (tab !== null) return APPS[app].tabs.find((t) => t.id === tab).words
+  if (app === 'reminders') return 'reminders still open'
   return app === 'clock' ? 'still to come today' : NEXT_30_DAYS.words
 }
 
@@ -1417,6 +1420,16 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
       at += 300
       say(`Here is email ${n}.`)
     }
+    done(null)
+  } else if (text.includes('still open')) {
+    // Every reminder not done: a list that is neither a tab nor a search, shown whole.
+    const open = () => byDay(reminders.filter((r) => !r.done))
+    steps.push({ at, event: 'tool_call', data: { name: 'list_reminders', label: 'Checking your reminders…' } })
+    at += LOOKUP_MS
+    steps.push({ at, event: 'tool_result', data: { name: 'list_reminders', ok: true } })
+    show('reminders', whatOf('reminders', null, null), () => rowsOf('reminders', open(), null))
+    at += 300
+    say(`${open().length} reminders are still open.`)
     done(null)
   } else if (text.includes('reminders')) {
     steps.push({ at, event: 'tool_call', data: { name: 'list_reminders', label: 'Checking your reminders…' } })

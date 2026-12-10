@@ -212,7 +212,12 @@ export function ReminderRows({
       setTicks((all) => {
         if (!(key in all)) return all
         const { [key]: sent, ...rest } = all
-        return made ? { ...rest, [key]: { ...sent, answered: true } } : rest
+        if (!made) return rest
+        // The list drawn has the row as the tick made it already (a list the assistant
+        // showed is ticked in place; a list read again before the answer came): the tick
+        // is over, and the row takes a press again.
+        const drawn = latest.current.list.find((each) => each.ref.id === key)
+        return drawn?.done === sent.done ? rest : { ...rest, [key]: { ...sent, answered: true } }
       }),
     )
   }

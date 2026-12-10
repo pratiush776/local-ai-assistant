@@ -534,6 +534,50 @@ test('chosen by keyboard from the menu under the app’s name, the focus is on t
   await expect(wrap(page)).toHaveCount(0)
 })
 
+test('a message sent while the island is the pill says the app being opened, its rows not known yet', async ({ page }) => {
+  await openNewChat(page)
+  const screens: unknown[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith('/messages')) {
+      screens.push((request.postDataJSON() as { screen: unknown }).screen)
+    }
+  })
+  await openApp(page, 'Mail')
+  await grown(page)
+  await island(page, 'Mail').getByRole('button', { name: 'Switch app, current: Mail' }).click()
+  const item = page.getByRole('menuitemradio', { name: 'Reminders' })
+  await expect(item).toBeVisible()
+  await settled(page)
+  const send = async (text: string) => {
+    await page.getByLabel('Message Splash').focus()
+    await page.keyboard.type(text)
+    await page.keyboard.press('Enter')
+    await expect(page.locator('main').getByText(text)).toBeVisible()
+  }
+  const opening = { app: 'reminders', what: { tab: 'today' }, rows: [], open: null }
+  // Held as it starts to fold: the island still draws Mail.
+  await slowMotion(page, 0)
+  await item.click()
+  await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
+  await expect(wrap(page)).not.toHaveAttribute('data-folded')
+  await send('Hello there')
+  await expect.poll(() => screens.length).toBe(1)
+  expect(screens[0]).toEqual(opening)
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+
+  // Held once folded: the island draws Reminders out of sight, behind the pill.
+  await slowMotion(page, 0.05)
+  await expect(wrap(page)).toHaveAttribute('data-folded', '', { timeout: 20_000 })
+  await slowMotion(page, 0)
+  await expect(wrap(page)).toHaveAttribute('data-phase', 'pill')
+  await send('Hello again')
+  await expect.poll(() => screens.length).toBe(2)
+  expect(screens[1]).toEqual(opening)
+  await slowMotion(page, 1)
+  await grown(page)
+  await expect(island(page, 'Reminders')).toBeVisible()
+})
+
 test('on the new-chat screen its app switches through the pill too', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)

@@ -14,12 +14,13 @@ import { ApiError, type Api, type ListQuery } from './core/api'
 import type { SaveWatch } from './core/chats'
 import type { LiveEntry, LiveTurns, SendOptions, SendResult } from './core/live'
 import { LIST_CEILING } from './core/lists'
-import { lookOfShow, type Look, type Looks } from './core/looks'
+import { lookOfShow, refKey, type Look, type Looks } from './core/looks'
 import type { LocalPictures } from './core/tray'
 import type { Voice, VoiceState } from './core/voice'
 import type { WaitingMessage, WaitingMessages } from './core/waiting'
 import { isActive, newestJob, POLL_MS } from './core/jobs'
 import { speaksReply } from './core/replies'
+import { withoutMail } from './core/turn'
 import type {
   AppId,
   AppInfo,
@@ -441,21 +442,24 @@ export const appsQuery = (api: Api) => queryOptions({ queryKey: ['apps'], queryF
 
 /**
  * One list of an app (a tab, or search words), kept by the page as the batches it has
- * read: shown at once when it is opened, and read again then, every 5 minutes, when the
- * window takes the focus, and when the assistant changes one of its items (`changed`).
- * Its next batch is asked for up to `LIST_CEILING` rows.
+ * read: shown at once when it is opened, and read again then, and when the assistant
+ * changes one of its items (`changed`). A tab is read again every 5 minutes and when the
+ * window takes the focus too; a search is not, since each read of one goes to Gmail. Its
+ * next batch is asked for up to `LIST_CEILING` rows.
  */
-export const itemsQuery = (api: Api, app: AppId, ask: ListQuery) =>
-  infiniteQueryOptions({
+export const itemsQuery = (api: Api, app: AppId, ask: ListQuery) => {
+  const search = 'q' in ask
+  return infiniteQueryOptions({
     queryKey: ['items', app, ask],
     queryFn: ({ pageParam }) => api.items(app, ask, pageParam),
     initialPageParam: null as string | null,
     getNextPageParam: (last: Items, pages: Items[]) =>
       pages.reduce((rows, page) => rows + page.rows.length, 0) >= LIST_CEILING ? null : last.next,
-    refetchInterval: LIST_REFRESH_MS,
-    refetchOnWindowFocus: true,
+    refetchInterval: search ? false : LIST_REFRESH_MS,
+    refetchOnWindowFocus: !search,
     retry: retryUnlessRefused,
   })
+}
 
 /** An item of an app, open (Mail's email), kept as lists are. */
 export const itemQuery = (api: Api, app: AppId, id: string) =>
@@ -469,9 +473,19 @@ export const itemQuery = (api: Api, app: AppId, id: string) =>
 /** The questions waiting across the chats: read as the page opens, on focus, and after each turn. */
 export const waitingQuery = (api: Api) => queryOptions({ queryKey: ['waiting'], queryFn: api.waiting })
 
-/** The rows a list holds, its batches one after another, up to the ceiling. */
+/**
+ * The rows a list holds, its batches one after another, up to the ceiling. An item in two
+ * batches (the list moved between two reads) is held once, where it came first.
+ */
 export function rowsOf<R extends Items['rows'][number]>(data: InfiniteData<Items> | undefined): R[] {
-  return (data?.pages.flatMap((page) => page.rows) ?? []).slice(0, LIST_CEILING) as R[]
+  const held = new Set<string>()
+  const rows = (data?.pages.flatMap((page) => page.rows) ?? []).filter((row) => {
+    const key = refKey(row.ref)
+    if (held.has(key)) return false
+    held.add(key)
+    return true
+  })
+  return rows.slice(0, LIST_CEILING) as R[]
 }
 
 /** A query key of an app's lists (`items`) or of its open items (`item`), or neither. */
@@ -497,29 +511,68 @@ export function invalidateRefs(queryClient: QueryClient, apps: AppInfo[] | undef
 }
 
 /**
- * Mail's rows and open emails leave the page: the lists and emails it kept are emptied
- * (one on the screen is read again), and no island keeps an email open or a list of emails
- * the assistant showed. On a Gmail sign-out, and whenever a read of Mail is refused as not
- * connected.
+ * The assistant changed `refs` (`changed`): the lists and items that hold them are read
+ * again (`invalidateRefs`), and a list it showed, which is not read again, lets them go.
  */
-export function forgetMail(queryClient: QueryClient, looks: Looks): Promise<void> {
+export function assistantChanged(
+  queryClient: QueryClient,
+  apps: AppInfo[] | undefined,
+  looks: Looks,
+  refs: Ref[],
+): Promise<unknown> {
+  looks.dropRows(refs)
+  return invalidateRefs(queryClient, apps, refs)
+}
+
+/**
+ * Mail's rows and open emails leave the page: the lists and emails it kept are emptied
+ * (one on the screen is read again, and its refusal says so), every island showing an
+ * email closes, and the lists of emails the assistant showed, in each
+ * chat as read and in each live turn, keep their words but no email (`withoutMail`), so
+ * their "Show" offers draw none. On a Gmail sign-out (`gmailSignedOut`), and whenever a
+ * read of Mail is refused as not connected.
+ */
+export function forgetMail(queryClient: QueryClient, looks: Looks, live: LiveTurns): Promise<void> {
   looks.forgetMail()
+  live.forgetMail()
+  queryClient.setQueriesData<Thread>({ queryKey: ['thread'] }, (thread) => {
+    if (!thread) return thread
+    const turns = thread.turns.map((turn) => {
+      const parts = withoutMail(turn.parts)
+      return parts === turn.parts ? turn : { ...turn, parts }
+    })
+    return turns.some((turn, index) => turn !== thread.turns[index]) ? { ...thread, turns } : thread
+  })
   return queryClient.resetQueries({
     predicate: (query) => appOf(query.queryKey) === 'mail' && query.state.data !== undefined,
   })
 }
 
+/** Gmail was signed out: every island showing Mail closes, and Mail leaves the page (`forgetMail`). */
+export function gmailSignedOut(queryClient: QueryClient, looks: Looks, live: LiveTurns): Promise<void> {
+  looks.closeApp('mail')
+  return forgetMail(queryClient, looks, live)
+}
+
 /** A read the page kept failed: refused as not connected, Mail is forgotten (`forgetMail`). */
-export function readFailed(queryClient: QueryClient, looks: Looks, error: unknown, key: QueryKey): void {
+export function readFailed(
+  queryClient: QueryClient,
+  looks: Looks,
+  live: LiveTurns,
+  error: unknown,
+  key: QueryKey,
+): void {
   if (appOf(key) === 'mail' && error instanceof ApiError && error.status === 409 && error.error === 'not_connected') {
-    void forgetMail(queryClient, looks)
+    void forgetMail(queryClient, looks, live)
   }
 }
 
 /**
  * A `show` for the chat `threadId`: drawn in its island only when it arrived live and that
  * chat is the one in view (the island then opens on it, its rows and its email shown at
- * once); otherwise it is the "Show" offer under its answer. True when it was drawn.
+ * once; a tab or search it shows takes its rows as its first batch, in place of any the
+ * page kept, so the island holds the rows the answer numbers); otherwise it is the "Show"
+ * offer under its answer. True when it was drawn.
  */
 export function showLive(
   queryClient: QueryClient,
@@ -535,12 +588,21 @@ export function showLive(
   const { list } = look
   if (!('shown' in list) && show.what) {
     const key = itemsQuery(api, show.app, list).queryKey
-    if (queryClient.getQueryData(key) === undefined) {
-      queryClient.setQueryData(key, { pages: [{ rows: show.rows, next: show.next, what: show.what.label }], pageParams: [null] })
-    }
+    queryClient.setQueryData(key, { pages: [{ rows: show.rows, next: show.next, what: show.what.label }], pageParams: [null] })
   }
   looks.set(threadId, look)
   return true
+}
+
+/**
+ * The chat `threadId` is deleted: the page keeps nothing of it (the chat as read, its
+ * island and the rows in it), and the questions that wait are read again, so a row its
+ * question locked is free.
+ */
+export function chatDeleted(queryClient: QueryClient, api: Api, looks: Looks, threadId: string): void {
+  queryClient.removeQueries({ queryKey: threadQuery(api, threadId).queryKey })
+  looks.set(threadId, null)
+  void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
 }
 
 /**

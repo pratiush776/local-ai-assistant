@@ -15,7 +15,7 @@ import { Voice } from './core/voice'
 import { WaitingMessages } from './core/waiting'
 import {
   appsQuery,
-  invalidateRefs,
+  assistantChanged,
   readFailed,
   retryUnlessMissing,
   ServicesContext,
@@ -36,10 +36,14 @@ const api = createApi(import.meta.env.VITE_API_BASE ?? '')
 // How each place's island looks: the page's alone, lost on a reload.
 const looks = new Looks()
 
+// The backend is on this Mac: a read is made whether or not the browser thinks it is
+// online, never paused waiting for a network.
 const queryClient: QueryClient = new QueryClient({
-  defaultOptions: { queries: { retry: retryUnlessMissing } },
+  defaultOptions: { queries: { retry: retryUnlessMissing, networkMode: 'always' } },
   // A mail read answered `not_connected` clears what the page kept of the mailbox.
-  queryCache: new QueryCache({ onError: (error, query) => readFailed(queryClient, looks, error, query.queryKey) }),
+  queryCache: new QueryCache({
+    onError: (error, query) => readFailed(queryClient, looks, live, error, query.queryKey),
+  }),
 })
 
 const live = new LiveTurns(api, {
@@ -56,8 +60,9 @@ const live = new LiveTurns(api, {
   unreachable: () => void queryClient.invalidateQueries({ queryKey: threadsQuery(api).queryKey }),
   // A list or an item the assistant showed: drawn in the island of the chat in view, live.
   shown: (threadId, show, isLive) => void showLive(queryClient, api, looks, threadId, show, isLive),
-  // Items the assistant changed: the lists and items that hold them are read again.
-  changed: (refs) => void invalidateRefs(queryClient, queryClient.getQueryData(appsQuery(api).queryKey), refs),
+  // Items the assistant changed: the lists and items that hold them are read again, and a
+  // list it showed lets them go.
+  changed: (refs) => void assistantChanged(queryClient, queryClient.getQueryData(appsQuery(api).queryKey), looks, refs),
 })
 
 const saves = new SaveWatch()

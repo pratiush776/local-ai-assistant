@@ -42,7 +42,7 @@ interface Props {
   /** The question answered by a press on this screen: the focus stays at its place. */
   pressed?: string | null
   /** Opens a list or an item the assistant showed in the chat's island (its "Show" offer). */
-  onShow?: (show: ShownList) => void
+  onShow?: (show: ShownList, offer: HTMLElement) => void
 }
 
 /**
@@ -51,12 +51,19 @@ interface Props {
  * the island. A list drawn in the island as it came is offered all the same, so the answer
  * reads the same live and read back.
  */
-export function ShowOffer({ show, onShow }: { show: ShownList; onShow?: (show: ShownList) => void }) {
+export function ShowOffer({
+  show,
+  onShow,
+}: {
+  show: ShownList
+  /** Opens it; `offer` is the button pressed, which takes the focus back when the island closes. */
+  onShow?: (show: ShownList, offer: HTMLElement) => void
+}) {
   const words = show.what ? show.what.label.charAt(0).toUpperCase() + show.what.label.slice(1) : appName(show.app)
   return (
     <button
       type="button"
-      onClick={onShow && (() => onShow(show))}
+      onClick={onShow && ((event) => onShow(show, event.currentTarget))}
       className="-ms-3 flex min-h-11 max-w-full cursor-pointer items-center gap-1 self-start rounded-full px-3 text-meta text-ink-muted pointer-fine:hover:bg-tint"
     >
       <span className="min-w-0 truncate">{words}</span>

@@ -3,7 +3,7 @@ import { AlertDialog } from '@base-ui/react/alert-dialog'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
 import type { DeleteResult, ThreadSummary } from '../core/types'
-import { threadQuery, threadsQuery, useServices } from '../services'
+import { chatDeleted, threadsQuery, useServices } from '../services'
 
 const button =
   'min-h-11 cursor-pointer rounded-full px-5 text-row font-semibold disabled:cursor-default disabled:opacity-60'
@@ -24,7 +24,7 @@ interface Props {
  * a chat not yet in memory warns, and offers to save it first.
  */
 export function DeleteChat({ thread, isOpen, open, onOpenChange, returnFocus }: Props) {
-  const { api, saves } = useServices()
+  const { api, looks, saves } = useServices()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [sending, setSending] = useState(false)
@@ -55,7 +55,7 @@ export function DeleteChat({ thread, isOpen, open, onOpenChange, returnFocus }: 
       case 'missing':
         onOpenChange(false)
         if (isOpen) navigate('/')
-        queryClient.removeQueries({ queryKey: threadQuery(api, id).queryKey })
+        chatDeleted(queryClient, api, looks, id)
         void readList()
         break
       case 'saving':
@@ -69,7 +69,7 @@ export function DeleteChat({ thread, isOpen, open, onOpenChange, returnFocus }: 
         saves.watch(id, 'delete')
         onOpenChange(false)
         if (isOpen) navigate('/')
-        queryClient.removeQueries({ queryKey: threadQuery(api, id).queryKey })
+        chatDeleted(queryClient, api, looks, id)
         void readList()
         break
       case 'refused':

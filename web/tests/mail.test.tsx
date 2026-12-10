@@ -65,6 +65,7 @@ function mail(options: Drawn = {}) {
       look={look}
       name={listName(look)}
       rows={options.rows ?? latest}
+      rowsIn
       tabs={options.tabs ?? MAIL_TABS}
       chosen={'tab' in list ? list.tab : null}
       more={options.more ?? false}

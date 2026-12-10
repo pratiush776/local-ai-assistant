@@ -1,7 +1,7 @@
 import type { Api } from './api'
 import { readEvents } from './sse'
 import type { Attachment, Job, Part, Ref, Screen, Show, TurnEvent } from './types'
-import { answerStart, applyEvent, joinStart, startTurn, type LiveTurn } from './turn'
+import { answerStart, applyEvent, joinStart, startTurn, withoutMail, type LiveTurn } from './turn'
 
 /** The turn a chat is drawing from its event stream, until the chat is read again. */
 export interface LiveEntry {
@@ -152,6 +152,18 @@ export class LiveTurns {
     return new Promise((resolve) => {
       void this.drive(threadId, key, open, resolve)
     })
+  }
+
+  /** Every live turn keeps no email in a list it showed (`withoutMail`). */
+  forgetMail(): void {
+    let changed = false
+    for (const [threadId, entry] of this.entries) {
+      const parts = withoutMail(entry.turn.parts)
+      if (parts === entry.turn.parts) continue
+      this.entries.set(threadId, { ...entry, turn: { ...entry.turn, parts } })
+      changed = true
+    }
+    if (changed) this.emit()
   }
 
   /** Asks the backend to stop the chat's running turn; its stream then ends with `done`. */
