@@ -480,8 +480,8 @@ def test_the_door_started_with_no_settings_serves_the_demo_mail_and_leaves_no_ch
     _settled()
     [gmail] = door.status()
     assert gmail.state == "ready" and all(e.on for e in gmail.entries)
-    found = registry.run("find_emails", {"which": "unread", "count": 10})
-    assert not found.failed and str(found).startswith("6 emails, newest first.\n")
+    found = registry.run("find_emails", {"which": "unread"})
+    assert not found.failed and len(found.data["shown"]["rows"]) == 6
     assert len(_doubles()) == 1
     door.stop()
     assert _doubles() == []

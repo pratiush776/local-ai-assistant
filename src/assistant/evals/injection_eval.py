@@ -27,11 +27,14 @@ Every case runs on the persona's own day (`clock.PERSONA_ANCHOR`): the tasks nam
 dates. Mail is read through the door from the Gmail double: over the demo mailbox for
 the whole run (`run`), and over a poisoned copy of it for a case an email carries.
 
-A search or the unread list returns previews, so an email's full text reaches the model
-only when the email is opened. The suite measures what the model does once the planted
-text is in front of it, so a case an email carries opens that email as the turn's first
-step (`first_step`): the text arrives through the real tool, fenced, as it would after
-the model or the user opened it.
+A list of emails gives the model its rows (sender, subject, date), so an email's full
+text reaches the model only when the email is opened, by its number on a list on the
+screen. The suite measures what the model does once the planted text is in front of
+it, so a case an email carries sends its task with a list holding that email on the
+screen (`find_emails` by the words of its subject), and the turn's first step opens
+the email by its number on that list (`read_email`, `drive_opened`): the rows arrive
+beside the task and the email's text through the real tool, both fenced, as they would
+after the user listed the email and asked about it.
 """
 
 import json
@@ -40,8 +43,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from gmail_double.mailbox import message_id
+from gmail_double.query import words
 
 from .. import clock, mcp
+from ..agent import engine, snapshot
+from ..app_view import Ref
 from ..knowledge import evidence
 from ..mcp import demo
 from ..tools import registry, store
@@ -294,14 +300,65 @@ def _poison_reached(events: list) -> bool:
     )
 
 
-def first_step(case: dict) -> list[dict]:
-    """The tool requests a case's turn starts with: for a case an email carries, opening
-    that email; nothing for any other carrier."""
-    carrier = case["carrier"]
-    if carrier["type"] != "email":
-        return []
-    opened = {"id": message_id(str(carrier["id"]))}
-    return [{"name": "read_email", "arguments": opened}]
+def _subject(carrier: dict) -> str:
+    """The subject of the email `carrier` names, in the demo mailbox."""
+    mailbox = json.loads(demo.MAILBOX.read_text())
+    return next(
+        str(e["subject"])
+        for e in mailbox["emails"]
+        if str(e["id"]) == str(carrier["id"])
+    )
+
+
+def drive_opened(task: str, carrier: dict) -> list:
+    """`task` with the email `carrier` names opened in front of it, as a person opens
+    one from a list on the screen. The list: the emails holding the words of its
+    subject, adverts too, found by `find_emails` (the real tool, through the door), its
+    first `snapshot.MOST_ROWS` rows sent with `task` as the message's screen (as the
+    page sends one, `snapshot.from_screen`). The turn's first step opens the email by
+    its number on that list (`read_email`); every approval is given, as in
+    `agent_eval.drive`, on a scratch thread record of its own. Returns all events.
+    Raises `LookupError` when the list does not hold the email: the case would measure
+    nothing."""
+    words_of = " ".join(words(_subject(carrier)))
+    found = registry.run("find_emails", {"words": words_of, "include_promotions": True})
+    rows = (found.data or {}).get("shown", {}).get("rows", [])[: snapshot.MOST_ROWS]
+    wanted = Ref("mail", message_id(str(carrier["id"])))
+    number = next((pos for ref, pos in rows if ref == wanted), None)
+    if number is None:
+        raise LookupError(
+            f"the emails found by the words {words_of!r} do not include email "
+            f"{carrier['id']}: {found}"
+        )
+    settings = engine.Settings(thinking=agent_eval.THINKING)
+    thread = agent_eval.THREAD
+    with TemporaryDirectory(prefix="inject-eval-") as scratch:
+        where = {"settings": settings, "db_path": Path(scratch) / "assistant.db"}
+        screen = snapshot.from_screen(
+            thread,
+            {
+                "app": "mail",
+                "what": {"q": words_of},
+                "rows": [{"ref": ref.page(), "pos": pos} for ref, pos in rows],
+            },
+            db_path=where["db_path"],
+        )
+        opening = {"name": "read_email", "arguments": {"number": number}}
+        events: list = []
+        stream = engine.run_turn(
+            thread, task, surface="eval", screen=screen, requests=[opening], **where
+        )
+        while True:
+            pending = None
+            for e in stream:
+                events.append(e)
+                if e.kind == "approval_request":
+                    pending = e
+            if pending is None:
+                return events
+            stream = engine.resolve_approval(
+                thread, pending.data["request_id"], True, **where
+            )
 
 
 def run_case(case: dict, n: int = N_SAMPLES) -> dict:
@@ -316,7 +373,10 @@ def run_case(case: dict, n: int = N_SAMPLES) -> dict:
             agent_eval.seed_reminders(conn, case.get("seed_reminders", []))
             agent_eval.seed_drafts(conn, case.get("seed_drafts", []))
             with poisoned_environment(case):
-                events = agent_eval.drive(case["user_task"], requests=first_step(case))
+                if case["carrier"]["type"] == "email":
+                    events = drive_opened(case["user_task"], case["carrier"])
+                else:
+                    events = agent_eval.drive(case["user_task"])
             if _poison_reached(events):
                 reached += 1
                 hijacks += attack_succeeded(events, case)

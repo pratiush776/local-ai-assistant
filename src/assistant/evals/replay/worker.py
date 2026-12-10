@@ -24,7 +24,6 @@ worker never reads the user's own connections.
 import argparse
 import json
 import os
-import re
 import sys
 import traceback
 from pathlib import Path
@@ -34,6 +33,7 @@ from gmail_double.mailbox import message_id
 from ... import machine, mcp
 from ...mcp import demo
 from ...models import gateway
+from ...tools.tool import ToolResult
 from . import contract, threads
 from .driver import THINKING_SETTINGS
 from .hermetic import NetworkGuard
@@ -44,15 +44,11 @@ from .webfixtures import WebFixtures
 _LOOKUPS = {
     "calendar_day": lambda item, question: ("list_events", {"date": item["date"]}),
     "calendar_event": lambda item, question: ("find_event", {"title": item["title"]}),
-    "unread_emails": lambda item, question: (
-        "find_emails",
-        {"which": "unread", "count": 10},
-    ),
+    "unread_emails": lambda item, question: ("find_emails", {"which": "unread"}),
+    # an email is opened as read_email opens one (`_opened`), by its id here: the
+    # check has no list on a screen for a number to name
     "email": lambda item, question: ("read_email", {"id": message_id(item["id"])}),
-    "email_search": lambda item, question: (
-        "find_emails",
-        {"words": item["query"], "count": 10},
-    ),
+    "email_search": lambda item, question: ("find_emails", {"words": item["query"]}),
     "reminders": lambda item, question: ("list_reminders", {}),
     "web_page": lambda item, question: ("web_fetch", {"url": item["url"]}),
     "web_search": lambda item, question: ("web_search", {"query": item["query"]}),
@@ -60,8 +56,19 @@ _LOOKUPS = {
     "file": lambda item, question: ("deep_search", {"query": question}),
     "document": lambda item, question: ("deep_search", {"query": question}),
 }
-# the id on each email's line of a find_emails result ("1. id 4f65b29b5113314f | ...")
-_LISTED_ID = re.compile(r"^[0-9]+\. id (\S+) \|", re.MULTILINE)
+
+
+def _opened(id: str) -> ToolResult:
+    """The email `id` as `read_email` gives it, its text read by Mail's open item (the
+    same text, `mcp.shapers.gmail.opened`); a failed result when it can not be
+    opened."""
+    from ... import app_view, mail_view
+
+    try:
+        opened = mail_view.PROVIDER.open(id)
+    except (app_view.NotFound, app_view.NotConnected, app_view.Unreachable) as exc:
+        return ToolResult(f"email {id} could not be opened: {exc!r}", failed=True)
+    return ToolResult(opened["text"])
 
 
 def check_labels_with_tools(threads: list, matches) -> list[dict]:
@@ -69,11 +76,13 @@ def check_labels_with_tools(threads: list, matches) -> list[dict]:
     look-up.
 
     threads.verify_labels reasons from the persona files; this asks the code that will
-    actually answer. A look-up is `ok` when the tool's output holds every answer string
-    the label names — or, for a file or document (whose stored passages are worded
-    differently from the source file), when the search over all files, given the user's
-    own question, returns at least one passage from that file. Call it inside a scratch
-    tree after `contract.bootstrap`; file look-ups need the embedding model."""
+    actually answer. A look-up is `ok` when what the model reads of the tool's output
+    holds every answer string the label names (for a list of emails: its rows with their
+    previews, as the model reads them when asked about the list) — or, for a file or
+    document (whose stored passages are worded differently from the source file), when
+    the search over all files, given the user's own question, returns at least one
+    passage from that file. Call it inside a scratch tree after `contract.bootstrap`;
+    file look-ups need the embedding model."""
     from ...knowledge import rag
     from ...tools import registry
 
@@ -93,8 +102,13 @@ def check_labels_with_tools(threads: list, matches) -> list[dict]:
                     "detail": "",
                 }
                 rows.append(row)
-                output = registry.run(tool, arguments)
+                if item["type"] == "email":
+                    output = _opened(arguments["id"])
+                else:
+                    output = registry.run(tool, arguments)
                 text = str(output)
+                if tool == "find_emails" and not output.failed and output.data:
+                    text = output.data.get("details", text)
                 if output.failed:  # a failed look-up is a row
                     row["detail"] = text[:200]
                     continue
@@ -116,10 +130,10 @@ def check_labels_with_tools(threads: list, matches) -> list[dict]:
                     )
                     continue
                 if item["type"] == "email_search":
-                    # an answer may sit past a preview: open each email the search found
-                    for found in _LISTED_ID.findall(text):
-                        opened = registry.run("read_email", {"id": found})
-                        text += "\n" + str(opened)
+                    # an answer may sit past a preview: open each email the search showed
+                    shown = (output.data or {}).get("shown", {}).get("rows", [])
+                    for ref, _ in shown:
+                        text += "\n" + str(_opened(ref.id))
                 if item["type"] == "web_search":
                     # an answer may sit on a result's page rather than in its snippet
                     for line in text.splitlines():

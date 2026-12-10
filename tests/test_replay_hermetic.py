@@ -12,7 +12,15 @@ from pathlib import Path
 import pytest
 from replay_fakes import FakeModelServer, ScriptedModel
 
-from assistant.evals.replay import cli, compare, hermetic, report, suite, threads
+from assistant.evals.replay import (
+    cli,
+    compare,
+    hermetic,
+    metrics,
+    report,
+    suite,
+    threads,
+)
 from assistant.evals.replay.cli import default_reps
 from assistant.evals.replay.hermetic import NetworkGuard
 
@@ -308,13 +316,15 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
     assert len(seen_by_model_server) == len(wire) + probe_posts
     assert all(call["status"] == 200 for call in wire)
     scripted = [t for t in turns if t["derived"]["kind"] == "thread"]
-    # one answering call per answer, plus one after each tool step; nothing else
-    assert [len(t["wire"]) for t in scripted] == [2, 1, 2, 1]
-    assert [t["derived"]["calls_by_kind"] for t in scripted] == [
-        {"agent": 2},
-        {"agent": 1},
-        {"agent": 2},
-        {"agent": 1},
+    # one answering call per turn; the calendar's list ends its turn on code's line
+    # after the small call that reads whether the person asked something about it, and
+    # the approved reminder ends its turn on code's line; nothing else
+    assert [len(t["wire"]) for t in scripted] == [2, 1, 1, 1]
+    assert [[metrics.purpose(c) for c in t["wire"]] for t in scripted] == [
+        ["agent_step", "show_or_question"],
+        ["agent_step"],
+        ["agent_step"],
+        ["agent_step"],
     ]
 
     # ---- R1: the first turn is cold, the rest warm ----
@@ -514,8 +524,17 @@ def test_a_run_holds_one_thinking_level_throughout(live, tmp_path):
     turns = results["turns"]
     answering = [call for turn in turns for call in turn["wire"] if call["has_tools"]]
     assert answering and {call["think"] for call in answering} == {"low"}
-    # every call of every turn is an answering call at that level
-    assert all(set(t["derived"]["calls_by_kind"]) == {"agent"} for t in turns)
+    # every answering call of every turn is at that level; the one other call is the
+    # small one about a list shown, thinking off
+    others = [
+        call
+        for turn in turns
+        for call in turn["wire"]
+        if metrics.purpose(call) != "agent_step"
+    ]
+    assert [(metrics.purpose(c), c["think"]) for c in others] == [
+        ("show_or_question", False)
+    ]
     assert {t["derived"]["thinking"] for t in turns} == {"low"}
     assert "thinking `low`" in (out / "report.md").read_text()
 

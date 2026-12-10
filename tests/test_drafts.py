@@ -14,7 +14,7 @@ import pytest
 from fake_model_server import final, reply, tool_call
 
 from assistant import clock
-from assistant.agent import engine, security
+from assistant.agent import engine, security, snapshot
 from assistant.jobs import drafts as drafts_job
 from assistant.tools import mail, registry, store
 from assistant.tools.tool import Card, Row
@@ -338,8 +338,12 @@ def test_update_draft_asks_with_the_warning_after_a_mail_read(
                 }
             ],
         )
+        model_server.script(final(tool_calls=[tool_call("find_emails", {})]))
+        _run(tmp_path, "show me my mail")
+        shown = snapshot.last("t", db_path=tmp_path / "rec.db")
+        [number] = [n for ref, n in shown.rows if ref.id == message_id("20")]
         model_server.script(
-            final(tool_calls=[tool_call("read_email", {"id": message_id("20")})]),
+            final(tool_calls=[tool_call("read_email", {"number": number})]),
             final(
                 tool_calls=[
                     tool_call("update_draft", {"draft_id": 1, "body": "Short."})
@@ -347,7 +351,7 @@ def test_update_draft_asks_with_the_warning_after_a_mail_read(
             ),
             reply("..."),
         )
-        events = _run(tmp_path, "read email 20 then shorten my draft")
+        events = _run(tmp_path, f"read email {number} then shorten my draft")
         [read] = [e for e in events if e.kind == "tool_result"]
         assert read.text == "read_email" and read.data["ok"]  # the double served it
         ap = events[-1]

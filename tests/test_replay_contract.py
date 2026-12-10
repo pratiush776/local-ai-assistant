@@ -845,15 +845,16 @@ def test_the_whole_suite_runs_the_new_loop_in_a_worker(live, tmp_path):
 
     turns = results["turns"]
     scripted = [t for t in turns if t["derived"]["kind"] == "thread"]
-    # one call per answer, plus one after each tool step: no router, no classifier
-    assert [t["derived"]["calls_by_kind"] for t in scripted] == [
-        {"agent": 2},
-        {"agent": 1},
-        {"agent": 2},
-        {"agent": 1},
+    # one answering call per turn, no router: the calendar's list ends its turn on
+    # code's line after the small call that reads whether the person asked something
+    # about it, and the approved reminder ends its turn on code's line
+    assert [[metrics.purpose(c) for c in t["wire"]] for t in scripted] == [
+        ["agent_step", "show_or_question"],
+        ["agent_step"],
+        ["agent_step"],
+        ["agent_step"],
     ]
     wire = [call for turn in turns for call in turn["wire"]]
-    assert {c["labels"]["purpose"] for c in wire} == {"agent_step"}
     assert {c["think"] for c in wire} == {False}
     for turn in scripted:
         stored = turn["result"]

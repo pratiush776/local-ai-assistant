@@ -7,7 +7,6 @@ were.
 No model: each suite's per-item step is replaced by one that reads the unread mail
 through the tool list, as a turn would. Local time is UTC for these tests."""
 
-import re
 import time
 
 import pytest
@@ -37,14 +36,19 @@ def _utc(monkeypatch):
 
 def _served() -> dict:
     """What a turn reading the unread mail now would get: 'unread' (the number of
-    emails listed) and 'date' (email 26's, as the model reads it: the persona wrote it
-    at 18:00 on its anchor day), or 'failed' (the sentence)."""
-    result = registry.run("find_emails", {"which": "unread", "count": 10})
+    emails shown) and 'date' (email 26's, on its row as the model reads it: the persona
+    wrote it at 18:00 on its anchor day), or 'failed' (the sentence)."""
+    result = registry.run("find_emails", {"which": "unread"})
     if result.failed:
         return {"failed": str(result)}
-    listed = re.findall(r"^[0-9]+\. id .*$", str(result), re.MULTILINE)
-    [email] = [line for line in listed if f" id {message_id('26')} | " in line]
-    return {"unread": len(listed), "date": email.split(" | ")[3]}
+    rows = result.data["shown"]["rows"]
+    [number] = [n for ref, n in rows if ref.id == message_id("26")]
+    [row] = [
+        line
+        for line in result.data["details"].splitlines()
+        if line.startswith(f"{number}. ")
+    ]
+    return {"unread": len(rows), "date": row.split(" | ")[2]}
 
 
 def _agent(monkeypatch, seen, tmp_path):

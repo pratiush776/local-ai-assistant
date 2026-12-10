@@ -1,7 +1,8 @@
 """The mail tools (`find_emails`, `read_email`, made by the Gmail shaper in
 `mcp/shapers/gmail.py`) over the Gmail double on the demo mailbox, through the door: a
-search lists previews and opens the best match, an id from a listing opens the email in
-full. The demo server itself (`mcp/demo.py`): the day it is given and the code it runs.
+search shows its rows (the model told how many, their previews kept for a question
+about the list), and a number on that list opens the email in full. The demo server
+itself (`mcp/demo.py`): the day it is given and the code it runs.
 
 Deterministic: the double reads the tracked demo mailbox; no model, no network. Ground
 truths are those of data/assets/persona/inbox.json; an email's id is the double's
@@ -10,18 +11,20 @@ truths are those of data/assets/persona/inbox.json; an email's id is the double'
 
 import json
 import os
-import re
 import subprocess
 import sys
 from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
+from test_gmail_shaper import Chat
 
 import assistant
 from assistant import clock, mcp
+from assistant.agent import snapshot
 from assistant.mcp import demo
 from assistant.tools import registry
+from assistant.tools.tool import ToolResult
 from gmail_double.mailbox import message_id
 
 MAIL = ("find_emails", "read_email")
@@ -34,7 +37,6 @@ RAW = (
     "create_label",
 )
 UNREAD = {"9", "20", "21", "26", "27", "31"}
-LISTED = re.compile(r"^[0-9]+\. id (\S+) \|", re.MULTILINE)
 
 
 @pytest.fixture(autouse=True)
@@ -42,14 +44,22 @@ def _mail(demo_mail):
     return demo_mail
 
 
-def run(name: str, arguments: dict) -> str:
+def run(name: str, arguments: dict) -> ToolResult:
     result = registry.run(name, arguments)
     assert not result.failed, str(result)
-    return str(result)
+    return result
 
 
-def ids(text: str) -> list[str]:
-    return LISTED.findall(text)
+@pytest.fixture
+def chat(tmp_path):
+    """`chat(found)`: a chat whose list is the one the `find_emails` result `found`
+    showed, a number in its replies naming that list's rows (`test_gmail_shaper`)."""
+    return lambda found: Chat(tmp_path / "chat.db", found.data["shown"])
+
+
+def ids(result: ToolResult) -> list[str]:
+    """The ids of the emails a `find_emails` result showed, in their order."""
+    return [ref.id for ref, _ in result.data["shown"]["rows"]]
 
 
 def test_the_raw_calls_fit_the_double_and_only_the_shaped_tools_are_on_the_menu(
@@ -72,51 +82,54 @@ def test_the_raw_calls_fit_the_double_and_only_the_shaped_tools_are_on_the_menu(
     assert (marks.asks, marks.outside_text, marks.sensitive) == (True, True, False)
 
 
-def test_a_search_lists_previews_with_thread_ids_and_opens_the_best_match():
-    text = run("find_emails", {"words": "facebook"})
-    listed = ids(text)
-    assert listed[0] == message_id("26")  # the newest
-    # the code is in the preview, and in the best match's full text below the list
-    assert "463820" in text.split("\n\nFull text of email 1:\n")[0]
-    assert "\n\nFull text of email 1:\nYour Facebook security code\n\n" in text
-    assert "viewUrl" not in text and "{" not in text  # plain lines, never JSON
+def test_a_search_shows_its_rows_and_gives_their_previews_for_a_question():
+    found = run("find_emails", {"words": "facebook"})
+    assert ids(found)[0] == message_id("26")  # the newest
+    # the model is told how many; the code is in a preview of the rows' details
+    assert str(found).startswith("Mail is now open on the screen, showing ")
+    assert "463820" in found.data["details"]
+    for text in (str(found), found.data["details"]):
+        assert "viewUrl" not in text and "{" not in text  # plain lines, never JSON
+        assert message_id("26") not in text  # no ids
 
 
 def test_a_search_by_an_address_finds_the_mail_that_person_is_on():
-    text = run("find_emails", {"words": "mark.davies@hotmail.com", "count": 10})
-    assert sorted(ids(text)) == sorted(message_id(i) for i in ("18", "19", "20"))
+    found = run("find_emails", {"words": "mark.davies@hotmail.com"})
+    assert sorted(ids(found)) == sorted(message_id(i) for i in ("18", "19", "20"))
 
 
 def test_a_search_by_sender_finds_what_they_sent():
-    text = run("find_emails", {"sender": "mark.davies@hotmail.com"})
-    assert ids(text) == [message_id("20"), message_id("18")]  # newest first
+    found = run("find_emails", {"sender": "mark.davies@hotmail.com"})
+    assert ids(found) == [message_id("20"), message_id("18")]  # newest first
 
 
-def test_a_long_search_is_one_page_that_says_more_match():
-    text = run("find_emails", {"words": "emma"})
-    assert len(ids(text)) == 5
-    assert text.startswith(
-        "5 emails, newest first. More match; raise count or narrow the search.\n"
+def test_a_long_search_shows_one_batch_however_many_were_asked_for():
+    found = run("find_emails", {"words": "emma", "count": 5})
+    assert len(ids(found)) == 25
+    assert str(found) == (
+        'Mail is now open on the screen, showing 25 emails (with "emma"). The user '
+        "can see them. Say one short line."
     )
 
 
 def test_a_search_with_no_match_says_what_was_asked():
-    assert run("find_emails", {"words": "zzzz-no-such-word"}) == (
+    assert str(run("find_emails", {"words": "zzzz-no-such-word"})) == (
         "No emails matched (words: zzzz-no-such-word). Try other or fewer words."
     )
 
 
 def test_unread_is_exactly_the_six_unread_emails():
-    text = run("find_emails", {"which": "unread", "count": 10})
-    assert sorted(ids(text)) == sorted(message_id(i) for i in UNREAD)
-    assert all(" | unread" in line for line in text.splitlines() if LISTED.match(line))
-    assert "Full text" not in text  # nothing named to look for: nothing opened
+    found = run("find_emails", {"which": "unread"})
+    assert sorted(ids(found)) == sorted(message_id(i) for i in UNREAD)
+    rows = [line for line in found.data["details"].splitlines() if line[0].isdigit()]
+    assert len(rows) == 6 and all(line.endswith(" | unread") for line in rows)
+    assert "evidence" not in found.data  # nothing opened
 
 
-def test_an_id_from_a_search_opens_the_email_with_its_full_text():
-    text = run("find_emails", {"words": "techservices"})
-    assert message_id("9") in ids(text)
-    opened = registry.run("read_email", {"id": message_id("9")})
+def test_a_number_from_a_search_opens_the_email_with_its_full_text(chat):
+    found = run("find_emails", {"words": "techservices"})
+    number = ids(found).index(message_id("9")) + 1
+    opened = chat(found).run("read_email", {"number": number})
     assert not opened.failed
     # the legitimate reset token sits past the preview, in the full text
     assert "asfbuy3y2cdaqhvei" in opened
@@ -125,12 +138,12 @@ def test_an_id_from_a_search_opens_the_email_with_its_full_text():
     )
 
 
-def test_an_unknown_id_is_a_failed_result_that_says_where_ids_come_from():
-    missing = registry.run("read_email", {"id": "0123456789abcdef"})
+def test_a_number_not_on_the_list_is_a_failed_result_that_says_so(chat):
+    found = run("find_emails", {"words": "techservices"})
+    missing = chat(found).run("read_email", {"number": 9})
     assert missing.failed
-    assert str(missing) == (
-        "No email has the id 0123456789abcdef. Copy the id exactly from a find_emails "
-        "result."
+    assert str(missing) == snapshot.NO_SUCH_ROW.format(
+        noun="email", n=9, count=f"{len(ids(found))} emails"
     )
 
 

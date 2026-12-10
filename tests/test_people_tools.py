@@ -7,8 +7,6 @@ flow (a write asks before it runs) is the engine's — here the tools are run di
 the other tool suites do.
 """
 
-import re
-
 import pytest
 
 from assistant.agent import security
@@ -138,10 +136,10 @@ def test_a_tool_on_an_unknown_person_is_refused(db):
 
 
 def test_find_emails_by_address_finds_a_persons_mail(db, demo_mail):
-    text, failed = run("find_emails", words="mark.davies@hotmail.com")
-    assert not failed
-    found = set(re.findall(r"^[0-9]+\. id (\S+) \|", text, re.MULTILINE))
-    assert found == {message_id(i) for i in ("18", "19", "20")}
+    found = registry.run("find_emails", {"words": "mark.davies@hotmail.com"})
+    assert not found.failed
+    shown = {ref.id for ref, _ in found.data["shown"]["rows"]}
+    assert shown == {message_id(i) for i in ("18", "19", "20")}
 
 
 def test_find_event_by_participant_address_finds_meetings(db):
