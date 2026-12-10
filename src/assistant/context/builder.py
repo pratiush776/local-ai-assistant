@@ -30,12 +30,11 @@ Four rules, each tested without a model (tests/test_context_builder.py):
 entry and on the ``summary`` and ``cleared`` notes recorded so far, and on nothing
 else. So until the next such note, a request is the previous request plus messages for
 the entries added since. The builder never shortens or summarises anything on its own
-initiative; only a recorded note does. (The exceptions: `Request.waiting_on`, and
-the chat's app view, passed in as `mail`: the rows of the list on the screen and the
-text of the item open on it change with the view, and a click's line, and a list the
-user asked for on the screen, move to the newest user message, see `build`; and a
-result passed in `result_lines`, shown as its line, which follows the work it started
-until that work has ended.)
+initiative; only a recorded note does. (The exceptions: `Request.waiting_on`; the
+text passed in `snapshots`, what was on the screen and shown, whose full form becomes
+one line when its turn's ``cleared`` note is recorded, see `build`; and a result passed
+in `result_lines`, shown as its line, which follows the work it started until that work
+has ended.)
 
 **Rule 2: old results in short form, by note.** A tool result covered by a ``cleared``
 note is shown as a stub: tool, arguments, size, and for a trusted result its first
@@ -68,7 +67,6 @@ from math import ceil
 from typing import TYPE_CHECKING, ClassVar
 
 if TYPE_CHECKING:
-    from ..app_view import App, View
     from ..conversations.record import Entry
 
 # ---------- fixed wording ----------
@@ -116,22 +114,9 @@ NO_RESULT_RECORDED = (
 
 STUB_OPENING = "[Short form of an earlier result. "
 
-# The chat's app view (`assistant.app_view`), as the model reads it. The list on the
-# screen is shown in place of the result of its app's list tool that made it (the
-# model's request, or the one recorded for a list the user asked for on the screen),
-# from the turn after on, and the text of the item open on it after the list (its
-# app's `open_head`, `open_tail`); a list whose request a summary covers is shown so in
-# front of the user's newest message instead; every older list, and every list once
-# its app is closed or another app's list is shown, is retired (`RETIRED`); the
-# result of an app's open tool is followed by its `opened` sentence; a click on the
-# screen (a ``screen_event`` note) is one line in front of the user's newest message
-# (`screen_line`). Of a list that holds more rows than are on the person's screen, the
-# model reads only those (`_rows_shown`). The view is kept in ``app_view`` notes, the
-# rows on the person's screen apart from it. Each app's wording is its
-# `App`'s; Mail's sampled sentences stay here, where they have always been, and
-# `assistant.mail_view` reads them.
-APP_VIEW = "app_view"
-SCREEN_EVENT = "screen_event"
+# Mail's lines around a list and an open email as the model reads them, sampled
+# wording: `assistant.mail_view` reads them, and the snapshot of what is on the screen
+# (`agent.snapshot.render`) is read between them.
 ROWS_HEAD = (
     "Mail is open on the screen. The user is looking at this list "
     "({count}, newest first):"
@@ -146,39 +131,17 @@ OPEN_EMAIL_HEAD = (
 OPEN_EMAIL_TAIL = (
     "The user can see this email. Answer questions about it from this text."
 )
-RETIRED = (
-    "[An earlier {title} list, no longer on the screen. Its numbers no longer apply.]"
-)
-RETIRED_LIST = RETIRED.format(title="Mail")
 OPENED_EMAIL = "This email is now open on the screen and the user can see it."
-SEARCH_LINE_CHARS = 80  # the user's search words, at most, in the line about it
-# A list the person asked something about (`agent.screen.show_or_question`): the
-# ``list_question`` note names its request and holds the line above it (``head``), and,
-# when the list holds more rows than are on the person's screen, the sentence after
-# `LIST_ANSWER_TAIL` that says the others can be named too (``tail``). While its result
-# is shown in full, the result (the list with details, inside its fence when it has
-# one) comes after that line and before `LIST_ANSWER_TAIL`; once in short form it is
-# the list on the screen like any other. Provisional: to be sampled.
+# A list the person asked something about (`agent.engine.show_or_question`): the
+# ``list_question`` note names its request and holds the line above it (``head``).
+# While its result is shown in full, the result (the list with details, inside its
+# fence when it has one) comes after that line and before `LIST_ANSWER_TAIL`.
+# Provisional: to be sampled.
 LIST_QUESTION = "list_question"
 LIST_ANSWER_TAIL = (
     "The user can see this list on the screen. Answer their question in one or two "
     "sentences. Do not read the list out."
 )
-
-# Every app that can be open on a chat's screen, by name. `assistant.apps` fills it
-# when it is imported: the builder imports nothing of the package, so it is handed its
-# apps as it is handed everything else.
-APPS: dict[str, "App"] = {}
-
-
-def _listing(tool: str) -> "App | None":
-    """The app whose list `tool` shows, or None."""
-    return next((app for app in APPS.values() if app.list_tool == tool), None)
-
-
-def _opening(tool: str) -> "App | None":
-    """The app whose item `tool` opens, or None."""
-    return next((app for app in APPS.values() if app.open_tool == tool), None)
 
 
 # The one note that is shown to the model. The turn engine records it when a turn has
@@ -467,10 +430,8 @@ def _stub(payload: dict, request: dict, settings: Settings) -> str:
 
     A result that is not trusted (text written by somebody other than the user: a web
     page, an email, a document) keeps no excerpt and so needs no fence: once its turn
-    is over, no stranger's text stays in the request, except the rows of an app view
-    whose rows are outside text and the text of the item open on it (`_view_shown`),
-    which the engine counts as read in every turn of their chat. It saves the fence's
-    own words on every earlier result."""
+    is over, no stranger's text stays in the request. It saves the fence's own words on
+    every earlier result."""
     text = payload["result"]
     arguments = json.dumps(request["arguments"], ensure_ascii=False)
     if len(arguments) > STUB_ARGUMENT_CHARS:
@@ -482,111 +443,21 @@ def _stub(payload: dict, request: dict, settings: Settings) -> str:
     return f"{STUB_OPENING}{called}. It began:]\n{text[: settings.stub_chars]}"
 
 
-def screen_line(event: dict, app: "App") -> str:
-    """The one line a click on the screen (a ``screen_event`` note's data) is to the
-    model, `app` the app it was made on. The user's search words lose their double
-    quotes and are cut at `SEARCH_LINE_CHARS`; "more" (the list grown as the user
-    scrolled) says how many rows it holds now; a click on a row is its app's line
-    (`App.event_line`)."""
-    happened = event.get("event")
-    if happened == "tab":
-        return f"[On the screen: the user switched the list to {event['label']}.]"
-    if happened == "search":
-        words = " ".join(event["query"].replace('"', "").split())
-        words = words[:SEARCH_LINE_CHARS].rstrip()
-        return f'[On the screen: the user searched {app.searched} for "{words}".]'
-    if happened == "start":
-        return f"[On the screen: the user opened {app.title}.]"
-    if happened == "closed":
-        return f"[On the screen: the user closed {app.title}.]"
-    if happened == "more":
-        loaded = app.count(event["loaded"])
-        return f"[On the screen: the user scrolled further: {loaded} are loaded now.]"
-    on_a_row = app.event_line(event)
-    if on_a_row is not None:
-        return on_a_row
-    return "[On the screen: the user went back to the list.]"
-
-
-def _rows_shown(view: "View", fence: list[str] | None) -> str:
-    """The rows of the list on the person's screen as the model reads them
-    (`View.in_window`), between its app's lines, inside `fence` (its opening and
-    closing text, or None). When the screen shows every row the list holds, the head
-    says how many matched when the list was cut (`App.counted`); else it says which
-    rows of how many are on the screen (`App.window_head`), and the tail that the
-    others can be named too (`App.window_tail`)."""
-    opening, closing = fence or ("", "")
-    app = view.app
-    shown = view.in_window()
-    lines = "\n".join(row.line() for row in shown)
-    if len(shown) == len(view.rows):
-        head = app.rows_head.format(count=app.counted(len(view.rows), view.total))
-        return f"{head}\n{opening}{lines}{closing}\n{app.rows_tail}"
-    first, last = shown[0].n, shown[-1].n
-    loaded = len(view.rows)
-    head = app.window_head.format(loaded=loaded, first=first, last=last)
-    tail = f"{app.rows_tail} {app.window_tail.format(loaded=loaded)}"
-    return f"{head}\n{opening}{lines}{closing}\n{tail}"
-
-
-def _view_shown(
-    view: "View", fence: list[str] | None, settings: Settings, with_open: bool
-) -> str:
-    """The chat's app view as the model reads it: the rows of the list on the screen
-    inside `fence` (`_rows_shown`), then, when `with_open`, the text of the item open
-    on it, inside its own fence and cut at the cap as a fresh result is
-    (`_full_result`)."""
-    rows = _rows_shown(view, fence)
-    if not with_open or view.open is None or view.open_text is None:
-        return rows
-    text = _full_result({"result": view.open_text, "fence": view.open_fence}, settings)
-    head = view.app.open_head.format(n=view.open["n"])
-    return f"{rows}\n\n{head}\n{text}\n{view.app.open_tail}"
-
-
 def _shown_result(
     payload: dict,
     request: dict,
     short: bool,
     settings: Settings,
-    mail: "View | None",
-    with_open: bool,
-    made: frozenset[str],
     asked: Mapping[str, tuple[str, str]],
 ) -> str:
     """A result as the model reads it: in full, or in short form once a ``cleared``
-    note covers it. The chat's app view (`mail`) changes two kinds of results. A
-    result of an app's list tool that is a list (every one, for an app that always
-    shows its list; else one whose request made a view, `made`) is, in short form, the
-    chat's view when it made that list (`_view_shown`; the open item's text with it
-    when `with_open`; an empty list keeps its own sentence, or reads its app's `empty`
-    one), else the line saying its list is gone (`RETIRED`); in full, when the person
-    asked something about it (`asked`: its lines above and below, by request id), it
-    is read between them. A result of an app's open tool in full is followed by the
-    sentence saying the item is open on the screen."""
-    listing = _listing(request["name"])
-    is_list = (
-        listing is not None
-        and not payload["is_error"]
-        and (listing.always_shows or request["id"] in made)
-    )
-    if listing is not None and is_list and short:
-        if mail is None or mail.request_id != request["id"]:
-            return RETIRED.format(title=listing.title)
-        if mail.rows:
-            return _view_shown(mail, payload["fence"], settings, with_open)
-        if listing.empty is not None:
-            return listing.empty.format(what=mail.what)
+    note covers it. In full, a list the person asked something about (`asked`: its
+    lines above and below, by request id) is read between them."""
     full = _full_result(payload, settings)
     if not short:
-        if is_list and request["id"] in asked:
+        if request["id"] in asked and not payload["is_error"]:
             head, tail = asked[request["id"]]
             return f"{head}\n{full}\n{tail}"
-        opening = _opening(request["name"])
-        if opening is not None and not payload["is_error"]:
-            return f"{full}\n{opening.opened}"
-        return full
-    if is_list:
         return full
     # A stub that would be no shorter than the result is pointless: "Saved." and
     # "The user declined to run 'delete_draft'." stay exactly as they are.
@@ -622,79 +493,16 @@ class _Layout:
     not_shown: list[tuple[int, str]] = field(default_factory=list)
 
 
-def _screen_event(entries: Sequence["Entry"]) -> tuple[int, str] | None:
-    """The line for the newest user message about the clicks on the app view since
-    the user message before it: (that message's entry id, the line for the last
-    click, on the app whose view the latest ``app_view`` note before it was). None
-    when there was none."""
-    users = [i for i, entry in enumerate(entries) if entry.kind == "user"]
-    if not users:
-        return None
-    start = users[-2] + 1 if len(users) > 1 else 0
-    app: App | None = None
-    clicks: list[tuple[dict, App]] = []
-    for index, entry in enumerate(entries[: users[-1]]):
-        if entry.kind != "note":
-            continue
-        if entry.payload["what"] == APP_VIEW:
-            app = APPS.get(entry.payload["data"].get("app", ""))
-        elif entry.payload["what"] == SCREEN_EVENT and index >= start and app:
-            clicks.append((entry.payload["data"], app))
-    if not clicks:
-        return None
-    return entries[users[-1]].id, screen_line(*clicks[-1])
-
-
-def _read_in_full(entries: Sequence["Entry"], reach: int, tool: str | None) -> bool:
-    """Whether a result of `tool` (the open tool of the view's app) that opened an
-    item is shown in full (after `reach`, the furthest the notes put into short form
-    or summarise): that result is the open item's text already, so the view's copy of
-    it is left out beside it."""
-    return any(
-        entry.kind == "tool"
-        and entry.payload["tool_name"] == tool
-        and not entry.payload["is_error"]
-        and entry.id > reach
-        for entry in entries
-    )
-
-
-def _view_in_front(
-    entries: Sequence["Entry"],
-    covered: int,
-    mail: "View | None",
-    settings: Settings,
-    with_open: bool,
-) -> tuple[int, str] | None:
-    """The chat's app view for the user's newest message, when no shown request made
-    the list on the screen (a summary covers the request): (that message's entry id,
-    the view as the model reads it). None when the list is shown in place of its
-    result, or has no rows."""
-    if mail is None or not mail.rows:
-        return None
-    made_here = mail.request_id is not None and any(
-        entry.kind == "assistant"
-        and entry.id > covered
-        and any(r["id"] == mail.request_id for r in entry.payload["requests"])
-        for entry in entries
-    )
-    users = [entry.id for entry in entries if entry.kind == "user"]
-    if made_here or not users:
-        return None
-    return users[-1], _view_shown(mail, mail.fence, settings, with_open)
-
-
 def _lay_out(
     entries: Sequence["Entry"],
     instructions: str,
     profile: str,
     settings: Settings,
-    mail: "View | None",
+    snapshots: Mapping[int, str],
     pictures: Pictures | None,
     result_lines: Mapping[int, str],
 ) -> _Layout:
     out = _Layout()
-    clicked = _screen_event(entries)
 
     def add(message: dict, entry_id: int | None, chars: int, extra: int = 0) -> None:
         out.messages.append(message)
@@ -702,10 +510,8 @@ def _lay_out(
         out.chars.append(chars)
         out.extras.append(MESSAGE_OVERHEAD + extra)
 
-    # The notes that change how earlier entries are shown. Nothing else does. (The
-    # ``app_view`` notes name the list requests that made a view: `_shown_result`.)
+    # The notes that change how earlier entries are shown. Nothing else does.
     cleared_through = 0
-    made: set[str] = set()
     asked: dict[str, tuple[str, str]] = {}
     for entry in entries:
         if entry.kind == "note":
@@ -716,26 +522,13 @@ def _lay_out(
                 through = entry.payload["data"]["through"]
                 out.cleared.append((entry.id, through))
                 cleared_through = max(cleared_through, through)
-            elif what == APP_VIEW and entry.payload["data"].get("request_id"):
-                made.add(entry.payload["data"]["request_id"])
             elif what == LIST_QUESTION:
                 data = entry.payload["data"]
-                tail = LIST_ANSWER_TAIL
-                if data.get("tail"):
-                    tail = f"{tail} {data['tail']}"
-                asked[data["request_id"]] = (data["head"], tail)
+                asked[data["request_id"]] = (data["head"], LIST_ANSWER_TAIL)
     summary_text = ""
     if out.summary is not None:
         out.covered = out.summary.payload["data"]["through"]
         summary_text = out.summary.payload["data"]["text"]
-    with_open = (
-        mail is not None
-        and mail.open_text is not None
-        and not _read_in_full(
-            entries, max(cleared_through, out.covered), mail.app.open_tool
-        )
-    )
-    in_front = _view_in_front(entries, out.covered, mail, settings, with_open)
 
     parts = _system_parts(instructions, profile, summary_text)
     out.head_chars = [len(part) + 2 if part else 0 for part in parts]
@@ -786,10 +579,8 @@ def _lay_out(
             content = _user_content(
                 payload, settings.surface_hints, sees=pictures is not None, gone=gone
             )
-            if clicked is not None and clicked[0] == entry.id:
-                content = f"{clicked[1]}\n{content}"
-            if in_front is not None and in_front[0] == entry.id:
-                content = f"{in_front[1]}\n\n{content}"
+            if entry.id in snapshots:
+                content = f"{snapshots[entry.id]}\n\n{content}"
             user: dict = {"role": "user", "content": content}
             if images:
                 # Not counted in the size: the server's own count of the next reply
@@ -847,15 +638,10 @@ def _lay_out(
             if result is not None:
                 short = result.id <= cleared_through
                 content = result_lines.get(result.id) or _shown_result(
-                    result.payload,
-                    request,
-                    short,
-                    settings,
-                    mail,
-                    with_open,
-                    frozenset(made),
-                    asked,
+                    result.payload, request, short, settings, asked
                 )
+                if result.id in snapshots:
+                    content = f"{content}\n\n{snapshots[result.id]}"
                 out.result_ids.append(result.id)
                 shown_id: int | None = result.id
             else:
@@ -1031,7 +817,7 @@ def build(
     tools: list[dict] | None,
     profile: str = "",
     settings: Settings,
-    mail: "View | None" = None,
+    snapshots: Mapping[int, str] | None = None,
     pictures: Pictures | None = None,
     result_lines: Mapping[int, str] | None = None,
 ) -> Request | DoesNotFit:
@@ -1041,15 +827,10 @@ def build(
     of them, or everything after the latest summary's reach (the result is the same).
     `instructions` is the one instruction text, date included. `tools` is the menu,
     passed through untouched. `profile` is the block of durable facts about the user
-    (may be empty). `mail` is the chat's app view (`assistant.app_view`, of Mail or
-    another app; the name the Mail tests pass it by), None when it has none (none yet,
-    or its app was closed): the list on the screen is shown in place of the result of
-    its app's list tool that made it, and the text of the item open on it after the
-    list, except while a result of its app's open tool in full shows that text
-    already; a list whose request a summary covers is shown the same way in front of
-    the user's newest message; every older list is said to be gone, and the user's
-    clicks on the screen since their message before are one line in front of their
-    newest message (neither is ever part of the stored message).
+    (may be empty). `snapshots` holds, by entry id, what was on the screen and shown as
+    the model reads it (`agent.snapshot.texts`): before a user message's text, a blank
+    line between; after a result, in full or in short form, a blank line between. It is
+    never part of the stored entry.
 
     `pictures` reads a picture a user message carries, as base64, by its attachment id,
     when the model the request is for sees pictures: each such message is sent with
@@ -1073,7 +854,13 @@ def build(
     happen first (`result.needs`).
     """
     layout = _lay_out(
-        entries, instructions, profile, settings, mail, pictures, result_lines or {}
+        entries,
+        instructions,
+        profile,
+        settings,
+        snapshots or {},
+        pictures,
+        result_lines or {},
     )
     sizes, _ = _measure(layout, tools, settings)
     if sizes.total > sizes.limit:
@@ -1109,7 +896,7 @@ def plan_summary(
     tools: list[dict] | None,
     profile: str = "",
     settings: Settings,
-    mail: "View | None" = None,
+    snapshots: Mapping[int, str] | None = None,
     pictures: Pictures | None = None,
     result_lines: Mapping[int, str] | None = None,
 ) -> SummaryPlan | None:
@@ -1129,7 +916,13 @@ def plan_summary(
     `record.append_note(thread, turn, "summary", {"text": ..., "through": plan.through})`.
     """
     layout = _lay_out(
-        entries, instructions, profile, settings, mail, pictures, result_lines or {}
+        entries,
+        instructions,
+        profile,
+        settings,
+        snapshots or {},
+        pictures,
+        result_lines or {},
     )
     sizes, sized = _measure(layout, tools, settings)
     if sizes.before_current_turn <= settings.summarise_above:

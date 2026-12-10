@@ -9,11 +9,12 @@ only state held in memory is what one thread needs to reach another's turn: the 
 running (for `cancel`), one lock per thread (`between_turns.thread_lock`), and the
 work done while nobody waits (summaries being written, read-aheads).
 
-What is on the chat's screen (its app view, held for the tools of a request, the
-person's clicks on it, the lists fetched ahead behind it, and whether a list shown
-answers the person's message) is `assistant.agent.screen`, which the engine calls; what
-both need of a chat (its lock, whether a question waits, settling what an earlier turn
-left open) is `assistant.agent.between_turns`.
+The page owns the screen. What Splash was shown (a message's screen, a tool's list
+or open item), kept with the turn and read by the model, is `assistant.agent.snapshot`,
+which the engine calls; what a chat needs between its turns (its lock, whether a
+question waits, settling what an earlier turn left open) is
+`assistant.agent.between_turns`. Whether a list a tool showed answers the person's
+message or they asked something about it is one small call here (`show_or_question`).
 
 One instruction text and one tool menu on every call of a turn (the whole menu, unless
 the turn's scope names fewer tools); no router, no thinking-level classifier. The model
@@ -83,8 +84,8 @@ from pathlib import Path
 
 import httpx
 
-from assistant import app_view, clock
-from assistant.agent import between_turns, honesty, screen, security
+from assistant import app_view, apps, clock
+from assistant.agent import between_turns, honesty, security, snapshot
 from assistant.context import builder
 from assistant.conversations import attachments as files
 from assistant.conversations import record
@@ -504,8 +505,7 @@ def _tainted(own: list[record.Entry]) -> list[str]:
     turn whose entries are `own`, in order: the turn is tainted once there is one. Read
     from the record, so it holds across an approval pause and a restart, and ends with
     the turn: earlier turns' results are shown without any of that text (see
-    `builder._stub`), except the rows of an app view of outside text and the text of
-    the item open on it (`_read_by`)."""
+    `builder._stub`)."""
     return [
         e.payload["tool_name"]
         for e in own
@@ -513,22 +513,17 @@ def _tainted(own: list[record.Entry]) -> list[str]:
     ]
 
 
-def _read_by(own: list[record.Entry], entries: Sequence[record.Entry]) -> list[str]:
-    """What the turn whose entries are `own` has read of text written by others
-    (`_tainted`), with the list tool of the chat's app view when its rows are outside
-    text and it lists any (Mail's `find_emails`), and its open tool when an item is
-    open on it (`read_email`; `entries`: the thread's): its rows (senders, subjects)
-    and the open item's text are shown in every request of the chat, so such a chat
-    has read them in every turn. An app whose rows are the user's own adds nothing."""
+def _read_by(own: list[record.Entry]) -> list[str]:
+    """What the turn whose entries are `own` has read of text written by others: the
+    tools that read it and ran (`_tainted`), then what its requests carried
+    (`snapshot.READ` notes, `_Turn.mark_read`): the list and open tools of a snapshot
+    of outside text rendered in full (Mail's `find_emails`, `read_email`), and
+    `snapshot.PICTURE` for a picture sent to the model. Read from the record, so it
+    holds across a pause at a question."""
     read = _tainted(own)
-    view = screen.latest_view(entries)
-    if view is None or not view.app.outside_text:
-        return read
-    if view.rows and view.app.list_tool not in read:
-        read.append(view.app.list_tool)
-    opener = view.app.open_tool
-    if view.open is not None and opener is not None and opener not in read:
-        read.append(opener)
+    for e in own:
+        if e.kind == "note" and e.payload["what"] == snapshot.READ:
+            read += [name for name in e.payload["data"]["read"] if name not in read]
     return read
 
 
@@ -612,12 +607,14 @@ class _Turn:
     wrote: bool = False  # a write tool ran and succeeded this turn (honesty floor)
     last_call: dict | None = None  # the gateway's record of the latest call
     # the answer code writes when this step showed an app's new list the person only
-    # wanted to see, or went back or closed the app, or ran a tool whose result carries
-    # the turn's last sentence (`_coded_answer`)
+    # wanted to see, or ran a tool whose result carries the turn's last sentence
+    # (`_coded_answer`)
     coded: str | None = None
-    # a change listed the app's list again (`Screen.refreshed`): at the turn's end it
-    # is recorded as a new list at the newest point (`screen.relist`)
-    relist: bool = False
+    # the snapshots rendered in full in this part, by id (`snapshot.render`), so its
+    # later requests begin the same; and what the latest request built carried of text
+    # written by others (`snapshot.texts`)
+    rendered: dict[str, snapshot.Rendered] = field(default_factory=dict)
+    carried: list[str] = field(default_factory=list)
     # the kinds of attachment the model takes (`gateway.takes`), once asked in this part
     taken: list[str] | None = None
     # how the started pictures' results are shown (`picture_tools.result_lines`), read
@@ -676,10 +673,35 @@ class _Turn:
             tools=(self.schemas() or None) if with_menu else None,
             profile="",  # the always-present profile is a later workstream (D11)
             settings=self.context,
-            mail=screen.latest_view(entries),
+            snapshots=self.snapshots(entries),
             pictures=_pictures(self.thread_id, self.db_path, entries, self.takes),
             result_lines=self.pictures_shown(entries),
         )
+
+    def snapshots(self, entries: list[record.Entry]) -> dict[int, str]:
+        """What was on the screen and shown among `entries`, as the model reads it
+        (`snapshot.texts`): a snapshot rendered once in this part, so every request
+        of the part reads it the same. Keeps what that carries of text written by
+        others (`carried`)."""
+        texts, self.carried = snapshot.texts(entries, self.render)
+        return texts
+
+    def render(self, shown: snapshot.Snapshot) -> snapshot.Rendered:
+        if shown.id not in self.rendered:
+            self.rendered[shown.id] = snapshot.render(shown)
+        return self.rendered[shown.id]
+
+    def mark_read(self, request: builder.Request) -> None:
+        """Before `request` is sent: what it carries of text written by others
+        (`carried`, and `snapshot.PICTURE` when a message holds a picture) and the
+        turn has not yet read, kept as a `snapshot.READ` note: from then on the turn
+        has read it (`_read_by`)."""
+        names = list(self.carried)
+        if any("images" in message for message in request.messages):
+            names.append(snapshot.PICTURE)
+        new = [name for name in names if name not in _read_by(self.own_entries())]
+        if new:
+            self.note(snapshot.READ, {"read": new})
 
     def pictures_shown(self, entries: list[record.Entry]) -> dict[int, str]:
         """The lines of the started pictures' results among `entries`, read once."""
@@ -697,13 +719,13 @@ class _Turn:
             tools=self.schemas() or None,
             profile="",
             settings=self.context,
-            mail=screen.latest_view(entries),
+            snapshots=self.snapshots(entries),
             pictures=_pictures(self.thread_id, self.db_path, entries, self.takes),
             result_lines=self.pictures_shown(entries),
         )
 
     def tainted(self) -> bool:
-        return bool(_read_by(self.own_entries(), self.entries()))
+        return bool(_read_by(self.own_entries()))
 
     def trust_eligible(self) -> frozenset[str] | None:
         """The trust list snapshotted at the turn's start (the ``trust_eligible`` note),
@@ -802,13 +824,16 @@ def run_turn(
     settings: Settings = DEFAULTS,
     requests: Sequence[dict] = (),
     attachments: Sequence[dict] = (),
+    screen: snapshot.Snapshot | None = None,
     db_path: Path = APP_DB_PATH,
 ) -> Iterator[Event]:
     """Answer `text` in the thread `thread_id`, as events. `attachments` are the files
     the message carries, as its record holds them (`record.append_user`): a model that
     sees pictures is sent its pictures, on this turn and every later one; a message with
     pictures sent while the model in use does not see them ends the turn with no model
-    call, ``stopped: "unsupported"`` (`UNSUPPORTED`).
+    call, ``stopped: "unsupported"`` (`UNSUPPORTED`). `screen` is what the message says
+    is on the person's screen (`snapshot.from_screen`): kept with the turn right after
+    the message, and read by the model beside it while the turn lasts.
 
     The events are the kinds surfaces already know: ``delta`` (the answer as it
     arrives; the sentence of `ENDINGS` a turn ends with when it did not end normally
@@ -817,7 +842,9 @@ def run_turn(
     ``tool_call`` and ``tool_result`` (one pair per request resolved; the result's
     data is ``{"result", "ms", "ok", "untrusted"}``, `ms` None when the request did
     not run, `ok` true only when the tool ran and did not fail, `untrusted` true for a
-    tool that reads text written by others),
+    tool that reads text written by others), ``show`` (a tool made a list or opened an
+    item for the person, `snapshot.show`) and ``changed`` (it changed items: their
+    refs, `snapshot.changed`), each after its ``tool_result``,
     ``approval_request`` (the turn pauses: continue it with `resolve_approval`),
     ``citations`` and, last, exactly one ``done``. After ``done`` the summary of the
     oldest turns is written when one is due, followed by a ``compaction`` event: a
@@ -864,6 +891,8 @@ def run_turn(
             attachments=attachments,
             db_path=db_path,
         )
+        if screen is not None:
+            snapshot.record(thread_id, turn.turn_id, screen, db_path=db_path)
         if settings.tools is not None:
             turn.note("scope", {"tools": list(settings.tools)})
         # The trust list as the turn begins. The send floors read this snapshot, so a
@@ -871,24 +900,12 @@ def run_turn(
         # launder a send in the same turn. Written once, before any tool runs, and read
         # back across an approval pause (even in another process).
         turn.note("trust_eligible", {"addresses": sorted(security.known_contacts())})
-        # a question the message was sent instead of answering no longer waits
-        cleared = screen.no_question_on_screen(thread_id, turn.turn_id, db_path)
         body = _first_step(turn, first_step) if first_step else _advance(turn)
         if files.pictures(attachments):
             body = _if_it_sees(turn, body)
-        if cleared is not None:
-            body = _after(cleared, body)
         return turn, body
 
     return _hold_thread(thread_id, settings, begin)
-
-
-def _after(
-    event: Event, body: Generator[Event, None, bool]
-) -> Generator[Event, None, bool]:
-    """`event`, then the events of `body`; returns what `body` returns."""
-    yield event
-    return (yield from body)
 
 
 def _if_it_sees(
@@ -1034,7 +1051,6 @@ def add_exchange(
         between_turns.settle_earlier(thread_id, db_path)
         turn_id = record.new_turn_id()
         record.append_user(thread_id, turn_id, text, surface=surface, db_path=db_path)
-        screen.no_question_on_screen(thread_id, turn_id, db_path)  # no stream to tell
         record.append_assistant(
             thread_id, turn_id, reply, stop_reason="stop", db_path=db_path
         )
@@ -1090,10 +1106,8 @@ def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
     ended; and the sentence written at the turn that it ended with (`_written`), None
     when the record keeps none (the sentences of `ENDINGS` are the screen's own).
     Files are as the record holds them (``{"id", "kind", "media_type"}``), ``[]`` when
-    there are none. A turn code made for
-    a list the user asked for on the screen (its ``screen_call`` note) is not among
-    them: nobody said anything in it. `history` is the same conversation as text, with
-    that sentence in place, in messages."""
+    there are none. `history` is the same conversation as text, with that sentence in
+    place, in messages."""
     entries = record.entries(thread_id, db_path=db_path)
     asked = {
         r["id"]: r
@@ -1128,9 +1142,6 @@ def turns(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
             "ending": _written(own),
         }
         for turn_id, own in by_turn.items()
-        if not any(
-            e.kind == "note" and e.payload["what"] == screen.SCREEN_CALL for e in own
-        )
     ]
 
 
@@ -1139,9 +1150,12 @@ def _turn_parts(
 ) -> list[dict]:
     """What one turn showed (`own` are its entries), in record order: the text of its
     replies, the texts of replies that follow one another joined by `SHOWN_SEPARATOR`
-    as one ``{"type": "text", "text"}`` part (never empty), and at each question asked
+    as one ``{"type": "text", "text"}`` part (never empty); at each question asked
     a ``{"type": "decision", "decision", "outcome"}`` part, with the question as it
-    was asked (`decisions`, by request id) and what became of it (`_outcome`)."""
+    was asked (`decisions`, by request id) and what became of it (`_outcome`); at each
+    list or item a tool showed, a ``{"type": "shown", ...}`` part (`snapshot.shown_part`);
+    and at each change by hand, a ``{"type": "hand", "line", "refs"}`` part
+    (`snapshot.hand_part`)."""
     parts: list[dict] = []
     said: list[str] = []
 
@@ -1164,6 +1178,14 @@ def _turn_parts(
                     "outcome": _outcome(own, request_id, replaced),
                 }
             )
+        elif e.kind == "note" and e.payload["what"] == snapshot.NOTE:
+            shown = snapshot.Snapshot.of(e.payload["data"])
+            if shown.source == "tool":
+                text_part()
+                parts.append(snapshot.shown_part(shown))
+        elif e.kind == "note" and e.payload["what"] == snapshot.HAND:
+            text_part()
+            parts.append(snapshot.hand_part(e.payload["data"]))
     text_part()
     return parts
 
@@ -1388,9 +1410,8 @@ def _dropped(turn: _Turn) -> None:
 
 def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, bool]:
     """The caller's first step (`run_turn`'s `requests`): recorded as a reply with no
-    text, the view it was made from kept (`screen.keep_seen`), resolved against the
-    whole menu, then the turn goes on as after any tool step. Returns as `_advance`
-    does."""
+    text, resolved against the whole menu, then the turn goes on as after any tool
+    step. Returns as `_advance` does."""
     entry = record.append_assistant(
         turn.thread_id,
         turn.turn_id,
@@ -1398,9 +1419,6 @@ def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, boo
         requests=requests,
         stop_reason=None,
         db_path=turn.db_path,
-    )
-    screen.keep_seen(
-        turn.thread_id, turn.turn_id, entry.payload["requests"], turn.db_path
     )
     outcome = yield from _resolve(
         turn, entry.payload["requests"], menu=registry.names()
@@ -1420,7 +1438,10 @@ def _advance(turn: _Turn) -> Generator[Event, None, bool]:
     answer ends the turn; an empty reply is asked again once; a reply cut off by the
     output cap ends the turn at once with what was delivered and the cut-off sentence
     (L1: a continuation would make this model server repeat the partial text, and at
-    the default limits it would have almost no time left)."""
+    the default limits it would have almost no time left).
+
+    What each request carries of text written by others is kept before it is sent
+    (`_Turn.mark_read`)."""
     retried = False  # the one extra call for an empty reply is spent
     while True:
         stop = turn.running.interruption()
@@ -1437,6 +1458,7 @@ def _advance(turn: _Turn) -> Generator[Event, None, bool]:
             # a conversation too long to go on (H6).
             stopped = turn.running.interruption() or "context_overflow"
             return (yield from _end(turn, stopped))
+        turn.mark_read(request)
         reply = yield from _call(turn, request)
         if reply.failed:
             return (yield from _end(turn, reply.failed, error=reply.error))
@@ -1449,9 +1471,6 @@ def _advance(turn: _Turn) -> Generator[Event, None, bool]:
                 return (yield from _end(turn, "time"))
             if turn.wrap_reason is None:
                 turn.coded = None
-                screen.keep_seen(
-                    turn.thread_id, turn.turn_id, reply.requests, turn.db_path
-                )
                 outcome = yield from _resolve(turn, reply.requests)
                 if outcome == "paused":
                     return False
@@ -1492,12 +1511,11 @@ def _failed(turn: _Turn, requests: list[dict]) -> bool:
 
 def _coded_answer(turn: _Turn, text: str) -> Generator[Event, None, bool]:
     """End the turn with `text`, the one line code writes after a step showed a new
-    list of an app the person only wanted to see, or went back or closed the app, or
-    after a tool whose result carries the turn's last sentence (a picture started)
-    (`_Turn.coded`), in place of another model call: after a list the model was told
-    only how many rows are on the screen, so it has nothing to go on but to list them
-    again; after a move on the screen, or a picture started, there is nothing more to
-    say. Recorded as a reply and handed out as ``delta`` text like a model's answer, so
+    list of an app the person only wanted to see, or after a tool whose result carries
+    the turn's last sentence (a picture started) (`_Turn.coded`), in place of another
+    model call: after a list the model was told only how many rows are on the screen,
+    so it has nothing to go on but to list them again; after a picture started, there
+    is nothing more to say. Recorded as a reply and handed out as ``delta`` text like a model's answer, so
     the record, the page and the next request see a normal answer. An empty `text` (a
     video started: its job is the answer) ends the turn with no reply and no words."""
     if not text:
@@ -1837,10 +1855,10 @@ def _resolve(
     on the menu, when its arguments do not fit the tool's schema (`registry.check`),
     or when a guard refuses it (`security.check_call`).
 
-    A number in a request names a row of the app view its reply was written from,
-    kept before the first of the reply's requests was checked (`screen.keep_seen`):
-    one that follows a change that listed the list again, or that waited behind a
-    question, names the item the model saw, never the row that took its number since.
+    A number in a request names a row of the snapshot its reply was written from
+    (`snapshot.number`, under `snapshot.request` while it is checked, asked about and
+    run): one that waited behind a question names the item the model saw, never the
+    row that took its number since; with none, the model is told to ask.
 
     A request asks for approval when its tool asks (`registry.asks`), when its tool is
     sensitive and the turn has read text written by others (`security.taint_warning`),
@@ -1865,16 +1883,13 @@ def _resolve(
             said = NOT_AVAILABLE.format(name=name)
             yield from _result(turn, request, said, is_error=True)
             continue
-        # One reading of the thread for the view the check runs under and for what the
-        # turn has read: nothing is recorded between the two.
-        entries = turn.entries()
-        with screen.held(turn.thread_id, turn.db_path, request["id"], entries=entries):
+        with snapshot.request(turn.thread_id, request["id"], turn.db_path):
             refused = registry.check(name, args)
         if refused is not None:
             yield from _result(turn, request, refused, is_error=True)
             continue
         tool = registry.get(name)
-        read = _read_by(turn.own_entries(), entries)
+        read = _read_by(turn.own_entries())
         blocked = security.check_call(
             tool, args, tainted=bool(read), eligible=turn.trust_eligible()
         )
@@ -1887,7 +1902,7 @@ def _resolve(
             or warning is not None
             or (tool.asks_once_tainted and bool(read))
         ):
-            yield from _ask_approval(turn, request, entries)
+            yield from _ask_approval(turn, request)
             return "paused"
         yield from _run_tool(turn, request)
     return "done"
@@ -1904,13 +1919,15 @@ def _run_tool(
     turn's answer (`_Turn.coded`), and the job it started (its ``job``) is handed out
     as a ``job`` event after its ``tool_result``. A request the user said yes to
     (`approved`) that ran keeps its fact line (`CONFIRMED`): the line its result
-    carries (an app's change made while its list is on the screen), else one made from
-    its question (`_fact_line`). A lone list tool's new list either carries the turn's
-    answer for code to write (`_Turn.coded`) or, when the person asked something about
-    it (`screen.show_or_question`), is recorded as its rows with details for the model
-    to answer from (the result's ``details``, `builder.LIST_QUESTION`). Behind a new
-    list of an app that fetches ahead (`App.ahead`: Mail), its next page is fetched
-    ahead (`screen.fetch_ahead_behind`).
+    carries (an app's change), else one made from its question (`_fact_line`).
+
+    A result that showed a list or an item (``data["shown"]``) is kept as a snapshot
+    with the turn (`snapshot.record`) and handed out as a ``show`` event; one that
+    changed items (``data["changed"]``) as a ``changed`` event. A list its app's list
+    tool showed either carries the turn's answer for code to write (`_Turn.coded`) or,
+    when the person asked something about it (`show_or_question`), is recorded as its
+    rows with details for the model to answer from (the result's ``details``,
+    `builder.LIST_QUESTION`).
 
     ``tool_call`` is handed out before the tool runs, so a surface can show a slow
     tool (a web search) while it works; ``tool_result`` after its result is recorded.
@@ -1937,70 +1954,51 @@ def _run_tool(
             return
     yield _tool_call(request)
     started = time.perf_counter()
-    lists = screen.listed(turn.own_entries())
     with (
-        screen.held(turn.thread_id, turn.db_path, request["id"], lists) as chat_screen,
+        snapshot.request(turn.thread_id, request["id"], turn.db_path),
         in_turn(turn.thread_id, turn.turn_id),
     ):
         result = registry.run(request["name"], request["arguments"])
     ms = round((time.perf_counter() - started) * 1000)
-    if result.data and result.data.get("evidence"):
-        turn.evidence.extend(result.data["evidence"])
-    answer = (result.data or {}).get("answer")
+    data = result.data or {}
+    if data.get("evidence"):
+        turn.evidence.extend(data["evidence"])
+    answer = data.get("answer")
+    shown = None
+    if isinstance(data.get("shown"), dict) and not result.failed:
+        shown = snapshot.from_tool(request["id"], data["shown"])
+    words = apps.APPS.get(shown.app) if shown is not None else None
     listed = (
-        chat_screen.changed
-        and chat_screen.view is not None
-        and request["name"] == chat_screen.view.app.list_tool
-        and not result.failed
-        and chat_screen.view.request_id == request["id"]
-        and bool(chat_screen.view.rows)
+        words is not None
+        and request["name"] == words.list_tool
+        and bool(shown.rows)
         and isinstance(answer, str)
     )
-    details = (result.data or {}).get("details")
+    details = data.get("details")
     asked = (
         listed
         and isinstance(details, str)
-        and screen.asks_about_the_list(
+        and asks_about_the_list(
             turn.own_entries(), model=turn.model, turn_id=turn.turn_id
         )
     )
     text = details if asked else result
     _record_result(turn, request, text, trusted=trusted, ms=ms, is_error=result.failed)
+    if shown is not None:
+        snapshot.record(turn.thread_id, turn.turn_id, shown, db_path=turn.db_path)
     if asked:
-        turn.note(
-            builder.LIST_QUESTION,
-            {"request_id": request["id"], **screen.question_lines(chat_screen.view)},
+        head = app_view.DETAILS_HEAD.format(
+            title=words.title,
+            count=words.count(len(shown.rows)),
+            what=shown.what.label if shown.what is not None else words.nouns,
         )
+        turn.note(builder.LIST_QUESTION, {"request_id": request["id"], "head": head})
     elif listed:
         turn.coded = answer
-    shown = None
-    if chat_screen.changed and chat_screen.view is None and chat_screen.app is not None:
-        shown = screen.keep_closed(
-            turn.thread_id,
-            turn.turn_id,
-            chat_screen.version,
-            chat_screen.app,
-            turn.db_path,
-        )
-    elif chat_screen.changed and chat_screen.view is not None:
-        shown = screen.keep_view(
-            turn.thread_id, turn.turn_id, chat_screen.view, turn.db_path
-        )
-        if chat_screen.view.request_id == request["id"]:  # a new list, made by it
-            turn.relist = False
-            if chat_screen.view.app.ahead:
-                app = chat_screen.view.app
-                screen.fetch_ahead_behind(turn.thread_id, app, turn.db_path)
-        if chat_screen.refreshed:
-            turn.relist = True
-    if (
-        request["name"] == screen.SCREEN_TOOL
-        and chat_screen.changed
-        and not result.failed
-        and isinstance(answer, str)
-    ):
-        turn.coded = answer
-    reply = (result.data or {}).get("reply")
+    changed = None
+    if isinstance(data.get("changed"), list) and not result.failed:
+        changed = snapshot.changed(data["changed"])
+    reply = data.get("reply")
     if isinstance(reply, str) and not result.failed:
         turn.coded = reply
     if approved and not result.failed:
@@ -2011,11 +2009,13 @@ def _run_tool(
     if not result.failed and honesty.writes(request["name"]):
         turn.wrote = True  # a real write ran: the honesty floor won't fire this turn
     yield _tool_result(request, text, ms, ok=not result.failed, trusted=trusted)
-    job = (result.data or {}).get("job")
+    job = data.get("job")
     if job is not None and not result.failed:
         yield Event("job", data={"job": job})
     if shown is not None:
-        yield shown
+        yield snapshot.show(shown)
+    if changed is not None:
+        yield changed
     return result
 
 
@@ -2100,9 +2100,7 @@ def _not_run(turn: _Turn, requests: list[dict], said: str) -> Iterator[Event]:
         yield from _result(turn, request, said, is_error=True)
 
 
-def _ask_approval(
-    turn: _Turn, request: dict, entries: list[record.Entry]
-) -> Iterator[Event]:
+def _ask_approval(turn: _Turn, request: dict) -> Iterator[Event]:
     """Pause the turn on `request`. The pause is a note in the record, so it
     survives a restart; the note also carries what this part of the turn spent that
     the record does not otherwise hold (model time, calls that left no reply). The
@@ -2110,16 +2108,12 @@ def _ask_approval(
 
     The question (`_decision`) is made here, once, and kept in the note: whatever
     is read back later shows what was asked. The event's data is `_approval` (what
-    `pending_approval` reads back later) plus the cost of the turn so far.
-
-    A question about a row on the screen (an email, a reminder) marks it in the
-    chat's app view (`asking`); that ``view`` event comes before the question, which
-    ends the stream. `entries` are the thread's as `_resolve` has just read them:
-    nothing is recorded between that reading and the question."""
-    with screen.held(
-        turn.thread_id, turn.db_path, request["id"], entries=entries
-    ) as chat_screen:
-        decision = _decision(request, turn.own_entries(), entries)
+    `pending_approval` reads back later) plus the cost of the turn so far. The card
+    is made under the request (`snapshot.request`), so a number in it names the row
+    of the snapshot its reply was written from; the card's ``refs`` are the items a
+    yes acts on."""
+    with snapshot.request(turn.thread_id, request["id"], turn.db_path):
+        decision = _decision(request, turn.own_entries(), turn.entries())
     turn.note(
         "approval_requested",
         {
@@ -2128,18 +2122,11 @@ def _ask_approval(
             "decision": decision,
         },
     )
-    shown = None
-    if chat_screen.changed and chat_screen.view is not None:
-        shown = screen.keep_view(
-            turn.thread_id, turn.turn_id, chat_screen.view, turn.db_path
-        )
     data = {
         **_approval(turn.thread_id, request, turn.own_entries(), turn.entries()),
         "timing": turn.totals(),  # the cost so far, so a pause is never invisible
     }
     turn.part.end()
-    if shown is not None:
-        yield shown
     yield Event("approval_request", text=request["name"], data=data)
 
 
@@ -2159,7 +2146,7 @@ def _approval(
         "request_id": request["id"],
         "args": request["arguments"],
         **_source(request["name"]),
-        "tainted": bool(_read_by(own, entries)),
+        "tainted": bool(_read_by(own)),
         "decision": _kept_decision(request, entries),
     }
 
@@ -2190,12 +2177,13 @@ def _decision(
     carries once it has read a stranger's text, and, for a correction of an earlier
     question (`_replaced`, from the thread's `entries`), that question's id and, on
     each value the correction changed, what the earlier question said (`was`). Each
-    `was` is trimmed to the words that differ (`_differing`)."""
+    `was` is trimmed to the words that differ (`_differing`). Its ``refs`` are the
+    items a yes acts on (`Card.refs`), as the page names them."""
     card = registry.card(request["name"], request["arguments"])
     tool = registry.get(request["name"])
     # A request read back from an older record may name a tool there is no longer:
     # it carries no warning.
-    read = _read(_read_by(own, entries))
+    read = _read(_read_by(own))
     warning = security.taint_warning(tool, read=read) if tool else None
     replaced = _replaced([e for e in entries if e.id < own[0].id], request)
     earlier = {}
@@ -2230,6 +2218,7 @@ def _decision(
         "not_done": card.not_done,
         "failed": card.failed,
         "replaces": replaced["id"] if replaced is not None else None,
+        "refs": [ref.page() for ref in card.refs],
     }
 
 
@@ -2335,9 +2324,6 @@ def _resume(
             reply = (result.data or {}).get("reply")
     else:
         yield from _result(turn, request, DECLINED.format(name=waiting.name))
-    cleared = screen.no_question_on_screen(turn.thread_id, turn.turn_id, turn.db_path)
-    if cleared is not None:
-        yield cleared
     rest = [
         {"id": r.id, "name": r.name, "arguments": r.arguments}
         for r in record.unanswered_requests(turn.thread_id, db_path=turn.db_path)
@@ -2377,9 +2363,8 @@ def _end(
     into short form from the next request on; when the turn did not end naturally the
     note says how it stopped (`stopped`, a key of `ENDINGS`, the wrap-up's reason, or
     `UNSUPPORTED` with the `sentence` written for it, which the note keeps), so the
-    conversation read back can say it too (H7). When a change listed the app's
-    list again in the turn (`_Turn.relist`), that list is then recorded after it, at
-    the newest point (`screen.relist`). Then the thread is free, and the sentence
+    conversation read back can say it too (H7). Then the thread is free, and the
+    sentence
     saying why the turn stopped, ``citations`` and the one ``done`` follow.
 
     The sentence's ``delta`` follows the turn's shown-text rule (`_shown_text`): set
@@ -2425,10 +2410,6 @@ def _end(
     if written:
         cleared["sentence"] = sentence
     turn.note("cleared", cleared)
-    if turn.relist:
-        view = screen.view_of(turn.thread_id, turn.db_path)
-        if view is not None:
-            screen.relist(turn.thread_id, view, turn.db_path)
     stop_reason, cut_off = turn.stop_state()
     data = {**turn.totals(), "stop_reason": stop_reason, "cut_off": cut_off}
     if stopped:
@@ -2581,7 +2562,7 @@ def _read_ahead(
         tools=registry.menu(settings.tools) or None,
         profile="",
         settings=settings.context or context_settings(model),
-        mail=screen.latest_view(entries),
+        snapshots=snapshot.texts(entries, snapshot.render)[0],
         pictures=(
             _pictures(
                 thread_id,
@@ -2806,3 +2787,73 @@ def _summary_text(digest: str, plan: builder.SummaryPlan) -> str:
     while lines and sum(len(line) + 1 for line in lines) > USER_MESSAGES_CHARS:
         lines.pop(0)
     return f"{digest}\n\n{USER_MESSAGES_HEADING}\n" + "\n".join(lines)
+
+
+# ---------- a list shown: only to see, or asked about ----------
+
+# Before a lone list tool's new list ends the turn with its one line (`_coded_answer`),
+# one small call reads the person's newest message: whether seeing the list answers it
+# ("show") or it asks something about it ("question": the model answers from the list
+# with details, `builder.LIST_QUESTION`). Sampled: keep byte for byte.
+SHOW_OR_QUESTION = (
+    "The user said something to their assistant. The assistant looked up a list "
+    "(emails, calendar events or reminders) and that whole list is now on the user's "
+    "screen. Decide whether the list on the screen is already the full answer.\n"
+    "show = yes: they asked what there is, or to see, open, list or check it. Seeing "
+    'the list answers them. Examples: "show me my emails", "what\'s on my calendar '
+    'tomorrow?", "what are my reminders today?", "any unread mail?", "what do I have '
+    'this week?".\n'
+    "question = no: they asked about one particular thing and need a sentence back: "
+    "yes or no, who, when, what time, how many, what does it say, is there one about "
+    'something. Examples: "am I free at 3pm tomorrow?", "who is in the 2pm meeting?", '
+    '"did Lily email me?", "how many unread emails do I have?".\n'
+    "Answer with exactly one word: show or question."
+)
+SHOW_OR_QUESTION_TOKENS = 8  # num_predict of that call
+SHOW_OR_QUESTION_SECONDS = 60  # the whole call, gate included: past it, "question"
+
+
+def asks_about_the_list(
+    own: list[record.Entry], *, model: str, turn_id: str | None
+) -> bool:
+    """Whether the person's newest message of the turn whose entries are `own` asks
+    something about the list just shown rather than only to see it
+    (`show_or_question`, made with the turn's `model` and `turn_id`); False when the
+    turn has no message from them."""
+    said = next((e for e in reversed(own) if e.kind == "user"), None)
+    if said is None or not said.payload["text"].strip():
+        return False
+    # its pictures as markers: the call reads text only
+    message = files.plain(said.payload["text"], said.payload.get("attachments", []))
+    kind = show_or_question(message, model=model, turn_id=turn_id)
+    return kind == "question"
+
+
+def show_or_question(message: str, *, model: str, turn_id: str | None) -> str:
+    """ "question" when the person's `message` asks something about the list on the
+    screen, else "show": one call with no tools, thinking off, at temperature 0, at most
+    `SHOW_OR_QUESTION_TOKENS` out (`SHOW_OR_QUESTION`, with `message` as it was
+    written). Its reply is read trimmed, lower-cased and without a closing full stop;
+    any other reply is "show". A call that failed or ran over `SHOW_OR_QUESTION_SECONDS`
+    is "question" (logged): an answer said over a list costs a sentence, a question
+    left unanswered costs the answer (measured 2026-12-06: with the model server
+    shared, 14 calls timed out at 20 s and every one hid an answer)."""
+    try:
+        reply = gateway.chat(
+            [
+                {"role": "system", "content": SHOW_OR_QUESTION},
+                {"role": "user", "content": message},
+            ],
+            purpose="show_or_question",
+            model=model,
+            lane="foreground",
+            turn_id=turn_id,
+            think=False,
+            options={"temperature": 0, "num_predict": SHOW_OR_QUESTION_TOKENS},
+            timeout=SHOW_OR_QUESTION_SECONDS,
+        )
+    except (gateway.ContextOverflow, httpx.HTTPError) as exc:
+        log.warning("whether a list answers the message could not be asked: %s", exc)
+        return "question"
+    said = reply.content.strip().lower().removesuffix(".")
+    return "question" if said == "question" else "show"

@@ -56,6 +56,15 @@ Only pages this server served reach it (`LocalOnly`): the conversations hold the
 user's mail and calendar, and a browser on this Mac carries any website's requests to
 the loopback address.
 
+The page owns the screen: a message may say what is on it (its `screen`, kept with the
+turn, `agent.snapshot`), and each app offers its items to the page through its provider
+(`assistant.apps.PROVIDERS`: `/v0/apps`, `/v0/apps/{app}/items`, an item, a change by
+hand, which leaves a quiet line in the chat it names). The questions waiting across
+chats are `/v0/waiting`. At start-up the screen state an older version kept with each
+chat is dropped once (`conversations.drop_screen_state`). The local copy of the mail,
+when there is one (`assistant.mail_copy`), is brought up to date on the sweeps' timer
+and after a change (`_sync_mail`).
+
 Voice is off unless the machine file installs it (`[voice]`) and the person switches
 it on: then the speech engines that are installed are loaded in the background
 (`voice.load`; switched off, `voice.unload` stops all speaking and gives their memory
@@ -69,6 +78,9 @@ database.
 """
 
 import asyncio
+import base64
+import binascii
+import importlib
 import importlib.metadata
 import json
 import logging
@@ -96,7 +108,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from assistant import app_view, apps, mail_view, mcp
 from assistant import voice as speech_engines
-from assistant.agent import engine, screen
+from assistant.agent import engine, snapshot
 from assistant.api import runs
 from assistant.api.speech import Speech
 from assistant.conversations import attachments as files
@@ -234,12 +246,15 @@ class LocalOnly:
     browser. Listening on the loopback address keeps other machines out, not other
     websites: a browser on this Mac sends there whatever a page asks it to.
 
-    Two checks, on every request. Its `Host` names this Mac (`LOCAL_HOSTS`): a
+    Three checks, on every request. Its `Host` names this Mac (`LOCAL_HOSTS`): a
     website that points a name of its own at 127.0.0.1, to be read as if it were this
-    app, is turned away. And when the browser says which page sent it (`Origin`, on
-    every request that changes something), that page is one this server served: the
-    origin is the host the request came to. A request with no `Origin` (the address
-    bar, a command line) passes the second check."""
+    app, is turned away. When the browser says which page sent it (`Origin`, on every
+    request that changes something), that page is one this server served: the origin
+    is the host the request came to. And when the browser says where the request comes
+    from (`Sec-Fetch-Site`, on every request a modern browser sends, reads included),
+    it is this server's own page (``same-origin``) or the person (``none``: the address
+    bar, a bookmark). A request with neither header (a command line) passes the last
+    two."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -254,9 +269,10 @@ class LocalOnly:
 
 def _local(headers: Headers) -> bool:
     host = headers.get("host", "")
-    return host.split(":")[0] in LOCAL_HOSTS and headers.get("origin") in (
-        None,
-        f"http://{host}",
+    return (
+        host.split(":")[0] in LOCAL_HOSTS
+        and headers.get("origin") in (None, f"http://{host}")
+        and headers.get("sec-fetch-site") in (None, "same-origin", "none")
     )
 
 
@@ -280,15 +296,18 @@ class MailAhead:
     (`mcp.mail_connected`). Google's failure is never shown to anyone: it is logged
     once, as the first of a run of failures, and the next tick tries again. `now` is
     the clock the page's calls are timed by. A tick while `away()` (a video is being
-    made) fetches nothing."""
+    made) fetches nothing. Every other tick then calls `after()`, the page in use or
+    not (the copy of the mail brought up to date, `_sync_mail`)."""
 
     def __init__(
         self,
         now: Callable[[], float] = time.monotonic,
         away: Callable[[], bool] = lambda: False,
+        after: Callable[[], None] = lambda: None,
     ) -> None:
         self._now = now
         self._away = away
+        self._after = after
         self._lock = threading.Lock()
         self._seen: float | None = None
         self._failing = False
@@ -300,7 +319,7 @@ class MailAhead:
 
     def tick(self) -> None:
         """The scheduler's tick: fetch, while the page is in use and Splash is not
-        away."""
+        away; then `after()`, while Splash is not away."""
         if self._away():
             log.info("Mail's fetch ahead skipped: Splash is away")
             return
@@ -310,6 +329,7 @@ class MailAhead:
             )
         if in_use:
             self.fetch()
+        self._after()
 
     def fetch(self) -> None:
         """Fetch the newest emails ahead, when the user's own Gmail is connected."""
@@ -324,6 +344,28 @@ class MailAhead:
             first, self._failing = not self._failing, found.failed
         if found.failed and first:
             log.warning("Mail's newest emails could not be fetched ahead: %s", found)
+
+
+def _behind(work: Callable[[], None]) -> None:
+    """Run `work` on a thread of its own, now."""
+    threading.Thread(target=work, name="behind", daemon=True).start()
+
+
+def _sync_mail(keeper: Keeper) -> None:
+    """Bring the local copy of the mail up to date (`assistant.mail_copy.sync`), when
+    this build has one. Nothing while Splash is away (`keeper`); a failure is logged."""
+    if keeper.away() is not None:
+        return
+    try:
+        mail_copy = importlib.import_module("assistant.mail_copy")
+    except ModuleNotFoundError as exc:
+        if exc.name != "assistant.mail_copy":
+            raise
+        return
+    try:
+        mail_copy.sync()
+    except Exception:
+        log.exception("bringing the copy of the mail up to date failed")
 
 
 def _signs_in(server: Server) -> bool:
@@ -644,7 +686,7 @@ def _sweeps(
 ) -> BackgroundScheduler:
     """A scheduler, not started, that runs the two sweeps every
     `retirement.SWEEP_INTERVAL_MINUTES`, and Mail's fetch ahead every `AHEAD_MINUTES`
-    (`MailAhead.tick`)."""
+    (`MailAhead.tick`, which then brings the copy of the mail up to date)."""
     sweeps = build_scheduler()
     sweeps.add_job(
         _retire_idle,
@@ -772,6 +814,8 @@ class NewMessage(BaseModel):
     speak: bool = False  # the message was spoken: its answer is read aloud too
     # the files it carries: ids uploaded to its chat, at most `MAX_ATTACHMENTS`
     attachments: list[str] = []
+    # what is on the person's screen (`snapshot.from_screen`); checked by the call
+    screen: object = None
 
 
 class Timings(BaseModel):
@@ -812,53 +856,59 @@ class Answer(BaseModel):
     answer: object = None  # checked by the call: anything but "yes" or "no" is a 422
 
 
-class Click(BaseModel):
-    """A click on the chat's app view; checked by the call (a 422 for what it can not
-    read)."""
+class Act(BaseModel):
+    """A change by hand of an app's item; checked by the call (a 422 for what it can
+    not read)."""
 
-    # a row action of an app (`apps.ROW_ACTIONS`: "open", "done", "undone"), "back",
-    # "close", "tab", "search", "more", "start", or "window" (the page's report of the
-    # rows on the person's screen: no click)
-    action: object = None
-    row: object = None  # the row a row action is on
-    tab: object = None  # the tab to switch to (one of the open app's tabs)
-    query: object = None  # the user's search words
-    version: object = None  # the view's version the page shows (none for "start")
-    app: object = None  # the app "start" opens (`apps.APPS`; Mail when none)
-    first: object = None  # the first row on the person's screen, for "window"
-    last: object = None  # the last row on the person's screen, for "window"
+    action: object = None  # one of the app's actions (`Provider.actions`)
+    thread_id: object = None  # the chat the quiet line goes to, or none
 
 
-# The actions that are no app's row action.
-VIEW_ACTIONS = ("back", "close", "tab", "search", "more", "start")
+def _cursor(offset: int, inner: str | None, tab: str | None, q: str | None) -> str:
+    """The cursor the page is given for the next batch of a list: where it starts
+    (`offset`, for the rows' positions), the app's own cursor, and the list it is of."""
+    raw = json.dumps([offset, inner, tab, q]).encode()
+    return base64.urlsafe_b64encode(raw).decode()
 
-# What `screen.screen_click` says, as the call answers it.
-CLICK_REFUSED = {
-    "busy": (409, {"error": "busy"}),
-    "stale": (409, {"error": "stale"}),
-    "missing": (404, {"error": "not_found"}),
-    "app": (422, {"error": "app"}),
-    "action": (422, {"error": "click"}),
-    "tab": (422, {"error": "tab"}),
-    "row": (422, {"error": "row"}),
-    "window": (422, {"error": "window"}),
-    "failed": (502, {"error": "not_opened"}),
+
+def _uncursor(
+    cursor: str, tab: str | None, q: str | None
+) -> tuple[int, str | None] | None:
+    """A cursor `_cursor` made for this list: its offset and the app's own cursor;
+    None for any other."""
+    try:
+        offset, inner, was_tab, was_q = json.loads(base64.urlsafe_b64decode(cursor))
+    except (binascii.Error, ValueError, TypeError):
+        return None
+    if (was_tab, was_q) != (tab, q) or not isinstance(offset, int) or offset < 0:
+        return None
+    if inner is not None and not isinstance(inner, str):
+        return None
+    return offset, inner
+
+
+_REFUSED: dict[type, tuple[int, str]] = {
+    app_view.NotFound: (404, "not_found"),
+    app_view.Unreachable: (502, "unreachable"),
+    app_view.NotConnected: (409, "not_connected"),
 }
 
 
-def _whole(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
+def _refused(exc: Exception) -> JSONResponse:
+    """How the call answers a provider's refusal (`app_view.NotFound`, ...)."""
+    if isinstance(exc, app_view.BadRequest):
+        word = exc.args[0] if exc.args else "request"
+        return JSONResponse({"error": word}, status_code=422)
+    status, word = _REFUSED[type(exc)]
+    return JSONResponse({"error": word}, status_code=status)
 
 
-def _view(thread_id: str, db_path: Path) -> dict | None:
-    """The chat's app view as the page receives it (no ids), with the rows on the
-    person's screen it last reported (`app_view.windowed`), or None (none yet, or its
-    app was closed)."""
-    note = record.latest_note(thread_id, app_view.NOTE, db_path=db_path)
-    view = None if note is None else apps.kept(note.payload["data"])
-    window = record.latest_note(thread_id, app_view.WINDOW, db_path=db_path)
-    view = app_view.windowed(view, None if window is None else window.payload["data"])
-    return None if view is None else view.page()
+_PROVIDER_ERRORS = (
+    app_view.NotFound,
+    app_view.BadRequest,
+    app_view.Unreachable,
+    app_view.NotConnected,
+)
 
 
 def create_app(
@@ -915,8 +965,13 @@ def create_app(
     def away() -> bool:
         return keeper.away() is not None
 
-    live = runs.Runs(db_path, speaking=lambda: speaking and voice_ready(), away=away)
-    ahead = MailAhead(away=away)
+    live = runs.Runs(
+        db_path,
+        speaking=lambda: speaking and voice_ready(),
+        away=away,
+        on_change=lambda: _behind(lambda: _sync_mail(keeper)),
+    )
+    ahead = MailAhead(away=away, after=lambda: _sync_mail(keeper))
     connections = Connections()
     if distill is None:
 
@@ -961,6 +1016,13 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        # once: the screen state an older version kept with each chat
+        dropped, drafts = conversations.drop_screen_state(db_path=db_path)
+        log.info(
+            "screen state: %d old entries dropped, %d hidden drafts deleted",
+            dropped,
+            drafts,
+        )
         if voice is not None and chosen["voice_on"]:
             speech_engines.load()  # on the speech engines' own thread: returns at once
         gateway.keep_loaded()
@@ -1384,7 +1446,6 @@ def create_app(
                 **record.stats(thread_id, db_path=db_path),
                 "window_tokens": gateway.window_for(gateway.primary_model()),
             },
-            "view": _view(thread_id, db_path),
         }
 
     @app.delete(f"{API}/threads/{{thread_id}}")
@@ -1479,8 +1540,9 @@ def create_app(
         """Send a message and start its turn (`runs.Runs.start`). Its files are ids
         uploaded to this chat (`upload`), each once, at most `MAX_ATTACHMENTS`: any
         other list is a 422 and nothing starts. Its text may be empty only when it
-        carries a file. 409 ``away`` while Splash is away, ``busy`` while a turn runs
-        in the chat or it is held."""
+        carries a file. What it says is on the person's screen (`screen`) is checked
+        (`snapshot.from_screen`): one it can not read is a 422 ``screen``. 409 ``away``
+        while Splash is away, ``busy`` while a turn runs in the chat or it is held."""
         text = message.text.strip()
         ids = message.attachments
         if len(ids) > MAX_ATTACHMENTS or len(set(ids)) != len(ids):
@@ -1492,6 +1554,11 @@ def create_app(
         attached = files.described(thread_id, ids, db_path=db_path)
         if attached is None:
             return JSONResponse({"error": "attachments"}, status_code=422)
+        on_screen = None
+        if message.screen is not None:
+            on_screen = snapshot.from_screen(thread_id, message.screen, db_path=db_path)
+            if on_screen is None:
+                return JSONResponse({"error": "screen"}, status_code=422)
         run = live.start(
             thread_id,
             text,
@@ -1499,6 +1566,7 @@ def create_app(
             speak=message.speak,
             voice=voice_saved(),
             attachments=attached,
+            screen=on_screen,
         )
         if isinstance(run, str):
             return JSONResponse({"error": run}, status_code=409)
@@ -1612,81 +1680,129 @@ def create_app(
             return JSONResponse({"error": run}, status_code=409)
         return _stream(run, 0)
 
-    @app.post(f"{API}/threads/{{thread_id}}/view")
-    def click(thread_id: str, body: Click):
-        """A click on the chat's app view: a row action of the open app (Mail opens
-        an email, Reminders marks one done or not done), go back to the list, close
-        the app (the answer's view is null, and the chat has none until it is opened
-        again), switch tab, search, load more rows at the list's end ("more"; with
-        none to load the view comes back as it is), or open an app ("start", without
-        a version, with `app`, Mail when none) in a chat that has no view of it, in
-        place of another app's. Code does it, with no model call
-        (`screen.screen_click`); the model is told with the user's next message.
-        Refused while a turn runs or a question waits, and while the chat is being
-        deleted.
+    @app.get(f"{API}/waiting")
+    def get_waiting() -> dict:
+        """The questions waiting across chats, oldest first (`snapshot.waiting`)."""
+        return {"waiting": snapshot.waiting(db_path=db_path)}
 
-        "window" (with `first` and `last`) is no click: the page reports the rows on
-        the person's screen, which the model is shown from its next request on
-        (`screen.screen_window`). It is taken while a turn runs or a question waits,
-        and the version stays; it is refused while the chat is being deleted."""
-        action = body.action
-        if action == "window":
-            return _window(thread_id, body)
-        starting = action == "start"
-        on_a_row = isinstance(action, str) and action in apps.ROW_ACTIONS
-        if (action not in VIEW_ACTIONS and not on_a_row) or not (
-            starting or _whole(body.version)
-        ):
-            return JSONResponse({"error": "click"}, status_code=422)
-        value: object = None
-        if on_a_row:
-            if not _whole(body.row):
-                return JSONResponse({"error": "row"}, status_code=422)
-            value = body.row
-        elif action == "tab":
-            if not isinstance(body.tab, str) or body.tab not in apps.TABS:
-                return JSONResponse({"error": "tab"}, status_code=422)
-            value = body.tab
-        elif starting:
-            value = apps.DEFAULT if body.app is None else body.app
-            if not isinstance(value, str) or apps.named(value) is None:
-                return JSONResponse({"error": "app"}, status_code=422)
-        elif action == "search":
-            if not isinstance(body.query, str) or not body.query.strip():
+    @app.get(f"{API}/apps")
+    def list_apps() -> dict:
+        """The apps the page can open, in order, with what each offers."""
+        listed = []
+        for name, provider in apps.PROVIDERS.items():
+            words = apps.APPS.get(name)
+            listed.append(
+                {
+                    "app": name,
+                    "title": words.title if words is not None else name,
+                    "kind": provider.kind,
+                    "tabs": [
+                        {"id": tab, "label": label}
+                        for tab, label in provider.tabs.items()
+                    ],
+                    "search": provider.search,
+                    "actions": list(provider.actions),
+                    "opens": provider.opens,
+                }
+            )
+        return {"apps": listed}
+
+    @app.get(f"{API}/apps/{{name}}/items")
+    def list_items(
+        name: str,
+        tab: str | None = None,
+        q: str | None = None,
+        cursor: str | None = None,
+    ):
+        """One batch of an app's list: a tab (its first when neither is given) or the
+        person's search words (`q`), never both; each row with its ref and its
+        position in the list, and the cursor of the next batch (null at the end)."""
+        provider = apps.PROVIDERS.get(name)
+        if provider is None:
+            return _not_found()
+        if tab is not None and q is not None:
+            return JSONResponse({"error": "query"}, status_code=422)
+        if q is not None:
+            q = q.strip()
+            if not q or not provider.search:
                 return JSONResponse({"error": "query"}, status_code=422)
-            value = body.query.strip()
-        if chat(thread_id) is None:
-            return _not_found()
-        if live.running(thread_id) or live.deleting(thread_id):
-            return JSONResponse({"error": "busy"}, status_code=409)
-        done = screen.screen_click(
-            thread_id,
-            action,
-            value,
-            None if starting else body.version,
-            db_path=db_path,
-        )
-        if isinstance(done, str):
-            status, error = CLICK_REFUSED[done]
-            return JSONResponse(error, status_code=status)
-        return {"view": None if done is None else done.page()}
+        elif tab is None:
+            tab = next(iter(provider.tabs), None)
+        elif tab not in provider.tabs:
+            return JSONResponse({"error": "tab"}, status_code=422)
+        offset, inner = 0, None
+        if cursor is not None:
+            read = _uncursor(cursor, tab, q)
+            if read is None:
+                return JSONResponse({"error": "cursor"}, status_code=422)
+            offset, inner = read
+        try:
+            listed = provider.list(tab, q, inner)
+        except _PROVIDER_ERRORS as exc:
+            return _refused(exc)
+        rows = [
+            {"ref": item.ref.page(), "pos": offset + index + 1, **item.fields}
+            for index, item in enumerate(listed.items)
+        ]
+        after = offset + len(rows)
+        return {
+            "app": name,
+            "what": {"tab": tab, "q": q, "label": listed.what},
+            "rows": rows,
+            "next": None
+            if listed.next is None
+            else _cursor(after, listed.next, tab, q),
+        }
 
-    def _window(thread_id: str, body: Click):
-        """The page's report of the rows on the person's screen (`click`'s
-        "window")."""
-        if not (_whole(body.first) and _whole(body.last) and _whole(body.version)):
-            return JSONResponse({"error": "window"}, status_code=422)
-        if chat(thread_id) is None:
+    @app.get(f"{API}/apps/{{name}}/items/{{item_id}}")
+    def get_item(name: str, item_id: str):
+        """An app's item opened, as the page shows it."""
+        provider = apps.PROVIDERS.get(name)
+        if provider is None or not provider.opens:
             return _not_found()
-        if live.deleting(thread_id):
+        try:
+            opened = provider.open(item_id)
+        except _PROVIDER_ERRORS as exc:
+            return _refused(exc)
+        if opened is None:
+            return _not_found()
+        return {key: value for key, value in opened.items() if key != "text"}
+
+    @app.post(f"{API}/apps/{{name}}/items/{{item_id}}/act")
+    def act(name: str, item_id: str, body: Act):
+        """A change by hand of an app's item (one of its `actions`): code does it, with
+        no model call, and the chat the page names (`thread_id`) gets its quiet line
+        (`snapshot.hand_line`). Refused while Splash is away (409 ``away``), while a
+        turn runs in that chat (409 ``busy``), and while a question waits on the item
+        (409 ``waiting``)."""
+        provider = apps.PROVIDERS.get(name)
+        if provider is None:
+            return _not_found()
+        if not isinstance(body.action, str) or body.action not in provider.actions:
+            return JSONResponse({"error": "action"}, status_code=422)
+        thread_id = body.thread_id
+        if thread_id is not None and (
+            not isinstance(thread_id, str) or chat(thread_id) is None
+        ):
+            return JSONResponse({"error": "thread_id"}, status_code=422)
+        if away():
+            return JSONResponse({"error": "away"}, status_code=409)
+        if thread_id is not None and (
+            live.running(thread_id) or live.held(thread_id) is not None
+        ):
             return JSONResponse({"error": "busy"}, status_code=409)
-        done = screen.screen_window(
-            thread_id, body.first, body.last, body.version, db_path=db_path
+        ref = app_view.Ref(provider.kind, item_id)
+        if snapshot.is_waiting(ref, db_path=db_path):
+            return JSONResponse({"error": "waiting"}, status_code=409)
+        try:
+            changed = provider.act(item_id, body.action)
+        except _PROVIDER_ERRORS as exc:
+            return _refused(exc)
+        line = snapshot.hand_line(
+            thread_id, name, body.action, changed or [ref], db_path=db_path
         )
-        if isinstance(done, str):
-            status, error = CLICK_REFUSED[done]
-            return JSONResponse(error, status_code=status)
-        return {"view": done.page()}
+        _behind(lambda: _sync_mail(keeper))
+        return {"changed": [each.page() for each in changed], "line": line}
 
     @app.get(f"{API}/threads/{{thread_id}}/events")
     def join(thread_id: str, after: Annotated[int, Query(ge=0)] = 0):

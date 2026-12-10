@@ -43,8 +43,10 @@ EventKind = Literal[
     "tool_call",
     "tool_result",
     "approval_request",
-    # The chat's app view changed (`assistant.app_view`): its page form, no ids.
-    "view",
+    # A tool made a list, or opened an item, for the person (`agent.snapshot.show`).
+    "show",
+    # The assistant changed items: their refs (`agent.snapshot.changed`).
+    "changed",
     # A tool started a background job (a picture): the job as the page reads it.
     "job",
     # One per model call a loop makes: the gateway's record of that call (timings,

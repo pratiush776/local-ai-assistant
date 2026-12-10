@@ -1,0 +1,743 @@
+"""What Splash was shown, kept with the conversation: the snapshot.
+
+The page owns the screen. A message may say what is on it (its `screen`: an app, what
+the list is, the rows with their list positions, the open item, all by reference,
+`from_screen`); a tool that makes a list or opens an item for the person says so in its
+result (``data["shown"]``). Either is a `Snapshot`: references and positions, never
+content, kept as a ``snapshot`` note with its turn (`record`).
+
+The model reads a snapshot in full only in its own turn: beside the person's message,
+or after the result of the tool that made it (`render`, the one place its wording
+lives, the rows read from the app's provider). From the end of its turn on (its turn's
+``cleared`` note) it reads as one line (`line`), so what comes before the newest
+message stays as the model server read it. `texts` lays both out for the request
+builder. A number in a request names a row of the snapshot its reply was written from
+(`written_from`, `resolve`): a tool asks for it through `number`, under the request the
+turn engine runs (`request`); with none, Splash asks, naming the chat's last list
+(`last`).
+
+Here too: the ``show`` and ``changed`` events of a turn's stream (`show`, `changed`),
+the ``shown`` and ``hand`` parts of a chat read back (`shown_part`, `hand_part`), the
+quiet line a change by hand leaves in the chat (`hand_line`), and the questions waiting
+across chats (`waiting`, `is_waiting`).
+"""
+
+import json
+import logging
+import secrets
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from pathlib import Path
+
+from assistant import apps
+from assistant.agent import between_turns
+from assistant.app_view import (
+    KINDS,
+    OUTSIDE_KINDS,
+    App,
+    Item,
+    NotConnected,
+    NotFound,
+    Ref,
+    Unreachable,
+    What,
+    plain,
+)
+from assistant.context import builder
+from assistant.conversations import record as thread_record
+from assistant.conversations import store as conversations
+from assistant.events import Event
+from assistant.tools.tool import Failure
+
+log = logging.getLogger(__name__)
+
+MOST_ROWS = 20  # rows a message's screen may name at most
+NOTE = "snapshot"  # the note that keeps a snapshot with its turn
+HAND = "hand_change"  # the note that keeps the quiet line of a change by hand
+# The note that keeps, for a turn, the tools whose text written by others its requests
+# carried (the rows and open item of a snapshot of outside text, a picture): read as
+# part of what the turn has read, across a pause at a question.
+READ = "outside_text"
+PICTURE = "picture"  # what a picture sent to the model is called among them
+
+# What the model reads (`render`, `line`, `texts`). The rows' lines around them are
+# each app's own (`App.rows_head`, `rows_tail`, `open_head`, `open_tail`).
+GONE_ROW = "[{noun} {pos} is no longer there.]"
+GONE_OPEN = "[The open {noun} is no longer there.]"
+OPEN_ALONE = "This {noun} is open on the screen. The user is reading it. Its full text:"
+UNREADABLE = "[{title} is open on the screen, but its {nouns} could not be read now.]"
+LINE = "[A list of {count} was shown here{what}. Its numbers no longer apply.]"
+LINE_OPEN = "[One {noun} was shown here. Its number no longer applies.]"
+HAND_SEEN = "[On the user's screen, by hand: {line}]"
+# What a tool is told when a number names nothing (`number`): the model asks.
+NO_SUCH_ROW = (
+    "There is no {noun} {n} on the list the user was looking at. It has {count}."
+)
+NOTHING_NAMED = (
+    "There is no list of {nouns} on the screen, so {n} names nothing. Ask the user "
+    "whether they mean the list of {count} you showed a moment ago ({label}), or "
+    "something else."
+)
+NOTHING_AT_ALL = (
+    "There is no list of {nouns} on the screen, so {n} names nothing. Ask the user "
+    "which one they mean."
+)
+# The quiet line a change by hand leaves in the chat, by action (`hand_line`).
+HAND_LINES = {
+    "done": 'You marked "{name}" done.',
+    "undone": 'You marked "{name}" not done.',
+}
+HAND_OTHER = 'You changed "{name}" ({action}).'
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """What was on the screen, or shown: `id` (sent back by the page as ``{"shown":
+    id}``), `source` ("screen": the message's; "tool": a tool's result, `request_id`
+    its request), the `app`, what the list is (`what`; None for an item opened with no
+    list), its rows by ref with their list positions, and the open item's ref."""
+
+    id: str
+    source: str
+    request_id: str | None
+    app: str
+    what: What | None
+    rows: tuple[tuple[Ref, int], ...]
+    open: Ref | None
+
+    def data(self) -> dict:
+        """The snapshot as its note keeps it."""
+        return {
+            "id": self.id,
+            "source": self.source,
+            "request_id": self.request_id,
+            "app": self.app,
+            "what": None if self.what is None else self.what.page(),
+            "rows": [{"ref": ref.page(), "pos": pos} for ref, pos in self.rows],
+            "open": None if self.open is None else self.open.page(),
+        }
+
+    @classmethod
+    def of(cls, data: dict) -> "Snapshot":
+        """The snapshot a note kept (`data`)."""
+        what = data["what"]
+        return cls(
+            id=data["id"],
+            source=data["source"],
+            request_id=data["request_id"],
+            app=data["app"],
+            what=None if what is None else What(what["tab"], what["q"], what["label"]),
+            rows=tuple((Ref(**row["ref"]), row["pos"]) for row in data["rows"]),
+            open=None if data["open"] is None else Ref(**data["open"]),
+        )
+
+
+@dataclass(frozen=True)
+class Rendered:
+    """A snapshot as the model reads it in full (`render`): its `text`; whether that
+    holds text written by others (`outside_text`: a kind of `OUTSIDE_KINDS` was
+    rendered); the refs it was given that are gone (`gone`), the model told so."""
+
+    text: str
+    outside_text: bool
+    gone: tuple[Ref, ...]
+
+
+def new_id() -> str:
+    return f"s_{secrets.token_hex(4)}"
+
+
+def _words(app: str) -> App | None:
+    return apps.APPS.get(app)
+
+
+def _nouns(app: str) -> str:
+    words = _words(app)
+    return words.nouns if words is not None else "items"
+
+
+# ---------- a message's screen ----------
+
+
+def _ref(value: object, kind: str) -> Ref | None:
+    """`value` as a ref of `kind` (``{"kind", "id"}``, nothing else), or None."""
+    if not isinstance(value, dict) or set(value) != {"kind", "id"}:
+        return None
+    if value["kind"] != kind or value["kind"] not in KINDS:
+        return None
+    if not isinstance(value["id"], str) or not value["id"].strip():
+        return None
+    return Ref(value["kind"], value["id"])
+
+
+def _what(
+    thread_id: str, app: str, given: object, db_path: Path
+) -> tuple[What | None] | None:
+    """The `what` of a message's screen read and checked, in a one-item tuple (its
+    value may be None, for a list shown of an item opened alone); None when it is not
+    one of the three forms."""
+    provider = apps.PROVIDERS[app]
+    if not isinstance(given, dict) or len(given) != 1:
+        return None
+    [(form, value)] = given.items()
+    if form == "tab":
+        if value is None:
+            if provider.tabs or provider.search:
+                return None
+            words = _words(app)
+            return (What(None, None, words.title if words else app),)
+        if not isinstance(value, str) or value not in provider.tabs:
+            return None
+        return (What(value, None, provider.tabs[value].lower()),)
+    if form == "q":
+        if not isinstance(value, str) or not value.strip() or not provider.search:
+            return None
+        words = value.strip()
+        return (What(None, words, f'{_nouns(app)} matching "{words}"'),)
+    if form == "shown":
+        kept = _kept(thread_id, value, db_path) if isinstance(value, str) else None
+        if kept is None or kept.app != app:
+            return None
+        return (kept.what,)
+    return None
+
+
+def from_screen(thread_id: str, screen: object, *, db_path: Path) -> Snapshot | None:
+    """A message's `screen` read and checked (web/API.md; at most `MOST_ROWS` rows, each
+    of the app's kind, positions whole numbers from 1 and none twice), as the
+    snapshot to record with its turn; None when it is not that shape: the 422
+    ``screen``. A ref is not looked up here: one that is gone is told when the
+    snapshot is rendered."""
+    if not isinstance(screen, dict):
+        return None
+    if not {"app", "what", "rows"} <= set(screen) <= {"app", "what", "rows", "open"}:
+        return None
+    app = screen["app"]
+    provider = apps.PROVIDERS.get(app) if isinstance(app, str) else None
+    if provider is None:
+        return None
+    what = _what(thread_id, app, screen["what"], db_path)
+    rows = screen["rows"]
+    if what is None or not isinstance(rows, list) or len(rows) > MOST_ROWS:
+        return None
+    kept: list[tuple[Ref, int]] = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"ref", "pos"}:
+            return None
+        ref, pos = _ref(row["ref"], provider.kind), row["pos"]
+        if ref is None or not isinstance(pos, int) or isinstance(pos, bool):
+            return None
+        if pos < 1 or pos in (p for _, p in kept):
+            return None
+        kept.append((ref, pos))
+    opened = screen.get("open")
+    open_ref = None
+    if opened is not None:
+        open_ref = _ref(opened, provider.kind)
+        if open_ref is None or not provider.opens:
+            return None
+    return Snapshot(new_id(), "screen", None, app, what[0], tuple(kept), open_ref)
+
+
+def from_tool(request_id: str, shown: dict) -> Snapshot:
+    """A tool's ``data["shown"]`` (``{"app", "what", "rows": [(Ref, pos)], "open"}``;
+    each of `what`, a row and `open` may also be in its page form) as the snapshot to
+    record with its result."""
+    what = shown.get("what")
+    if isinstance(what, dict):
+        what = What(what.get("tab"), what.get("q"), what["label"])
+    rows = []
+    for row in shown.get("rows", ()):
+        ref, pos = (row["ref"], row["pos"]) if isinstance(row, dict) else row
+        rows.append((ref if isinstance(ref, Ref) else Ref(**ref), pos))
+    opened = shown.get("open")
+    if isinstance(opened, dict):
+        opened = Ref(**opened)
+    return Snapshot(
+        new_id(), "tool", request_id, shown["app"], what, tuple(rows), opened
+    )
+
+
+# ---------- kept with the conversation ----------
+
+
+def record(thread_id: str, turn_id: str, snapshot: Snapshot, *, db_path: Path) -> None:
+    """Keep `snapshot` with the turn `turn_id` as a ``snapshot`` note."""
+    thread_record.append_note(
+        thread_id, turn_id, NOTE, snapshot.data(), db_path=db_path
+    )
+
+
+def _kept(thread_id: str, snapshot_id: str, db_path: Path) -> Snapshot | None:
+    """The snapshot of the chat whose id is `snapshot_id`, or None."""
+    for entry in reversed(thread_record.entries(thread_id, db_path=db_path)):
+        if _is(entry, NOTE) and entry.payload["data"]["id"] == snapshot_id:
+            return Snapshot.of(entry.payload["data"])
+    return None
+
+
+def _is(entry: thread_record.Entry, what: str) -> bool:
+    return entry.kind == "note" and entry.payload["what"] == what
+
+
+def written_from(thread_id: str, request_id: str, *, db_path: Path) -> Snapshot | None:
+    """The snapshot the reply holding `request_id` was written from: the newest one
+    recorded in its turn before it (the one it read in full); None when its turn had
+    none (an older turn's reads as one line, and names nothing)."""
+    entries = thread_record.entries(thread_id, db_path=db_path)
+    reply = next(
+        (
+            e
+            for e in entries
+            if e.kind == "assistant"
+            and any(r["id"] == request_id for r in e.payload["requests"])
+        ),
+        None,
+    )
+    if reply is None:
+        return None
+    return next(
+        (
+            Snapshot.of(e.payload["data"])
+            for e in reversed(entries)
+            if e.id < reply.id and e.turn_id == reply.turn_id and _is(e, NOTE)
+        ),
+        None,
+    )
+
+
+def resolve(snapshot: Snapshot | None, number: int, kind: str) -> Ref | None:
+    """The ref at position `number` of `snapshot`, of `kind`; None: the turn asks."""
+    if snapshot is None:
+        return None
+    return next(
+        (ref for ref, pos in snapshot.rows if pos == number and ref.kind == kind), None
+    )
+
+
+def last(thread_id: str, *, db_path: Path) -> Snapshot | None:
+    """The chat's most recent snapshot, which the question about a bare number
+    names."""
+    note = thread_record.latest_note(thread_id, NOTE, db_path=db_path)
+    return None if note is None else Snapshot.of(note.payload["data"])
+
+
+# The request a tool is run, checked or asked about for (`request`), for `number`.
+_running: ContextVar[tuple[str, str, Path] | None] = ContextVar(
+    "snapshot_request", default=None
+)
+
+
+@contextmanager
+def request(thread_id: str, request_id: str, db_path: Path) -> Iterator[None]:
+    """For the block: the tool calls inside it are for the request `request_id` of
+    the chat `thread_id` (`number` reads it)."""
+    token = _running.set((thread_id, request_id, db_path))
+    try:
+        yield
+    finally:
+        _running.reset(token)
+
+
+def number(n: int, kind: str) -> Ref:
+    """The item of `kind` that the number `n` of the request being run names, in the
+    snapshot its reply was written from (`written_from`, `resolve`). Naming none is a
+    `Failure` the model reads: no such row (`NO_SUCH_ROW`), or, when its reply was
+    written from no list of that kind, a question for the user that names the chat's
+    last list (`NOTHING_NAMED`): there is no silent fall-back to an older list."""
+    place = _running.get()
+    seen = None
+    if place is not None:
+        thread_id, request_id, db_path = place
+        seen = written_from(thread_id, request_id, db_path=db_path)
+    ref = resolve(seen, n, kind)
+    if ref is not None:
+        return ref
+    of_kind = seen is not None and any(r.kind == kind for r, _ in seen.rows)
+    if of_kind:
+        words = _words(seen.app)
+        noun = words.noun if words else kind
+        count = words.count(len(seen.rows)) if words else str(len(seen.rows))
+        raise Failure(NO_SUCH_ROW.format(noun=noun, n=n, count=count))
+    nouns = next(
+        (app.nouns for app in apps.APPS.values() if _kind_of(app.name) == kind),
+        "items",
+    )
+    shown = None if place is None else last(place[0], db_path=place[2])
+    if shown is None:
+        raise Failure(NOTHING_AT_ALL.format(nouns=nouns, n=n))
+    words = _words(shown.app)
+    raise Failure(
+        NOTHING_NAMED.format(
+            nouns=nouns,
+            n=n,
+            count=words.count(len(shown.rows)) if words else len(shown.rows),
+            label=shown.what.label if shown.what is not None else shown.app,
+        )
+    )
+
+
+def _kind_of(app: str) -> str | None:
+    provider = apps.PROVIDERS.get(app)
+    return provider.kind if provider is not None else None
+
+
+# ---------- what the model reads ----------
+
+
+def _fence(tool: str | None) -> tuple[str, str]:
+    """The untrusted-data fence around text of a kind of `OUTSIDE_KINDS`, made by
+    `record.fence_for` for `tool` (the app's list or open tool, as for its results)."""
+    fence = thread_record.fence_for(tool) if tool else None
+    return (fence[0], fence[1]) if fence else ("", "")
+
+
+def render(snapshot: Snapshot) -> Rendered:
+    """The snapshot in full, as the model reads it in its own turn: its rows with their
+    list positions between its app's lines (inside the untrusted-data fence for a kind
+    of `OUTSIDE_KINDS`), a line for each ref that is gone, then the open item's text
+    as its provider gives it (others' words line-quoted there) between its app's lines.
+    Read from the app's provider; when that can not be read, one line says so."""
+    words = _words(snapshot.app)
+    provider = apps.PROVIDERS.get(snapshot.app)
+    if words is None:
+        raise ValueError(f"no app is called {snapshot.app!r}")
+    try:
+        if provider is None:
+            raise NotConnected(snapshot.app)
+        wanted = [ref.id for ref, _ in snapshot.rows]
+        found: dict[str, Item] = provider.get(wanted) if wanted else {}
+    except (Unreachable, NotConnected) as exc:
+        log.warning("the rows of a %s snapshot could not be read: %r", words.name, exc)
+        text = UNREADABLE.format(title=words.title, nouns=words.nouns)
+        return Rendered(text, False, ())
+    outside = any(ref.kind in OUTSIDE_KINDS for ref, _ in snapshot.rows)
+    shown: list[tuple[int, Item]] = []
+    gone: list[Ref] = []
+    gone_lines: list[str] = []
+    for ref, pos in snapshot.rows:
+        item = found.get(ref.id)
+        if item is None or item.ref.kind != ref.kind:
+            gone.append(ref)
+            gone_lines.append(GONE_ROW.format(noun=words.noun.capitalize(), pos=pos))
+        else:
+            shown.append((pos, item))
+    parts: list[str] = []
+    if shown or snapshot.open is None:
+        if not shown and words.empty is not None and snapshot.what is not None:
+            parts.append(words.empty.format(what=snapshot.what.label))
+        else:
+            head = words.rows_head.format(count=words.count(len(shown)))
+            opening, closing = _fence(words.list_tool) if outside else ("", "")
+            lines = "\n".join(f"{pos}. {item.line}" for pos, item in shown)
+            parts.append(f"{head}\n{opening}{lines}{closing}\n{words.rows_tail}")
+    parts += gone_lines
+    opened_text = None
+    if snapshot.open is not None:
+        opened_text = _opened_text(provider, snapshot.open)
+        if opened_text is None:
+            gone.append(snapshot.open)
+            parts.append(GONE_OPEN.format(noun=words.noun))
+        else:
+            pos = next((p for r, p in snapshot.rows if r == snapshot.open), None)
+            head = (
+                words.open_head.format(n=pos)
+                if pos is not None and words.open_head
+                else OPEN_ALONE.format(noun=words.noun)
+            )
+            out = snapshot.open.kind in OUTSIDE_KINDS
+            opening, closing = _fence(words.open_tool) if out else ("", "")
+            parts.append(f"{head}\n{opening}{opened_text}{closing}\n{words.open_tail}")
+    read_outside = (outside and bool(shown)) or (
+        opened_text is not None and snapshot.open.kind in OUTSIDE_KINDS
+    )
+    return Rendered("\n\n".join(parts), read_outside, tuple(gone))
+
+
+def _opened_text(provider, ref: Ref) -> str | None:
+    """The open item's text as the model reads it, or None when it is gone (or can not
+    be read, which is logged)."""
+    try:
+        opened = provider.open(ref.id)
+    except NotFound:
+        return None
+    except (Unreachable, NotConnected) as exc:
+        log.warning("an open %s could not be read: %r", ref.kind, exc)
+        return None
+    if opened is None:
+        return None
+    return str(opened.get("text", ""))
+
+
+def line(snapshot: Snapshot) -> str:
+    """The one-line form of a snapshot whose turn has ended: "[A list of 8 emails was
+    shown here (unread). Its numbers no longer apply.]". Read from the snapshot alone,
+    so it is the same on every later request."""
+    words = _words(snapshot.app)
+    if not snapshot.rows:
+        return LINE_OPEN.format(noun=words.noun if words else "item")
+    count = words.count(len(snapshot.rows)) if words else f"{len(snapshot.rows)} items"
+    label = snapshot.what.label if snapshot.what is not None else ""
+    return LINE.format(count=count, what=f" ({label})" if label else "")
+
+
+def _reads(snapshot: Snapshot, rendered: Rendered) -> list[str]:
+    """The tools whose text written by others `rendered` carries: the app's list tool
+    for its rows, its open tool for its open item (as their results are named)."""
+    words = _words(snapshot.app)
+    if not rendered.outside_text or words is None:
+        return []
+    read = []
+    if any(ref not in rendered.gone for ref, _ in snapshot.rows):
+        read.append(words.list_tool)
+    opened = snapshot.open is not None and snapshot.open not in rendered.gone
+    if opened and words.open_tool and snapshot.open.kind in OUTSIDE_KINDS:
+        read.append(words.open_tool)
+    return read
+
+
+def texts(
+    entries: Sequence[thread_record.Entry], rendered: Callable[[Snapshot], Rendered]
+) -> tuple[dict[int, str], list[str]]:
+    """What the model reads, by entry id, of what was on the screen and shown
+    (`builder.build`'s `snapshots`): before a message, the quiet lines of the changes
+    by hand made since the message before it, then its screen's snapshot; after a
+    result, the snapshot of the list or item it showed. A snapshot is read in full
+    (`rendered`, the caller's `render` kept for the turn) until its turn's ``cleared``
+    note, as one line (`line`) from then on; a tool's list the person asked something
+    about is read in full as that result's details (`builder.LIST_QUESTION`), so it adds
+    nothing in its turn. Also: the tools whose text written by others the full ones
+    carry (`_reads`)."""
+    ended = {e.turn_id for e in entries if _is(e, "cleared")}
+    asked = {
+        e.payload["data"]["request_id"]
+        for e in entries
+        if _is(e, builder.LIST_QUESTION)
+    }
+    messages: dict[str, int] = {}
+    results: dict[str, int] = {}
+    for e in entries:
+        if e.kind == "user" and e.turn_id not in messages:
+            messages[e.turn_id] = e.id
+        elif e.kind == "tool":
+            results[e.payload["request_id"]] = e.id
+    users = [e.id for e in entries if e.kind == "user"]
+    beside: dict[int, list[str]] = {}
+    reads: list[str] = []
+    for e in entries:
+        if _is(e, HAND):
+            after = next((u for u in users if u > e.id), None)
+            if after is not None:
+                seen = HAND_SEEN.format(line=e.payload["data"]["line"])
+                beside.setdefault(after, []).append(seen)
+            continue
+        if not _is(e, NOTE):
+            continue
+        snapshot = Snapshot.of(e.payload["data"])
+        if snapshot.source == "screen":
+            target = messages.get(e.turn_id)
+        else:
+            target = results.get(snapshot.request_id)
+        if target is None:
+            continue
+        if e.turn_id in ended:
+            beside.setdefault(target, []).append(line(snapshot))
+        elif snapshot.source == "screen" or snapshot.request_id not in asked:
+            full = rendered(snapshot)
+            beside.setdefault(target, []).append(full.text)
+            reads += [name for name in _reads(snapshot, full) if name not in reads]
+    return {target: "\n\n".join(lines) for target, lines in beside.items()}, reads
+
+
+# ---------- what the page is sent ----------
+
+
+def _rows(snapshot: Snapshot) -> list[dict]:
+    """The rows of `snapshot` still there, as the page draws them."""
+    provider = apps.PROVIDERS.get(snapshot.app)
+    wanted = [ref.id for ref, _ in snapshot.rows]
+    if provider is None or not wanted:
+        return []
+    try:
+        found = provider.get(wanted)
+    except (Unreachable, NotConnected) as exc:
+        log.warning(
+            "the rows of a %s snapshot could not be read: %r", snapshot.app, exc
+        )
+        return []
+    return [
+        {"ref": ref.page(), "pos": pos, **found[ref.id].fields}
+        for ref, pos in snapshot.rows
+        if ref.id in found and found[ref.id].ref.kind == ref.kind
+    ]
+
+
+def _page(snapshot: Snapshot, opened: dict | None) -> dict:
+    return {
+        "id": snapshot.id,
+        "app": snapshot.app,
+        "what": None if snapshot.what is None else snapshot.what.page(),
+        "rows": _rows(snapshot),
+        "next": None,
+        "open": opened,
+    }
+
+
+def show(snapshot: Snapshot) -> Event:
+    """The ``show`` event: the rows still there with their fields, the open item in
+    full as the page shows it (without the model's text)."""
+    opened = None
+    if snapshot.open is not None:
+        provider = apps.PROVIDERS.get(snapshot.app)
+        try:
+            item = provider.open(snapshot.open.id) if provider is not None else None
+        except (NotFound, Unreachable, NotConnected) as exc:
+            log.warning("an open %s could not be read: %r", snapshot.open.kind, exc)
+            item = None
+        if item is not None:
+            opened = {key: value for key, value in item.items() if key != "text"}
+    return Event("show", data=_page(snapshot, opened))
+
+
+def shown_part(snapshot: Snapshot) -> dict:
+    """A tool's snapshot as a part of its turn read back: its rows resolved now (an
+    item gone since is left out, `count` keeps how many were shown), the open item by
+    its ref."""
+    opened = None if snapshot.open is None else snapshot.open.page()
+    return {
+        "type": "shown",
+        "show": _page(snapshot, opened),
+        "count": len(snapshot.rows),
+    }
+
+
+def changed(refs: Sequence[Ref | dict]) -> Event | None:
+    """The ``changed`` event for `refs` (each a `Ref` or its page form), of the kinds
+    of `KINDS` only; None when none is left."""
+    given = [ref if isinstance(ref, Ref) else Ref(**ref) for ref in refs]
+    kept = [ref.page() for ref in given if ref.kind in KINDS]
+    return Event("changed", data={"refs": kept}) if kept else None
+
+
+# ---------- a change by hand ----------
+
+
+def _name(app: str, ref: Ref) -> str | None:
+    """What the item `ref` is called (its text, title or subject), or None."""
+    provider = apps.PROVIDERS.get(app)
+    if provider is None:
+        return None
+    try:
+        item = provider.get([ref.id]).get(ref.id)
+    except (Unreachable, NotConnected) as exc:
+        log.warning("a %s changed by hand could not be read: %r", ref.kind, exc)
+        return None
+    if item is None:
+        return None
+    for field in ("text", "title", "subject"):
+        if isinstance(item.fields.get(field), str):
+            return item.fields[field]
+    return None
+
+
+def hand_line(
+    thread_id: str | None,
+    app: str,
+    action: str,
+    refs: Sequence[Ref],
+    *,
+    db_path: Path,
+) -> str | None:
+    """Write the quiet line of a change by hand into the chat `thread_id`, under its
+    latest turn, as a ``hand_change`` note (``{"app", "action", "refs", "line"}``),
+    written by code from the item's own text. Only while the chat is still there
+    (`record.append_note`'s `existing`). The line written; None with no chat, a chat
+    that is gone or has no turn yet, or no item to name."""
+    if thread_id is None or not refs:
+        return None
+    thread = conversations.get_thread(thread_id, db_path=db_path)
+    if thread is None or thread.status == "deleted":
+        return None
+    turn_id = next(
+        (
+            e.turn_id
+            for e in reversed(thread_record.entries(thread_id, db_path=db_path))
+            if e.turn_id is not None
+        ),
+        None,
+    )
+    if turn_id is None:
+        return None
+    name = _name(app, refs[0])
+    said = HAND_LINES.get(action, HAND_OTHER)
+    written = said.format(name=plain(name or refs[0].kind), action=action)
+    data = {
+        "app": app,
+        "action": action,
+        "refs": [ref.page() for ref in refs],
+        "line": written,
+    }
+    try:
+        thread_record.append_note(
+            thread_id, turn_id, HAND, data, existing=True, db_path=db_path
+        )
+    except thread_record.RecordError:
+        thread = conversations.get_thread(thread_id, db_path=db_path)
+        if thread is not None and thread.status != "deleted":
+            raise
+        return None  # deleted meanwhile
+    return written
+
+
+def hand_part(data: dict) -> dict:
+    """A ``hand_change`` note's data as a part of its turn read back."""
+    return {"type": "hand", "line": data["line"], "refs": data["refs"]}
+
+
+# ---------- the questions waiting ----------
+
+
+def waiting(*, db_path: Path) -> list[dict]:
+    """The questions waiting across chats, oldest first, as ``GET /v0/waiting`` lists
+    them: ``{"thread_id", "request_id", "title", "thread_title", "refs"}``, the
+    question's title and the items it acts on as its card was made."""
+    with conversations.connect(db_path) as db:
+        rows = db.execute(
+            "SELECT e.thread_id, e.payload, c.title FROM thread_entries e "
+            "JOIN conversations c ON c.thread_id = e.thread_id "
+            "WHERE e.kind = 'note' "
+            "AND json_extract(e.payload, '$.what') = 'approval_requested' "
+            "AND c.status != 'deleted' ORDER BY e.id"
+        ).fetchall()
+    open_requests: dict[str, dict[str, thread_record.ToolRequest]] = {}
+    found = []
+    for row in rows:
+        thread_id = row["thread_id"]
+        if thread_id not in open_requests:
+            open_requests[thread_id] = {
+                r.id: r
+                for r in thread_record.unanswered_requests(thread_id, db_path=db_path)
+                if r.still_open
+            }
+        data = json.loads(row["payload"])["data"]
+        asked = open_requests[thread_id].get(data["request_id"])
+        if asked is None or not between_turns.undecided(thread_id, asked, db_path):
+            continue
+        decision = data.get("decision") or {}
+        found.append(
+            {
+                "thread_id": thread_id,
+                "request_id": data["request_id"],
+                "title": decision.get("title", ""),
+                "thread_title": row["title"],
+                "refs": decision.get("refs", []),
+            }
+        )
+    return found
+
+
+def is_waiting(ref: Ref, *, db_path: Path) -> bool:
+    """Whether a waiting question acts on `ref` (its card's `refs`)."""
+    return any(ref.page() in asked["refs"] for asked in waiting(db_path=db_path))

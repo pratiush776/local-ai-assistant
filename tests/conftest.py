@@ -206,15 +206,15 @@ def _us_clock(monkeypatch):
 @pytest.fixture(autouse=True)
 def _a_list_is_shown(monkeypatch):
     """The small call that reads whether the person asked something about a list just
-    shown (`screen.show_or_question`) is a fake that says "show", so no test spends a
+    shown (`engine.show_or_question`) is a fake that says "show", so no test spends a
     scripted model reply on it; a test of the question path sets its own."""
-    from assistant.agent import screen
+    from assistant.agent import engine
 
-    monkeypatch.setattr(screen, "show_or_question", lambda message, **_: "show")
+    monkeypatch.setattr(engine, "show_or_question", lambda message, **_: "show")
 
 
 class Behind:
-    """The work code started behind a call (`screen._behind`), held for the test."""
+    """The work code started behind a call (`api.app._behind`), held for the test."""
 
     def __init__(self) -> None:
         self.work: list = []
@@ -227,13 +227,14 @@ class Behind:
 
 @pytest.fixture(autouse=True)
 def behind(monkeypatch):
-    """Work code starts behind a call on a thread of its own (`screen._behind`:
-    fetching Mail ahead) runs only when the test runs it (`behind.run()`), so no test
-    sees a call it did not ask for, or one made after it ended."""
-    from assistant.agent import screen
+    """Work code starts behind a call on a thread of its own (`api.app._behind`:
+    bringing the copy of the mail up to date) runs only when the test runs it
+    (`behind.run()`), so no test sees a call it did not ask for, or one made after it
+    ended."""
+    from assistant.api import app
 
     held = Behind()
-    monkeypatch.setattr(screen, "_behind", held.work.append)
+    monkeypatch.setattr(app, "_behind", held.work.append)
     return held
 
 

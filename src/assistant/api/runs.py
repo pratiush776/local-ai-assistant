@@ -45,7 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from assistant import surface
-from assistant.agent import engine
+from assistant.agent import engine, snapshot
 from assistant.api import labels
 from assistant.api.speech import Speech
 from assistant.conversations import record, titles
@@ -94,8 +94,8 @@ class Answer:
 
 def _messages(event: Event, answer: Answer | None = None) -> list[tuple[str, dict]]:
     """The stream messages an engine event becomes, none for one the screen does not
-    get. A change of the chat's app view is its ``view`` (``{"view": View}``, no
-    ids; ``{"view": null}`` once its app is closed). A background job a tool started (a
+    get. A list or an item a tool showed is its ``show`` (`snapshot.show`), items a
+    tool changed its ``changed`` (``{"refs"}``). A background job a tool started (a
     picture) is its ``job``, whose data is the job. The sentence a turn ends with is
     left out (the screen says how a turn ended in its own words), except one written at
     the turn, which names what only the backend knows (``"written"``: a model that can
@@ -124,8 +124,8 @@ def _messages(event: Event, answer: Answer | None = None) -> list[tuple[str, dic
             )
             return [("outcome", {"request_id": answer.request_id, "outcome": outcome})]
         return [("tool_result", {"name": event.text, "ok": event.data["ok"]})]
-    if event.kind == "view":
-        return [("view", {"view": event.data["view"]})]
+    if event.kind in ("show", "changed"):
+        return [(event.kind, event.data)]
     if event.kind == "job":
         return [("job", event.data["job"])]
     if event.kind == "done":
@@ -222,7 +222,9 @@ class Runs:
     """The web app's turns by thread: at most one live run per thread, and the runs that
     ended less than `KEEP_SECONDS` ago. One lock guards it. A spoken message's answer
     is read aloud only when `speaking()` says so as its run starts. While `away()`, no
-    run starts (`start`, `answer`)."""
+    run starts (`start`, `answer`). `on_change()` is called, on the run's worker, after
+    each ``changed`` message a turn publishes (the copy of the mail is brought up to
+    date behind it)."""
 
     def __init__(
         self,
@@ -230,10 +232,12 @@ class Runs:
         *,
         speaking: Callable[[], bool] = lambda: False,
         away: Callable[[], bool] = lambda: False,
+        on_change: Callable[[], None] = lambda: None,
     ) -> None:
         self.db_path = db_path
         self.speaking = speaking
         self.away = away
+        self.on_change = on_change
         self._runs: dict[str, Run] = {}
         self._naming: set[str] = set()  # chats whose written name is on its way
         # chats held for a delete or a save under way, with why: "deleting" or "saving"
@@ -332,10 +336,12 @@ class Runs:
         speak: bool = False,
         voice: TTSConfig = DEFAULT_TTS,
         attachments: Sequence[dict] = (),
+        screen: snapshot.Snapshot | None = None,
     ) -> Run | str:
         """The run a message belongs to: the one `client_id` started on this thread
         (running, or still joinable), else a new turn answering `text` and the files it
-        carries (`attachments`, as its record holds them), read aloud too
+        carries (`attachments`, as its record holds them) with what it says is on the
+        person's screen (`screen`, `snapshot.from_screen`), read aloud too
         in `voice` when the message was spoken (`speak`) and `speaking()` is true; the
         speech of the chat's run before it is cancelled. With nothing started:
         ``"away"`` while `away()`, ``"busy"`` while another message's turn runs there
@@ -365,6 +371,7 @@ class Runs:
             surface="web",
             settings=settings(),
             attachments=attachments,
+            screen=screen,
             db_path=self.db_path,
         )
         self._begin(run, stream)
@@ -476,6 +483,8 @@ class Runs:
                             # already says a name is on its way
                             naming = self._begin_naming(run.thread_id)
                     self._publish(run, *message)
+                    if message[0] == "changed":
+                        self.on_change()
         except Exception:
             if run.ended:
                 log.exception("the loop failed after the answer in %s", run.thread_id)

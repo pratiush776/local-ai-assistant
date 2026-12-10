@@ -8,7 +8,10 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Self
+from typing import TYPE_CHECKING, Self
+
+if TYPE_CHECKING:
+    from assistant.app_view import Ref
 
 # The chat and the turn the engine runs a tool in (`in_turn`); None outside a turn.
 _turn: ContextVar[tuple[str, str] | None] = ContextVar("turn", default=None)
@@ -48,8 +51,10 @@ class Card:
     "event", "person", "draft", "file", "email", "video" or "other"), the question
     (`title`), the
     words of the yes button (`action`), the change (`rows`), one sentence about its
-    consequence (`note`), and the receipt's words for each way it can end (`done`,
-    `not_done`, `failed`)."""
+    consequence (`note`), the receipt's words for each way it can end (`done`,
+    `not_done`, `failed`), and the items it acts on (`refs`, by their stores' ids:
+    fixed when the question is asked, so a yes acts on those; none for a change to
+    nothing that exists yet)."""
 
     kind: str
     title: str
@@ -59,6 +64,7 @@ class Card:
     done: str
     not_done: str
     failed: str
+    refs: tuple["Ref", ...] = ()
 
 
 @dataclass(frozen=True)

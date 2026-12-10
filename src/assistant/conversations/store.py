@@ -401,6 +401,56 @@ def _delete_chat(
         return "deleted", _erase(db, thread_id)
 
 
+# ---------- the screen state an older version kept with each chat ----------
+
+# The notes an older version kept of each chat's own screen (its app view, the view a
+# reply was written from, the rows on the person's screen, a click's line), and the
+# note that marked a turn code made for a list asked for on the screen.
+_SCREEN_NOTES = ("app_view", "app_view_seen", "app_window", "screen_event")
+_SCREEN_CALL = "screen_call"
+
+
+def drop_screen_state(*, db_path: Path = APP_DB_PATH) -> tuple[int, int]:
+    """Once, at start-up: the page owns the screen now, so what an older version kept
+    of each chat's own screen goes. In one transaction, every entry of a turn code
+    made for a list asked for on the screen (its ``screen_call`` note) and every note
+    of `_SCREEN_NOTES` are dropped; then every hidden draft (a chat with neither a
+    message from the user nor a reply, that is not the live-chat cursor's) is deleted
+    as the user deletes a chat (`delete_chat`). Doing it again finds nothing.
+    Returns how many entries and drafts went."""
+    marks = ",".join("?" * len(_SCREEN_NOTES))
+    with connect(db_path) as db:
+        db.execute("BEGIN IMMEDIATE")
+        dropped = db.execute(
+            "DELETE FROM thread_entries WHERE turn_id IN ("
+            "SELECT turn_id FROM thread_entries WHERE kind = 'note' "
+            "AND json_extract(payload, '$.what') = ? AND turn_id IS NOT NULL)",
+            (_SCREEN_CALL,),
+        ).rowcount
+        dropped += db.execute(
+            "DELETE FROM thread_entries WHERE kind = 'note' "
+            f"AND json_extract(payload, '$.what') IN ({marks})",
+            _SCREEN_NOTES,
+        ).rowcount
+        drafts = [
+            row["thread_id"]
+            for row in db.execute(
+                "SELECT thread_id FROM conversations c WHERE job_id IS NULL "
+                "AND status != 'deleted' AND NOT EXISTS (SELECT 1 FROM thread_entries "
+                f"e WHERE e.thread_id = c.thread_id AND e.{_SAID}) "
+                "AND thread_id IS NOT (SELECT thread_id FROM conversation_cursor "
+                "WHERE id = 1)"
+            ).fetchall()
+        ]
+    deleted = sum(
+        delete_chat(thread_id, discard=True, db_path=db_path) == "deleted"
+        for thread_id in drafts
+    )
+    if dropped:
+        _checkpoint(db_path)
+    return dropped, deleted
+
+
 # ---------- the index follows the record ----------
 
 

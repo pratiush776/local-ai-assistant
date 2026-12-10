@@ -12,10 +12,9 @@ other model call, and the page is handed the job (the result's ``job``). The mod
 that a picture of the description was started (`STARTED_RESULT`), so a later request
 can build on it. No time is foretold: how long a picture takes is not known in advance.
 
-It does not ask: the user asked for the picture. In a turn that has read text written
-by others it asks after all (`Tool.asks_once_tainted`), since a planted instruction
-could have asked for it. It runs only inside a turn of a chat (`tool.turn`): the job
-belongs to that turn.
+It always asks first (its card, `_card`): a picture takes the machine for a while, and
+a planted instruction, or a picture the model was shown, could have asked for it. It
+runs only inside a turn of a chat (`tool.turn`): the job belongs to that turn.
 
 In each later request, the recorded result of a request that started a picture is
 shown as its job is at that moment (`result_lines`): waiting, the step being drawn
@@ -380,8 +379,7 @@ def tools(worker: jobs.Worker) -> tuple[Tool, ...]:
             description=DESCRIPTION,
             parameters=parameters(worker.engine),
             run=make_picture,
-            asks=False,
-            asks_once_tainted=True,
+            asks=True,
             card=_card,
             check=_check,
             source=SOURCE,

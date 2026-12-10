@@ -1,0 +1,256 @@
+"""What Splash was shown, kept with the conversation (`agent.snapshot`): a message's
+screen read and kept, its rows rendered beside the message from the app's provider (an
+item gone said so), the one line it becomes when its turn ends, and the one-time
+clean-up of the screen state an older version kept with each chat.
+
+The apps' providers are fakes (`Shelf`), the model is scripted; no model server, no
+network, every test on a database of its own.
+"""
+
+import json
+import sqlite3
+from dataclasses import dataclass, field
+
+import pytest
+from fake_model_server import reply
+
+from assistant import apps
+from assistant.agent import engine, snapshot
+from assistant.app_view import Item, Listed, NotFound, Ref
+from assistant.conversations import record
+from assistant.conversations import store as conversations
+
+THREAD = "thread-1"
+
+
+@dataclass
+class Shelf:
+    """A provider (`app_view.Provider`) holding its items in memory: `texts` by id,
+    each row's line its text; `bodies` the open items' texts, by id."""
+
+    app: str
+    kind: str
+    texts: dict[str, str]
+    tabs: dict[str, str] = field(default_factory=dict)
+    search: bool = False
+    actions: tuple[str, ...] = ()
+    opens: bool = False
+    bodies: dict[str, str] = field(default_factory=dict)
+    acted: list = field(default_factory=list)
+    batch: int = 2
+
+    def _item(self, id: str) -> Item:
+        return Item(Ref(self.kind, id), {"text": self.texts[id]}, self.texts[id])
+
+    def list(self, tab, q, cursor):
+        ids = list(self.texts)
+        start = int(cursor or 0)
+        page = ids[start : start + self.batch]
+        more = start + self.batch < len(ids)
+        label = self.tabs.get(tab, "all").lower() if q is None else f'"{q}"'
+        return Listed(
+            tuple(self._item(i) for i in page),
+            str(start + self.batch) if more else None,
+            label,
+        )
+
+    def get(self, ids):
+        return {i: self._item(i) for i in ids if i in self.texts}
+
+    def open(self, id):
+        if id not in self.bodies:
+            raise NotFound(id)
+        return {
+            "ref": Ref(self.kind, id).page(),
+            "body": "shown",
+            "text": self.bodies[id],
+        }
+
+    def act(self, id, action):
+        self.acted.append((id, action))
+        return [Ref(self.kind, id)]
+
+
+def reminders(**texts) -> Shelf:
+    return Shelf(
+        "reminders",
+        "reminder",
+        texts or {"r1": "Call the bank", "r2": "Pay rent"},
+        tabs={"today": "Today", "week": "Week"},
+        actions=("done", "undone"),
+    )
+
+
+def mail(**texts) -> Shelf:
+    return Shelf(
+        "mail",
+        "mail",
+        texts or {"m1": "Lily | Lunch on Friday?", "m2": "Bank | Your statement"},
+        tabs={"all": "All", "unread": "Unread"},
+        search=True,
+        opens=True,
+        bodies={"m1": "Lily wrote: lunch on Friday at noon?"},
+    )
+
+
+@pytest.fixture
+def db(tmp_path):
+    return tmp_path / "app.db"
+
+
+@pytest.fixture
+def shelves(monkeypatch):
+    """The apps' providers, fakes: Reminders and Mail."""
+    shelves = {"reminders": reminders(), "mail": mail()}
+    for name, shelf in shelves.items():
+        monkeypatch.setitem(apps.PROVIDERS, name, shelf)
+    return shelves
+
+
+def rows(kind, *ids):
+    return [{"ref": {"kind": kind, "id": i}, "pos": n} for n, i in enumerate(ids, 1)]
+
+
+def screen(app="reminders", kind="reminder", ids=("r1", "r2"), **more):
+    return {
+        "app": app,
+        "what": {"tab": more.pop("tab", "today")},
+        "rows": rows(kind, *ids),
+        **more,
+    }
+
+
+def turn(db, text, on_screen=None):
+    kept = None
+    if on_screen is not None:
+        kept = snapshot.from_screen(THREAD, on_screen, db_path=db)
+        assert kept is not None
+    return list(engine.run_turn(THREAD, text, surface="web", screen=kept, db_path=db))
+
+
+def first_user_message(seen):
+    return next(m for m in seen.json["messages"] if m["role"] == "user")["content"]
+
+
+# ---------- a message's screen ----------
+
+
+def test_a_screen_is_kept_with_its_turn_and_read_beside_the_message(
+    model_server, db, shelves
+):
+    model_server.script(reply("Call the bank is first."), reply("Sure."))
+
+    turn(db, "which is first?", screen())
+    turn(db, "thanks")
+
+    entries = record.entries(THREAD, db_path=db)
+    assert [(e.kind, e.payload.get("what")) for e in entries[:2]] == [
+        ("user", None),
+        ("note", snapshot.NOTE),
+    ]
+    kept = entries[1].payload["data"]
+    assert kept["source"] == "screen"
+    assert kept["what"] == {"tab": "today", "q": None, "label": "today"}
+    assert kept["rows"] == rows("reminder", "r1", "r2")
+    first, second = model_server.chats
+    words = apps.APPS["reminders"]
+    assert first_user_message(first) == (
+        f"{words.rows_head.format(count='2 reminders')}\n"
+        "1. Call the bank\n2. Pay rent\n"
+        f"{words.rows_tail}\n\nwhich is first?"
+    )
+    # its turn has ended: from then on it is one line, the same on every request
+    assert first_user_message(second) == (
+        "[A list of 2 reminders was shown here (today). Its numbers no longer apply.]"
+        "\n\nwhich is first?"
+    )
+
+
+def test_an_item_that_is_gone_is_left_out_and_said(model_server, db, shelves):
+    del shelves["reminders"].texts["r2"]
+    model_server.script(reply("ok"))
+
+    turn(db, "what is on my list?", screen())
+
+    said = first_user_message(model_server.chats[0])
+    assert "1. Call the bank" in said
+    assert "Pay rent" not in said
+    assert "[Reminder 2 is no longer there.]" in said
+
+
+def test_a_screen_it_can_not_read_is_refused(db, shelves):
+    def read(given):
+        return snapshot.from_screen(THREAD, given, db_path=db)
+
+    assert read(screen()) is not None
+    many = [f"r{n}" for n in range(1, 22)]
+    assert read(screen(ids=many[:20])) is not None
+    assert read(screen(ids=many)) is None  # more than 20 rows
+    assert read(screen(kind="mail")) is None  # a ref of another kind than the app's
+    assert read(screen(app="calendar", kind="event")) is None  # no provider
+    assert read(screen(tab="someday")) is None  # no such tab
+    assert read({**screen(), "extra": 1}) is None
+    doubled = screen()
+    doubled["rows"][1]["pos"] = 1
+    assert read(doubled) is None  # one position twice
+    assert read({**screen(), "open": {"kind": "reminder", "id": "r1"}}) is None
+    with_open = {**screen("mail", "mail", ("m1",), tab="all")}
+    with_open["open"] = {"kind": "mail", "id": "m1"}
+    assert read(with_open).open == Ref("mail", "m1")
+    searched = {**screen("mail", "mail", ("m1",)), "what": {"q": "lunch"}}
+    assert read(searched).what.label == 'emails matching "lunch"'
+
+
+# ---------- the one-time clean-up ----------
+
+
+def _note(db, thread_id, turn_id, what, data=None):
+    record.append_note(thread_id, turn_id, what, data or {}, db_path=db)
+
+
+def test_the_clean_up_drops_the_old_screen_state_and_the_hidden_drafts_once(db):
+    kept = conversations.create_thread(db_path=db)
+    draft = conversations.create_thread(db_path=db)  # never a message: a hidden draft
+    record.append_user(kept, "t1", "show my mail", surface="web", db_path=db)
+    _note(db, kept, "t1", "app_view", {"view": 1})
+    _note(db, kept, "t1", "app_view_seen")
+    _note(db, kept, None, "app_window")
+    _note(db, kept, None, "screen_event")
+    _note(db, kept, "t1", "trust_eligible", {"addresses": []})
+    record.append_assistant(kept, "t1", "Here.", stop_reason="stop", db_path=db)
+    # a turn code made for a list asked for on the screen
+    asked = record.append_assistant(
+        kept,
+        "t2",
+        "",
+        requests=[{"name": "find_emails", "arguments": {}}],
+        stop_reason=None,
+        db_path=db,
+    )
+    record.append_tool_result(
+        kept,
+        asked.payload["requests"][0]["id"],
+        "2 emails",
+        trusted=False,
+        ms=3,
+        db_path=db,
+    )
+    _note(db, kept, "t2", "screen_call", {"request_id": "x"})
+
+    dropped, drafts = conversations.drop_screen_state(db_path=db)
+
+    assert (dropped, drafts) == (7, 1)
+    left = record.entries(kept, db_path=db)
+    assert [(e.kind, e.payload.get("what")) for e in left] == [
+        ("user", None),
+        ("note", "trust_eligible"),
+        ("assistant", None),
+    ]
+    assert conversations.get_thread(draft, db_path=db) is None
+    assert conversations.get_thread(kept, db_path=db) is not None
+    assert conversations.drop_screen_state(db_path=db) == (0, 0)  # once
+    with sqlite3.connect(db) as raw:
+        payloads = [
+            json.loads(p) for (p,) in raw.execute("SELECT payload FROM thread_entries")
+        ]
+    assert not any(p.get("what") in ("app_view", "screen_call") for p in payloads)
