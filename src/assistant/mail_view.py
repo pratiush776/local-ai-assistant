@@ -49,7 +49,8 @@ OPEN_EMAIL_TAIL = builder.OPEN_EMAIL_TAIL
 
 # A cursor of the provider's (`app_view.Listed.next`): `COPIED` and the offset of the
 # next batch in the copy's list; `PAST` alone: the batch after the copy's end, from
-# Gmail; `GMAIL` and Google's page token: the next page of a list read from Gmail.
+# Gmail; `GMAIL`, how many emails come before the next page, ":" and Google's page
+# token: the next page of a list read from Gmail.
 COPIED = "c"
 PAST = "e"
 GMAIL = "g"
@@ -68,14 +69,6 @@ APP = app_view.App(
     open_tool=OPEN_TOOL,
     open_head=OPEN_EMAIL_HEAD,
     open_tail=OPEN_EMAIL_TAIL,
-    # The `App` fields that retire at the join, which nothing of Mail's reads.
-    tab_arguments=lambda tab: {},
-    window_head="",
-    window_tail="",
-    always_shows=False,
-    row_actions=(),
-    act=lambda action, n: None,
-    event_line=lambda event: None,
 )
 
 
@@ -119,7 +112,7 @@ class Provider:
             following: str | None = f"{COPIED}{after}"
         else:  # the copy's end: Gmail's list goes on past a full window
             following = PAST if kept >= mail_copy.WINDOW else None
-        return app_view.Listed(_items(found), following, what)
+        return app_view.Listed(_items(found), following, what, first=offset + 1)
 
     def get(self, ids: Sequence[str]) -> dict[str, app_view.Item]:
         """The emails still there, by id: from the copy; one it lacks fetched from
@@ -196,25 +189,30 @@ def _offset(cursor: str | None) -> int:
     return offset
 
 
+def _gmail_cursor(before: int, token: str | None) -> str | None:
+    """The cursor of the Gmail page `token`, which `before` emails come before."""
+    return None if token is None else f"{GMAIL}{before}:{token}"
+
+
 def _from_gmail(
     door: mail_copy.Door, query: str, cursor: str | None, what: str
 ) -> app_view.Listed:
     """One page of Gmail's search `query` (from the cursor's page token), its emails
     added to the copy."""
-    token = None
+    before, token = 0, None
     if cursor is not None:
-        if not cursor.startswith(GMAIL) or len(cursor) == len(GMAIL):
+        counted, colon, token = cursor[len(GMAIL) :].partition(":")
+        if not cursor.startswith(GMAIL) or not colon or not token:
             raise app_view.BadRequest("cursor")
-        token = cursor[len(GMAIL) :]
+        if not counted.isdigit():
+            raise app_view.BadRequest("cursor")
+        before = int(counted)
     found = mail_copy.search(door, query, BATCH, token)
     if isinstance(found, ToolResult):
         raise app_view.Unreachable(str(found))
-    following = mail_copy.token(found)
-    return app_view.Listed(
-        _items(mail_copy.threads(found)),
-        None if following is None else f"{GMAIL}{following}",
-        what,
-    )
+    items = _items(mail_copy.threads(found))
+    following = _gmail_cursor(before + len(items), mail_copy.token(found))
+    return app_view.Listed(items, following, what, first=before + 1)
 
 
 def _past_the_copy(door: mail_copy.Door, query: str, what: str) -> app_view.Listed:
@@ -239,6 +237,5 @@ def _past_the_copy(door: mail_copy.Door, query: str, what: str) -> app_view.List
         rest = mail_copy.threads(page)
         token = mail_copy.token(page)
     mail_copy.add(door, rest)
-    return app_view.Listed(
-        _items(rest), None if token is None else f"{GMAIL}{token}", what
-    )
+    following = _gmail_cursor(mail_copy.WINDOW + len(rest), token)
+    return app_view.Listed(_items(rest), following, what, first=mail_copy.WINDOW + 1)

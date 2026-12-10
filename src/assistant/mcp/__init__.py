@@ -7,24 +7,19 @@ and starts one hub for the process; `stop` ends it; `status` says how each serve
 entry is doing. `connected` does the same for a block of code (tests, evals).
 
 Mail is read from the server named `gmail`. Until the settings name one, the Gmail
-double over the demo mailbox stands in for it (`demo.gmail`); `mail_connected` says
-whether the user's own Gmail is connected.
+double over the demo mailbox stands in for it (`demo.gmail`).
 """
 
 import atexit
-import logging
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from assistant.mcp import demo, entries, keychain, settings
+from assistant.mcp import demo, entries, settings
 from assistant.mcp.hub import Hub, ServerStatus
-from assistant.mcp.keychain import KeychainProblem
 from assistant.mcp.settings import Server
 from assistant.tools import registry
-
-log = logging.getLogger(__name__)
 
 LOG_DIR = Path("data/logs")  # where a local server's error output goes
 
@@ -34,7 +29,6 @@ _problems: list[str] = []
 _hub: Hub | None = None
 _installed: list[str] = []
 _at_exit = False
-_own_mail: Server | None = None  # the settings' `gmail` server, while started
 
 
 def servers(path: Path | None = None) -> tuple[list[Server], list[str]]:
@@ -43,16 +37,9 @@ def servers(path: Path | None = None) -> tuple[list[Server], list[str]]:
     problems the settings have. When a server of the settings already has a tool of
     the demo's name, the demo is left out whole, and that is one more problem: demo mail
     beside the user's own mail would mix the two."""
-    found, problems, _ = _servers(path)
-    return found, problems
-
-
-def _servers(path: Path | None) -> tuple[list[Server], list[str], Server | None]:
-    """`servers`, and the settings' own server `gmail` (None: the demo stands in)."""
     found, problems = settings.load(path)
-    own = next((server for server in found if server.name == "gmail"), None)
-    if own is not None:
-        return found, problems, own
+    if any(server.name == "gmail" for server in found):
+        return found, problems
     mail = demo.gmail()
     names = set(settings.menu_names(mail.definition))
     taken = [
@@ -69,7 +56,7 @@ def _servers(path: Path | None) -> tuple[list[Server], list[str], Server | None]
         )
     else:
         found.append(mail)
-    return found, problems, None
+    return found, problems
 
 
 def start(path: Path | None = None, *, connect: bool = True) -> list[str]:
@@ -78,11 +65,11 @@ def start(path: Path | None = None, *, connect: bool = True) -> list[str]:
     call does nothing and returns the same problems. With `connect` False the hub is
     not started: the tools are on the menu and every call says the server is not
     connected."""
-    global _started, _problems, _hub, _at_exit, _own_mail
+    global _started, _problems, _hub, _at_exit
     with _lock:
         if _started:
             return list(_problems)
-        found, problems, _own_mail = _servers(path)
+        found, problems = servers(path)
         _started, _problems = True, problems
         hub = Hub(found, log_dir=LOG_DIR)
         for server in found:
@@ -101,13 +88,13 @@ def start(path: Path | None = None, *, connect: bool = True) -> list[str]:
 
 def stop() -> None:
     """Stop the process's hub and take its tools off the list."""
-    global _started, _problems, _hub, _own_mail
+    global _started, _problems, _hub
     with _lock:
         hub, _hub = _hub, None
         for name in _installed:
             registry.remove(name)
         _installed.clear()
-        _started, _problems, _own_mail = False, [], None
+        _started, _problems = False, []
     if hub is not None:
         hub.stop()
 
@@ -116,25 +103,6 @@ def status() -> list[ServerStatus]:
     """Each server's state and each entry's; empty when nothing is started."""
     hub = _hub
     return hub.status() if hub is not None else []
-
-
-def mail_connected() -> bool:
-    """Whether the user's own Gmail is connected, for code that reads mail while
-    nobody asked (`mail_view.fetch_ahead`): the door is started with the settings
-    naming the server `gmail` (the demo is not standing in for it) and, when that
-    server needs a sign-in, one is kept. A Keychain that can not be read counts as no
-    sign-in (logged)."""
-    with _lock:
-        own = _own_mail
-    if own is None:
-        return False
-    if not own.sign_in_scopes:
-        return True
-    try:
-        return keychain.signed_in(own.name)
-    except KeychainProblem as problem:
-        log.warning("the sign-in of %s could not be read: %s", own.name, problem)
-        return False
 
 
 @contextmanager

@@ -142,6 +142,34 @@ def test_a_reminders_cursor_neither_skips_nor_repeats_when_the_list_changes(conn
     assert before not in ids(second) and second.next is None
 
 
+def test_a_later_batchs_positions_count_the_rows_before_it_as_they_are_now(conn):
+    made = [
+        remind(conn, f"Task {n}", "2024-05-15", f"{6 + n // 4:02d}:{n % 4 * 15:02d}")
+        for n in range(30)
+    ]
+    first = REMINDERS.list("today", None, None)
+    assert first.first == 1
+
+    remind(conn, "Early one", "2024-05-15", "05:00")  # one more before the cursor
+    assert REMINDERS.list("today", None, first.next).first == 27
+    conn.execute("DELETE FROM reminders WHERE id IN (?,?)", made[:2])  # two fewer
+    assert REMINDERS.list("today", None, first.next).first == 25
+
+    events = [
+        event(
+            conn,
+            str(n),
+            f"Slot {n}",
+            f"2024-05-15T{n // 2:02d}:{n % 2 * 30:02d}",
+            f"2024-05-15T{n // 2:02d}:{n % 2 * 30 + 20:02d}",
+        )
+        for n in range(1, 31)
+    ]
+    shown = CALENDAR.list("today", None, None)
+    conn.execute("DELETE FROM events WHERE id=?", (events[0],))
+    assert CALENDAR.list("today", None, shown.next).first == 25
+
+
 def test_reminders_are_read_by_id_and_a_gone_one_is_left_out(conn):
     kept = remind(conn, "Call the bank", "2024-05-15", "09:00")
     gone = remind(conn, "Pay rent", "2024-05-16")

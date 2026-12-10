@@ -12,6 +12,7 @@ real Keychain.
 import json
 import logging
 import sqlite3
+import threading
 from pathlib import Path
 
 import pytest
@@ -384,6 +385,51 @@ def test_nothing_is_written_once_signed_out(box, db, monkeypatch):
     mail_copy.sync()
 
     assert box.hub.calls == [] and rows(db) == []
+
+
+def test_a_sign_out_during_a_sync_leaves_no_row_written_after_it(box, db, monkeypatch):
+    signed = {"in": True, "asked": 0}
+    out: list[threading.Thread] = []
+
+    def sign_out() -> None:  # as `signin.logout`: the sign-in goes, then the copy
+        signed["in"] = False
+        mail_copy.erase()
+
+    def signed_in() -> bool:
+        signed["asked"] += 1
+        if signed["asked"] == 2:  # the check before the first write: signed in...
+            out.append(threading.Thread(target=sign_out))
+            out[0].start()  # ...and at that moment the person signs out
+            out[0].join(timeout=0.5)
+            return True
+        return signed["in"]
+
+    door = box.door
+    monkeypatch.setattr(
+        mail_copy,
+        "door",
+        lambda: mail_copy.Door(
+            door.mailbox, door.server, door.lists, door.fetch, signed_in
+        ),
+    )
+
+    mail_copy.sync()
+    out[0].join()
+
+    assert rows(db) == []
+
+
+def test_mail_read_under_a_temporary_database_is_kept_in_it(box, db):
+    with store.temporary_database() as conn:
+        box.tools["find_emails"].run()
+        mail_copy.sync()
+        kept = conn.execute("SELECT count(*) FROM mail_copy").fetchone()[0]
+        texts = conn.execute(
+            "SELECT count(*) FROM mail_copy WHERE thread IS NOT NULL"
+        ).fetchone()[0]
+
+    assert kept > 0 and texts > 0  # the sync wrote its texts there
+    assert rows(db) == []  # nothing in the database the app runs on
 
 
 def test_a_run_of_failing_syncs_is_logged_once(box, caplog):

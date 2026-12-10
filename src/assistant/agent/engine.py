@@ -824,7 +824,7 @@ def run_turn(
     settings: Settings = DEFAULTS,
     requests: Sequence[dict] = (),
     attachments: Sequence[dict] = (),
-    screen: snapshot.Snapshot | None = None,
+    screen: snapshot.Snapshot | snapshot.NoScreen | None = snapshot.NO_SCREEN,
     db_path: Path = APP_DB_PATH,
 ) -> Iterator[Event]:
     """Answer `text` in the thread `thread_id`, as events. `attachments` are the files
@@ -833,7 +833,11 @@ def run_turn(
     pictures sent while the model in use does not see them ends the turn with no model
     call, ``stopped: "unsupported"`` (`UNSUPPORTED`). `screen` is what the message says
     is on the person's screen (`snapshot.from_screen`): kept with the turn right after
-    the message, and read by the model beside it while the turn lasts.
+    the message, and read by the model beside it while the turn lasts; a number in a
+    reply names its rows. None is a page with nothing open: nothing is kept, and a
+    bare number makes Splash ask. Left out (`snapshot.NO_SCREEN`), the message is from
+    a surface with no screen at all, and the chat's newest snapshot is kept as its
+    screen (`snapshot.as_screen`).
 
     The events are the kinds surfaces already know: ``delta`` (the answer as it
     arrives; the sentence of `ENDINGS` a turn ends with when it did not end normally
@@ -883,6 +887,9 @@ def run_turn(
     def begin(part: _Part) -> tuple[_Turn, Generator[Event, None, bool]]:
         between_turns.settle_earlier(thread_id, db_path)
         turn = _Turn(thread_id, record.new_turn_id(), settings, db_path, part)
+        shown = screen
+        if isinstance(shown, snapshot.NoScreen):
+            shown = snapshot.as_screen(thread_id, db_path=db_path)
         record.append_user(
             thread_id,
             turn.turn_id,
@@ -891,8 +898,8 @@ def run_turn(
             attachments=attachments,
             db_path=db_path,
         )
-        if screen is not None:
-            snapshot.record(thread_id, turn.turn_id, screen, db_path=db_path)
+        if shown is not None:
+            snapshot.record(thread_id, turn.turn_id, shown, db_path=db_path)
         if settings.tools is not None:
             turn.note("scope", {"tools": list(settings.tools)})
         # The trust list as the turn begins. The send floors read this snapshot, so a
@@ -1860,9 +1867,9 @@ def _resolve(
     run): one that waited behind a question names the item the model saw, never the
     row that took its number since; with none, the model is told to ask.
 
-    A request asks for approval when its tool asks (`registry.asks`), when its tool is
-    sensitive and the turn has read text written by others (`security.taint_warning`),
-    or when its tool asks only in such a turn (`Tool.asks_once_tainted`)."""
+    A request asks for approval when its tool asks (`registry.asks`), or when its tool
+    is sensitive and the turn has read text written by others
+    (`security.taint_warning`)."""
     if menu is None:
         menu = {schema["function"]["name"] for schema in turn.schemas()}
     for index, request in enumerate(requests):
@@ -1897,11 +1904,7 @@ def _resolve(
             yield from _result(turn, request, blocked, is_error=True)
             continue
         warning = security.taint_warning(tool, read=_read(read))
-        if (
-            registry.asks(name, args)
-            or warning is not None
-            or (tool.asks_once_tainted and bool(read))
-        ):
+        if registry.asks(name, args) or warning is not None:
             yield from _ask_approval(turn, request)
             return "paused"
         yield from _run_tool(turn, request)
@@ -1923,7 +1926,8 @@ def _run_tool(
 
     A result that showed a list or an item (``data["shown"]``) is kept as a snapshot
     with the turn (`snapshot.record`) and handed out as a ``show`` event; one that
-    changed items (``data["changed"]``) as a ``changed`` event. A list its app's list
+    changed items (``data["changed"]``) as a ``changed`` event, also when it failed
+    for others of its items. A list its app's list
     tool showed either carries the turn's answer for code to write (`_Turn.coded`) or,
     when the person asked something about it (`show_or_question`), is recorded as its
     rows with details for the model to answer from (the result's ``details``,
@@ -1996,7 +2000,7 @@ def _run_tool(
     elif listed:
         turn.coded = answer
     changed = None
-    if isinstance(data.get("changed"), list) and not result.failed:
+    if isinstance(data.get("changed"), list):  # a partly failed change too
         changed = snapshot.changed(data["changed"])
     reply = data.get("reply")
     if isinstance(reply, str) and not result.failed:

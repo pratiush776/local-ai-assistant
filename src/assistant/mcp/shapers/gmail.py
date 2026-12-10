@@ -15,9 +15,9 @@ The model points at an email by its number on the list its reply was written fro
 emails it showed; its result carries the list it showed (``data["shown"]``: refs and
 positions, which the turn engine keeps and shows), the turn's one-line answer
 (``data["answer"]``) and the rows with their previews for a question about the list
-(``data["details"]``). `read_email`'s result carries the email it opened
-(``data["shown"]``). A conversation reaches the model as plain lines, never Google's
-JSON, cleaned of what the model can not use (long link addresses, image markers, quoted
+(``data["details"]``). `read_email`'s result carries the email it opened, beside the
+list it was opened from (``data["shown"]``). A conversation reaches the model as plain
+lines, never Google's JSON, cleaned of what the model can not use (long link addresses, image markers, quoted
 earlier messages, invisible characters), the whole within `RESULT_CHARS`. Google's
 search words are written here from the arguments, so the model never writes them.
 Mail's list and open email as the page shows them are written here too (`item`,
@@ -672,7 +672,8 @@ class _Gmail:
         """Open the email numbered `number` on the list its reply was written from
         (`_numbered`) and give its text (focused on `find` when it is too long): the
         copy's, or Gmail's, then kept (`mail_copy.fetched`). Its result carries the
-        email opened (``data["shown"]``) and the source the answer can cite. An email
+        email opened beside the list it was opened from (``data["shown"]``,
+        `_opened_from`) and the source the answer can cite. An email
         no longer in Gmail is named by its number."""
         n = _whole(number, "number")
         if n is None:
@@ -689,11 +690,7 @@ class _Gmail:
                 )
             return content
         text = _conversation_text(content, RESULT_CHARS, _text(find), self.door.server)
-        # The email alone: a tool can not read the list its reply was written from
-        # (`agent.snapshot` resolves one number, `_numbered`, and offers no more).
-        data: dict = {
-            "shown": {"app": mail_view.APP.name, "what": None, "rows": [], "open": ref}
-        }
+        data: dict = {"shown": _opened_from(ref)}
         evidence = _evidence(content, text)
         if evidence:
             data["evidence"] = evidence
@@ -741,6 +738,24 @@ def _numbered(n: int) -> app_view.Ref:
     from assistant.agent import snapshot  # it reads the apps: not at import
 
     return snapshot.number(n, mail_view.KIND)
+
+
+def _opened_from(ref: app_view.Ref) -> dict:
+    """What `read_email` showed (``data["shown"]``): the email `ref` open, beside the
+    list of emails it was opened from (the snapshot its reply was written from,
+    `agent.snapshot.seen`), so a later number in the turn still names that list's
+    rows."""
+    from assistant.agent import snapshot  # it reads the apps: not at import
+
+    seen = snapshot.seen()
+    if seen is None or seen.app != mail_view.APP.name:
+        return {"app": mail_view.APP.name, "what": None, "rows": [], "open": ref}
+    return {
+        "app": mail_view.APP.name,
+        "what": seen.what,
+        "rows": list(seen.rows),
+        "open": ref,
+    }
 
 
 def search_words(words: str) -> str:
@@ -838,16 +853,6 @@ def _listed(ask: _Ask, count: int) -> str:
     if count == 1:
         return LISTED_ONE.format(what=ask.what())
     return LISTED.format(count=mail_view.APP.count(count), what=ask.what())
-
-
-class _NothingKept:  # shim: removed at the join
-    """`tests/conftest.py` empties `PAGES` before each test; nothing is kept here."""
-
-    def clear(self) -> None:
-        pass
-
-
-PAGES = _NothingKept()  # shim: removed at the join
 
 
 # ---------- marking ----------

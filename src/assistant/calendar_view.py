@@ -190,7 +190,7 @@ class Calendar:
 
     def list(self, tab: str | None, q: str | None, cursor: str | None) -> Listed:
         """One batch of a tab's list (the first tab with none), from the cursor's place
-        on; its label is the tab's."""
+        on, numbered from the rows before that place; its label is the tab's."""
         if q is not None:
             raise BadRequest("query")
         tab = next(iter(TABS)) if tab is None else tab
@@ -199,8 +199,10 @@ class Calendar:
         after = _after(cursor)
         asked = _tab_asked(tab)
         found = _found(asked)
+        before = 0  # the rows of the list before the batch, as it is now
         if after is not None:
-            found = [row for row in found if _place(row) > after]
+            rest = [row for row in found if _place(row) > after]
+            before, found = len(found) - len(rest), rest
         batch = found[:BATCH]
         more = len(found) > BATCH
         one_day = asked.first == asked.last
@@ -208,6 +210,7 @@ class Calendar:
             tuple(_item(row, one_day) for row in batch),
             _cursor(batch[-1]) if more else None,
             TABS[tab].lower(),
+            first=before + 1,
         )
 
     def get(self, ids: Sequence[str]) -> dict[str, Item]:
@@ -303,15 +306,8 @@ APP = app_view.App(
     nouns="events",
     list_tool=LIST_TOOL,
     tabs=TABS,
-    tab_arguments=lambda tab: {},
     rows_head=ROWS_HEAD,
     rows_tail=ROWS_TAIL,
-    window_head="",
-    window_tail="",
     outside_text=False,  # the user's own calendar, as `list_events`' result is trusted
-    always_shows=False,
-    row_actions=(),
-    act=lambda action, n: None,
-    event_line=lambda event: None,
     empty=EMPTY,
 )

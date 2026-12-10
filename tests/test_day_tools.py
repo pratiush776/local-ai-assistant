@@ -200,10 +200,12 @@ def test_a_listed_turn_shows_its_rows_and_a_later_bare_number_is_asked_about(
     ]
     assert listed[-1].text == "You have 2 reminders today."
 
-    # the next message sends no screen: its number names nothing, and the model is
-    # told to ask, naming the list shown last
+    # the next message says nothing is open on the page: its number names nothing,
+    # and the model is told to ask, naming the list shown last
     later = list(
-        engine.run_turn(THREAD, "delete the second", surface="web", db_path=db)
+        engine.run_turn(
+            THREAD, "delete the second", surface="web", screen=None, db_path=db
+        )
     )
 
     [result] = [e.data for e in later if e.kind == "tool_result"]
@@ -368,3 +370,19 @@ def test_the_cards_bind_the_items_named_by_id(conn):
     )
     assert registry.card("add_reminder", {"text": "x", "date": "2024-05-16"}).refs == ()
     assert calendar_view.KIND == "event" and reminders_view.KIND == "reminder"
+
+
+def test_an_id_is_asked_for_only_where_a_result_gives_one_and_a_number_on_screen():
+    for name, key in (("update_reminder", "reminder_id"), ("delete_event", "event_id")):
+        said = registry.get(name).parameters["properties"][key]["description"]
+        assert "where a result gives one" in said, name
+        assert "list on the screen, give number instead" in said, name
+        assert "list_reminders" not in said and "list_events" not in said, name
+
+
+def test_the_old_screen_shims_are_gone():
+    from assistant import app_view
+
+    old = ("View", "Screen", "current", "held", "shown", "seen", "move")
+    old += ("CEILING", "NOTHING_ON_SCREEN", "has_more", "gone", "GONE")
+    assert [name for name in old if hasattr(app_view, name)] == []

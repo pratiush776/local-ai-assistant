@@ -3,10 +3,10 @@ itself.
 
 `create_app` makes the app; `python -m assistant.api` serves it. At start-up it keeps
 the model loaded, warms it up for the status call (`ModelStatus`), starts the door to
-the outside servers (mail is read through it), fetches Mail's newest emails ahead
-(`MailAhead`: again every `AHEAD_MINUTES` while the page is in use), has the model
-read ahead the part every request begins with, and starts the two sweeps that save
-chats to memory: idle chats are retired, retired chats are harvested (`_sweeps`). At
+the outside servers (mail is read through it), brings the copy of the mail up to date
+in the background (`_sync_mail`), has the model read ahead the part every request
+begins with, and starts the two sweeps that save chats to memory: idle chats are
+retired, retired chats are harvested (`_sweeps`). At
 shutdown it stops the sweeps and the turns still running, so each turn is recorded as
 stopped. The background jobs,
 the long-TTL delete and the file reader are not started here: a chat is deleted by its
@@ -43,8 +43,8 @@ start-up the jobs an earlier run left unfinished are failed.
 With a video engine (the machine file's `[video]`) the model can ask for a video, always
 asking first (`tools.videos`); the same worker makes it. While a video is made Splash is
 away (`media.keeper.Keeper`): the door closes (a new message, a decision's answer and a
-model switch are refused with `409 {"error": "away"}`, and the sweeps, Mail's fetch
-ahead, the model's read-ahead and its warm-ups skip their turn), the running turns end,
+model switch are refused with `409 {"error": "away"}`, and the sweeps, the mail sync,
+the model's read-ahead and its warm-ups skip their turn), the running turns end,
 then the chat models and the voice are put away; all of it comes back when the video
 ends in any way. `GET /v0/status` says while it is (`away`). A chat's file is read in
 pieces too (`Range`), as a video player seeks.
@@ -61,9 +61,9 @@ turn, `agent.snapshot`), and each app offers its items to the page through its p
 (`assistant.apps.PROVIDERS`: `/v0/apps`, `/v0/apps/{app}/items`, an item, a change by
 hand, which leaves a quiet line in the chat it names). The questions waiting across
 chats are `/v0/waiting`. At start-up the screen state an older version kept with each
-chat is dropped once (`conversations.drop_screen_state`). The local copy of the mail,
-when there is one (`assistant.mail_copy`), is brought up to date on the sweeps' timer
-and after a change (`_sync_mail`).
+chat is dropped once (`conversations.drop_screen_state`). The copy of the mail
+(`assistant.mail_copy`) is brought up to date when the app starts, every
+`MAIL_SYNC_MINUTES` on the sweeps' scheduler, and after a change (`_sync_mail`).
 
 Voice is off unless the machine file installs it (`[voice]`) and the person switches
 it on: then the speech engines that are installed are loaded in the background
@@ -80,7 +80,6 @@ database.
 import asyncio
 import base64
 import binascii
-import importlib
 import importlib.metadata
 import json
 import logging
@@ -106,7 +105,7 @@ from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from assistant import app_view, apps, mail_view, mcp
+from assistant import app_view, apps, mail_copy, mcp
 from assistant import voice as speech_engines
 from assistant.agent import engine, snapshot
 from assistant.api import runs
@@ -138,10 +137,7 @@ WEB_DIST_ENV = "ASSISTANT_WEB_DIST"
 HEAL_SECONDS = 10.0
 # The names a browser on this Mac reaches the server by.
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
-AHEAD_MINUTES = 3  # how often Mail's newest emails are fetched ahead (`MailAhead`)
-# The page is in use while its last call is younger than this: past it, Mail's newest
-# emails are no longer fetched ahead, so an app left alone does not keep asking Google.
-IN_USE_SECONDS = 600.0
+MAIL_SYNC_MINUTES = 3  # how often the copy of the mail is brought up to date
 MAX_CLIP_BYTES = 10 * 1024 * 1024  # the largest clip `/v0/voice/transcribe` takes
 MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024  # the largest file a message can carry
 MAX_ATTACHMENTS = 4  # the most files one message can carry
@@ -287,85 +283,18 @@ def _open_door() -> None:
         log.exception("the door to the outside servers could not start")
 
 
-class MailAhead:
-    """Mail's newest emails (the list it opens on) fetched ahead into the kept pages
-    (`mail_view.fetch_ahead`), so opening Mail shows them at once: once when the app
-    starts (`fetch`), then at each tick of the sweeps' scheduler (`tick`, every
-    `AHEAD_MINUTES`) while the page is in use: its last call (`seen`) is younger than
-    `IN_USE_SECONDS`. Only while the user's own Gmail is connected
-    (`mcp.mail_connected`). Google's failure is never shown to anyone: it is logged
-    once, as the first of a run of failures, and the next tick tries again. `now` is
-    the clock the page's calls are timed by. A tick while `away()` (a video is being
-    made) fetches nothing. Every other tick then calls `after()`, the page in use or
-    not (the copy of the mail brought up to date, `_sync_mail`)."""
-
-    def __init__(
-        self,
-        now: Callable[[], float] = time.monotonic,
-        away: Callable[[], bool] = lambda: False,
-        after: Callable[[], None] = lambda: None,
-    ) -> None:
-        self._now = now
-        self._away = away
-        self._after = after
-        self._lock = threading.Lock()
-        self._seen: float | None = None
-        self._failing = False
-
-    def seen(self) -> None:
-        """The page made a call."""
-        with self._lock:
-            self._seen = self._now()
-
-    def tick(self) -> None:
-        """The scheduler's tick: fetch, while the page is in use and Splash is not
-        away; then `after()`, while Splash is not away."""
-        if self._away():
-            log.info("Mail's fetch ahead skipped: Splash is away")
-            return
-        with self._lock:
-            in_use = self._seen is not None and self._now() - self._seen < (
-                IN_USE_SECONDS
-            )
-        if in_use:
-            self.fetch()
-        self._after()
-
-    def fetch(self) -> None:
-        """Fetch the newest emails ahead, when the user's own Gmail is connected."""
-        if not mcp.mail_connected():
-            return
-        try:
-            found = mail_view.fetch_ahead()
-        except Exception:  # a fault of the code, not Google's answer: each one logged
-            log.exception("fetching Mail's newest emails ahead failed")
-            return
-        with self._lock:
-            first, self._failing = not self._failing, found.failed
-        if found.failed and first:
-            log.warning("Mail's newest emails could not be fetched ahead: %s", found)
-
-
 def _behind(work: Callable[[], None]) -> None:
     """Run `work` on a thread of its own, now."""
     threading.Thread(target=work, name="behind", daemon=True).start()
 
 
 def _sync_mail(keeper: Keeper) -> None:
-    """Bring the local copy of the mail up to date (`assistant.mail_copy.sync`), when
-    this build has one. Nothing while Splash is away (`keeper`); a failure is logged."""
+    """Bring the copy of the mail up to date (`mail_copy.sync`, which never raises).
+    Nothing while Splash is away (`keeper`)."""
     if keeper.away() is not None:
+        log.info("the mail sync skipped: Splash is away")
         return
-    try:
-        mail_copy = importlib.import_module("assistant.mail_copy")
-    except ModuleNotFoundError as exc:
-        if exc.name != "assistant.mail_copy":
-            raise
-        return
-    try:
-        mail_copy.sync()
-    except Exception:
-        log.exception("bringing the copy of the mail up to date failed")
+    mail_copy.sync()
 
 
 def _signs_in(server: Server) -> bool:
@@ -681,12 +610,11 @@ def _sweeps(
     distill: harvest.Distill,
     live: runs.Runs,
     harvesting: threading.Lock,
-    ahead: MailAhead,
     keeper: Keeper,
 ) -> BackgroundScheduler:
     """A scheduler, not started, that runs the two sweeps every
-    `retirement.SWEEP_INTERVAL_MINUTES`, and Mail's fetch ahead every `AHEAD_MINUTES`
-    (`MailAhead.tick`, which then brings the copy of the mail up to date)."""
+    `retirement.SWEEP_INTERVAL_MINUTES`, and brings the copy of the mail up to date
+    every `MAIL_SYNC_MINUTES` (`_sync_mail`)."""
     sweeps = build_scheduler()
     sweeps.add_job(
         _retire_idle,
@@ -702,7 +630,13 @@ def _sweeps(
         args=[db_path, distill, live, harvesting, keeper],
         id="conversation-harvest",
     )
-    sweeps.add_job(ahead.tick, "interval", minutes=AHEAD_MINUTES, id="mail-ahead")
+    sweeps.add_job(
+        _sync_mail,
+        "interval",
+        minutes=MAIL_SYNC_MINUTES,
+        args=[keeper],
+        id="mail-sync",
+    )
     return sweeps
 
 
@@ -814,7 +748,8 @@ class NewMessage(BaseModel):
     speak: bool = False  # the message was spoken: its answer is read aloud too
     # the files it carries: ids uploaded to its chat, at most `MAX_ATTACHMENTS`
     attachments: list[str] = []
-    # what is on the person's screen (`snapshot.from_screen`); checked by the call
+    # what is on the person's screen (`snapshot.from_screen`), null for nothing open;
+    # checked by the call, which also tells it from a message that has none
     screen: object = None
 
 
@@ -864,27 +799,23 @@ class Act(BaseModel):
     thread_id: object = None  # the chat the quiet line goes to, or none
 
 
-def _cursor(offset: int, inner: str | None, tab: str | None, q: str | None) -> str:
-    """The cursor the page is given for the next batch of a list: where it starts
-    (`offset`, for the rows' positions), the app's own cursor, and the list it is of."""
-    raw = json.dumps([offset, inner, tab, q]).encode()
+def _cursor(inner: str, tab: str | None, q: str | None) -> str:
+    """The cursor the page is given for the next batch of a list: the app's own
+    cursor, and the list it is of."""
+    raw = json.dumps([inner, tab, q]).encode()
     return base64.urlsafe_b64encode(raw).decode()
 
 
-def _uncursor(
-    cursor: str, tab: str | None, q: str | None
-) -> tuple[int, str | None] | None:
-    """A cursor `_cursor` made for this list: its offset and the app's own cursor;
-    None for any other."""
+def _uncursor(cursor: str, tab: str | None, q: str | None) -> str | None:
+    """The app's own cursor of a cursor `_cursor` made for this list; None for any
+    other."""
     try:
-        offset, inner, was_tab, was_q = json.loads(base64.urlsafe_b64decode(cursor))
+        inner, was_tab, was_q = json.loads(base64.urlsafe_b64decode(cursor))
     except (binascii.Error, ValueError, TypeError):
         return None
-    if (was_tab, was_q) != (tab, q) or not isinstance(offset, int) or offset < 0:
+    if (was_tab, was_q) != (tab, q) or not isinstance(inner, str):
         return None
-    if inner is not None and not isinstance(inner, str):
-        return None
-    return offset, inner
+    return inner
 
 
 _REFUSED: dict[type, tuple[int, str]] = {
@@ -922,8 +853,7 @@ def create_app(
     built web app is served from `web_dist` (default: `_default_dist`) when that
     folder exists. `distill` writes a chat's meaning into memory when it is harvested
     (default: the distiller, `distiller.distill_thread`). The scheduler of the sweeps
-    is `app.state.sweeps` while the app runs. Each call under `/v0` is the page in use
-    (`MailAhead.seen`; the app's is `app.state.mail_ahead`). `machine` is what this
+    is `app.state.sweeps` while the app runs. `machine` is what this
     Mac runs (the machine file's, `machine.load`): the gateway answers with its chat
     models. With its voice, the app listens and speaks with the speech engines that
     are installed, while voice is switched on and the engines are loaded; without it
@@ -971,7 +901,6 @@ def create_app(
         away=away,
         on_change=lambda: _behind(lambda: _sync_mail(keeper)),
     )
-    ahead = MailAhead(away=away, after=lambda: _sync_mail(keeper))
     connections = Connections()
     if distill is None:
 
@@ -1042,11 +971,10 @@ def create_app(
                 )
             if video is not None:  # after the pictures: at the menu's end
                 registry.install(video_tools.SOURCE, video_tools.tools(drawing))
-            threading.Thread(target=ahead.fetch, name="mail-ahead", daemon=True).start()
+            # the copy of the mail brought up to date: never waited on
+            _behind(lambda: _sync_mail(keeper))
             _read_ahead(None, db_path, keeper)
-            app.state.sweeps = _sweeps(
-                db_path, distill, live, harvesting, ahead, keeper
-            )
+            app.state.sweeps = _sweeps(db_path, distill, live, harvesting, keeper)
             app.state.sweeps.start()
             yield
             app.state.sweeps.shutdown(wait=False)
@@ -1060,13 +988,6 @@ def create_app(
                 await asyncio.to_thread(drawing.stop)
 
     app = FastAPI(title="assistant", version=VERSION, lifespan=lifespan)
-    app.state.mail_ahead = ahead
-
-    @app.middleware("http")
-    async def in_use(request: Request, call_next):
-        if request.url.path.startswith(f"{API}/"):
-            ahead.seen()
-        return await call_next(request)
 
     app.add_middleware(LocalOnly)
 
@@ -1541,8 +1462,10 @@ def create_app(
         uploaded to this chat (`upload`), each once, at most `MAX_ATTACHMENTS`: any
         other list is a 422 and nothing starts. Its text may be empty only when it
         carries a file. What it says is on the person's screen (`screen`) is checked
-        (`snapshot.from_screen`): one it can not read is a 422 ``screen``. 409 ``away``
-        while Splash is away, ``busy`` while a turn runs in the chat or it is held."""
+        (`snapshot.from_screen`): one it can not read is a 422 ``screen``; ``null`` is a
+        page with nothing open; a message with no `screen` at all is from a surface
+        with no screen (`snapshot.NO_SCREEN`). 409 ``away`` while Splash is away,
+        ``busy`` while a turn runs in the chat or it is held."""
         text = message.text.strip()
         ids = message.attachments
         if len(ids) > MAX_ATTACHMENTS or len(set(ids)) != len(ids):
@@ -1554,11 +1477,15 @@ def create_app(
         attached = files.described(thread_id, ids, db_path=db_path)
         if attached is None:
             return JSONResponse({"error": "attachments"}, status_code=422)
-        on_screen = None
-        if message.screen is not None:
-            on_screen = snapshot.from_screen(thread_id, message.screen, db_path=db_path)
-            if on_screen is None:
-                return JSONResponse({"error": "screen"}, status_code=422)
+        on_screen: snapshot.Snapshot | snapshot.NoScreen | None = snapshot.NO_SCREEN
+        if "screen" in message.model_fields_set:
+            on_screen = None
+            if message.screen is not None:
+                on_screen = snapshot.from_screen(
+                    thread_id, message.screen, db_path=db_path
+                )
+                if on_screen is None:
+                    return JSONResponse({"error": "screen"}, status_code=422)
         run = live.start(
             thread_id,
             text,
@@ -1696,13 +1623,13 @@ def create_app(
                     "app": name,
                     "title": words.title if words is not None else name,
                     "kind": provider.kind,
+                    "search": provider.search,
+                    "open": provider.opens,
+                    "actions": list(provider.actions),
                     "tabs": [
                         {"id": tab, "label": label}
                         for tab, label in provider.tabs.items()
                     ],
-                    "search": provider.search,
-                    "actions": list(provider.actions),
-                    "opens": provider.opens,
                 }
             )
         return {"apps": listed}
@@ -1716,7 +1643,8 @@ def create_app(
     ):
         """One batch of an app's list: a tab (its first when neither is given) or the
         person's search words (`q`), never both; each row with its ref and its
-        position in the list, and the cursor of the next batch (null at the end)."""
+        position in the list as the app counts it (`app_view.Listed.first`), the
+        cursor of the next batch (null at the end), and the list's label."""
         provider = apps.PROVIDERS.get(name)
         if provider is None:
             return _not_found()
@@ -1730,29 +1658,21 @@ def create_app(
             tab = next(iter(provider.tabs), None)
         elif tab not in provider.tabs:
             return JSONResponse({"error": "tab"}, status_code=422)
-        offset, inner = 0, None
+        inner = None
         if cursor is not None:
-            read = _uncursor(cursor, tab, q)
-            if read is None:
+            inner = _uncursor(cursor, tab, q)
+            if inner is None:
                 return JSONResponse({"error": "cursor"}, status_code=422)
-            offset, inner = read
         try:
             listed = provider.list(tab, q, inner)
         except _PROVIDER_ERRORS as exc:
             return _refused(exc)
         rows = [
-            {"ref": item.ref.page(), "pos": offset + index + 1, **item.fields}
+            {"ref": item.ref.page(), "pos": listed.first + index, **item.fields}
             for index, item in enumerate(listed.items)
         ]
-        after = offset + len(rows)
-        return {
-            "app": name,
-            "what": {"tab": tab, "q": q, "label": listed.what},
-            "rows": rows,
-            "next": None
-            if listed.next is None
-            else _cursor(after, listed.next, tab, q),
-        }
+        following = None if listed.next is None else _cursor(listed.next, tab, q)
+        return {"rows": rows, "next": following, "what": listed.what}
 
     @app.get(f"{API}/apps/{{name}}/items/{{item_id}}")
     def get_item(name: str, item_id: str):
@@ -1772,25 +1692,26 @@ def create_app(
     def act(name: str, item_id: str, body: Act):
         """A change by hand of an app's item (one of its `actions`): code does it, with
         no model call, and the chat the page names (`thread_id`) gets its quiet line
-        (`snapshot.hand_line`). Refused while Splash is away (409 ``away``), while a
-        turn runs in that chat (409 ``busy``), and while a question waits on the item
-        (409 ``waiting``)."""
+        (`snapshot.hand_line`); none in a chat that is not there or is being deleted
+        (the answer's ``line`` is null). Refused while Splash is away (409 ``away``),
+        while a turn runs in that chat or it is held for its save (409 ``busy``), and
+        while a question waits on the item (409 ``waiting``)."""
         provider = apps.PROVIDERS.get(name)
         if provider is None:
             return _not_found()
         if not isinstance(body.action, str) or body.action not in provider.actions:
             return JSONResponse({"error": "action"}, status_code=422)
         thread_id = body.thread_id
-        if thread_id is not None and (
-            not isinstance(thread_id, str) or chat(thread_id) is None
-        ):
+        if thread_id is not None and not isinstance(thread_id, str):
             return JSONResponse({"error": "thread_id"}, status_code=422)
         if away():
             return JSONResponse({"error": "away"}, status_code=409)
         if thread_id is not None and (
-            live.running(thread_id) or live.held(thread_id) is not None
+            live.running(thread_id) or live.held(thread_id) == "saving"
         ):
             return JSONResponse({"error": "busy"}, status_code=409)
+        if thread_id is not None and live.deleting(thread_id):
+            thread_id = None  # no line: the chat is being deleted
         ref = app_view.Ref(provider.kind, item_id)
         if snapshot.is_waiting(ref, db_path=db_path):
             return JSONResponse({"error": "waiting"}, status_code=409)

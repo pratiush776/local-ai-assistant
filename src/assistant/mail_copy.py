@@ -245,40 +245,51 @@ def _keep(conn, mailbox: str, summary: dict) -> None:
     )
 
 
-def _keep_list(mailbox: str, name: str, summaries: list[dict] | None) -> None:
+def _keep_list(conn, mailbox: str, name: str, summaries: list[dict] | None) -> None:
     """The synced list `name` is `summaries`, newest first (None: not kept)."""
     column = f"pos_{name}"
-    with _db() as conn:
+    conn.execute(f"UPDATE mail_copy SET {column} = NULL WHERE mailbox = ?", (mailbox,))
+    for pos, summary in enumerate(summaries or (), start=1):
+        _keep(conn, mailbox, summary)
         conn.execute(
-            f"UPDATE mail_copy SET {column} = NULL WHERE mailbox = ?", (mailbox,)
+            f"UPDATE mail_copy SET {column} = ? WHERE mailbox = ? AND id = ?",
+            (pos, mailbox, str(summary["id"])),
         )
-        for pos, summary in enumerate(summaries or (), start=1):
-            _keep(conn, mailbox, summary)
-            conn.execute(
-                f"UPDATE mail_copy SET {column} = ? WHERE mailbox = ? AND id = ?",
-                (pos, mailbox, str(summary["id"])),
-            )
 
 
-def _keep_thread(mailbox: str, conversation: dict) -> None:
+def _keep_thread(conn, mailbox: str, conversation: dict) -> None:
     """Keep a conversation's whole text, at the copy's mark; one of which Google held
     something back is not kept (it is fetched again when read)."""
     if conversation.get("omittedContent") or not conversation.get("messages"):
         return
     id = str(conversation.get("id", ""))
+    found = conn.execute(
+        "SELECT 1 FROM mail_copy WHERE mailbox = ? AND id = ?", (mailbox, id)
+    ).fetchone()
+    if found is None:
+        _keep(conn, mailbox, _summary_of(conversation))
+    # At the mark the copy holds (a search's), so the two are compared as one call of
+    # Google's gave them.
+    conn.execute(
+        "UPDATE mail_copy SET thread = ?, thread_mark = mark "
+        "WHERE mailbox = ? AND id = ?",
+        (json.dumps(conversation), mailbox, id),
+    )
+
+
+def _kept_while_signed_in(gmail: Door, keep: Callable[..., None], *args) -> bool:
+    """`keep(conn, *args)`, in one transaction that holds the database's write lock
+    from before it asks whether the mailbox may still be read until the rows are
+    written. A sign-out removes the sign-in before it erases the copy
+    (`mcp.signin.logout`), and the erase waits for that lock: so a sync running
+    through a sign-out writes nothing back after the erase, in this process or in
+    another (the terminal's). False, with nothing written, once signed out."""
     with _db() as conn:
-        found = conn.execute(
-            "SELECT 1 FROM mail_copy WHERE mailbox = ? AND id = ?", (mailbox, id)
-        ).fetchone()
-        if found is None:
-            _keep(conn, mailbox, _summary_of(conversation))
-        # At the mark the copy holds (a search's), so the two are compared as one
-        # call of Google's gave them.
-        conn.execute(
-            "UPDATE mail_copy SET thread = ?, thread_mark = mark "
-            "WHERE mailbox = ? AND id = ?",
-            (json.dumps(conversation), mailbox, id),
-        )
+        conn.execute("BEGIN IMMEDIATE")
+        if not gmail.signed_in():
+            return False
+        keep(conn, *args)
+    return True
 
 
 def listed(door: Door, name: str, offset: int, size: int) -> tuple[list[dict], int]:
@@ -347,7 +358,8 @@ def fetched(door: Door, id: str) -> dict | ToolResult:
     found = door.thread(id)
     if isinstance(found, ToolResult):
         return found
-    _keep_thread(door.mailbox, found)
+    with _db() as conn:
+        _keep_thread(conn, door.mailbox, found)
     return found
 
 
@@ -464,9 +476,8 @@ def _sync() -> list[str]:
         if isinstance(found, ToolResult):
             failures.append(f"the {name} list: {found}")
             continue
-        if not gmail.signed_in():  # signed out meanwhile: nothing is written back
-            return failures
-        _keep_list(gmail.mailbox, name, found)
+        if not _kept_while_signed_in(gmail, _keep_list, gmail.mailbox, name, found):
+            return failures  # signed out meanwhile: nothing is written back
     with _db() as conn:
         stale = [
             row[0]
@@ -484,9 +495,8 @@ def _sync() -> list[str]:
                 continue  # gone from Gmail: the next listing leaves it off its lists
             failures.append(f"a conversation's text: {found}")
             break
-        if not gmail.signed_in():
+        if not _kept_while_signed_in(gmail, _keep_thread, gmail.mailbox, found):
             return failures
-        _keep_thread(gmail.mailbox, found)
     return failures
 
 

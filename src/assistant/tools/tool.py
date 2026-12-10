@@ -101,9 +101,6 @@ class Tool:
     # as asked.
     settle: Callable[[dict], tuple[str, dict]] | None = None
     source: str | None = None  # the outside server it runs on; None for a built-in
-    # For a tool that does not ask: it asks after all in a turn that has read text
-    # written by others, where a planted instruction could have asked for it.
-    asks_once_tainted: bool = False
 
     @property
     def sends(self) -> bool:

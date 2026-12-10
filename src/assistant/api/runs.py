@@ -336,12 +336,12 @@ class Runs:
         speak: bool = False,
         voice: TTSConfig = DEFAULT_TTS,
         attachments: Sequence[dict] = (),
-        screen: snapshot.Snapshot | None = None,
+        screen: snapshot.Snapshot | snapshot.NoScreen | None = snapshot.NO_SCREEN,
     ) -> Run | str:
         """The run a message belongs to: the one `client_id` started on this thread
         (running, or still joinable), else a new turn answering `text` and the files it
         carries (`attachments`, as its record holds them) with what it says is on the
-        person's screen (`screen`, `snapshot.from_screen`), read aloud too
+        person's screen (`screen`, as `engine.run_turn` takes it), read aloud too
         in `voice` when the message was spoken (`speak`) and `speaking()` is true; the
         speech of the chat's run before it is cancelled. With nothing started:
         ``"away"`` while `away()`, ``"busy"`` while another message's turn runs there

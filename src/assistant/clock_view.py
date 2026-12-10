@@ -104,15 +104,8 @@ APP = app_view.App(
     nouns="reminders",
     list_tool="",  # no tool makes its list: only the page opens it
     tabs=TABS,
-    tab_arguments=lambda tab: {},
     rows_head=ROWS_HEAD,
     rows_tail=ROWS_TAIL,
-    window_head="",
-    window_tail="",
     outside_text=False,  # the user's own reminders
-    always_shows=False,
-    row_actions=(),
-    act=lambda action, n: None,
-    event_line=lambda event: None,
     empty=EMPTY,
 )

@@ -568,7 +568,8 @@ def _card_delete(args: dict) -> Card:
 
 _EVENT_ID = {
     "type": "integer",
-    "description": "Its id: the number after '#' in list_events or find_event.",
+    "description": "Its id: the number after '#' where a result gives one "
+    "(find_event). For an event in the list on the screen, give number instead.",
 }
 _NUMBER = {
     "type": "integer",

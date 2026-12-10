@@ -34,9 +34,9 @@ client = test_api_app.client
 
 @pytest.fixture
 def shelves(monkeypatch):
+    """The apps' providers: Reminders and Mail, fakes, and no other app."""
     shelves = {"reminders": reminders(), "mail": mail()}
-    for name, shelf in shelves.items():
-        monkeypatch.setitem(apps.PROVIDERS, name, shelf)
+    monkeypatch.setattr(apps, "PROVIDERS", dict(shelves))
     return shelves
 
 
@@ -97,6 +97,64 @@ def test_a_message_screen_is_kept_and_one_it_can_not_read_is_a_422(
     assert "view" not in read_thread(client, thread_id)
 
 
+def test_a_null_screen_is_nothing_open_and_no_screen_at_all_keeps_the_last_list(
+    client, db, shelves, model_server
+):
+    thread_id = new_thread(client)
+    model_server.script(reply("Two."), reply("Sure."), reply("Sure."))
+    on_screen = {
+        "app": "reminders",
+        "what": {"tab": "today"},
+        "rows": rows("reminder", "r1"),
+    }
+
+    def sent(client_id, **screen):
+        with client.stream(
+            "POST",
+            f"/v0/threads/{thread_id}/messages",
+            json={"text": "and?", "client_id": client_id, **screen},
+        ) as response:
+            assert response.status_code == 200
+            response.read()
+        return [
+            e.payload["data"]
+            for e in record.entries(thread_id, db_path=db)
+            if e.kind == "note" and e.payload["what"] == snapshot.NOTE
+        ]
+
+    assert len(sent("c1", screen=on_screen)) == 1
+    assert len(sent("c2", screen=None)) == 1  # a page with nothing open: none kept
+    kept = sent("c3")  # a surface with no screen: the chat's last list is its screen
+    assert len(kept) == 2
+    assert kept[-1]["source"] == "screen"
+    assert kept[-1]["rows"] == kept[0]["rows"]
+    assert kept[-1]["id"] != kept[0]["id"]
+
+
+# ---------- the copy of the mail ----------
+
+
+def test_the_copy_of_the_mail_is_synced_at_start_on_a_timer_and_never_while_away(
+    client, behind, monkeypatch
+):
+    from assistant import mail_copy
+    from assistant.api import app as api
+    from assistant.media.keeper import Keeper
+
+    synced: list[str] = []
+    monkeypatch.setattr(mail_copy, "sync", lambda: synced.append("sync"))
+
+    behind.run()  # what the start-up left behind, never waited on
+
+    assert synced == ["sync"]
+    job = client.app.state.sweeps.get_job("mail-sync")
+    assert job.trigger.interval.total_seconds() == api.MAIL_SYNC_MINUTES * 60
+    keeper = Keeper(running=lambda: False, warm=lambda: None)
+    monkeypatch.setattr(keeper, "away", lambda: {"job": "a video"})
+    api._sync_mail(keeper)
+    assert synced == ["sync"]
+
+
 # ---------- the apps ----------
 
 
@@ -107,15 +165,21 @@ def test_the_apps_and_their_items_with_their_positions(client, shelves):
         "app": "reminders",
         "title": "Reminders",
         "kind": "reminder",
-        "tabs": [{"id": "today", "label": "Today"}, {"id": "week", "label": "Week"}],
         "search": False,
+        "open": False,
         "actions": ["done", "undone"],
-        "opens": False,
+        "tabs": [{"id": "today", "label": "Today"}, {"id": "week", "label": "Week"}],
     }
     shelves["reminders"].texts["r3"] = "Buy milk"
 
     first = client.get("/v0/apps/reminders/items").json()
-    assert first["what"] == {"tab": "today", "q": None, "label": "today"}
+    assert set(first) == {"rows", "next", "what"}
+    assert first["what"] == "today"
+    assert first["rows"][0] == {
+        "ref": {"kind": "reminder", "id": "r1"},
+        "pos": 1,
+        "text": "Call the bank",
+    }
     assert [(r["ref"]["id"], r["pos"]) for r in first["rows"]] == [("r1", 1), ("r2", 2)]
     then = client.get(
         "/v0/apps/reminders/items", params={"tab": "today", "cursor": first["next"]}
@@ -194,15 +258,21 @@ def test_a_change_by_hand_is_refused_while_a_question_waits_on_its_item(
     held = act("r1", action="done", thread_id=thread_id)
     assert (held.status_code, held.json()) == (409, {"error": "waiting"})
     assert act("r2", action="explode").json() == {"error": "action"}
-    assert act("r2", action="done", thread_id="nope").json() == {"error": "thread_id"}
+    assert act("r2", action="done", thread_id=7).json() == {"error": "thread_id"}
     assert client.post("/v0/apps/notes/items/x/act", json={}).status_code == 404
+    # a chat that is not there gets no line; the change is made all the same
+    elsewhere = act("r2", action="undone", thread_id="nope")
+    assert (elsewhere.status_code, elsewhere.json()) == (
+        200,
+        {"changed": [{"kind": "reminder", "id": "r2"}], "line": None},
+    )
 
     done = act("r2", action="done", thread_id=thread_id)
     assert done.json() == {
         "changed": [{"kind": "reminder", "id": "r2"}],
         "line": 'You marked "Pay rent" done.',
     }
-    assert shelves["reminders"].acted == [("r2", "done")]
+    assert shelves["reminders"].acted == [("r2", "undone"), ("r2", "done")]
     parts = read_thread(client, thread_id)["turns"][-1]["parts"]
     assert parts[-1]["type"] == "hand"
     # the quiet line leaves the question waiting, and it can still be answered
@@ -238,5 +308,4 @@ def test_a_picture_always_asks_first(db, monkeypatch):
     )
     [tool] = pictures.tools(jobs.Worker(engine, db_path=db))
     assert tool.asks is True
-    assert tool.asks_once_tainted is False
     assert tool.card is not None

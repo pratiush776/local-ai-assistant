@@ -238,13 +238,31 @@ def behind(monkeypatch):
     return held
 
 
-@pytest.fixture(autouse=True)
-def _no_kept_pages():
-    """Every test starts with no Mail pages kept in memory (`gmail.PAGES`): a door
-    kept for a whole module would carry them from one test to the next."""
-    from assistant.mcp.shapers import gmail
+class PaceClock:
+    """A clock for Google's pace (`mail_copy._Pace`) that never really waits: a sleep
+    moves it on by the time slept."""
 
-    gmail.PAGES.clear()
+    def __init__(self) -> None:
+        self.at = 0.0
+
+    def now(self) -> float:
+        return self.at
+
+    def sleep(self, seconds: float) -> None:
+        self.at += seconds
+
+
+@pytest.fixture(autouse=True)
+def _empty_mail_copy(monkeypatch):
+    """Every test starts with the copy of the mailbox empty (`mail_copy.erase`): it
+    lives in the session's scratch database, so a test would otherwise read the mail
+    an earlier one kept. Google's pace (`mail_copy.PACE`) is timed by a clock of the
+    test's own, so no test really sleeps."""
+    from assistant import mail_copy
+
+    clock = PaceClock()
+    monkeypatch.setattr(mail_copy, "PACE", mail_copy._Pace(clock.now, clock.sleep))
+    mail_copy.erase()
 
 
 @pytest.fixture(autouse=True)

@@ -52,6 +52,7 @@ class Shelf:
             tuple(self._item(i) for i in page),
             str(start + self.batch) if more else None,
             label,
+            first=start + 1,
         )
 
     def get(self, ids):
@@ -187,7 +188,7 @@ def test_a_screen_it_can_not_read_is_refused(db, shelves):
     assert read(screen(ids=many[:20])) is not None
     assert read(screen(ids=many)) is None  # more than 20 rows
     assert read(screen(kind="mail")) is None  # a ref of another kind than the app's
-    assert read(screen(app="calendar", kind="event")) is None  # no provider
+    assert read(screen(app="notes", kind="note")) is None  # no such app
     assert read(screen(tab="someday")) is None  # no such tab
     assert read({**screen(), "extra": 1}) is None
     doubled = screen()
@@ -199,6 +200,63 @@ def test_a_screen_it_can_not_read_is_refused(db, shelves):
     assert read(with_open).open == Ref("mail", "m1")
     searched = {**screen("mail", "mail", ("m1",)), "what": {"q": "lunch"}}
     assert read(searched).what.label == 'emails matching "lunch"'
+
+
+def test_an_email_opened_is_read_once_in_its_turn_and_from_its_screen_after(
+    db, shelves
+):
+    body = shelves["mail"].bodies["m1"]
+    on_screen = snapshot.from_screen(
+        THREAD, screen("mail", "mail", ("m1", "m2"), tab="all"), db_path=db
+    )
+    record.append_user(THREAD, "t1", "open the first one", surface="web", db_path=db)
+    snapshot.record(THREAD, "t1", on_screen, db_path=db)
+    asked = record.append_assistant(
+        THREAD,
+        "t1",
+        "",
+        requests=[{"name": "read_email", "arguments": {"number": 1}}],
+        stop_reason=None,
+        db_path=db,
+    )
+    request_id = asked.payload["requests"][0]["id"]
+    result = record.append_tool_result(
+        THREAD, request_id, body, trusted=False, ms=1, db_path=db
+    )
+    opened = snapshot.from_tool(
+        request_id,
+        {
+            "app": "mail",
+            "what": on_screen.what,
+            "rows": list(on_screen.rows),
+            "open": Ref("mail", "m1"),
+        },
+    )
+    snapshot.record(THREAD, "t1", opened, db_path=db)
+
+    def read() -> str:
+        entries = record.entries(THREAD, db_path=db)
+        beside, _ = snapshot.texts(entries, snapshot.render)
+        texts = {e.id: e.payload.get("result", "") for e in entries if e.kind == "tool"}
+        return "\n".join([*beside.values(), *texts.values()])
+
+    # in its turn: the email's text once (its result's), the list once (the screen's)
+    assert read().count(body) == 1
+    assert read().count("Lily | Lunch on Friday?") == 1
+    assert (
+        result.id
+        not in snapshot.texts(record.entries(THREAD, db_path=db), snapshot.render)[0]
+    )
+
+    record.append_note(THREAD, "t1", "cleared", {"through": result.id}, db_path=db)
+    # the next message, from a surface with no screen: the email open, read beside it
+    after = snapshot.as_screen(THREAD, db_path=db)
+    assert (after.open, after.rows) == (Ref("mail", "m1"), on_screen.rows)
+    assert body in snapshot.render(after).text
+    assert (
+        snapshot.line(opened)
+        == "[One email was shown here. Its number no longer applies.]"
+    )
 
 
 # ---------- the one-time clean-up ----------

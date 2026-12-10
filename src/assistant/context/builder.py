@@ -131,7 +131,6 @@ OPEN_EMAIL_HEAD = (
 OPEN_EMAIL_TAIL = (
     "The user can see this email. Answer questions about it from this text."
 )
-OPENED_EMAIL = "This email is now open on the screen and the user can see it."
 # A list the person asked something about (`agent.engine.show_or_question`): the
 # ``list_question`` note names its request and holds the line above it (``head``).
 # While its result is shown in full, the result (the list with details, inside its

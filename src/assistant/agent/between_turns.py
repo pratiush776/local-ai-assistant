@@ -1,9 +1,9 @@
-"""What the turn engine (`assistant.agent.engine`) and the chat's screen
-(`assistant.agent.screen`) both need of a chat before they record something new in it:
-the lock held by whatever writes a step into the chat (a part of a turn, a click, a list
-listed again, a summary's note), whether a question waits in it, and the results that
-settle the requests an earlier turn left open (`settle_earlier`). Both import this
-module; it imports neither.
+"""What the turn engine (`assistant.agent.engine`) and what Splash was shown
+(`assistant.agent.snapshot`) both need of a chat before they record something new in
+it: the lock held by whatever writes a step into the chat (a part of a turn, a
+summary's note), whether a question waits in it, and the results that settle the
+requests an earlier turn left open (`settle_earlier`). Both import this module; it
+imports neither.
 """
 
 import json

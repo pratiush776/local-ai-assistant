@@ -2,9 +2,11 @@
 
 The page owns the screen. A message may say what is on it (its `screen`: an app, what
 the list is, the rows with their list positions, the open item, all by reference,
-`from_screen`); a tool that makes a list or opens an item for the person says so in its
-result (``data["shown"]``). Either is a `Snapshot`: references and positions, never
-content, kept as a ``snapshot`` note with its turn (`record`).
+`from_screen`), or that nothing is open; a message from a surface with no screen at all
+(`NO_SCREEN`) has the chat's newest snapshot as its screen (`as_screen`). A tool that
+makes a list or opens an item for the person says so in its result
+(``data["shown"]``). Either is a `Snapshot`: references and positions, never content,
+kept as a ``snapshot`` note with its turn (`record`).
 
 The model reads a snapshot in full only in its own turn: beside the person's message,
 or after the result of the tool that made it (`render`, the one place its wording
@@ -12,9 +14,9 @@ lives, the rows read from the app's provider). From the end of its turn on (its 
 ``cleared`` note) it reads as one line (`line`), so what comes before the newest
 message stays as the model server read it. `texts` lays both out for the request
 builder. A number in a request names a row of the snapshot its reply was written from
-(`written_from`, `resolve`): a tool asks for it through `number`, under the request the
-turn engine runs (`request`); with none, Splash asks, naming the chat's last list
-(`last`).
+(`written_from`, `resolve`): a tool asks for it through `number`, and reads that
+snapshot through `seen`, under the request the turn engine runs (`request`); with
+none, Splash asks, naming the chat's last list (`last`).
 
 Here too: the ``show`` and ``changed`` events of a turn's stream (`show`, `changed`),
 the ``shown`` and ``hand`` parts of a chat read back (`shown_part`, `hand_part`), the
@@ -28,7 +30,7 @@ import secrets
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from assistant import apps
@@ -143,6 +145,18 @@ class Rendered:
     text: str
     outside_text: bool
     gone: tuple[Ref, ...]
+
+
+class NoScreen:
+    """What a message from a surface with no screen at all says is on it (the
+    terminal, the evals, the replay worker, a turn its caller starts with no
+    `screen`): the chat's newest snapshot counts as its screen (`as_screen`)."""
+
+    def __repr__(self) -> str:
+        return "NO_SCREEN"
+
+
+NO_SCREEN = NoScreen()
 
 
 def new_id() -> str:
@@ -324,6 +338,17 @@ def last(thread_id: str, *, db_path: Path) -> Snapshot | None:
     return None if note is None else Snapshot.of(note.payload["data"])
 
 
+def as_screen(thread_id: str, *, db_path: Path) -> Snapshot | None:
+    """For a message from a surface with no screen (`NO_SCREEN`): the chat's newest
+    snapshot (`last`) as the screen of the message's turn, under an id of its own, so
+    it is kept with that turn and read beside the message, and a number in its
+    replies names its rows; None when the chat was shown nothing."""
+    newest = last(thread_id, db_path=db_path)
+    if newest is None:
+        return None
+    return replace(newest, id=new_id(), source="screen", request_id=None)
+
+
 # The request a tool is run, checked or asked about for (`request`), for `number`.
 _running: ContextVar[tuple[str, str, Path] | None] = ContextVar(
     "snapshot_request", default=None
@@ -341,25 +366,34 @@ def request(thread_id: str, request_id: str, db_path: Path) -> Iterator[None]:
         _running.reset(token)
 
 
+def seen() -> Snapshot | None:
+    """The snapshot the reply holding the request being run was written from
+    (`written_from`), under `request`; None outside one, or when it was written from
+    none. A tool that opens an item keeps the list it was opened from with it."""
+    place = _running.get()
+    if place is None:
+        return None
+    thread_id, request_id, db_path = place
+    return written_from(thread_id, request_id, db_path=db_path)
+
+
 def number(n: int, kind: str) -> Ref:
     """The item of `kind` that the number `n` of the request being run names, in the
-    snapshot its reply was written from (`written_from`, `resolve`). Naming none is a
+    snapshot its reply was written from (`seen`, `resolve`). Naming none is a
     `Failure` the model reads: no such row (`NO_SUCH_ROW`), or, when its reply was
     written from no list of that kind, a question for the user that names the chat's
     last list (`NOTHING_NAMED`): there is no silent fall-back to an older list."""
     place = _running.get()
-    seen = None
-    if place is not None:
-        thread_id, request_id, db_path = place
-        seen = written_from(thread_id, request_id, db_path=db_path)
-    ref = resolve(seen, n, kind)
+    seen_from = seen()
+    ref = resolve(seen_from, n, kind)
     if ref is not None:
         return ref
-    of_kind = seen is not None and any(r.kind == kind for r, _ in seen.rows)
+    of_kind = seen_from is not None and any(r.kind == kind for r, _ in seen_from.rows)
     if of_kind:
-        words = _words(seen.app)
+        words = _words(seen_from.app)
         noun = words.noun if words else kind
-        count = words.count(len(seen.rows)) if words else str(len(seen.rows))
+        rows = len(seen_from.rows)
+        count = words.count(rows) if words else str(rows)
         raise Failure(NO_SUCH_ROW.format(noun=noun, n=n, count=count))
     nouns = next(
         (app.nouns for app in apps.APPS.values() if _kind_of(app.name) == kind),
@@ -476,7 +510,8 @@ def line(snapshot: Snapshot) -> str:
     shown here (unread). Its numbers no longer apply.]". Read from the snapshot alone,
     so it is the same on every later request."""
     words = _words(snapshot.app)
-    if not snapshot.rows:
+    if not snapshot.rows or (snapshot.source == "tool" and snapshot.open is not None):
+        # an item a tool opened: the list it was opened from has a line of its own
         return LINE_OPEN.format(noun=words.noun if words else "item")
     count = words.count(len(snapshot.rows)) if words else f"{len(snapshot.rows)} items"
     label = snapshot.what.label if snapshot.what is not None else ""
@@ -506,15 +541,28 @@ def texts(
     by hand made since the message before it, then its screen's snapshot; after a
     result, the snapshot of the list or item it showed. A snapshot is read in full
     (`rendered`, the caller's `render` kept for the turn) until its turn's ``cleared``
-    note, as one line (`line`) from then on; a tool's list the person asked something
-    about is read in full as that result's details (`builder.LIST_QUESTION`), so it adds
-    nothing in its turn. Also: the tools whose text written by others the full ones
-    carry (`_reads`)."""
+    note, as one line (`line`) from then on. Two adds nothing in its turn, as its
+    result already holds it: a tool's list the person asked something about, read in
+    full as that result's details (`builder.LIST_QUESTION`); and the item an app's open
+    tool opened (Mail's `read_email`), whose result is its text, beside the list it was
+    opened from, which its turn already read with the snapshot it came from. Also: the
+    tools whose text written by others the full ones carry (`_reads`)."""
     ended = {e.turn_id for e in entries if _is(e, "cleared")}
     asked = {
         e.payload["data"]["request_id"]
         for e in entries
         if _is(e, builder.LIST_QUESTION)
+    }
+    tools = {
+        request["id"]: request["name"]
+        for e in entries
+        if e.kind == "assistant"
+        for request in e.payload["requests"]
+    }
+    opened = {
+        request_id
+        for request_id, name in tools.items()
+        if any(name == words.open_tool for words in apps.APPS.values())
     }
     messages: dict[str, int] = {}
     results: dict[str, int] = {}
@@ -544,7 +592,9 @@ def texts(
             continue
         if e.turn_id in ended:
             beside.setdefault(target, []).append(line(snapshot))
-        elif snapshot.source == "screen" or snapshot.request_id not in asked:
+        elif snapshot.source == "screen" or not (
+            snapshot.request_id in asked or snapshot.request_id in opened
+        ):
             full = rendered(snapshot)
             beside.setdefault(target, []).append(full.text)
             reads += [name for name in _reads(snapshot, full) if name not in reads]

@@ -13,6 +13,7 @@ import test_snapshot
 from fake_model_server import final, reply, tool_call
 from test_snapshot import THREAD, screen, turn
 
+from assistant import apps
 from assistant.agent import engine, snapshot
 from assistant.app_view import Ref, What
 from assistant.conversations import record
@@ -117,6 +118,30 @@ def test_a_bare_number_with_no_screen_in_its_turn_is_asked_about(
     assert last["is_error"]
     assert last["result"] == snapshot.NOTHING_NAMED.format(
         nouns="reminders", n=1, count="2 reminders", label="today"
+    )
+
+
+def test_a_surface_with_no_screen_reads_the_chats_last_list_and_its_numbers_name_it(
+    model_server, db, shelves, ticked
+):
+    model_server.script(
+        reply("Sure."),
+        final(tool_calls=[tool_call("tick", {"n": 2})]),
+        reply("Done."),
+    )
+    turn(db, "what is on today?", screen())
+
+    # a surface with no screen at all (the terminal, the evals): no `screen` given
+    list(engine.run_turn(THREAD, "tick the second one", surface="cli", db_path=db))
+
+    assert ticked == [Ref("reminder", "r2")]
+    words = apps.APPS["reminders"]
+    asked = model_server.chats[1].json["messages"]
+    newest = [m for m in asked if m["role"] == "user"][-1]["content"]
+    assert newest == (
+        f"{words.rows_head.format(count='2 reminders')}\n"
+        "1. Call the bank\n2. Pay rent\n"
+        f"{words.rows_tail}\n\ntick the second one"
     )
 
 
@@ -254,6 +279,39 @@ def test_a_list_a_tool_showed_is_a_show_event_and_a_shown_part(
     assert [p["type"] for p in read_back["parts"]] == ["shown", "text"]
     assert read_back["parts"][0]["count"] == 2
     assert read_back["parts"][0]["show"]["id"] == show.data["id"]
+
+
+def test_a_change_that_failed_for_some_of_its_items_still_says_which_changed(
+    model_server, db, shelves
+):
+    def tick_both() -> ToolResult:
+        return ToolResult(
+            "Ticked: Call the bank. Not changed: Pay rent (it is locked).",
+            {"changed": [Ref("reminder", "r1")]},
+            failed=True,
+        )
+
+    nothing = {"type": "object", "properties": {}, "required": []}
+    registry.install(
+        SOURCE,
+        [
+            Tool(
+                "tick_both", "Tick both.", nothing, tick_both, asks=False, source=SOURCE
+            )
+        ],
+    )
+    try:
+        model_server.script(
+            final(tool_calls=[tool_call("tick_both", {})]), reply("One is locked.")
+        )
+        events = turn(db, "tick both")
+    finally:
+        registry.remove(SOURCE)
+
+    [result] = [e for e in events if e.kind == "tool_result"]
+    assert result.data["ok"] is False
+    [changed] = [e for e in events if e.kind == "changed"]
+    assert changed.data == {"refs": [{"kind": "reminder", "id": "r1"}]}
 
 
 def test_a_change_by_hand_leaves_a_quiet_line_read_back_and_read_by_the_model(

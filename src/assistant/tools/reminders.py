@@ -444,7 +444,8 @@ def _card_delete(args: dict) -> Card:
 
 _ID = {
     "type": "integer",
-    "description": "Its id: the number after '#' in list_reminders.",
+    "description": "Its id: the number after '#' where a result gives one. For a "
+    "reminder in the list on the screen, give number instead.",
 }
 _NUMBER = {
     "type": "integer",
