@@ -6,21 +6,25 @@
 //   "five"         asks to add the reminder at 5:00 PM; while the reminder question waits,
 //                  this corrects it (`replaces`, and `was` "4:00 PM")
 //   "remind"       asks to add the reminder "Submit the receipt" on Thursday at 4:00 PM
-//   "delete reminder 2"  with the Reminders list on the screen, asks to delete the
-//                  reminder of that row, which is marked (`asking`) while the question
-//                  waits; a yes deletes it and lists the tab again
+//   "delete reminder 2"  asks to delete the reminder at position 2 of the Reminders list
+//                  the message's `screen` carries; its card binds that reminder (`refs`),
+//                  so `GET /v0/waiting` lists it while the question waits; a yes deletes it
+//                  and is followed by `changed`
 //   "mark reminder 2 done"  the same, asking to mark that reminder done (its card has a
 //                  "Status" row, as the backend's change card does); a yes marks it done
-//                  and lists the tab again
-//   "reminders"    opens Reminders on today's reminders (a `view` event), then one line
+//   "open the second one"  (or "open email 2", first to tenth) opens the email at that
+//                  position of the Mail list the `screen` carries: a `show` of that list
+//                  with the email open, then one line
+//                  For these three, a message with no `screen` makes the assistant ask which
+//                  list is meant, naming the chat's last list; a screen of another app, or
+//                  no row at that position, makes it say so.
+//   "reminders"    shows today's reminders (a `show`), then one line
 //   "calendar"     a look-up (tool_call, tool_result), then the answer
-//   "what's on"    opens Calendar on today's events, or tomorrow's when the message says
-//                  "tomorrow", or the next 30 days' (a long list) when it says "month",
-//                  then one line
-//   "time is it"   opens the Clock, then one line
-//   "close"        the assistant closes the app: a `view` event with no view, then one line
-//   "email"        finds the five latest emails: the chat's Mail view (a `view` event),
-//                  then one line.
+//   "what's on"    shows today's events, or tomorrow's when the message says "tomorrow",
+//                  or the next 30 days' (a long list, no tab) when it says "month", then
+//                  one line
+//   "time is it"   shows the Clock, then one line
+//   "email"        shows the five latest emails, then one line
 //   "draw …"       (a message that starts with "draw") sets a picture to be made: a
 //                  look-up, a `job` event, then "I'm on it." The job waits 2.5 s, then
 //                  works through 9 steps, 0.7 s each, and is done with a small square
@@ -37,37 +41,31 @@
 //                  ("8 seconds" in the message, at the nearest of 4, 8, 15 and 30; else
 //                  15). A yes sets the video to be made and says nothing: the `job` event,
 //                  then `done`. It waits in its chat's line, like a picture; while it works
-//                  Splash is away (status `away`; a message, an answer or a model switch is
-//                  refused with 409 `away`). Each 4-second piece is read, drawn (8 steps),
-//                  sharpened (3) and given its sound, about 2.1 s a piece, then the pieces
-//                  are joined and it is done with a video file (MP4 bytes that play
-//                  nothing). "hold" stops it at piece 2's first step until it is
+//                  Splash is away (status `away`; a message, an answer, a hand change or a
+//                  model switch is refused with 409 `away`). Each 4-second piece is read,
+//                  drawn (8 steps), sharpened (3) and given its sound, about 2.1 s a piece,
+//                  then the pieces are joined and it is done with a video file (MP4 bytes
+//                  that play nothing). "hold" stops it at piece 2's first step until it is
 //                  cancelled; "fail" fails it once 5 steps are finished.
-// A view the assistant opens takes the place of any other app's. Through `POST …/view`
-// Mail's rows open and close, a Reminders row is ticked done or not done (at once; the
-// tab is listed again, so the row leaves it), each app's tabs make new lists, Mail's
-// search makes one, `close` closes the app (the chat then has no view), and `start` opens
-// an app (Mail when none is named) on its first tab, in place of another app's; it is
-// stale on a view of its own app. A search for "unreachable" fails as Mail not reached
-// (502). A chat's view versions only go up, across apps and closes too. Mail's Unread tab
-// is a list long enough to scroll, and a search for "policy" finds a long email. Calendar
-// and Clock views have the backend's shape.
-// A list's first batch is 25 rows; `more` appends the next 25 (after a short wait) and
-// stops at 200. Long lists: Mail's search for "subscribed" (240 older emails: past the
-// ceiling) or for "Garden Weekly" (30), Reminders' Later tab (45), and Calendar's next 30
-// days (50). A view's `window` is the first and last rows on the screen: rows 1 to 8 until
-// the page reports them (none for an empty list). The report changes no version, and is
-// taken while a turn runs or a question waits.
-// A Mail view says when Gmail gave its list (`fetched_at`): at once, but for a search for
-// "library", shown from a page kept a minute; about 0.6 s later that list is listed again
-// behind it, with a newly arrived email at its top, as a new view (once per chat, while
-// the chat still shows that list, nothing open, no turn running and no question waiting).
 //   "policy"       a long Markdown answer with a list
 //   "slow"         a long stream, to stop or reload into
 //   "cut"          ends cut_off
 //   "fail"         ends model_error, with no text
 //   "wake"         the model is waking: status says so and the first sign takes 3 s
 //   otherwise      a short answer
+// The apps' data is one store for every chat, as the backend's is: the mailbox, the
+// reminders and the calendar, each item with a stable id. The page reads it by reference
+// (`GET /v0/apps`, `/v0/apps/{app}/items`, `/v0/apps/mail/items/{id}`), in batches of 25
+// rows (Clock: all, at most 20) with an opaque cursor; a batch after the first takes a
+// short wait. Long lists: Mail's search for "subscribed" (240 older emails) or for "Garden
+// Weekly" (30), Mail's Unread tab, Reminders' Later tab (45), and Calendar's next 30 days
+// (50, only through "what's on … month"). A search for "policy" finds a long email; one
+// for "unreachable" fails as Gmail not reached (502). While Gmail is not connected
+// (`connections/gmail/signout`), Mail's reads are refused (409 `not_connected`). A reminder
+// is ticked done or not done by hand (`…/act`): the store changes at once (every chat sees
+// it), and the chat named by `thread_id` gets its quiet line as the last part of its latest
+// turn. A message may carry what is on the person's screen (`screen`); it is checked (422
+// `screen`), its unknown refs dropped, and kept as the chat's latest list.
 // A turn outlives its reader: it can be joined (events?after=n) and stopped. A question is
 // answered through its decisions call: a yes makes the change (a second), then the
 // assistant says it is done; a no says it will not. A message sent while a question waits
@@ -112,16 +110,10 @@ const NAMING_MS = 2000
 const MORE_MS = 400
 /** A list's first batch, and each one after it. */
 const BATCH = 25
-/** The most rows a list holds. */
-const CEILING = 200
-/** The rows taken as on the screen before the page reports them: the first 8. */
-const WINDOW_GUESS = 8
-/** The most rows a window holds, from its first. */
-const WINDOW_MOST = 20
-/** How old a kept page of Gmail's is when a list is shown from it. */
-const KEPT_AGE_MS = 60_000
-/** How long after a list from a kept page is shown it is listed again behind it. */
-const AGAIN_MS = 600
+/** The most rows Clock lists, all in one batch. */
+const CLOCK_MOST = 20
+/** The most rows a message's `screen` carries. */
+const SCREEN_MOST = 20
 const SAVING_MS = 3000
 const WINDOW_TOKENS = 16384
 /** What every chat begins with (the instructions and the tools), in tokens. */
@@ -222,11 +214,11 @@ const ARCHIVE = Array.from({ length: 240 }, (_, k) => {
 })
 
 /**
- * The mailbox of the Mail view, newest first, each email with the messages of its thread.
- * A sender is written as mail writes it: `Name <address>`, or only the address. The five
- * newest are a chat's first list; the older ones (one of them a long email, "The new travel
- * policy, in full") are reached through the Unread tab, which then scrolls, and a search;
- * the oldest (`ARCHIVE`) through a search alone.
+ * The mailbox, newest first, each email with the messages of its thread. A sender is
+ * written as mail writes it: `Name <address>`, or only the address. The five newest are the
+ * All tab; the older ones (one of them a long email, "The new travel policy, in full") are
+ * reached through the Unread tab, which then scrolls, and a search; the oldest (`ARCHIVE`)
+ * through a search alone.
  */
 const INBOX = [
   {
@@ -354,31 +346,27 @@ const INBOX = [
   ...ARCHIVE,
 ]
 
-/** The emails the All tab and a chat's first list show: the newest ones. */
+/**
+ * The mailbox, each email with its id: sixteen hex digits, as Gmail's thread ids are,
+ * fixed by its place in `INBOX`.
+ */
+const MAIL = INBOX.map((email, index) => ({ id: `18c2${(0x4a9b7e01d55 - index * 0x1d3).toString(16).padStart(12, '0')}`, ...email }))
+
+/** The emails the All tab shows: the newest ones. */
 const LATEST = 5
 
-/** The tabs along the top of the Mail list, in order, with the title of each one's list. */
-const TABS = [
-  { id: 'all', label: 'All', title: 'Latest', keep: (_email, index) => index < LATEST },
-  { id: 'unread', label: 'Unread', title: 'Unread', keep: (email) => email.unread },
-  { id: 'starred', label: 'Starred', title: 'Starred', keep: (email) => email.starred },
+/** The tabs along the top of the Mail list, in order, with the words of each one's list. */
+const MAIL_TABS = [
+  { id: 'all', label: 'All', words: 'latest emails', keep: (_email, index) => index < LATEST },
+  { id: 'unread', label: 'Unread', words: 'unread emails', keep: (email) => email.unread },
+  { id: 'starred', label: 'Starred', words: 'starred emails', keep: (email) => email.starred },
 ]
 
-/** The version of a chat's next view: one more than any it had, of any app, closed ones too. */
-function nextVersion(thread) {
-  thread.viewVersion += 1
-  return thread.viewVersion
-}
-
-/** The apps a chat's view can be of; `start` with no app opens Mail. */
-const APPS = ['mail', 'reminders', 'calendar', 'clock']
-
 /**
- * The reminders, as the backend keeps them: their text, their day (in days from today),
- * the time of day if any, and whether they are done. Each chat ticks its own copy, so one
- * browser test never changes another's list.
+ * The reminders, as the backend keeps them: their id, their text, their day (in days from
+ * today), the time of day if any, and whether they are done. One store for every chat.
  */
-const REMINDERS = [
+const reminders = [
   { text: 'Return the library book', day: -1, time: null, done: false },
   { text: 'Call the dentist', day: 0, time: null, done: false },
   { text: 'Submit the receipt', day: 0, time: '5:00 PM', done: false },
@@ -408,17 +396,17 @@ const REMINDERS = [
       done: false,
     })),
   ),
-]
+].map((reminder, index) => ({ id: String(index + 1), ...reminder }))
 
 /**
  * The Reminders tabs, in order, each with what it lists: Today (due today, and the overdue
  * ones), This week (the next 7 days, today first), Later (after them) and Done.
  */
 const REMINDER_TABS = [
-  { id: 'today', label: 'Today', keep: (r) => !r.done && r.day <= 0 },
-  { id: 'week', label: 'This week', keep: (r) => !r.done && r.day >= 0 && r.day <= 6 },
-  { id: 'later', label: 'Later', keep: (r) => !r.done && r.day > 6 },
-  { id: 'done', label: 'Done', keep: (r) => r.done },
+  { id: 'today', label: 'Today', words: 'today', keep: (r) => !r.done && r.day <= 0 },
+  { id: 'week', label: 'This week', words: 'this week', keep: (r) => !r.done && r.day >= 0 && r.day <= 6 },
+  { id: 'later', label: 'Later', words: 'later', keep: (r) => !r.done && r.day > 6 },
+  { id: 'done', label: 'Done', words: 'done', keep: (r) => r.done },
 ]
 
 /** A day as the backend writes it for a person: "Monday, December 7", with " at 4:00 PM". */
@@ -436,69 +424,12 @@ function minutesOf(time) {
   return ((Number(hours) % 12) + (half === 'PM' ? 12 : 0)) * 60 + Number(minutes)
 }
 
-/** A chat's reminders, copied from `REMINDERS` the first time it asks. */
-function remindersOf(thread) {
-  thread.reminders ??= REMINDERS.map((reminder) => ({ ...reminder }))
-  return thread.reminders
+/** Reminders in their list order: by day, then time (none first). */
+function byDay(list) {
+  return list.sort((a, b) => a.day - b.day || minutesOf(a.time) - minutesOf(b.time))
 }
 
-/**
- * The first `shown` rows of a list (`all`, numbered), at least a batch and never past the
- * ceiling, as a view holds them, whether the list goes on (`more`), and the rows taken as
- * on the screen before the page says (`window`).
- */
-function paged(all, shown = BATCH) {
-  const limit = Math.min(all.length, CEILING)
-  const count = Math.min(Math.max(shown, BATCH), limit)
-  const rows = all.slice(0, count)
-  return { rows, more: count < limit, window: firstWindow(rows) }
-}
-
-/** The rows taken as on the screen until the page reports them (none of an empty list). */
-function firstWindow(rows) {
-  return rows.length === 0 ? null : { first: 1, last: Math.min(rows.length, WINDOW_GUESS) }
-}
-
-/**
- * The rows of a Reminders tab, all of them: by day, then time (none first), numbered;
- * overdue ones (not done, of a day before today) say so.
- */
-function reminderRows(thread, tab) {
-  const chosen = REMINDER_TABS.find((t) => t.id === tab)
-  return remindersOf(thread)
-    .filter(chosen.keep)
-    .sort((a, b) => a.day - b.day || minutesOf(a.time) - minutesOf(b.time))
-    .map((r, index) => ({
-      n: index + 1,
-      text: r.text,
-      when: dayInWords(r.day, r.time),
-      done: r.done,
-      overdue: !r.done && r.day < 0,
-    }))
-}
-
-/** A chat's new Reminders view: the first `shown` reminders of a tab. */
-function remindersView(thread, tab = 'today', shown = BATCH) {
-  return {
-    app: 'reminders',
-    version: nextVersion(thread),
-    title: REMINDER_TABS.find((t) => t.id === tab).label,
-    as_of: new Date().toISOString(),
-    filter: { tab, search: null },
-    tabs: REMINDER_TABS.map(({ id, label }) => ({ id, label })),
-    ...paged(reminderRows(thread, tab), shown),
-    open: null,
-    asking: null,
-  }
-}
-
-/** The reminder a Reminders view shows at row `n`, found by its text. */
-function reminderAt(thread, view, n) {
-  const row = view.rows.find((r) => r.n === n)
-  return row && remindersOf(thread).find((r) => r.text === row.text && r.done === row.done)
-}
-
-/** The events of the Calendar, each with its day (in days from today), start and end. */
+/** The events of the Calendar, each with its id, its day (in days from today), start and end. */
 const EVENTS = [
   { title: 'Dentist', day: 0, start: '3:30 PM', end: '4:15 PM', where: "Dr. Lee's office" },
   { title: 'Team stand-up', day: 1, start: '9:00 AM', end: '9:30 AM', where: 'Video call' },
@@ -529,17 +460,17 @@ const EVENTS = [
     ][k % 11]
     return { title, day: 8 + Math.floor(k / 2), start, end, where }
   }).sort((a, b) => a.day - b.day || minutesOf(a.start) - minutesOf(b.start)),
-]
+].map((event, index) => ({ id: String(index + 1), ...event }))
 
 /** The Calendar tabs, in order: Today, Tomorrow and This week (the next 7 days). */
 const CALENDAR_TABS = [
-  { id: 'today', label: 'Today', keep: (e) => e.day === 0 },
-  { id: 'tomorrow', label: 'Tomorrow', keep: (e) => e.day === 1 },
-  { id: 'week', label: 'This week', keep: (e) => e.day >= 0 && e.day <= 6 },
+  { id: 'today', label: 'Today', words: 'today', keep: (e) => e.day === 0 },
+  { id: 'tomorrow', label: 'Tomorrow', words: 'tomorrow', keep: (e) => e.day === 1 },
+  { id: 'week', label: 'This week', words: 'this week', keep: (e) => e.day >= 0 && e.day <= 6 },
 ]
 
-/** The list the assistant opens for "this month", which is no tab: the next 30 days. */
-const NEXT_30_DAYS = { id: 'month', label: 'Next 30 days', keep: (e) => e.day >= 0 && e.day <= 30 }
+/** The list the assistant shows for "this month", which is no tab: the next 30 days. */
+const NEXT_30_DAYS = { words: 'the next 30 days', keep: (e) => e.day >= 0 && e.day <= 30 }
 
 /**
  * Two times of day as the backend writes them: "9:00–9:30 AM" with one AM/PM when both
@@ -549,164 +480,151 @@ function span(start, end) {
   return start.slice(-2) === end.slice(-2) ? `${start.slice(0, -3)}–${end}` : `${start}–${end}`
 }
 
-/**
- * The rows of a Calendar list (a tab, or the next 30 days), all of them, in the backend's
- * shape: each event with its times (with its day in a list of several days) and place.
- */
-function eventRows(list) {
-  const chosen = list === NEXT_30_DAYS.id ? NEXT_30_DAYS : CALENDAR_TABS.find((t) => t.id === list)
-  const days = list === 'week' || list === NEXT_30_DAYS.id
-  return EVENTS.filter(chosen.keep).map((event, index) => ({
-    n: index + 1,
-    title: event.title,
-    when: days ? `${dayInWords(event.day)}, ${span(event.start, event.end)}` : span(event.start, event.end),
-    where: event.where,
-  }))
-}
-
-/** A chat's new Calendar view: the first `shown` events of a tab, or of the next 30 days (no tab). */
-function calendarView(thread, list = 'today', shown = BATCH) {
-  const month = list === NEXT_30_DAYS.id
-  return {
-    app: 'calendar',
-    version: nextVersion(thread),
-    title: month ? NEXT_30_DAYS.label : CALENDAR_TABS.find((t) => t.id === list).label,
-    as_of: new Date().toISOString(),
-    filter: { tab: month ? null : list, search: null },
-    tabs: CALENDAR_TABS.map(({ id, label }) => ({ id, label })),
-    ...paged(eventRows(list), shown),
-    open: null,
-    asking: null,
-  }
-}
-
 /** A time of day as the backend writes it for a person: "2:30 PM". */
 function timeOfDay(date) {
   return date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
 }
 
-/**
- * A chat's new Clock view, in the backend's shape: what is still to come today, and the
- * time and date the view was made ("Sunday, December 6 at 2:30 PM"), which the page does
- * not show.
- */
-function clockView(thread) {
-  const now = new Date()
-  return {
-    app: 'clock',
-    version: nextVersion(thread),
-    title: 'Clock',
-    as_of: now.toISOString(),
-    filter: { tab: null, search: null },
-    tabs: [],
-    ...paged([
-      { n: 1, text: 'Dentist', when: '3:30 PM' },
-      { n: 2, text: 'Submit the receipt', when: '5:00 PM' },
-      { n: 3, text: 'Dinner with Maya', when: '7:30 PM' },
-    ]),
-    open: null,
-    asking: null,
-    now: dayInWords(0, timeOfDay(now)),
-  }
-}
-
-/** A chat's new view of `app`, on its first tab. */
-function firstView(thread, app) {
-  if (app === 'reminders') return remindersView(thread)
-  if (app === 'calendar') return calendarView(thread)
-  if (app === 'clock') return clockView(thread)
-  return listView(thread)
-}
-
-/** The tabs of a view's app, as ids. */
-function tabsOf(view) {
-  return view.tabs.map((tab) => tab.id)
-}
+/** The kinds an item may be of, on the wire. */
+const KINDS = ['mail', 'reminder', 'event']
 
 /**
- * The rows of a Mail list, all of them: a tab's (the five latest emails for "all", every
- * unread one for "unread"), or the user's search words' (`search`, matched in the sender,
- * the subject and the text).
+ * The apps the island holds, in the order the page lists them, each over its store:
+ * `find` an item by id, `list` the items of a tab, of the person's search words (`q`) or,
+ * with neither, the app's own list (Clock's, Calendar's next 30 days) with its words, and
+ * the display `fields` of an item's row on a list (`tab` is the list's tab, or `null`).
+ * `open` is the open item of an app that has one.
  */
-function mailRows(thread, tab, search) {
-  const words = search?.toLowerCase()
-  const keep = words
-    ? (email) =>
+const APPS = {
+  mail: {
+    title: 'Mail',
+    kind: 'mail',
+    search: true,
+    actions: [],
+    tabs: MAIL_TABS,
+    find: (id) => MAIL.find((email) => email.id === id),
+    list: (tab, q) => {
+      if (q === null) return MAIL.filter(MAIL_TABS.find((t) => t.id === tab).keep)
+      const words = q.toLowerCase()
+      return MAIL.filter((email) =>
         [email.sender, email.subject, ...email.messages.map((m) => m.text)].some((text) =>
           text.toLowerCase().includes(words),
-        )
-    : TABS.find((t) => t.id === tab).keep
-  return mailbox(thread)
-    .filter(keep)
-    .map(({ messages: _messages, ...row }, index) => ({ n: index + 1, ...row }))
-}
-
-/** A chat's mailbox, newest first: the mail that arrived while it was open, then `INBOX`. */
-function mailbox(thread) {
-  return [...thread.arrived, ...INBOX]
-}
-
-/**
- * A chat's new Mail view, nothing open: the first batch of a tab's list, or of a search's.
- * Gmail gave it just now (`fetched_at`), unless it came from a page kept a minute (`kept`).
- */
-function listView(thread, { tab = 'all', search = null } = {}, kept = false) {
-  const now = new Date()
-  return {
-    app: 'mail',
-    version: nextVersion(thread),
-    title: search ? `With "${search}"` : TABS.find((t) => t.id === tab).title,
-    as_of: now.toISOString(),
-    fetched_at: new Date(now.getTime() - (kept ? KEPT_AGE_MS : 0)).toISOString(),
-    filter: { tab: search ? null : tab, search },
-    tabs: TABS.map(({ id, label }) => ({ id, label })),
-    ...paged(mailRows(thread, tab, search)),
+        ),
+      )
+    },
+    fields: (email) => ({
+      sender: email.sender,
+      subject: email.subject,
+      when: email.when,
+      unread: email.unread,
+      starred: email.starred,
+    }),
+    open: (email) => ({ ref: { kind: 'mail', id: email.id }, subject: email.subject, messages: email.messages }),
+  },
+  reminders: {
+    title: 'Reminders',
+    kind: 'reminder',
+    search: false,
+    actions: ['done', 'undone'],
+    tabs: REMINDER_TABS,
+    find: (id) => reminders.find((r) => r.id === id),
+    list: (tab) => byDay(reminders.filter(REMINDER_TABS.find((t) => t.id === tab).keep)),
+    fields: (r) => ({
+      text: r.text,
+      when: dayInWords(r.day, r.time),
+      done: r.done,
+      overdue: !r.done && r.day < 0,
+    }),
     open: null,
-    asking: null,
+  },
+  calendar: {
+    title: 'Calendar',
+    kind: 'event',
+    search: false,
+    actions: [],
+    tabs: CALENDAR_TABS,
+    find: (id) => EVENTS.find((e) => e.id === id),
+    list: (tab) => EVENTS.filter((tab === null ? NEXT_30_DAYS : CALENDAR_TABS.find((t) => t.id === tab)).keep),
+    // A list of one day gives the times only; a list of several days gives each event's day too.
+    fields: (e, tab) => ({
+      title: e.title,
+      when: tab === 'today' || tab === 'tomorrow' ? span(e.start, e.end) : `${dayInWords(e.day)}, ${span(e.start, e.end)}`,
+      where: e.where,
+    }),
+    open: null,
+  },
+  clock: {
+    title: 'Clock',
+    kind: 'reminder',
+    search: false,
+    actions: [],
+    tabs: [],
+    find: (id) => reminders.find((r) => r.id === id),
+    // What is still to come today: today's reminders with a time, not done.
+    list: () => byDay(reminders.filter((r) => r.day === 0 && r.time && !r.done)).slice(0, CLOCK_MOST),
+    fields: (r) => ({ text: r.text, when: r.time }),
+    open: null,
+  },
+}
+
+/** The app's own words for a list: its tab's, the person's search's, or its list with neither. */
+function wordsOf(app, tab, q) {
+  if (q !== null) return `emails matching "${q}"`
+  if (tab !== null) return APPS[app].tabs.find((t) => t.id === tab).words
+  return app === 'clock' ? 'still to come today' : NEXT_30_DAYS.words
+}
+
+/** A list's What, as a snapshot, a `show` and a `shown` part carry it. */
+function whatOf(app, tab, q) {
+  return { tab, q, label: wordsOf(app, tab, q) }
+}
+
+/** The rows of `items` on a list, from position `from` + 1. */
+function rowsOf(app, items, tab, from = 0) {
+  const { kind, fields } = APPS[app]
+  return items.map((item, index) => ({ ref: { kind, id: item.id }, pos: from + index + 1, ...fields(item, tab) }))
+}
+
+/** The cursor of a list's next batch, from `offset`: opaque to the page. */
+function cursorOf(app, tab, q, offset) {
+  return Buffer.from(JSON.stringify([app, tab, q, offset])).toString('base64url')
+}
+
+/** Where a cursor this stand-in made for this app's `tab` / `q` goes on from; `null` for any other. */
+function offsetOf(cursor, app, tab, q) {
+  try {
+    const [a, t, words, offset] = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))
+    return a === app && t === tab && words === q && Number.isInteger(offset) && offset > 0 ? offset : null
+  } catch {
+    return null
   }
 }
 
-/** The email that arrives while a search for "library" is shown from a kept page. */
-const ARRIVING = {
-  sender: 'City Library <notices@citylibrary.example>',
-  subject: 'Your reserved book is ready to collect',
-  when: '10:02 AM',
-  unread: true,
-  starred: false,
-  messages: [
-    {
-      who: 'City Library',
-      when: 'Today, 10:02 AM',
-      text: 'The book you reserved is ready. It will be kept for you at the front desk for seven days.',
-    },
-  ],
+/** The cursor after position `last` of a tab's or a search's list, or `null` at its end or for any other list. */
+function nextAfter(app, what, last) {
+  if (!what || (what.tab === null && what.q === null)) return null
+  return last < APPS[app].list(what.tab, what.q).length ? cursorOf(app, what.tab, what.q, last) : null
 }
+
+/** Whether Gmail is connected: Mail is read only while it is. */
+const mailConnected = () => CONNECTIONS.find((c) => c.name === 'gmail').state === 'connected'
 
 /**
- * Behind a search for "library" shown from a kept page (the view at `shown`), as the
- * backend lists a list again behind a click: Gmail has a newer email, so the list is made
- * again as a new view, only while the chat still shows that very list, nothing open, no
- * turn running and no question waiting, and only once (the next time the rows are the same).
- */
-function listAgain(thread, shown) {
-  const view = thread.view
-  if (view?.version !== shown || view.open || running(thread) || waitingPart(thread)) return
-  if (thread.arrived.includes(ARRIVING)) return
-  thread.arrived.unshift(ARRIVING)
-  thread.view = listView(thread, { search: view.filter.search })
-}
-
-/** All the rows of the list a view shows, from its filter: what its next batch is cut from. */
-function allRows(thread, view) {
-  if (view.app === 'reminders') return reminderRows(thread, view.filter.tab)
-  if (view.app === 'calendar') return eventRows(view.filter.tab ?? NEXT_30_DAYS.id)
-  if (view.app === 'mail') return mailRows(thread, view.filter.tab, view.filter.search)
-  return view.rows
-}
-
-/**
+ * A turn's parts as the stand-in keeps them: a list shown is kept by its snapshot's id and
+ * read out resolved (`publicPart`).
  * @typedef {{ type: 'text', text: string }
- *   | { type: 'decision', decision: Decision, outcome: string }} Part
+ *   | { type: 'decision', decision: Decision, outcome: string }
+ *   | { type: 'shown', id: string }
+ *   | { type: 'hand', line: string, refs: Ref[] }} Part
+ */
+/** @typedef {{ kind: string, id: string }} Ref */
+/**
+ * What a chat was shown, by reference and position only: by a message's `screen`
+ * (`source` "screen") or by a `show` (`source` "tool"). `what` is `null` for an item opened
+ * with no list.
+ * @typedef {{ id: string, source: 'screen' | 'tool', app: string,
+ *   what: { tab: string | null, q: string | null, label: string } | null,
+ *   rows: { ref: Ref, pos: number }[], open: Ref | null }} Snapshot
  */
 /** @typedef {{ id: string, kind: 'image' | 'audio' | 'video', media_type: string }} Attachment */
 /**
@@ -721,14 +639,14 @@ function allRows(thread, view) {
  *   request_id: string, kind: string, title: string, action: string,
  *   rows: { label: string, value: string, was: string | null }[],
  *   note: string | null, warning: string | null,
- *   done: string, not_done: string, failed: string, replaces: string | null
+ *   done: string, not_done: string, failed: string, replaces: string | null, refs: Ref[]
  * }} Decision
  */
 /**
  * What the stand-in does after an answer: the sentence of the change, what it says after
- * a yes and after a no (nothing when empty), for a question about a row on the screen, the
- * view after it, and for a question before a video, the job a yes starts.
- * @typedef {{ label: string, yes: string, no: string, view?: (answer: string) => object,
+ * a yes and after a no (nothing when empty), for a question about an item, the change a
+ * yes makes (the refs it changed), and for a question before a video, the job a yes starts.
+ * @typedef {{ label: string, yes: string, no: string, change?: () => Ref[],
  *   job?: (run: Run) => object }} Answers
  */
 /**
@@ -736,8 +654,7 @@ function allRows(thread, view) {
  *   thread_id: string, title: string, last_message_at: string, created_at: string,
  *   turns: Turn[], run: Run | null, naming: boolean,
  *   memory: 'none' | 'pending' | 'saving' | 'saved', deleting: boolean,
- *   view: object | null, viewVersion: number, arrived: object[],
- *   files: Map<string, Attachment & { bytes: Buffer }>
+ *   snapshots: Snapshot[], files: Map<string, Attachment & { bytes: Buffer }>
  * }} Thread
  */
 
@@ -974,9 +891,72 @@ function end(job, state) {
   nextInLine(job.thread)
 }
 
-/** A turn as web/API.md gives it, with its jobs as they stand. */
-function publicTurn({ jobIds, ...turn }) {
-  return { ...turn, jobs: jobIds.map((id) => publicJob(jobs.get(id))) }
+/** A turn of the chat as web/API.md gives it, with its jobs as they stand and its lists shown as they are when read. */
+function publicTurn(thread, { jobIds, ...turn }) {
+  return {
+    ...turn,
+    parts: turn.parts.map((part) => publicPart(thread, part)),
+    jobs: jobIds.map((id) => publicJob(jobs.get(id))),
+  }
+}
+
+/**
+ * A part as `GET /v0/threads/{id}` gives it: a list shown is its `show` with the rows still
+ * there (each as it is when read), how many were shown (`count`), and the open item's ref only.
+ */
+function publicPart(thread, part) {
+  if (part.type !== 'shown') return part
+  const snapshot = thread.snapshots.find((s) => s.id === part.id)
+  return { type: 'shown', show: showOf(snapshot, false), count: snapshot.rows.length }
+}
+
+let lastSnapshot = 0
+
+/** Keeps what the chat was shown (a `screen` or a `show`), under a fresh id. */
+function newSnapshot(thread, source, app, what, rows, open) {
+  lastSnapshot += 1
+  /** @type {Snapshot} */
+  const snapshot = { id: `s_${lastSnapshot.toString(16).padStart(4, '0')}`, source, app, what, rows, open }
+  thread.snapshots.push(snapshot)
+  return snapshot
+}
+
+/** The item of `ref` in its app's store, if it is still there. */
+function itemOf(app, ref) {
+  return ref.kind === APPS[app].kind ? APPS[app].find(ref.id) : undefined
+}
+
+/**
+ * A snapshot as a `show` gives it: its rows still there, each with its fields as they are
+ * when read; the cursor after them for a tab's or a search's list; the open item in full when it
+ * is `live` (a `show` event), its ref only when not (a `shown` part).
+ */
+function showOf(snapshot, live) {
+  const { id, app, what, rows, open } = snapshot
+  const { fields } = APPS[app]
+  const shown = rows.flatMap(({ ref, pos }) => {
+    const item = itemOf(app, ref)
+    return item ? [{ ref, pos, ...fields(item, what?.tab ?? null) }] : []
+  })
+  const last = Math.max(0, ...rows.map((row) => row.pos))
+  const item = open && itemOf(app, open)
+  return {
+    id,
+    app,
+    what,
+    rows: shown,
+    next: nextAfter(app, what, last),
+    open: live ? (item ? APPS[app].open(item) : null) : open,
+  }
+}
+
+/**
+ * A `show` of a list the assistant made, with the item it opened (or none), recorded with
+ * the chat as it is sent: the event's data.
+ */
+function shows(thread, app, what, rows, open = null) {
+  const refs = rows.map(({ ref, pos }) => ({ ref, pos }))
+  return showOf(newSnapshot(thread, 'tool', app, what, refs, open), true)
 }
 
 /** The models Settings offers: one of them can not use tools, one takes no pictures. */
@@ -1081,10 +1061,38 @@ function waitingPart(thread) {
     ?.parts.find((part) => part.type === 'decision' && part.outcome === 'waiting')
 }
 
-/** A question, with a fresh request id, and what follows its answer. */
-function ask(question, after) {
+/** The questions waiting across all chats, oldest first, as `GET /v0/waiting` lists them. */
+function waitingList() {
+  const order = (part) => Number(part.decision.request_id.slice('call_'.length))
+  return [...threads.values()]
+    .flatMap((thread) => {
+      const part = waitingPart(thread)
+      return part ? [{ thread, part }] : []
+    })
+    .sort((a, b) => order(a.part) - order(b.part))
+    .map(({ thread, part }) => ({
+      thread_id: thread.thread_id,
+      request_id: part.decision.request_id,
+      title: part.decision.title,
+      thread_title: thread.title,
+      refs: part.decision.refs,
+    }))
+}
+
+/** Whether a waiting question binds the item of `ref`. */
+function isWaiting(ref) {
+  return [...threads.values()].some((thread) =>
+    waitingPart(thread)?.decision.refs.some((r) => r.kind === ref.kind && r.id === ref.id),
+  )
+}
+
+/**
+ * A question, with a fresh request id, the items its yes binds to (`refs`, none for a
+ * change to nothing that exists yet), and what follows its answer.
+ */
+function ask(question, refs, after) {
   lastRequest += 1
-  const decision = { ...question, request_id: `call_${lastRequest}` }
+  const decision = { ...question, request_id: `call_${lastRequest}`, refs }
   answers.set(decision.request_id, after)
   return decision
 }
@@ -1115,6 +1123,7 @@ function reminderQuestion(time, replaces) {
       failed: "Couldn't add the reminder",
       replaces,
     },
+    [],
     {
       label: 'Adding the reminder…',
       yes: `Done. I'll remind you on Thursday at ${hour} to submit the receipt.`,
@@ -1123,7 +1132,12 @@ function reminderQuestion(time, replaces) {
   )
 }
 
+/**
+ * The question after reading the mail: delete the reminder to pay the electricity bill? Its
+ * card binds that reminder; the stand-in's yes says it is gone and changes nothing.
+ */
 function deleteQuestion() {
+  const reminder = reminders.find((r) => r.text === 'Pay the electricity bill')
   return ask(
     {
       kind: 'reminder',
@@ -1141,6 +1155,7 @@ function deleteQuestion() {
       failed: "Couldn't delete the reminder",
       replaces: null,
     },
+    reminder ? [{ kind: 'reminder', id: reminder.id }] : [],
     {
       label: 'Deleting the reminder…',
       yes: 'Done. The reminder to pay the electricity bill is gone.',
@@ -1150,19 +1165,19 @@ function deleteQuestion() {
 }
 
 /**
- * The question about row `row` of the Reminders list on the screen (`view`): delete that
- * reminder? A yes deletes it and lists the tab again; either answer ends the question's
- * mark on the row.
+ * The question about the reminder at position `pos` of the list on the person's screen:
+ * delete it? Its card binds that reminder; a yes deletes it.
  */
-function deleteRowQuestion(thread, view, row) {
+function deleteRowQuestion(ref, pos) {
+  const reminder = reminders.find((r) => r.id === ref.id)
   return ask(
     {
       kind: 'reminder',
       title: 'Delete this reminder?',
       action: 'Delete reminder',
       rows: [
-        { label: 'Reminder', value: `${row.n} · ${row.text}`, was: null },
-        { label: 'When', value: row.when, was: null },
+        { label: 'Reminder', value: `${pos} · ${reminder.text}`, was: null },
+        { label: 'When', value: dayInWords(reminder.day, reminder.time), was: null },
       ],
       note: "This can't be undone.",
       warning: null,
@@ -1171,35 +1186,36 @@ function deleteRowQuestion(thread, view, row) {
       failed: "Couldn't delete the reminder",
       replaces: null,
     },
+    [ref],
     {
       label: 'Deleting the reminder…',
-      yes: `Deleted: "${row.text}".`,
+      yes: `Deleted: "${reminder.text}".`,
       no: "Okay, I'll keep it.",
-      view: (answer) => {
-        if (answer !== 'yes') return { ...thread.view, asking: null }
-        const reminder = reminderAt(thread, view, row.n)
-        if (reminder) thread.reminders = remindersOf(thread).filter((r) => r !== reminder)
-        // Listed again as far as it was loaded.
-        return remindersView(thread, view.filter.tab, view.rows.length)
+      change: () => {
+        const at = reminders.findIndex((r) => r.id === ref.id)
+        if (at < 0) return []
+        reminders.splice(at, 1)
+        return [ref]
       },
     },
   )
 }
 
 /**
- * The question about row `row` of the Reminders list on the screen (`view`): mark that
- * reminder done? Its card is the backend's change card, with the "Status" row. A yes marks
- * it done and lists the tab again; either answer ends the question's mark on the row.
+ * The question about a reminder on the person's screen: mark it done? Its card is the
+ * backend's change card, with the "Status" row; it binds that reminder, and a yes marks it
+ * done.
  */
-function doneRowQuestion(thread, view, row) {
+function doneRowQuestion(ref) {
+  const reminder = reminders.find((r) => r.id === ref.id)
   return ask(
     {
       kind: 'reminder',
       title: 'Change this reminder?',
       action: 'Change reminder',
       rows: [
-        { label: 'Reminder', value: row.text, was: null },
-        { label: 'When', value: row.when, was: null },
+        { label: 'Reminder', value: reminder.text, was: null },
+        { label: 'When', value: dayInWords(reminder.day, reminder.time), was: null },
         { label: 'Status', value: 'Done', was: 'Not done' },
       ],
       note: null,
@@ -1209,15 +1225,16 @@ function doneRowQuestion(thread, view, row) {
       failed: "Couldn't change the reminder",
       replaces: null,
     },
+    [ref],
     {
       label: 'Changing the reminder…',
-      yes: `Marked done: "${row.text}".`,
+      yes: `Marked done: "${reminder.text}".`,
       no: "Okay, I'll leave it.",
-      view: (answer) => {
-        if (answer !== 'yes') return { ...thread.view, asking: null }
-        const reminder = reminderAt(thread, view, row.n)
-        if (reminder) reminder.done = true
-        return remindersView(thread, view.filter.tab)
+      change: () => {
+        const found = reminders.find((r) => r.id === ref.id)
+        if (!found) return []
+        found.done = true
+        return [ref]
       },
     },
   )
@@ -1259,6 +1276,7 @@ function videoQuestion(message) {
       failed: "Couldn't start the video",
       replaces: null,
     },
+    [],
     {
       label: 'Starting your video…',
       yes: '',
@@ -1268,11 +1286,17 @@ function videoQuestion(message) {
   )
 }
 
+/** The positions a message may name in words: "open the second one". */
+const ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth']
+const OPEN_NTH = new RegExp(`\\bopen (?:the |email )?(${ORDINALS.join('|')}|\\d+)\\b`)
+
 /**
  * The scripted events of a turn, each with its time from the start in ms. `waiting` is the
- * question the chat's last turn waits on, which this message answers.
+ * question the chat's last turn waits on, which this message answers; `screen` is what the
+ * message said is on the person's screen (its unknown rows dropped), or `null`. A step's
+ * data may be a function, called as it is sent; when it gives `null`, no event is sent.
  */
-function script(message, waiting, thread, pictures = 0) {
+function script(message, waiting, thread, pictures = 0, screen = null) {
   const text = message.toLowerCase()
   /** @type {{ at: number, event: string, data: object }[]} */
   const steps = []
@@ -1293,6 +1317,28 @@ function script(message, waiting, thread, pictures = 0) {
   const decide = (decision) => {
     steps.push({ at, event: 'decision', data: decision })
     done('needs_decision')
+  }
+  /** A list (and an item opened from it) shown after its tool's result, made as it is sent. */
+  const show = (app, what, rows, open = null) =>
+    steps.push({ at, event: 'show', data: () => shows(thread, app, what, rows(), open) })
+  /**
+   * The row at position `n` of the `app` list on the person's screen. With no screen sent,
+   * the assistant asks which list is meant, naming the chat's last list; with no such row
+   * there, it says so.
+   */
+  const rowAt = (n, app, noun) => {
+    if (!screen) {
+      const last = thread.snapshots.at(-1)
+      say(
+        last?.what
+          ? `Which list do you mean: the ${last.what.label} from a moment ago, or something else?`
+          : 'Which list do you mean? Open it and ask again.',
+      )
+      return null
+    }
+    const row = screen.app === app ? screen.rows.find((r) => r.pos === n) : undefined
+    if (!row) say(`There is no ${noun} ${n} on the screen.`)
+    return row ?? null
   }
 
   if (/^draw\b/.test(text) && !features.pictures.on) {
@@ -1326,38 +1372,40 @@ function script(message, waiting, thread, pictures = 0) {
     const corrects = waiting?.decision.kind === 'reminder' ? waiting.decision.request_id : null
     decide(reminderQuestion('5:00 PM', corrects))
   } else if (/mark reminder \d+ done/.test(text)) {
-    // As "delete reminder N": the row is marked while the question waits.
+    // As "delete reminder N": the card binds the reminder of that row.
     const n = Number(/mark reminder (\d+) done/.exec(text)[1])
-    const view = thread.view
-    const row = view?.app === 'reminders' ? view.rows.find((r) => r.n === n) : undefined
-    if (row) {
-      steps.push({ at, event: 'view', data: { view: { ...view, asking: n } } })
-      decide(doneRowQuestion(thread, view, row))
-    } else {
-      say(`There is no reminder ${n} on the screen.`)
-      done(null)
-    }
+    const row = rowAt(n, 'reminders', 'reminder')
+    if (row) decide(doneRowQuestion(row.ref))
+    else done(null)
   } else if (/delete reminder \d+/.test(text)) {
-    // A question about a row of the Reminders list on the screen: the row is marked while
-    // it waits.
+    // A question about a row of the Reminders list on the person's screen: its card binds
+    // that reminder, so the row is locked while it waits.
     const n = Number(/delete reminder (\d+)/.exec(text)[1])
-    const view = thread.view
-    const row = view?.app === 'reminders' ? view.rows.find((r) => r.n === n) : undefined
+    const row = rowAt(n, 'reminders', 'reminder')
+    if (row) decide(deleteRowQuestion(row.ref, n))
+    else done(null)
+  } else if (OPEN_NTH.test(text)) {
+    // The email at that position of the Mail list on the person's screen, opened over it.
+    const word = OPEN_NTH.exec(text)[1]
+    const n = ORDINALS.indexOf(word) + 1 || Number(word)
+    const row = rowAt(n, 'mail', 'email')
     if (row) {
-      steps.push({ at, event: 'view', data: { view: { ...view, asking: n } } })
-      decide(deleteRowQuestion(thread, view, row))
-    } else {
-      say(`There is no reminder ${n} on the screen.`)
-      done(null)
+      steps.push({ at, event: 'tool_call', data: { name: 'read_email', label: 'Opening the email…' } })
+      at += 300
+      steps.push({ at, event: 'tool_result', data: { name: 'read_email', ok: true } })
+      show('mail', screen.what, () => screen.rows, row.ref)
+      at += 300
+      say(`Here is email ${n}.`)
     }
+    done(null)
   } else if (text.includes('reminders')) {
-    const view = remindersView(thread)
     steps.push({ at, event: 'tool_call', data: { name: 'list_reminders', label: 'Checking your reminders…' } })
     at += LOOKUP_MS
     steps.push({ at, event: 'tool_result', data: { name: 'list_reminders', ok: true } })
-    steps.push({ at, event: 'view', data: { view } })
+    const first = () => APPS.reminders.list('today').slice(0, BATCH)
+    show('reminders', whatOf('reminders', 'today', null), () => rowsOf('reminders', first(), 'today'))
     at += 300
-    const count = view.rows.length
+    const count = first().length
     say(`You have ${count} ${count === 1 ? 'reminder' : 'reminders'} today.`)
     done(null)
   } else if (text.includes('remind')) {
@@ -1374,19 +1422,21 @@ function script(message, waiting, thread, pictures = 0) {
     say(CALENDAR_ANSWER)
     done(null)
   } else if (text.includes("what's on")) {
-    const list = text.includes('month') ? NEXT_30_DAYS.id : text.includes('tomorrow') ? 'tomorrow' : 'today'
-    const view = calendarView(thread, list)
+    // The next 30 days are no tab: shown whole, since a list that is neither a tab nor a
+    // search has no cursor.
+    const tab = text.includes('month') ? null : text.includes('tomorrow') ? 'tomorrow' : 'today'
+    const listed = () => (tab === null ? APPS.calendar.list(null) : APPS.calendar.list(tab).slice(0, BATCH))
     steps.push({ at, event: 'tool_call', data: { name: 'list_events', label: 'Checking your calendar…' } })
     at += LOOKUP_MS
     steps.push({ at, event: 'tool_result', data: { name: 'list_events', ok: true } })
-    steps.push({ at, event: 'view', data: { view } })
+    show('calendar', whatOf('calendar', tab, null), () => rowsOf('calendar', listed(), tab))
     at += 300
-    const count = eventRows(list).length
-    const when = { month: 'in the next 30 days', tomorrow: 'tomorrow', today: 'today' }[list]
+    const count = APPS.calendar.list(tab).length
+    const when = tab === null ? 'in the next 30 days' : tab
     say(`You have ${count} ${count === 1 ? 'event' : 'events'} ${when}.`)
     done(null)
   } else if (text.includes('time is it')) {
-    steps.push({ at, event: 'view', data: { view: clockView(thread) } })
+    show('clock', whatOf('clock', null, null), () => rowsOf('clock', APPS.clock.list(), null))
     at += 300
     say(`It's ${timeOfDay(new Date())}.`)
     done(null)
@@ -1402,19 +1452,11 @@ function script(message, waiting, thread, pictures = 0) {
   } else if (text.includes('fail')) {
     at += LOOKUP_MS
     done('model_error')
-  } else if (text.includes('close')) {
-    steps.push({ at, event: 'tool_call', data: { name: 'close_app', label: 'Closing Mail…' } })
-    at += 300
-    steps.push({ at, event: 'tool_result', data: { name: 'close_app', ok: true } })
-    steps.push({ at, event: 'view', data: { view: null } })
-    at += 300
-    say('Closed Mail.')
-    done(null)
   } else if (text.includes('email')) {
     steps.push({ at, event: 'tool_call', data: { name: 'find_emails', label: 'Checking your mail…' } })
     at += LOOKUP_MS
     steps.push({ at, event: 'tool_result', data: { name: 'find_emails', ok: true } })
-    steps.push({ at, event: 'view', data: { view: listView(thread) } })
+    show('mail', whatOf('mail', 'all', null), () => rowsOf('mail', APPS.mail.list('all', null), 'all'))
     at += 300
     say('Here are your 5 latest emails.')
     done(null)
@@ -1437,11 +1479,20 @@ function answerScript(requestId, answer) {
     steps.push({ at, event: 'outcome', data: { request_id: requestId, outcome: 'done' } })
     // A picture or a video started: the job, made when it is sent.
     if (after.job) steps.push({ at, event: 'job', data: after.job })
+    // A change to an item: made as it is sent, then named; nothing changed, no event.
+    if (after.change) {
+      steps.push({
+        at,
+        event: 'changed',
+        data: () => {
+          const refs = after.change()
+          return refs.length > 0 ? { refs } : null
+        },
+      })
+    }
   } else {
     steps.push({ at, event: 'outcome', data: { request_id: requestId, outcome: 'declined' } })
   }
-  // A question about a row of the list on the screen: the list as it is after the answer.
-  if (after.view) steps.push({ at, event: 'view', data: { view: after.view(answer) } })
   at += FIRST_SIGN_MS
   for (const piece of pieces(answer === 'yes' ? after.yes : after.no)) {
     steps.push({ at, event: 'delta', data: { text: piece } })
@@ -1485,8 +1536,12 @@ class Run {
       this.push('turn', { thread_id: this.thread.thread_id, client_id: this.clientId })
     }
     for (const step of this.steps) {
-      const data = () => (typeof step.data === 'function' ? step.data(this) : step.data)
-      this.timers.push(setTimeout(() => this.push(step.event, data()), step.at))
+      const send = () => {
+        if (this.ended) return
+        const data = typeof step.data === 'function' ? step.data(this) : step.data
+        if (data !== null) this.push(step.event, data)
+      }
+      this.timers.push(setTimeout(send, step.at))
     }
   }
 
@@ -1510,7 +1565,7 @@ class Run {
       const part = decisionPart(this.thread, data.request_id)
       if (part) part.outcome = data.outcome
     }
-    if (event === 'view') this.thread.view = data.view
+    if (event === 'show') this.turn.parts.push({ type: 'shown', id: data.id })
     if (event === 'job' && !this.turn.jobIds.includes(data.id)) this.turn.jobIds.push(data.id)
     if (event === 'done') {
       this.ended = true
@@ -1615,9 +1670,7 @@ function newThread(title = '', lastMessageAt = new Date(), memory = 'none', crea
     naming: false,
     memory,
     deleting: false,
-    view: null,
-    viewVersion: 0,
-    arrived: [],
+    snapshots: [],
     files: new Map(),
   }
   threads.set(thread.thread_id, thread)
@@ -1804,10 +1857,159 @@ async function readJson(req) {
   }
 }
 
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+/** Whether `value` is an object of exactly these keys. */
+const hasKeys = (value, keys) =>
+  isObject(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key))
+/** Whether `value` is a ref of `kind`, which is on the allowlist. */
+const isRef = (value, kind) =>
+  hasKeys(value, ['kind', 'id']) &&
+  KINDS.includes(value.kind) &&
+  value.kind === kind &&
+  typeof value.id === 'string' &&
+  value.id !== ''
+
+/**
+ * A message's `screen`, checked and kept as the chat's latest list: its What in full (the
+ * label from the app's own words, or from the `show` it names), its rows and open item with
+ * the ones no longer in the store dropped. `null` when it is not that shape: the 422.
+ */
+function screenOf(thread, screen) {
+  if (!hasKeys(screen, ['app', 'what', 'rows', 'open']) || !Object.hasOwn(APPS, screen.app)) return null
+  const app = APPS[screen.app]
+  const { what, rows, open } = screen
+  if (!isObject(what) || Object.keys(what).length !== 1) return null
+  let full
+  if (Object.hasOwn(what, 'tab')) {
+    const bare = app.tabs.length === 0 && !app.search
+    if (what.tab === null ? !bare : !app.tabs.some((t) => t.id === what.tab)) return null
+    full = whatOf(screen.app, what.tab, null)
+  } else if (Object.hasOwn(what, 'q')) {
+    if (!app.search || typeof what.q !== 'string' || !what.q.trim()) return null
+    full = whatOf(screen.app, null, what.q.trim())
+  } else if (Object.hasOwn(what, 'shown')) {
+    const shown = thread.snapshots.find((s) => s.source === 'tool' && s.id === what.shown)
+    if (!shown || shown.app !== screen.app) return null
+    full = shown.what
+  } else {
+    return null
+  }
+  if (!Array.isArray(rows) || rows.length > SCREEN_MOST) return null
+  const positions = new Set()
+  for (const row of rows) {
+    if (!hasKeys(row, ['ref', 'pos']) || !isRef(row.ref, app.kind)) return null
+    if (!Number.isInteger(row.pos) || row.pos < 1 || positions.has(row.pos)) return null
+    positions.add(row.pos)
+  }
+  if (open !== null && (!app.open || !isRef(open, app.kind))) return null
+  const kept = rows
+    .filter((row) => itemOf(screen.app, row.ref))
+    .map((row) => ({ ref: { kind: row.ref.kind, id: row.ref.id }, pos: row.pos }))
+  const still = open && itemOf(screen.app, open) ? { kind: open.kind, id: open.id } : null
+  return { app: screen.app, what: full, rows: kept, open: still }
+}
+
+/**
+ * One batch of an app's list, as `GET /v0/apps/{app}/items` answers it: a tab's (the first
+ * with neither `tab` nor `q`), a search's, or Clock's.
+ */
+async function listItems(res, name, params) {
+  const app = APPS[name]
+  const tabbed = params.has('tab')
+  const searched = params.has('q')
+  if (tabbed && searched) return json(res, 422, { error: 'query' })
+  if (tabbed && !app.tabs.some((t) => t.id === params.get('tab'))) return json(res, 422, { error: 'tab' })
+  const q = searched ? params.get('q').trim() : null
+  if (searched && (!app.search || !q)) return json(res, 422, { error: 'query' })
+  const tab = searched || app.tabs.length === 0 ? null : (params.get('tab') ?? app.tabs[0].id)
+  let offset = 0
+  if (params.has('cursor')) {
+    offset = offsetOf(params.get('cursor'), name, tab, q)
+    if (offset === null) return json(res, 422, { error: 'cursor' })
+  }
+  if (name === 'mail' && !mailConnected()) return json(res, 409, { error: 'not_connected' })
+  if (q?.toLowerCase().includes('unreachable')) return json(res, 502, { error: 'unreachable' })
+  // A batch after the first is read from further back.
+  if (offset > 0) await new Promise((resolve) => setTimeout(resolve, MORE_MS))
+  const all = app.list(tab, q)
+  const end = name === 'clock' ? all.length : offset + BATCH
+  return json(res, 200, {
+    rows: rowsOf(name, all.slice(offset, end), tab, offset),
+    next: end < all.length ? cursorOf(name, tab, q, end) : null,
+    what: wordsOf(name, tab, q),
+  })
+}
+
+/**
+ * A reminder ticked done or not done by hand: changed at once, and the quiet line written
+ * as the last part of the latest turn of the chat in view, when there is one to write it in.
+ */
+async function act(req, res, name, id) {
+  const app = APPS[name]
+  const item = app.find(id)
+  // Clock lists reminders, but only today's still to come are its items.
+  if (!item || (name === 'clock' && !app.list().includes(item))) return json(res, 404, { error: 'not_found' })
+  const body = await readJson(req)
+  if (!app.actions.includes(body.action)) return json(res, 422, { error: 'action' })
+  if (Object.hasOwn(body, 'thread_id') && typeof body.thread_id !== 'string') {
+    return json(res, 422, { error: 'thread_id' })
+  }
+  const ref = { kind: app.kind, id }
+  if (isWaiting(ref)) return json(res, 409, { error: 'waiting' })
+  const thread = body.thread_id === undefined ? undefined : threads.get(body.thread_id)
+  if (thread && running(thread)) return json(res, 409, { error: 'busy' })
+  if (away) return json(res, 409, { error: 'away' })
+  item.done = body.action === 'done'
+  const line = `You marked "${item.text}" ${item.done ? 'done' : 'not done'}.`
+  const turn = thread && !thread.deleting ? thread.turns.at(-1) : undefined
+  if (turn) turn.parts.push({ type: 'hand', line, refs: [ref] })
+  return json(res, 200, { changed: [ref], line: turn ? line : null })
+}
+
+/** `GET /v0/apps`, the apps' items and their acts, and `GET /v0/waiting`. */
+async function handleApps(req, res, method, parts, params) {
+  const [collection, name, items, id, verb, ...rest] = parts
+  if (collection === 'waiting') {
+    if (name === undefined && method === 'GET') return json(res, 200, { waiting: waitingList() })
+    return json(res, 404, { error: 'not_found' })
+  }
+  if (name === undefined) {
+    if (method !== 'GET') return json(res, 404, { error: 'not_found' })
+    return json(res, 200, {
+      apps: Object.entries(APPS).map(([app, { title, kind, search, open, actions, tabs }]) => ({
+        app,
+        title,
+        kind,
+        search,
+        open: open !== null,
+        actions,
+        tabs: tabs.map(({ id: tab, label }) => ({ id: tab, label })),
+      })),
+    })
+  }
+  if (!Object.hasOwn(APPS, name) || items !== 'items' || rest.length > 0) {
+    return json(res, 404, { error: 'not_found' })
+  }
+  if (id === undefined && method === 'GET') return listItems(res, name, params)
+  if (id !== undefined && verb === undefined && method === 'GET') {
+    const app = APPS[name]
+    const item = app.open && app.find(id)
+    if (!item) return json(res, 404, { error: 'not_found' })
+    if (!mailConnected()) return json(res, 409, { error: 'not_connected' })
+    return json(res, 200, app.open(item))
+  }
+  if (id !== undefined && verb === 'act' && method === 'POST') return act(req, res, name, id)
+  return json(res, 404, { error: 'not_found' })
+}
+
 async function handle(req, res) {
   const url = new URL(req.url ?? '/', 'http://stand-in')
-  const [v0, collection, id, action, requestId, ...rest] = url.pathname.split('/').filter(Boolean)
+  const parts = url.pathname.split('/').filter(Boolean)
+  const [v0, collection, id, action, requestId, ...rest] = parts
   const method = req.method ?? 'GET'
+  if (v0 === 'v0' && (collection === 'apps' || collection === 'waiting')) {
+    return handleApps(req, res, method, parts.slice(1), url.searchParams)
+  }
   if (v0 !== 'v0' || rest.length > 0) return json(res, 404, { error: 'not_found' })
   // Only an answer and an attachment name something under a chat's action:
   // decisions/{request_id}, attachments/{attachment_id}.
@@ -1914,8 +2116,7 @@ async function handle(req, res) {
 
   if (!id) {
     if (method === 'GET') {
-      // A chat with no message from the person (new, or only an app opened in it) is not
-      // listed; it is read like any chat.
+      // A chat with no message from the person is not listed; it is read like any chat.
       const list = [...threads.values()]
         .filter((thread) => thread.turns.length > 0)
         .sort((a, b) => b.last_message_at.localeCompare(a.last_message_at))
@@ -1934,14 +2135,13 @@ async function handle(req, res) {
     return json(res, 200, {
       thread_id: thread.thread_id,
       title: thread.title,
-      turns: thread.turns.map(publicTurn),
+      turns: thread.turns.map((turn) => publicTurn(thread, turn)),
       running: running(thread),
       naming: thread.naming,
       memory: thread.memory,
       deleting: thread.deleting,
       created_at: thread.created_at,
       stats: stats(thread),
-      view: thread.view,
     })
   }
 
@@ -2007,6 +2207,10 @@ async function handle(req, res) {
       ids.every((id) => typeof id === 'string' && thread.files.has(id))
     if (!known) return json(res, 422, { error: 'attachments' })
     if (!text && ids.length === 0) return json(res, 422, { error: 'empty' })
+    const screen = body.screen === undefined || body.screen === null ? null : screenOf(thread, body.screen)
+    if (body.screen !== undefined && body.screen !== null && screen === null) {
+      return json(res, 422, { error: 'screen' })
+    }
     if (thread.deleting || thread.memory === 'saving') return json(res, 409, { error: 'busy' })
     // The same client_id again (a retry after a lost connection) joins its turn.
     if (thread.run && thread.run.clientId === clientId && thread.run.joinable()) {
@@ -2037,7 +2241,8 @@ async function handle(req, res) {
       ending: null,
     }
     thread.turns.push(turn)
-    thread.run = new Run(thread, turn, clientId, script(text, waiting, thread, attachments.length))
+    const seen = screen && newSnapshot(thread, 'screen', screen.app, screen.what, screen.rows, screen.open)
+    thread.run = new Run(thread, turn, clientId, script(text, waiting, thread, attachments.length, seen))
     thread.run.start()
     return stream(res, thread.run, 0)
   }
@@ -2068,111 +2273,6 @@ async function handle(req, res) {
       return res.end()
     }
     return stream(res, thread.run, Number.isFinite(after) ? after : 0)
-  }
-
-  if (action === 'view' && method === 'POST') {
-    // In the backend's order: what the click can not read, then busy, then the view, then
-    // what the open app does not do. `window` is no click: it is taken while a turn runs or
-    // a question waits, and keeps the version.
-    const body = await readJson(req)
-    const click = body.action
-    const starting = click === 'start'
-    const onRow = ['open', 'done', 'undone'].includes(click)
-    if (
-      (!['back', 'tab', 'search', 'more', 'close', 'start', 'window'].includes(click) && !onRow) ||
-      (!starting && !Number.isInteger(body.version))
-    ) {
-      return json(res, 422, { error: 'click' })
-    }
-    if (onRow && !Number.isInteger(body.row)) return json(res, 422, { error: 'row' })
-    if (click === 'search' && (typeof body.query !== 'string' || !body.query.trim())) {
-      return json(res, 422, { error: 'query' })
-    }
-    if (click === 'window') {
-      if (!Number.isInteger(body.first) || !Number.isInteger(body.last)) return json(res, 422, { error: 'window' })
-      const shown = thread.view
-      if (!shown) return json(res, 404, { error: 'not_found' })
-      if (body.version !== shown.version) return json(res, 409, { error: 'stale' })
-      const listed = (n) => shown.rows.some((row) => row.n === n)
-      if (body.first > body.last || !listed(body.first) || !listed(body.last)) {
-        return json(res, 422, { error: 'window' })
-      }
-      // A window taller than the backend keeps is cut from its first row.
-      const last = Math.min(body.last, body.first + WINDOW_MOST - 1)
-      thread.view = { ...shown, window: { first: body.first, last } }
-      return json(res, 200, { view: thread.view })
-    }
-    const app = starting ? (body.app ?? 'mail') : null
-    if (starting && !APPS.includes(app)) return json(res, 422, { error: 'app' })
-    if (running(thread) || waitingPart(thread)) return json(res, 409, { error: 'busy' })
-    const view = thread.view
-    if (!view && !starting) return json(res, 404, { error: 'not_found' })
-    // `start` replaces another app's view, and is stale on a view of its own app.
-    if (view && (starting ? view.app === app : body.version !== view.version)) {
-      return json(res, 409, { error: 'stale' })
-    }
-    if (starting) {
-      thread.view = firstView(thread, app)
-      return json(res, 200, { view: thread.view })
-    }
-    if (click === 'tab' && !tabsOf(view).includes(body.tab)) return json(res, 422, { error: 'tab' })
-    const does = { mail: ['open', 'search'], reminders: ['done', 'undone'] }[view.app] ?? []
-    if ((onRow || click === 'search') && !does.includes(click)) {
-      return json(res, 422, { error: 'click' })
-    }
-    if (click === 'search' && body.query.toLowerCase().includes('unreachable')) {
-      return json(res, 502, { error: 'not_opened' })
-    }
-    if (click === 'close') {
-      thread.view = null
-      return json(res, 200, { view: null })
-    }
-    if (click === 'tab') {
-      thread.view =
-        view.app === 'reminders'
-          ? remindersView(thread, body.tab)
-          : view.app === 'calendar'
-            ? calendarView(thread, body.tab)
-            : listView(thread, { tab: body.tab })
-      return json(res, 200, { view: thread.view })
-    }
-    if (click === 'search') {
-      const words = body.query.trim()
-      const kept = words.toLowerCase() === 'library'
-      thread.view = listView(thread, { search: words }, kept)
-      if (kept) setTimeout(() => listAgain(thread, thread.view.version), AGAIN_MS)
-      return json(res, 200, { view: thread.view })
-    }
-    if (click === 'more') {
-      if (!view.more) return json(res, 422, { error: 'more' })
-      await new Promise((resolve) => setTimeout(resolve, MORE_MS))
-      // Another click changed the view while the batch was read (a report of the rows on the
-      // screen keeps its version).
-      const now = thread.view
-      if (now?.version !== view.version) return json(res, 409, { error: 'stale' })
-      // The same list with the next batch after its rows, which keep their numbers.
-      const next = paged(allRows(thread, now), now.rows.length + BATCH)
-      const rows = [...now.rows, ...next.rows.slice(now.rows.length)]
-      thread.view = { ...now, version: nextVersion(thread), rows, more: next.more }
-      return json(res, 200, { view: thread.view })
-    }
-    if (click === 'done' || click === 'undone') {
-      // Done at once; the tab is listed again, as far as it was loaded, so the row leaves it.
-      const reminder = reminderAt(thread, view, body.row)
-      if (!reminder) return json(res, 422, { error: 'row' })
-      reminder.done = click === 'done'
-      thread.view = remindersView(thread, view.filter.tab, view.rows.length)
-      return json(res, 200, { view: thread.view })
-    }
-    let open = null
-    if (click === 'open') {
-      const row = view.rows.find((r) => r.n === body.row)
-      if (!row) return json(res, 422, { error: 'row' })
-      const email = mailbox(thread).find((e) => e.sender === row.sender && e.subject === row.subject)
-      open = { n: row.n, subject: row.subject, messages: email.messages }
-    }
-    thread.view = { ...view, version: nextVersion(thread), open }
-    return json(res, 200, { view: thread.view })
   }
 
   if (action === 'stop' && method === 'POST') {
