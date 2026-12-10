@@ -1,8 +1,9 @@
 import { useRef, useState } from 'react'
 import { MAIL_BACK_ID, mailRowId, senderName } from '../core/mail'
-import type { MailRow, MailView, OpenEmail } from '../core/types'
-import { listName, useRowsArrive } from '../theme/motion'
-import { ASKING, Failure } from './AppList'
+import type { MailRow, OpenEmail } from '../core/types'
+import { useRowsArrive } from '../theme/motion'
+import { Failure, WaitingLine } from './AppList'
+import type { RowWait } from './AppShell'
 import { BackIcon, SearchIcon, StarIcon } from './Icons'
 import { IslandScroll } from './Island'
 
@@ -13,14 +14,14 @@ import { IslandScroll } from './Island'
  * people's text in it is plain text, never markup.
  */
 
-/** The search box, pinned above the tabs: it shows the list's own search words. */
-export function MailSearch({ view, onSearch }: { view: MailView; onSearch: (query: string) => void }) {
+/** The search box, pinned above the tabs: it shows the list's own search words (`q`). */
+export function MailSearch({ q, onSearch }: { q: string | null; onSearch: (query: string) => void }) {
   // The box follows the list's own search words when a new list comes.
-  const [query, setQuery] = useState(view.filter.search ?? '')
-  const [searched, setSearched] = useState(view.filter.search)
-  if (view.filter.search !== searched) {
-    setSearched(view.filter.search)
-    setQuery(view.filter.search ?? '')
+  const [query, setQuery] = useState(q ?? '')
+  const [searched, setSearched] = useState(q)
+  if (q !== searched) {
+    setSearched(q)
+    setQuery(q ?? '')
   }
 
   return (
@@ -49,68 +50,68 @@ export function MailSearch({ view, onSearch }: { view: MailView; onSearch: (quer
 }
 
 /**
- * The emails of the list, each a button that opens it, each row marked with its number
- * (AppList). A new list's rows, and a batch's, come in (useRowsArrive).
+ * The emails of the list, each a button that opens it, each row marked with its position
+ * (AppList). A row a waiting question is about takes no press, and says so under it. A new
+ * list's rows, and a batch's, come in (useRowsArrive); `name` is the list's.
  */
 export function MailRows({
-  view,
-  locked,
+  rows,
+  name,
+  wait,
   onOpen,
 }: {
-  view: MailView
-  locked: boolean
-  onOpen: (n: number) => void
+  rows: MailRow[]
+  name: string
+  wait: RowWait
+  onOpen: (row: MailRow) => void
 }) {
   const list = useRef<HTMLUListElement>(null)
-  useRowsArrive(list, listName(view))
+  useRowsArrive(list, name)
   return (
     <ul ref={list}>
-      {view.rows.map((row) => (
-        <li key={row.n} className="border-t border-rule" data-row={row.n}>
-          <Row row={row} asking={view.asking === row.n} locked={locked} onOpen={onOpen} />
-        </li>
-      ))}
+      {rows.map((row) => {
+        const waiting = wait(row.ref)
+        return (
+          <li key={row.ref.id} className={`border-t border-rule ${waiting ? 'bg-tint' : ''}`} data-row={row.pos}>
+            <Row row={row} locked={waiting !== null} onOpen={onOpen} />
+            {waiting && (
+              <WaitingLine
+                onGoTo={waiting.onGoTo}
+                className="-mt-1.5 ps-[4.875rem] pe-5 pb-1 @max-[32rem]:ps-[2.75rem] @max-[32rem]:pe-3.5"
+              />
+            )}
+          </li>
+        )
+      })}
     </ul>
   )
 }
 
 /**
  * One email, in one order of emphasis: the sender (its name, or its address when it has
- * no name; ink), then the subject (muted ink), then the number and the date (quiet,
- * smaller). The number and the star are two narrow aligned columns at the left, the
+ * no name; ink), then the subject (muted ink), then the position and the date (quiet,
+ * smaller). The position and the star are two narrow aligned columns at the left, the
  * sender a fixed column, the subject the rest of the line, the date at the right; where
  * the island is narrow, the sender with the date at its right, then the star and the
  * subject under them. An unread row differs by weight alone: 600 for its sender and
  * subject, 400 when read.
  */
-function Row({
-  row,
-  asking,
-  locked,
-  onOpen,
-}: {
-  row: MailRow
-  asking: boolean
-  locked: boolean
-  onOpen: (n: number) => void
-}) {
+function Row({ row, locked, onOpen }: { row: MailRow; locked: boolean; onOpen: (row: MailRow) => void }) {
   const weight = row.unread ? 'font-semibold' : 'font-normal'
   return (
     <button
       type="button"
-      id={mailRowId(row.n)}
+      id={mailRowId(row.pos)}
       aria-disabled={locked || undefined}
-      // Excluded from the press motion of index.css while the rows wait.
+      // Excluded from the press motion of index.css while the row waits.
       data-disabled={locked ? '' : undefined}
-      onClick={locked ? undefined : () => onOpen(row.n)}
+      onClick={locked ? undefined : () => onOpen(row)}
       // The focus ring is drawn inside: the list's scrolling box would cut one outside.
       className={`grid min-h-12 w-full grid-cols-[1.25rem_0.875rem_9rem_minmax(0,1fr)_auto] content-center items-baseline gap-x-3 px-5 py-2.5 text-left text-row leading-[1.4] focus-visible:-outline-offset-2 @max-[32rem]:grid-cols-[1.25rem_minmax(0,1fr)_auto] @max-[32rem]:gap-x-2.5 @max-[32rem]:gap-y-1 @max-[32rem]:px-3.5 @max-[32rem]:py-3 ${
-        asking ? 'bg-tint' : ''
-      } ${locked ? 'cursor-default' : 'cursor-pointer pointer-fine:hover:bg-tint'}`}
+        locked ? 'cursor-default' : 'cursor-pointer pointer-fine:hover:bg-tint'
+      }`}
     >
-      <span className="col-start-1 row-start-1 text-end text-meta text-ink-muted tabular-nums">
-        {row.n}
-      </span>
+      <span className="col-start-1 row-start-1 text-end text-meta text-ink-muted tabular-nums">{row.pos}</span>
       <span className="col-start-2 row-start-1 self-center @max-[32rem]:col-start-1 @max-[32rem]:row-start-2 @max-[32rem]:justify-self-end">
         <StarIcon starred={row.starred} />
       </span>
@@ -126,29 +127,27 @@ function Row({
         {row.when}
       </span>
       {row.unread && <span className="sr-only">Unread.</span>}
-      {asking && (
-        <span className="col-span-3 col-start-3 row-start-2 text-meta text-ink-muted @max-[32rem]:col-span-2 @max-[32rem]:col-start-2 @max-[32rem]:row-start-3">
-          {ASKING}
-        </span>
-      )}
     </button>
   )
 }
 
 /**
- * An email open on the list, as a ladder: the quiet way back, named after the list (and
- * the email's number on it), then the subject as the title, both pinned; then each message, its sender
- * and time over its text at a reading measure, with room between the two. A long subject
- * wraps in full: it is never cut.
+ * An email open on the list, as a ladder: the quiet way back, named after the list
+ * (`back`), and the email's position on it (`pos`, when it was opened from one), then the
+ * subject as the title, both pinned; then each message, its sender and time over its text
+ * at a reading measure, with room between the two. A long subject wraps in full: it is
+ * never cut. While the email is being read (`open` not there yet) only the way back shows.
  */
 export function MailOpen({
-  view,
+  back,
+  pos,
   open,
   failure,
   onBack,
 }: {
-  view: MailView
-  open: OpenEmail
+  back: string
+  pos: number | null
+  open: OpenEmail | undefined
   failure: string | null
   onBack: () => void
 }) {
@@ -163,35 +162,37 @@ export function MailOpen({
         >
           <BackIcon />
           <span className="sr-only">Back to </span>
-          <span className="truncate">{view.title}</span>
+          <span className="truncate">{back}</span>
         </button>
         {/* Its place alone: the list may go on past the rows loaded, and Mail has no total. */}
-        <span className="shrink-0 text-meta text-ink-muted tabular-nums">Email {open.n}</span>
+        {pos !== null && <span className="shrink-0 text-meta text-ink-muted tabular-nums">Email {pos}</span>}
       </div>
-      <h3 className="shrink-0 px-5 pt-1 pb-4 font-display text-panel-title leading-[1.3] wrap-break-word @max-[32rem]:px-3.5 @max-[32rem]:pb-3">
-        {open.subject}
-      </h3>
+      {open && (
+        <h3 className="shrink-0 px-5 pt-1 pb-4 font-display text-panel-title leading-[1.3] wrap-break-word @max-[32rem]:px-3.5 @max-[32rem]:pb-3">
+          {open.subject}
+        </h3>
+      )}
       <Failure line={failure} />
-      {/* Another email opened in its place starts at its top too. */}
-      <IslandScroll key={`${view.title}|${open.n}`} className="px-5 @max-[32rem]:px-3.5">
-        <div className="flex flex-col divide-y divide-rule">
-          {open.messages.map((message, index) => (
-            <div
-              key={index}
-              className="flex flex-col gap-3.5 py-5 first:pt-1 @max-[32rem]:gap-3 @max-[32rem]:py-4 @max-[32rem]:first:pt-1"
-            >
-              <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <span className="text-row font-semibold">{message.who}</span>
-                <span className="text-meta text-ink-muted">{message.when}</span>
-              </p>
-              {/* Someone else's words: plain text, so no markup, link or image comes alive. */}
-              <p className="max-w-measure text-body whitespace-pre-wrap wrap-break-word">
-                {message.text}
-              </p>
-            </div>
-          ))}
-        </div>
-      </IslandScroll>
+      {open && (
+        // Another email opened in its place starts at its top too.
+        <IslandScroll key={open.ref.id} className="px-5 @max-[32rem]:px-3.5">
+          <div className="flex flex-col divide-y divide-rule">
+            {open.messages.map((message, index) => (
+              <div
+                key={index}
+                className="flex flex-col gap-3.5 py-5 first:pt-1 @max-[32rem]:gap-3 @max-[32rem]:py-4 @max-[32rem]:first:pt-1"
+              >
+                <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="text-row font-semibold">{message.who}</span>
+                  <span className="text-meta text-ink-muted">{message.when}</span>
+                </p>
+                {/* Someone else's words: plain text, so no markup, link or image comes alive. */}
+                <p className="max-w-measure text-body whitespace-pre-wrap wrap-break-word">{message.text}</p>
+              </div>
+            ))}
+          </div>
+        </IslandScroll>
+      )}
     </>
   )
 }

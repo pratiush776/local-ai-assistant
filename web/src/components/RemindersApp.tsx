@@ -1,9 +1,10 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { keyedRows, reminderTickId, type KeyedRow } from '../core/reminders'
-import type { ReminderRow, RemindersView } from '../core/types'
+import { reminderTickId } from '../core/reminders'
+import type { ReminderRow, Ref } from '../core/types'
 import { IslandCheer } from '../theme/island'
-import { curve, listName, motionMs, reducedMotion, useRowsArrive } from '../theme/motion'
-import { ASKING } from './AppList'
+import { curve, motionMs, reducedMotion, useRowsArrive } from '../theme/motion'
+import { WaitingLine } from './AppList'
+import type { RowWait } from './AppShell'
 import { CheckIcon } from './Icons'
 
 /** How long a ticked row stays on its list, ticked, before it leaves (ms). */
@@ -16,13 +17,19 @@ export const FINISHED = 'All done for today.'
 const LEAVE = 'leave'
 const CLOSE_UP = 'close-up'
 
-/** A tick of the person's own while its click is out: the row is drawn as it will be. */
+/** A tick of the person's own while it is out: the row is drawn as it will be. */
 interface Tick {
   done: boolean
   /** When it was ticked (`performance.now()`). */
   at: number
-  /** The backend said yes: the list it answered with draws the row from now on. */
+  /** The backend said yes: the list read again draws the row from now on. */
   answered: boolean
+}
+
+/** A row by the id it keeps while its position changes. */
+interface KeyedRow {
+  key: string
+  row: ReminderRow
 }
 
 /** A row the list no longer holds, kept in its place, ticked, until its time is up. */
@@ -38,12 +45,11 @@ interface Drawn extends KeyedRow {
 }
 
 /** The rows as drawn: the list's, each as the person's tick has it, and the rows leaving in their places. */
-function drawnRows(view: RemindersView, ticks: Record<string, Tick>, leaving: Leaving[]): Drawn[] {
-  const rows: Drawn[] = keyedRows(view.rows).map(({ key, row }) => ({
-    key,
-    row: key in ticks ? { ...row, done: ticks[key].done } : row,
-    leaving: false,
-  }))
+function drawnRows(list: ReminderRow[], ticks: Record<string, Tick>, leaving: Leaving[]): Drawn[] {
+  const rows: Drawn[] = list.map((row) => {
+    const key = row.ref.id
+    return { key, row: key in ticks ? { ...row, done: ticks[key].done } : row, leaving: false }
+  })
   for (const row of [...leaving].sort((a, b) => a.index - b.index)) {
     rows.splice(Math.min(row.index, rows.length), 0, { key: row.key, row: row.row, leaving: true })
   }
@@ -51,81 +57,81 @@ function drawnRows(view: RemindersView, ticks: Record<string, Tick>, leaving: Le
 }
 
 /**
- * The reminders of the list. Each row: its number (quiet), a round tick, the text, and
+ * The reminders of the list. Each row: its position (quiet), a round tick, the text, and
  * when it is due, at the right while the two fit on one line and under the text when they
  * do not. An overdue reminder says so in words, its time at weight 600, in the same muted
  * ink: no colour of its own. A done row has its tick filled and its text struck through
- * and quieter. Each row is marked with its number (AppList), but a row leaving.
+ * and quieter. Each row is marked with its position (AppList), but a row leaving.
  *
  * The tick marks the reminder done (or, ticked already, not done) at once: there is no
  * question first. It gives under the press, and the row shows the tick before the backend
  * answers: the disc fills, the check is drawn in and the strike is drawn along the text,
- * left to right. A tick refused or failed is drawn back out, and the row stays (the failed
- * click's line says why). The list is listed again with the backend's answer (the numbers
- * change then), but the ticked row stays in its place, ticked, 600ms from the tick; then
- * it fades and the rows under it close up. Several rows ticked one after another each go
- * their own way. A row the assistant's change marks done or not done (a question about it
- * answered yes) is ticked the same way as it leaves. When ticks empty Today, the list
+ * left to right. A tick refused or failed is drawn back out, and the row stays (the
+ * island's line says why). The list is read again after the backend's answer (the
+ * positions change then), but the ticked row stays in its place, ticked, 600ms from the
+ * tick; then it fades and the rows under it close up. Several rows ticked one after
+ * another each go their own way. A row the assistant's change marks done or not done (a
+ * question about it answered yes, `changing`) is ticked the same way as it leaves. A row a
+ * waiting question is about takes no tick, and says so. When ticks empty Today, the list
  * says it is all done; when the person's own tick did, Splash cheers on the island too. A
  * list opened empty only says it is empty.
  */
 export function ReminderRows({
-  view,
-  locked,
+  rows: list,
+  name,
+  tab,
+  wait,
   changing,
   onTick,
 }: {
-  view: RemindersView
-  locked: boolean
-  /** The newest question changes whether a reminder is done, and the yes was given. */
-  changing: boolean
+  rows: ReminderRow[]
+  /** The list's name (`listName`). */
+  name: string
+  /** The list's tab: Today's says when it is all done. */
+  tab: string | null
+  wait: RowWait
+  /** The reminders the newest question marks done or not done, its yes given. */
+  changing: Ref[]
   /** Sends the tick of `row`; true once the backend has made it. */
   onTick: (action: 'done' | 'undone', row: ReminderRow) => Promise<boolean>
 }) {
   const cheer = useContext(IslandCheer)
   const [ticks, setTicks] = useState<Record<string, Tick>>({})
   const [leaving, setLeaving] = useState<Leaving[]>([])
-  // The row a question is about, kept while its change is made.
-  const [asked, setAsked] = useState(
-    () => keyedRows(view.rows).find(({ row }) => row.n === view.asking)?.key ?? null,
-  )
   const [finished, setFinished] = useState(false)
 
   // A new list: a row it no longer holds that was ticked (by the person, or by the
-  // assistant's change to the row its question was about) stays, ticked, in its place.
-  const [seen, setSeen] = useState(view)
-  if (view !== seen) {
-    setSeen(view)
-    const listed = keyedRows(view.rows)
-    const holds = new Set(listed.map(({ key }) => key))
+  // assistant's change to it) stays, ticked, in its place.
+  const [seen, setSeen] = useState(list)
+  if (list !== seen) {
+    setSeen(list)
+    const holds = new Set(list.map((row) => row.ref.id))
     const next = leaving.filter((row) => !holds.has(row.key))
     const left = { ...ticks }
     drawnRows(seen, ticks, leaving).forEach((item, index) => {
       if (item.leaving || holds.has(item.key)) return
       const tick = ticks[item.key]
       if (tick) next.push({ ...item, index, at: tick.at })
-      else if (item.key === asked && changing) {
+      else if (changing.some((ref) => ref.id === item.key)) {
         next.push({ ...item, row: { ...item.row, done: !item.row.done }, index, at: null })
       }
       delete left[item.key]
     })
     // Once answered, the list draws the row as it is.
-    for (const { key } of listed) if (left[key]?.answered) delete left[key]
+    for (const row of list) if (left[row.ref.id]?.answered) delete left[row.ref.id]
     setLeaving(next)
     setTicks(left)
-    const marked = listed.find(({ row }) => row.n === view.asking)?.key
-    setAsked(marked ?? (asked !== null && holds.has(asked) && changing ? asked : null))
-    if (view.rows.length > 0) setFinished(false)
+    if (list.length > 0) setFinished(false)
   }
 
   const items = useRef(new Map<string, HTMLLIElement>())
   const timers = useRef(new Map<string, number>())
   // Where each row was drawn just before one left, so the rows under it close up from there.
   const closeFrom = useRef<Map<string, number> | null>(null)
-  const latest = useRef({ view, leaving })
+  const latest = useRef({ list, tab, leaving })
   const alive = useRef(true)
   useEffect(() => {
-    latest.current = { view, leaving }
+    latest.current = { list, tab, leaving }
   })
   useEffect(() => {
     const all = timers.current
@@ -156,9 +162,9 @@ export function ReminderRows({
               [...items.current].map(([name, item]) => [name, item.getBoundingClientRect().top]),
             )
           }
-          const { view: now, leaving: rows } = latest.current
+          const { list: now, tab: nowTab, leaving: rows } = latest.current
           setLeaving((all) => all.filter((row) => row.key !== key))
-          if (rows.every((row) => row.key === key) && now.rows.length === 0 && now.filter.tab === 'today') {
+          if (rows.every((row) => row.key === key) && now.length === 0 && nowTab === 'today') {
             setFinished(true)
             // A celebration for the person's own tick, not for the assistant's change.
             if (rows.some((row) => row.at !== null)) cheer()
@@ -196,8 +202,8 @@ export function ReminderRows({
     }
   }, [leaving])
 
-  const list = useRef<HTMLUListElement>(null)
-  useRowsArrive(list, listName(view))
+  const ul = useRef<HTMLUListElement>(null)
+  useRowsArrive(ul, name)
 
   function tick(key: string, row: ReminderRow) {
     const done = !row.done
@@ -211,7 +217,7 @@ export function ReminderRows({
     )
   }
 
-  const rows = drawnRows(view, ticks, leaving)
+  const rows = drawnRows(list, ticks, leaving)
   if (rows.length === 0) {
     return (
       <p
@@ -226,13 +232,12 @@ export function ReminderRows({
     )
   }
   return (
-    <ul ref={list}>
+    <ul ref={ul}>
       {rows.map(({ key, row, leaving: going }) => (
         <Row
           key={key}
           row={row}
-          asking={!going && view.asking === row.n}
-          locked={locked}
+          asking={going ? null : wait(row.ref)}
           waiting={key in ticks}
           leaving={going}
           place={(item) => {
@@ -249,15 +254,14 @@ export function ReminderRows({
 function Row({
   row,
   asking,
-  locked,
   waiting,
   leaving,
   place,
   onTick,
 }: {
   row: ReminderRow
-  asking: boolean
-  locked: boolean
+  /** A question waits on it (`RowWait`): it takes no tick; `null` while none does. */
+  asking: ReturnType<RowWait>
   /** Its tick is out: a second press waits for it. */
   waiting: boolean
   /** It has left the list and is on its way out: not a control any more. */
@@ -265,6 +269,7 @@ function Row({
   place: (item: HTMLLIElement | null) => void
   onTick: () => void
 }) {
+  const locked = asking !== null
   const off = locked || waiting || leaving
   return (
     <li
@@ -272,25 +277,25 @@ function Row({
       inert={leaving}
       aria-hidden={leaving || undefined}
       className={`grid grid-cols-[1.25rem_2.75rem_minmax(0,1fr)] items-start gap-x-1 border-t border-rule px-5 py-0.5 text-row leading-[1.4] @max-[32rem]:px-3.5 ${
-        asking ? 'bg-tint' : ''
+        locked ? 'bg-tint' : ''
       }`}
-      data-row={leaving ? undefined : row.n}
+      data-row={leaving ? undefined : row.pos}
     >
       {/* Each text sits level with the middle of the tick's 2.75rem target. A row leaving
-          has no number on the list any more. */}
+          has no position on the list any more. */}
       <span
         className={`pt-3 text-end text-meta text-ink-muted tabular-nums transition-opacity duration-(--motion-fast) ease-out ${
           leaving ? 'opacity-0' : ''
         }`}
       >
-        {row.n}
+        {row.pos}
       </span>
       <button
         type="button"
-        id={leaving ? undefined : reminderTickId(row.n)}
+        id={leaving ? undefined : reminderTickId(row.pos)}
         aria-label={`Mark "${row.text}" as ${row.done ? 'not done' : 'done'}`}
         aria-disabled={locked || undefined}
-        // Excluded from the press motion of index.css while the rows wait.
+        // Excluded from the press motion of index.css while the row waits.
         data-disabled={off ? '' : undefined}
         onClick={off ? undefined : onTick}
         className={`group flex size-11 items-center justify-center rounded-full ${
@@ -308,7 +313,7 @@ function Row({
           {row.when}
         </span>
         {row.done && <span className="sr-only">Done.</span>}
-        {asking && <span className="basis-full text-meta text-ink-muted">{ASKING}</span>}
+        {asking && <WaitingLine onGoTo={asking.onGoTo} className="basis-full" />}
       </div>
     </li>
   )

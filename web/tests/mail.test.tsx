@@ -3,78 +3,79 @@ import { join } from 'node:path'
 import { createRef } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { HandLine, ShowOffer } from '../src/components/Answer'
+import { ASKING } from '../src/components/AppList'
 import { AppShell } from '../src/components/AppShell'
 import { KindIcon } from '../src/components/Icons'
 import { Island } from '../src/components/Island'
 import { Splash } from '../src/components/Splash'
 import { WorkingLine } from '../src/components/WorkingLine'
 import { createApi, type Api } from '../src/core/api'
-import {
-  clickView,
-  closeLeftApp,
-  failureLine,
-  newestView,
-  rowsLocked,
-  startApp,
-} from '../src/core/apps'
+import { failureLine } from '../src/core/apps'
 import { LiveTurns } from '../src/core/live'
-import { fromKeptPage, KEPT_REREAD_MS, senderName } from '../src/core/mail'
+import { listName, type Look } from '../src/core/looks'
+import { senderName } from '../src/core/mail'
 import { readEvents } from '../src/core/sse'
 import { applyEvent, startTurn } from '../src/core/turn'
-import type { DecisionKind, MailView, TurnEvent, View, ViewAction, ViewResult } from '../src/core/types'
+import type { DecisionKind, MailRow, OpenEmail, Screen, Show, TurnEvent } from '../src/core/types'
 import { PILL_HOLD_MS, arrivedIsland, islandAfter, type IslandPhase, type IslandState } from '../src/theme/island'
 import { sse, streamOf } from './helpers'
 
-/** The five latest emails of the prototype's mockups, with any field changed. */
-function mailView(changes: Partial<MailView> = {}): MailView {
-  return {
-    app: 'mail',
-    version: 3,
-    title: 'Latest',
-    as_of: '2026-12-05T14:00:00Z',
-    fetched_at: '2026-12-05T14:00:00Z',
-    filter: { tab: 'all', search: null },
-    tabs: [
-      { id: 'all', label: 'All' },
-      { id: 'unread', label: 'Unread' },
-      { id: 'starred', label: 'Starred' },
-    ],
-    rows: [
-      { n: 1, sender: 'Mark Davies', subject: 'Re: Hiking trip Saturday', when: '9:27 AM', unread: true, starred: false },
-      { n: 2, sender: 'Sarah Chen', subject: 'Dinner next week?', when: 'Yesterday', unread: true, starred: true },
-      { n: 3, sender: 'Amazon', subject: 'Your order has shipped', when: 'Mon', unread: false, starred: false },
-      { n: 4, sender: 'Amazon', subject: 'Delivered: your package', when: 'Mon', unread: false, starred: false },
-      { n: 5, sender: 'Acme Accounting', subject: 'Invoice #4471 for November', when: 'Nov 28', unread: true, starred: false },
-    ],
-    open: null,
-    asking: null,
-    more: false,
-    window: { first: 1, last: 5 },
-    ...changes,
-  }
-}
+const MAIL_TABS = [
+  { id: 'all', label: 'All' },
+  { id: 'unread', label: 'Unread' },
+  { id: 'starred', label: 'Starred' },
+]
+
+const mailRef = (id: string) => ({ kind: 'mail', id })
+
+/** The five latest emails of the prototype's mockups. */
+const latest: MailRow[] = [
+  { ref: mailRef('m1'), pos: 1, sender: 'Mark Davies', subject: 'Re: Hiking trip Saturday', when: '9:27 AM', unread: true, starred: false },
+  { ref: mailRef('m2'), pos: 2, sender: 'Sarah Chen', subject: 'Dinner next week?', when: 'Yesterday', unread: true, starred: true },
+  { ref: mailRef('m3'), pos: 3, sender: 'Amazon', subject: 'Your order has shipped', when: 'Mon', unread: false, starred: false },
+  { ref: mailRef('m4'), pos: 4, sender: 'Amazon', subject: 'Delivered: your package', when: 'Mon', unread: false, starred: false },
+  { ref: mailRef('m5'), pos: 5, sender: 'Acme Accounting', subject: 'Invoice #4471 for November', when: 'Nov 28', unread: true, starred: false },
+]
 
 const noop = () => {}
 
-function mail(view: View, options: { locked?: boolean; failure?: string | null } = {}) {
+interface Drawn {
+  rows?: MailRow[]
+  list?: Look['list']
+  /** The email open, by its position, and as read (`undefined` while it is being read). */
+  open?: { pos: number | null; email: OpenEmail | undefined }
+  more?: boolean
+  failure?: string | null
+  tabs?: { id: string; label: string }[]
+  waitingOn?: string
+}
+
+/** Mail in the island, as ChatApp draws it: on its first tab unless told. */
+function mail(options: Drawn = {}) {
+  const list = options.list ?? { tab: 'all' }
+  const open = options.open
+  const look: Look = {
+    app: 'mail',
+    list,
+    open: open ? { ref: open.email?.ref ?? mailRef('m0'), pos: open.pos } : null,
+  }
   return renderToStaticMarkup(
     <AppShell
-      view={view}
-      locked={options.locked ?? false}
+      look={look}
+      name={listName(look)}
+      rows={options.rows ?? latest}
+      tabs={options.tabs ?? MAIL_TABS}
+      chosen={'tab' in list ? list.tab : null}
+      more={options.more ?? false}
+      back="Latest"
+      open={open?.email}
       failure={options.failure ?? null}
-      feed={{
-        batch: null,
-        ready: true,
-        loaded: null,
-        onMore: noop,
-        onWindow: noop,
-        asking: null,
-        onNewer: null,
-        refreshed: null,
-      }}
-      onRow={noop}
+      feed={{ batch: null, ready: true, loaded: null, onMore: noop, onSeen: noop, asking: null }}
+      wait={(ref) => (ref.id === options.waitingOn ? { onGoTo: noop } : null)}
+      changing={[]}
+      onOpen={noop}
       onTick={async () => true}
-      changing={false}
       onBack={noop}
       onTab={noop}
       onSearch={noop}
@@ -95,6 +96,22 @@ const rule = (selector: string) => {
   return start < 0 ? '' : css.slice(start + 1, css.indexOf('}', start + 1))
 }
 
+/** A list of emails the assistant showed, as the `show` event carries it (web/API.md). */
+function northwind(changes: Partial<Show> = {}): Show {
+  return {
+    id: 's_9d41',
+    app: 'mail',
+    what: { tab: null, q: null, label: 'emails from Northwind Books' },
+    rows: [
+      { ref: mailRef('n1'), pos: 1, sender: 'Northwind Books', subject: 'Your order has shipped', when: 'Yesterday', unread: true, starred: true },
+      { ref: mailRef('n2'), pos: 2, sender: 'Northwind Books', subject: 'Order confirmation', when: 'Dec 2', unread: false, starred: false },
+    ],
+    next: null,
+    open: null,
+    ...changes,
+  }
+}
+
 describe('a question about an email', () => {
   it('has the envelope icon, as a draft does', () => {
     const icon = (kind: DecisionKind) => renderToStaticMarkup(<KindIcon kind={kind} />)
@@ -103,332 +120,215 @@ describe('a question about an email', () => {
   })
 })
 
-describe('the view event', () => {
-  it('passes the stream reader', async () => {
-    const view = mailView()
+describe('the show and changed events', () => {
+  it('pass the stream reader', async () => {
+    const show = northwind()
+    const refs = [{ kind: 'reminder', id: '42' }]
     const events: TurnEvent[] = []
-    for await (const event of readEvents(streamOf([sse(4, 'view', { view })]))) events.push(event)
-    expect(events).toEqual([{ id: 4, event: 'view', data: { view } }])
+    for await (const event of readEvents(streamOf([sse(4, 'show', show), sse(5, 'changed', { refs })]))) {
+      events.push(event)
+    }
+    expect(events).toEqual([
+      { id: 4, event: 'show', data: show },
+      { id: 5, event: 'changed', data: { refs } },
+    ])
   })
 
-  it('passes the stream reader with no view: the assistant closed Mail', async () => {
-    const events: TurnEvent[] = []
-    for await (const event of readEvents(streamOf([sse(5, 'view', { view: null })]))) events.push(event)
-    expect(events).toEqual([{ id: 5, event: 'view', data: { view: null } }])
+  it('leave a "Show" offer on the live turn, the open item as its ref only; a replay adds none', () => {
+    const open: OpenEmail = { ref: mailRef('n2'), subject: 'Order confirmation', messages: [] }
+    let turn = applyEvent(startTurn('Any mail from Northwind?'), { id: 2, event: 'show', data: northwind({ open }) })
+    expect(turn.parts).toEqual([{ type: 'shown', show: { ...northwind(), open: mailRef('n2') }, count: 2 }])
+    turn = applyEvent(turn, { id: 2, event: 'show', data: northwind({ open }) })
+    expect(turn.parts).toHaveLength(1)
+    // A change draws nothing on the turn.
+    expect(applyEvent(turn, { id: 3, event: 'changed', data: { refs: [] } }).parts).toBe(turn.parts)
   })
 
-  it('holds the newest view on the live turn, and a replay does not take it back', () => {
-    const first = mailView({ version: 1 })
-    const second = mailView({ version: 2 })
-    let turn = applyEvent(startTurn('Show my emails'), { id: 2, event: 'view', data: { view: first } })
-    expect(turn.view).toBe(first)
-    turn = applyEvent(turn, { id: 3, event: 'view', data: { view: second } })
-    expect(turn.view).toBe(second)
-    turn = applyEvent(turn, { id: 2, event: 'view', data: { view: first } })
-    expect(turn.view).toBe(second)
-  })
-
-  it('holds no view on the live turn once the assistant closed Mail, until it sends another', () => {
-    let turn = applyEvent(startTurn('Show my emails'), { id: 2, event: 'view', data: { view: mailView() } })
-    turn = applyEvent(turn, { id: 3, event: 'view', data: { view: null } })
-    expect(turn.view).toBeNull()
-    const again = mailView({ version: 7 })
-    turn = applyEvent(turn, { id: 4, event: 'view', data: { view: again } })
-    expect(turn.view).toBe(again)
-  })
-
-  it('reaches the live entry of the chat it was sent in', async () => {
-    const view = mailView()
-    let release: () => void = noop
-    const held = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const api = {
-      send: async () =>
-        new Response(
-          new ReadableStream<Uint8Array>({
-            async start(controller) {
-              const encoder = new TextEncoder()
-              controller.enqueue(encoder.encode(sse(1, 'turn', { thread_id: 't', client_id: 'c' })))
-              controller.enqueue(encoder.encode(sse(2, 'view', { view })))
-              await held
-              controller.enqueue(encoder.encode(sse(3, 'done', { stopped: null })))
-              controller.close()
-            },
-          }),
+  /** A chat whose stream carries a show and a change, then ends. */
+  function streaming() {
+    const show = northwind()
+    const refs = [{ kind: 'reminder', id: '42' }]
+    const stream = (from: number) =>
+      new Response(
+        streamOf(
+          [
+            sse(1, 'turn', { thread_id: 't', client_id: 'c' }),
+            sse(2, 'show', show),
+            sse(3, 'changed', { refs }),
+            sse(4, 'done', { stopped: null }),
+          ].slice(from),
         ),
+      )
+    const api = {
+      send: async () => stream(0),
+      events: async (_id: string, after: number) => stream(after),
+      thread: async () => ({ turns: [] }),
     } as unknown as Api
-    const live = new LiveTurns(api, { turnStarted: noop, turnEnded: async () => {}, unreachable: noop })
-    const seen = new Promise<View | undefined>((resolve) => {
-      live.subscribe(() => {
-        const shown = live.get('t')?.turn.view
-        if (shown) resolve(shown)
-      })
-    })
-    await live.send('t', 'Show my emails', 0)
-    expect(await seen).toEqual(view)
-    release()
-  })
-})
-
-describe('the newest view', () => {
-  const read = mailView({ version: 4 })
-
-  it('is the chat as read when the live turn sent none, and none when neither has one', () => {
-    expect(newestView(read, undefined)).toBe(read)
-    expect(newestView(null, undefined)).toBeNull()
-    expect(newestView(undefined, undefined)).toBeNull()
-  })
-
-  it('is the higher version of the two; on a tie the live turn', () => {
-    const older = mailView({ version: 3 })
-    const newer = mailView({ version: 5 })
-    const same = mailView({ version: 4, asking: 5 })
-    expect(newestView(read, older)).toBe(read)
-    expect(newestView(read, newer)).toBe(newer)
-    expect(newestView(read, same)).toBe(same)
-    expect(newestView(null, older)).toBe(older)
-  })
-
-  it('is none once the live turn closed Mail, though the chat as read still has a view', () => {
-    expect(newestView(read, null)).toBeNull()
-    expect(newestView(null, null)).toBeNull()
-    expect(newestView(undefined, null)).toBeNull()
-  })
-})
-
-describe('a click in the Mail island', () => {
-  function fakeApi(result: ViewResult) {
-    const calls: [string, ViewAction, number | null][] = []
-    const api = {
-      view: async (id: string, click: ViewAction, version: number | null) => {
-        calls.push([id, click, version])
-        return result
-      },
+    const hooks = {
+      turnStarted: noop,
+      turnEnded: vi.fn(async () => {}),
+      unreachable: noop,
+      shown: vi.fn(),
+      changed: vi.fn(),
     }
-    return { api, calls }
+    return { live: new LiveTurns(api, hooks), hooks, show, refs }
   }
 
-  it('sends the row and the version it was made on, and draws the view that answers', async () => {
-    const answer = mailView({ version: 4, open: { n: 2, subject: 'Dinner next week?', messages: [] } })
-    const { api, calls } = fakeApi({ kind: 'view', view: answer })
-    expect(await clickView(api, 't', mailView(), { action: 'open', row: 2 }, false)).toEqual({
-      kind: 'view',
-      view: answer,
-    })
-    expect(calls).toEqual([['t', { action: 'open', row: 2 }, 3]])
+  it('reach the page as live on a stream it opened, and tell it the changed items', async () => {
+    const { live, hooks, show, refs } = streaming()
+    await live.send('t', 'Any mail from Northwind?', 0)
+    await vi.waitFor(() => expect(hooks.turnEnded).toHaveBeenCalled())
+    expect(hooks.shown).toHaveBeenCalledWith('t', show, true)
+    expect(hooks.changed).toHaveBeenCalledWith(refs)
   })
 
-  it('sends a tab and a search with the version they were made on', async () => {
-    const answer = mailView({ version: 4, filter: { tab: 'unread', search: null } })
-    const { api, calls } = fakeApi({ kind: 'view', view: answer })
-    expect(await clickView(api, 't', mailView(), { action: 'tab', tab: 'unread' }, false)).toEqual({
-      kind: 'view',
-      view: answer,
-    })
-    await clickView(api, 't', mailView(), { action: 'search', query: 'amazon' }, false)
-    expect(calls).toEqual([
-      ['t', { action: 'tab', tab: 'unread' }, 3],
-      ['t', { action: 'search', query: 'amazon' }, 3],
-    ])
-  })
-
-  it('reads the chat again on a stale view, does nothing when busy, and fails otherwise', async () => {
-    const view = mailView()
-    const open: ViewAction = { action: 'open', row: 1 }
-    expect(await clickView(fakeApi({ kind: 'stale' }).api, 't', view, open, false)).toEqual({ kind: 'reread' })
-    expect(await clickView(fakeApi({ kind: 'busy' }).api, 't', view, open, false)).toEqual({ kind: 'none' })
-    expect(await clickView(fakeApi({ kind: 'failed' }).api, 't', view, open, false)).toEqual({ kind: 'error' })
-  })
-
-  it('opens no row and switches no tab while a question waits or a turn runs', async () => {
-    for (const [view, running] of [
-      [mailView({ asking: 5 }), false],
-      [mailView(), true],
-    ] as const) {
-      const { api, calls } = fakeApi({ kind: 'view', view })
-      expect(rowsLocked(view, running)).toBe(true)
-      expect(await clickView(api, 't', view, { action: 'open', row: 1 }, running)).toEqual({ kind: 'none' })
-      expect(await clickView(api, 't', view, { action: 'tab', tab: 'unread' }, running)).toEqual({ kind: 'none' })
-      expect(calls).toEqual([])
-    }
-    expect(rowsLocked(mailView(), false)).toBe(false)
-  })
-
-  it('still sends back and a search: the backend answers busy if it must', async () => {
-    const { api, calls } = fakeApi({ kind: 'busy' })
-    const open = mailView({ open: { n: 1, subject: 'Re: Hiking trip Saturday', messages: [] } })
-    expect(await clickView(api, 't', open, { action: 'back' }, true)).toEqual({ kind: 'none' })
-    expect(await clickView(api, 't', mailView(), { action: 'search', query: 'mark' }, true)).toEqual({
-      kind: 'none',
-    })
-    expect(calls).toEqual([
-      ['t', { action: 'back' }, 3],
-      ['t', { action: 'search', query: 'mark' }, 3],
-    ])
-  })
-
-  it('closes Mail with the version it was made on, even while a question waits or a turn runs', async () => {
-    const { api, calls } = fakeApi({ kind: 'view', view: null })
-    expect(await clickView(api, 't', mailView(), { action: 'close' }, false)).toEqual({ kind: 'view', view: null })
-    expect(await clickView(api, 't', mailView({ asking: 5 }), { action: 'close' }, true)).toEqual({
-      kind: 'view',
-      view: null,
-    })
-    expect(calls).toEqual([
-      ['t', { action: 'close' }, 3],
-      ['t', { action: 'close' }, 3],
-    ])
-    expect(await clickView(fakeApi({ kind: 'busy' }).api, 't', mailView(), { action: 'close' }, true)).toEqual({
-      kind: 'none',
-    })
-  })
-
-  it('starts Mail in a chat with no view: start, naming Mail, with no version', async () => {
-    const view = mailView({ version: 1 })
-    const { api, calls } = fakeApi({ kind: 'view', view })
-    expect(await startApp(api, 't', 'mail')).toEqual({ kind: 'view', view })
-    expect(calls).toEqual([['t', { action: 'start', app: 'mail' }, null]])
-    expect(await startApp(fakeApi({ kind: 'stale' }).api, 't', 'mail')).toEqual({ kind: 'reread' })
-    expect(await startApp(fakeApi({ kind: 'busy' }).api, 't', 'mail')).toEqual({ kind: 'none' })
-    expect(await startApp(fakeApi({ kind: 'failed' }).api, 't', 'mail')).toEqual({ kind: 'error' })
-  })
-
-  it('says which failed: an email that did not open, or Mail for a list', () => {
-    expect(failureLine('open', 'Mail')).toBe("Couldn't open that email.")
-    for (const action of ['tab', 'search', 'start', 'back', 'close'] as const) {
-      expect(failureLine(action, 'Mail')).toBe('Could not reach Mail.')
-    }
-  })
-})
-
-describe('leaving a chat', () => {
-  function fakeApi(result: ViewResult) {
-    const calls: [string, ViewAction, number | null][] = []
+  it('reach the page as live on a stream it opened that broke and was joined again', async () => {
+    const show = northwind()
+    const after: number[] = []
     const api = {
-      view: async (id: string, click: ViewAction, version: number | null) => {
-        calls.push([id, click, version])
-        return result
+      // The stream breaks right after the turn starts; the show comes on the stream joined again.
+      send: async () => new Response(streamOf([sse(1, 'turn', { thread_id: 't', client_id: 'c' })], { breakAtEnd: true })),
+      events: async (_id: string, from: number) => {
+        after.push(from)
+        return new Response(streamOf([sse(2, 'show', show), sse(3, 'done', { stopped: null })]))
       },
-    }
-    return { api, calls }
-  }
-
-  it('closes Mail there with the version the page shows', async () => {
-    const { api, calls } = fakeApi({ kind: 'view', view: null })
-    expect(await closeLeftApp(api, 'left', mailView({ version: 6 }))).toEqual({ kind: 'view', view: null })
-    expect(calls).toEqual([['left', { action: 'close' }, 6]])
+    } as unknown as Api
+    const hooks = { turnStarted: noop, turnEnded: vi.fn(async () => {}), unreachable: noop, shown: vi.fn(), changed: vi.fn() }
+    await new LiveTurns(api, hooks).send('t', 'Any mail from Northwind?', 0)
+    await vi.waitFor(() => expect(hooks.turnEnded).toHaveBeenCalled(), { timeout: 3000 })
+    expect(after).toEqual([1])
+    expect(hooks.shown).toHaveBeenCalledWith('t', show, true)
   })
 
-  it('sends nothing for a chat with no view', async () => {
-    const { api, calls } = fakeApi({ kind: 'view', view: null })
-    expect(await closeLeftApp(api, 'left', null)).toBeNull()
-    expect(calls).toEqual([])
-  })
-
-  it('leaves the view as it is when the close is refused or fails', async () => {
-    const view = mailView()
-    expect(await closeLeftApp(fakeApi({ kind: 'busy' }).api, 'left', view)).toEqual({ kind: 'none' })
-    expect(await closeLeftApp(fakeApi({ kind: 'stale' }).api, 'left', view)).toEqual({ kind: 'reread' })
-    expect(await closeLeftApp(fakeApi({ kind: 'failed' }).api, 'left', view)).toEqual({ kind: 'error' })
+  it('reach the page as history on a turn joined from its start (after a reload)', async () => {
+    const { live, hooks, show } = streaming()
+    live.join('t', { user: 'Any mail from Northwind?', user_attachments: [], parts: [], jobs: [] }, 0)
+    await vi.waitFor(() => expect(hooks.turnEnded).toHaveBeenCalled())
+    expect(hooks.shown).toHaveBeenCalledWith('t', show, false)
   })
 })
 
-describe('the click route', () => {
+describe('the "Show" offer and the quiet line in a chat', () => {
+  it('is one quiet line: the words of what was shown, capitalised, and Show; a 2.75rem target', () => {
+    const shown = { ...northwind(), open: null }
+    const html = renderToStaticMarkup(<ShowOffer show={shown} onShow={noop} />)
+    expect(html).toMatch(/^<button type="button" class="-ms-3 flex min-h-11 [^"]*text-meta text-ink-muted/)
+    expect(html.replace(/<[^>]+>/g, '|').split('|').filter(Boolean)).toEqual([
+      'Emails from Northwind Books',
+      '·',
+      'Show',
+    ])
+    expect(html).toContain('<span class="shrink-0 font-medium text-ink">Show</span>')
+    // An item opened with no list is named by its app.
+    const alone = renderToStaticMarkup(<ShowOffer show={{ ...shown, what: null, rows: [] }} />)
+    expect(alone).toContain('>Mail<')
+  })
+
+  it('draws the quiet line of a change made by hand as one muted line, no bubble', () => {
+    expect(renderToStaticMarkup(<HandLine line={'You marked "Call the bank" done.'} />)).toBe(
+      '<p class="text-meta text-ink-muted">You marked &quot;Call the bank&quot; done.</p>',
+    )
+  })
+})
+
+describe('the app routes', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
   })
 
   function answering(status: number, body: unknown) {
-    const fetch = vi.fn(async () => new Response(JSON.stringify(body), { status }))
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(body), { status }))
     vi.stubGlobal('fetch', fetch)
     return fetch
   }
 
-  const posted = (body: unknown) => ({
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-
-  it('posts the click with its version and reads the view', async () => {
-    const view = mailView({ version: 4 })
-    const fetch = answering(200, { view })
-    expect(await createApi('').view('a b', { action: 'open', row: 2 }, 3)).toEqual({ kind: 'view', view })
-    expect(fetch).toHaveBeenCalledWith(
-      '/v0/threads/a%20b/view',
-      posted({ action: 'open', row: 2, version: 3 }),
-    )
-  })
-
-  it('posts a tab and a search with their version, and start with the app and no version', async () => {
-    const view = mailView({ version: 4 })
-    const fetch = answering(200, { view })
+  it('read the apps, a tab, a search and the next batch, and an email', async () => {
     const api = createApi('')
-    await api.view('t', { action: 'tab', tab: 'starred' }, 3)
-    await api.view('t', { action: 'search', query: 'invoice' }, 3)
-    await api.view('t', { action: 'start', app: 'mail' }, null)
-    expect(fetch.mock.calls.map((call: unknown[]) => call.at(1))).toEqual([
-      posted({ action: 'tab', tab: 'starred', version: 3 }),
-      posted({ action: 'search', query: 'invoice', version: 3 }),
-      posted({ action: 'start', app: 'mail' }),
+    let fetch = answering(200, { apps: [] })
+    expect(await api.apps()).toEqual([])
+    expect(fetch.mock.calls[0]?.[0]).toBe('/v0/apps')
+    const batch = { rows: latest, next: 'bTp1', what: 'unread emails' }
+    fetch = answering(200, batch)
+    expect(await api.items('mail', { tab: 'unread' })).toEqual(batch)
+    await api.items('mail', { q: 'from mark' }, 'bTp1')
+    await api.items('clock', { tab: null })
+    expect(fetch.mock.calls.map((call) => call[0])).toEqual([
+      '/v0/apps/mail/items?tab=unread',
+      '/v0/apps/mail/items?q=from+mark&cursor=bTp1',
+      '/v0/apps/clock/items',
     ])
+    fetch = answering(200, { ref: mailRef('a b'), subject: 'Hike', messages: [] })
+    await api.item('mail', 'a b')
+    expect(fetch.mock.calls[0]?.[0]).toBe('/v0/apps/mail/items/a%20b')
   })
 
-  it('posts more, and the rows on the screen, with the version they were seen on', async () => {
-    const view = mailView({ version: 4 })
-    const fetch = answering(200, { view })
+  it('throw a refusal with its word, so a mail read answered not_connected can be told', async () => {
+    answering(409, { error: 'not_connected' })
+    await expect(createApi('').items('mail', { tab: 'all' })).rejects.toMatchObject({ status: 409, error: 'not_connected' })
+  })
+
+  it('post a hand change with the chat in view, and read the changed items and the quiet line', async () => {
+    const fetch = answering(200, { changed: [{ kind: 'reminder', id: '42' }], line: 'You marked "Call the bank" done.' })
     const api = createApi('')
-    expect(await api.view('t', { action: 'more' }, 3)).toEqual({ kind: 'view', view })
-    expect(await api.view('t', { action: 'window', first: 26, last: 34 }, 4)).toEqual({ kind: 'view', view })
-    expect(fetch.mock.calls.map((call: unknown[]) => call.at(1))).toEqual([
-      posted({ action: 'more', version: 3 }),
-      posted({ action: 'window', first: 26, last: 34, version: 4 }),
+    expect(await api.act('reminders', '42', 'done', 'c8a1f0e2')).toEqual({
+      kind: 'done',
+      changed: [{ kind: 'reminder', id: '42' }],
+      line: 'You marked "Call the bank" done.',
+    })
+    await api.act('reminders', '42', 'undone', null)
+    expect(fetch.mock.calls.map((call) => [call[0], call[1]?.body])).toEqual([
+      ['/v0/apps/reminders/items/42/act', JSON.stringify({ action: 'done', thread_id: 'c8a1f0e2' })],
+      ['/v0/apps/reminders/items/42/act', JSON.stringify({ action: 'undone' })],
     ])
+    expect(fetch.mock.calls[0]?.[1]?.method).toBe('POST')
   })
 
-  it('posts close with its version, and reads that there is no view', async () => {
-    const fetch = answering(200, { view: null })
-    expect(await createApi('').view('t', { action: 'close' }, 3)).toEqual({ kind: 'view', view: null })
-    expect(fetch).toHaveBeenCalledWith('/v0/threads/t/view', posted({ action: 'close', version: 3 }))
-  })
-
-  it('takes no view as a failure for any click but close', async () => {
+  it('name the three refusals of a hand change, and throw on any other', async () => {
     const api = createApi('')
-    for (const click of [{ action: 'open', row: 2 }, { action: 'back' }, { action: 'start', app: 'mail' }] as const) {
-      answering(200, { view: null })
-      expect(await api.view('t', click, click.action === 'start' ? null : 3)).toEqual({ kind: 'failed' })
+    for (const reason of ['waiting', 'busy', 'away'] as const) {
+      answering(409, { error: reason })
+      expect(await api.act('reminders', '42', 'done', 't')).toEqual({ kind: 'refused', reason })
     }
-    answering(200, {})
-    expect(await api.view('t', { action: 'close' }, 3)).toEqual({ kind: 'failed' })
-  })
-
-  it('names the two refusals, and takes any other answer as a failure', async () => {
-    const api = createApi('')
-    answering(409, { error: 'stale' })
-    expect(await api.view('t', { action: 'back' }, 3)).toEqual({ kind: 'stale' })
-    answering(409, { error: 'busy' })
-    expect(await api.view('t', { action: 'back' }, 3)).toEqual({ kind: 'busy' })
     for (const [status, body] of [
       [404, { error: 'not_found' }],
-      [422, { error: 'row' }],
-      [422, { error: 'tab' }],
-      [502, { error: 'not_opened' }],
-      [500, null],
+      [422, { error: 'action' }],
       [409, { error: 'other' }],
-      [200, {}],
+      [500, null],
     ] as const) {
       answering(status, body)
-      expect(await api.view('t', { action: 'open', row: 9 }, 3), String(status)).toEqual({ kind: 'failed' })
+      await expect(api.act('reminders', '42', 'done', 't'), String(status)).rejects.toThrow()
     }
-    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('offline'))))
-    expect(await api.view('t', { action: 'back' }, 3)).toEqual({ kind: 'failed' })
+  })
+
+  it('read the questions waiting, unwrapped', async () => {
+    const waiting = [{ thread_id: 'c8', request_id: 'call_3', title: 'Delete this reminder?', thread_title: 'Bank', refs: [] }]
+    const fetch = answering(200, { waiting })
+    expect(await createApi('').waiting()).toEqual(waiting)
+    expect(fetch.mock.calls[0]?.[0]).toBe('/v0/waiting')
+  })
+
+  it('send what is on the screen with a message, and nothing when no app is open', async () => {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetch)
+    const screen: Screen = {
+      app: 'mail',
+      what: { tab: 'unread' },
+      rows: [{ ref: mailRef('m1'), pos: 1 }],
+      open: null,
+    }
+    const api = createApi('')
+    await api.send('t', 'open the first one', 'm-7f3c', undefined, [], screen)
+    await api.send('t', 'hello', 'm-7f3d')
+    const bodies = fetch.mock.calls.map((call) => JSON.parse(String(call[1]?.body)) as Record<string, unknown>)
+    expect(bodies[0]?.screen).toEqual(screen)
+    expect(bodies[1]).not.toHaveProperty('screen')
   })
 })
 
 describe('the island', () => {
-  const reminders = { ...mailView(), app: 'reminders', version: 4 } as unknown as View
-  const state = (phase: IslandPhase, shown: View | null, more: Partial<IslandState> = {}): IslandState => ({
+  const mailLook: Look = { app: 'mail', list: { tab: 'all' }, open: null }
+  const reminders: Look = { app: 'reminders', list: { tab: 'today' }, open: null }
+  const state = (phase: IslandPhase, shown: Look | null, more: Partial<IslandState> = {}): IslandState => ({
     phase,
     shown,
     folded: false,
@@ -437,55 +337,40 @@ describe('the island', () => {
   })
 
   it('opens from Splash at home, and turns back from where it is on a change of mind', () => {
-    const mail = mailView()
-    expect(islandAfter(state('closed', null), mail, false, true)).toEqual(state('home', mail))
-    expect(islandAfter(state('home', mail), mailView({ version: 4 }), false, true).phase).toBe('home')
-    expect(islandAfter(state('open', mail), null, false, true)).toEqual(state('closing', mail))
-    expect(islandAfter(state('closing', mail), reminders, false, true)).toEqual(state('open', reminders))
-    expect(islandAfter(state('home', mail), null, false, true).phase).toBe('closed')
-    expect(islandAfter(state('closed', mail), null, false, true).phase).toBe('closed')
+    expect(islandAfter(state('closed', null), mailLook)).toEqual(state('home', mailLook))
+    expect(islandAfter(state('home', mailLook), { ...mailLook, list: { tab: 'unread' } }).phase).toBe('home')
+    expect(islandAfter(state('open', mailLook), null)).toEqual(state('closing', mailLook))
+    expect(islandAfter(state('closing', mailLook), reminders)).toEqual(state('open', reminders))
+    expect(islandAfter(state('home', mailLook), null).phase).toBe('closed')
+    expect(islandAfter(state('closed', mailLook), null).phase).toBe('closed')
   })
 
-  it('never moves on arriving in a chat: as it was, and on the first read, it is drawn as it is', () => {
-    const mail = mailView()
-    expect(islandAfter(state('closed', null), mail, false, false)).toEqual(state('open', mail))
-    expect(islandAfter(state('open', mail), null, false, false)).toEqual(state('closed', mail))
-    expect(islandAfter(state('open', mail), reminders, true, false)).toEqual(state('open', reminders))
-    expect(arrivedIsland(mail)).toEqual(state('open', mail))
+  it('is drawn as it is on arriving in a place', () => {
+    expect(arrivedIsland(mailLook)).toEqual(state('open', mailLook))
     expect(arrivedIsland(null)).toEqual(state('closed', null))
   })
 
-  it('draws a newer view of the same app in place', () => {
-    const mail = mailView()
-    const newer = mailView({ version: 4, filter: { tab: 'unread', search: null } })
-    expect(islandAfter(state('open', mail), newer, false, true)).toEqual(state('open', newer))
-    const unfolding = state('open', mail, { unfolding: true })
-    expect(islandAfter(unfolding, newer, false, true)).toEqual({ ...unfolding, shown: newer })
+  it('draws another look of the same app in place', () => {
+    const unread: Look = { ...mailLook, list: { tab: 'unread' } }
+    expect(islandAfter(state('open', mailLook), unread)).toEqual(state('open', unread))
+    const unfolding = state('open', mailLook, { unfolding: true })
+    expect(islandAfter(unfolding, unread)).toEqual({ ...unfolding, shown: unread })
   })
 
   it('folds into the pill for another app, still drawing the one leaving, and draws the newest once folded', () => {
-    const mail = mailView()
-    // Asked for here: it folds before the answer is in.
-    expect(islandAfter(state('open', mail), mail, true, true)).toEqual(state('pill', mail))
-    // Opened by the assistant: the view is the next app's already.
-    expect(islandAfter(state('open', mail), reminders, false, true)).toEqual(state('pill', mail))
+    expect(islandAfter(state('open', mailLook), reminders)).toEqual(state('pill', mailLook))
     // From the middle of opening out of a pill, too.
-    expect(islandAfter(state('open', reminders, { unfolding: true }), mail, false, true).phase).toBe('pill')
+    expect(islandAfter(state('open', reminders, { unfolding: true }), mailLook).phase).toBe('pill')
     // Folding: the app leaving stays drawn.
-    expect(islandAfter(state('pill', mail), reminders, true, true)).toEqual(state('pill', mail))
-    expect(islandAfter(state('pill', mail), reminders, false, true)).toEqual(state('pill', mail))
-    // Folded: the newest view is drawn, out of sight.
-    const folded = state('pill', mail, { folded: true })
-    expect(islandAfter(folded, reminders, true, true)).toEqual({ ...folded, shown: reminders })
-    expect(islandAfter(folded, mail, false, true)).toEqual(folded)
+    expect(islandAfter(state('pill', mailLook), reminders)).toEqual(state('pill', mailLook))
+    // Folded: the newest look is drawn, out of sight.
+    const folded = state('pill', mailLook, { folded: true })
+    expect(islandAfter(folded, reminders)).toEqual({ ...folded, shown: reminders })
   })
 
   it('closes from the pill, or from the middle of opening out of it, from where it is', () => {
-    const mail = mailView()
-    expect(islandAfter(state('pill', mail, { folded: true }), null, true, true)).toEqual(state('closing', mail))
-    expect(islandAfter(state('open', reminders, { unfolding: true }), null, false, true)).toEqual(
-      state('closing', reminders),
-    )
+    expect(islandAfter(state('pill', mailLook, { folded: true }), null)).toEqual(state('closing', mailLook))
+    expect(islandAfter(state('open', reminders, { unfolding: true }), null)).toEqual(state('closing', reminders))
   })
 
   function island(phase: IslandPhase, unfolding = false, folded = false) {
@@ -705,9 +590,14 @@ describe('Splash', () => {
 describe('Mail in the island', () => {
   /** The markup of each tab's button, in order. */
   const tabsOf = (html: string) => html.match(/<button[^>]*aria-pressed[^>]*>[^<]*<\/button>/g) ?? []
+  const dinner: OpenEmail = {
+    ref: mailRef('m2'),
+    subject: 'Dinner next week?',
+    messages: [{ who: 'Sarah Chen', when: 'Yesterday, 6:02 PM', text: 'Are you free Thursday?\n\nSarah' }],
+  }
 
   it('has its head: the name Mail in the centre, which switches app, and a close button at the right, nothing else', () => {
-    const html = mail(mailView())
+    const html = mail()
     const head = html.slice(0, html.indexOf('</button>', html.indexOf('id="close-app"')) + '</button>'.length)
     expect(head).toMatch(/^<div class="grid [^"]*grid-cols-\[2\.75rem_minmax\(0,1fr\)_2\.75rem\]/)
     expect(head).toMatch(
@@ -719,32 +609,29 @@ describe('Mail in the island', () => {
   })
 
   it("has a search box that shows the list's own search words", () => {
-    const html = mail(mailView())
+    const html = mail()
     expect(html).toMatch(/<form role="search"/)
     expect(html).toMatch(/<input type="search" aria-label="Search mail" placeholder="Search mail"[^>]*value=""/)
-    const searched = mail(mailView({ title: 'With "amazon"', filter: { tab: null, search: 'amazon' } }))
-    expect(searched).toMatch(/aria-label="Search mail"[^>]*value="amazon"/)
+    expect(mail({ list: { q: 'amazon' } })).toMatch(/aria-label="Search mail"[^>]*value="amazon"/)
   })
 
-  it("draws the tabs it is sent, the list's own selected, none when the list is no tab", () => {
-    const tabs = tabsOf(mail(mailView({ filter: { tab: 'unread', search: null } })))
+  it("draws the app's tabs, the list's own selected, none when the list is no tab", () => {
+    const tabs = tabsOf(mail({ list: { tab: 'unread' } }))
     expect(tabs.map((tab) => tab.replace(/<[^>]+>/g, ''))).toEqual(['All', 'Unread', 'Starred'])
     expect(tabs.map((tab) => tab.includes('aria-pressed="true"'))).toEqual([false, true, false])
-    const none = tabsOf(mail(mailView({ filter: { tab: null, search: 'amazon' } })))
+    const none = tabsOf(mail({ list: { q: 'amazon' } }))
     expect(none.some((tab) => tab.includes('aria-pressed="true"'))).toBe(false)
-    const other = tabsOf(mail(mailView({ tabs: [{ id: 'sent', label: 'Sent' }] })))
+    const other = tabsOf(mail({ tabs: [{ id: 'sent', label: 'Sent' }], list: { tab: 'sent' } }))
     expect(other).toHaveLength(1)
     expect(other[0]).toContain('>Sent<')
   })
 
   it('keeps the tabs on one line that scrolls sideways where the island is narrow', () => {
-    expect(mail(mailView())).toMatch(
-      /class="island-tabs [^"]*@max-\[32rem\]:flex-nowrap [^"]*@max-\[32rem\]:overflow-x-auto/,
-    )
+    expect(mail()).toMatch(/class="island-tabs [^"]*@max-\[32rem\]:flex-nowrap [^"]*@max-\[32rem\]:overflow-x-auto/)
   })
 
   it('lists the emails: number, star, sender, subject and date in each row', () => {
-    const rows = rowsOf(mail(mailView()))
+    const rows = rowsOf(mail())
     expect(rows).toHaveLength(5)
     expect(rows.every((row) => row.startsWith('<button type="button"'))).toBe(true)
     const text = (rows[0] ?? '').replace(/<[^>]+>/g, '|').split('|').filter(Boolean)
@@ -753,7 +640,7 @@ describe('Mail in the island', () => {
   })
 
   it('marks a starred row with a star read out, and the others with an outline', () => {
-    const rows = rowsOf(mail(mailView()))
+    const rows = rowsOf(mail())
     expect(rows[1]).toContain('aria-label="Starred"')
     expect(rows.filter((row) => row.includes('aria-label="Starred"'))).toHaveLength(1)
     expect(rows[0]).toMatch(/<svg aria-hidden="true"[^>]*fill="none"/)
@@ -763,15 +650,6 @@ describe('Mail in the island', () => {
   const cell = (row: string | undefined, text: string) =>
     row?.match(new RegExp(`<span class="([^"]*)">${text}</span>`))?.[1] ?? ''
 
-  it('tells a list shown from a page Gmail gave earlier, which the chat is read again for 1.5 s after', () => {
-    expect(fromKeptPage(mailView({ fetched_at: '2026-12-05T13:59:00Z' }))).toBe(true)
-    expect(fromKeptPage(mailView({ fetched_at: '2026-12-05T14:00:00Z' }))).toBe(false)
-    expect(fromKeptPage(mailView({ fetched_at: null }))).toBe(false)
-    // Read as times, not as text: the backend writes whole seconds, a time can carry its milliseconds.
-    expect(fromKeptPage(mailView({ as_of: '2026-12-05T14:00:00.500Z', fetched_at: '2026-12-05T14:00:00Z' }))).toBe(true)
-    expect(KEPT_REREAD_MS).toBe(1500)
-  })
-
   it("shows a sender's name, or the address when it has none", () => {
     expect(senderName('Mark Davies <mark.davies@example.com>')).toBe('Mark Davies')
     expect(senderName('"Davies, Mark" <mark.davies@example.com>')).toBe('Davies, Mark')
@@ -779,14 +657,12 @@ describe('Mail in the island', () => {
     expect(senderName('<billing@acme.example>')).toBe('billing@acme.example')
     expect(senderName('  Sarah Chen  ')).toBe('Sarah Chen')
     const rows = rowsOf(
-      mail(
-        mailView({
-          rows: [
-            { n: 1, sender: 'Mark Davies <mark@example.com>', subject: 'Hike', when: '9:27 AM', unread: false, starred: false },
-            { n: 2, sender: 'billing@acme.example', subject: 'Invoice', when: 'Nov 28', unread: false, starred: false },
-          ],
-        }),
-      ),
+      mail({
+        rows: [
+          { ref: mailRef('a'), pos: 1, sender: 'Mark Davies <mark@example.com>', subject: 'Hike', when: '9:27 AM', unread: false, starred: false },
+          { ref: mailRef('b'), pos: 2, sender: 'billing@acme.example', subject: 'Invoice', when: 'Nov 28', unread: false, starred: false },
+        ],
+      }),
     )
     expect(rows[0]).toContain('>Mark Davies</span>')
     expect(rows[0]).not.toContain('mark@example.com')
@@ -794,11 +670,11 @@ describe('Mail in the island', () => {
   })
 
   it('gives the number and the star narrow columns, the sender a fixed one and the rest of the line to the subject', () => {
-    expect(rowsOf(mail(mailView()))[0]).toContain('grid-cols-[1.25rem_0.875rem_9rem_minmax(0,1fr)_auto]')
+    expect(rowsOf(mail())[0]).toContain('grid-cols-[1.25rem_0.875rem_9rem_minmax(0,1fr)_auto]')
   })
 
   it('draws an unread row at weight 600, a read one at 400', () => {
-    const rows = rowsOf(mail(mailView()))
+    const rows = rowsOf(mail())
     expect(cell(rows[0], 'Mark Davies')).toContain('font-semibold')
     expect(cell(rows[0], 'Re: Hiking trip Saturday')).toContain('font-semibold')
     expect(cell(rows[2], 'Amazon')).toContain('font-normal')
@@ -807,7 +683,7 @@ describe('Mail in the island', () => {
   })
 
   it('orders each row by emphasis: the sender in ink, the subject in muted ink, the number and date quiet', () => {
-    const row = rowsOf(mail(mailView()))[0]
+    const row = rowsOf(mail())[0]
     const classes = (text: string) => cell(row, text).split(' ')
     expect(classes('Mark Davies')).toContain('text-ink')
     expect(classes('Re: Hiking trip Saturday')).toContain('text-ink-muted')
@@ -818,80 +694,63 @@ describe('Mail in the island', () => {
   })
 
   it('shows unread by weight alone: a read row is the unread one with every 600 at 400', () => {
-    const [unread, , read] = rowsOf(
-      mail(
-        mailView({
-          rows: [
-            { n: 1, sender: 'Amazon', subject: 'Shipped', when: 'Mon', unread: true, starred: false },
-            { n: 2, sender: 'Mark', subject: 'Hike', when: 'Tue', unread: false, starred: false },
-            { n: 1, sender: 'Amazon', subject: 'Shipped', when: 'Mon', unread: false, starred: false },
-          ],
-        }),
-      ),
+    const shipped = { sender: 'Amazon', subject: 'Shipped', when: 'Mon', starred: false }
+    const [unread, read] = rowsOf(
+      mail({
+        rows: [
+          { ref: mailRef('a'), pos: 1, ...shipped, unread: true },
+          { ref: mailRef('b'), pos: 1, ...shipped, unread: false },
+        ],
+      }),
     )
     expect(unread).toContain('Unread.')
     expect(read).toBe(unread?.replaceAll('font-semibold', 'font-normal').replace('<span class="sr-only">Unread.</span>', ''))
   })
 
   it('puts each row on two lines where the island is narrow: sender and date, then subject', () => {
-    const row = rowsOf(mail(mailView()))[0]
+    const row = rowsOf(mail())[0]
     expect(cell(row, 'Mark Davies')).toContain('@max-[32rem]:col-start-2')
     expect(cell(row, '9:27 AM')).toContain('@max-[32rem]:col-start-3')
     expect(cell(row, 'Re: Hiking trip Saturday')).toContain('@max-[32rem]:row-start-2')
   })
 
   it('takes clicks on its rows and tabs while nothing waits', () => {
-    const html = mail(mailView())
+    const html = mail()
     expect([...rowsOf(html), ...tabsOf(html)].some((button) => button.includes('aria-disabled'))).toBe(false)
     expect(rowsOf(html).every((row) => row.includes('cursor-pointer'))).toBe(true)
   })
 
-  it('marks the row a question is about, and lets no row or tab be clicked', () => {
-    const html = mail(mailView({ asking: 5 }), { locked: true })
+  it('locks only the row a question is about: the other rows and the tabs still take clicks', () => {
+    const html = mail({ waitingOn: 'm5' })
     const rows = rowsOf(html)
-    expect(rows[4]).toContain('bg-tint')
-    expect(rows[4]).toContain('Splash is asking about this one')
-    expect(rows.filter((row) => row.includes('Splash is asking'))).toHaveLength(1)
-    expect(rows.every((row) => row.includes('aria-disabled="true"') && row.includes('cursor-default'))).toBe(true)
-    expect(tabsOf(html).every((tab) => tab.includes('aria-disabled="true"'))).toBe(true)
-  })
-
-  it('lets no row be clicked while a turn runs', () => {
-    const rows = rowsOf(mail(mailView(), { locked: true }))
-    expect(rows.every((row) => row.includes('aria-disabled="true"'))).toBe(true)
-    expect(rows.some((row) => / bg-tint /.test(row))).toBe(false)
+    expect(rows[4]).toContain('aria-disabled="true"')
+    expect(rows[4]).toContain('cursor-default')
+    expect(html.match(new RegExp(ASKING, 'g'))).toHaveLength(1)
+    expect(rows.slice(0, 4).some((row) => row.includes('aria-disabled'))).toBe(false)
+    expect(tabsOf(html).some((tab) => tab.includes('aria-disabled'))).toBe(false)
   })
 
   it('says when the list is empty', () => {
-    const html = mail(mailView({ rows: [] }))
+    const html = mail({ rows: [] })
     expect(html).toContain('No emails here.')
     expect(rowsOf(html)).toEqual([])
   })
 
-  it('says in one line when Mail could not be reached, and keeps the list as it was', () => {
-    const html = mail(mailView(), { failure: 'Could not reach Mail.' })
+  it('says in one line when Mail could not be reached, and keeps the rows it had', () => {
+    const html = mail({ failure: failureLine('list', 'Mail') })
     expect(html).toContain('<p role="status"')
     expect(html).toContain('Could not reach Mail.')
     expect(rowsOf(html)).toHaveLength(5)
-    expect(mail(mailView())).not.toContain('role="status"')
+    expect(mail()).not.toContain('role="status"')
+    expect(failureLine('open', 'Mail')).toBe("Couldn't open that email.")
   })
 
-  it('shows an open email: back to the list, its number, its subject and each message', () => {
-    const html = mail(
-      mailView({
-        open: {
-          n: 2,
-          subject: 'Dinner next week?',
-          messages: [
-            { who: 'Sarah Chen', when: 'Yesterday, 6:02 PM', text: 'Are you free Thursday?\n\nSarah' },
-          ],
-        },
-      }),
-    )
+  it('shows an open email: back to the list, its position, its subject and each message', () => {
+    const html = mail({ open: { pos: 2, email: dinner } })
     expect(html).toMatch(/<button type="button" id="mail-back"[^>]*>.*Back to .*Latest<\/span><\/button>/)
     // Its place on the list alone: Mail has no total, and the list may go on past the rows loaded.
     expect(html).toContain('<span class="shrink-0 text-meta text-ink-muted tabular-nums">Email 2</span>')
-    expect(mail(mailView({ more: true, open: { n: 2, subject: 'Hike', messages: [] } }))).not.toMatch(/\d of \d/)
+    expect(mail({ more: true, open: { pos: 2, email: dinner } })).not.toMatch(/\d of \d/)
     expect(html).toContain('Dinner next week?</h3>')
     expect(html).toMatch(/<span class="text-row font-semibold">Sarah Chen<\/span><span class="text-meta text-ink-muted">Yesterday, 6:02 PM<\/span>/)
     expect(html).toMatch(/whitespace-pre-wrap[^>]*>Are you free Thursday\?\n\nSarah<\/p>/)
@@ -901,11 +760,19 @@ describe('Mail in the island', () => {
     expect(html).not.toMatch(/>(Reply|Archive)</)
   })
 
+  it('shows only the way back while the email is being read, and no position for one opened with no list', () => {
+    const reading = mail({ open: { pos: 2, email: undefined } })
+    expect(reading).toContain('id="mail-back"')
+    expect(reading).not.toContain('</h3>')
+    expect(mail({ open: { pos: null, email: dinner } })).not.toContain('Email ')
+  })
+
   it("keeps someone else's text inert: no markup, link or image comes alive", () => {
-    const html = mail(
-      mailView({
-        open: {
-          n: 1,
+    const html = mail({
+      open: {
+        pos: 1,
+        email: {
+          ref: mailRef('x'),
           subject: '<img src=x onerror=alert(1)>',
           messages: [
             {
@@ -915,8 +782,8 @@ describe('Mail in the island', () => {
             },
           ],
         },
-      }),
-    )
+      },
+    })
     expect(html).not.toMatch(/<(script|a|img|b)[\s>]/)
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;')
@@ -924,7 +791,7 @@ describe('Mail in the island', () => {
   })
 
   it('draws its rows with the focus ring inside, where the scrolling list cannot cut it', () => {
-    expect(rowsOf(mail(mailView())).every((row) => row.includes('focus-visible:-outline-offset-2'))).toBe(true)
+    expect(rowsOf(mail()).every((row) => row.includes('focus-visible:-outline-offset-2'))).toBe(true)
   })
 
   /** The markup inside the island's scrolling part, and the markup before it. */
@@ -934,7 +801,7 @@ describe('Mail in the island', () => {
   }
 
   it('scrolls only the rows: the head, the search box and the tabs stay pinned above them', () => {
-    const { pinned, scrolled } = parts(mail(mailView()))
+    const { pinned, scrolled } = parts(mail())
     expect(pinned).toContain('id="close-app"')
     expect(pinned).toContain('role="search"')
     expect(tabsOf(pinned)).toHaveLength(3)
@@ -943,8 +810,8 @@ describe('Mail in the island', () => {
   })
 
   it('scrolls only the messages of an open email: the way back and the subject stay pinned', () => {
-    const open = { n: 2, subject: 'Dinner next week?', messages: [{ who: 'Sarah Chen', when: 'Yesterday', text: 'Free Thursday?' }] }
-    const { pinned, scrolled } = parts(mail(mailView({ open })))
+    const open = { ...dinner, messages: [{ who: 'Sarah Chen', when: 'Yesterday', text: 'Free Thursday?' }] }
+    const { pinned, scrolled } = parts(mail({ open: { pos: 2, email: open } }))
     expect(pinned).toContain('id="mail-back"')
     expect(pinned).toContain('Dinner next week?</h3>')
     expect(scrolled).toContain('Free Thursday?')
@@ -952,34 +819,34 @@ describe('Mail in the island', () => {
   })
 
   it('keeps one side inset for the search box, the tabs, the rows and the open email', () => {
-    const list = mail(mailView())
+    const list = mail()
     expect(list).toMatch(/<form role="search" class="mx-5 [^"]*@max-\[32rem\]:mx-3\.5/)
     expect(list).toMatch(/class="island-tabs [^"]* px-5 [^"]*@max-\[32rem\]:px-3\.5/)
     expect(rowsOf(list).every((row) => / px-5 .*@max-\[32rem\]:px-3\.5/.test(row))).toBe(true)
-    const open = mail(mailView({ open: { n: 1, subject: 'Hike', messages: [] } }))
+    const open = mail({ open: { pos: 1, email: { ...dinner, messages: [] } } })
     expect(open).toMatch(/<h3 class="[^"]*\bpx-5 [^"]*@max-\[32rem\]:px-3\.5/)
     expect(open).toMatch(/class="island-scroll relative px-5 @max-\[32rem\]:px-3\.5"/)
   })
 
-  it('marks each email of the list with its number, and none of an open email', () => {
+  it('marks each email of the list with its position, and none of an open email', () => {
     const marks = (html: string) => [...html.matchAll(/data-row="(\d+)"/g)].map((match) => match[1])
-    expect(marks(mail(mailView()))).toEqual(['1', '2', '3', '4', '5'])
-    expect(marks(mail(mailView({ open: { n: 1, subject: 'Hike', messages: [] } })))).toEqual([])
+    expect(marks(mail())).toEqual(['1', '2', '3', '4', '5'])
+    expect(marks(mail({ open: { pos: 1, email: dinner } }))).toEqual([])
   })
 
   it('closes a list stopped at 200 with one line that says how to find older ones', () => {
-    const rows = Array.from({ length: 200 }, (_, i) => ({
-      n: i + 1,
+    const rows: MailRow[] = Array.from({ length: 200 }, (_, i) => ({
+      ref: mailRef(`g${i}`),
+      pos: i + 1,
       sender: 'Garden Weekly',
       subject: `What to plant this week, no. ${i + 1}`,
       when: 'Nov 9',
       unread: false,
       starred: false,
     }))
-    const html = mail(mailView({ rows }))
+    const html = mail({ rows })
     const end = html.slice(html.lastIndexOf('</li>')).replace(/<[^>]+>/g, '')
     expect(end).toBe('That&#x27;s the first 200. Search to find older ones.')
-    expect(mail(mailView({ rows, more: true }))).toContain('Loading more…')
+    expect(mail({ rows, more: true })).toContain('Loading more…')
   })
 })
-

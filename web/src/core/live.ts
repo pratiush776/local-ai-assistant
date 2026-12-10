@@ -1,6 +1,6 @@
 import type { Api } from './api'
 import { readEvents } from './sse'
-import type { Attachment, Job, Part, TurnEvent } from './types'
+import type { Attachment, Job, Part, Ref, Screen, Show, TurnEvent } from './types'
 import { answerStart, applyEvent, joinStart, startTurn, type LiveTurn } from './turn'
 
 /** The turn a chat is drawing from its event stream, until the chat is read again. */
@@ -35,6 +35,8 @@ export interface SendOptions {
   speak?: boolean
   /** The pictures uploaded for the message, which it carries. */
   attachments?: Attachment[]
+  /** What is on the screen as it is sent, when an app is open: sent again with a retry. */
+  screen?: Screen | null
   /**
    * Told each event of the message's stream as it is drawn, with the client id the message
    * was sent with: the id its spoken answer is asked for by.
@@ -52,6 +54,14 @@ export interface LiveHooks {
   turnEnded(threadId: string): Promise<void>
   /** The backend stopped answering in the middle of a turn. */
   unreachable(threadId: string): void
+  /**
+   * The assistant showed a list or an item (`show`). `live`: on a stream this page opened
+   * (a message, an answer) or joined again after it broke; not on a turn joined from its
+   * start (`join`, after a reload), where it is history.
+   */
+  shown(threadId: string, show: Show, live: boolean): void
+  /** The assistant changed these items (`changed`). */
+  changed(refs: Ref[]): void
 }
 
 /** Consecutive failed attempts to reach a turn's stream before it is given up. */
@@ -103,8 +113,9 @@ export class LiveTurns {
     const attachments = options.attachments ?? []
     const key = this.begin(threadId, { user: text, user_attachments: attachments, parts: [], jobs: [] }, base)
     const ids = attachments.map((attachment) => attachment.id)
+    const screen = options.screen ?? null
     // Sending the same client_id again joins the turn it already started (web/API.md).
-    const open = () => this.api.send(threadId, text, clientId, options.speak, ids)
+    const open = () => this.api.send(threadId, text, clientId, options.speak, ids, screen)
     const { onEvent } = options
     const told = onEvent && ((event: TurnEvent) => onEvent(event, clientId))
     return new Promise((resolve) => {
@@ -222,7 +233,9 @@ export class LiveTurns {
       }
       if (res?.ok && res.body) {
         report('started')
-        const outcome = await this.consume(threadId, key, res.body, told)
+        // A turn joined from its start is history; one this page opened is live, also when
+        // joined again after its stream broke.
+        const outcome = await this.consume(threadId, key, res.body, open !== null, told)
         if (outcome === 'done') {
           // A message refused as busy was never recorded: reading the chat again would take
           // it off the screen. It stays, with its line and Try again. An answer refused as
@@ -256,6 +269,7 @@ export class LiveTurns {
     threadId: string,
     key: number,
     body: ReadableStream<Uint8Array>,
+    live: boolean,
     told?: (event: TurnEvent) => void,
   ): Promise<'done' | 'broken' | 'replaced'> {
     try {
@@ -267,6 +281,8 @@ export class LiveTurns {
         this.put(threadId, { ...entry, turn })
         told?.(event)
         if (event.event === 'turn') this.hooks.turnStarted(threadId)
+        if (event.event === 'show') this.hooks.shown(threadId, event.data, live)
+        if (event.event === 'changed') this.hooks.changed(event.data.refs)
         if (turn.ended) return 'done'
       }
     } catch {

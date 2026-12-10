@@ -1,7 +1,8 @@
+import { appName } from '../core/apps'
 import { copyText, mediaStarted } from '../core/decisions'
 import type { Ending } from '../core/endings'
 import { madePictures, tiledJobs, withMadePictures } from '../core/jobs'
-import type { Attachment, Job, Part } from '../core/types'
+import type { Attachment, Job, Part, ShownList } from '../core/types'
 import { useJobs } from '../services'
 import { AttachmentList } from './Attachments'
 import { CopyAnswer } from './CopyAnswer'
@@ -40,11 +41,40 @@ interface Props {
   onAnswer?: (requestId: string, answer: 'yes' | 'no') => void
   /** The question answered by a press on this screen: the focus stays at its place. */
   pressed?: string | null
+  /** Opens a list or an item the assistant showed in the chat's island (its "Show" offer). */
+  onShow?: (show: ShownList) => void
+}
+
+/**
+ * Under an answer, where the assistant showed a list or an item: one quiet line, its words
+ * ("Unread emails", or the app's name for an item alone) and **Show**, which opens it in
+ * the island. A list drawn in the island as it came is offered all the same, so the answer
+ * reads the same live and read back.
+ */
+export function ShowOffer({ show, onShow }: { show: ShownList; onShow?: (show: ShownList) => void }) {
+  const words = show.what ? show.what.label.charAt(0).toUpperCase() + show.what.label.slice(1) : appName(show.app)
+  return (
+    <button
+      type="button"
+      onClick={onShow && (() => onShow(show))}
+      className="-ms-3 flex min-h-11 max-w-full cursor-pointer items-center gap-1 self-start rounded-full px-3 text-meta text-ink-muted pointer-fine:hover:bg-tint"
+    >
+      <span className="min-w-0 truncate">{words}</span>
+      <span aria-hidden="true">·</span>
+      <span className="shrink-0 font-medium text-ink">Show</span>
+    </button>
+  )
+}
+
+/** The quiet line a change made by hand left in the chat: one muted line, no bubble. */
+export function HandLine({ line }: { line: string }) {
+  return <p className="text-meta text-ink-muted">{line}</p>
 }
 
 /**
  * The assistant's answer: what is attached to it, then its text plain on the page (no
- * bubble, no avatar, no name) and its questions as cards or receipts, in the order they came.
+ * bubble, no avatar, no name), its questions as cards or receipts, the "Show" offer of each
+ * list it showed and the quiet line of a change made by hand, in the order they came.
  */
 export function Answer({
   threadId,
@@ -61,6 +91,7 @@ export function Answer({
   answering = null,
   onAnswer,
   pressed = null,
+  onShow,
 }: Props) {
   const doing = parts.some((part) => part.type === 'decision' && part.outcome === 'doing')
   const copy = copyText(parts)
@@ -101,6 +132,10 @@ export function Answer({
                 </div>
               )
             }
+            if (part.type === 'shown') {
+              return <ShowOffer key={`shown-${part.show.id}`} show={part.show} onShow={onShow} />
+            }
+            if (part.type === 'hand') return <HandLine key={`hand-${index}`} line={part.line} />
             if (mediaStarted(part)) return null
             const { decision } = part
             return (

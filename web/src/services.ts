@@ -1,25 +1,45 @@
 import { createContext, useContext, useEffect, useRef, useSyncExternalStore } from 'react'
-import { queryOptions, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import {
+  infiniteQueryOptions,
+  queryOptions,
+  useQueries,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+  type QueryClient,
+  type QueryKey,
+} from '@tanstack/react-query'
 import { useOutletContext } from 'react-router'
-import { ApiError, type Api } from './core/api'
+import { ApiError, type Api, type ListQuery } from './core/api'
 import type { SaveWatch } from './core/chats'
-import type { DraftChat } from './core/draft'
 import type { LiveEntry, LiveTurns, SendOptions, SendResult } from './core/live'
+import { LIST_CEILING } from './core/lists'
+import { lookOfShow, type Look, type Looks } from './core/looks'
 import type { LocalPictures } from './core/tray'
 import type { Voice, VoiceState } from './core/voice'
 import type { WaitingMessage, WaitingMessages } from './core/waiting'
-import { newestView } from './core/apps'
 import { isActive, newestJob, POLL_MS } from './core/jobs'
 import { speaksReply } from './core/replies'
-import type { AppId, FeatureName, Features, Job, Thread, ThreadSummary, View } from './core/types'
+import type {
+  AppId,
+  AppInfo,
+  FeatureName,
+  Features,
+  Items,
+  Job,
+  Ref,
+  Show,
+  Thread,
+  ThreadSummary,
+} from './core/types'
 
 export interface Services {
   api: Api
   live: LiveTurns
   /** The chats this page asked to save to memory, to spot a saving that failed. */
   saves: SaveWatch
-  /** The new-chat screen's draft chat, where the apps opened on that screen live. */
-  draft: DraftChat
+  /** How each place's island looks, and the place on the screen. */
+  looks: Looks
   /** The microphone held to talk, and the spoken answers played. */
   voice: Voice
   /** The pictures of messages sent from this page, drawn from this device until the backend's are. */
@@ -38,23 +58,11 @@ export function useServices(): Services {
 
 /** What the page (Shell) gives the screen it holds. */
 export interface ShellContext {
-  /** An app chosen from an Apps menu: the chats panel's, or the island's own. */
-  openApp: (app: AppId) => Promise<void>
-  /**
-   * The chat whose app is being switched (another app asked for while one is open, and
-   * not answered yet): its island holds as the pill. `null` while none is.
-   */
-  switching: string | null
-  /** Closes the app of the chat `thread` once the switch running there is answered. */
-  closeAfterSwitch: (thread: string) => Promise<void>
-  /**
-   * The line that says an app could not be opened or closed, while an app is open on the
-   * screen: the island shows it, since it would cover it at the top of the screen.
-   */
-  appFailed: string | null
+  /** An app chosen from an Apps menu (the chats panel's, or the island's own): it opens on the screen. */
+  openApp: (app: AppId) => void
 }
 
-/** What the page (Shell) gives the screen it holds: its apps' handlers and their state. */
+/** What the page (Shell) gives the screen it holds: the way to open an app. */
 export function useShell(): ShellContext {
   return useOutletContext<ShellContext>()
 }
@@ -74,10 +82,10 @@ export function useAnswering(threadId: string): boolean {
   })
 }
 
-/** The new-chat screen's draft chat, if there is one, redrawn as it changes. */
-export function useDraftChat(): string | undefined {
-  const { draft } = useServices()
-  return useSyncExternalStore(draft.subscribe, draft.current)
+/** The island of `place` (a chat's id, or `NEW_CHAT`), redrawn as it changes; `null` while no app is open there. */
+export function useLook(place: string): Look | null {
+  const { looks } = useServices()
+  return useSyncExternalStore(looks.subscribe, () => looks.get(place))
 }
 
 /** The message a chat's live turn is answering, if it has one. */
@@ -294,6 +302,7 @@ export function useAwayFollower(): void {
       const result = await live.send(message.threadId, message.text, base, {
         ...replyVoice(message.threadId, message.speak),
         attachments: message.attachments,
+        screen: message.screen,
       })
       if (result === 'started') await turnOver(live, message.threadId)
       return result
@@ -390,7 +399,6 @@ export async function createChat(api: Api, queryClient: QueryClient): Promise<st
     deleting: false,
     created_at: new Date().toISOString(),
     stats: { context_tokens: null, window_tokens: 0, turns: 0, summaries: 0 },
-    view: null,
   }
   queryClient.setQueryData(threadQuery(api, id).queryKey, empty)
   return id
@@ -415,21 +423,135 @@ export function useLatestThread(threadId: string | undefined): {
   return { thread, latest: listed && thread && listReadAt > threadReadAt ? listed : thread }
 }
 
-/**
- * The open chat's app view, the newest the page has (`newestView`), and whether a turn
- * runs in the chat: the live one drawn here, else the chat as read.
- */
-export function useAppView(threadId: string | undefined): { view: View | null; running: boolean } {
-  const { api } = useServices()
-  const { data: thread } = useQuery({ ...threadQuery(api, threadId ?? ''), enabled: !!threadId })
-  const entry = useLiveTurn(threadId)
-  return {
-    view: newestView(thread?.view, entry?.turn.view),
-    running: entry ? !entry.turn.ended : (thread?.running ?? false),
-  }
-}
-
 /** A missing chat is an answer, not a hiccup: asking again will not bring it back. */
 export function retryUnlessMissing(failureCount: number, error: Error): boolean {
   return !(error instanceof ApiError && error.status === 404) && failureCount < 3
+}
+
+/** A refusal (any 4xx: `not_connected`, a bad tab) is an answer too; a failure is tried again. */
+export function retryUnlessRefused(failureCount: number, error: Error): boolean {
+  return !(error instanceof ApiError && error.status < 500) && failureCount < 3
+}
+
+/** How often each list the page keeps is read again, in ms: every 5 minutes. */
+export const LIST_REFRESH_MS = 5 * 60_000
+
+/** The apps the island holds, read once. */
+export const appsQuery = (api: Api) => queryOptions({ queryKey: ['apps'], queryFn: api.apps, staleTime: Infinity })
+
+/**
+ * One list of an app (a tab, or search words), kept by the page as the batches it has
+ * read: shown at once when it is opened, and read again then, every 5 minutes, when the
+ * window takes the focus, and when the assistant changes one of its items (`changed`).
+ * Its next batch is asked for up to `LIST_CEILING` rows.
+ */
+export const itemsQuery = (api: Api, app: AppId, ask: ListQuery) =>
+  infiniteQueryOptions({
+    queryKey: ['items', app, ask],
+    queryFn: ({ pageParam }) => api.items(app, ask, pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last: Items, pages: Items[]) =>
+      pages.reduce((rows, page) => rows + page.rows.length, 0) >= LIST_CEILING ? null : last.next,
+    refetchInterval: LIST_REFRESH_MS,
+    refetchOnWindowFocus: true,
+    retry: retryUnlessRefused,
+  })
+
+/** An item of an app, open (Mail's email), kept as lists are. */
+export const itemQuery = (api: Api, app: AppId, id: string) =>
+  queryOptions({
+    queryKey: ['item', app, id],
+    queryFn: () => api.item(app, id),
+    refetchOnWindowFocus: true,
+    retry: retryUnlessRefused,
+  })
+
+/** The questions waiting across the chats: read as the page opens, on focus, and after each turn. */
+export const waitingQuery = (api: Api) => queryOptions({ queryKey: ['waiting'], queryFn: api.waiting })
+
+/** The rows a list holds, its batches one after another, up to the ceiling. */
+export function rowsOf<R extends Items['rows'][number]>(data: InfiniteData<Items> | undefined): R[] {
+  return (data?.pages.flatMap((page) => page.rows) ?? []).slice(0, LIST_CEILING) as R[]
+}
+
+/** A query key of an app's lists (`items`) or of its open items (`item`), or neither. */
+const appOf = (key: QueryKey): string | null =>
+  (key[0] === 'items' || key[0] === 'item') && typeof key[1] === 'string' ? key[1] : null
+
+/**
+ * The assistant (or a hand) changed `refs`: every list of an app of those kinds (`apps`, as
+ * `/v0/apps` lists them; all of them while that is not read) and those items are read
+ * again. The Clock lists reminders, so a reminder changed reads it again too.
+ */
+export function invalidateRefs(queryClient: QueryClient, apps: AppInfo[] | undefined, refs: Ref[]): Promise<unknown> {
+  const kinds = new Set(refs.map((ref) => ref.kind))
+  const touched = apps === undefined ? null : new Set(apps.filter((info) => kinds.has(info.kind)).map((info) => info.app))
+  const ids = new Set(refs.map((ref) => ref.id))
+  return queryClient.invalidateQueries({
+    predicate: ({ queryKey }) => {
+      const app = appOf(queryKey)
+      if (app === null || (touched !== null && !touched.has(app as AppId))) return false
+      return queryKey[0] === 'items' || ids.has(queryKey[2] as string)
+    },
+  })
+}
+
+/**
+ * Mail's rows and open emails leave the page: the lists and emails it kept are emptied
+ * (one on the screen is read again), and no island keeps an email open or a list of emails
+ * the assistant showed. On a Gmail sign-out, and whenever a read of Mail is refused as not
+ * connected.
+ */
+export function forgetMail(queryClient: QueryClient, looks: Looks): Promise<void> {
+  looks.forgetMail()
+  return queryClient.resetQueries({
+    predicate: (query) => appOf(query.queryKey) === 'mail' && query.state.data !== undefined,
+  })
+}
+
+/** A read the page kept failed: refused as not connected, Mail is forgotten (`forgetMail`). */
+export function readFailed(queryClient: QueryClient, looks: Looks, error: unknown, key: QueryKey): void {
+  if (appOf(key) === 'mail' && error instanceof ApiError && error.status === 409 && error.error === 'not_connected') {
+    void forgetMail(queryClient, looks)
+  }
+}
+
+/**
+ * A `show` for the chat `threadId`: drawn in its island only when it arrived live and that
+ * chat is the one in view (the island then opens on it, its rows and its email shown at
+ * once); otherwise it is the "Show" offer under its answer. True when it was drawn.
+ */
+export function showLive(
+  queryClient: QueryClient,
+  api: Api,
+  looks: Looks,
+  threadId: string,
+  show: Show,
+  live: boolean,
+): boolean {
+  if (!live || looks.inView() !== threadId) return false
+  const look = lookOfShow({ ...show, open: show.open?.ref ?? null })
+  if (show.open) queryClient.setQueryData(itemQuery(api, show.app, show.open.ref.id).queryKey, show.open)
+  const { list } = look
+  if (!('shown' in list) && show.what) {
+    const key = itemsQuery(api, show.app, list).queryKey
+    if (queryClient.getQueryData(key) === undefined) {
+      queryClient.setQueryData(key, { pages: [{ rows: show.rows, next: show.next, what: show.what.label }], pageParams: [null] })
+    }
+  }
+  looks.set(threadId, look)
+  return true
+}
+
+/**
+ * The quiet line a hand change wrote into the chat `threadId`: drawn at once as the last
+ * part of its latest turn, where the chat as read has it.
+ */
+export function addHandLine(queryClient: QueryClient, api: Api, threadId: string, line: string, refs: Ref[]): void {
+  queryClient.setQueryData<Thread>(threadQuery(api, threadId).queryKey, (thread) => {
+    const last = thread?.turns.at(-1)
+    if (!thread || !last) return thread
+    const turn = { ...last, parts: [...last.parts, { type: 'hand' as const, line, refs }] }
+    return { ...thread, turns: [...thread.turns.slice(0, -1), turn] }
+  })
 }

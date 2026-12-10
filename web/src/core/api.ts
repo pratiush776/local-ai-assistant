@@ -1,5 +1,7 @@
 import type {
   About,
+  AppId,
+  AppInfo,
   Attachment,
   AttachmentKind,
   Away,
@@ -8,12 +10,16 @@ import type {
   FeatureName,
   Features,
   FeatureSwitch,
+  Items,
   Job,
   JobState,
   Models,
   ModelSwitch,
+  OpenEmail,
   PictureJob,
+  Ref,
   SaveResult,
+  Screen,
   Settings,
   Status,
   Thread,
@@ -21,10 +27,8 @@ import type {
   Turn,
   VideoJob,
   VideoStage,
-  View,
-  ViewAction,
-  ViewResult,
   VoiceReadiness,
+  WaitingQuestion,
 } from './types'
 import type { VoiceTimings } from './stopwatch'
 
@@ -65,6 +69,13 @@ const NO_VOICE: VoiceAbility = {
   voices: [],
   styles: [],
   paces: [],
+}
+
+/** The word of a refusal's body (`{"error": "<word>"}`), or `null` when it names none. */
+async function refusalWord(res: Response): Promise<string | null> {
+  const body: unknown = await res.json().catch(() => null)
+  const word = (body as { error?: unknown } | null)?.error
+  return typeof word === 'string' ? word : null
 }
 
 /** The backend refused a voice call because voice is not switched on and ready (409 `voice_off`). */
@@ -172,13 +183,28 @@ const readTurn = (turn: Turn): Turn => ({
 
 export class ApiError extends Error {
   readonly status: number
+  /** The word of a refusal's body (`{"error": "not_connected"}`), when it names one. */
+  readonly error: string | null
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, error: string | null = null) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.error = error
   }
 }
+
+/** A list of an app, as asked for: one of its tabs (`null` for an app with none), or search words. */
+export type ListQuery = { tab: string | null } | { q: string }
+
+/**
+ * How a hand change was taken: made (the items it changed, and the quiet line written into
+ * the chat, `null` when none was), or refused: a question waits on the item, a turn runs in
+ * the chat, or Splash is away making a video.
+ */
+export type ActResult =
+  | { kind: 'done'; changed: Ref[]; line: string | null }
+  | { kind: 'refused'; reason: 'waiting' | 'busy' | 'away' }
 
 /**
  * The calls of web/API.md. `base` is the backend's origin; an empty string means the
@@ -202,6 +228,17 @@ export function createApi(base: string) {
     }
     return (await res.json()) as T
   }
+
+  /** As `json`, and a refusal's error word is kept on the `ApiError`. */
+  async function read<T>(path: string, init?: RequestInit): Promise<T> {
+    const res = await fetch(url(path), init)
+    if (!res.ok) {
+      const word = await refusalWord(res)
+      throw new ApiError(res.status, `${init?.method ?? 'GET'} ${path} answered ${res.status}`, word)
+    }
+    return (await res.json()) as T
+  }
+  const app = (name: AppId) => `/v0/apps/${encodeURIComponent(name)}`
 
   return {
     status: async (): Promise<Status> => {
@@ -351,9 +388,17 @@ export function createApi(base: string) {
 
     /**
      * Sends a message, with the ids of the pictures uploaded for it (`attachments`); `speak`
-     * when it was spoken, so its answer is read aloud too.
+     * when it was spoken, so its answer is read aloud too; `screen`, what is on the screen
+     * when an app is open.
      */
-    send: (id: string, text: string, clientId: string, speak?: boolean, attachments: string[] = []) =>
+    send: (
+      id: string,
+      text: string,
+      clientId: string,
+      speak?: boolean,
+      attachments: string[] = [],
+      screen: Screen | null = null,
+    ) =>
       fetch(url(`${thread(id)}/messages`), {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
@@ -362,6 +407,7 @@ export function createApi(base: string) {
           client_id: clientId,
           ...(speak ? { speak: true } : {}),
           ...(attachments.length > 0 ? { attachments } : {}),
+          ...(screen ? { screen } : {}),
         }),
       }),
 
@@ -378,35 +424,51 @@ export function createApi(base: string) {
         headers: { accept: 'text/event-stream' },
       }),
 
+    /** The apps the island holds, in the order the page lists them. */
+    apps: async () => (await read<{ apps: AppInfo[] }>('/v0/apps')).apps,
+
     /**
-     * A click in the chat's island, naming the `version` of the view it was made on
-     * (`null` for `start`, which is made with no view). A refusal is an answer (`stale`,
-     * `busy`); anything else that is not the new view (`null` only after `close`), the
-     * backend not reached included, is `failed`.
+     * One batch of an app's list: of a tab or search words (`ask`), after `cursor` (the
+     * batch before's `next`). Throws an `ApiError` carrying the refusal's word
+     * (`not_connected`, `unreachable`, …).
      */
-    view: async (id: string, click: ViewAction, version: number | null): Promise<ViewResult> => {
-      let res: Response
-      try {
-        res = await fetch(url(`${thread(id)}/view`), {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(version === null ? click : { ...click, version }),
-        })
-      } catch {
-        return { kind: 'failed' }
-      }
-      const body: unknown = await res.json().catch(() => null)
-      if (res.ok) {
-        const view = (body as { view?: View | null } | null)?.view
-        if (view === null && click.action === 'close') return { kind: 'view', view: null }
-        return view ? { kind: 'view', view } : { kind: 'failed' }
-      }
-      if (res.status === 409) {
-        const reason = (body as { error?: unknown } | null)?.error
-        if (reason === 'stale' || reason === 'busy') return { kind: reason }
-      }
-      return { kind: 'failed' }
+    items: (name: AppId, ask: ListQuery, cursor: string | null = null): Promise<Items> => {
+      const query = new URLSearchParams()
+      if ('q' in ask) query.set('q', ask.q)
+      else if (ask.tab !== null) query.set('tab', ask.tab)
+      if (cursor !== null) query.set('cursor', cursor)
+      const search = query.toString()
+      return read<Items>(`${app(name)}/items${search ? `?${search}` : ''}`)
     },
+
+    /** The item `id` of an app, open (Mail's email). Throws as `items` does. */
+    item: (name: AppId, id: string) => read<OpenEmail>(`${app(name)}/items/${encodeURIComponent(id)}`),
+
+    /**
+     * A change made by hand to the item `id` (a reminder done or not done), with the chat in
+     * view (`threadId`) for its quiet line. A refusal named in `ActResult` is an answer;
+     * any other throws.
+     */
+    act: async (name: AppId, id: string, action: string, threadId: string | null): Promise<ActResult> => {
+      const path = `${app(name)}/items/${encodeURIComponent(id)}/act`
+      const res = await fetch(url(path), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(threadId === null ? { action } : { action, thread_id: threadId }),
+      })
+      if (res.ok) {
+        const body = (await res.json()) as { changed?: Ref[]; line?: string | null }
+        return { kind: 'done', changed: body.changed ?? [], line: body.line ?? null }
+      }
+      const word = await refusalWord(res)
+      if (res.status === 409 && (word === 'waiting' || word === 'busy' || word === 'away')) {
+        return { kind: 'refused', reason: word }
+      }
+      throw new ApiError(res.status, `POST ${path} answered ${res.status}`, word)
+    },
+
+    /** The questions waiting across the chats, oldest first. */
+    waiting: async () => (await read<{ waiting: WaitingQuestion[] }>('/v0/waiting')).waiting,
 
     stop: (id: string) => json<{ stopped: boolean }>(`${thread(id)}/stop`, { method: 'POST' }),
 

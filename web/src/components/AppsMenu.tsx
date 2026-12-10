@@ -80,10 +80,7 @@ interface Props {
   size: string
   /** The menu is in the chats sheet, where there is no room beside the panel. */
   sheet: boolean
-  /**
-   * Opens the app in the open chat's island, or, on the new-chat screen, over it, in its
-   * draft chat.
-   */
+  /** Opens the app in the open chat's island, or, on the new-chat screen, over it. */
   onOpenApp: (app: AppId) => void
 }
 
@@ -124,8 +121,6 @@ export function AppsMenu({ size, sheet, onOpenApp }: Props) {
 interface SwitcherProps {
   /** The app open in the island (an app the page does not know included). */
   app: string
-  /** The rows and the tabs wait (a question is about a row, or a turn runs): so does this. */
-  locked: boolean
   /** Opens another app in the island, as the Apps menu of the chats panel does. */
   onOpenApp: (app: AppId) => void
 }
@@ -133,25 +128,20 @@ interface SwitcherProps {
 /**
  * The open app's name at the head of the island, as a button with a small chevron: it
  * opens the menu of the apps under it, the open one ticked. Another app chosen takes this
- * one's place in the island; the open one only closes the menu. While the rows wait it is
- * off, as the tabs are: it keeps its place and its focus, and its menu does not open (an
- * open one closes). Its target is 2.75rem high; the pill it shows is smaller.
+ * one's place in the island; the open one only closes the menu. Its target is 2.75rem
+ * high; the pill it shows is smaller.
  */
-export function AppSwitcher({ app, locked, onOpenApp }: SwitcherProps) {
+export function AppSwitcher({ app, onOpenApp }: SwitcherProps) {
   const [open, setOpen] = useState(false)
-  if (open && locked) setOpen(false)
   const name = appName(app)
   const press = useDip()
   return (
-    <Menu.Root open={open} onOpenChange={(next) => setOpen(next && !locked)}>
+    <Menu.Root open={open} onOpenChange={setOpen}>
       <Menu.Trigger
         {...press}
         id={APP_SWITCHER_ID}
         aria-label={`Switch app, current: ${name}`}
-        aria-disabled={locked || undefined}
-        className={`group flex min-h-11 items-center rounded-full outline-none ${
-          locked ? 'cursor-default' : 'cursor-pointer'
-        }`}
+        className="group flex min-h-11 cursor-pointer items-center rounded-full outline-none"
       >
         {/* The focus ring is drawn round the pill, as on any other button. Switching app,
             the island folds into this pill (ISLAND_TITLE). */}

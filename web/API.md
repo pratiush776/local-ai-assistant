@@ -24,7 +24,7 @@ to the backend (the page still calls its own origin).
 | `GET /v0/threads/{id}` | One chat, as it was shown. | `{"thread_id", "title", "turns": [Turn], "running", "naming", "memory", "deleting", "created_at", "stats": Stats}`; `404` when there is no such chat |
 | `DELETE /v0/threads/{id}?unsaved=save\|discard` | Deletes a chat (see "Deleting a chat"). | `204` deleted; `202` `{"memory": "saving"}` it is being saved to memory and is deleted after; `409` `{"error": "not_saved" \| "saving" \| "busy"}`; `404` no such chat; `422` `{"error": "unsaved"}` when `unsaved` is anything else; `500` `{"error": "leftovers"}` deleted, but not everything of it could be erased |
 | `POST /v0/threads/{id}/save` | Saves a chat to memory now; the chat stays (see "Saving a chat to memory now"). | `202` `{"memory": "saving"}`; `204` nothing to do; `409` `{"error": "busy"}`; `404` no such chat |
-| `POST /v0/threads/{id}/messages` | Sends a message and starts a turn. Body `{"text", "client_id", "attachments"}`; `attachments` (optional, default `[]`) is a list of 0 to 4 ids of pictures uploaded to this chat (see "Pictures"). | An event stream (below). `404` no such chat; `409` `{"error": "busy"}` a turn is already running there; `409` `{"error": "away"}` while a video is made (see "Making a video"); `422` empty text with no picture; `422` `{"error": "attachments"}` more than 4 ids, an id twice, or an id that is not a picture of this chat (nothing is started) |
+| `POST /v0/threads/{id}/messages` | Sends a message and starts a turn. Body `{"text", "client_id", "attachments", "screen"}`; `attachments` (optional, default `[]`) is a list of 0 to 4 ids of pictures uploaded to this chat (see "Pictures"); `screen` (optional) says what is on the screen while an app is open (see "The island's apps"). | An event stream (below). `404` no such chat; `409` `{"error": "busy"}` a turn is already running there; `409` `{"error": "away"}` while a video is made (see "Making a video"); `422` empty text with no picture; `422` `{"error": "attachments"}` more than 4 ids, an id twice, or an id that is not a picture of this chat; `422` `{"error": "screen"}` a `screen` not of its shape (nothing is started) |
 | `POST /v0/threads/{id}/attachments` | Uploads a picture for a message of this chat (see "Pictures"). Body: the file's bytes; header `Content-Type: image/jpeg \| image/png \| image/webp`. | `201` `{"id", "kind": "image", "media_type", "bytes"}`; `413` over 5 MB; `415` another type, or bytes that are not that type; `404` no such chat; `409` `{"error": "busy"}` while the chat is being deleted |
 | `GET /v0/threads/{id}/attachments/{attachment_id}` | A picture or a video of this chat. A `Range: bytes=a-b` (or `a-`, or `-n` for the last n) asks for one piece of it. | The bytes, as their media type, with `Cache-Control: no-store` (the browser keeps no copy) and `Accept-Ranges: bytes`; for a range, `206` with that piece and `Content-Range: bytes a-b/<size>`; `416` with `Content-Range: bytes */<size>` for a range that starts past the end; several ranges, or one that can not be read, get the whole file; `404` for anything that is not there |
 | `POST /v0/threads/{id}/decisions/{request_id}` | Answers the question a turn is waiting on (see "Asking before a change"). Body `{"answer": "yes" \| "no"}`. | An event stream: the rest of that turn. `404` no such chat; `409` `{"error": "decided"}` the question is not waiting; `409` `{"error": "busy"}`; `409` `{"error": "away"}` while a video is made; `422` `{"error": "answer"}` for any other answer |
@@ -33,6 +33,11 @@ to the backend (the page still calls its own origin).
 | `GET /v0/jobs/{job_id}` | One picture job (see "Making a picture"). | a Job; `404` when there is no such job |
 | `POST /v0/jobs/{job_id}/cancel` | Cancels a picture job that is waiting or being drawn; one that has ended is left as it is. No body. | the Job as it is afterwards; `404` when there is no such job |
 | `POST /v0/prepare` | The new-chat screen is open. The backend has the model read, while nobody waits, what every new chat begins with, so the first word comes sooner. Nothing is done while a turn runs. | `204` |
+| `GET /v0/apps` | The apps the island holds, their tabs (see "The island's apps"). | `{"apps": [AppInfo]}` |
+| `GET /v0/apps/{app}/items?tab=&q=&cursor=` | One batch of an app's list. | `{"rows": [Row], "next", "what"}`; refusals below |
+| `GET /v0/apps/{app}/items/{id}` | One item, open (Mail's email). | an open item; refusals below |
+| `POST /v0/apps/{app}/items/{id}/act` | A change made by hand (a reminder ticked). Body `{"action", "thread_id"}`. | `{"changed": [Ref], "line"}`; refusals below |
+| `GET /v0/waiting` | The questions waiting across the chats, oldest first. | `{"waiting": [{"thread_id", "request_id", "title", "thread_title", "refs"}]}` |
 
 - `last_message_at` and `created_at` are ISO 8601 times in UTC.
 - **`title`**: `""` for a chat with no message yet. With its first message it becomes the
@@ -70,11 +75,13 @@ to the backend (the page still calls its own origin).
   **Attachment** `{"id", "kind", "media_type"}`, `kind` one of `"image"`, `"audio"`,
   `"video"` (only pictures are sent today); both lists are always there, `[]` when
   there are none. `user` is the message's text as it was typed: `""` for a message of
-  pictures alone. A **part** is either `{"type": "text", "text"}` (Markdown,
+  pictures alone. A **part** is one of `{"type": "text", "text"}` (Markdown,
   without any closing sentence about how the turn ended; the texts of replies that follow
-  one another are one part, joined by a blank line; never empty) or `{"type": "decision",
+  one another are one part, joined by a blank line; never empty), `{"type": "decision",
   "decision": Decision, "outcome": Outcome}`: a question asked before a change, and what
-  became of it (see "Asking before a change").
+  became of it (see "Asking before a change"), `{"type": "shown", "show", "count"}`: a
+  list or an item the assistant showed, and `{"type": "hand", "line", "refs"}`: the quiet
+  line of a change made by hand (both in "The island's apps").
 - While `running` is true the last turn may be incomplete. Draw its parts up to and
   including its last decision whose `outcome` is not `"waiting"` (when it has none, no
   parts), then its event stream (`events?after=0`), which begins right after that point:
@@ -123,8 +130,8 @@ What `DELETE /v0/threads/{id}` does depends on the chat's `memory`:
 - A chat is never deleted unsaved by accident: that takes the explicit `unsaved=discard`.
 - `409` `{"error": "busy"}` while a turn is running in the chat (stop it first).
 - From a `202` until the chat is gone, `deleting` is true and a message sent to the chat,
-  a picture uploaded to it and a click on its app view are refused with `409`
-  `{"error": "busy"}`.
+  and a picture uploaded to it are refused with `409` `{"error": "busy"}`; a change made
+  by hand that names it is made, with no quiet line written there.
 - If the saving fails, the chat is kept: `memory` is `"pending"` again and `deleting` false.
 - Saving is model work and can take a minute; the turn of another chat may wait behind it.
 
@@ -147,6 +154,8 @@ kind) and `data` (JSON):
 | `tool_result` | That look-up ended. | `{"name", "ok"}` |
 | `decision` | The assistant asks before changing something. `done` with `needs_decision` follows at once. | a Decision (see "Asking before a change") |
 | `job` | The turn started a picture or a video job: right after its `tool_result` (or, after a yes, its `outcome`), before the reply. | a Job (see "Making a picture", "Making a video") |
+| `show` | A tool made a list, or opened an item, for the person. Right after its `tool_result`, before the reply. | a Show (see "The island's apps") |
+| `changed` | After any change the assistant made: after the `outcome` of a yes, or after a tool that changes without asking (a draft). | `{"refs": [Ref]}` |
 | `outcome` | What became of the question just answered. Only in the stream of an answer, after the change (for a yes) and before the assistant writes again. | `{"request_id", "outcome": "done" \| "failed" \| "declined"}` |
 | `done` | The turn ended. Always last; the stream then closes. | `{"stopped": null \| "<code>"}` |
 
@@ -350,7 +359,8 @@ One thing is written without asking: an email draft. A draft is never sent.
   "done": "Reminder added",
   "not_done": "Not added",
   "failed": "Couldn't add the reminder",
-  "replaces": "call_1"
+  "replaces": "call_1",
+  "refs": []
 }
 ```
 
@@ -380,6 +390,10 @@ One thing is written without asking: an email draft. A draft is never sent.
 - `done`, `not_done`, `failed`: the words of the receipt (below).
 - `replaces`: the `request_id` of the question this one takes the place of (a correction),
   or `null`.
+- `refs`: the items the change acts on (see "The island's apps"), fixed when the card is
+  made: a yes binds to them. Always there; `[]` for a change to nothing that exists yet
+  (the add above). A delete: `"refs": [{"kind": "reminder", "id": "42"}]`. While the
+  question waits, those items are locked wherever they show.
 
 ### Outcome
 
@@ -417,6 +431,255 @@ to the backend: closing the page does not stop it, and `events?after={n}` joins 
   changed, and the old one's outcome reads `"replaced"`.
 - If one reply asks for two changes, the questions come one at a time: the stream of the
   first answer brings the second `decision`.
+
+## The island's apps
+
+**The page owns the screen; the backend owns the truth.** Which app is open in a chat's
+island, its tab, its search words, the email open and where the list is scrolled are the
+page's alone: opening, closing, going back, a tab, a search and scrolling send nothing,
+and a reload loses them. The page reads the lists and keeps them; the backend says what
+is in them, says what the assistant showed and changed, and is told what is on the
+screen with each message.
+
+A **Ref** names one item: `{"kind": "mail" | "reminder" | "event", "id": "<string>"}`.
+A **Row** is an item as a list shows it, with its `ref` and its `pos`, its position on
+that list counting from 1 (the number the row shows, the number the person says).
+
+### `GET /v0/apps`
+
+The apps the island can hold, in the order the page lists them. The first tab is where an
+app opens. `search`: takes `q`. `open`: has `GET .../items/{id}`. `actions`: what
+`.../act` takes. No refusals.
+
+```json
+{
+  "apps": [
+    {"app": "mail", "title": "Mail", "kind": "mail", "search": true, "open": true,
+     "actions": [],
+     "tabs": [{"id": "all", "label": "All"}, {"id": "unread", "label": "Unread"},
+              {"id": "starred", "label": "Starred"}]},
+    {"app": "reminders", "title": "Reminders", "kind": "reminder", "search": false, "open": false,
+     "actions": ["done", "undone"],
+     "tabs": [{"id": "today", "label": "Today"}, {"id": "week", "label": "This week"},
+              {"id": "later", "label": "Later"}, {"id": "done", "label": "Done"}]},
+    {"app": "calendar", "title": "Calendar", "kind": "event", "search": false, "open": false,
+     "actions": [],
+     "tabs": [{"id": "today", "label": "Today"}, {"id": "tomorrow", "label": "Tomorrow"},
+              {"id": "week", "label": "This week"}]},
+    {"app": "clock", "title": "Clock", "kind": "reminder", "search": false, "open": false,
+     "actions": [], "tabs": []}
+  ]
+}
+```
+
+### `GET /v0/apps/{app}/items?tab=&q=&cursor=`
+
+At most one of `tab` and `q`; with neither, the app's first tab. `cursor` is the previous
+answer's `next`, sent with the same `tab` / `q`. A batch is 25 rows (Clock: all, at most
+20); the page stops at 200 rows. `"next": null` at the list's end. A search may be slow
+(it goes to Gmail): the page shows its waiting state until the answer comes.
+
+`GET /v0/apps/mail/items?tab=unread`
+
+```json
+{
+  "rows": [
+    {"ref": {"kind": "mail", "id": "18c2f4a9b7e01d55"}, "pos": 1, "sender": "Mara Quinn",
+     "subject": "Re: Saturday hike", "when": "9:27 AM", "unread": true, "starred": false},
+    {"ref": {"kind": "mail", "id": "18c2e0b13c4f9a20"}, "pos": 2, "sender": "Northwind Books",
+     "subject": "Your order has shipped", "when": "Yesterday", "unread": true, "starred": true}
+  ],
+  "next": "bTp1bnJlYWQ6MjU",
+  "what": "unread emails"
+}
+```
+
+The rows of the other apps: Reminders
+`{"ref", "pos", "text", "when", "done", "overdue"}`; Calendar
+`{"ref", "pos", "title", "when", "where"}` (`where` may be `null`); Clock (still to come
+today, no tabs) `{"ref", "pos", "text", "when"}`.
+
+| Case | Answer |
+|---|---|
+| no such app | `404` `{"error": "not_found"}` |
+| `tab` not one of this app's tabs (any `tab` for Clock) | `422` `{"error": "tab"}` |
+| `q` to an app with no search, `q` empty after trimming, or both `tab` and `q` | `422` `{"error": "query"}` |
+| `cursor` this backend did not make for this `tab` / `q` | `422` `{"error": "cursor"}` |
+| Gmail not reached (a search, or past the copy's end) | `502` `{"error": "unreachable"}` |
+| Mail with neither Gmail nor the demo mailbox connected | `409` `{"error": "not_connected"}` |
+
+### `GET /v0/apps/{app}/items/{id}`
+
+The open item. Only Mail has one. Its text is someone else's: shown as plain text only.
+
+```json
+{
+  "ref": {"kind": "mail", "id": "18c2f4a9b7e01d55"},
+  "subject": "Re: Saturday hike",
+  "messages": [
+    {"who": "Mara Quinn", "when": "Wednesday, December 9 at 6:12 PM",
+     "text": "Are we still on for Saturday? I can drive if you bring the map."},
+    {"who": "Jon Avery", "when": "Thursday, December 10 at 9:27 AM",
+     "text": "Yes! Meet at 8 at the trailhead lot."}
+  ]
+}
+```
+
+`404` `{"error": "not_found"}` for no such app, an app with no open item, or no such
+item; `502` `{"error": "unreachable"}` when Gmail is not reached for a text not yet in the
+copy; `409` `{"error": "not_connected"}` as for the list.
+
+### `POST /v0/apps/{app}/items/{id}/act`
+
+A change made by hand. `thread_id` (optional) names the chat on the screen, where the
+quiet line is written.
+
+`POST /v0/apps/reminders/items/42/act` with `{"action": "done", "thread_id": "c8a1f0e2"}`:
+
+```json
+{
+  "changed": [{"kind": "reminder", "id": "42"}],
+  "line": "You marked \"Call the bank\" done."
+}
+```
+
+`{"action": "undone"}` is the same with `"You marked \"Call the bank\" not done."`. `line`
+is the quiet line as written into the chat, or `null` when none was (no `thread_id`, an
+unknown chat, a chat being deleted, or a chat with no turn yet); the page draws it at
+once. Marking an item as it already is answers the same `200` and still writes the line.
+
+| Case | Answer |
+|---|---|
+| no such app or item | `404` `{"error": "not_found"}` |
+| `action` not one of this app's `actions` | `422` `{"error": "action"}` |
+| `thread_id` present and not a string | `422` `{"error": "thread_id"}` |
+| a question waits on this item (its ref is in a waiting decision's `refs`) | `409` `{"error": "waiting"}` |
+| a turn runs in the chat `thread_id` names | `409` `{"error": "busy"}` |
+| Splash is away making a video | `409` `{"error": "away"}` |
+
+The page says each of the three refusals in a plain sentence where the island says what
+failed: "Splash is asking about this one. Answer its question first.", "Splash is busy.
+Try again in a moment.", "Splash is away making a video. Try again once it's done."
+
+The quiet line is recorded under the chat's latest turn and reads back as that turn's last
+part: `{"type": "hand", "line": "You marked \"Call the bank\" done.", "refs":
+[{"kind": "reminder", "id": "42"}]}`. The page draws it as one muted line, no bubble.
+
+### `GET /v0/waiting`
+
+The questions waiting across all chats, oldest first. A question about nothing that
+exists yet (an add, a video) has `"refs": []`. The page locks the rows of those refs
+wherever they show, with a line that says a question is waiting and a way to its chat. It
+reads this as it opens, on focus, after each turn and when a change is refused as
+`waiting`.
+
+```json
+{
+  "waiting": [
+    {"thread_id": "c8a1f0e2", "request_id": "call_3", "title": "Delete this reminder?",
+     "thread_title": "Bank errands", "refs": [{"kind": "reminder", "id": "42"}]}
+  ]
+}
+```
+
+`title` is the question's; `thread_title` the chat's.
+
+### What is on the screen: `screen`
+
+With a message (`POST /v0/threads/{id}/messages`), while an app is open:
+
+```json
+{
+  "text": "open the second one",
+  "client_id": "m-7f3c",
+  "attachments": [],
+  "screen": {
+    "app": "mail",
+    "what": {"tab": "unread"},
+    "rows": [
+      {"ref": {"kind": "mail", "id": "18c2f4a9b7e01d55"}, "pos": 1},
+      {"ref": {"kind": "mail", "id": "18c2e0b13c4f9a20"}, "pos": 2}
+    ],
+    "open": null
+  }
+}
+```
+
+- `what` is exactly one of `{"tab": "<id>"}`, `{"q": "<the person's words>"}`, or, for a
+  list that came from a `show` and is neither, `{"shown": "<that show's id>"}`. An app with
+  no tabs and no search (Clock) sends `{"tab": null}`:
+  `{"app": "clock", "what": {"tab": null}, "rows": [{"ref": {"kind": "reminder", "id": "57"}, "pos": 1}], "open": null}`.
+- `rows`: the rows in sight, 0 to 20, in order, each `{ref, pos}`. None while an email is
+  open (the list is not on the screen) or while a new list is on its way. `open`: the
+  item open, by its ref, or `null`.
+- No `screen` when no app is open. A message sent again with the same `client_id` sends the
+  same `screen`; a message that waits in line (see "Making a video") sends the screen as it
+  was when it was typed.
+- A ref the backend can not find is dropped, and the model is told that item is gone.
+- `422` `{"error": "screen"}` (nothing is started) when `screen` is not that shape: an
+  unknown `app`; more than 20 rows; a `kind` that is not that app's; a `pos` that is not a
+  whole number from 1, or twice; `what` with no key, two keys, an unknown tab, `q` to an
+  app with no search, or an unknown `shown` id; `open` to an app with no open item.
+
+### `show` and `changed`
+
+A **Show**, in a `show` event: a mail list the assistant made ("any mail from Northwind?"):
+
+```json
+{
+  "id": "s_9d41",
+  "app": "mail",
+  "what": {"tab": null, "q": null, "label": "emails from Northwind Books"},
+  "rows": [
+    {"ref": {"kind": "mail", "id": "18c2e0b13c4f9a20"}, "pos": 1, "sender": "Northwind Books",
+     "subject": "Your order has shipped", "when": "Yesterday", "unread": true, "starred": true},
+    {"ref": {"kind": "mail", "id": "18b977c02d1e4f63"}, "pos": 2, "sender": "Northwind Books",
+     "subject": "Order confirmation", "when": "Dec 2", "unread": false, "starred": false}
+  ],
+  "next": null,
+  "open": null
+}
+```
+
+An email opened ("open the second one") carries the list it was opened from and, in
+`open`, the item in full (as `GET .../items/{id}` gives it). `id` is sent back in a later
+`screen` as `{"shown": id}`. `next` is a cursor for `GET .../items` with `what`'s `tab` or
+`q`; `null` for a list that is neither. An item opened with no list before it has
+`"rows": []` and `"what": null`.
+
+- **The page draws a `show` in the island only when it arrives live for the chat on the
+  screen**: on a stream the page opened itself (a message, an answer), or joined again
+  after that stream broke, while that chat is the one shown. A `show` on a turn joined
+  from its start (`events?after=0`, after a reload), or for a chat not on the screen, is
+  not drawn: it is the "Show" offer under the answer.
+- Every `show` is also a part of its turn, `{"type": "shown", "show", "count"}`, where its
+  result is; read back, its rows are resolved at read time (an item gone since is left out;
+  `count` keeps how many were shown) and its `open` is the ref only (the page reads the
+  item when "Show" is pressed):
+
+```json
+{
+  "type": "shown",
+  "show": {"id": "s_9d41", "app": "mail",
+           "what": {"tab": null, "q": null, "label": "emails from Northwind Books"},
+           "rows": [{"ref": {"kind": "mail", "id": "18c2e0b13c4f9a20"}, "pos": 1, "sender": "Northwind Books",
+                     "subject": "Your order has shipped", "when": "Yesterday", "unread": false, "starred": true}],
+           "next": null, "open": null},
+  "count": 2
+}
+```
+
+- `changed`, after "Mark Call the bank done" and a yes:
+  `{"refs": [{"kind": "reminder", "id": "42"}]}`. An item just added has its new ref. The
+  page reads again every list of an app of those kinds, and those items.
+
+### The lists the page keeps
+
+The page reads each app's first tab as it opens, and every list it shows when it is
+shown; each again every 5 minutes, when the window takes the focus, and when a `changed`
+(or a change made by hand) names one of its kinds. Opening an app shows the rows it kept
+at once, then reads them again. Mail's rows and open emails are forgotten when a Gmail
+sign-out succeeds and whenever a Mail read answers `409` `not_connected`.
 
 ## Models, voice and Settings
 

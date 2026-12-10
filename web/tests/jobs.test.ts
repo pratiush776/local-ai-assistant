@@ -187,7 +187,7 @@ describe("a live turn's jobs", () => {
     const api = {
       events: () => new Promise<Response>(() => {}),
     } as unknown as ConstructorParameters<typeof LiveTurns>[0]
-    const live = new LiveTurns(api, { turnStarted: vi.fn(), turnEnded: vi.fn(async () => {}), unreachable: vi.fn() })
+    const live = new LiveTurns(api, { turnStarted: vi.fn(), turnEnded: vi.fn(async () => {}), unreachable: vi.fn(), shown: vi.fn(), changed: vi.fn() })
     live.join('t', { user: 'Draw a fox', user_attachments: [], parts: [], jobs: [job()] }, 0)
     expect(live.get('t')?.turn.jobs).toEqual([job()])
     expect(live.get('t')?.seededJobs).toBe(1)

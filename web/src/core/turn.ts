@@ -1,5 +1,5 @@
 import { readJob } from './api'
-import type { Attachment, DecisionPart, Job, Part, TurnEvent, View } from './types'
+import type { Attachment, DecisionPart, Job, Part, Show, ShownPart, TurnEvent } from './types'
 
 /** A turn as it is being drawn from its event stream. */
 export interface LiveTurn {
@@ -20,11 +20,11 @@ export interface LiveTurn {
   stopped: string | null
   /** The sentence the backend ended it with, if it sent one (an `unsupported` turn's). */
   ending: string | null
-  /**
-   * The chat's app view as this turn last sent it, once it has sent one: `null` when it
-   * closed the app.
-   */
-  view?: View | null
+}
+
+/** A show as the chat records it, a part of its turn: the item open on it by its ref. */
+export function shownPart(show: Show): ShownPart {
+  return { type: 'shown', show: { ...show, open: show.open?.ref ?? null }, count: show.rows.length }
 }
 
 /** A turn drawn live from `parts` and `jobs` on: nothing (a message just sent) or what was recorded. */
@@ -82,8 +82,10 @@ export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
       )
       return { ...next, parts, label: null }
     }
-    case 'view':
-      return { ...next, view: event.data.view }
+    case 'show':
+      return { ...next, parts: [...turn.parts, shownPart(event.data)] }
+    case 'changed':
+      return next
     case 'job': {
       // A job of a kind or state the page does not know is not drawn.
       const job = readJob(event.data)

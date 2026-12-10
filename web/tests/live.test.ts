@@ -37,7 +37,13 @@ function fakeApi(script: {
 }
 
 function hooks() {
-  return { turnStarted: vi.fn(), turnEnded: vi.fn(async () => {}), unreachable: vi.fn() }
+  return {
+    turnStarted: vi.fn(),
+    turnEnded: vi.fn(async () => {}),
+    unreachable: vi.fn(),
+    shown: vi.fn(),
+    changed: vi.fn(),
+  }
 }
 
 /** Resolves once the chat's live turn is gone (the chat was read again). */

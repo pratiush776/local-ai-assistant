@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react'
-import type { View } from '../core/types'
 
 /*
  * The motion of web/DESIGN.md that a component needs in code. The tokens and the reduced
@@ -44,11 +43,6 @@ export function curve(token: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(token).trim() || 'ease-out'
 }
 
-/** The name of the list a view shows (its app, title, tab and search), as the island keys its scrolling part. */
-export function listName(view: View): string {
-  return `${view.app}|${view.title}|${view.filter.tab}|${view.filter.search}`
-}
-
 /** How many rows come in one after another, at most, and the beat between two. */
 const ARRIVING_ROWS = 8
 const ARRIVE_STAGGER_MS = 30
@@ -63,7 +57,8 @@ let arrivedList = ''
  * way. Where motion is reduced they only fade in, together. Not while the island opens
  * (its app fades in with it), and not for the same list come back to (Mail's, after an
  * email): a row already seen never comes in again. `list` is the rows' list, named `name`
- * (the app, its title, tab and search); its rows are looked at each time it is drawn.
+ * (`listName`: the app and its tab, search or shown list); its rows are looked at each
+ * time it is drawn.
  */
 export function useRowsArrive(list: RefObject<HTMLElement | null>, name: string): void {
   // The rows of this list seen so far; `null` until it is first drawn.

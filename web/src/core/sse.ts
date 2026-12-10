@@ -8,7 +8,8 @@ const KINDS: ReadonlySet<string> = new Set<TurnEventKind>([
   'tool_result',
   'decision',
   'outcome',
-  'view',
+  'show',
+  'changed',
   'job',
   'done',
 ])

@@ -18,20 +18,20 @@ import { appName } from '../core/apps'
 import { replacedIds, shownParts, waitingDecision } from '../core/decisions'
 import { endingFor } from '../core/endings'
 import type { LiveEntry } from '../core/live'
+import { lookOfShow } from '../core/looks'
 import { momentOf } from '../core/turn'
-import type { Attachment, Job, Part } from '../core/types'
+import type { Attachment, Job, Part, Screen, ShownList } from '../core/types'
 import {
   AWAY_PLACEHOLDER,
   refusedAsAway,
   statusQuery,
   threadQuery,
-  useAppView,
   useLatestThread,
   useLiveTurn,
+  useLook,
   useMessagesWait,
   useReplyVoice,
   useServices,
-  useShell,
 } from '../services'
 import { useIsland } from '../theme/island'
 
@@ -55,12 +55,12 @@ type AnswerCard = (
 ) => void
 
 function ConversationView({ threadId }: { threadId: string }) {
-  const { api, live, voice, waiting } = useServices()
+  const { api, live, looks, voice, waiting } = useServices()
   const replyVoice = useReplyVoice()
   const messagesWait = useMessagesWait()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { data: thread, error, isFetchedAfterMount } = useQuery(threadQuery(api, threadId))
+  const { data: thread, error } = useQuery(threadQuery(api, threadId))
   const { latest } = useLatestThread(threadId)
   const entry = useLiveTurn(threadId)
   const scroller = useRef<HTMLDivElement>(null)
@@ -71,23 +71,21 @@ function ConversationView({ threadId }: { threadId: string }) {
   // redraws of its turn, until a message is sent.
   const [pressed, setPressed] = useState<string | null>(null)
 
-  // The chat's app view, in the island: the island is open exactly while the chat has a
-  // view, whichever app it is of, so another app's view takes the place of one open in it,
-  // through the pill, as does a switch asked for here (Shell). Closing, it still shows the
-  // view it had until it is home.
-  const app = useAppView(threadId)
-  const { switching } = useShell()
+  // The chat's island, as this page keeps it: open exactly while an app is open in it, so
+  // another app takes the place of one open in it, through the pill. Coming back to the
+  // chat it looks as it did when you left. Closing, it still shows the app it had until it
+  // is home. Arriving, it is drawn as it is, without the morph.
+  const look = useLook(threadId)
   const splash = useRef<HTMLElement>(null)
-  // Sends the island's report of the rows on the screen that waits, if any (ChatApp).
-  const flushWindow = useRef<(() => Promise<void>) | null>(null)
-  // The chat as it was when you arrived is drawn without the morph, and so is the first
-  // read after arriving: only a change while you are here moves the island.
-  const { phase, shown, folded, unfolding, island } = useIsland(
-    app.view,
-    switching === threadId,
-    isFetchedAfterMount,
-    splash,
-  )
+  // What is on the screen, for a message (ChatApp); `null` while no app is drawn.
+  const screen = useRef<(() => Screen | null) | null>(null)
+  const { phase, shown, folded, unfolding, island } = useIsland(look, splash)
+
+  // The chat on the screen: a `show` for it, arriving live, is drawn in its island.
+  useEffect(() => {
+    looks.enter(threadId)
+    return () => looks.leave(threadId)
+  }, [looks, threadId])
 
   useEffect(() => {
     if (error instanceof ApiError && error.status === 404) navigate('/', { replace: true })
@@ -149,23 +147,24 @@ function ConversationView({ threadId }: { threadId: string }) {
   async function send(text: string, options?: MessageOptions): Promise<boolean> {
     following.current = true
     setPressed(null)
+    // The message says what is on the screen as it is sent: the app open and its rows in sight.
+    const onScreen = looks.get(threadId) === null ? null : (screen.current?.() ?? null)
     // Splash is away making a video, or messages wait already: this one waits after them.
     if (messagesWait.waits) {
-      waiting.add(threadId, text, options)
+      waiting.add(threadId, text, { ...options, screen: onScreen })
       return true
     }
     // An answer that is not read aloud (Settings' spoken replies) is answered in silence:
     // what is still being said stops.
     const spoken = replyVoice(threadId, options?.speak === true)
     if (!spoken.speak) voice.stopSpeaking()
-    // The assistant sees the rows the person sees as they send.
-    await flushWindow.current?.()
     const result = await live.send(threadId, text, thread?.turns.length ?? 0, {
       ...spoken,
       attachments: options?.attachments,
+      screen: onScreen,
     })
     if (result === 'away') {
-      waiting.add(threadId, text, options)
+      waiting.add(threadId, text, { ...options, screen: onScreen })
       refusedAsAway(queryClient, api, waiting)
       return true
     }
@@ -176,6 +175,9 @@ function ConversationView({ threadId }: { threadId: string }) {
     }
     return result !== 'busy'
   }
+
+  /** A "Show" offer pressed: the list or the item the assistant showed opens in this chat's island. */
+  const showList = (show: ShownList) => looks.set(threadId, lookOfShow(show))
 
   const answer: AnswerCard = (turn, base, requestId, choice) => {
     following.current = true
@@ -236,6 +238,7 @@ function ConversationView({ threadId }: { threadId: string }) {
                     last ? (requestId, choice) => answer(turn, index, requestId, choice) : undefined
                   }
                   pressed={pressed}
+                  onShow={showList}
                 />
               </TurnView>
             )
@@ -249,6 +252,7 @@ function ConversationView({ threadId }: { threadId: string }) {
               onRetry={() => void send(entry.turn.user, { attachments: entry.turn.user_attachments })}
               onAnswer={(requestId, choice) => answer(entry.turn, entry.base, requestId, choice)}
               pressed={pressed}
+              onShow={showList}
             />
           )}
         </div>
@@ -282,12 +286,12 @@ function ConversationView({ threadId }: { threadId: string }) {
       {phase !== 'closed' && shown !== null && (
         <Island ref={island} phase={phase} unfolding={unfolding} folded={folded} label={appName(shown.app)}>
           <ChatApp
+            place={threadId}
             threadId={threadId}
-            view={shown}
-            running={app.running}
+            look={shown}
             island={island}
             phase={phase}
-            flushRef={flushWindow}
+            screenRef={screen}
           />
         </Island>
       )}
@@ -307,6 +311,7 @@ function LiveTurnView({
   onRetry,
   onAnswer,
   pressed,
+  onShow,
 }: {
   threadId: string
   entry: LiveEntry
@@ -315,6 +320,7 @@ function LiveTurnView({
   onRetry: () => void
   onAnswer: (requestId: string, answer: 'yes' | 'no') => void
   pressed: string | null
+  onShow: (show: ShownList) => void
 }) {
   const { api } = useServices()
   const moment = momentOf(entry.turn)
@@ -362,6 +368,7 @@ function LiveTurnView({
         answering={entry.answered}
         onAnswer={onAnswer}
         pressed={pressed}
+        onShow={onShow}
       />
     </TurnView>
   )

@@ -538,6 +538,40 @@ ellipsis; **Cancel** (underlined ink, weight 600); and a 0.25rem `rule` line tha
   prompt ("Hide prompt" closes them).
 - Failed or cancelled: one `meta` line in `ink-muted`, like an ending line.
 
+### The island's state is the page's
+Which app is open in a chat's island, its tab or search words, the email open, and each
+chat's last look are the page's alone, kept in memory: leaving a chat keeps its look, and
+coming back draws it as it was, with no motion. The new-chat screen has an island of its
+own; its first message takes the open app with it into the new chat. A reload loses all of
+it (every island is closed), as it loses messages waiting for a video. Opening an app
+shows the rows the page kept at once, then reads them again in place.
+
+### The "Show" offer
+Where the assistant showed a list or an item, under its answer in the order it came: one
+quiet `meta` line in `ink-muted`, the words of what was shown with a capital ("Emails from
+Northwind Books"; for an item shown alone, the app's name), " · ", then **Show** at weight
+500 in `ink`. The whole line is the button: 2.75rem high, a `tint` pill on hover, no edge.
+It opens that list (or item) in the chat's island. A list drawn in the island as it came
+is offered all the same, so an answer reads the same live and read back. Never a card,
+never a preview of the rows.
+
+### The quiet line (a change made by hand)
+A change made by hand in the island (a reminder ticked) writes one line into the chat on
+the screen, as the last part of its latest turn: `meta`, `ink-muted`, no bubble, no icon
+("You marked "Call the bank" done."). It comes at once. A tick refused says why in the
+island's one failure line, in a plain sentence: "Splash is asking about this one. Answer
+its question first.", "Splash is busy. Try again in a moment.", "Splash is away making a
+video. Try again once it's done."
+
+### A row a question waits on
+Wherever an item a waiting question is about shows (in any app, in any chat's island),
+its row is locked: the row on `tint`, its controls off (`aria-disabled`, still in the
+focus order, no press motion), and a `meta` line in `ink-muted` under its text: "Splash is
+asking about this one", then, when the question waits in another chat, **Go to the chat**
+(underlined ink, weight 600, a 2.75rem target), which opens that chat. The other rows, the
+tabs, the search and the app switcher stay as they are: only that row waits. No second
+amber dot: the working dot stays the only amber.
+
 ### Composer
 A paper pill: the message field ("Message Splash") and **one** filled circle whose icon
 changes with the moment: send (disabled on `tint` while empty), or stop while a turn runs.

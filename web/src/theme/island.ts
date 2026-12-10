@@ -1,5 +1,5 @@
 import { createContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import type { View } from '../core/types'
+import type { Look } from '../core/looks'
 
 /**
  * Where the island is in its morph: `closed` (not drawn; Splash at home), `home` (drawn
@@ -35,44 +35,33 @@ export const IslandCheer = createContext<() => void>(() => {})
 export interface IslandState {
   phase: IslandPhase
   /**
-   * The view it draws: the chat's, except that the app leaving is drawn until the pill
+   * The look it draws: the place's, except that the app leaving is drawn until the pill
    * has folded over it; closed or closing, the last one it drew.
    */
-  shown: View | null
+  shown: Look | null
   /**
-   * In the pill: it has folded, and draws the newest view from then on, out of sight; the
-   * next app opens out of it once that view is in and the pill has held its beat.
+   * In the pill: it has folded, and draws the newest look from then on, out of sight; the
+   * next app opens out of it once the pill has held its beat.
    */
   folded: boolean
   /** Opening out of the pill, not out of Splash: it has its own timing (index.css). */
   unfolding: boolean
 }
 
-/** The island as it is drawn on arriving in a chat: open with its view, or closed. */
-export function arrivedIsland(view: View | null): IslandState {
+/** The island as it is drawn on arriving in a place: open with its look, or closed. */
+export function arrivedIsland(view: Look | null): IslandState {
   return { phase: view ? 'open' : 'closed', shown: view, folded: false, unfolding: false }
 }
 
 /**
- * The island once the chat's view (`view`, `null` when no app is open) or `held` (a
- * switch of app runs: the app asked for, or a close asked during it, is not answered yet)
- * changes. Until the chat is read since you arrived, and on that read itself (`moving`
- * false), it is drawn as it is: arriving in a chat never plays the morph.
- *
- * Opening starts from Splash at home, or turns a closing island back from where it is;
- * closing folds the island home from wherever it is. Another app's view, or a switch
- * asked for, folds an open island into the pill, still drawing the app that leaves; once
- * folded it draws the newest view, and it opens out of the pill when that view is in,
- * nothing is held and the pill has held its beat (`useIsland`). A view of the same app is
- * drawn in place.
+ * The island once the place's look (`view`, `null` when no app is open) changes. Opening
+ * starts from Splash at home, or turns a closing island back from where it is; closing
+ * folds the island home from wherever it is. Another app's look folds an open island into
+ * the pill, still drawing the app that leaves; once folded it draws the newest look, and
+ * it opens out of the pill once the pill has held its beat (`useIsland`). A look of the
+ * same app is drawn in place.
  */
-export function islandAfter(
-  state: IslandState,
-  view: View | null,
-  held: boolean,
-  moving: boolean,
-): IslandState {
-  if (!moving) return { ...arrivedIsland(view), shown: view ?? state.shown }
+export function islandAfter(state: IslandState, view: Look | null): IslandState {
   const settled = { folded: false, unfolding: false }
   if (view === null) {
     const home = state.phase === 'closed' || state.phase === 'home'
@@ -85,43 +74,39 @@ export function islandAfter(
     case 'closing':
       return { ...settled, phase: 'open', shown: view }
     case 'open':
-      return held || view.app !== state.shown?.app
-        ? { ...state, phase: 'pill', folded: false }
-        : { ...state, shown: view }
+      return view.app !== state.shown?.app ? { ...state, phase: 'pill', folded: false } : { ...state, shown: view }
     case 'pill':
       return state.folded ? { ...state, shown: view } : state
   }
 }
 
 /**
- * The island's morph, as the chat's view (`view`) and `held` change (`islandAfter`): one
- * surface that is Splash at home and the island at the top centre. Opening, the island is
- * drawn for one frame exactly where Splash is (`splash`, its body), as Splash (its paper,
- * its eyes) and in Splash's place; then it rises and grows into the island while the eyes
- * give way to the app. Closing is the same way back, and Splash takes its place again once
- * it is home. Switching app, it folds in its place into the pill, the size and place of
- * the leaving app's title (`writeTitle`), and the eyes come into its middle; once folded
- * it draws the next app out of sight, eases to that app's title, holds for at least
- * `PILL_HOLD_MS` and for as long as `held`, then opens out of the pill with it. All of
- * these are transitions of the island's transform and clip (index.css), so a change of
- * mind turns them back from where they are. `loaded`: the chat was read since you
- * arrived. `island` is for the island's section.
+ * The island's morph, as the place's look (`view`) changes (`islandAfter`): one surface
+ * that is Splash at home and the island at the top centre. Arriving in a place it is drawn
+ * as it is, never with the morph. Opening, the island is drawn for one frame exactly where
+ * Splash is (`splash`, its body), as Splash (its paper, its eyes) and in Splash's place;
+ * then it rises and grows into the island while the eyes give way to the app. Closing is
+ * the same way back, and Splash takes its place again once it is home. Switching app, it
+ * folds in its place into the pill, the size and place of the leaving app's title
+ * (`writeTitle`), and the eyes come into its middle; once folded it draws the next app out
+ * of sight, eases to that app's title, holds for at least `PILL_HOLD_MS`, then opens out of
+ * the pill with it. All of these are transitions of the island's transform and clip
+ * (index.css), so a change of mind turns them back from where they are. `island` is for
+ * the island's section.
  */
 export function useIsland(
-  view: View | null,
-  held: boolean,
-  loaded: boolean,
+  view: Look | null,
   splash: RefObject<HTMLElement | null>,
 ): IslandState & { island: RefObject<HTMLElement | null> } {
   const island = useRef<HTMLElement>(null)
   const [state, setState] = useState(() => arrivedIsland(view))
-  const [was, setWas] = useState({ view, held, loaded })
-  if (view !== was.view || held !== was.held || loaded !== was.loaded) {
-    setWas({ view, held, loaded })
-    setState(islandAfter(state, view, held, was.loaded))
+  const [was, setWas] = useState(view)
+  if (view !== was) {
+    setWas(view)
+    setState(islandAfter(state, view))
   }
   const { phase, shown, folded } = state
-  // The newest view, for the moment the pill has folded.
+  // The newest look, for the moment the pill has folded.
   const latest = useRef(view)
   useEffect(() => {
     latest.current = view
@@ -173,7 +158,7 @@ export function useIsland(
     }
   }, [phase])
 
-  // The pill folds; from then on it draws the newest view, out of sight, and eases to that
+  // The pill folds; from then on it draws the newest look, out of sight, and eases to that
   // app's title.
   useEffect(() => {
     if (phase !== 'pill' || folded) return
@@ -189,11 +174,11 @@ export function useIsland(
     }
   }, [phase, folded])
 
-  // It opens out of the pill once the view it draws is the newest, nothing is held, the
-  // pill has held its beat and is at that app's title: on the next frame, so the island
-  // has measured that view's height first.
+  // It opens out of the pill once the look it draws is the newest, the pill has held its
+  // beat and is at that app's title: on the next frame, so the island has measured that
+  // look's height first.
   useEffect(() => {
-    if (phase !== 'pill' || !folded || held || view === null || shown !== view) return
+    if (phase !== 'pill' || !folded || view === null || shown !== view) return
     const section = island.current
     let current = true
     let timer = 0
@@ -215,7 +200,7 @@ export function useIsland(
       clearTimeout(timer)
       cancelAnimationFrame(frame)
     }
-  }, [phase, folded, held, view, shown])
+  }, [phase, folded, view, shown])
 
   return { ...state, island }
 }

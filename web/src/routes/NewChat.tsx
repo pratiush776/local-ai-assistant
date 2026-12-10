@@ -1,24 +1,23 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
 import { ChatApp } from '../components/ChatApp'
 import { Composer, MESSAGE_FIELD_ID, type MessageOptions } from '../components/Composer'
 import { Island } from '../components/Island'
 import { Splash } from '../components/Splash'
 import { appName } from '../core/apps'
+import { NEW_CHAT } from '../core/looks'
 import { greeting } from '../core/time'
+import type { Screen } from '../core/types'
 import {
   AWAY_PLACEHOLDER,
   createChat,
   refusedAsAway,
+  useLook,
   useMessagesWait,
-  threadQuery,
   threadsQuery,
-  useAppView,
-  useDraftChat,
   useReplyVoice,
   useServices,
-  useShell,
 } from '../services'
 import { useIsland } from '../theme/island'
 import { motionMs } from '../theme/motion'
@@ -72,26 +71,29 @@ interface Before {
 /**
  * `/`: the greeting with Splash beside it, the composer and three suggestions, centred
  * together. The greeting, the composer's outer edge and the first suggestion share one left
- * edge. An app opened here opens in the screen's draft chat (Shell), and the screen takes a
- * chat's layout while it is open: the composer sits at the bottom where a chat has it, with
+ * edge. An app opened here opens in the screen's own island, with no chat made (Shell), and
+ * the screen takes a chat's layout while it is open: the composer sits at the bottom where a chat has it, with
  * Splash at home on it, and Splash island grows from that home and comes back to it. The
  * change of layout is one motion with the island's (`relayout`): the composer glides to its
  * new place over the island's opening or closing, on its curve; the greeting, Splash beside
  * it and the suggestions step out of the way over the first part of the opening and come
  * back over the last part of the closing; and the island fades in as it leaves Splash's
- * home and out as it comes back to it (`fadeIsland`). The first message goes into the draft
- * chat, when there is one, so the assistant is told what is on the screen.
+ * home and out as it comes back to it (`fadeIsland`). The first message makes the chat (or
+ * goes into the one its pictures made), says what is on the screen, and takes the open app
+ * with it into that chat.
  */
 export function NewChat() {
-  const { api, live, draft, voice, waiting } = useServices()
+  const { api, live, looks, voice, waiting } = useServices()
   const replyVoice = useReplyVoice()
   const messagesWait = useMessagesWait()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const starting = useRef(false)
   const greeter = useRef<HTMLElement>(null)
-  // Sends the island's report of the rows on the screen that waits, if any (ChatApp).
-  const flushWindow = useRef<(() => Promise<void>) | null>(null)
+  // Says what is on the screen, while an app is open here (ChatApp).
+  const screen = useRef<(() => Screen | null) | null>(null)
+  // The chat the pictures attached here go to, made with the first; the message then goes there too.
+  const pictureChat = useRef<Promise<string> | null>(null)
   const splash = useRef<HTMLElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const box = useRef<HTMLDivElement>(null)
@@ -100,17 +102,10 @@ export function NewChat() {
   const suggestions = useRef<HTMLDivElement>(null)
   const [hello] = useState(() => greeting(new Date())) // by the hour the screen opened
 
-  // The draft chat's app, in the island, drawn as a chat's is (Conversation): open exactly
-  // while the draft has a view; the draft as it was when you arrived is drawn without the
-  // morph, and so is the first read after arriving.
-  const draftId = useDraftChat()
-  const { isFetchedAfterMount } = useQuery({
-    ...threadQuery(api, draftId ?? ''),
-    enabled: draftId !== undefined,
-  })
-  const app = useAppView(draftId)
-  const open = app.view !== null
-  const { switching } = useShell()
+  // The screen's app, in the island, drawn as a chat's is (Conversation): open exactly
+  // while the screen has a look; as it was when you arrived it is drawn without the morph.
+  const look = useLook(NEW_CHAT)
+  const open = look !== null
 
   // The layout follows the app: a chat's exactly while it is open. Each part is measured
   // just before each change (`before`) and moves from there into its new place; arriving,
@@ -128,21 +123,16 @@ export function NewChat() {
   // grows out of Splash where it is seen: on the box, still in the middle.
   useLayoutEffect(() => {
     const moving = parts()
-    if (layout !== 'chat' || !before.current || !moving || !scroller.current || !isFetchedAfterMount) return
+    if (layout !== 'chat' || !before.current || !moving || !scroller.current) return
     relayout('chat', moving, before.current, scroller.current)
-  }, [layout, isFetchedAfterMount])
+  }, [layout])
 
   // The island is given the app while the screen has a chat's layout. Closing, it keeps the
   // app it drew until the welcome layout is in, so it folds toward Splash's home where that
   // is then: on the box in the middle.
-  const [drawn, setDrawn] = useState(app.view)
-  if (app.view !== null && app.view !== drawn) setDrawn(app.view)
-  const { phase, shown, folded, unfolding, island } = useIsland(
-    chat ? (app.view ?? drawn) : null,
-    switching === draftId,
-    isFetchedAfterMount,
-    splash,
-  )
+  const [drawn, setDrawn] = useState(look)
+  if (look !== null && look !== drawn) setDrawn(look)
+  const { phase, shown, folded, unfolding, island } = useIsland(chat ? (look ?? drawn) : null, splash)
 
   // Back into the welcome layout the parts move after the island has measured Splash's
   // home, so the box rises to where the island folds. Either way the island fades as it
@@ -151,11 +141,11 @@ export function NewChat() {
     const start = before.current
     before.current = null
     const moving = parts()
-    if (!start || !moving || !scroller.current || !isFetchedAfterMount) return
+    if (!start || !moving || !scroller.current) return
     if (layout === 'welcome') relayout('welcome', moving, start, scroller.current)
     const wrap = island.current?.parentElement
     if (wrap) fadeIsland(layout, wrap, start.island)
-  }, [layout, isFetchedAfterMount, island])
+  }, [layout, island])
 
   const wanted: Layout = open ? 'chat' : 'welcome'
   useLayoutEffect(() => {
@@ -188,32 +178,51 @@ export function NewChat() {
   // A new chat starts in silence: what was still being said stops.
   useEffect(() => voice.stopSpeaking(), [voice])
 
+  /**
+   * The chat the pictures attached here are uploaded to: made with the first, and the same
+   * one for the rest and for the message. One that could not be made is asked for again.
+   */
+  function chatForPictures(): Promise<string> {
+    const made = (pictureChat.current ??= createChat(api, queryClient))
+    made.catch(() => {
+      if (pictureChat.current === made) pictureChat.current = null
+    })
+    return made
+  }
+
   async function start(text: string, options?: MessageOptions): Promise<boolean> {
     if (starting.current) return true // a second press while the chat is being made
     starting.current = true
     try {
-      await draft.ready
-      const id = draft.current() ?? (await createChat(api, queryClient))
-      // The assistant sees the rows the person sees in the draft's app as they send.
-      await flushWindow.current?.()
+      const id = await (pictureChat.current ?? createChat(api, queryClient))
+      // The assistant is told what is on the screen as it is sent: the open app, its list
+      // and the rows in sight.
+      const onScreen = looks.get(NEW_CHAT) === null ? null : (screen.current?.() ?? null)
       // Splash goes home with the message: from beside the greeting to the message box of
-      // the chat. With an app open it is the island already, and stays the island there.
+      // the chat. With an app open it is the island already, and stays the island there:
+      // the app open here goes with the message into the new chat.
       if (!chat && greeter.current) sendSplashHome(greeter.current)
+      looks.move(NEW_CHAT, id)
+      pictureChat.current = null
       navigate(`/c/${encodeURIComponent(id)}`)
       // Splash is away making a video, or messages wait already: this one waits after them,
       // above the new chat's message box.
       if (messagesWait.waits) {
-        waiting.add(id, text, options)
+        waiting.add(id, text, { ...options, screen: onScreen })
         return true
       }
-      // A new chat, or the draft, where nothing has been said: it can be neither busy nor
-      // missing. Refused as away, it waits in line. An answer read aloud (Settings' spoken
-      // replies) is read in the chat it opens.
+      // A new chat, where nothing has been said: it can be neither busy nor missing.
+      // Refused as away, it waits in line. An answer read aloud (Settings' spoken replies)
+      // is read in the chat it opens.
       void live
-        .send(id, text, 0, { ...replyVoice(id, options?.speak === true), attachments: options?.attachments })
+        .send(id, text, 0, {
+          ...replyVoice(id, options?.speak === true),
+          attachments: options?.attachments,
+          screen: onScreen,
+        })
         .then((result) => {
           if (result !== 'away') return
-          waiting.add(id, text, options)
+          waiting.add(id, text, { ...options, screen: onScreen })
           refusedAsAway(queryClient, api, waiting)
         })
       return true
@@ -268,12 +277,12 @@ export function NewChat() {
                 fieldId={MESSAGE_FIELD_ID}
               />
             )}
-            {/* A picture attached here goes to the screen's draft chat, made with the first,
-                where the message then goes too. */}
+            {/* A picture attached here goes to a chat made with the first, where the
+                message then goes too. */}
             <Composer
               running={false}
               placeholder={messagesWait.away ? AWAY_PLACEHOLDER : undefined}
-              chat={() => draft.make(() => createChat(api, queryClient))}
+              chat={chatForPictures}
               onSend={start}
             />
           </div>
@@ -299,7 +308,7 @@ export function NewChat() {
         </div>
       </div>
 
-      {draftId !== undefined && phase !== 'closed' && shown !== null && (
+      {phase !== 'closed' && shown !== null && (
         <Island
           ref={island}
           phase={phase}
@@ -308,14 +317,7 @@ export function NewChat() {
           label={appName(shown.app)}
           welcome
         >
-          <ChatApp
-            threadId={draftId}
-            view={shown}
-            running={app.running}
-            island={island}
-            phase={phase}
-            flushRef={flushWindow}
-          />
+          <ChatApp place={NEW_CHAT} threadId={null} look={shown} island={island} phase={phase} screenRef={screen} />
         </Island>
       )}
     </>
