@@ -77,7 +77,14 @@ def test_a_tab_is_read_from_the_copy_in_batches(synced):
     assert second.next is None
     assert first.what == "newest emails"
     row = first.items[0]
-    assert set(row.fields) == {"sender", "subject", "when", "unread", "starred"}
+    assert set(row.fields) == {
+        "sender",
+        "subject",
+        "when",
+        "count",
+        "unread",
+        "starred",
+    }
     assert row.line.startswith(f"{row.fields['sender']} | {row.fields['subject']}")
 
 
@@ -220,6 +227,46 @@ def test_the_open_email_quotes_its_senders_words(synced):
     assert synced.hub.calls == []  # its text was in the copy
     with pytest.raises(NotFound):
         PROVIDER.open("0000000000000000")
+
+
+def test_the_demo_mailboxs_four_conversations_are_four_rows(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "DB_PATH", tmp_path / "app.db")
+    emails = json.loads(demo.MAILBOX.read_text())["emails"]
+    made = Mailbox(tmp_path, emails)
+    monkeypatch.setattr(mail_copy, "door", lambda: made.door)
+    mail_copy.sync()
+
+    rows = PROVIDER.list("all", None, None).items
+
+    # each conversation by its first email, its row its newest email's
+    conversations = {
+        message_id("18"): ("mark.davies", "Re: Hiking Trip", 3, True),
+        message_id("14"): ("emma.johnson", "Re: Family Reunion", 4, False),
+        message_id("3"): ("julie.williams", "Re: Client Meeting Follow-up", 5, False),
+        message_id("11"): ("emma.johnson", "Re: Lunch Next Week?", 3, False),
+    }
+    for id, (sender, subject, count, unread) in conversations.items():
+        [row] = [row for row in rows if row.ref.id == id]
+        assert row.fields["sender"].startswith(f"{sender}@")
+        assert row.fields["subject"] == subject
+        assert (row.fields["count"], row.fields["unread"]) == (count, unread)
+    # 31 emails are 20 conversations; 3 of them hold only what the owner sent
+    assert len(rows) == 17
+    assert {row.fields["count"] for row in rows if row.ref.id not in conversations} == {
+        1
+    }
+    starred = PROVIDER.list("starred", None, None).items
+    assert [row.fields["subject"] for row in starred] == [
+        "Birthday Party",
+        "Re: Client Meeting Follow-up",
+        "TODOs for the week",
+    ]
+    # starred, Lunch Next Week? stays in All: Sarah's reply is in the inbox, though
+    # the newest message is the owner's own
+    lunch = message_id("11")
+    mail_copy.changed(made.door, [lunch], on="STARRED")
+    assert lunch in ids(PROVIDER.list("all", None, None))
+    assert lunch in ids(PROVIDER.list("starred", None, None))
 
 
 def test_with_no_mailbox_to_read_it_is_not_connected(box, monkeypatch):

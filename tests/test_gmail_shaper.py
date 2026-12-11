@@ -506,8 +506,10 @@ CONVERSATION = [
 
 
 def test_a_conversation_reads_each_message_without_the_quoted_ones(mailbox, chat):
-    mailbox(CONVERSATION)
-    result = opened(chat, find(), 1)
+    mailbox([{**CONVERSATION[0], "read": False}, CONVERSATION[1]])
+    found = find(which="unread")
+    result = opened(chat, found, 1)
+    # the model reads it oldest first
     assert str(result) == (
         "Hiking trip on Saturday (2 messages)\n\n"
         "From: Mark Davies <mark@example.com> | yesterday 14:10 | to: owner@example.com\n"
@@ -518,6 +520,24 @@ def test_a_conversation_reads_each_message_without_the_quoted_ones(mailbox, chat
         "cc: ann@example.com\n"
         "> Yes, count me in."
     )
+    # the page shows it newest first, each message saying whether it is unread
+    page = mail_view.PROVIDER.open(listed(found)[0])
+    assert page["subject"] == "Hiking trip on Saturday"
+    assert page["messages"] == [
+        {
+            "who": "owner@example.com",
+            "when": "Today, 9:27 AM",
+            "text": "Yes, count me in.",
+            "unread": False,
+        },
+        {
+            "who": "Mark Davies",
+            "when": "Yesterday, 2:10 PM",
+            "text": "Are you up for the hike on Saturday?\n\nMark",
+            "unread": True,
+        },
+    ]
+    assert page["text"] == str(result)
 
 
 def test_too_long_without_find_cuts_the_older_messages_and_keeps_the_newest(
@@ -792,10 +812,22 @@ def test_the_undoing_actions_change_the_labels_back(marking):
 
 
 def test_a_change_reaches_every_message_and_the_next_search(marking):
+    # opened, the conversation's text is kept: its row reads every message, and its
+    # older message is unread
+    before = mail_view.PROVIDER.open(HIKE)
+    assert [m["unread"] for m in before["messages"]] == [False, True]
+    row = mail_view.PROVIDER.get([HIKE])[HIKE]
+    assert (row.fields["count"], row.fields["unread"]) == (2, True)
     assert str(mark(marking, [HIKE, SHOP], "read")) == changed(
         "Marked read", HIKE, SHOP
     )
     assert labels_now(marking, HIKE) == [["INBOX"], ["SENT"]]
+    # the copy follows at once, in the row and in the kept text
+    assert mail_view.PROVIDER.get([HIKE])[HIKE].fields["unread"] is False
+    made = len(marking.calls)
+    after = mail_view.PROVIDER.open(HIKE)
+    assert marking.calls[made:] == []  # the kept text, not Gmail's
+    assert [m["unread"] for m in after["messages"]] == [False, False]
     assert "No emails matched" in str(find(which="unread", include_promotions=True))
     mark(marking, [HIKE], "archive")
     assert labels_now(marking, HIKE) == [[], ["SENT"]]

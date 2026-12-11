@@ -36,7 +36,10 @@ RAW = (
     "unlabel_thread",
     "create_label",
 )
-UNREAD = {"9", "20", "21", "26", "27", "31"}
+# Each unread conversation by its first email: 18 is the Hiking Trip conversation (18,
+# 19, 20), whose newest email, 20, is unread.
+UNREAD = {"9", "18", "21", "26", "27", "31"}
+HIKING_TRIP = message_id("18")  # emails 18, 19 and 20, one conversation
 
 
 @pytest.fixture(autouse=True)
@@ -95,19 +98,21 @@ def test_a_search_shows_its_rows_and_gives_their_previews_for_a_question():
 
 def test_a_search_by_an_address_finds_the_mail_that_person_is_on():
     found = run("find_emails", {"words": "mark.davies@hotmail.com"})
-    assert sorted(ids(found)) == sorted(message_id(i) for i in ("18", "19", "20"))
+    assert ids(found) == [HIKING_TRIP]
 
 
 def test_a_search_by_sender_finds_what_they_sent():
     found = run("find_emails", {"sender": "mark.davies@hotmail.com"})
-    assert ids(found) == [message_id("20"), message_id("18")]  # newest first
+    assert ids(found) == [HIKING_TRIP]
+    found = run("find_emails", {"sender": "info@best-event-organizers.com"})
+    assert ids(found) == [message_id("28"), message_id("27")]  # newest first
 
 
-def test_a_long_search_shows_one_batch():
+def test_a_search_matching_every_conversation_shows_each_once():
     found = run("find_emails", {"words": "emma"})
-    assert len(ids(found)) == 25
+    assert len(ids(found)) == 20
     assert str(found) == (
-        'Mail is now open on the screen, showing 25 emails (with "emma"). The user '
+        'Mail is now open on the screen, showing 20 emails (with "emma"). The user '
         "can see them. Say one short line."
     )
 

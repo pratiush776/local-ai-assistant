@@ -139,7 +139,8 @@ def test_find_emails_by_address_finds_a_persons_mail(db, demo_mail):
     found = registry.run("find_emails", {"words": "mark.davies@hotmail.com"})
     assert not found.failed
     shown = {ref.id for ref, _ in found.data["shown"]["rows"]}
-    assert shown == {message_id(i) for i in ("18", "19", "20")}
+    # the Hiking Trip conversation (emails 18, 19, 20), named by its first email
+    assert shown == {message_id("18")}
 
 
 def test_find_event_by_participant_address_finds_meetings(db):

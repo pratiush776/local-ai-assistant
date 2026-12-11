@@ -485,14 +485,21 @@ answer's `next`, sent with the same `tab` / `q`. A batch is 25 rows (Clock: all,
 {
   "rows": [
     {"ref": {"kind": "mail", "id": "18c2f4a9b7e01d55"}, "pos": 1, "sender": "Mara Quinn",
-     "subject": "Re: Saturday hike", "when": "9:27 AM", "unread": true, "starred": false},
+     "subject": "Re: Saturday hike", "when": "9:27 AM", "count": 3, "unread": true,
+     "starred": false},
     {"ref": {"kind": "mail", "id": "18c2e0b13c4f9a20"}, "pos": 2, "sender": "Northwind Books",
-     "subject": "Your order has shipped", "when": "Yesterday", "unread": true, "starred": true}
+     "subject": "Your order has shipped", "when": "Yesterday", "count": 1, "unread": true,
+     "starred": true}
   ],
   "next": "bTp1bnJlYWQ6MjU",
   "what": "unread emails"
 }
 ```
+
+A Mail row is one conversation: `sender`, `subject` and `when` are its newest message's,
+`count` is how many messages it has (1 for a single email), and `unread` and `starred` are
+true while any message in it is. The Unread tab holds a conversation while any message in
+it is unread.
 
 The rows of the other apps: Reminders
 `{"ref", "pos", "text", "when", "done", "overdue"}`; Calendar
@@ -515,15 +522,21 @@ The open item. Only Mail has one. Its text is someone else's: shown as plain tex
 ```json
 {
   "ref": {"kind": "mail", "id": "18c2f4a9b7e01d55"},
-  "subject": "Re: Saturday hike",
+  "subject": "Saturday hike",
   "messages": [
+    {"who": "Mara Quinn", "when": "Thursday, December 10 at 9:27 AM",
+     "text": "Perfect. See you at 8 at the trailhead lot.", "unread": true},
+    {"who": "Jon Avery", "when": "Wednesday, December 9 at 7:40 PM",
+     "text": "Yes! You drive, I'll bring the map. Meet at 8?", "unread": false},
     {"who": "Mara Quinn", "when": "Wednesday, December 9 at 6:12 PM",
-     "text": "Are we still on for Saturday? I can drive if you bring the map."},
-    {"who": "Jon Avery", "when": "Thursday, December 10 at 9:27 AM",
-     "text": "Yes! Meet at 8 at the trailhead lot."}
+     "text": "Are we still on for Saturday? I can drive if you bring the map.",
+     "unread": false}
   ]
 }
 ```
+
+`messages` are the conversation's, newest first; `unread` says whether that message is
+unread. `subject` is the conversation's first message's.
 
 `404` `{"error": "not_found"}` for no such app, an app with no open item, or no such
 item; `502` `{"error": "unreachable"}` when Gmail is not reached for a text not yet in the
@@ -634,9 +647,11 @@ A **Show**, in a `show` event: a mail list the assistant made ("any mail from No
   "what": {"tab": null, "q": null, "label": "emails from Northwind Books"},
   "rows": [
     {"ref": {"kind": "mail", "id": "18c2e0b13c4f9a20"}, "pos": 1, "sender": "Northwind Books",
-     "subject": "Your order has shipped", "when": "Yesterday", "unread": true, "starred": true},
+     "subject": "Your order has shipped", "when": "Yesterday", "count": 1, "unread": true,
+     "starred": true},
     {"ref": {"kind": "mail", "id": "18b977c02d1e4f63"}, "pos": 2, "sender": "Northwind Books",
-     "subject": "Order confirmation", "when": "Dec 2", "unread": false, "starred": false}
+     "subject": "Order confirmation", "when": "Dec 2", "count": 1, "unread": false,
+     "starred": false}
   ],
   "next": null,
   "open": null
@@ -687,7 +702,8 @@ the person's own presses do, and says so with a `show` too:
   "show": {"id": "s_9d41", "app": "mail",
            "what": {"tab": null, "q": null, "label": "emails from Northwind Books"},
            "rows": [{"ref": {"kind": "mail", "id": "18c2e0b13c4f9a20"}, "pos": 1, "sender": "Northwind Books",
-                     "subject": "Your order has shipped", "when": "Yesterday", "unread": false, "starred": true}],
+                     "subject": "Your order has shipped", "when": "Yesterday", "count": 1, "unread": false,
+                     "starred": true}],
            "next": null, "open": null},
   "count": 2
 }

@@ -231,31 +231,59 @@ def _sent(conversation: dict) -> int:
         return 0
 
 
-def _labels(conversation: dict) -> list[str]:
-    return [str(x) for x in _newest(conversation).get("labelIds") or []]
+def _labels(conversation: dict) -> list[list[str]]:
+    """The labels of each message `conversation` holds."""
+    return [
+        [str(x) for x in m.get("labelIds") or []]
+        for m in conversation.get("messages") or []
+        if isinstance(m, dict)
+    ]
 
 
-def _holds(name: str, labels: Sequence[str]) -> bool:
-    """Whether the synced list `name` holds a conversation with `labels` (its newest
-    message's), as the Gmail shaper's search for that tab finds it: All is the inbox
+def _holds(name: str, labels: Sequence[Sequence[str]]) -> bool:
+    """Whether the synced list `name` holds a conversation whose messages have
+    `labels` (each one's), as the Gmail shaper's search for that tab finds it, which
+    finds a conversation when any one of its messages matches: All is the inbox
     without adverts, Unread its unread ones, Starred the starred ones anywhere."""
-    inbox = "INBOX" in labels and "CATEGORY_PROMOTIONS" not in labels
-    if name == "all":
-        return inbox
-    if name == "unread":
-        return inbox and "UNREAD" in labels
-    return "STARRED" in labels
+    for one in labels:
+        inbox = "INBOX" in one and "CATEGORY_PROMOTIONS" not in one
+        if name == "all" and inbox:
+            return True
+        if name == "unread" and inbox and "UNREAD" in one:
+            return True
+        if name == "starred" and "STARRED" in one:
+            return True
+    return False
+
+
+def _without_text(message: dict) -> dict:
+    return {
+        k: v
+        for k, v in message.items()
+        if k not in ("plaintextBody", "attachmentIds", "attachments")
+    }
 
 
 def _summary_of(conversation: dict) -> dict:
-    """A conversation as a search's summary gives it, from `get_thread`'s: its newest
-    message without its text."""
-    newest = {
-        k: v
-        for k, v in _newest(conversation).items()
-        if k not in ("plaintextBody", "attachmentIds", "attachments")
-    }
-    return {"id": str(conversation.get("id", "")), "messages": [newest]}
+    """A conversation as a search's summary gives it, from `get_thread`'s: how many
+    messages it has, and its newest message without its text."""
+    summary: dict = {"id": str(conversation.get("id", ""))}
+    if "messageCount" in conversation:
+        summary["messageCount"] = conversation["messageCount"]
+    summary["messages"] = [_without_text(_newest(conversation))]
+    return summary
+
+
+def _whole(summary: str, thread: str | None, same_mark: bool) -> dict:
+    """A kept conversation's summary, with its earlier messages (without their text)
+    before its newest one when its text is kept at the summary's mark (`same_mark`),
+    so each message's labels are read where the copy holds them; as kept otherwise."""
+    found = json.loads(summary)
+    if thread is None or not same_mark:
+        return found
+    kept = [m for m in json.loads(thread).get("messages") or [] if isinstance(m, dict)]
+    newest = (found.get("messages") or [])[-1:]
+    return {**found, "messages": [*map(_without_text, kept[:-1]), *newest]}
 
 
 def _held_back(conversation: dict) -> bool:
@@ -381,10 +409,10 @@ def listed(
     door: Door, name: str, after: tuple[int, str] | None, size: int
 ) -> tuple[list[dict], int]:
     """`size` conversations of the synced list `name`, newest first, as their
-    summaries: from its start, or after the conversation whose place in that order is
-    `after` (when its newest message was sent, and its id), so a conversation added or
-    removed before it does not shift the rest; and how many the copy holds of the
-    list (0: it holds none, the list is read from Gmail)."""
+    summaries (`_whole`): from its start, or after the conversation whose place in that
+    order is `after` (when its newest message was sent, and its id), so a conversation
+    added or removed before it does not shift the rest; and how many the copy holds of
+    the list (0: it holds none, the list is read from Gmail)."""
     column = f"pos_{name}"
     if name not in LISTS:
         raise ValueError(f"no synced list is called {name!r}")
@@ -401,11 +429,12 @@ def listed(
             (box,),
         ).fetchone()[0]
         rows = conn.execute(
-            f"SELECT summary FROM mail_copy WHERE mailbox = ? AND {column} IS NOT NULL"
+            f"SELECT summary, thread, thread_mark IS mark FROM mail_copy "
+            f"WHERE mailbox = ? AND {column} IS NOT NULL"
             f"{since} ORDER BY newest DESC, id LIMIT ?",
             (*params, size),
         ).fetchall()
-    return [json.loads(row[0]) for row in rows], count
+    return [_whole(*row) for row in rows], count
 
 
 def place(summary: dict) -> tuple[int, str]:
@@ -414,17 +443,19 @@ def place(summary: dict) -> tuple[int, str]:
 
 
 def summaries(door: Door, ids: Sequence[str]) -> dict[str, dict]:
-    """The summaries the copy holds of the conversations `ids`, by id (read now)."""
+    """The summaries the copy holds of the conversations `ids` (`_whole`), by id (read
+    now)."""
     box = door.box()
     if not ids or box is None:
         return {}
     marks = ", ".join("?" for _ in ids)
     with _db() as conn:
         rows = conn.execute(
-            f"SELECT id, summary FROM mail_copy WHERE mailbox = ? AND id IN ({marks})",
+            "SELECT id, summary, thread, thread_mark IS mark FROM mail_copy "
+            f"WHERE mailbox = ? AND id IN ({marks})",
             (box, *ids),
         ).fetchall()
-    found = {row[0]: json.loads(row[1]) for row in rows}
+    found = {row[0]: _whole(*row[1:]) for row in rows}
     if found:
         _kept_while_signed_in(door, box, _read_now, list(found))
     return found
@@ -473,31 +504,43 @@ def fetched(door: Door, id: str) -> dict | ToolResult:
 
 def changed(door: Door, ids: Sequence[str], *, on: str = "", off: str = "") -> None:
     """Our own change to the conversations `ids` (the label `on` put on, or `off`
-    taken off, every message), in the copy at once: their labels, and the synced
-    lists that hold them now (a conversation that joins one is placed by its date)."""
+    taken off, every message), in the copy at once: their labels, in the summary and
+    the kept text, and the synced lists that hold them now (judged by every message
+    the copy holds, `_whole`; a conversation that joins one is placed by its date)."""
     _kept_while_signed_in(door, door.box(), _change, list(ids), on, off)
+
+
+def _relabelled(conversation: dict, on: str, off: str) -> str:
+    """`conversation` with the label `on` put on, or `off` taken off, every message,
+    as kept."""
+    for message in conversation.get("messages") or []:
+        labels = [x for x in message.get("labelIds") or [] if x != off]
+        if on and on not in labels:
+            labels.append(on)
+        message["labelIds"] = labels
+    return json.dumps(conversation)
 
 
 def _change(conn, box: str, ids: Sequence[str], on: str, off: str) -> None:
     for id in ids:
         row = conn.execute(
-            "SELECT summary, newest FROM mail_copy WHERE mailbox = ? AND id = ?",
+            "SELECT summary, newest, thread, thread_mark IS mark FROM mail_copy "
+            "WHERE mailbox = ? AND id = ?",
             (box, id),
         ).fetchone()
         if row is None:
             continue
-        summary, newest = json.loads(row[0]), row[1]
-        for message in summary.get("messages") or []:
-            labels = [x for x in message.get("labelIds") or [] if x != off]
-            if on and on not in labels:
-                labels.append(on)
-            message["labelIds"] = labels
+        summary = _relabelled(json.loads(row[0]), on, off)
+        newest, thread, same_mark = row[1], row[2], row[3]
+        if thread is not None:
+            thread = _relabelled(json.loads(thread), on, off)
         conn.execute(
-            "UPDATE mail_copy SET summary = ? WHERE mailbox = ? AND id = ?",
-            (json.dumps(summary), box, id),
+            "UPDATE mail_copy SET summary = ?, thread = ? WHERE mailbox = ? AND id = ?",
+            (summary, thread, box, id),
         )
+        labels = _labels(_whole(summary, thread, same_mark))
         for name in LISTS:
-            _place(conn, box, id, name, newest, _holds(name, _labels(summary)))
+            _place(conn, box, id, name, newest, _holds(name, labels))
 
 
 def _place(conn, box: str, id: str, name: str, newest: int, held: bool) -> None:

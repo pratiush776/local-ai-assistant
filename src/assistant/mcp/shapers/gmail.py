@@ -821,25 +821,32 @@ def _newest(conversation: dict) -> dict:
 
 def item(summary: dict) -> app_view.Item:
     """A conversation as Mail's list shows it, from its summary (as a search gives it:
-    its newest message): its ref, the row the page draws (``sender``, ``subject``,
-    ``when``, ``unread``, ``starred``), and its row as the model reads it, without a
-    number ("Mark Davies | Re: Hike | today 09:27 | unread")."""
+    its newest message and how many it has; with the earlier ones too when the copy
+    holds its text, `mail_copy.listed`): its ref, the row the page draws (``sender``,
+    ``subject``, ``when`` of its newest message; ``count``, its messages; ``unread``
+    and ``starred`` when any message it holds is), and its row as the model reads it,
+    without a number, from its newest message alone ("Mark Davies | Re: Hike | today
+    09:27 | unread")."""
+    messages = [m for m in summary.get("messages") or [] if isinstance(m, dict)]
     newest = _newest(summary)
-    labels = newest.get("labelIds") or []
+    labels = [m.get("labelIds") or [] for m in messages]
+    count = summary.get("messageCount")
     fields = {
         "sender": _sender(newest),
         "subject": _subject(newest),
         "when": _page_when(newest),
-        "unread": "UNREAD" in labels,
-        "starred": "STARRED" in labels,
+        "count": count if isinstance(count, int) else len(messages),
+        "unread": any("UNREAD" in one for one in labels),
+        "starred": any("STARRED" in one for one in labels),
     }
     parts = [fields["sender"], fields["subject"]]
     said = _when(newest)
     if said:
         parts.append(said)
-    if fields["unread"]:
+    newest_labels = newest.get("labelIds") or []
+    if "UNREAD" in newest_labels:
         parts.append("unread")
-    if fields["starred"]:
+    if "STARRED" in newest_labels:
         parts.append("starred")
     ref = app_view.Ref(mail_view.KIND, str(summary.get("id", "")))
     return app_view.Item(ref, fields, " | ".join(parts))
@@ -847,10 +854,11 @@ def item(summary: dict) -> app_view.Item:
 
 def opened(conversation: dict, server: str) -> dict:
     """A conversation as the open email shows it (``{"ref", "subject", "messages":
-    [{"who", "when", "text"}]}``: each message's sender, date and cleaned text, for the
-    page to show as plain text), and its text as the model reads it (``"text"``, as
-    `read_email` gives it: others' words line-quoted; `server` names the server in what
-    Google held back)."""
+    [{"who", "when", "text", "unread"}]}``: newest first, each message's sender, date,
+    cleaned text, for the page to show as plain text, and whether it is unread), and
+    its text as the model reads it (``"text"``, as `read_email` gives it: oldest first,
+    others' words line-quoted; `server` names the server in what Google held
+    back)."""
     raw = [m for m in conversation.get("messages") or [] if isinstance(m, dict)]
     several = len(raw) > 1
     return {
@@ -863,8 +871,9 @@ def opened(conversation: dict, server: str) -> dict:
                 "text": clean(
                     str(message.get("plaintextBody") or ""), in_conversation=several
                 ),
+                "unread": "UNREAD" in (message.get("labelIds") or []),
             }
-            for message in raw
+            for message in reversed(raw)
         ],
         "text": _conversation_text(conversation, RESULT_CHARS, None, server),
     }

@@ -183,7 +183,7 @@ def test_the_copy_fills_from_the_double_and_each_tab_is_truthful(box, db):
     assert message_id("e08") not in ids_of(box, "all")  # sent, not in the inbox
     # each list's membership is what the labels say, as our own changes place them
     for row in rows(db):
-        labels = json.loads(row["summary"])["messages"][-1]["labelIds"]
+        labels = [m["labelIds"] for m in json.loads(row["thread"])["messages"]]
         for name in mail_copy.LISTS:
             assert (row[f"pos_{name}"] is not None) == mail_copy._holds(name, labels)
     # every text fetched, at the mark the list gave
@@ -280,6 +280,60 @@ def test_our_own_change_shows_in_the_copy_at_once(box):
     assert len(ids_of(box, "all")) == len(box.listed(box.door.lists["all"])) - 1
     item = gmail.item(mail_copy.summaries(box.door, [unread])[unread])
     assert item.fields["unread"] is False
+
+
+def test_a_conversation_is_unread_while_any_message_is_and_starred_while_any_is(
+    tmp_path, db, monkeypatch
+):
+    older = email("ask", day=27, read=False, starred=True, thread="trip")
+    newest = email("reply", day=28, thread="trip")  # read, not starred
+    made = Mailbox(tmp_path, [newest, older, email("bill", day=26)])
+    monkeypatch.setattr(mail_copy, "door", lambda: made.door)
+    trip = message_id("ask")  # a conversation is named by its first message
+
+    mail_copy.sync()
+
+    assert ids_of(made, "unread") == [trip]
+    assert ids_of(made, "starred") == [trip]
+    row = gmail.item(mail_copy.summaries(made.door, [trip])[trip])
+    assert (row.fields["count"], row.fields["unread"], row.fields["starred"]) == (
+        2,
+        True,
+        True,
+    )
+    # the model's row reads the newest message alone: neither unread nor starred
+    assert row.line.startswith("Sender reply | Subject reply | ")
+    assert not row.line.endswith(("unread", "starred"))
+    # a change that leaves the older message unread keeps it on the Unread list
+    mail_copy.changed(made.door, [trip], off="STARRED")
+    assert ids_of(made, "unread") == [trip]
+    assert ids_of(made, "starred") == []
+
+    mail_copy.changed(made.door, [trip], off="UNREAD")
+
+    assert ids_of(made, "unread") == []
+    row = gmail.item(mail_copy.summaries(made.door, [trip])[trip])
+    assert row.fields["unread"] is False
+    # the kept text follows the change: no message of the opened one is unread
+    opened = gmail.opened(mail_copy.fetched(made.door, trip), "gmail")
+    assert [m["unread"] for m in opened["messages"]] == [False, False]
+
+
+def test_a_conversation_counts_its_messages_before_its_text_is_kept(
+    tmp_path, db, monkeypatch
+):
+    """Gmail's count from the summary; unread, until the text is kept, is the newest
+    message's."""
+    older = email("ask", day=27, read=False, thread="trip")
+    newest = email("reply", day=28, thread="trip")
+    made = Mailbox(tmp_path, [newest, older])
+    monkeypatch.setattr(mail_copy, "door", lambda: made.door)
+    trip = message_id("ask")
+
+    mail_copy.search(made.door, "reply", 5, None)  # its summary kept, no text
+
+    row = gmail.item(mail_copy.summaries(made.door, [trip])[trip])
+    assert (row.fields["count"], row.fields["unread"]) == (2, False)
 
 
 def test_erase_leaves_no_row(box, db):

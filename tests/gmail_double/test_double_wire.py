@@ -96,7 +96,8 @@ def test_one_search_and_one_open_succeed_over_the_wire(tmp_path):
         assert not result.is_error
         assert [c.type for c in result.content] == ["text"]
         assert json.loads(result.content[0].text) == result.structured_content
-    assert len(found.structured_content["threads"]) == 3
+    # the Hiking Trip conversation and the hiking advert
+    assert len(found.structured_content["threads"]) == 2
     assert "plaintextBody" in opened.structured_content["messages"][0]
     assert refused.is_error and refused.structured_content is None
     assert "`before:`" in refused.content[0].text

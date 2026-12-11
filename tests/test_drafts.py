@@ -341,7 +341,8 @@ def test_update_draft_asks_with_the_warning_after_a_mail_read(
         model_server.script(final(tool_calls=[tool_call("find_emails", {})]))
         _run(tmp_path, "show me my mail")
         shown = snapshot.last("t", db_path=tmp_path / "rec.db")
-        [number] = [n for ref, n in shown.rows if ref.id == message_id("20")]
+        # the Hiking Trip conversation (emails 18, 19, 20), named by its first email
+        [number] = [n for ref, n in shown.rows if ref.id == message_id("18")]
         model_server.script(
             final(tool_calls=[tool_call("read_email", {"number": number})]),
             final(
