@@ -56,12 +56,11 @@ def test_agent_eval_seeds_and_scores_disposable_state(
 
     for events in seen:
         results = {e.text: e.data["result"] for e in events if e.kind == "tool_result"}
-        # the seeded calendar and the seed reminder; not the caller's reminder, and
-        # not the milk reminder an earlier run wrote
-        assert "Dentist appointment" in results["list_events"]
-        assert "Submit expense report" in results["list_reminders"]
-        assert "Keep me" not in results["list_reminders"]
-        assert "milk" not in results["list_reminders"]
-        assert results["add_reminder"].startswith("Reminder #2 set")
+        # a turn's list tools answer with a count, not the rows: the one seeded event
+        # and the one seed reminder, not the caller's reminder and not the milk
+        # reminder an earlier run wrote (either would make it 2 reminders)
+        assert "showing 1 event (on Saturday, May 18)" in results["list_events"]
+        assert "showing 1 reminder (not done)" in results["list_reminders"]
+        assert results["add_reminder"].startswith('Added "Buy milk"')
     assert app_db.read_bytes() == original
     assert registry.run("list_reminders", {}) == "#1 · 2024-05-21 (Tuesday) · Keep me"

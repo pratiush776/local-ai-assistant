@@ -268,6 +268,21 @@ def test_a_day_and_a_range_are_listed_whole_and_alone(db):
     )
 
 
+def test_until_alone_lists_from_today_to_it(db):
+    # the tests' today is 2024-05-15
+    add("Before", "2024-05-14")
+    add("Today", "2024-05-15")
+    add("Last", "2024-05-17", time="08:00")
+    add("After", "2024-05-18")
+
+    assert ok("list_reminders", until="2024-05-17") == (
+        "#2 · 2024-05-15 (Wednesday) · Today\n#3 · 2024-05-17 (Friday) at 08:00 · Last"
+    )
+    assert ok("list_reminders", until="2024-05-15") == (
+        "#2 · 2024-05-15 (Wednesday) · Today"
+    )
+
+
 def test_done_reminders_leave_the_list_and_appear_with_done(db):
     add("Open", "2024-05-16")
     add("Finished", "2024-05-16", time="10:00")
@@ -310,7 +325,7 @@ def test_the_21st_reminder_is_cut_and_the_list_says_how_to_get_it(db):
     [
         ({"date": "next thursday"}, NOT_A_DATE),
         ({"date": "2024-05-16", "until": "next thursday"}, NOT_A_DATE),
-        ({"until": "2024-05-16"}, NOT_A_RANGE),
+        ({"until": "2024-05-14"}, NOT_A_RANGE),
         ({"date": "2024-05-16", "until": "2024-05-15"}, NOT_A_RANGE),
     ],
 )

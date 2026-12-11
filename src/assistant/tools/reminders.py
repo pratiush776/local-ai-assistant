@@ -136,7 +136,7 @@ def _list_reminders(
     lines for the model. None found, the model is told so (`_none_found`), and in a
     chat turn the list is shown empty."""
     if until is not None and date is None:
-        raise Failure(NOT_A_RANGE)
+        date = clock.today()  # `until` alone is the range from today to it
     where, params = ["done = ?"], [1 if done is True else 0]
     if date is not None:
         first = when.day(date)

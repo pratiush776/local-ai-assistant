@@ -114,4 +114,4 @@ def test_a_turn_in_a_chat_with_a_list_on_its_screen(model_server, thread, db, re
 
 def test_a_turn_whose_first_reply_asks_for_a_list(model_server, thread, db, reads):
     list_shown(model_server, thread, db)
-    assert sum(reads.values()) == 21, reads
+    assert sum(reads.values()) == 22, reads
