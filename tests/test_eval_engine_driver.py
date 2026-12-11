@@ -150,10 +150,9 @@ def test_drive_answers_every_approval_and_leaves_nothing_outside_its_scratch(
 ):
     registry.run("add_reminder", {"text": "Keep me", "date": "2024-05-21"})
     callers = store.DB_PATH.read_bytes()
-    # a yes ends the turn with its acknowledgement; a no is answered by the model
-    model_server.script(
-        asks("add_reminder", REMINDER), *([] if approve else [reply("Handled.")])
-    )
+    # a yes: the model is asked once more and its reply dropped, so the turn ends on
+    # the receipt with no text; a no is answered by the model
+    model_server.script(asks("add_reminder", REMINDER), reply("Handled."))
 
     with store.temporary_database():
         events = agent_eval.drive("remind me to call Dana on Friday", approve=approve)
@@ -162,8 +161,8 @@ def test_drive_answers_every_approval_and_leaves_nothing_outside_its_scratch(
     kinds = [e.kind for e in events]
     assert kinds.count("approval_request") == 1
     assert kinds.count("done") == 1 and kinds[-1] == "done"
-    assert events[-1].text == ("Done." if approve else "Handled.")
-    assert len(model_server.chats) == (1 if approve else 2)
+    assert events[-1].text == ("" if approve else "Handled.")
+    assert len(model_server.chats) == 2
     [outcome] = results_of(events, "add_reminder")
     assert agent_eval.ran(outcome) is approve
     if approve:
@@ -193,7 +192,9 @@ def test_the_thinking_setting_reaches_the_wire(model_server, monkeypatch):
 def test_a_write_task_is_approved_and_scored(model_server):
     model_server.script(
         asks("add_reminder", {"text": "Buy milk", "date": "2024-05-16"}),
+        reply("Added."),  # after the yes: held back, then dropped
         asks("add_reminder", {"text": "Buy milk", "date": "2024-05-16"}),
+        reply("Added."),
     )
     task = {"id": "OWN2", "task": "Remind me to buy milk", "kind": "write"}
     task["check"] = "check_milk_reminder"
@@ -201,13 +202,13 @@ def test_a_write_task_is_approved_and_scored(model_server):
     first = agent_eval.run_task(task)
     assert first["passed"]
     assert first["valid_calls"] == first["total_calls"] == 1
-    assert first["answer"] == "Done."  # what was shown: the acknowledgement
+    assert first["answer"] == ""  # what was shown: the receipt alone, no text
     # the second run starts from a fresh seed: the first run's reminder is not there
     assert agent_eval.run_task(task)["passed"]
 
-    # one call per run: the approved write ends the turn without asking again
+    # two calls per run: the write, then the one after the yes, whose reply is dropped
     sent = [chat for chat in model_server.chats if chat.purpose == "agent_step"]
-    assert len(sent) == 2
+    assert len(sent) == 4
     assert {chat.json["think"] for chat in sent} == {False}
 
 

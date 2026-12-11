@@ -942,7 +942,7 @@ def test_after_text_written_by_others_it_asks_and_a_yes_starts_the_job(
 
     assert events(after) == ["tool_call", "outcome", "job", "delta", "done"]
     assert after[1]["data"] == {"request_id": asked["request_id"], "outcome": "done"}
-    assert glued(after) == STARTED  # in place of "Done."
+    assert glued(after) == STARTED  # the picture's own sentence ends the turn
     assert after[-1]["data"]["stopped"] is None
     assert len(model_server.chats) == 2  # no model call after the yes
     job = ended(client, after[2]["data"]["id"])

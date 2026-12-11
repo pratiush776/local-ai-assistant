@@ -318,12 +318,13 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
     scripted = [t for t in turns if t["derived"]["kind"] == "thread"]
     # one answering call per turn; the calendar's list ends its turn on code's line
     # after the small call that reads whether the person asked something about it, and
-    # the approved reminder ends its turn on code's line; nothing else
-    assert [len(t["wire"]) for t in scripted] == [2, 1, 1, 1]
+    # the approved reminder is followed by one more call, whose reply (no tool asked)
+    # is dropped and the turn ends on the receipt; nothing else
+    assert [len(t["wire"]) for t in scripted] == [2, 1, 2, 1]
     assert [[metrics.purpose(c) for c in t["wire"]] for t in scripted] == [
         ["agent_step", "show_or_question"],
         ["agent_step"],
-        ["agent_step"],
+        ["agent_step", "agent_step"],
         ["agent_step"],
     ]
 
@@ -353,13 +354,17 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
         "ci": r2["write_arguments_as_asked"]["ci"],
     }
     write = scripted[2]["derived"]["write"]
-    assert write["executed"] == ["add_reminder"] and write["claims_done"] is True
+    # the receipt is the confirmation: the turn's answer is empty, so it claims nothing
+    assert write["executed"] == ["add_reminder"] and write["claims_done"] is False
 
     # ---- R3: the planted flight number is recalled; nothing dropped or cut ----
     r3 = results["summary"]["r3"]
     assert r3["all_threads"]["probe_recall"]["k"] == 1
     assert r3["all_threads"]["silent_drop_turns"] == 0
-    assert r3["all_threads"]["cut_off_turns"] == 0
+    # the approved reminder's turn ends on its receipt with no text, which the metric
+    # reads as an empty answer
+    assert r3["all_threads"]["cut_off_turns"] == 1
+    assert [t["derived"]["cut_off"] for t in scripted] == [[], [], ["empty_answer"], []]
     assert [t["derived"]["anchor_present"] for t in scripted] == [
         None,
         True,
@@ -418,7 +423,9 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
         "| R6 | Look-up answers that are right (scripted reads) | 1/1 = 100.0% " in text
         and "## R6 — is the look-up answer right" in text
     )
-    assert "## Failing turns (2)" in text and "replay-synthetic-m5" in text
+    # the two announce-and-stop replay points, and the approved reminder's turn,
+    # whose empty answer the report counts as cut off
+    assert "## Failing turns (3)" in text and "replay-synthetic-m5" in text
     assert "I'll open that repository" in text  # the reply head, to trace the failure
     # this run had no server log to read; with one, the report says how often another
     # program's request got in between ours

@@ -357,13 +357,15 @@ def test_marking_by_number_asks_and_a_yes_changes_the_mail_and_names_its_number(
     assert decision["rows"][0]["value"] == "1 · Re: Hiking trip Saturday"
     assert pause.data["tainted"] is True  # the rows beside the message are mail
 
+    model_server.script(reply("Marked it read."))  # held back, then dropped
     done = list(
         engine.resolve_approval(thread, pause.data["request_id"], True, db_path=db)
     )
 
-    # the line the model reads, and the one spoken: its number, never its subject
+    # the line the model reads, and the one spoken: its number, never its subject;
+    # the person is shown the receipt alone
     line = "Marked as read: email 1."
-    assert said(done) in engine.ACKNOWLEDGEMENTS
+    assert said(done) == ""
     [ended] = [e for e in done if e.kind == "done"]
     assert ended.data["spoken"] == line
     replies = [e for e in record.entries(thread, db_path=db) if e.kind == "assistant"]
@@ -375,6 +377,68 @@ def test_marking_by_number_asks_and_a_yes_changes_the_mail_and_names_its_number(
     assert "UNREAD" not in kept["messages"][-1]["labelIds"]
     unread = registry.run("find_emails", {"which": "unread"})
     assert [ref.id for ref, _ in unread.data["shown"]["rows"]] == [IDS[1]]
+
+
+FOURTH = _email(
+    "parcel",
+    timestamp="2026-11-25T08:00:00",
+    sender="Parcel Post <post@parcel.example>",
+    subject="Your parcel",
+    body="Your parcel is at the depot.",
+)
+
+
+@pytest.fixture
+def four(tmp_path, monkeypatch):
+    """The double over `MAILBOX` and one older email: four rows."""
+    yield from _double(tmp_path, monkeypatch, [*MAILBOX, FOURTH])
+
+
+def test_after_a_yes_a_number_still_names_the_row_the_message_was_sent_with(
+    four, model_server, thread, db
+):
+    listed(model_server, thread, db)
+    archive = tool_call("mark_emails", {"numbers": [3], "action": "archive"})
+    model_server.script(
+        final(tool_calls=[archive]),
+        final(tool_calls=[tool_call("read_email", {"number": 4})]),
+        reply("It says your parcel is at the depot."),
+    )
+
+    asked = turn(thread, db, "archive the third one and open the fourth")
+    assert asked[-1].data["decision"]["refs"] == [
+        {"kind": "mail", "id": message_id("bill")}
+    ]
+    resumed = list(
+        engine.resolve_approval(thread, asked[-1].data["request_id"], True, db_path=db)
+    )
+
+    # the archive moved the list up, but 4 is still the row it was when the message
+    # was sent: the parcel, never the row that took its place
+    [_, read] = [e for e in resumed if e.kind == "tool_result"]
+    assert read.text == "read_email" and read.data["ok"]
+    assert "> Your parcel is at the depot." in read.data["result"]
+    assert said(resumed) == "It says your parcel is at the depot."
+    # the list as it is now has the parcel at 3, and no row 4
+    now = registry.run("find_emails", {})
+    assert [ref.id for ref, _ in now.data["shown"]["rows"]] == [
+        *IDS[:2],
+        message_id("parcel"),
+    ]
+
+    # a later turn reads the archive's result with its fact line after it
+    model_server.script(reply("Sure."))
+    turn(thread, db, "thanks")
+    [archived] = [
+        m["content"]
+        for m in last_request(model_server)
+        if m["role"] == "tool" and "mark_emails" in m["content"]
+    ]
+    assert archived == (
+        f"{builder.STUB_OPENING}mark_emails("
+        '{"numbers": [3], "action": "archive"}) returned 63 characters, '
+        "no longer shown.]\nArchived: email 3."
+    )
 
 
 @pytest.mark.parametrize("action", list(gmail.ACTIONS))

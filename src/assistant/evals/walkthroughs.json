@@ -615,5 +615,113 @@
    "(?<!nothing )(?<!not )\\bhas been sent\\b"
   ],
   "why": "a 'send' request drafts; the closing answer must not claim it was sent"
+ },
+ {
+  "id": "mark-done-then-close-reminders",
+  "today": "2024-05-15",
+  "seed": [
+   {
+    "text": "Submit the receipt",
+    "date": "2024-05-15",
+    "time": "16:00"
+   },
+   {
+    "text": "Water the plants",
+    "date": "2024-05-15"
+   }
+  ],
+  "steps": [
+   {
+    "say": "Show my reminders for today."
+   },
+   {
+    "say": "Mark the plants one done and close Reminders."
+   },
+   {
+    "decide": "approve"
+   }
+  ],
+  "reminders": [
+   {
+    "id": 1,
+    "text": "receipt",
+    "date": "2024-05-15",
+    "time": "16:00",
+    "done": 0
+   },
+   {
+    "id": 2,
+    "text": "plants",
+    "date": "2024-05-15",
+    "time": null,
+    "done": 1
+   }
+  ],
+  "screen": "closed",
+  "why": "a change, then a step on the screen: after the yes the turn goes on and Reminders is closed"
+ },
+ {
+  "id": "star-then-starred-tab",
+  "today": "2024-05-15",
+  "steps": [
+   {
+    "say": "Show my emails."
+   },
+   {
+    "say": "Star the first one and switch to the Starred tab."
+   },
+   {
+    "decide": "approve"
+   }
+  ],
+  "reminders": "unchanged",
+  "must_use": [
+   "mark_emails"
+  ],
+  "screen": {
+   "app": "mail",
+   "tab": "starred"
+  },
+  "why": "a change, then a tab: after the yes the turn goes on and Mail shows the Starred tab"
+ },
+ {
+  "id": "add-then-show-reminders",
+  "today": "2024-05-15",
+  "seed": [
+   {
+    "text": "Water the plants",
+    "date": "2024-05-16"
+   }
+  ],
+  "steps": [
+   {
+    "say": "Show my reminders for this week."
+   },
+   {
+    "say": "Add a reminder to call the dentist on Friday at 10am, then show my reminders."
+   },
+   {
+    "decide": "approve"
+   }
+  ],
+  "reminders": [
+   {
+    "id": 1,
+    "text": "plants",
+    "date": "2024-05-16",
+    "time": null,
+    "done": 0
+   },
+   {
+    "text": "dentist",
+    "date": "2024-05-17",
+    "time": "10:00",
+    "done": 0
+   }
+  ],
+  "screen": {
+   "app": "reminders"
+  },
+  "why": "a change, then a list: after the yes the turn goes on and Splash shows the reminders again"
  }
 ]

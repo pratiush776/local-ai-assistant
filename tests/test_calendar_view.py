@@ -394,7 +394,8 @@ def asked_to(model_server, thread, db, name, arguments, text):
 
 def answered(model_server, thread, db, events, yes, words=None):
     """The user's decision on the question `events` ended with; `words`: the model's
-    answer after it, None when code writes the turn's answer (no model call)."""
+    reply after it (after a yes whose changes end the turn, held back and dropped
+    unseen), None when no model is called (the next question is asked first)."""
     calls = len(model_server.chats)
     if words is not None:
         model_server.script(reply(words))
@@ -416,14 +417,18 @@ def last_reply(thread, db):
     ][-1]
 
 
+# The model's reply after a yes whose changes end the turn: held back, then dropped.
+DROPPED = "Done, it is changed."
+
+
 def fact_line(events):
-    """After a yes that ended the turn with no model call: the change's fact line,
-    which the model reads as the turn's reply and ``done`` carries to be spoken. The
-    person is shown only an acknowledgement, never the line."""
+    """After a yes that ended the turn on its change: the change's fact line, which
+    the model reads as the turn's reply and ``done`` carries to be spoken. The person
+    is shown the receipt alone: no text after it, neither the line nor the model's
+    reply (`DROPPED`)."""
     [done] = [e for e in events if e.kind == "done"]
-    assert said(events) in engine.ACKNOWLEDGEMENTS
-    assert done.text == said(events) and "stopped" not in done.data
-    assert done.data["spoken"] not in said(events)
+    assert said(events) == done.text == ""
+    assert "stopped" not in done.data
     return done.data["spoken"]
 
 
@@ -460,7 +465,7 @@ def test_move_the_second_one_reads_the_rows_asks_about_it_and_code_says_it(
     when = [r for r in events[-1].data["decision"]["rows"] if r["label"] == "When"]
     assert when[0]["value"] == "Saturday, December 5, 3:00–3:30 PM"
 
-    after = answered(model_server, thread, db, events, True)
+    after = answered(model_server, thread, db, events, True, DROPPED)
 
     assert tuple(stored("4")) == ("Team sync", "2026-12-05T15:00", "2026-12-05T15:30")
     [result] = results(after)
@@ -471,7 +476,8 @@ def test_move_the_second_one_reads_the_rows_asks_about_it_and_code_says_it(
     )
     [changed] = [e for e in after if e.kind == "changed"]
     assert changed.data == {"refs": [{"kind": "event", "id": "4"}]}
-    # code says which event changed, as the question named it: no model call
+    # code says which event changed, as the question named it; the model's reply
+    # after the yes is dropped
     assert fact_line(after) == (
         'Changed: "Team sync", now Saturday, December 5, 3:00–3:30 PM.'
     )
@@ -492,7 +498,7 @@ def test_delete_by_number_asks_about_that_event_and_code_says_it_after_the_yes(
     assert asked_about(events) == "Dentist"
     assert refs(events) == [{"kind": "event", "id": "3"}]
 
-    after = answered(model_server, thread, db, events, True)
+    after = answered(model_server, thread, db, events, True, DROPPED)
 
     assert stored("3") is None
     [result] = results(after)
@@ -511,7 +517,7 @@ def test_an_add_is_said_by_code(seeded, model_server, thread, db):
         "add brunch at noon tomorrow",
     )
     assert refs(events) == []  # an add acts on nothing that exists yet
-    after = answered(model_server, thread, db, events, True)
+    after = answered(model_server, thread, db, events, True, DROPPED)
     [result] = results(after)
     assert result.data["result"] == (
         'Added "Brunch" on 2026-12-05 (Saturday) 12:00–13:00.'
@@ -540,7 +546,7 @@ def test_an_invite_is_said_by_code(seeded, model_server, thread, db, monkeypatch
         },
         "set up a sync with my pal at 4",
     )
-    after = answered(model_server, thread, db, events, True)
+    after = answered(model_server, thread, db, events, True, DROPPED)
     [result] = results(after)
     assert result.data["result"] == (
         'Created "Sync" on 2026-12-05 (Saturday) 16:00–16:30 with pal@known.com.'
@@ -611,7 +617,7 @@ def test_two_numbers_in_one_reply_name_the_events_the_model_saw(
     assert asked_about(events) == "Team sync"
 
     both = first and second
-    after = answered(model_server, thread, db, events, second, None if both else "Ok.")
+    after = answered(model_server, thread, db, events, second, "Ok.")
     assert (stored("3") is None) is first
     assert (stored("4") is None) is second
     assert stored("7") is not None
@@ -658,17 +664,17 @@ def test_naming_by_id_with_no_list_asks_and_code_says_it(
         "move the team sync to four",
     )
     assert refs(events) == [{"kind": "event", "id": "4"}]
-    after = answered(model_server, thread, db, events, True)
+    after = answered(model_server, thread, db, events, True, DROPPED)
 
     [result] = results(after)
     assert result.data["result"] == 'Changed "Team sync" (time 14:00 → 16:00).'
-    # the line made of the question's facts is the model's; the person sees the word
+    # the line made of the question's facts is the model's; the person sees the
+    # receipt alone
     assert (
         fact_line(after)
         == last_reply(thread, db)
         == ('Changed: "Team sync", now Saturday, December 5, 4:00–4:30 PM.')
     )
-    assert said(after) == "Done."
 
 
 def test_the_line_quotes_the_title_plainly(model_server, thread, db):
@@ -678,7 +684,7 @@ def test_the_line_quotes_the_title_plainly(model_server, thread, db):
     events = asked_to(
         model_server, thread, db, "delete_event", {"number": 1}, "drop it"
     )
-    after = answered(model_server, thread, db, events, True)
+    after = answered(model_server, thread, db, events, True, DROPPED)
 
     plain = " ".join(title.replace('"', "").split())[:80].rstrip()
     assert len(plain) == 80

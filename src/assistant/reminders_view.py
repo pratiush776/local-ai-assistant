@@ -68,9 +68,10 @@ LISTED_ONE = "Here is 1 reminder ({what})."
 LISTED_TODAY_CUT = "You have {count} today. Showing the first {shown}."
 LISTED_CUT = "You have {count} ({what}). Showing the first {shown}."
 # A change made in a chat turn (`said`), by kind: what the model reads of it, with no id
-# that could pass for a row's number, and the fact line the model reads as the turn's
-# reply once the user said yes, naming the reminder as its question did (the person is
-# shown an acknowledgement: `engine.ACKNOWLEDGEMENTS`). `{when}` is the day as the
+# that could pass for a row's number, and the fact line the model reads once the user
+# said yes, naming the reminder as its question did (as the turn's reply, or after the
+# change's result when the turn went on; the person is shown the receipt:
+# `engine.CONFIRMED`). `{when}` is the day as the
 # question showed it, `{stored}` as the model reads days.
 MARKED_DONE = ('Changed "{text}" ({changes}).', 'Done: "{text}".')
 CHANGED = ('Changed "{text}" ({changes}).', 'Changed: "{text}", now {when}.')

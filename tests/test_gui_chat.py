@@ -267,10 +267,11 @@ def decide_on(frames, approved=True):
     return frames_of(handler(last[7], last[1], last[2], last[4]))
 
 
-def test_approve_runs_the_tool_once_and_the_acknowledgement_follows_in_the_same_bubble(
+def test_approve_runs_the_tool_once_and_the_card_leaves_the_same_bubble(
     model_server, db, window
 ):
     asked = ask_for_a_reminder(model_server)
+    model_server.script(reply("Dana is on your list."))  # after the yes: dropped
     thread_id = current(db)
     waiting = engine.pending_approval(thread_id, db_path=db)
     assert asked[-1][7] == {
@@ -285,10 +286,12 @@ def test_approve_runs_the_tool_once_and_the_acknowledgement_follows_in_the_same_
         ("add_reminder", {"text": "call Dana", "date": "2024-05-16"})
     ]
     assert len(done[-1][1]) == len(asked[-1][1])  # the same bubble
-    # the card was the confirmation: a short acknowledgement, no model call
-    assert bubble(done[-1]).startswith("Done.")
+    # the card was the confirmation: the model is asked once more, and none of its
+    # text, nor the fact line, is shown
+    assert turn_view.APPROVAL_MARK not in bubble(done[-1])
+    assert "Dana is on your list." not in bubble(done[-1])
     assert "Reminder added:" not in bubble(done[-1])
-    assert len(model_server.chats) == 1
+    assert len(model_server.chats) == 2
     assert done[-1][7] is None
     assert engine.pending_approval(thread_id, db_path=db) is None
 
@@ -472,7 +475,7 @@ def test_a_decision_closes_the_stream_its_pause_left_open(
     model_server, db, window, monkeypatch
 ):
     kept = keep_the_streams(monkeypatch)
-    model_server.script(final(tool_calls=[REMIND]))
+    model_server.script(final(tool_calls=[REMIND]), reply("Dana is on your list."))
     asking = chat.chat_fn(
         {"text": "remind me to call Dana"}, [], {"ids": [], "texts": []}, {}, None
     )
@@ -487,7 +490,9 @@ def test_a_decision_closes_the_stream_its_pause_left_open(
     frames = frames_of(chat.approve_click(pause[7], pause[1], pause[2], pause[4]))
 
     assert closed(left_open)  # the decision took the thread over before carrying on
-    assert bubble(frames[-1]).startswith("Done.")  # the turn carried on to its end
+    # the turn carried on to its end: no question waits, and the card is gone
+    assert frames[-1][7] is None
+    assert turn_view.APPROVAL_MARK not in bubble(frames[-1])
     assert [name for name, _ in window.calls] == ["add_reminder"]
     asking.close()  # resumed or closed later, it changes nothing
 
@@ -609,7 +614,11 @@ def test_a_waiting_approval_survives_a_reload_and_a_restart(model_server, db, wi
     assert window.calls == [
         ("add_reminder", {"text": "call Dana", "date": "2024-05-16"})
     ]
-    assert bubble(frames[-1]).startswith("Done.")
+    # the card was the confirmation: the card is gone, and the reply after the yes
+    # ("Done.", asking for no tool) is not shown
+    assert frames[-1][7] is None
+    assert turn_view.APPROVAL_MARK not in bubble(frames[-1])
+    assert "Done." not in bubble(frames[-1])
 
 
 def test_a_page_load_with_no_current_thread_creates_none(db, window):

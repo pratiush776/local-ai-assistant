@@ -182,7 +182,8 @@ def test_decide_runs_the_write_once_and_the_turn_ends_without_the_caller(
             "ok": True,
         }
     ]
-    assert (item.answer, item.stopped) == ("Done.", None)
+    # the receipt alone: the turn showed no text after the card
+    assert (item.answer, item.stopped) == ("", None)
 
 
 def test_a_decision_on_a_busy_thread_decides_nothing(db, ran, mark):

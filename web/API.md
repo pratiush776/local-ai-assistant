@@ -416,8 +416,12 @@ What became of a question, in a `decision` part of a turn:
 `{"answer": "no"}` continues the turn. Its event stream is the rest of that turn: for a
 yes, `tool_call` (the label says the change: "Adding the reminder…"), then `outcome`; for
 a no, `outcome` (`"declined"`) at once; then whatever the assistant does next (its text,
-a look-up, another `decision`), then `done`. Like a turn started by a message, it belongs
-to the backend: closing the page does not stop it, and `events?after={n}` joins it.
+a look-up, another `decision`), then `done`. After a yes whose change was made, what is
+next may be nothing: when nothing is left of the request, no text follows the `outcome`
+and the stream ends with `done`; the receipt is the confirmation. When the assistant goes
+on, its text comes with its next step (a look-up, a change of the screen, another
+`decision`). Like a turn started by a message, it belongs to the backend: closing the
+page does not stop it, and `events?after={n}` joins it.
 
 - A question is answered once. A second answer (two clicks, two tabs) is refused with
   `409` `{"error": "decided"}` and changes nothing: the screen reads the chat again.

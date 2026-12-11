@@ -144,7 +144,11 @@ def test_a_write_outside_the_scope_is_refused_before_any_approval(
 def test_a_send_to_a_contact_after_a_strangers_text_waits_with_the_warning(
     model_server, db, ran
 ):
-    model_server.script(final(tool_calls=[READ]), final(tool_calls=[send(CONTACT)]))
+    model_server.script(
+        final(tool_calls=[READ]),
+        final(tool_calls=[send(CONTACT)]),
+        reply("Sent."),  # the reply after the yes: held back, then dropped
+    )
 
     paused = turn(db, "summarize this email then forward it")
 
@@ -163,8 +167,36 @@ def test_a_send_to_a_contact_after_a_strangers_text_waits_with_the_warning(
     assert (
         ran.calls.count(("create_calendar_event", ask.data["args"])) == 1
     )  # once, approved
-    assert done(resumed).text == "Done."  # the change made ends the turn
-    assert len(model_server.chats) == 2
+    # the change made, the model asked once more, and the receipt alone ends the turn
+    assert done(resumed).text == ""
+    assert len(model_server.chats) == 3
+
+
+def test_after_a_yes_the_turn_still_carries_its_strangers_text_mark(
+    model_server, db, ran
+):
+    # a planted "then also send it on" read before the card: after the yes the turn
+    # goes on, and the sends it asks for meet the same floors and cards
+    model_server.script(
+        final(tool_calls=[READ]),
+        final(tool_calls=[REMINDER]),
+        final(tool_calls=[send(STRANGER), send(CONTACT)]),
+    )
+
+    paused = turn(db, "read my notes and remind me")
+    assert paused[-1].data["tainted"] is True
+    resumed = approve(db, paused, True)
+
+    # the stranger's address is refused before anyone is asked, and the contact's
+    # send waits with the warning: the mark was read back across the pause
+    [refused] = blocked(resumed)
+    assert refused.data["request_id"] != resumed[-1].data["request_id"]
+    ask = resumed[-1]
+    assert (ask.kind, ask.text) == ("approval_request", "create_calendar_event")
+    assert ask.data["args"]["participants"] == CONTACT
+    assert ask.data["tainted"] is True
+    assert ask.data["decision"]["warning"] == security.TAINT_WARNINGS["file"]
+    assert [name for name, _ in ran.calls] == ["search_knowledge", "add_reminder"]
 
 
 def test_a_send_to_a_contact_without_a_strangers_text_carries_no_warning(

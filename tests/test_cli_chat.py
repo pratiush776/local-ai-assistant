@@ -120,6 +120,7 @@ def test_a_turn_with_a_tool_and_an_approved_write_then_quit(
                 [
                     final(tool_calls=[tool_call("list_reminders", {})]),
                     final(tool_calls=[REMIND]),
+                    reply("Dana is on your list."),  # after the yes: dropped
                 ]
             )
         ]
@@ -134,14 +135,14 @@ def test_a_turn_with_a_tool_and_an_approved_write_then_quit(
         ("add_reminder", {"text": "call Dana", "date": "2024-05-16"}),
     ]
     [thread_id] = cli_threads(db)
+    # the receipt was the confirmation: the turn showed no text
     assert engine.history(thread_id, db_path=db) == [
         {"role": "user", "content": "remind me to call Dana"},
-        {"role": "assistant", "content": "Done."},  # the acknowledgement, not the model
     ]
     assert conversations.current_thread_id(db_path=db) == window_thread
     assert any("Add reminder? [y/N]" in p for p in cli["prompts"])
     out = capsys.readouterr().out
-    assert "→ list_reminders" in out and "Done." in out
+    assert "→ list_reminders" in out and "Dana is on your list." not in out
     # the question in the tool's words, as the window and the web app show it
     assert (
         "Add this reminder?\n  Reminder: call Dana\n  When: Thursday, May 16\n" in out

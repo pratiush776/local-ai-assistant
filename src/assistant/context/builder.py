@@ -38,8 +38,9 @@ has ended.)
 
 **Rule 2: old results in short form, by note.** A tool result covered by a ``cleared``
 note is shown as a stub: tool, arguments, size, and for a trusted result its first
-characters (a stranger's text keeps none, see `_stub`). The full result stays in the
-record. A result no note covers is shown as it is (up to the cap of rule 4),
+characters (a stranger's text keeps none, see `_stub`); a change made after a yes in a
+turn that went on after it is followed by its fact line (`FACT_LINE`). The full result
+stays in the record. A result no note covers is shown as it is (up to the cap of rule 4),
 so the results of a turn stay in full for as long as the turn runs: the note that
 covers them is written when the turn is over, and a note can not reach past what
 exists when it is written. The builder itself has no notion of "the current turn"
@@ -113,6 +114,10 @@ NO_RESULT_RECORDED = (
 )
 
 STUB_OPENING = "[Short form of an earlier result. "
+# A change made after a yes in a turn that went on after it (`agent.engine._advance`):
+# the ``fact_line`` note names its request and holds its fact line (``line``), written
+# by code. Once its result is in short form, that line follows it on a line of its own.
+FACT_LINE = "fact_line"
 
 # Mail's lines around a list and an open email as the model reads them, sampled
 # wording: `assistant.mail_view` reads them, and the snapshot of what is on the screen
@@ -448,10 +453,12 @@ def _shown_result(
     short: bool,
     settings: Settings,
     asked: Mapping[str, tuple[str, str]],
+    facts: Mapping[str, str],
 ) -> str:
     """A result as the model reads it: in full, or in short form once a ``cleared``
     note covers it. In full, a list the person asked something about (`asked`: its
-    lines above and below, by request id) is read between them."""
+    lines above and below, by request id) is read between them. In short form, a
+    change with a fact line (`facts`, by request id, `FACT_LINE`) is followed by it."""
     full = _full_result(payload, settings)
     if not short:
         if request["id"] in asked and not payload["is_error"]:
@@ -461,7 +468,9 @@ def _shown_result(
     # A stub that would be no shorter than the result is pointless: "Saved." and
     # "The user declined to run 'delete_draft'." stay exactly as they are.
     stub = _stub(payload, request, settings)
-    return stub if len(stub) < len(full) else full
+    shown = stub if len(stub) < len(full) else full
+    line = facts.get(request["id"])
+    return shown if line is None else f"{shown}\n{line}"
 
 
 # ---------- laying the thread out as messages ----------
@@ -514,6 +523,7 @@ def _lay_out(
     # The notes that change how earlier entries are shown. Nothing else does.
     cleared_through = 0
     asked: dict[str, tuple[str, str]] = {}
+    facts: dict[str, str] = {}
     for entry in entries:
         if entry.kind == "note":
             what = entry.payload["what"]
@@ -526,6 +536,9 @@ def _lay_out(
             elif what == LIST_QUESTION:
                 data = entry.payload["data"]
                 asked[data["request_id"]] = (data["head"], LIST_ANSWER_TAIL)
+            elif what == FACT_LINE:
+                data = entry.payload["data"]
+                facts[data["request_id"]] = data["line"]
     summary_text = ""
     if out.summary is not None:
         out.covered = out.summary.payload["data"]["through"]
@@ -642,7 +655,7 @@ def _lay_out(
             if result is not None:
                 short = result.id <= cleared_through
                 content = result_lines.get(result.id) or _shown_result(
-                    result.payload, request, short, settings, asked
+                    result.payload, request, short, settings, asked, facts
                 )
                 if result.id in snapshots:
                     content = f"{content}\n\n{snapshots[result.id]}"

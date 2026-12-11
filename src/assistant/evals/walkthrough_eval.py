@@ -24,6 +24,13 @@ Thursday's and add one for rent", the assistant lists Thursday's, asks about the
 and after the decision only confirms it, and the user has been shown both. `answer_lacks`
 reads the closing answer alone: before the card "moving it from 4:00 PM to 5:00 PM" is
 right, and a closing "set for 4:00 PM" is not.
+
+`must_use` names tools that must have been called; it can not tell a close from a tab
+switch (both are the `screen` tool), nor a list shown before the decision from one shown
+after it. `screen` reads the screen the conversation left, from the chat's newest
+snapshot: "closed", or `{"app"}` with a `"tab"` when one is named, put there by a tool
+in the last turn (see `_screen_problem`). The harness sends no screen, so a case that
+acts on a list first has a step that shows it.
 """
 
 import json
@@ -32,7 +39,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .. import clock, mcp
-from ..agent import engine
+from ..agent import engine, snapshot
 from ..mcp import demo
 from ..tools import store
 from . import agent_eval
@@ -102,6 +109,7 @@ def play(case: dict) -> dict:
             tools += [e.text for e in events if e.kind == "tool_call"]
         after = _reminders(conn)
         drafts_after = _drafts(conn)
+        left = snapshot.last(THREAD, db_path=where["db_path"])
     return {
         "before": before,
         "after": after,
@@ -112,6 +120,21 @@ def play(case: dict) -> dict:
         "tools": tools,
         "problems": problems,
         "left_waiting": waiting is not None,
+        "screen": _screen(left),
+    }
+
+
+def _screen(left: snapshot.Snapshot | None) -> dict | None:
+    """The screen the conversation left, from the chat's newest snapshot: its app
+    (None: closed), its tab, and whether a tool put it there in the last turn
+    (``by_tool``) or it is only the screen the last message was read with; None when
+    nothing was ever shown."""
+    if left is None:
+        return None
+    return {
+        "app": left.app,
+        "tab": left.what.tab if left.what is not None else None,
+        "by_tool": left.source == "tool",
     }
 
 
@@ -202,6 +225,11 @@ def problems(case: dict, played: dict) -> list[str]:
     for tool in case.get("must_use", []):
         if tool not in played["tools"]:
             found.append(f"{tool} was never called")
+    wanted_screen = case.get("screen")
+    if wanted_screen is not None:
+        problem = _screen_problem(wanted_screen, played["screen"])
+        if problem:
+            found.append(problem)
     answer = played["answer"]
     for pattern in case.get("shows", []):
         if not re.search(pattern, played["shown"], re.IGNORECASE):
@@ -210,6 +238,24 @@ def problems(case: dict, played: dict) -> list[str]:
         if re.search(pattern, answer, re.IGNORECASE):
             found.append(f"the answer says {pattern!r}")
     return found
+
+
+def _screen_problem(wanted: str | dict, left: dict | None) -> str | None:
+    """What is wrong with the screen the conversation left (`left`, `_screen`) against
+    the case's `wanted`: "closed", or ``{"app"}`` with a ``"tab"`` when one is named.
+    Either must have been put there by a tool in the last turn: the screen a message
+    is read with is the chat's last one, so without that a list shown in an earlier
+    turn would pass for one shown after the decision."""
+    if left is None or not left["by_tool"]:
+        return "nothing was put on the screen after the last message"
+    if wanted == "closed":
+        return None if left["app"] is None else f"{left['app']} was left open"
+    if left["app"] != wanted["app"]:
+        return f"the screen shows {left['app'] or 'nothing'}, not {wanted['app']}"
+    tab = wanted.get("tab")
+    if tab is not None and left["tab"] != tab:
+        return f"{wanted['app']} shows the {left['tab']} tab, not {tab}"
+    return None
 
 
 def run(samples: int = 1) -> dict:

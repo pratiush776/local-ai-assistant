@@ -154,7 +154,10 @@ REMINDER = {"text": "call Dana", "date": "2024-05-16"}
 
 
 def test_an_approved_write_is_asked_then_executed(model_server, db, ran):
-    model_server.script(final(tool_calls=[tool_call("add_reminder", REMINDER)]))
+    model_server.script(
+        final(tool_calls=[tool_call("add_reminder", REMINDER)]),
+        reply("It is set."),  # the reply after the yes: held back, then dropped
+    )
 
     result = driver_for(db).send(THREAD, "remind me to call Dana tomorrow", "approve")
 
@@ -177,13 +180,13 @@ def test_an_approved_write_is_asked_then_executed(model_server, db, ran):
         ["add_reminder"],
         [REMINDER],
     )
-    # the card was the confirmation: the visible answer is the acknowledgement, the
-    # fact line is what is spoken, and the model is not asked again
-    assert result.answer == "Done." and result.stop_state is None
+    # the card was the confirmation: the model is asked once more and its reply is
+    # dropped, so there is no visible answer; the fact line is what is spoken
+    assert result.answer == "" and result.stop_state is None
     assert event(result, "done").data["spoken"] == (
         "Reminder added: call Dana, Thursday, May 16."
     )
-    assert kinds(result).count("model_call") == 1
+    assert kinds(result).count("model_call") == 2
 
 
 def test_a_denied_write_is_asked_and_not_executed(model_server, db, ran):
@@ -215,7 +218,7 @@ TWO_WRITES = final(
 
 
 def test_two_writes_in_one_reply_are_each_asked(model_server, db, ran):
-    model_server.script(TWO_WRITES)
+    model_server.script(TWO_WRITES, reply("Both done."))
 
     result = driver_for(db).send(THREAD, "remind me and email Dana", "approve")
 
@@ -230,14 +233,14 @@ def test_two_writes_in_one_reply_are_each_asked(model_server, db, ran):
         "add_reminder",
         "create_calendar_event",
     ]
-    # one acknowledgement for both; both fact lines are spoken, in order
-    assert result.answer == "Done."
+    # the receipts alone for both; both fact lines are spoken, in order
+    assert result.answer == ""
     spoken = event(result, "done").data["spoken"]
     assert spoken == (
         "Reminder added: call Dana, Thursday, May 16. Event added, invitations sent: "
         "Hi, Thursday, May 16, 9:00–10:00 AM, dana@example.org."
     )
-    assert kinds(result).count("model_call") == 1
+    assert kinds(result).count("model_call") == 2
 
 
 def test_past_the_cap_every_further_ask_is_denied(model_server, db, ran, monkeypatch):
@@ -847,11 +850,12 @@ def test_the_whole_suite_runs_the_new_loop_in_a_worker(live, tmp_path):
     scripted = [t for t in turns if t["derived"]["kind"] == "thread"]
     # one answering call per turn, no router: the calendar's list ends its turn on
     # code's line after the small call that reads whether the person asked something
-    # about it, and the approved reminder ends its turn on code's line
+    # about it, and the approved reminder is followed by one more call, whose reply
+    # (no tool asked) is dropped and the turn ends on the receipt
     assert [[metrics.purpose(c) for c in t["wire"]] for t in scripted] == [
         ["agent_step", "show_or_question"],
         ["agent_step"],
-        ["agent_step"],
+        ["agent_step", "agent_step"],
         ["agent_step"],
     ]
     wire = [call for turn in turns for call in turn["wire"]]

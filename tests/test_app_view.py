@@ -405,7 +405,8 @@ def asked_to(model_server, thread, db, name, arguments, text):
 
 def answered(model_server, thread, db, events, yes, words=None):
     """The user's decision on the question `events` ended with; `words`: the model's
-    answer after it, None when code writes the turn's answer (no model call)."""
+    reply after it (after a yes whose changes end the turn, held back and dropped
+    unseen), None when no model is called (the next question is asked first)."""
     calls = len(model_server.chats)
     if words is not None:
         model_server.script(reply(words))
@@ -427,14 +428,18 @@ def last_reply(thread, db):
     ][-1]
 
 
+# The model's reply after a yes whose changes end the turn: held back, then dropped.
+DROPPED = "Done, it is changed."
+
+
 def fact_line(events):
-    """After a yes that ended the turn with no model call: the change's fact line,
-    which the model reads as the turn's reply and ``done`` carries to be spoken. The
-    person is shown only an acknowledgement, never the line."""
+    """After a yes that ended the turn on its change: the change's fact line, which
+    the model reads as the turn's reply and ``done`` carries to be spoken. The person
+    is shown the receipt alone: no text after it, neither the line nor the model's
+    reply (`DROPPED`)."""
     [done] = [e for e in events if e.kind == "done"]
-    assert said(events) in engine.ACKNOWLEDGEMENTS
-    assert done.text == said(events) and "stopped" not in done.data
-    assert done.data["spoken"] not in said(events)
+    assert said(events) == done.text == ""
+    assert "stopped" not in done.data
     return done.data["spoken"]
 
 
@@ -467,7 +472,7 @@ def test_update_by_number_asks_about_that_reminder_and_code_says_it_after_the_ye
     assert asked_about(events) == "Pay rent"
     assert refs(events) == [{"kind": "reminder", "id": str(seeded["Pay rent"])}]
 
-    after = answered(model_server, thread, db, events, True)
+    after = answered(model_server, thread, db, events, True, DROPPED)
 
     assert stored(seeded["Pay rent"])["done"] == 1
     [result] = results(after)
@@ -480,7 +485,8 @@ def test_update_by_number_asks_about_that_reminder_and_code_says_it_after_the_ye
     assert changed.data == {
         "refs": [{"kind": "reminder", "id": str(seeded["Pay rent"])}]
     }
-    # code says which reminder changed, as the question named it: no model call
+    # code says which reminder changed, as the question named it; the model's reply
+    # after the yes is dropped
     assert fact_line(after) == 'Done: "Pay rent".'
 
 
@@ -498,7 +504,7 @@ def test_delete_by_number_asks_about_that_reminder_and_code_says_it_after_the_ye
     )
     assert refs(events) == [{"kind": "reminder", "id": str(seeded["Call the bank"])}]
 
-    after = answered(model_server, thread, db, events, True)
+    after = answered(model_server, thread, db, events, True, DROPPED)
 
     assert stored(seeded["Call the bank"]) is None
     [result] = results(after)
@@ -568,7 +574,7 @@ def test_two_numbers_in_one_reply_name_the_reminders_the_model_saw(
     assert asked_about(events) == "Pay rent"
 
     both = first and second
-    after = answered(model_server, thread, db, events, second, None if both else "Ok.")
+    after = answered(model_server, thread, db, events, second, "Ok.")
     assert (stored(seeded["Call the bank"]) is None) is first
     assert (stored(seeded["Pay rent"]) is None) is second
     assert stored(seeded["Pick up the parcel"]) is not None
@@ -641,22 +647,21 @@ def test_without_a_reminders_list_the_card_is_the_confirmation(
         "remind me to water the plants",
     )
     assert refs(events) == []  # an add acts on nothing that exists yet
-    after = answered(model_server, thread, db, events, True)
+    after = answered(model_server, thread, db, events, True, DROPPED)
 
     [result] = results(after)
     assert result.data["result"] == (
         'Added "Water the plants" for 2026-12-04 (Friday).'
     )
-    # the model reads the change's line; the person is shown the settled question and
-    # an acknowledgement, and the stream carries no fact
+    # the model reads the change's line; the person is shown the settled question
+    # alone, and the stream carries no fact
     line = 'Added: "Water the plants", Friday, December 4.'
     assert fact_line(after) == line == last_reply(thread, db)
-    assert said(after) == "Done."
     assert "Water" not in "".join(
         e.text for e in after if e.kind not in ("tool_call", "tool_result")
     )
     [part] = engine.turns(thread, db_path=db)[-1]["parts"][-1:]
-    assert part == {"type": "text", "text": "Done."}
+    assert part["type"] == "decision" and part["outcome"] == "done"
     model_server.script(reply("Ok."))
     turn(thread, db, "thanks")
     assert last_request(model_server)[:-1][-1] == {"role": "assistant", "content": line}
@@ -669,7 +674,7 @@ def test_the_line_quotes_the_text_plainly(model_server, thread, db):
     events = asked_to(
         model_server, thread, db, "delete_reminder", {"number": 1}, "delete it"
     )
-    after = answered(model_server, thread, db, events, True)
+    after = answered(model_server, thread, db, events, True, DROPPED)
 
     plain = " ".join(text.replace('"', "").split())[:80].rstrip()
     assert len(plain) == 80
@@ -690,7 +695,7 @@ def test_naming_by_id_still_works(seeded, model_server, thread, db):
     )
     assert refs(events) == [{"kind": "reminder", "id": str(parcel)}]
 
-    after = answered(model_server, thread, db, events, True)
+    after = answered(model_server, thread, db, events, True, DROPPED)
 
     assert stored(parcel)["time"] == "18:00"
     [result] = results(after)

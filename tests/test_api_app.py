@@ -572,10 +572,11 @@ def answered(client, thread_id, request_id, answer):
         return list(parse(response))
 
 
-def test_a_yes_makes_the_change_and_the_turn_ends_acknowledged(
+def test_a_yes_makes_the_change_and_the_receipt_is_the_confirmation(
     client, model_server, ran, db
 ):
-    thread_id, request_id = asking(client, model_server)
+    # what the model says after the yes, asking for no tool: held back, then dropped
+    thread_id, request_id = asking(client, model_server, reply("Added it."))
 
     messages = answered(client, thread_id, request_id, "yes")
 
@@ -589,16 +590,15 @@ def test_a_yes_makes_the_change_and_the_turn_ends_acknowledged(
             {"stopped": None, "spoken": "Reminder added: buy milk, Thursday, May 16."},
         ),
     ]
-    # the card was the confirmation: the page shows a short acknowledgement and
-    # the model is not asked again
-    assert glued(messages) == "Done."
-    assert len(model_server.chats) == 1
+    # the card was the confirmation: the model is asked once more, and the page is
+    # sent none of its text
+    assert [m for m in messages if m["event"] == "delta"] == []
+    assert len(model_server.chats) == 2
     assert ran.calls == [("add_reminder", REMINDER)]
     idle(client, thread_id)
     [only] = read_thread(client, thread_id)["turns"]
-    assert [p["type"] for p in only["parts"]] == ["decision", "text"]
+    assert [p["type"] for p in only["parts"]] == ["decision"]
     assert only["parts"][0]["outcome"] == "done"
-    assert text_of(only) == "Done."
     assert only["stopped"] is None
 
     # a second answer (two clicks, two tabs) changes nothing

@@ -216,6 +216,33 @@ def test_what_was_shown_before_the_decision_card_counts_as_shown(model_server):
     ]
 
 
+CLOSE = tool_call("screen", {"action": "close"})
+
+
+def test_the_screen_check_reads_what_a_tool_left_after_the_last_message(
+    model_server,
+):
+    seed = [{"text": "Submit the receipt", "date": "2024-05-15"}]
+    listing = final(tool_calls=[tool_call("list_reminders", {})])
+    steps = [{"say": "show today's"}, {"say": "close it"}]
+    closed = case(steps, "unchanged", seed=seed, screen="closed")
+    still = case(steps, "unchanged", seed=seed, screen={"app": "reminders"})
+
+    assert wrong(closed, model_server, listing, final(tool_calls=[CLOSE])) == []
+    assert wrong(still, model_server, listing, final(tool_calls=[CLOSE])) == [
+        "the screen shows nothing, not reminders"
+    ]
+    # the list shown in the first turn is only the screen the second was read with
+    assert wrong(still, model_server, listing, reply("Okay.")) == [
+        "nothing was put on the screen after the last message"
+    ]
+    tab = case(
+        steps[:1], "unchanged", seed=seed, screen={"app": "reminders", "tab": "done"}
+    )
+    [problem] = wrong(tab, model_server, listing)
+    assert problem.startswith("reminders shows the ") and problem.endswith(", not done")
+
+
 def test_a_run_keeps_the_tools_it_called_in_order(model_server):
     listing = final(tool_calls=[tool_call("list_reminders", {})])
     steps = [{"say": "show them and remind me friday"}, {"decide": "approve"}]
@@ -233,10 +260,12 @@ def test_an_expected_id_means_the_reminder_that_was_there(model_server):
     kept = case(steps, [{"id": 2, **STORED}], seed=seed)
     other = case(steps, [{"id": 1, **STORED}], seed=seed)
 
-    # an approved delete that ran ends the conversation's turn with no model call
-    assert wrong(kept, model_server, delete) == []
-    assert wrong(other, model_server, delete)[0].startswith("no reminder like ")
-    assert len(model_server.chats) == 2
+    # an approved delete that ran: one more model call, its reply dropped unseen
+    assert wrong(kept, model_server, delete, reply("Deleted.")) == []
+    assert wrong(other, model_server, delete, reply("Deleted."))[0].startswith(
+        "no reminder like "
+    )
+    assert len(model_server.chats) == 4
 
 
 def test_a_run_counts_every_sample_and_prints_what_went_wrong(
@@ -247,8 +276,8 @@ def test_a_run_counts_every_sample_and_prints_what_went_wrong(
         {**case([{"say": "hello"}], "unchanged", shows=["bonjour"]), "id": "u"},
     ]
     monkeypatch.setattr(walkthrough_eval, "load_cases", lambda: cases)
-    for _ in range(2):  # an approved add that ran: no reply after it
-        model_server.script(final(tool_calls=[ADD]))
+    for _ in range(2):  # an approved add that ran: one more call, its reply dropped
+        model_server.script(final(tool_calls=[ADD]), reply("Set."))
     for _ in range(2):
         model_server.script(reply("Hello."))
 
@@ -297,9 +326,16 @@ def test_every_stored_conversation_is_well_formed(stored):
         assert {"recipient", "subject", "body"} <= set(seeded)
     for tool in stored.get("must_use", []):
         assert isinstance(tool, str) and tool
+    screen = stored.get("screen")
+    if screen is not None:
+        assert screen == "closed" or (
+            isinstance(screen, dict)
+            and "app" in screen
+            and set(screen) <= {"app", "tab"}
+        )
     assert stored["why"]
 
 
 def test_the_stored_conversations_have_ids_of_their_own():
     ids = [c["id"] for c in walkthrough_eval.load_cases()]
-    assert len(ids) == len(set(ids)) == 23
+    assert len(ids) == len(set(ids)) == 26

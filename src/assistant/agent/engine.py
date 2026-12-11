@@ -211,18 +211,18 @@ TAKES_PURPOSE = "takes"  # the gateway purpose of asking what a model takes
 # the user was shown, live and read back (`history`), by one rule (`_shown_text`).
 SHOWN_SEPARATOR = "\n\n"
 
-# A change the user said yes to, once made, is confirmed by its settled question. When
-# every request of its reply is done and none was declined or failed, code ends the turn
-# with no model call (`_acknowledge`): the person sees one of these words under the
-# question, in turn in each chat so that no two in a row are the same, and none repeats
-# the question's facts. The model reads the fact line of each change as that reply
-# instead (`CONFIRMED`). Provisional.
-ACKNOWLEDGEMENTS = ("Done.", "All set.", "Got it.")
+# A change the user said yes to, once made, is confirmed by its settled question (the
+# receipt). When every request of its reply is done and none was declined or failed,
+# the model is asked once more, and its reply is held back until it ends (`_Turn.held`):
+# one that asks for a tool is shown and the turn goes on as any turn; any other is
+# dropped unseen, and the turn ends on the receipt alone (`_confirm`).
 # The note that keeps the fact line of a change made after a yes: the line its app wrote
 # (the result's ``answer``), or one made from its question's facts (`_fact_line`).
 CONFIRMED = "confirmed"
-# The note that names the reply holding the fact lines of a turn that ended so, and the
-# words the person was shown in its place (`ACKNOWLEDGEMENTS`).
+# The note that names the reply holding the fact lines of the changes a turn ended on,
+# which the model reads and the person is not shown, with the words shown in its place
+# (``text``): none for a turn whose receipt is the confirmation; "Done.", "All set." or
+# "Got it." in the chats recorded with those words.
 ACKNOWLEDGED = "acknowledged"
 
 # ---------- the summary of the oldest turns ----------
@@ -621,6 +621,10 @@ class _Turn:
     # how the started pictures' results are shown (`picture_tools.result_lines`), read
     # at this part's first request, so its later requests begin the same
     picture_lines: dict[int, str] | None = None
+    # the fact lines of the changes made after a yes, by request id, while the reply
+    # that follows them is held back (`_stream`): the turn ends on them unless that
+    # reply asks for a tool (`_advance`, `_end`)
+    held: dict[str, str] | None = None
 
     def __post_init__(self) -> None:
         self.context = self.settings.context or context_settings(self.model)
@@ -1268,7 +1272,8 @@ def _shown_parts(entries: list[record.Entry]) -> list[str]:
 
 def _acknowledgements(entries: Sequence[record.Entry]) -> dict[int, str]:
     """The words shown in place of a reply, by the reply's entry id, for each reply
-    among `entries` that holds the fact lines of changes (`ACKNOWLEDGED`)."""
+    among `entries` that holds the fact lines of changes (`ACKNOWLEDGED`): none ("")
+    when the receipt was the confirmation."""
     return {
         e.payload["data"]["entry"]: e.payload["data"]["text"]
         for e in entries
@@ -1277,9 +1282,9 @@ def _acknowledgements(entries: Sequence[record.Entry]) -> dict[int, str]:
 
 
 def _shown(reply: record.Entry, acknowledged: dict[int, str]) -> str:
-    """The text one reply showed the user: its acknowledgement when it holds fact lines
-    the model reads in its place (`acknowledged`, `_acknowledgements`); else what of it
-    was delivered (`_delivered`)."""
+    """The text one reply showed the user: when it holds fact lines that only the model
+    reads, the words shown in its place, if any (`acknowledged`, `_acknowledgements`);
+    else what of it was delivered (`_delivered`)."""
     if reply.id in acknowledged:
         return acknowledged[reply.id]
     return _delivered(reply)
@@ -1397,8 +1402,12 @@ def _dropped(turn: _Turn) -> None:
     its ``approval_request``. The reply in flight was already recorded with what
     reached the user (`_stream`). Every request of the turn without a result gets one
     saying it was not run, then a ``cancelled`` note says the surface stopped it and
-    a ``cleared`` note ends the turn. Nothing is yielded: a closing generator can
-    not. The next request is then well formed: user, the partial reply, user."""
+    a ``cleared`` note ends the turn. A turn stopped while the reply after a yes's
+    changes was held back keeps their fact lines (`_confirm`). Nothing is yielded: a
+    closing generator can not. The next request is then well formed: user, the
+    partial reply, user."""
+    if turn.held is not None:
+        _confirm(turn)
     for waiting in record.unanswered_requests(turn.thread_id, db_path=turn.db_path):
         if waiting.still_open and waiting.turn_id == turn.turn_id:
             record.append_tool_result(
@@ -1442,7 +1451,9 @@ def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, boo
     return (yield from _advance(turn))
 
 
-def _advance(turn: _Turn) -> Generator[Event, None, bool]:
+def _advance(
+    turn: _Turn, *, confirmed: dict[str, str] | None = None
+) -> Generator[Event, None, bool]:
     """D3 steps 3 to 7, from wherever the turn stands. Returns True when the turn
     ended (``done`` was emitted), False when it paused for approval.
 
@@ -1452,8 +1463,17 @@ def _advance(turn: _Turn) -> Generator[Event, None, bool]:
     (L1: a continuation would make this model server repeat the partial text, and at
     the default limits it would have almost no time left).
 
+    After changes the user said yes to were all made (`confirmed`: their fact lines,
+    by request id, `_confirmed`), the first reply is held back until it ends
+    (`_Turn.held`). One that asks for a tool and was not cut is shown, and the turn
+    goes on as after any reply; each change's fact line is then kept for the short
+    form of its result (`builder.FACT_LINE`). Any other is dropped unseen, and the
+    turn ends on the changes (`_end`), stopped as that reply was (the user, the
+    deadline, a model that failed), else normally.
+
     What each request carries of text written by others is kept before it is sent
     (`_Turn.mark_read`)."""
+    turn.held = confirmed
     retried = False  # the one extra call for an empty reply is spent
     while True:
         stop = turn.running.interruption()
@@ -1472,6 +1492,13 @@ def _advance(turn: _Turn) -> Generator[Event, None, bool]:
             return (yield from _end(turn, stopped))
         turn.mark_read(request)
         reply = yield from _call(turn, request)
+        if reply.held:
+            stopped = reply.failed or _CUT_STOPS.get(reply.cut_by or "")
+            return (yield from _end(turn, stopped, error=reply.error))
+        if turn.held is not None:
+            for request_id, line in turn.held.items():
+                turn.note(builder.FACT_LINE, {"request_id": request_id, "line": line})
+            turn.held = None
         if reply.failed:
             return (yield from _end(turn, reply.failed, error=reply.error))
         if reply.cut_by == "user":
@@ -1542,11 +1569,12 @@ def _coded_answer(turn: _Turn, text: str) -> Generator[Event, None, bool]:
     return (yield from _end(turn, None))
 
 
-def _confirmed(turn: _Turn, entry_id: int) -> list[str] | None:
-    """The fact lines of the changes the reply `entry_id` made after a yes, in the order
-    it asked (`CONFIRMED`), when every one of its requests is such a change; else None:
-    one was declined or failed, or one ran without asking (a look-up whose result the
-    person has not been told), and the model has something new to say."""
+def _confirmed(turn: _Turn, entry_id: int) -> dict[str, str] | None:
+    """The fact lines of the changes the reply `entry_id` made after a yes, by request
+    id in the order it asked (`CONFIRMED`), when every one of its requests is such a
+    change; else None: one was declined or failed, or one ran without asking (a look-up
+    whose result the person has not been told), and the model has something new to
+    say."""
     own = turn.own_entries()
     reply = next(e for e in own if e.id == entry_id)
     ids = [request["id"] for request in reply.payload["requests"]]
@@ -1565,43 +1593,22 @@ def _confirmed(turn: _Turn, entry_id: int) -> list[str] | None:
         return None
     if any(i not in lines for i in ids):
         return None
-    return [lines[i] for i in ids]
+    return {i: lines[i] for i in ids}
 
 
-def _acknowledge(turn: _Turn, lines: list[str]) -> Generator[Event, None, bool]:
-    """End the turn after changes the user said yes to were all made (`_confirmed`),
-    in place of another model call. The fact lines (`lines`) are recorded as one reply,
-    which the model reads; the person is shown the next of `ACKNOWLEDGEMENTS` in its
-    place, live as ``delta`` text and read back (`_shown`); ``done`` carries the fact
-    lines as one sentence to be spoken (``spoken``)."""
-    line = " ".join(lines)
-    said = _next_acknowledgement(turn.entries())
+def _confirm(turn: _Turn) -> str:
+    """The turn ends on the changes the user said yes to (`_Turn.held`), with nothing
+    of its own after them: their fact lines are recorded as one reply, which the model
+    reads and the person is not shown (`ACKNOWLEDGED`, with no words: the receipt is
+    the confirmation). Returns the lines as one sentence, to be spoken."""
+    line = " ".join(turn.held.values())
+    turn.held = None
     entry = record.append_assistant(
         turn.thread_id, turn.turn_id, line, stop_reason="stop", db_path=turn.db_path
     )
-    turn.note(ACKNOWLEDGED, {"entry": entry.id, "text": said})
-    if len(_shown_parts(turn.own_entries())) > 1:
-        yield Event("delta", text=SHOWN_SEPARATOR)
-    yield Event("delta", text=said)
-    turn.answer[:] = [said]
+    turn.note(ACKNOWLEDGED, {"entry": entry.id, "text": ""})
     turn.wrote = True  # the change the user said yes to ran: its words claim nothing
-    return (yield from _end(turn, None, spoken=line))
-
-
-def _next_acknowledgement(entries: Sequence[record.Entry]) -> str:
-    """The word of `ACKNOWLEDGEMENTS` after the one the chat (its `entries`) was shown
-    last; the first when it was shown none."""
-    last = next(
-        (
-            e.payload["data"]["text"]
-            for e in reversed(entries)
-            if e.kind == "note" and e.payload["what"] == ACKNOWLEDGED
-        ),
-        None,
-    )
-    if last not in ACKNOWLEDGEMENTS:
-        return ACKNOWLEDGEMENTS[0]
-    return ACKNOWLEDGEMENTS[(ACKNOWLEDGEMENTS.index(last) + 1) % len(ACKNOWLEDGEMENTS)]
+    return line
 
 
 def _fact_line(decision: dict) -> str:
@@ -1677,6 +1684,12 @@ class _Reply:
     cut_by: str | None = None  # "user" or "deadline" stopped it; "thinking" (D7)
     failed: str | None = None  # "context_overflow" or "model_error": no reply at all
     error: str | None = None
+    held: bool = False  # held back and dropped (`_Turn.held`): unrecorded, unseen
+
+
+# How a reply held back after a yes's changes was cut, as the `stopped` the turn ends
+# with (`_advance`).
+_CUT_STOPS = {"user": "cancelled", "deadline": "time"}
 
 
 def _call(turn: _Turn, request: builder.Request) -> Generator[Event, None, _Reply]:
@@ -1706,7 +1719,13 @@ def _stream(
     `interrupted_after` set to what reached the user. So is one whose generator the
     surface closes mid-answer (H3), and one that fails mid-answer: its text is exactly
     the ``delta`` events handed out, and the tool requests it was still writing are
-    not recorded. A call that fails before anything was shown leaves no reply."""
+    not recorded. A call that fails before anything was shown leaves no reply.
+
+    While the turn holds its reply back (`_Turn.held`), its text is handed out only
+    once it ended asking for a tool, not cut: then it is recorded as any reply. Any
+    other held reply reached nobody: it is not recorded, its call is counted with the
+    turn's calls that left no reply, and it comes back marked ``held``."""
+    hold = turn.held is not None
     settings = turn.settings
     budget = settings.thinking_budget if think else 0
     options = {**sampling_for(turn.model), "num_predict": settings.output_cap + budget}
@@ -1727,22 +1746,26 @@ def _stream(
     )
     turn.running.attach(stream)
     shown: list[str] = []  # the visible text handed to the surface so far
+    said = False  # the reply has written visible text, handed out or held back
     thought, asked, over_budget = 0, False, False
     failed = error = None
     try:
         for chunk in stream:
             if chunk.content:
-                if separate:
-                    # not part of the reply's text, nor counted in `interrupted_after`
-                    separate = False
-                    yield Event("delta", text=SHOWN_SEPARATOR)
-                shown.append(chunk.content)
-                yield Event("delta", text=chunk.content)
+                said = True
+                if not hold:
+                    if separate:
+                        # not part of the reply's text, nor counted in
+                        # `interrupted_after`
+                        separate = False
+                        yield Event("delta", text=SHOWN_SEPARATOR)
+                    shown.append(chunk.content)
+                    yield Event("delta", text=chunk.content)
             asked = asked or bool(chunk.tool_calls)
             thought += len(chunk.thinking)
             if (
                 budget
-                and not (shown or asked or over_budget)
+                and not (said or asked or over_budget)
                 and thought / CHARS_PER_TOKEN > budget
             ):
                 over_budget = True
@@ -1750,18 +1773,19 @@ def _stream(
     except GeneratorExit:
         turn.running.detach()
         stream.close()  # the model stops before anything is written
-        delivered = "".join(shown)
-        call = stream.record or {}
-        record.append_assistant(
-            turn.thread_id,
-            turn.turn_id,
-            delivered,
-            stop_reason="cancelled",
-            tokens_read=call.get("prompt_tokens"),
-            tokens_written=call.get("output_tokens"),
-            interrupted_after=len(delivered),
-            db_path=turn.db_path,
-        )
+        if not hold:
+            delivered = "".join(shown)
+            call = stream.record or {}
+            record.append_assistant(
+                turn.thread_id,
+                turn.turn_id,
+                delivered,
+                stop_reason="cancelled",
+                tokens_read=call.get("prompt_tokens"),
+                tokens_written=call.get("output_tokens"),
+                interrupted_after=len(delivered),
+                db_path=turn.db_path,
+            )
         raise
     except gateway.ContextOverflow:
         failed, error = "context_overflow", "ContextOverflow"
@@ -1809,12 +1833,22 @@ def _stream(
                 }
             )
         yield Event("model_call", data=call)
-        return _Reply(failed=failed, error=error, cut_by=cut_by)
+        return _Reply(failed=failed, error=error, cut_by=cut_by, held=hold)
 
-    # Recorded before the `model_call` event, so a surface that closes the generator
-    # there leaves no reply that reached it unrecorded.
     text = result.content
     asked_for = [_request_of(made) for made in result.message.get("tool_calls", [])]
+    if hold and (not asked_for or cut_by):
+        turn.unrecorded.append(
+            {
+                "input_tokens": call["prompt_tokens"] or 0,
+                "output_tokens": call["output_tokens"] or 0,
+            }
+        )
+        yield Event("model_call", data=call)
+        return _Reply(text, [], result.stop_reason, cut_by, held=True)
+    # Recorded before the `model_call` event (and before a held reply's text is handed
+    # out), so a surface that closes the generator there leaves no reply that reached
+    # it unrecorded.
     entry = record.append_assistant(
         turn.thread_id,
         turn.turn_id,
@@ -1827,6 +1861,10 @@ def _stream(
         db_path=turn.db_path,
     )
     turn.answer.append(text)
+    if hold and text:
+        if separate:
+            yield Event("delta", text=SHOWN_SEPARATOR)
+        yield Event("delta", text=text)
     yield Event("model_call", data=call)
     return _Reply(text, entry.payload["requests"], result.stop_reason, cut_by)
 
@@ -2342,12 +2380,15 @@ def _resume(
 ) -> Generator[Event, None, bool]:
     """The body of `resolve_approval`, after its decision note: a new part of the
     same turn, with its own deadline (the user's time to decide is not the turn's
-    running time). Once the rest of its reply's requests are resolved, a reply whose
-    requests were all changes the user said yes to and all made (none declined,
-    failed or run without asking) ends the turn with no model call (`_confirmed`, `_acknowledge`); otherwise the model is
-    asked, as after any step. A request said yes to whose result carries the sentence
-    the turn ends with (its ``reply``: a picture started) ends it with that sentence
-    instead (`_coded_answer`), when none of the reply's requests failed."""
+    running time). Once the rest of its reply's requests are resolved, the model is
+    asked, as after any step; when the reply's requests were all changes the user said
+    yes to and all made (none declined, failed or run without asking: `_confirmed`),
+    its next reply is held back, and the turn ends on the changes unless that reply
+    asks for a tool (`_advance`). A turn that offers the model no tool ends on them at
+    once, with no model call: that reply could only be dropped. A request said yes to
+    whose result carries the sentence the turn ends with (its ``reply``: a picture
+    started) ends it with that sentence instead (`_coded_answer`), when none of the
+    reply's requests failed."""
     request = {"id": waiting.id, "name": waiting.name, "arguments": waiting.arguments}
     reply = None  # the sentence the change said yes to ends the turn with, if any
     if approved:
@@ -2369,9 +2410,10 @@ def _resume(
     if isinstance(reply, str) and not _failed(turn, _requests_of(turn, waiting)):
         return (yield from _coded_answer(turn, reply))
     lines = _confirmed(turn, waiting.entry_id)
-    if lines is not None:
-        return (yield from _acknowledge(turn, lines))
-    return (yield from _advance(turn))
+    if lines is not None and not turn.schemas():
+        turn.held = lines
+        return (yield from _end(turn, None))
+    return (yield from _advance(turn, confirmed=lines))
 
 
 def _requests_of(turn: _Turn, waiting: record.ToolRequest) -> list[dict]:
@@ -2388,7 +2430,6 @@ def _end(
     stopped: str | None,
     *,
     error: str | None = None,
-    spoken: str | None = None,
     sentence: str | None = None,
 ) -> Generator[Event, None, bool]:
     """D3 step 7. Record the ``cleared`` note that ends the turn and puts its results
@@ -2406,8 +2447,10 @@ def _end(
     correction is part of the answer and does not.
     ``done.text`` is the answer (the text since the last tool step) plus the sentence,
     set off only when that answer has text: the answer, not the transcript. A turn
-    that ended on the changes it made carries their fact lines as one sentence to be
-    spoken (``done.data["spoken"]``, from `_acknowledge`)."""
+    that ends while the reply after a yes's changes is held back (`_Turn.held`) ends
+    on those changes (`_confirm`), and carries their fact lines as one sentence to be
+    spoken (``done.data["spoken"]``)."""
+    spoken = _confirm(turn) if turn.held is not None else None
     answer = "".join(turn.answer)
     written = sentence is not None
     if not written:
