@@ -40,9 +40,9 @@ LABELS = {
 }
 SEARCHED = 'emails matching "{q}"'
 
-# The lines around the rows and around the open email's text as the model reads them.
-# Sampled wording, kept in the request builder where it has always been
-# (`context.builder`).
+# The lines around the rows and around the open email's text as the model reads them,
+# kept in the request builder where it has always been (`context.builder`): sampled
+# wording, except `ROWS_TAIL`, which is not sampled.
 ROWS_HEAD = builder.ROWS_HEAD
 ROWS_TAIL = builder.ROWS_TAIL
 OPEN_EMAIL_HEAD = builder.OPEN_EMAIL_HEAD

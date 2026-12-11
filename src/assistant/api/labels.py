@@ -150,6 +150,13 @@ WORDS = {
     "current_time": Words(
         "Checking the time…", "Checked the time", "Could not check the time"
     ),
+    # each starts a job that makes it in the background
+    "make_picture": Words(
+        "Starting your picture…", "Started your picture", "Could not start your picture"
+    ),
+    "make_video": Words(
+        "Starting your video…", "Started your video", "Could not start your video"
+    ),
 }
 
 
@@ -428,7 +435,15 @@ def _add_person(args: dict) -> Words | None:
     )
 
 
-# The tools whose arguments can name what they work on; the others keep `WORDS`.
+def _make_picture(args: dict) -> Words | None:
+    """A picture is started from its description. A request with none is the stand-in
+    while pictures are switched off (its request is recorded with no arguments): it
+    starts nothing, and is said as any work."""
+    return None if _plain(args.get("description")) is not None else UNKNOWN
+
+
+# The tools whose arguments can name what they work on, or tell a stand-in apart; the
+# others keep `WORDS`.
 _FROM_ARGUMENTS: dict[str, Callable[[dict], Words | None]] = {
     "web_search": _web_search,
     "web_fetch": _web_fetch,
@@ -447,6 +462,7 @@ _FROM_ARGUMENTS: dict[str, Callable[[dict], Words | None]] = {
     "deep_search": _search_files,
     "find_people": _find_people,
     "add_person": _add_person,
+    "make_picture": _make_picture,
 }
 
 

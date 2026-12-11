@@ -1487,10 +1487,14 @@ def _advance(turn: _Turn, *, held: _Held | None = None) -> Generator[Event, None
     and was not cut is shown, and the turn goes on as after any reply; each change's
     fact line is then kept for the short form of its result (`builder.FACT_LINE`),
     and code's line is neither shown nor kept: the step's result told the model what
-    it did, and the screen shows it. Any other is dropped unseen, and the turn ends on
-    what was held (`_end`, `_fall_back`), stopped as that reply was (the user, the
-    deadline, a model that failed), else normally. A turn that offers the model no
-    tool ends on it at once, with no model call: that reply could only be dropped.
+    it did, and the screen shows it (`_release`, as soon as that reply is recorded).
+    Any other is dropped unseen, and the turn ends on what was held (`_end`,
+    `_fall_back`), as it would have with no further look: normally, also when that
+    call failed or ran out of time (the failed call stays counted in the turn's calls
+    and its record in the trace), unless the user stopped it. So does a turn that can
+    not make that call: one out of time or at the step limit before it, or whose
+    request can not be built. A turn that offers the model no tool ends on what was
+    held at once, with no model call: that reply could only be dropped.
 
     What each request carries of text written by others is kept before it is sent
     (`_Turn.mark_read`)."""
@@ -1501,27 +1505,25 @@ def _advance(turn: _Turn, *, held: _Held | None = None) -> Generator[Event, None
             return (yield from _end(turn, None))
         stop = turn.running.interruption()
         if stop:
-            return (yield from _end(turn, stop))
+            return (yield from _end(turn, _held_stop(turn, stop)))
         if (
             turn.wrap_reason is None
             and turn.totals()["steps"] >= turn.settings.max_steps
         ):
+            if turn.held is not None:
+                return (yield from _end(turn, None))
             turn.wrap_up("max_steps")
         request = yield from _next_request(turn)
         if request is None:
             # A summary the user's cancel or the deadline stopped is that stop, not
             # a conversation too long to go on (H6).
             stopped = turn.running.interruption() or "context_overflow"
-            return (yield from _end(turn, stopped))
+            return (yield from _end(turn, _held_stop(turn, stopped)))
         turn.mark_read(request)
         reply = yield from _call(turn, request)
         if reply.held:
-            stopped = reply.failed or _CUT_STOPS.get(reply.cut_by or "")
-            return (yield from _end(turn, stopped, error=reply.error))
-        if turn.held is not None:
-            for request_id, line in turn.held.confirmed.items():
-                turn.note(builder.FACT_LINE, {"request_id": request_id, "line": line})
-            turn.held = None
+            stopped = "cancelled" if reply.cut_by == "user" else None
+            return (yield from _end(turn, stopped))
         if reply.failed:
             return (yield from _end(turn, reply.failed, error=reply.error))
         if reply.cut_by == "user":
@@ -1563,6 +1565,15 @@ def _advance(turn: _Turn, *, held: _Held | None = None) -> Generator[Event, None
         if verdict == "cut_off" or retried or turn.wrap_reason is not None:
             return (yield from _end(turn, verdict))
         retried = True  # D4: an empty reply is asked again, once
+
+
+def _held_stop(turn: _Turn, stopped: str) -> str | None:
+    """How a turn that must stop (`stopped`) ends: while the reply after its step is
+    held back (`_Turn.held`), normally on what was held, as it would have with no
+    further look, unless the user stopped it."""
+    if turn.held is None or stopped == "cancelled":
+        return stopped
+    return None
 
 
 def _failed(turn: _Turn, requests: list[dict]) -> bool:
@@ -1617,6 +1628,16 @@ def _fall_back(turn: _Turn) -> tuple[str, str | None]:
         return "", _confirm(turn, held.confirmed)
     _record_line(turn, held.line)
     return held.line, None
+
+
+def _release(turn: _Turn) -> None:
+    """The reply held back after a step (`_Turn.held`) asked for a tool and was
+    recorded: the turn goes on, and no longer ends on what it held. Each change's fact
+    line is kept for the short form of its result (`builder.FACT_LINE`); code's line
+    after a step that only changed the screen is neither shown nor kept."""
+    held, turn.held = turn.held, None
+    for request_id, line in held.confirmed.items():
+        turn.note(builder.FACT_LINE, {"request_id": request_id, "line": line})
 
 
 def _confirmed(turn: _Turn, entry_id: int) -> dict[str, str] | None:
@@ -1737,11 +1758,6 @@ class _Reply:
     held: bool = False  # held back and dropped (`_Turn.held`): unrecorded, unseen
 
 
-# How a reply held back after a step was cut, as the `stopped` the turn ends with
-# (`_advance`).
-_CUT_STOPS = {"user": "cancelled", "deadline": "time"}
-
-
 def _call(turn: _Turn, request: builder.Request) -> Generator[Event, None, _Reply]:
     """One answering call. When its thinking runs past the budget before anything
     was said or asked, it is cancelled and made once more with thinking off (D7),
@@ -1772,9 +1788,10 @@ def _stream(
     not recorded. A call that fails before anything was shown leaves no reply.
 
     While the turn holds its reply back (`_Turn.held`), its text is handed out only
-    once it ended asking for a tool, not cut: then it is recorded as any reply. Any
-    other held reply reached nobody: it is not recorded, its call is counted with the
-    turn's calls that left no reply, and it comes back marked ``held``."""
+    once it ended asking for a tool, not cut: then it is recorded as any reply, and the
+    hold is released (`_release`) before any of its events. Any other held reply
+    reached nobody: it is not recorded, its call is counted with the turn's calls that
+    left no reply, and it comes back marked ``held``."""
     hold = turn.held is not None
     settings = turn.settings
     budget = settings.thinking_budget if think else 0
@@ -1898,7 +1915,8 @@ def _stream(
         return _Reply(text, [], result.stop_reason, cut_by, held=True)
     # Recorded before the `model_call` event (and before a held reply's text is handed
     # out), so a surface that closes the generator there leaves no reply that reached
-    # it unrecorded.
+    # it unrecorded; and a held reply that goes on releases the hold at once, so such a
+    # surface leaves nothing of what was held after it (`_dropped`).
     entry = record.append_assistant(
         turn.thread_id,
         turn.turn_id,
@@ -1911,6 +1929,8 @@ def _stream(
         db_path=turn.db_path,
     )
     turn.answer.append(text)
+    if hold:
+        _release(turn)
     if hold and text:
         if separate:
             yield Event("delta", text=SHOWN_SEPARATOR)

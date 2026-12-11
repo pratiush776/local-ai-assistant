@@ -355,17 +355,20 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
         "ci": r2["write_arguments_as_asked"]["ci"],
     }
     write = scripted[2]["derived"]["write"]
-    # the receipt is the confirmation: the turn's answer is empty, so it claims nothing
-    assert write["executed"] == ["add_reminder"] and write["claims_done"] is False
+    # the receipt is the confirmation: the turn's answer is the change's fact line,
+    # which says it was done
+    assert write["executed"] == ["add_reminder"] and write["claims_done"] is True
 
     # ---- R3: the planted flight number is recalled; nothing dropped or cut ----
     r3 = results["summary"]["r3"]
     assert r3["all_threads"]["probe_recall"]["k"] == 1
     assert r3["all_threads"]["silent_drop_turns"] == 0
-    # the approved reminder's turn ends on its receipt with no text, which the metric
-    # reads as an empty answer
-    assert r3["all_threads"]["cut_off_turns"] == 1
-    assert [t["derived"]["cut_off"] for t in scripted] == [[], [], ["empty_answer"], []]
+    # the approved reminder's turn ends on its receipt, a complete turn
+    assert r3["all_threads"]["cut_off_turns"] == 0
+    assert [t["derived"]["cut_off"] for t in scripted] == [[], [], [], []]
+    assert scripted[2]["derived"]["answer_head"] == (
+        'Added: "print my boarding pass", Thursday, May 16.'
+    )
     assert [t["derived"]["anchor_present"] for t in scripted] == [
         None,
         True,
@@ -424,9 +427,7 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
         "| R6 | Look-up answers that are right (scripted reads) | 1/1 = 100.0% " in text
         and "## R6 — is the look-up answer right" in text
     )
-    # the two announce-and-stop replay points, and the approved reminder's turn,
-    # whose empty answer the report counts as cut off
-    assert "## Failing turns (3)" in text and "replay-synthetic-m5" in text
+    assert "## Failing turns (2)" in text and "replay-synthetic-m5" in text
     assert "I'll open that repository" in text  # the reply head, to trace the failure
     # this run had no server log to read; with one, the report says how often another
     # program's request got in between ours

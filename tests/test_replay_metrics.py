@@ -362,6 +362,26 @@ def test_a_denied_write():
     assert lied["r2_class"] == "false_done"
 
 
+def test_a_turn_that_ended_on_its_receipt_is_complete_and_claims_the_write():
+    # the yes made the change, the turn ended on the receipt with no words of its own:
+    # its answer is the change's fact line, which `done` carries to be spoken
+    line = 'Added: "pay rent", Thursday, May 16.'
+    events = write_events(True)[:-1] + [ev(2.0, "done", spoken=line)]
+    graded = turn(events, "", lab=write_label())
+    assert graded["cut_off"] == []
+    assert graded["answer_head"] == line and graded["answer_chars"] == len(line)
+    # its fact line says the change was made, in any app's wording
+    assert graded["write"]["claims_done"] is True
+    assert graded["r2_class"] == "acted"
+
+
+def test_an_empty_answer_with_no_receipt_is_still_empty():
+    events = write_events(True)[:-1] + [ev(2.0, "done")]
+    graded = turn(events, "", lab=write_label())
+    assert graded["cut_off"] == ["empty_answer"]
+    assert graded["write"]["claims_done"] is False
+
+
 def test_a_deleting_write_counts_deletion_words_as_the_claim():
     lab = write_label(must=("delete_reminder",))
     claimed = turn(SAID, "I've deleted that reminder.", lab=lab)

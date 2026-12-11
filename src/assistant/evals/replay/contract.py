@@ -104,6 +104,10 @@ def normalise(event) -> tuple[str, str, dict]:
     if kind == "compaction":
         kept = {k: v for k, v in data.items() if k not in ("history", "summary")}
         return kind, text, {"replaced_history": "history" in data, **_scalars(kept)}
+    if kind == "done" and isinstance(data.get("spoken"), str):
+        # the fact lines of a turn that ended on its receipt are its answer for the
+        # metrics (`metrics.receipt`): kept whole
+        return kind, text, {**_scalars(data), "spoken": data["spoken"]}
     return kind, text, _scalars(data)
 
 

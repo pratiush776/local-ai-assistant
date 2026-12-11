@@ -218,14 +218,40 @@ def test_a_request_is_named_from_its_arguments(name, args, expected):
     assert said(name, args) == expected
 
 
+# A request that names nothing, by tool: one with no arguments, except a picture's,
+# which is started from its description (one with none is the stand-in while pictures
+# are switched off).
+NOTHING_NAMED = {"make_picture": {"description": "A red fox in the snow at dawn."}}
+
+
 @pytest.mark.parametrize("name", sorted(labels.WORDS))
 def test_every_tool_has_its_plain_words_while_and_after(name):
     plain = labels.WORDS[name]
     # with nothing to name, a request is said in its tool's plain words
-    assert said(name, {}) == (plain.doing, plain.done, plain.failed)
+    args = NOTHING_NAMED.get(name, {})
+    assert said(name, args) == (plain.doing, plain.done, plain.failed)
     assert plain.doing.endswith("…") and plain.doing.count("…") == 1
     assert not plain.done.endswith("…") and not plain.failed.endswith("…")
     assert len({plain.doing, plain.done, plain.failed}) == 3
+
+
+def test_a_picture_or_a_video_is_said_as_started_in_the_background():
+    fox = {"description": "A red fox in the snow at dawn.", "size": "large"}
+    assert said("make_picture", fox) == (
+        "Starting your picture…",
+        "Started your picture",
+        "Could not start your picture",
+    )
+    assert said("make_video", {"description": "Waves on a beach.", "seconds": 15}) == (
+        "Starting your video…",
+        "Started your video",
+        "Could not start your video",
+    )
+
+
+def test_the_picture_stand_in_while_pictures_are_off_is_any_work():
+    # recorded with no arguments, it starts nothing: it is not said to start a picture
+    assert said("make_picture", {}) == said("something_new", {})
 
 
 def test_a_tool_not_in_the_table_is_any_work():

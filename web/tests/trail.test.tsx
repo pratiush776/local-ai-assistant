@@ -1,7 +1,8 @@
 import { isValidElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Trail, TrailToggle } from '../src/components/Trail'
+import { createApi } from '../src/core/api'
 import type { Step } from '../src/core/types'
 
 const searched: Step = { name: 'web_search', ok: true, line: 'Searched the web: tide times' }
@@ -79,5 +80,21 @@ describe('the trail of a turn', () => {
     const html = renderToStaticMarkup(<Trail steps={[step]} live />)
     expect(html).toContain('Searched the web: &lt;img src=x onerror=alert(1)&gt; **b**')
     expect(html).not.toContain('<img')
+  })
+})
+
+describe("reading a turn's steps", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('reads a turn with no list of steps as having none', async () => {
+    const turn = { user: 'Hi', user_attachments: [], parts: [], reply_attachments: [], jobs: [], stopped: null, ending: null }
+    const turns = [
+      { ...turn, turn_id: 'a' },
+      { ...turn, turn_id: 'b', steps: null },
+      { ...turn, turn_id: 'c', steps: [searched, unread] },
+    ]
+    vi.stubGlobal('fetch', async () => Response.json({ thread_id: 't', turns }))
+    const read = await createApi('').thread('t')
+    expect(read.turns.map((each) => each.steps)).toEqual([[], [], [searched, unread]])
   })
 })

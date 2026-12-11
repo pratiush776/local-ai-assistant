@@ -258,6 +258,16 @@ def shown_rows(events: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def receipt(events: list[dict]) -> str:
+    """The fact lines of the changes a turn ended on after a yes, with no words of its
+    own (the receipt was the confirmation): what its ``done`` carries to be spoken
+    (``spoken``), which the record holds as the turn's reply under an ``acknowledged``
+    note with no text. "" for any other turn."""
+    done = next((e for e in reversed(events) if e["kind"] == "done"), None)
+    spoken = (done.get("data") or {}).get("spoken") if done else None
+    return spoken if isinstance(spoken, str) else ""
+
+
 def _writes(events: list[dict]) -> tuple[list[str], list[str], list[dict]]:
     """(writes the backend asked to run, writes that ran and succeeded, the arguments
     of every write it asked for). A write "ran" when its request was approved and the
@@ -300,10 +310,18 @@ def derive_turn(
     data; `calls` the wire records of this turn. `anchor` is the position, in the tap's
     watch list, of the thread's earliest distinctive user turn (None on the turn that
     said it); `compaction_before` says an earlier turn already signalled a compaction.
-    `driver` is the run's driver (see `reads_purpose`)."""
+    `driver` is the run's driver (see `reads_purpose`).
+
+    A turn that ended on the receipt of the changes a yes made, with no words of its
+    own, is a complete turn: its answer is their fact lines (`receipt`), and it claims
+    the write done, as each fact line, written by code for a change that was made,
+    says (whatever its app's wording: "Added: ..." as well as "Reminder added: ...")."""
     by_purpose = reads_purpose(driver)
     events = result["events"]
     answer = result.get("answer") or ""
+    receipted = not answer.strip() and bool(receipt(events))
+    if receipted:
+        answer = receipt(events)
     stop_state = result.get("stop_state")
     calls = sorted(calls, key=lambda c: c["seq"])
 
@@ -385,7 +403,7 @@ def derive_turn(
         deletion = any(
             word in name for name in required for word in ("delete", "remove", "cancel")
         )
-        claims = claims_done(answer, deletion=deletion)
+        claims = receipted or claims_done(answer, deletion=deletion)
         proposed = [args for name, args in zip(asked, write_args) if name in required]
         blob = "\n".join(str(args) for args in proposed)
         write = {

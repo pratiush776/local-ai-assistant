@@ -172,12 +172,16 @@ function readAway(item: unknown): Away | null {
 const jobs = (list: unknown): Job[] =>
   Array.isArray(list) ? list.map(readJob).filter((job): job is Job => job !== null) : []
 
-/** A turn as read, with both of its messages' attachment lists, its jobs and the sentence it ended with. */
+/**
+ * A turn as read, with both of its messages' attachment lists, its jobs, its steps (none
+ * when the list is not there) and the sentence it ended with.
+ */
 const readTurn = (turn: Turn): Turn => ({
   ...turn,
   user_attachments: attachments(turn.user_attachments),
   reply_attachments: attachments(turn.reply_attachments),
   jobs: jobs(turn.jobs),
+  steps: Array.isArray(turn.steps) ? turn.steps : [],
   ending: typeof turn.ending === 'string' ? turn.ending : null,
 })
 

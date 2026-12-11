@@ -348,6 +348,22 @@ def test_bulky_and_private_payloads_are_reduced_to_what_the_metrics_read():
     assert compaction[2] == {"replaced_history": True, "entries_covered": 4}
 
 
+def test_the_fact_lines_a_done_speaks_are_kept_whole():
+    # a turn that ended on its receipt: its fact lines are its answer for the metrics
+    lines = " ".join(
+        f'Added: "reminder number {n}", Thursday, May 16.' for n in range(9)
+    )
+    _, _, data = contract.normalise(
+        SimpleNamespace(
+            kind="done",
+            text="",
+            data={"steps": 3, "stop_reason": "stop", "spoken": lines},
+        )
+    )
+    assert len(lines) > 200
+    assert data == {"steps": 3, "stop_reason": "stop", "spoken": lines}
+
+
 def test_what_the_window_does_to_the_typed_text():
     assert surface_text("  hello  ") == "hello"
     assert surface_text("/local what time is it") == "what time is it"

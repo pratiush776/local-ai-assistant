@@ -830,22 +830,21 @@ def test_the_repeat_guard_ends_a_continuation_that_asks_for_the_change_again(
 
 
 def test_the_step_count_carries_across_the_pause(model_server, db, ran):
-    # one step before the card; with a limit of one, the call after the yes is
-    # already the wrap-up's: the count was read back from the record
-    model_server.script(
-        ADD_DANA,
-        final(tool_calls=[tool_call("list_reminders", {})]),
-        reply("I added it."),
-    )
+    # one step before the card; with a limit of one, the turn is at its limit after
+    # the yes: the count was read back from the record, and the turn ends on the
+    # receipt with no further look and no warning
+    model_server.script(ADD_DANA, reply("never asked for"))
+    paused = turn(db, "remind me to call Dana", max_steps=1)
 
-    resumed = approve(db, turn(db, "remind me to call Dana", max_steps=1), max_steps=1)
+    resumed = approve(db, paused, max_steps=1)
 
-    assert ("wrap_up", {"reason": "max_steps"}) in notes(db)
-    assert [name for name, _ in ran.calls] == ["add_reminder"]  # the look-up: not run
-    assert results(db)[-1]["result"] == engine.NOT_RUN_OUT_OF_STEPS
-    assert done(resumed).data["stopped"] == "max_steps"
-    # the first part's reply, read back from the record, and this part's two
-    assert done(resumed).data["steps"] == 3
+    assert len(model_server.chats) == 1  # no call after the yes
+    assert "wrap_up" not in [what for what, _ in notes(db)]
+    assert [name for name, _ in ran.calls] == ["add_reminder"]
+    assert "stopped" not in done(resumed).data
+    assert confirmed_alone(resumed, db, paused[-1]) == DANA_LINE
+    # the first part's reply, read back from the record, and the fact line's reply
+    assert done(resumed).data["steps"] == 2
 
 
 def test_a_yes_given_after_the_turns_time_still_goes_on(model_server, db, ran):
@@ -865,7 +864,7 @@ def test_a_yes_given_after_the_turns_time_still_goes_on(model_server, db, ran):
     assert done(resumed).text == "Added, and you have one reminder."
 
 
-def test_a_failed_call_after_a_yes_keeps_the_fact_line_and_says_so(
+def test_a_failed_call_after_a_yes_ends_on_the_fact_line_with_no_warning(
     model_server, db, ran
 ):
     model_server.script(ADD_DANA, httpx.ConnectError("down"))
@@ -873,11 +872,16 @@ def test_a_failed_call_after_a_yes_keeps_the_fact_line_and_says_so(
     paused = turn(db, "remind me to call Dana tomorrow")
     resumed = approve(db, paused)
 
-    ending = done(resumed)
-    assert (ending.data["stopped"], ending.data["spoken"]) == ("model_error", DANA_LINE)
+    # the change worked: the look after it that failed leaves no warning under it, and
+    # the turn ends on the receipt, as it would have with no further look
+    assert confirmed_alone(resumed, db, paused[-1]) == DANA_LINE
+    assert "error" not in done(resumed).data
     assert recorded_replies(db) == ["", DANA_LINE]
-    # the turn showed no text, so its ending sentence stands alone
-    assert said(resumed) == engine.ENDINGS["model_error"]
+    # the failed call stays in the turn's record: its call with its error, and counted
+    # with the turn's calls (the first part's reply, the failed call, the fact line)
+    [failed] = [e.data for e in resumed if e.kind == "model_call"]
+    assert failed["error"] == "ConnectError"
+    assert done(resumed).data["steps"] == 3
 
 
 def resuming(db, paused, **settings):
@@ -909,7 +913,7 @@ def test_a_stop_during_the_held_reply_after_a_yes_keeps_the_fact_line(
     assert recorded_replies(db) == ["", DANA_LINE]
 
 
-def test_the_deadline_during_the_held_reply_after_a_yes_keeps_the_fact_line(
+def test_the_deadline_during_the_held_reply_after_a_yes_ends_on_the_fact_line(
     model_server, db, ran
 ):
     stalled = Stalled(before=piece("Hidden words "))
@@ -918,11 +922,11 @@ def test_the_deadline_during_the_held_reply_after_a_yes_keeps_the_fact_line(
 
     resumed = approve(db, paused, turn_seconds=0.3)
 
-    ending = done(resumed)
+    # the look ran out of time: the turn ends on the receipt with no warning
     assert stalled.closed.is_set()
-    assert (ending.data["stopped"], ending.data["spoken"]) == ("time", DANA_LINE)
-    assert said(resumed) == engine.ENDINGS["time"]
+    assert confirmed_alone(resumed, db, paused[-1]) == DANA_LINE
     assert recorded_replies(db) == ["", DANA_LINE]
+    assert done(resumed).data["steps"] == 3  # the cut call is counted
 
 
 def test_the_surface_closing_on_the_held_reply_after_a_yes_keeps_the_fact_line(
@@ -944,6 +948,30 @@ def test_the_surface_closing_on_the_held_reply_after_a_yes_keeps_the_fact_line(
         "cancelled",
         "cleared",
     ]
+
+
+def test_the_surface_closing_on_a_reply_after_a_yes_that_goes_on_records_no_fall_back(
+    model_server, db, ran
+):
+    listing = piece("Here they are.") + final(
+        tool_calls=[tool_call("list_reminders", {})]
+    )
+    model_server.script(ADD_DANA, listing, reply("never asked for"))
+    paused = turn(db, "remind me to call Dana tomorrow and list my reminders")
+    resumed = resuming(db, paused)()
+
+    taken = until(resumed, "delta")  # the first event of the reply that went on
+    resumed.close()
+
+    assert said(taken) == "Here they are."
+    # the turn went on: nothing it held is recorded after that reply, and the change's
+    # fact line is kept for the short form of its result
+    assert recorded_replies(db) == ["", "Here they are."]
+    assert "acknowledged" not in [what for what, _ in notes(db)]
+    [kept] = fact_lines(db)
+    assert kept == {"request_id": paused[-1].data["request_id"], "line": DANA_LINE}
+    assert [what for what, _ in notes(db)][-2:] == ["cancelled", "cleared"]
+    assert results(db)[-1]["result"] == engine.NOT_RUN_CANCELLED  # the look-up
 
 
 def test_an_empty_reply_after_a_yes_is_not_asked_again(model_server, db, ran):
@@ -1117,17 +1145,21 @@ def test_two_lone_screen_steps_in_a_row_then_an_answer(model_server, db, moves):
     assert recorded_replies(db) == ["", "", "", "Nuts and fruit are good."]
 
 
-def test_a_failed_call_after_a_screen_step_keeps_its_line_and_says_so(
-    model_server, db, moves
+def test_a_failed_call_after_a_screen_step_ends_on_its_line_with_no_warning(
+    model_server, db, moves, model_calls
 ):
     model_server.script(CLOSE_MAIL, httpx.ConnectError("down"))
 
     events = turn(db, "close the mail app")
 
-    assert done(events).data["stopped"] == "model_error"
-    ending = engine._ending(engine.ENDINGS["model_error"], shown=True)
-    assert said(events) == f"Closed Mail.{ending}"
+    # the step worked: the look after it that failed leaves no warning under it
+    assert said(events) == done(events).text == "Closed Mail."
+    assert "stopped" not in done(events).data and "error" not in done(events).data
     assert recorded_replies(db) == ["", "Closed Mail."]
+    # the failed call stays in the turn's trace with its error, and counted in its calls
+    rec = recorder.record_turn("close the mail app", events)
+    assert [call.get("error") for call in rec["model_calls"]] == [None, "ConnectError"]
+    assert "stopped" not in rec["tokens"] and rec["tokens"]["steps"] == 3
 
 
 def test_a_stop_during_the_held_reply_after_a_screen_step_keeps_its_line(
@@ -1147,7 +1179,7 @@ def test_a_stop_during_the_held_reply_after_a_screen_step_keeps_its_line(
     assert recorded_replies(db) == ["", "Closed Mail."]
 
 
-def test_the_deadline_during_the_held_reply_after_a_screen_step_keeps_its_line(
+def test_the_deadline_during_the_held_reply_after_a_screen_step_ends_on_its_line(
     model_server, db, moves
 ):
     stalled = Stalled(before=piece("Hidden words "))
@@ -1155,11 +1187,12 @@ def test_the_deadline_during_the_held_reply_after_a_screen_step_keeps_its_line(
 
     events = turn(db, "close the mail app", turn_seconds=0.3)
 
+    # the look ran out of time: the turn ends on code's line with no warning
     assert stalled.closed.is_set()
-    assert done(events).data["stopped"] == "time"
-    ending = engine._ending(engine.ENDINGS["time"], shown=True)
-    assert said(events) == f"Closed Mail.{ending}"
+    assert "stopped" not in done(events).data
+    assert said(events) == done(events).text == "Closed Mail."
     assert recorded_replies(db) == ["", "Closed Mail."]
+    assert done(events).data["steps"] == 3  # the cut call is counted
 
 
 def test_the_surface_closing_on_the_held_reply_after_a_screen_step_keeps_its_line(
@@ -1188,6 +1221,23 @@ def test_the_surface_closing_on_the_held_reply_after_a_screen_step_keeps_its_lin
         "role": "assistant",
         "content": "Closed Mail.",
     }
+
+
+def test_the_surface_closing_on_a_reply_after_a_screen_step_that_goes_on_records_no_line(
+    model_server, db, moves
+):
+    model_server.script(CLOSE_MAIL, final(tool_calls=[SNACKS]), reply("never asked"))
+    events = started("close the mail app and look for healthy snacks", db)()
+
+    # the first event of the reply that went on, which has no text: its call
+    taken = until(events, "model_call") + until(events, "model_call")
+    events.close()
+
+    assert said(taken) == ""
+    # the turn went on: code's line is not recorded after that reply
+    assert recorded_replies(db) == ["", ""]
+    assert [what for what, _ in notes(db)][-2:] == ["cancelled", "cleared"]
+    assert results(db)[-1]["result"] == engine.NOT_RUN_CANCELLED  # the search
 
 
 def test_a_picture_started_still_ends_the_turn_with_no_model_call(
@@ -1223,17 +1273,80 @@ def test_a_callers_screen_step_looks_once_more_only_when_the_turn_offers_tools(
 
 def test_the_step_limit_ends_a_runaway_chain_of_screen_steps(model_server, db, moves):
     back = final(tool_calls=[tool_call("screen", {"action": "back"})])
-    model_server.script(CLOSE_MAIL, OPEN_MAIL, back, reply("I stopped there."))
+    model_server.script(CLOSE_MAIL, OPEN_MAIL, back, reply("never asked for"))
 
     events = turn(db, "close mail and keep moving around", max_steps=2)
 
-    # the two steps ran; the third asked under the wrap-up is not run, and the last
-    # call, with no menu, answers
+    # the two steps ran and the turn is at its limit: it ends on the last step's line,
+    # with no further look and no warning
     assert [name for name, _ in moves.calls] == ["screen", "screen"]
-    assert ("wrap_up", {"reason": "max_steps"}) in notes(db)
-    assert results(db)[-1]["result"] == engine.NOT_RUN_OUT_OF_STEPS
-    assert done(events).data["stopped"] == "max_steps"
-    assert said(events) == done(events).text == "I stopped there."
+    assert len(model_server.chats) == 2
+    assert "wrap_up" not in [what for what, _ in notes(db)]
+    assert "stopped" not in done(events).data
+    assert said(events) == done(events).text == "Opened Mail."
+    assert recorded_replies(db) == ["", "", "Opened Mail."]
+
+
+def test_a_turn_out_of_time_before_its_look_after_a_step_ends_on_its_line(
+    model_server, db, moves, monkeypatch
+):
+    model_server.script(CLOSE_MAIL, reply("never asked for"))
+    run = registry.run
+
+    def slow(name, args):  # the step outlasts the turn's time
+        time.sleep(0.5)
+        return run(name, args)
+
+    monkeypatch.setattr(registry, "run", slow)
+
+    events = turn(db, "close the mail app", turn_seconds=0.3)
+
+    assert len(model_server.chats) == 1  # no look after the step
+    assert "stopped" not in done(events).data
+    assert said(events) == done(events).text == "Closed Mail."
+    assert recorded_replies(db) == ["", "Closed Mail."]
+
+
+def test_a_stop_before_the_look_after_a_step_still_says_it_was_stopped(
+    model_server, db, moves, monkeypatch
+):
+    model_server.script(CLOSE_MAIL, reply("never asked for"))
+    run = registry.run
+
+    def stopping(name, args):  # the user stops the turn while the step runs
+        result = run(name, args)
+        engine.cancel(THREAD)
+        return result
+
+    monkeypatch.setattr(registry, "run", stopping)
+
+    events = turn(db, "close the mail app")
+
+    assert len(model_server.chats) == 1
+    assert done(events).data["stopped"] == "cancelled"
+    assert ("cancelled", {"by": "user"}) in notes(db)
+    assert said(events) == "Closed Mail."
+    assert recorded_replies(db) == ["", "Closed Mail."]
+
+
+def test_a_look_after_a_step_whose_request_can_not_be_built_ends_on_its_line(
+    model_server, db, moves, monkeypatch
+):
+    model_server.script(CLOSE_MAIL, reply("never asked for"))
+    built = engine._next_request
+
+    def none_after_the_step(turn):
+        if turn.held is not None:  # the look after the step: nothing makes it fit
+            return None
+        return (yield from built(turn))
+
+    monkeypatch.setattr(engine, "_next_request", none_after_the_step)
+
+    events = turn(db, "close the mail app")
+
+    assert len(model_server.chats) == 1
+    assert "stopped" not in done(events).data
+    assert said(events) == done(events).text == "Closed Mail."
 
 
 def test_the_repeat_guard_ends_a_chain_that_asks_for_the_same_step_again(

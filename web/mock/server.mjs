@@ -1488,6 +1488,7 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
   }
 
   if (/^draw\b/.test(text) && !features.pictures.on) {
+    // The stand-in while pictures are off starts nothing: it is said as any work.
     call('make_picture', 'Working…')
     at += 300
     result('make_picture', 'Finished a step')
@@ -1495,18 +1496,16 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     say(PICTURES_OFF)
     done(null)
   } else if (/^draw\b/.test(text)) {
-    call('make_picture', 'Working…')
+    call('make_picture', 'Starting your picture…')
     at += 300
-    result('make_picture', 'Finished a step')
+    result('make_picture', 'Started your picture')
     // Made when it is sent, for the turn it belongs to.
     steps.push({ at, event: 'job', data: (run) => publicJob(newJob(run.thread, run.turn, message)) })
     at += 300
     say(JOB_REPLY)
     done(null)
   } else if (/^video\b/.test(text)) {
-    call('make_video', 'Working…')
-    at += 300
-    result('make_video', 'Finished a step')
+    // A video always asks first: its step is the yes's (`answerScript`).
     decide(videoQuestion(message))
   } else if (/\bgo back\b|\bclose it\b|\bgo to \w+/.test(text)) {
     // The `screen` tool, on the app the message's screen has open: back, close, or a tab.

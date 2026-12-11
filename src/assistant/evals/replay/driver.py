@@ -18,6 +18,8 @@ Event kinds the metrics read (the driver maps the loop's events onto these names
   approval_decision  the surface's answer to that                       data.approved
   compaction         older history was summarised or trimmed, and the backend said so
   status             canned progress text — NOT model output
+  done               the turn ended         data.spoken = the fact lines of the changes
+                                            it ended on after a yes, when it said nothing
 Any other kind is carried through for the record and ignored by the metrics.
 
 Runs stored by the driver that came before it (`today`, the old answer path behind the

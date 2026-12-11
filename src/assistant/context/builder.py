@@ -119,9 +119,10 @@ STUB_OPENING = "[Short form of an earlier result. "
 # by code. Once its result is in short form, that line follows it on a line of its own.
 FACT_LINE = "fact_line"
 
-# Mail's lines around a list and an open email as the model reads them, sampled
-# wording: `assistant.mail_view` reads them, and the snapshot of what is on the screen
-# (`agent.snapshot.render`) is read between them.
+# Mail's lines around a list and an open email as the model reads them: sampled
+# wording, except `ROWS_TAIL`, which is not sampled. `assistant.mail_view` reads them,
+# and the snapshot of what is on the screen (`agent.snapshot.render`) is read between
+# them.
 ROWS_HEAD = (
     "Mail is open on the screen. The user is looking at this list "
     "({count}, newest first):"
