@@ -96,7 +96,7 @@ def test_a_list_of_reminders_in_a_chat_turn_is_shown_and_counted(conn):
 
     assert str(result) == (
         "Reminders is now open on the screen, showing 2 reminders "
-        "(due today or overdue). The user can see them. Say one short line."
+        "(due today or overdue). The user can see them. Do not read them out."
     )
     assert result.data["answer"] == "You have 2 reminders today."
     assert result.data["details"] == (

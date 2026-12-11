@@ -113,7 +113,7 @@ def test_a_search_matching_every_conversation_shows_each_once():
     assert len(ids(found)) == 20
     assert str(found) == (
         'Mail is now open on the screen, showing 20 emails (with "emma"). The user '
-        "can see them. Say one short line."
+        "can see them. Do not read them out."
     )
 
 

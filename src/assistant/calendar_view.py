@@ -45,7 +45,7 @@ ROWS_HEAD = (
     "Calendar is open on the screen. The user is looking at this list ({count}):"
 )
 ROWS_TAIL = (
-    "The user can see this list: do not repeat it, say one short line. To change an "
+    "The user can see this list: do not read it out. To change an "
     "event, give its number."
 )
 # What the model reads once the list on the screen is empty (every event on it was

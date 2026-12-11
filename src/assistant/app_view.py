@@ -23,7 +23,7 @@ OUTSIDE_KINDS = frozenset({"mail"})  # their text is someone else's
 # What a list tool tells the model when it showed a list: how many rows, never the rows.
 SHOWN = (
     "{title} is now open on the screen, showing {count} ({what}). The user can see "
-    "them. Say one short line."
+    "them. Do not read them out."
 )
 # The line above the list with details the model reads when the person asked something
 # about the list shown (the result's ``details``; `context.builder.LIST_QUESTION`). Not

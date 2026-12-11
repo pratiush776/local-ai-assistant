@@ -34,13 +34,13 @@ EVENTS = [
 ]
 SHOWN_TOMORROW = (
     "Calendar is now open on the screen, showing 2 events (tomorrow). The user can "
-    "see them. Say one short line."
+    "see them. Do not read them out."
 )
 TOMORROW_SHOWN = (
     "Calendar is open on the screen. The user is looking at this list (2 events):\n"
     "1. Dentist | 10:00–11:00 AM | Main St Clinic\n"
     "2. Team sync | 2:00–2:30 PM\n"
-    "The user can see this list: do not repeat it, say one short line. To change an "
+    "The user can see this list: do not read it out. To change an "
     "event, give its number."
 )
 NOT_NAMED = (
@@ -229,7 +229,7 @@ def test_one_event_is_said_in_the_singular(seeded, model_server, thread, db):
     [result] = results(events)
     assert result.data["result"] == (
         "Calendar is now open on the screen, showing 1 event (on Tuesday, December 8). "
-        "The user can see them. Say one short line."
+        "The user can see them. Do not read them out."
     )
 
 
@@ -249,7 +249,7 @@ def test_a_cut_list_says_how_many_matched_everywhere_it_is_said(
     [result] = results(events)
     assert result.data["result"] == (
         "Calendar is now open on the screen, showing the first 25 of 28 events (this "
-        "week). The user can see them. Say one short line."
+        "week). The user can see them. Do not read them out."
     )
     assert said(events) == "You have 28 events this week. Showing the first 25."
     [show] = shows(events)
@@ -838,7 +838,7 @@ def test_a_question_about_the_list_shows_it_and_the_model_answers_from_its_detai
         "1. Dentist | 10:00–11:00 AM | Main St Clinic\n"
         "2. Team sync | 2:00–2:30 PM\n"
         "3. Client presentation | 3:00–4:00 PM | Room 4\n"
-        "The user can see this list: do not repeat it, say one short line. To "
+        "The user can see this list: do not read it out. To "
         "change an event, give its number.\n\nthanks"
     )
 

@@ -41,7 +41,7 @@ REMINDERS = [
 ]
 SHOWN_TODAY = (
     "Reminders is now open on the screen, showing 3 reminders (due today or "
-    "overdue). The user can see them. Say one short line."
+    "overdue). The user can see them. Do not read them out."
 )
 TODAY_ROWS = (
     "1. Call the bank | Wednesday, December 2 | overdue\n"
@@ -50,8 +50,8 @@ TODAY_ROWS = (
 )
 TODAY_SHOWN = (
     "Reminders is open on the screen. The user is looking at this list (3 "
-    f"reminders):\n{TODAY_ROWS}\nThe user can see this list: do not repeat it, say "
-    "one short line. To change a reminder, give its number."
+    f"reminders):\n{TODAY_ROWS}\nThe user can see this list: do not read it "
+    "out. To change a reminder, give its number."
 )
 # What the model reads of the list once the turn that showed it has ended.
 TODAY_LINE = (
@@ -233,7 +233,7 @@ def test_one_reminder_today_is_said_in_the_singular(model_server, thread, db):
     [result] = results(events)
     assert result.data["result"] == (
         "Reminders is now open on the screen, showing 1 reminder (due today or "
-        "overdue). The user can see them. Say one short line."
+        "overdue). The user can see them. Do not read them out."
     )
     assert said(events) == "You have 1 reminder today."
 
@@ -263,7 +263,7 @@ def test_a_cut_list_says_how_many_matched_everywhere_it_is_said(
     [result] = results(events)
     assert result.data["result"] == (
         "Reminders is now open on the screen, showing the first 25 of 28 reminders "
-        f"({what}). The user can see them. Say one short line."
+        f"({what}). The user can see them. Do not read them out."
     )
     assert said(events) == answer
     [show] = shows(events)
@@ -374,7 +374,7 @@ def test_a_list_the_user_switched_to_is_read_beside_the_message(
         "1. Pay rent | Friday, December 4 at 9:00 AM\n"
         "2. Pick up the parcel | Friday, December 4 at 5:00 PM\n"
         "3. Dentist | Tuesday, December 8\n"
-        "The user can see this list: do not repeat it, say one short line. To "
+        "The user can see this list: do not read it out. To "
         "change a reminder, give its number.\n\nand the dentist?"
     )
 

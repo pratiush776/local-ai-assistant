@@ -300,7 +300,7 @@ def test_the_listing_tells_the_model_how_many_and_its_rows_read_as_plain_lines(
     result = find()
     assert str(result) == (
         "Mail is now open on the screen, showing 3 emails (the newest). The user can "
-        "see them. Say one short line."
+        "see them. Do not read them out."
     )
     assert result.data["answer"] == "Here are your 3 latest emails."
     # for a question about the list: the rows, each with its preview as the sender's
