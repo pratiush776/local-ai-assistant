@@ -14,7 +14,7 @@ import { createApi, type Api } from '../src/core/api'
 import { failureLine } from '../src/core/apps'
 import { LiveTurns } from '../src/core/live'
 import { listName, type Look } from '../src/core/looks'
-import { senderName } from '../src/core/mail'
+import { foldingAtOpen, foldOf, placeOf, senderName, toggleFold } from '../src/core/mail'
 import { readEvents } from '../src/core/sse'
 import { applyEvent, startTurn } from '../src/core/turn'
 import type { DecisionKind, MailRow, OpenEmail, Screen, Show, TurnEvent } from '../src/core/types'
@@ -831,6 +831,42 @@ describe('Mail in the island', () => {
     expect(oldest).toContain('&lt;i&gt;Hike&lt;/i&gt; this weekend?')
     expect(oldest).not.toMatch(/<i>/)
     expect(oldest).not.toContain('I can drive.')
+  })
+
+  it('names a conversation by its people as the backend writes them, with its count', () => {
+    const [row] = rowsOf(mail({ rows: [{ ...latest[0]!, sender: 'Mark Davies, me', count: 3 }] }))
+    expect(row).toContain('<span class="truncate">Mark Davies, me</span>')
+    expect(row).toContain('<span class="sr-only">3 messages.</span>')
+  })
+
+  it('keeps what was open and what was folded when the conversation is read again; a new message on top is open', () => {
+    // As it opened: the newest read, then read, unread, read (places from the oldest: 3, 2, 1, 0).
+    const folding = foldingAtOpen(hike.messages)
+    expect([...folding].sort()).toEqual([0, 2])
+    // The person opens the second one (place 2).
+    const folded = toggleFold(folding, 2)
+    const drawn = (messages: OpenEmail['messages']) =>
+      messages.map((message, index) => [message.who, foldOf(folding, folded, placeOf(messages.length, index))])
+    expect(drawn(hike.messages)).toEqual([
+      ['Mark Davies', 'open'],
+      ['You', 'opened'],
+      ['Mark <b>Davies</b>', 'open'],
+      ['Mark Davies', 'folded'],
+    ])
+    // Read again: every message now read, and one more on top.
+    const again = [
+      { who: 'Sarah Chen', when: 'Today, 10:02 AM', text: 'Can I come too?', unread: true },
+      ...hike.messages.map((message) => ({ ...message, unread: false })),
+    ]
+    expect(drawn(again)).toEqual([
+      ['Sarah Chen', 'open'],
+      ['Mark Davies', 'open'],
+      ['You', 'opened'],
+      ['Mark <b>Davies</b>', 'open'],
+      ['Mark Davies', 'folded'],
+    ])
+    // Folded again by the person, it stays folded when read again.
+    expect(foldOf(folding, toggleFold(folded, 2), placeOf(again.length, 2))).toBe('folded')
   })
 
   it('keeps a single email as it was: one message, open, no button', () => {

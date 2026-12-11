@@ -1,5 +1,14 @@
-import { useRef, useState } from 'react'
-import { firstLine, MAIL_BACK_ID, mailRowId, senderName } from '../core/mail'
+import { useEffect, useRef, useState } from 'react'
+import {
+  firstLine,
+  foldingAtOpen,
+  foldOf,
+  MAIL_BACK_ID,
+  mailRowId,
+  placeOf,
+  senderName,
+  toggleFold,
+} from '../core/mail'
 import type { MailMessage, MailRow, OpenEmail } from '../core/types'
 import { useRowsArrive } from '../theme/motion'
 import { Failure, WaitingLine } from './AppList'
@@ -198,27 +207,27 @@ export function MailOpen({
 }
 
 /**
- * The messages of an open email, in the order they come: newest first. The newest and
- * every unread one are open; an older read one is folded to one line (its sender, when,
- * and its first line), a button that opens it and folds it again. Its text fades in as it
- * opens.
+ * The messages of an open email, in the order they come: newest first. Which fold is
+ * decided once, as the email opens (MailOpen draws this anew for another email): the
+ * newest and every unread one are open; an older read one is folded to one line (its
+ * sender, when, and its first line), a button that opens it and folds it again. Read again
+ * (on focus, after a change), the email keeps what was open and what was folded; a message
+ * that arrived since is open, on top. Each message is known by its place from the oldest,
+ * which a newer one does not move. A folded message opened fades its text in, and brings it
+ * into sight in the island.
  */
 function Messages({ messages }: { messages: MailMessage[] }) {
-  // The folded messages opened, by their place in the conversation.
-  const [opened, setOpened] = useState<ReadonlySet<number>>(new Set())
-  const toggle = (index: number) =>
-    setOpened((was) => {
-      const next = new Set(was)
-      if (!next.delete(index)) next.add(index)
-      return next
-    })
+  const [folding] = useState(() => foldingAtOpen(messages))
+  const [folded, setFolded] = useState(folding)
 
   return (
     <div className="flex flex-col divide-y divide-rule">
-      {messages.map((message, index) =>
-        index === 0 || message.unread ? (
+      {messages.map((message, index) => {
+        const place = placeOf(messages.length, index)
+        const fold = foldOf(folding, folded, place)
+        return fold === 'open' ? (
           <div
-            key={index}
+            key={place}
             className="flex flex-col gap-3.5 py-5 first:pt-1 @max-[32rem]:gap-3 @max-[32rem]:py-4 @max-[32rem]:first:pt-1"
           >
             <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -228,9 +237,14 @@ function Messages({ messages }: { messages: MailMessage[] }) {
             <MessageText text={message.text} />
           </div>
         ) : (
-          <Folded key={index} message={message} open={opened.has(index)} onToggle={() => toggle(index)} />
-        ),
-      )}
+          <Folded
+            key={place}
+            message={message}
+            open={fold === 'opened'}
+            onToggle={() => setFolded((was) => toggleFold(was, place))}
+          />
+        )
+      })}
     </div>
   )
 }
@@ -239,15 +253,28 @@ function Messages({ messages }: { messages: MailMessage[] }) {
  * An older read message: one line that is a button, its state read out, and under it its
  * text while it is open. The sender and when keep their place as it opens; the first line
  * gives way to the whole text. The button's background reaches a little past the text, so
- * the words keep the island's left edge.
+ * the words keep the island's left edge. Opened by a press, the whole message is brought
+ * into sight in the island's scrolling part, by the least scroll, at once (scrolling is
+ * never animated, web/DESIGN.md); folded, nothing scrolls.
  */
 function Folded({ message, open, onToggle }: { message: MailMessage; open: boolean; onToggle: () => void }) {
+  const box = useRef<HTMLDivElement>(null)
+  const pressedOpen = useRef(false)
+  useEffect(() => {
+    if (!open || !pressedOpen.current) return
+    pressedOpen.current = false
+    if (box.current) intoSight(box.current)
+  }, [open])
+
   return (
-    <div className="flex flex-col py-1.5">
+    <div ref={box} className="flex flex-col py-1.5">
       <button
         type="button"
         aria-expanded={open}
-        onClick={onToggle}
+        onClick={() => {
+          pressedOpen.current = !open
+          onToggle()
+        }}
         className="-mx-2 flex min-h-11 min-w-0 cursor-pointer items-baseline gap-x-2 rounded-row px-2 py-2.5 text-left pointer-fine:hover:bg-tint"
       >
         <span className="max-w-[60%] shrink-0 truncate text-row font-semibold">{message.who}</span>
@@ -262,6 +289,20 @@ function Folded({ message, open, onToggle }: { message: MailMessage; open: boole
       )}
     </div>
   )
+}
+
+/**
+ * Scrolls the island's scrolling part that holds `element` by the least that shows all of
+ * it ('nearest'): its end, or its top where it is taller than the part. Never upward: a
+ * message just opened starts in sight.
+ */
+function intoSight(element: HTMLElement) {
+  const scroller = element.closest<HTMLElement>('.island-scroll')
+  if (!scroller) return
+  const view = scroller.getBoundingClientRect()
+  const it = element.getBoundingClientRect()
+  const by = it.height > view.height ? it.top - view.top : it.bottom - view.bottom
+  if (by > 0) scroller.scrollTop += by
 }
 
 /** Someone else's words: plain text, so no markup, link or image comes alive. */

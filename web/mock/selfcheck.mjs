@@ -56,7 +56,7 @@ function ref(value, kind, where) {
 }
 
 const FIELDS = {
-  mail: ['sender', 'subject', 'when', 'unread', 'starred'],
+  mail: ['sender', 'subject', 'when', 'count', 'unread', 'starred'],
   reminders: ['text', 'when', 'done', 'overdue'],
   calendar: ['title', 'when', 'where'],
   clock: ['text', 'when'],
@@ -75,7 +75,7 @@ function rows(list, app, where, from = 1) {
 function openItem(item, where) {
   keys(item, ['ref', 'subject', 'messages'], where)
   ref(item.ref, 'mail', where)
-  for (const message of item.messages) keys(message, ['who', 'when', 'text'], `${where}.messages`)
+  for (const message of item.messages) keys(message, ['who', 'when', 'text', 'unread'], `${where}.messages`)
 }
 
 function show(data, app, where) {

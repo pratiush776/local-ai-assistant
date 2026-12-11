@@ -205,6 +205,79 @@ test('a conversation opens newest first, its older read messages folded to one l
   await expect(you).toBeFocused()
 })
 
+test('read again, an open conversation keeps what was opened and folded; a message that arrived is open on top', async ({ page }) => {
+  // The second read of the conversation: every message read now, and Sarah's reply on top.
+  let reads = 0
+  await page.route('**/v0/apps/mail/items/*', async (route) => {
+    reads += 1
+    const response = await route.fetch()
+    if (reads === 1) return route.fulfill({ response })
+    const email = (await response.json()) as { messages: { unread: boolean }[] }
+    const messages = [
+      { who: 'Sarah Chen', when: 'Today, 10:02 AM', text: 'Can I come too?', unread: true },
+      ...email.messages.map((message) => ({ ...message, unread: false })),
+    ]
+    await route.fulfill({ response, json: { ...email, messages } })
+  })
+  await openNewChat(page)
+  await openMail(page)
+  await grown(page)
+  await island(page).getByRole('button', { name: /Mark Davies.*3 messages\./ }).click()
+  const you = island(page).getByRole('button', { name: /^You Yesterday, 8:15 PM/ })
+  const ridge = island(page).getByRole('button', { name: /^Mark Davies Mon, 7:48 PM/ })
+  await ridge.click()
+  await expect(ridge).toHaveAttribute('aria-expanded', 'true')
+  expect(reads).toBe(1)
+
+  // Back to the window: the open email is read again.
+  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')))
+  const messages = island(page).locator('.island-scroll .divide-y > div')
+  await expect(messages).toHaveCount(4)
+  expect(reads).toBe(2)
+  await expect(messages.nth(0)).toContainText('Can I come too?')
+  await expect(messages.nth(0).getByRole('button')).toHaveCount(0)
+  // The newest when it opened, read now: still open, never a fold.
+  await expect(messages.nth(1)).toContainText('The forecast looks clear.')
+  await expect(messages.nth(1).getByRole('button')).toHaveCount(0)
+  await expect(you).toHaveAttribute('aria-expanded', 'false')
+  await expect(ridge).toHaveAttribute('aria-expanded', 'true')
+  await expect(messages.nth(3).locator('p')).toContainText('Want to do the ridge loop on Saturday?')
+})
+
+test.describe('in a short window', () => {
+  test.use({ viewport: { width: 1280, height: 600 } })
+
+  test('a folded message opened is brought into sight in the island; folded again, nothing scrolls', async ({ page }) => {
+    await openNewChat(page)
+    await openMail(page)
+    await grown(page)
+    await island(page).getByRole('button', { name: /Mark Davies.*3 messages\./ }).click()
+    await expect(island(page).getByRole('heading', { name: 'Re: Hiking trip Saturday' })).toBeVisible()
+    await settled(page)
+    const scroller = island(page).locator('.island-scroll')
+    const ridge = island(page).getByRole('button', { name: /^Mark Davies Mon, 7:48 PM/ })
+    await ridge.click()
+    await expect(ridge).toHaveAttribute('aria-expanded', 'true')
+    const text = island(page).locator('.island-scroll .divide-y > div').nth(2).locator('p')
+    await expect(text).toContainText('Mark')
+    const inSight = () =>
+      text.evaluate((p) => {
+        const box = p.closest('.island-scroll')!.getBoundingClientRect()
+        // Its box, not where its fade starts it.
+        const end = p.parentElement!.getBoundingClientRect().bottom
+        return end <= box.bottom + 1
+      })
+    expect(await inSight()).toBe(true)
+    // It had to scroll to show it: the end of the text was below the edge.
+    expect(await scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+
+    const before = await scroller.evaluate((el) => el.scrollTop)
+    await ridge.click()
+    await expect(ridge).toHaveAttribute('aria-expanded', 'false')
+    expect(await scroller.evaluate((el) => el.scrollTop)).toBeLessThanOrEqual(before)
+  })
+})
+
 test('a press while it grows turns it back home', async ({ page }) => {
   await openNewChat(page)
   await openMail(page)
