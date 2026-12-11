@@ -347,7 +347,10 @@ export interface Ref {
   id: string
 }
 
-/** One email of a Mail list, at its position on the list (from 1). */
+/**
+ * One conversation of a Mail list, at its position on the list (from 1): its sender,
+ * subject and date are its newest message's.
+ */
 export interface MailRow {
   ref: Ref
   pos: number
@@ -355,6 +358,9 @@ export interface MailRow {
   subject: string
   /** Written for a person ("9:27 AM", "Yesterday"). */
   when: string
+  /** How many messages the conversation has; 1 for a single email. */
+  count: number
+  /** Any message in it is unread. */
   unread: boolean
   starred: boolean
 }
@@ -364,9 +370,10 @@ export interface MailMessage {
   who: string
   when: string
   text: string
+  unread: boolean
 }
 
-/** An email open in Mail (`GET /v0/apps/mail/items/{id}`). */
+/** An email open in Mail (`GET /v0/apps/mail/items/{id}`): its messages newest first. */
 export interface OpenEmail {
   ref: Ref
   subject: string

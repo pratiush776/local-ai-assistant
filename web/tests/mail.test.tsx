@@ -31,11 +31,11 @@ const mailRef = (id: string) => ({ kind: 'mail', id })
 
 /** The five latest emails of the prototype's mockups. */
 const latest: MailRow[] = [
-  { ref: mailRef('m1'), pos: 1, sender: 'Mark Davies', subject: 'Re: Hiking trip Saturday', when: '9:27 AM', unread: true, starred: false },
-  { ref: mailRef('m2'), pos: 2, sender: 'Sarah Chen', subject: 'Dinner next week?', when: 'Yesterday', unread: true, starred: true },
-  { ref: mailRef('m3'), pos: 3, sender: 'Amazon', subject: 'Your order has shipped', when: 'Mon', unread: false, starred: false },
-  { ref: mailRef('m4'), pos: 4, sender: 'Amazon', subject: 'Delivered: your package', when: 'Mon', unread: false, starred: false },
-  { ref: mailRef('m5'), pos: 5, sender: 'Acme Accounting', subject: 'Invoice #4471 for November', when: 'Nov 28', unread: true, starred: false },
+  { ref: mailRef('m1'), pos: 1, sender: 'Mark Davies', subject: 'Re: Hiking trip Saturday', when: '9:27 AM', count: 1, unread: true, starred: false },
+  { ref: mailRef('m2'), pos: 2, sender: 'Sarah Chen', subject: 'Dinner next week?', when: 'Yesterday', count: 1, unread: true, starred: true },
+  { ref: mailRef('m3'), pos: 3, sender: 'Amazon', subject: 'Your order has shipped', when: 'Mon', count: 1, unread: false, starred: false },
+  { ref: mailRef('m4'), pos: 4, sender: 'Amazon', subject: 'Delivered: your package', when: 'Mon', count: 1, unread: false, starred: false },
+  { ref: mailRef('m5'), pos: 5, sender: 'Acme Accounting', subject: 'Invoice #4471 for November', when: 'Nov 28', count: 1, unread: true, starred: false },
 ]
 
 const noop = () => {}
@@ -104,8 +104,8 @@ function northwind(changes: Partial<Show> = {}): Show {
     app: 'mail',
     what: { tab: null, q: null, label: 'emails from Northwind Books' },
     rows: [
-      { ref: mailRef('n1'), pos: 1, sender: 'Northwind Books', subject: 'Your order has shipped', when: 'Yesterday', unread: true, starred: true },
-      { ref: mailRef('n2'), pos: 2, sender: 'Northwind Books', subject: 'Order confirmation', when: 'Dec 2', unread: false, starred: false },
+      { ref: mailRef('n1'), pos: 1, sender: 'Northwind Books', subject: 'Your order has shipped', when: 'Yesterday', count: 1, unread: true, starred: true },
+      { ref: mailRef('n2'), pos: 2, sender: 'Northwind Books', subject: 'Order confirmation', when: 'Dec 2', count: 1, unread: false, starred: false },
     ],
     next: null,
     open: null,
@@ -594,7 +594,7 @@ describe('Mail in the island', () => {
   const dinner: OpenEmail = {
     ref: mailRef('m2'),
     subject: 'Dinner next week?',
-    messages: [{ who: 'Sarah Chen', when: 'Yesterday, 6:02 PM', text: 'Are you free Thursday?\n\nSarah' }],
+    messages: [{ who: 'Sarah Chen', when: 'Yesterday, 6:02 PM', text: 'Are you free Thursday?\n\nSarah', unread: true }],
   }
 
   it('has its head: the name Mail in the centre, which switches app, and a close button at the right, nothing else', () => {
@@ -660,8 +660,8 @@ describe('Mail in the island', () => {
     const rows = rowsOf(
       mail({
         rows: [
-          { ref: mailRef('a'), pos: 1, sender: 'Mark Davies <mark@example.com>', subject: 'Hike', when: '9:27 AM', unread: false, starred: false },
-          { ref: mailRef('b'), pos: 2, sender: 'billing@acme.example', subject: 'Invoice', when: 'Nov 28', unread: false, starred: false },
+          { ref: mailRef('a'), pos: 1, sender: 'Mark Davies <mark@example.com>', subject: 'Hike', when: '9:27 AM', count: 1, unread: false, starred: false },
+          { ref: mailRef('b'), pos: 2, sender: 'billing@acme.example', subject: 'Invoice', when: 'Nov 28', count: 1, unread: false, starred: false },
         ],
       }),
     )
@@ -695,7 +695,7 @@ describe('Mail in the island', () => {
   })
 
   it('shows unread by weight alone: a read row is the unread one with every 600 at 400', () => {
-    const shipped = { sender: 'Amazon', subject: 'Shipped', when: 'Mon', starred: false }
+    const shipped = { sender: 'Amazon', subject: 'Shipped', when: 'Mon', count: 1, starred: false }
     const [unread, read] = rowsOf(
       mail({
         rows: [
@@ -768,6 +768,77 @@ describe('Mail in the island', () => {
     expect(mail({ open: { pos: null, email: dinner } })).not.toContain('Email ')
   })
 
+  it('shows on a conversation row how many messages it has, read out, and no count on a single email', () => {
+    const [three, one] = rowsOf(
+      mail({
+        rows: [
+          { ...latest[0]!, count: 3 },
+          { ...latest[1]!, count: 1 },
+        ],
+      }),
+    )
+    const text = (three ?? '').replace(/<[^>]+>/g, '|').split('|').filter(Boolean)
+    expect(text).toEqual(['1', 'Mark Davies', '3', 'Re: Hiking trip Saturday', '9:27 AM', '3 messages.', 'Unread.'])
+    // The figure is quiet beside the sender, whose name alone is cut where the column is short.
+    expect(three).toMatch(
+      /<span class="col-start-3 row-start-1 [^"]*flex min-w-0[^"]*"><span class="truncate">Mark Davies<\/span><span aria-hidden="true" class="[^"]*text-ink-muted[^"]*">3<\/span><\/span>/,
+    )
+    expect(three).toContain('<span class="sr-only">3 messages.</span>')
+    expect(one).not.toContain('messages.')
+    expect(cell(one, 'Sarah Chen')).toContain('truncate')
+  })
+
+  /** A conversation of four, newest first: the newest read, then read, unread, read. */
+  const hike: OpenEmail = {
+    ref: mailRef('m1'),
+    subject: 'Re: Hiking trip Saturday',
+    messages: [
+      { who: 'Mark Davies', when: 'Today, 9:27 AM', text: 'Yes! 8:00 at the trailhead?\n\nMark', unread: false },
+      { who: 'You', when: 'Yesterday, 8:15 PM', text: '\nStill on for Saturday?\nWhat time should we meet?', unread: false },
+      { who: 'Mark <b>Davies</b>', when: 'Mon, 7:48 PM', text: 'Want to do the ridge loop?\n\nMark', unread: true },
+      { who: 'Mark Davies', when: 'Mon, 9:02 AM', text: '<i>Hike</i> this weekend?\nI can drive.', unread: false },
+    ],
+  }
+  /** Each message of an open email, in order, as drawn: its markup up to the next one. */
+  const messagesOf = (html: string) => parts(html).scrolled.split('<div class="').slice(2)
+
+  it('opens a conversation in its order, newest first: the newest open, older read ones folded, unread ones open', () => {
+    const drawn = messagesOf(mail({ open: { pos: 1, email: hike } }))
+    expect(drawn).toHaveLength(4)
+    const whose = drawn.map((message) => message.match(/(Mark Davies|You|Mark &lt;b&gt;Davies&lt;\/b&gt;)/)?.[1])
+    expect(whose).toEqual(['Mark Davies', 'You', 'Mark &lt;b&gt;Davies&lt;/b&gt;', 'Mark Davies'])
+    const folded = drawn.map((message) => (message.includes('aria-expanded="false"') ? 'folded' : 'open'))
+    expect(folded).toEqual(['open', 'folded', 'open', 'folded'])
+    // The newest is open even when read, and an open one is never a button.
+    expect(drawn[0]).not.toContain('<button')
+    expect(drawn[0]).toMatch(/whitespace-pre-wrap[^>]*>Yes! 8:00 at the trailhead\?\n\nMark<\/p>/)
+    expect(drawn[2]).not.toContain('<button')
+    expect(drawn[2]).toMatch(/whitespace-pre-wrap[^>]*>Want to do the ridge loop\?\n\nMark<\/p>/)
+  })
+
+  it('folds an older read message to one line, a button: its sender, when, and its first line only', () => {
+    const [, you, , oldest] = messagesOf(mail({ open: { pos: 1, email: hike } }))
+    expect(you).toMatch(/^[^"]*"><button type="button" aria-expanded="false" class="[^"]*">/)
+    // Its words, after the rest of its own opening tag.
+    expect((you ?? '').replace(/<[^>]+>/g, '|').split('|').filter(Boolean).slice(1)).toEqual([
+      'You',
+      'Yesterday, 8:15 PM',
+      'Still on for Saturday?',
+    ])
+    expect(you).not.toContain('What time should we meet?')
+    expect(you).toMatch(/class="[^"]*\btruncate\b[^"]*">Still on for Saturday\?<\/span>/)
+    // Someone else's words stay inert folded too.
+    expect(oldest).toContain('&lt;i&gt;Hike&lt;/i&gt; this weekend?')
+    expect(oldest).not.toMatch(/<i>/)
+    expect(oldest).not.toContain('I can drive.')
+  })
+
+  it('keeps a single email as it was: one message, open, no button', () => {
+    const drawn = messagesOf(mail({ open: { pos: 2, email: dinner } }))
+    expect(drawn).toHaveLength(1)
+    expect(drawn[0]).not.toContain('<button')
+  })
+
   it("keeps someone else's text inert: no markup, link or image comes alive", () => {
     const html = mail({
       open: {
@@ -780,6 +851,7 @@ describe('Mail in the island', () => {
               who: 'Mark <b>Davies</b>',
               when: 'Today',
               text: '<script>alert(1)</script> <a href="https://x.example">go</a> https://maps.example.com/t ![m](http://x.example/a.png)',
+              unread: false,
             },
           ],
         },
@@ -811,7 +883,7 @@ describe('Mail in the island', () => {
   })
 
   it('scrolls only the messages of an open email: the way back and the subject stay pinned', () => {
-    const open = { ...dinner, messages: [{ who: 'Sarah Chen', when: 'Yesterday', text: 'Free Thursday?' }] }
+    const open = { ...dinner, messages: [{ who: 'Sarah Chen', when: 'Yesterday', text: 'Free Thursday?', unread: false }] }
     const { pinned, scrolled } = parts(mail({ open: { pos: 2, email: open } }))
     expect(pinned).toContain('id="mail-back"')
     expect(pinned).toContain('Dinner next week?</h3>')
@@ -842,6 +914,7 @@ describe('Mail in the island', () => {
       sender: 'Garden Weekly',
       subject: `What to plant this week, no. ${i + 1}`,
       when: 'Nov 9',
+      count: 1,
       unread: false,
       starred: false,
     }))

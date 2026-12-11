@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
-import { MAIL_BACK_ID, mailRowId, senderName } from '../core/mail'
-import type { MailRow, OpenEmail } from '../core/types'
+import { firstLine, MAIL_BACK_ID, mailRowId, senderName } from '../core/mail'
+import type { MailMessage, MailRow, OpenEmail } from '../core/types'
 import { useRowsArrive } from '../theme/motion'
 import { Failure, WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
@@ -88,16 +88,18 @@ export function MailRows({
 }
 
 /**
- * One email, in one order of emphasis: the sender (its name, or its address when it has
- * no name; ink), then the subject (muted ink), then the position and the date (quiet,
+ * One conversation, in one order of emphasis: the sender (its name, or its address when it
+ * has no name; ink), then the subject (muted ink), then the position and the date (quiet,
  * smaller). The position and the star are two narrow aligned columns at the left, the
  * sender a fixed column, the subject the rest of the line, the date at the right; where
  * the island is narrow, the sender with the date at its right, then the star and the
- * subject under them. An unread row differs by weight alone: 600 for its sender and
+ * subject under them. A conversation of more than one message has its count, quiet, after
+ * the sender's name. An unread row differs by weight alone: 600 for its sender and
  * subject, 400 when read.
  */
 function Row({ row, locked, onOpen }: { row: MailRow; locked: boolean; onOpen: (row: MailRow) => void }) {
   const weight = row.unread ? 'font-semibold' : 'font-normal'
+  const sender = senderName(row.sender)
   return (
     <button
       type="button"
@@ -115,9 +117,19 @@ function Row({ row, locked, onOpen }: { row: MailRow; locked: boolean; onOpen: (
       <span className="col-start-2 row-start-1 self-center @max-[32rem]:col-start-1 @max-[32rem]:row-start-2 @max-[32rem]:justify-self-end">
         <StarIcon starred={row.starred} />
       </span>
-      <span className={`col-start-3 row-start-1 truncate text-ink @max-[32rem]:col-start-2 ${weight}`}>
-        {senderName(row.sender)}
-      </span>
+      {row.count > 1 ? (
+        // The name alone is cut where the column is short; the count always shows.
+        <span
+          className={`col-start-3 row-start-1 flex min-w-0 items-baseline gap-1.5 text-ink @max-[32rem]:col-start-2 ${weight}`}
+        >
+          <span className="truncate">{sender}</span>
+          <span aria-hidden="true" className="shrink-0 text-meta font-normal text-ink-muted tabular-nums">
+            {row.count}
+          </span>
+        </span>
+      ) : (
+        <span className={`col-start-3 row-start-1 truncate text-ink @max-[32rem]:col-start-2 ${weight}`}>{sender}</span>
+      )}
       <span
         className={`col-start-4 row-start-1 truncate text-ink-muted @max-[32rem]:col-span-2 @max-[32rem]:col-start-2 @max-[32rem]:row-start-2 ${weight}`}
       >
@@ -126,6 +138,7 @@ function Row({ row, locked, onOpen }: { row: MailRow; locked: boolean; onOpen: (
       <span className="col-start-5 row-start-1 text-end text-meta whitespace-nowrap text-ink-muted tabular-nums @max-[32rem]:col-start-3">
         {row.when}
       </span>
+      {row.count > 1 && <span className="sr-only">{row.count} messages.</span>}
       {row.unread && <span className="sr-only">Unread.</span>}
     </button>
   )
@@ -134,9 +147,10 @@ function Row({ row, locked, onOpen }: { row: MailRow; locked: boolean; onOpen: (
 /**
  * An email open on the list, as a ladder: the quiet way back, named after the list
  * (`back`), and the email's position on it (`pos`, when it was opened from one), then the
- * subject as the title, both pinned; then each message, its sender and time over its text
- * at a reading measure, with room between the two. A long subject wraps in full: it is
- * never cut. While the email is being read (`open` not there yet) only the way back shows.
+ * subject as the title, both pinned; then its messages, newest first, each open one its
+ * sender and time over its text at a reading measure, with room between the two (Messages).
+ * A long subject wraps in full: it is never cut. While the email is being read (`open` not
+ * there yet) only the way back shows.
  */
 export function MailOpen({
   back,
@@ -176,23 +190,82 @@ export function MailOpen({
       {open && (
         // Another email opened in its place starts at its top too.
         <IslandScroll key={open.ref.id} className="px-5 @max-[32rem]:px-3.5">
-          <div className="flex flex-col divide-y divide-rule">
-            {open.messages.map((message, index) => (
-              <div
-                key={index}
-                className="flex flex-col gap-3.5 py-5 first:pt-1 @max-[32rem]:gap-3 @max-[32rem]:py-4 @max-[32rem]:first:pt-1"
-              >
-                <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                  <span className="text-row font-semibold">{message.who}</span>
-                  <span className="text-meta text-ink-muted">{message.when}</span>
-                </p>
-                {/* Someone else's words: plain text, so no markup, link or image comes alive. */}
-                <p className="max-w-measure text-body whitespace-pre-wrap wrap-break-word">{message.text}</p>
-              </div>
-            ))}
-          </div>
+          <Messages messages={open.messages} />
         </IslandScroll>
       )}
     </>
   )
+}
+
+/**
+ * The messages of an open email, in the order they come: newest first. The newest and
+ * every unread one are open; an older read one is folded to one line (its sender, when,
+ * and its first line), a button that opens it and folds it again. Its text fades in as it
+ * opens.
+ */
+function Messages({ messages }: { messages: MailMessage[] }) {
+  // The folded messages opened, by their place in the conversation.
+  const [opened, setOpened] = useState<ReadonlySet<number>>(new Set())
+  const toggle = (index: number) =>
+    setOpened((was) => {
+      const next = new Set(was)
+      if (!next.delete(index)) next.add(index)
+      return next
+    })
+
+  return (
+    <div className="flex flex-col divide-y divide-rule">
+      {messages.map((message, index) =>
+        index === 0 || message.unread ? (
+          <div
+            key={index}
+            className="flex flex-col gap-3.5 py-5 first:pt-1 @max-[32rem]:gap-3 @max-[32rem]:py-4 @max-[32rem]:first:pt-1"
+          >
+            <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span className="text-row font-semibold">{message.who}</span>
+              <span className="text-meta text-ink-muted">{message.when}</span>
+            </p>
+            <MessageText text={message.text} />
+          </div>
+        ) : (
+          <Folded key={index} message={message} open={opened.has(index)} onToggle={() => toggle(index)} />
+        ),
+      )}
+    </div>
+  )
+}
+
+/**
+ * An older read message: one line that is a button, its state read out, and under it its
+ * text while it is open. The sender and when keep their place as it opens; the first line
+ * gives way to the whole text. The button's background reaches a little past the text, so
+ * the words keep the island's left edge.
+ */
+function Folded({ message, open, onToggle }: { message: MailMessage; open: boolean; onToggle: () => void }) {
+  return (
+    <div className="flex flex-col py-1.5">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        className="-mx-2 flex min-h-11 min-w-0 cursor-pointer items-baseline gap-x-2 rounded-row px-2 py-2.5 text-left pointer-fine:hover:bg-tint"
+      >
+        <span className="max-w-[60%] shrink-0 truncate text-row font-semibold">{message.who}</span>
+        <span className="shrink-0 text-meta whitespace-nowrap text-ink-muted">{message.when}</span>
+        {!open && <span className="min-w-0 flex-1 truncate text-meta text-ink-muted">{firstLine(message.text)}</span>}
+      </button>
+      {open && (
+        <MessageText
+          text={message.text}
+          className="pt-1 pb-3.5 transition-[opacity,translate] duration-(--motion-base) ease-out starting:-translate-y-1 starting:opacity-0 @max-[32rem]:pb-2.5"
+        />
+      )}
+    </div>
+  )
+}
+
+/** Someone else's words: plain text, so no markup, link or image comes alive. */
+function MessageText({ text, className }: { text: string; className?: string }) {
+  const extra = className === undefined ? '' : ` ${className}`
+  return <p className={`max-w-measure text-body whitespace-pre-wrap wrap-break-word${extra}`}>{text}</p>
 }

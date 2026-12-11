@@ -34,6 +34,7 @@ const emails = (count: number, from = 1): MailRow[] =>
     sender: 'Mara Quinn',
     subject: `Note ${from + i}`,
     when: '9:27 AM',
+    count: 1,
     unread: false,
     starred: false,
   }))

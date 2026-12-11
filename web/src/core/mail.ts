@@ -9,6 +9,16 @@ export function senderName(sender: string): string {
   return name || parts[2].trim() || sender.trim()
 }
 
+/** The first line of a message with words on it, as a folded message shows it. */
+export function firstLine(text: string): string {
+  return (
+    text
+      .split('\n')
+      .map((line) => line.trim())
+      .find((line) => line !== '') ?? ''
+  )
+}
+
 /** The ids the focus is handed to when Mail changes what it shows; a row by its position. */
 export const MAIL_BACK_ID = 'mail-back'
 export const mailRowId = (pos: number) => `mail-row-${pos}`

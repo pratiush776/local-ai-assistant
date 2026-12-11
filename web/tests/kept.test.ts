@@ -131,6 +131,7 @@ describe("Mail's rows and emails", () => {
     sender: 'Mara',
     subject: 'Hike',
     when: '9:27 AM',
+    count: 1,
     unread: true,
     starred: false,
   }
@@ -228,8 +229,8 @@ describe('a show', () => {
     app: 'mail',
     what: { tab: 'unread', q: null, label: 'unread emails' },
     rows: [
-      { ref: { kind: 'mail', id: 'm1' }, pos: 1, sender: 'Mara', subject: 'Hike', when: '9:27 AM', unread: true, starred: false },
-      { ref: { kind: 'mail', id: 'm2' }, pos: 2, sender: 'Northwind', subject: 'Shipped', when: 'Yesterday', unread: true, starred: true },
+      { ref: { kind: 'mail', id: 'm1' }, pos: 1, sender: 'Mara', subject: 'Hike', when: '9:27 AM', count: 1, unread: true, starred: false },
+      { ref: { kind: 'mail', id: 'm2' }, pos: 2, sender: 'Northwind', subject: 'Shipped', when: 'Yesterday', count: 1, unread: true, starred: true },
     ],
     next: null,
     open,

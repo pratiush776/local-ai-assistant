@@ -114,6 +114,97 @@ test('a press outside closes it, and so does Escape inside it', async ({ page })
   await expect(page.getByLabel('Message Splash')).toBeFocused()
 })
 
+test('a press on the chat keeps it open: a card answered beside it, and the answer; a press on the page around them closes it', async ({ page }) => {
+  await openNewChat(page)
+  await openMail(page)
+  await grown(page)
+  // The stand-in asks before adding this reminder.
+  await page.getByLabel('Message Splash').fill('Remind me Thursday at four to submit the receipt.')
+  await page.getByLabel('Message Splash').press('Enter')
+  const card = page.locator('main').getByRole('group', { name: 'Add this reminder?' })
+  await expect(card).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
+
+  await card.getByRole('button', { name: 'Add reminder' }).click()
+  await expect(page.locator('main').locator('.answer')).toHaveText(
+    "Done. I'll remind you on Thursday at four to submit the receipt.",
+  )
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
+  await page.waitForTimeout(400)
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  await expect(island(page).getByRole('button', { name: /Mark Davies/ })).toBeVisible()
+
+  // The answer, pressed: still open.
+  await page.locator('main .answer').click()
+  await page.waitForTimeout(400)
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+
+  // The page beside the turn: closed.
+  const turn = (await page.locator('main .turn').boundingBox())!
+  const beside = { x: turn.x - 12, y: turn.y + turn.height / 2 }
+  expect(
+    await page.evaluate(({ x, y }) => {
+      const there = document.elementFromPoint(x, y)
+      return there !== null && there.closest('.turn, .island-wrap, form') === null
+    }, beside),
+  ).toBe(true)
+  await page.mouse.click(beside.x, beside.y)
+  await closed(page)
+})
+
+test('a conversation opens newest first, its older read messages folded to one line; one opens on a press, and from the keyboard', async ({ page }) => {
+  await openNewChat(page)
+  await openMail(page)
+  await grown(page)
+  // Its row says how many messages it has.
+  const row = island(page).getByRole('button', { name: /Mark Davies.*3 messages\./ })
+  await expect(row).toBeVisible()
+  await expect(island(page).getByRole('button', { name: /Amazon.*messages\./ })).toHaveCount(0)
+  await row.click()
+  await expect(island(page).getByRole('heading', { name: 'Re: Hiking trip Saturday' })).toBeVisible()
+
+  const messages = island(page).locator('.island-scroll .divide-y > div')
+  await expect(messages).toHaveCount(3)
+  const heads = await messages.evaluateAll((each) =>
+    each.map((message) => [...message.querySelectorAll('span')].slice(0, 2).map((span) => span.textContent)),
+  )
+  expect(heads).toEqual([
+    ['Mark Davies', 'Today, 9:27 AM'],
+    ['You', 'Yesterday, 8:15 PM'],
+    ['Mark Davies', 'Mon, 7:48 PM'],
+  ])
+  // The newest, unread, is open.
+  await expect(messages.nth(0).getByText('The forecast looks clear.', { exact: false })).toBeVisible()
+  await expect(messages.nth(0).getByRole('button')).toHaveCount(0)
+
+  const you = island(page).getByRole('button', { name: /^You Yesterday, 8:15 PM/ })
+  const ridge = island(page).getByRole('button', { name: /^Mark Davies Mon, 7:48 PM/ })
+  await expect(you).toHaveAttribute('aria-expanded', 'false')
+  await expect(ridge).toHaveAttribute('aria-expanded', 'false')
+  // Folded: one line, its first line only.
+  await expect(ridge).toContainText('Want to do the ridge loop on Saturday?')
+  await expect(messages.nth(2).locator('p')).toHaveCount(0)
+  const line = (await ridge.boundingBox())!
+  expect(line.height).toBeLessThan(56)
+
+  await ridge.click()
+  await expect(ridge).toHaveAttribute('aria-expanded', 'true')
+  await expect(messages.nth(2).locator('p')).toHaveText(
+    'Want to do the ridge loop on Saturday? It is about four hours, so we would be back by lunch.\n\nMark',
+  )
+  await expect(you).toHaveAttribute('aria-expanded', 'false')
+
+  // From the keyboard: Enter opens it, Space folds it again; the focus stays on it.
+  await you.focus()
+  await page.keyboard.press('Enter')
+  await expect(you).toHaveAttribute('aria-expanded', 'true')
+  await expect(messages.nth(1).locator('p')).toHaveText('Still on for Saturday? What time should we meet?')
+  await page.keyboard.press('Space')
+  await expect(you).toHaveAttribute('aria-expanded', 'false')
+  await expect(messages.nth(1).locator('p')).toHaveCount(0)
+  await expect(you).toBeFocused()
+})
+
 test('a press while it grows turns it back home', async ({ page }) => {
   await openNewChat(page)
   await openMail(page)

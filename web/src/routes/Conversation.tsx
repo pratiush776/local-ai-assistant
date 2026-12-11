@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
 import { Answer } from '../components/Answer'
-import { ChatApp } from '../components/ChatApp'
+import { ChatApp, TRANSCRIPT } from '../components/ChatApp'
 import {
   Composer,
   MESSAGE_FIELD_ID,
@@ -318,9 +318,16 @@ function ConversationView({ threadId }: { threadId: string }) {
   )
 }
 
-/** One turn: your message and its answer. Hovering it, or focus inside it, shows its copy button. */
+/**
+ * One turn: your message and its answer. Hovering it, or focus inside it, shows its copy
+ * button. A press on it keeps an open island open (`TRANSCRIPT`).
+ */
 function TurnView({ children }: { children: ReactNode }) {
-  return <div className="turn flex flex-col gap-5 wide:gap-5.5">{children}</div>
+  return (
+    <div className="turn flex flex-col gap-5 wide:gap-5.5" {...{ [TRANSCRIPT]: '' }}>
+      {children}
+    </div>
+  )
 }
 
 function LiveTurnView({

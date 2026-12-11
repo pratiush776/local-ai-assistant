@@ -218,42 +218,51 @@ const ARCHIVE = Array.from({ length: 240 }, (_, k) => {
     sender,
     subject,
     when,
-    unread: false,
     starred: false,
     messages: [
       {
         who: sender.split(' <')[0],
         when: `${when}, 7:00 AM`,
         text: `${subject}.\n\nYou are getting this because you subscribed.`,
+        unread: false,
       },
     ],
   }
 })
 
 /**
- * The mailbox, newest first, each email with the messages of its thread. A sender is
- * written as mail writes it: `Name <address>`, or only the address. The five newest are the
- * All tab; the older ones (one of them a long email, "The new travel policy, in full") are
- * reached through the Unread tab, which then scrolls, and a search; the oldest (`ARCHIVE`)
- * through a search alone.
+ * The mailbox, newest first, each a conversation with its messages newest first, each
+ * message read or not. A sender is written as mail writes it: `Name <address>`, or only the
+ * address; the sender, subject and date are the newest message's. Two are conversations:
+ * the hiking trip (three messages, the newest unread) and the dinner (two); the rest are
+ * single emails. The five newest are the All tab; the older ones (one of them a long email,
+ * "The new travel policy, in full") are reached through the Unread tab, which then scrolls,
+ * and a search; the oldest (`ARCHIVE`) through a search alone.
  */
 const INBOX = [
   {
     sender: 'Mark Davies <mark.davies@example.com>',
     subject: 'Re: Hiking trip Saturday',
     when: '9:27 AM',
-    unread: true,
     starred: false,
     messages: [
-      {
-        who: 'You',
-        when: 'Yesterday, 8:15 PM',
-        text: 'Still on for Saturday? What time should we meet?',
-      },
       {
         who: 'Mark Davies',
         when: 'Today, 9:27 AM',
         text: 'Yes! How about 8:00 at the island trailhead?\n\nThe forecast looks clear. Map: https://maps.example.com/trailhead\n\nMark',
+        unread: true,
+      },
+      {
+        who: 'You',
+        when: 'Yesterday, 8:15 PM',
+        text: 'Still on for Saturday? What time should we meet?',
+        unread: false,
+      },
+      {
+        who: 'Mark Davies',
+        when: 'Mon, 7:48 PM',
+        text: 'Want to do the ridge loop on Saturday? It is about four hours, so we would be back by lunch.\n\nMark',
+        unread: false,
       },
     ],
   },
@@ -261,13 +270,19 @@ const INBOX = [
     sender: '"Sarah Chen" <sarah.chen@example.com>',
     subject: 'Dinner next week?',
     when: 'Yesterday',
-    unread: true,
     starred: true,
     messages: [
       {
         who: 'Sarah Chen',
         when: 'Yesterday, 6:02 PM',
         text: "Are you free Thursday? There's a new Thai place near the office.\n\nSarah",
+        unread: true,
+      },
+      {
+        who: 'You',
+        when: 'Yesterday, 12:40 PM',
+        text: 'We should have dinner soon. Which evening suits you next week?',
+        unread: false,
       },
     ],
   },
@@ -275,13 +290,13 @@ const INBOX = [
     sender: 'Amazon.com <shipment-tracking@amazon.example>',
     subject: 'Your order has shipped',
     when: 'Mon',
-    unread: false,
     starred: false,
     messages: [
       {
         who: 'Amazon',
         when: 'Mon, 11:40 AM',
         text: 'Your package is on its way and should arrive Wednesday.',
+        unread: false,
       },
     ],
   },
@@ -289,23 +304,22 @@ const INBOX = [
     sender: 'Amazon.com <shipment-tracking@amazon.example>',
     subject: 'Delivered: your package',
     when: 'Mon',
-    unread: false,
     starred: false,
     messages: [
-      { who: 'Amazon', when: 'Mon, 4:12 PM', text: 'Your package was left at the front door.' },
+      { who: 'Amazon', when: 'Mon, 4:12 PM', text: 'Your package was left at the front door.', unread: false },
     ],
   },
   {
     sender: 'billing@acme-accounting.example',
     subject: 'Invoice #4471 for November',
     when: 'Nov 28',
-    unread: true,
     starred: false,
     messages: [
       {
         who: 'Acme Accounting',
         when: 'Nov 28, 10:05 AM',
         text: 'Please find attached invoice #4471 for November.\nAmount due: $1,240.00 by December 15.',
+        unread: true,
       },
     ],
   },
@@ -313,7 +327,6 @@ const INBOX = [
     sender: 'People Team <people@northwind.example>',
     subject: 'The new travel policy, in full',
     when: 'Nov 27',
-    unread: true,
     starred: true,
     messages: [
       {
@@ -330,6 +343,7 @@ const INBOX = [
           'If anything here is unclear, reply to this email or come to the open session on December 12 at 3:00 PM in the large meeting room. We will walk through the portal and answer questions.',
           'Thank you,\nThe People Team',
         ].join('\n\n'),
+        unread: true,
       },
     ],
   },
@@ -356,18 +370,21 @@ const INBOX = [
     sender,
     subject,
     when,
-    unread,
     starred: false,
-    messages: [{ who: sender.split(' <')[0], when: `${when}, 8:30 AM`, text: `${subject}.` }],
+    messages: [{ who: sender.split(' <')[0], when: `${when}, 8:30 AM`, text: `${subject}.`, unread }],
   })),
   ...ARCHIVE,
 ]
 
 /**
- * The mailbox, each email with its id: sixteen hex digits, as Gmail's thread ids are,
- * fixed by its place in `INBOX`.
+ * The mailbox, each conversation with its id: sixteen hex digits, as Gmail's thread ids
+ * are, fixed by its place in `INBOX`. A conversation is unread while any message in it is.
  */
-const MAIL = INBOX.map((email, index) => ({ id: `18c2${(0x4a9b7e01d55 - index * 0x1d3).toString(16).padStart(12, '0')}`, ...email }))
+const MAIL = INBOX.map((email, index) => ({
+  id: `18c2${(0x4a9b7e01d55 - index * 0x1d3).toString(16).padStart(12, '0')}`,
+  ...email,
+  unread: email.messages.some((message) => message.unread),
+}))
 
 /**
  * A sender as a row gives it (the shapes, roadmap 09q): the name of `Name <address>`,
@@ -546,6 +563,7 @@ const APPS = {
       sender: senderName(email.sender),
       subject: email.subject,
       when: email.when,
+      count: email.messages.length,
       unread: email.unread,
       starred: email.starred,
     }),

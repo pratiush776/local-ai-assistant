@@ -30,6 +30,13 @@ import { MESSAGE_FIELD_ID } from './Composer'
 /** The rows of a list not drawn: one array, so it compares as unchanged. */
 const NO_ROWS: readonly Row[] = []
 
+/**
+ * The attribute on each turn of a chat (your message and its answer, with its cards): a
+ * press on one is not a press outside the island, so answering a card, or selecting what
+ * was said, keeps the app in view. The room between and around the turns is the page.
+ */
+export const TRANSCRIPT = 'data-transcript'
+
 /** The first letter of `words` made capital, for a label that begins a line. */
 const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
 
@@ -44,14 +51,16 @@ const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1
  * so in the same line, and the rows the page kept stay.
  *
  * The app closes from its close button, from Escape while the focus is inside the island,
- * and from a press anywhere outside the island (`island`), the message box and the Apps
- * menus while the island is open or the pill. The button and Escape hand the focus to the
- * message field, or back to the "Show" offer the island was opened from (`opener`); a
- * press outside leaves it where the press put it. A press on the message box is not
- * outside: an app is open to be looked at while you type about it. A press on
- * an Apps menu is not outside either: another app chosen there takes this one's place in
- * the island, through the pill; chosen from the menu under the app's name, the focus is
- * back on that name once the island is open again.
+ * and from a press anywhere outside the island (`island`), the message box, the chat's
+ * turns and the Apps menus while the island is open or the pill: on the page around them.
+ * The button and Escape hand the focus to the message field, or back to the "Show" offer
+ * the island was opened from (`opener`); a press outside leaves it where the press put it.
+ * A press on the message box is not outside: an app is open to be looked at while you type
+ * about it. Nor is a press on a turn (`TRANSCRIPT`): a card answered, or a message
+ * selected, beside the app it is about. A press on an Apps menu is not outside either:
+ * another app chosen there takes this one's place in the island, through the pill; chosen
+ * from the menu under the app's name, the focus is back on that name once the island is
+ * open again.
  *
  * The list loads its next batch as it scrolls, up to the ceiling; a polite line says how
  * many came. The rows in sight are watched (AppList), and `screenRef` is set to what says
@@ -281,7 +290,7 @@ export function ChatApp({
         target instanceof Node &&
         !island.current?.contains(target) &&
         !box?.contains(target) &&
-        !(target instanceof Element && target.closest(`[${APPS_MENU}]`))
+        !(target instanceof Element && target.closest(`[${APPS_MENU}], [${TRANSCRIPT}]`))
       )
     }
     let tapping = false

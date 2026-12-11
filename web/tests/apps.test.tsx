@@ -422,7 +422,7 @@ describe('a row a waiting question is about', () => {
     const mail = rowsOf(
       shell('mail', {
         rows: [
-          { ref: { kind: 'mail', id: 'm1' }, pos: 1, sender: 'Ana <ana@example.com>', subject: 'Lunch', when: '9:00 AM', unread: false, starred: false },
+          { ref: { kind: 'mail', id: 'm1' }, pos: 1, sender: 'Ana <ana@example.com>', subject: 'Lunch', when: '9:00 AM', count: 1, unread: false, starred: false },
         ],
         wait: waitOn({ kind: 'mail', id: 'm1' }, true),
       }),
