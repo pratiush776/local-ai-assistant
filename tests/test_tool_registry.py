@@ -563,7 +563,8 @@ def world(tmp_path, monkeypatch):
         ),
         (
             "list_reminders",
-            {"until": "2024-05-20"},
+            # `until` alone is from today (2024-05-15) to it: a day before today is no range
+            {"until": "2024-05-14"},
             "Give date and until as the first and the last day of a range.",
         ),
         (
