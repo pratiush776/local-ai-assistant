@@ -164,6 +164,137 @@ def test_web_search_never_prints_a_relative_link(monkeypatch):
     assert out.data["evidence"] == []
 
 
+def _provider_answering(*answers):
+    """A provider seam that gives `answers` in turn (a list of hits, or an exception to
+    raise), recording each call's (query, count) in `.calls`."""
+    calls = []
+
+    def provider(q, k):
+        calls.append((q, k))
+        answer = answers[len(calls) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    provider.calls = calls
+    return provider
+
+
+def test_web_search_asks_once_more_when_no_hit_has_an_address(monkeypatch):
+    provider = _provider_answering(
+        [_hit(1, _GO), _hit(2, "")],
+        [
+            _hit(3, "https://b.example/3"),
+            _hit(4, _GO + "4"),
+            _hit(5, "https://b.example/5"),
+        ],
+    )
+    monkeypatch.setattr(web, "_provider_search", provider)
+    out = web_search("anything")
+    assert provider.calls == [("anything", 10), ("anything", 10)]
+    assert _shown_urls(out) == [
+        "https://b.example/3",
+        "https://b.example/5",
+        web.NO_ADDRESS,
+        web.NO_ADDRESS,
+        web.NO_ADDRESS,
+    ]
+    blocks = str(out).split("\n\n")
+    # fillers: the first call's, then the second's, numbered on
+    assert [b.split("\n")[0] for b in blocks] == [
+        "[1] Hit 3",
+        "[2] Hit 5",
+        "[3] Hit 1",
+        "[4] Hit 2",
+        "[5] Hit 4",
+    ]
+    assert [e.id for e in out.data["evidence"]] == [
+        "https://b.example/3",
+        "https://b.example/5",
+    ]
+
+
+def test_web_search_uses_the_second_call_when_the_first_fails(monkeypatch):
+    provider = _provider_answering(
+        RuntimeError("No results found."), [_hit(1, "https://b.example/1")]
+    )
+    monkeypatch.setattr(web, "_provider_search", provider)
+    out = web_search("anything")
+    assert len(provider.calls) == 2
+    assert _shown_urls(out) == ["https://b.example/1"]
+    assert [e.id for e in out.data["evidence"]] == ["https://b.example/1"]
+
+
+def test_web_search_uses_the_second_call_when_the_first_finds_nothing(monkeypatch):
+    provider = _provider_answering([], [_hit(1, "https://b.example/1")])
+    monkeypatch.setattr(web, "_provider_search", provider)
+    out = web_search("anything")
+    assert len(provider.calls) == 2
+    assert _shown_urls(out) == ["https://b.example/1"]
+
+
+def test_web_search_two_failures_fail_with_the_last_error(monkeypatch):
+    provider = _provider_answering(
+        RuntimeError("No results found."), RuntimeError("rate limited")
+    )
+    monkeypatch.setattr(web, "_provider_search", provider)
+    out = failure(web_search, "anything")
+    assert len(provider.calls) == 2
+    assert out == "Error: web search failed (rate limited)."
+
+
+def test_web_search_two_address_less_answers_fill_five_in_two_calls(monkeypatch):
+    provider = _provider_answering(
+        [_hit(1, _GO), _hit(2, ""), _hit(3, "//a.example/3")],
+        [_hit(4, _GO), _hit(5, ""), _hit(6, "")],
+    )
+    monkeypatch.setattr(web, "_provider_search", provider)
+    out = web_search("anything")
+    assert len(provider.calls) == 2
+    assert _shown_urls(out) == [web.NO_ADDRESS] * 5
+    assert [b.split("\n")[0] for b in str(out).split("\n\n")] == [
+        "[1] Hit 1",
+        "[2] Hit 2",
+        "[3] Hit 3",
+        "[4] Hit 4",
+        "[5] Hit 5",
+    ]
+    assert out.data["evidence"] == []
+
+
+def test_web_search_one_hit_with_an_address_makes_one_call(monkeypatch):
+    provider = _provider_answering(
+        [_hit(1, _GO), _hit(2, "https://a.example/2"), _hit(3, "")],
+        [_hit(9, "https://never.example/9")],
+    )
+    monkeypatch.setattr(web, "_provider_search", provider)
+    out = web_search("anything")
+    assert len(provider.calls) == 1
+    assert _shown_urls(out) == ["https://a.example/2", web.NO_ADDRESS, web.NO_ADDRESS]
+
+
+def test_web_search_shows_a_hit_both_calls_gave_once(monkeypatch):
+    provider = _provider_answering(
+        [_hit(1, _GO), _hit(2, "")],
+        [_hit(1, _GO), _hit(3, "https://b.example/3"), _hit(3, "https://b.example/3")],
+    )
+    monkeypatch.setattr(web, "_provider_search", provider)
+    out = web_search("anything")
+    assert [b.split("\n")[0] for b in str(out).split("\n\n")] == [
+        "[1] Hit 3",
+        "[2] Hit 1",
+        "[3] Hit 2",
+    ]
+    assert [e.id for e in out.data["evidence"]] == ["https://b.example/3"]
+
+
+def test_web_search_two_empty_answers_say_no_results(monkeypatch):
+    provider = _provider_answering([], [])
+    monkeypatch.setattr(web, "_provider_search", provider)
+    assert str(web_search("anything")) == "No web results for 'anything'."
+    assert len(provider.calls) == 2
+
+
 # --- web_fetch + SSRF guard --------------------------------------------------
 def test_web_fetch_rejects_non_public_and_non_http():
     for bad in (

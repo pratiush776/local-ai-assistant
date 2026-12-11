@@ -288,12 +288,42 @@ def _failed_in_turn(place: tuple[str, str]) -> int:
     return seen[1] if seen is not None and seen[0] == turn_id else 0
 
 
+def _ask_provider(query: str, k: int) -> tuple[list[dict], Exception | None]:
+    """One `_provider_search` call: its hits, or no hits and the error it raised."""
+    try:
+        return _provider_search(query, k), None
+    except Exception as e:  # noqa: BLE001 — kept and raised by _web_search if no hits
+        return [], e
+
+
+def _distinct(hits: list[dict]) -> list[dict]:
+    """`hits` in order, each kept once: a hit with an address is the same as an earlier
+    one with that address, a hit without one the same as an earlier one without one
+    under that title."""
+    seen: set[tuple[bool, str]] = set()
+    kept = []
+    for h in hits:
+        url = h.get("url") or ""
+        key = (True, url) if _has_address(url) else (False, h.get("title") or "")
+        if key not in seen:
+            seen.add(key)
+            kept.append(h)
+    return kept
+
+
 # --- tool bodies -------------------------------------------------------------
 def _web_search(query: str, k: int = _MAX_RESULTS) -> ToolResult:
     """Search the public web; return up to `k` ranked hits as text, plus their URLs as
     citable evidence on the `.data` channel (same shape as search_knowledge). Hits with
     a page address come first, in the provider's order; a hit without one only fills up
-    to `k`, its address line `NO_ADDRESS`, and is not evidence."""
+    to `k`, its address line `NO_ADDRESS`, and is not evidence.
+
+    A provider call that fails, finds nothing, or finds no hit with an address is
+    followed by one more call with the same query (the provider picks its engines per
+    call, so a second call often brings other hits): the second call's hits come after
+    the first's, and each hit of the two calls is shown once (same address, or same
+    title for a hit without one). With no hits at all, the failure is the last call's
+    error; with no hits and no error, "No web results"."""
     q = (query or "").strip()
     if not q:
         raise Failure("Error: empty search query")
@@ -303,11 +333,15 @@ def _web_search(query: str, k: int = _MAX_RESULTS) -> ToolResult:
             "address). Rephrase it without personal details — a query is sent to an "
             "outside search engine, so nothing personal may go in it."
         )
-    try:
-        hits = _provider_search(q, max(k, _ASKED_RESULTS))
-    except Exception as e:  # any provider failure is the tool's failure
-        raise Failure(f"Error: web search failed ({e}).") from e
+    asked = max(k, _ASKED_RESULTS)
+    hits, error = _ask_provider(q, asked)
+    if not any(_has_address(h.get("url") or "") for h in hits):
+        more, more_error = _ask_provider(q, asked)
+        error = more_error or error
+        hits = _distinct([*hits, *more])
     if not hits:
+        if error is not None:
+            raise Failure(f"Error: web search failed ({error}).") from error
         return ToolResult(f"No web results for {q!r}.")
     addressed = [h for h in hits if _has_address(h.get("url") or "")]
     unaddressed = [h for h in hits if not _has_address(h.get("url") or "")]
