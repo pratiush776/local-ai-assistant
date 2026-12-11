@@ -25,7 +25,7 @@ import pytest
 from fake_model_server import final, reply, tool_call
 
 from assistant import mail_copy, mail_view, mcp
-from assistant.agent import engine, snapshot
+from assistant.agent import engine, security, snapshot
 from assistant.app_view import Ref, What
 from assistant.conversations import record
 from assistant.conversations import store as conversations
@@ -588,6 +588,50 @@ def test_links_are_kept_short_or_named_by_their_host():
 )
 def test_an_attachment_is_named_by_a_plain_word_for_its_type(mime, kind):
     assert shaper._kind(mime) == kind
+
+
+ME = security.OWNER
+MARK, SARAH, ANN = "mark@example.com", "sarah@example.com", "ann@example.com"
+NAMES = [
+    {"displayName": "Mark Davies", "emailAddress": MARK},
+    {"displayName": "Sarah Baker", "emailAddress": SARAH},
+]
+
+
+def message(sender: str, to: list[str], cc: list[str] = ()) -> dict:
+    """A message as a summary gives it, written by `sender` to `to` (and `cc`)."""
+    return {
+        "sender": sender,
+        "toRecipients": to,
+        "ccRecipients": list(cc),
+        "addressDisplayNames": NAMES,
+        "subject": f"From {sender}",
+        "labelIds": ["SENT"] if sender == ME else ["INBOX"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("messages", "sender"),
+    [
+        # the others in the order they first wrote, then the owner
+        (
+            [message(MARK, [ME]), message(ME, [MARK]), message(ANN, [ME, MARK])],
+            "Mark Davies, ann@example.com, me",
+        ),
+        ([message(MARK, [ME]), message(ME, [MARK])], "Mark Davies, me"),
+        ([message(MARK, [ME])], "Mark Davies"),  # a single email: its sender
+        # only the owner's: who it was sent to, to and cc, the owner left out
+        ([message(ME, [SARAH, ME], cc=[ANN])], "To: Sarah Baker, ann@example.com"),
+        ([message(ME, [SARAH]), message(ME, [SARAH])], "To: Sarah Baker"),
+        ([message(ME, [])], "me"),  # sent to no one it names
+    ],
+)
+def test_a_rows_sender_names_the_conversations_people(messages, sender):
+    row = shaper.item({"id": "t", "messages": messages})
+
+    assert row.fields["sender"] == sender
+    # the model's row names the newest message's sender, as it did
+    assert row.line.split(" | ")[0] == shaper._sender(messages[-1])
 
 
 # ---------- (f) the number read_email is given ----------

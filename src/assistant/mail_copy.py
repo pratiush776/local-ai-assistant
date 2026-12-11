@@ -286,6 +286,22 @@ def _whole(summary: str, thread: str | None, same_mark: bool) -> dict:
     return {**found, "messages": [*map(_without_text, kept[:-1]), *newest]}
 
 
+# The columns a reader of the copy selects for one conversation's summary (`_as_kept`).
+_AS_KEPT = "summary, thread, thread_mark IS mark, " + ", ".join(
+    f"pos_{name} IS NOT NULL" for name in LISTS
+)
+
+
+def _as_kept(summary: str, thread: str | None, same_mark: bool, *held: bool) -> dict:
+    """A conversation's summary as the copy gives it (`_AS_KEPT`'s columns): `_whole`,
+    with the synced lists that hold it (``"lists"``, of `LISTS`). Gmail's search for a
+    list finds a conversation when any one of its messages matches, so a conversation
+    on Unread has an unread message, also one whose text is not kept."""
+    found = _whole(summary, thread, same_mark)
+    found["lists"] = [name for name, on in zip(LISTS, held, strict=True) if on]
+    return found
+
+
 def _held_back(conversation: dict) -> bool:
     """Google held something of the conversation back (until the user allows this
     assistant to read it), or gave none of its messages."""
@@ -409,10 +425,10 @@ def listed(
     door: Door, name: str, after: tuple[int, str] | None, size: int
 ) -> tuple[list[dict], int]:
     """`size` conversations of the synced list `name`, newest first, as their
-    summaries (`_whole`): from its start, or after the conversation whose place in that
-    order is `after` (when its newest message was sent, and its id), so a conversation
-    added or removed before it does not shift the rest; and how many the copy holds of
-    the list (0: it holds none, the list is read from Gmail)."""
+    summaries (`_as_kept`): from its start, or after the conversation whose place in
+    that order is `after` (when its newest message was sent, and its id), so a
+    conversation added or removed before it does not shift the rest; and how many the
+    copy holds of the list (0: it holds none, the list is read from Gmail)."""
     column = f"pos_{name}"
     if name not in LISTS:
         raise ValueError(f"no synced list is called {name!r}")
@@ -429,12 +445,12 @@ def listed(
             (box,),
         ).fetchone()[0]
         rows = conn.execute(
-            f"SELECT summary, thread, thread_mark IS mark FROM mail_copy "
+            f"SELECT {_AS_KEPT} FROM mail_copy "
             f"WHERE mailbox = ? AND {column} IS NOT NULL"
             f"{since} ORDER BY newest DESC, id LIMIT ?",
             (*params, size),
         ).fetchall()
-    return [_whole(*row) for row in rows], count
+    return [_as_kept(*row) for row in rows], count
 
 
 def place(summary: dict) -> tuple[int, str]:
@@ -443,19 +459,19 @@ def place(summary: dict) -> tuple[int, str]:
 
 
 def summaries(door: Door, ids: Sequence[str]) -> dict[str, dict]:
-    """The summaries the copy holds of the conversations `ids` (`_whole`), by id (read
-    now)."""
+    """The summaries the copy holds of the conversations `ids` (`_as_kept`), by id
+    (read now)."""
     box = door.box()
     if not ids or box is None:
         return {}
     marks = ", ".join("?" for _ in ids)
     with _db() as conn:
         rows = conn.execute(
-            "SELECT id, summary, thread, thread_mark IS mark FROM mail_copy "
+            f"SELECT id, {_AS_KEPT} FROM mail_copy "
             f"WHERE mailbox = ? AND id IN ({marks})",
             (box, *ids),
         ).fetchall()
-    found = {row[0]: _whole(*row[1:]) for row in rows}
+    found = {row[0]: _as_kept(*row[1:]) for row in rows}
     if found:
         _kept_while_signed_in(door, box, _read_now, list(found))
     return found

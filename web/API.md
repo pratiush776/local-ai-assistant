@@ -484,7 +484,7 @@ answer's `next`, sent with the same `tab` / `q`. A batch is 25 rows (Clock: all,
 ```json
 {
   "rows": [
-    {"ref": {"kind": "mail", "id": "18c2f4a9b7e01d55"}, "pos": 1, "sender": "Mara Quinn",
+    {"ref": {"kind": "mail", "id": "18c2f4a9b7e01d55"}, "pos": 1, "sender": "Mara Quinn, me",
      "subject": "Re: Saturday hike", "when": "9:27 AM", "count": 3, "unread": true,
      "starred": false},
     {"ref": {"kind": "mail", "id": "18c2e0b13c4f9a20"}, "pos": 2, "sender": "Northwind Books",
@@ -496,10 +496,17 @@ answer's `next`, sent with the same `tab` / `q`. A batch is 25 rows (Clock: all,
 }
 ```
 
-A Mail row is one conversation: `sender`, `subject` and `when` are its newest message's,
-`count` is how many messages it has (1 for a single email), and `unread` and `starred` are
-true while any message in it is. The Unread tab holds a conversation while any message in
-it is unread.
+A Mail row is one conversation. `sender` names its people as Gmail's list does: the
+others who wrote in it, in the order they first wrote (each by name, else address), then
+`me` when the owner wrote too ("Mara Quinn, me"); a single email, its sender; a
+conversation of only the owner's messages, who it was sent to ("To: Sarah Baker").
+`subject` and `when` are its newest message's, and `count` is how many messages it has (1
+for a single email). `unread` and `starred` are true while any message in it is, or while
+the Unread or Starred tab holds it; the Unread tab holds a conversation while any message
+in it is unread. Until the copy kept on this Mac holds a conversation's text, its row
+knows only the newest message: `sender` comes from it alone, and `unread` and `starred`
+from it and the tabs that hold the conversation. A row of a search (`q`), or of a list
+past the copy's end, comes straight from Gmail and knows only its newest message.
 
 The rows of the other apps: Reminders
 `{"ref", "pos", "text", "when", "done", "overdue"}`; Calendar

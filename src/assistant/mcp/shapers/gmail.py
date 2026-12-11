@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from assistant import app_view, clock, mail_copy, mail_view
+from assistant.agent import security
 from assistant.knowledge import rag
 from assistant.knowledge.evidence import Evidence
 from assistant.mcp import keychain
@@ -91,6 +92,10 @@ LISTED_LATEST = "Here are your {count} latest emails."
 LISTED_LATEST_ONE = "Here is your latest email."
 LISTED = "{count} {what} are on the screen."
 LISTED_ONE = "1 email {what} is on the screen."
+# The owner, and the start of a conversation of only the owner's messages, on Mail's
+# row (`_people`), as Gmail's list writes them: "Mark Davies, me"; "To: Sarah Baker".
+ME = "me"
+SENT_TO = "To: "
 
 FIND_DESCRIPTION = (
     "Find or list the user's emails, newest first: the newest ones, the unread ones, "
@@ -821,25 +826,27 @@ def _newest(conversation: dict) -> dict:
 
 def item(summary: dict) -> app_view.Item:
     """A conversation as Mail's list shows it, from its summary (as a search gives it:
-    its newest message and how many it has; with the earlier ones too when the copy
-    holds its text, `mail_copy.listed`): its ref, the row the page draws (``sender``,
-    ``subject``, ``when`` of its newest message; ``count``, its messages; ``unread``
-    and ``starred`` when any message it holds is), and its row as the model reads it,
-    without a number, from its newest message alone ("Mark Davies | Re: Hike | today
-    09:27 | unread")."""
+    its newest message and how many it has; as the copy gives it, also the earlier
+    ones when it holds its text, and the synced lists that hold it, `mail_copy.listed`):
+    its ref, the row the page draws (``sender``, the people of the messages it holds,
+    `_people`; ``subject`` and ``when`` of its newest message; ``count``, its messages;
+    ``unread`` and ``starred`` when any message it holds is, or the copy's Unread or
+    Starred list holds it), and its row as the model reads it, without a number, from
+    its newest message alone ("Mark Davies | Re: Hike | today 09:27 | unread")."""
     messages = [m for m in summary.get("messages") or [] if isinstance(m, dict)]
     newest = _newest(summary)
     labels = [m.get("labelIds") or [] for m in messages]
+    lists = summary.get("lists") or []
     count = summary.get("messageCount")
     fields = {
-        "sender": _sender(newest),
+        "sender": _people(messages),
         "subject": _subject(newest),
         "when": _page_when(newest),
         "count": count if isinstance(count, int) else len(messages),
-        "unread": any("UNREAD" in one for one in labels),
-        "starred": any("STARRED" in one for one in labels),
+        "unread": "unread" in lists or any("UNREAD" in one for one in labels),
+        "starred": "starred" in lists or any("STARRED" in one for one in labels),
     }
-    parts = [fields["sender"], fields["subject"]]
+    parts = [_sender(newest), fields["subject"]]
     said = _when(newest)
     if said:
         parts.append(said)
@@ -1497,7 +1504,11 @@ def _withheld(content: dict, server: str) -> list[str]:
 
 def _sender_name(message: dict) -> str | None:
     """The display name of the message's sender, or None when it has none."""
-    address = str(message.get("sender") or "")
+    return _display_name(message, str(message.get("sender") or ""))
+
+
+def _display_name(message: dict, address: str) -> str | None:
+    """The display name the message gives `address`, or None when it gives none."""
     for pair in message.get("addressDisplayNames") or []:
         if not isinstance(pair, dict):
             continue
@@ -1520,6 +1531,35 @@ def _who(message: dict) -> str:
 def _sender(message: dict) -> str:
     """The sender's name, else the address alone."""
     return _sender_name(message) or str(message.get("sender") or "") or "(no sender)"
+
+
+def _people(messages: list[dict]) -> str:
+    """Who a conversation's row names, as Gmail's list does, from `messages` (oldest
+    first): the other people who wrote them, in the order they first wrote, each by
+    name else address (`_sender`), then `ME` when the owner (`security.OWNER`) wrote
+    any; when the owner wrote them all, the people they were sent to (to and cc, the
+    owner left out) after `SENT_TO`, or `ME` when they name none."""
+    if not messages:
+        return _sender({})
+    owner = security.OWNER.lower()
+    others: dict[str, str] = {}
+    mine = False
+    for message in messages:
+        address = str(message.get("sender") or "").lower()
+        if address == owner:
+            mine = True
+        elif address not in others:
+            others[address] = _sender(message)
+    if others:
+        return ", ".join([*others.values(), *([ME] if mine else [])])
+    sent_to: dict[str, str] = {}
+    for message in messages:
+        for kind in ("toRecipients", "ccRecipients"):
+            for recipient in map(str, message.get(kind) or []):
+                if recipient.lower() not in (owner, *sent_to):
+                    named = _display_name(message, recipient) or recipient
+                    sent_to[recipient.lower()] = named
+    return SENT_TO + ", ".join(sent_to.values()) if sent_to else ME
 
 
 def _subject(message: dict) -> str:

@@ -319,11 +319,37 @@ def test_a_conversation_is_unread_while_any_message_is_and_starred_while_any_is(
     assert [m["unread"] for m in opened["messages"]] == [False, False]
 
 
-def test_a_conversation_counts_its_messages_before_its_text_is_kept(
+def test_a_conversation_on_unread_or_starred_reads_so_before_its_text_is_kept(
     tmp_path, db, monkeypatch
 ):
-    """Gmail's count from the summary; unread, until the text is kept, is the newest
-    message's."""
+    older = email("ask", day=27, read=False, starred=True, thread="trip")
+    newest = email("reply", day=28, thread="trip")  # read, not starred
+    made = Mailbox(tmp_path, [newest, older])
+    monkeypatch.setattr(mail_copy, "door", lambda: made.door)
+    monkeypatch.setattr(mail_copy, "TEXTS_PER_RUN", 0)  # no text is kept
+    trip = message_id("ask")
+
+    mail_copy.sync()
+
+    assert ids_of(made, "unread") == ids_of(made, "starred") == [trip]
+    assert [row["thread"] for row in rows(db)] == [None]
+    for row in (
+        gmail.item(mail_copy.summaries(made.door, [trip])[trip]),
+        gmail.item(mail_copy.listed(made.door, "all", None, 10)[0][0]),
+    ):
+        assert (row.fields["count"], row.fields["unread"], row.fields["starred"]) == (
+            2,
+            True,
+            True,
+        )
+        assert not row.line.endswith(("unread", "starred"))  # the newest message's
+
+
+def test_a_searched_conversation_on_no_list_reads_its_newest_message(
+    tmp_path, db, monkeypatch
+):
+    """Gmail's count from the summary; unread, with no text kept and on no list, is the
+    newest message's."""
     older = email("ask", day=27, read=False, thread="trip")
     newest = email("reply", day=28, thread="trip")
     made = Mailbox(tmp_path, [newest, older])

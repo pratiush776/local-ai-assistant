@@ -238,16 +238,34 @@ def test_the_demo_mailboxs_four_conversations_are_four_rows(tmp_path, monkeypatc
 
     rows = PROVIDER.list("all", None, None).items
 
-    # each conversation by its first email, its row its newest email's
+    # each conversation by its first email: its people, then its newest email's subject
     conversations = {
-        message_id("18"): ("mark.davies", "Re: Hiking Trip", 3, True),
-        message_id("14"): ("emma.johnson", "Re: Family Reunion", 4, False),
-        message_id("3"): ("julie.williams", "Re: Client Meeting Follow-up", 5, False),
-        message_id("11"): ("emma.johnson", "Re: Lunch Next Week?", 3, False),
+        message_id("18"): ("mark.davies@hotmail.com, me", "Re: Hiking Trip", 3, True),
+        message_id("14"): (
+            "james.miller@yahoo.com, me",
+            "Re: Family Reunion",
+            4,
+            False,
+        ),
+        message_id("3"): (
+            (
+                "katie.brown@bluesparrowtech.com, david.smith@bluesparrowtech.com, "
+                "julie.williams@bluesparrowtech.com, me"
+            ),
+            "Re: Client Meeting Follow-up",
+            5,
+            False,
+        ),
+        message_id("11"): (
+            "sarah.baker@gmail.com, me",
+            "Re: Lunch Next Week?",
+            3,
+            False,
+        ),
     }
     for id, (sender, subject, count, unread) in conversations.items():
         [row] = [row for row in rows if row.ref.id == id]
-        assert row.fields["sender"].startswith(f"{sender}@")
+        assert row.fields["sender"] == sender
         assert row.fields["subject"] == subject
         assert (row.fields["count"], row.fields["unread"]) == (count, unread)
     # 31 emails are 20 conversations; 3 of them hold only what the owner sent
