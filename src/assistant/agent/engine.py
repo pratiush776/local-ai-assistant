@@ -214,8 +214,9 @@ SHOWN_SEPARATOR = "\n\n"
 # A change the user said yes to, once made, is confirmed by its settled question (the
 # receipt). When every request of its reply is done and none was declined or failed,
 # the model is asked once more, and its reply is held back until it ends (`_Turn.held`):
-# one that asks for a tool is shown and the turn goes on as any turn; any other is
-# dropped unseen, and the turn ends on the receipt alone (`_confirm`).
+# one that asks for a tool the repeat guard would let run is shown and the turn goes on
+# as any turn; any other is dropped unseen, and the turn ends on the receipt alone
+# (`_confirm`).
 # The note that keeps the fact line of a change made after a yes: the line its app wrote
 # (the result's ``answer``), or one made from its question's facts (`_fact_line`).
 CONFIRMED = "confirmed"
@@ -623,7 +624,8 @@ class _Turn:
     coded: str | None = None
     # the line code writes when this step only changed the screen: an app's new list
     # the person only wanted to see, or `screen` alone (back, close, a tab, an app
-    # opened); the turn ends on it unless the reply after it asks for a tool (`_Held`)
+    # opened); the turn ends on it unless the reply after it asks for a tool the repeat
+    # guard would let run (`_Held`)
     screen_line: str | None = None
     # the snapshots rendered in full in this part, by id (`snapshot.render`), so its
     # later requests begin the same; and what the latest request built carried of text
@@ -636,7 +638,8 @@ class _Turn:
     # at this part's first request, so its later requests begin the same
     picture_lines: dict[int, str] | None = None
     # what the turn ends on while the reply after a step is held back (`_stream`): it
-    # ends on it unless that reply asks for a tool (`_advance`, `_end`)
+    # ends on it unless that reply asks for a tool the repeat guard would let run
+    # (`_advance`, `_end`)
     held: _Held | None = None
 
     def __post_init__(self) -> None:
@@ -1484,8 +1487,9 @@ def _advance(turn: _Turn, *, held: _Held | None = None) -> Generator[Event, None
     after changes the user said yes to were all made (`held`, their fact lines,
     `_confirmed`); and the next after any step of this loop or the caller's that only
     changed the screen (code's line, `_Turn.screen_line`). One that asks for a tool
-    and was not cut is shown, and the turn goes on as after any reply; each change's
-    fact line is then kept for the short form of its result (`builder.FACT_LINE`),
+    the repeat guard would let run (`_repeated`) and was not cut is shown, and the
+    turn goes on as after any reply; each change's fact line is then kept for the
+    short form of its result (`builder.FACT_LINE`),
     and code's line is neither shown nor kept: the step's result told the model what
     it did, and the screen shows it (`_release`, as soon as that reply is recorded).
     Any other is dropped unseen, and the turn ends on what was held (`_end`,
@@ -1788,10 +1792,11 @@ def _stream(
     not recorded. A call that fails before anything was shown leaves no reply.
 
     While the turn holds its reply back (`_Turn.held`), its text is handed out only
-    once it ended asking for a tool, not cut: then it is recorded as any reply, and the
-    hold is released (`_release`) before any of its events. Any other held reply
-    reached nobody: it is not recorded, its call is counted with the turn's calls that
-    left no reply, and it comes back marked ``held``."""
+    once it ended asking for a tool the repeat guard would let run (`_repeated`), not
+    cut: then it is recorded as any reply, and the hold is released (`_release`) before
+    any of its events. Any other held reply reached nobody: it is not recorded, its
+    call is counted with the turn's calls that left no reply, and it comes back marked
+    ``held``."""
     hold = turn.held is not None
     settings = turn.settings
     budget = settings.thinking_budget if think else 0
@@ -1904,7 +1909,9 @@ def _stream(
 
     text = result.content
     asked_for = [_request_of(made) for made in result.message.get("tool_calls", [])]
-    if hold and (not asked_for or cut_by):
+    # A held reply goes on only with a request the repeat guard would let run: one that
+    # asks for nothing but steps already made would only end the turn on the guard.
+    if hold and (cut_by or all(_repeated(turn, made) for made in asked_for)):
         turn.unrecorded.append(
             {
                 "input_tokens": call["prompt_tokens"] or 0,
@@ -1962,6 +1969,12 @@ def _request_of(made: dict) -> dict:
 # ---------- resolving the tool requests of one reply (D5) ----------
 
 
+def _repeated(turn: _Turn, request: dict) -> bool:
+    """The repeat guard (`_resolve`): the exact same call already has a result this
+    turn, so the turn is stuck, not progressing."""
+    return _signature(request) in turn.answered()
+
+
 def _resolve(
     turn: _Turn, requests: list[dict], *, menu: Collection[str] | None = None
 ) -> Generator[Event, None, str]:
@@ -1992,9 +2005,8 @@ def _resolve(
             said = NOT_RUN_CANCELLED if stop == "cancelled" else NOT_RUN_TIME
             yield from _not_run(turn, requests[index:], said)
             return stop
-        # The exact same call already has a result this turn: it is stuck, not
-        # progressing. Checked first, so a refused call can not loop either.
-        if _signature(request) in turn.answered():
+        # Checked first, so a refused call can not loop either.
+        if _repeated(turn, request):
             yield from _not_run(turn, requests[index:], NOT_RUN_REPEAT)
             return "repeat"
         # The menu is the turn's scope: a tool it does not hold is never run, even

@@ -817,16 +817,28 @@ def test_the_step_limit_ends_a_runaway_continuation(model_server, db, ran):
     assert done(resumed).text == "I stopped there."
 
 
-def test_the_repeat_guard_ends_a_continuation_that_asks_for_the_change_again(
+def test_a_reply_after_a_yes_that_only_asks_for_the_change_again_is_dropped(
     model_server, db, ran
 ):
-    model_server.script(ADD_DANA, ADD_DANA, reply("never"))
+    again = piece("Adding it now.") + final(
+        tool_calls=[tool_call("add_reminder", DANA)]
+    )
+    model_server.script(ADD_DANA, again, reply("never asked for"))
 
-    resumed = approve(db, turn(db, "remind me to call Dana"))
+    paused = turn(db, "remind me to call Dana")
+    resumed = approve(db, paused)
 
-    assert done(resumed).data["stopped"] == "repeat"
+    # the repeat guard would refuse its only request: the reply is dropped unseen and
+    # the turn ends on the receipt, not on the repeat sentence
+    assert confirmed_alone(resumed, db, paused[-1]) == DANA_LINE
+    assert engine.ENDINGS["repeat"] not in said(resumed)
+    assert "approval_request" not in kinds(resumed)  # not asked again
     assert [name for name, _ in ran.calls] == ["add_reminder"]  # made once
-    assert results(db)[-1]["result"] == engine.NOT_RUN_REPEAT
+    assert engine.NOT_RUN_REPEAT not in [r["result"] for r in results(db)]
+    assert len(model_server.chats) == 2
+    assert recorded_replies(db) == ["", DANA_LINE]
+    # the first part's reply, the dropped call, and the fact line
+    assert done(resumed).data["steps"] == 3
 
 
 def test_the_step_count_carries_across_the_pause(model_server, db, ran):
@@ -1349,17 +1361,57 @@ def test_a_look_after_a_step_whose_request_can_not_be_built_ends_on_its_line(
     assert said(events) == done(events).text == "Closed Mail."
 
 
-def test_the_repeat_guard_ends_a_chain_that_asks_for_the_same_step_again(
-    model_server, db, moves
+LIST_TODAY = tool_call("list_reminders", {})
+CLOSE = tool_call("screen", {"action": "close"})
+
+
+@pytest.mark.parametrize(
+    ("step", "line"),
+    [(LIST_TODAY, "You have 1 reminder today."), (CLOSE, "Closed Mail.")],
+    ids=["list", "screen"],
+)
+def test_a_reply_after_a_lone_step_that_only_asks_for_it_again_is_dropped(
+    model_server, db, moves, shelves, step, line
 ):
-    model_server.script(CLOSE_MAIL, CLOSE_MAIL, reply("never"))
+    moves.results["list_reminders"] = TODAYS
+    again = piece("Let me look again.") + final(tool_calls=[step])
+    model_server.script(final(tool_calls=[step]), again, reply("never asked for"))
 
-    events = turn(db, "close the mail app")
+    events = turn(db, "show me that")
 
+    # the repeat guard would refuse its only request: the reply is dropped unseen and
+    # the turn ends on code's line for the step, not on the repeat sentence
+    assert [args for _, args in moves.calls] == [step["function"]["arguments"]]
+    assert len(model_server.chats) == 2
+    assert said(events) == done(events).text == line
+    assert "stopped" not in done(events).data
+    assert engine.NOT_RUN_REPEAT not in [r["result"] for r in results(db)]
+    assert recorded_replies(db) == ["", line]
+    assert done(events).data["steps"] == 3  # the dropped call counts as a step
+    assert last_shown(db) == line
+
+
+@pytest.mark.parametrize("repeated_first", [True, False])
+def test_a_reply_after_a_lone_step_that_asks_for_it_again_and_more_goes_on(
+    model_server, db, moves, repeated_first
+):
+    asked = [CLOSE, SNACKS] if repeated_first else [SNACKS, CLOSE]
+    looking = piece("Looking that up.") + final(tool_calls=asked)
+    model_server.script(CLOSE_MAIL, looking, reply("never asked for"))
+
+    events = turn(db, "close the mail app and look for healthy snacks")
+
+    # one of its requests would run: the reply is shown and recorded, and the repeat
+    # guard ends the turn at the repeated one, the requests after it not run
+    assert said(events).startswith("Looking that up.")
+    assert recorded_replies(db)[:2] == ["", "Looking that up."]
     assert done(events).data["stopped"] == "repeat"
-    assert [name for name, _ in moves.calls] == ["screen"]  # run once
+    assert said(events).endswith(engine.ENDINGS["repeat"])
+    ran_after = [] if repeated_first else ["web_search"]
+    assert [name for name, _ in moves.calls] == ["screen", *ran_after]
     assert results(db)[-1]["result"] == engine.NOT_RUN_REPEAT
-    assert said(events) == engine.ENDINGS["repeat"]
+    assert "Closed Mail." not in said(events)
+    assert len(model_server.chats) == 2
 
 
 # ---------- 5. a new message while an approval is pending ----------
