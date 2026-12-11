@@ -92,11 +92,17 @@ class Answer:
     yes: bool
 
 
-def _messages(event: Event, answer: Answer | None = None) -> list[tuple[str, dict]]:
+def _messages(
+    event: Event, asked: dict[str, object], answer: Answer | None = None
+) -> list[tuple[str, dict]]:
     """The stream messages an engine event becomes, none for one the screen does not
-    get. A list or an item a tool showed is its ``show`` (`snapshot.show`), items a
-    tool changed its ``changed`` (``{"refs"}``). A background job a tool started (a
-    picture) is its ``job``, whose data is the job. The sentence a turn ends with is
+    get. A tool's ``tool_call`` carries the sentence of its work named from its
+    arguments (`labels.label`), and its ``tool_result`` the line it leaves
+    (`labels.line`): the arguments of each request of the run are kept in `asked`, by
+    request id, from its ``tool_call`` on. A list or an item a tool showed is its
+    ``show`` (`snapshot.show`), items a tool changed its ``changed`` (``{"refs"}``). A
+    background job a tool started (a picture) is its ``job``, whose data is the job.
+    The sentence a turn ends with is
     left out (the screen says how a turn ended in its own words), except one written at
     the turn, which names what only the backend knows (``"written"``: a model that can
     not see the message's pictures, and those that can): it is a ``delta`` with
@@ -115,16 +121,29 @@ def _messages(event: Event, answer: Answer | None = None) -> list[tuple[str, dic
             return []  # the screen says how a turn ended in its own words
         return [("delta", {"text": event.text})]
     if event.kind == "tool_call":
+        args = event.data.get("args")
+        asked[event.data["request_id"]] = args
         if answered and not answer.yes:
             return []
-        return [("tool_call", {"name": event.text, "label": labels.label(event.text)})]
+        return [
+            ("tool_call", {"name": event.text, "label": labels.label(event.text, args)})
+        ]
     if event.kind == "tool_result":
+        ok = event.data["ok"]
         if answered:
-            outcome = (
-                ("done" if event.data["ok"] else "failed") if answer.yes else "declined"
-            )
+            outcome = ("done" if ok else "failed") if answer.yes else "declined"
             return [("outcome", {"request_id": answer.request_id, "outcome": outcome})]
-        return [("tool_result", {"name": event.text, "ok": event.data["ok"]})]
+        args = asked.get(event.data["request_id"])
+        return [
+            (
+                "tool_result",
+                {
+                    "name": event.text,
+                    "ok": ok,
+                    "line": labels.line(event.text, args, ok),
+                },
+            )
+        ]
     if event.kind in ("show", "changed"):
         return [(event.kind, event.data)]
     if event.kind == "job":
@@ -463,6 +482,7 @@ class Runs:
         hears each message as it is published, the ``done`` that always ends the run
         included."""
         events: list[Event] = []
+        asked: dict[str, object] = {}  # each request's arguments, by its id
         answered = self._replied(run.thread_id, otherwise=True)  # by an earlier run
         naming = False
         try:
@@ -474,7 +494,7 @@ class Runs:
                     # again on every event: a stop that came before the turn held its
                     # thread did not reach it
                     engine.cancel(run.thread_id)
-                for message in _messages(event, run.answer):
+                for message in _messages(event, asked, run.answer):
                     if message[0] == "done":
                         # before done is published: from done on, the chat may be
                         # deleted, and its trace must not land after that

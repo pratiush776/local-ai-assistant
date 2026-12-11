@@ -64,10 +64,14 @@ to the backend (the page still calls its own origin).
   next message there is answered sooner.
 - `running` is true while a turn is running in the chat.
 - **`Turn`** is `{"turn_id", "user", "user_attachments", "parts", "reply_attachments",
-  "jobs", "stopped", "ending"}`: the message, and the files it carries; what the assistant
+  "jobs", "steps", "stopped", "ending"}`: the message, and the files it carries; what the assistant
   showed for it, in order (`parts`), and the files its replies carry, in order, then the
   picture of each of its jobs that is done; the picture jobs made in it, oldest first
-  (`jobs`, always there, `[]` when there are none; see "Making a picture"); how it ended:
+  (`jobs`, always there, `[]` when there are none; see "Making a picture"); its steps, in
+  the order they ended (`steps`, always there, `[]` when there are none): each a **Step**
+  `{"name", "line", "ok"}`, the same as its stream's `tool_result` said it. The change a
+  question asked about is never a step (its receipt says what became of it), nor is a
+  request the chat moved on from before it ran. How it ended (`stopped`):
   `null` for a normal answer, or a code from the table below; and `ending`, always there:
   the sentence the backend wrote for the turn's end when it keeps one (today only for
   `unsupported`, see "Pictures"), else `null` (the page writes the other codes'
@@ -85,7 +89,9 @@ to the backend (the page still calls its own origin).
 - While `running` is true the last turn may be incomplete. Draw its parts up to and
   including its last decision whose `outcome` is not `"waiting"` (when it has none, no
   parts), then its event stream (`events?after=0`), which begins right after that point:
-  after the answer to that question, or at the start of the turn.
+  after the answer to that question, or at the start of the turn. Its steps so far come
+  from that stream alone, since the recorded steps of the part being joined are in it
+  again; those before that point are in the turn read once it has ended.
 - `client_id` is any unique string the screen makes per message. Sending the same one again
   (a retry after a lost connection) joins the turn it already started; it never starts a
   second one.
@@ -150,8 +156,8 @@ kind) and `data` (JSON):
 |---|---|---|
 | `turn` | First, at once: the backend has the message. | `{"thread_id", "client_id"}` |
 | `delta` | A piece of the answer arrived. | `{"text"}`. Glued together, the deltas between two questions are one text part of the turn. The one exception is `{"text", "ending": true}`: the sentence a turn ends with when it says something only the backend knows (`unsupported`, below); it is not part of the turn's text parts. |
-| `tool_call` | The assistant started looking something up, or (after a yes) making the change. | `{"name", "label"}`. `label` is the plain sentence for the screen: "Checking your calendar…", "Adding the reminder…". |
-| `tool_result` | That look-up ended. | `{"name", "ok"}` |
+| `tool_call` | The assistant started a step (a look-up, or a change it makes without asking), or (after a yes) making the change. | `{"name", "label"}`. `label` is the plain sentence to show while it runs, written by the backend from the tool and its arguments, never by the model: "Searching the web: tide times…", "Opening email 4…", "Adding the reminder \"buy milk\"…"; a tool whose arguments name nothing keeps its plain sentence ("Checking your calendar…"). |
+| `tool_result` | That step ended. | `{"name", "ok", "line"}`: a Step. `line` is what the step leaves in the turn's trail, written the same way: "Searched the web: tide times", "Opened email 4"; when `ok` is false, in the tool's own words, never the error's: "tides.example.com: could not be read". |
 | `decision` | The assistant asks before changing something. `done` with `needs_decision` follows at once. | a Decision (see "Asking before a change") |
 | `job` | The turn started a picture or a video job: right after its `tool_result` (or, after a yes, its `outcome`), before the reply. | a Job (see "Making a picture", "Making a video") |
 | `show` | A tool made a list, opened an item, or closed the island, for the person. Right after its `tool_result`, before the reply. | a Show, or `{"app": null, "open": null}` for the island closed (see "The island's apps") |
@@ -414,7 +420,8 @@ What became of a question, in a `decision` part of a turn:
 
 `POST /v0/threads/{id}/decisions/{request_id}` with `{"answer": "yes"}` or
 `{"answer": "no"}` continues the turn. Its event stream is the rest of that turn: for a
-yes, `tool_call` (the label says the change: "Adding the reminder…"), then `outcome`; for
+yes, `tool_call` (the label says the change: "Adding the reminder \"buy milk\"…"), then
+`outcome`, and no `tool_result`: the change is its receipt's, never a step; for
 a no, `outcome` (`"declined"`) at once; then whatever the assistant does next (its text,
 a look-up, another `decision`), then `done`. After a yes whose change was made, what is
 next may be nothing: when nothing is left of the request, no text follows the `outcome`

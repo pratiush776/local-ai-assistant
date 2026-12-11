@@ -2,7 +2,7 @@ import { appName } from '../core/apps'
 import { copyText, mediaStarted } from '../core/decisions'
 import type { Ending } from '../core/endings'
 import { madePictures, tiledJobs, withMadePictures } from '../core/jobs'
-import type { Attachment, Job, Part, ShownList } from '../core/types'
+import type { Attachment, Job, Part, ShownList, Step } from '../core/types'
 import { useJobs } from '../services'
 import { AttachmentList } from './Attachments'
 import { CopyAnswer } from './CopyAnswer'
@@ -10,6 +10,7 @@ import { DecisionCard } from './DecisionCard'
 import { EndingLine } from './EndingLine'
 import { JobStatus, JobTile } from './JobTile'
 import { Markdown } from './Markdown'
+import { Trail } from './Trail'
 import { WorkingLine } from './WorkingLine'
 
 interface Props {
@@ -22,6 +23,8 @@ interface Props {
   jobs: Job[]
   /** The jobs from this index on arrived live: their tiles rise in. */
   jobsArrivedFrom?: number
+  /** The steps the turn took, as they ended: its trail, above the answer. */
+  steps: Step[]
   /** The turn is still running: its text is a polite live region and ends in a caret. */
   live?: boolean
   /**
@@ -79,9 +82,10 @@ export function HandLine({ line }: { line: string }) {
 }
 
 /**
- * The assistant's answer: what is attached to it, then its text plain on the page (no
- * bubble, no avatar, no name), its questions as cards or receipts, the "Show" offer of each
- * list it showed and the quiet line of a change made by hand, in the order they came.
+ * The assistant's answer: the trail of its steps, what is attached to it, then its text
+ * plain on the page (no bubble, no avatar, no name), its questions as cards or receipts, the
+ * "Show" offer of each list it showed and the quiet line of a change made by hand, in the
+ * order they came.
  */
 export function Answer({
   threadId,
@@ -89,6 +93,7 @@ export function Answer({
   parts,
   jobs,
   jobsArrivedFrom = Infinity,
+  steps,
   live = false,
   working,
   ending,
@@ -117,6 +122,11 @@ export function Answer({
   const tiles = working === undefined ? tiledJobs(madeJobs) : []
   return (
     <div className="flex max-w-measure flex-col">
+      {steps.length > 0 && (
+        <div className="mb-2">
+          <Trail steps={steps} live={live && !finished} />
+        </div>
+      )}
       {pictures.length > 0 && (
         <div className={shown || nextText || working !== undefined || ending || tiles.length > 0 ? 'mb-3' : undefined}>
           <AttachmentList

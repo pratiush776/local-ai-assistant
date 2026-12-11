@@ -54,6 +54,32 @@ test('a new chat: greeting with no line under it, send, the look-up, the streame
   )
 })
 
+test("a turn's steps: listed as they end, then one closed line that opens to them, the same after a reload", async ({ page }) => {
+  await startChat(page, `What are the tides today? ${unique()}`)
+  await expect(page.getByRole('status')).toHaveText('Searching the web: tide times…')
+  // the step that ended stays above the working line while the next one runs
+  await expect(page.getByRole('status')).toHaveText('Reading tides.example.com…')
+  await expect(main(page).getByRole('listitem').filter({ hasText: 'Searched the web: tide times' })).toBeVisible()
+
+  await expect(main(page).locator('.answer')).toContainText('High tide is at 4:12 PM.')
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+  const summary = '2 steps · Searched the web: tide times, tides.example.com: could not be read'
+  for (const reloaded of [false, true]) {
+    if (reloaded) await page.reload()
+    const trail = main(page).getByRole('button', { name: summary })
+    await expect(trail).toHaveAttribute('aria-expanded', 'false')
+    await expect(main(page).getByRole('listitem')).toHaveCount(0)
+    await trail.click()
+    await expect(trail).toHaveAttribute('aria-expanded', 'true')
+    await expect(main(page).getByRole('listitem')).toHaveText([
+      'Searched the web: tide times',
+      'tides.example.com: could not be read',
+    ])
+    await trail.click()
+    await expect(main(page).getByRole('listitem')).toHaveCount(0)
+  }
+})
+
 test('stopping a slow turn keeps what arrived, says so, and offers Try again', async ({ page }) => {
   const message = `Tell me something slow ${unique()}`
   await startChat(page, message)
@@ -289,7 +315,7 @@ test.describe('asking before a change', () => {
 
   test('a removal says it cannot be undone, and warns when Splash read an email first', async ({ page }) => {
     await startChat(page, 'Delete the electricity reminder from that email.')
-    await expect(page.getByRole('status')).toHaveText('Reading your mail…')
+    await expect(page.getByRole('status')).toHaveText('Searching your email: electricity…')
     const question = card(page, 'Delete this reminder?')
     await expect(question).toBeVisible()
     await expect(question.getByText("This can't be undone.")).toBeVisible()

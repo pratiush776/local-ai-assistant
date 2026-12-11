@@ -15,7 +15,7 @@ describe('readEvents', () => {
       streamOf([
         sse(1, 'turn', { thread_id: 't1', client_id: 'c1' }),
         sse(2, 'tool_call', { name: 'calendar_search', label: 'Checking your calendar…' }),
-        sse(3, 'tool_result', { name: 'calendar_search', ok: true }),
+        sse(3, 'tool_result', { name: 'calendar_search', ok: true, line: 'Checked your calendar' }),
         sse(4, 'delta', { text: 'Hello' }),
         sse(5, 'done', { stopped: null }),
       ]),
@@ -23,7 +23,7 @@ describe('readEvents', () => {
     expect(events).toEqual([
       { id: 1, event: 'turn', data: { thread_id: 't1', client_id: 'c1' } },
       { id: 2, event: 'tool_call', data: { name: 'calendar_search', label: 'Checking your calendar…' } },
-      { id: 3, event: 'tool_result', data: { name: 'calendar_search', ok: true } },
+      { id: 3, event: 'tool_result', data: { name: 'calendar_search', ok: true, line: 'Checked your calendar' } },
       { id: 4, event: 'delta', data: { text: 'Hello' } },
       { id: 5, event: 'done', data: { stopped: null } },
     ])

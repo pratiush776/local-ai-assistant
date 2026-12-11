@@ -1,6 +1,6 @@
 import type { Api } from './api'
 import { readEvents } from './sse'
-import type { Attachment, Job, Part, Ref, Screen, Show, ShowClosed, TurnEvent } from './types'
+import type { Attachment, Job, Part, Ref, Screen, Show, ShowClosed, Step, TurnEvent } from './types'
 import { answerStart, applyEvent, joinStart, startTurn, withoutMail, type LiveTurn } from './turn'
 
 /** The turn a chat is drawing from its event stream, until the chat is read again. */
@@ -44,8 +44,8 @@ export interface SendOptions {
   onEvent?: (event: TurnEvent, clientId: string) => void
 }
 
-/** What a turn is drawn from: the message, its attachments and the parts and jobs recorded for it. */
-type Recorded = { user: string; user_attachments: Attachment[]; parts: Part[]; jobs: Job[] }
+/** What a turn is drawn from: the message, its attachments and the parts, jobs and steps recorded for it. */
+type Recorded = { user: string; user_attachments: Attachment[]; parts: Part[]; jobs: Job[]; steps: Step[] }
 
 export interface LiveHooks {
   /** The backend has the message (the `turn` event arrived). */
@@ -111,7 +111,11 @@ export class LiveTurns {
   send(threadId: string, text: string, base: number, options: SendOptions = {}): Promise<SendResult> {
     const clientId = crypto.randomUUID()
     const attachments = options.attachments ?? []
-    const key = this.begin(threadId, { user: text, user_attachments: attachments, parts: [], jobs: [] }, base)
+    const key = this.begin(
+      threadId,
+      { user: text, user_attachments: attachments, parts: [], jobs: [], steps: [] },
+      base,
+    )
     const ids = attachments.map((attachment) => attachment.id)
     const screen = options.screen ?? null
     // Sending the same client_id again joins the turn it already started (web/API.md).
@@ -125,17 +129,21 @@ export class LiveTurns {
 
   /**
    * Draws the turn already running in a chat: from its recorded parts up to its last
-   * question that is no longer waiting, then its events from the first (web/API.md).
+   * question that is no longer waiting, then its events from the first (web/API.md). Its
+   * steps all come from those events: the recorded ones of the run being joined are among
+   * them again. The steps before that question are not, and show once the turn has ended
+   * and the chat is read again.
    */
   join(threadId: string, turn: Recorded, base: number): void {
-    const key = this.begin(threadId, { ...turn, parts: joinStart(turn.parts) }, base)
+    const key = this.begin(threadId, { ...turn, parts: joinStart(turn.parts), steps: [] }, base)
     void this.drive(threadId, key, null, () => {})
   }
 
   /**
    * Answers a question of the recorded `turn` (the chat's last, `base` turns before it).
    * The turn is drawn on from that question at once: a yes reads `doing`, a no stays as
-   * it is until its outcome comes. Resolves like a send; 'decided' (answered already, two
+   * it is until its outcome comes; its steps so far all came before the question, and the
+   * answer's own follow them. Resolves like a send; 'decided' (answered already, two
    * clicks or two tabs) reads the chat again, and 'busy' leaves the card as it was.
    */
   answer(
@@ -175,7 +183,7 @@ export class LiveTurns {
     const key = ++this.lastKey
     this.put(threadId, {
       key,
-      turn: startTurn(from.user, from.parts, from.user_attachments, from.jobs),
+      turn: startTurn(from.user, from.parts, from.user_attachments, from.jobs, from.steps),
       base,
       seeded: from.parts.length,
       seededJobs: from.jobs.length,

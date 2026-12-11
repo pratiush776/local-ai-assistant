@@ -323,6 +323,18 @@ export interface VideoJob extends JobBase {
 
 export type Job = PictureJob | VideoJob
 
+/**
+ * A step Splash took in a turn (a look-up, or a change it makes without asking), as it
+ * ended: the line code wrote for it from the tool and its arguments ("Searched the web:
+ * tide times", "Could not open email 4"), and whether it was done. The change a question
+ * asked about is its receipt's, never a step.
+ */
+export interface Step {
+  name: string
+  line: string
+  ok: boolean
+}
+
 export interface Turn {
   turn_id: string
   user: string
@@ -333,6 +345,8 @@ export interface Turn {
   reply_attachments: Attachment[]
   /** The pictures and videos the turn set to be made, in order; a done one's file is in `reply_attachments` too. */
   jobs: Job[]
+  /** Its steps, in the order they ended. */
+  steps: Step[]
   stopped: StopCode | null
   /** The sentence the turn ended with, when the backend keeps one (an `unsupported` turn's). */
   ending: string | null
@@ -524,8 +538,10 @@ export type TurnEvent =
   | { id: number; event: 'turn'; data: { thread_id: string; client_id: string } }
   /** A piece of the answer; `ending`: the sentence the turn ends with, written by the backend. */
   | { id: number; event: 'delta'; data: { text: string; ending?: boolean } }
+  /** A step began (or, after a yes, the change): `label` is the sentence to show while it runs. */
   | { id: number; event: 'tool_call'; data: { name: string; label: string } }
-  | { id: number; event: 'tool_result'; data: { name: string; ok: boolean } }
+  /** That step ended: `line` is what it leaves in the turn's steps. */
+  | { id: number; event: 'tool_result'; data: Step }
   | { id: number; event: 'decision'; data: Decision }
   | {
       id: number

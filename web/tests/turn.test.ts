@@ -17,6 +17,7 @@ describe('the live turn', () => {
       user_attachments: [],
       parts: [],
       jobs: [],
+      steps: [],
       label: null,
       lastId: 0,
       ended: false,
@@ -49,7 +50,11 @@ describe('the live turn', () => {
     const working = run([turnEvent, { id: 2, event: 'tool_call', data: { name: 'calendar', label } }])
     expect(momentOf(working)).toEqual({ kind: 'working', label })
 
-    const afterResult = applyEvent(working, { id: 3, event: 'tool_result', data: { name: 'calendar', ok: true } })
+    const afterResult = applyEvent(working, {
+      id: 3,
+      event: 'tool_result',
+      data: { name: 'calendar', ok: true, line: 'Checked your calendar' },
+    })
     expect(momentOf(afterResult)).toEqual({ kind: 'working', label })
 
     const answering = applyEvent(afterResult, { id: 4, event: 'delta', data: { text: 'Saturday' } })
@@ -184,6 +189,48 @@ describe('a live turn that asks before a change', () => {
     expect(applyEvent(turn, { id: 1, event: 'outcome', data: { request_id: 'call_1', outcome: 'declined' } })).toBe(turn)
     const again = applyEvent(turn, { id: 2, event: 'outcome', data: { request_id: 'call_1', outcome: 'declined' } })
     expect(again.parts).toEqual(turn.parts)
+  })
+
+  it('keeps each step that ended, in order, through the answer and its end', () => {
+    const searched = { name: 'web_search', ok: true, line: 'Searched the web: tide times' }
+    const unread = { name: 'web_fetch', ok: false, line: 'tides.example.com: could not be read' }
+    const turn = run([
+      turnEvent,
+      { id: 2, event: 'tool_call', data: { name: 'web_search', label: 'Searching the web: tide times…' } },
+      { id: 3, event: 'tool_result', data: searched },
+      { id: 4, event: 'tool_call', data: { name: 'web_fetch', label: 'Reading tides.example.com…' } },
+      { id: 5, event: 'tool_result', data: unread },
+      { id: 6, event: 'delta', data: { text: 'High tide is at 4.' } },
+      { id: 7, event: 'done', data: { stopped: null } },
+    ])
+    expect(turn.steps).toEqual([searched, unread])
+    expect(turn.ended).toBe(true)
+    // a replayed result adds nothing
+    expect(applyEvent(run([turnEvent, { id: 2, event: 'tool_result', data: searched }]), { id: 2, event: 'tool_result', data: searched }).steps).toEqual([searched])
+  })
+
+  it('a step in progress is no step: only its sentence shows until its result', () => {
+    const turn = run([turnEvent, { id: 2, event: 'tool_call', data: { name: 'web_search', label: 'Searching the web: tides…' } }])
+    expect(turn.steps).toEqual([])
+    expect(momentOf(turn)).toEqual({ kind: 'working', label: 'Searching the web: tides…' })
+  })
+
+  it('after a yes, the change is the receipt and no step; the steps before the question and after it are kept', () => {
+    const before = { name: 'list_reminders', ok: true, line: 'Checked your reminders for Thursday, May 16' }
+    const after = { name: 'find_people', ok: true, line: 'Looked for Mark in People' }
+    let turn = startTurn('Remind me', answerStart([asked(question)], 'call_1', 'yes')!, [], [], [before])
+    turn = run(
+      [
+        { id: 1, event: 'tool_call', data: { name: 'add_reminder', label: 'Adding the reminder "buy milk"…' } },
+        { id: 2, event: 'outcome', data: { request_id: 'call_1', outcome: 'done' } },
+        { id: 3, event: 'tool_call', data: { name: 'find_people', label: 'Looking for Mark in People…' } },
+        { id: 4, event: 'tool_result', data: after },
+        { id: 5, event: 'done', data: { stopped: null } },
+      ],
+      turn,
+    )
+    expect(turn.steps).toEqual([before, after])
+    expect(turn.parts).toEqual([asked(question, 'done')])
   })
 
   it('ignores an outcome for a question it does not hold', () => {

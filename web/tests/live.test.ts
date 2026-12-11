@@ -131,7 +131,7 @@ describe('LiveTurns', () => {
     const h = hooks()
     const live = new LiveTurns(api, h)
     const gone = settled(live, 't')
-    live.join('t', { user: 'Hi', user_attachments: [], parts: [], jobs: [] }, 0)
+    live.join('t', { user: 'Hi', user_attachments: [], parts: [], jobs: [], steps: [] }, 0)
     expect(live.get('t')?.turn.user).toBe('Hi')
     await gone
     expect(h.turnEnded).toHaveBeenCalledWith('t')
@@ -188,7 +188,7 @@ describe('LiveTurns', () => {
 
 describe('LiveTurns answering a question', () => {
   const question = reminder('call_1')
-  const recorded = { user: 'Remind me Thursday at four', user_attachments: [], parts: [text('Sure.'), asked(question)], jobs: [] }
+  const recorded = { user: 'Remind me Thursday at four', user_attachments: [], parts: [text('Sure.'), asked(question)], jobs: [], steps: [] }
 
   /** Every state of the chat's live entry, as its parts and whether its card is being answered. */
   function watch(live: LiveTurns) {
@@ -224,6 +224,55 @@ describe('LiveTurns answering a question', () => {
     expect(calls).toEqual(['answer call_1 yes'])
     expect(states.at(-1)?.parts).toEqual([text('Sure.'), asked(question, 'done'), text('Done.')])
     expect(h.turnEnded).toHaveBeenCalledWith('t')
+  })
+
+  it("keeps the turn's recorded steps, and the answer's own follow them", async () => {
+    const before = { name: 'list_reminders', ok: true, line: 'Checked your reminders' }
+    const after = { name: 'find_people', ok: true, line: 'Looked for Mark in People' }
+    const { api } = fakeApi({
+      answer: () =>
+        eventStream([
+          sse(1, 'tool_call', { name: 'add_reminder', label: 'Adding the reminder…' }),
+          sse(2, 'outcome', { request_id: 'call_1', outcome: 'done' }),
+          sse(3, 'tool_call', { name: 'find_people', label: 'Looking for Mark in People…' }),
+          sse(4, 'tool_result', after),
+          sse(5, 'done', { stopped: null }),
+        ]),
+    })
+    const h = hooks()
+    // the chat is read again only once the steps have been looked at
+    let release = () => {}
+    h.turnEnded.mockImplementation(() => new Promise<void>((resolve) => (release = resolve)))
+    const live = new LiveTurns(api, h)
+
+    const result = live.answer('t', 'call_1', 'yes', 0, { ...recorded, steps: [before] })
+    expect(live.get('t')?.turn.steps).toEqual([before])
+    await result
+    await vi.waitFor(() => expect(live.get('t')?.turn.ended).toBe(true))
+    expect(live.get('t')?.turn.steps).toEqual([before, after])
+    release()
+  })
+
+  it('a join takes its steps from the events alone: the recorded ones come again in them', async () => {
+    const searched = { name: 'web_search', ok: true, line: 'Searched the web: tides' }
+    const { api } = fakeApi({
+      events: () =>
+        eventStream([
+          sse(1, 'turn', { thread_id: 't', client_id: 'c' }),
+          sse(2, 'tool_call', { name: 'web_search', label: 'Searching the web: tides…' }),
+          sse(3, 'tool_result', searched),
+          sse(4, 'done', { stopped: null }),
+        ]),
+    })
+    const h = hooks()
+    let release = () => {}
+    h.turnEnded.mockImplementation(() => new Promise<void>((resolve) => (release = resolve)))
+    const live = new LiveTurns(api, h)
+    live.join('t', { ...recorded, parts: [], steps: [searched] }, 0)
+    expect(live.get('t')?.turn.steps).toEqual([])
+    await vi.waitFor(() => expect(live.get('t')?.turn.ended).toBe(true))
+    expect(live.get('t')?.turn.steps).toEqual([searched])
+    release()
   })
 
   it('a no: the card stays as it is, answered, until its outcome comes', async () => {
@@ -311,7 +360,7 @@ describe('LiveTurns answering a question', () => {
     const live = new LiveTurns(api, hooks())
     const states = watch(live)
     const gone = settled(live, 't')
-    live.join('t', { user: 'Remind me', user_attachments: [], parts: [text('Sure.'), asked(question, 'doing'), text('later')], jobs: [] }, 0)
+    live.join('t', { user: 'Remind me', user_attachments: [], parts: [text('Sure.'), asked(question, 'doing'), text('later')], jobs: [], steps: [] }, 0)
     expect(states[0]).toEqual({ parts: [text('Sure.'), asked(question, 'doing')], answered: null, seeded: 2 })
     await gone
     expect(calls).toEqual(['events after=0'])

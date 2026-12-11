@@ -255,6 +255,15 @@ export function CheckIcon() {
   )
 }
 
+/** Before a step of a turn that could not be done. */
+export function CrossIcon() {
+  return (
+    <svg aria-hidden="true" className="size-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round">
+      <path d="M3.5 3.5l5 5M8.5 3.5l-5 5" />
+    </svg>
+  )
+}
+
 /** On the island's close button: it folds up, back into Splash. */
 export function CollapseIcon() {
   return (

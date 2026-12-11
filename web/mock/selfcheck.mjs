@@ -294,6 +294,32 @@ try {
     }
   })
 
+  await check("a turn's steps: tool_call names the work, tool_result its line, the turn keeps them", async () => {
+    const id = await chat(null)
+    const sent = await events(`/v0/threads/${id}/messages`, { text: 'what are the tides today', client_id: 'tides' })
+    for (const call of sent.filter((e) => e.event === 'tool_call')) keys(call.data, ['name', 'label'], 'tool_call')
+    const ended = sent.filter((e) => e.event === 'tool_result').map((e) => e.data)
+    for (const step of ended) keys(step, ['name', 'ok', 'line'], 'tool_result')
+    assert.deepEqual(ended, [
+      { name: 'web_search', ok: true, line: 'Searched the web: tide times' },
+      { name: 'web_fetch', ok: false, line: 'tides.example.com: could not be read' },
+    ])
+    const [turn] = (await get(`/v0/threads/${id}`)).body.turns
+    keys(turn, ['turn_id', 'user', 'user_attachments', 'parts', 'reply_attachments', 'jobs', 'steps', 'stopped', 'ending'], 'turn')
+    assert.deepEqual(turn.steps, ended, 'read back as the stream gave them')
+    const plain = await chat('hello there')
+    assert.deepEqual((await get(`/v0/threads/${plain}`)).body.turns[0].steps, [], 'a turn with no step has none')
+    // after a yes the change is its receipt's, never a step
+    const asks = await chat(null)
+    const asked = await events(`/v0/threads/${asks}/messages`, { text: 'pay the electricity bill?', client_id: 'e1' })
+    const { request_id: requestId } = asked.find((e) => e.event === 'decision').data
+    const yes = await events(`/v0/threads/${asks}/decisions/${requestId}`, { answer: 'yes' })
+    assert.ok(yes.some((e) => e.event === 'tool_call') && !yes.some((e) => e.event === 'tool_result'), 'the change: a call, then its outcome')
+    assert.deepEqual((await get(`/v0/threads/${asks}`)).body.turns[0].steps, [
+      { name: 'find_emails', ok: true, line: 'Searched your email: electricity' },
+    ])
+  })
+
   await check('"open the second one": against the screen; with nothing open it asks', async () => {
     const id = await chat(null)
     const unread = (await get('/v0/apps/mail/items?tab=unread')).body.rows

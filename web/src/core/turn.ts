@@ -1,5 +1,5 @@
 import { readJob } from './api'
-import type { Attachment, DecisionPart, Job, Part, Show, ShownPart, TurnEvent } from './types'
+import type { Attachment, DecisionPart, Job, Part, Show, ShownPart, Step, TurnEvent } from './types'
 
 /** A turn as it is being drawn from its event stream. */
 export interface LiveTurn {
@@ -11,6 +11,8 @@ export interface LiveTurn {
   parts: Part[]
   /** The pictures the turn set to be made, in order, each as its event last sent it. */
   jobs: Job[]
+  /** The steps that ended, in order: those recorded for it, then one per `tool_result`. */
+  steps: Step[]
   /** The sentence of the look-up (or change) in progress, until it is over or another replaces it. */
   label: string | null
   /** The id of the last event applied. Events at or below it are replays and are ignored. */
@@ -43,18 +45,23 @@ export function withoutMail(parts: Part[]): Part[] {
   )
 }
 
-/** A turn drawn live from `parts` and `jobs` on: nothing (a message just sent) or what was recorded. */
+/**
+ * A turn drawn live from `parts`, `jobs` and `steps` on: nothing (a message just sent) or
+ * what was recorded.
+ */
 export function startTurn(
   user: string,
   parts: Part[] = [],
   attachments: Attachment[] = [],
   jobs: Job[] = [],
+  steps: Step[] = [],
 ): LiveTurn {
   return {
     user,
     user_attachments: attachments,
     parts,
     jobs,
+    steps,
     label: null,
     lastId: 0,
     ended: false,
@@ -68,8 +75,13 @@ export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
   const next = { ...turn, lastId: event.id }
   switch (event.event) {
     case 'turn':
-    case 'tool_result':
       return next
+    case 'tool_result': {
+      // The step ended: its line joins the turn's steps. The sentence stays until the next
+      // event replaces it.
+      const { name, line, ok } = event.data
+      return { ...next, steps: [...turn.steps, { name, line, ok }] }
+    }
     case 'delta': {
       // The sentence the turn ends with is drawn as its ending line, not as its text.
       if (event.data.ending) return { ...next, ending: (turn.ending ?? '') + event.data.text, label: null }

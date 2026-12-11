@@ -20,7 +20,7 @@ import { endingFor } from '../core/endings'
 import type { LiveEntry } from '../core/live'
 import { lookOfShow } from '../core/looks'
 import { momentOf } from '../core/turn'
-import type { Attachment, Job, Part, Screen, ShownList } from '../core/types'
+import type { Attachment, Job, Part, Screen, ShownList, Step } from '../core/types'
 import {
   AWAY_PLACEHOLDER,
   refusedAsAway,
@@ -49,7 +49,7 @@ export function Conversation() {
 
 /** Answers a question of the turn it sits in: that turn, and how many turns come before it. */
 type AnswerCard = (
-  turn: { user: string; user_attachments: Attachment[]; parts: Part[]; jobs: Job[] },
+  turn: { user: string; user_attachments: Attachment[]; parts: Part[]; jobs: Job[]; steps: Step[] },
   base: number,
   requestId: string,
   answer: 'yes' | 'no',
@@ -118,7 +118,7 @@ function ConversationView({ threadId }: { threadId: string }) {
     const last = thread.turns.at(-1)
     live.join(
       threadId,
-      last ?? { user: '', user_attachments: [], parts: [], jobs: [] },
+      last ?? { user: '', user_attachments: [], parts: [], jobs: [], steps: [] },
       Math.max(thread.turns.length - 1, 0),
     )
   }, [thread, threadId, live])
@@ -247,6 +247,7 @@ function ConversationView({ threadId }: { threadId: string }) {
                   attachments={turn.reply_attachments}
                   parts={drawn[index]}
                   jobs={turn.jobs}
+                  steps={turn.steps}
                   ending={endingFor(turn.stopped, turn.ending)}
                   onRetry={
                     last && !running ? () => void send(turn.user, { attachments: turn.user_attachments }) : undefined
@@ -385,6 +386,7 @@ function LiveTurnView({
         parts={parts}
         jobs={entry.turn.jobs}
         jobsArrivedFrom={entry.seededJobs}
+        steps={entry.turn.steps}
         live
         working={working}
         ending={entry.turn.ended ? endingFor(entry.turn.stopped, entry.turn.ending) : null}

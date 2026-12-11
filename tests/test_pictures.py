@@ -1234,7 +1234,11 @@ def test_asked_for_a_picture_while_pictures_are_off_the_turn_says_where_to_switc
     messages = whole_turn(switched_off, thread_id, "draw me a fox")
 
     assert events(messages) == ["turn", "tool_call", "tool_result", "delta", "done"]
-    assert messages[2]["data"] == {"name": "make_picture", "ok": True}
+    assert messages[2]["data"] == {
+        "name": "make_picture",
+        "ok": True,
+        "line": "Finished a step",
+    }
     assert glued(messages) == OFF
     assert len(model_server.chats) == 1  # no second model call
     entries = record.entries(thread_id, db_path=db)
@@ -1254,7 +1258,11 @@ def test_the_stand_in_asked_with_arguments_drops_them_and_says_where_to_switch(
     messages = whole_turn(switched_off, thread_id, "draw me a fox")
 
     assert events(messages) == ["turn", "tool_call", "tool_result", "delta", "done"]
-    assert messages[2]["data"] == {"name": "make_picture", "ok": True}
+    assert messages[2]["data"] == {
+        "name": "make_picture",
+        "ok": True,
+        "line": "Finished a step",
+    }
     assert glued(messages) == OFF
     assert len(model_server.chats) == 1  # no second model call
     [result] = [e for e in record.entries(thread_id, db_path=db) if e.kind == "tool"]

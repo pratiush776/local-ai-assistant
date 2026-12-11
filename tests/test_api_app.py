@@ -344,10 +344,12 @@ def test_threads_are_created_listed_newest_first_and_read(client, db, model_serv
         "parts",
         "reply_attachments",
         "jobs",
+        "steps",
         "stopped",
         "ending",
     }
     assert only["parts"] == [{"type": "text", "text": "Hello there."}]
+    assert only["steps"] == []  # a turn with no step has none
     assert (only["user"], text_of(only), only["stopped"]) == (
         "Say hello to me",
         "Hello there.",
@@ -439,10 +441,26 @@ def test_a_look_up_streams_its_label_and_the_engines_ok(client, model_server, ra
 
     looked = [m for m in messages if m["event"] in ("tool_call", "tool_result")]
     assert [(m["event"], m["data"]) for m in looked] == [
-        ("tool_call", {"name": "list_events", "label": "Checking your calendar…"}),
-        ("tool_result", {"name": "list_events", "ok": True}),
+        (
+            "tool_call",
+            {
+                "name": "list_events",
+                "label": "Checking your calendar for Thursday, May 16…",
+            },
+        ),
+        (
+            "tool_result",
+            {
+                "name": "list_events",
+                "ok": True,
+                "line": "Checked your calendar for Thursday, May 16",
+            },
+        ),
         ("tool_call", {"name": "no_such_tool", "label": "Working…"}),
-        ("tool_result", {"name": "no_such_tool", "ok": False}),
+        (
+            "tool_result",
+            {"name": "no_such_tool", "ok": False, "line": "A step did not work"},
+        ),
     ]
     assert glued(messages) == "You have a dentist appointment."
     assert ran.calls == [("list_events", {"date": "2024-05-16"})]
@@ -459,14 +477,112 @@ def test_a_tool_that_fails_is_not_ok(client, model_server, ran):
     messages = whole_turn(client, thread_id, "what is 1/?")
 
     [result] = [m["data"] for m in messages if m["event"] == "tool_result"]
-    assert result == {"name": "calculate", "ok": False}
+    assert result == {
+        "name": "calculate",
+        "ok": False,
+        "line": "Could not work it out",  # the tool's words, never the error's
+    }
 
 
-def test_every_tool_that_runs_without_asking_has_a_label():
+def lines(messages):
+    """The steps a stream gave, as the screen keeps them: each ``tool_result``."""
+    return [m["data"] for m in messages if m["event"] == "tool_result"]
+
+
+def test_a_turns_steps_read_back_as_its_stream_gave_them(client, model_server, ran):
+    ran.results["web_search"] = ToolResult(
+        "Error: <b>blocked</b> by https://evil.example/?token=1", failed=True
+    )
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("list_events", {"date": "2024-05-16"}),
+                tool_call("web_search", {"query": "tide\ntimes <b>today</b>"}),
+            ]
+        ),
+        reply("Nothing is on, and the search did not work."),
+    )
+    thread_id = new_thread(client)
+
+    messages = whole_turn(client, thread_id, "what's on thursday, and the tides?")
+
+    assert lines(messages) == [
+        {
+            "name": "list_events",
+            "ok": True,
+            "line": "Checked your calendar for Thursday, May 16",
+        },
+        {
+            "name": "web_search",
+            "ok": False,
+            "line": "Could not search the web: tide times <b>today</b>",
+        },
+    ]
+    [only] = read_thread(client, thread_id)["turns"]
+    assert only["steps"] == lines(messages)
+
+
+def test_the_change_said_yes_to_is_no_step_and_the_look_ups_around_it_are(
+    client, model_server, ran
+):
+    model_server.script(
+        final(tool_calls=[tool_call("list_reminders", {"date": "2024-05-16"})]),
+        final(tool_calls=[tool_call("add_reminder", REMINDER)]),
+        # after the yes, a look-up, then the reply
+        final(tool_calls=[tool_call("find_people", {"query": "Mark"})]),
+        reply("Added. Mark is in People too."),
+    )
+    thread_id = new_thread(client)
+    asked = whole_turn(client, thread_id, "remind me to buy milk, and is Mark known?")
+    assert asked[-1]["data"] == {"stopped": "needs_decision"}
+    idle(client, thread_id)
+    request_id = asked[-2]["data"]["request_id"]
+
+    answer = answered(client, thread_id, request_id, "yes")
+
+    # the change said yes to is the card's: its sentence while it runs, then its outcome
+    assert (
+        "tool_call",
+        {"name": "add_reminder", "label": 'Adding the reminder "buy milk"…'},
+    ) in [(m["event"], m["data"]) for m in answer]
+    assert [line["line"] for line in lines(asked) + lines(answer)] == [
+        "Checked your reminders for Thursday, May 16",
+        "Looked for Mark in People",
+    ]
+    idle(client, thread_id)
+    [only] = read_thread(client, thread_id)["turns"]
+    assert only["steps"] == lines(asked) + lines(answer)
+    assert only["parts"][0]["outcome"] == "done"
+
+
+def test_a_question_left_by_a_message_leaves_no_step(client, model_server, ran):
+    # the look-up after the question never ran: the message settled it as not run
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("add_reminder", REMINDER),
+                tool_call("list_events", {"date": "2024-05-16"}),
+            ]
+        ),
+        reply("Your day is free."),
+    )
+    thread_id = new_thread(client)
+    whole_turn(client, thread_id, "remind me to buy milk")
+    idle(client, thread_id)
+
+    whole_turn(client, thread_id, "never mind", "c2")
+
+    earlier, latest = read_thread(client, thread_id)["turns"]
+    assert earlier["parts"][0]["outcome"] == "left"
+    assert (earlier["steps"], latest["steps"]) == ([], [])
+    assert ran.calls == []
+
+
+def test_every_tool_that_runs_without_asking_has_its_words():
     for name in sorted(registry.names()):
         if not registry.get(name).asks:
-            assert name in labels.LABELS, f"no label for {name}"
-    assert labels.label("something_new") == labels.WORKING == "Working…"
+            assert name in labels.WORDS, f"no words for {name}"
+    assert labels.label("something_new", {}) == labels.WORKING == "Working…"
 
 
 # ---------- 5. nothing changes without a decision ----------
@@ -583,7 +699,10 @@ def test_a_yes_makes_the_change_and_the_receipt_is_the_confirmation(
     # no turn message: the stream is the rest of the turn
     assert [m["id"] for m in messages] == list(range(1, len(messages) + 1))
     assert [(m["event"], m["data"]) for m in messages if m["event"] != "delta"] == [
-        ("tool_call", {"name": "add_reminder", "label": "Adding the reminder…"}),
+        (
+            "tool_call",
+            {"name": "add_reminder", "label": 'Adding the reminder "buy milk"…'},
+        ),
         ("outcome", {"request_id": request_id, "outcome": "done"}),
         (
             "done",
@@ -698,7 +817,10 @@ def test_an_answers_run_belongs_to_the_backend_and_can_be_joined(
             assert next(got) == {
                 "id": 1,
                 "event": "tool_call",
-                "data": {"name": "add_reminder", "label": "Adding the reminder…"},
+                "data": {
+                    "name": "add_reminder",
+                    "label": 'Adding the reminder "buy milk"…',
+                },
             }
             assert next(got) == {
                 "id": 2,
@@ -759,9 +881,10 @@ def test_a_draft_is_written_without_asking(client, model_server, ran):
 
     messages = whole_turn(client, thread_id, "draft a reply to Mark: 8 works")
 
-    assert ("tool_call", {"name": "draft_email", "label": "Writing a draft…"}) in [
-        (m["event"], m["data"]) for m in messages
-    ]
+    assert (
+        "tool_call",
+        {"name": "draft_email", "label": 'Writing the draft "Saturday"…'},
+    ) in [(m["event"], m["data"]) for m in messages]
     assert messages[-1]["data"] == {"stopped": None}
     assert [name for name, _ in ran.calls] == ["draft_email"]
 

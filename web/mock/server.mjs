@@ -35,6 +35,8 @@
 //                  search (a `show`), then one line
 //   "reminders"    shows today's reminders (a `show`), then one line
 //   "calendar"     a look-up (tool_call, tool_result), then the answer
+//   "tides"        two steps, a web search done and a page that could not be read, then
+//                  the answer: the turn's trail holds both, the second with its cross
 //   "what's on"    shows today's events, or tomorrow's when the message says "tomorrow",
 //                  or the next 30 days' (a long list, no tab) when it says "month", then
 //                  one line
@@ -159,6 +161,7 @@ const CUT_ANSWER =
   'The last change on the list is about how receipts are handled once a trip is over, and it starts with the'
 
 const SHORT_ANSWER = 'Here is a short answer from the stand-in backend. Nothing was looked up.'
+const TIDES_ANSWER = 'High tide is at 4:12 PM. The tide table page could not be read, so that time is from the search.'
 
 /** A picture job: its steps, and the stand-in's pace through them. */
 const JOB_STEPS = 9
@@ -676,10 +679,12 @@ const mailConnected = () => CONNECTIONS.find((c) => c.name === 'gmail').state ==
  *   rows: { ref: Ref, pos: number }[], open: Ref | null }} Snapshot
  */
 /** @typedef {{ id: string, kind: 'image' | 'audio' | 'video', media_type: string }} Attachment */
+/** A step of a turn as it ended (web/API.md, the event stream's `tool_result`). */
+/** @typedef {{ name: string, line: string, ok: boolean }} Step */
 /**
  * @typedef {{
  *   turn_id: string, user: string, user_attachments: Attachment[], parts: Part[],
- *   reply_attachments: Attachment[], jobIds: string[], stopped: string | null,
+ *   reply_attachments: Attachment[], jobIds: string[], steps: Step[], stopped: string | null,
  *   ending: string | null
  * }} Turn
  */
@@ -1451,6 +1456,10 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     }
   }
   const done = (stopped) => steps.push({ at, event: 'done', data: { stopped } })
+  /** A step begins: the sentence of its work, written as the backend writes it from its arguments. */
+  const call = (name, label) => steps.push({ at, event: 'tool_call', data: { name, label } })
+  /** The step ended: the line it leaves in the turn's trail. */
+  const result = (name, line, ok = true) => steps.push({ at, event: 'tool_result', data: { name, ok, line } })
   const decide = (decision) => {
     steps.push({ at, event: 'decision', data: decision })
     done('needs_decision')
@@ -1479,43 +1488,51 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
   }
 
   if (/^draw\b/.test(text) && !features.pictures.on) {
-    steps.push({ at, event: 'tool_call', data: { name: 'make_picture', label: 'Setting up your picture…' } })
+    call('make_picture', 'Working…')
     at += 300
-    steps.push({ at, event: 'tool_result', data: { name: 'make_picture', ok: true } })
+    result('make_picture', 'Finished a step')
     at += 300
     say(PICTURES_OFF)
     done(null)
   } else if (/^draw\b/.test(text)) {
-    steps.push({ at, event: 'tool_call', data: { name: 'make_picture', label: 'Setting up your picture…' } })
+    call('make_picture', 'Working…')
     at += 300
-    steps.push({ at, event: 'tool_result', data: { name: 'make_picture', ok: true } })
+    result('make_picture', 'Finished a step')
     // Made when it is sent, for the turn it belongs to.
     steps.push({ at, event: 'job', data: (run) => publicJob(newJob(run.thread, run.turn, message)) })
     at += 300
     say(JOB_REPLY)
     done(null)
   } else if (/^video\b/.test(text)) {
-    steps.push({ at, event: 'tool_call', data: { name: 'make_video', label: 'Setting up your video…' } })
+    call('make_video', 'Working…')
     at += 300
-    steps.push({ at, event: 'tool_result', data: { name: 'make_video', ok: true } })
+    result('make_video', 'Finished a step')
     decide(videoQuestion(message))
   } else if (/\bgo back\b|\bclose it\b|\bgo to \w+/.test(text)) {
     // The `screen` tool, on the app the message's screen has open: back, close, or a tab.
-    steps.push({ at, event: 'tool_call', data: { name: 'screen', label: 'Moving around the app…' } })
+    const tab = /\bgo to (.+?)[.!?]*$/.exec(text)?.[1]
+    const [doing, did, failed] = /\bgo back\b/.test(text)
+      ? ['Going back…', 'Went back to the list', 'Could not go back']
+      : /\bclose it\b/.test(text)
+        ? ['Closing the app…', 'Closed the app', 'Could not close the app']
+        : [`Switching to ${tab}…`, `Switched to ${tab}`, `Could not switch to ${tab}`]
+    call('screen', doing)
     at += 300
     const moved = move(text, screen, thread)
-    steps.push({ at, event: 'tool_result', data: { name: 'screen', ok: moved.show !== null } })
+    result('screen', moved.show !== null ? did : failed, moved.show !== null)
     if (moved.show) steps.push({ at, event: 'show', data: moved.show })
     at += 300
     say(moved.said)
     done(null)
   } else if (OPEN_APP.test(text.trim())) {
     // The `screen` tool's open: the app by its name, whatever is on the screen.
-    steps.push({ at, event: 'tool_call', data: { name: 'screen', label: 'Moving around the app…' } })
-    at += 300
     const [, opens, shown] = OPEN_APP.exec(text.trim())
+    const named = /mail|reminders|calendar|clock/.exec(opens ?? shown)[0]
+    const title = named.charAt(0).toUpperCase() + named.slice(1)
+    call('screen', `Opening ${title}…`)
+    at += 300
     const opened = openApp(opens ?? shown, thread)
-    steps.push({ at, event: 'tool_result', data: { name: 'screen', ok: true } })
+    result('screen', `Opened ${title}`)
     steps.push({ at, event: 'show', data: opened.show })
     at += 300
     say(opened.said)
@@ -1524,19 +1541,29 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     // A day with nothing on: the list is shown empty, a list that is no tab, and the
     // model says there is nothing.
     const what = { tab: null, q: null, label: `on ${dayInWords(EMPTY_DAY)}` }
-    steps.push({ at, event: 'tool_call', data: { name: 'list_events', label: 'Checking your calendar…' } })
+    call('list_events', `Checking your calendar for ${dayInWords(EMPTY_DAY)}…`)
     at += LOOKUP_MS
-    steps.push({ at, event: 'tool_result', data: { name: 'list_events', ok: true } })
+    result('list_events', `Checked your calendar for ${dayInWords(EMPTY_DAY)}`)
     show('calendar', what, () => [])
     at += 300
     say(`Nothing is on for ${dayInWords(EMPTY_DAY)}.`)
     done(null)
   } else if (text.includes('electricity')) {
-    steps.push({ at, event: 'tool_call', data: { name: 'mail_search', label: 'Reading your mail…' } })
+    call('find_emails', 'Searching your email: electricity…')
     at += LOOKUP_MS
-    steps.push({ at, event: 'tool_result', data: { name: 'mail_search', ok: true } })
+    result('find_emails', 'Searched your email: electricity')
     at += 300
     decide(deleteQuestion())
+  } else if (text.includes('tides')) {
+    call('web_search', 'Searching the web: tide times…')
+    at += LOOKUP_MS
+    result('web_search', 'Searched the web: tide times')
+    call('web_fetch', 'Reading tides.example.com…')
+    at += LOOKUP_MS
+    result('web_fetch', 'tides.example.com: could not be read', false)
+    at += 300
+    say(TIDES_ANSWER)
+    done(null)
   } else if (text.includes('five')) {
     const corrects = waiting?.decision.kind === 'reminder' ? waiting.decision.request_id : null
     decide(reminderQuestion('5:00 PM', corrects))
@@ -1559,9 +1586,9 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     const n = ORDINALS.indexOf(word) + 1 || Number(word)
     const row = rowAt(n, 'mail', 'email')
     if (row) {
-      steps.push({ at, event: 'tool_call', data: { name: 'read_email', label: 'Opening the email…' } })
+      call('read_email', `Opening email ${n}…`)
       at += 300
-      steps.push({ at, event: 'tool_result', data: { name: 'read_email', ok: true } })
+      result('read_email', `Opened email ${n}`)
       show('mail', screen.what, () => screen.rows, row.ref)
       at += 300
       say(`Here is email ${n}.`)
@@ -1570,17 +1597,17 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
   } else if (text.includes('still open')) {
     // Every reminder not done: a list that is neither a tab nor a search, shown whole.
     const open = () => byDay(reminders.filter((r) => !r.done))
-    steps.push({ at, event: 'tool_call', data: { name: 'list_reminders', label: 'Checking your reminders…' } })
+    call('list_reminders', 'Checking your reminders…')
     at += LOOKUP_MS
-    steps.push({ at, event: 'tool_result', data: { name: 'list_reminders', ok: true } })
+    result('list_reminders', 'Checked your reminders')
     show('reminders', whatOf('reminders', null, null), () => rowsOf('reminders', open(), null))
     at += 300
     say(`${open().length} reminders are still open.`)
     done(null)
   } else if (text.includes('reminders')) {
-    steps.push({ at, event: 'tool_call', data: { name: 'list_reminders', label: 'Checking your reminders…' } })
+    call('list_reminders', `Checking your reminders for ${dayInWords(0)}…`)
     at += LOOKUP_MS
-    steps.push({ at, event: 'tool_result', data: { name: 'list_reminders', ok: true } })
+    result('list_reminders', `Checked your reminders for ${dayInWords(0)}`)
     const first = () => APPS.reminders.list('today').slice(0, BATCH)
     show('reminders', whatOf('reminders', 'today', null), () => rowsOf('reminders', first(), 'today'))
     at += 300
@@ -1590,13 +1617,9 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
   } else if (text.includes('remind')) {
     decide(reminderQuestion('4:00 PM', null))
   } else if (text.includes('calendar')) {
-    steps.push({
-      at,
-      event: 'tool_call',
-      data: { name: 'calendar_search', label: 'Checking your calendar…' },
-    })
+    call('list_events', 'Checking your calendar…')
     at += LOOKUP_MS
-    steps.push({ at, event: 'tool_result', data: { name: 'calendar_search', ok: true } })
+    result('list_events', 'Checked your calendar')
     at += 300
     say(CALENDAR_ANSWER)
     done(null)
@@ -1605,9 +1628,9 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     // search has no cursor.
     const tab = text.includes('month') ? null : text.includes('tomorrow') ? 'tomorrow' : 'today'
     const listed = () => (tab === null ? APPS.calendar.list(null) : APPS.calendar.list(tab).slice(0, BATCH))
-    steps.push({ at, event: 'tool_call', data: { name: 'list_events', label: 'Checking your calendar…' } })
+    call('list_events', 'Checking your calendar…')
     at += LOOKUP_MS
-    steps.push({ at, event: 'tool_result', data: { name: 'list_events', ok: true } })
+    result('list_events', 'Checked your calendar')
     show('calendar', whatOf('calendar', tab, null), () => rowsOf('calendar', listed(), tab))
     at += 300
     const count = APPS.calendar.list(tab).length
@@ -1632,9 +1655,9 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     at += LOOKUP_MS
     done('model_error')
   } else if (text.includes('email')) {
-    steps.push({ at, event: 'tool_call', data: { name: 'find_emails', label: 'Checking your mail…' } })
+    call('find_emails', 'Searching your email…')
     at += LOOKUP_MS
-    steps.push({ at, event: 'tool_result', data: { name: 'find_emails', ok: true } })
+    result('find_emails', 'Searched your email')
     show('mail', whatOf('mail', 'all', null), () => rowsOf('mail', APPS.mail.list('all', null), 'all'))
     at += 300
     say('Here are your 5 latest emails.')
@@ -1747,6 +1770,7 @@ class Run {
     // The island closed is no part: there is nothing to show again.
     if (event === 'show' && data.app !== null) this.turn.parts.push({ type: 'shown', id: data.id })
     if (event === 'job' && !this.turn.jobIds.includes(data.id)) this.turn.jobIds.push(data.id)
+    if (event === 'tool_result') this.turn.steps.push({ name: data.name, line: data.line, ok: data.ok })
     if (event === 'done') {
       this.ended = true
       this.endedAt = Date.now()
@@ -1927,6 +1951,7 @@ function answeredTurn(user, answer) {
     parts: [{ type: 'text', text: answer }],
     reply_attachments: [],
     jobIds: [],
+    steps: [],
     stopped: null,
     ending: null,
   }
@@ -2423,6 +2448,7 @@ async function handle(req, res) {
       parts: [],
       reply_attachments: [],
       jobIds: [],
+      steps: [],
       stopped: null,
       ending: null,
     }

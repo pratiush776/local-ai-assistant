@@ -203,7 +203,7 @@ describe('the show and changed events', () => {
 
   it('reach the page as history on a turn joined from its start (after a reload)', async () => {
     const { live, hooks, show } = streaming()
-    live.join('t', { user: 'Any mail from Northwind?', user_attachments: [], parts: [], jobs: [] }, 0)
+    live.join('t', { user: 'Any mail from Northwind?', user_attachments: [], parts: [], jobs: [], steps: [] }, 0)
     await vi.waitFor(() => expect(hooks.turnEnded).toHaveBeenCalled())
     expect(hooks.shown).toHaveBeenCalledWith('t', show, false)
   })

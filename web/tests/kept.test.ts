@@ -161,7 +161,7 @@ describe("Mail's rows and emails", () => {
       shown() {},
       changed() {},
     })
-    void live.answer('t2', 'r1', 'no', 0, { user: 'hi', user_attachments: [], parts: [...parts, question], jobs: [] })
+    void live.answer('t2', 'r1', 'no', 0, { user: 'hi', user_attachments: [], parts: [...parts, question], jobs: [], steps: [] })
     return live
   }
 

@@ -108,7 +108,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from assistant import app_view, apps, mail_copy, mcp
 from assistant import voice as speech_engines
 from assistant.agent import engine, snapshot
-from assistant.api import runs
+from assistant.api import labels, runs
 from assistant.api.speech import Speech
 from assistant.conversations import attachments as files
 from assistant.conversations import distiller, harvest, record, retirement
@@ -1064,7 +1064,8 @@ def create_app(
     def turns(thread_id: str, running: bool) -> list[dict]:
         """The thread's turns as the screen reads them back (`engine.turns`), each with
         the picture jobs made in it (`media_jobs`, oldest first), and the picture of
-        each one done after the files its replies carry. A turn that is waiting on a
+        each one done after the files its replies carry, and with its steps, in the
+        lines its stream gave them (`labels.steps`). A turn that is waiting on a
         question (a tool that asks before it changes something) reads as stopped with ``needs_decision``, as its stream ended; it is the
         thread's last turn, until the question is answered or the next message is
         sent. A change that was said yes to and has no result while no turn is
@@ -1073,7 +1074,9 @@ def create_app(
         made: dict[str, list[media_jobs.Job]] = {}
         for job in media_jobs.of_thread(thread_id, db_path=db_path):
             made.setdefault(job.turn_id, []).append(job)
+        steps = labels.steps(record.entries(thread_id, db_path=db_path))
         for turn in found:
+            turn["steps"] = steps.get(turn["turn_id"], [])
             own = made.get(turn["turn_id"], [])
             turn["jobs"] = [media_jobs.page(job, db_path=db_path) for job in own]
             drawn = [media_jobs.attachment(job) for job in own]
