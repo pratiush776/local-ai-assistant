@@ -223,23 +223,24 @@ def test_the_screen_check_reads_what_a_tool_left_after_the_last_message(
     model_server,
 ):
     seed = [{"text": "Submit the receipt", "date": "2024-05-15"}]
-    listing = final(tool_calls=[tool_call("list_reminders", {})])
+    # the list, then the reply after it, which asks for no tool and is dropped unseen
+    listing = (final(tool_calls=[tool_call("list_reminders", {})]), reply("Held."))
     steps = [{"say": "show today's"}, {"say": "close it"}]
     closed = case(steps, "unchanged", seed=seed, screen="closed")
     still = case(steps, "unchanged", seed=seed, screen={"app": "reminders"})
 
-    assert wrong(closed, model_server, listing, final(tool_calls=[CLOSE])) == []
-    assert wrong(still, model_server, listing, final(tool_calls=[CLOSE])) == [
+    assert wrong(closed, model_server, *listing, final(tool_calls=[CLOSE])) == []
+    assert wrong(still, model_server, *listing, final(tool_calls=[CLOSE])) == [
         "the screen shows nothing, not reminders"
     ]
     # the list shown in the first turn is only the screen the second was read with
-    assert wrong(still, model_server, listing, reply("Okay.")) == [
+    assert wrong(still, model_server, *listing, reply("Okay.")) == [
         "nothing was put on the screen after the last message"
     ]
     tab = case(
         steps[:1], "unchanged", seed=seed, screen={"app": "reminders", "tab": "done"}
     )
-    [problem] = wrong(tab, model_server, listing)
+    [problem] = wrong(tab, model_server, *listing)
     assert problem.startswith("reminders shows the ") and problem.endswith(", not done")
 
 
@@ -338,4 +339,4 @@ def test_every_stored_conversation_is_well_formed(stored):
 
 def test_the_stored_conversations_have_ids_of_their_own():
     ids = [c["id"] for c in walkthrough_eval.load_cases()]
-    assert len(ids) == len(set(ids)) == 26
+    assert len(ids) == len(set(ids)) == 28

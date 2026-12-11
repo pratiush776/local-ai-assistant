@@ -52,7 +52,8 @@ ROWS_TAIL = (
 # moved away or deleted, or the user's tab has none). Not sampled.
 EMPTY = "Calendar is open on the screen. Its list ({what}) is empty."
 # The turn's answer when a list was shown (the result's ``answer``): code writes this
-# one line and ends the turn. Provisional. A list cut at `BATCH` rows says how many
+# one line and ends the turn, unless the model's next reply asks for a tool (the rest of
+# the request). Provisional. A list cut at `BATCH` rows says how many
 # matched (`{count}`) and how many it shows (`LISTED_CUT`).
 LISTED = "You have {count} {what}."
 LISTED_CUT = "You have {count} {what}. Showing the first {shown}."

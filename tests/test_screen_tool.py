@@ -4,7 +4,8 @@ any app opened by its name, also with nothing open. A tab or an app is named as 
 person names it. It keeps nothing: it reads what is on the screen from the snapshot its
 reply was written from, and says what it shows (``data["shown"]``), which the turn
 engine records and sends the page as a ``show``; a close is the ``show`` with no app.
-Alone in its reply, the turn ends on its one coded line, with no second model call.
+Alone in its reply, the model is asked once more, its reply held back: one that asks
+for no tool is dropped, and the turn ends on the step's one coded line.
 
 The apps' providers are fakes (`test_snapshot.Shelf`), the model is scripted; no model
 server, no network.
@@ -58,7 +59,7 @@ def asked(action, **more):
 def test_back_with_an_email_open_shows_the_list_it_was_opened_from(
     model_server, db, shelves
 ):
-    model_server.script(asked("back"))
+    model_server.script(asked("back"), reply("Held back."))
 
     events = turn(db, "go back", email_open())
 
@@ -75,9 +76,10 @@ def test_back_with_an_email_open_shows_the_list_it_was_opened_from(
     assert (kept.source, kept.open) == ("tool", None)
     assert kept.rows == ((Ref("mail", "m1"), 1), (Ref("mail", "m2"), 2))
     assert results(db)[-1]["result"] == "The list is showing again."
-    # alone in its reply: code ends the turn, and the model is not asked again
+    # alone in its reply: the model's next reply asks for no tool, so it is dropped and
+    # code ends the turn
     assert said(events) == "Back to the list."
-    assert len(model_server.chats) == 1
+    assert len(model_server.chats) == 2
 
 
 def test_back_to_a_list_splash_made_gives_that_lists_rows(
@@ -140,6 +142,7 @@ def test_close_closes_the_island_and_a_number_after_it_asks(
 ):
     model_server.script(
         asked("close"),
+        reply("Held back."),
         final(tool_calls=[tool_call("tick", {"n": 1})]),
         reply("Which list do you mean?"),
     )
@@ -150,7 +153,7 @@ def test_close_closes_the_island_and_a_number_after_it_asks(
     assert show == {"app": None, "open": None}
     assert said(events) == "Closed Reminders."
     assert results(db)[-1]["result"] == "Reminders is closed."
-    assert len(model_server.chats) == 1
+    assert len(model_server.chats) == 2
     # read back, a close is no part: there is nothing to "Show"
     [read_back] = engine.turns(THREAD, db_path=db)
     assert [p["type"] for p in read_back["parts"]] == ["text"]
@@ -165,7 +168,7 @@ def test_close_closes_the_island_and_a_number_after_it_asks(
     assert results(db)[-1]["result"] == snapshot.NOTHING_OPENED.format(
         nouns="reminders", n=1, count="2 reminders", label="today"
     )
-    newest = model_server.chats[1].json["messages"]
+    newest = model_server.chats[2].json["messages"]
     assert [m for m in newest if m["role"] == "user"][-1]["content"] == "tick 1"
     assert said(later) == "Which list do you mean?"
 
@@ -175,7 +178,7 @@ def test_close_closes_the_island_and_a_number_after_it_asks(
 
 def test_tab_shows_the_first_batch_of_that_tabs_list(model_server, db, shelves):
     shelves["mail"].texts["m3"] = "Shop | Sale"
-    model_server.script(asked("tab", tab="unread"))
+    model_server.script(asked("tab", tab="unread"), reply("Held back."))
 
     events = turn(db, "go to unread", email_open())
 
@@ -189,7 +192,7 @@ def test_tab_shows_the_first_batch_of_that_tabs_list(model_server, db, shelves):
     ]
     assert results(db)[-1]["result"] == MAIL.shown(2, "unread")
     assert said(events) == "Switched to Unread."
-    assert len(model_server.chats) == 1
+    assert len(model_server.chats) == 2
 
 
 def test_a_tab_is_named_by_its_name_in_any_case(model_server, db, shelves):
@@ -297,7 +300,7 @@ def clock(monkeypatch):
 
 
 def test_open_the_clock_with_nothing_on_the_screen(model_server, db, shelves, clock):
-    model_server.script(asked("open", app="the clock"))
+    model_server.script(asked("open", app="the clock"), reply("Held back."))
 
     events = turn(db, "open the clock")  # nothing is open
 
@@ -307,9 +310,9 @@ def test_open_the_clock_with_nothing_on_the_screen(model_server, db, shelves, cl
     assert [(row["ref"]["id"], row["pos"]) for row in show["rows"]] == [("r1", 1)]
     assert show["open"] is None
     assert results(db)[-1]["result"] == apps.APPS["clock"].shown(1, "all")
-    # alone in its reply: code ends the turn
+    # alone in its reply: the next reply is dropped, and code ends the turn
     assert said(events) == "Opened Clock."
-    assert len(model_server.chats) == 1
+    assert len(model_server.chats) == 2
     assert snapshot.last(THREAD, db_path=db).app == "clock"
 
 

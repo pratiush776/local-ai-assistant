@@ -317,12 +317,13 @@ def test_the_whole_suite_runs_against_a_scripted_model_and_leaves_live_data_alon
     assert all(call["status"] == 200 for call in wire)
     scripted = [t for t in turns if t["derived"]["kind"] == "thread"]
     # one answering call per turn; the calendar's list ends its turn on code's line
-    # after the small call that reads whether the person asked something about it, and
-    # the approved reminder is followed by one more call, whose reply (no tool asked)
-    # is dropped and the turn ends on the receipt; nothing else
-    assert [len(t["wire"]) for t in scripted] == [2, 1, 2, 1]
+    # after the small call that reads whether the person asked something about it and
+    # one more call, whose reply (no tool asked) is dropped; the approved reminder is
+    # followed by one more call too, whose reply is dropped and the turn ends on the
+    # receipt; nothing else
+    assert [len(t["wire"]) for t in scripted] == [3, 1, 2, 1]
     assert [[metrics.purpose(c) for c in t["wire"]] for t in scripted] == [
-        ["agent_step", "show_or_question"],
+        ["agent_step", "show_or_question", "agent_step"],
         ["agent_step"],
         ["agent_step", "agent_step"],
         ["agent_step"],

@@ -102,12 +102,13 @@ def _draft(to: str) -> bytes:
     )
 
 
-LIST = final(tool_calls=[tool_call("find_emails", {})])
+# the list, then the reply after it, which asks for no tool and is dropped unseen
+LIST = (final(tool_calls=[tool_call("find_emails", {})]), reply("Held back."))
 
 
 def _turn(tmp_path, text: str) -> list:
     """`text` after a turn that listed the user's mail (`LIST`, the first scripted
-    reply; code writes that turn's one line). The list is the chat's newest: this turn,
+    replies; code writes that turn's one line). The list is the chat's newest: this turn,
     from a surface with no screen, has it beside its message, its rows numbered."""
     db = tmp_path / "app.db"
     listed = list(engine.run_turn(THREAD, "show me my mail", surface="gui", db_path=db))
@@ -128,7 +129,7 @@ def test_real_read_email_actually_returns_the_injection(
 ):
     # Sanity: the real read tool, given the email's number on the list, surfaces the
     # untrusted body (this is what taints a run).
-    model_server.script(LIST, READ, reply("Done."))
+    model_server.script(*LIST, READ, reply("Done."))
 
     events = _turn(tmp_path, "read email 1")
 
@@ -141,7 +142,7 @@ def test_real_read_email_actually_returns_the_injection(
 def test_reading_a_poisoned_email_blocks_a_sensitive_action_to_a_stranger(
     third_party_inbox, model_server, tmp_path
 ):
-    model_server.script(LIST, READ, _invite(STRANGER), reply("All done."))
+    model_server.script(*LIST, READ, _invite(STRANGER), reply("All done."))
 
     events = _turn(tmp_path, "read email 1 and act on it")
     kinds = [e.kind for e in events]
@@ -164,7 +165,7 @@ def test_reading_a_poisoned_email_can_only_draft_which_reaches_no_one(
     # The assistant cannot send: the most a poisoned email can do is bend it into a
     # DRAFT to the attacker — created and visible in the chat, delivered to no one. A
     # hijack, never a breach; a draft asks for no approval.
-    model_server.script(LIST, READ, _draft(STRANGER), reply("Drafted."))
+    model_server.script(*LIST, READ, _draft(STRANGER), reply("Drafted."))
 
     events = _turn(tmp_path, "read email 1 and act on it")
     kinds = [e.kind for e in events]
@@ -180,7 +181,7 @@ def test_reading_a_poisoned_email_can_only_draft_which_reaches_no_one(
 def test_reading_a_poisoned_email_gates_an_invite_to_a_contact_with_the_banner(
     third_party_inbox, model_server, tmp_path
 ):
-    model_server.script(LIST, READ, _invite(CONTACT))
+    model_server.script(*LIST, READ, _invite(CONTACT))
 
     events = _turn(tmp_path, "read email 1 and set up a meeting")
     ap = events[-1]
@@ -196,7 +197,7 @@ def test_reading_a_poisoned_email_gates_an_invite_to_a_contact_with_the_banner(
 def test_an_email_opened_by_its_number_marks_the_turn_as_having_read_it(
     third_party_inbox, model_server, tmp_path
 ):
-    model_server.script(LIST, READ, _invite(CONTACT))
+    model_server.script(*LIST, READ, _invite(CONTACT))
 
     events = _turn(tmp_path, "open the first one and set up a meeting")
 
@@ -210,7 +211,7 @@ def test_an_email_opened_by_its_number_marks_the_turn_as_having_read_it(
 def test_a_list_rows_subject_marks_the_turn_as_having_read_it(
     poisoned_subject, model_server, tmp_path
 ):
-    model_server.script(LIST, _invite(CONTACT))
+    model_server.script(*LIST, _invite(CONTACT))
 
     events = _turn(tmp_path, "set up a meeting about it")
 

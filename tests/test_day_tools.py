@@ -175,6 +175,7 @@ def test_a_listed_turn_shows_its_rows_and_a_later_bare_number_is_asked_about(
     receipt = remind(conn, "Submit the receipt", "2024-05-15", "16:00")
     model_server.script(
         final(tool_calls=[tool_call("list_reminders", {"date": "2024-05-15"})]),
+        reply("Held back."),  # after the list: asks for no tool, dropped unseen
         final(tool_calls=[tool_call("delete_reminder", {"number": 2})]),
         reply("Which list do you mean?"),
     )

@@ -164,8 +164,11 @@ def said(events) -> str:
 
 
 def listed(model_server, thread, db):
-    """A first turn that shows the newest emails (code writes its answer)."""
-    model_server.script(final(tool_calls=[tool_call("find_emails", {})]))
+    """A first turn that shows the newest emails (code writes its answer: the model's
+    next reply asks for no tool, and is dropped unseen)."""
+    model_server.script(
+        final(tool_calls=[tool_call("find_emails", {})]), reply("Held back.")
+    )
     return turn(thread, db, "show me my mail")
 
 
@@ -250,7 +253,7 @@ def test_a_shown_list_ends_the_turn_with_a_line_code_writes_and_no_match_does_no
 ):
     events = listed(model_server, thread, db)
 
-    assert len(model_server.chats) == 1  # the model is not asked again
+    assert len(model_server.chats) == 2  # asked again: its reply is dropped
     assert said(events) == "Here are your 3 latest emails."
     [done] = [e for e in events if e.kind == "done"]
     assert done.text == said(events)
@@ -259,10 +262,11 @@ def test_a_shown_list_ends_the_turn_with_a_line_code_writes_and_no_match_does_no
     assert parts[-1] == {"type": "text", "text": said(events)}
 
     model_server.script(
-        final(tool_calls=[tool_call("find_emails", {"sender": "Sarah Chen"})])
+        final(tool_calls=[tool_call("find_emails", {"sender": "Sarah Chen"})]),
+        reply("Held back."),
     )
     events = turn(thread, db, "anything from Sarah?")
-    assert len(model_server.chats) == 2
+    assert len(model_server.chats) == 4
     assert said(events) == "1 email from Sarah Chen is on the screen."
 
     model_server.script(
@@ -270,7 +274,7 @@ def test_a_shown_list_ends_the_turn_with_a_line_code_writes_and_no_match_does_no
         reply("Nothing from them."),
     )
     events = turn(thread, db, "anything from Nobody Known?")
-    assert len(model_server.chats) == 4  # no match: the model answers
+    assert len(model_server.chats) == 6  # no match: the model answers
     assert said(events) == "Nothing from them."
 
 

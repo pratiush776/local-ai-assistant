@@ -87,7 +87,8 @@ LEFT_OUT = (
     '"find": what you are looking for.]'
 )
 # The turn's answer when a list was shown (the result's ``answer``): code writes this
-# one line and ends the turn, since the model has no rows to go on in that turn.
+# one line and ends the turn, since the model has no rows to go on in that turn, unless
+# the model's next reply asks for a tool (the rest of the request).
 LISTED_LATEST = "Here are your {count} latest emails."
 LISTED_LATEST_ONE = "Here is your latest email."
 LISTED = "{count} {what} are on the screen."

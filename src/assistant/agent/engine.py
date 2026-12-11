@@ -583,6 +583,17 @@ def _read(names: list[str]) -> list[tuple[str, str | None]]:
 
 
 @dataclass
+class _Held:
+    """What a turn ends on when the reply it holds back is dropped (`_Turn.held`):
+    the fact lines of the changes the user said yes to, by request id (`confirmed`,
+    `_confirm`), or the line code writes after a step that only changed the screen
+    (`line`, `_record_line`)."""
+
+    confirmed: dict[str, str] = field(default_factory=dict)
+    line: str | None = None
+
+
+@dataclass
 class _Turn:
     """One turn: where it lives and its settings, plus what this run of the loop has
     seen that the record does not hold (model time, calls that left no reply, the
@@ -607,10 +618,13 @@ class _Turn:
     answer: list[str] = field(default_factory=list)  # replies since the last tool step
     wrote: bool = False  # a write tool ran and succeeded this turn (honesty floor)
     last_call: dict | None = None  # the gateway's record of the latest call
-    # the answer code writes when this step showed an app's new list the person only
-    # wanted to see, or ran a tool whose result carries the turn's last sentence
-    # (`_coded_answer`)
+    # the answer code writes when this step ran a tool whose result carries the turn's
+    # last sentence (a picture started): the turn ends on it (`_coded_answer`)
     coded: str | None = None
+    # the line code writes when this step only changed the screen: an app's new list
+    # the person only wanted to see, or `screen` alone (back, close, a tab, an app
+    # opened); the turn ends on it unless the reply after it asks for a tool (`_Held`)
+    screen_line: str | None = None
     # the snapshots rendered in full in this part, by id (`snapshot.render`), so its
     # later requests begin the same; and what the latest request built carried of text
     # written by others (`snapshot.texts`)
@@ -621,10 +635,9 @@ class _Turn:
     # how the started pictures' results are shown (`picture_tools.result_lines`), read
     # at this part's first request, so its later requests begin the same
     picture_lines: dict[int, str] | None = None
-    # the fact lines of the changes made after a yes, by request id, while the reply
-    # that follows them is held back (`_stream`): the turn ends on them unless that
-    # reply asks for a tool (`_advance`, `_end`)
-    held: dict[str, str] | None = None
+    # what the turn ends on while the reply after a step is held back (`_stream`): it
+    # ends on it unless that reply asks for a tool (`_advance`, `_end`)
+    held: _Held | None = None
 
     def __post_init__(self) -> None:
         self.context = self.settings.context or context_settings(self.model)
@@ -1402,12 +1415,13 @@ def _dropped(turn: _Turn) -> None:
     its ``approval_request``. The reply in flight was already recorded with what
     reached the user (`_stream`). Every request of the turn without a result gets one
     saying it was not run, then a ``cancelled`` note says the surface stopped it and
-    a ``cleared`` note ends the turn. A turn stopped while the reply after a yes's
-    changes was held back keeps their fact lines (`_confirm`). Nothing is yielded: a
-    closing generator can not. The next request is then well formed: user, the
-    partial reply, user."""
+    a ``cleared`` note ends the turn. A turn stopped while the reply after a step was
+    held back keeps what it held, recorded as its reply (`_fall_back`): the fact lines
+    of a yes's changes, or code's line after a step that only changed the screen.
+    Nothing is yielded: a closing generator can not. The next request is then well
+    formed: user, the partial reply, user."""
     if turn.held is not None:
-        _confirm(turn)
+        _fall_back(turn)
     for waiting in record.unanswered_requests(turn.thread_id, db_path=turn.db_path):
         if waiting.still_open and waiting.turn_id == turn.turn_id:
             record.append_tool_result(
@@ -1428,8 +1442,10 @@ def _dropped(turn: _Turn) -> None:
 def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, bool]:
     """The caller's first step (`run_turn`'s `requests`): recorded as a reply with no
     text, resolved against the whole menu, then the turn goes on as after any tool
-    step: a step that carries the turn's answer for code to write (`_Turn.coded`)
-    ends it with that, as in `_advance`. Returns as `_advance` does."""
+    step, as in `_advance`: a step that carries the turn's last sentence for code to
+    write (`_Turn.coded`) ends it with that; after a step that only changed the screen
+    (`_Turn.screen_line`), the model's next reply is held back. Returns as `_advance`
+    does."""
     entry = record.append_assistant(
         turn.thread_id,
         turn.turn_id,
@@ -1438,7 +1454,7 @@ def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, boo
         stop_reason=None,
         db_path=turn.db_path,
     )
-    turn.coded = None
+    turn.coded = turn.screen_line = None
     outcome = yield from _resolve(
         turn, entry.payload["requests"], menu=registry.names()
     )
@@ -1446,14 +1462,15 @@ def _first_step(turn: _Turn, requests: list[dict]) -> Generator[Event, None, boo
         return False
     if outcome != "done":
         return (yield from _end(turn, outcome))
-    if turn.coded is not None and not _failed(turn, entry.payload["requests"]):
-        return (yield from _coded_answer(turn, turn.coded))
+    if not _failed(turn, entry.payload["requests"]):
+        if turn.coded is not None:
+            return (yield from _coded_answer(turn, turn.coded))
+        if turn.screen_line is not None:
+            return (yield from _advance(turn, held=_Held(line=turn.screen_line)))
     return (yield from _advance(turn))
 
 
-def _advance(
-    turn: _Turn, *, confirmed: dict[str, str] | None = None
-) -> Generator[Event, None, bool]:
+def _advance(turn: _Turn, *, held: _Held | None = None) -> Generator[Event, None, bool]:
     """D3 steps 3 to 7, from wherever the turn stands. Returns True when the turn
     ended (``done`` was emitted), False when it paused for approval.
 
@@ -1463,19 +1480,25 @@ def _advance(
     (L1: a continuation would make this model server repeat the partial text, and at
     the default limits it would have almost no time left).
 
-    After changes the user said yes to were all made (`confirmed`: their fact lines,
-    by request id, `_confirmed`), the first reply is held back until it ends
-    (`_Turn.held`). One that asks for a tool and was not cut is shown, and the turn
-    goes on as after any reply; each change's fact line is then kept for the short
-    form of its result (`builder.FACT_LINE`). Any other is dropped unseen, and the
-    turn ends on the changes (`_end`), stopped as that reply was (the user, the
-    deadline, a model that failed), else normally.
+    The reply after some steps is held back until it ends (`_Turn.held`): the first,
+    after changes the user said yes to were all made (`held`, their fact lines,
+    `_confirmed`); and the next after any step of this loop or the caller's that only
+    changed the screen (code's line, `_Turn.screen_line`). One that asks for a tool
+    and was not cut is shown, and the turn goes on as after any reply; each change's
+    fact line is then kept for the short form of its result (`builder.FACT_LINE`),
+    and code's line is neither shown nor kept: the step's result told the model what
+    it did, and the screen shows it. Any other is dropped unseen, and the turn ends on
+    what was held (`_end`, `_fall_back`), stopped as that reply was (the user, the
+    deadline, a model that failed), else normally. A turn that offers the model no
+    tool ends on it at once, with no model call: that reply could only be dropped.
 
     What each request carries of text written by others is kept before it is sent
     (`_Turn.mark_read`)."""
-    turn.held = confirmed
+    turn.held = held
     retried = False  # the one extra call for an empty reply is spent
     while True:
+        if turn.held is not None and not turn.schemas():
+            return (yield from _end(turn, None))
         stop = turn.running.interruption()
         if stop:
             return (yield from _end(turn, stop))
@@ -1496,7 +1519,7 @@ def _advance(
             stopped = reply.failed or _CUT_STOPS.get(reply.cut_by or "")
             return (yield from _end(turn, stopped, error=reply.error))
         if turn.held is not None:
-            for request_id, line in turn.held.items():
+            for request_id, line in turn.held.confirmed.items():
                 turn.note(builder.FACT_LINE, {"request_id": request_id, "line": line})
             turn.held = None
         if reply.failed:
@@ -1509,14 +1532,17 @@ def _advance(
                 yield from _not_run(turn, reply.requests, NOT_RUN_TIME)
                 return (yield from _end(turn, "time"))
             if turn.wrap_reason is None:
-                turn.coded = None
+                turn.coded = turn.screen_line = None
                 outcome = yield from _resolve(turn, reply.requests)
                 if outcome == "paused":
                     return False
                 if outcome != "done":
                     return (yield from _end(turn, outcome))
-                if turn.coded is not None and not _failed(turn, reply.requests):
-                    return (yield from _coded_answer(turn, turn.coded))
+                if not _failed(turn, reply.requests):
+                    if turn.coded is not None:
+                        return (yield from _coded_answer(turn, turn.coded))
+                    if turn.screen_line is not None:
+                        turn.held = _Held(line=turn.screen_line)
                 turn.answer.clear()  # the answer is what comes after the last step
                 retried = False
                 continue
@@ -1549,24 +1575,48 @@ def _failed(turn: _Turn, requests: list[dict]) -> bool:
 
 
 def _coded_answer(turn: _Turn, text: str) -> Generator[Event, None, bool]:
-    """End the turn with `text`, the one line code writes after a step showed a new
-    list of an app the person only wanted to see, or after a tool whose result carries
-    the turn's last sentence (a picture started) (`_Turn.coded`), in place of another
-    model call: after a list the model was told only how many rows are on the screen,
-    so it has nothing to go on but to list them again; after a picture started, there
-    is nothing more to say. Recorded as a reply and handed out as ``delta`` text like a model's answer, so
-    the record, the page and the next request see a normal answer. An empty `text` (a
-    video started: its job is the answer) ends the turn with no reply and no words."""
+    """End the turn with `text`, the sentence a tool's result carries for the turn's
+    end (a picture started) (`_Turn.coded`), in place of another model call: there is
+    nothing more to say. Written as a line of code's (`_record_line`, `_show_line`).
+    An empty `text` (a video started: its job is the answer) ends the turn with no
+    reply and no words."""
+    if text:
+        _record_line(turn, text)
+        yield from _show_line(turn, text)
+    return (yield from _end(turn, None))
+
+
+def _record_line(turn: _Turn, text: str) -> None:
+    """Record `text`, a line code writes for the turn's answer, as a reply, so the
+    record, the page and the next request see a normal answer; it is the turn's
+    answer. An empty `text` records nothing."""
     if not text:
-        return (yield from _end(turn, None))
+        return
     record.append_assistant(
         turn.thread_id, turn.turn_id, text, stop_reason="stop", db_path=turn.db_path
     )
+    turn.answer[:] = [text]
+
+
+def _show_line(turn: _Turn, text: str) -> Iterator[Event]:
+    """Hand out `text`, code's line just recorded (`_record_line`), as ``delta`` text
+    like a model's answer, set off from what the turn showed before it."""
     if len(_shown_parts(turn.own_entries())) > 1:
         yield Event("delta", text=SHOWN_SEPARATOR)
     yield Event("delta", text=text)
-    turn.answer[:] = [text]
-    return (yield from _end(turn, None))
+
+
+def _fall_back(turn: _Turn) -> tuple[str, str | None]:
+    """The turn ends on what it held while the reply after its step was held back
+    (`_Turn.held`), that reply dropped: recorded as the turn's reply. Returns the text
+    the person is to be shown of it and the sentence to be spoken: after a yes, nothing
+    shown and the changes' fact lines spoken (`_confirm`); after a step that only
+    changed the screen, code's line shown (`_record_line`), nothing more spoken."""
+    held, turn.held = turn.held, None
+    if held.line is None:
+        return "", _confirm(turn, held.confirmed)
+    _record_line(turn, held.line)
+    return held.line, None
 
 
 def _confirmed(turn: _Turn, entry_id: int) -> dict[str, str] | None:
@@ -1596,13 +1646,13 @@ def _confirmed(turn: _Turn, entry_id: int) -> dict[str, str] | None:
     return {i: lines[i] for i in ids}
 
 
-def _confirm(turn: _Turn) -> str:
-    """The turn ends on the changes the user said yes to (`_Turn.held`), with nothing
-    of its own after them: their fact lines are recorded as one reply, which the model
-    reads and the person is not shown (`ACKNOWLEDGED`, with no words: the receipt is
-    the confirmation). Returns the lines as one sentence, to be spoken."""
-    line = " ".join(turn.held.values())
-    turn.held = None
+def _confirm(turn: _Turn, lines: dict[str, str]) -> str:
+    """The turn ends on the changes the user said yes to (their fact `lines`, by
+    request id), with nothing of its own after them: the lines are recorded as one
+    reply, which the model reads and the person is not shown (`ACKNOWLEDGED`, with no
+    words: the receipt is the confirmation). Returns the lines as one sentence, to be
+    spoken."""
+    line = " ".join(lines.values())
     entry = record.append_assistant(
         turn.thread_id, turn.turn_id, line, stop_reason="stop", db_path=turn.db_path
     )
@@ -1687,8 +1737,8 @@ class _Reply:
     held: bool = False  # held back and dropped (`_Turn.held`): unrecorded, unseen
 
 
-# How a reply held back after a yes's changes was cut, as the `stopped` the turn ends
-# with (`_advance`).
+# How a reply held back after a step was cut, as the `stopped` the turn ends with
+# (`_advance`).
 _CUT_STOPS = {"user": "cancelled", "deadline": "time"}
 
 
@@ -1971,14 +2021,14 @@ def _run_tool(
     with the turn (`snapshot.record`) and handed out as a ``show`` event; one that
     changed items (``data["changed"]``) as a ``changed`` event, also when it failed
     for others of its items. A list its app's list tool showed, as the only request
-    of its reply (`_alone`), either carries the turn's answer for code to write
-    (`_Turn.coded`) or, when the person asked something about it
-    (`show_or_question`), is recorded as its rows with details for the model to
-    answer from (the result's ``details``, `builder.LIST_QUESTION`). Beside other
+    of its reply (`_alone`), either carries the line code writes for the turn's answer
+    unless the model goes on (`_Turn.screen_line`) or, when the person asked something
+    about it (`show_or_question`), is recorded as its rows with details for the model
+    to answer from (the result's ``details``, `builder.LIST_QUESTION`). Beside other
     requests it is neither: the model answers from all their results, the list read
-    beside its result as any snapshot is. So too `screen` (back, close, a tab): alone
-    in its reply, its result carries the turn's answer for code to write, with no
-    call to ask whether the person asked something.
+    beside its result as any snapshot is. So too `screen` (back, close, a tab, an app
+    opened): alone in its reply, its result carries code's line, with no call to ask
+    whether the person asked something.
 
     ``tool_call`` is handed out before the tool runs, so a surface can show a slow
     tool (a web search) while it works; ``tool_result`` after its result is recorded.
@@ -2046,14 +2096,14 @@ def _run_tool(
         )
         turn.note(builder.LIST_QUESTION, {"request_id": request["id"], "head": head})
     elif listed:
-        turn.coded = answer
+        turn.screen_line = answer
     elif (
         request["name"] == screen_tool.NAME
         and not result.failed
         and isinstance(answer, str)
         and _alone(turn, request)
     ):
-        turn.coded = answer  # back, close, a tab: nothing more to say
+        turn.screen_line = answer  # back, close, a tab, an app opened
     changed = None
     if isinstance(data.get("changed"), list):  # a partly failed change too
         changed = snapshot.changed(data["changed"])
@@ -2384,11 +2434,10 @@ def _resume(
     asked, as after any step; when the reply's requests were all changes the user said
     yes to and all made (none declined, failed or run without asking: `_confirmed`),
     its next reply is held back, and the turn ends on the changes unless that reply
-    asks for a tool (`_advance`). A turn that offers the model no tool ends on them at
-    once, with no model call: that reply could only be dropped. A request said yes to
-    whose result carries the sentence the turn ends with (its ``reply``: a picture
-    started) ends it with that sentence instead (`_coded_answer`), when none of the
-    reply's requests failed."""
+    asks for a tool (`_advance`; a turn that offers the model no tool ends on them at
+    once). A request said yes to whose result carries the sentence the turn ends with
+    (its ``reply``: a picture started) ends it with that sentence instead
+    (`_coded_answer`), when none of the reply's requests failed."""
     request = {"id": waiting.id, "name": waiting.name, "arguments": waiting.arguments}
     reply = None  # the sentence the change said yes to ends the turn with, if any
     if approved:
@@ -2410,10 +2459,8 @@ def _resume(
     if isinstance(reply, str) and not _failed(turn, _requests_of(turn, waiting)):
         return (yield from _coded_answer(turn, reply))
     lines = _confirmed(turn, waiting.entry_id)
-    if lines is not None and not turn.schemas():
-        turn.held = lines
-        return (yield from _end(turn, None))
-    return (yield from _advance(turn, confirmed=lines))
+    held = _Held(confirmed=lines) if lines is not None else None
+    return (yield from _advance(turn, held=held))
 
 
 def _requests_of(turn: _Turn, waiting: record.ToolRequest) -> list[dict]:
@@ -2447,10 +2494,13 @@ def _end(
     correction is part of the answer and does not.
     ``done.text`` is the answer (the text since the last tool step) plus the sentence,
     set off only when that answer has text: the answer, not the transcript. A turn
-    that ends while the reply after a yes's changes is held back (`_Turn.held`) ends
-    on those changes (`_confirm`), and carries their fact lines as one sentence to be
-    spoken (``done.data["spoken"]``)."""
-    spoken = _confirm(turn) if turn.held is not None else None
+    that ends while the reply after a step is held back (`_Turn.held`) ends on what
+    it held (`_fall_back`), before the sentence: after a yes, the changes, whose fact
+    lines ``done`` carries as one sentence to be spoken (``done.data["spoken"]``);
+    after a step that only changed the screen, code's line, shown and the answer."""
+    shown, spoken = _fall_back(turn) if turn.held is not None else ("", None)
+    if shown:
+        yield from _show_line(turn, shown)
     answer = "".join(turn.answer)
     written = sentence is not None
     if not written:
@@ -2866,8 +2916,8 @@ def _summary_text(digest: str, plan: builder.SummaryPlan) -> str:
 
 # ---------- a list shown: only to see, or asked about ----------
 
-# Before a lone list tool's new list ends the turn with its one line (`_coded_answer`),
-# one small call reads the person's newest message: whether seeing the list answers it
+# Before a lone list tool's new list carries its one line (`_Turn.screen_line`), one
+# small call reads the person's newest message: whether seeing the list answers it
 # ("show") or it asks something about it ("question": the model answers from the list
 # with details, `builder.LIST_QUESTION`). Sampled: keep byte for byte.
 SHOW_OR_QUESTION = (

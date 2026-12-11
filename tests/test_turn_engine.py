@@ -20,12 +20,14 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+import test_snapshot
 from fake_model_server import Stalled, final, overflow, piece, reply, tool_call
 from test_machine import GEMMA_END
 
 from assistant import clock
 from assistant import events as shared_events  # the tests' own `events` are lists
-from assistant.agent import between_turns, engine, honesty, security
+from assistant.agent import between_turns, engine, honesty, security, snapshot
+from assistant.app_view import Ref
 from assistant.context import builder
 from assistant.conversations import record
 from assistant.models import gateway, local
@@ -971,6 +973,280 @@ def test_a_turn_that_goes_on_after_a_yes_may_say_the_change_was_made(
     # the change the yes made is a real write: the honesty floor has nothing to correct
     assert "corrected_claim" not in done(resumed).data
     assert honesty.CORRECTION not in said(resumed)
+
+
+# ---------- after a screen or list step, the model looks once more ----------
+
+
+shelves = test_snapshot.shelves  # the apps' providers, fakes
+
+# What `screen` returns, by action, as the real one would for Mail: the model reads
+# the result, and code's line is the ``answer``.
+MOVES = {
+    "close": ToolResult(
+        "Mail is closed.",
+        data={"shown": dict(snapshot.CLOSED), "answer": "Closed Mail."},
+    ),
+    "open": ToolResult(
+        "Mail shows no emails.",
+        data={
+            "shown": {
+                "app": "mail",
+                "what": {"tab": "all", "q": None, "label": "all"},
+                "rows": [],
+                "open": None,
+            },
+            "answer": "Opened Mail.",
+        },
+    ),
+}
+CLOSE_MAIL = final(tool_calls=[tool_call("screen", {"action": "close"})])
+OPEN_MAIL = final(tool_calls=[tool_call("screen", {"action": "open", "app": "Mail"})])
+SNACKS = tool_call("web_search", {"query": "healthy snacks"})
+# A list of today's reminders the person only wanted to see (`show_or_question` says
+# "show" in every test), as the real list tool returns it.
+TODAYS = ToolResult(
+    "1 reminder is on the screen.",
+    data={
+        "shown": {
+            "app": "reminders",
+            "what": {"tab": "today", "q": None, "label": "today"},
+            "rows": [(Ref("reminder", "r1"), 1)],
+            "open": None,
+        },
+        "answer": "You have 1 reminder today.",
+        "details": "1. Call the bank",
+    },
+)
+
+
+@pytest.fixture
+def moves(monkeypatch, ran):
+    """`screen` answers by its action (`MOVES`); every other tool as `ran` answers."""
+    others = registry.run
+
+    def execute(name, args):
+        if name == "screen":
+            ran.calls.append((name, args))
+            return MOVES[args["action"]]
+        return others(name, args)
+
+    monkeypatch.setattr(registry, "run", execute)
+    return ran
+
+
+def test_a_lone_screen_step_asks_once_more_and_a_reply_with_no_tool_is_dropped(
+    model_server, db, moves
+):
+    model_server.script(CLOSE_MAIL, reply("I closed Mail for you."))
+
+    events = turn(db, "close the mail app")
+
+    # exactly one more call, reading the step's result
+    assert len(model_server.chats) == 2
+    assert tool_messages(model_server.chats[1])[-1]["content"] == "Mail is closed."
+    # none of its text is shown or recorded: the turn ends on code's line, its events
+    # those of a turn with no extra call but the extra call's own record
+    assert kinds(events) == [
+        "model_call",
+        "tool_call",
+        "tool_result",
+        "show",
+        "model_call",
+        "delta",
+        "done",
+    ]
+    assert said(events) == done(events).text == "Closed Mail."
+    assert "stopped" not in done(events).data
+    assert recorded_replies(db) == ["", "Closed Mail."]
+    assert done(events).data["steps"] == 3  # the dropped call counts as a step
+    assert last_shown(db) == "Closed Mail."
+
+
+def test_a_lone_screen_step_then_a_reply_with_a_tool_goes_on(model_server, db, moves):
+    looking = piece("Looking that up.") + final(tool_calls=[SNACKS])
+    model_server.script(CLOSE_MAIL, looking, reply("Nuts and fruit are good."))
+
+    events = turn(db, "close the mail app and look for good healthy snacks")
+
+    assert [name for name, _ in moves.calls] == ["screen", "web_search"]
+    # the held reply asked for a tool: its text is shown, its call runs; code's line
+    # is neither shown nor recorded
+    assert said(events) == f"Looking that up.{SEP}Nuts and fruit are good."
+    assert done(events).text == "Nuts and fruit are good."
+    assert "stopped" not in done(events).data
+    assert recorded_replies(db) == ["", "Looking that up.", "Nuts and fruit are good."]
+    assert "Closed Mail." not in last_shown(db)
+
+
+def test_a_list_only_to_see_then_a_screen_step_then_no_tool_ends_on_its_line(
+    model_server, db, moves, shelves
+):
+    moves.results["list_reminders"] = TODAYS
+    model_server.script(
+        final(tool_calls=[tool_call("list_reminders", {})]),
+        OPEN_MAIL,
+        reply("Mail is open."),
+    )
+
+    events = turn(db, "show my reminders, then open mail")
+
+    assert [name for name, _ in moves.calls] == ["list_reminders", "screen"]
+    assert [show["app"] for show in (e.data for e in events if e.kind == "show")] == [
+        "reminders",
+        "mail",
+    ]
+    # the list's line is not shown: the model went on; the step after it is the last
+    assert len(model_server.chats) == 3
+    assert said(events) == done(events).text == "Opened Mail."
+    assert recorded_replies(db) == ["", "", "Opened Mail."]
+
+
+def test_two_lone_screen_steps_in_a_row_then_an_answer(model_server, db, moves):
+    model_server.script(
+        CLOSE_MAIL,
+        OPEN_MAIL,
+        final(tool_calls=[SNACKS]),
+        reply("Nuts and fruit are good."),
+    )
+
+    events = turn(db, "close mail, open it again, then look for healthy snacks")
+
+    assert [name for name, _ in moves.calls] == ["screen", "screen", "web_search"]
+    assert said(events) == done(events).text == "Nuts and fruit are good."
+    assert recorded_replies(db) == ["", "", "", "Nuts and fruit are good."]
+
+
+def test_a_failed_call_after_a_screen_step_keeps_its_line_and_says_so(
+    model_server, db, moves
+):
+    model_server.script(CLOSE_MAIL, httpx.ConnectError("down"))
+
+    events = turn(db, "close the mail app")
+
+    assert done(events).data["stopped"] == "model_error"
+    ending = engine._ending(engine.ENDINGS["model_error"], shown=True)
+    assert said(events) == f"Closed Mail.{ending}"
+    assert recorded_replies(db) == ["", "Closed Mail."]
+
+
+def test_a_stop_during_the_held_reply_after_a_screen_step_keeps_its_line(
+    model_server, db, moves
+):
+    stalled = Stalled(before=piece("Hidden words "))
+    model_server.script(CLOSE_MAIL, stalled)
+    running = Background(started("close the mail app", db))
+    wait_for(stalled.stalled, "the call after the step")
+
+    assert engine.cancel(THREAD)
+
+    events = running.join()
+    assert stalled.closed.is_set()
+    assert done(events).data["stopped"] == "cancelled"
+    assert said(events) == "Closed Mail."  # the held words never reached the person
+    assert recorded_replies(db) == ["", "Closed Mail."]
+
+
+def test_the_deadline_during_the_held_reply_after_a_screen_step_keeps_its_line(
+    model_server, db, moves
+):
+    stalled = Stalled(before=piece("Hidden words "))
+    model_server.script(CLOSE_MAIL, stalled)
+
+    events = turn(db, "close the mail app", turn_seconds=0.3)
+
+    assert stalled.closed.is_set()
+    assert done(events).data["stopped"] == "time"
+    ending = engine._ending(engine.ENDINGS["time"], shown=True)
+    assert said(events) == f"Closed Mail.{ending}"
+    assert recorded_replies(db) == ["", "Closed Mail."]
+
+
+def test_the_surface_closing_on_the_held_reply_after_a_screen_step_keeps_its_line(
+    model_server, db, moves
+):
+    model_server.script(CLOSE_MAIL, reply("Never shown."))
+    events = started("close the mail app", db)()
+
+    taken = until(events, "model_call") + until(events, "model_call")  # the held one
+    events.close()
+
+    # a closing generator can not hand the line out, but it is the turn's reply
+    assert said(taken) == ""
+    assert recorded_replies(db) == ["", "Closed Mail."]
+    [(cancelled, by), (cleared, how)] = notes(db)[-2:]
+    assert (cancelled, by, cleared, how["stopped"]) == (
+        "cancelled",
+        {"by": "surface"},
+        "cleared",
+        "cancelled",
+    )
+    # the next request is well formed and reads the line as the turn's reply
+    model_server.script(reply("Sure."))
+    turn(db, "thanks")
+    assert messages(model_server.chats[-1])[-2] == {
+        "role": "assistant",
+        "content": "Closed Mail.",
+    }
+
+
+def test_a_picture_started_still_ends_the_turn_with_no_model_call(
+    model_server, db, ran
+):
+    ran.results["calculate"] = ToolResult("Started.", data={"reply": "Drawing it."})
+    model_server.script(
+        final(tool_calls=[tool_call("calculate", {"expression": "1+1"})]),
+        reply("never asked for"),
+    )
+
+    events = turn(db, "draw me a cat")
+
+    assert len(model_server.chats) == 1
+    assert said(events) == done(events).text == "Drawing it."
+
+
+@pytest.mark.parametrize(("scope", "calls"), [((), 0), (None, 1)])
+def test_a_callers_screen_step_looks_once_more_only_when_the_turn_offers_tools(
+    model_server, db, moves, scope, calls
+):
+    model_server.script(reply("never shown"))
+    close = [{"name": "screen", "arguments": {"action": "close"}}]
+
+    events = first_step(db, close, text="close mail", tools=scope)
+
+    # a turn whose scope offers no tool ends on code's line at once: the reply after
+    # it could only be dropped
+    assert len(model_server.chats) == calls
+    assert said(events) == done(events).text == "Closed Mail."
+    assert recorded_replies(db) == ["", "Closed Mail."]
+
+
+def test_the_step_limit_ends_a_runaway_chain_of_screen_steps(model_server, db, moves):
+    back = final(tool_calls=[tool_call("screen", {"action": "back"})])
+    model_server.script(CLOSE_MAIL, OPEN_MAIL, back, reply("I stopped there."))
+
+    events = turn(db, "close mail and keep moving around", max_steps=2)
+
+    # the two steps ran; the third asked under the wrap-up is not run, and the last
+    # call, with no menu, answers
+    assert [name for name, _ in moves.calls] == ["screen", "screen"]
+    assert ("wrap_up", {"reason": "max_steps"}) in notes(db)
+    assert results(db)[-1]["result"] == engine.NOT_RUN_OUT_OF_STEPS
+    assert done(events).data["stopped"] == "max_steps"
+    assert said(events) == done(events).text == "I stopped there."
+
+
+def test_the_repeat_guard_ends_a_chain_that_asks_for_the_same_step_again(
+    model_server, db, moves
+):
+    model_server.script(CLOSE_MAIL, CLOSE_MAIL, reply("never"))
+
+    events = turn(db, "close the mail app")
+
+    assert done(events).data["stopped"] == "repeat"
+    assert [name for name, _ in moves.calls] == ["screen"]  # run once
+    assert results(db)[-1]["result"] == engine.NOT_RUN_REPEAT
+    assert said(events) == engine.ENDINGS["repeat"]
 
 
 # ---------- 5. a new message while an approval is pending ----------

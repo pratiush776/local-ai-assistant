@@ -908,6 +908,7 @@ def test_in_a_turn_a_mark_asks_and_nothing_is_sent_before_the_yes(
     db = tmp_path / "app.db"
     model_server.script(
         final(tool_calls=[tool_call("find_emails", {"include_promotions": True})]),
+        reply("Held back."),  # after the list: asks for no tool, dropped unseen
         final(tool_calls=[tool_call("mark_emails", numbered([HIKE], "read"))]),
         reply("Left it unread."),
         final(tool_calls=[tool_call("mark_emails", numbered([BILL], "archive"))]),

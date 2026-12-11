@@ -6,7 +6,7 @@ what is on the screen from the snapshot the reply asking for it was written from
 (``data["shown"]``; a close is `snapshot.CLOSED`), as a list tool does; the turn
 engine records it and sends the page its ``show``. Done, the result also carries the
 turn's one-line answer (``data["answer"]``), which code writes when it was the reply's
-only request.
+only request and the model's next reply asks for no tool.
 
 It is on every menu, also while nothing is open, so the menu the model server read at
 the start of a chat stays the same: with nothing on the screen it opens an app, and to

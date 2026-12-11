@@ -120,9 +120,12 @@ def results(events):
 
 
 def listed(model_server, thread, db, arguments=None):
-    """A first turn that shows today's reminders (code writes its answer)."""
+    """A first turn that shows today's reminders (code writes its answer: the model's
+    next reply asks for no tool, and is dropped unseen)."""
     asked = {"date": TODAY} if arguments is None else arguments
-    model_server.script(final(tool_calls=[tool_call("list_reminders", asked)]))
+    model_server.script(
+        final(tool_calls=[tool_call("list_reminders", asked)]), reply("Held back.")
+    )
     return turn(thread, db, "what are my reminders today?")
 
 
@@ -161,7 +164,8 @@ def test_a_lone_list_shows_its_rows_tells_only_how_many_and_code_ends_the_turn(
 ):
     events = listed(model_server, thread, db)
 
-    assert len(model_server.chats) == 1  # the model is not asked for words
+    # the model is asked once more; its reply, with no tool, is not its words
+    assert len(model_server.chats) == 2
     [result] = results(events)
     assert (result.data["result"], result.data["ok"]) == (SHOWN_TODAY, True)
     [show] = shows(events)
@@ -862,7 +866,7 @@ def test_a_list_only_to_see_is_shown_and_code_ends_the_turn(
 
     assert read == ["what are my reminders today?"]  # the message, exactly
     assert said(events) == "You have 3 reminders today."
-    assert len(model_server.chats) == 1
+    assert len(model_server.chats) == 2  # the held reply, dropped
     assert results(events)[0].data["result"] == SHOWN_TODAY
 
 

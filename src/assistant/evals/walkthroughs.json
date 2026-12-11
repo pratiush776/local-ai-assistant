@@ -723,5 +723,41 @@
    "app": "reminders"
   },
   "why": "a change, then a list: after the yes the turn goes on and Splash shows the reminders again"
+ },
+ {
+  "id": "close-mail-then-open-reminders",
+  "today": "2024-05-15",
+  "steps": [
+   {
+    "say": "Show my emails."
+   },
+   {
+    "say": "Close mail and open reminders."
+   }
+  ],
+  "reminders": "unchanged",
+  "screen": {
+   "app": "reminders"
+  },
+  "why": "a step on the screen, then another: after the close Splash looks once more and Reminders is open"
+ },
+ {
+  "id": "close-mail-then-search-the-web",
+  "today": "2024-05-15",
+  "steps": [
+   {
+    "say": "Show my emails."
+   },
+   {
+    "say": "Close the mail app and look for good healthy snacks."
+   }
+  ],
+  "reminders": "unchanged",
+  "must_use": [
+   "screen",
+   "web_search"
+  ],
+  "screen": "closed",
+  "why": "a step on the screen, then the rest of the request: after the close Splash looks once more and searches the web"
  }
 ]

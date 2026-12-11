@@ -850,10 +850,11 @@ def test_the_whole_suite_runs_the_new_loop_in_a_worker(live, tmp_path):
     scripted = [t for t in turns if t["derived"]["kind"] == "thread"]
     # one answering call per turn, no router: the calendar's list ends its turn on
     # code's line after the small call that reads whether the person asked something
-    # about it, and the approved reminder is followed by one more call, whose reply
-    # (no tool asked) is dropped and the turn ends on the receipt
+    # about it and one more call, whose reply (no tool asked) is dropped; the approved
+    # reminder is followed by one more call too, whose reply is dropped and the turn
+    # ends on the receipt
     assert [[metrics.purpose(c) for c in t["wire"]] for t in scripted] == [
-        ["agent_step", "show_or_question"],
+        ["agent_step", "show_or_question", "agent_step"],
         ["agent_step"],
         ["agent_step", "agent_step"],
         ["agent_step"],
@@ -917,12 +918,12 @@ def test_the_whole_suite_runs_the_new_loop_in_a_worker(live, tmp_path):
     rescored = suite.rescore(as_today, say=lambda _: None)
     old_first = next(t for t in rescored["turns"] if t["derived"]["kind"] == "thread")
     # read by shape alone, as every run of that driver always was: one token is a
-    # classifier; the turn's own calls are counted as before: its one answering call,
-    # and the small call that reads whether the person asked about the list (no menu,
-    # 8 tokens: plain by its shape)
+    # classifier; the turn's own calls are counted as before: its two answering calls
+    # (the second held back after the list, and dropped), and the small call that reads
+    # whether the person asked about the list (no menu, 8 tokens: plain by its shape)
     assert old_first["derived"]["calls_by_kind"] == {
         "classifier": 2,
-        "agent": 1,
+        "agent": 2,
         "plain": 1,
     }
     assert rescored["summary"]["health"]["calls"]["classifier"] == 2
