@@ -41,9 +41,18 @@ import httpx
 
 from assistant.agent import security
 from assistant.knowledge.evidence import Evidence
-from assistant.tools.tool import Failure, Tool, ToolResult
+from assistant.tools.tool import Failure, Tool, ToolResult, turn
 
 _MAX_RESULTS = 5  # hits returned by one web_search
+_ASKED_RESULTS = 10  # hits asked of the provider, so hits with a page address can fill
+# The address line of a hit shown without a page address (the provider gave a bare path
+# or nothing), in place of the link: the model can not open it.
+NO_ADDRESS = "(no page address: this result cannot be opened)"
+_MAX_FAILED_FETCHES = 3  # failed web_fetch calls in one turn before the next is refused
+STOP_FETCHING = (
+    "Not fetched: three pages already failed to load in this turn. Answer from what "
+    "you have, or say which pages could not be loaded."
+)
 _FETCH_TIMEOUT = 15  # seconds for one page fetch
 _MAX_REDIRECTS = 5  # redirect hops we follow (each re-validated against the SSRF guard)
 _MAX_PAGE_BYTES = 2_000_000  # stop reading a page past this (a research page is small)
@@ -59,7 +68,8 @@ _HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; assistant-bot/1.0)"}
 
 # --- provider seam (free practice path; prod swaps these two functions) -------
 def _provider_search(query: str, k: int) -> list[dict]:
-    """Return up to `k` hits as normalised {title, url, snippet} dicts. The free,
+    """Return up to `k` hits as normalised {title, url, snippet} dicts, each link as the
+    engine gave it (which can be a bare path, not a page address). The free,
     no-account provider (`ddgs`, DuckDuckGo-backed). Lazy import so this module loads
     with no network and tests that patch this seam never touch `ddgs`."""
     from ddgs import DDGS
@@ -255,10 +265,35 @@ def _ip_netloc(ip: str, port: int | None) -> str:
     return f"{host}:{port}" if port else host
 
 
+def _has_address(url: str) -> bool:
+    """Whether `url` is a page address web_fetch can be given: an absolute http(s) URL
+    with a host (not a bare path such as "/go/v1/...")."""
+    try:
+        p = urlparse(url)
+        return p.scheme in ("http", "https") and bool(p.hostname)
+    except ValueError:
+        return False
+
+
+# Failed web_fetch calls of each chat's latest turn that had one, as {thread_id:
+# (turn_id, failed fetches)}: one entry per chat, replaced by a later turn's first.
+_failed_fetches: dict[str, tuple[str, int]] = {}
+
+
+def _failed_in_turn(place: tuple[str, str]) -> int:
+    """How many web_fetch calls have failed in the turn `place` (``(thread_id,
+    turn_id)``)."""
+    thread_id, turn_id = place
+    seen = _failed_fetches.get(thread_id)
+    return seen[1] if seen is not None and seen[0] == turn_id else 0
+
+
 # --- tool bodies -------------------------------------------------------------
 def _web_search(query: str, k: int = _MAX_RESULTS) -> ToolResult:
-    """Search the public web; return ranked hits as text, plus the URLs as citable
-    evidence on the `.data` channel (same shape as search_knowledge)."""
+    """Search the public web; return up to `k` ranked hits as text, plus their URLs as
+    citable evidence on the `.data` channel (same shape as search_knowledge). Hits with
+    a page address come first, in the provider's order; a hit without one only fills up
+    to `k`, its address line `NO_ADDRESS`, and is not evidence."""
     q = (query or "").strip()
     if not q:
         raise Failure("Error: empty search query")
@@ -269,26 +304,30 @@ def _web_search(query: str, k: int = _MAX_RESULTS) -> ToolResult:
             "outside search engine, so nothing personal may go in it."
         )
     try:
-        hits = _provider_search(q, k)
+        hits = _provider_search(q, max(k, _ASKED_RESULTS))
     except Exception as e:  # any provider failure is the tool's failure
         raise Failure(f"Error: web search failed ({e}).") from e
     if not hits:
         return ToolResult(f"No web results for {q!r}.")
+    addressed = [h for h in hits if _has_address(h.get("url") or "")]
+    unaddressed = [h for h in hits if not _has_address(h.get("url") or "")]
     lines, ev = [], []
-    for i, h in enumerate(hits):
+    for i, h in enumerate([*addressed, *unaddressed][:k]):
         title = h.get("title") or "(untitled)"
         url = h.get("url") or ""
         snippet = h.get("snippet") or ""
+        if not _has_address(url):
+            lines.append(f"[{i + 1}] {title}\n{NO_ADDRESS}\n{snippet}")
+            continue
         lines.append(f"[{i + 1}] {title}\n{url}\n{snippet}")
-        if url:
-            ev.append(
-                Evidence(
-                    id=url,
-                    text=f"{title} — {snippet}"[:300],
-                    score=round(1.0 - i * 0.05, 3),
-                    source="web",
-                )
+        ev.append(
+            Evidence(
+                id=url,
+                text=f"{title} — {snippet}"[:300],
+                score=round(1.0 - i * 0.05, 3),
+                source="web",
             )
+        )
     return ToolResult("\n\n".join(lines), data={"evidence": ev})
 
 
@@ -296,7 +335,25 @@ def _web_fetch(url: str, query: str = "") -> ToolResult:
     """Read one page's main text by URL (e.g. a web_search result) when the snippet is not
     enough. `query` (what you want from the page) focuses the result on the most relevant
     passages, keeping the model's context small; omit it to read the page head. The URL
-    becomes citable evidence on the `.data` channel."""
+    becomes citable evidence on the `.data` channel.
+
+    In a turn (`turn`), once `_MAX_FAILED_FETCHES` fetches have failed (`Failure`) in
+    it, a further fetch is not tried: it fails with `STOP_FETCHING`. Outside a turn
+    every fetch is tried."""
+    place = turn()
+    if place is None:
+        return _fetch(url, query)
+    if _failed_in_turn(place) >= _MAX_FAILED_FETCHES:
+        raise Failure(STOP_FETCHING)
+    try:
+        return _fetch(url, query)
+    except Failure:
+        _failed_fetches[place[0]] = (place[1], _failed_in_turn(place) + 1)
+        raise
+
+
+def _fetch(url: str, query: str) -> ToolResult:
+    """`_web_fetch`'s fetch of one page, its failures `Failure`s."""
     u = (url or "").strip()
     ok, reason = _safe_url(u)
     if not ok:

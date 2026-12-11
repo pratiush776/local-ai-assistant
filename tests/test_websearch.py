@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from assistant.tools import web
-from assistant.tools.tool import Failure
+from assistant.tools.tool import Failure, in_turn
 
 web_search = web.web_search.run
 web_fetch = web.web_fetch.run
@@ -76,6 +76,94 @@ def test_web_search_provider_failure_is_error(monkeypatch):
     assert out.startswith("Error:") and "rate limited" in out
 
 
+def _hit(n: int, url: str) -> dict:
+    return {"title": f"Hit {n}", "url": url, "snippet": f"snippet {n}"}
+
+
+_GO = "/go/v1/AR7xQ2opaqueOPAQUEopaque"
+
+
+def _shown_urls(out) -> list[str]:
+    """The address line of each hit shown, in order."""
+    return [block.split("\n")[1] for block in str(out).split("\n\n")]
+
+
+def test_web_search_asks_for_more_hits_than_it_shows(monkeypatch):
+    asked = {}
+
+    def provider(q, k):
+        asked["k"] = k
+        return []
+
+    monkeypatch.setattr(web, "_provider_search", provider)
+    web_search("anything")
+    assert asked["k"] == 10
+
+
+def test_web_search_shows_hits_with_an_address_first_capped_at_five(monkeypatch):
+    hits = [
+        _hit(1, _GO),
+        _hit(2, "https://a.example/2"),
+        _hit(3, ""),
+        _hit(4, "https://a.example/4"),
+        _hit(5, "http://a.example/5"),
+        _hit(6, "https://a.example/6"),
+        _hit(7, "https://a.example/7"),
+        _hit(8, "https://a.example/8"),
+    ]
+    monkeypatch.setattr(web, "_provider_search", lambda q, k: hits)
+    out = web_search("anything")
+    real = [
+        "https://a.example/2",
+        "https://a.example/4",
+        "http://a.example/5",
+        "https://a.example/6",
+        "https://a.example/7",
+    ]
+    assert _shown_urls(out) == real
+    assert [e.id for e in out.data["evidence"]] == real
+    assert _GO not in str(out)
+    assert web.NO_ADDRESS not in str(out)
+
+
+def test_web_search_fills_with_address_less_hits_after_the_real_ones(monkeypatch):
+    hits = [
+        _hit(1, _GO),
+        _hit(2, "https://a.example/2"),
+        _hit(3, "//a.example/3"),
+        _hit(4, ""),
+        _hit(5, "https://a.example/5"),
+        _hit(6, "ftp://a.example/6"),
+    ]
+    monkeypatch.setattr(web, "_provider_search", lambda q, k: hits)
+    out = web_search("anything")
+    assert _shown_urls(out) == [
+        "https://a.example/2",
+        "https://a.example/5",
+        web.NO_ADDRESS,
+        web.NO_ADDRESS,
+        web.NO_ADDRESS,
+    ]
+    blocks = str(out).split("\n\n")
+    # the filler keeps its title and snippet, in the provider's order, numbered on
+    assert blocks[2] == f"[3] Hit 1\n{web.NO_ADDRESS}\nsnippet 1"
+    assert blocks[3].startswith("[4] Hit 3\n")
+    assert blocks[4].startswith("[5] Hit 4\n")
+    assert _GO not in str(out) and "//a.example/3" not in str(out)
+    assert [e.id for e in out.data["evidence"]] == [
+        "https://a.example/2",
+        "https://a.example/5",
+    ]
+
+
+def test_web_search_never_prints_a_relative_link(monkeypatch):
+    monkeypatch.setattr(web, "_provider_search", lambda q, k: [_hit(1, _GO)])
+    out = web_search("anything")
+    assert str(out) == f"[1] Hit 1\n{web.NO_ADDRESS}\nsnippet 1"
+    assert "/go/" not in str(out)
+    assert out.data["evidence"] == []
+
+
 # --- web_fetch + SSRF guard --------------------------------------------------
 def test_web_fetch_rejects_non_public_and_non_http():
     for bad in (
@@ -112,6 +200,58 @@ def test_web_fetch_provider_failure_is_error(monkeypatch):
 
     monkeypatch.setattr(web, "_provider_fetch", boom)
     assert failure(web_fetch, "https://example.com").startswith("Error:")
+
+
+def test_web_fetch_stops_after_three_failed_pages_in_a_turn(monkeypatch):
+    monkeypatch.setattr(web, "_safe_url", lambda u: (True, ""))
+    tried = []
+
+    def provider(u):
+        tried.append(u)
+        if "dead" in u:
+            raise httpx.HTTPError("404")
+        return "The page body."
+
+    monkeypatch.setattr(web, "_provider_fetch", provider)
+    with in_turn("chat-stop", "turn-1"):
+        failure(web_fetch, "https://a.example/dead1")
+        failure(web_fetch, "https://a.example/dead2")
+        assert str(web_fetch("https://a.example/live")) == "The page body."
+        failure(web_fetch, "https://a.example/dead3")
+        assert failure(web_fetch, "https://a.example/live") == web.STOP_FETCHING
+        assert failure(web_fetch, "https://a.example/dead4") == web.STOP_FETCHING
+    assert web.STOP_FETCHING == (
+        "Not fetched: three pages already failed to load in this turn. Answer from "
+        "what you have, or say which pages could not be loaded."
+    )
+    assert tried == [
+        "https://a.example/dead1",
+        "https://a.example/dead2",
+        "https://a.example/live",
+        "https://a.example/dead3",
+    ]
+    # a new turn of the chat starts from zero
+    with in_turn("chat-stop", "turn-2"):
+        failure(web_fetch, "https://a.example/dead5")
+        assert str(web_fetch("https://a.example/live")) == "The page body."
+
+
+def test_web_fetch_counts_refused_addresses_as_failed_pages():
+    with in_turn("chat-refused", "turn-1"):
+        for bad in ("/go/v1/AR1", "/go/v1/AR2", "not a url"):
+            assert failure(web_fetch, bad).startswith("Error:")
+        assert failure(web_fetch, "/go/v1/AR3") == web.STOP_FETCHING
+
+
+def test_web_fetch_outside_a_turn_is_always_tried(monkeypatch):
+    monkeypatch.setattr(web, "_safe_url", lambda u: (True, ""))
+
+    def boom(u):
+        raise TimeoutError("slow")
+
+    monkeypatch.setattr(web, "_provider_fetch", boom)
+    for _ in range(5):
+        assert failure(web_fetch, "https://a.example/x").startswith("Error:")
 
 
 # --- HTML -> text ------------------------------------------------------------
