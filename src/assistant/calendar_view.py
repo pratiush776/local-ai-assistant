@@ -201,7 +201,8 @@ class Calendar:
     """Calendar's provider (`app_view.Provider`)."""
 
     app = "calendar"
-    kind = KIND
+    title = "Calendar"
+    kinds = (KIND,)
     tabs = TABS
     labels = LABELS
     search = False
@@ -253,7 +254,7 @@ class Calendar:
     def open(self, id: str) -> None:
         """Calendar has no open item."""
 
-    def act(self, id: str, action: str) -> Sequence[Ref]:
+    def act(self, id: str, action: str, text: str | None = None) -> Sequence[Ref]:
         """Calendar takes no change by hand."""
         raise BadRequest("action")
 
@@ -324,7 +325,7 @@ def said(
 
 APP = app_view.App(
     name="calendar",
-    title="Calendar",
+    title=PROVIDER.title,
     noun="event",
     nouns="events",
     list_tool=LIST_TOOL,

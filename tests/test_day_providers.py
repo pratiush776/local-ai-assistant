@@ -58,10 +58,10 @@ def test_the_three_apps_are_offered_after_mail():
     assert apps.PROVIDERS["reminders"] is REMINDERS
     assert apps.PROVIDERS["calendar"] is CALENDAR
     assert apps.PROVIDERS["clock"] is CLOCK
-    assert (REMINDERS.kind, CALENDAR.kind, CLOCK.kind) == (
-        "reminder",
-        "event",
-        "reminder",
+    assert (REMINDERS.kinds, CALENDAR.kinds, CLOCK.kinds) == (
+        ("reminder",),
+        ("event",),
+        ("reminder",),
     )
     assert REMINDERS.actions == ("done", "undone")
     assert CALENDAR.actions == CLOCK.actions == ()

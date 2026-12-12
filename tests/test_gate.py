@@ -169,6 +169,7 @@ def test_the_apps_and_their_items_with_their_positions(client, shelves):
         "app": "reminders",
         "title": "Reminders",
         "kind": "reminder",
+        "kinds": ["reminder"],
         "search": False,
         "open": False,
         "actions": ["done", "undone"],

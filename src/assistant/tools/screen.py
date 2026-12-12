@@ -110,8 +110,14 @@ def _tabs(app: str) -> str:
     return ", ".join(apps.PROVIDERS[app].tabs.values())
 
 
+def _told() -> list[str]:
+    """The apps the model may open: those offered with words for the model (an app
+    with none, Knowledge, is not told to it), in the page's order."""
+    return [app for app in apps.PROVIDERS if app in apps.APPS]
+
+
 def _apps() -> str:
-    return ", ".join(apps.APPS[app].title for app in apps.PROVIDERS)
+    return ", ".join(apps.APPS[app].title for app in _told())
 
 
 def _first_batch(app: str, tab: str) -> tuple[tuple[Ref, int], ...]:
@@ -193,7 +199,7 @@ def _open(app: object) -> ToolResult:
     said = " ".join(app.split()) if isinstance(app, str) else ""
     if not said:
         raise Failure(NO_APP.format(apps=_apps()))
-    names = {name: (name, apps.APPS[name].title) for name in apps.PROVIDERS}
+    names = {name: (name, apps.APPS[name].title) for name in _told()}
     chosen = _named(said, names)
     if len(chosen) != 1:
         return ToolResult(UNKNOWN_APP.format(app=said, apps=_apps()), failed=True)

@@ -80,7 +80,8 @@ class Provider:
     change by hand in this build (`actions` is empty)."""
 
     app = APP.name
-    kind = KIND
+    title = APP.title
+    kinds = (KIND,)
     search = True
     actions: tuple[str, ...] = ()
     opens = True
@@ -159,7 +160,9 @@ class Provider:
 
         return gmail.opened(found, door.server)
 
-    def act(self, id: str, action: str) -> Sequence[app_view.Ref]:
+    def act(
+        self, id: str, action: str, text: str | None = None
+    ) -> Sequence[app_view.Ref]:
         raise app_view.BadRequest("action")
 
 

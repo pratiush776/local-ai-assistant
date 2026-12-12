@@ -797,6 +797,7 @@ class Act(BaseModel):
 
     action: object = None  # one of the app's actions (`Provider.actions`)
     thread_id: object = None  # the chat the quiet line goes to, or none
+    text: object = None  # the person's new words, for an action that takes them
 
 
 def _cursor(inner: str, tab: str | None, q: str | None) -> str:
@@ -830,6 +831,8 @@ def _refused(exc: Exception) -> JSONResponse:
     if isinstance(exc, app_view.BadRequest):
         word = exc.args[0] if exc.args else "request"
         return JSONResponse({"error": word}, status_code=422)
+    if isinstance(exc, app_view.Conflict):
+        return JSONResponse({"error": exc.args[0]}, status_code=409)
     status, word = _REFUSED[type(exc)]
     return JSONResponse({"error": word}, status_code=status)
 
@@ -837,6 +840,7 @@ def _refused(exc: Exception) -> JSONResponse:
 _PROVIDER_ERRORS = (
     app_view.NotFound,
     app_view.BadRequest,
+    app_view.Conflict,
     app_view.Unreachable,
     app_view.NotConnected,
 )
@@ -1471,9 +1475,10 @@ def create_app(
         other list is a 422 and nothing starts. Its text may be empty only when it
         carries a file. What it says is on the person's screen (`screen`) is checked
         (`snapshot.from_screen`): one it can not read is a 422 ``screen``; ``null`` is a
-        page with nothing open; a message with no `screen` at all is from a surface
-        with no screen (`snapshot.NO_SCREEN`). 409 ``away`` while Splash is away,
-        ``busy`` while a turn runs in the chat or it is held."""
+        page with nothing open, and so is the screen of an app the model is not told of
+        (one with no words in `apps.APPS`: Knowledge); a message with no `screen` at
+        all is from a surface with no screen (`snapshot.NO_SCREEN`). 409 ``away`` while
+        Splash is away, ``busy`` while a turn runs in the chat or it is held."""
         text = message.text.strip()
         ids = message.attachments
         if len(ids) > MAX_ATTACHMENTS or len(set(ids)) != len(ids):
@@ -1494,6 +1499,8 @@ def create_app(
                 )
                 if on_screen is None:
                     return JSONResponse({"error": "screen"}, status_code=422)
+                if on_screen.app not in apps.APPS:
+                    on_screen = None  # the model reads what it reads with none open
         run = live.start(
             thread_id,
             text,
@@ -1625,12 +1632,12 @@ def create_app(
         """The apps the page can open, in order, with what each offers."""
         listed = []
         for name, provider in apps.PROVIDERS.items():
-            words = apps.APPS.get(name)
             listed.append(
                 {
                     "app": name,
-                    "title": words.title if words is not None else name,
-                    "kind": provider.kind,
+                    "title": provider.title,
+                    "kind": provider.kinds[0],
+                    "kinds": list(provider.kinds),
                     "search": provider.search,
                     "open": provider.opens,
                     "actions": list(provider.actions),
@@ -1701,9 +1708,11 @@ def create_app(
         """A change by hand of an app's item (one of its `actions`): code does it, with
         no model call, and the chat the page names (`thread_id`) gets its quiet line
         (`snapshot.hand_line`); none in a chat that is not there or is being deleted
-        (the answer's ``line`` is null). Refused while Splash is away (409 ``away``),
-        while a turn runs in that chat or it is held for its save (409 ``busy``), and
-        while a question waits on the item (409 ``waiting``)."""
+        (the answer's ``line`` is null). `text` carries the person's new words to an
+        action that takes them; the app checks them. Refused while Splash is away (409
+        ``away``), while a turn runs in that chat or it is held for its save (409
+        ``busy``), while a question waits on the item (409 ``waiting``), and when the
+        item's state refuses the change (409 with the app's word)."""
         provider = apps.PROVIDERS.get(name)
         if provider is None:
             return _not_found()
@@ -1712,6 +1721,8 @@ def create_app(
         thread_id = body.thread_id
         if thread_id is not None and not isinstance(thread_id, str):
             return JSONResponse({"error": "thread_id"}, status_code=422)
+        if body.text is not None and not isinstance(body.text, str):
+            return JSONResponse({"error": "text"}, status_code=422)
         if away():
             return JSONResponse({"error": "away"}, status_code=409)
         if thread_id is not None and (
@@ -1732,7 +1743,7 @@ def create_app(
         if snapshot.is_waiting(ref, db_path=db_path):
             return JSONResponse({"error": "waiting"}, status_code=409)
         try:
-            changed = provider.act(item_id, body.action)
+            changed = provider.act(item_id, body.action, body.text)
         except _PROVIDER_ERRORS as exc:
             return _refused(exc)
         line = snapshot.hand_line(

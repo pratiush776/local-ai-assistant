@@ -452,36 +452,48 @@ and a reload loses them. The page reads the lists and keeps them; the backend sa
 is in them, says what the assistant showed and changed, and is told what is on the
 screen with each message.
 
-A **Ref** names one item: `{"kind": "mail" | "reminder" | "event", "id": "<string>"}`.
-A **Row** is an item as a list shows it, with its `ref` and its `pos`, its position on
-that list counting from 1 (the number the row shows, the number the person says).
+A **Ref** names one item: `{"kind": "mail" | "reminder" | "event" | "memory" | "person" |
+"file", "id": "<string>"}`. A **Row** is an item as a list shows it, with its `ref` and its
+`pos`, its position on that list counting from 1 (the number the row shows, the number the
+person says).
 
 ### `GET /v0/apps`
 
 The apps the island can hold, in the order the page lists them. The first tab is where an
-app opens. `search`: takes `q`. `open`: has `GET .../items/{id}`. `actions`: what
+app opens. `kinds`: the kinds of its items' refs; `kind` is the first of them (Knowledge
+holds three kinds). `search`: takes `q`. `open`: has `GET .../items/{id}`. `actions`: what
 `.../act` takes. No refusals.
 
 ```json
 {
   "apps": [
-    {"app": "mail", "title": "Mail", "kind": "mail", "search": true, "open": true,
-     "actions": [],
+    {"app": "mail", "title": "Mail", "kind": "mail", "kinds": ["mail"], "search": true,
+     "open": true, "actions": [],
      "tabs": [{"id": "all", "label": "All"}, {"id": "unread", "label": "Unread"},
               {"id": "starred", "label": "Starred"}]},
-    {"app": "reminders", "title": "Reminders", "kind": "reminder", "search": false, "open": false,
-     "actions": ["done", "undone"],
+    {"app": "reminders", "title": "Reminders", "kind": "reminder", "kinds": ["reminder"],
+     "search": false, "open": false, "actions": ["done", "undone"],
      "tabs": [{"id": "today", "label": "Today"}, {"id": "week", "label": "This week"},
               {"id": "later", "label": "Later"}, {"id": "done", "label": "Done"}]},
-    {"app": "calendar", "title": "Calendar", "kind": "event", "search": false, "open": false,
-     "actions": [],
+    {"app": "calendar", "title": "Calendar", "kind": "event", "kinds": ["event"],
+     "search": false, "open": false, "actions": [],
      "tabs": [{"id": "today", "label": "Today"}, {"id": "tomorrow", "label": "Tomorrow"},
               {"id": "week", "label": "This week"}]},
-    {"app": "clock", "title": "Clock", "kind": "reminder", "search": false, "open": false,
-     "actions": [], "tabs": []}
+    {"app": "clock", "title": "Clock", "kind": "reminder", "kinds": ["reminder"],
+     "search": false, "open": false, "actions": [], "tabs": []},
+    {"app": "knowledge", "title": "Knowledge", "kind": "memory",
+     "kinds": ["memory", "person", "file"], "search": true, "open": true,
+     "actions": ["correct", "erase"], "tabs": [{"id": "recent", "label": "Recent"}]}
   ]
 }
 ```
+
+**Knowledge** is what Splash keeps about the person: their memories, the people they
+know and their files, in one list. The page alone opens it: the assistant is not told of
+it, has no tool that lists or opens it, and reads a message sent while it is open as one
+sent with no app open (see `screen`). An item's id is its kind and its store's id:
+`memory-12`, `person-3`, `file-<doc id>`, and its ref carries that id:
+`{"kind": "memory", "id": "memory-12"}`.
 
 ### `GET /v0/apps/{app}/items?tab=&q=&cursor=`
 
@@ -524,6 +536,31 @@ The rows of the other apps: Reminders
 `{"ref", "pos", "title", "when", "where"}` (`where` may be `null`); Clock (still to come
 today, no tabs) `{"ref", "pos", "text", "when"}`.
 
+Knowledge's rows have one shape whatever their kind:
+`{"ref", "pos", "kind", "title", "line", "date", "progress"}`, newest first by `date` (two
+of one moment: by kind, then by id). `kind` is the ref's. `title`: a memory's text, a
+person's name, a file's name. `line`, one muted line (possibly `""`):
+
+- a memory, where it came from: `From the chat <the chat's title>` (`From a chat` while
+  that chat has no title), `From a chat that was deleted`, `From <file name>`, `From a file
+  that is no longer here`, or, from anywhere else, `Saved <day>`;
+- a person: their first label, then `a change waits for your yes` while a change Splash
+  proposed about them waits for a yes: `My dentist, a change waits for your yes`,
+  `A change waits for your yes`, `My dentist`, or `""`;
+- a file: while it is being read, the stage in words and which of 4:
+  `Waiting to be read, stage 1 of 4`, `Reading it, stage 2 of 4`, `Indexing it, stage 3
+  of 4`, `Saving it, stage 4 of 4`; else `Added <day>`.
+
+A `<day>` is written as the person's Mac writes days ("Tuesday, December 1"). `date` is an
+ISO moment in UTC (a memory: when it was observed, or last corrected; a person: when they
+were last changed; a file: when it was added), `null` when the store has none.
+`progress` is `{"done", "of"}` while a file is being read (`of` is `0` until the number of
+its passages is known), else `null`. A search (`q`) keeps the items whose words hold the
+search words, in any case: a memory's text; a person's name, other names and labels,
+addresses and current notes; a file's name and title. It reads the words alone (no model
+call, nothing by meaning). `what` is `"recent"`, or for a search
+`items matching "<the search words>"`.
+
 | Case | Answer |
 |---|---|
 | no such app | `404` `{"error": "not_found"}` |
@@ -535,7 +572,8 @@ today, no tabs) `{"ref", "pos", "text", "when"}`.
 
 ### `GET /v0/apps/{app}/items/{id}`
 
-The open item. Only Mail has one. Its text is someone else's: shown as plain text only.
+The open item. Mail and Knowledge have one. A Mail item's text is someone else's: shown
+as plain text only.
 
 ```json
 {
@@ -560,10 +598,68 @@ unread. `subject` is the conversation's first message's.
 item; `502` `{"error": "unreachable"}` when Gmail is not reached for a text not yet in the
 copy; `409` `{"error": "not_connected"}` as for the list.
 
+A Knowledge item opened has one shape whatever its kind, so the page draws it without
+knowing the kind:
+
+```json
+{
+  "ref": {"kind": "memory", "id": "memory-12"},
+  "kind": "memory",
+  "title": "Dee and the user share the bank statement",
+  "subtitle": "Saved Tuesday, December 1",
+  "sections": [
+    {"heading": "Where it came from",
+     "blocks": [{"type": "chat", "thread_id": "c8a1f0e2", "title": "Bank errands",
+                 "date": "2026-12-01T12:00:00.000000+00:00", "exists": true}]},
+    {"heading": "Linked",
+     "blocks": [{"type": "links", "items": [
+       {"ref": {"kind": "person", "id": "person-3"}, "title": "Dana Whitfield",
+        "line": "My sister"},
+       {"ref": {"kind": "file", "id": "file-9f2c"}, "title": "statement.pdf",
+        "line": "Added Monday, November 30"}]}]}
+  ],
+  "actions": ["correct", "erase"]
+}
+```
+
+`subtitle` may be `null`. `actions`: what `.../act` takes for this item (`[]` for a
+person or a file). A section with nothing to show is left out. The blocks, a closed set
+(the page leaves out a block of a type it does not know):
+
+- `{"type": "text", "text"}`: plain words, shown as plain text.
+- `{"type": "lines", "rows": [{"label", "value", "state"}]}`: label and value rows, such
+  as an address and whether it is confirmed; `state` is a few words or `null`.
+- `{"type": "links", "items": [{"ref", "title", "line"}]}`: other Knowledge items, each
+  opened by its ref's id; `line` as the item's row has it, or how it is related.
+- `{"type": "chat", "thread_id", "title", "date", "exists"}`: the chat a memory came from.
+  `exists` false: that chat was deleted (a deleted chat leaves its memories), and `title`
+  and `date` are `null`; else `date` is the moment of the chat's last message.
+
+What each kind shows:
+
+- **A memory**: `title` its text; `subtitle` `Saved <day>`; "Where it came from": a
+  `chat` block, or for one from a file a `links` block to it (a `text` block `From a file
+  that is no longer here` when it is gone); a memory of any other origin has no such
+  section. "Linked": a `links` block of the people whose name or another of their names
+  is in its text as a whole word, in any case ("Ann" is not in "Anna"), then the files it
+  points to. Actions `correct` and `erase`.
+- **A person**: `title` their name; `subtitle` their labels, joined by commas, or `null`.
+  "How to reach them": a `lines` block, each address `{"label": "Email" | "Phone",
+  "value", "state": "Confirmed" | "Not confirmed"}`. "Notes": a `text` block for each
+  current note, then a `lines` block of the notes Splash proposed that wait for a yes
+  (`{"label": "New note", "value", "state": "Waiting for your yes"}`). "Memories that
+  mention them": a `links` block (the same rule for names). "Related": a `links` block to
+  each person linked to them, `line` saying how ("Mark is Dana's manager"). No actions.
+- **A file**: `title` its name; `subtitle` `Added <day> · <state>`, the state one of
+  `Being read`, `Could not be read`, `Held for your review`, `Replaced by a newer version`,
+  `Ready`. "Memories from it": a `links` block of the memories it is the source of or that
+  point to it. No passage of the file is sent. No actions.
+
 ### `POST /v0/apps/{app}/items/{id}/act`
 
 A change made by hand. `thread_id` (optional) names the chat on the screen, where the
-quiet line is written.
+quiet line is written. `text` (optional) is the person's new words, for an action that
+takes them (Knowledge's `correct`); other actions leave it unread.
 
 `POST /v0/apps/reminders/items/42/act` with `{"action": "done", "thread_id": "c8a1f0e2"}`:
 
@@ -584,6 +680,7 @@ once. Marking an item as it already is answers the same `200` and still writes t
 | no such app or item | `404` `{"error": "not_found"}` |
 | `action` not one of this app's `actions` | `422` `{"error": "action"}` |
 | `thread_id` present and not a string | `422` `{"error": "thread_id"}` |
+| `text` present and not a string | `422` `{"error": "text"}` |
 | a question waits on this item (its ref is in a waiting decision's `refs`) | `409` `{"error": "waiting"}` |
 | a turn runs in the chat `thread_id` names | `409` `{"error": "busy"}` |
 | Splash is away making a video | `409` `{"error": "away"}` |
@@ -595,6 +692,27 @@ Try again in a moment.", "Splash is away making a video. Try again once it's don
 The quiet line is recorded under the chat's latest turn and reads back as that turn's last
 part: `{"type": "hand", "line": "You marked \"Call the bank\" done.", "refs":
 [{"kind": "reminder", "id": "42"}]}`. The page draws it as one muted line, no bubble.
+
+Knowledge changes a memory only (an action on a person or a file is a `422`
+`{"error": "action"}`). The call does not ask: the page asks the person first.
+
+- `{"action": "erase"}` deletes the memory: `{"changed": [{"kind": "memory", "id":
+  "memory-12"}], "line": "You erased a memory."}`.
+- `{"action": "correct", "text": "The user lives in York"}` puts the words, trimmed, in
+  the memory's place (the same ref; its `date` becomes now, so it moves to the top of the
+  list): `"line": "You corrected a memory."`. The new words are read into the memory's
+  search index by one call to the model server's embedding model, which has a slot of its
+  own: a turn running elsewhere does not wait on it.
+
+No line names the memory's text. Besides the refusals above:
+
+| Case | Answer |
+|---|---|
+| `correct` with no `text`, `text` empty after trimming, or over 2,000 characters | `422` `{"error": "text"}` |
+| `correct` with the memory's own words | `422` `{"error": "unchanged"}` |
+| the memory changed since the call read it (Splash rewrote it meanwhile) | `409` `{"error": "changed"}` |
+| `correct` with words another memory already says | `409` `{"error": "exists"}` |
+| `correct` while the model server is not reached | `502` `{"error": "unreachable"}` |
 
 ### `GET /v0/waiting`
 
@@ -649,8 +767,12 @@ With a message (`POST /v0/threads/{id}/messages`), while an app is open:
   same `screen`; a message that waits in line (see "Making a video") sends the screen as it
   was when it was typed.
 - A ref the backend can not find is dropped, and the model is told that item is gone.
+- While Knowledge is open, the page sends its screen as for any app (`"what": {"tab":
+  "recent"}` or `{"q": ...}`, its rows' refs of any of its kinds). It is checked the same,
+  then read as `"screen": null`: the assistant is told nothing of Knowledge, and nothing
+  is kept.
 - `422` `{"error": "screen"}` (nothing is started) when `screen` is not that shape: an
-  unknown `app`; more than 20 rows; a `kind` that is not that app's; a `pos` that is not a
+  unknown `app`; more than 20 rows; a `kind` that is not one of that app's; a `pos` that is not a
   whole number from 1, or twice; `what` with no key, two keys, an unknown tab, `q` to an
   app with no search, or an unknown `shown` id; `open` to an app with no open item.
 

@@ -44,6 +44,14 @@ class Shelf:
         return Item(Ref(self.kind, id), {"text": self.texts[id]}, self.texts[id])
 
     @property
+    def title(self) -> str:
+        return self.app.capitalize()
+
+    @property
+    def kinds(self) -> tuple[str, ...]:
+        return (self.kind,)
+
+    @property
     def labels(self) -> dict[str, str]:
         return {tab: name.lower() for tab, name in self.tabs.items()}
 
@@ -72,7 +80,7 @@ class Shelf:
             "text": self.bodies[id],
         }
 
-    def act(self, id, action):
+    def act(self, id, action, text=None):
         self.acted.append((id, action))
         return [Ref(self.kind, id)]
 

@@ -1,0 +1,859 @@
+"""Knowledge, the island's app of what Splash keeps (`assistant.knowledge_view`): one list
+of memories, people and files, newest first, in batches; the search; each row's line;
+an item opened as sections and blocks; a memory erased or corrected by hand through the
+real app, with its quiet line naming no text; and the model, which is not told of the
+app: a screen naming it reads as no screen.
+
+Every store is on the test's own database (`db`), the people's tables too
+(`tools.store.DB_PATH`); the embedder is a fake that counts its calls; the model is
+scripted. No model server, no network.
+"""
+
+import json
+import sqlite3
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import numpy as np
+import pytest
+import test_api_app
+from fake_model_server import final, reply, tool_call
+from test_api_app import new_thread, read_thread, whole_turn
+from test_snapshot import reminders, rows
+
+from assistant import app_view, apps, knowledge_view
+from assistant.agent import snapshot
+from assistant.app_view import Ref
+from assistant.conversations import record
+from assistant.conversations import store as conversations
+from assistant.ingest import documents, queue
+from assistant.memory import store as memory_store
+from assistant.people import store as people
+from assistant.tools import registry, store
+from assistant.tools.tool import Card, Row, Tool
+
+db = test_api_app.db
+start = test_api_app.start
+ran = test_api_app.ran
+names = test_api_app.names
+client = test_api_app.client
+
+DAY = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+SOURCE = "test-knowledge"
+
+
+@pytest.fixture
+def embedded(monkeypatch):
+    """The texts the fake embedder was asked to embed, in order."""
+    seen: list[str] = []
+
+    def embed(texts, prefix, **_):
+        seen.extend(texts)
+        return np.ones((len(texts), 4), dtype="float32")
+
+    monkeypatch.setattr(memory_store, "embed", embed)
+    return seen
+
+
+@pytest.fixture
+def knowledge(db, monkeypatch, embedded):
+    """Knowledge's provider on the test's database, the people's tables there too."""
+    monkeypatch.setattr(store, "DB_PATH", db)
+    monkeypatch.setattr(store, "_db_ready", False)
+    store.init_db()
+    provider = knowledge_view.Knowledge(db)
+    monkeypatch.setitem(apps.PROVIDERS, "knowledge", provider)
+    return provider
+
+
+def at(days: float) -> datetime:
+    return DAY + timedelta(days=days)
+
+
+def memory(db, text, days=0.0, source="thread:none", points_to=None) -> int:
+    return memory_store.add_entry(
+        text,
+        observed_at=at(days),
+        source_trace_id=source,
+        points_to=points_to,
+        path=db,
+    )
+
+
+def person(db, name, days=0.0, labels=()) -> int:
+    pid = people.create_person(name, labels=labels)
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "UPDATE person SET updated = ? WHERE id = ?", (at(days).isoformat(), pid)
+        )
+    return pid
+
+
+def file(db, name, days=0.0, title="") -> str:
+    doc, _ = documents.get_or_create(f"blob-{name}", name, db_path=db)
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "UPDATE documents SET created_at = ?, title = ? WHERE doc_id = ?",
+            (at(days).isoformat(), title, doc.doc_id),
+        )
+    return doc.doc_id
+
+
+def chat(db, title) -> str:
+    return conversations.create_thread(title=title, db_path=db)
+
+
+def listed(provider, tab=None, q=None, cursor=None):
+    return provider.list(tab, q, cursor)
+
+
+def ids(batch) -> list[str]:
+    return [item.ref.id for item in batch.items]
+
+
+# ---------- the list ----------
+
+
+def test_the_list_mixes_the_kinds_newest_first_in_batches(db, knowledge):
+    made = {}
+    for n in range(10):
+        made[f"memory-{memory(db, f'Fact {n}', n * 3)}"] = n * 3
+        made[f"person-{person(db, f'Person {n}', n * 3 + 1)}"] = n * 3 + 1
+        made[f"file-{file(db, f'f{n}.pdf', n * 3 + 2)}"] = n * 3 + 2
+    # two ties on the moment of the newest person (day 28): kind, then id, decide
+    tied_memories = [f"memory-{memory(db, f'Same moment {n}', 28)}" for n in range(2)]
+    newest_person = next(id for id, day in made.items() if day == 28)
+
+    first = listed(knowledge)
+    assert first.what == "recent"
+    assert len(first.items) == knowledge_view.BATCH
+    assert first.first == 1
+    then = listed(knowledge, cursor=first.next)
+    assert then.next is None
+    assert then.first == 26
+    got = ids(first) + ids(then)
+    assert len(got) == 32 and len(set(got)) == 32
+    assert got[0] == next(id for id, day in made.items() if day == 29)
+    # the tie: the person before the memories, the memories newest id first
+    assert got[1:4] == [newest_person, *reversed(tied_memories)]
+    dates = [item.fields["date"] for item in first.items + then.items]
+    assert dates == sorted(dates, reverse=True)
+    assert [made.get(id, 28) for id in got] == sorted(made.values(), reverse=True)[
+        :1
+    ] + [28, 28, 28] + sorted(made.values(), reverse=True)[2:]
+    assert listed(knowledge).items == first.items  # the same order every time
+
+    row = first.items[0].fields
+    assert set(row) == {"kind", "title", "line", "date", "progress"}
+    assert first.items[0].line == ""  # the model reads no row of this app
+
+
+def test_a_row_added_between_batches_shifts_nothing(db, knowledge, monkeypatch):
+    monkeypatch.setattr(knowledge_view, "BATCH", 2)
+    for n in range(4):
+        memory(db, f"Fact {n}", n)
+    first = listed(knowledge)
+    memory(db, "Newest", 10)  # before the cursor's place: not in the next batch
+    then = listed(knowledge, cursor=first.next)
+    assert [i.fields["title"] for i in first.items + then.items] == [
+        "Fact 3",
+        "Fact 2",
+        "Fact 1",
+        "Fact 0",
+    ]
+    assert then.first == 3
+
+
+def test_the_list_refuses_another_tab_and_a_cursor_it_did_not_make(knowledge):
+    with pytest.raises(app_view.BadRequest, match="tab"):
+        listed(knowledge, tab="old")
+    for bad in ("nope", json.dumps([1, "memory", "1", 2]), json.dumps(["", "", "", 0])):
+        with pytest.raises(app_view.BadRequest, match="cursor"):
+            listed(knowledge, cursor=bad)
+
+
+def test_search_reads_memories_people_and_files(db, knowledge):
+    memory(db, "The user's bike is a blue Trek", 1)
+    memory(db, "The user dislikes olives", 2)
+    pid = person(db, "Dana Whitfield", 3, labels=("my dentist",))
+    people.add_handle(pid, "dana@clinic.example", confirmed=True)
+    people.add_note(pid, "Works at the TREK clinic downtown")
+    other = person(db, "Sam", 4)
+    people.add_name(other, "Sammy")
+    file(db, "insurance.pdf", 5, title="Home insurance policy for 2026")
+    file(db, "taxes.pdf", 6)
+
+    def found(q):
+        return {item.fields["title"] for item in listed(knowledge, q=q).items}
+
+    assert found("trek") == {"The user's bike is a blue Trek", "Dana Whitfield"}
+    assert found("DENTIST") == {"Dana Whitfield"}  # a label
+    assert found("clinic.example") == {"Dana Whitfield"}  # a handle
+    assert found("sammy") == {"Sam"}  # an alias
+    assert found("insurance") == {"insurance.pdf"}
+    assert found("policy") == {"insurance.pdf"}  # the file's title
+    assert found("nothing like it") == set()
+    assert listed(knowledge, q="trek").what == 'items matching "trek"'
+
+
+# ---------- each row's line ----------
+
+
+def test_a_memory_says_where_it_came_from(db, knowledge):
+    bank = chat(db, "Bank errands")
+    untitled = chat(db, "")
+    doc = file(db, "insurance.pdf")
+    rows_by_title = {}
+    for text, source in (
+        ("From a kept chat", f"thread:{bank}"),
+        ("From an untitled chat", f"thread:{untitled}"),
+        ("From a deleted chat", "thread:gone"),
+        ("From a file", f"doc:{doc}"),
+        ("From a removed file", "doc:gone"),
+        ("From something else", "turn-1234"),
+    ):
+        memory(db, text, source=source)
+    for item in listed(knowledge).items:
+        rows_by_title[item.fields["title"]] = item.fields["line"]
+
+    assert rows_by_title["From a kept chat"] == "From the chat Bank errands"
+    assert rows_by_title["From an untitled chat"] == "From a chat"
+    assert rows_by_title["From a deleted chat"] == "From a chat that was deleted"
+    assert rows_by_title["From a file"] == "From insurance.pdf"
+    assert rows_by_title["From a removed file"] == "From a file that is no longer here"
+    assert rows_by_title["From something else"] == "Saved Tuesday, December 1, 2026"
+
+
+def test_a_chat_deleted_by_its_user_leaves_its_memory_saying_so(db, knowledge):
+    gone = chat(db, "Old plans")
+    memory(db, "The user plans a trip to Oslo", source=f"thread:{gone}")
+    assert conversations.delete_chat(gone, discard=True, db_path=db) == "deleted"
+    [item] = listed(knowledge).items
+    assert item.fields["line"] == "From a chat that was deleted"
+
+
+def test_a_person_shows_their_first_label_and_a_change_waiting(db, knowledge):
+    dana = person(db, "Dana", 1, labels=("my dentist", "neighbour"))
+    sam = person(db, "Sam", 2)
+    lee = person(db, "Lee", 3)
+    for pid, name in ((dana, "Dana"), (sam, "Sam")):
+        people.record_proposal(
+            source="thread:t1",
+            evidence=f"{name} moved",
+            kind="note",
+            subject=name,
+            person_id=pid,
+            payload={"note": f"{name} moved to Leeds"},
+        )
+    lines = {
+        item.fields["title"]: item.fields["line"] for item in listed(knowledge).items
+    }
+    assert lines == {
+        "Dana": "My dentist, a change waits for your yes",
+        "Sam": "A change waits for your yes",
+        "Lee": "",
+    }
+    assert lee
+
+
+def test_a_file_being_read_says_its_stage(db, knowledge):
+    waiting = file(db, "waiting.pdf", 1)
+    reading = file(db, "reading.pdf", 2)
+    read = file(db, "read.pdf", 3)
+    queue.enqueue(read, "/blob/read", "read.pdf", db_path=db)
+    done = queue.claim_next(db_path=db)
+    queue.mark_done(done.id, {"inserted": 4}, db_path=db)
+    task = queue.enqueue(reading, "/blob/reading", "reading.pdf", db_path=db)
+    queue.claim_next(db_path=db)
+    queue.update_progress(task, "embedding", 3, 10, db_path=db)
+    queue.enqueue(waiting, "/blob/waiting", "waiting.pdf", db_path=db)
+
+    by_title = {item.fields["title"]: item.fields for item in listed(knowledge).items}
+
+    assert by_title["waiting.pdf"]["line"] == "Waiting to be read, stage 1 of 4"
+    assert by_title["waiting.pdf"]["progress"] == {"done": 0, "of": 0}
+    assert by_title["reading.pdf"]["line"] == "Indexing it, stage 3 of 4"
+    assert by_title["reading.pdf"]["progress"] == {"done": 3, "of": 10}
+    assert by_title["read.pdf"]["line"] == "Added Friday, December 4, 2026"
+    assert by_title["read.pdf"]["progress"] is None
+
+
+# ---------- an item opened ----------
+
+
+def test_a_memory_opened_shows_its_source_and_what_it_names(db, knowledge):
+    bank = chat(db, "Bank errands")
+    doc = file(db, "statement.pdf")
+    dana = person(db, "Dana Whitfield", labels=("my sister",))
+    people.add_name(dana, "Dee")
+    person(db, "Ann")
+    mid = memory(
+        db,
+        "Dee and the user share the bank statement",
+        source=f"thread:{bank}",
+        points_to={doc},
+    )
+
+    opened = knowledge.open(f"memory-{mid}")
+
+    assert opened["ref"] == {"kind": "memory", "id": f"memory-{mid}"}
+    assert opened["kind"] == "memory"
+    assert opened["title"] == "Dee and the user share the bank statement"
+    assert opened["subtitle"] == "Saved Tuesday, December 1, 2026"
+    assert opened["actions"] == ["correct", "erase"]
+    came, linked = opened["sections"]
+    assert came["heading"] == "Where it came from"
+    [block] = came["blocks"]
+    assert block["type"] == "chat"
+    assert block["thread_id"] == bank
+    assert (block["title"], block["exists"]) == ("Bank errands", True)
+    assert block["date"] is not None
+    assert linked["heading"] == "Linked"
+    [links] = linked["blocks"]
+    assert links["type"] == "links"
+    assert [(i["ref"], i["title"]) for i in links["items"]] == [
+        ({"kind": "person", "id": f"person-{dana}"}, "Dana Whitfield"),
+        ({"kind": "file", "id": f"file-{doc}"}, "statement.pdf"),
+    ]
+    assert links["items"][0]["line"] == "My sister"
+    assert "text" not in opened
+
+
+def test_a_memory_from_a_deleted_chat_or_a_file_opened(db, knowledge):
+    doc = file(db, "insurance.pdf")
+    gone = memory(db, "The user plans a trip", source="thread:gone")
+    filed = memory(db, "Home insurance policy", source=f"doc:{doc}")
+    other = memory(db, "Something kept", source="turn-1")
+
+    [came] = knowledge.open(f"memory-{gone}")["sections"]
+    assert came["blocks"] == [
+        {
+            "type": "chat",
+            "thread_id": "gone",
+            "title": None,
+            "date": None,
+            "exists": False,
+        }
+    ]
+    [came] = knowledge.open(f"memory-{filed}")["sections"]
+    [links] = came["blocks"]
+    assert links["items"][0]["ref"] == {"kind": "file", "id": f"file-{doc}"}
+    assert knowledge.open(f"memory-{other}")["sections"] == []
+
+
+def test_a_person_opened_shows_how_to_reach_them_notes_memories_and_relations(
+    db, knowledge
+):
+    dana = person(db, "Dana Whitfield", labels=("my dentist",))
+    people.add_handle(dana, "dana@clinic.example", confirmed=True)
+    people.add_handle(dana, "+1 555 0100", kind="phone")
+    people.add_note(dana, "Works downtown")
+    people.record_proposal(
+        source="thread:t1",
+        evidence="Dana moved",
+        kind="note",
+        subject="Dana",
+        person_id=dana,
+        payload={"note": "Moved to Leeds"},
+    )
+    mark = person(db, "Mark")
+    people.add_relation(dana, mark, "manager")  # Mark is Dana's manager
+    lily = person(db, "Lily")
+    people.add_relation(lily, dana, "aunt")  # Dana is Lily's aunt
+    mentioned = memory(db, "Dana Whitfield fixed the user's tooth")
+    memory(db, "Danae is someone else")
+
+    opened = knowledge.open(f"person-{dana}")
+
+    assert (opened["title"], opened["subtitle"]) == ("Dana Whitfield", "my dentist")
+    assert opened["actions"] == []
+    reach, notes, memories, related = opened["sections"]
+    assert reach == {
+        "heading": "How to reach them",
+        "blocks": [
+            {
+                "type": "lines",
+                "rows": [
+                    {
+                        "label": "Email",
+                        "value": "dana@clinic.example",
+                        "state": "Confirmed",
+                    },
+                    {
+                        "label": "Phone",
+                        "value": "+1 555 0100",
+                        "state": "Not confirmed",
+                    },
+                ],
+            }
+        ],
+    }
+    assert notes == {
+        "heading": "Notes",
+        "blocks": [
+            {"type": "text", "text": "Works downtown"},
+            {
+                "type": "lines",
+                "rows": [
+                    {
+                        "label": "New note",
+                        "value": "Moved to Leeds",
+                        "state": "Waiting for your yes",
+                    }
+                ],
+            },
+        ],
+    }
+    assert memories["heading"] == "Memories that mention them"
+    [links] = memories["blocks"]
+    assert [i["ref"]["id"] for i in links["items"]] == [f"memory-{mentioned}"]
+    assert related["heading"] == "Related"
+    [links] = related["blocks"]
+    assert [(i["title"], i["line"]) for i in links["items"]] == [
+        ("Mark", "Mark is Dana Whitfield's manager"),
+        ("Lily", "Dana Whitfield is Lily's aunt"),
+    ]
+    assert links["items"][0]["ref"] == {"kind": "person", "id": f"person-{mark}"}
+
+
+def test_a_file_opened_shows_its_state_and_the_memories_from_it(db, knowledge):
+    doc = file(db, "insurance.pdf", 2)
+    pointer = memory(db, "Home insurance policy", source=f"doc:{doc}")
+    pointed = memory(db, "The policy renews in May", points_to={doc})
+    memory(db, "Unrelated")
+
+    opened = knowledge.open(f"file-{doc}")
+
+    assert opened["title"] == "insurance.pdf"
+    assert opened["subtitle"] == "Added Thursday, December 3, 2026 · Ready"
+    assert opened["actions"] == []
+    [from_it] = opened["sections"]
+    assert from_it["heading"] == "Memories from it"
+    [links] = from_it["blocks"]
+    assert {i["ref"]["id"] for i in links["items"]} == {
+        f"memory-{pointer}",
+        f"memory-{pointed}",
+    }
+    queue.enqueue(doc, "/blob", "insurance.pdf", db_path=db)
+    assert knowledge.open(f"file-{doc}")["subtitle"].endswith("· Being read")
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE documents SET status = 'pending_review'")
+        conn.execute("UPDATE ingestion_tasks SET status = 'done'")
+    assert knowledge.open(f"file-{doc}")["subtitle"].endswith("· Held for your review")
+
+
+def test_an_item_not_there_or_named_another_way_is_not_found(db, knowledge):
+    mid = memory(db, "A fact")
+    for id in ("memory-999", f"memory-0{mid}", "person-1", "file-nope", "note-1", ""):
+        with pytest.raises(app_view.NotFound):
+            knowledge.open(id)
+    assert set(knowledge.get([f"memory-{mid}", f"memory-0{mid}", "x"])) == {
+        f"memory-{mid}"
+    }
+
+
+@pytest.mark.parametrize(
+    ("text", "names", "named"),
+    [
+        ("Lunch with Ann on Friday", ["Ann"], True),
+        ("lunch with ANN", ["Ann"], True),  # any case
+        ("Anna came by", ["Ann"], False),  # not inside another word
+        ("Joanne came by", ["Ann"], False),
+        ("Saw Dee today", ["Dana Whitfield", "Dee"], True),  # an alias
+        ("Dana Whitfield's car", ["Dana Whitfield"], True),
+        ("Dana came", ["Dana Whitfield"], False),  # the whole name
+        ("Anything", ["", "  "], False),
+    ],
+)
+def test_a_name_is_mentioned_only_as_a_whole_word(text, names, named):
+    assert knowledge_view.mentions(text, names) is named
+
+
+# ---------- the apps ----------
+
+
+def test_the_apps_list_knowledge_last_with_its_kinds(client):
+    listed_apps = client.get("/v0/apps").json()["apps"]
+
+    assert [app["app"] for app in listed_apps] == [
+        "mail",
+        "reminders",
+        "calendar",
+        "clock",
+        "knowledge",
+    ]
+    assert listed_apps[-1] == {
+        "app": "knowledge",
+        "title": "Knowledge",
+        "kind": "memory",
+        "kinds": ["memory", "person", "file"],
+        "search": True,
+        "open": True,
+        "actions": ["correct", "erase"],
+        "tabs": [{"id": "recent", "label": "Recent"}],
+    }
+    # the others as they were, each with its one kind
+    assert [
+        (app["title"], app["kind"], app["kinds"], app["search"], app["open"])
+        for app in listed_apps[:4]
+    ] == [
+        ("Mail", "mail", ["mail"], True, True),
+        ("Reminders", "reminder", ["reminder"], False, False),
+        ("Calendar", "event", ["event"], False, False),
+        ("Clock", "reminder", ["reminder"], False, False),
+    ]
+    assert listed_apps[1]["actions"] == ["done", "undone"]
+
+
+def test_the_items_and_an_item_through_the_app(client, db, knowledge):
+    mid = memory(db, "The user dislikes olives")
+    pid = person(db, "Dana", 1)
+
+    first = client.get("/v0/apps/knowledge/items").json()
+    assert first["what"] == "recent"
+    assert [(r["ref"]["id"], r["pos"], r["kind"]) for r in first["rows"]] == [
+        (f"person-{pid}", 1, "person"),
+        (f"memory-{mid}", 2, "memory"),
+    ]
+    searched = client.get("/v0/apps/knowledge/items", params={"q": "olives"}).json()
+    assert [r["ref"]["id"] for r in searched["rows"]] == [f"memory-{mid}"]
+    opened = client.get(f"/v0/apps/knowledge/items/memory-{mid}")
+    assert opened.status_code == 200
+    assert opened.json()["title"] == "The user dislikes olives"
+    assert client.get("/v0/apps/knowledge/items/memory-999").status_code == 404
+
+
+# ---------- a change by hand ----------
+
+
+def a_chat_with_a_turn(client, model_server) -> str:
+    thread_id = new_thread(client)
+    model_server.script(reply("Hello."))
+    whole_turn(client, thread_id, "hi")
+    return thread_id
+
+
+def act(client, item, **body):
+    return client.post(f"/v0/apps/knowledge/items/{item}/act", json=body)
+
+
+def hand_notes(db, thread_id) -> list[dict]:
+    return [
+        e.payload["data"]
+        for e in record.entries(thread_id, db_path=db)
+        if e.kind == "note" and e.payload["what"] == snapshot.HAND
+    ]
+
+
+def test_erase_removes_the_memory_and_its_line_names_no_text(
+    client, db, knowledge, model_server
+):
+    thread_id = a_chat_with_a_turn(client, model_server)
+    mid = memory(db, "The user's PIN is 4321")
+    kept = memory(db, "The user dislikes olives")
+
+    erased = act(client, f"memory-{mid}", action="erase", thread_id=thread_id)
+
+    assert erased.status_code == 200
+    assert erased.json() == {
+        "changed": [{"kind": "memory", "id": f"memory-{mid}"}],
+        "line": "You erased a memory.",
+    }
+    assert [r.id for r in memory_store.list_memories(path=db)] == [kept]
+    [note] = hand_notes(db, thread_id)
+    assert note == {
+        "app": "knowledge",
+        "action": "erase",
+        "refs": [{"kind": "memory", "id": f"memory-{mid}"}],
+        "line": "You erased a memory.",
+    }
+    assert "4321" not in json.dumps(read_thread(client, thread_id))
+    gone = act(client, f"memory-{mid}", action="erase")
+    assert (gone.status_code, gone.json()) == (404, {"error": "not_found"})
+
+
+def test_erase_refuses_a_memory_changed_meanwhile(client, db, knowledge, monkeypatch):
+    mid = memory(db, "The user lives in Leeds")
+    real = memory_store.delete_memory
+
+    def meanwhile(memory_id, *, expected, path):  # the harvest rewrites it first
+        with sqlite3.connect(path) as conn:
+            conn.execute(
+                "UPDATE memories SET essence = 'The user lives in York', "
+                "observed_at = ? WHERE id = ?",
+                (datetime.now(UTC).isoformat(timespec="microseconds"), memory_id),
+            )
+        return real(memory_id, expected=expected, path=path)
+
+    monkeypatch.setattr(memory_store, "delete_memory", meanwhile)
+
+    refused = act(client, f"memory-{mid}", action="erase")
+
+    assert (refused.status_code, refused.json()) == (409, {"error": "changed"})
+    [left] = memory_store.list_memories(path=db)
+    assert left.essence == "The user lives in York"
+
+
+def test_a_person_or_a_file_takes_no_change(client, db, knowledge):
+    pid = person(db, "Dana")
+    doc = file(db, "insurance.pdf")
+    for item in (f"person-{pid}", f"file-{doc}"):
+        for action in ("erase", "correct"):
+            refused = act(client, item, action=action, text="Something")
+            assert (refused.status_code, refused.json()) == (422, {"error": "action"})
+    assert people.get(pid) is not None
+    assert documents.get(doc, db_path=db) is not None
+    assert act(client, "memory-1", action="forget").json() == {"error": "action"}
+
+
+@pytest.fixture
+def asking_about_a_memory():
+    """A tool that asks before it acts on the memory memory-1 (its card's ``refs``)."""
+
+    def card(args):
+        return Card(
+            "other",
+            "Forget this?",
+            "Forget",
+            (Row("Memory", "a fact"),),
+            None,
+            "Done.",
+            "Not done.",
+            "Not done.",
+            refs=(Ref("memory", "memory-1"),),
+        )
+
+    registry.install(
+        SOURCE,
+        [
+            Tool(
+                "forget_it",
+                "Forget a fact.",
+                {"type": "object", "properties": {}, "required": []},
+                lambda: "forgotten",
+                card=card,
+                source=SOURCE,
+            )
+        ],
+    )
+    yield
+    registry.remove(SOURCE)
+
+
+def test_a_change_waits_while_a_question_names_the_memory(
+    client, db, knowledge, model_server, asking_about_a_memory
+):
+    assert memory(db, "A fact") == 1
+    thread_id = new_thread(client)
+    model_server.script(final(tool_calls=[tool_call("forget_it", {})]))
+    whole_turn(client, thread_id, "forget it")
+
+    held = act(client, "memory-1", action="erase", thread_id=thread_id)
+
+    assert (held.status_code, held.json()) == (409, {"error": "waiting"})
+    assert len(memory_store.list_memories(path=db)) == 1
+
+
+def test_correct_puts_the_words_in_place_and_its_line_names_no_text(
+    client, db, knowledge, model_server, embedded
+):
+    thread_id = a_chat_with_a_turn(client, model_server)
+    mid = memory(db, "The user lives in Leeds")
+    embedded.clear()
+
+    corrected = act(
+        client,
+        f"memory-{mid}",
+        action="correct",
+        text="  The user lives in York  ",
+        thread_id=thread_id,
+    )
+
+    assert corrected.status_code == 200
+    assert corrected.json() == {
+        "changed": [{"kind": "memory", "id": f"memory-{mid}"}],
+        "line": "You corrected a memory.",
+    }
+    [now] = memory_store.list_memories(path=db)
+    assert (now.id, now.essence) == (mid, "The user lives in York")
+    assert embedded == ["The user lives in York"]  # one embedding of the new words
+    [note] = hand_notes(db, thread_id)
+    assert note["line"] == "You corrected a memory."
+    assert "York" not in json.dumps(note) and "Leeds" not in json.dumps(note)
+
+
+def test_correct_refuses_words_another_memory_says(client, db, knowledge, embedded):
+    mid = memory(db, "The user lives in Leeds")
+    memory(db, "The user lives in York")
+    embedded.clear()
+
+    refused = act(
+        client, f"memory-{mid}", action="correct", text="The user lives in York"
+    )
+
+    assert (refused.status_code, refused.json()) == (409, {"error": "exists"})
+    assert embedded == []  # refused before any model call
+    assert {r.essence for r in memory_store.list_memories(path=db)} == {
+        "The user lives in Leeds",
+        "The user lives in York",
+    }
+
+
+def test_correct_refuses_a_collision_the_store_finds(
+    client, db, knowledge, monkeypatch
+):
+    mid = memory(db, "The user lives in Leeds")
+    real = memory_store.edit_memory
+
+    def meanwhile(record, essence, *, path):  # another memory says it just now
+        memory(db, essence, 5)
+        return real(record, essence, path=path)
+
+    monkeypatch.setattr(memory_store, "edit_memory", meanwhile)
+
+    refused = act(
+        client, f"memory-{mid}", action="correct", text="The user lives in York"
+    )
+
+    assert (refused.status_code, refused.json()) == (409, {"error": "exists"})
+
+
+def test_correct_refuses_a_memory_changed_meanwhile(client, db, knowledge, monkeypatch):
+    mid = memory(db, "The user lives in Leeds")
+    real = memory_store.edit_memory
+
+    def meanwhile(record, essence, *, path):  # the harvest rewrites it first
+        with sqlite3.connect(path) as conn:
+            conn.execute(
+                "UPDATE memories SET essence = 'The user lives in Hull', "
+                "observed_at = ? WHERE id = ?",
+                (datetime.now(UTC).isoformat(timespec="microseconds"), record.id),
+            )
+        return real(record, essence, path=path)
+
+    monkeypatch.setattr(memory_store, "edit_memory", meanwhile)
+
+    refused = act(
+        client, f"memory-{mid}", action="correct", text="The user lives in York"
+    )
+
+    assert (refused.status_code, refused.json()) == (409, {"error": "changed"})
+    [left] = memory_store.list_memories(path=db)
+    assert left.essence == "The user lives in Hull"
+
+
+@pytest.mark.parametrize(
+    ("body", "word"),
+    [
+        ({}, "text"),
+        ({"text": ""}, "text"),
+        ({"text": "   "}, "text"),
+        ({"text": "x" * 2001}, "text"),
+        ({"text": 7}, "text"),
+        ({"text": " The user lives in Leeds "}, "unchanged"),
+    ],
+)
+def test_correct_refuses_words_it_can_not_take(
+    client, db, knowledge, embedded, body, word
+):
+    mid = memory(db, "The user lives in Leeds")
+    embedded.clear()
+
+    refused = act(client, f"memory-{mid}", action="correct", **body)
+
+    assert (refused.status_code, refused.json()) == (422, {"error": word})
+    assert embedded == []
+    [left] = memory_store.list_memories(path=db)
+    assert left.essence == "The user lives in Leeds"
+
+
+def test_correct_takes_words_of_the_most_length(client, db, knowledge):
+    mid = memory(db, "The user lives in Leeds")
+    longest = "y" * knowledge_view.MOST_CHARS
+    assert (
+        act(client, f"memory-{mid}", action="correct", text=longest).status_code == 200
+    )
+
+
+def test_correct_says_when_the_embedder_is_not_reached(
+    client, db, knowledge, monkeypatch
+):
+    mid = memory(db, "The user lives in Leeds")
+
+    def down(texts, prefix, **_):
+        raise httpx.ConnectError("no model server")
+
+    monkeypatch.setattr(memory_store, "embed", down)
+
+    refused = act(
+        client, f"memory-{mid}", action="correct", text="The user lives in York"
+    )
+
+    assert (refused.status_code, refused.json()) == (502, {"error": "unreachable"})
+    [left] = memory_store.list_memories(path=db)
+    assert left.essence == "The user lives in Leeds"
+
+
+# ---------- the model is not told of it ----------
+
+
+def test_a_screen_naming_knowledge_reads_to_the_model_as_no_screen(
+    client, db, knowledge, model_server, monkeypatch
+):
+    monkeypatch.setitem(apps.PROVIDERS, "reminders", reminders())
+    mid = memory(db, "The user dislikes olives")
+    on_reminders = {
+        "app": "reminders",
+        "what": {"tab": "today"},
+        "rows": rows("reminder", "r1"),
+    }
+    on_knowledge = {
+        "app": "knowledge",
+        "what": {"tab": "recent"},
+        "rows": [{"ref": {"kind": "memory", "id": f"memory-{mid}"}, "pos": 1}],
+        "open": {"kind": "memory", "id": f"memory-{mid}"},
+    }
+
+    def two_messages(second_screen) -> tuple[list[dict], list[dict]]:
+        thread_id = new_thread(client)
+        model_server.script(reply("One."), reply("Two."))
+        for client_id, text, screen in (
+            ("c1", "what's on today?", on_reminders),
+            ("c2", "and now?", second_screen),
+        ):
+            with client.stream(
+                "POST",
+                f"/v0/threads/{thread_id}/messages",
+                json={"text": text, "client_id": client_id, "screen": screen},
+            ) as response:
+                assert response.status_code == 200
+                response.read()
+            test_api_app.idle(client, thread_id)
+        kept = [
+            e.payload["data"]
+            for e in record.entries(thread_id, db_path=db)
+            if e.kind == "note" and e.payload["what"] == snapshot.NOTE
+        ]
+        return model_server.chats[-1].json["messages"], kept
+
+    with_knowledge, kept = two_messages(on_knowledge)
+    with_none, _ = two_messages(None)
+
+    assert with_knowledge[-1]["role"] == "user"
+    assert with_knowledge[-1]["content"].endswith("and now?")  # the second message's
+    assert with_knowledge == with_none
+    assert [k["app"] for k in kept] == ["reminders"]  # nothing kept for Knowledge
+    assert "olives" not in json.dumps(with_knowledge)
+
+
+def test_a_knowledge_screen_it_can_not_read_is_a_422(client, db, knowledge):
+    thread_id = new_thread(client)
+    for bad in (
+        {"app": "knowledge", "what": {"tab": "old"}, "rows": []},
+        {"app": "knowledge", "what": {"tab": "recent"}, "rows": rows("mail", "m1")},
+    ):
+        refused = client.post(
+            f"/v0/threads/{thread_id}/messages",
+            json={"text": "hi", "client_id": "c1", "screen": bad},
+        )
+        assert (refused.status_code, refused.json()) == (422, {"error": "screen"})

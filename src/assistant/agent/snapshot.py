@@ -104,6 +104,9 @@ NOTHING_AT_ALL = (
 HAND_LINES = {
     "done": 'You marked "{name}" done.',
     "undone": 'You marked "{name}" not done.',
+    # a memory's text is never written into the chat (Knowledge's actions)
+    "correct": "You corrected a memory.",
+    "erase": "You erased a memory.",
 }
 HAND_OTHER = 'You changed "{name}" ({action}).'
 
@@ -194,11 +197,12 @@ def _nouns(app: str) -> str:
 # ---------- a message's screen ----------
 
 
-def _ref(value: object, kind: str) -> Ref | None:
-    """`value` as a ref of `kind` (``{"kind", "id"}``, nothing else), or None."""
+def _ref(value: object, kinds: Sequence[str]) -> Ref | None:
+    """`value` as a ref of one of `kinds` (``{"kind", "id"}``, nothing else), or
+    None."""
     if not isinstance(value, dict) or set(value) != {"kind", "id"}:
         return None
-    if value["kind"] != kind or value["kind"] not in KINDS:
+    if value["kind"] not in kinds or value["kind"] not in KINDS:
         return None
     if not isinstance(value["id"], str) or not value["id"].strip():
         return None
@@ -241,7 +245,7 @@ def _what(
 
 def from_screen(thread_id: str, screen: object, *, db_path: Path) -> Snapshot | None:
     """A message's `screen` read and checked (web/API.md; at most `MOST_ROWS` rows, each
-    of the app's kind, positions whole numbers from 1 and none twice), as the
+    of one of the app's kinds, positions whole numbers from 1 and none twice), as the
     snapshot to record with its turn; None when it is not that shape: the 422
     ``screen``. A ref is not looked up here: one that is gone is told when the
     snapshot is rendered."""
@@ -261,7 +265,7 @@ def from_screen(thread_id: str, screen: object, *, db_path: Path) -> Snapshot | 
     for row in rows:
         if not isinstance(row, dict) or set(row) != {"ref", "pos"}:
             return None
-        ref, pos = _ref(row["ref"], provider.kind), row["pos"]
+        ref, pos = _ref(row["ref"], provider.kinds), row["pos"]
         if ref is None or not isinstance(pos, int) or isinstance(pos, bool):
             return None
         if pos < 1 or pos in (p for _, p in kept):
@@ -270,7 +274,7 @@ def from_screen(thread_id: str, screen: object, *, db_path: Path) -> Snapshot | 
     opened = screen.get("open")
     open_ref = None
     if opened is not None:
-        open_ref = _ref(opened, provider.kind)
+        open_ref = _ref(opened, provider.kinds)
         if open_ref is None or not provider.opens:
             return None
     return Snapshot(new_id(), "screen", None, app, what[0], tuple(kept), open_ref)
@@ -460,7 +464,7 @@ def number(n: int, kind: str) -> Ref:
         count = words.count(rows) if words else str(rows)
         raise Failure(NO_SUCH_ROW.format(noun=noun, n=n, count=count))
     nouns = next(
-        (app.nouns for app in apps.APPS.values() if _kind_of(app.name) == kind),
+        (app.nouns for app in apps.APPS.values() if kind in _kinds_of(app.name)),
         "items",
     )
     shown = None if place is None else _last_of(place[0], kind, db_path=place[2])
@@ -489,9 +493,9 @@ def _last_of(thread_id: str, kind: str, *, db_path: Path) -> Snapshot | None:
     return None
 
 
-def _kind_of(app: str) -> str | None:
+def _kinds_of(app: str) -> tuple[str, ...]:
     provider = apps.PROVIDERS.get(app)
-    return provider.kind if provider is not None else None
+    return provider.kinds if provider is not None else ()
 
 
 # ---------- what the model reads ----------

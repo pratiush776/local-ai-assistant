@@ -227,7 +227,8 @@ class Reminders:
     """Reminders' provider (`app_view.Provider`)."""
 
     app = "reminders"
-    kind = KIND
+    title = "Reminders"
+    kinds = (KIND,)
     tabs = TABS
     labels = LABELS
     search = False
@@ -265,7 +266,7 @@ class Reminders:
     def open(self, id: str) -> None:
         """Reminders has no open item."""
 
-    def act(self, id: str, action: str) -> Sequence[Ref]:
+    def act(self, id: str, action: str, text: str | None = None) -> Sequence[Ref]:
         """Mark the reminder done ("done") or not done ("undone")."""
         if action not in self.actions:
             raise BadRequest("action")
@@ -342,7 +343,7 @@ def said(
 
 APP = app_view.App(
     name="reminders",
-    title="Reminders",
+    title=PROVIDER.title,
     noun="reminder",
     nouns="reminders",
     list_tool=LIST_TOOL,

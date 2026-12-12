@@ -60,7 +60,7 @@ def ids(listed: app_view.Listed) -> list[str]:
 
 def test_mail_is_offered_to_the_page():
     assert apps.PROVIDERS["mail"] is PROVIDER
-    assert (PROVIDER.kind, PROVIDER.search, PROVIDER.opens) == ("mail", True, True)
+    assert (PROVIDER.kinds, PROVIDER.search, PROVIDER.opens) == (("mail",), True, True)
     assert list(PROVIDER.tabs) == ["all", "unread", "starred"]
     assert PROVIDER.actions == ()
 

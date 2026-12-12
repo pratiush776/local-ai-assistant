@@ -58,7 +58,8 @@ class Clock:
     """Clock's provider (`app_view.Provider`)."""
 
     app = "clock"
-    kind = KIND
+    title = "Clock"
+    kinds = (KIND,)
     tabs = TABS
     labels = TABS
     search = False
@@ -94,7 +95,7 @@ class Clock:
     def open(self, id: str) -> None:
         """Clock has no open item."""
 
-    def act(self, id: str, action: str) -> Sequence[Ref]:
+    def act(self, id: str, action: str, text: str | None = None) -> Sequence[Ref]:
         """Clock takes no change by hand."""
         raise BadRequest("action")
 
@@ -104,7 +105,7 @@ PROVIDER = Clock()
 
 APP = app_view.App(
     name="clock",
-    title="Clock",
+    title=PROVIDER.title,
     noun="reminder",
     nouns="reminders",
     list_tool="",  # no tool makes its list: only the page opens it

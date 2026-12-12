@@ -1,13 +1,14 @@
-"""What every app (Mail, Reminders, Calendar, Clock), the conversation and the web
-calls share about the items an app shows. The page owns the screen; these name what is
-on it.
+"""What every app (Mail, Reminders, Calendar, Clock, Knowledge), the conversation and the
+web calls share about the items an app shows. The page owns the screen; these name what
+is on it.
 
 An item is named by its store's own stable id (`Ref`, its `kind` one of `KINDS`; the
 text of a kind in `OUTSIDE_KINDS` is someone else's). A list is said in words
 (`What`). Each app offers its items through its provider (`Provider`, named in
 `assistant.apps`): a batch of a list (`Listed` of `Item`), items by id, the open item,
-a change by hand; it refuses with `NotFound`, `BadRequest`, `Unreachable` or
-`NotConnected`. Each app's words for the model are its `App`.
+a change by hand; it refuses with `NotFound`, `BadRequest`, `Conflict`, `Unreachable`
+or `NotConnected`. Each app's words for the model are its `App`; an app with none is
+not told to the model.
 
 Imports nothing of the package, so the app modules, the conversation
 (`agent.snapshot`) and the web calls can all use it.
@@ -17,7 +18,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-KINDS = frozenset({"mail", "reminder", "event"})
+KINDS = frozenset({"mail", "reminder", "event", "memory", "person", "file"})
 OUTSIDE_KINDS = frozenset({"mail"})  # their text is someone else's
 
 # What a list tool tells the model when it showed a list: how many rows, never the rows.
@@ -89,7 +90,12 @@ class NotFound(Exception):
 
 class BadRequest(Exception):
     """A request the app can not take: 422, its ``args[0]`` the error word ("tab",
-    "query", "cursor", "action")."""
+    "query", "cursor", "action", "text", "unchanged")."""
+
+
+class Conflict(Exception):
+    """A change the item's state refuses: 409, its ``args[0]`` the error word
+    ("changed", "exists", "away")."""
 
 
 class Unreachable(Exception):
@@ -102,15 +108,17 @@ class NotConnected(Exception):
 
 
 class Provider(Protocol):
-    """What one app offers to read and change its items. `app` is its name, `kind`
-    the kind of its items, `tabs` its tabs in order (id: label; the first is where it
-    opens), `labels` each tab's list in the app's own words ("unread emails", the
-    `What.label` of that tab's list), `search` whether it takes the person's search
-    words, `actions` the changes by hand it takes, `opens` whether it has an open
-    item."""
+    """What one app offers to read and change its items. `app` is its name, `title`
+    its name as the page shows it ("Mail"), `kinds` the kinds of its items (the first
+    is the one the page is told as the app's `kind`), `tabs` its tabs in order (id:
+    label; the first is where it opens), `labels` each tab's list in the app's own
+    words ("unread emails", the `What.label` of that tab's list), `search` whether it
+    takes the person's search words, `actions` the changes by hand it takes, `opens`
+    whether it has an open item."""
 
     app: str
-    kind: str
+    title: str
+    kinds: tuple[str, ...]
     tabs: dict[str, str]
     labels: dict[str, str]
     search: bool
@@ -135,8 +143,10 @@ class Provider(Protocol):
         model reads it under ``"text"``; None for an app with none."""
         ...
 
-    def act(self, id: str, action: str) -> Sequence[Ref]:
-        """Do a change by hand; the refs it changed."""
+    def act(self, id: str, action: str, text: str | None = None) -> Sequence[Ref]:
+        """Do a change by hand; the refs it changed. `text` is the person's new words
+        for an action that takes them (Knowledge's "correct"); an action that takes
+        none leaves it unread."""
         ...
 
 

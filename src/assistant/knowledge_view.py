@@ -1,0 +1,749 @@
+"""Knowledge as an app the island holds (`assistant.app_view`): what Splash keeps about
+the person, in one list: the memories (`memory.store`), the people (`people.store`) and
+the files (`ingest.documents`), newest first; one item opened; a memory corrected or
+erased by the person.
+
+The model is not told of this app: it has no words in `assistant.apps.APPS`, so no tool
+lists or opens it, and a message's screen naming it reads to the model as nothing open
+(`api.app`). People and files are only read here. A change by hand acts on a memory
+alone, on the worker that serialises the memory panel's edits
+(`memory.background.after_pending_writes`); its quiet line in the chat names no text
+(`agent.snapshot.HAND_LINES`).
+
+An item's id in the app is its kind and its store's id: ``memory-12``, ``person-3``,
+``file-<doc_id>``; its ref carries that id (``{"kind": "memory", "id": "memory-12"}``).
+Every row has one shape, whatever its kind (`_row`); an item opened is a kind-agnostic
+page of sections and blocks (`Knowledge.open`, web/API.md). The search reads the words
+of the list's items as they are (a case-insensitive part of a word), with no model call.
+
+The memories, files, their reading and the chats are read from `db_path`; the people
+from the tools' tables (`tools.store`), the same file in the app.
+"""
+
+import json
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from functools import cached_property
+from pathlib import Path
+
+import httpx
+
+from assistant.app_view import (
+    BadRequest,
+    Conflict,
+    Item,
+    Listed,
+    NotFound,
+    Ref,
+    Unreachable,
+    What,
+    plain,
+)
+from assistant.conversations import store as conversations
+from assistant.ingest import documents, queue
+from assistant.memory import background
+from assistant.memory import store as memory_store
+from assistant.models import gateway
+from assistant.people import store as people
+from assistant.storage import APP_DB_PATH
+from assistant.tools import store, when
+
+MEMORY = "memory"
+PERSON = "person"
+FILE = "file"
+KINDS = (MEMORY, PERSON, FILE)
+BATCH = 25  # rows a list gives at once
+MOST_CHARS = 2000  # a memory's corrected words, at most
+
+TABS = {"recent": "Recent"}
+LABELS = {"recent": "recent"}
+SEARCHED = 'items matching "{q}"'  # the list of the person's search words
+
+CORRECT = "correct"
+ERASE = "erase"
+
+# The words the page shows (`_row`, `Knowledge.open`).
+FROM_CHAT = "From the chat {title}"
+FROM_UNTITLED_CHAT = "From a chat"
+FROM_DELETED_CHAT = "From a chat that was deleted"
+FROM_FILE = "From {name}"
+FROM_GONE_FILE = "From a file that is no longer here"
+SAVED = "Saved {day}"
+ADDED = "Added {day}"
+WAITS = "a change waits for your yes"
+CONFIRMED = "Confirmed"
+NOT_CONFIRMED = "Not confirmed"
+WAITING = "Waiting for your yes"
+NEW_NOTE = "New note"
+RELATED = "{who} is {whose}'s {label}"
+# A file's reading, by its task's stage: its words, in order (`_reading`). A task
+# claimed before it says its stage is reading the file.
+STAGES = (
+    ("queued", "Waiting to be read"),
+    ("parsing", "Reading it"),
+    ("embedding", "Indexing it"),
+    ("storing", "Saving it"),
+)
+READING = "{words}, stage {n} of {of}"
+# A file's state, for its subtitle (`_status`).
+BEING_READ = "Being read"
+NOT_READ = "Could not be read"
+HELD = "Held for your review"
+REPLACED = "Replaced by a newer version"
+READY = "Ready"
+
+# The sections of an item opened.
+CAME_FROM = "Where it came from"
+LINKED = "Linked"
+REACH = "How to reach them"
+NOTES = "Notes"
+MENTIONED = "Memories that mention them"
+RELATIONS = "Related"
+FROM_IT = "Memories from it"
+
+_ID = re.compile(r"(memory|person)-([1-9][0-9]*)|file-(.+)", re.DOTALL)
+
+
+def _parse(id: str) -> tuple[str, str]:
+    """The kind and the store's id of an item's id in the app; `NotFound` for one
+    written any other way ("memory-012" names nothing)."""
+    found = _ID.fullmatch(id)
+    if found is None:
+        raise NotFound(id)
+    if found[3] is not None:
+        return FILE, found[3]
+    return found[1], found[2]
+
+
+def _ref(kind: str, key: object) -> Ref:
+    return Ref(kind, f"{kind}-{key}")
+
+
+def _utc(value: object) -> str | None:
+    """A stored moment as one ISO form, in UTC, so the stores' moments compare; None
+    for none."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def _day(moment: str | None) -> str:
+    """A moment's day as the person reads it on this Mac: "Thursday, December 10"."""
+    if moment is None:
+        return "an unknown day"
+    return when.in_words(datetime.fromisoformat(moment).astimezone().date())
+
+
+def mentions(text: str, names: Sequence[str]) -> bool:
+    """Whether one of `names` is in `text` as a whole word (or words), in any case:
+    "Ann" is in "lunch with ann" and not in "Anna"."""
+    return any(
+        re.search(rf"(?<!\w){re.escape(name.strip())}(?!\w)", text, re.IGNORECASE)
+        for name in names
+        if name.strip()
+    )
+
+
+@dataclass(frozen=True)
+class _Person:
+    """A person as the list reads them: their names (the display name and each alias),
+    labels, handles and current notes."""
+
+    id: int
+    name: str
+    date: str | None
+    aliases: tuple[str, ...]
+    labels: tuple[str, ...]
+    handles: tuple[str, ...]
+    notes: tuple[str, ...]
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return (self.name, *self.aliases)
+
+
+@dataclass(frozen=True)
+class _Entry:
+    """An item of the list before its row is made: where it sits (`place`), the words
+    the search reads, and its row's maker."""
+
+    place: tuple[str, str, str]
+    words: tuple[str, ...]
+    row: Callable[[], Item]
+
+
+class _Read:
+    """One call's reads of the stores, each made at most once."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self._chats: dict[str, conversations.Thread | None] = {}
+
+    @cached_property
+    def memories(self) -> list[memory_store.MemoryRecord]:
+        return memory_store.list_memories(path=self.db_path)
+
+    @cached_property
+    def files(self) -> dict[str, documents.Document]:
+        return {
+            doc.doc_id: doc for doc in documents.list_documents(db_path=self.db_path)
+        }
+
+    @cached_property
+    def tasks(self) -> dict[str, queue.IngestionTask]:
+        """Each file's newest reading task."""
+        newest: dict[str, queue.IngestionTask] = {}
+        for task in queue.list_tasks(db_path=self.db_path):  # newest first
+            newest.setdefault(task.doc_id, task)
+        return newest
+
+    @cached_property
+    def people(self) -> dict[int, _Person]:
+        store.ensure_ready()
+        with store.connect() as conn:
+            found = conn.execute(
+                "SELECT id, display_name, created, updated FROM person"
+            ).fetchall()
+            names = conn.execute(
+                "SELECT person_id, text, kind FROM person_name ORDER BY id"
+            ).fetchall()
+            handles = conn.execute(
+                "SELECT person_id, original FROM handle ORDER BY id"
+            ).fetchall()
+            notes = conn.execute(
+                "SELECT person_id, text FROM note WHERE superseded_by IS NULL "
+                "ORDER BY id"
+            ).fetchall()
+
+        def by_person(rows) -> dict[int, tuple[str, ...]]:
+            grouped: dict[int, list[str]] = {}
+            for row in rows:
+                grouped.setdefault(row["person_id"], []).append(row[1])
+            return {pid: tuple(texts) for pid, texts in grouped.items()}
+
+        aliases = by_person(row for row in names if row["kind"] == "alias")
+        labels = by_person(row for row in names if row["kind"] == "label")
+        reach, current = by_person(handles), by_person(notes)
+        return {
+            row["id"]: _Person(
+                id=row["id"],
+                name=row["display_name"],
+                date=_utc(row["updated"]) or _utc(row["created"]),
+                aliases=aliases.get(row["id"], ()),
+                labels=labels.get(row["id"], ()),
+                handles=reach.get(row["id"], ()),
+                notes=current.get(row["id"], ()),
+            )
+            for row in found
+        }
+
+    @cached_property
+    def waiting(self) -> set[int]:
+        """The people a change waits on for the person's yes."""
+        return {
+            asked["person_id"]
+            for asked in people.proposals(state="pending")
+            if asked["person_id"] is not None
+        }
+
+    def chat(self, thread_id: str) -> conversations.Thread | None:
+        """The chat, while it is one the person has (not deleted, not a job's)."""
+        if thread_id not in self._chats:
+            thread = conversations.get_thread(thread_id, db_path=self.db_path)
+            if thread is not None and (
+                thread.status == "deleted" or thread.job_id is not None
+            ):
+                thread = None
+            self._chats[thread_id] = thread
+        return self._chats[thread_id]
+
+
+# ---------- rows ----------
+
+
+def _row(kind: str, title: str, line: str, date: str | None, progress=None) -> dict:
+    return {
+        "kind": kind,
+        "title": title,
+        "line": line,
+        "date": date,
+        "progress": progress,
+    }
+
+
+def _item(ref: Ref, fields: dict) -> Item:
+    # the model reads no row of this app: its line for the model is empty
+    return Item(ref, fields, "")
+
+
+def _source(record: memory_store.MemoryRecord) -> tuple[str, str] | None:
+    """Where a memory came from: ("thread", its chat's id) or ("doc", its file's id);
+    None for a source of any other form."""
+    form, _, key = record.source_trace_id.partition(":")
+    if form in ("thread", "doc") and key:
+        return form, key
+    return None
+
+
+def _memory_line(read: _Read, record: memory_store.MemoryRecord) -> str:
+    source = _source(record)
+    if source is None:
+        return SAVED.format(day=_day(_utc(record.observed_at.isoformat())))
+    form, key = source
+    if form == "thread":
+        chat = read.chat(key)
+        if chat is None:
+            return FROM_DELETED_CHAT
+        if not chat.title:
+            return FROM_UNTITLED_CHAT
+        return FROM_CHAT.format(title=chat.title)
+    doc = read.files.get(key)
+    return FROM_GONE_FILE if doc is None else FROM_FILE.format(name=doc.display_name)
+
+
+def _memory_item(read: _Read, record: memory_store.MemoryRecord) -> Item:
+    date = _utc(record.observed_at.isoformat())
+    return _item(
+        _ref(MEMORY, record.id),
+        _row(MEMORY, record.essence, _memory_line(read, record), date),
+    )
+
+
+def _person_line(read: _Read, person: _Person) -> str:
+    parts = list(person.labels[:1])
+    if person.id in read.waiting:
+        parts.append(WAITS)
+    line = ", ".join(parts)
+    return line[:1].upper() + line[1:]
+
+
+def _person_item(read: _Read, person: _Person) -> Item:
+    return _item(
+        _ref(PERSON, person.id),
+        _row(PERSON, person.name, _person_line(read, person), person.date),
+    )
+
+
+def _reading(task: queue.IngestionTask | None) -> tuple[int, str] | None:
+    """Which stage of `STAGES` a file's reading is at (from 1) and its words; None
+    when it is not being read."""
+    if task is None or task.status not in ("queued", "processing"):
+        return None
+    stage = "queued" if task.status == "queued" else task.stage or "parsing"
+    names = [name for name, _ in STAGES]
+    n = names.index(stage) if stage in names else 1  # a stage of no words: reading
+    return n + 1, STAGES[n][1]
+
+
+def _file_item(read: _Read, doc: documents.Document) -> Item:
+    date = _utc(doc.created_at)
+    task = read.tasks.get(doc.doc_id)
+    reading = _reading(task)
+    if reading is None:
+        fields = _row(FILE, doc.display_name, ADDED.format(day=_day(date)), date)
+    else:
+        n, words = reading
+        line = READING.format(words=words, n=n, of=len(STAGES))
+        progress = {"done": task.progress_done, "of": task.progress_total}
+        fields = _row(FILE, doc.display_name, line, date, progress)
+    return _item(_ref(FILE, doc.doc_id), fields)
+
+
+def _entries(read: _Read) -> list[_Entry]:
+    """Every item of the list, unsorted."""
+    found = [
+        _Entry(
+            (_utc(record.observed_at.isoformat()) or "", MEMORY, str(record.id)),
+            (record.essence,),
+            lambda record=record: _memory_item(read, record),
+        )
+        for record in read.memories
+    ]
+    found += [
+        _Entry(
+            (person.date or "", PERSON, str(person.id)),
+            (*person.names, *person.labels, *person.handles, *person.notes),
+            lambda person=person: _person_item(read, person),
+        )
+        for person in read.people.values()
+    ]
+    found += [
+        _Entry(
+            (_utc(doc.created_at) or "", FILE, doc.doc_id),
+            (doc.display_name, doc.title),
+            lambda doc=doc: _file_item(read, doc),
+        )
+        for doc in read.files.values()
+    ]
+    return found
+
+
+def _cursor(place: tuple[str, str, str], following: int) -> str:
+    """The cursor of the batch after the row at `place`, which starts at position
+    `following`."""
+    return json.dumps([*place, following])
+
+
+def _after(cursor: str | None) -> tuple[tuple[str, str, str] | None, int]:
+    """The place a cursor of `_cursor` holds (None for no cursor) and the position
+    its batch starts at. Any other is a `BadRequest` ("cursor")."""
+    if cursor is None:
+        return None, 1
+    try:
+        date, kind, key, first = json.loads(cursor)
+    except (ValueError, TypeError):
+        raise BadRequest("cursor") from None
+    if not all(isinstance(part, str) for part in (date, kind, key)):
+        raise BadRequest("cursor")
+    if type(first) is not int or first < 1:
+        raise BadRequest("cursor")
+    return (date, kind, key), first
+
+
+# ---------- an item opened ----------
+
+
+def _text(text: str) -> dict:
+    return {"type": "text", "text": text}
+
+
+def _lines(rows: list[dict]) -> dict:
+    return {"type": "lines", "rows": rows}
+
+
+def _links(items: Sequence[Item]) -> dict:
+    return {
+        "type": "links",
+        "items": [
+            {
+                "ref": item.ref.page(),
+                "title": item.fields["title"],
+                "line": item.fields["line"],
+            }
+            for item in items
+        ],
+    }
+
+
+def _section(heading: str, blocks: list[dict]) -> list[dict]:
+    """The section, as a list of one; none when it has nothing to show."""
+    return [{"heading": heading, "blocks": blocks}] if blocks else []
+
+
+def _page(
+    ref: Ref,
+    title: str,
+    subtitle: str | None,
+    sections: list[dict],
+    actions: Sequence[str] = (),
+) -> dict:
+    return {
+        "ref": ref.page(),
+        "kind": ref.kind,
+        "title": title,
+        "subtitle": subtitle,
+        "sections": sections,
+        "actions": list(actions),
+    }
+
+
+def _opened_memory(read: _Read, key: str) -> dict:
+    record = next((r for r in read.memories if str(r.id) == key), None)
+    if record is None:
+        raise NotFound(key)
+    came_from: list[dict] = []
+    source = _source(record)
+    if source is not None and source[0] == "thread":
+        chat = read.chat(source[1])
+        came_from.append(
+            {
+                "type": "chat",
+                "thread_id": source[1],
+                "title": None if chat is None else chat.title,
+                "date": None if chat is None else _utc(chat.last_message_at),
+                "exists": chat is not None,
+            }
+        )
+    elif source is not None:
+        doc = read.files.get(source[1])
+        came_from.append(
+            _text(FROM_GONE_FILE) if doc is None else _links([_file_item(read, doc)])
+        )
+    linked = [
+        _person_item(read, person)
+        for person in read.people.values()
+        if mentions(record.essence, person.names)
+    ]
+    linked += [
+        _file_item(read, read.files[doc_id])
+        for doc_id in record.points_to
+        if doc_id in read.files
+    ]
+    date = _utc(record.observed_at.isoformat())
+    return _page(
+        _ref(MEMORY, record.id),
+        record.essence,
+        SAVED.format(day=_day(date)),
+        [
+            *_section(CAME_FROM, came_from),
+            *_section(LINKED, [_links(linked)] if linked else []),
+        ],
+        (CORRECT, ERASE),
+    )
+
+
+def _opened_person(read: _Read, key: str) -> dict:
+    person = read.people.get(int(key))  # first: it sets the tools' tables up
+    card = people.get(int(key)) if person is not None else None
+    if card is None:
+        raise NotFound(key)
+    reach = [
+        {
+            "label": handle["kind"].capitalize(),
+            "value": handle["original"],
+            "state": CONFIRMED if handle["confirmed"] else NOT_CONFIRMED,
+        }
+        for handle in card["handles"]
+    ]
+    notes = [_text(note["text"]) for note in card["notes"]]
+    asked = [
+        {"label": NEW_NOTE, "value": payload["note"], "state": WAITING}
+        for proposal in people.proposals(state="pending", person_id=person.id)
+        if isinstance(payload := _payload(proposal), dict)
+        and isinstance(payload.get("note"), str)
+    ]
+    if asked:
+        notes.append(_lines(asked))
+    mentioned = [
+        _memory_item(read, record)
+        for record in read.memories
+        if mentions(record.essence, person.names)
+    ]
+    related = []
+    for relation in card["relations"]:
+        if relation["from_id"] == person.id:
+            other, other_name = relation["to_id"], relation["to_name"]
+            said = RELATED.format(
+                who=other_name, whose=person.name, label=relation["label"]
+            )
+        else:
+            other, other_name = relation["from_id"], relation["from_name"]
+            said = RELATED.format(
+                who=person.name, whose=other_name, label=relation["label"]
+            )
+        related.append(
+            {"ref": _ref(PERSON, other).page(), "title": other_name, "line": said}
+        )
+    return _page(
+        _ref(PERSON, person.id),
+        person.name,
+        ", ".join(person.labels) or None,
+        [
+            *_section(REACH, [_lines(reach)] if reach else []),
+            *_section(NOTES, notes),
+            *_section(MENTIONED, [_links(mentioned)] if mentioned else []),
+            *_section(
+                RELATIONS, [{"type": "links", "items": related}] if related else []
+            ),
+        ],
+    )
+
+
+def _payload(proposal: dict) -> object:
+    try:
+        return json.loads(proposal["payload"] or "null")
+    except ValueError:
+        return None
+
+
+def _status(read: _Read, doc: documents.Document) -> str:
+    task = read.tasks.get(doc.doc_id)
+    if _reading(task) is not None:
+        return BEING_READ
+    if task is not None and task.status == "failed":
+        return NOT_READ
+    if doc.status == "pending_review":
+        return HELD
+    if doc.status == "superseded":
+        return REPLACED
+    return READY
+
+
+def _opened_file(read: _Read, key: str) -> dict:
+    doc = read.files.get(key)
+    if doc is None:
+        raise NotFound(key)
+    from_it = [
+        _memory_item(read, record)
+        for record in read.memories
+        if key in record.points_to or _source(record) == ("doc", key)
+    ]
+    date = _utc(doc.created_at)
+    return _page(
+        _ref(FILE, doc.doc_id),
+        doc.display_name,
+        f"{ADDED.format(day=_day(date))} · {_status(read, doc)}",
+        _section(FROM_IT, [_links(from_it)] if from_it else []),
+    )
+
+
+# ---------- the provider ----------
+
+
+class Knowledge:
+    """Knowledge's provider (`app_view.Provider`): the memories, files and chats in
+    `db_path`, the people in the tools' tables."""
+
+    app = "knowledge"
+    title = "Knowledge"
+    kinds = KINDS
+    tabs = TABS
+    labels = LABELS
+    search = True
+    actions = (CORRECT, ERASE)
+    opens = True
+
+    def __init__(self, db_path: Path = APP_DB_PATH) -> None:
+        self.db_path = db_path
+
+    def list(self, tab: str | None, q: str | None, cursor: str | None) -> Listed:
+        """One batch of the list, newest first (a tie by kind, then by id), or of the
+        items whose words hold `q`; from the cursor's place on, numbered on from the
+        batch before it."""
+        if q is None:
+            tab = next(iter(TABS)) if tab is None else tab
+            if tab not in TABS:
+                raise BadRequest("tab")
+            what = LABELS[tab]
+        else:
+            what = SEARCHED.format(q=plain(q))
+        after, first = _after(cursor)
+        found = _entries(_Read(self.db_path))
+        if q is not None:
+            wanted = q.casefold()
+            found = [
+                entry
+                for entry in found
+                if any(wanted in words.casefold() for words in entry.words)
+            ]
+        found.sort(key=lambda entry: entry.place, reverse=True)
+        if after is not None:
+            found = [entry for entry in found if entry.place < after]
+        batch = found[:BATCH]
+        more = len(found) > BATCH
+        return Listed(
+            tuple(entry.row() for entry in batch),
+            _cursor(batch[-1].place, first + len(batch)) if more else None,
+            what,
+            first=first,
+        )
+
+    def get(
+        self, ids: Sequence[str], what: What | None = None, *, fetch: bool = True
+    ) -> dict[str, Item]:
+        """The items still there, by id (`what` and `fetch` change nothing: they are
+        read from this Mac, the same in every list)."""
+        read = _Read(self.db_path)
+        found: dict[str, Item] = {}
+        for id in ids:
+            try:
+                kind, key = _parse(id)
+            except NotFound:
+                continue
+            if kind == MEMORY:
+                record = next((r for r in read.memories if str(r.id) == key), None)
+                if record is not None:
+                    found[id] = _memory_item(read, record)
+            elif kind == PERSON:
+                person = read.people.get(int(key))
+                if person is not None:
+                    found[id] = _person_item(read, person)
+            elif key in read.files:
+                found[id] = _file_item(read, read.files[key])
+        return found
+
+    def open(self, id: str) -> dict:
+        """The item opened, as the page shows it, whatever its kind."""
+        kind, key = _parse(id)
+        read = _Read(self.db_path)
+        if kind == MEMORY:
+            return _opened_memory(read, key)
+        if kind == PERSON:
+            return _opened_person(read, key)
+        return _opened_file(read, key)
+
+    def act(self, id: str, action: str, text: str | None = None) -> Sequence[Ref]:
+        """Erase a memory ("erase"), or put the person's words `text` in its place
+        ("correct"), on the memory panel's worker. A person or a file takes neither
+        (`BadRequest` "action"). The words are checked first: none, none but spaces,
+        more than `MOST_CHARS` (`BadRequest` "text"), or the memory's own
+        ("unchanged"). Refused when the memory changed since it was read, when another
+        memory already says the words, or while the models are put away (`Conflict`
+        "changed", "exists", "away"); a correction whose words the embedding model
+        could not read is `Unreachable`."""
+        if action not in self.actions:
+            raise BadRequest("action")
+        kind, key = _parse(id)
+        if kind != MEMORY:
+            raise BadRequest("action")
+        if action == ERASE:
+            return background.after_pending_writes(self._erase, int(key))
+        words = text.strip() if isinstance(text, str) else ""
+        if not words or len(words) > MOST_CHARS:
+            raise BadRequest("text")
+        return background.after_pending_writes(self._correct, int(key), words)
+
+    def _record(
+        self, memory_id: int
+    ) -> tuple[memory_store.MemoryRecord, Sequence[memory_store.MemoryRecord]]:
+        """The memory, as it is now, and every memory; `NotFound` when it is gone."""
+        found = memory_store.list_memories(path=self.db_path)
+        record = next((r for r in found if r.id == memory_id), None)
+        if record is None:
+            raise NotFound(str(memory_id))
+        return record, found
+
+    def _erase(self, memory_id: int) -> Sequence[Ref]:
+        record, _ = self._record(memory_id)
+        if not memory_store.delete_memory(
+            memory_id, expected=record, path=self.db_path
+        ):
+            raise Conflict("changed")
+        return [_ref(MEMORY, memory_id)]
+
+    def _correct(self, memory_id: int, words: str) -> Sequence[Ref]:
+        record, found = self._record(memory_id)
+        if words == record.essence:
+            raise BadRequest("unchanged")
+        if any(r.essence == words for r in found):
+            raise Conflict("exists")
+        try:
+            saved = memory_store.edit_memory(record, words, path=self.db_path)
+        except gateway.Away:
+            raise Conflict("away") from None
+        except httpx.HTTPError:
+            raise Unreachable(self.app) from None
+        if not saved:  # the store refused: the row changed, or the words collide
+            now = next(
+                (
+                    r
+                    for r in memory_store.list_memories(path=self.db_path)
+                    if r.id == memory_id
+                ),
+                None,
+            )
+            if now is None or now.observed_at != record.observed_at:
+                raise Conflict("changed")
+            raise Conflict("exists")
+        return [_ref(MEMORY, memory_id)]
+
+
+PROVIDER = Knowledge()

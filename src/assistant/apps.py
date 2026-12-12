@@ -1,9 +1,17 @@
 """Every app the island can hold, by name: its words for the model (`APPS`, its
 `app_view.App`), and what it offers to read and change its items (`PROVIDERS`, its
 `app_view.Provider`, in the order the page lists the apps: Mail, Reminders, Calendar,
-Clock). An app with no provider here is not offered: its calls answer 404."""
+Clock, Knowledge). An app with no provider here is not offered: its calls answer 404.
+An app with no words is not told to the model (Knowledge): the page alone opens it."""
 
-from assistant import app_view, calendar_view, clock_view, mail_view, reminders_view
+from assistant import (
+    app_view,
+    calendar_view,
+    clock_view,
+    knowledge_view,
+    mail_view,
+    reminders_view,
+)
 
 APPS: dict[str, app_view.App] = {
     app.name: app
@@ -14,4 +22,5 @@ PROVIDERS: dict[str, app_view.Provider] = {
     "reminders": reminders_view.PROVIDER,
     "calendar": calendar_view.PROVIDER,
     "clock": clock_view.PROVIDER,
+    "knowledge": knowledge_view.PROVIDER,
 }
