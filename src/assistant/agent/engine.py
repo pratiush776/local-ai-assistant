@@ -1007,7 +1007,9 @@ def _checked_first_step(
 ) -> list[dict]:
     """The caller's first step as the record takes it, each request settled as a
     model's request is (`registry.settle`, which may make it another tool's request),
-    after the checks `run_turn` names."""
+    after the checks `run_turn` names. It is checked before the turn begins, so no
+    question waiting in the chat is one it corrects: the caller's code names its own
+    requests."""
     step = []
     for request in requests:
         name, arguments = request.get("name"), request.get("arguments")
@@ -1017,7 +1019,7 @@ def _checked_first_step(
             # one error for every malformed step, as `run_turn` says
             message = f"the arguments of {name!r} must be an object"
             raise ValueError(message)  # noqa: TRY004
-        name, arguments = registry.settle(name, arguments)
+        name, arguments = registry.settle(name, arguments, waiting=None)
         refused = registry.check(name, arguments)
         if refused is not None:
             raise ValueError(refused)
@@ -1944,7 +1946,15 @@ def _stream(
         return _Reply(failed=failed, error=error, cut_by=cut_by, held=hold)
 
     text = result.content
-    asked_for = [_request_of(made) for made in result.message.get("tool_calls", [])]
+    calls = result.message.get("tool_calls", [])
+    # the record is read for the question waiting only when a tool asked for settles
+    named = (
+        registry.get(str((m.get("function") or {}).get("name") or "").strip())
+        for m in calls
+    )
+    settles = any(tool is not None and tool.settle is not None for tool in named)
+    waiting = _waiting_question(turn) if settles else None
+    asked_for = [_request_of(made, waiting=waiting) for made in calls]
     if hold and (
         cut_by or not _shown_after_step(turn, text, result.stop_reason, asked_for)
     ):
@@ -2003,13 +2013,14 @@ def _says_more(text: str) -> bool:
     return len(text.split()) > HELD_SHOWN_WORDS or HELD_SHOWN_MARK in text
 
 
-def _request_of(made: dict) -> dict:
+def _request_of(made: dict, *, waiting: dict | None) -> dict:
     """A tool call as the server sent it, as the record takes it. Arguments that
     arrive as JSON text are read; anything that is not an object becomes {} (the tool
     then answers that its arguments are missing, which the model can act on). Then
-    the request is settled (`registry.settle`): what it names relative to now is fixed
-    here, perhaps as another tool's request, so the card, the yes and the model's later
-    calls all read the same request."""
+    the request is settled (`registry.settle`) against the question `waiting` in the
+    chat (`_waiting_question`): what it names relative to now, or the question it
+    corrects, is fixed here, perhaps as another tool's request, so the card, the yes
+    and the model's later calls all read the same request."""
     function = made.get("function") or {}
     arguments = function.get("arguments")
     if isinstance(arguments, str):
@@ -2019,7 +2030,7 @@ def _request_of(made: dict) -> dict:
             arguments = None
     name = str(function.get("name") or "").strip() or "(no name)"
     arguments = arguments if isinstance(arguments, dict) else {}
-    name, arguments = registry.settle(name, arguments)
+    name, arguments = registry.settle(name, arguments, waiting=waiting)
     return {"name": name, "arguments": arguments}
 
 
@@ -2475,9 +2486,23 @@ def _differing(was: str, now: str) -> str:
 
 def _replaced(before: list[record.Entry], request: dict) -> dict | None:
     """The request `request` takes the place of, as the record holds it (``{"id",
-    "name", "arguments"}``), or None: a request for the same tool in the turn just
-    before this one (`before` is the thread up to this turn) that was waiting for the
-    user's decision when the user sent a new message instead."""
+    "name", "arguments"}``), or None: the newest request for the same tool that the
+    turn just before this one left waiting (`_left_waiting`; `before` is the thread up
+    to this turn)."""
+    return next(
+        (
+            old
+            for old in reversed(_left_waiting(before))
+            if old["name"] == request["name"]
+        ),
+        None,
+    )
+
+
+def _left_waiting(before: list[record.Entry]) -> list[dict]:
+    """The requests of the turn just before this one (`before` is the thread up to
+    this turn) that were waiting for the user's decision when the user sent a new
+    message instead, as the record holds them, in the order asked."""
     last = next((e.turn_id for e in reversed(before) if e.turn_id is not None), None)
     turn = [e for e in before if e.turn_id == last and last is not None]
     notes = [e.payload for e in turn if e.kind == "note"]
@@ -2489,10 +2514,20 @@ def _replaced(before: list[record.Entry], request: dict) -> dict | None:
         "approval_granted", "approval_denied"
     )
     asked = [r for e in turn if e.kind == "assistant" for r in e.payload["requests"]]
-    for old in reversed(asked):
-        if old["id"] in undecided and old["name"] == request["name"]:
-            return old
-    return None
+    return [old for old in asked if old["id"] in undecided]
+
+
+def _waiting_question(turn: _Turn) -> dict | None:
+    """The question a request of `turn` may correct (`registry.settle`), as the record
+    holds it: the newest one the turn just before it left waiting (`_left_waiting`),
+    while `turn` has asked none of its own; else None. Once the turn asks a question,
+    that one is the newest."""
+    entries = turn.entries()
+    own = [e for e in entries if e.turn_id == turn.turn_id]
+    if any(e.kind == "note" and e.payload["what"] == "approval_requested" for e in own):
+        return None
+    left = _left_waiting([e for e in entries if e.id < own[0].id])
+    return left[-1] if left else None
 
 
 def _waiting_for_approval(
@@ -2598,15 +2633,27 @@ def _end(
     # Honesty floor: a plain-answer turn whose reply claims a write that did not run this
     # turn gets an honest correction, recorded as its own reply so the read-back and the
     # surface both show it. Skipped when the turn carries an ending sentence (it stopped,
-    # errored or was cut off: the answer is already caveated, not a clean claim).
+    # errored or was cut off: the answer is already caveated, not a clean claim). What
+    # the turn's requests asked for decides which claims count (`honesty.claims_a_write`).
+    # The turn's entries are read once here; `last` follows what is added after.
+    own = turn.own_entries()
+    last = own[-1]
     corrected = (
         sentence is None
         and not turn.wrote
         and bool(answer.strip())
-        and honesty.claims_a_write(answer)
+        and honesty.claims_a_write(
+            answer,
+            asked_for=[
+                r["name"]
+                for e in own
+                if e.kind == "assistant"
+                for r in e.payload["requests"]
+            ],
+        )
     )
     if corrected:
-        record.append_assistant(
+        last = record.append_assistant(
             turn.thread_id,
             turn.turn_id,
             honesty.CORRECTION,
@@ -2618,8 +2665,8 @@ def _end(
         tail = _ending(sentence, shown=bool(_shown_parts(turn.own_entries())))
         ending = _ending(sentence, shown=bool(answer))
     if stopped == "cancelled":
-        turn.note("cancelled", {"by": "user"})
-    cleared: dict = {"through": turn.own_entries()[-1].id}
+        last = turn.note("cancelled", {"by": "user"})
+    cleared: dict = {"through": last.id}
     if stopped:
         cleared["stopped"] = stopped
     if written:

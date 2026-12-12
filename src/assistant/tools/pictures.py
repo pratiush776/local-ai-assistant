@@ -397,7 +397,7 @@ def switched_off() -> tuple[Tool, ...]:
     def make_picture() -> ToolResult:
         return ToolResult(OFF, {"reply": OFF})
 
-    def settle(args: dict) -> tuple[str, dict]:
+    def settle(args: dict, waiting: dict | None) -> tuple[str, dict]:
         return NAME, {}
 
     return (

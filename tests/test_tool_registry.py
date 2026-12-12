@@ -262,18 +262,21 @@ def test_check_says_why_a_request_can_not_run_as_asked(name, args, refused):
 
 def test_a_request_with_nothing_to_settle_is_recorded_as_asked(monkeypatch, caplog):
     asked = {"text": "x", "date": "2024-05-16"}
-    assert registry.settle("frobnicate", asked) == ("frobnicate", asked)
+    assert registry.settle("frobnicate", asked, waiting=None) == ("frobnicate", asked)
     # it has no settle
-    assert registry.settle("add_reminder", asked) == ("add_reminder", asked)
-    assert registry.settle("add_reminder", asked)[1] is asked
+    assert registry.settle("add_reminder", asked, waiting=None) == (
+        "add_reminder",
+        asked,
+    )
+    assert registry.settle("add_reminder", asked, waiting=None)[1] is asked
 
-    def breaks(args):
+    def breaks(args, waiting):
         raise RuntimeError("boom")
 
     tool = replace(registry.get("add_reminder_from_now"), settle=breaks)
     monkeypatch.setitem(registry._BY_NAME, "add_reminder_from_now", tool)
     from_now = {"text": "x", "minutes": 20}
-    assert registry.settle("add_reminder_from_now", from_now) == (
+    assert registry.settle("add_reminder_from_now", from_now, waiting=None) == (
         "add_reminder_from_now",
         from_now,
     )
@@ -451,7 +454,7 @@ def test_a_tool_with_no_card_of_its_own_asks_with_its_arguments_as_given(monkeyp
 
 
 def test_a_card_that_breaks_is_logged_and_the_generic_card_asks(monkeypatch, caplog):
-    def breaks(args):
+    def breaks(args, waiting):
         raise RuntimeError("the disk is full")
 
     tool = replace(registry.get("add_reminder"), card=breaks)

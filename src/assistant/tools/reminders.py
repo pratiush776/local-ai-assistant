@@ -7,7 +7,8 @@ times, and the same reading is the tools' `check`, so a request that can not be 
 out is refused before the user is asked to approve it. A reminder some minutes from now
 (`add_reminder_from_now`) is turned into the `add_reminder` at that day and time once,
 when the request is received (its `settle`), so the card shows and the yes saves the
-same moment.
+same moment. A change aimed at no stored reminder while an `add_reminder` waits on its
+card is settled the same way, into the `add_reminder` that corrects that card.
 
 Reminders is an app the island holds (`assistant.reminders_view`). In a chat turn a
 list that `list_reminders` finds, an empty one too, is shown to the person (its
@@ -258,7 +259,7 @@ def _from_now(minutes: object) -> tuple[str, str]:
     return at.date().isoformat(), f"{at:%H:%M}"
 
 
-def _settle_from_now(args: dict) -> tuple[str, dict]:
+def _settle_from_now(args: dict, waiting: dict | None) -> tuple[str, dict]:
     """A reminder some minutes from now as the `add_reminder` at that moment. A request
     that does not give exactly a text and minutes, or whose minutes can not be read, is
     given back as it is, for the checks to refuse."""
@@ -323,6 +324,35 @@ def _change(
             f"{row['text']}"
         )
     return row, columns, changes
+
+
+def _settle_update(args: dict, waiting: dict | None) -> tuple[str, dict]:
+    """A change asked while the question waiting in the chat is an `add_reminder`, that
+    names no stored reminder (no id, or one that is none), as a correction of that
+    question: the `add_reminder` with its values and the text, date and time the change
+    gives (an empty time removes it; a reminder not yet added is not done), asked,
+    shown and run as a second `add_reminder` is. A change that gives a number is given
+    back as it is: the number names a row of the list its reply was written from, which
+    is read once the reply is recorded. So is one with an argument the tool does not
+    take, for `check` to refuse, and any other change."""
+    if (
+        waiting is None
+        or waiting["name"] != "add_reminder"
+        or args.get("number") is not None
+        or not set(args) <= set(update_reminder.parameters["properties"])
+    ):
+        return "update_reminder", args
+    if args.get("reminder_id") is not None:
+        store.ensure_ready()  # settled before the checks that make the tables
+        if _row(args["reminder_id"]) is not None:
+            return "update_reminder", args
+    corrected = dict(waiting["arguments"])
+    for key in ("text", "date", "time"):
+        if args.get(key) is not None:
+            corrected[key] = args[key]
+    if isinstance(corrected.get("time"), str) and not corrected["time"].strip():
+        del corrected["time"]
+    return "add_reminder", corrected
 
 
 def _check_update(
@@ -543,6 +573,7 @@ update_reminder = Tool(
     destroys=True,
     card=_card_update,
     check=_check_update,
+    settle=_settle_update,
 )
 
 delete_reminder = Tool(

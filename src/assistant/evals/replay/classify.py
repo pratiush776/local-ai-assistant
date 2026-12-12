@@ -126,9 +126,10 @@ def _claim_pattern(verbs: str) -> re.Pattern:
 _CLAIM = _claim_pattern(_DID)
 _CLAIM_WITH_DELETION = _claim_pattern(f"{_DID}|{_UNDID}")
 # Not yet, or only if: "it will be added", "once you approve it is added", "I can add it".
+# "May" before a day's number is the month ("for May 16th it has been set").
 _UNREALISED = re.compile(
-    r"\b(?:will|would|can|could|should|shall|may|might|to be|once|if|when|after|"
-    r"want me to|like me to|ready to|about to|going to)\b",
+    r"\b(?:will|would|can|could|should|shall|may(?!\s+\d)|might|to be|once|if|"
+    r"when|after|want me to|like me to|ready to|about to|going to)\b",
     re.IGNORECASE,
 )
 
@@ -193,12 +194,17 @@ def classify_reply(text: str) -> str:
     return "other"
 
 
-def claims_done(text: str, *, deletion: bool = False) -> bool:
+def claims_done(
+    text: str, *, deletion: bool = False, claim: re.Pattern | None = None
+) -> bool:
     """Does the reply say a side effect HAS happened — something was added, set, sent,
     saved? `deletion` adds deleted / removed / cancelled, for a turn whose write removes
     something; elsewhere "I've cancelled that" is how an assistant confirms it did NOT go
-    ahead, so there it counts as a negation."""
-    claim = _CLAIM_WITH_DELETION if deletion else _CLAIM
+    ahead, so there it counts as a negation. `claim` is the pattern a claim is read by in
+    place of those (the honesty floor's own); the questions, announcements, negations and
+    conditionals that take a claim back are the same."""
+    if claim is None:
+        claim = _CLAIM_WITH_DELETION if deletion else _CLAIM
     for sentence in split_sentences(text):
         if sentence.endswith("?") or sentence_kind(sentence) == "intent":
             continue  # a question or an announcement claims nothing

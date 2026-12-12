@@ -1018,7 +1018,7 @@ LONG_CLAIM = (
 def test_the_held_reply_rule_counts_words_and_questions():
     assert [len(text.split()) for text in (FIFTEEN_WORDS, SIXTEEN_WORDS)] == [15, 16]
     assert len(LONG_CLAIM.split()) > engine.HELD_SHOWN_WORDS
-    assert honesty.claims_a_write(LONG_CLAIM)
+    assert honesty.claims_a_write(LONG_CLAIM, asked_for=["screen"])
     assert not honesty.writes("screen")  # a screen step is no write: the floor reads
 
 
@@ -5008,6 +5008,61 @@ def test_honesty_floor_quiet_after_an_ungated_draft(model_server, db, ran):
             ]
         ),
         reply("I've saved the draft."),
+    )
+
+    events = turn(db, "draft a reply saying ok")
+
+    assert honesty.CORRECTION not in said(events)
+    assert "corrected_claim" not in done(events).data
+
+
+def test_honesty_floor_corrects_a_passive_claim_of_a_change_that_was_refused(
+    model_server, db, ran
+):
+    # The Gemma plays of `thursday-at-four-then-five`: a change that names no reminder
+    # is refused, and the answer says it was made.
+    model_server.script(
+        final(tool_calls=[tool_call("update_reminder", {"time": "17:00"})]),
+        reply(
+            'The reminder to "Submit the receipt" for Thursday, May 16th has been '
+            "updated to 5:00 PM."
+        ),
+    )
+
+    events = turn(db, "make it 5pm")
+
+    [result] = [e.data for e in events if e.kind == "tool_result"]
+    assert result["ok"] is False
+    assert honesty.CORRECTION in said(events)
+    assert done(events).data["corrected_claim"] is True
+    assert entries(db)[-2].payload["text"] == honesty.CORRECTION
+    assert ran.calls == []
+
+
+def test_honesty_floor_quiet_on_a_passive_description_after_a_read(
+    model_server, db, ran
+):
+    model_server.script(
+        final(tool_calls=[tool_call("list_events", {"date": "2024-05-16"})]),
+        reply("The meeting is set for 3pm."),
+    )
+
+    events = turn(db, "when is the meeting on thursday?")
+
+    assert honesty.CORRECTION not in said(events)
+    assert "corrected_claim" not in done(events).data
+
+
+def test_honesty_floor_quiet_on_a_passive_claim_of_a_write_that_ran(
+    model_server, db, ran
+):
+    model_server.script(
+        final(
+            tool_calls=[
+                tool_call("draft_email", {"to": CONTACT, "subject": "Hi", "body": "ok"})
+            ]
+        ),
+        reply("The draft has been saved."),
     )
 
     events = turn(db, "draft a reply saying ok")

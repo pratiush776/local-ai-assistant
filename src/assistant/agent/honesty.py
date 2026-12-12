@@ -9,7 +9,9 @@ answer says one did, the floor appends an honest correction.
 The claim detector is the one the replay eval validated against labelled replies: it reads
 first-person completion claims ("I've added the reminder", "Done, it's on your calendar")
 and ignores negations ("I haven't added it"), conditionals ("I can add it", "once you
-approve") and cancellations.
+approve") and cancellations. In a turn that asked for a change and made none, a passive
+claim of the change counts too ("The reminder has been updated to 5:00 PM"): there it
+can only describe the change that was asked for.
 
 TODO(cleanup, parked): ``claims_done`` lives under ``evals/replay/`` for historical
 reasons; it is pure, dependency-free text analysis with no product imports. Move it to a
@@ -17,6 +19,7 @@ neutral shared home so the product does not import from the eval package.
 """
 
 import re
+from collections.abc import Iterable
 
 from assistant.evals.replay.classify import claims_done, split_sentences
 from assistant.tools import registry
@@ -38,6 +41,22 @@ _SELF_CLAIM = re.compile(
     re.IGNORECASE,
 )
 
+# A change claimed as made, passive or in the first person ("has been updated", "is now
+# set to", "was moved", "I have updated"). Read only in a turn that asked for a change
+# and made none, where "is set for 3pm" can only be the change that did not happen.
+_CHANGED = (
+    "updated|changed|set|added|created|marked|moved|rescheduled|deleted|removed|saved"
+)
+_CHANGE_CLAIM = re.compile(
+    r"\b(?:has|have)\s+been\s+(?:successfully\s+)?"
+    rf"(?:{_CHANGED})\b"
+    r"|\b(?:is|are|was|were)\s+(?:now\s+|successfully\s+)*"
+    rf"(?:{_CHANGED})\b"
+    r"|\bi(?:['’]ve| have)?\s+(?:now |just |already |also |successfully )*"
+    rf"(?:{_CHANGED})\b",
+    re.IGNORECASE,
+)
+
 # A write changes the user's stored data. Almost every write asks for approval or destroys
 # something; the one that does neither is draft_email (a draft needs no approval and removes
 # nothing). test_honesty pins this split against the whole registry, so a new tool that
@@ -51,13 +70,20 @@ def writes(name: str) -> bool:
     return tool is not None and (tool.asks or tool.destroys or name in _UNGATED_WRITES)
 
 
-def claims_a_write(answer: str) -> bool:
+def claims_a_write(answer: str, *, asked_for: Iterable[str]) -> bool:
     """Does this finished answer ASSERT the assistant completed a write (added / set / sent
-    / saved / …)? It must both read as a completion claim (`claims_done`, which ignores
-    negations, conditionals and cancellations) AND be a first-person assertion or a
-    standalone "done" marker — so a read-answer that only describes an event's timing is
-    not mistaken for a claim. Deletions are left out of `claims_done`: "I've cancelled
-    that" is as often how an assistant says it did NOT go ahead."""
+    / saved / …)? `asked_for` names the tools the turn's requests asked for. It must both
+    read as a completion claim (`claims_done`, which ignores negations, conditionals and
+    cancellations) AND be a first-person assertion or a standalone "done" marker — so a
+    read-answer that only describes an event's timing is not mistaken for a claim.
+    Deletions are left out of `claims_done`: "I've cancelled that" is as often how an
+    assistant says it did NOT go ahead. When the turn asked for a write, a claim of the
+    change in the passive or the first person (`_CHANGE_CLAIM`, read by `claims_done`'s
+    same rules) is one as well."""
+    if any(writes(name) for name in asked_for) and claims_done(
+        answer, claim=_CHANGE_CLAIM
+    ):
+        return True
     if not claims_done(answer):
         return False
     return any(

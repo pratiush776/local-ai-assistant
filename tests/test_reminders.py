@@ -153,7 +153,7 @@ def test_a_reminder_from_now_is_settled_into_add_reminder_at_that_moment(
 ):
     wall(*now)
     asked = {"text": "Call Sam", "minutes": minutes}
-    assert registry.settle("add_reminder_from_now", asked) == (
+    assert registry.settle("add_reminder_from_now", asked, waiting=None) == (
         "add_reminder",
         {"text": "Call Sam", "date": day, "time": at},
     )
@@ -173,7 +173,7 @@ def test_a_reminder_from_now_is_settled_into_add_reminder_at_that_moment(
 )
 def test_a_request_settle_can_not_read_is_left_as_asked(wall, args):
     wall(11, 50)
-    assert registry.settle("add_reminder_from_now", args) == (
+    assert registry.settle("add_reminder_from_now", args, waiting=None) == (
         "add_reminder_from_now",
         args,
     )
@@ -194,7 +194,7 @@ def test_a_request_settle_can_not_read_is_left_as_asked(wall, args):
 def test_minutes_it_can_not_read_are_refused_at_check(wall, db, minutes, text):
     wall(11, 50)
     name, args = registry.settle(
-        "add_reminder_from_now", {"text": "x", "minutes": minutes}
+        "add_reminder_from_now", {"text": "x", "minutes": minutes}, waiting=None
     )
     assert name == "add_reminder_from_now"
     assert registry.check(name, args) == text
@@ -777,3 +777,237 @@ def test_a_reminder_from_now_it_can_not_read_is_refused_before_any_card(
     [result] = [e.data for e in events if e.kind == "tool_result"]
     assert (result["result"], result["ok"]) == (NOT_MINUTES, False)
     assert stored() == []
+
+
+# ---------- a change aimed at the reminder still on its card ----------
+
+AT_FOUR = {"text": "Submit the receipt", "date": "2024-05-16", "time": "16:00"}
+NOT_NAMED = (
+    "Say which reminder: its number in the list on the screen (number), or its id "
+    "(reminder_id)."
+)
+
+
+def _asks(name, arguments):
+    return final(tool_calls=[tool_call(name, arguments)])
+
+
+def _say(log, text):
+    return list(engine.run_turn("t-fix", text, surface="gui", db_path=log))
+
+
+def _decide(log, pause, approved):
+    return list(
+        engine.resolve_approval(
+            "t-fix", pause.data["request_id"], approved, db_path=log
+        )
+    )
+
+
+def _asked(log) -> list[tuple]:
+    """Every request the record holds, as (name, arguments)."""
+    return [
+        (r["name"], r["arguments"])
+        for e in record.entries("t-fix", db_path=log)
+        if e.kind == "assistant"
+        for r in e.payload["requests"]
+    ]
+
+
+def _results(events) -> list[tuple]:
+    return [(e.data["result"], e.data["ok"]) for e in events if e.kind == "tool_result"]
+
+
+@pytest.mark.parametrize(
+    ("change", "corrected", "rows"),
+    [
+        (
+            {"time": "17:00"},
+            {**AT_FOUR, "time": "17:00"},
+            [
+                {"label": "Reminder", "value": "Submit the receipt", "was": None},
+                {
+                    "label": "When",
+                    "value": "Thursday, May 16 at 5:00 PM",
+                    "was": "4:00 PM",
+                },
+            ],
+        ),
+        (
+            {"text": "Send the expense receipt to finance"},
+            {**AT_FOUR, "text": "Send the expense receipt to finance"},
+            [
+                {
+                    "label": "Reminder",
+                    "value": "Send the expense receipt to finance",
+                    "was": "Submit the receipt",
+                },
+                {"label": "When", "value": "Thursday, May 16 at 4:00 PM", "was": None},
+            ],
+        ),
+        (  # an id that names no reminder, and done, which a new reminder is not
+            {"reminder_id": 7, "date": "2024-05-17", "done": True},
+            {**AT_FOUR, "date": "2024-05-17"},
+            [
+                {"label": "Reminder", "value": "Submit the receipt", "was": None},
+                {
+                    "label": "When",
+                    "value": "Friday, May 17 at 4:00 PM",
+                    "was": "Thursday, May 16",
+                },
+            ],
+        ),
+        (  # an empty time removes it
+            {"time": ""},
+            {"text": "Submit the receipt", "date": "2024-05-16"},
+            [
+                {"label": "Reminder", "value": "Submit the receipt", "was": None},
+                {
+                    "label": "When",
+                    "value": "Thursday, May 16",
+                    "was": "at 4:00 PM",
+                },
+            ],
+        ),
+    ],
+)
+def test_a_change_aimed_at_the_reminder_still_on_its_card_corrects_the_card(
+    db, model_server, tmp_path, change, corrected, rows
+):
+    log = tmp_path / "a.db"
+    model_server.script(
+        _asks("add_reminder", AT_FOUR),
+        _asks("update_reminder", change),
+        reply("Set."),
+    )
+    first = _say(log, "remind me thursday at four to submit the receipt")[-1]
+
+    events = _say(log, "actually, change it")
+
+    # the change is asked as a second add_reminder: the card replaced, with what the
+    # earlier card said on each value that changed
+    pause = events[-1]
+    assert (pause.kind, pause.text) == ("approval_request", "add_reminder")
+    decision = pause.data["decision"]
+    assert decision["title"] == "Add this reminder?"
+    assert decision["replaces"] == first.data["request_id"]
+    assert decision["rows"] == rows
+    assert _results(events) == []
+    # recorded as that add_reminder: what the model reads on its later calls
+    assert _asked(log) == [("add_reminder", AT_FOUR), ("add_reminder", corrected)]
+    # one card waits, and the earlier one reads as replaced
+    pending = engine.pending_approval("t-fix", db_path=log)
+    assert pending["request_id"] == pause.data["request_id"]
+    earlier, _ = engine.turns("t-fix", db_path=log)
+    assert earlier["parts"][-1]["outcome"] == "replaced"
+    assert stored() == []
+
+    _decide(log, pause, True)
+
+    assert stored() == [
+        (1, corrected["text"], corrected["date"], corrected.get("time"), 0)
+    ]
+
+
+def test_a_change_that_names_a_stored_reminder_changes_it_while_an_add_waits(
+    db, model_server, tmp_path
+):
+    log = tmp_path / "a.db"
+    add("Pay rent", "2024-05-20")
+    model_server.script(
+        _asks("add_reminder", AT_FOUR),
+        _asks("update_reminder", {"reminder_id": 1, "time": "09:00"}),
+    )
+    _say(log, "remind me thursday at four to submit the receipt")
+
+    pause = _say(log, "and move the rent one to nine")[-1]
+
+    assert (pause.kind, pause.text) == ("approval_request", "update_reminder")
+    assert pause.data["decision"]["title"] == "Change this reminder?"
+    assert pause.data["decision"]["replaces"] is None
+    assert _asked(log)[-1] == ("update_reminder", {"reminder_id": 1, "time": "09:00"})
+
+
+def test_a_change_that_gives_a_number_is_left_as_asked_while_an_add_waits(
+    db, model_server, tmp_path
+):
+    log = tmp_path / "a.db"
+    model_server.script(
+        _asks("add_reminder", AT_FOUR),
+        _asks("update_reminder", {"number": 1, "time": "17:00"}),
+        reply("Which reminder?"),
+    )
+    _say(log, "remind me thursday at four to submit the receipt")
+
+    events = _say(log, "make the first one five")
+
+    assert "approval_request" not in [e.kind for e in events]
+    assert _asked(log)[-1] == ("update_reminder", {"number": 1, "time": "17:00"})
+    [(_, ok)] = _results(events)
+    assert ok is False
+    assert stored() == []
+
+
+def test_a_change_with_an_argument_it_does_not_take_is_refused_while_an_add_waits(
+    db, model_server, tmp_path
+):
+    log = tmp_path / "a.db"
+    model_server.script(
+        _asks("add_reminder", AT_FOUR),
+        _asks("update_reminder", {"new_time": "17:00"}),
+        reply("Which reminder?"),
+    )
+    _say(log, "remind me thursday at four to submit the receipt")
+
+    events = _say(log, "make it five")
+
+    assert "approval_request" not in [e.kind for e in events]
+    assert _asked(log)[-1] == ("update_reminder", {"new_time": "17:00"})
+    [(said, ok)] = _results(events)
+    assert ok is False
+    assert "has no argument 'new_time'" in said
+    assert stored() == []
+
+
+@pytest.mark.parametrize("declined", [False, True])
+def test_a_change_that_names_no_reminder_is_refused_when_no_add_waits(
+    db, model_server, tmp_path, declined
+):
+    log = tmp_path / "a.db"
+    change = [_asks("update_reminder", {"time": "17:00"}), reply("Which one?")]
+    if declined:  # an add was asked about, and the person said no
+        model_server.script(
+            _asks("add_reminder", AT_FOUR), reply("Not added."), *change
+        )
+        _decide(log, _say(log, "remind me thursday at four")[-1], False)
+    else:
+        model_server.script(*change)
+
+    events = _say(log, "make it 5pm")
+
+    assert "approval_request" not in [e.kind for e in events]
+    assert _asked(log)[-1] == ("update_reminder", {"time": "17:00"})
+    assert _results(events) == [(NOT_NAMED, False)]
+    assert stored() == []
+
+
+def test_a_change_after_the_corrected_card_was_answered_corrects_nothing(
+    db, model_server, tmp_path
+):
+    log = tmp_path / "a.db"
+    model_server.script(
+        _asks("add_reminder", AT_FOUR),
+        _asks("update_reminder", {"time": "17:00"}),
+        # after the yes, in the same turn: the newest question is the turn's own
+        _asks("update_reminder", {"time": "18:00"}),
+        reply("Which reminder?"),
+    )
+    _say(log, "remind me thursday at four to submit the receipt")
+    pause = _say(log, "make it 5pm")[-1]
+
+    resumed = _decide(log, pause, True)
+
+    assert "approval_request" not in [e.kind for e in resumed]
+    assert _asked(log)[-1] == ("update_reminder", {"time": "18:00"})
+    assert _results(resumed)[-1] == (NOT_NAMED, False)
+    assert stored() == [(1, "Submit the receipt", "2024-05-16", "17:00", 0)]

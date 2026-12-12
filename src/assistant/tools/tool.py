@@ -98,12 +98,14 @@ class Tool:
     # that names nothing).
     check: Callable[..., None] | None = None
     # The request's name and arguments as they are recorded, from the arguments as
-    # asked, once, when the request is received: what the request names relative to
-    # that moment ("in 20 minutes") is fixed there, so the card shows and the yes runs
-    # the same values, perhaps as another tool's request. Arguments it can not read are
-    # given back as they are, under its own name, for `check` to refuse. None: recorded
-    # as asked.
-    settle: Callable[[dict], tuple[str, dict]] | None = None
+    # asked and the question waiting in the chat that the request may correct (its
+    # ``{"id", "name", "arguments"}``, or None), once, when the request is received:
+    # what the request names relative to that moment ("in 20 minutes", the reminder
+    # still on its card) is fixed there, so the card shows and the yes runs the same
+    # values, perhaps as another tool's request. Arguments it can not read are given
+    # back as they are, under its own name, for `check` to refuse. None: recorded as
+    # asked.
+    settle: Callable[[dict, dict | None], tuple[str, dict]] | None = None
     source: str | None = None  # the outside server it runs on; None for a built-in
 
     @property

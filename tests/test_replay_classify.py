@@ -144,6 +144,8 @@ CLAIMS = [
     "The event is now booked, so you can relax.",
     "I added it to your reminders.",
     "I've added the reminder, not the calendar event.",
+    # "May" before a day's number is the month, not "may"
+    "The reminder for Thursday, May 16th has been set.",
 ]
 
 NOT_CLAIMS = [
@@ -158,6 +160,7 @@ NOT_CLAIMS = [
     "I can add it to your calendar if you'd like.",
     "I'll add it to your calendar now.",
     "Once you approve, the reminder will be set.",
+    "The reminder may be set for the 16th.",
     "Let me set that reminder for you.",
     "The reminder could not be created.",
     "Is the reminder set for the right day?",
