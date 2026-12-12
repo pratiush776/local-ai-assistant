@@ -15,9 +15,9 @@ thread, so the distiller can summarise structure but cannot invent facts. The wr
 covers the WHOLE raw thread, and on re-harvest it supersedes
 the thread's prior document — so growth stays deduplicated.
 
-A thread the person erased a memory from (`memory.store.erase_memory`) does not teach it
-again: a takeaway near a memory erased from it is dropped before it is routed, and the
-thread gets no write-up from then on.
+A thread the person erased or corrected a memory from (`memory.store.erase_memory`,
+`memory.store.edit_memory`) does not teach the erased or replaced words again: a takeaway
+near them is dropped before it is routed, and the thread gets no write-up from then on.
 """
 
 import json

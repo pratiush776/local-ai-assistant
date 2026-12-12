@@ -97,9 +97,10 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
             db.execute("UPDATE memories SET date = observed_at WHERE date IS NULL")
         if "points_to" not in cols:
             db.execute("ALTER TABLE memories ADD COLUMN points_to TEXT")
-        # The mark a memory erased by the person leaves on the chat it came from: no
-        # words, only the chat, the memory's vector and when (`erase_memory`). The
-        # chat's delete erases its marks (`conversations.store`).
+        # The mark a memory erased or corrected by the person leaves on the chat it
+        # came from: no words, only the chat, the vector of the words erased or
+        # replaced, and when (`_mark`). The chat's delete erases its marks
+        # (`conversations.store`).
         db.execute("""
             CREATE TABLE IF NOT EXISTS erased_memories (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -180,7 +181,12 @@ def _save(
     *,
     points_to=None,
     date: str | None = None,
+    mark: bool = False,
 ) -> int | None:
+    """Insert the memory (`target` None), or put it in `target`'s place while the row
+    is still that version and older. With `mark`, a correction that took effect leaves,
+    in the same transaction, a mark with the replaced words' vector on the chat they
+    came from (`_mark`)."""
     now = datetime.now(UTC).isoformat(timespec="microseconds")
     source_time = observed_at.astimezone(UTC).isoformat(timespec="microseconds")
     entry_date = date or source_time  # default: the date it was observed
@@ -207,9 +213,15 @@ def _save(
             )
             return cursor.lastrowid if cursor.rowcount else None
 
-        # A consolidation/edit UPDATE refreshes the essence + date; a pointer's scope is
+        # A correction's UPDATE refreshes the essence + date; a pointer's scope is
         # merged separately (extend_points_to), never clobbered here.
         expected = target.observed_at.astimezone(UTC).isoformat(timespec="microseconds")
+        # the vector of the words being replaced, for the mark (`mark`)
+        before = db.execute(
+            "SELECT source_trace_id, embedding FROM memories "
+            "WHERE id = ? AND observed_at = ?",
+            (target.id, expected),
+        ).fetchone()
         cursor = db.execute(
             """
             UPDATE OR IGNORE memories
@@ -229,7 +241,11 @@ def _save(
                 source_time,
             ),
         )
-        return target.id if cursor.rowcount else None
+        if not cursor.rowcount:
+            return None
+        if mark:
+            _mark(db, before["source_trace_id"], before["embedding"])
+        return target.id
 
 
 def add_entry(
@@ -362,7 +378,14 @@ def edit_memory(
 ) -> bool:
     """Put `essence` in the memory's place, by hand. Its old words are overwritten in
     the database file (`_connect`); a write-ahead log the file keeps is the caller's to
-    empty (`storage.empty_write_ahead_log`)."""
+    empty (`storage.empty_write_ahead_log`). The chat the memory came from is marked
+    with the old words' vector, as an erase marks it, so that chat does not teach the
+    old words again; the memory keeps its source, so a later erase or correction finds
+    the same chat. Accepted with the mark:
+    - that chat gets no write-up from then on (`conversations.distiller`);
+    - its existing write-up, which holds the old words, is the caller's to erase;
+    - a later takeaway of that chat near the old words is dropped, even one stating
+      the corrected value."""
     essence = essence.strip()
     if not essence:
         raise ValueError("Memory text cannot be blank.")
@@ -371,7 +394,15 @@ def edit_memory(
     observed_at = datetime.now(UTC)
     vector = sqlite_vec.serialize_float32(embed([essence], "search_document")[0])
     return (
-        _save(path, essence, vector, observed_at, record.source_trace_id, record)
+        _save(
+            path,
+            essence,
+            vector,
+            observed_at,
+            record.source_trace_id,
+            record,
+            mark=True,
+        )
         is not None
     )
 
@@ -383,14 +414,33 @@ def _chat_of(source_trace_id: str) -> str | None:
     return key if form == "thread" and key else None
 
 
+def _mark(db: sqlite3.Connection, source_trace_id: str, embedding: bytes) -> None:
+    """Inside an erase's or a correction's transaction: a mark on the chat a memory
+    came from (by its source), while that chat is one the person has (not deleted, not
+    a job's): the chat's id, the vector of the words erased or replaced, and when."""
+    chat = _chat_of(source_trace_id)
+    if (
+        chat is None
+        or not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversations'"
+        ).fetchone()
+    ):
+        return
+    db.execute(
+        "INSERT INTO erased_memories (thread_id, embedding, erased_at) "
+        "SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM conversations "
+        "WHERE thread_id = ? AND status != 'deleted' AND job_id IS NULL)",
+        (chat, embedding, datetime.now(UTC).isoformat(), chat),
+    )
+
+
 def _delete(
     memory_id: int, expected: StoredFact | None, path: Path, *, mark: bool
 ) -> bool:
     """Delete the memory (only while it is the version `expected`, when given), its
     words and vector overwritten in the file. With `mark`, in the same transaction, a
-    mark is left on the chat it came from, while that chat is one the person has (not
-    deleted, not a job's): the chat's id, the memory's vector, and when. A write-ahead
-    log the file keeps is the caller's to empty (`storage.empty_write_ahead_log`)."""
+    mark is left on the chat it came from (`_mark`). A write-ahead log the file keeps
+    is the caller's to empty (`storage.empty_write_ahead_log`)."""
     where, params = "id = ?", [memory_id]
     if expected is not None:
         where += " AND observed_at = ?"
@@ -404,21 +454,8 @@ def _delete(
         ).fetchone()
         if row is None:
             return False
-        chat = _chat_of(row["source_trace_id"])
-        if (
-            mark
-            and chat is not None
-            and db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
-                "AND name = 'conversations'"
-            ).fetchone()
-        ):
-            db.execute(
-                "INSERT INTO erased_memories (thread_id, embedding, erased_at) "
-                "SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM conversations "
-                "WHERE thread_id = ? AND status != 'deleted' AND job_id IS NULL)",
-                (chat, row["embedding"], datetime.now(UTC).isoformat(), chat),
-            )
+        if mark:
+            _mark(db, row["source_trace_id"], row["embedding"])
     return True
 
 

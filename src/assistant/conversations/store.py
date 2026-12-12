@@ -317,9 +317,9 @@ def _erase(db: sqlite3.Connection, thread_id: str) -> set[str]:
     """Inside a delete's transaction: the ids of the thread's turns, collected from its
     record and from its picture jobs (`media_jobs`, once the database has that table)
     before the record is erased; then its record erased, the marks of the memories
-    erased from it (`erased_memories`, once the database has that table: what keeps it
-    from teaching them again, `memory.store.erase_memory`) erased, and the live-chat
-    cursor taken off it. Returns those ids."""
+    erased or corrected from it (`erased_memories`, once the database has that table:
+    what keeps it from teaching their words again, `memory.store._mark`) erased, and the
+    live-chat cursor taken off it. Returns those ids."""
     rows = db.execute(
         "SELECT DISTINCT turn_id FROM thread_entries "
         "WHERE thread_id = ? AND turn_id IS NOT NULL",

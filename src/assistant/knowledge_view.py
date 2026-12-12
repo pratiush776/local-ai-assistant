@@ -770,16 +770,31 @@ class Knowledge:
             if now is None or now.observed_at != record.observed_at:
                 raise Conflict("changed")
             raise Conflict("exists")
-        # the old words are overwritten in the file (`memory_store.edit_memory`); a
-        # write-ahead log must not keep them either. The correction stands when that
-        # fails: it is logged as an error.
-        try:
-            empty_write_ahead_log(self.db_path)
-        except Exception:
-            log.exception(
-                "the write-ahead log of corrected memory %s could not be emptied",
-                memory_id,
+        # The old words are overwritten in the file (`memory_store.edit_memory`), which
+        # marked the chat they came from when it is one the person has; that chat's
+        # write-up holds the old words and goes as an erase's does. Then a write-ahead
+        # log must not keep them either. The correction stands when a step fails: that
+        # is logged as an error.
+        source = _source(record)
+        chat = source[1] if source is not None and source[0] == "thread" else None
+        steps = [
+            (
+                "the write-ahead log",
+                "emptied",
+                lambda: empty_write_ahead_log(self.db_path),
             )
+        ]
+        if chat is not None and _Read(self.db_path).chat(chat) is not None:
+            steps.insert(
+                0, ("the chat's write-up", "erased", lambda: self._erase_write_up(chat))
+            )
+        for what, done, step in steps:
+            try:
+                step()
+            except Exception:
+                log.exception(
+                    "%s of corrected memory %s could not be %s", what, memory_id, done
+                )
         return [_ref(MEMORY, memory_id)]
 
 

@@ -711,7 +711,9 @@ Knowledge changes a memory only (an action on a person or a file is a `422`
   list), the old words overwritten in the database file: `"line": "You corrected a
   memory."`. The new words are read into the memory's search index by one call to the
   model server's embedding model, which has a slot of its own: a turn running elsewhere
-  does not wait on it.
+  does not wait on it. When the memory came from a chat the person still has, that chat
+  will not teach the old words again: it keeps a mark with no words, as an erase leaves,
+  and its write-up goes.
 
 No line names the memory's text. Besides the refusals above:
 

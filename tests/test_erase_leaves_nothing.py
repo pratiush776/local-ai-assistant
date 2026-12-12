@@ -4,7 +4,7 @@ in its write-ahead log, the write-up of the chat it came from goes whole (its pa
 and their index rows in the knowledge index, the stored bytes of each of its versions,
 its row, its tasks and the memory that points at it), and that chat does not teach it
 again at a re-harvest (`conversations.distiller`), while another chat may. A correction
-overwrites the old words the same way.
+overwrites the old words the same way, and its chat does not teach the old words again.
 
 Each test plants tokens of its own, checks each is where it is kept, acts, and reads the
 raw bytes of the database files, the knowledge index files and the stored bytes. The
@@ -26,6 +26,7 @@ from sqlite_vec import serialize_float32
 from test_delete_leaves_nothing import found
 
 from assistant import knowledge_view
+from assistant.app_view import BadRequest, Conflict
 from assistant.conversations import distiller, record
 from assistant.conversations import store as conversations
 from assistant.conversations.store import Message
@@ -249,7 +250,8 @@ def test_a_corrected_memory_leaves_none_of_its_old_words(data, vectors):
     assert list(changed) == [knowledge_view.Ref("memory", f"memory-{mid}")]
     assert found(files(data), {"old": old}) == {}
     assert set(found(files(data), {"new": new})) == {"new"}
-    assert marks(db) == 0  # a correction leaves no mark
+    # the chat keeps a mark, with no words: the old words are found nowhere above
+    assert marks(db, thread_id) == 1
 
 
 def test_a_memory_from_no_chat_erases_with_no_mark(data, vectors):
@@ -407,6 +409,165 @@ def test_another_chat_may_teach_it(data, near_and_far, monkeypatch):
     assert len(got["filed"]) == 1
     # a chat with no mark costs no embedding call to check: only the memory writes
     assert near_and_far == ["The user's dentist is Sam", "The user prefers tea"]
+
+
+# ---------- a corrected memory stays corrected ----------
+
+
+DENTIST_NOW = "Alex is the user's dentist"
+
+
+def correct(db: Path, memory_id: int, words: str) -> list:
+    return list(
+        knowledge_view.Knowledge(db).act(f"memory-{memory_id}", "correct", words)
+    )
+
+
+def mark_vectors(db: Path) -> list[bytes]:
+    with closing(sqlite3.connect(db)) as con:
+        return [r[0] for r in con.execute("SELECT embedding FROM erased_memories")]
+
+
+@pytest.mark.parametrize("data", ["journal"], indirect=True)
+def test_a_chat_does_not_teach_again_the_words_corrected_from_it(
+    data, near_and_far, monkeypatch
+):
+    db = data / "app.db"
+    thread = thread_of(db)
+    tokens = {
+        what: token(what)
+        for what in ("memory", "passage", "title", "name", "old version")
+    }
+    mid = memory(db, DENTIST, f"thread:{thread.thread_id}")
+    doc_id = written_up(db, thread.thread_id, tokens)
+
+    assert correct(db, mid, DENTIST_NOW) == [
+        knowledge_view.Ref("memory", f"memory-{mid}")
+    ]
+
+    # the mark holds the vector of the old words, not of the new ones
+    assert mark_vectors(db) == [serialize_float32(unit(0))]
+    # the chat's write-up, which holds the old words, is gone whole
+    assert documents.get(doc_id, db_path=db) is None
+    assert retrieval_sqlite.SQLiteBackend().chunks_for_source(doc_id) == []
+    assert found(files(data), tokens) == {}
+    [corrected] = memory_store.list_memories(path=db)
+    near_and_far.clear()
+
+    got = harvest(thread, REPORT, monkeypatch, db)
+
+    left = {r.id: r for r in memory_store.list_memories(path=db)}
+    assert {r.essence for r in left.values()} == {DENTIST_NOW, "The user prefers tea"}
+    assert left[mid] == corrected  # the corrected memory as it was
+    assert got["people"] == ["Sam's practice is in Leeds"]
+    assert got["filed"] == []  # no write-up from that chat any more
+
+
+def test_a_corrected_memory_keeps_its_chat(data, vectors):
+    # a later correction or erase of it marks the same chat again
+    db = data / "app.db"
+    thread_id = chat(db)
+    mid = memory(db, "The user lives in Leeds", f"thread:{thread_id}")
+
+    correct(db, mid, "The user lives in York")
+    [record] = memory_store.list_memories(path=db)
+    assert record.source_trace_id == f"thread:{thread_id}"
+    correct(db, mid, "The user lives in Hull")
+    erase(db, mid)
+
+    assert marks(db, thread_id) == 3
+
+
+def test_a_memory_from_no_chat_corrects_with_no_mark(data, vectors):
+    db = data / "app.db"
+    chat(db)  # a chat the memory is not from
+    made = memory(db, "The user's badge is red", "manual")
+
+    correct(db, made, "The user's badge is blue")
+
+    assert [r.essence for r in memory_store.list_memories(path=db)] == [
+        "The user's badge is blue"
+    ]
+    assert marks(db) == 0
+
+
+def test_a_memory_from_a_deleted_chat_corrects_with_no_mark(data, vectors):
+    db = data / "app.db"
+    tokens = {
+        what: token(what)
+        for what in ("memory", "passage", "title", "name", "old version")
+    }
+    thread_id = chat(db)
+    mid = memory(db, "The user's code is 1234", f"thread:{thread_id}")
+    doc_id = written_up(db, thread_id, tokens)
+    assert conversations.delete_chat(thread_id, discard=True, db_path=db) == "deleted"
+
+    correct(db, mid, "The user's code is 5678")
+
+    assert marks(db) == 0
+    essences = {r.essence for r in memory_store.list_memories(path=db)}
+    assert "The user's code is 5678" in essences
+    # a chat the person no longer has takes no step on its write-up
+    assert documents.get(doc_id, db_path=db) is not None
+
+
+@pytest.mark.parametrize("data", ["journal"], indirect=True)
+def test_a_refused_correction_leaves_no_mark(data, vectors):
+    db = data / "app.db"
+    thread_id = chat(db)
+    mid = memory(db, "The user lives in Leeds", f"thread:{thread_id}")
+    memory(db, "The user lives in York", f"thread:{thread_id}")
+    [record] = [r for r in memory_store.list_memories(path=db) if r.id == mid]
+
+    with pytest.raises(BadRequest, match="unchanged"):
+        correct(db, mid, "The user lives in Leeds")
+    with pytest.raises(Conflict, match="exists"):
+        correct(db, mid, "The user lives in York")
+    # refused by the store: words another memory says, a version no longer there
+    assert not memory_store.edit_memory(record, "The user lives in York", path=db)
+    memory_store.edit_memory(record, "The user lives in Hull", path=db)
+    assert marks(db, thread_id) == 1
+    assert not memory_store.edit_memory(record, "The user lives in Bath", path=db)
+
+    assert marks(db, thread_id) == 1
+
+
+@pytest.mark.parametrize("data", ["journal"], indirect=True)
+def test_a_correction_mark_goes_with_its_chat(data, vectors):
+    db = data / "app.db"
+    thread_id = chat(db)
+    mid = memory(db, "The user lives in Leeds", f"thread:{thread_id}")
+    correct(db, mid, "The user lives in York")
+    assert marks(db, thread_id) == 1
+
+    assert conversations.delete_chat(thread_id, discard=True, db_path=db) == "deleted"
+
+    assert marks(db) == 0
+
+
+@pytest.mark.parametrize("data", ["journal"], indirect=True)
+def test_a_correction_stands_when_the_write_up_can_not_be_erased(
+    data, vectors, monkeypatch, caplog
+):
+    db = data / "app.db"
+    thread_id = chat(db)
+    mid = memory(db, "The user lives in Leeds", f"thread:{thread_id}")
+
+    def fails(self, thread_id):
+        raise RuntimeError("the disk is gone")
+
+    monkeypatch.setattr(knowledge_view.Knowledge, "_erase_write_up", fails)
+
+    assert correct(db, mid, "The user lives in York") == [
+        knowledge_view.Ref("memory", f"memory-{mid}")
+    ]
+
+    [record] = memory_store.list_memories(path=db)
+    assert record.essence == "The user lives in York"
+    assert marks(db, thread_id) == 1
+    assert f"the chat's write-up of corrected memory {mid} could not be erased" in (
+        caplog.text
+    )
 
 
 # ---------- a step after the erase fails ----------
