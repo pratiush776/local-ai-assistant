@@ -38,6 +38,60 @@ export const knowledgeLinkId = (ref: Ref) => `knowledge-link-${ref.kind}-${ref.i
 /** The most characters a memory's words may have (web/API.md). */
 export const MOST_MEMORY_CHARS = 2000
 
+/** The control that adds a file, on the search box's row. */
+export const ADD_FILE = 'Add a file'
+
+/** The kinds of file Knowledge takes, by the end of their name (web/API.md, as the backend's `FILE_KINDS`). */
+export const FILE_KINDS: readonly string[] = ['.pdf', '.md', '.txt']
+
+/** How often Knowledge's list is read again while a file in it is being read, in ms. */
+export const READING_POLL_MS = 2000
+
+/** Whether a file in `rows` is being read (its `progress` is not null): the list is read again until none is. */
+export const stillReading = (rows: readonly object[]): boolean =>
+  rows.some((row) => 'progress' in row && row.progress !== null && row.progress !== undefined)
+
+/**
+ * The line in the island that says why a file was not added, by the refusal's word
+ * (web/API.md; `null` when the backend was not reached): a kind it does not read, too big,
+ * empty, already there, the two refusals of any hand change, and anything else.
+ */
+export function refusedFile(word: string | null): string {
+  switch (word) {
+    case 'type':
+      return "Splash can't read that kind of file."
+    case 'too_big':
+      return 'That file is too big.'
+    case 'empty':
+      return 'That file is empty.'
+    case 'exists':
+      return 'That file is already here.'
+    case 'busy':
+    case 'away':
+      return REFUSED_LINE[word]
+    default:
+      return "Couldn't add that file."
+  }
+}
+
+/** The files of `before` being read that are in `after` and no longer are: their reading has ended. */
+export function readingEnded<R extends { ref: Ref; progress: unknown }>(before: readonly R[], after: readonly R[]): R[] {
+  const reading = new Set(before.filter((row) => stillReading([row])).map((row) => `${row.ref.kind}:${row.ref.id}`))
+  return after.filter((row) => row.ref.kind === 'file' && reading.has(`${row.ref.kind}:${row.ref.id}`) && !stillReading([row]))
+}
+
+/**
+ * What is said, politely and once, of a file whose reading has ended, from its subtitle
+ * opened (`Added <day> · <state>`, web/API.md): ready, or could not be read; `null` for
+ * any other state (held for the person's review, replaced) or none.
+ */
+export function readingEndedLine(name: string, subtitle: string | null | undefined): string | null {
+  const state = subtitle?.split(' · ').at(-1)
+  if (state === 'Ready') return `${name} is ready.`
+  if (state === 'Could not be read') return `${name} could not be read.`
+  return null
+}
+
 /** The calendar day of `at` in `timeZone`, as "2026-12-09". */
 function dayOf(at: Date, timeZone?: string): string {
   return new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone }).format(at)

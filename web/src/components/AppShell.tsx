@@ -18,7 +18,7 @@ import { AppSwitcher } from './AppsMenu'
 import { CalendarRows } from './CalendarApp'
 import { ClockFace, ClockRows } from './ClockApp'
 import { CollapseIcon } from './Icons'
-import { KnowledgeOpen, KnowledgeRows, KnowledgeSearch } from './KnowledgeApp'
+import { KnowledgeLead, KnowledgeOpen, KnowledgeRows } from './KnowledgeApp'
 import { MailOpen, MailRows, MailSearch } from './MailApp'
 import { ReminderRows } from './RemindersApp'
 
@@ -71,6 +71,12 @@ interface Props {
   onTick: (action: 'done' | 'undone', row: ReminderRow) => Promise<boolean>
   /** Corrects or erases the memory open by hand, answered with how it was taken. */
   onChange: (action: 'correct' | 'erase', text?: string) => Promise<ChangeOutcome>
+  /** A file is being added to Knowledge (`onAddFile`): its control is busy. */
+  adding: boolean
+  /** Adds a file picked by the person to Knowledge. */
+  onAddFile: (file: File) => void
+  /** What is said politely of Knowledge's files whose reading has ended, or `''`. */
+  heard: string
   onBack: () => void
   onTab: (tab: string) => void
   onSearch: (query: string) => void
@@ -83,7 +89,7 @@ interface Props {
  * The app open in the island, whichever it is, laid out as an app: the head (the app's
  * name in the centre, which switches to another app, close at the right), then its list
  * (AppList) or, in Mail and Knowledge, the item open on it. Each app supplies only its
- * rows, and Mail and Knowledge their search box and open item. An app the page does not
+ * rows, and Mail and Knowledge their search box (Knowledge's with "Add a file" beside it) and open item. An app the page does not
  * know shows its name and one line, and nothing else.
  */
 export function AppShell({
@@ -106,6 +112,9 @@ export function AppShell({
   onOpenChat,
   onTick,
   onChange,
+  adding,
+  onAddFile,
+  heard,
   onBack,
   onTab,
   onSearch,
@@ -160,12 +169,14 @@ export function AppShell({
           {...list}
           tabs={[]}
           lead={
-            <KnowledgeSearch
+            <KnowledgeLead
               q={q}
+              adding={adding}
               onSearch={onSearch}
               onClear={() => {
                 if (tabs[0]) onTab(tabs[0].id)
               }}
+              onAdd={onAddFile}
             />
           }
           heading={tabs.find((tab) => tab.id === chosen)?.label}
@@ -245,6 +256,12 @@ export function AppShell({
         </button>
       </div>
       {body}
+      {/* Said as a file's reading ends, wherever Knowledge is in the island. */}
+      {look.app === 'knowledge' && (
+        <div aria-live="polite" className="sr-only">
+          {heard}
+        </div>
+      )}
     </>
   )
 }

@@ -10,7 +10,10 @@ import {
   ITEM_HEADING_ID,
   knowledgeLinkId,
   knowledgeRowId,
+  readingEnded,
+  readingEndedLine,
   refusedChange,
+  refusedFile,
   stepBack,
   type ChangeOutcome,
 } from '../core/knowledge'
@@ -18,7 +21,7 @@ import { loadedLine } from '../core/lists'
 import { listName, listQuery, refKey, sameRef, screenOf, type Look } from '../core/looks'
 import { MAIL_BACK_ID, mailRowId } from '../core/mail'
 import { doneChanging, focusAfterTick } from '../core/reminders'
-import type { OpenItem, ReminderRow, Ref, Row, Screen } from '../core/types'
+import type { KnowledgeRow, OpenItem, ReminderRow, Ref, Row, Screen } from '../core/types'
 import {
   addHandLine,
   appsQuery,
@@ -61,8 +64,10 @@ const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1
  * change, sent by hand (`POST .../act`), with the chat on the screen (`threadId`) for its
  * quiet line, which is drawn in that chat at once; a tick refused says why in the island's
  * line, and one that fails says the app could not be reached (a memory's change says so
- * under it). A list, or an item, that can not be read says so in the same line, and the
- * rows the page kept stay.
+ * under it). A file added to Knowledge is sent too (`POST /v0/apps/knowledge/files`), its
+ * quiet line drawn the same way, its refusal said in the island's line. A list, or an
+ * item, that can not be read says so in the same line, and the rows the page kept stay.
+ * As a file of Knowledge's list ends being read, that is said politely, once.
  *
  * The app closes from its close button, from Escape while the focus is inside the island,
  * and from a press anywhere outside the island (`island`), the message box, the chat's
@@ -164,6 +169,10 @@ export function ChatApp({
 
   // The line of a tick that was refused or failed, for the look it was made on.
   const [said, setSaid] = useState<{ look: Look; line: string } | null>(null)
+  // A file is being added to Knowledge.
+  const [adding, setAdding] = useState(false)
+  // What was said last of Knowledge's files whose reading ended.
+  const [heard, setHeard] = useState('')
   // What the polite line last said of a batch that loaded, for this list.
   const [loaded, setLoaded] = useState<{ id: number; name: string; line: string } | null>(null)
   const failure =
@@ -173,6 +182,30 @@ export function ChatApp({
       : ask !== null && items.isError && !items.isPlaceholderData
         ? failureLine('list', look.app)
         : null)
+
+  // A file of Knowledge's list whose reading has ended (its progress gone) is said, once:
+  // ready, or could not be read, as its item opened says.
+  const readRows = useRef<readonly Row[]>(rows)
+  useEffect(() => {
+    const before = readRows.current
+    readRows.current = rows
+    if (look.app !== 'knowledge') return
+    const ended = readingEnded(before as KnowledgeRow[], rows as KnowledgeRow[])
+    if (ended.length === 0) return
+    void Promise.all(
+      ended.map(async (row) => {
+        try {
+          const item = await queryClient.fetchQuery({ ...itemQuery(api, 'knowledge', row.ref.id), staleTime: 0 })
+          return readingEndedLine(row.title, item.subtitle)
+        } catch {
+          return null
+        }
+      }),
+    ).then((lines) => {
+      const said = lines.filter((line) => line !== null).join(' ')
+      if (said !== '') setHeard(said)
+    })
+  }, [rows, look.app, queryClient, api])
 
   // The positions of the rows in sight, as the list last said them.
   const seen = useRef<number[]>([])
@@ -334,6 +367,36 @@ export function ChatApp({
     return { done: true }
   }
 
+  /**
+   * Adds the file the person picked to Knowledge. Added, its quiet line is drawn in the
+   * chat on the screen, and Knowledge's list (Recent, in place of a search) is read again
+   * and shown from its top, where the file's row is; refused or failed, the island's line
+   * says why. One file at a time.
+   */
+  async function addFile(file: File) {
+    if (adding) return
+    const on = look
+    setSaid(null)
+    setAdding(true)
+    try {
+      let result
+      try {
+        result = await api.addFile(file, threadId)
+      } catch (error) {
+        setSaid({ look: on, line: refusedFile(error instanceof ApiError ? error.error : null) })
+        return
+      }
+      if (result.line !== null && threadId !== null) addHandLine(queryClient, api, threadId, result.line, result.changed)
+      const recent = tabs[0]
+      const shown = looks.get(place) === on && 'q' in on.list && recent ? { ...on, list: { tab: recent.id } } : null
+      if (shown !== null) show(shown, null)
+      await invalidateRefs(queryClient, apps, result.changed)
+      island.current?.querySelector<HTMLElement>('.island-scroll')?.scrollTo({ top: 0 })
+    } finally {
+      setAdding(false)
+    }
+  }
+
   /** Opens the item `ref` of a row at `pos`: the focus goes to the way back (Mail), or to its heading once drawn (Knowledge). */
   function openRow(ref: Ref, pos: number) {
     if (look.app !== 'knowledge') {
@@ -466,6 +529,9 @@ export function ChatApp({
       onOpenChat={(id) => void navigate(`/c/${encodeURIComponent(id)}`)}
       onTick={tick}
       onChange={change}
+      adding={adding}
+      onAddFile={(file) => void addFile(file)}
+      heard={heard}
       onBack={goBack}
       // The focus stays on the tab, or in the search box.
       onTab={(tab) => {

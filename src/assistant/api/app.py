@@ -8,9 +8,15 @@ in the background (`_sync_mail`), has the model read ahead the part every reques
 begins with, and starts the two sweeps that save chats to memory: idle chats are
 retired, retired chats are harvested (`_sweeps`). At
 shutdown it stops the sweeps and the turns still running, so each turn is recorded as
-stopped. The background jobs,
-the long-TTL delete and the file reader are not started here: a chat is deleted by its
-user only.
+stopped. The background jobs and the long-TTL delete are not started here: a chat is
+deleted by its user only.
+
+A file is added to Knowledge by hand (`POST /v0/apps/knowledge/files`, one of
+`FILE_KINDS`, at most `MAX_FILE_BYTES`): it is handed to the ingestion front door
+(`ingest.ingest`), and read in stages by the file reader (`ingest.start_worker`), which
+the app starts at start-up and stops at shutdown. The front door, the reader and
+Knowledge's list all keep files in the default places (`storage.APP_DB_PATH`, the
+knowledge index, `ingest.blobs.store`), whatever `db_path` the app is made with.
 
 The model that answers is the one chosen in Settings, kept in `SETTINGS_FILE` beside
 the database and read when the app is made (the machine file's default model when
@@ -84,13 +90,14 @@ import importlib.metadata
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated
 
 import httpx
@@ -101,11 +108,12 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.sse import EventSourceResponse, format_sse_event
 from pydantic import BaseModel, ConfigDict
 from starlette.background import BackgroundTask
-from starlette.datastructures import Headers
+from starlette.datastructures import FormData, Headers, UploadFile
 from starlette.exceptions import HTTPException
+from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from assistant import app_view, apps, mail_copy, mcp
+from assistant import app_view, apps, ingest, mail_copy, mcp
 from assistant import voice as speech_engines
 from assistant.agent import engine, snapshot
 from assistant.api import labels, runs
@@ -113,6 +121,7 @@ from assistant.api.speech import Speech
 from assistant.conversations import attachments as files
 from assistant.conversations import distiller, harvest, record, retirement
 from assistant.conversations import store as conversations
+from assistant.ingest import blobs, documents, queue
 from assistant.jobs import control
 from assistant.jobs.scheduler import build_scheduler
 from assistant.machine import Machine, Voice
@@ -141,6 +150,13 @@ MAIL_SYNC_MINUTES = 3  # how often the copy of the mail is brought up to date
 MAX_CLIP_BYTES = 10 * 1024 * 1024  # the largest clip `/v0/voice/transcribe` takes
 MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024  # the largest file a message can carry
 MAX_ATTACHMENTS = 4  # the most files one message can carry
+MAX_FILE_BYTES = 20 * 1024 * 1024  # the largest file Knowledge takes
+# The kinds of file Knowledge takes, by the end of their name: those the file reader has
+# been offered to read since it was built (Docling reads more, some with engines and
+# models of their own).
+FILE_KINDS = (".pdf", ".md", ".txt")
+# What the form around the one file may add to its bytes, at most.
+FORM_ROOM = 64 * 1024
 # The stopwatch of each spoken turn, one JSON line each, beside the database.
 TIMINGS_FILE = "voice-timings.jsonl"
 # What was chosen in Settings (`{"model", "spoken_replies", "voice", "voice_style",
@@ -846,6 +862,62 @@ _PROVIDER_ERRORS = (
 )
 
 
+class _TooBig(MultiPartException):
+    """A form past `MAX_FILE_BYTES` and `FORM_ROOM`: it is read no further."""
+
+
+async def _form(request: Request) -> FormData:
+    """The request's multipart form, of at most one file and one other field, read with
+    a cap, as `upload` reads a picture: `_TooBig` past `MAX_FILE_BYTES` and `FORM_ROOM`,
+    `MultiPartException` for a form of any other shape."""
+
+    async def capped():
+        seen = 0
+        async for part in request.stream():
+            seen += len(part)
+            if seen > MAX_FILE_BYTES + FORM_ROOM:
+                raise _TooBig("the form is too big")
+            yield part
+
+    parser = MultiPartParser(request.headers, capped(), max_files=1, max_fields=1)
+    return await parser.parse()
+
+
+def _file_name(given: str | None) -> str:
+    """A file's name as the person named it: what follows the last ``/`` or ``\\`` (a
+    path's folders are not part of it). Kept as words only, never used as a path."""
+    return re.split(r"[/\\]", given or "")[-1]
+
+
+def _plain(name: str) -> bool:
+    """Whether `name` is plain text: no control character (a NUL among them)."""
+    return not any(ord(c) < 32 or 127 <= ord(c) < 160 for c in name)
+
+
+def _add_file(data: bytes, name: str, kind: str) -> str | None:
+    """Hand a file's bytes to the ingestion front door (`ingest.ingest`) under a name of
+    the app's own, ``file<kind>``, in a folder of its own removed after; a new document
+    is then given the person's `name` (`documents.rename`). The document's id; None,
+    with nothing handed, when the same bytes are a file already read, or being read. A
+    file whose reading failed is read again: the front door queues it once more, under
+    the name it has."""
+    key = blobs.sha256_bytes(data)
+    same = next(
+        (doc for doc in documents.list_documents() if doc.blob_key == key), None
+    )
+    if same is not None and queue.task_for_doc(
+        same.doc_id, statuses=("queued", "processing", "done")
+    ):
+        return None
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / f"file{kind}"
+        path.write_bytes(data)
+        handle = ingest.ingest(path)
+    if handle.created:
+        documents.rename(handle.doc_id, name)
+    return handle.doc_id
+
+
 def create_app(
     *,
     db_path: Path = APP_DB_PATH,
@@ -920,6 +992,7 @@ def create_app(
     previewing = Preview()
     choosing = threading.Lock()  # one change of Settings (and its file) at a time
     switching = threading.Lock()  # one switch's unload and warm-up at a time
+    adding = threading.Lock()  # one file added to Knowledge at a time
     pictures = machine.pictures
     if pictures is not None and not media_jobs.usable(pictures):
         log.warning(
@@ -968,6 +1041,8 @@ def create_app(
         _open_door()  # before the read-ahead: the menu read ahead holds its tools
         media_jobs.fail_unfinished(db_path=db_path)  # nothing finishes them any more
         try:
+            # the file reader: a file left half read by a crash is queued again first
+            ingest.start_worker()
             if drawing is not None:
                 drawing.start()
             if pictures is not None:  # after the door: at the menu's end
@@ -995,6 +1070,7 @@ def create_app(
                 registry.remove(video_tools.SOURCE)
             if drawing is not None:
                 await asyncio.to_thread(drawing.stop)
+            await asyncio.to_thread(ingest.stop_worker)
 
     app = FastAPI(title="assistant", version=VERSION, lifespan=lifespan)
 
@@ -1751,6 +1827,76 @@ def create_app(
         )
         _behind(lambda: _sync_mail(keeper))
         return {"changed": [each.page() for each in changed], "line": line}
+
+    @app.post(f"{API}/apps/knowledge/files")
+    async def add_file(request: Request):
+        """Add a file to Knowledge by hand: one file, the form's ``file`` part, with the
+        chat on the screen as its optional ``thread_id`` field, where the quiet line is
+        written (`snapshot.hand_line`, as `act` writes one). The file is handed to the
+        ingestion front door (`_add_file`) and the call answers at once, 201
+        ``{"changed": [its ref], "line"}``; the file reader reads it after. Its name is
+        the part's file name without any folder (`_file_name`), kept as words: the file
+        is stored under a name of the app's own. Refused while Splash is away (409
+        ``away``), while a turn runs in that chat or it is held for its save (409
+        ``busy``); a name with a control character (422 ``name``); a name that does not
+        end in one of `FILE_KINDS` (415 ``type``); over `MAX_FILE_BYTES` (413
+        ``too_big``); no bytes (422 ``empty``); the same bytes already read or being
+        read (409 ``exists``); a body that is not a form of one ``file`` part and at
+        most a ``thread_id`` of words (422 ``file``)."""
+        if away():
+            return JSONResponse({"error": "away"}, status_code=409)
+        claimed = request.headers.get("content-type", "")
+        if claimed.partition(";")[0].strip().lower() != "multipart/form-data":
+            return JSONResponse({"error": "file"}, status_code=422)
+        try:
+            form = await _form(request)
+        except _TooBig:
+            return JSONResponse({"error": "too_big"}, status_code=413)
+        except (MultiPartException, KeyError):  # KeyError: a form with no boundary
+            return JSONResponse({"error": "file"}, status_code=422)
+        try:
+            upload = form.get("file")
+            thread_id = form.get("thread_id")
+            # a second file, as `thread_id` or any other, is refused by the form's read
+            if not isinstance(upload, UploadFile) or isinstance(thread_id, UploadFile):
+                return JSONResponse({"error": "file"}, status_code=422)
+            if thread_id is not None and (
+                live.running(thread_id) or live.held(thread_id) == "saving"
+            ):
+                return JSONResponse({"error": "busy"}, status_code=409)
+            name = _file_name(upload.filename)
+            if not _plain(name):
+                return JSONResponse({"error": "name"}, status_code=422)
+            kind = PurePosixPath(name).suffix.lower()
+            if kind not in FILE_KINDS:
+                return JSONResponse({"error": "type"}, status_code=415)
+            data = await upload.read()
+        finally:
+            await form.close()
+        if len(data) > MAX_FILE_BYTES:
+            return JSONResponse({"error": "too_big"}, status_code=413)
+        if not data:
+            return JSONResponse({"error": "empty"}, status_code=422)
+
+        def add() -> str | None:
+            with adding:
+                return _add_file(data, name, kind)
+
+        doc_id = await asyncio.to_thread(add)
+        if doc_id is None:
+            return JSONResponse({"error": "exists"}, status_code=409)
+        ref = app_view.Ref("file", f"file-{doc_id}")
+        if thread_id is not None and live.deleting(thread_id):
+            thread_id = None  # no line: the chat is being deleted
+        line = await asyncio.to_thread(
+            snapshot.hand_line,
+            thread_id,
+            "knowledge",
+            "add_file",
+            [ref],
+            db_path=db_path,
+        )
+        return JSONResponse({"changed": [ref.page()], "line": line}, status_code=201)
 
     @app.get(f"{API}/threads/{{thread_id}}/events")
     def join(thread_id: str, after: Annotated[int, Query(ge=0)] = 0):

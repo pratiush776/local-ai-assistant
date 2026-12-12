@@ -84,7 +84,10 @@
 // it), and the chat named by `thread_id` gets its quiet line as the last part of its latest
 // turn. Knowledge's list (38 memories, 5 people, 4 files; two files being read, one of
 // unknown size) is searched in its words; a memory is corrected or erased by hand, the
-// same way, and `actOnKnowledge` lists the words that make a correction refused. A message
+// same way, and `actOnKnowledge` lists the words that make a correction refused. A file is
+// added by hand (`POST /v0/apps/knowledge/files`, `addKnowledgeFile`): it goes through the
+// four stages of its reading in about five seconds, then is ready; its refusals are
+// scripted there. A message
 // may carry what is on the person's screen (`screen`); it is checked (422 `screen`), its
 // unknown refs dropped, and kept as the chat's latest list (Knowledge's is read as nothing
 // open, and not kept).
@@ -117,7 +120,7 @@
 // `POST /__reset` (the browser tests', before each test; not in web/API.md) puts all of it
 // back as it starts.
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { crc32, deflateSync } from 'node:zlib'
@@ -643,6 +646,17 @@ function knowledgeAtStart() {
 
 /** Knowledge's store: one for every chat, changed in place by a correction or an erase. */
 let knowledge = { people: [], memories: [], files: [] }
+
+/** The kinds of file Knowledge takes, and its largest (web/API.md). */
+const FILE_KINDS = ['.pdf', '.md', '.txt']
+const MOST_FILE_BYTES = 20 * 1024 * 1024
+/** What the form around the one file may add to its bytes, at most. */
+const FORM_ROOM = 64 * 1024
+/** The timers of the files being read, cleared by `reset`. */
+const readingTimers = new Set()
+/** The files added since the start, by their bytes' hash: the same bytes again are `exists`. */
+const addedFiles = new Map()
+let lastFile = 0
 
 /** Every Knowledge item, of any kind. */
 const knowledgeItems = () => [...knowledge.memories, ...knowledge.people, ...knowledge.files]
@@ -2488,6 +2502,108 @@ async function actOnKnowledge(req, res, id) {
   return json(res, 200, { changed: [ref], line: turn ? line : null })
 }
 
+/** One step of a file's reading, after `ms`; cleared by `reset`. */
+function afterReading(ms, step) {
+  const timer = setTimeout(() => {
+    readingTimers.delete(timer)
+    step()
+  }, ms)
+  readingTimers.add(timer)
+}
+
+/**
+ * The file's reading, as the backend's worker goes through it: waiting (1 s), reading it
+ * (1 s), indexing its 6 passages (0.4 s each), saving it (0.6 s), then ready. A file whose
+ * name holds "unreadable" could not be read once it is being read.
+ */
+function readFile(file) {
+  const stage = (words, done, of) => {
+    file.reading = { stage: words, done, of }
+  }
+  afterReading(1000, () => {
+    stage('Reading it, stage 2 of 4', 0, 0)
+    afterReading(1000, () => {
+      if (file.name.toLowerCase().includes('unreadable')) {
+        file.reading = null
+        file.state = 'Could not be read'
+        return
+      }
+      const index = (done) => {
+        stage('Indexing it, stage 3 of 4', done, 6)
+        if (done < 6) return afterReading(400, () => index(done + 1))
+        afterReading(400, () => {
+          stage('Saving it, stage 4 of 4', 6, 6)
+          afterReading(600, () => {
+            file.reading = null
+            file.state = 'Ready'
+          })
+        })
+      }
+      index(0)
+    })
+  })
+}
+
+/**
+ * A file added to Knowledge by hand (web/API.md): one `file` part, an optional `thread_id`
+ * for the quiet line, written as `act` writes a tick's. It is at the top of the list at
+ * once, waiting to be read (`readFile`). Refusals, besides those of any hand change (away,
+ * busy) and a form of another shape (`file`): a name with a control character (`name`),
+ * another kind (415 `type`), over 20 MB (413 `too_big`), no bytes (`empty`), the same
+ * bytes as a file added before, or the name of a file already there (409 `exists`); a
+ * name holding "unreachable" fails (500).
+ */
+async function addKnowledgeFile(req, res) {
+  if (away) return json(res, 409, { error: 'away' })
+  const bytes = await readBytes(req, MOST_FILE_BYTES + FORM_ROOM)
+  if (bytes === null) return json(res, 413, { error: 'too_big' })
+  let form
+  try {
+    const headers = { 'content-type': req.headers['content-type'] ?? '' }
+    form = await new Request('http://stand-in/', { method: 'POST', headers, body: bytes }).formData()
+  } catch {
+    return json(res, 422, { error: 'file' })
+  }
+  const file = form.get('file')
+  const threadId = form.get('thread_id')
+  if (!(file instanceof File) || (threadId !== null && typeof threadId !== 'string')) {
+    return json(res, 422, { error: 'file' })
+  }
+  const thread = threadId === null ? undefined : threads.get(threadId)
+  if (thread && running(thread)) return json(res, 409, { error: 'busy' })
+  const name = file.name.split(/[/\\]/).at(-1)
+  const control = [...name].some((c) => c.charCodeAt(0) < 32 || (c.charCodeAt(0) >= 127 && c.charCodeAt(0) < 160))
+  if (control) return json(res, 422, { error: 'name' })
+  const dot = name.lastIndexOf('.')
+  if (dot <= 0 || !FILE_KINDS.includes(name.slice(dot).toLowerCase())) return json(res, 415, { error: 'type' })
+  if (file.size > MOST_FILE_BYTES) return json(res, 413, { error: 'too_big' })
+  if (file.size === 0) return json(res, 422, { error: 'empty' })
+  const hash = createHash('sha256').update(Buffer.from(await file.arrayBuffer())).digest('hex')
+  const known = addedFiles.get(hash)
+  if ((known && knowledge.files.includes(known)) || knowledge.files.some((each) => each.name === name)) {
+    return json(res, 409, { error: 'exists' })
+  }
+  if (name.toLowerCase().includes('unreachable')) return json(res, 500, { error: 'stand_in_failed' })
+  lastFile += 1
+  const added = {
+    kind: 'file',
+    id: `file-added-${lastFile}`,
+    name,
+    title: name,
+    date: new Date().toISOString(),
+    state: 'Being read',
+    reading: { stage: 'Waiting to be read, stage 1 of 4', done: 0, of: 0 },
+  }
+  knowledge.files.push(added)
+  addedFiles.set(hash, added)
+  readFile(added)
+  const ref = { kind: 'file', id: added.id }
+  const line = 'You added a file.'
+  const turn = thread && !thread.deleting ? thread.turns.at(-1) : undefined
+  if (turn) turn.parts.push({ type: 'hand', line, refs: [ref] })
+  return json(res, 201, { changed: [ref], line: turn ? line : null })
+}
+
 /** `GET /v0/apps`, the apps' items and their acts, and `GET /v0/waiting`. */
 async function handleApps(req, res, method, parts, params) {
   const [collection, name, items, id, verb, ...rest] = parts
@@ -2509,6 +2625,9 @@ async function handleApps(req, res, method, parts, params) {
         tabs: tabs.map(({ id: tab, label }) => ({ id: tab, label })),
       })),
     })
+  }
+  if (name === 'knowledge' && items === 'files' && id === undefined && method === 'POST') {
+    return addKnowledgeFile(req, res)
   }
   if (!Object.hasOwn(APPS, name) || items !== 'items' || rest.length > 0) {
     return json(res, 404, { error: 'not_found' })
@@ -2827,9 +2946,10 @@ const CONNECTIONS_AT_START = structuredClone(CONNECTIONS)
 
 /**
  * `POST /__reset`, for the browser tests only (not part of web/API.md): the stand-in as it
- * starts. Every turn and job stops where it is (its readers' streams end, its timers are
- * cleared, so nothing set going before lands after), the chats are the example chats again
- * (so no question waits anywhere), the reminders and Knowledge are back as they started
+ * starts. Every turn, job and file being read stops where it is (its readers' streams end,
+ * its timers are cleared, so nothing set going before lands after), the chats are the
+ * example chats again (so no question waits anywhere), the reminders and Knowledge are
+ * back as they started
  * (`seed`), and the model, settings, switches and connections (Gmail signed in) are as they
  * were. The mailbox and the calendar are never changed by the stand-in.
  */
@@ -2844,6 +2964,9 @@ function reset() {
   threads.clear()
   for (const job of jobs.values()) clearTimeout(job.timer)
   jobs.clear()
+  for (const timer of readingTimers) clearTimeout(timer)
+  readingTimers.clear()
+  addedFiles.clear()
   away = null
   wakingUntil = 0
   answers.clear()

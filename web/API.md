@@ -37,6 +37,7 @@ to the backend (the page still calls its own origin).
 | `GET /v0/apps/{app}/items?tab=&q=&cursor=` | One batch of an app's list. | `{"rows": [Row], "next", "what"}`; refusals below |
 | `GET /v0/apps/{app}/items/{id}` | One item, open (Mail's email). | an open item; refusals below |
 | `POST /v0/apps/{app}/items/{id}/act` | A change made by hand (a reminder ticked). Body `{"action", "thread_id"}`. | `{"changed": [Ref], "line"}`; refusals below |
+| `POST /v0/apps/knowledge/files` | Adds a file to Knowledge by hand. Body: a multipart form, its `file` part and an optional `thread_id`. | `201` `{"changed": [Ref], "line"}`; refusals below |
 | `GET /v0/waiting` | The questions waiting across the chats, oldest first. | `{"waiting": [{"thread_id", "request_id", "title", "thread_title", "refs"}]}` |
 
 - `last_message_at` and `created_at` are ISO 8601 times in UTC.
@@ -556,7 +557,9 @@ A `<day>` is written as the person's Mac writes days ("Tuesday, December 1"). `d
 ISO moment in UTC (a memory: when it was observed, or last corrected; a person: when they
 were last changed; a file: when it was added), `null` when the store has none.
 `progress` is `{"done", "of"}` while a file is being read (`of` is `0` until the number of
-its passages is known), else `null`. A search (`q`) keeps the items whose words hold the
+its passages is known), else `null`. While any row of a Knowledge list the page shows has
+`progress`, the page reads that list again every 2 seconds, and stops once none has. A
+search (`q`) keeps the items whose words hold the
 search words, in any case: a memory's text; a person's name, other names and labels,
 addresses and current notes; a file's name and title. It reads the words alone (no model
 call, nothing by meaning). `what` is `"recent"`, or for a search
@@ -728,6 +731,48 @@ No line names the memory's text. Besides the refusals above:
 | `correct` with words another memory already says | `409` `{"error": "exists"}` |
 | `correct` while the model server is not reached | `502` `{"error": "unreachable"}` |
 
+### `POST /v0/apps/knowledge/files`
+
+A file added to Knowledge by hand, from its "Add a file". The body is a multipart form
+(`multipart/form-data`) of one file, its part named `file`, and an optional `thread_id`
+field naming the chat on the screen, where the quiet line is written, as `act` writes
+one. The file is handed to the reading of files and the call answers at once:
+
+```json
+{"changed": [{"kind": "file", "id": "file-3f9c0a7d2e8b4c61"}], "line": "You added a file."}
+```
+
+`line` is `null` as for `act` (no `thread_id`, an unknown chat, a chat being deleted, or a
+chat with no turn yet). The line names no file. The file's row is then at the top of
+Knowledge's list (it was added just now), its `line` `Waiting to be read, stage 1 of 4`
+and its `progress` `{"done": 0, "of": 0}`, and it goes through the four stages as it is
+read; read, its row's line is `Added <day>`, and its item opened says `Ready` or `Could not
+be read` (or `Held for your review` when it looks like a file already there).
+
+The file's name is the name its part carries, without any folder (what follows the last
+`/` or `\`), kept as words: it is never a path. The kinds Knowledge takes, by the end of
+the name, in any case: `.pdf`, `.md`, `.txt` (the page's picker offers these alone). At
+most 20 MB (20 × 1024 × 1024 bytes).
+
+| Case | Answer |
+|---|---|
+| the body is not a form of one `file` part, with at most a `thread_id` of words | `422` `{"error": "file"}` |
+| the name holds a control character | `422` `{"error": "name"}` |
+| a name that does not end in `.pdf`, `.md` or `.txt` | `415` `{"error": "type"}` |
+| over 20 MB | `413` `{"error": "too_big"}` |
+| no bytes | `422` `{"error": "empty"}` |
+| the same bytes, by any name, are a file already read or being read | `409` `{"error": "exists"}` |
+| a turn runs in the chat `thread_id` names, or it is being saved | `409` `{"error": "busy"}` |
+| Splash is away making a video | `409` `{"error": "away"}` |
+
+The same bytes as a file whose reading failed are read again (`201`), under the name that
+file has. The page says each refusal in the island's line: "Splash can't read that kind
+of file.", "That file is too big.", "That file is empty.", "That file is already here.",
+the two sentences of `act` for `busy` and `away`, and "Couldn't add that file." for
+anything else. As a file of the list the page shows ends being read (its `progress` gone),
+the page reads its item and says, politely and once, "<name> is ready." or "<name> could
+not be read." (nothing for another state).
+
 ### `GET /v0/waiting`
 
 The questions waiting across all chats, oldest first. A question about nothing that
@@ -871,7 +916,8 @@ the person's own presses do, and says so with a `show` too:
 
 The page reads each app's first tab as it opens, and every list it shows when it is
 shown; each again every 5 minutes, when the window takes the focus, and when a `changed`
-(or a change made by hand) names one of its kinds. Opening an app shows the rows it kept
+(or a change made by hand, a file added among them) names one of its kinds; a Knowledge
+list every 2 seconds while a file in it is being read. Opening an app shows the rows it kept
 at once, then reads them again. Mail's rows and open emails are forgotten when a Gmail
 sign-out succeeds and whenever a Mail read answers `409` `not_connected`.
 

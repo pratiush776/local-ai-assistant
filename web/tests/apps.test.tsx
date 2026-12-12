@@ -105,6 +105,9 @@ function shell(app: string, options: Drawn = {}) {
       onOpenChat={noop}
       onTick={async () => true}
       onChange={async () => ({ done: true })}
+      adding={false}
+      onAddFile={noop}
+      heard=""
       onBack={noop}
       onTab={noop}
       onSearch={noop}

@@ -112,6 +112,8 @@ HAND_LINES = {
     # a memory's text is never written into the chat (Knowledge's actions)
     "correct": "You corrected a memory.",
     "erase": "You erased a memory.",
+    # a file added to Knowledge (`api.app`'s add_file); its name is not written either
+    "add_file": "You added a file.",
 }
 HAND_OTHER = 'You changed "{name}" ({action}).'
 

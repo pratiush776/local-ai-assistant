@@ -3,10 +3,11 @@ import type { Page, Request } from '@playwright/test'
 import { expect, test } from './fixtures'
 
 // Knowledge in the island: everything Splash keeps about the person in one list (people,
-// memories, files), an item opened, a memory corrected or erased. Against the stand-in
-// (mock/server.mjs), which starts each test afresh: 38 memories (one from a chat that was
-// deleted), 5 people, 4 files (two being read). Opening, searching, following a link and
-// going back send nothing; a correction and an erase are the changes, sent by hand.
+// memories, files), an item opened, a memory corrected or erased, a file added. Against the
+// stand-in (mock/server.mjs), which starts each test afresh: 38 memories (one from a chat
+// that was deleted), 5 people, 4 files (two being read). Opening, searching, following a
+// link and going back send nothing; a correction, an erase and a file added are the
+// changes, sent by hand.
 
 const WIDTHS = [320, 390, 720, 864, 1024, 1440, 1920]
 const HEIGHT = 900
@@ -325,6 +326,98 @@ test('a memory erased after a link was followed goes back to the item it was ope
   await expect(app(page).getByText('Memories that mention them')).toHaveCount(0)
   await back(page).click()
   await expect(row(page, DEPOSIT)).toHaveCount(0)
+})
+
+const addButton = (page: Page) => app(page).getByRole('button', { name: 'Add a file' })
+const islandLine = (page: Page) => app(page).locator('p[role="status"]')
+
+/** Picks `file` in the system's file picker that "Add a file" opens. */
+async function pick(page: Page, file: { name: string; mimeType: string; buffer: Buffer }) {
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), addButton(page).click()])
+  expect(chooser.isMultiple()).toBe(false)
+  await chooser.setFiles(file)
+}
+
+test('a file added: busy while it is sent, its row at the top read in stages to ready, said once; the chat says so', async ({ page }) => {
+  await openNewChat(page)
+  await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
+  await openKnowledge(page)
+  // The answer held a moment, to see the control busy.
+  let release = () => {}
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route('**/v0/apps/knowledge/files', async (route) => {
+    await held
+    await route.continue()
+  })
+  await expect(app(page).locator('input[type="file"]')).toHaveAttribute('accept', '.pdf,.md,.txt')
+  await pick(page, { name: 'Boiler notes.md', mimeType: 'text/markdown', buffer: Buffer.from('# Boiler\nThe code is 4417.\n') })
+  await expect(addButton(page)).toHaveAttribute('aria-busy', 'true')
+  await expect(addButton(page)).toHaveAttribute('aria-disabled', 'true')
+  // A second press while it is sent opens no picker.
+  let chosen = 0
+  page.on('filechooser', () => {
+    chosen += 1
+  })
+  // Forced, since Playwright waits for a control marked disabled to be enabled.
+  await addButton(page).click({ force: true })
+  release()
+
+  await expect(rows(page).nth(0)).toContainText('Boiler notes.md')
+  await expect(rows(page).nth(0)).toContainText(/stage \d of 4/)
+  await expect(addButton(page)).not.toHaveAttribute('aria-busy', 'true')
+  await expect(page.locator('main').getByText('You added a file.', { exact: true })).toBeVisible()
+  await expect(rows(page).nth(0)).toContainText('Indexing it, stage 3 of 4', { timeout: 8_000 })
+  await expect(rows(page).nth(0).locator('[style*="scale"]')).toHaveCount(1)
+  await expect(rows(page).nth(0)).toContainText(/Added /, { timeout: 10_000 })
+  await expect(app(page).locator('div[aria-live="polite"].sr-only')).toHaveText('Boiler notes.md is ready.')
+  expect(chosen).toBe(0)
+
+  await row(page, 'Boiler notes.md').click()
+  await expect(app(page).getByText(/^Added .* · Ready$/)).toBeVisible()
+})
+
+test('a file added from a search shows Recent, where it is at the top; a file that can not be read is said so', async ({ page }) => {
+  await openNewChat(page)
+  await openKnowledge(page)
+  await search(page, 'lease')
+  await pick(page, { name: 'unreadable scan.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 scan') })
+  await expect(app(page).getByText('Recent', { exact: true })).toBeVisible()
+  await expect(box(page)).toHaveValue('')
+  await expect(rows(page).nth(0)).toContainText('unreadable scan.pdf')
+  await expect(app(page).locator('div[aria-live="polite"].sr-only')).toHaveText('unreadable scan.pdf could not be read.', {
+    timeout: 8_000,
+  })
+})
+
+test('a file refused says why in the island, and adds no row', async ({ page }) => {
+  await openNewChat(page)
+  await openKnowledge(page)
+  const refusals: [string, string][] = [
+    ['photo.jpg', "Splash can't read that kind of file."],
+    ['Lease 2026.pdf', 'That file is already here.'],
+    ['empty.txt', 'That file is empty.'],
+    ['unreachable.md', "Couldn't add that file."],
+  ]
+  for (const [name, line] of refusals) {
+    await pick(page, { name, mimeType: 'application/octet-stream', buffer: Buffer.from(name === 'empty.txt' ? '' : 'words') })
+    await expect(islandLine(page)).toHaveText(line)
+  }
+  await expect(rows(page).nth(0)).toContainText('Bayline Movers quote.pdf')
+  await expect(app(page).getByText('You added a file.')).toHaveCount(0)
+})
+
+test('where the island is narrow "Add a file" is its icon alone, still named, and the row keeps to the width', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openNewChat(page)
+  await openKnowledge(page)
+  await expect(addButton(page)).toBeVisible()
+  const size = await addButton(page).boundingBox()
+  expect(size!.width).toBeLessThan(56)
+  expect(await sidewaysScrollers(page)).toEqual([])
+  await page.setViewportSize({ width: 1024, height: 900 })
+  await expect(addButton(page)).toContainText('Add a file')
 })
 
 test('Knowledge fits every width in both themes, the list, a person, a memory and the erase confirm; screenshots at 720 and 1440', async ({ page }) => {

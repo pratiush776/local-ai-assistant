@@ -477,6 +477,25 @@ export function createApi(base: string) {
       throw new ApiError(res.status, `POST ${path} answered ${res.status}`, word)
     },
 
+    /**
+     * Adds a file to Knowledge (`POST /v0/apps/knowledge/files`), with the chat in view
+     * (`threadId`) for its quiet line: the file's ref, and the line written into the chat
+     * (`null` when none was). Throws an `ApiError` carrying the refusal's word (`type`,
+     * `too_big`, `empty`, `exists`, `busy`, `away`, …), or when the backend can not be reached.
+     */
+    addFile: async (file: File, threadId: string | null): Promise<{ changed: Ref[]; line: string | null }> => {
+      const path = `${app('knowledge')}/files`
+      const form = new FormData()
+      form.append('file', file, file.name)
+      if (threadId !== null) form.append('thread_id', threadId)
+      const res = await fetch(url(path), { method: 'POST', body: form })
+      if (res.ok) {
+        const body = (await res.json()) as { changed?: Ref[]; line?: string | null }
+        return { changed: body.changed ?? [], line: body.line ?? null }
+      }
+      throw new ApiError(res.status, `POST ${path} answered ${res.status}`, await refusalWord(res))
+    },
+
     /** The questions waiting across the chats, oldest first. */
     waiting: async () => (await read<{ waiting: WaitingQuestion[] }>('/v0/waiting')).waiting,
 

@@ -21,6 +21,16 @@ async function call(method, path, body) {
 const get = (path) => call('GET', path)
 const post = (path, body) => call('POST', path, body)
 
+/** A file added to Knowledge: `name` holding `bytes`, with the chat `threadId` when given. */
+async function addFile(name, bytes, threadId) {
+  const form = new FormData()
+  form.append('file', new Blob([bytes]), name)
+  if (threadId !== undefined) form.append('thread_id', threadId)
+  const response = await fetch(`${base}/v0/apps/knowledge/files`, { method: 'POST', body: form })
+  const text = await response.text()
+  return { status: response.status, body: text ? JSON.parse(text) : null }
+}
+
 /** A stream's events, read to its end. */
 async function events(path, body) {
   const response = await fetch(base + path, {
@@ -552,6 +562,7 @@ try {
     const [row] = (await get('/v0/apps/reminders/items?tab=week')).body.rows
     await refused(post(`/v0/apps/reminders/items/${row.ref.id}/act`, { action: 'done' }), 409, 'away', 'Splash is away')
     await refused(post('/v0/apps/knowledge/items/memory-2/act', { action: 'erase' }), 409, 'away', 'a memory, away')
+    await refused(addFile('notes.md', 'words'), 409, 'away', 'a file, away')
     await post(`/v0/jobs/${job.id}/cancel`)
   })
 
@@ -712,6 +723,54 @@ try {
     await refused(post(`/v0/threads/${id}/messages`, { text: 'hi', client_id: 'k2', screen: mailRow }), 422, 'screen', 'a kind not of Knowledge')
   })
 
+  await check('Knowledge: a file added is at the top, read in stages to ready; its line in the chat; each refusal', async () => {
+    const id = await chat()
+    const added = await addFile('Boiler notes.md', '# Boiler\nThe code is 4417.\n', id)
+    assert.equal(added.status, 201)
+    keys(added.body, ['changed', 'line'], 'added')
+    const [fileRef] = added.body.changed
+    ref(fileRef, 'file', 'added.changed[0]')
+    assert.equal(added.body.line, 'You added a file.')
+    const turn = (await get(`/v0/threads/${id}`)).body.turns.at(-1)
+    assert.deepEqual(turn.parts.at(-1), { type: 'hand', line: 'You added a file.', refs: [fileRef] })
+    const top = () => get('/v0/apps/knowledge/items').then(({ body }) => body.rows[0])
+    const first = await top()
+    assert.deepEqual(first.ref, fileRef, 'at the top')
+    assert.deepEqual([first.title, first.line, first.progress], ['Boiler notes.md', 'Waiting to be read, stage 1 of 4', { done: 0, of: 0 }])
+    const stages = new Set([first.line])
+    const deadline = Date.now() + 10_000
+    let row = first
+    while (row.progress !== null) {
+      assert.ok(Date.now() < deadline, 'read within ten seconds')
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      row = await top()
+      stages.add(row.line)
+    }
+    assert.ok(stages.has('Indexing it, stage 3 of 4') && stages.has('Saving it, stage 4 of 4'), [...stages].join(', '))
+    assert.match(row.line, /^Added /)
+    assert.match((await get(`/v0/apps/knowledge/items/${fileRef.id}`)).body.subtitle, / · Ready$/)
+    assert.equal((await addFile('notes.md', 'words')).body.line, null, 'no chat, no line')
+
+    await refused(addFile('photo.jpg', 'x'), 415, 'type', 'a kind it does not read')
+    await refused(addFile('notes', 'x'), 415, 'type', 'no kind')
+    await refused(addFile('empty.txt', ''), 422, 'empty', 'no bytes')
+    await refused(addFile('copy.md', '# Boiler\nThe code is 4417.\n'), 409, 'exists', 'the same bytes')
+    await refused(addFile('Lease 2026.pdf', 'other'), 409, 'exists', 'a file already there')
+    await refused(addFile('big.pdf', new Uint8Array(20 * 1024 * 1024 + 1)), 413, 'too_big', 'over 20 MB')
+    const response = await fetch(`${base}/v0/apps/knowledge/files`, { method: 'POST', body: 'x' })
+    assert.deepEqual([response.status, await response.json()], [422, { error: 'file' }], 'not a form')
+    assert.equal((await addFile('unreachable.md', 'x')).status, 500, 'a failure')
+    const unreadable = (await addFile('unreadable scan.pdf', 'scan')).body.changed[0]
+    const until = Date.now() + 5_000
+    let opened
+    do {
+      assert.ok(Date.now() < until, 'given up within five seconds')
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      opened = (await get(`/v0/apps/knowledge/items/${unreadable.id}`)).body
+    } while (/ · Being read$/.test(opened.subtitle))
+    assert.match(opened.subtitle, / · Could not be read$/)
+  })
+
   await check('POST /__reset: the stand-in as it starts', async () => {
     const id = await chat(null)
     const today = (await get('/v0/apps/reminders/items?tab=today')).body.rows
@@ -731,6 +790,8 @@ try {
     assert.equal((await get('/v0/apps/knowledge/items/memory-6')).status, 200, 'the memory erased before is back')
     const memory = (await get('/v0/apps/knowledge/items/memory-4')).body
     assert.equal(memory.title, "You'd like to be moved out before the end of February.", 'and the one corrected, as it was')
+    const files = (await get('/v0/apps/knowledge/items?q=Boiler')).body.rows
+    assert.deepEqual(files, [], 'the files added before are gone')
   })
 
   console.log(`\nAll ${checks} checks passed.`)

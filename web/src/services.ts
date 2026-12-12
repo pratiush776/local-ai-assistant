@@ -13,6 +13,7 @@ import { useOutletContext } from 'react-router'
 import { ApiError, type Api, type ListQuery } from './core/api'
 import type { SaveWatch } from './core/chats'
 import type { LiveEntry, LiveTurns, SendOptions, SendResult } from './core/live'
+import { READING_POLL_MS, stillReading } from './core/knowledge'
 import { LIST_CEILING } from './core/lists'
 import { allHeld, backFrom, lookOfShow, refKey, sameRef, type Look, type Looks } from './core/looks'
 import type { LocalPictures } from './core/tray'
@@ -446,8 +447,9 @@ export const appsQuery = (api: Api) => queryOptions({ queryKey: ['apps'], queryF
  * One list of an app (a tab, or search words), kept by the page as the batches it has
  * read: shown at once when it is opened, and read again then, and when the assistant
  * changes one of its items (`changed`). A tab is read again every 5 minutes and when the
- * window takes the focus too; a search is not, since each read of one goes to Gmail. Its
- * next batch is asked for up to `LIST_CEILING` rows.
+ * window takes the focus too; a search is not, since each read of one goes to Gmail. A
+ * list of Knowledge's is read again every 2 seconds while a file in it is being read
+ * (`stillReading`). Its next batch is asked for up to `LIST_CEILING` rows.
  */
 export const itemsQuery = (api: Api, app: AppId, ask: ListQuery) => {
   const search = 'q' in ask
@@ -457,7 +459,12 @@ export const itemsQuery = (api: Api, app: AppId, ask: ListQuery) => {
     initialPageParam: null as string | null,
     getNextPageParam: (last: Items, pages: Items[]) =>
       pages.reduce((rows, page) => rows + page.rows.length, 0) >= LIST_CEILING ? null : last.next,
-    refetchInterval: search ? false : LIST_REFRESH_MS,
+    refetchInterval:
+      app === 'knowledge'
+        ? (query) => (stillReading(rowsOf(query.state.data)) ? READING_POLL_MS : search ? false : LIST_REFRESH_MS)
+        : search
+          ? false
+          : LIST_REFRESH_MS,
     refetchOnWindowFocus: !search,
     retry: retryUnlessRefused,
   })

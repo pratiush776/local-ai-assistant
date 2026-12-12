@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import {
+  ADD_FILE,
   chatDay,
   debounce,
   DELETED_CHAT,
   ERASE_LINE,
   ERASE_QUESTION,
+  FILE_KINDS,
   FOOT_AT_START,
   footAfter,
   ITEM_HEADING_ID,
@@ -24,7 +26,7 @@ import type { ChatBlock, KnowledgeBlock, KnowledgeRow, LinesBlock, LinksBlock, O
 import { useRowsArrive } from '../theme/motion'
 import { Failure, WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
-import { BackIcon, ChevronRightIcon, EraseIcon, ItemIcon, PencilIcon, SearchIcon } from './Icons'
+import { BackIcon, ChevronRightIcon, EraseIcon, ItemIcon, PencilIcon, PlusIcon, SearchIcon } from './Icons'
 import { IslandScroll } from './Island'
 
 /*
@@ -46,7 +48,7 @@ const QUIET = `${PILL} bg-tint text-ink aria-disabled:text-ink-muted`
  * takes the list's own search words (`q`) only when they differ from its own, trimmed (an
  * island drawn again shows the words it was left with).
  */
-export function KnowledgeSearch({
+function KnowledgeSearch({
   q,
   onSearch,
   onClear,
@@ -82,7 +84,7 @@ export function KnowledgeSearch({
         pause.call({ words, onSearch, onClear })
         pause.now()
       }}
-      className="mx-5 mt-2 flex min-h-11 shrink-0 items-center gap-2.5 rounded-full bg-tint px-4 text-ink-muted @max-[32rem]:mx-3.5 @max-[32rem]:mt-1.5"
+      className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-full bg-tint px-4 text-ink-muted"
     >
       <SearchIcon />
       <input
@@ -99,6 +101,63 @@ export function KnowledgeSearch({
         className="min-w-0 flex-1 bg-transparent py-2.5 text-message text-ink outline-none placeholder:text-ink-muted [&::-webkit-search-cancel-button]:appearance-none"
       />
     </form>
+  )
+}
+
+/**
+ * The row over Knowledge's list: the search box, and "Add a file" beside it, a quiet pill
+ * that opens the system's file picker for one file of a kind Splash reads (`FILE_KINDS`).
+ * Where the island is narrow the pill is its icon alone, still named. While the file is
+ * sent the pill is busy and takes no press. The file picked is handed to `onAdd`, and the
+ * picker forgets it, so the same file can be picked again.
+ */
+export function KnowledgeLead({
+  q,
+  adding,
+  onSearch,
+  onClear,
+  onAdd,
+}: {
+  q: string | null
+  adding: boolean
+  onSearch: (query: string) => void
+  onClear: () => void
+  onAdd: (file: File) => void
+}) {
+  const picker = useRef<HTMLInputElement>(null)
+  return (
+    <div className="mx-5 mt-2 flex shrink-0 items-center gap-2 @max-[32rem]:mx-3.5 @max-[32rem]:mt-1.5">
+      <KnowledgeSearch q={q} onSearch={onSearch} onClear={onClear} />
+      <button
+        type="button"
+        aria-disabled={adding || undefined}
+        aria-busy={adding || undefined}
+        // Excluded from the press motion of index.css while it is busy.
+        data-disabled={adding ? '' : undefined}
+        onClick={() => {
+          if (!adding) picker.current?.click()
+        }}
+        className={`${QUIET} shrink-0 whitespace-nowrap @max-[32rem]:w-11 @max-[32rem]:justify-center @max-[32rem]:px-0`}
+      >
+        <span className={adding ? 'flex items-center gap-2 animate-ebb motion-reduce:animate-none' : 'flex items-center gap-2'}>
+          <PlusIcon />
+          <span className="@max-[32rem]:sr-only">{ADD_FILE}</span>
+        </span>
+      </button>
+      <input
+        ref={picker}
+        type="file"
+        accept={FILE_KINDS.join(',')}
+        tabIndex={-1}
+        aria-hidden="true"
+        className="hidden"
+        onChange={(event) => {
+          const [file] = event.target.files ?? []
+          event.target.value = ''
+          if (file) onAdd(file)
+        }}
+      />
+    </div>
   )
 }
 

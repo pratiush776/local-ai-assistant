@@ -4,6 +4,7 @@ import tempfile
 import time
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 
 # ---------- the suite never touches the owner's data ----------
 #
@@ -61,17 +62,20 @@ import httpx
 import pytest
 from fake_model_server import FakeModelServer
 
-from assistant import clock, machine, mcp, storage
+from assistant import clock, ingest, machine, mcp, storage
+from assistant.ingest import blobs
 from assistant.mcp import demo
 from assistant.models import gateway
 from assistant.retrieval import sqlite as retrieval_sqlite
 from assistant.trace import recorder
 
-# The other places the code writes by default: the knowledge index, the per-turn traces
-# and the per-call log (which a delete rewrites, even with its listener off). Module
-# variables read at each call, so setting them here moves them for the whole session.
+# The other places the code writes by default: the knowledge index, the stored bytes of
+# the files, the per-turn traces and the per-call log (which a delete rewrites, even with
+# its listener off). Module variables read at each call, so setting them here moves them
+# for the whole session.
 assert storage.APP_DB_PATH == _SCRATCH / "assistant.db", storage.APP_DB_PATH
 retrieval_sqlite.DB_PATH = _SCRATCH / "rag.db"
+blobs.store = blobs.LocalBlobStore(_SCRATCH / "blobs")
 recorder.TRACE_DIR = _SCRATCH / "traces"
 gateway.CALL_LOG_DIR = _SCRATCH / "traces" / "model_calls"
 
@@ -236,6 +240,25 @@ def behind(monkeypatch):
     held = Behind()
     monkeypatch.setattr(app, "_behind", held.work.append)
     return held
+
+
+@pytest.fixture(autouse=True)
+def file_reader(monkeypatch):
+    """The file reader the app starts (`ingest.start_worker`) and stops is not started:
+    the starts and stops are counted instead, so no test's app reads a file it did not
+    add, from the session's shared queue, with the real reader. A test that wants it
+    running puts the real ones back, with a reader of its own (`worker.process_one`)."""
+    seen = SimpleNamespace(started=0, stopped=0)
+
+    def start() -> None:
+        seen.started += 1
+
+    def stop() -> None:
+        seen.stopped += 1
+
+    monkeypatch.setattr(ingest, "start_worker", start)
+    monkeypatch.setattr(ingest, "stop_worker", stop)
+    return seen
 
 
 class PaceClock:

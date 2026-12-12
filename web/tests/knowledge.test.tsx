@@ -3,14 +3,16 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ListFeed } from '../src/components/AppList'
 import { AppShell, type RowWait } from '../src/components/AppShell'
-import { KnowledgeOpen, KnowledgeRows, Sections } from '../src/components/KnowledgeApp'
-import type { Api } from '../src/core/api'
+import { KnowledgeLead, KnowledgeOpen, KnowledgeRows, Sections } from '../src/components/KnowledgeApp'
+import { ApiError, createApi, type Api } from '../src/core/api'
 import { failureLine, REFUSED_LINE } from '../src/core/apps'
 import {
+  ADD_FILE,
   afterErase,
   backName,
   debounce,
   DELETED_CHAT,
+  FILE_KINDS,
   FOOT_AT_START,
   footAfter,
   followed,
@@ -21,15 +23,20 @@ import {
   NOTHING_KEPT,
   NOTHING_MATCHES,
   progressShare,
+  READING_POLL_MS,
+  readingEnded,
+  readingEndedLine,
   refusedChange,
+  refusedFile,
   SEARCH_WORDS,
   shortDate,
   stepBack,
+  stillReading,
   type Foot,
 } from '../src/core/knowledge'
 import { listName, type ListName, type Look } from '../src/core/looks'
 import type { AppInfo, Items, KnowledgeBlock, KnowledgeRow, OpenKnowledge, Ref } from '../src/core/types'
-import { invalidateRefs, itemQuery, itemsQuery, knowledgeChanged } from '../src/services'
+import { invalidateRefs, itemQuery, itemsQuery, knowledgeChanged, LIST_REFRESH_MS } from '../src/services'
 
 const noop = () => {}
 const free: RowWait = () => null
@@ -107,6 +114,9 @@ function front(rows: KnowledgeRow[], list: ListName = { tab: 'recent' }) {
       onOpenChat={noop}
       onTick={async () => true}
       onChange={async () => ({ done: true })}
+      adding={false}
+      onAddFile={noop}
+      heard=""
       onBack={noop}
       onTab={noop}
       onSearch={noop}
@@ -525,5 +535,130 @@ describe('a memory changed by hand', () => {
     expect(ids(keys.mail)).toEqual(['person-1', 'memory-6', 'memory-7'])
     expect(queryClient.getQueryState(keys.erased)).toBeUndefined()
     expect(stale(keys.mark)).toBe(true)
+  })
+})
+
+describe('a file added', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  const lead = (adding: boolean) =>
+    renderToStaticMarkup(<KnowledgeLead q={null} adding={adding} onSearch={noop} onClear={noop} onAdd={noop} />)
+  const buttonOf = (html: string) => html.match(/<button type="button"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? ''
+
+  it("has \"Add a file\" on the search box's row: a real button, its words hidden where the island is narrow but still its name", () => {
+    const html = front(knowledgeRows)
+    expect(html.indexOf('role="search"')).toBeLessThan(html.indexOf(ADD_FILE))
+    expect(html.indexOf(ADD_FILE)).toBeLessThan(html.indexOf('>Recent<'))
+    const button = buttonOf(lead(false))
+    expect(button).toContain(`<span class="@max-[32rem]:sr-only">${ADD_FILE}</span>`)
+    expect(button).toContain('rounded-full')
+    expect(button).toContain('min-h-11')
+    expect(button).not.toContain('aria-disabled="')
+    expect(button).not.toContain('animate-ebb')
+  })
+
+  it('opens a picker of one file of the kinds Splash reads, which no tab reaches', () => {
+    const input = lead(false).match(/<input type="file"[^>]*>/)?.[0] ?? ''
+    expect(input).toContain(`accept="${FILE_KINDS.join(',')}"`)
+    expect(input).not.toContain('multiple')
+    expect(input).toContain('tabindex="-1"')
+    expect(FILE_KINDS).toEqual(['.pdf', '.md', '.txt'])
+  })
+
+  it('is busy while the file is sent: it takes no press, and ebbs unless motion is reduced', () => {
+    const button = buttonOf(lead(true))
+    expect(button).toContain('aria-disabled="true"')
+    expect(button).toContain('aria-busy="true"')
+    expect(button).toContain('animate-ebb motion-reduce:animate-none')
+  })
+
+  it('has a line for each refusal, and one for anything else', () => {
+    expect(refusedFile('type')).toBe("Splash can't read that kind of file.")
+    expect(refusedFile('too_big')).toBe('That file is too big.')
+    expect(refusedFile('empty')).toBe('That file is empty.')
+    expect(refusedFile('exists')).toBe('That file is already here.')
+    expect(refusedFile('busy')).toBe(REFUSED_LINE.busy)
+    expect(refusedFile('away')).toBe(REFUSED_LINE.away)
+    for (const word of ['file', 'name', 'stand_in_failed', null]) expect(refusedFile(word)).toBe("Couldn't add that file.")
+  })
+
+  it('is sent as a form of the one file, with the chat in view; a refusal throws with its word', async () => {
+    const sent: { url: string; init?: RequestInit }[] = []
+    let answer = () => Response.json({ changed: [{ kind: 'file', id: 'file-9' }], line: 'You added a file.' }, { status: 201 })
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      sent.push({ url, init })
+      return answer()
+    })
+    const api = createApi('http://backend')
+    const file = new File(['# Notes'], 'Boiler notes.md', { type: 'text/markdown' })
+    expect(await api.addFile(file, 't1')).toEqual({ changed: [{ kind: 'file', id: 'file-9' }], line: 'You added a file.' })
+    expect(sent[0]!.url).toBe('http://backend/v0/apps/knowledge/files')
+    expect(sent[0]!.init?.method).toBe('POST')
+    const form = sent[0]!.init!.body as FormData
+    expect(form.get('file')).toBeInstanceOf(File)
+    expect((form.get('file') as File).name).toBe('Boiler notes.md')
+    expect(form.get('thread_id')).toBe('t1')
+    await api.addFile(file, null)
+    expect((sent[1]!.init!.body as FormData).has('thread_id')).toBe(false)
+    answer = () => Response.json({ error: 'exists' }, { status: 409 })
+    const refused = await api.addFile(file, null).catch((error: unknown) => error)
+    expect(refused).toBeInstanceOf(ApiError)
+    expect((refused as ApiError).error).toBe('exists')
+  })
+})
+
+describe('a file being read', () => {
+  const file = (id: string, progress: KnowledgeRow['progress'], title = `${id}.pdf`): KnowledgeRow => ({
+    ref: { kind: 'file', id },
+    pos: 1,
+    kind: 'file',
+    title,
+    line: '',
+    date: null,
+    progress,
+  })
+
+  it("reads Knowledge's list again every 2 seconds while a file in it is being read, and stops when none is", () => {
+    const interval = (rows: KnowledgeRow[], ask: { tab: string } | { q: string } = { tab: 'recent' }) => {
+      const options = itemsQuery({} as Api, 'knowledge', ask)
+      const data: InfiniteData<Items> = { pages: [{ rows, next: null, what: 'recent' }], pageParams: [null] }
+      const every = options.refetchInterval as (query: { state: { data: InfiniteData<Items> | undefined } }) => number | false
+      return every({ state: { data } })
+    }
+    expect(interval([file('file-a', { done: 0, of: 0 }), ...knowledgeRows.slice(2)])).toBe(READING_POLL_MS)
+    expect(READING_POLL_MS).toBe(2000)
+    expect(interval([file('file-a', null), ...knowledgeRows.slice(2)])).toBe(LIST_REFRESH_MS)
+    expect(interval([file('file-a', { done: 3, of: 9 })], { q: 'notes' })).toBe(READING_POLL_MS)
+    expect(interval([file('file-a', null)], { q: 'notes' })).toBe(false)
+    expect(stillReading(knowledgeRows)).toBe(true)
+    expect(stillReading(knowledgeRows.slice(2))).toBe(false)
+    expect(stillReading([])).toBe(false)
+  })
+
+  it('finds the files whose reading ended between two reads of the list', () => {
+    const before = [
+      file('file-a', { done: 1, of: 4 }),
+      file('file-b', { done: 0, of: 0 }),
+      file('file-c', null),
+      file('file-d', { done: 0, of: 0 }),
+    ]
+    const after = [file('file-a', null), file('file-b', { done: 2, of: 4 }), file('file-c', null)]
+    expect(readingEnded(before, after).map((row) => row.ref.id)).toEqual(['file-a'])
+    expect(readingEnded(after, after)).toEqual([])
+  })
+
+  it('says a file is ready, or could not be read, from its state opened; nothing for any other state', () => {
+    expect(readingEndedLine('Boiler notes.md', 'Added Friday, December 11 · Ready')).toBe('Boiler notes.md is ready.')
+    expect(readingEndedLine('Boiler notes.md', 'Added Friday, December 11 · Could not be read')).toBe(
+      'Boiler notes.md could not be read.',
+    )
+    expect(readingEndedLine('a.pdf', 'Added Friday, December 11 · Held for your review')).toBeNull()
+    expect(readingEndedLine('a.pdf', null)).toBeNull()
+  })
+
+  it('has a polite line in the island, empty until a reading ends', () => {
+    expect(front(knowledgeRows)).toContain('<div aria-live="polite" class="sr-only"></div>')
   })
 })
