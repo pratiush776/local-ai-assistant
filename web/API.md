@@ -704,8 +704,10 @@ Knowledge changes a memory only (an action on a person or a file is a `422`
   the memory that points at it) is erased with it, and the chat keeps a mark with no
   words: a later saving of that chat does not learn the memory again and writes no
   write-up. Another chat that says it may teach it again. The chat itself stays; the
-  mark goes when the chat is deleted. The page's confirm says: "Splash will stop using
-  it and will not learn it again from that chat. The chat itself stays."
+  mark goes when the chat is deleted. When that chat was already deleted, its write-up
+  (which outlives it) is erased all the same, and no mark is kept. The page's confirm
+  says: "Splash will stop using it and will not learn it again from that chat. The chat
+  itself stays."
 - `{"action": "correct", "text": "The user lives in York"}` puts the words, trimmed, in
   the memory's place (the same ref; its `date` becomes now, so it moves to the top of the
   list), the old words overwritten in the database file: `"line": "You corrected a
@@ -713,7 +715,8 @@ Knowledge changes a memory only (an action on a person or a file is a `422`
   model server's embedding model, which has a slot of its own: a turn running elsewhere
   does not wait on it. When the memory came from a chat the person still has, that chat
   will not teach the old words again: it keeps a mark with no words, as an erase leaves,
-  and its write-up goes.
+  and its write-up goes. When that chat was already deleted, its write-up goes all the
+  same, and no mark is kept.
 
 No line names the memory's text. Besides the refusals above:
 

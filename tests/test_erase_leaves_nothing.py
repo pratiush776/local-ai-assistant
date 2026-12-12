@@ -273,7 +273,7 @@ def test_a_memory_from_no_chat_erases_with_no_mark(data, vectors):
     assert marks(db) == 0
 
 
-def test_a_memory_from_a_deleted_chat_erases_with_no_mark(data, vectors):
+def test_a_memory_from_a_deleted_chat_erases_its_write_up_with_no_mark(data, vectors):
     db = data / "app.db"
     tokens = {
         what: token(what)
@@ -283,15 +283,19 @@ def test_a_memory_from_a_deleted_chat_erases_with_no_mark(data, vectors):
     mid = memory(db, f"The user's code is {tokens['memory']}", f"thread:{thread_id}")
     doc_id = written_up(db, thread_id, tokens)
     assert conversations.delete_chat(thread_id, discard=True, db_path=db) == "deleted"
+    # the write-up outlives the chat
+    assert documents.get(doc_id, db_path=db) is not None
+    assert set(found(files(data), tokens)) == set(tokens)
 
     erase(db, mid)
 
+    # a chat the person no longer has takes no mark; its write-up goes whole, with
+    # its pointer
     assert marks(db) == 0
-    # the memory is gone; a chat the person no longer has takes no step on its
-    # write-up, which keeps its pointer
-    [left] = memory_store.list_memories(path=db)
-    assert left.points_to == [doc_id]
-    assert documents.get(doc_id, db_path=db) is not None
+    assert found(files(data), tokens) == {}
+    assert documents.get(doc_id, db_path=db) is None
+    assert retrieval_sqlite.SQLiteBackend().chunks_for_source(doc_id) == []
+    assert memory_store.list_memories(path=db) == []
 
 
 # ---------- the same chat does not teach it again ----------
@@ -491,24 +495,30 @@ def test_a_memory_from_no_chat_corrects_with_no_mark(data, vectors):
     assert marks(db) == 0
 
 
-def test_a_memory_from_a_deleted_chat_corrects_with_no_mark(data, vectors):
+def test_a_memory_from_a_deleted_chat_corrects_its_write_up_away_with_no_mark(
+    data, vectors
+):
     db = data / "app.db"
     tokens = {
         what: token(what)
         for what in ("memory", "passage", "title", "name", "old version")
     }
     thread_id = chat(db)
-    mid = memory(db, "The user's code is 1234", f"thread:{thread_id}")
+    mid = memory(db, f"The user's code is {tokens['memory']}", f"thread:{thread_id}")
     doc_id = written_up(db, thread_id, tokens)
     assert conversations.delete_chat(thread_id, discard=True, db_path=db) == "deleted"
+    assert documents.get(doc_id, db_path=db) is not None
 
     correct(db, mid, "The user's code is 5678")
 
+    # a chat the person no longer has takes no mark; its write-up, which holds the
+    # old words, goes whole
     assert marks(db) == 0
-    essences = {r.essence for r in memory_store.list_memories(path=db)}
-    assert "The user's code is 5678" in essences
-    # a chat the person no longer has takes no step on its write-up
-    assert documents.get(doc_id, db_path=db) is not None
+    assert [r.essence for r in memory_store.list_memories(path=db)] == [
+        "The user's code is 5678"
+    ]
+    assert found(files(data), tokens) == {}
+    assert documents.get(doc_id, db_path=db) is None
 
 
 @pytest.mark.parametrize("data", ["journal"], indirect=True)

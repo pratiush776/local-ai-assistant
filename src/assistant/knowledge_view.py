@@ -719,17 +719,18 @@ class Knowledge:
 
     def _erase(self, memory_id: int) -> Sequence[Ref]:
         """The memory erased (`memory_store.erase_memory`: its words overwritten, the
-        chat it came from marked so it does not teach it again); then, when that chat
-        is one the person has, the chat's write-up erased whole (`ingest.erase`); then
-        the database's write-ahead log emptied. The erase stands when a step after it
-        fails: that is logged as an error."""
+        chat it came from marked so it does not teach it again); then, when it came
+        from a chat, that chat's write-up erased whole (`ingest.erase`), also when the
+        chat itself is deleted, since the write-up outlives it; then the database's
+        write-ahead log emptied. The erase stands when a step after it fails: that is
+        logged as an error."""
         record, _ = self._record(memory_id)
         if not memory_store.erase_memory(memory_id, expected=record, path=self.db_path):
             raise Conflict("changed")
         source = _source(record)
         chat = source[1] if source is not None and source[0] == "thread" else None
         steps = [("the write-ahead log", lambda: empty_write_ahead_log(self.db_path))]
-        if chat is not None and _Read(self.db_path).chat(chat) is not None:
+        if chat is not None:
             steps.insert(0, ("the chat's write-up", lambda: self._erase_write_up(chat)))
         for what, step in steps:
             try:
@@ -772,7 +773,8 @@ class Knowledge:
             raise Conflict("exists")
         # The old words are overwritten in the file (`memory_store.edit_memory`), which
         # marked the chat they came from when it is one the person has; that chat's
-        # write-up holds the old words and goes as an erase's does. Then a write-ahead
+        # write-up holds the old words and goes as an erase's does, also when the chat
+        # itself is deleted, since the write-up outlives it. Then a write-ahead
         # log must not keep them either. The correction stands when a step fails: that
         # is logged as an error.
         source = _source(record)
@@ -784,7 +786,7 @@ class Knowledge:
                 lambda: empty_write_ahead_log(self.db_path),
             )
         ]
-        if chat is not None and _Read(self.db_path).chat(chat) is not None:
+        if chat is not None:
             steps.insert(
                 0, ("the chat's write-up", "erased", lambda: self._erase_write_up(chat))
             )
