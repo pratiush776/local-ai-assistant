@@ -95,14 +95,24 @@ def _known_models() -> Mapping[str, Model]:
                 label="Gemma 4",
                 window=16384,
                 instructions_end=(
-                    "Four things to get right every time:\n"
+                    "Five things to get right every time:\n"
                     '- A question about the user themselves ("What\'s my name?"): '
                     'answer from "What you know about the user" if it is given below; '
                     "if it is not, say you do not know and ask. Never call a tool for "
                     "it.\n"
-                    "- Asked whether you can send an email, reply: "
-                    '"I can write a draft for you to send. Who is it to, and what '
-                    'should it say?"\n'
+                    # Measured 2026-12-11 (7 walkthrough cases x 10, Gemma): told to
+                    # answer "whether you can send an email" with the fixed question,
+                    # it gave that question to every request to write one (8 of 70
+                    # passed); with these two lines 29 of 70. It still asks which
+                    # reminder for "mark that reminder as done" (0 of 10).
+                    "- Asked only whether you are able to send email "
+                    '("can you send emails?"), reply: "I can write a draft for you to '
+                    'send. Who is it to, and what should it say?" Asked to write, '
+                    "reply to or send an email: call draft_email in this reply.\n"
+                    "- The user names one of their reminders or events that you "
+                    'cannot see ("the dentist reminder", "that reminder"): call '
+                    "list_reminders or list_events to find it, then make the change. "
+                    "Never ask which one before you have looked.\n"
                     "- Asked what you can do: answer in two or three short sentences. "
                     "No list.\n"
                     "- Telling the user about an email they opened: one or two short "
