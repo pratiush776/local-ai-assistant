@@ -58,8 +58,15 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "chunk_id UNINDEXED, text, tokenize='porter unicode61')"
     )
     # kept in the index's own config: a deleted passage's terms are removed from the
-    # index, not left in it under a delete marker until segments merge
-    conn.execute("INSERT INTO chunks_fts(chunks_fts, rank) VALUES('secure-delete', 1)")
+    # index, not left in it under a delete marker until segments merge. Written once:
+    # the index keeps it, and a write at every connection made a thread that only
+    # reads wait on the writer.
+    if not conn.execute(
+        "SELECT 1 FROM chunks_fts_config WHERE k = 'secure-delete' AND v = 1"
+    ).fetchone():
+        conn.execute(
+            "INSERT INTO chunks_fts(chunks_fts, rank) VALUES('secure-delete', 1)"
+        )
     conn.commit()
     conn.execute(
         "CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0("
