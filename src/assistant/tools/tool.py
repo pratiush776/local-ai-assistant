@@ -80,6 +80,10 @@ class Tool:
     # None: every request asks. Read through `registry.asks`.
     free: Callable[[dict], bool] | None = None
     outside_text: bool = False  # its result holds text written by others
+    # Its result is the user's own (trusted, not fenced, not counted by the floors), yet
+    # it can quote words others wrote (an invitation's title or note): once it is read,
+    # a sensitive request's card warns all the same (`security.taint_warning`).
+    quotes_others: bool = False
     recipients: Callable[[dict], str] | None = None  # where a request's addresses are
     destroys: bool = False  # it removes or overwrites the user's data for good
     # It changes who the user trusts — saving a person, confirming a handle. Like a send or

@@ -595,6 +595,7 @@ list_events = Tool(
     },
     run=_list_events,
     asks=False,
+    quotes_others=True,  # an invitation's title, place and note are the inviter's
 )
 
 find_event = Tool(
@@ -614,6 +615,7 @@ find_event = Tool(
     },
     run=_find_event,
     asks=False,
+    quotes_others=True,  # an invitation's title, place and note are the inviter's
 )
 
 add_event = Tool(

@@ -2,7 +2,8 @@
 old-drafts sweep.
 
 The assistant never sends. draft_email and list_drafts ask for nothing; update_draft
-asks only after the turn has read someone else's text (its taint warning); delete_draft
+asks only after the turn has read someone else's text or a calendar's events (its
+warning); delete_draft
 always asks. The old-drafts job offers, once, to delete a draft left untouched for two
 weeks.
 """
@@ -359,6 +360,40 @@ def test_update_draft_asks_with_the_warning_after_a_mail_read(
         assert ap.kind == "approval_request" and ap.text == "update_draft"
         assert ap.data["tainted"] is True
         assert ap.data["decision"]["warning"] == security.TAINT_WARNINGS["email"]
+
+
+def test_update_draft_asks_with_the_calendar_warning_after_a_calendar_read(
+    tmp_path, model_server, monkeypatch
+):
+    # an event's text can be an inviter's: the change waits, warned, though the turn
+    # is not marked as having read a stranger's text
+    monkeypatch.setattr(engine, "show_or_question", lambda message, **_: "show")
+    with clock.pinned(PERSONA), store.temporary_database() as conn:
+        _seed(
+            conn,
+            [
+                {
+                    "recipient": "mark.davies@gmail.com",
+                    "subject": "Hi",
+                    "body": "The long version.",
+                }
+            ],
+        )
+        model_server.script(
+            final(tool_calls=[tool_call("list_events", {"date": PERSONA})]),
+            final(
+                tool_calls=[
+                    tool_call("update_draft", {"draft_id": 1, "body": "Short."})
+                ]
+            ),
+        )
+        events = _run(tmp_path, "check my calendar, then shorten my draft")
+        ap = events[-1]
+        assert ap.kind == "approval_request" and ap.text == "update_draft"
+        assert ap.data["tainted"] is False
+        warning = security.TAINT_WARNINGS["calendar event"]
+        assert ap.data["decision"]["warning"] == warning
+        assert mail.drafts()[0]["body"] == "The long version."  # the change waits
 
 
 def test_delete_draft_asks(tmp_path, model_server):

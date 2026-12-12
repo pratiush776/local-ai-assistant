@@ -56,6 +56,7 @@ from assistant.context import builder
 from assistant.conversations import record as thread_record
 from assistant.conversations import store as conversations
 from assistant.events import Event
+from assistant.tools import registry
 from assistant.tools.tool import Failure
 
 log = logging.getLogger(__name__)
@@ -68,6 +69,10 @@ HAND = "hand_change"  # the note that keeps the quiet line of a change by hand
 # part of what the turn has read, across a pause at a question.
 READ = "outside_text"
 PICTURE = "picture"  # what a picture sent to the model is called among them
+# The note that keeps, for a turn, the tools whose text its requests carried that is the
+# user's own yet can quote others (`Tool.quotes_others`: a calendar's rows): read only
+# for the warning a sensitive request's card carries, never as text written by others.
+QUOTED = "quoted_text"
 
 # What the model reads (`render`, `line`, `texts`). The rows' lines around them are
 # each app's own (`App.rows_head`, `rows_tail`, `open_head`, `open_tail`).
@@ -162,11 +167,13 @@ class Snapshot:
 class Rendered:
     """A snapshot as the model reads it in full (`render`): its `text`; whether that
     holds text written by others (`outside_text`: a kind of `OUTSIDE_KINDS` was
-    rendered); the refs it was given that are gone (`gone`), the model told so."""
+    rendered); the refs it was given that are gone (`gone`), the model told so; whether
+    any of its rows was rendered (`rows_shown`)."""
 
     text: str
     outside_text: bool
     gone: tuple[Ref, ...]
+    rows_shown: bool
 
 
 class NoScreen:
@@ -526,7 +533,7 @@ def render(snapshot: Snapshot) -> Rendered:
     except (Unreachable, NotConnected) as exc:
         log.warning("the rows of a %s snapshot could not be read: %r", words.name, exc)
         text = UNREADABLE.format(title=words.title, nouns=words.nouns)
-        return Rendered(text, False, ())
+        return Rendered(text, False, (), False)
     outside = any(ref.kind in OUTSIDE_KINDS for ref, _ in snapshot.rows)
     shown: list[tuple[int, Item]] = []
     gone: list[Ref] = []
@@ -573,7 +580,7 @@ def render(snapshot: Snapshot) -> Rendered:
     read_outside = (outside and bool(shown)) or (
         opened_text is not None and snapshot.open.kind in OUTSIDE_KINDS
     )
-    return Rendered("\n\n".join(parts), read_outside, tuple(gone))
+    return Rendered("\n\n".join(parts), read_outside, tuple(gone), bool(shown))
 
 
 def _empty(provider, snapshot: Snapshot) -> bool:
@@ -642,9 +649,19 @@ def _reads(snapshot: Snapshot, rendered: Rendered) -> list[str]:
     return read
 
 
+def _quotes(snapshot: Snapshot, rendered: Rendered) -> list[str]:
+    """The app's list tool, when `rendered` showed rows of it and its text can quote
+    others (`Tool.quotes_others`: a calendar's rows), as its results are named."""
+    words = _words(snapshot.app)
+    if words is None or not rendered.rows_shown:
+        return []
+    tool = registry.get(words.list_tool)
+    return [words.list_tool] if tool is not None and tool.quotes_others else []
+
+
 def texts(
     entries: Sequence[thread_record.Entry], rendered: Callable[[Snapshot], Rendered]
-) -> tuple[dict[int, str], list[str]]:
+) -> tuple[dict[int, str], list[str], list[str]]:
     """What the model reads, by entry id, of what was on the screen and shown
     (`builder.build`'s `snapshots`): before a message, the quiet lines of the changes
     by hand made since the message before it, then its screen's snapshot; after a
@@ -656,7 +673,8 @@ def texts(
     tool opened (Mail's `read_email`), whose result is its text, beside the list it was
     opened from, which its turn already read with the snapshot it came from. Neither do
     a close and the empty list of an app's list tool: their results say it. Also: the
-    tools whose text written by others the full ones carry (`_reads`)."""
+    tools whose text written by others the full ones carry (`_reads`), and those whose
+    text, the user's own, can quote others (`_quotes`)."""
     ended = {e.turn_id for e in entries if _is(e, "cleared")}
     asked = {
         e.payload["data"]["request_id"]
@@ -689,6 +707,7 @@ def texts(
     users = [e.id for e in entries if e.kind == "user"]
     beside: dict[int, list[str]] = {}
     reads: list[str] = []
+    quoted: list[str] = []
     for e in entries:
         if _is(e, HAND):
             after = next((u for u in users if u > e.id), None)
@@ -720,7 +739,9 @@ def texts(
             full = rendered(snapshot)
             beside.setdefault(target, []).append(full.text)
             reads += [name for name in _reads(snapshot, full) if name not in reads]
-    return {target: "\n\n".join(lines) for target, lines in beside.items()}, reads
+            quoted += [name for name in _quotes(snapshot, full) if name not in quoted]
+    joined = {target: "\n\n".join(lines) for target, lines in beside.items()}
+    return joined, reads, quoted
 
 
 # ---------- what the page is sent ----------

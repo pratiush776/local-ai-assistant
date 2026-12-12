@@ -6,7 +6,8 @@ message's screen is read beside it; `update_event` and `delete_event` take a row
 number from the list the reply was written from, ask with that event named (the
 card's ``refs``), and the yes ends the turn with code's line naming it, as an add
 does, with no id in the result (the model answers after a no or a failure); a number
-of another app's kind names nothing; a list to see or a question about it.
+of another app's kind names nothing; a list to see or a question about it; a sensitive
+change after events were read (by a tool or on the screen) carries the calendar warning.
 
 Today is pinned to `TODAY` (a Friday); the events are a store of the test's. The model
 is scripted; every test has its own database.
@@ -866,3 +867,94 @@ def test_a_list_that_finds_nothing_or_two_lists_ask_nothing(
     )
     turn(thread, db, "what about tomorrow?")
     assert question == []
+
+
+# ---------- the warning after the calendar was read ----------
+
+CALENDAR_WARNING = security.TAINT_WARNINGS["calendar event"]
+PAL = "pal@known.com"
+SENSITIVE_CHANGES = [
+    ("update_event", {"event_id": 4, "title": "Team retro"}),
+    ("delete_event", {"event_id": 4}),
+    (
+        "create_calendar_event",
+        {"title": "Sync", "date": TOMORROW, "time": "16:00", "participants": PAL},
+    ),
+]
+
+
+@pytest.fixture
+def pal(monkeypatch):
+    monkeypatch.setattr(security, "known_contacts", lambda: frozenset({PAL}))
+
+
+def own_entries(thread, db):
+    """The entries of the thread's latest turn."""
+    turn_id = record.entries(thread, db_path=db)[-1].turn_id
+    return record.turn_entries(thread, turn_id, db_path=db)
+
+
+@pytest.mark.parametrize(("name", "arguments"), SENSITIVE_CHANGES)
+def test_a_change_after_the_calendar_was_read_carries_the_calendar_warning(
+    seeded, pal, model_server, thread, db, monkeypatch, name, arguments
+):
+    # an event's title, place and note can be an inviter's: the card warns, and the
+    # floors still read the calendar as the user's own
+    monkeypatch.setattr(engine, "show_or_question", lambda message, **_: "show")
+    model_server.script(
+        final(tool_calls=[tool_call("list_events", {"date": TOMORROW})]),
+        final(tool_calls=[tool_call(name, arguments)]),
+    )
+
+    events = turn(thread, db, "check tomorrow, then change it")
+
+    ask = events[-1]
+    assert (ask.kind, ask.text) == ("approval_request", name)
+    assert ask.data["decision"]["warning"] == CALENDAR_WARNING
+    assert ask.data["tainted"] is False
+    assert engine._read_by(own_entries(thread, db)) == []
+
+
+@pytest.mark.parametrize(("name", "arguments"), SENSITIVE_CHANGES)
+def test_the_same_change_with_nothing_read_carries_no_warning(
+    seeded, pal, model_server, thread, db, name, arguments
+):
+    events = asked_to(model_server, thread, db, name, arguments, "change it")
+
+    assert events[-1].data["decision"]["warning"] is None
+
+
+def test_a_change_after_the_calendar_on_the_screen_was_read_carries_the_warning(
+    seeded, model_server, thread, db
+):
+    model_server.script(final(tool_calls=[tool_call("delete_event", {"number": 1})]))
+
+    events = turn(
+        thread,
+        db,
+        "cancel the first",
+        screen=on_screen(thread, db, "tomorrow", ("3", "4")),
+    )
+
+    ask = events[-1]
+    assert (ask.kind, ask.text) == ("approval_request", "delete_event")
+    assert ask.data["decision"]["warning"] == CALENDAR_WARNING
+    assert ask.data["tainted"] is False
+    assert engine._read_by(own_entries(thread, db)) == []
+    # read back by a surface that starts after the pause: the same warning
+    waiting = engine.pending_approval(thread, db_path=db)
+    assert waiting["decision"]["warning"] == CALENDAR_WARNING
+
+
+def test_a_calendar_on_the_screen_with_no_rows_read_carries_no_warning(
+    seeded, model_server, thread, db
+):
+    model_server.script(final(tool_calls=[tool_call("delete_event", {"event_id": 4})]))
+
+    events = turn(
+        thread, db, "cancel the team sync", screen=on_screen(thread, db, "today", ())
+    )
+
+    ask = events[-1]
+    assert (ask.kind, ask.text) == ("approval_request", "delete_event")
+    assert ask.data["decision"]["warning"] is None

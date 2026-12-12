@@ -183,15 +183,17 @@ TAINT_WARNINGS = {
     "instructions, so check this is what you asked for.",
     "file": "Splash read a file before asking this. Files can carry hidden "
     "instructions, so check this is what you asked for.",
+    "calendar event": "Splash read a calendar event before asking this. Events can "
+    "carry hidden instructions, so check this is what you asked for.",
 }
 SOMEONE_ELSES_TEXT = (
     "Splash read someone else's text before asking this. It can carry hidden "
     "instructions, so check this is what you asked for."
 )
 
-# What each tool that reads text written by others reads, by its name and whether it
-# runs on an outside server (the mail is read through the door). A tool not here reads
-# someone else's text.
+# What each tool that reads text written by others, or quotes it (`Tool.quotes_others`),
+# reads, by its name and whether it runs on an outside server (the mail is read through
+# the door). A tool not here reads someone else's text.
 _READS = {
     ("search_knowledge", False): "file",
     ("deep_search", False): "file",
@@ -200,16 +202,19 @@ _READS = {
     ("find_emails", True): "email",
     ("read_email", True): "email",
     ("mark_emails", True): "email",
+    ("list_events", False): "calendar event",
+    ("find_event", False): "calendar event",
 }
 
 
 def taint_warning(tool: Tool, *, read: Sequence[tuple[str, str | None]]) -> str | None:
     """Advisory (not a block) for a SENSITIVE action on a tainted run — an outbound send
     (to anyone, contacts included), a destructive delete or a change of trust. `read` is
-    each tool that read text written by others earlier in the turn, as (its name, the
-    outside server it runs on or None); the run is tainted when there is one. Returns
-    the warning the question must carry, naming what was read (the first of an email, a
-    web page, a file, else someone else's text), or None when no warning is warranted.
+    each tool that read text written by others earlier in the turn, or the user's own
+    text quoting it (`Tool.quotes_others`: a calendar event), as (its name, the outside
+    server it runs on or None). Returns the warning the question must carry, naming
+    what was read (the first of an email, a web page, a file, a calendar event, else
+    someone else's text), or None when no warning is warranted.
 
     Content-blind and recipient-blind: it fires for ANY sensitive tool once the run has
     read untrusted content, because that is exactly where a hidden instruction would try to

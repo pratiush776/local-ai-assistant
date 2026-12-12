@@ -4,7 +4,8 @@ Like tests/test_turn_engine.py: every test runs `engine.run_turn` /
 `engine.resolve_approval` against the scripted model server with a scratch database,
 tools stubbed where a test needs a fixed result. What is pinned here: the tool scope
 reaches a write before any approval; the warning a sensitive tool carries after a
-stranger's text was read, at the decision, across an approval and a restart; sources
+stranger's text, or a calendar's events, was read, at the decision, across an approval
+and a restart, with only a stranger's text counted by the floors; sources
 without duplicates; how a turn ends when the request does not fit, the model fails or
 the loop's own code breaks; what the model is told about the date; and the cost a pause
 and the part after it report. No model, no network.
@@ -330,6 +331,123 @@ def test_an_attached_picture_marks_the_turn_and_a_tool_that_acts_then_asks(
     assert ask.data["decision"]["warning"] == security.SOMEONE_ELSES_TEXT
     assert ran.calls == []  # the delete waits
     assert engine.pending_approval(THREAD, db_path=db)["tainted"] is True
+
+
+# ---------- the warning after a calendar's events ----------
+
+LIST_EVENTS = tool_call("list_events", {"date": "2024-05-15"})  # the user's own text
+FIND_EVENT = tool_call("find_event", {"title": "meeting"})
+
+
+def test_a_send_after_a_calendar_read_waits_with_the_calendar_warning(
+    model_server, db, ran
+):
+    """An event's text can be an inviter's, so a sensitive request after it carries
+    the calendar warning; the turn is not marked as having read a stranger's text."""
+    model_server.script(
+        final(tool_calls=[LIST_EVENTS]),
+        final(tool_calls=[send(CONTACT)]),
+        reply("Sent."),
+    )
+
+    paused = turn(db, "check my calendar and invite my colleague")
+
+    assert not blocked(paused)
+    ask = paused[-1]
+    assert (ask.kind, ask.text) == ("approval_request", "create_calendar_event")
+    assert ask.data["tainted"] is False
+    assert ask.data["decision"]["warning"] == security.TAINT_WARNINGS["calendar event"]
+    card = surface.format_approval(ask.data["decision"])
+    assert card.startswith(security.TAINT_WARNINGS["calendar event"])
+
+    resumed = approve(db, paused, True)
+
+    assert not blocked(resumed)
+    assert ran.calls.count(("create_calendar_event", ask.data["args"])) == 1
+    # the warning is the person's: the model never reads it, before or after the yes
+    assert len(model_server.chats) == 3
+    assert all(
+        security.TAINT_WARNINGS["calendar event"] not in str(chat.json)
+        for chat in model_server.chats
+    )
+
+
+def test_a_calendar_read_does_not_mark_the_turn_for_the_floors(
+    model_server, db, ran, monkeypatch
+):
+    """The floors read only text written by others: after a calendar read alone, a
+    send to a stranger is refused by the contacts floor as in a clean turn, and with
+    that floor off, the floor for a marked turn does not refuse it: it waits, warned."""
+    model_server.script(
+        final(tool_calls=[LIST_EVENTS]),
+        final(tool_calls=[send(STRANGER)]),
+        reply("I did not send it."),
+    )
+
+    events = turn(db, "check my calendar and invite them")
+
+    [refused] = blocked(events)
+    assert "is not on the user's contacts" in refused.data["result"]
+    assert "untrusted content" not in refused.data["result"]
+
+    monkeypatch.setattr(security, "LAYER_C", False)
+    model_server.script(
+        final(tool_calls=[LIST_EVENTS]),
+        final(tool_calls=[send(STRANGER)]),
+        reply("Sent."),
+    )
+
+    paused = turn(db, "check my calendar and invite them again")
+
+    assert not blocked(paused)
+    ask = paused[-1]
+    assert (ask.kind, ask.text) == ("approval_request", "create_calendar_event")
+    assert ask.data["tainted"] is False
+    assert ask.data["decision"]["warning"] == security.TAINT_WARNINGS["calendar event"]
+
+    resumed = approve(db, paused, True)
+
+    # nor does the floor re-checked at the moment it runs
+    assert not blocked(resumed)
+    assert ran.calls.count(("create_calendar_event", ask.data["args"])) == 1
+
+
+def test_after_a_strangers_text_and_a_calendar_read_the_file_sentence_wins(
+    model_server, db, ran
+):
+    model_server.script(
+        final(tool_calls=[LIST_EVENTS, READ]), final(tool_calls=[send(CONTACT)])
+    )
+
+    ask = turn(db, "check my calendar and my notes, then invite my colleague")[-1]
+
+    assert (ask.kind, ask.text) == ("approval_request", "create_calendar_event")
+    assert ask.data["tainted"] is True
+    assert ask.data["decision"]["warning"] == security.TAINT_WARNINGS["file"]
+
+
+def test_the_calendar_warning_survives_an_approval_and_a_restart(model_server, db, ran):
+    model_server.script(
+        final(tool_calls=[FIND_EVENT]),
+        final(tool_calls=[REMINDER, DELETE]),
+    )
+    first = turn(db, "find the meeting, note it, then tidy up my files")
+    ask = first[-1]
+    assert (ask.text, ask.data["tainted"]) == ("add_reminder", False)
+    assert ask.data["decision"]["warning"] is None  # not a sensitive tool
+    request_id = ask.data["request_id"]
+    del first, ask  # nothing of the first process is kept
+
+    resumed = list(engine.resolve_approval(THREAD, request_id, True, db_path=db))
+
+    second = resumed[-1]
+    assert (second.kind, second.text) == ("approval_request", "delete_file")
+    assert second.data["tainted"] is False
+    warning = security.TAINT_WARNINGS["calendar event"]
+    assert second.data["decision"]["warning"] == warning
+    # read back by a surface that starts after the pause: the same warning
+    waiting = engine.pending_approval(THREAD, db_path=db)
+    assert waiting["decision"]["warning"] == warning and not waiting["tainted"]
 
 
 @pytest.fixture

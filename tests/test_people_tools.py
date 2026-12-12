@@ -169,8 +169,9 @@ def test_the_warning_names_what_was_read():
     def warning(*read):
         return security.taint_warning(tool, read=list(read))
 
-    email, page, file = (
-        security.TAINT_WARNINGS[kind] for kind in ("email", "web page", "file")
+    email, page, file, event = (
+        security.TAINT_WARNINGS[kind]
+        for kind in ("email", "web page", "file", "calendar event")
     )
     assert email == (
         "Splash read an email before asking this. Emails can carry hidden "
@@ -188,8 +189,14 @@ def test_the_warning_names_what_was_read():
         assert warning((name, "gmail")) == email
     for name in ("web_search", "web_fetch"):
         assert warning((name, None)) == page
+    assert event == (
+        "Splash read a calendar event before asking this. Events can carry hidden "
+        "instructions, so check this is what you asked for."
+    )
     for name in ("search_knowledge", "deep_search"):
         assert warning((name, None)) == file
+    for name in ("list_events", "find_event"):
+        assert warning((name, None)) == event
     assert (
         warning(("read_page", "notion"))
         == security.SOMEONE_ELSES_TEXT
@@ -198,10 +205,13 @@ def test_the_warning_names_what_was_read():
             "instructions, so check this is what you asked for."
         )
     )
-    # with several, the first of an email, a web page, a file
+    # with several, the first of an email, a web page, a file, a calendar event
     assert warning(("search_knowledge", None), ("web_fetch", None)) == page
     assert warning(("web_fetch", None), ("read_email", "gmail")) == email
     assert warning(("read_page", "notion"), ("deep_search", None)) == file
+    assert warning(("list_events", None), ("read_email", "gmail")) == email
+    assert warning(("find_event", None), ("deep_search", None)) == file
+    assert warning(("list_events", None), ("read_page", "notion")) == event
     # not a sensitive tool: no warning, whatever was read
     assert (
         security.taint_warning(
