@@ -40,6 +40,10 @@ class BlobStore(Protocol):
 
     def exists(self, key: str) -> bool: ...
 
+    def delete(self, key: str) -> bool:
+        """Remove the bytes stored under a key. False when there were none."""
+        ...
+
 
 class LocalBlobStore:
     """Disk-backed, content-addressed: `<root>/<sha>.<ext>`."""
@@ -76,6 +80,17 @@ class LocalBlobStore:
 
     def exists(self, key: str) -> bool:
         return self.root.exists() and next(self.root.glob(f"{key}.*"), None) is not None
+
+    def delete(self, key: str) -> bool:
+        """Unlink the key's file (whatever its extension)."""
+        files = (
+            [f for f in self.root.glob(f"{key}*") if f.name.partition(".")[0] == key]
+            if self.root.exists()
+            else []
+        )
+        for f in files:
+            f.unlink()
+        return bool(files)
 
 
 # The process-wide default store (local disk). Swap the binding for an object store.

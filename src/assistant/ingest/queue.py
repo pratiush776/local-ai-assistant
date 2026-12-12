@@ -50,6 +50,7 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA secure_delete = ON")  # a task deleted is overwritten
         db.execute("""
             CREATE TABLE IF NOT EXISTS ingestion_tasks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -227,6 +228,18 @@ def reclaim_orphaned(
             (max_attempts, max_attempts),
         )
         return cur.rowcount
+
+
+def forget_doc(doc_id: str, *, db_path: Path = APP_DB_PATH) -> list[str]:
+    """Delete every task of the document `doc_id` (a document erased whole), whatever
+    its status, so a queued one is never claimed. Returns the blob paths they named,
+    one per version of the document that was queued."""
+    with _connect(db_path) as db:
+        rows = db.execute(
+            "DELETE FROM ingestion_tasks WHERE doc_id = ? RETURNING blob_path",
+            (doc_id,),
+        ).fetchall()
+        return [row["blob_path"] for row in rows]
 
 
 def get_task(task_id: int, *, db_path: Path = APP_DB_PATH) -> IngestionTask | None:

@@ -170,6 +170,10 @@ ORDER BY rrf DESC LIMIT %(k)s;
             except psycopg.errors.UndefinedTable:
                 return 0
 
+    def checkpoint(self) -> None:
+        """Nothing to do from here: Postgres keeps a deleted row's bytes in its own
+        files until a VACUUM reuses the space; they are not overwritten."""
+
     def iter_vectors(self) -> list[tuple[str, str, object]]:
         import numpy as np
 

@@ -25,6 +25,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 import pytest
 import test_api_app
 import test_pictures
@@ -55,6 +56,7 @@ from assistant.conversations import store as conversations
 from assistant.jobs import Job, run_job
 from assistant.machine import Machine
 from assistant.media import jobs as media_jobs
+from assistant.memory import store as memory_store
 from assistant.models import gateway
 from assistant.tools import registry
 from assistant.tools.tool import ToolResult
@@ -355,7 +357,13 @@ def assert_nothing_left(data, wanted, caplog, deleted_at):
 # ---------- the user's delete, and the long-TTL delete ----------
 
 
-THE_CHATS = {"conversations", "thread_entries", "conversation_cursor", "media_jobs"}
+THE_CHATS = {
+    "conversations",
+    "thread_entries",
+    "conversation_cursor",
+    "media_jobs",
+    "erased_memories",
+}
 
 
 def memory(db: Path) -> dict[str, list]:
@@ -531,6 +539,56 @@ def test_a_write_ahead_log_keeps_no_page_of_a_deleted_chat(logged_db, caplog):
     assert conversations.delete_chat(thread_id, discard=True, db_path=db) == "deleted"
 
     assert found(database_files(db.parent), {"message": words, "id": thread_id}) == {}
+
+
+@pytest.mark.parametrize("how", ["by hand", "expired"])
+def test_a_deleted_chat_takes_the_marks_of_what_was_erased_from_it(
+    logged_db, monkeypatch, how
+):
+    # The mark a memory erased by the person leaves on its chat (its vector, no words)
+    # goes with the chat, overwritten; another chat's mark stays.
+    db, _ = logged_db
+    vectors = {
+        "This chat's fact": np.full(8, 0.123456, dtype="float32"),
+        "The other chat's fact": np.full(8, 0.654321, dtype="float32"),
+    }
+    monkeypatch.setattr(
+        memory_store,
+        "embed",
+        lambda texts, prefix, **_: np.array([vectors[t] for t in texts]),
+    )
+    thread_id, other = chat_saying(db, "hi"), chat_saying(db, "hello")
+    for chat, fact in zip((thread_id, other), vectors):
+        mid = memory_store.add_entry(
+            fact,
+            observed_at=datetime.now(UTC),
+            source_trace_id=f"thread:{chat}",
+            path=db,
+        )
+        assert memory_store.erase_memory(mid, path=db)
+    marked = vectors["This chat's fact"].tobytes()
+    assert any(marked in path.read_bytes() for path in database_files(db.parent))
+
+    if how == "by hand":
+        assert conversations.delete_chat(thread_id, discard=True, db_path=db) == (
+            "deleted"
+        )
+    else:
+        harvested(db, thread_id)
+        with conversations.connect(db) as con:
+            con.execute(
+                "UPDATE conversations SET last_message_at = '2020-01-01' "
+                "WHERE thread_id = ?",
+                (thread_id,),
+            )
+        assert harvest.delete_expired(datetime.now(UTC), db_path=db) == [thread_id]
+
+    with closing(sqlite3.connect(db)) as con:
+        left = con.execute("SELECT thread_id FROM erased_memories").fetchall()
+    assert left == [(other,)]
+    assert not any(marked in path.read_bytes() for path in database_files(db.parent))
+    assert not memory_store.has_erased(thread_id, path=db)
+    assert memory_store.has_erased(other, path=db)
 
 
 def test_a_write_ahead_log_another_reader_holds_is_a_leftover(logged_db, caplog):

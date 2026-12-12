@@ -164,7 +164,7 @@ def rag_search(question: str, scope: set[str] | None = None) -> list[tuple[str, 
 
 
 # ---------------------------- backend delegation ----------------------------
-# These six + wipe are the only storage-specific calls; the active backend
+# These and wipe are the only storage-specific calls; the active backend
 # (ParadeDB or SQLite) implements them. Kept as module-level names so tests can
 # still monkeypatch rag.hybrid_retrieve.
 def hybrid_retrieve(
@@ -206,6 +206,12 @@ def wipe() -> int:
 def forget(source: str) -> int:
     """Remove every chunk of a superseded document from the store (conflict 'Replace')."""
     return get_backend().forget(source)
+
+
+def checkpoint() -> None:
+    """Leave no page of a deleted chunk in a log the store keeps beside its tables (a
+    document erased whole). RuntimeError when that could not finish."""
+    get_backend().checkpoint()
 
 
 def iter_vectors() -> list[tuple[str, str, np.ndarray]]:

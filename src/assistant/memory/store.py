@@ -13,6 +13,7 @@ from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+import numpy as np
 import sqlite_vec
 from pydantic import Field, field_validator
 
@@ -61,9 +62,13 @@ def _dump_points_to(doc_ids) -> str | None:
 
 @contextmanager
 def _connect(path: Path) -> Iterator[sqlite3.Connection]:
+    """Open the memories, creating their tables when missing. What it deletes or
+    overwrites is overwritten with zeros in the file (``secure_delete``), so the words
+    of a memory erased or corrected are not left in the file's free space."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA secure_delete = ON")
         db.enable_load_extension(True)
         sqlite_vec.load(db)
         db.enable_load_extension(False)
@@ -92,6 +97,21 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
             db.execute("UPDATE memories SET date = observed_at WHERE date IS NULL")
         if "points_to" not in cols:
             db.execute("ALTER TABLE memories ADD COLUMN points_to TEXT")
+        # The mark a memory erased by the person leaves on the chat it came from: no
+        # words, only the chat, the memory's vector and when (`erase_memory`). The
+        # chat's delete erases its marks (`conversations.store`).
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS erased_memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                thread_id TEXT NOT NULL,
+                embedding BLOB NOT NULL,
+                erased_at TEXT NOT NULL
+            )
+        """)
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_erased_memories_thread "
+            "ON erased_memories(thread_id)"
+        )
         yield db
 
 
@@ -340,6 +360,9 @@ def extend_points_to(memory_id: int, doc_ids, *, path: Path = APP_DB_PATH) -> bo
 def edit_memory(
     record: MemoryRecord, essence: str, *, path: Path = APP_DB_PATH
 ) -> bool:
+    """Put `essence` in the memory's place, by hand. Its old words are overwritten in
+    the database file (`_connect`); a write-ahead log the file keeps is the caller's to
+    empty (`storage.empty_write_ahead_log`)."""
     essence = essence.strip()
     if not essence:
         raise ValueError("Memory text cannot be blank.")
@@ -353,21 +376,134 @@ def edit_memory(
     )
 
 
+def _chat_of(source_trace_id: str) -> str | None:
+    """The chat a memory came from, by its source (``thread:<id>``, as the distiller
+    writes it); None for a source of any other form."""
+    form, _, key = source_trace_id.partition(":")
+    return key if form == "thread" and key else None
+
+
+def _delete(
+    memory_id: int, expected: StoredFact | None, path: Path, *, mark: bool
+) -> bool:
+    """Delete the memory (only while it is the version `expected`, when given), its
+    words and vector overwritten in the file. With `mark`, in the same transaction, a
+    mark is left on the chat it came from, while that chat is one the person has (not
+    deleted, not a job's): the chat's id, the memory's vector, and when. A write-ahead
+    log the file keeps is the caller's to empty (`storage.empty_write_ahead_log`)."""
+    where, params = "id = ?", [memory_id]
+    if expected is not None:
+        where += " AND observed_at = ?"
+        params.append(
+            expected.observed_at.astimezone(UTC).isoformat(timespec="microseconds")
+        )
+    with _connect(path) as db:
+        row = db.execute(
+            f"DELETE FROM memories WHERE {where} RETURNING source_trace_id, embedding",
+            params,
+        ).fetchone()
+        if row is None:
+            return False
+        chat = _chat_of(row["source_trace_id"])
+        if (
+            mark
+            and chat is not None
+            and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'conversations'"
+            ).fetchone()
+        ):
+            db.execute(
+                "INSERT INTO erased_memories (thread_id, embedding, erased_at) "
+                "SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM conversations "
+                "WHERE thread_id = ? AND status != 'deleted' AND job_id IS NULL)",
+                (chat, row["embedding"], datetime.now(UTC).isoformat(), chat),
+            )
+    return True
+
+
 def delete_memory(
     memory_id: int, *, expected: StoredFact | None = None, path: Path = APP_DB_PATH
 ) -> bool:
-    """Forget a specific current memory when explicitly requested by the app."""
+    """Forget a specific current memory when explicitly requested by the app, its words
+    overwritten in the database file (`_delete`)."""
+    return _delete(memory_id, expected, path, mark=False)
+
+
+def erase_memory(
+    memory_id: int, *, expected: StoredFact | None = None, path: Path = APP_DB_PATH
+) -> bool:
+    """The person erases a memory (the Knowledge app): it is deleted as
+    `delete_memory` deletes it, and the chat it came from is marked, so that chat does
+    not teach it again (`erased_near`). False when it is not there (or not the version
+    `expected`)."""
+    return _delete(memory_id, expected, path, mark=True)
+
+
+def forget_pointers(doc_id: str, *, path: Path = APP_DB_PATH) -> int:
+    """Delete every memory that points at the document `doc_id` alone, overwritten in
+    the file as `delete_memory` overwrites. A pointer that also points at other
+    documents is left as it is. Returns how many went."""
+    if not path.exists():
+        return 0
     with _connect(path) as db:
-        if expected is not None:
-            version = expected.observed_at.astimezone(UTC).isoformat(
-                timespec="microseconds"
-            )
-            return bool(
-                db.execute(
-                    "DELETE FROM memories WHERE id = ? AND observed_at = ?",
-                    (memory_id, version),
-                ).rowcount
-            )
-        return bool(
-            db.execute("DELETE FROM memories WHERE id = ?", (memory_id,)).rowcount
+        gone = db.execute(
+            "DELETE FROM memories WHERE points_to = ?", (_dump_points_to({doc_id}),)
+        ).rowcount
+    return gone
+
+
+def has_erased(thread_id: str, *, path: Path = APP_DB_PATH) -> bool:
+    """Whether the person erased a memory that came from the chat `thread_id`."""
+    if not path.exists():
+        return False
+    with _connect(path) as db:
+        return (
+            db.execute(
+                "SELECT 1 FROM erased_memories WHERE thread_id = ? LIMIT 1",
+                (thread_id,),
+            ).fetchone()
+            is not None
         )
+
+
+# How near (cosine distance between two "search_document" vectors) a takeaway from a
+# chat must be to a memory the person erased from that same chat to count as that
+# memory said again. UNCALIBRATED: no deterministic "same fact" measure exists in the
+# store (`consolidate` asks the model; `RECALL_MAX_DISTANCE` is a query-to-memory gate,
+# too wide for two statements). Set from the one document-to-document "same thing"
+# number in the code, `ingest.conflicts.NEAR_SIM` (0.88, same clause with a changed
+# value, distance 0.12), a little wider so a rewording is caught. Too tight lets a
+# reworded fact back in; too wide drops a different fact of that chat.
+ERASED_NEAR_DISTANCE = 0.15
+
+
+def erased_near(
+    thread_id: str,
+    essences: list[str],
+    *,
+    lane: gateway.Lane = "background",
+    path: Path = APP_DB_PATH,
+) -> list[bool]:
+    """For each of `essences` (takeaways of the chat `thread_id`), whether it is within
+    `ERASED_NEAR_DISTANCE` of a memory the person erased from that chat. The essences
+    are embedded (one call, on `lane`) only when the chat has such a mark."""
+    if not essences or not path.exists():
+        return [False] * len(essences)
+    with _connect(path) as db:
+        marks = [
+            np.frombuffer(row["embedding"], dtype=np.float32)
+            for row in db.execute(
+                "SELECT embedding FROM erased_memories WHERE thread_id = ?",
+                (thread_id,),
+            )
+        ]
+    if not marks:
+        return [False] * len(essences)
+    erased = np.stack(marks)
+    erased = erased / np.linalg.norm(erased, axis=1, keepdims=True)
+    near = []
+    for vector in np.asarray(embed(essences, "search_document", lane=lane)):
+        distances = 1.0 - erased @ (vector / np.linalg.norm(vector))
+        near.append(bool(distances.min() <= ERASED_NEAR_DISTANCE))
+    return near

@@ -574,7 +574,7 @@ def test_erase_removes_the_memory_and_its_line_names_no_text(
 
 def test_erase_refuses_a_memory_changed_meanwhile(client, db, knowledge, monkeypatch):
     mid = memory(db, "The user lives in Leeds")
-    real = memory_store.delete_memory
+    real = memory_store.erase_memory
 
     def meanwhile(memory_id, *, expected, path):  # the harvest rewrites it first
         with sqlite3.connect(path) as conn:
@@ -585,7 +585,7 @@ def test_erase_refuses_a_memory_changed_meanwhile(client, db, knowledge, monkeyp
             )
         return real(memory_id, expected=expected, path=path)
 
-    monkeypatch.setattr(memory_store, "delete_memory", meanwhile)
+    monkeypatch.setattr(memory_store, "erase_memory", meanwhile)
 
     refused = act(client, f"memory-{mid}", action="erase")
 

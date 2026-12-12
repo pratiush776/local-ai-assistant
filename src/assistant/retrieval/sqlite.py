@@ -14,6 +14,11 @@ share across threads, so each thread gets its own, opened once and reused. That
 keeps reuse safe AND pays the ~14 ms connect+extension-load only once per thread.
 WAL + busy_timeout ready the file for the concurrent reads/writes that background
 jobs (Unit 9) and multi-client access (Unit 10) will bring.
+
+A deleted chunk leaves no words in the file: what a connection deletes is overwritten
+with zeros (``secure_delete``), the keyword index drops a deleted passage's terms at
+once (FTS5 ``secure-delete``) rather than marking them deleted, and sqlite-vec zeroes a
+deleted vector. `checkpoint` empties the write-ahead log of the old pages.
 """
 
 import hashlib
@@ -52,6 +57,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5("
         "chunk_id UNINDEXED, text, tokenize='porter unicode61')"
     )
+    # kept in the index's own config: a deleted passage's terms are removed from the
+    # index, not left in it under a delete marker until segments merge
+    conn.execute("INSERT INTO chunks_fts(chunks_fts, rank) VALUES('secure-delete', 1)")
+    conn.commit()
     conn.execute(
         "CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0("
         f"embedding float[{EMBED_DIM}] distance_metric=cosine)"
@@ -71,6 +80,7 @@ def _get_conn() -> sqlite3.Connection:
         conn.enable_load_extension(False)
         conn.execute("PRAGMA journal_mode=WAL")  # readers don't block the writer
         conn.execute("PRAGMA busy_timeout=5000")  # a late writer waits, not errors
+        conn.execute("PRAGMA secure_delete=ON")  # deleted text is overwritten
         _ensure_schema(conn)
         _local.conn = conn
     return conn
@@ -293,6 +303,14 @@ class SQLiteBackend:
             conn.execute("DELETE FROM vec_chunks WHERE rowid=?", (rid,))
         conn.commit()
         return len(rids)
+
+    def checkpoint(self) -> None:
+        """Copy the write-ahead log into the database and empty it
+        (``wal_checkpoint(TRUNCATE)``), so no page of a deleted chunk is left in it.
+        RuntimeError when another connection kept that from finishing."""
+        busy, _, _ = _get_conn().execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if busy:
+            raise RuntimeError("the write-ahead log could not be emptied")
 
     def iter_vectors(self) -> list[tuple[str, str, np.ndarray]]:
         conn = _get_conn()

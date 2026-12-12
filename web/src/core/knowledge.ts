@@ -27,7 +27,7 @@ export const DELETED_CHAT = 'From a chat that was deleted'
 /** The confirm that takes the foot's place before a memory is erased. */
 export const ERASE_QUESTION = 'Erase this memory?'
 export const ERASE_LINE =
-  'Splash will stop using it. The chat it came from stays, and Splash may learn it again from a later chat.'
+  'Splash will stop using it and will not learn it again from that chat. The chat itself stays.'
 
 /** The ids the focus is handed to as Knowledge changes what it shows: a row by its position, a link by its item. */
 export const KNOWLEDGE_BACK_ID = 'knowledge-back'

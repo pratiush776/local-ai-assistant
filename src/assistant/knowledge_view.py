@@ -6,9 +6,11 @@ erased by the person.
 The model is not told of this app: it has no words in `assistant.apps.APPS`, so no tool
 lists or opens it, and a message's screen naming it reads to the model as nothing open
 (`api.app`). People and files are only read here. A change by hand acts on a memory
-alone, on the worker that serialises the memory panel's edits
+(an erase also on the write-up of the chat it came from, `Knowledge._erase`), on the
+worker that serialises the memory panel's edits
 (`memory.background.after_pending_writes`); its quiet line in the chat names no text
-(`agent.snapshot.HAND_LINES`).
+(`agent.snapshot.HAND_LINES`). What an erase or a correction takes away is overwritten
+in the database file.
 
 An item's id in the app is its kind and its store's id: ``memory-12``, ``person-3``,
 ``file-<doc_id>``; its ref carries that id (``{"kind": "memory", "id": "memory-12"}``).
@@ -21,6 +23,7 @@ from the tools' tables (`tools.store`), the same file in the app.
 """
 
 import json
+import logging
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -30,6 +33,7 @@ from pathlib import Path
 
 import httpx
 
+from assistant import ingest
 from assistant.app_view import (
     BadRequest,
     Conflict,
@@ -47,8 +51,10 @@ from assistant.memory import background
 from assistant.memory import store as memory_store
 from assistant.models import gateway
 from assistant.people import store as people
-from assistant.storage import APP_DB_PATH
+from assistant.storage import APP_DB_PATH, empty_write_ahead_log
 from assistant.tools import store, when
+
+log = logging.getLogger(__name__)
 
 MEMORY = "memory"
 PERSON = "person"
@@ -681,10 +687,10 @@ class Knowledge:
         return _opened_file(read, key)
 
     def act(self, id: str, action: str, text: str | None = None) -> Sequence[Ref]:
-        """Erase a memory ("erase"), or put the person's words `text` in its place
-        ("correct"), on the memory panel's worker. A person or a file takes neither
-        (`BadRequest` "action"). The words are checked first: none, none but spaces,
-        more than `MOST_CHARS` (`BadRequest` "text"), or the memory's own
+        """Erase a memory ("erase", `_erase`), or put the person's words `text` in its
+        place ("correct"), on the memory panel's worker. A person or a file takes
+        neither (`BadRequest` "action"). The words are checked first: none, none but
+        spaces, more than `MOST_CHARS` (`BadRequest` "text"), or the memory's own
         ("unchanged"). Refused when the memory changed since it was read, when another
         memory already says the words, or while the models are put away (`Conflict`
         "changed", "exists", "away"); a correction whose words the embedding model
@@ -712,12 +718,33 @@ class Knowledge:
         return record, found
 
     def _erase(self, memory_id: int) -> Sequence[Ref]:
+        """The memory erased (`memory_store.erase_memory`: its words overwritten, the
+        chat it came from marked so it does not teach it again); then, when that chat
+        is one the person has, the chat's write-up erased whole (`ingest.erase`); then
+        the database's write-ahead log emptied. The erase stands when a step after it
+        fails: that is logged as an error."""
         record, _ = self._record(memory_id)
-        if not memory_store.delete_memory(
-            memory_id, expected=record, path=self.db_path
-        ):
+        if not memory_store.erase_memory(memory_id, expected=record, path=self.db_path):
             raise Conflict("changed")
+        source = _source(record)
+        chat = source[1] if source is not None and source[0] == "thread" else None
+        steps = [("the write-ahead log", lambda: empty_write_ahead_log(self.db_path))]
+        if chat is not None and _Read(self.db_path).chat(chat) is not None:
+            steps.insert(0, ("the chat's write-up", lambda: self._erase_write_up(chat)))
+        for what, step in steps:
+            try:
+                step()
+            except Exception:
+                log.exception(
+                    "%s of erased memory %s could not be erased", what, memory_id
+                )
         return [_ref(MEMORY, memory_id)]
+
+    def _erase_write_up(self, thread_id: str) -> None:
+        """The document written up from the chat `thread_id`, erased whole."""
+        doc = documents.for_origin_ref(thread_id, db_path=self.db_path)
+        if doc is not None and doc.origin == "conversation":
+            ingest.erase(doc.doc_id, db_path=self.db_path)
 
     def _correct(self, memory_id: int, words: str) -> Sequence[Ref]:
         record, found = self._record(memory_id)
@@ -743,6 +770,16 @@ class Knowledge:
             if now is None or now.observed_at != record.observed_at:
                 raise Conflict("changed")
             raise Conflict("exists")
+        # the old words are overwritten in the file (`memory_store.edit_memory`); a
+        # write-ahead log must not keep them either. The correction stands when that
+        # fails: it is logged as an error.
+        try:
+            empty_write_ahead_log(self.db_path)
+        except Exception:
+            log.exception(
+                "the write-ahead log of corrected memory %s could not be emptied",
+                memory_id,
+            )
         return [_ref(MEMORY, memory_id)]
 
 

@@ -282,7 +282,7 @@ test('a memory erased: the confirm, Escape and Keep it keep it; Erase takes it o
   await expect(confirm).toBeVisible()
   await expect(confirm).toContainText(DENTIST)
   await expect(confirm).toContainText(
-    'Splash will stop using it. The chat it came from stays, and Splash may learn it again from a later chat.',
+    'Splash will stop using it and will not learn it again from that chat. The chat itself stays.',
   )
   await expect(confirm.getByRole('button', { name: 'Keep it' })).toBeFocused()
   await expect(app(page).locator('p[aria-live="polite"].sr-only')).toHaveText('Erase this memory?')

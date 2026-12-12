@@ -35,7 +35,7 @@ from pathlib import Path
 
 from ..media import jobs
 from ..models import gateway
-from ..storage import APP_DB_PATH
+from ..storage import APP_DB_PATH, empty_write_ahead_log
 from ..trace import recorder
 from . import attachments
 
@@ -304,25 +304,36 @@ def delete_chat(thread_id: str, *, discard: bool, db_path: Path = APP_DB_PATH) -
     return outcome
 
 
+def _has_table(db: sqlite3.Connection, name: str) -> bool:
+    return (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+        ).fetchone()
+        is not None
+    )
+
+
 def _erase(db: sqlite3.Connection, thread_id: str) -> set[str]:
     """Inside a delete's transaction: the ids of the thread's turns, collected from its
     record and from its picture jobs (`media_jobs`, once the database has that table)
-    before the record is erased; then its record erased, and the live-chat cursor taken
-    off it. Returns those ids."""
+    before the record is erased; then its record erased, the marks of the memories
+    erased from it (`erased_memories`, once the database has that table: what keeps it
+    from teaching them again, `memory.store.erase_memory`) erased, and the live-chat
+    cursor taken off it. Returns those ids."""
     rows = db.execute(
         "SELECT DISTINCT turn_id FROM thread_entries "
         "WHERE thread_id = ? AND turn_id IS NOT NULL",
         (thread_id,),
     ).fetchall()
     turn_ids = {row["turn_id"] for row in rows}
-    if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'media_jobs'"
-    ).fetchone():
+    if _has_table(db, "media_jobs"):
         rows = db.execute(
             "SELECT DISTINCT turn_id FROM media_jobs WHERE thread_id = ?", (thread_id,)
         ).fetchall()
         turn_ids |= {row["turn_id"] for row in rows}
     db.execute("DELETE FROM thread_entries WHERE thread_id = ?", (thread_id,))
+    if _has_table(db, "erased_memories"):
+        db.execute("DELETE FROM erased_memories WHERE thread_id = ?", (thread_id,))
     db.execute(
         "UPDATE conversation_cursor SET thread_id = NULL WHERE thread_id = ?",
         (thread_id,),
@@ -336,8 +347,9 @@ def _erase_remains(thread_id: str, turn_ids: set[str], *, db_path: Path) -> bool
     its messages carried and the pictures made for it (`attachments`), the turn records
     of it (`recorder.erase_chat`) and the records of its turns' model calls
     (`gateway.erase_calls`), then the database's write-ahead log, when it has one, so
-    the deleted rows' old pages are not left in it (`_checkpoint`). Every delete that
-    erases a thread's record calls it, with the thread's turn ids (`_erase`).
+    the deleted rows' old pages are not left in it (`empty_write_ahead_log`). Every
+    delete that erases a thread's record calls it, with the thread's turn ids
+    (`_erase`).
 
     Each step is tried even when one before it failed. The delete stands when one
     fails: that is logged as an error, and False is returned."""
@@ -346,7 +358,7 @@ def _erase_remains(thread_id: str, turn_ids: set[str], *, db_path: Path) -> bool
         ("the files", lambda: attachments.remove(thread_id, db_path=db_path)),
         ("the turn records", lambda: recorder.erase_chat(thread_id, turn_ids)),
         ("the model-call records", lambda: gateway.erase_calls(turn_ids)),
-        ("the write-ahead log", lambda: _checkpoint(db_path)),
+        ("the write-ahead log", lambda: empty_write_ahead_log(db_path)),
     )
     erased = True
     for what, step in steps:
@@ -358,18 +370,6 @@ def _erase_remains(thread_id: str, turn_ids: set[str], *, db_path: Path) -> bool
             )
             erased = False
     return erased
-
-
-def _checkpoint(db_path: Path) -> None:
-    """When the database keeps a write-ahead log, copy it into the database and empty
-    it (``wal_checkpoint(TRUNCATE)``). RuntimeError when another connection kept that
-    from finishing."""
-    with closing(sqlite3.connect(db_path)) as db:
-        if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
-            return
-        busy, _, _ = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-    if busy:
-        raise RuntimeError("the write-ahead log could not be emptied")
 
 
 def _delete_chat(
@@ -464,7 +464,7 @@ def drop_screen_state(*, db_path: Path = APP_DB_PATH) -> tuple[int, int]:
             (_SCREEN_STATE, _now()),
         )
     if dropped:
-        _checkpoint(db_path)
+        empty_write_ahead_log(db_path)
     return dropped, deleted
 
 

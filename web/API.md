@@ -116,7 +116,8 @@ such chat. While it is being saved, a message sent to the chat is refused with `
 A deleted chat is gone from the list and reads as `404`, and nothing of it is left to
 retrieve: its row and its conversation are erased from the database (and overwritten in
 the database file), with its pictures, sent or not, its picture jobs, its per-turn trace
-records (`data/traces`) and the records of its model calls (`data/traces/model_calls`).
+records (`data/traces`) and the records of its model calls (`data/traces/model_calls`),
+and the marks of the memories erased from it (see `POST /v0/apps/{app}/items/{id}/act`).
 What was saved to memory from it stays (that is what saving is for).
 
 If the chat is deleted but something of it could not be erased, the answer is `500`
@@ -696,13 +697,21 @@ part: `{"type": "hand", "line": "You marked \"Call the bank\" done.", "refs":
 Knowledge changes a memory only (an action on a person or a file is a `422`
 `{"error": "action"}`). The call does not ask: the page asks the person first.
 
-- `{"action": "erase"}` deletes the memory: `{"changed": [{"kind": "memory", "id":
-  "memory-12"}], "line": "You erased a memory."}`.
+- `{"action": "erase"}` erases the memory: `{"changed": [{"kind": "memory", "id":
+  "memory-12"}], "line": "You erased a memory."}`. Its words are overwritten in the
+  database file (and its write-ahead log). When it came from a chat the person still
+  has, that chat's write-up (the document Splash wrote from it, with its passages and
+  the memory that points at it) is erased with it, and the chat keeps a mark with no
+  words: a later saving of that chat does not learn the memory again and writes no
+  write-up. Another chat that says it may teach it again. The chat itself stays; the
+  mark goes when the chat is deleted. The page's confirm says: "Splash will stop using
+  it and will not learn it again from that chat. The chat itself stays."
 - `{"action": "correct", "text": "The user lives in York"}` puts the words, trimmed, in
   the memory's place (the same ref; its `date` becomes now, so it moves to the top of the
-  list): `"line": "You corrected a memory."`. The new words are read into the memory's
-  search index by one call to the model server's embedding model, which has a slot of its
-  own: a turn running elsewhere does not wait on it.
+  list), the old words overwritten in the database file: `"line": "You corrected a
+  memory."`. The new words are read into the memory's search index by one call to the
+  model server's embedding model, which has a slot of its own: a turn running elsewhere
+  does not wait on it.
 
 No line names the memory's text. Besides the refusals above:
 

@@ -90,6 +90,12 @@ class RetrievalBackend(Protocol):
         pass — unlike re-ingest's stale-sweep, it removes the document outright."""
         ...
 
+    def checkpoint(self) -> None:
+        """Leave no page of a deleted chunk in a log the store keeps beside its tables
+        (a document erased whole, `ingest.erase`). RuntimeError when that could not
+        finish."""
+        ...
+
     def iter_vectors(self) -> list[tuple[str, str, Any]]:
         """Every stored chunk as (source/doc_id, chunk_id, embedding vector) — the raw
         material for conflict detection (centroids + chunk-level similarity)."""

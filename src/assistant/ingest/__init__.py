@@ -14,6 +14,8 @@ file path (K0.3) and the swappable model seam (K0.4).
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..knowledge import rag
+from ..storage import APP_DB_PATH
 from . import blobs, conflicts, documents, queue, resolution
 from .documents import Document
 from .queue import IngestionTask, get_task, list_tasks, retry
@@ -99,6 +101,41 @@ def ingest_text(
     return IngestHandle(doc_id=doc.doc_id, task_id=task_id, created=created)
 
 
+def _blob_key(blob_path: str) -> str:
+    """The content key a task's blob path names (``<key>.<ext>``, as
+    `blobs.LocalBlobStore` names its files)."""
+    return Path(blob_path).name.partition(".")[0]
+
+
+def erase(doc_id: str, *, db_path: Path = APP_DB_PATH) -> bool:
+    """Remove a document whole, leaving no word of it: its passages and their keyword
+    and vector index rows (`rag.forget`, overwritten), every task of it (a queued one is
+    never read), its row, the memory that points at it alone
+    (`memory.store.forget_pointers`), and the stored bytes of each of its versions that
+    no other document or task names; then the index's write-ahead log is emptied. What
+    goes from the database is overwritten in its file; a write-ahead log the database
+    keeps is the caller's to empty (`storage.empty_write_ahead_log`). False when there
+    is no such document. A step that fails raises, and the steps after it are not
+    taken."""
+    doc = documents.get(doc_id, db_path=db_path)
+    if doc is None:
+        return False
+    from ..memory import store as memory_store  # lazy: avoids an ingest<->memory cycle
+
+    rag.forget(doc_id)
+    versions = {doc.blob_key} | {
+        _blob_key(path) for path in queue.forget_doc(doc_id, db_path=db_path)
+    }
+    documents.delete(doc_id, db_path=db_path)
+    memory_store.forget_pointers(doc_id, path=db_path)
+    named = {other.blob_key for other in documents.list_documents(db_path=db_path)}
+    named |= {_blob_key(task.blob_path) for task in queue.list_tasks(db_path=db_path)}
+    for key in versions - named:
+        blobs.store.delete(key)
+    rag.checkpoint()
+    return True
+
+
 __all__ = [
     "Document",
     "IngestHandle",
@@ -106,6 +143,7 @@ __all__ = [
     "blobs",
     "conflicts",
     "documents",
+    "erase",
     "get_task",
     "ingest",
     "ingest_text",

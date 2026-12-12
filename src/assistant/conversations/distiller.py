@@ -14,6 +14,10 @@ Chit-chat yields nothing. Every takeaway must be grounded in a verbatim quote fr
 thread, so the distiller can summarise structure but cannot invent facts. The write-up
 covers the WHOLE raw thread, and on re-harvest it supersedes
 the thread's prior document — so growth stays deduplicated.
+
+A thread the person erased a memory from (`memory.store.erase_memory`) does not teach it
+again: a takeaway near a memory erased from it is dropped before it is routed, and the
+thread gets no write-up from then on.
 """
 
 import json
@@ -250,9 +254,17 @@ def distill_thread(
             path=path,
         )
 
+    # What the person erased from this thread stays erased: a takeaway near it (as a
+    # fact about the user or about a person) is dropped, and the thread's write-up,
+    # which would hold its words, is not filed.
+    erased = memory.has_erased(thread.thread_id, path=path)
+    near = memory.erased_near(
+        thread.thread_id, [t.essence for t in dist.takeaways], path=path
+    )
+
     actions: list[str] = []
     silent = asked = 0
-    for t in dist.takeaways:
+    for t, erased_again in zip(dist.takeaways, near):
         # quote-grounding: the evidence must actually appear in the thread
         if not (t.evidence.strip() and t.evidence in transcript):
             continue
@@ -267,6 +279,11 @@ def distill_thread(
             log.warning(
                 "distill: dropped a takeaway carrying injection scaffolding (%s)",
                 thread.thread_id,
+            )
+            continue
+        if erased_again:
+            log.info(
+                "distill: dropped a takeaway the person erased (%s)", thread.thread_id
             )
             continue
         # A fact about the user goes to memory, as before. A fact about a PERSON they name
@@ -294,7 +311,7 @@ def distill_thread(
             asked += 1
 
     doc_id = None
-    if dist.reference and dist.reference.markdown.strip():
+    if dist.reference and dist.reference.markdown.strip() and not erased:
         # file the write-up as a conversation document (supersedes any prior one for this
         # thread); the worker titles/chunks it and auto-writes its L2 pointer.
         handle = ingest_text(
