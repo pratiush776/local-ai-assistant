@@ -295,7 +295,7 @@ def test_an_email_opened_is_read_once_in_its_turn_and_from_its_screen_after(
 
     def read() -> str:
         entries = record.entries(THREAD, db_path=db)
-        beside, _, _ = snapshot.texts(entries, snapshot.render)
+        beside, _ = snapshot.texts(entries, snapshot.render)
         texts = {e.id: e.payload.get("result", "") for e in entries if e.kind == "tool"}
         return "\n".join([*beside.values(), *texts.values()])
 

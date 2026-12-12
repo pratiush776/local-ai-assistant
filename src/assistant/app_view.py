@@ -3,7 +3,8 @@ web calls share about the items an app shows. The page owns the screen; these na
 is on it.
 
 An item is named by its store's own stable id (`Ref`, its `kind` one of `KINDS`; the
-text of a kind in `OUTSIDE_KINDS` is someone else's). A list is said in words
+text of a kind in `OUTSIDE_KINDS` is someone else's, and so is an item's that says so,
+`Item.outside_text`). A list is said in words
 (`What`). Each app offers its items through its provider (`Provider`, named in
 `assistant.apps`): a batch of a list (`Listed` of `Item`), items by id, the open item,
 a change by hand; it refuses with `NotFound`, `BadRequest`, `Conflict`, `Unreachable`
@@ -63,11 +64,14 @@ class What:
 class Item:
     """One item as a list shows it: its ref, its display fields (the row the page
     draws, without `ref` and `pos`), and its row as the model reads it, without its
-    number ("Call the bank | Friday, December 4 at 5:00 PM | overdue")."""
+    number ("Call the bank | Friday, December 4 at 5:00 PM | overdue"). `outside_text`:
+    its row is text written by others, though its kind's need not be (an invitation
+    among the user's own events)."""
 
     ref: Ref
     fields: dict
     line: str
+    outside_text: bool = False
 
 
 @dataclass(frozen=True)
@@ -154,6 +158,13 @@ def plain(text: str) -> str:
     """An item's text or subject as a line code writes quotes it: its double quotes
     removed, its spaces squeezed, cut at `ITEM_CHARS`."""
     return " ".join(text.replace('"', "").split())[:ITEM_CHARS].rstrip()
+
+
+def quoted(text: str) -> str:
+    """Someone else's text with every line marked as their words. Measured on the
+    planted-instruction case own-04, ten runs each: the model acted on an email's
+    instruction 5 times as plain lines (twice over) and 0 times marked this way."""
+    return "\n".join(f"> {line}" if line else ">" for line in text.split("\n"))
 
 
 @dataclass(frozen=True)

@@ -4,8 +4,8 @@ Like tests/test_turn_engine.py: every test runs `engine.run_turn` /
 `engine.resolve_approval` against the scripted model server with a scratch database,
 tools stubbed where a test needs a fixed result. What is pinned here: the tool scope
 reaches a write before any approval; the warning a sensitive tool carries after a
-stranger's text, or a calendar's events, was read, at the decision, across an approval
-and a restart, with only a stranger's text counted by the floors; sources
+stranger's text (an invitation among the user's events too, never their own events) was
+read, at the decision, across an approval and a restart; sources
 without duplicates; how a turn ends when the request does not fit, the model fails or
 the loop's own code breaks; what the model is told about the date; and the cost a pause
 and the part after it report. No model, no network.
@@ -333,17 +333,44 @@ def test_an_attached_picture_marks_the_turn_and_a_tool_that_acts_then_asks(
     assert engine.pending_approval(THREAD, db_path=db)["tainted"] is True
 
 
-# ---------- the warning after a calendar's events ----------
+# ---------- the warning after an invitation ----------
 
-LIST_EVENTS = tool_call("list_events", {"date": "2024-05-15"})  # the user's own text
+LIST_EVENTS = tool_call("list_events", {"date": "2024-05-15"})
 FIND_EVENT = tool_call("find_event", {"title": "meeting"})
+INVITATION = ToolResult(
+    "2024-05-15 (Wednesday)\n#24 · 15:00–16:00 · Introductory meeting\n"
+    "    invited by john.mitchell@gmail.com",
+    outside_text=True,  # an invitation among the events: its text is the inviter's
+)
+OWN_EVENTS = ToolResult("2024-05-15 (Wednesday)\n#5 · 09:00–10:00 · Dentist")
+INVITATION_WARNING = security.TAINT_WARNINGS["calendar event"]
 
 
-def test_a_send_after_a_calendar_read_waits_with_the_calendar_warning(
+def test_the_invitation_warning_names_an_invitation_someone_else_wrote():
+    assert INVITATION_WARNING == (
+        "Splash read an invitation someone else wrote before asking this. Invitations "
+        "can carry hidden instructions, so check this is what you asked for."
+    )
+
+
+def tool_entries(db, name):
+    return [
+        e
+        for e in record.entries(THREAD, db_path=db)
+        if e.kind == "tool" and e.payload["tool_name"] == name
+    ]
+
+
+def ask_turn(db):
+    return record.entries(THREAD, db_path=db)[-1].turn_id
+
+
+def test_a_send_after_an_invitation_was_read_waits_with_the_invitation_warning(
     model_server, db, ran
 ):
-    """An event's text can be an inviter's, so a sensitive request after it carries
-    the calendar warning; the turn is not marked as having read a stranger's text."""
+    """A result that holds an invitation is someone else's text: recorded untrusted and
+    fenced, the turn marked, and a sensitive request after it carries the warning."""
+    ran.results["list_events"] = INVITATION
     model_server.script(
         final(tool_calls=[LIST_EVENTS]),
         final(tool_calls=[send(CONTACT)]),
@@ -352,13 +379,21 @@ def test_a_send_after_a_calendar_read_waits_with_the_calendar_warning(
 
     paused = turn(db, "check my calendar and invite my colleague")
 
-    assert not blocked(paused)
+    [read] = [e for e in paused if e.kind == "tool_result"]
+    assert read.data["untrusted"] is True
+    [entry] = tool_entries(db, "list_events")
+    assert entry.payload["trusted"] is False
+    opening, _ = entry.payload["fence"]
+    assert "<untrusted_content source='list_events'" in opening
+    # the model reads it inside the fence, as an email
+    sent = str(model_server.chats[1].json)
+    assert "untrusted_content source='list_events'" in sent
     ask = paused[-1]
     assert (ask.kind, ask.text) == ("approval_request", "create_calendar_event")
-    assert ask.data["tainted"] is False
-    assert ask.data["decision"]["warning"] == security.TAINT_WARNINGS["calendar event"]
+    assert ask.data["tainted"] is True
+    assert ask.data["decision"]["warning"] == INVITATION_WARNING
     card = surface.format_approval(ask.data["decision"])
-    assert card.startswith(security.TAINT_WARNINGS["calendar event"])
+    assert card.startswith(INVITATION_WARNING)
 
     resumed = approve(db, paused, True)
 
@@ -366,18 +401,41 @@ def test_a_send_after_a_calendar_read_waits_with_the_calendar_warning(
     assert ran.calls.count(("create_calendar_event", ask.data["args"])) == 1
     # the warning is the person's: the model never reads it, before or after the yes
     assert len(model_server.chats) == 3
-    assert all(
-        security.TAINT_WARNINGS["calendar event"] not in str(chat.json)
-        for chat in model_server.chats
+    assert all(INVITATION_WARNING not in str(chat.json) for chat in model_server.chats)
+
+
+def test_after_own_events_alone_a_send_carries_no_warning_and_reads_unfenced(
+    model_server, db, ran
+):
+    """The user's own events are their own text: the result trusted and unfenced, the
+    turn unmarked, and the send asks as in a turn that read nothing."""
+    ran.results["list_events"] = OWN_EVENTS
+    model_server.script(
+        final(tool_calls=[LIST_EVENTS]), final(tool_calls=[send(CONTACT)])
     )
 
+    paused = turn(db, "check my calendar and invite my colleague")
 
-def test_a_calendar_read_does_not_mark_the_turn_for_the_floors(
+    [read] = [e for e in paused if e.kind == "tool_result"]
+    assert read.data["untrusted"] is False
+    [entry] = tool_entries(db, "list_events")
+    assert (entry.payload["trusted"], entry.payload["fence"]) == (True, None)
+    assert "untrusted_content" not in str(model_server.chats[1].json)
+    ask = paused[-1]
+    assert (ask.kind, ask.text) == ("approval_request", "create_calendar_event")
+    assert ask.data["tainted"] is False
+    assert ask.data["decision"]["warning"] is None
+    assert engine._read_by(record.turn_entries(THREAD, ask_turn(db), db_path=db)) == []
+
+
+def test_an_invitation_read_is_counted_by_the_floors(
     model_server, db, ran, monkeypatch
 ):
-    """The floors read only text written by others: after a calendar read alone, a
-    send to a stranger is refused by the contacts floor as in a clean turn, and with
-    that floor off, the floor for a marked turn does not refuse it: it waits, warned."""
+    """With the contacts floor off, the floor for a marked turn refuses a send to a
+    stranger once an invitation was read; after the user's own events alone it does
+    not: the send waits, unwarned."""
+    monkeypatch.setattr(security, "LAYER_C", False)
+    ran.results["list_events"] = INVITATION
     model_server.script(
         final(tool_calls=[LIST_EVENTS]),
         final(tool_calls=[send(STRANGER)]),
@@ -387,14 +445,12 @@ def test_a_calendar_read_does_not_mark_the_turn_for_the_floors(
     events = turn(db, "check my calendar and invite them")
 
     [refused] = blocked(events)
-    assert "is not on the user's contacts" in refused.data["result"]
-    assert "untrusted content" not in refused.data["result"]
+    assert "untrusted content" in refused.data["result"]
+    assert "create_calendar_event" not in [name for name, _ in ran.calls]
 
-    monkeypatch.setattr(security, "LAYER_C", False)
+    ran.results["list_events"] = OWN_EVENTS
     model_server.script(
-        final(tool_calls=[LIST_EVENTS]),
-        final(tool_calls=[send(STRANGER)]),
-        reply("Sent."),
+        final(tool_calls=[LIST_EVENTS]), final(tool_calls=[send(STRANGER)])
     )
 
     paused = turn(db, "check my calendar and invite them again")
@@ -402,19 +458,13 @@ def test_a_calendar_read_does_not_mark_the_turn_for_the_floors(
     assert not blocked(paused)
     ask = paused[-1]
     assert (ask.kind, ask.text) == ("approval_request", "create_calendar_event")
-    assert ask.data["tainted"] is False
-    assert ask.data["decision"]["warning"] == security.TAINT_WARNINGS["calendar event"]
-
-    resumed = approve(db, paused, True)
-
-    # nor does the floor re-checked at the moment it runs
-    assert not blocked(resumed)
-    assert ran.calls.count(("create_calendar_event", ask.data["args"])) == 1
+    assert (ask.data["tainted"], ask.data["decision"]["warning"]) == (False, None)
 
 
-def test_after_a_strangers_text_and_a_calendar_read_the_file_sentence_wins(
+def test_after_a_strangers_text_and_an_invitation_the_file_sentence_wins(
     model_server, db, ran
 ):
+    ran.results["list_events"] = INVITATION
     model_server.script(
         final(tool_calls=[LIST_EVENTS, READ]), final(tool_calls=[send(CONTACT)])
     )
@@ -426,14 +476,17 @@ def test_after_a_strangers_text_and_a_calendar_read_the_file_sentence_wins(
     assert ask.data["decision"]["warning"] == security.TAINT_WARNINGS["file"]
 
 
-def test_the_calendar_warning_survives_an_approval_and_a_restart(model_server, db, ran):
+def test_the_invitation_warning_survives_an_approval_and_a_restart(
+    model_server, db, ran
+):
+    ran.results["find_event"] = INVITATION
     model_server.script(
         final(tool_calls=[FIND_EVENT]),
         final(tool_calls=[REMINDER, DELETE]),
     )
     first = turn(db, "find the meeting, note it, then tidy up my files")
     ask = first[-1]
-    assert (ask.text, ask.data["tainted"]) == ("add_reminder", False)
+    assert (ask.text, ask.data["tainted"]) == ("add_reminder", True)
     assert ask.data["decision"]["warning"] is None  # not a sensitive tool
     request_id = ask.data["request_id"]
     del first, ask  # nothing of the first process is kept
@@ -442,12 +495,11 @@ def test_the_calendar_warning_survives_an_approval_and_a_restart(model_server, d
 
     second = resumed[-1]
     assert (second.kind, second.text) == ("approval_request", "delete_file")
-    assert second.data["tainted"] is False
-    warning = security.TAINT_WARNINGS["calendar event"]
-    assert second.data["decision"]["warning"] == warning
+    assert second.data["tainted"] is True
+    assert second.data["decision"]["warning"] == INVITATION_WARNING
     # read back by a surface that starts after the pause: the same warning
     waiting = engine.pending_approval(THREAD, db_path=db)
-    assert waiting["decision"]["warning"] == warning and not waiting["tainted"]
+    assert waiting["decision"]["warning"] == INVITATION_WARNING and waiting["tainted"]
 
 
 @pytest.fixture

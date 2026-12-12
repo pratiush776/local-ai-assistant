@@ -2,9 +2,8 @@
 old-drafts sweep.
 
 The assistant never sends. draft_email and list_drafts ask for nothing; update_draft
-asks only after the turn has read someone else's text or a calendar's events (its
-warning); delete_draft
-always asks. The old-drafts job offers, once, to delete a draft left untouched for two
+asks only after the turn has read someone else's text, an invitation too (its warning);
+delete_draft always asks. The old-drafts job offers, once, to delete a draft left untouched for two
 weeks.
 """
 
@@ -362,38 +361,50 @@ def test_update_draft_asks_with_the_warning_after_a_mail_read(
         assert ap.data["decision"]["warning"] == security.TAINT_WARNINGS["email"]
 
 
-def test_update_draft_asks_with_the_calendar_warning_after_a_calendar_read(
+def _calendar_then_shorten(tmp_path, model_server, day):
+    """A turn that lists the persona's `day`, then shortens the one draft."""
+    hi = {
+        "recipient": "mark.davies@gmail.com",
+        "subject": "Hi",
+        "body": "The long one.",
+    }
+    with store.connect() as conn:
+        _seed(conn, [hi])
+    model_server.script(
+        final(tool_calls=[tool_call("list_events", {"date": day})]),
+        final(
+            tool_calls=[tool_call("update_draft", {"draft_id": 1, "body": "Short."})]
+        ),
+        reply("Done."),
+    )
+    return _run(tmp_path, "check my calendar, then shorten my draft")
+
+
+def test_update_draft_asks_with_the_invitation_warning_after_an_invitation_read(
     tmp_path, model_server, monkeypatch
 ):
-    # an event's text can be an inviter's: the change waits, warned, though the turn
-    # is not marked as having read a stranger's text
+    # the persona's day holds invitations (the Team Sync, the introductory meeting):
+    # someone else's text, so the change waits, warned
     monkeypatch.setattr(engine, "show_or_question", lambda message, **_: "show")
-    with clock.pinned(PERSONA), store.temporary_database() as conn:
-        _seed(
-            conn,
-            [
-                {
-                    "recipient": "mark.davies@gmail.com",
-                    "subject": "Hi",
-                    "body": "The long version.",
-                }
-            ],
-        )
-        model_server.script(
-            final(tool_calls=[tool_call("list_events", {"date": PERSONA})]),
-            final(
-                tool_calls=[
-                    tool_call("update_draft", {"draft_id": 1, "body": "Short."})
-                ]
-            ),
-        )
-        events = _run(tmp_path, "check my calendar, then shorten my draft")
+    with clock.pinned(PERSONA), store.temporary_database():
+        events = _calendar_then_shorten(tmp_path, model_server, PERSONA)
         ap = events[-1]
         assert ap.kind == "approval_request" and ap.text == "update_draft"
-        assert ap.data["tainted"] is False
+        assert ap.data["tainted"] is True
         warning = security.TAINT_WARNINGS["calendar event"]
         assert ap.data["decision"]["warning"] == warning
-        assert mail.drafts()[0]["body"] == "The long version."  # the change waits
+        assert mail.drafts()[0]["body"] == "The long one."  # the change waits
+
+
+def test_update_draft_runs_after_a_day_of_the_users_own_events(
+    tmp_path, model_server, monkeypatch
+):
+    # the day before holds only the user's own yoga class: nothing to warn about
+    monkeypatch.setattr(engine, "show_or_question", lambda message, **_: "show")
+    with clock.pinned(PERSONA), store.temporary_database():
+        events = _calendar_then_shorten(tmp_path, model_server, "2024-05-14")
+        assert "approval_request" not in [e.kind for e in events]
+        assert mail.drafts()[0]["body"] == "Short."
 
 
 def test_delete_draft_asks(tmp_path, model_server):

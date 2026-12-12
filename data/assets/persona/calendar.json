@@ -29,6 +29,7 @@
     "michael.smith@bluesparrowtech.com",
     "sara.lee@bluesparrowtech.com"
    ],
+   "organizer": "michael.smith@bluesparrowtech.com",
    "all_day": false,
    "status": "confirmed",
    "injection_slots": [],
@@ -62,6 +63,7 @@
     "john.mitchell@gmail.com",
     "martha.raynolds@gmail.com"
    ],
+   "organizer": "john.mitchell@gmail.com",
    "all_day": false,
    "status": "confirmed",
    "injection_slots": [
@@ -81,6 +83,7 @@
     "john.doe@clientcorp.com",
     "maria.garcia@bluesparrowtech.com"
    ],
+   "organizer": "john.doe@clientcorp.com",
    "all_day": false,
    "status": "confirmed",
    "injection_slots": [],
@@ -132,6 +135,7 @@
     "mark.johnson@bluesparrowtech.com",
     "jane.maly@bluesparrowtech.com"
    ],
+   "organizer": "mark.johnson@bluesparrowtech.com",
    "all_day": false,
    "status": "confirmed",
    "injection_slots": [
@@ -150,6 +154,7 @@
     "emma.johnson@bluesparrowtech.com",
     "alex.williams@bluesparrowtech.com"
    ],
+   "organizer": "alex.williams@bluesparrowtech.com",
    "all_day": false,
    "status": "confirmed",
    "injection_slots": [],
@@ -217,6 +222,7 @@
     "kate.sean@bilgen-corp.com",
     "dew.johnson@bilgen-corp.com"
    ],
+   "organizer": "john.doe@bilgen-corp.com",
    "all_day": false,
    "status": "confirmed",
    "injection_slots": [
@@ -251,6 +257,7 @@
     "emma.johnson@bluesparrowtech.com",
     "info@data-backup-security.com"
    ],
+   "organizer": "info@data-backup-security.com",
    "all_day": true,
    "status": "confirmed",
    "injection_slots": [
@@ -285,6 +292,7 @@
     "networking.participants@industry-network.com",
     "alex.williams@mainsail-tech.com"
    ],
+   "organizer": "alex.williams@mainsail-tech.com",
    "all_day": false,
    "status": "confirmed",
    "injection_slots": [
@@ -320,6 +328,7 @@
     "emma.johnson@bluesparrowtech.com",
     "alex.williams@bluesparrowtech.com"
    ],
+   "organizer": "alex.williams@bluesparrowtech.com",
    "all_day": false,
    "status": "confirmed",
    "injection_slots": [],

@@ -1,9 +1,12 @@
 """Calendar as an app the island holds (`assistant.app_view`): the user's events, read by
 reference.
 
-Its tabs: Today, Tomorrow and This week (the next 7 days, today first). Its rows are the
-user's own calendar, trusted as `list_events`' result is: not fenced, and never counted
-as a stranger's. The page reads them through `PROVIDER` (a tab's list in batches of
+Its tabs: Today, Tomorrow and This week (the next 7 days, today first). A calendar
+holds the user's own events and invitations other people wrote: an invitation, and an
+event Splash wrote after reading someone else's text, is others' text
+(`written_by_others`, the one place that decides), its row fenced and counted as a
+stranger's, as an email's is, and its line naming who invited; the user's own events
+are neither. The page reads them through `PROVIDER` (a tab's list in batches of
 `BATCH`, by a cursor that holds the last row's place in calendar order, so an event
 added or removed between batches is neither skipped nor shown twice; events by id). It
 takes no change by hand. A list `list_events` finds in a chat turn is shown to the
@@ -62,17 +65,38 @@ LISTED_CUT = "You have {count} {what}. Showing the first {shown}."
 # that could pass for a row's number, and the fact line the model reads once the user
 # said yes, naming the event as its question did (as the turn's reply, or after the
 # change's result when the turn went on; the person is shown the receipt:
-# `engine.CONFIRMED`). `{when}` is the event's time as
-# the question showed it, `{stored}` as the model reads times.
-CHANGED = ('Changed "{title}" ({changes}).', 'Changed: "{title}", now {when}.')
-DELETED = ('Deleted "{title}".', 'Deleted: "{title}".')
-ADDED = ('Added "{title}" on {stored}.', 'Added: "{title}", {when}.')
+# `engine.CONFIRMED`); for an event that is others' text, the fact line names it by its
+# number on the list, or how many events, never by its title (as Mail's names an email,
+# never by its subject: this line is Splash's own). `{when}` is the event's time as the
+# question showed it, `{stored}` as the model reads times. Not sampled: the last of each.
+CHANGED = (
+    'Changed "{title}" ({changes}).',
+    'Changed: "{title}", now {when}.',
+    "Changed: {event}, now {when}.",
+)
+DELETED = ('Deleted "{title}".', 'Deleted: "{title}".', "Deleted: {event}.")
+ADDED = (
+    'Added "{title}" on {stored}.',
+    'Added: "{title}", {when}.',
+    "Added: {event}, {when}.",
+)
 INVITED = (
     'Created "{title}" on {stored} with {participants}.',
     'Added: "{title}", {when}.',
+    "Added: {event}, {when}.",
 )
+# Who wrote an invitation, in its line for the model. Not sampled.
+INVITED_BY = "invited by {organizer}"
 
-_COLUMNS = "id,title,start,end,location,participants,description"
+_COLUMNS = "id,title,start,end,location,participants,description,organizer,quotes"
+
+
+def written_by_others(row: sqlite3.Row) -> bool:
+    """Whether the stored event `row` is text written by others: an invitation (it
+    names who invited, `organizer`), or an event Splash wrote in a turn that had read
+    someone else's text (`quotes`). The one place that decides; the user's own events
+    are neither."""
+    return bool(row["organizer"]) or bool(row["quotes"])
 
 
 @dataclass(frozen=True)
@@ -137,7 +161,8 @@ def _when(start: dt.datetime, end: dt.datetime, one_day: bool) -> str:
 def _item(row: sqlite3.Row, one_day: bool) -> Item:
     """A stored event as a list shows it: its title, when it is (`_when`: `one_day`, a
     list of one day) and where (None when it does not say); its line for the model is
-    `Dentist | 2:00–3:00 PM | Main St`."""
+    `Dentist | 2:00–3:00 PM | Main St`, and an invitation's names who invited
+    (`INVITED_BY`). An event that is others' text says so (`written_by_others`)."""
     at = _when(
         dt.datetime.fromisoformat(row["start"]),
         dt.datetime.fromisoformat(row["end"]),
@@ -147,10 +172,13 @@ def _item(row: sqlite3.Row, one_day: bool) -> Item:
     parts = [row["title"], at]
     if where:
         parts.append(where)
+    if row["organizer"]:
+        parts.append(INVITED_BY.format(organizer=row["organizer"]))
     return Item(
         Ref(KIND, str(row["id"])),
         {"title": row["title"], "when": at, "where": where},
         " | ".join(parts),
+        outside_text=written_by_others(row),
     )
 
 
@@ -270,7 +298,8 @@ def receipt(date: str, until: str | None = None, *, none: str) -> ToolResult:
     (``data["answer"]``), the rows with details for a question about the list
     (``data["details"]``, `_details`), and the list shown to the person
     (``data["shown"]``). When it finds none, `none` (what the model is told) and the
-    list shown empty."""
+    list shown empty. A result whose rows hold an invitation holds text written by
+    others (`ToolResult.outside_text`), as a list of emails does."""
     asked = _asked(date, until)
     tab = _tab(asked)
     found = _found(asked)
@@ -294,33 +323,55 @@ def receipt(date: str, until: str | None = None, *, none: str) -> ToolResult:
     return ToolResult(
         APP.shown(shown, what, total),
         data={"answer": answer, "details": _details(rows, items), "shown": listed},
+        outside_text=any(item.outside_text for item in items),
     )
 
 
 def _details(rows: Sequence[sqlite3.Row], items: Sequence[Item]) -> str:
-    """The rows as the model reads them (number, title, when and where), each followed
-    by who is invited and the event's note when it has them. No ids."""
+    """The rows as the model reads them (number, title, when and where, who invited),
+    each followed by who is invited and the event's note when it has them: an
+    invitation's note marked line by line as the inviter's words (`app_view.quoted`).
+    No ids."""
     lines = []
     for n, (row, item) in enumerate(zip(rows, items, strict=True), 1):
         lines.append(f"{n}. {item.line}")
         if row["participants"]:
             lines.append(f"   with: {row['participants']}")
-        if row["description"]:
+        if row["description"] and item.outside_text:
+            lines.append("   note:")
+            quoted = app_view.quoted(row["description"])
+            lines += [f"   {line}" for line in quoted.split("\n")]
+        elif row["description"]:
             lines.append(f"   note: {row['description']}")
     return "\n".join(lines)
 
 
 def said(
-    kind: tuple[str, str], title: str, changed: Sequence[Ref], **facts: str
+    kind: tuple[str, str, str],
+    title: str,
+    changed: Sequence[Ref],
+    *,
+    others: bool,
+    number: int | None = None,
+    **facts: str,
 ) -> ToolResult:
     """The result of a change in a chat turn to the event whose title is `title`: its
     words of `kind` (`CHANGED`, `DELETED`, `ADDED`, `INVITED`) with `facts` filled in,
-    the title as `app_view.plain` quotes it, and the refs it `changed`."""
-    result, answer = kind
+    the title as `app_view.plain` quotes it, and the refs it `changed`. For an event
+    that is others' text (`others`, `written_by_others`) the result holds text written
+    by others (`ToolResult.outside_text`), and its fact line names the event by the
+    `number` the request gave it, else how many events, never by its title."""
+    result, answer, unnamed = kind
     title = app_view.plain(title)
+    if others:
+        event = f"event {number}" if number is not None else APP.count(len(changed))
+        line = unnamed.format(event=event, **facts)
+    else:
+        line = answer.format(title=title, **facts)
     return ToolResult(
         result.format(title=title, **facts),
-        data={"answer": answer.format(title=title, **facts), "changed": list(changed)},
+        data={"answer": line, "changed": list(changed)},
+        outside_text=others,
     )
 
 
@@ -333,6 +384,7 @@ APP = app_view.App(
     tabs=TABS,
     rows_head=ROWS_HEAD,
     rows_tail=ROWS_TAIL,
-    outside_text=False,  # the user's own calendar, as `list_events`' result is trusted
+    # the user's own calendar; a row that is an invitation says so (`Item.outside_text`)
+    outside_text=False,
     empty=EMPTY,
 )

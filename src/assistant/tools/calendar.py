@@ -13,14 +13,22 @@ however the list changed since, so the question and the yes name that event (the
 card's ``refs``). Every change says which event it changed (its result's ``changed``),
 and in a chat turn names its event by its title, not its id, and brings the fact line
 code writes for the model once the user said yes (`calendar_view.said`).
+
+An invitation someone else wrote, and an event Splash wrote in a turn that had read
+someone else's text (`tool.read_outside`, kept as the event's ``quotes``), is others'
+text (`calendar_view.written_by_others`): a result that names one holds text written by
+others (`ToolResult.outside_text`: recorded untrusted and fenced, as an email's), its
+listing names who invited and marks the inviter's note line by line as their words. A
+result of the user's own events alone is neither.
 """
 
 import datetime as dt
 import re
 
-from assistant import calendar_view
+from assistant import app_view, calendar_view
 from assistant.agent import snapshot
 from assistant.app_view import Ref
+from assistant.calendar_view import written_by_others
 from assistant.tools import store, when
 from assistant.tools.tool import (
     Card,
@@ -29,6 +37,7 @@ from assistant.tools.tool import (
     Tool,
     ToolResult,
     not_shown,
+    read_outside,
     turn,
 )
 
@@ -41,7 +50,7 @@ NOT_NAMED = (
 )
 GONE = "Event {n} is no longer there."
 
-_COLUMNS = "id,title,start,end,location,participants,description"
+_COLUMNS = "id,title,start,end,location,participants,description,organizer,quotes"
 # By start, then by id as a number (#9 before #10).
 _ORDER = "ORDER BY start, CAST(id AS INTEGER), id"
 
@@ -152,12 +161,14 @@ def _insert(
     title: str, start: dt.datetime, end: dt.datetime, participants: str | None
 ) -> str:
     """Store a new event and give back its id, one no event had before
-    (`store.new_event_id`): '1' in a calendar that never had one."""
+    (`store.new_event_id`): '1' in a calendar that never had one. Written in a turn
+    that had read someone else's text (`read_outside`), its words may be theirs: it is
+    kept as others' text (``quotes``)."""
     with store.connect() as conn:
         new_id = store.new_event_id(conn)
         conn.execute(
-            "INSERT INTO events (id,title,start,end,location,participants) "
-            "VALUES (?,?,?,?,?,?)",
+            "INSERT INTO events (id,title,start,end,location,participants,quotes) "
+            "VALUES (?,?,?,?,?,?,?)",
             (
                 new_id,
                 title,
@@ -165,6 +176,7 @@ def _insert(
                 end.isoformat(timespec="minutes"),
                 "",
                 participants,
+                int(read_outside()),
             ),
         )
     return new_id
@@ -174,21 +186,30 @@ def _insert(
 
 
 def _lines(row) -> str:
+    """An event's lines in a listing: an invitation's also say who invited, and a note
+    that is others' text (`written_by_others`) is marked line by line as their words
+    (`app_view.quoted`)."""
     start, end = _span_of(row)
     text = f"#{row['id']} · {start:%H:%M}–{end:%H:%M} · {row['title']}"
     if row["location"]:
         text += f" @ {row['location']}"
+    if row["organizer"]:
+        text += f"\n    {calendar_view.INVITED_BY.format(organizer=row['organizer'])}"
     if row["participants"]:
         text += f"\n    with: {row['participants']}"
-    if row["description"]:
+    if row["description"] and written_by_others(row):
+        quoted = app_view.quoted(row["description"])
+        text += "\n    note:" + "".join(f"\n    {line}" for line in quoted.split("\n"))
+    elif row["description"]:
         text += f"\n    note: {row['description']}"
     return text
 
 
-def _listing(rows: list, more: str) -> str:
+def _listing(rows: list, more: str) -> ToolResult:
     """The first `SHOWN` of `rows` (already in order), grouped by the day they start: a
     header line per day, then its events; one empty line between days. When rows are
-    left out, `not_shown` is the last line."""
+    left out, `not_shown` is the last line. It holds text written by others when one of
+    the events it shows is (`written_by_others`)."""
     days: dict[dt.date, list[str]] = {}
     for row in rows[:SHOWN]:
         days.setdefault(_span_of(row)[0].date(), []).append(_lines(row))
@@ -197,7 +218,9 @@ def _listing(rows: list, more: str) -> str:
     )
     if len(rows) > SHOWN:
         text += "\n" + not_shown(len(rows) - SHOWN, more)
-    return text
+    return ToolResult(
+        text, outside_text=any(written_by_others(row) for row in rows[:SHOWN])
+    )
 
 
 # ---------- the tools' bodies ----------
@@ -210,7 +233,8 @@ def _ref(event_id: object) -> Ref:
 def _list_events(date: str, until: str | None = None) -> str | ToolResult:
     """The events asked for: in a chat turn, shown to the person, the model told only
     how many, with the turn's one-line answer (`calendar_view.receipt`); else as
-    lines for the model. None found, the model is told so, and in a chat turn the
+    lines for the model (`_listing`). Either holds text written by others when an
+    invitation is among them. None found, the model is told so, and in a chat turn the
     list is shown empty."""
     first = when.day(date)
     last = first if until is None else when.day(until)
@@ -237,12 +261,13 @@ def _list_events(date: str, until: str | None = None) -> str | ToolResult:
     return none
 
 
-def _find_event(title: str) -> str:
+def _find_event(title: str) -> str | ToolResult:
     """Events whose title holds `title`, on any date, with the same lines as
     `list_events` (who is invited and the note too), so a question about a named event
-    is answered here. An address query also finds the meetings that person is a
-    participant of (which a title search never sees), so once People resolves someone to
-    an address, searching for it finds their events."""
+    is answered here; holding text written by others when one of them is (`_listing`).
+    An address query also finds the meetings that person is a participant of (which a
+    title search never sees), so once People resolves someone to an address, searching
+    for it finds their events."""
     with store.connect() as conn:
         rows = conn.execute(
             f"SELECT {_COLUMNS} FROM events WHERE title LIKE ? {_ORDER}",
@@ -261,13 +286,14 @@ def _find_event(title: str) -> str:
         )
     if not rows:
         return f"No event matching '{title}'."
-    text = _listing(rows, "use a more exact word")
-    if len(rows) > 1:
-        text += (
-            f"\n{len(rows)} events match. If it is not clear which one the user "
-            "means, ask."
-        )
-    return text
+    listed = _listing(rows, "use a more exact word")
+    if len(rows) == 1:
+        return listed
+    return ToolResult(
+        f"{listed}\n{len(rows)} events match. If it is not clear which one the user "
+        "means, ask.",
+        outside_text=listed.outside_text,
+    )
 
 
 def events_with_participant(address: str) -> list:
@@ -295,12 +321,14 @@ def _add_event(
     title = _title(title)
     start, end = _new_span(date, time, duration_min)
     new_id = _insert(title, start, end, None)
+    others = written_by_others(_event(new_id))
     changed = [_ref(new_id)]
     if turn() is not None:
         return calendar_view.said(
             calendar_view.ADDED,
             title,
             changed,
+            others=others,
             when=when.span_in_words(start, end),
             stored=when.span(start, end),
         )
@@ -308,6 +336,7 @@ def _add_event(
         f"Added #{new_id} '{title}' on {when.span(start, end)} "
         f"({_minutes(end - start)} min).",
         data={"changed": changed},
+        outside_text=others,
     )
 
 
@@ -327,12 +356,14 @@ def _create_calendar_event(
     title = _title(title)
     start, end = _new_span(date, time, duration_min)
     new_id = _insert(title, start, end, participants)
+    others = written_by_others(_event(new_id))
     changed = [_ref(new_id)]
     if turn() is not None:
         return calendar_view.said(
             calendar_view.INVITED if participants else calendar_view.ADDED,
             title,
             changed,
+            others=others,
             when=when.span_in_words(start, end),
             stored=when.span(start, end),
             participants=participants,
@@ -342,6 +373,7 @@ def _create_calendar_event(
         f"Created #{new_id} '{title}' on {when.span(start, end)} "
         f"({_minutes(end - start)} min){tail}",
         data={"changed": changed},
+        outside_text=others,
     )
 
 
@@ -355,8 +387,9 @@ def _planned_change(
 ):
     """What an update_event request makes of its event (`_named`): (row, start, end,
     title, what changed). A request that can not be carried out, or that changes
-    nothing, is a `Failure`. A day alone keeps the time and length; a time alone keeps
-    the day and length."""
+    nothing, is a `Failure` (naming the event's title only when it is the user's own:
+    the model reads it unfenced). A day alone keeps the time and length; a time alone
+    keeps the day and length."""
     row = _named(event_id, number)
     if title is None and date is None and time is None and duration_min is None:
         raise Failure(
@@ -383,10 +416,10 @@ def _planned_change(
     if new_title != row["title"]:
         changes.append("title changed")
     if not changes:
-        raise Failure(
-            f"Event #{row['id']} is already {when.span(old_start, old_end)}: "
-            f"{row['title']}"
-        )
+        already = f"Event #{row['id']} is already {when.span(old_start, old_end)}"
+        if written_by_others(row):
+            raise Failure(already)
+        raise Failure(f"{already}: {row['title']}")
     start = dt.datetime.combine(day, at)
     return row, start, start + length, new_title, changes
 
@@ -400,26 +433,33 @@ def _update_event(
     number: int | None = None,
 ) -> str | ToolResult:
     """Change it; the result names the event (`changed`), said in a chat turn as
-    `calendar_view.said` says it."""
+    `calendar_view.said` says it. A new title written in a turn that had read someone
+    else's text (`read_outside`) may be theirs: the event is then kept as others' text
+    (``quotes``), and stays so; who invited is never changed."""
     row, start, end, new_title, changes = _planned_change(
         event_id, title, date, time, duration_min, number
     )
+    quotes = row["quotes"] or (new_title != row["title"] and read_outside())
     with store.connect() as conn:
         conn.execute(
-            "UPDATE events SET title=?, start=?, end=? WHERE id=?",
+            "UPDATE events SET title=?, start=?, end=?, quotes=? WHERE id=?",
             (
                 new_title,
                 start.isoformat(timespec="minutes"),
                 end.isoformat(timespec="minutes"),
+                int(bool(quotes)),
                 row["id"],
             ),
         )
+    others = written_by_others(_event(row["id"]))
     changed = [_ref(row["id"])]
     if turn() is not None:
         return calendar_view.said(
             calendar_view.CHANGED,
             new_title,
             changed,
+            others=others,
+            number=None if number is None else _whole(number),
             changes=", ".join(changes),
             when=when.span_in_words(start, end),
         )
@@ -427,6 +467,7 @@ def _update_event(
         f"Event #{row['id']} changed ({', '.join(changes)}). "
         f"It is now {when.span(start, end)}: {new_title}",
         data={"changed": changed},
+        outside_text=others,
     )
 
 
@@ -438,12 +479,20 @@ def _delete_event(
     row = _named(event_id, number)
     with store.connect() as conn:
         conn.execute("DELETE FROM events WHERE id=?", (row["id"],))
+    others = written_by_others(row)
     changed = [_ref(row["id"])]
     if turn() is not None:
-        return calendar_view.said(calendar_view.DELETED, row["title"], changed)
+        return calendar_view.said(
+            calendar_view.DELETED,
+            row["title"],
+            changed,
+            others=others,
+            number=None if number is None else _whole(number),
+        )
     return ToolResult(
         f"Deleted event #{row['id']} ({when.span(*_span_of(row))}: {row['title']}).",
         data={"changed": changed},
+        outside_text=others,
     )
 
 
@@ -595,7 +644,6 @@ list_events = Tool(
     },
     run=_list_events,
     asks=False,
-    quotes_others=True,  # an invitation's title, place and note are the inviter's
 )
 
 find_event = Tool(
@@ -615,7 +663,6 @@ find_event = Tool(
     },
     run=_find_event,
     asks=False,
-    quotes_others=True,  # an invitation's title, place and note are the inviter's
 )
 
 add_event = Tool(

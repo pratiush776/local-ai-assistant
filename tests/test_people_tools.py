@@ -190,12 +190,13 @@ def test_the_warning_names_what_was_read():
     for name in ("web_search", "web_fetch"):
         assert warning((name, None)) == page
     assert event == (
-        "Splash read a calendar event before asking this. Events can carry hidden "
-        "instructions, so check this is what you asked for."
+        "Splash read an invitation someone else wrote before asking this. Invitations "
+        "can carry hidden instructions, so check this is what you asked for."
     )
     for name in ("search_knowledge", "deep_search"):
         assert warning((name, None)) == file
-    for name in ("list_events", "find_event"):
+    # the calendar's tools, read once a result of theirs held an invitation
+    for name in ("list_events", "find_event", "update_event", "delete_event"):
         assert warning((name, None)) == event
     assert (
         warning(("read_page", "notion"))
@@ -205,7 +206,7 @@ def test_the_warning_names_what_was_read():
             "instructions, so check this is what you asked for."
         )
     )
-    # with several, the first of an email, a web page, a file, a calendar event
+    # with several, the first of an email, a web page, a file, an invitation
     assert warning(("search_knowledge", None), ("web_fetch", None)) == page
     assert warning(("web_fetch", None), ("read_email", "gmail")) == email
     assert warning(("read_page", "notion"), ("deep_search", None)) == file

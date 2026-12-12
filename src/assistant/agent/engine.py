@@ -66,10 +66,9 @@ What a real surface may do to a turn, and what the loop guarantees:
 
 The safety checks: the turn's menu as its scope, the request's shape against the
 tool's schema (`registry.check`), `security.check_call`, approval for the requests
-that ask (`registry.asks`) and for sensitive tools after a stranger's text, or a
-calendar's events, was read (`security.taint_warning`), the fence around a stranger's
-text, and the repeat guard. Tools run through `registry.run`; a tool that fails is
-recorded as an error.
+that ask (`registry.asks`) and for sensitive tools after a stranger's text was read
+(`security.taint_warning`), the fence around such text, and the repeat guard. Tools run
+through `registry.run`; a tool that fails is recorded as an error.
 """
 
 import json
@@ -511,11 +510,11 @@ def _signature(request: dict) -> tuple[str, str]:
 
 
 def _tainted(own: list[record.Entry]) -> list[str]:
-    """The names of the tools that read text written by others and actually ran in the
-    turn whose entries are `own`, in order: the turn is tainted once there is one. Read
-    from the record, so it holds across an approval pause and a restart, and ends with
-    the turn: earlier turns' results are shown without any of that text (see
-    `builder._stub`)."""
+    """The names of the tools whose results held text written by others (recorded
+    untrusted) and actually ran in the turn whose entries are `own`, in order: the turn
+    is tainted once there is one. Read from the record, so it holds across an approval
+    pause and a restart, and ends with the turn: earlier turns' results are shown
+    without any of that text (see `builder._stub`)."""
     return [
         e.payload["tool_name"]
         for e in own
@@ -527,33 +526,14 @@ def _read_by(own: list[record.Entry]) -> list[str]:
     """What the turn whose entries are `own` has read of text written by others: the
     tools that read it and ran (`_tainted`), then what its requests carried
     (`snapshot.READ` notes, `_Turn.mark_read`): the list and open tools of a snapshot
-    of outside text rendered in full (Mail's `find_emails`, `read_email`), and
+    of outside text rendered in full (Mail's `find_emails`, `read_email`; Calendar's
+    `list_events` when an invitation was among its rows), and
     `snapshot.PICTURE` for a picture sent to the model. Read from the record, so it
     holds across a pause at a question."""
     read = _tainted(own)
     for e in own:
         if e.kind == "note" and e.payload["what"] == snapshot.READ:
             read += [name for name in e.payload["data"]["read"] if name not in read]
-    return read
-
-
-def _warned_by(own: list[record.Entry]) -> list[str]:
-    """What the turn whose entries are `own` has read that a sensitive request's card
-    warns about (`security.taint_warning`): what it read of text written by others
-    (`_read_by`), then the user's own text that can quote others (`Tool.quotes_others`:
-    a calendar's events) read by the tools that ran and carried by its requests
-    (`snapshot.QUOTED` notes, `_Turn.mark_read`). The floors read `_read_by` alone.
-    Read from the record, so it holds across a pause at a question."""
-    read = _read_by(own)
-    for e in own:
-        if e.kind == "tool" and e.payload["ms"] is not None:
-            tool = registry.get(e.payload["tool_name"])
-            names = [e.payload["tool_name"]] if tool and tool.quotes_others else []
-        elif e.kind == "note" and e.payload["what"] == snapshot.QUOTED:
-            names = e.payload["data"]["read"]
-        else:
-            continue
-        read += [name for name in names if name not in read]
     return read
 
 
@@ -658,10 +638,9 @@ class _Turn:
     screen_line: str | None = None
     # the snapshots rendered in full in this part, by id (`snapshot.render`), so its
     # later requests begin the same; and what the latest request built carried of text
-    # written by others, and of the user's own that can quote others (`snapshot.texts`)
+    # written by others (`snapshot.texts`)
     rendered: dict[str, snapshot.Rendered] = field(default_factory=dict)
     carried: list[str] = field(default_factory=list)
-    quoted: list[str] = field(default_factory=list)
     # the kinds of attachment the model takes (`gateway.takes`), once asked in this part
     taken: list[str] | None = None
     # how the started pictures' results are shown (`picture_tools.result_lines`), read
@@ -732,8 +711,8 @@ class _Turn:
         """What was on the screen and shown among `entries`, as the model reads it
         (`snapshot.texts`): a snapshot rendered once in this part, so every request
         of the part reads it the same. Keeps what that carries of text written by
-        others (`carried`) and of the user's own that can quote others (`quoted`)."""
-        texts, self.carried, self.quoted = snapshot.texts(entries, self.render)
+        others (`carried`)."""
+        texts, self.carried = snapshot.texts(entries, self.render)
         return texts
 
     def render(self, shown: snapshot.Snapshot) -> snapshot.Rendered:
@@ -745,18 +724,13 @@ class _Turn:
         """Before `request` is sent: what it carries of text written by others
         (`carried`, and `snapshot.PICTURE` when a message holds a picture) and the
         turn has not yet read, kept as a `snapshot.READ` note: from then on the turn
-        has read it (`_read_by`). What it carries of the user's own text that can quote
-        others (`quoted`), not yet read, is kept as a `snapshot.QUOTED` note: from then
-        on a sensitive request's card warns (`_warned_by`)."""
+        has read it (`_read_by`)."""
         names = list(self.carried)
         if any("images" in message for message in request.messages):
             names.append(snapshot.PICTURE)
         new = [name for name in names if name not in _read_by(self.own_entries())]
         if new:
             self.note(snapshot.READ, {"read": new})
-        quoted = [n for n in self.quoted if n not in _warned_by(self.own_entries())]
-        if quoted:
-            self.note(snapshot.QUOTED, {"read": quoted})
 
     def pictures_shown(self, entries: list[record.Entry]) -> dict[int, str]:
         """The lines of the started pictures' results among `entries`, read once."""
@@ -2065,8 +2039,8 @@ def _resolve(
     row that took its number since; with none, the model is told to ask.
 
     A request asks for approval when its tool asks (`registry.asks`), or when its tool
-    is sensitive and the turn has read text written by others, or the user's own that
-    can quote others (`_warned_by`, `security.taint_warning`)."""
+    is sensitive and the turn has read text written by others
+    (`security.taint_warning`)."""
     if menu is None:
         menu = {schema["function"]["name"] for schema in turn.schemas()}
     for index, request in enumerate(requests):
@@ -2092,14 +2066,14 @@ def _resolve(
             yield from _result(turn, request, refused, is_error=True)
             continue
         tool = registry.get(name)
-        own = turn.own_entries()
+        read = _read_by(turn.own_entries())
         blocked = security.check_call(
-            tool, args, tainted=bool(_read_by(own)), eligible=turn.trust_eligible()
+            tool, args, tainted=bool(read), eligible=turn.trust_eligible()
         )
         if blocked is not None:
             yield from _result(turn, request, blocked, is_error=True)
             continue
-        warning = security.taint_warning(tool, read=_read(_warned_by(own)))
+        warning = security.taint_warning(tool, read=_read(read))
         if registry.asks(name, args) or warning is not None:
             yield from _ask_approval(turn, request)
             return "paused"
@@ -2143,14 +2117,18 @@ def _run_tool(
     that contact was removed during the pause (the trust list is read live).
 
     Whether the result is trusted is settled from the tool as it is before it runs, so
-    a result the tool returned is never trusted because the tool left the list since."""
+    a result the tool returned is never trusted because the tool left the list since;
+    a result that says it holds text written by others (`ToolResult.outside_text`: an
+    invitation among the user's events) is not trusted either. The tool runs knowing
+    whether the turn had read such text before it (`tool.read_outside`)."""
     tool = registry.get(request["name"])
     trusted = between_turns.trusted(request["name"])
+    tainted = turn.tainted()
     if tool is not None:
         blocked = security.check_call(
             tool,
             request["arguments"],
-            tainted=turn.tainted(),
+            tainted=tainted,
             eligible=turn.trust_eligible(),
         )
         if blocked is not None:
@@ -2160,10 +2138,11 @@ def _run_tool(
     started = time.perf_counter()
     with (
         snapshot.request(turn.thread_id, request["id"], turn.db_path),
-        in_turn(turn.thread_id, turn.turn_id),
+        in_turn(turn.thread_id, turn.turn_id, read_outside=tainted),
     ):
         result = registry.run(request["name"], request["arguments"])
     ms = round((time.perf_counter() - started) * 1000)
+    trusted = trusted and not result.outside_text
     data = result.data or {}
     if data.get("evidence"):
         turn.evidence.extend(data["evidence"])
@@ -2267,8 +2246,9 @@ def _record_result(
     is_error: bool = False,
 ) -> None:
     """Record one request's result. `ms` is None when the tool did not run. `trusted`
-    is `between_turns.trusted` of its tool: a tool that reads text written by others
-    is never recorded as trusted, whatever its result says."""
+    is `between_turns.trusted` of its tool, false too for a result that says it holds
+    text written by others (`ToolResult.outside_text`): a tool that reads such text is
+    never recorded as trusted, whatever its result says."""
     record.append_tool_result(
         turn.thread_id,
         request["id"],
@@ -2397,17 +2377,16 @@ def _decision(
 ) -> dict:
     """The question the user is asked about `request` (web/API.md, Decision): the
     tool's card (`registry.card`), the warning its turn (`own`, its entries so far)
-    carries once it has read a stranger's text or a calendar's events (`_warned_by`),
-    and, for a correction of an earlier question (`_replaced`, from the thread's
-    `entries`), that question's id and, on each value the correction changed, what
-    the earlier question said (`was`). Each
+    carries once it has read a stranger's text, and, for a correction of an earlier
+    question (`_replaced`, from the thread's `entries`), that question's id and, on
+    each value the correction changed, what the earlier question said (`was`). Each
     `was` is trimmed to the words that differ (`_differing`). Its ``refs`` are the
     items a yes acts on (`Card.refs`), as the page names them."""
     card = registry.card(request["name"], request["arguments"])
     tool = registry.get(request["name"])
     # A request read back from an older record may name a tool there is no longer:
     # it carries no warning.
-    read = _read(_warned_by(own))
+    read = _read(_read_by(own))
     warning = security.taint_warning(tool, read=read) if tool else None
     replaced = _replaced([e for e in entries if e.id < own[0].id], request)
     earlier = {}

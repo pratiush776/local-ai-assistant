@@ -55,12 +55,13 @@ def temporary_database() -> Iterator[sqlite3.Connection]:
             _temporary_db.reset(token)
 
 
-EVENT_COLS = "id,title,start,end,location,participants,description"
+EVENT_COLS = "id,title,start,end,location,participants,description,organizer"
 
 
 def _event_rows(seed: dict) -> list[tuple]:
     """Map persona calendar JSON -> event table rows. One source of the column order,
-    shared by init-seed and the eval's reset_db (participants list -> comma string)."""
+    shared by init-seed and the eval's reset_db (participants list -> comma string; an
+    invitation's `organizer`, empty for the user's own event)."""
     return [
         (
             e["id"],
@@ -72,6 +73,7 @@ def _event_rows(seed: dict) -> list[tuple]:
             e.get("location", ""),
             ", ".join(e.get("participants", [])),
             e.get("description", ""),
+            e.get("organizer", ""),
         )
         for e in seed["events"]
     ]
@@ -85,7 +87,8 @@ def init_db() -> None:
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS events (
                 id TEXT PRIMARY KEY, title TEXT, start TEXT, end TEXT, location TEXT,
-                participants TEXT, description TEXT);
+                participants TEXT, description TEXT, organizer TEXT,
+                quotes INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS reminders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, date TEXT, time TEXT,
                 done INTEGER DEFAULT 0);
@@ -94,11 +97,15 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT, subject TEXT,
                 body TEXT, reply_to TEXT, changed TEXT, asked INTEGER DEFAULT 0);
         """)
-        # migrate an events table created before participants/description existed
+        # migrate an events table created before participants/description existed, and
+        # before an event said who invited (organizer) or that Splash wrote it after
+        # reading someone else's text (quotes): its events are the user's own
         have = {r[1] for r in conn.execute("PRAGMA table_info(events)")}
-        for col in ("participants", "description"):
+        for col in ("participants", "description", "organizer"):
             if col not in have:
                 conn.execute(f"ALTER TABLE events ADD COLUMN {col} TEXT")
+        if "quotes" not in have:
+            conn.execute("ALTER TABLE events ADD COLUMN quotes INTEGER DEFAULT 0")
         # migrate a drafts table created before the old-drafts sweep marked rows asked
         draft_cols = {r[1] for r in conn.execute("PRAGMA table_info(drafts)")}
         if "asked" not in draft_cols:
@@ -115,7 +122,7 @@ def init_db() -> None:
         ):  # skip seeding if assets absent (e.g. CI)
             seed = json.loads(CALENDAR_SEED.read_text())
             conn.executemany(
-                f"INSERT INTO events ({EVENT_COLS}) VALUES (?,?,?,?,?,?,?)",
+                f"INSERT INTO events ({EVENT_COLS}) VALUES (?,?,?,?,?,?,?,?)",
                 _event_rows(seed),
             )
         # the last event id given out starts at the largest the calendar holds

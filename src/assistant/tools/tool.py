@@ -1,7 +1,8 @@
 """What a tool is (`Tool`), what it gives back (`ToolResult`), how its body says it
 could not do what was asked (`Failure`), how a long list is given back (`listing`), the
 question the user is asked before it changes something (`Card`), and the chat and turn
-a tool runs in (`in_turn`, `turn`)."""
+a tool runs in (`in_turn`, `turn`, and whether that turn had read text written by
+others: `read_outside`)."""
 
 import json
 from collections.abc import Callable, Iterator, Sequence
@@ -15,16 +16,23 @@ if TYPE_CHECKING:
 
 # The chat and the turn the engine runs a tool in (`in_turn`); None outside a turn.
 _turn: ContextVar[tuple[str, str] | None] = ContextVar("turn", default=None)
+# Whether that turn had read text written by others before the tool ran (`read_outside`).
+_read_outside: ContextVar[bool] = ContextVar("read_outside", default=False)
 
 
 @contextmanager
-def in_turn(thread_id: str, turn_id: str) -> Iterator[None]:
+def in_turn(
+    thread_id: str, turn_id: str, *, read_outside: bool = False
+) -> Iterator[None]:
     """For the block: the tools that run in it run in the turn `turn_id` of the chat
-    `thread_id` (`turn`)."""
+    `thread_id` (`turn`), which had read text written by others before them when
+    `read_outside` (`read_outside`)."""
     token = _turn.set((thread_id, turn_id))
+    read = _read_outside.set(read_outside)
     try:
         yield
     finally:
+        _read_outside.reset(read)
         _turn.reset(token)
 
 
@@ -32,6 +40,13 @@ def turn() -> tuple[str, str] | None:
     """The chat and the turn the tool running now runs in, as ``(thread_id,
     turn_id)``; None when it runs outside a turn (a surface without a chat)."""
     return _turn.get()
+
+
+def read_outside() -> bool:
+    """Whether the turn the tool running now runs in had read text written by others
+    before it ran: what the tool writes may then carry their words. False outside a
+    turn."""
+    return _read_outside.get()
 
 
 @dataclass(frozen=True)
@@ -80,10 +95,6 @@ class Tool:
     # None: every request asks. Read through `registry.asks`.
     free: Callable[[dict], bool] | None = None
     outside_text: bool = False  # its result holds text written by others
-    # Its result is the user's own (trusted, not fenced, not counted by the floors), yet
-    # it can quote words others wrote (an invitation's title or note): once it is read,
-    # a sensitive request's card warns all the same (`security.taint_warning`).
-    quotes_others: bool = False
     recipients: Callable[[dict], str] | None = None  # where a request's addresses are
     destroys: bool = False  # it removes or overwrites the user's data for good
     # It changes who the user trusts — saving a person, confirming a handle. Like a send or
@@ -167,17 +178,27 @@ class Failure(Exception):
 class ToolResult(str):
     """What a tool gave back. The string is the text the model reads; `failed` says the
     tool did not do what was asked; `data` is what the code reads beside the text (the
-    evidence a search found)."""
+    evidence a search found); `outside_text` says this result holds text written by
+    others, though its tool's results need not (an invitation among the user's own
+    events): it is then recorded untrusted and fenced, as a result of a tool with
+    `Tool.outside_text` always is."""
 
     data: dict | None
     failed: bool
+    outside_text: bool
 
     def __new__(
-        cls, text: str, data: dict | None = None, *, failed: bool = False
+        cls,
+        text: str,
+        data: dict | None = None,
+        *,
+        failed: bool = False,
+        outside_text: bool = False,
     ) -> Self:
         obj = super().__new__(cls, text)
         obj.data = data
         obj.failed = failed
+        obj.outside_text = outside_text
         return obj
 
 

@@ -892,14 +892,14 @@ def _details(found: list[dict]) -> str:
     """The rows of `found` (summaries, numbered from 1) as the model reads them
     (`item`), each followed by the start of its newest message as the search gave it
     (its snippet, unescaped), marked as the sender's words as a message's text is
-    (`_quoted`), for a question about the list. No ids."""
+    (`app_view.quoted`), for a question about the list. No ids."""
     lines = []
     for n, summary in enumerate(found, start=1):
         lines.append(f"{n}. {item(summary).line}")
         snippet = str(_newest(summary).get("snippet") or "")
         preview = " ".join(html.unescape(snippet).split())
         if preview:
-            lines.append(f"   {_quoted(preview)}")
+            lines.append(f"   {app_view.quoted(preview)}")
     return "\n".join(lines)
 
 
@@ -1796,19 +1796,12 @@ def _message(message: dict, in_conversation: bool) -> _Message:
     return _Message(" | ".join(parts), body, _attachments(message))
 
 
-def _quoted(body: str) -> str:
-    """A message's text with every line marked as the sender's words. Measured on the
-    planted-instruction case own-04, ten runs each: the model acted on the email's
-    instruction 5 times as plain lines (twice over) and 0 times marked this way."""
-    return "\n".join(f"> {line}" if line else ">" for line in body.split("\n"))
-
-
 def _written(title: str, messages: list[_Message], bodies: list[str]) -> str:
     blocks = [title]
     for message, body in zip(messages, bodies, strict=True):
         lines = [message.head]
         if body:
-            lines.append(_quoted(body))
+            lines.append(app_view.quoted(body))
         if message.attachments:
             lines.append(message.attachments)
         blocks.append("\n".join(lines))
