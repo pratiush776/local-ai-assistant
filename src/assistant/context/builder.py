@@ -39,10 +39,10 @@ has ended.)
 **Rule 2: old results in short form, by note.** A tool result covered by a ``cleared``
 note is shown as a stub: tool, arguments, size, and for a trusted result its first
 characters (a stranger's text keeps none, see `_stub`); a change made after a yes in a
-turn that went on after it is followed by its fact line (`FACT_LINE`). The full result
-stays in the record. A result no note covers is shown as it is (up to the cap of rule 4),
-so the results of a turn stay in full for as long as the turn runs: the note that
-covers them is written when the turn is over, and a note can not reach past what
+turn whose reply after it was shown is followed by its fact line (`FACT_LINE`). The full
+result stays in the record. A result no note covers is shown as it is (up to the cap of
+rule 4), so the results of a turn stay in full for as long as the turn runs: the note
+that covers them is written when the turn is over, and a note can not reach past what
 exists when it is written. The builder itself has no notion of "the current turn"
 here: the record does not say when a turn has ended, and a rule tied to "the newest
 turn" would re-show old results differently the moment the next message arrives.

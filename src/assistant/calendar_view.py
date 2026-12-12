@@ -53,8 +53,9 @@ ROWS_TAIL = (
 EMPTY = "Calendar is open on the screen. Its list ({what}) is empty."
 # The turn's answer when a list was shown (the result's ``answer``): code writes this
 # one line and ends the turn, unless the model's next reply asks for a tool (the rest of
-# the request). Provisional. A list cut at `BATCH` rows says how many
-# matched (`{count}`) and how many it shows (`LISTED_CUT`).
+# the request) or says more in words (`engine._shown_after_step`). Provisional. A list
+# cut at `BATCH` rows says how many matched (`{count}`) and how many it shows
+# (`LISTED_CUT`).
 LISTED = "You have {count} {what}."
 LISTED_CUT = "You have {count} {what}. Showing the first {shown}."
 # A change made in a chat turn (`said`), by kind: what the model reads of it, with no id

@@ -61,8 +61,8 @@ ROWS_TAIL = (
 EMPTY = "Reminders is open on the screen. Its list ({what}) is empty."
 # The turn's answer when a list was shown (the result's ``answer``): code writes this
 # one line and ends the turn, unless the model's next reply asks for a tool (the rest of
-# the request). A list cut at `BATCH` rows says how many matched
-# (`{count}`) and how many it shows (`*_CUT`, not sampled).
+# the request) or says more in words (`engine._shown_after_step`). A list cut at `BATCH`
+# rows says how many matched (`{count}`) and how many it shows (`*_CUT`, not sampled).
 LISTED_TODAY = "You have {count} today."
 LISTED = "Here are {count} ({what})."
 LISTED_ONE = "Here is 1 reminder ({what})."

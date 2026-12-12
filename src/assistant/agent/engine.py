@@ -215,8 +215,9 @@ SHOWN_SEPARATOR = "\n\n"
 # receipt). When every request of its reply is done and none was declined or failed,
 # the model is asked once more, and its reply is held back until it ends (`_Turn.held`):
 # one that asks for a tool the repeat guard would let run is shown and the turn goes on
-# as any turn; any other is dropped unseen, and the turn ends on the receipt alone
-# (`_confirm`).
+# as any turn; one in words alone that says more than a short sentence or asks a
+# question is shown as the turn's answer (`_says_more`); any other is dropped unseen,
+# and the turn ends on the receipt alone (`_confirm`).
 # The note that keeps the fact line of a change made after a yes: the line its app wrote
 # (the result's ``answer``), or one made from its question's facts (`_fact_line`).
 CONFIRMED = "confirmed"
@@ -225,6 +226,12 @@ CONFIRMED = "confirmed"
 # (``text``): none for a turn whose receipt is the confirmation; "Done.", "All set." or
 # "Got it." in the chats recorded with those words.
 ACKNOWLEDGED = "acknowledged"
+# A reply held back after a step (`_Turn.held`) in words alone is shown when it has more
+# than this many words or asks a question (`_says_more`): in a sample of 240 replies
+# after a yes on four cases, those with nothing left to say had at most 14 words and no
+# question, and those that said something real were longer or asked.
+HELD_SHOWN_WORDS = 15
+HELD_SHOWN_MARK = "?"
 
 # ---------- the summary of the oldest turns ----------
 
@@ -624,8 +631,9 @@ class _Turn:
     coded: str | None = None
     # the line code writes when this step only changed the screen: an app's new list
     # the person only wanted to see, or `screen` alone (back, close, a tab, an app
-    # opened); the turn ends on it unless the reply after it asks for a tool the repeat
-    # guard would let run (`_Held`)
+    # opened); the turn ends on it unless the reply after it is shown: it asks for a
+    # tool the repeat guard would let run, or says more in words (`_Held`,
+    # `_shown_after_step`)
     screen_line: str | None = None
     # the snapshots rendered in full in this part, by id (`snapshot.render`), so its
     # later requests begin the same; and what the latest request built carried of text
@@ -638,8 +646,7 @@ class _Turn:
     # at this part's first request, so its later requests begin the same
     picture_lines: dict[int, str] | None = None
     # what the turn ends on while the reply after a step is held back (`_stream`): it
-    # ends on it unless that reply asks for a tool the repeat guard would let run
-    # (`_advance`, `_end`)
+    # ends on it unless that reply is shown (`_shown_after_step`, `_advance`, `_end`)
     held: _Held | None = None
 
     def __post_init__(self) -> None:
@@ -1486,12 +1493,14 @@ def _advance(turn: _Turn, *, held: _Held | None = None) -> Generator[Event, None
     The reply after some steps is held back until it ends (`_Turn.held`): the first,
     after changes the user said yes to were all made (`held`, their fact lines,
     `_confirmed`); and the next after any step of this loop or the caller's that only
-    changed the screen (code's line, `_Turn.screen_line`). One that asks for a tool
-    the repeat guard would let run (`_repeated`) and was not cut is shown, and the
-    turn goes on as after any reply; each change's fact line is then kept for the
-    short form of its result (`builder.FACT_LINE`),
-    and code's line is neither shown nor kept: the step's result told the model what
-    it did, and the screen shows it (`_release`, as soon as that reply is recorded).
+    changed the screen (code's line, `_Turn.screen_line`). One that was not cut and
+    asks for a tool the repeat guard would let run (`_repeated`), or says more than a
+    short sentence or asks a question in words alone (`_says_more`), is shown
+    (`_shown_after_step`), and the turn goes on as after any reply: the one in words
+    is its answer. Each change's fact line is then kept for the short form of its
+    result (`builder.FACT_LINE`), and code's line is neither shown nor kept: the
+    step's result told the model what it did, and the screen shows it (`_release`, as
+    soon as that reply is recorded).
     Any other is dropped unseen, and the turn ends on what was held (`_end`,
     `_fall_back`), as it would have with no further look: normally, also when that
     call failed or ran out of time (the failed call stays counted in the turn's calls
@@ -1635,8 +1644,8 @@ def _fall_back(turn: _Turn) -> tuple[str, str | None]:
 
 
 def _release(turn: _Turn) -> None:
-    """The reply held back after a step (`_Turn.held`) asked for a tool and was
-    recorded: the turn goes on, and no longer ends on what it held. Each change's fact
+    """The reply held back after a step (`_Turn.held`) is shown (`_shown_after_step`)
+    and was recorded: the turn no longer ends on what it held. Each change's fact
     line is kept for the short form of its result (`builder.FACT_LINE`); code's line
     after a step that only changed the screen is neither shown nor kept."""
     held, turn.held = turn.held, None
@@ -1792,9 +1801,9 @@ def _stream(
     not recorded. A call that fails before anything was shown leaves no reply.
 
     While the turn holds its reply back (`_Turn.held`), its text is handed out only
-    once it ended asking for a tool the repeat guard would let run (`_repeated`), not
-    cut: then it is recorded as any reply, and the hold is released (`_release`) before
-    any of its events. Any other held reply reached nobody: it is not recorded, its
+    once it ended, not cut, and is to be shown (`_shown_after_step`): then it is
+    recorded as any reply, and the hold is released (`_release`) before any of its
+    events. Any other held reply reached nobody: it is not recorded, its
     call is counted with the turn's calls that left no reply, and it comes back marked
     ``held``."""
     hold = turn.held is not None
@@ -1909,9 +1918,9 @@ def _stream(
 
     text = result.content
     asked_for = [_request_of(made) for made in result.message.get("tool_calls", [])]
-    # A held reply goes on only with a request the repeat guard would let run: one that
-    # asks for nothing but steps already made would only end the turn on the guard.
-    if hold and (cut_by or all(_repeated(turn, made) for made in asked_for)):
+    if hold and (
+        cut_by or not _shown_after_step(turn, text, result.stop_reason, asked_for)
+    ):
         turn.unrecorded.append(
             {
                 "input_tokens": call["prompt_tokens"] or 0,
@@ -1922,7 +1931,7 @@ def _stream(
         return _Reply(text, [], result.stop_reason, cut_by, held=True)
     # Recorded before the `model_call` event (and before a held reply's text is handed
     # out), so a surface that closes the generator there leaves no reply that reached
-    # it unrecorded; and a held reply that goes on releases the hold at once, so such a
+    # it unrecorded; and a held reply that is shown releases the hold at once, so such a
     # surface leaves nothing of what was held after it (`_dropped`).
     entry = record.append_assistant(
         turn.thread_id,
@@ -1944,6 +1953,27 @@ def _stream(
         yield Event("delta", text=text)
     yield Event("model_call", data=call)
     return _Reply(text, entry.payload["requests"], result.stop_reason, cut_by)
+
+
+def _shown_after_step(
+    turn: _Turn, text: str, stop_reason: str | None, asked_for: list[dict]
+) -> bool:
+    """Whether a reply held back after a step (`_Turn.held`), not cut by the user or
+    the deadline, is shown: one that asks for a request the repeat guard would let run
+    (`_repeated`; one that asks for nothing but steps already made would only end the
+    turn on the guard), or, in words alone, one the model ended itself that says more
+    than a short sentence or asks a question (`_says_more`). Any other would only say
+    again what the step's own line or receipt says."""
+    if asked_for:
+        return not all(_repeated(turn, made) for made in asked_for)
+    return stop_reason == "stop" and _says_more(text)
+
+
+def _says_more(text: str) -> bool:
+    """Whether `text` says more than a short sentence (over `HELD_SHOWN_WORDS` words) or
+    asks a question (`HELD_SHOWN_MARK`)."""
+    text = text.strip()
+    return len(text.split()) > HELD_SHOWN_WORDS or HELD_SHOWN_MARK in text
 
 
 def _request_of(made: dict) -> dict:
@@ -2054,12 +2084,12 @@ def _run_tool(
     changed items (``data["changed"]``) as a ``changed`` event, also when it failed
     for others of its items. A list its app's list tool showed, as the only request
     of its reply (`_alone`), either carries the line code writes for the turn's answer
-    unless the model goes on (`_Turn.screen_line`) or, when the person asked something
-    about it (`show_or_question`), is recorded as its rows with details for the model
-    to answer from (the result's ``details``, `builder.LIST_QUESTION`). Beside other
-    requests it is neither: the model answers from all their results, the list read
-    beside its result as any snapshot is. So too `screen` (back, close, a tab, an app
-    opened): alone in its reply, its result carries code's line, with no call to ask
+    unless the reply after it is shown (`_Turn.screen_line`) or, when the person asked
+    something about it (`show_or_question`), is recorded as its rows with details for
+    the model to answer from (the result's ``details``, `builder.LIST_QUESTION`). Beside
+    other requests it is neither: the model answers from all their results, the list
+    read beside its result as any snapshot is. So too `screen` (back, close, a tab, an
+    app opened): alone in its reply, its result carries code's line, with no call to ask
     whether the person asked something.
 
     ``tool_call`` is handed out before the tool runs, so a surface can show a slow
@@ -2466,9 +2496,9 @@ def _resume(
     asked, as after any step; when the reply's requests were all changes the user said
     yes to and all made (none declined, failed or run without asking: `_confirmed`),
     its next reply is held back, and the turn ends on the changes unless that reply
-    asks for a tool (`_advance`; a turn that offers the model no tool ends on them at
-    once). A request said yes to whose result carries the sentence the turn ends with
-    (its ``reply``: a picture started) ends it with that sentence instead
+    is shown (`_advance`, `_shown_after_step`; a turn that offers the model no tool
+    ends on them at once). A request said yes to whose result carries the sentence the
+    turn ends with (its ``reply``: a picture started) ends it with that sentence instead
     (`_coded_answer`), when none of the reply's requests failed."""
     request = {"id": waiting.id, "name": waiting.name, "arguments": waiting.arguments}
     reply = None  # the sentence the change said yes to ends the turn with, if any

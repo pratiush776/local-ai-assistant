@@ -997,6 +997,106 @@ def test_an_empty_reply_after_a_yes_is_not_asked_again(model_server, db, ran):
     assert confirmed_alone(resumed, db, paused[-1]) == DANA_LINE
 
 
+# Replies held back after a step, in words alone: up to `engine.HELD_SHOWN_WORDS` words
+# with no question is a short sentence, dropped; more, or a question, is shown.
+SHORT_CLAIM = "Starred the first email."
+FIFTEEN_WORDS = (
+    "That is all taken care of now, and nothing else is waiting on you today."
+)
+SIXTEEN_WORDS = (
+    "Some healthy snacks are nuts, fresh fruit, yogurt with berries, hummus with "
+    "carrots, and boiled eggs."
+)
+SHORT_QUESTION = "Which one do you mean?"
+# a claim of a change no tool made, in more than a short sentence
+LONG_CLAIM = (
+    "I have added a reminder to call Dana on Thursday and also sent her a short note "
+    "about it."
+)
+
+
+def test_the_held_reply_rule_counts_words_and_questions():
+    assert [len(text.split()) for text in (FIFTEEN_WORDS, SIXTEEN_WORDS)] == [15, 16]
+    assert len(LONG_CLAIM.split()) > engine.HELD_SHOWN_WORDS
+    assert honesty.claims_a_write(LONG_CLAIM)
+    assert not honesty.writes("screen")  # a screen step is no write: the floor reads
+
+
+@pytest.mark.parametrize("words", [SHORT_CLAIM, FIFTEEN_WORDS, ""])
+def test_a_short_reply_in_words_after_a_yes_is_dropped(model_server, db, ran, words):
+    model_server.script(ADD_DANA, reply(words), reply("never asked for"))
+
+    paused = turn(db, "remind me to call Dana tomorrow")
+    resumed = approve(db, paused)
+
+    assert len(model_server.chats) == 2
+    assert confirmed_alone(resumed, db, paused[-1]) == DANA_LINE
+    assert recorded_replies(db) == ["", DANA_LINE]
+    assert fact_lines(db) == []
+
+
+@pytest.mark.parametrize("words", [SIXTEEN_WORDS, SHORT_QUESTION])
+def test_a_reply_in_words_after_a_yes_that_says_more_or_asks_is_its_answer(
+    model_server, db, ran, words
+):
+    model_server.script(ADD_DANA, reply(words), reply("never asked for"))
+
+    paused = turn(db, "remind me to call Dana tomorrow and tell me some healthy snacks")
+    resumed = approve(db, paused)
+
+    # shown and recorded as the turn's answer, which ends the turn: no further call
+    assert len(model_server.chats) == 2
+    assert said(resumed) == done(resumed).text == words
+    assert kinds(resumed) == ["tool_call", "tool_result", "delta", "model_call", "done"]
+    assert "spoken" not in done(resumed).data and "stopped" not in done(resumed).data
+    assert done(resumed).data["steps"] == 2  # the first part's call and this one
+    assert recorded_replies(db) == ["", words]
+    assert "acknowledged" not in [what for what, _ in notes(db)]
+    # the change's fact line is kept for the short form of its result, as for a reply
+    # that goes on with a tool
+    [kept] = fact_lines(db)
+    assert kept == {"request_id": paused[-1].data["request_id"], "line": DANA_LINE}
+    # read back: the card, then the words
+    [only] = engine.turns(THREAD, db_path=db)
+    assert [p["type"] for p in only["parts"]] == ["decision", "text"]
+    assert only["parts"][-1]["text"] == words
+    assert last_shown(db) == words
+    # the next request reads the words as the turn's reply
+    model_server.script(reply("You're welcome."))
+    turn(db, "thanks")
+    assert messages(model_server.chats[-1])[-2] == {
+        "role": "assistant",
+        "content": words,
+    }
+
+
+def test_a_long_claim_after_a_yes_is_checked_by_the_honesty_floor_as_any_answer(
+    model_server, db, ran
+):
+    model_server.script(ADD_DANA, reply(LONG_CLAIM))
+
+    resumed = approve(db, turn(db, "remind me to call Dana tomorrow"))
+
+    # the change the yes made is a real write, so the floor, run on this answer as on
+    # any final answer, has nothing to correct in this turn
+    assert said(resumed) == done(resumed).text == LONG_CLAIM
+    assert "corrected_claim" not in done(resumed).data
+    assert recorded_replies(db) == ["", LONG_CLAIM]
+
+
+def test_a_long_reply_after_a_yes_cut_off_by_the_output_cap_is_dropped(
+    model_server, db, ran
+):
+    model_server.script(ADD_DANA, reply(SIXTEEN_WORDS, done_reason="length"))
+
+    paused = turn(db, "remind me to call Dana tomorrow")
+    resumed = approve(db, paused)
+
+    assert confirmed_alone(resumed, db, paused[-1]) == DANA_LINE
+    assert recorded_replies(db) == ["", DANA_LINE]
+    assert done(resumed).data["steps"] == 3  # the dropped call counts as a step
+
+
 def test_a_turn_that_goes_on_after_a_yes_may_say_the_change_was_made(
     model_server, db, ran
 ):
@@ -1117,6 +1217,81 @@ def test_a_lone_screen_step_then_a_reply_with_a_tool_goes_on(model_server, db, m
     assert "stopped" not in done(events).data
     assert recorded_replies(db) == ["", "Looking that up.", "Nuts and fruit are good."]
     assert "Closed Mail." not in last_shown(db)
+
+
+@pytest.mark.parametrize("words", [SHORT_CLAIM, FIFTEEN_WORDS])
+def test_a_short_reply_in_words_after_a_lone_screen_step_is_dropped(
+    model_server, db, moves, words
+):
+    model_server.script(CLOSE_MAIL, reply(words), reply("never asked for"))
+
+    events = turn(db, "close the mail app")
+
+    assert len(model_server.chats) == 2
+    assert said(events) == done(events).text == "Closed Mail."
+    assert "stopped" not in done(events).data
+    assert recorded_replies(db) == ["", "Closed Mail."]
+
+
+@pytest.mark.parametrize("words", [SIXTEEN_WORDS, SHORT_QUESTION])
+def test_a_reply_in_words_after_a_lone_screen_step_that_says_more_or_asks_is_its_answer(
+    model_server, db, moves, words
+):
+    model_server.script(CLOSE_MAIL, reply(words), reply("never asked for"))
+
+    events = turn(db, "close mail and tell me some healthy snacks")
+
+    # shown and recorded as the turn's answer, which ends the turn: no further call;
+    # code's line is neither shown nor recorded, and the step keeps its own events
+    assert len(model_server.chats) == 2
+    assert kinds(events) == [
+        "model_call",
+        "tool_call",
+        "tool_result",
+        "show",
+        "delta",
+        "model_call",
+        "done",
+    ]
+    assert said(events) == done(events).text == words
+    assert "stopped" not in done(events).data and "spoken" not in done(events).data
+    assert done(events).data["steps"] == 2
+    assert recorded_replies(db) == ["", words]
+    assert last_shown(db) == words
+    # the next request reads the words as the turn's reply
+    model_server.script(reply("Sure."))
+    turn(db, "thanks")
+    assert messages(model_server.chats[-1])[-2] == {
+        "role": "assistant",
+        "content": words,
+    }
+
+
+def test_a_long_false_claim_after_a_lone_screen_step_gets_the_honesty_correction(
+    model_server, db, moves
+):
+    model_server.script(CLOSE_MAIL, reply(LONG_CLAIM))
+
+    events = turn(db, "close mail and remind me to call Dana")
+
+    # no write ran this turn: the floor corrects the shown answer as any final answer
+    assert said(events) == f"{LONG_CLAIM}{SEP}{honesty.CORRECTION}"
+    assert done(events).text == f"{LONG_CLAIM}{SEP}{honesty.CORRECTION}"
+    assert done(events).data["corrected_claim"] is True
+    assert recorded_replies(db) == ["", LONG_CLAIM, honesty.CORRECTION]
+
+
+def test_a_long_reply_after_a_lone_screen_step_cut_off_by_the_output_cap_is_dropped(
+    model_server, db, moves
+):
+    model_server.script(CLOSE_MAIL, reply(SIXTEEN_WORDS, done_reason="length"))
+
+    events = turn(db, "close the mail app")
+
+    assert said(events) == done(events).text == "Closed Mail."
+    assert "stopped" not in done(events).data
+    assert recorded_replies(db) == ["", "Closed Mail."]
+    assert done(events).data["steps"] == 3  # the dropped call counts as a step
 
 
 def test_a_list_only_to_see_then_a_screen_step_then_no_tool_ends_on_its_line(
