@@ -346,11 +346,17 @@ def written_from(thread_id: str, request_id: str, *, db_path: Path) -> Snapshot 
     )
     if reply is None:
         return None
+    return latest_in([e for e in entries if e.id < reply.id], reply.turn_id)
+
+
+def latest_in(entries: Sequence[thread_record.Entry], turn_id: str) -> Snapshot | None:
+    """The newest snapshot recorded among `entries` in the turn `turn_id`: the one a
+    reply of that turn written after them is written from; None when it has none."""
     return next(
         (
             Snapshot.of(e.payload["data"])
             for e in reversed(entries)
-            if e.id < reply.id and e.turn_id == reply.turn_id and _is(e, NOTE)
+            if e.turn_id == turn_id and _is(e, NOTE)
         ),
         None,
     )
@@ -401,6 +407,22 @@ def request(thread_id: str, request_id: str, db_path: Path) -> Iterator[None]:
         _running.reset(token)
 
 
+# The snapshot the reply whose requests are being settled was written from
+# (`settling`): that reply is not recorded yet, so `written_from` can not find it.
+_settling: ContextVar[Snapshot | None] = ContextVar("snapshot_settling", default=None)
+
+
+@contextmanager
+def settling(written: Snapshot | None) -> Iterator[None]:
+    """For the block: the requests settled in it (`registry.settle`) are of a reply
+    written from `written` (`latest_in`), which `seen` gives them."""
+    token = _settling.set(written)
+    try:
+        yield
+    finally:
+        _settling.reset(token)
+
+
 def running() -> str | None:
     """The id of the request being run (`request`), or None outside one."""
     place = _running.get()
@@ -409,11 +431,12 @@ def running() -> str | None:
 
 def seen() -> Snapshot | None:
     """The snapshot the reply holding the request being run was written from
-    (`written_from`), under `request`; None outside one, or when it was written from
-    none. A tool that opens an item keeps the list it was opened from with it."""
+    (`written_from`), under `request`; under `settling`, the one the reply whose
+    requests are settled was written from; None outside both, or when it was written
+    from none. A tool that opens an item keeps the list it was opened from with it."""
     place = _running.get()
     if place is None:
-        return None
+        return _settling.get()
     thread_id, request_id, db_path = place
     return written_from(thread_id, request_id, db_path=db_path)
 

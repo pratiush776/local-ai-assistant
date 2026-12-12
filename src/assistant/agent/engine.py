@@ -1947,14 +1947,16 @@ def _stream(
 
     text = result.content
     calls = result.message.get("tool_calls", [])
-    # the record is read for the question waiting only when a tool asked for settles
+    # the record is read for what the requests are settled against only when a tool
+    # asked for settles
     named = (
         registry.get(str((m.get("function") or {}).get("name") or "").strip())
         for m in calls
     )
     settles = any(tool is not None and tool.settle is not None for tool in named)
-    waiting = _waiting_question(turn) if settles else None
-    asked_for = [_request_of(made, waiting=waiting) for made in calls]
+    waiting, written = _settling(turn) if settles else (None, None)
+    with snapshot.settling(written):
+        asked_for = [_request_of(made, waiting=waiting) for made in calls]
     if hold and (
         cut_by or not _shown_after_step(turn, text, result.stop_reason, asked_for)
     ):
@@ -2018,9 +2020,10 @@ def _request_of(made: dict, *, waiting: dict | None) -> dict:
     arrive as JSON text are read; anything that is not an object becomes {} (the tool
     then answers that its arguments are missing, which the model can act on). Then
     the request is settled (`registry.settle`) against the question `waiting` in the
-    chat (`_waiting_question`): what it names relative to now, or the question it
-    corrects, is fixed here, perhaps as another tool's request, so the card, the yes
-    and the model's later calls all read the same request."""
+    chat (`_settling`; under `snapshot.settling`, the screen its reply was written
+    from): what it names relative to now, or the question it corrects, is fixed here,
+    perhaps as another tool's request, so the card, the yes and the model's later
+    calls all read the same request."""
     function = made.get("function") or {}
     arguments = function.get("arguments")
     if isinstance(arguments, str):
@@ -2517,17 +2520,20 @@ def _left_waiting(before: list[record.Entry]) -> list[dict]:
     return [old for old in asked if old["id"] in undecided]
 
 
-def _waiting_question(turn: _Turn) -> dict | None:
-    """The question a request of `turn` may correct (`registry.settle`), as the record
-    holds it: the newest one the turn just before it left waiting (`_left_waiting`),
-    while `turn` has asked none of its own; else None. Once the turn asks a question,
-    that one is the newest."""
+def _settling(turn: _Turn) -> tuple[dict | None, snapshot.Snapshot | None]:
+    """What a reply of `turn` about to be recorded is settled against
+    (`registry.settle`), from one read of the record: the question its requests may
+    correct, as the record holds it, and the snapshot the reply was written from
+    (`snapshot.latest_in`). The question is the newest one the turn just before it left
+    waiting (`_left_waiting`), while `turn` has asked none of its own; else None. Once
+    the turn asks a question, that one is the newest."""
     entries = turn.entries()
     own = [e for e in entries if e.turn_id == turn.turn_id]
+    written = snapshot.latest_in(own, turn.turn_id)
     if any(e.kind == "note" and e.payload["what"] == "approval_requested" for e in own):
-        return None
+        return None, written
     left = _left_waiting([e for e in entries if e.id < own[0].id])
-    return left[-1] if left else None
+    return (left[-1] if left else None), written
 
 
 def _waiting_for_approval(

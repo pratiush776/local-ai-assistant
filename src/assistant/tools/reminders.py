@@ -328,21 +328,28 @@ def _change(
 
 def _settle_update(args: dict, waiting: dict | None) -> tuple[str, dict]:
     """A change asked while the question waiting in the chat is an `add_reminder`, that
-    names no stored reminder (no id, or one that is none), as a correction of that
-    question: the `add_reminder` with its values and the text, date and time the change
-    gives (an empty time removes it; a reminder not yet added is not done), asked,
-    shown and run as a second `add_reminder` is. A change that gives a number is given
-    back as it is: the number names a row of the list its reply was written from, which
-    is read once the reply is recorded. So is one with an argument the tool does not
-    take, for `check` to refuse, and any other change."""
+    names no stored reminder, as a correction of that question: the `add_reminder` with
+    its values and the text, date and time the change gives (an empty time removes it;
+    a reminder not yet added is not done), asked, shown and run as a second
+    `add_reminder` is. A change names no reminder when its number names no reminder row
+    of the list its reply was written from (`snapshot.seen`, under `snapshot.settling`;
+    the number wins over an id, as in `_named`), or, with no number, when it gives no id
+    or one that is none. One whose number can not be read, or with an argument the
+    tool does not take, is given back as it is, for `check` to refuse; so is any other
+    change."""
     if (
         waiting is None
         or waiting["name"] != "add_reminder"
-        or args.get("number") is not None
         or not set(args) <= set(update_reminder.parameters["properties"])
     ):
         return "update_reminder", args
-    if args.get("reminder_id") is not None:
+    if args.get("number") is not None:
+        n = _whole(args["number"])
+        if n is None or (
+            snapshot.resolve(snapshot.seen(), n, reminders_view.KIND) is not None
+        ):
+            return "update_reminder", args
+    elif args.get("reminder_id") is not None:
         store.ensure_ready()  # settled before the checks that make the tables
         if _row(args["reminder_id"]) is not None:
             return "update_reminder", args

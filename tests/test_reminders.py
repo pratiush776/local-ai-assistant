@@ -12,8 +12,8 @@ import pytest
 from fake_model_server import final, reply, tool_call
 
 from assistant import clock, surface
-from assistant.agent import engine
-from assistant.app_view import Ref
+from assistant.agent import engine, snapshot
+from assistant.app_view import Ref, What
 from assistant.conversations import record
 from assistant.tools import registry, store
 from assistant.tools.tool import Card, Failure, Row
@@ -782,6 +782,7 @@ def test_a_reminder_from_now_it_can_not_read_is_refused_before_any_card(
 # ---------- a change aimed at the reminder still on its card ----------
 
 AT_FOUR = {"text": "Submit the receipt", "date": "2024-05-16", "time": "16:00"}
+NOT_A_NUMBER = "number is a whole number, such as 2."
 NOT_NAMED = (
     "Say which reminder: its number in the list on the screen (number), or its id "
     "(reminder_id)."
@@ -857,6 +858,30 @@ def _results(events) -> list[tuple]:
                 },
             ],
         ),
+        (  # a number, with no list on the screen: it names no row
+            {"number": 1, "text": "Send the expense receipt to finance"},
+            {**AT_FOUR, "text": "Send the expense receipt to finance"},
+            [
+                {
+                    "label": "Reminder",
+                    "value": "Send the expense receipt to finance",
+                    "was": "Submit the receipt",
+                },
+                {"label": "When", "value": "Thursday, May 16 at 4:00 PM", "was": None},
+            ],
+        ),
+        (
+            {"number": 1, "time": "17:00"},
+            {**AT_FOUR, "time": "17:00"},
+            [
+                {"label": "Reminder", "value": "Submit the receipt", "was": None},
+                {
+                    "label": "When",
+                    "value": "Thursday, May 16 at 5:00 PM",
+                    "was": "4:00 PM",
+                },
+            ],
+        ),
         (  # an empty time removes it
             {"time": ""},
             {"text": "Submit the receipt", "date": "2024-05-16"},
@@ -928,13 +953,99 @@ def test_a_change_that_names_a_stored_reminder_changes_it_while_an_add_waits(
     assert _asked(log)[-1] == ("update_reminder", {"reminder_id": 1, "time": "09:00"})
 
 
-def test_a_change_that_gives_a_number_is_left_as_asked_while_an_add_waits(
+def _two_on_the_screen() -> snapshot.Snapshot:
+    """Reminders #1 and #2 stored, and the Today list of them on the screen."""
+    add("Pay rent", "2024-05-15")
+    add("Call the bank", "2024-05-15")
+    return snapshot.Snapshot(
+        snapshot.new_id(),
+        "screen",
+        None,
+        "reminders",
+        What("today", None, "today"),
+        ((Ref("reminder", "1"), 1), (Ref("reminder", "2"), 2)),
+        None,
+    )
+
+
+def test_a_number_that_names_a_row_on_the_screen_changes_it_while_an_add_waits(
+    db, model_server, tmp_path
+):
+    log = tmp_path / "a.db"
+    on_screen = _two_on_the_screen()
+    model_server.script(
+        _asks("add_reminder", AT_FOUR),
+        _asks("update_reminder", {"number": 1, "time": "09:00"}),
+    )
+    first = _say(log, "remind me thursday at four to submit the receipt")[-1]
+
+    pause = list(
+        engine.run_turn(
+            "t-fix",
+            "make the first one nine",
+            surface="gui",
+            screen=on_screen,
+            db_path=log,
+        )
+    )[-1]
+
+    # the row's reminder is changed, as without a card waiting
+    assert (pause.kind, pause.text) == ("approval_request", "update_reminder")
+    decision = pause.data["decision"]
+    assert decision["title"] == "Change this reminder?"
+    assert decision["replaces"] is None
+    assert decision["rows"][0] == {
+        "label": "Reminder",
+        "value": "Pay rent",
+        "was": None,
+    }
+    assert _asked(log) == [
+        ("add_reminder", AT_FOUR),
+        ("update_reminder", {"number": 1, "time": "09:00"}),
+    ]
+    # the add's card is left as it is: not replaced, nothing added
+    earlier, _ = engine.turns("t-fix", db_path=log)
+    assert earlier["parts"][-1]["outcome"] != "replaced"
+    assert earlier["parts"][-1]["decision"]["request_id"] == first.data["request_id"]
+    assert stored() == [
+        (1, "Pay rent", "2024-05-15", None, 0),
+        (2, "Call the bank", "2024-05-15", None, 0),
+    ]
+
+
+def test_a_number_past_the_rows_on_the_screen_corrects_the_card(
+    db, model_server, tmp_path
+):
+    log = tmp_path / "a.db"
+    on_screen = _two_on_the_screen()
+    model_server.script(
+        _asks("add_reminder", AT_FOUR),
+        _asks("update_reminder", {"number": 5, "time": "17:00"}),
+    )
+    first = _say(log, "remind me thursday at four to submit the receipt")[-1]
+
+    pause = list(
+        engine.run_turn(
+            "t-fix", "make it five", surface="gui", screen=on_screen, db_path=log
+        )
+    )[-1]
+
+    assert (pause.kind, pause.text) == ("approval_request", "add_reminder")
+    assert pause.data["decision"]["replaces"] == first.data["request_id"]
+    assert _asked(log)[-1] == ("add_reminder", {**AT_FOUR, "time": "17:00"})
+
+    _decide(log, pause, True)
+
+    assert stored()[-1] == (3, "Submit the receipt", "2024-05-16", "17:00", 0)
+
+
+def test_a_number_that_can_not_be_read_is_left_as_asked_while_an_add_waits(
     db, model_server, tmp_path
 ):
     log = tmp_path / "a.db"
     model_server.script(
         _asks("add_reminder", AT_FOUR),
-        _asks("update_reminder", {"number": 1, "time": "17:00"}),
+        _asks("update_reminder", {"number": "first", "time": "17:00"}),
         reply("Which reminder?"),
     )
     _say(log, "remind me thursday at four to submit the receipt")
@@ -942,9 +1053,11 @@ def test_a_change_that_gives_a_number_is_left_as_asked_while_an_add_waits(
     events = _say(log, "make the first one five")
 
     assert "approval_request" not in [e.kind for e in events]
-    assert _asked(log)[-1] == ("update_reminder", {"number": 1, "time": "17:00"})
-    [(_, ok)] = _results(events)
-    assert ok is False
+    assert _asked(log)[-1] == (
+        "update_reminder",
+        {"number": "first", "time": "17:00"},
+    )
+    assert _results(events) == [(NOT_A_NUMBER, False)]
     assert stored() == []
 
 
