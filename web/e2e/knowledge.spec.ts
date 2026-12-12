@@ -1,0 +1,386 @@
+import { join } from 'node:path'
+import type { Page, Request } from '@playwright/test'
+import { expect, test } from './fixtures'
+
+// Knowledge in the island: everything Splash keeps about the person in one list (people,
+// memories, files), an item opened, a memory corrected or erased. Against the stand-in
+// (mock/server.mjs), which starts each test afresh: 38 memories (one from a chat that was
+// deleted), 5 people, 4 files (two being read). Opening, searching, following a link and
+// going back send nothing; a correction and an erase are the changes, sent by hand.
+
+const WIDTHS = [320, 390, 720, 864, 1024, 1440, 1920]
+const HEIGHT = 900
+
+const DENTIST = 'Your dentist is Dr. Okoye at Harbor Dental.'
+const DEPOSIT = 'Mark agreed to return the deposit within 21 days of moving out.'
+
+/** A new, empty chat, opened. Returns its id. */
+async function openNewChat(page: Page): Promise<string> {
+  const created = await page.request.post('/v0/threads')
+  const { thread_id: id } = (await created.json()) as { thread_id: string }
+  await page.goto(`/c/${id}`)
+  await expect(page.getByLabel('Message Splash')).toBeVisible()
+  return id
+}
+
+/** Sends `text` from the keyboard and waits for the answer. */
+async function say(page: Page, text: string, answer: string | RegExp) {
+  const field = page.getByLabel('Message Splash')
+  await field.focus()
+  await page.keyboard.type(text)
+  await page.keyboard.press('Enter')
+  await expect(page.locator('main').getByText(answer)).toBeVisible()
+}
+
+const app = (page: Page) => page.getByRole('region', { name: 'Knowledge' })
+const box = (page: Page) => app(page).getByLabel('Search people, memories and files')
+const back = (page: Page) => page.locator('#knowledge-back')
+const heading = (page: Page) => page.locator('#item-heading')
+const scroller = (page: Page) => page.locator('.island-scroll').first()
+const rows = (page: Page) => page.locator('.island-scroll [data-row]')
+/** A row of the list, by the start of its title. */
+const row = (page: Page, title: string) =>
+  app(page).locator('[data-row] > button').filter({ hasText: title })
+
+/** Waits for the island's morph to end, open. */
+async function grown(page: Page) {
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  await page.waitForFunction(() =>
+    document
+      .querySelector('.island')
+      ?.getAnimations({ subtree: true })
+      .every((animation) => !(animation instanceof CSSTransition) || animation.playState !== 'running'),
+  )
+}
+
+/** Waits for the fonts and for every fade and morph to end. */
+async function still(page: Page) {
+  await page.evaluate(async () => {
+    await document.fonts.ready
+    const moving = document
+      .getAnimations()
+      .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
+    await Promise.all(moving.map((animation) => animation.finished.catch(() => {})))
+  })
+}
+
+/**
+ * Waits for the island to fit what it holds: its height set from its content (a change of
+ * the content eases it there), that easing begun and ended, the fonts in.
+ */
+async function fitted(page: Page) {
+  await page.waitForFunction(() => {
+    const island = document.querySelector<HTMLElement>('.island')
+    const content = document.querySelector<HTMLElement>('.island-content')
+    return !!island && !!content && island.style.getPropertyValue('--island-h') === `${content.offsetHeight}px`
+  })
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+  await still(page)
+}
+
+/** Knowledge from the Apps menu: of the docked panel, or of the chats sheet where it is not docked. */
+async function openKnowledge(page: Page) {
+  const sheet = page.getByRole('button', { name: 'Chats', exact: true })
+  if (await sheet.isVisible()) {
+    await sheet.click()
+    await page.getByRole('dialog', { name: 'Chats' }).getByRole('button', { name: 'Apps' }).click()
+  } else {
+    await page.getByRole('button', { name: 'Apps' }).click()
+  }
+  await page.getByRole('menuitem', { name: 'Knowledge' }).click()
+  await grown(page)
+  await expect(rows(page)).toHaveCount(25)
+}
+
+/** Searches for `words`, typed, and waits for the list that answers. */
+async function search(page: Page, words: string) {
+  await box(page).fill(words)
+  await expect(app(page).getByText('Recent', { exact: true })).toHaveCount(0)
+}
+
+/** Every call the page makes from now on that is not a read: method and path. */
+function writesSent(page: Page): string[] {
+  const sent: string[] = []
+  page.on('request', (request: Request) => {
+    const url = new URL(request.url())
+    if (request.method() !== 'GET' && url.pathname.startsWith('/v0/')) sent.push(`${request.method()} ${url.pathname}`)
+  })
+  return sent
+}
+
+/** What scrolls sideways: the page itself, or any box but a table's or a code block's. */
+async function sidewaysScrollers(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const found: string[] = []
+    const root = document.documentElement
+    if (root.scrollWidth > root.clientWidth) found.push(`the page: ${root.scrollWidth} > ${root.clientWidth}`)
+    for (const el of document.querySelectorAll<HTMLElement>('body *')) {
+      if (el.closest('.table-box, pre')) continue
+      const overflow = getComputedStyle(el).overflowX
+      if (overflow !== 'auto' && overflow !== 'scroll') continue
+      if (el.scrollWidth > el.clientWidth) {
+        found.push(`${el.tagName.toLowerCase()}.${el.className}: ${el.scrollWidth} > ${el.clientWidth}`)
+      }
+    }
+    return found
+  })
+}
+
+test('on the new-chat screen Knowledge opens from Apps; a search answers as typing pauses, the box keeps the focus; emptied, Recent is back; nothing is sent', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
+  const sent = writesSent(page)
+  await openKnowledge(page)
+  await expect(app(page).getByText('Recent', { exact: true })).toBeVisible()
+  // Newest first: the two files being read, the one of unknown size with no progress line.
+  await expect(rows(page).nth(0)).toContainText('Bayline Movers quote.pdf')
+  await expect(rows(page).nth(1)).toContainText('Tenancy deposit guide.pdf')
+  await expect(rows(page).nth(0).locator('[style*="scale"]')).toHaveCount(0)
+  await expect(rows(page).nth(1).locator('[style*="scale"]')).toHaveCount(1)
+
+  await box(page).click()
+  await page.keyboard.type('mark', { delay: 40 })
+  await expect(rows(page)).toHaveCount(2)
+  await expect(row(page, 'Mark Ostrow')).toBeVisible()
+  await expect(row(page, DEPOSIT)).toContainText('From a chat that was deleted')
+  await expect(box(page)).toBeFocused()
+
+  await page.keyboard.type('zzzz')
+  await expect(app(page).getByText('Nothing matches.')).toBeVisible()
+  await expect(box(page)).toBeFocused()
+  await box(page).fill('')
+  await expect(app(page).getByText('Recent', { exact: true })).toBeVisible()
+  await expect(rows(page)).toHaveCount(25)
+  await expect(box(page)).toBeFocused()
+
+  // The list goes on as it scrolls, to its 47 items.
+  await scroller(page).evaluate((list) => list.scrollTo({ top: list.scrollHeight }))
+  await expect(rows(page)).toHaveCount(47)
+
+  await expect(page).toHaveURL(/\/$/)
+  expect(sent).toEqual([])
+})
+
+test('a person opened, a link followed to a memory, and back twice: each way back named after where it goes, the focus where the person was, the list where it was scrolled', async ({ page }) => {
+  await openNewChat(page)
+  const sent = writesSent(page)
+  await openKnowledge(page)
+
+  // Scrolled down a little, then Mark opened by keyboard.
+  await scroller(page).evaluate((list) => list.scrollTo({ top: 120 }))
+  const top = await scroller(page).evaluate((list) => list.scrollTop)
+  expect(top).toBeGreaterThan(0)
+  await row(page, 'Mark Ostrow').focus()
+  await page.keyboard.press('Enter')
+  await expect(heading(page)).toHaveText('Mark Ostrow')
+  await expect(heading(page)).toBeFocused()
+  await expect(back(page)).toHaveText('Back to Knowledge')
+  await expect(app(page).getByText('Person', { exact: true })).toBeVisible()
+  await expect(app(page).getByText('mark@ostrowproperties.example')).toBeVisible()
+  await expect(app(page).getByText('Waiting for your yes')).toBeVisible()
+
+  await app(page).getByRole('button', { name: DEPOSIT }).click()
+  await expect(heading(page)).toHaveText(DEPOSIT)
+  await expect(heading(page)).toBeFocused()
+  await expect(back(page)).toHaveText('Back to Mark Ostrow')
+  await expect(app(page).getByText('From a chat that was deleted')).toBeVisible()
+  await expect(app(page).getByRole('button', { name: 'Open chat' })).toHaveCount(0)
+
+  await back(page).click()
+  await expect(heading(page)).toHaveText('Mark Ostrow')
+  await expect(page.locator('#knowledge-link-memory-memory-6')).toBeFocused()
+  await back(page).click()
+  await expect(app(page).getByText('Recent', { exact: true })).toBeVisible()
+  await expect(row(page, 'Mark Ostrow')).toBeFocused()
+  expect(await scroller(page).evaluate((list) => list.scrollTop)).toBe(top)
+  expect(sent).toEqual([])
+})
+
+test("a memory's chat opens from it; a file shows the memories from it", async ({ page }) => {
+  await openNewChat(page)
+  await openKnowledge(page)
+  await search(page, 'lease 2026')
+  await row(page, 'Lease 2026.pdf').click()
+  await expect(heading(page)).toHaveText('Lease 2026.pdf')
+  await expect(app(page).getByText(/^Added .* · Ready$/)).toBeVisible()
+  await app(page).getByRole('button', { name: /^The lease asks/ }).click()
+  await expect(back(page)).toHaveText('Back to Lease 2026.pdf')
+  await back(page).click()
+  await back(page).click()
+
+  await search(page, 'dentist is')
+  await row(page, DENTIST).click()
+  await expect(app(page).getByText(/^A chat on /)).toBeVisible()
+  await app(page).getByRole('button', { name: 'Open chat' }).click()
+  await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  await expect(page.locator('main').getByText('Dentist appointment').first()).toBeVisible()
+})
+
+test('a memory corrected: each refusal says why under the field; made, its words change, and the chat says so', async ({ page }) => {
+  await openNewChat(page)
+  await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
+  await openKnowledge(page)
+  await search(page, 'dentist is')
+  await row(page, DENTIST).click()
+  await expect(heading(page)).toBeFocused()
+
+  await app(page).getByRole('button', { name: 'Correct' }).click()
+  const field = app(page).getByLabel("The memory's words")
+  await expect(field).toBeFocused()
+  await expect(field).toHaveValue(DENTIST)
+  const save = app(page).getByRole('button', { name: 'Save' })
+
+  await field.fill('   ')
+  await save.click()
+  await expect(app(page).getByText('Write what Splash should remember.')).toBeVisible()
+  await field.fill('x'.repeat(2001))
+  await save.click()
+  await expect(app(page).getByText('That is too long.')).toBeVisible()
+  await field.fill("Priya's birthday is on March 3.")
+  await save.click()
+  await expect(app(page).getByText('Splash already remembers that.')).toBeVisible()
+  await field.fill('Your dentist is unreachable today.')
+  await save.click()
+  await expect(app(page).getByText("Couldn't save that just now.")).toBeVisible()
+
+  // Its own words: the field closes saying nothing. Cancel closes it too, the focus back on Correct.
+  await field.fill(DENTIST)
+  await save.click()
+  await expect(field).toHaveCount(0)
+  await expect(app(page).getByRole('button', { name: 'Correct' })).toBeFocused()
+  await app(page).getByRole('button', { name: 'Correct' }).click()
+  await app(page).getByRole('button', { name: 'Cancel' }).click()
+  await expect(heading(page)).toHaveText(DENTIST)
+  await expect(app(page).getByRole('button', { name: 'Correct' })).toBeFocused()
+
+  // Changed meanwhile: the memory is read again, and says so.
+  await app(page).getByRole('button', { name: 'Correct' }).click()
+  await field.fill('Rewritten meanwhile.')
+  await save.click()
+  await expect(app(page).getByText('This memory just changed. Look at it again.')).toBeVisible()
+  await expect(heading(page)).toHaveText(`${DENTIST} Splash wrote this again.`)
+
+  await app(page).getByRole('button', { name: 'Correct' }).click()
+  await field.fill('Your dentist is Dr. Okoye, at Harbor Dental on Pier Road.')
+  await save.click()
+  await expect(heading(page)).toHaveText('Your dentist is Dr. Okoye, at Harbor Dental on Pier Road.')
+  await expect(page.locator('main').getByText('You corrected a memory.', { exact: true })).toBeVisible()
+  await back(page).click()
+  await expect(row(page, 'Your dentist is Dr. Okoye, at Harbor Dental on Pier Road.')).toBeVisible()
+})
+
+test('a memory erased: the confirm, Escape and Keep it keep it; Erase takes it out of the list, the chat says so, and after a reload it is still gone', async ({ page }) => {
+  await openNewChat(page)
+  await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
+  await openKnowledge(page)
+  await search(page, 'dentist is')
+  await row(page, DENTIST).click()
+
+  const erase = app(page).getByRole('button', { name: 'Erase', exact: true })
+  await erase.click()
+  const confirm = app(page).getByRole('group', { name: 'Erase this memory?' })
+  await expect(confirm).toBeVisible()
+  await expect(confirm).toContainText(DENTIST)
+  await expect(confirm).toContainText(
+    'Splash will stop using it. The chat it came from stays, and Splash may learn it again from a later chat.',
+  )
+  await expect(confirm.getByRole('button', { name: 'Keep it' })).toBeFocused()
+  await expect(app(page).locator('p[aria-live="polite"].sr-only')).toHaveText('Erase this memory?')
+
+  // Escape keeps it, and the island stays open.
+  await page.keyboard.press('Escape')
+  await expect(confirm).toHaveCount(0)
+  await expect(app(page)).toBeVisible()
+  await expect(erase).toBeFocused()
+  await erase.click()
+  await confirm.getByRole('button', { name: 'Keep it' }).click()
+  await expect(confirm).toHaveCount(0)
+  await expect(erase).toBeFocused()
+
+  await erase.click()
+  await confirm.getByRole('button', { name: 'Erase', exact: true }).click()
+  await expect(heading(page)).toHaveCount(0)
+  await expect(back(page)).toHaveCount(0)
+  await expect(app(page).getByText('Nothing matches.')).toBeVisible()
+  await expect(page.locator('main').getByText('You erased a memory.', { exact: true })).toBeVisible()
+
+  await page.reload()
+  await expect(page.locator('main').getByText('You erased a memory.', { exact: true })).toBeVisible()
+  await openKnowledge(page)
+  await search(page, 'dentist')
+  await expect(app(page).getByText('Dr. Amara Okoye')).toBeVisible()
+  await expect(row(page, DENTIST)).toHaveCount(0)
+})
+
+test('a memory erased after a link was followed goes back to the item it was opened from, which no longer links it', async ({ page }) => {
+  await openNewChat(page)
+  await openKnowledge(page)
+  await row(page, 'Mark Ostrow').click()
+  await app(page).getByRole('button', { name: DEPOSIT }).click()
+  await app(page).getByRole('button', { name: 'Erase', exact: true }).click()
+  await app(page).getByRole('group', { name: 'Erase this memory?' }).getByRole('button', { name: 'Erase', exact: true }).click()
+  await expect(heading(page)).toHaveText('Mark Ostrow')
+  await expect(heading(page)).toBeFocused()
+  await expect(back(page)).toHaveText('Back to Knowledge')
+  await expect(app(page).getByText('Memories that mention them')).toHaveCount(0)
+  await back(page).click()
+  await expect(row(page, DEPOSIT)).toHaveCount(0)
+})
+
+test('Knowledge fits every width in both themes, the list, a person, a memory and the erase confirm; screenshots at 720 and 1440', async ({ page }) => {
+  test.setTimeout(180_000)
+  const screens = join(test.info().project.outputDir, 'screens')
+  await page.goto('/')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme })
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: HEIGHT })
+      await page.goto('/')
+      await expect(page.locator('html')).toHaveAttribute('data-theme', scheme)
+      await openKnowledge(page)
+      const shots: [string, () => Promise<void>][] = [
+        ['front', async () => {}],
+        [
+          'person',
+          async () => {
+            await search(page, 'Theo')
+            await row(page, 'Theo Vandenberghe').click()
+            await expect(heading(page)).toHaveText('Theo Vandenberghe')
+          },
+        ],
+        [
+          'mark',
+          async () => {
+            await back(page).click()
+            await search(page, 'Mark Ostrow')
+            await row(page, 'Mark Ostrow').click()
+            await expect(heading(page)).toHaveText('Mark Ostrow')
+          },
+        ],
+        [
+          'memory',
+          async () => {
+            await app(page).getByRole('button', { name: DEPOSIT }).click()
+            await expect(heading(page)).toHaveText(DEPOSIT)
+          },
+        ],
+        [
+          'erase',
+          async () => {
+            await app(page).getByRole('button', { name: 'Erase', exact: true }).click()
+            await expect(app(page).getByRole('group', { name: 'Erase this memory?' })).toBeVisible()
+          },
+        ],
+      ]
+      for (const [name, reach] of shots) {
+        await reach()
+        await fitted(page)
+        expect(await sidewaysScrollers(page), `${name} at ${width}, ${scheme}`).toEqual([])
+        if (width === 720 || width === 1440) {
+          await page.screenshot({ path: join(screens, `knowledge-${name}-${width}-${scheme}.png`) })
+        }
+      }
+    }
+  }
+})

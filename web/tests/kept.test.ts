@@ -24,10 +24,11 @@ import { asked, reminder, text } from './helpers'
 const api = {} as Api
 
 const APPS = [
-  { app: 'mail', kind: 'mail' },
-  { app: 'reminders', kind: 'reminder' },
-  { app: 'calendar', kind: 'event' },
-  { app: 'clock', kind: 'reminder' },
+  { app: 'mail', kind: 'mail', kinds: ['mail'] },
+  { app: 'reminders', kind: 'reminder', kinds: ['reminder'] },
+  { app: 'calendar', kind: 'event', kinds: ['event'] },
+  { app: 'clock', kind: 'reminder', kinds: ['reminder'] },
+  { app: 'knowledge', kind: 'memory', kinds: ['memory', 'person', 'file'] },
 ] as AppInfo[]
 
 const page = (what: string): InfiniteData<Items> => ({ pages: [{ rows: [], next: null, what }], pageParams: [null] })

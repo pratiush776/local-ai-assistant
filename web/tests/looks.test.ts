@@ -16,6 +16,7 @@ const MAIL: AppInfo = {
   app: 'mail',
   title: 'Mail',
   kind: 'mail',
+  kinds: ['mail'],
   search: true,
   open: true,
   actions: [],
@@ -24,7 +25,7 @@ const MAIL: AppInfo = {
     { id: 'unread', label: 'Unread' },
   ],
 }
-const CLOCK: AppInfo = { app: 'clock', title: 'Clock', kind: 'reminder', search: false, open: false, actions: [], tabs: [] }
+const CLOCK: AppInfo = { app: 'clock', title: 'Clock', kind: 'reminder', kinds: ['reminder'], search: false, open: false, actions: [], tabs: [] }
 
 /** `count` emails, at positions from `from`. */
 const emails = (count: number, from = 1): MailRow[] =>

@@ -1,19 +1,31 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
-import type { ActResult } from '../core/api'
+import { ApiError, type ActResult } from '../core/api'
 import { APP_CLOSE_ID, APP_SWITCHER_ID, appName, failureLine, REFUSED_LINE } from '../core/apps'
+import {
+  afterErase,
+  backName,
+  followed,
+  ITEM_HEADING_ID,
+  knowledgeLinkId,
+  knowledgeRowId,
+  refusedChange,
+  stepBack,
+  type ChangeOutcome,
+} from '../core/knowledge'
 import { loadedLine } from '../core/lists'
-import { listName, listQuery, sameRef, screenOf, type Look } from '../core/looks'
+import { listName, listQuery, refKey, sameRef, screenOf, type Look } from '../core/looks'
 import { MAIL_BACK_ID, mailRowId } from '../core/mail'
 import { doneChanging, focusAfterTick } from '../core/reminders'
-import type { MailRow, ReminderRow, Row, Screen } from '../core/types'
+import type { OpenItem, ReminderRow, Ref, Row, Screen } from '../core/types'
 import {
   addHandLine,
   appsQuery,
   invalidateRefs,
   itemQuery,
   itemsQuery,
+  knowledgeChanged,
   rowsOf,
   useLiveTurn,
   useServices,
@@ -43,12 +55,14 @@ const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1
 /**
  * The app in a place's island (`place`: a chat, or the new-chat screen), drawn from how
  * the island looks there (`look`) and the lists the page keeps. Everything the person does
- * in it changes the look on this page alone: opening an email, going back, a tab, a
- * search, closing; nothing of it is sent. Only a tick is a change, sent by hand
- * (`POST .../act`), with the chat on the screen (`threadId`) for its quiet line, which is
- * drawn in that chat at once; a tick refused says why in the island's line, and one that
- * fails says the app could not be reached. A list, or an email, that can not be read says
- * so in the same line, and the rows the page kept stay.
+ * in it changes the look on this page alone: opening an email or a Knowledge item (and,
+ * in Knowledge, a link of one, which keeps the way back), going back, a tab, a search,
+ * closing; nothing of it is sent. Only a tick, and a memory corrected or erased, is a
+ * change, sent by hand (`POST .../act`), with the chat on the screen (`threadId`) for its
+ * quiet line, which is drawn in that chat at once; a tick refused says why in the island's
+ * line, and one that fails says the app could not be reached (a memory's change says so
+ * under it). A list, or an item, that can not be read says so in the same line, and the
+ * rows the page kept stay.
  *
  * The app closes from its close button, from Escape while the focus is inside the island,
  * and from a press anywhere outside the island (`island`), the message box, the chat's
@@ -122,10 +136,22 @@ export function ChatApp({
     () => (shownList ? shownList.rows : listIn || before ? rowsOf(items.data) : NO_ROWS),
     [shownList, listIn, before, items.data],
   )
-  const opened = useQuery({
-    ...itemQuery(api, look.app, look.open?.ref.id ?? ''),
-    enabled: look.open !== null,
+  // The item open, by its app's own shape: an email, or a Knowledge item.
+  const openId = look.open?.ref.id ?? ''
+  const email = useQuery({ ...itemQuery(api, 'mail', openId), enabled: look.open !== null && look.app === 'mail' })
+  const known = useQuery({
+    ...itemQuery(api, 'knowledge', openId),
+    enabled: look.open !== null && look.app === 'knowledge',
   })
+  const open: OpenItem | undefined =
+    look.app === 'mail' && email.data
+      ? { app: 'mail', item: email.data }
+      : look.app === 'knowledge' && known.data
+        ? { app: 'knowledge', item: known.data }
+        : undefined
+  const openFailed = look.app === 'mail' ? email.isError : look.app === 'knowledge' && known.isError
+  // The item the person has just opened (Knowledge): its heading takes the focus once drawn.
+  const [arriving, setArriving] = useState<string | null>(null)
   const { data: waiting } = useQuery(waitingQuery(api))
   // The reminders the assistant's change, its yes given, marks done or not done: their rows leave ticked.
   const changing = doneChanging(useLiveTurn(threadId ?? undefined)?.turn.parts ?? [])
@@ -142,10 +168,10 @@ export function ChatApp({
   const [loaded, setLoaded] = useState<{ id: number; name: string; line: string } | null>(null)
   const failure =
     (said?.look === look ? said.line : null) ??
-    (look.open !== null && opened.isError
-      ? failureLine('open', appName(look.app))
+    (look.open !== null && openFailed
+      ? failureLine('open', look.app)
       : ask !== null && items.isError && !items.isPlaceholderData
-        ? failureLine('list', appName(look.app))
+        ? failureLine('list', look.app)
         : null)
 
   // The positions of the rows in sight, as the list last said them.
@@ -184,6 +210,19 @@ export function ChatApp({
     if (look.open !== null || pos === null || listName(was) !== listName(look)) return
     document.querySelector(`[data-row="${pos}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [look])
+
+  // Knowledge's list, back from an item opened from it, is where it was scrolled to, at
+  // once (`listScroll`, read as the item was opened).
+  const listScroll = useRef<{ name: string; top: number } | null>(null)
+  const lastDrawn = useRef(look)
+  useLayoutEffect(() => {
+    const was = lastDrawn.current
+    lastDrawn.current = look
+    const kept = listScroll.current
+    if (look.app !== 'knowledge' || look.open !== null || was.open === null || kept?.name !== listName(look)) return
+    const scroller = island.current?.querySelector<HTMLElement>('.island-scroll')
+    if (scroller) scroller.scrollTop = kept.top
+  }, [look, island])
 
   // Another app was chosen from the menu under the app's name: its name takes the focus
   // once the island is open again.
@@ -224,7 +263,7 @@ export function ChatApp({
     try {
       result = await api.act(on.app, row.ref.id, action, threadId)
     } catch {
-      setSaid({ look: on, line: failureLine('list', appName(on.app)) })
+      setSaid({ look: on, line: failureLine('list', on.app) })
       return false
     }
     if (result.kind === 'refused') {
@@ -248,6 +287,83 @@ export function ChatApp({
     return true
   }
 
+  /**
+   * Corrects the memory open with the person's words (`text`), or erases it; how it was
+   * taken. Made, its quiet line is drawn in the chat on the screen, Knowledge's lists and
+   * items are read again, and an erased memory's island goes back to where the person came
+   * from, the memory out of its list and of the way back. A memory that changed meanwhile
+   * is read again; a question waiting on it that the page did not know of locks its row.
+   */
+  async function change(action: 'correct' | 'erase', text?: string): Promise<ChangeOutcome> {
+    const on = look
+    const ref = on.open?.ref
+    if (!ref) return { done: false, line: null, close: true }
+    let result: ActResult
+    try {
+      result = await api.act(on.app, ref.id, action, threadId, text)
+    } catch (error) {
+      const word = error instanceof ApiError ? error.error : null
+      if (word === 'changed') void queryClient.invalidateQueries({ queryKey: itemQuery(api, 'knowledge', ref.id).queryKey })
+      return refusedChange(action, word, text ?? '')
+    }
+    if (result.kind === 'refused') {
+      if (result.reason === 'waiting') void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
+      return refusedChange(action, result.reason, text ?? '')
+    }
+    if (result.line !== null && threadId !== null) addHandLine(queryClient, api, threadId, result.line, result.changed)
+    if (action === 'correct') {
+      await knowledgeChanged(queryClient, apps, result.changed, false)
+      return { done: true }
+    }
+    // Back where the person came from, if they are still on the memory erased.
+    const back = looks.get(place) === on ? afterErase(on) : null
+    if (back !== null) {
+      setArriving(null)
+      looks.set(place, back)
+    }
+    await knowledgeChanged(queryClient, apps, result.changed, true)
+    if (back !== null) {
+      // The row that took its place, or the one before; the item it was opened from.
+      const pos = on.open?.pos ?? null
+      const ids = back.open !== null ? [ITEM_HEADING_ID] : pos === null ? [] : [knowledgeRowId(pos), knowledgeRowId(pos - 1)]
+      requestAnimationFrame(() => {
+        const target = [...ids, APP_CLOSE_ID].map((id) => document.getElementById(id)).find((element) => element !== null)
+        target?.focus()
+      })
+    }
+    return { done: true }
+  }
+
+  /** Opens the item `ref` of a row at `pos`: the focus goes to the way back (Mail), or to its heading once drawn (Knowledge). */
+  function openRow(ref: Ref, pos: number) {
+    if (look.app !== 'knowledge') {
+      show({ ...look, open: { ref, pos } }, MAIL_BACK_ID)
+      return
+    }
+    const scroller = island.current?.querySelector<HTMLElement>('.island-scroll')
+    listScroll.current = scroller ? { name: listName(look), top: scroller.scrollTop } : null
+    setArriving(refKey(ref))
+    show({ ...look, open: { ref, pos, trail: [] } }, null)
+  }
+
+  /**
+   * Back from the item open: to the list (the focus on its row, else the close button),
+   * or, in Knowledge, to the item it was opened from (the focus on the link that was
+   * followed).
+   */
+  function goBack() {
+    const here = look.open
+    if (here === null) return
+    const row = here.pos !== null ? (look.app === 'knowledge' ? knowledgeRowId : mailRowId)(here.pos) : APP_CLOSE_ID
+    if (look.app !== 'knowledge') {
+      show({ ...look, open: null }, row)
+      return
+    }
+    const back = stepBack(look)
+    setArriving(null)
+    show(back, back.open !== null ? knowledgeLinkId(here.ref) : row)
+  }
+
   async function loadMore() {
     const before = rows.length
     const result = await items.fetchNextPage()
@@ -268,9 +384,15 @@ export function ChatApp({
 
   const tabs = info?.tabs ?? []
   const chosen = ask !== null && 'tab' in ask ? ask.tab : null
-  const back = capital(
-    shownList?.what?.label ?? items.data?.pages[0]?.what ?? tabs.find((tab) => tab.id === chosen)?.label ?? appName(look.app),
-  )
+  const back =
+    look.app === 'knowledge'
+      ? (backName(look) ?? appName(look.app))
+      : capital(
+          shownList?.what?.label ??
+            items.data?.pages[0]?.what ??
+            tabs.find((tab) => tab.id === chosen)?.label ??
+            appName(look.app),
+        )
 
   // The listeners below close the look drawn last.
   const latestClose = useRef((focus: string | null) => show(null, focus))
@@ -330,17 +452,21 @@ export function ChatApp({
       chosen={chosen}
       more={ask !== null && items.hasNextPage}
       back={back}
-      open={opened.data}
+      open={open}
+      arriving={look.open !== null && arriving === refKey(look.open.ref)}
       failure={failure}
       feed={feed}
       wait={wait}
       changing={changing}
-      // An email opened hands the focus to the way back.
-      onOpen={(row: MailRow) => show({ ...look, open: { ref: row.ref, pos: row.pos } }, MAIL_BACK_ID)}
+      onOpen={openRow}
+      onFollow={(ref, from) => {
+        setArriving(refKey(ref))
+        show(followed(look, ref, from), null)
+      }}
+      onOpenChat={(id) => void navigate(`/c/${encodeURIComponent(id)}`)}
       onTick={tick}
-      onBack={() =>
-        show({ ...look, open: null }, look.open && look.open.pos !== null ? mailRowId(look.open.pos) : APP_CLOSE_ID)
-      }
+      onChange={change}
+      onBack={goBack}
       // The focus stays on the tab, or in the search box.
       onTab={(tab) => {
         if (tab !== chosen) show({ ...look, list: { tab }, open: null }, null)

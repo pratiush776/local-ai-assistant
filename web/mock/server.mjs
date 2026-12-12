@@ -71,8 +71,9 @@
 //   "wake"         the model is waking: status says so and the first sign takes 3 s
 //   otherwise      a short answer
 // The apps' data is one store for every chat, as the backend's is: the mailbox, the
-// reminders and the calendar, each item with a stable id. The page reads it by reference
-// (`GET /v0/apps`, `/v0/apps/{app}/items`, `/v0/apps/mail/items/{id}`), in batches of 25
+// reminders, the calendar and Knowledge (people, memories and files, every name invented),
+// each item with a stable id. The page reads it by reference (`GET /v0/apps`,
+// `/v0/apps/{app}/items`, `/v0/apps/{mail,knowledge}/items/{id}`), in batches of 25
 // rows (Clock: all, at most 20) with an opaque cursor; a batch after the first takes a
 // short wait. Long lists: Mail's search for "subscribed" (240 older emails) or for "Garden
 // Weekly" (30), Mail's Unread tab, Reminders' Later tab (45), and Calendar's next 30 days
@@ -81,8 +82,12 @@
 // (`connections/gmail/signout`), Mail's reads are refused (409 `not_connected`). A reminder
 // is ticked done or not done by hand (`…/act`): the store changes at once (every chat sees
 // it), and the chat named by `thread_id` gets its quiet line as the last part of its latest
-// turn. A message may carry what is on the person's screen (`screen`); it is checked (422
-// `screen`), its unknown refs dropped, and kept as the chat's latest list.
+// turn. Knowledge's list (38 memories, 5 people, 4 files; two files being read, one of
+// unknown size) is searched in its words; a memory is corrected or erased by hand, the
+// same way, and `actOnKnowledge` lists the words that make a correction refused. A message
+// may carry what is on the person's screen (`screen`); it is checked (422 `screen`), its
+// unknown refs dropped, and kept as the chat's latest list (Knowledge's is read as nothing
+// open, and not kept).
 // A turn outlives its reader: it can be joined (events?after=n) and stopped. A question is
 // answered through its decisions call: a yes makes the change (a second), then the
 // assistant says it is done; a no says it will not. A message sent while a question waits
@@ -535,20 +540,260 @@ function timeOfDay(date) {
   return date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
 }
 
+/** The longest a memory's words may be (web/API.md). */
+const MOST_MEMORY_CHARS = 2000
+
+/** A day as the backend writes it for a person, from an ISO moment: "Tuesday, December 1". */
+function dayOfMoment(iso) {
+  return new Date(iso).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })
+}
+
+/** The ISO moment `days` days (and `minutes` minutes) before now. */
+function momentAgo(days, minutes = 0) {
+  return new Date(Date.now() - days * 86_400_000 - minutes * 60_000).toISOString()
+}
+
+/** The plants of the garden chat's memories: enough of them that Knowledge's list runs past one batch. */
+const GARDEN = [
+  ['climbing roses', 'sunny bed by the fence'], ['basil', 'pots on the terrace'], ['thyme', 'pots on the terrace'],
+  ['rosemary', 'herb corner'], ['mint', 'tub by the door'], ['lavender', 'path edge'], ['tomatoes', 'greenhouse'],
+  ['peppers', 'greenhouse'], ['courgettes', 'raised bed'], ['runner beans', 'trellis'], ['peas', 'trellis'],
+  ['lettuce', 'shady bed'], ['spinach', 'shady bed'], ['carrots', 'raised bed'], ['beetroot', 'raised bed'],
+  ['strawberries', 'hanging baskets'], ['blueberries', 'acid soil pots'], ['apple tree', 'back lawn'],
+  ['pear tree', 'back lawn'], ['sunflowers', 'south wall'], ['dahlias', 'front border'], ['tulips', 'front border'],
+  ['daffodils', 'under the apple tree'], ['ferns', 'north corner'], ['hostas', 'north corner'], ['clematis', 'arch'],
+  ['honeysuckle', 'arch'], ['sweet peas', 'obelisk'], ['chives', 'herb corner'], ['parsley', 'herb corner'],
+]
+
+/**
+ * What Splash keeps about the person, as the stand-in starts with it, built afresh by
+ * `seed` (its memories name the example chats by title, and a chat is found by its title
+ * when read, so deleting one leaves its memories "from a chat that was deleted"). People
+ * have their names (the first is shown), labels, addresses, notes, notes that wait for a
+ * yes, and the people they are related to; memories their words, where they came from
+ * (`source`: a chat by title, a file by id, or `null`) and the files they point to; files
+ * their name, title, state, and how far a file being read is. Every name and address is
+ * invented.
+ */
+function knowledgeAtStart() {
+  const people = [
+    {
+      id: 'person-1', names: ['Mark Ostrow', 'Mark'], labels: ['My landlord'], date: momentAgo(0, 40),
+      addresses: [
+        { label: 'Email', value: 'mark@ostrowproperties.example', state: 'Confirmed' },
+        { label: 'Phone', value: '+1 415 555 0199', state: 'Confirmed' },
+        { label: 'Phone', value: '+1 415 555 0142', state: 'Not confirmed' },
+      ],
+      notes: ['Owns the building at 18 Alder Street, where the user rents the second-floor flat.', 'Prefers email to phone calls.'],
+      proposed: ['The move-out walk-through is on January 29.'],
+      related: [],
+    },
+    {
+      id: 'person-2', names: ['Priya Lindqvist', 'Priya'], labels: ['My sister'], date: momentAgo(5),
+      addresses: [{ label: 'Email', value: 'priya.lindqvist@mailbox.example', state: 'Confirmed' }],
+      notes: ['Her birthday is on March 3.'], proposed: [],
+      related: [{ id: 'person-3', line: 'Maya is Priya’s friend' }],
+    },
+    {
+      id: 'person-3', names: ['Maya Ellison', 'Maya'], labels: ['My friend'], date: momentAgo(6),
+      addresses: [{ label: 'Phone', value: '+1 415 555 0177', state: 'Not confirmed' }],
+      notes: [], proposed: [],
+      related: [{ id: 'person-2', line: 'Maya is Priya’s friend' }],
+    },
+    {
+      id: 'person-4', names: ['Dr. Amara Okoye', 'Okoye'], labels: ['My dentist'], date: momentAgo(9),
+      addresses: [{ label: 'Email', value: 'front.desk@harbordental.example', state: 'Confirmed' }],
+      notes: ['At Harbor Dental, 400 Pier Road.'], proposed: [], related: [],
+    },
+    {
+      // A long unbroken address, which wraps rather than pushing the island wider.
+      id: 'person-5', names: ['Theo Vandenberghe'], labels: [], date: momentAgo(12),
+      addresses: [{ label: 'Email', value: 'theodore.vandenberghe.accounts-receivable@harbourlight-holdings-international.example', state: 'Not confirmed' }],
+      notes: [], proposed: [], related: [],
+    },
+  ]
+  const files = [
+    { id: 'file-guide', name: 'Tenancy deposit guide.pdf', title: 'A guide to tenancy deposits', date: momentAgo(0, 5), state: 'Being read', reading: { stage: 'Indexing it, stage 3 of 4', done: 6, of: 12 } },
+    { id: 'file-quote', name: 'Bayline Movers quote.pdf', title: 'Moving quote', date: momentAgo(0, 2), state: 'Being read', reading: { stage: 'Waiting to be read, stage 1 of 4', done: 0, of: 0 } },
+    { id: 'file-lease', name: 'Lease 2026.pdf', title: 'Residential lease, 18 Alder Street', date: momentAgo(40), state: 'Ready', reading: null },
+    { id: 'file-garden', name: 'Garden plan.md', title: 'Garden plan', date: momentAgo(8), state: 'Ready', reading: null },
+  ]
+  const memories = [
+    { text: 'Your dentist is Dr. Okoye at Harbor Dental.', source: { chat: 'Dentist appointment' }, points: [], date: momentAgo(2) },
+    { text: 'Maya would like to try the new pottery studio for her birthday.', source: { chat: "Ideas for Maya's birthday" }, points: [], date: momentAgo(3) },
+    { text: "Priya's birthday is on March 3.", source: { chat: "Ideas for Maya's birthday" }, points: [], date: momentAgo(3, 10) },
+    { text: "You'd like to be moved out before the end of February.", source: null, points: [], date: momentAgo(4) },
+    { text: "The quarterly review's next goal is fewer late replies.", source: { chat: 'Quarterly review notes' }, points: [], date: momentAgo(4, 30) },
+    { text: 'Mark agreed to return the deposit within 21 days of moving out.', source: { chat: 'Deposit questions', thread_id: 'c-deleted-1' }, points: ['file-lease'], date: momentAgo(20) },
+    { text: "The lease asks for at least 30 days' written notice.", source: { file: 'file-lease' }, points: [], date: momentAgo(39) },
+    { text: 'The old home insurance ended in June.', source: { file: 'file-gone' }, points: [], date: momentAgo(60) },
+    ...GARDEN.map(([plant, spot], index) => ({
+      text: `The ${plant} go in the ${spot}.`,
+      source: { chat: 'Planning the garden' },
+      points: index === 0 ? ['file-garden'] : [],
+      date: momentAgo(5, 60 + index * 7),
+    })),
+  ].map((memory, index) => ({ id: `memory-${index + 1}`, ...memory }))
+  return {
+    people: people.map((person) => ({ kind: 'person', ...person })),
+    memories: memories.map((memory) => ({ kind: 'memory', ...memory })),
+    files: files.map((file) => ({ kind: 'file', ...file })),
+  }
+}
+
+/** Knowledge's store: one for every chat, changed in place by a correction or an erase. */
+let knowledge = { people: [], memories: [], files: [] }
+
+/** Every Knowledge item, of any kind. */
+const knowledgeItems = () => [...knowledge.memories, ...knowledge.people, ...knowledge.files]
+
+/** The chat a memory came from, found by its title among the chats there are now. */
+const chatTitled = (title) => [...threads.values()].find((thread) => thread.title === title)
+
+/** Whether `name` is in `text` as a whole word, in any case. */
+function holdsName(text, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}($|[^\\p{L}\\p{N}])`, 'iu').test(text)
+}
+
+/** The memories that mention `person` by any of their names. */
+const mentioning = (person) =>
+  knowledge.memories.filter((memory) => person.names.some((name) => holdsName(memory.text, name)))
+
+/** A Knowledge item's muted line, as its row has it (web/API.md). */
+function knowledgeLine(item) {
+  if (item.kind === 'memory') {
+    const { source } = item
+    if (source === null) return `Saved ${dayOfMoment(item.date)}`
+    if (source.chat !== undefined) {
+      const chat = chatTitled(source.chat)
+      if (!chat) return 'From a chat that was deleted'
+      return chat.title ? `From the chat ${chat.title}` : 'From a chat'
+    }
+    const file = knowledge.files.find((each) => each.id === source.file)
+    return file ? `From ${file.name}` : 'From a file that is no longer here'
+  }
+  if (item.kind === 'person') {
+    const [label] = item.labels
+    if (item.proposed.length === 0) return label ?? ''
+    return label ? `${label}, a change waits for your yes` : 'A change waits for your yes'
+  }
+  return item.reading ? item.reading.stage : `Added ${dayOfMoment(item.date)}`
+}
+
+/** A link to `item` in an item opened: its title and its row's line (or `line`). */
+const linkTo = (item, line = knowledgeLine(item)) => ({
+  ref: { kind: item.kind, id: item.id },
+  title: item.kind === 'person' ? item.names[0] : item.kind === 'file' ? item.name : item.text,
+  line,
+})
+
+/** The sections that hold something, as an item opened has them. */
+const sections = (...all) => all.filter((section) => section.blocks.length > 0)
+
+/** A Knowledge item opened (web/API.md), one shape whatever its kind. */
+function knowledgeOpen(item) {
+  const ref = { kind: item.kind, id: item.id }
+  if (item.kind === 'memory') {
+    const { source } = item
+    let origin = []
+    if (source?.chat !== undefined) {
+      const chat = chatTitled(source.chat)
+      origin = [
+        chat
+          ? { type: 'chat', thread_id: chat.thread_id, title: chat.title, date: chat.last_message_at, exists: true }
+          : { type: 'chat', thread_id: source.thread_id ?? 'c-deleted', title: null, date: null, exists: false },
+      ]
+    } else if (source?.file !== undefined) {
+      const file = knowledge.files.find((each) => each.id === source.file)
+      origin = [file ? { type: 'links', items: [linkTo(file)] } : { type: 'text', text: 'From a file that is no longer here' }]
+    }
+    const people = knowledge.people.filter((person) => person.names.some((name) => holdsName(item.text, name)))
+    const pointed = item.points.map((id) => knowledge.files.find((file) => file.id === id)).filter(Boolean)
+    const linked = [...people, ...pointed].map((each) => linkTo(each))
+    return {
+      ref, kind: 'memory', title: item.text, subtitle: `Saved ${dayOfMoment(item.date)}`,
+      sections: sections(
+        { heading: 'Where it came from', blocks: origin },
+        { heading: 'Linked', blocks: linked.length > 0 ? [{ type: 'links', items: linked }] : [] },
+      ),
+      actions: ['correct', 'erase'],
+    }
+  }
+  if (item.kind === 'person') {
+    const mentions = mentioning(item).map((memory) => linkTo(memory))
+    const related = item.related
+      .map(({ id, line }) => {
+        const other = knowledge.people.find((person) => person.id === id)
+        return other && linkTo(other, line)
+      })
+      .filter(Boolean)
+    const notes = [
+      ...item.notes.map((text) => ({ type: 'text', text })),
+      ...(item.proposed.length > 0
+        ? [{ type: 'lines', rows: item.proposed.map((value) => ({ label: 'New note', value, state: 'Waiting for your yes' })) }]
+        : []),
+    ]
+    return {
+      ref, kind: 'person', title: item.names[0], subtitle: item.labels.length > 0 ? item.labels.join(', ') : null,
+      sections: sections(
+        { heading: 'How to reach them', blocks: item.addresses.length > 0 ? [{ type: 'lines', rows: item.addresses.map((a) => ({ ...a })) }] : [] },
+        { heading: 'Notes', blocks: notes },
+        { heading: 'Memories that mention them', blocks: mentions.length > 0 ? [{ type: 'links', items: mentions }] : [] },
+        { heading: 'Related', blocks: related.length > 0 ? [{ type: 'links', items: related }] : [] },
+      ),
+      actions: [],
+    }
+  }
+  const from = knowledge.memories.filter((memory) => memory.source?.file === item.id || memory.points.includes(item.id))
+  return {
+    ref, kind: 'file', title: item.name, subtitle: `Added ${dayOfMoment(item.date)} · ${item.state}`,
+    sections: sections({ heading: 'Memories from it', blocks: from.length > 0 ? [{ type: 'links', items: from.map((memory) => linkTo(memory)) }] : [] }),
+    actions: [],
+  }
+}
+
+/** Whether a Knowledge item holds the search words, in any case, in the words a search reads (web/API.md). */
+function knowledgeHolds(item, words) {
+  const texts =
+    item.kind === 'memory'
+      ? [item.text]
+      : item.kind === 'person'
+        ? [...item.names, ...item.labels, ...item.addresses.map((a) => a.value), ...item.notes]
+        : [item.name, item.title]
+  return texts.some((text) => text.toLowerCase().includes(words))
+}
+
+/** Knowledge's items, newest first by date; two of one moment by kind, then by id. */
+function knowledgeList(q) {
+  const words = q?.toLowerCase() ?? null
+  return knowledgeItems()
+    .filter((item) => words === null || knowledgeHolds(item, words))
+    .sort(
+      (a, b) =>
+        b.date.localeCompare(a.date) || a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id, 'en', { numeric: true }),
+    )
+}
+
 /** The kinds an item may be of, on the wire. */
-const KINDS = ['mail', 'reminder', 'event']
+const KINDS = ['mail', 'reminder', 'event', 'memory', 'person', 'file']
+
+/** Knowledge's one tab: everything it keeps, newest first. */
+const KNOWLEDGE_TABS = [{ id: 'recent', label: 'Recent', words: 'recent' }]
 
 /**
  * The apps the island holds, in the order the page lists them, each over its store:
  * `find` an item by id, `list` the items of a tab, of the person's search words (`q`) or,
  * with neither, the app's own list (Clock's, Calendar's next 30 days) with its words, and
  * the display `fields` of an item's row on a list (`tab` is the list's tab, or `null`).
- * `open` is the open item of an app that has one.
+ * `open` is the open item of an app that has one. `kinds` are the kinds of its items
+ * (`kind` the first); an item of an app of several kinds carries its own `kind`.
  */
 const APPS = {
   mail: {
     title: 'Mail',
     kind: 'mail',
+    kinds: ['mail'],
     search: true,
     actions: [],
     tabs: MAIL_TABS,
@@ -575,6 +820,7 @@ const APPS = {
   reminders: {
     title: 'Reminders',
     kind: 'reminder',
+    kinds: ['reminder'],
     search: false,
     actions: ['done', 'undone'],
     tabs: REMINDER_TABS,
@@ -591,6 +837,7 @@ const APPS = {
   calendar: {
     title: 'Calendar',
     kind: 'event',
+    kinds: ['event'],
     search: false,
     actions: [],
     tabs: CALENDAR_TABS,
@@ -607,6 +854,7 @@ const APPS = {
   clock: {
     title: 'Clock',
     kind: 'reminder',
+    kinds: ['reminder'],
     search: false,
     actions: [],
     tabs: [],
@@ -616,11 +864,29 @@ const APPS = {
     fields: (r) => ({ text: r.text, when: r.time }),
     open: null,
   },
+  knowledge: {
+    title: 'Knowledge',
+    kind: 'memory',
+    kinds: ['memory', 'person', 'file'],
+    search: true,
+    actions: ['correct', 'erase'],
+    tabs: KNOWLEDGE_TABS,
+    find: (id) => knowledgeItems().find((item) => item.id === id),
+    list: (_tab, q) => knowledgeList(q),
+    fields: (item) => ({
+      kind: item.kind,
+      title: item.kind === 'person' ? item.names[0] : item.kind === 'file' ? item.name : item.text,
+      line: knowledgeLine(item),
+      date: item.date,
+      progress: item.kind === 'file' && item.reading ? { done: item.reading.done, of: item.reading.of } : null,
+    }),
+    open: knowledgeOpen,
+  },
 }
 
 /** The app's own words for a list: its tab's, the person's search's, or its list with neither. */
 function wordsOf(app, tab, q) {
-  if (q !== null) return `emails matching "${q}"`
+  if (q !== null) return app === 'knowledge' ? `items matching "${q}"` : `emails matching "${q}"`
   if (tab !== null) return APPS[app].tabs.find((t) => t.id === tab).words
   if (app === 'reminders') return 'reminders still open'
   return app === 'clock' ? 'still to come today' : NEXT_30_DAYS.words
@@ -634,7 +900,7 @@ function whatOf(app, tab, q) {
 /** The rows of `items` on a list, from position `from` + 1. */
 function rowsOf(app, items, tab, from = 0) {
   const { kind, fields } = APPS[app]
-  return items.map((item, index) => ({ ref: { kind, id: item.id }, pos: from + index + 1, ...fields(item, tab) }))
+  return items.map((item, index) => ({ ref: { kind: item.kind ?? kind, id: item.id }, pos: from + index + 1, ...fields(item, tab) }))
 }
 
 /** The cursor of a list's next batch, from `offset`: opaque to the page. */
@@ -981,9 +1247,11 @@ function lastList(thread) {
   return last && last.app !== null ? last : null
 }
 
-/** The item of `ref` in its app's store, if it is still there. */
+/** The item of `ref` in its app's store, if it is still there and of that kind. */
 function itemOf(app, ref) {
-  return ref.kind === APPS[app].kind ? APPS[app].find(ref.id) : undefined
+  const { kind, kinds, find } = APPS[app]
+  const item = kinds.includes(ref.kind) ? find(ref.id) : undefined
+  return item && (item.kind ?? kind) === ref.kind ? item : undefined
 }
 
 /**
@@ -1939,6 +2207,8 @@ function seed() {
   for (const [user, answer] of garden) {
     longChat.turns.push(answeredTurn(user, answer))
   }
+
+  knowledge = knowledgeAtStart()
 }
 
 /** @returns {Turn} */
@@ -2065,11 +2335,11 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 /** Whether `value` is an object of exactly these keys. */
 const hasKeys = (value, keys) =>
   isObject(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key))
-/** Whether `value` is a ref of `kind`, which is on the allowlist. */
-const isRef = (value, kind) =>
+/** Whether `value` is a ref of one of `kinds`, which is on the allowlist. */
+const isRef = (value, kinds) =>
   hasKeys(value, ['kind', 'id']) &&
   KINDS.includes(value.kind) &&
-  value.kind === kind &&
+  kinds.includes(value.kind) &&
   typeof value.id === 'string' &&
   value.id !== ''
 
@@ -2101,11 +2371,11 @@ function screenOf(thread, screen) {
   if (!Array.isArray(rows) || rows.length > SCREEN_MOST) return null
   const positions = new Set()
   for (const row of rows) {
-    if (!hasKeys(row, ['ref', 'pos']) || !isRef(row.ref, app.kind)) return null
+    if (!hasKeys(row, ['ref', 'pos']) || !isRef(row.ref, app.kinds)) return null
     if (!Number.isInteger(row.pos) || row.pos < 1 || positions.has(row.pos)) return null
     positions.add(row.pos)
   }
-  if (open !== null && (!app.open || !isRef(open, app.kind))) return null
+  if (open !== null && (!app.open || !isRef(open, app.kinds))) return null
   const kept = rows
     .filter((row) => itemOf(screen.app, row.ref))
     .map((row) => ({ ref: { kind: row.ref.kind, id: row.ref.id }, pos: row.pos }))
@@ -2132,7 +2402,7 @@ async function listItems(res, name, params) {
     if (offset === null) return json(res, 422, { error: 'cursor' })
   }
   if (name === 'mail' && !mailConnected()) return json(res, 409, { error: 'not_connected' })
-  if (q?.toLowerCase().includes('unreachable')) return json(res, 502, { error: 'unreachable' })
+  if (name === 'mail' && q?.toLowerCase().includes('unreachable')) return json(res, 502, { error: 'unreachable' })
   // A batch after the first is read from further back.
   if (offset > 0) await new Promise((resolve) => setTimeout(resolve, MORE_MS))
   const all = app.list(tab, q)
@@ -2170,6 +2440,54 @@ async function act(req, res, name, id) {
   return json(res, 200, { changed: [ref], line: turn ? line : null })
 }
 
+/**
+ * A memory corrected or erased by hand (web/API.md): changed at once, and the quiet line
+ * written as `act` writes a tick's. A person or a file takes no action. Scripted refusals
+ * of a correction, besides the shape of its words (none, or over 2,000 characters: `text`)
+ * and the memory's own words (`unchanged`): another memory's words (`exists`); words
+ * holding "meanwhile" (Splash rewrites the memory first: `changed`); words holding
+ * "unreachable" (the embedding model not reached: 502).
+ */
+async function actOnKnowledge(req, res, id) {
+  const item = APPS.knowledge.find(id)
+  if (!item) return json(res, 404, { error: 'not_found' })
+  const body = await readJson(req)
+  if (item.kind !== 'memory' || !APPS.knowledge.actions.includes(body.action)) return json(res, 422, { error: 'action' })
+  if (Object.hasOwn(body, 'thread_id') && typeof body.thread_id !== 'string') {
+    return json(res, 422, { error: 'thread_id' })
+  }
+  if (Object.hasOwn(body, 'text') && typeof body.text !== 'string') return json(res, 422, { error: 'text' })
+  const ref = { kind: 'memory', id }
+  if (isWaiting(ref)) return json(res, 409, { error: 'waiting' })
+  const thread = body.thread_id === undefined ? undefined : threads.get(body.thread_id)
+  if (thread && running(thread)) return json(res, 409, { error: 'busy' })
+  if (away) return json(res, 409, { error: 'away' })
+  let line
+  if (body.action === 'erase') {
+    knowledge.memories = knowledge.memories.filter((memory) => memory !== item)
+    line = 'You erased a memory.'
+  } else {
+    const words = (body.text ?? '').trim()
+    if (!words || words.length > MOST_MEMORY_CHARS) return json(res, 422, { error: 'text' })
+    if (words === item.text) return json(res, 422, { error: 'unchanged' })
+    if (words.toLowerCase().includes('meanwhile')) {
+      item.text = `${item.text} Splash wrote this again.`
+      item.date = new Date().toISOString()
+      return json(res, 409, { error: 'changed' })
+    }
+    if (knowledge.memories.some((memory) => memory !== item && memory.text === words)) {
+      return json(res, 409, { error: 'exists' })
+    }
+    if (words.toLowerCase().includes('unreachable')) return json(res, 502, { error: 'unreachable' })
+    item.text = words
+    item.date = new Date().toISOString()
+    line = 'You corrected a memory.'
+  }
+  const turn = thread && !thread.deleting ? thread.turns.at(-1) : undefined
+  if (turn) turn.parts.push({ type: 'hand', line, refs: [ref] })
+  return json(res, 200, { changed: [ref], line: turn ? line : null })
+}
+
 /** `GET /v0/apps`, the apps' items and their acts, and `GET /v0/waiting`. */
 async function handleApps(req, res, method, parts, params) {
   const [collection, name, items, id, verb, ...rest] = parts
@@ -2180,10 +2498,11 @@ async function handleApps(req, res, method, parts, params) {
   if (name === undefined) {
     if (method !== 'GET') return json(res, 404, { error: 'not_found' })
     return json(res, 200, {
-      apps: Object.entries(APPS).map(([app, { title, kind, search, open, actions, tabs }]) => ({
+      apps: Object.entries(APPS).map(([app, { title, kind, kinds, search, open, actions, tabs }]) => ({
         app,
         title,
         kind,
+        kinds,
         search,
         open: open !== null,
         actions,
@@ -2199,10 +2518,12 @@ async function handleApps(req, res, method, parts, params) {
     const app = APPS[name]
     const item = app.open && app.find(id)
     if (!item) return json(res, 404, { error: 'not_found' })
-    if (!mailConnected()) return json(res, 409, { error: 'not_connected' })
+    if (name === 'mail' && !mailConnected()) return json(res, 409, { error: 'not_connected' })
     return json(res, 200, app.open(item))
   }
-  if (id !== undefined && verb === 'act' && method === 'POST') return act(req, res, name, id)
+  if (id !== undefined && verb === 'act' && method === 'POST') {
+    return name === 'knowledge' ? actOnKnowledge(req, res, id) : act(req, res, name, id)
+  }
   return json(res, 404, { error: 'not_found' })
 }
 
@@ -2419,8 +2740,10 @@ async function handle(req, res) {
     // `screen` absent: a surface with no screen (Terminal, a test harness), so the chat's
     // last list counts as the screen. `null`: a page with nothing open, so a number asks.
     const sent = Object.hasOwn(body, 'screen')
-    const screen = sent && body.screen !== null ? screenOf(thread, body.screen) : null
-    if (sent && body.screen !== null && screen === null) return json(res, 422, { error: 'screen' })
+    const checked = sent && body.screen !== null ? screenOf(thread, body.screen) : null
+    if (sent && body.screen !== null && checked === null) return json(res, 422, { error: 'screen' })
+    // Knowledge on the screen is read as nothing open: the assistant is told nothing of it.
+    const screen = checked?.app === 'knowledge' ? null : checked
     if (thread.deleting || thread.memory === 'saving') return json(res, 409, { error: 'busy' })
     // The same client_id again (a retry after a lost connection) joins its turn.
     if (thread.run && thread.run.clientId === clientId && thread.run.joinable()) {
@@ -2506,9 +2829,9 @@ const CONNECTIONS_AT_START = structuredClone(CONNECTIONS)
  * `POST /__reset`, for the browser tests only (not part of web/API.md): the stand-in as it
  * starts. Every turn and job stops where it is (its readers' streams end, its timers are
  * cleared, so nothing set going before lands after), the chats are the example chats again
- * (so no question waits anywhere), the reminders are back as they started, and the model,
- * settings, switches and connections (Gmail signed in) are as they were. The mailbox and
- * the calendar are never changed by the stand-in.
+ * (so no question waits anywhere), the reminders and Knowledge are back as they started
+ * (`seed`), and the model, settings, switches and connections (Gmail signed in) are as they
+ * were. The mailbox and the calendar are never changed by the stand-in.
  */
 function reset() {
   for (const thread of threads.values()) {

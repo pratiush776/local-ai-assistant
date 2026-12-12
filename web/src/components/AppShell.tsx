@@ -1,12 +1,14 @@
 import { APP_CLOSE_ID, appName } from '../core/apps'
+import { NOTHING_KEPT, NOTHING_MATCHES, type ChangeOutcome } from '../core/knowledge'
 import type { Look } from '../core/looks'
 import type {
   AppId,
   AppTab,
   CalendarRow,
   ClockRow,
+  KnowledgeRow,
   MailRow,
-  OpenEmail,
+  OpenItem,
   ReminderRow,
   Ref,
   Row,
@@ -16,6 +18,7 @@ import { AppSwitcher } from './AppsMenu'
 import { CalendarRows } from './CalendarApp'
 import { ClockFace, ClockRows } from './ClockApp'
 import { CollapseIcon } from './Icons'
+import { KnowledgeOpen, KnowledgeRows, KnowledgeSearch } from './KnowledgeApp'
 import { MailOpen, MailRows, MailSearch } from './MailApp'
 import { ReminderRows } from './RemindersApp'
 
@@ -42,10 +45,15 @@ interface Props {
   chosen: string | null
   /** The list goes on past its rows. */
   more: boolean
-  /** The words of the way back from an open email: the list's. */
+  /**
+   * The words of the way back from an open item: the list's (an email), or the item it
+   * was opened from, else the app's name (a Knowledge item).
+   */
   back: string
-  /** The email open, once it is read. */
-  open: OpenEmail | undefined
+  /** The item open, once it is read: an email, or a Knowledge item. */
+  open: OpenItem | undefined
+  /** The person has just opened the item open (Knowledge): its heading takes the focus once it is drawn. */
+  arriving: boolean
   /** The line that says the last thing tried failed, or `null`. */
   failure: string | null
   /** What the list needs to load more of itself and to say which rows are in sight. */
@@ -53,9 +61,16 @@ interface Props {
   wait: RowWait
   /** The reminders the newest question marks done or not done, its yes given. */
   changing: Ref[]
-  onOpen: (row: MailRow) => void
+  /** Opens the item of a row, at its position. */
+  onOpen: (ref: Ref, pos: number) => void
+  /** Opens the item a link of the Knowledge item open names; that one (`from`, its title) is on the way back. */
+  onFollow: (ref: Ref, from: string) => void
+  /** Goes to a chat (a memory's "Open chat"). */
+  onOpenChat: (threadId: string) => void
   /** Ticks a Reminders row done or not done; true once the backend has made it. */
   onTick: (action: 'done' | 'undone', row: ReminderRow) => Promise<boolean>
+  /** Corrects or erases the memory open by hand, answered with how it was taken. */
+  onChange: (action: 'correct' | 'erase', text?: string) => Promise<ChangeOutcome>
   onBack: () => void
   onTab: (tab: string) => void
   onSearch: (query: string) => void
@@ -67,9 +82,9 @@ interface Props {
 /**
  * The app open in the island, whichever it is, laid out as an app: the head (the app's
  * name in the centre, which switches to another app, close at the right), then its list
- * (AppList) or, in Mail, the email open on it. Each app supplies only its rows, and Mail
- * its search box and open email. An app the page does not know shows its name and one
- * line, and nothing else.
+ * (AppList) or, in Mail and Knowledge, the item open on it. Each app supplies only its
+ * rows, and Mail and Knowledge their search box and open item. An app the page does not
+ * know shows its name and one line, and nothing else.
  */
 export function AppShell({
   look,
@@ -81,12 +96,16 @@ export function AppShell({
   more,
   back,
   open,
+  arriving,
   failure,
   feed,
   wait,
   changing,
   onOpen,
+  onFollow,
+  onOpenChat,
   onTick,
+  onChange,
   onBack,
   onTab,
   onSearch,
@@ -101,17 +120,69 @@ export function AppShell({
   switch (look.app) {
     case 'mail':
       body = look.open ? (
-        <MailOpen back={back} pos={look.open.pos} open={open} failure={failure} onBack={onBack} />
+        <MailOpen
+          back={back}
+          pos={look.open.pos}
+          open={open?.app === 'mail' ? open.item : undefined}
+          failure={failure}
+          onBack={onBack}
+        />
       ) : (
         <AppList
           {...list}
           lead={<MailSearch q={'q' in look.list ? look.list.q : null} onSearch={onSearch} />}
           empty={none ? 'No emails here.' : null}
         >
-          {rowsIn && <MailRows rows={rows as MailRow[]} name={name} wait={wait} onOpen={onOpen} />}
+          {rowsIn && (
+            <MailRows rows={rows as MailRow[]} name={name} wait={wait} onOpen={(row) => onOpen(row.ref, row.pos)} />
+          )}
         </AppList>
       )
       break
+    case 'knowledge': {
+      // One list under the search box, named by its one tab ("Recent"); a search's has no name.
+      const q = 'q' in look.list ? look.list.q : null
+      body = look.open ? (
+        // Another item opened in its place starts afresh: its foot, its focus.
+        <KnowledgeOpen
+          key={`${look.open.ref.kind}:${look.open.ref.id}`}
+          back={back}
+          open={open?.app === 'knowledge' ? open.item : undefined}
+          failure={failure}
+          arriving={arriving}
+          onBack={onBack}
+          onFollow={onFollow}
+          onOpenChat={onOpenChat}
+          onChange={onChange}
+        />
+      ) : (
+        <AppList
+          {...list}
+          tabs={[]}
+          lead={
+            <KnowledgeSearch
+              q={q}
+              onSearch={onSearch}
+              onClear={() => {
+                if (tabs[0]) onTab(tabs[0].id)
+              }}
+            />
+          }
+          heading={tabs.find((tab) => tab.id === chosen)?.label}
+          empty={none ? (q !== null ? NOTHING_MATCHES : NOTHING_KEPT) : null}
+        >
+          {rowsIn && (
+            <KnowledgeRows
+              rows={rows as KnowledgeRow[]}
+              name={name}
+              wait={wait}
+              onOpen={(row) => onOpen(row.ref, row.pos)}
+            />
+          )}
+        </AppList>
+      )
+      break
+    }
     case 'reminders':
       body = (
         // The rows say themselves when there are none: a row ticked off stays a moment first.

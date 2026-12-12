@@ -1,5 +1,5 @@
 // `node mock/selfcheck.mjs`: starts the stand-in on a free port, calls each call of the
-// page-backend contract (roadmap 09q, the shapes) and one scripted turn of each kind, and
+// page-backend contract (roadmap 09q, the shapes; web/API.md for Knowledge) and one scripted turn of each kind, and
 // checks the answers' shapes: exact key sets, so a field too many fails as one too few.
 // Exits 1 on the first mismatch.
 
@@ -60,17 +60,61 @@ const FIELDS = {
   reminders: ['text', 'when', 'done', 'overdue'],
   calendar: ['title', 'when', 'where'],
   clock: ['text', 'when'],
+  knowledge: ['kind', 'title', 'line', 'date', 'progress'],
 }
 const KIND = { mail: 'mail', reminders: 'reminder', calendar: 'event', clock: 'reminder' }
+const KNOWLEDGE_KINDS = ['memory', 'person', 'file']
 
 function rows(list, app, where, from = 1) {
   assert.ok(Array.isArray(list), `${where}: rows`)
   list.forEach((row, index) => {
     keys(row, ['ref', 'pos', ...FIELDS[app]], `${where}[${index}]`)
-    ref(row.ref, KIND[app], `${where}[${index}]`)
+    if (app === 'knowledge') {
+      // One shape whatever the kind: the row's kind is its ref's.
+      assert.ok(KNOWLEDGE_KINDS.includes(row.kind), `${where}[${index}].kind`)
+      ref(row.ref, row.kind, `${where}[${index}]`)
+      assert.ok(row.date === null || !Number.isNaN(Date.parse(row.date)), `${where}[${index}].date`)
+      if (row.progress !== null) keys(row.progress, ['done', 'of'], `${where}[${index}].progress`)
+    } else {
+      ref(row.ref, KIND[app], `${where}[${index}]`)
+    }
     assert.equal(row.pos, from + index, `${where}[${index}].pos`)
   })
 }
+
+/** The keys of each block of a Knowledge item opened (web/API.md). */
+const BLOCK_KEYS = {
+  text: ['type', 'text'],
+  lines: ['type', 'rows'],
+  links: ['type', 'items'],
+  chat: ['type', 'thread_id', 'title', 'date', 'exists'],
+}
+
+/** A Knowledge item opened: one shape whatever its kind; its blocks of the four types. */
+function knowledgeItem(item, kind, where) {
+  keys(item, ['ref', 'kind', 'title', 'subtitle', 'sections', 'actions'], where)
+  ref(item.ref, kind, where)
+  assert.equal(item.kind, kind, `${where}.kind`)
+  for (const [index, section] of item.sections.entries()) {
+    keys(section, ['heading', 'blocks'], `${where}.sections[${index}]`)
+    assert.ok(section.blocks.length > 0, `${where}.sections[${index}]: a section with nothing in it is left out`)
+    for (const block of section.blocks) {
+      keys(block, BLOCK_KEYS[block.type], `${where}.${section.heading}.${block.type}`)
+      if (block.type === 'lines') {
+        for (const row of block.rows) keys(row, ['label', 'value', 'state'], `${where}.lines`)
+      }
+      if (block.type === 'links') {
+        for (const link of block.items) {
+          keys(link, ['ref', 'title', 'line'], `${where}.links`)
+          assert.ok(KNOWLEDGE_KINDS.includes(link.ref.kind), `${where}.links.ref.kind`)
+        }
+      }
+    }
+  }
+}
+
+/** The section of `item` headed `heading`. */
+const sectionOf = (item, heading) => item.sections.find((section) => section.heading === heading)
 
 function openItem(item, where) {
   keys(item, ['ref', 'subject', 'messages'], where)
@@ -113,15 +157,18 @@ try {
     assert.equal(status, 200)
     assert.deepEqual(body, {
       apps: [
-        { app: 'mail', title: 'Mail', kind: 'mail', search: true, open: true, actions: [],
+        { app: 'mail', title: 'Mail', kind: 'mail', kinds: ['mail'], search: true, open: true, actions: [],
           tabs: [{ id: 'all', label: 'All' }, { id: 'unread', label: 'Unread' }, { id: 'starred', label: 'Starred' }] },
-        { app: 'reminders', title: 'Reminders', kind: 'reminder', search: false, open: false,
+        { app: 'reminders', title: 'Reminders', kind: 'reminder', kinds: ['reminder'], search: false, open: false,
           actions: ['done', 'undone'],
           tabs: [{ id: 'today', label: 'Today' }, { id: 'week', label: 'This week' },
             { id: 'later', label: 'Later' }, { id: 'done', label: 'Done' }] },
-        { app: 'calendar', title: 'Calendar', kind: 'event', search: false, open: false, actions: [],
+        { app: 'calendar', title: 'Calendar', kind: 'event', kinds: ['event'], search: false, open: false, actions: [],
           tabs: [{ id: 'today', label: 'Today' }, { id: 'tomorrow', label: 'Tomorrow' }, { id: 'week', label: 'This week' }] },
-        { app: 'clock', title: 'Clock', kind: 'reminder', search: false, open: false, actions: [], tabs: [] },
+        { app: 'clock', title: 'Clock', kind: 'reminder', kinds: ['reminder'], search: false, open: false, actions: [],
+          tabs: [] },
+        { app: 'knowledge', title: 'Knowledge', kind: 'memory', kinds: ['memory', 'person', 'file'], search: true,
+          open: true, actions: ['correct', 'erase'], tabs: [{ id: 'recent', label: 'Recent' }] },
       ],
     })
   })
@@ -134,6 +181,9 @@ try {
       ['reminders', '?tab=today', 'today'],
       ['calendar', '?tab=tomorrow', 'tomorrow'],
       ['clock', '', 'still to come today'],
+      ['knowledge', '', 'recent'],
+      ['knowledge', '?tab=recent', 'recent'],
+      ['knowledge', '?q=Mark', 'items matching "Mark"'],
     ]) {
       const { status, body } = await get(`/v0/apps/${app}/items${query}`)
       assert.equal(status, 200, `${app}${query}`)
@@ -244,7 +294,7 @@ try {
     const bad = [
       ['unknown app', { ...good, app: 'notes' }],
       ['21 rows', { ...good, rows: Array.from({ length: 21 }, (_, i) => ({ ref: mailRows[0].ref, pos: i + 1 })) }],
-      ['a kind not on the allowlist', { ...good, rows: [{ ref: { kind: 'memory', id: '1' }, pos: 1 }] }],
+      ['a kind not on the allowlist', { ...good, rows: [{ ref: { kind: 'note', id: '1' }, pos: 1 }] }],
       ['a kind of another app', { ...good, rows: [{ ref: { kind: 'reminder', id: '1' }, pos: 1 }] }],
       ['pos 0', { ...good, rows: [{ ref: mailRows[0].ref, pos: 0 }] }],
       ['pos twice', { ...good, rows: [mailRows[0], { ...mailRows[1], pos: 1 }] }],
@@ -501,6 +551,7 @@ try {
     }
     const [row] = (await get('/v0/apps/reminders/items?tab=week')).body.rows
     await refused(post(`/v0/apps/reminders/items/${row.ref.id}/act`, { action: 'done' }), 409, 'away', 'Splash is away')
+    await refused(post('/v0/apps/knowledge/items/memory-2/act', { action: 'erase' }), 409, 'away', 'a memory, away')
     await post(`/v0/jobs/${job.id}/cancel`)
   })
 
@@ -510,6 +561,155 @@ try {
     await refused(get('/v0/apps/mail/items?tab=unread'), 409, 'not_connected', 'list')
     await refused(get(`/v0/apps/mail/items/${email.ref.id}`), 409, 'not_connected', 'open')
     assert.equal((await get('/v0/apps/reminders/items')).status, 200, 'other apps still read')
+  })
+
+  await check('Knowledge: newest first, files being read with their progress, by cursor to its end', async () => {
+    const first = (await get('/v0/apps/knowledge/items')).body
+    assert.equal(first.rows.length, 25)
+    assert.equal(typeof first.next, 'string')
+    const dates = first.rows.map((row) => row.date)
+    assert.deepEqual(dates, [...dates].sort().reverse(), 'newest first')
+    assert.deepEqual(
+      first.rows.filter((row) => row.progress !== null).map((row) => [row.title, row.line, row.progress]),
+      [
+        ['Bayline Movers quote.pdf', 'Waiting to be read, stage 1 of 4', { done: 0, of: 0 }],
+        ['Tenancy deposit guide.pdf', 'Indexing it, stage 3 of 4', { done: 6, of: 12 }],
+      ],
+    )
+    const lines = Object.fromEntries(first.rows.map((row) => [row.title, row.line]))
+    assert.equal(lines['Mark Ostrow'], 'My landlord, a change waits for your yes')
+    assert.equal(lines['Your dentist is Dr. Okoye at Harbor Dental.'], 'From the chat Dentist appointment')
+    assert.match(lines["You'd like to be moved out before the end of February."], /^Saved /)
+    let page = first
+    let seen = page.rows.length
+    while (page.next) {
+      const next = await get(`/v0/apps/knowledge/items?cursor=${page.next}`)
+      assert.equal(next.status, 200)
+      rows(next.body.rows, 'knowledge', 'knowledge batch', seen + 1)
+      seen += next.body.rows.length
+      page = next.body
+    }
+    assert.equal(seen, 47, '38 memories, 5 people, 4 files')
+    const deposit = (await get('/v0/apps/knowledge/items?q=deposit%20within')).body.rows
+    assert.deepEqual(deposit.map((row) => row.line), ['From a chat that was deleted'])
+    const address = (await get('/v0/apps/knowledge/items?q=HARBOURLIGHT')).body.rows
+    assert.deepEqual(address.map((row) => row.title), ['Theo Vandenberghe'], 'an address, in any case')
+    const note = (await get('/v0/apps/knowledge/items?q=pier%20road')).body.rows
+    assert.deepEqual(note.map((row) => row.title), ['Dr. Amara Okoye'], "a person's note")
+    assert.deepEqual((await get('/v0/apps/knowledge/items?q=zzzz')).body, {
+      rows: [], next: null, what: 'items matching "zzzz"',
+    })
+    await refused(get('/v0/apps/knowledge/items?tab=all'), 422, 'tab', 'a tab Knowledge has not')
+  })
+
+  await check('Knowledge: an item opened, one shape for each kind, Gmail signed out', async () => {
+    const open = async (id, kind) => {
+      const { status, body } = await get(`/v0/apps/knowledge/items/${id}`)
+      assert.equal(status, 200, id)
+      knowledgeItem(body, kind, id)
+      return body
+    }
+    const dentist = await open('memory-1', 'memory')
+    assert.equal(dentist.title, 'Your dentist is Dr. Okoye at Harbor Dental.')
+    assert.match(dentist.subtitle, /^Saved /)
+    assert.deepEqual(dentist.actions, ['correct', 'erase'])
+    const [chatBlock] = sectionOf(dentist, 'Where it came from').blocks
+    const { threads } = (await get('/v0/threads')).body
+    const thread = threads.find((each) => each.title === 'Dentist appointment')
+    assert.deepEqual(chatBlock, {
+      type: 'chat', thread_id: thread.thread_id, title: 'Dentist appointment', date: chatBlock.date, exists: true,
+    })
+    assert.ok(!Number.isNaN(Date.parse(chatBlock.date)), 'the chat\'s day')
+    assert.deepEqual(sectionOf(dentist, 'Linked').blocks[0].items.map((link) => link.title), ['Dr. Amara Okoye'])
+
+    const deposit = await open('memory-6', 'memory')
+    assert.deepEqual(sectionOf(deposit, 'Where it came from').blocks, [
+      { type: 'chat', thread_id: 'c-deleted-1', title: null, date: null, exists: false },
+    ])
+    assert.deepEqual(sectionOf(deposit, 'Linked').blocks[0].items.map((link) => link.ref), [
+      { kind: 'person', id: 'person-1' }, { kind: 'file', id: 'file-lease' },
+    ])
+    const fromFile = await open('memory-7', 'memory')
+    assert.deepEqual(sectionOf(fromFile, 'Where it came from').blocks[0].items.map((link) => link.title), ['Lease 2026.pdf'])
+    assert.deepEqual(sectionOf(await open('memory-8', 'memory'), 'Where it came from').blocks, [
+      { type: 'text', text: 'From a file that is no longer here' },
+    ])
+    assert.equal(sectionOf(await open('memory-4', 'memory'), 'Where it came from'), undefined, 'saved from no chat or file')
+
+    const mark = await open('person-1', 'person')
+    assert.equal(mark.subtitle, 'My landlord')
+    assert.deepEqual(mark.actions, [])
+    assert.deepEqual(sectionOf(mark, 'How to reach them').blocks[0].rows.map((row) => row.state), [
+      'Confirmed', 'Confirmed', 'Not confirmed',
+    ])
+    assert.deepEqual(sectionOf(mark, 'Notes').blocks.map((block) => block.type), ['text', 'text', 'lines'])
+    assert.equal(sectionOf(mark, 'Notes').blocks[2].rows[0].state, 'Waiting for your yes')
+    assert.deepEqual(sectionOf(mark, 'Memories that mention them').blocks[0].items.map((link) => link.ref.id), ['memory-6'])
+    assert.equal((await open('person-5', 'person')).subtitle, null)
+    assert.equal(sectionOf(await open('person-3', 'person'), 'Related').blocks[0].items[0].line, 'Maya is Priya’s friend')
+
+    const lease = await open('file-lease', 'file')
+    assert.match(lease.subtitle, /^Added .* · Ready$/)
+    assert.deepEqual(sectionOf(lease, 'Memories from it').blocks[0].items.map((link) => link.ref.id), ['memory-6', 'memory-7'])
+    await refused(get('/v0/apps/knowledge/items/memory-999'), 404, 'not_found', 'no such item')
+  })
+
+  await check('Knowledge: a memory corrected and erased by hand; every refusal of a change', async () => {
+    const id = await chat()
+    const act = (item, body) => post(`/v0/apps/knowledge/items/${item}/act`, body)
+    const corrected = await act('memory-4', { action: 'correct', text: '  You would like to move out by February.  ', thread_id: id })
+    assert.deepEqual(corrected.body, { changed: [{ kind: 'memory', id: 'memory-4' }], line: 'You corrected a memory.' })
+    const [top] = (await get('/v0/apps/knowledge/items')).body.rows
+    assert.deepEqual([top.ref.id, top.title], ['memory-4', 'You would like to move out by February.'], 'trimmed, and newest')
+    const turn = (await get(`/v0/threads/${id}`)).body.turns.at(-1)
+    assert.deepEqual(turn.parts.at(-1), { type: 'hand', line: 'You corrected a memory.', refs: [{ kind: 'memory', id: 'memory-4' }] })
+
+    await refused(act('memory-4', { action: 'correct' }), 422, 'text', 'no text')
+    await refused(act('memory-4', { action: 'correct', text: '   ' }), 422, 'text', 'empty once trimmed')
+    await refused(act('memory-4', { action: 'correct', text: 'x'.repeat(2001) }), 422, 'text', 'over 2,000 characters')
+    await refused(act('memory-4', { action: 'correct', text: 7 }), 422, 'text', 'text not a string')
+    await refused(act('memory-4', { action: 'correct', text: 'You would like to move out by February.' }), 422, 'unchanged', 'its own words')
+    await refused(act('memory-4', { action: 'correct', text: 'Your dentist is Dr. Okoye at Harbor Dental.' }), 409, 'exists', "another memory's words")
+    await refused(act('memory-4', { action: 'correct', text: 'unreachable words' }), 502, 'unreachable', 'the backend not reached')
+    await refused(act('memory-4', { action: 'correct', text: 'rewritten meanwhile' }), 409, 'changed', 'Splash rewrote it meanwhile')
+    assert.match((await get('/v0/apps/knowledge/items/memory-4')).body.title, /Splash wrote this again\.$/)
+    await refused(act('person-1', { action: 'erase' }), 422, 'action', 'a person takes no action')
+    await refused(act('file-lease', { action: 'correct', text: 'x' }), 422, 'action', 'a file takes no action')
+    await refused(act('memory-4', { action: 'done' }), 422, 'action', "an action not Knowledge's")
+    await refused(act('memory-4', { action: 'erase', thread_id: 7 }), 422, 'thread_id', 'thread_id not a string')
+    await refused(act('memory-999', { action: 'erase' }), 404, 'not_found', 'no such memory')
+
+    const { thread_id: busy } = (await post('/v0/threads')).body
+    const slow = await fetch(`${base}/v0/threads/${busy}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'something slow', client_id: 'slow-k' }),
+    })
+    await refused(act('memory-4', { action: 'erase', thread_id: busy }), 409, 'busy', 'a turn runs in that chat')
+    await post(`/v0/threads/${busy}/stop`)
+    await slow.text()
+
+    const erased = await act('memory-6', { action: 'erase', thread_id: id })
+    assert.deepEqual(erased.body, { changed: [{ kind: 'memory', id: 'memory-6' }], line: 'You erased a memory.' })
+    await refused(get('/v0/apps/knowledge/items/memory-6'), 404, 'not_found', 'erased')
+    const mark = (await get('/v0/apps/knowledge/items/person-1')).body
+    assert.equal(sectionOf(mark, 'Memories that mention them'), undefined, 'gone from the person it mentioned')
+    assert.equal((await act('memory-5', { action: 'erase' })).body.line, null, 'no chat named: no line')
+  })
+
+  await check('Knowledge on the screen: checked, then read as nothing open', async () => {
+    const id = await chat(null)
+    const listed = (await get('/v0/apps/knowledge/items')).body.rows
+    const screen = {
+      app: 'knowledge', what: { tab: 'recent' },
+      rows: listed.slice(0, 3).map(({ ref: r, pos }) => ({ ref: r, pos })), open: listed[0].ref,
+    }
+    const sent = await events(`/v0/threads/${id}/messages`, { text: 'open the second one', client_id: 'k1', screen })
+    assert.ok(!sent.some((e) => e.event === 'show'), 'no show')
+    const said = sent.filter((e) => e.event === 'delta').map((e) => e.data.text).join('')
+    assert.equal(said, 'Which list do you mean? Open it and ask again.', 'as with nothing on the screen')
+    const mailRow = { ...screen, rows: [{ ref: { kind: 'mail', id: 'x' }, pos: 1 }] }
+    await refused(post(`/v0/threads/${id}/messages`, { text: 'hi', client_id: 'k2', screen: mailRow }), 422, 'screen', 'a kind not of Knowledge')
   })
 
   await check('POST /__reset: the stand-in as it starts', async () => {
@@ -528,6 +728,9 @@ try {
     const again = (await get('/v0/apps/reminders/items?tab=today')).body.rows
     assert.ok(again.some((r) => r.text === 'Call the dentist'), 'the reminders deleted before are back')
     assert.ok(!(await get('/v0/apps/reminders/items?tab=done')).body.rows.some((r) => r.text === 'Return the library book'))
+    assert.equal((await get('/v0/apps/knowledge/items/memory-6')).status, 200, 'the memory erased before is back')
+    const memory = (await get('/v0/apps/knowledge/items/memory-4')).body
+    assert.equal(memory.title, "You'd like to be moved out before the end of February.", 'and the one corrected, as it was')
   })
 
   console.log(`\nAll ${checks} checks passed.`)

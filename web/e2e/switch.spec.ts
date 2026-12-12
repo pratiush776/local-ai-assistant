@@ -468,7 +468,7 @@ test.describe('on a phone', () => {
     await frameTools(page)
     await openNewChat(page)
     await openAppAnyWidth(page, 'Mail')
-    const apps = ['Mail', 'Reminders', 'Calendar', 'Clock']
+    const apps = ['Mail', 'Reminders', 'Calendar', 'Clock', 'Knowledge']
     for (const [index, app] of apps.entries()) {
       const next = apps[(index + 1) % apps.length]
       const title = await titleBox(page, app)
@@ -522,7 +522,7 @@ test('chosen by keyboard from the menu under the app’s name, the focus is on t
   await grown(page)
   await island(page, 'Mail').getByRole('button', { name: 'Switch app, current: Mail' }).focus()
   await page.keyboard.press('Enter')
-  await expect(page.getByRole('menuitemradio')).toHaveCount(4)
+  await expect(page.getByRole('menuitemradio')).toHaveCount(5)
   await page.keyboard.press('ArrowDown')
   await expect(page.getByRole('menuitemradio', { name: 'Reminders' })).toBeFocused()
   await page.keyboard.press('Enter')

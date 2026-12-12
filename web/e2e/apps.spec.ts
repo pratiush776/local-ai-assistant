@@ -97,10 +97,10 @@ async function tickAnswered(page: Page, text: string, done = false) {
   await answered
 }
 
-test('Apps lists the four apps; each opens in the island with its name, its close button and its rows', async ({ page }) => {
+test('Apps lists the five apps; each opens in the island with its name, its close button and its rows', async ({ page }) => {
   await openNewChat(page)
   await page.getByRole('button', { name: 'Apps' }).click()
-  await expect(page.getByRole('menuitem')).toHaveText(['Mail', 'Reminders', 'Calendar', 'Clock'])
+  await expect(page.getByRole('menuitem')).toHaveText(['Mail', 'Reminders', 'Calendar', 'Clock', 'Knowledge'])
   await page.keyboard.press('Escape')
 
   for (const [name, row] of [
@@ -323,7 +323,7 @@ test.describe('the Clock', () => {
 const switcher = (page: Page, name: string) =>
   island(page, name).getByRole('button', { name: `Switch app, current: ${name}` })
 
-test('the app’s name switches app: its menu lists the four, the open one ticked; another takes its place in the island, the open one only closes the menu', async ({ page }) => {
+test('the app’s name switches app: its menu lists the five, the open one ticked; another takes its place in the island, the open one only closes the menu', async ({ page }) => {
   await openNewChat(page)
   const sent = writesSent(page)
   await openApp(page, 'Mail')
@@ -332,9 +332,10 @@ test('the app’s name switches app: its menu lists the four, the open one ticke
 
   await switcher(page, 'Mail').click()
   const items = page.getByRole('menuitemradio')
-  await expect(items).toHaveText(['Mail', 'Reminders', 'Calendar', 'Clock'])
+  await expect(items).toHaveText(['Mail', 'Reminders', 'Calendar', 'Clock', 'Knowledge'])
   expect(await items.evaluateAll((all) => all.map((item) => item.getAttribute('aria-checked')))).toEqual([
     'true',
+    'false',
     'false',
     'false',
     'false',
@@ -364,7 +365,7 @@ test('a press in the switcher’s menu is not a press outside the island; a pres
   // Its group label, inside the menu: nothing closes.
   await switcher(page, 'Mail').click()
   await page.getByRole('menu').getByText('Apps', { exact: true }).click()
-  await expect(page.getByRole('menuitemradio')).toHaveCount(4)
+  await expect(page.getByRole('menuitemradio')).toHaveCount(5)
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
 
   // The empty conversation, under the island: the menu closes, the island stays.
@@ -375,7 +376,7 @@ test('a press in the switcher’s menu is not a press outside the island; a pres
 
   // The island's own rows, while the menu is open: the menu closes, nothing opens.
   await switcher(page, 'Mail').click()
-  await expect(page.getByRole('menuitemradio')).toHaveCount(4)
+  await expect(page.getByRole('menuitemradio')).toHaveCount(5)
   // At its start: the menu hangs over the middle of the first rows.
   await island(page, 'Mail')
     .getByRole('button', { name: /Mark Davies/ })
@@ -401,7 +402,7 @@ test('Escape closes the switcher’s menu first and the island second, by mouse 
       await switcher(page, 'Mail').focus()
       await page.keyboard.press('Enter')
     }
-    await expect(page.getByRole('menuitemradio')).toHaveCount(4)
+    await expect(page.getByRole('menuitemradio')).toHaveCount(5)
 
     await page.keyboard.press('Escape')
     await expect(page.getByRole('menuitemradio')).toHaveCount(0)

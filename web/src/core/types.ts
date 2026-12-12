@@ -354,7 +354,8 @@ export interface Turn {
 
 /**
  * An item, by its store's own stable id (always a string on the wire). `kind` is one of
- * `mail`, `reminder`, `event`; the Clock's rows are reminders.
+ * `mail`, `reminder`, `event`, `memory`, `person`, `file`; the Clock's rows are reminders,
+ * and Knowledge's are memories, people and files.
  */
 export interface Ref {
   kind: string
@@ -429,8 +430,84 @@ export interface ClockRow {
   when: string
 }
 
+/** The kinds of what Splash keeps about the person, Knowledge's items. */
+export type KnowledgeKind = 'memory' | 'person' | 'file'
+
+/**
+ * One item of Knowledge's list, at its position on the list, of one shape whatever its
+ * kind: a memory's text, a person's name or a file's name (`title`), one muted line
+ * (`line`, possibly empty), and when it was observed, changed or added (`date`, ISO 8601
+ * in UTC; `null` when the store has none). `progress` is how far a file being read is
+ * (`of` is 0 until its number of passages is known), else `null`.
+ */
+export interface KnowledgeRow {
+  ref: Ref
+  pos: number
+  kind: KnowledgeKind
+  title: string
+  line: string
+  date: string | null
+  progress: { done: number; of: number } | null
+}
+
 /** A row of any app's list. */
-export type Row = MailRow | ReminderRow | CalendarRow | ClockRow
+export type Row = MailRow | ReminderRow | CalendarRow | ClockRow | KnowledgeRow
+
+/** Plain words of a Knowledge item opened. */
+export interface TextBlock {
+  type: 'text'
+  text: string
+}
+
+/** Label and value rows, such as an address and whether it is confirmed (`state`). */
+export interface LinesBlock {
+  type: 'lines'
+  rows: { label: string; value: string; state: string | null }[]
+}
+
+/** Other Knowledge items, each opened by its ref; `line` as its row has it, or how it is related. */
+export interface LinksBlock {
+  type: 'links'
+  items: { ref: Ref; title: string; line: string }[]
+}
+
+/**
+ * The chat a memory came from: `exists` false when that chat was deleted (its `title` and
+ * `date` are then `null`); else `date` is the moment of its last message.
+ */
+export interface ChatBlock {
+  type: 'chat'
+  thread_id: string
+  title: string | null
+  date: string | null
+  exists: boolean
+}
+
+/** A block of a Knowledge item opened: a closed set; one of a type the page does not know is left out. */
+export type KnowledgeBlock = TextBlock | LinesBlock | LinksBlock | ChatBlock
+
+/**
+ * A Knowledge item opened (`GET /v0/apps/knowledge/items/{id}`), one shape whatever its
+ * kind, so the page draws it without knowing the kind: its title, a muted subtitle, its
+ * sections of blocks, and what `.../act` takes for it (`actions`).
+ */
+export interface OpenKnowledge {
+  ref: Ref
+  kind: KnowledgeKind
+  title: string
+  subtitle: string | null
+  sections: { heading: string; blocks: KnowledgeBlock[] }[]
+  actions: string[]
+}
+
+/** The open item of each app that has one, as `GET /v0/apps/{app}/items/{id}` gives it. */
+export interface OpenItems {
+  mail: OpenEmail
+  knowledge: OpenKnowledge
+}
+
+/** An item open in the island, by its app: an email in Mail, or a Knowledge item. */
+export type OpenItem = { app: 'mail'; item: OpenEmail } | { app: 'knowledge'; item: OpenKnowledge }
 
 /** One tab along the top of an app's list ("All", "Today"). */
 export interface AppTab {
@@ -439,17 +516,19 @@ export interface AppTab {
 }
 
 /** The apps the island holds. */
-export type AppId = 'mail' | 'reminders' | 'calendar' | 'clock'
+export type AppId = 'mail' | 'reminders' | 'calendar' | 'clock' | 'knowledge'
 
 /**
- * An app as `GET /v0/apps` lists it: the kind of its items, whether it takes search words
- * (`search`) and opens an item (`open`), the hand actions it takes, and its tabs (the
- * first is where it opens; none for the Clock).
+ * An app as `GET /v0/apps` lists it: the kinds of its items (`kind` is the first of
+ * them; Knowledge holds three), whether it takes search words (`search`) and opens an
+ * item (`open`), the hand actions it takes, and its tabs (the first is where it opens;
+ * none for the Clock).
  */
 export interface AppInfo {
   app: AppId
   title: string
   kind: string
+  kinds: string[]
   search: boolean
   open: boolean
   actions: string[]

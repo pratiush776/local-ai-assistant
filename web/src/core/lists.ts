@@ -28,6 +28,7 @@ const NOUNS: Record<string, [string, string]> = {
   mail: ['email', 'emails'],
   reminders: ['reminder', 'reminders'],
   calendar: ['event', 'events'],
+  knowledge: ['item', 'items'],
 }
 
 /** What a polite live region says once a batch of `count` rows of `app` has loaded. */

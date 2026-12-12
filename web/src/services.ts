@@ -14,7 +14,7 @@ import { ApiError, type Api, type ListQuery } from './core/api'
 import type { SaveWatch } from './core/chats'
 import type { LiveEntry, LiveTurns, SendOptions, SendResult } from './core/live'
 import { LIST_CEILING } from './core/lists'
-import { allHeld, backFrom, lookOfShow, refKey, type Look, type Looks } from './core/looks'
+import { allHeld, backFrom, lookOfShow, refKey, sameRef, type Look, type Looks } from './core/looks'
 import type { LocalPictures } from './core/tray'
 import type { Voice, VoiceState } from './core/voice'
 import type { WaitingMessage, WaitingMessages } from './core/waiting'
@@ -28,6 +28,7 @@ import type {
   Features,
   Items,
   Job,
+  OpenItems,
   Ref,
   Show,
   ShowClosed,
@@ -462,8 +463,8 @@ export const itemsQuery = (api: Api, app: AppId, ask: ListQuery) => {
   })
 }
 
-/** An item of an app, open (Mail's email), kept as lists are. */
-export const itemQuery = (api: Api, app: AppId, id: string) =>
+/** An item of an app, open (Mail's email, a Knowledge item), kept as lists are. */
+export const itemQuery = <A extends keyof OpenItems>(api: Api, app: A, id: string) =>
   queryOptions({
     queryKey: ['item', app, id],
     queryFn: () => api.item(app, id),
@@ -494,13 +495,17 @@ const appOf = (key: QueryKey): string | null =>
   (key[0] === 'items' || key[0] === 'item') && typeof key[1] === 'string' ? key[1] : null
 
 /**
- * The assistant (or a hand) changed `refs`: every list of an app of those kinds (`apps`, as
- * `/v0/apps` lists them; all of them while that is not read) and those items are read
- * again. The Clock lists reminders, so a reminder changed reads it again too.
+ * The assistant (or a hand) changed `refs`: every list of an app that holds one of those
+ * kinds (`apps`, as `/v0/apps` lists them, by their `kinds`; all of them while that is not
+ * read) and those items are read again. The Clock lists reminders, so a reminder changed
+ * reads it again too; Knowledge holds memories, people and files.
  */
 export function invalidateRefs(queryClient: QueryClient, apps: AppInfo[] | undefined, refs: Ref[]): Promise<unknown> {
   const kinds = new Set(refs.map((ref) => ref.kind))
-  const touched = apps === undefined ? null : new Set(apps.filter((info) => kinds.has(info.kind)).map((info) => info.app))
+  const touched =
+    apps === undefined
+      ? null
+      : new Set(apps.filter((info) => info.kinds.some((kind) => kinds.has(kind))).map((info) => info.app))
   const ids = new Set(refs.map((ref) => ref.id))
   return queryClient.invalidateQueries({
     predicate: ({ queryKey }) => {
@@ -509,6 +514,38 @@ export function invalidateRefs(queryClient: QueryClient, apps: AppInfo[] | undef
       return queryKey[0] === 'items' || ids.has(queryKey[2] as string)
     },
   })
+}
+
+/**
+ * Knowledge's items were changed by hand (`refs`, a memory corrected or erased): its lists
+ * and every Knowledge item the page keeps are read again, since its items link one another
+ * (a person's page names the memories that mention them). An item erased (`erased`) first
+ * leaves the lists the page keeps, so going back never shows it, and is not read again.
+ */
+export function knowledgeChanged(
+  queryClient: QueryClient,
+  apps: AppInfo[] | undefined,
+  refs: Ref[],
+  erased: boolean,
+): Promise<unknown> {
+  if (erased) {
+    queryClient.setQueriesData<InfiniteData<Items>>({ queryKey: ['items', 'knowledge'] }, (data) =>
+      data === undefined
+        ? data
+        : {
+            ...data,
+            pages: data.pages.map((page) => ({
+              ...page,
+              rows: page.rows.filter((row) => !refs.some((ref) => sameRef(ref, row.ref))),
+            })),
+          },
+    )
+    for (const ref of refs) queryClient.removeQueries({ queryKey: ['item', 'knowledge', ref.id], exact: true })
+  }
+  return Promise.all([
+    invalidateRefs(queryClient, apps, refs),
+    queryClient.invalidateQueries({ queryKey: ['item', 'knowledge'] }),
+  ])
 }
 
 /**
@@ -604,7 +641,8 @@ export function showLive(
     }
   }
   const look = lookOfShow({ ...show, open: show.open?.ref ?? null })
-  if (show.open) queryClient.setQueryData(itemQuery(api, show.app, show.open.ref.id).queryKey, show.open)
+  // Only Mail's email is opened by the assistant.
+  if (show.open && show.app === 'mail') queryClient.setQueryData(itemQuery(api, show.app, show.open.ref.id).queryKey, show.open)
   const { list } = look
   if (!('shown' in list) && show.what) {
     const key = itemsQuery(api, show.app, list).queryKey

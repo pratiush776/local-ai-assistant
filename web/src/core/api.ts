@@ -15,7 +15,7 @@ import type {
   JobState,
   Models,
   ModelSwitch,
-  OpenEmail,
+  OpenItems,
   PictureJob,
   Ref,
   SaveResult,
@@ -445,20 +445,26 @@ export function createApi(base: string) {
       return read<Items>(`${app(name)}/items${search ? `?${search}` : ''}`)
     },
 
-    /** The item `id` of an app, open (Mail's email). Throws as `items` does. */
-    item: (name: AppId, id: string) => read<OpenEmail>(`${app(name)}/items/${encodeURIComponent(id)}`),
+    /** The item `id` of an app, open (Mail's email, a Knowledge item). Throws as `items` does. */
+    item: <A extends keyof OpenItems>(name: A, id: string) =>
+      read<OpenItems[A]>(`${app(name)}/items/${encodeURIComponent(id)}`),
 
     /**
-     * A change made by hand to the item `id` (a reminder done or not done), with the chat in
-     * view (`threadId`) for its quiet line. A refusal named in `ActResult` is an answer;
-     * any other throws.
+     * A change made by hand to the item `id` (a reminder done or not done, a memory
+     * corrected or erased), with the chat in view (`threadId`) for its quiet line, and the
+     * person's new words for an action that takes them (`text`). A refusal named in
+     * `ActResult` is an answer; any other throws, carrying its word (`unchanged`, `exists`, …).
      */
-    act: async (name: AppId, id: string, action: string, threadId: string | null): Promise<ActResult> => {
+    act: async (name: AppId, id: string, action: string, threadId: string | null, text?: string): Promise<ActResult> => {
       const path = `${app(name)}/items/${encodeURIComponent(id)}/act`
       const res = await fetch(url(path), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(threadId === null ? { action } : { action, thread_id: threadId }),
+        body: JSON.stringify({
+          action,
+          ...(threadId === null ? {} : { thread_id: threadId }),
+          ...(text === undefined ? {} : { text }),
+        }),
       })
       if (res.ok) {
         const body = (await res.json()) as { changed?: Ref[]; line?: string | null }

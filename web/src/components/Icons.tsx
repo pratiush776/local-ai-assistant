@@ -207,11 +207,21 @@ export function StarIcon({ starred }: { starred: boolean }) {
 
 /**
  * An app's icon, on its name in the island and in the Apps menu: Mail an envelope,
- * Reminders a bell and Calendar a calendar (as on a question card), Clock a clock face; an
- * app the page does not know, the Apps grid.
+ * Reminders a bell and Calendar a calendar (as on a question card), Clock a clock face,
+ * Knowledge three linked points; an app the page does not know, the Apps grid.
  */
 export function AppIcon({ app }: { app: string }) {
   if (app === 'mail') return <MailIcon />
+  if (app === 'knowledge') {
+    return (
+      <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="4" cy="4.5" r="2" />
+        <circle cx="12" cy="5.5" r="2" />
+        <circle cx="6.5" cy="12" r="2" />
+        <path d="M6 4.75l4-.25M5 6.3l.9 3.8M10.7 7l-2.7 3.6" />
+      </svg>
+    )
+  }
   if (app === 'reminders' || app === 'calendar' || app === 'clock') {
     return (
       <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -338,6 +348,56 @@ export function AlertIcon() {
     <svg aria-hidden="true" className="mt-0.5 size-4.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
       <circle cx="9" cy="9" r="6.75" />
       <path d="M9 5.5v4M9 12.4v.1" />
+    </svg>
+  )
+}
+
+/**
+ * A Knowledge item's icon, by its kind, on its row, its links and over it opened: a memory
+ * a bookmark, a person and a file as on a question card, a chat a speech bubble; a kind the
+ * page does not know, a dot in a circle.
+ */
+export function ItemIcon({ kind }: { kind: string }) {
+  if (kind === 'person' || kind === 'file') return <KindIcon kind={kind} />
+  return (
+    <svg aria-hidden="true" className="size-4.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      {kind === 'memory' ? (
+        <path d="M5 2.5h8v13l-4-3-4 3z" />
+      ) : kind === 'chat' ? (
+        <path d="M3 4.5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8l-3.5 3v-3H5a2 2 0 0 1-2-2z" />
+      ) : (
+        <>
+          <circle cx="9" cy="9" r="6.5" />
+          <circle cx="9" cy="9" r="1.5" fill="currentColor" />
+        </>
+      )}
+    </svg>
+  )
+}
+
+/** On a memory's "Correct". */
+export function PencilIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M10.75 2.75l2.5 2.5L6 12.5l-3.25.75.75-3.25z" />
+    </svg>
+  )
+}
+
+/** On a memory's "Erase". */
+export function EraseIcon() {
+  return (
+    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.75 4.5h10.5M6.25 4.5V3h3.5v1.5M4.25 4.5l.6 8.4a1.5 1.5 0 0 0 1.5 1.35h3.3a1.5 1.5 0 0 0 1.5-1.35l.6-8.4" />
+    </svg>
+  )
+}
+
+/** After a memory's chat's "Open chat". */
+export function ChevronRightIcon() {
+  return (
+    <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M7 4.5 11.5 9 7 13.5" />
     </svg>
   )
 }

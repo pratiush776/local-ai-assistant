@@ -8,14 +8,23 @@ import type { AppId, AppInfo, Ref, Row, Screen, Show, ShownList, What } from './
  */
 export type ListName = { tab: string | null } | { q: string } | { shown: ShownList }
 
+/** An item opened before the one open now, which a link in it opened: back goes to it, named after it (`title`). */
+export interface Crumb {
+  ref: Ref
+  pos: number | null
+  title: string
+}
+
 /**
  * How the island looks: the app open in it, its list, and the item open on that list
- * (with its position there; `null` for an item opened with no list).
+ * (with its position there; `null` for an item opened with no list, or by a link). In
+ * Knowledge, `trail` holds the items opened before it by links, oldest first: back goes
+ * to the last of them, and from an item opened from the list (no trail) to the list.
  */
 export interface Look {
   app: AppId
   list: ListName
-  open: { ref: Ref; pos: number | null } | null
+  open: { ref: Ref; pos: number | null; trail?: Crumb[] } | null
 }
 
 /** The place of the new-chat screen among the chats' places: it has an island of its own. */

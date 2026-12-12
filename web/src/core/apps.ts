@@ -7,6 +7,7 @@ export const APPS: readonly { id: AppId; name: string }[] = [
   { id: 'reminders', name: 'Reminders' },
   { id: 'calendar', name: 'Calendar' },
   { id: 'clock', name: 'Clock' },
+  { id: 'knowledge', name: 'Knowledge' },
 ]
 
 /** The name of the app `app`: its own, or, for an app the page does not know, its id capitalised. */
@@ -15,11 +16,13 @@ export function appName(app: string): string {
 }
 
 /**
- * The one line that says something failed: an email that did not open, or the app
- * (`name`) itself (a list, or a batch of it, that did not load; a tick not made).
+ * The one line that says something failed in the app `app`: an item that did not open (an
+ * email, in Mail), or the app itself (a list, or a batch of it, that did not load; a tick
+ * not made).
  */
-export function failureLine(read: 'open' | 'list', name: string): string {
-  return read === 'open' ? "Couldn't open that email." : `Could not reach ${name}.`
+export function failureLine(read: 'open' | 'list', app: string): string {
+  if (read === 'list') return `Could not reach ${appName(app)}.`
+  return app === 'mail' ? "Couldn't open that email." : "Couldn't open that."
 }
 
 /** The one line that says a tick was refused, by why. */

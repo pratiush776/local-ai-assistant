@@ -70,13 +70,17 @@ function mail(options: Drawn = {}) {
       chosen={'tab' in list ? list.tab : null}
       more={options.more ?? false}
       back="Latest"
-      open={open?.email}
+      open={open?.email && { app: 'mail', item: open.email }}
+      arriving={false}
       failure={options.failure ?? null}
       feed={{ batch: null, ready: true, loaded: null, onMore: noop, onSeen: noop, asking: null }}
       wait={(ref) => (ref.id === options.waitingOn ? { onGoTo: noop } : null)}
       changing={[]}
       onOpen={noop}
+      onFollow={noop}
+      onOpenChat={noop}
       onTick={async () => true}
+      onChange={async () => ({ done: true })}
       onBack={noop}
       onTab={noop}
       onSearch={noop}
@@ -738,12 +742,12 @@ describe('Mail in the island', () => {
   })
 
   it('says in one line when Mail could not be reached, and keeps the rows it had', () => {
-    const html = mail({ failure: failureLine('list', 'Mail') })
+    const html = mail({ failure: failureLine('list', 'mail') })
     expect(html).toContain('<p role="status"')
     expect(html).toContain('Could not reach Mail.')
     expect(rowsOf(html)).toHaveLength(5)
     expect(mail()).not.toContain('role="status"')
-    expect(failureLine('open', 'Mail')).toBe("Couldn't open that email.")
+    expect(failureLine('open', 'mail')).toBe("Couldn't open that email.")
   })
 
   it('shows an open email: back to the list, its position, its subject and each message', () => {

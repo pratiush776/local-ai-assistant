@@ -95,12 +95,16 @@ function shell(app: string, options: Drawn = {}) {
       more={options.more ?? false}
       back="Today"
       open={undefined}
+      arriving={false}
       failure={options.failure ?? null}
       feed={options.feed ?? feed()}
       wait={options.wait ?? free}
       changing={[]}
       onOpen={noop}
+      onFollow={noop}
+      onOpenChat={noop}
       onTick={async () => true}
+      onChange={async () => ({ done: true })}
       onBack={noop}
       onTab={noop}
       onSearch={noop}
@@ -131,9 +135,9 @@ const headOf = (html: string) =>
 const switcherOf = (html: string) => /<button[^>]*aria-label="Switch app, current: [^"]*"[^>]*>/.exec(html)?.[0] ?? ''
 
 describe('the apps', () => {
-  it('are Mail, Reminders, Calendar and Clock, in that order', () => {
-    expect(APPS.map((app) => app.name)).toEqual(['Mail', 'Reminders', 'Calendar', 'Clock'])
-    expect(APPS.map((app) => app.id)).toEqual(['mail', 'reminders', 'calendar', 'clock'])
+  it('are Mail, Reminders, Calendar, Clock and Knowledge, in that order', () => {
+    expect(APPS.map((app) => app.name)).toEqual(['Mail', 'Reminders', 'Calendar', 'Clock', 'Knowledge'])
+    expect(APPS.map((app) => app.id)).toEqual(['mail', 'reminders', 'calendar', 'clock', 'knowledge'])
   })
 
   it("are named by their own name, an app the page does not know by its id", () => {
@@ -193,7 +197,7 @@ describe('the shell', () => {
   })
 
   it("says in one line, with the app's name, when the app could not be reached; the rows kept stay", () => {
-    const html = reminders({ failure: failureLine('list', 'Reminders') })
+    const html = reminders({ failure: failureLine('list', 'reminders') })
     expect(html).toContain('<p role="status"')
     expect(html).toContain('Could not reach Reminders.')
     expect(rowsOf(html)).toHaveLength(3)
@@ -258,7 +262,7 @@ describe('the end of a list', () => {
       rows: many(25),
       more: true,
       feed: feed({ batch: 'failed' }),
-      failure: failureLine('list', 'Reminders'),
+      failure: failureLine('list', 'reminders'),
     })
     expect(words(endOf(html))).toEqual(['Try again'])
     expect(endOf(html)).toMatch(/<button type="button"[^>]*>Try again<\/button>/)

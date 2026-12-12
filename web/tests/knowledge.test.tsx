@@ -1,0 +1,529 @@
+import { QueryClient, type InfiniteData } from '@tanstack/react-query'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ListFeed } from '../src/components/AppList'
+import { AppShell, type RowWait } from '../src/components/AppShell'
+import { KnowledgeOpen, KnowledgeRows, Sections } from '../src/components/KnowledgeApp'
+import type { Api } from '../src/core/api'
+import { failureLine, REFUSED_LINE } from '../src/core/apps'
+import {
+  afterErase,
+  backName,
+  debounce,
+  DELETED_CHAT,
+  FOOT_AT_START,
+  footAfter,
+  followed,
+  ITEM_HEADING_ID,
+  KNOWLEDGE_BACK_ID,
+  knowledgeLinkId,
+  knowledgeRowId,
+  NOTHING_KEPT,
+  NOTHING_MATCHES,
+  progressShare,
+  refusedChange,
+  SEARCH_WORDS,
+  shortDate,
+  stepBack,
+  type Foot,
+} from '../src/core/knowledge'
+import { listName, type ListName, type Look } from '../src/core/looks'
+import type { AppInfo, Items, KnowledgeBlock, KnowledgeRow, OpenKnowledge, Ref } from '../src/core/types'
+import { invalidateRefs, itemQuery, itemsQuery, knowledgeChanged } from '../src/services'
+
+const noop = () => {}
+const free: RowWait = () => null
+const feed: ListFeed = { batch: null, ready: true, loaded: null, onMore: noop, onSeen: noop, asking: null }
+
+const memory = (id: string): Ref => ({ kind: 'memory', id })
+const person = (id: string): Ref => ({ kind: 'person', id })
+
+/** One row of each kind, and a file whose size is not known yet. */
+const knowledgeRows: KnowledgeRow[] = [
+  {
+    ref: { kind: 'file', id: 'file-guide' },
+    pos: 1,
+    kind: 'file',
+    title: 'Tenancy deposit guide.pdf',
+    line: 'Indexing it, stage 3 of 4',
+    date: '2026-12-11T09:55:00Z',
+    progress: { done: 6, of: 12 },
+  },
+  {
+    ref: { kind: 'file', id: 'file-quote' },
+    pos: 2,
+    kind: 'file',
+    title: 'Bayline Movers quote.pdf',
+    line: 'Waiting to be read, stage 1 of 4',
+    date: '2026-12-11T09:58:00Z',
+    progress: { done: 0, of: 0 },
+  },
+  {
+    ref: person('person-1'),
+    pos: 3,
+    kind: 'person',
+    title: 'Mark Ostrow',
+    line: 'My landlord',
+    date: '2026-12-10T09:00:00Z',
+    progress: null,
+  },
+  {
+    ref: memory('memory-1'),
+    pos: 4,
+    kind: 'memory',
+    title: 'Your dentist is Dr. Okoye at Harbor Dental.',
+    line: 'From the chat Dentist appointment',
+    date: '2026-12-09T09:00:00Z',
+    progress: null,
+  },
+]
+
+/** The markup of each list row, in order. */
+const rowsOf = (html: string) => html.match(/<li[^>]*>[\s\S]*?<\/li>/g) ?? []
+/** The text of `html` with its tags taken out, its pieces joined by `|`. */
+const words = (html: string) => html.replace(/<[^>]+>/g, '|').split('|').filter(Boolean)
+
+/** Knowledge's list in the island, as ChatApp draws it. */
+function front(rows: KnowledgeRow[], list: ListName = { tab: 'recent' }) {
+  const look: Look = { app: 'knowledge', list, open: null }
+  return renderToStaticMarkup(
+    <AppShell
+      look={look}
+      name={listName(look)}
+      rows={rows}
+      rowsIn
+      tabs={[{ id: 'recent', label: 'Recent' }]}
+      chosen={'tab' in list ? list.tab : null}
+      more={false}
+      back="Knowledge"
+      open={undefined}
+      arriving={false}
+      failure={null}
+      feed={feed}
+      wait={free}
+      changing={[]}
+      onOpen={noop}
+      onFollow={noop}
+      onOpenChat={noop}
+      onTick={async () => true}
+      onChange={async () => ({ done: true })}
+      onBack={noop}
+      onTab={noop}
+      onSearch={noop}
+      onSwitch={noop}
+      onClose={noop}
+    />,
+  )
+}
+
+/** A Knowledge item opened, as AppShell draws it. */
+function opened(item: OpenKnowledge | undefined, back = 'Knowledge') {
+  return renderToStaticMarkup(
+    <KnowledgeOpen
+      back={back}
+      open={item}
+      failure={null}
+      arriving={false}
+      onBack={noop}
+      onFollow={noop}
+      onOpenChat={noop}
+      onChange={async () => ({ done: true })}
+    />,
+  )
+}
+
+const dentist: OpenKnowledge = {
+  ref: memory('memory-1'),
+  kind: 'memory',
+  title: 'Your dentist is Dr. Okoye at Harbor Dental.',
+  subtitle: 'Saved Wednesday, December 9',
+  sections: [
+    {
+      heading: 'Where it came from',
+      blocks: [{ type: 'chat', thread_id: 't1', title: 'Dentist appointment', date: '2026-11-14T10:00:00Z', exists: true }],
+    },
+    { heading: 'Linked', blocks: [{ type: 'links', items: [{ ref: person('person-4'), title: 'Dr. Amara Okoye', line: 'My dentist' }] }] },
+  ],
+  actions: ['correct', 'erase'],
+}
+
+const mark: OpenKnowledge = {
+  ref: person('person-1'),
+  kind: 'person',
+  title: 'Mark Ostrow',
+  subtitle: 'My landlord',
+  sections: [
+    {
+      heading: 'How to reach them',
+      blocks: [
+        {
+          type: 'lines',
+          rows: [
+            { label: 'Email', value: 'mark@ostrowproperties.example', state: 'Confirmed' },
+            { label: 'Phone', value: '+1 415 555 0142', state: null },
+          ],
+        },
+      ],
+    },
+    { heading: 'Notes', blocks: [{ type: 'text', text: 'Prefers email to phone calls.\nNever before 9.' }] },
+  ],
+  actions: [],
+}
+
+describe("Knowledge's list", () => {
+  it('has the search box above one list headed "Recent", its rows one shape for every kind', () => {
+    const html = front(knowledgeRows)
+    expect(html).toContain('role="search"')
+    expect(html).toContain(`aria-label="${SEARCH_WORDS}" placeholder="${SEARCH_WORDS}"`)
+    expect(html.indexOf('role="search"')).toBeLessThan(html.indexOf('>Recent<'))
+    const rows = rowsOf(html)
+    expect(rows).toHaveLength(4)
+    for (const [index, row] of rows.entries()) {
+      expect(row).toContain(`data-row="${index + 1}"`)
+      expect(row).toMatch(new RegExp(`<button type="button" id="${knowledgeRowId(index + 1)}"`))
+      expect(row).toContain('grid-cols-[1.125rem_minmax(0,1fr)_auto]')
+    }
+    // Its kind said to a screen reader, its title, its line, its date at the right.
+    expect(words(rows[2]!)).toEqual(['Person: ', 'Mark Ostrow', 'My landlord', expect.any(String)])
+    expect(words(rows[3]!).slice(0, 3)).toEqual(['Memory: ', 'Your dentist is Dr. Okoye at Harbor Dental.', 'From the chat Dentist appointment'])
+  })
+
+  it("wraps a memory's words to two lines, then cuts them; a name or a file's name keeps to one", () => {
+    const rows = rowsOf(front(knowledgeRows))
+    expect(rows[3]!).toMatch(/class="font-medium text-ink line-clamp-2 wrap-break-word">Your dentist/)
+    expect(rows[2]!).toMatch(/class="font-medium text-ink truncate">Mark Ostrow/)
+    expect(rows[0]!).toMatch(/class="font-medium text-ink truncate">Tenancy deposit guide\.pdf/)
+  })
+
+  it('draws a thin line under a file being read, filled by its passages read; none while their number is not known', () => {
+    const rows = rowsOf(front(knowledgeRows))
+    expect(rows[0]!).toContain('style="scale:0.5 1"')
+    expect(rows[0]!).toMatch(/<span aria-hidden="true" class="mt-1\.5 block h-1 /)
+    // No dot, no percentage.
+    expect(words(rows[0]!).join(' ')).not.toMatch(/%|·/)
+    expect(rows[1]!).not.toContain('scale:')
+    expect(rows[2]!).not.toContain('scale:')
+    expect(progressShare({ done: 6, of: 12 })).toBe(0.5)
+    expect(progressShare({ done: 0, of: 0 })).toBeNull()
+    expect(progressShare({ done: 14, of: 12 })).toBe(1)
+  })
+
+  it('says why it is empty: nothing kept yet, or a search that matches nothing', () => {
+    expect(front([])).toContain(NOTHING_KEPT.replace("'", '&#x27;'))
+    const searched = front([], { q: 'zzzz' })
+    expect(searched).toContain(NOTHING_MATCHES)
+    expect(searched).not.toContain('>Recent<')
+  })
+
+  it("locks a row a waiting question is about, as Mail's are", () => {
+    const html = renderToStaticMarkup(
+      <KnowledgeRows
+        rows={knowledgeRows}
+        name="recent"
+        wait={(ref) => (ref.id === 'person-1' ? { onGoTo: noop } : null)}
+        onOpen={noop}
+      />,
+    )
+    const rows = rowsOf(html)
+    expect(rows[2]!).toContain('aria-disabled="true"')
+    expect(rows[3]!).not.toContain('aria-disabled')
+  })
+
+  it('dates a row Today, Yesterday, or by its day and month, with the year when it is not this one', () => {
+    const now = new Date('2026-12-11T15:00:00Z')
+    expect(shortDate('2026-12-11T01:00:00Z', now, 'en-US', 'UTC')).toBe('Today')
+    expect(shortDate('2026-12-10T23:00:00Z', now, 'en-US', 'UTC')).toBe('Yesterday')
+    expect(shortDate('2026-12-09T12:00:00Z', now, 'en-US', 'UTC')).toBe('Dec 9')
+    expect(shortDate('2025-12-09T12:00:00Z', now, 'en-US', 'UTC')).toBe('Dec 9, 2025')
+    // By the device's own day: in Tokyo, now is just past midnight, and half an hour before midnight was yesterday.
+    expect(shortDate('2026-12-11T14:30:00Z', now, 'en-US', 'UTC')).toBe('Today')
+    expect(shortDate('2026-12-11T14:30:00Z', now, 'en-US', 'Asia/Tokyo')).toBe('Yesterday')
+  })
+})
+
+describe('the search box', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('searches once typing pauses, with the last words only; at once when asked', () => {
+    vi.useFakeTimers()
+    const searched = vi.fn()
+    const pause = debounce(searched, 300)
+    pause.call('M')
+    pause.call('Ma')
+    vi.advanceTimersByTime(299)
+    pause.call('Mark')
+    vi.advanceTimersByTime(299)
+    expect(searched).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(searched).toHaveBeenCalledExactlyOnceWith('Mark')
+    pause.call('Mark O')
+    pause.now()
+    expect(searched).toHaveBeenLastCalledWith('Mark O')
+    vi.advanceTimersByTime(1000)
+    expect(searched).toHaveBeenCalledTimes(2)
+    pause.call('gone')
+    pause.cancel()
+    vi.advanceTimersByTime(1000)
+    pause.now()
+    expect(searched).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('an item opened', () => {
+  it('draws each block: text as plain text, lines as label, value and state, links as buttons, a chat with a way to it', () => {
+    const html = renderToStaticMarkup(
+      <Sections sections={[...dentist.sections, ...mark.sections]} onFollow={noop} onOpenChat={noop} />,
+    )
+    expect(words(html)).toEqual([
+      'Where it came from',
+      'Dentist appointment',
+      'A chat on November 14',
+      'Open chat',
+      'Linked',
+      'Dr. Amara Okoye',
+      'My dentist',
+      'How to reach them',
+      'Email',
+      'mark@ostrowproperties.example',
+      'Confirmed',
+      'Phone',
+      '+1 415 555 0142',
+      'Notes',
+      'Prefers email to phone calls.\nNever before 9.',
+    ])
+    expect(html).toContain(`<button type="button" id="${knowledgeLinkId(person('person-4'))}"`)
+    expect(html).toMatch(/<dl><div[^>]*><dt[^>]*>Email<\/dt><dd[^>]*>mark@ostrowproperties\.example<\/dd><dd[^>]*>Confirmed<\/dd>/)
+    expect(html).toMatch(/<p class="[^"]*whitespace-pre-wrap[^"]*">Prefers email/)
+  })
+
+  it('shows its words as text, never markup', () => {
+    const html = renderToStaticMarkup(
+      <Sections sections={[{ heading: 'Notes', blocks: [{ type: 'text', text: '<b>bold</b>' }] }]} onFollow={noop} onOpenChat={noop} />,
+    )
+    expect(html).toContain('&lt;b&gt;bold&lt;/b&gt;')
+  })
+
+  it("says a chat was deleted, with no way to it", () => {
+    const blocks: KnowledgeBlock[] = [{ type: 'chat', thread_id: 'gone', title: null, date: null, exists: false }]
+    const html = renderToStaticMarkup(<Sections sections={[{ heading: 'Where it came from', blocks }]} onFollow={noop} onOpenChat={noop} />)
+    expect(words(html)).toEqual(['Where it came from', DELETED_CHAT])
+    expect(html).not.toContain('<button')
+  })
+
+  it('leaves out a block of a type it does not know, and a section left with none', () => {
+    const unknown = { type: 'map', places: [] } as unknown as KnowledgeBlock
+    const html = renderToStaticMarkup(
+      <Sections
+        sections={[
+          { heading: 'Where it is', blocks: [unknown] },
+          { heading: 'Notes', blocks: [unknown, { type: 'text', text: 'Kept' }] },
+        ]}
+        onFollow={noop}
+        onOpenChat={noop}
+      />,
+    )
+    expect(words(html)).toEqual(['Notes', 'Kept'])
+  })
+
+  it('has the way back named after where the person came from, its kind at the right, its heading to take the focus', () => {
+    const html = opened(mark, 'Your dentist is Dr. Okoye at Harbor Dental.')
+    expect(html).toContain(`id="${KNOWLEDGE_BACK_ID}"`)
+    expect(words(html).slice(0, 5)).toEqual([
+      'Back to ',
+      'Your dentist is Dr. Okoye at Harbor Dental.',
+      'Person',
+      'Mark Ostrow',
+      'My landlord',
+    ])
+    expect(html).toContain(`<h3 id="${ITEM_HEADING_ID}" tabindex="-1"`)
+    // A person takes no action: no foot.
+    expect(html).not.toContain('>Correct<')
+    expect(html).not.toContain('>Erase<')
+  })
+
+  it("has a memory's foot: Correct and Erase, each a button", () => {
+    const html = opened(dentist)
+    expect(words(html).slice(0, 3)).toEqual(['Back to ', 'Knowledge', 'Memory'])
+    expect(html).toMatch(/<button type="button" class="[^"]*">.*Correct<\/button>/)
+    expect(html).toMatch(/<button type="button" class="[^"]*">.*Erase<\/button>/)
+    // The confirm is said politely when it comes; until then the line is empty.
+    expect(html).toContain('<p aria-live="polite" class="sr-only"></p>')
+  })
+
+  it('shows only the way back while it is being read', () => {
+    const html = opened(undefined)
+    expect(words(html)).toEqual(['Back to ', 'Knowledge'])
+  })
+})
+
+describe('the way back through links', () => {
+  const list = { tab: 'recent' }
+  const atList: Look = { app: 'knowledge', list, open: null }
+  const atMark: Look = { app: 'knowledge', list, open: { ref: person('person-1'), pos: 3, trail: [] } }
+
+  it('keeps each item a link was followed from, named after it, and steps back one at a time to the list', () => {
+    const atMemory = followed(atMark, memory('memory-6'), 'Mark Ostrow')
+    expect(atMemory.open).toEqual({
+      ref: memory('memory-6'),
+      pos: null,
+      trail: [{ ref: person('person-1'), pos: 3, title: 'Mark Ostrow' }],
+    })
+    expect(backName(atMark)).toBeNull()
+    expect(backName(atMemory)).toBe('Mark Ostrow')
+    const atFile = followed(atMemory, { kind: 'file', id: 'file-lease' }, 'Mark agreed…')
+    expect(backName(atFile)).toBe('Mark agreed…')
+    expect(stepBack(atFile)).toEqual(atMemory)
+    expect(stepBack(stepBack(atFile))).toEqual({ ...atMark, open: { ref: person('person-1'), pos: 3, trail: [] } })
+    expect(stepBack(atMark)).toEqual(atList)
+  })
+
+  it('goes back past a memory erased, and leaves it out of the way back', () => {
+    // Mark → the memory → Maya → the memory again, erased there.
+    let look = followed(atMark, memory('memory-6'), 'Mark Ostrow')
+    look = followed(look, person('person-3'), 'Mark agreed…')
+    look = followed(look, memory('memory-6'), 'Maya Ellison')
+    const back = afterErase(look)
+    expect(back.open?.ref).toEqual(person('person-3'))
+    expect(back.open?.trail).toEqual([{ ref: person('person-1'), pos: 3, title: 'Mark Ostrow' }])
+    // Erased where it was opened from the list: back to the list.
+    const fromList: Look = { app: 'knowledge', list, open: { ref: memory('memory-1'), pos: 4, trail: [] } }
+    expect(afterErase(fromList)).toEqual(atList)
+    // Erased right after it was followed: back on the item it was followed from.
+    expect(afterErase(followed(atMark, memory('memory-6'), 'Mark Ostrow')).open).toEqual(atMark.open)
+  })
+})
+
+describe("a memory's foot", () => {
+  const run = (events: Parameters<typeof footAfter>[1][], from: Foot = FOOT_AT_START) => events.reduce(footAfter, from)
+
+  it('opens the field with the words, takes edits, and closes on Cancel; a correction made closes it', () => {
+    const open = run([{ type: 'correct', text: 'Old words' }, { type: 'edit', draft: 'New words' }])
+    expect(open).toEqual({ mode: 'correcting', draft: 'New words', line: null, saving: false })
+    expect(run([{ type: 'cancel' }], open)).toEqual(FOOT_AT_START)
+    const saving = run([{ type: 'send' }], open)
+    expect(saving).toEqual({ ...open, saving: true })
+    // While it is sent, it takes no edit, no cancel, no second send.
+    expect(run([{ type: 'edit', draft: 'x' }, { type: 'cancel' }, { type: 'send' }], saving)).toBe(saving)
+    expect(run([{ type: 'answer', outcome: { done: true } }], saving)).toEqual(FOOT_AT_START)
+  })
+
+  it('keeps the field open with the line of a refusal, and the words as written', () => {
+    const saving = run([{ type: 'correct', text: 'Old' }, { type: 'edit', draft: '' }, { type: 'send' }])
+    const refused = footAfter(saving, { type: 'answer', outcome: refusedChange('correct', 'text', '') })
+    expect(refused).toEqual({ mode: 'correcting', draft: '', line: 'Write what Splash should remember.', saving: false })
+    // Sent again, the line goes.
+    expect(footAfter(refused, { type: 'send' }).line).toBeNull()
+  })
+
+  it('closes the field saying nothing on the same words, and says a memory changed meanwhile under the actions', () => {
+    const saving = run([{ type: 'correct', text: 'Old' }, { type: 'send' }])
+    expect(footAfter(saving, { type: 'answer', outcome: refusedChange('correct', 'unchanged', 'Old') })).toEqual(FOOT_AT_START)
+    expect(footAfter(saving, { type: 'answer', outcome: refusedChange('correct', 'changed', 'New') })).toEqual({
+      mode: 'actions',
+      line: 'This memory just changed. Look at it again.',
+    })
+  })
+
+  it('puts the confirm in its place on Erase; Keep it, or Escape, goes back; an erase refused says why there', () => {
+    const confirm = run([{ type: 'erase' }])
+    expect(confirm).toEqual({ mode: 'erasing', line: null, saving: false })
+    expect(run([{ type: 'cancel' }], confirm)).toEqual(FOOT_AT_START)
+    const sending = run([{ type: 'send' }], confirm)
+    expect(sending.mode === 'erasing' && sending.saving).toBe(true)
+    expect(run([{ type: 'cancel' }], sending)).toBe(sending)
+    const refused = footAfter(sending, { type: 'answer', outcome: refusedChange('erase', 'busy', '') })
+    expect(refused).toEqual({ mode: 'erasing', line: REFUSED_LINE.busy, saving: false })
+    expect(footAfter(sending, { type: 'answer', outcome: { done: true } })).toEqual(FOOT_AT_START)
+  })
+
+  it('opens neither the field nor the confirm while the other is open', () => {
+    const confirm = run([{ type: 'erase' }])
+    expect(footAfter(confirm, { type: 'correct', text: 'x' })).toBe(confirm)
+    const field = run([{ type: 'correct', text: 'x' }])
+    expect(footAfter(field, { type: 'erase' })).toBe(field)
+  })
+
+  it('has a line for each refusal of a correction', () => {
+    const line = (word: string | null, sent = 'words') => {
+      const outcome = refusedChange('correct', word, sent)
+      return outcome.done ? 'done' : [outcome.line, outcome.close]
+    }
+    expect(line('text', '  ')).toEqual(['Write what Splash should remember.', false])
+    expect(line('text', 'x'.repeat(2001))).toEqual(['That is too long.', false])
+    expect(line('text', ` ${'x'.repeat(2000)} `)).toEqual(['Write what Splash should remember.', false])
+    expect(line('unchanged')).toEqual([null, true])
+    expect(line('exists')).toEqual(['Splash already remembers that.', false])
+    expect(line('changed')).toEqual(['This memory just changed. Look at it again.', true])
+    expect(line('unreachable')).toEqual(["Couldn't save that just now.", false])
+    expect(line(null)).toEqual(["Couldn't save that just now.", false])
+    for (const word of ['away', 'busy', 'waiting'] as const) expect(line(word)).toEqual([REFUSED_LINE[word], false])
+    expect(refusedChange('erase', 'unreachable', '')).toEqual({ done: false, line: "Couldn't erase that just now.", close: false })
+  })
+})
+
+describe("Knowledge's lines", () => {
+  it('say an item could not be opened in words of no one app', () => {
+    expect(failureLine('open', 'knowledge')).toBe("Couldn't open that.")
+    expect(failureLine('open', 'mail')).toBe("Couldn't open that email.")
+    expect(failureLine('list', 'knowledge')).toBe('Could not reach Knowledge.')
+  })
+})
+
+describe('a memory changed by hand', () => {
+  const api = {} as Api
+  const APPS = [
+    { app: 'mail', kind: 'mail', kinds: ['mail'] },
+    { app: 'knowledge', kind: 'memory', kinds: ['memory', 'person', 'file'] },
+  ] as AppInfo[]
+  const row = (ref: Ref, pos: number) => ({ ref, pos }) as KnowledgeRow
+
+  function kept() {
+    const queryClient = new QueryClient()
+    const keys = {
+      recent: itemsQuery(api, 'knowledge', { tab: 'recent' }).queryKey,
+      search: itemsQuery(api, 'knowledge', { q: 'deposit' }).queryKey,
+      mail: itemsQuery(api, 'mail', { tab: 'all' }).queryKey,
+      erased: itemQuery(api, 'knowledge', 'memory-6').queryKey,
+      mark: itemQuery(api, 'knowledge', 'person-1').queryKey,
+    }
+    const page: InfiniteData<Items> = {
+      pages: [{ rows: [row(person('person-1'), 1), row(memory('memory-6'), 2), row(memory('memory-7'), 3)], next: null, what: 'recent' }],
+      pageParams: [null],
+    }
+    for (const key of [keys.recent, keys.search, keys.mail]) queryClient.setQueryData(key, page)
+    queryClient.setQueryData(keys.erased, dentist)
+    queryClient.setQueryData(keys.mark, mark)
+    const stale = (key: readonly unknown[]) => queryClient.getQueryState(key)?.isInvalidated
+    return { queryClient, keys, stale }
+  }
+
+  it("reads Knowledge's lists and every item it keeps again, since items link one another; Mail is left alone", async () => {
+    const { queryClient, keys, stale } = kept()
+    await knowledgeChanged(queryClient, APPS, [memory('memory-6')], false)
+    expect([stale(keys.recent), stale(keys.search), stale(keys.erased), stale(keys.mark)]).toEqual([true, true, true, true])
+    expect(stale(keys.mail)).toBe(false)
+  })
+
+  it("reads Knowledge's lists again when a person or a file changes, by the kinds Knowledge holds; Mail is left alone", async () => {
+    for (const ref of [person('person-2'), { kind: 'file', id: 'file-guide' }]) {
+      const { queryClient, keys, stale } = kept()
+      await invalidateRefs(queryClient, APPS, [ref])
+      expect([stale(keys.recent), stale(keys.search)], ref.kind).toEqual([true, true])
+      expect(stale(keys.mail), ref.kind).toBe(false)
+    }
+  })
+
+  it('takes a memory erased out of every Knowledge list at once, and forgets it', async () => {
+    const { queryClient, keys, stale } = kept()
+    await knowledgeChanged(queryClient, APPS, [memory('memory-6')], true)
+    const ids = (key: readonly unknown[]) =>
+      queryClient.getQueryData<InfiniteData<Items>>(key)?.pages.flatMap((page) => page.rows.map((each) => each.ref.id))
+    expect(ids(keys.recent)).toEqual(['person-1', 'memory-7'])
+    expect(ids(keys.search)).toEqual(['person-1', 'memory-7'])
+    expect(ids(keys.mail)).toEqual(['person-1', 'memory-6', 'memory-7'])
+    expect(queryClient.getQueryState(keys.erased)).toBeUndefined()
+    expect(stale(keys.mark)).toBe(true)
+  })
+})
