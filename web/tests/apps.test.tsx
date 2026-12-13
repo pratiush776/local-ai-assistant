@@ -252,19 +252,24 @@ describe('the end of a list', () => {
   /** The markup after the last row: where the list ends. */
   const endOf = (html: string) => html.slice(html.lastIndexOf('</li>'))
 
-  it('numbers every row by its position on the list, everywhere, so the rows on the screen can be told', () => {
-    // Rows from further down a list: their numbers are their positions, not their places here.
+  it('marks every row with its position on the list, everywhere, and numbers it where the list draws numbers', () => {
+    // Rows from further down a list: their marks are their positions, not their places here.
     const later = (rows: readonly { pos: number }[]) => rows.map((row) => ({ ...row, pos: row.pos + 25 }))
-    const htmls = [
+    const numbered = [
       reminders({ rows: later(reminderRows) as ReminderRow[] }),
-      calendar({ rows: later(calendarRows) as CalendarRow[] }),
       clock({ rows: later(clockRows) as ClockRow[] }),
     ]
-    for (const html of htmls) {
+    const events = calendar({ rows: later(calendarRows) as CalendarRow[] })
+    for (const html of [...numbered, events]) {
       const rows = rowsOf(html)
       expect(rows.map((row) => /data-row="(\d+)"/.exec(row)?.[1])).toEqual(rows.map((_, i) => String(i + 26)))
+    }
+    for (const html of numbered) {
+      const rows = rowsOf(html)
       expect(rows.map((row) => words(row)[0])).toEqual(rows.map((_, i) => String(i + 26)))
     }
+    // Calendar's order is its times: its rows lead with the time.
+    expect(rowsOf(events).map((row) => words(row)[0])).toEqual(calendarRows.map((row) => row.when))
   })
 
   it('is a quiet "Loading more…" row while the list goes on, in the muted ink, never a spinner', () => {
@@ -468,21 +473,22 @@ describe('a row a waiting question is about', () => {
 })
 
 describe('Calendar in the island', () => {
-  it('lists the events of one day: number, time, title, and where under it when the event says', () => {
+  it('lists the events of one day: time, title, and where under it when the event says; no number', () => {
     const [stand, drinks] = rowsOf(calendar())
-    expect(words(stand ?? '')).toEqual(['1', '9:00–9:30 AM', 'Team stand-up', 'Video call'])
-    expect(words(drinks ?? '')).toEqual(['2', '5:30–7:00 PM', 'Happy hour'])
+    expect(words(stand ?? '')).toEqual(['9:00–9:30 AM', 'Team stand-up', 'Video call'])
+    expect(words(drinks ?? '')).toEqual(['5:30–7:00 PM', 'Happy hour'])
     expect(stand).toContain('<span class="text-meta wrap-break-word text-ink-muted">Video call</span>')
     // The times are one column, as wide as the longest, each on one line.
     expect(stand).toContain('<span class="text-meta whitespace-nowrap text-ink-muted tabular-nums">9:00–9:30 AM</span>')
-    expect(stand).toMatch(/^<li class="[^"]*\bcol-span-3 grid-cols-subgrid\b/)
-    expect(calendar()).toMatch(/<ul class="grid grid-cols-\[1\.25rem_max-content_minmax\(0,1fr\)\] /)
+    // The time leads: there is no column before it.
+    expect(stand).toMatch(/^<li class="[^"]*\bcol-span-2 grid-cols-subgrid\b/)
+    expect(calendar()).toMatch(/<ul class="grid grid-cols-\[max-content_minmax\(0,1fr\)\] /)
   })
 
   it("says who invited under an invitation, as quiet as where, and nothing for the person's own event", () => {
     const invitation = { ...calendarRows[0], invited_by: 'dana@northwind.example' }
     const [stand, drinks] = rowsOf(calendar({ rows: [invitation, calendarRows[1]] }))
-    expect(words(stand ?? '')).toEqual(['1', '9:00–9:30 AM', 'Team stand-up', 'Video call', 'Invited by dana@northwind.example'])
+    expect(words(stand ?? '')).toEqual(['9:00–9:30 AM', 'Team stand-up', 'Video call', 'Invited by dana@northwind.example'])
     expect(stand).toContain('<span class="text-meta wrap-break-word text-ink-muted">Invited by dana@northwind.example</span>')
     expect(drinks).not.toContain('Invited by')
     expect(rowsOf(calendar()).some((row) => row.includes('Invited by'))).toBe(false)
@@ -495,9 +501,10 @@ describe('Calendar in the island', () => {
     const html = calendar({ chosen: 'week', rows: weekRows })
     expect(html).toContain('<ul class="">')
     const [stand, late] = rowsOf(html)
-    expect(words(stand ?? '')).toEqual(['1', 'Team stand-up', 'Monday, December 7, 9:00–9:30 AM', 'Video call'])
-    expect(words(late ?? '')[1]).toBe('Late show')
-    expect(stand).toMatch(/^<li class="[^"]*\bgrid grid-cols-\[1\.25rem_minmax\(0,1fr\)\]/)
+    expect(words(stand ?? '')).toEqual(['Team stand-up', 'Monday, December 7, 9:00–9:30 AM', 'Video call'])
+    expect(words(late ?? '')[0]).toBe('Late show')
+    // The title leads: there is no column before it.
+    expect(stand).toMatch(/^<li class="[^"]*\bgrid grid-cols-\[minmax\(0,1fr\)\]/)
     expect(stand).not.toContain('whitespace-nowrap')
   })
 
@@ -512,6 +519,14 @@ describe('Calendar in the island', () => {
 
   it('has rows that are not controls', () => {
     expect(rowsOf(calendar()).some((row) => row.includes('<button'))).toBe(false)
+  })
+
+  it('keeps each row’s position as its mark for the assistant, and draws no number, in a day or a week', () => {
+    for (const html of [calendar(), calendar({ chosen: 'week', rows: weekRows })]) {
+      const rows = rowsOf(html)
+      expect(rows.map((row) => /^<li [^>]*data-row="(\d+)"/.exec(row)?.[1])).toEqual(['1', '2'])
+      for (const row of rows) expect(words(row).some((word) => /^\d+$/.test(word))).toBe(false)
+    }
   })
 })
 

@@ -9,14 +9,15 @@ const ROW =
   'min-h-12 content-center items-baseline border-t border-rule px-5 py-2.5 text-row leading-[1.4] @max-[32rem]:px-3.5 @max-[32rem]:py-3'
 
 /**
- * The events of the list. Each row: its position (quiet), then its time and its title,
- * with where it is under the title, quieter, when the event says, and, for an invitation,
- * who invited, as quiet (a long address wraps). In a list of one day the times are a
- * column as wide as the longest one, each on one line, so the titles line up; in a list
- * of several days, where a time carries its day, it goes under the title instead, quiet,
- * so neither is squeezed. The rows are not controls; each is marked with its position
- * (AppList), and one a waiting question is about says so. A new list's rows, and a
- * batch's, come in (useRowsArrive); `name` is the list's.
+ * The events of the list, in the order of their times, with no number: each row is its
+ * time and its title, with where it is under the title, quieter, when the event says,
+ * and, for an invitation, who invited, as quiet (a long address wraps). In a list of one
+ * day the times lead, a column as wide as the longest one, each on one line, so the titles
+ * line up; in a list of several days, where a time carries its day, the title leads and
+ * the time goes under it, quiet, so neither is squeezed. The rows are not controls; each
+ * is marked with its position (AppList) for the assistant, never drawn, and one a waiting
+ * question is about says so. A new list's rows, and a batch's, come in (useRowsArrive);
+ * `name` is the list's.
  */
 export function CalendarRows({ rows, name, wait }: { rows: CalendarRow[]; name: string; wait: RowWait }) {
   const dated = rows.some((row) => carriesDay(row.when))
@@ -26,7 +27,7 @@ export function CalendarRows({ rows, name, wait }: { rows: CalendarRow[]; name: 
     <ul
       ref={list}
       className={
-        dated ? '' : 'grid grid-cols-[1.25rem_max-content_minmax(0,1fr)] gap-x-3 @max-[32rem]:gap-x-2.5'
+        dated ? '' : 'grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 @max-[32rem]:gap-x-2.5'
       }
     >
       {rows.map((row) => {
@@ -35,11 +36,10 @@ export function CalendarRows({ rows, name, wait }: { rows: CalendarRow[]; name: 
           <li
             key={row.ref.id}
             className={`${ROW} grid ${
-              dated ? 'grid-cols-[1.25rem_minmax(0,1fr)] gap-x-3 @max-[32rem]:gap-x-2.5' : 'col-span-3 grid-cols-subgrid'
+              dated ? 'grid-cols-[minmax(0,1fr)]' : 'col-span-2 grid-cols-subgrid'
             } ${waiting ? 'bg-tint' : ''}`}
             data-row={row.pos}
           >
-            <span className="text-end text-meta text-ink-muted tabular-nums">{row.pos}</span>
             {!dated && <span className="text-meta whitespace-nowrap text-ink-muted tabular-nums">{row.when}</span>}
             <span className="flex min-w-0 flex-col gap-0.5">
               <span className="wrap-break-word text-ink">{row.title}</span>

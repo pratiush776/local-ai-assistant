@@ -301,6 +301,55 @@ test('Calendar at 720 and 320: an invitation says who invited under it, a long a
   }
 })
 
+test('Calendar draws no number before its rows at every check width: a day’s lead with the time, a week’s with the title, and each row fits', async ({ page }) => {
+  for (const width of [320, 390, 720, 864, 1024, 1440, 1920]) {
+    await page.setViewportSize({ width, height: 820 })
+    await openNewChat(page)
+    await openAppFromChats(page, 'Calendar')
+    await grown(page)
+    const app = island(page, 'Calendar')
+    const rows = app.getByRole('listitem')
+    for (const [tab, count, lead] of [
+      ['Tomorrow', 3, /^\d{1,2}:\d{2}/],
+      ['This week', 6, /^[A-Z]/],
+    ] as const) {
+      await app.getByRole('button', { name: tab, exact: true }).click()
+      await expect(rows).toHaveCount(count)
+      const drawn = await rows.evaluateAll((items) =>
+        items.map((item) => {
+          const texts: { text: string; left: number }[] = []
+          const walker = document.createTreeWalker(item, NodeFilter.SHOW_TEXT)
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const range = document.createRange()
+            range.selectNodeContents(node)
+            const box = range.getBoundingClientRect()
+            if (node.textContent?.trim() && box.width > 0) texts.push({ text: node.textContent.trim(), left: box.left })
+          }
+          const { left, right } = item.getBoundingClientRect()
+          const first = texts.reduce((a, b) => (b.left < a.left ? b : a))
+          return {
+            pos: item.getAttribute('data-row'),
+            first: first.text,
+            indent: first.left - left - parseFloat(getComputedStyle(item).paddingLeft),
+            fits: item.scrollWidth <= item.clientWidth + 1 && Math.max(...texts.map((t) => t.left)) < right,
+          }
+        }),
+      )
+      expect(drawn.map((row) => row.pos), `${width}, ${tab}: marked by position`).toEqual(
+        drawn.map((_, i) => String(i + 1)),
+      )
+      for (const row of drawn) {
+        expect(row.first, `${width}, ${tab}: no number drawn`).not.toMatch(/^\d+$/)
+        expect(row.first, `${width}, ${tab}: what leads`).toMatch(lead)
+        expect(Math.abs(row.indent), `${width}, ${tab}: no empty column before it`).toBeLessThan(0.5)
+        expect(row.fits, `${width}, ${tab}: the row fits`).toBe(true)
+      }
+    }
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)
+    expect(wide, `${width}: nothing scrolls sideways`).toBe(false)
+  }
+})
+
 test('an app whose list can not be read says it could not be reached, by name, in the island', async ({ page }) => {
   await openNewChat(page)
   await page.route('**/v0/apps/calendar/items*', (route) => route.fulfill({ status: 502, json: { error: 'unreachable' } }))
