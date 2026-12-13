@@ -12,8 +12,10 @@ import {
   fieldsChanged,
   MAIL_BACK_ID,
   mailRowId,
+  NEW_EMAIL_LINE,
   SENDING,
   sendQuestion,
+  sentAsNew,
   type DraftFields,
   type Leaving,
 } from '../core/mail'
@@ -115,10 +117,12 @@ interface OpenProps {
 /**
  * A draft open on the Drafts tab: the quiet way back, named after the list, and its
  * position; its subject as the title, pinned; then whom it is to, for a reply the subject
- * of the email it answers (one quiet line: never that email's text), and its text, which
+ * of the email it answers (one quiet line: never that email's text; for a draft that
+ * reads as a reply but answers none, that it goes as a new email), and its text, which
  * scroll. Under them the foot: "Send" (not while a question waits on the draft), "Edit"
- * and "Delete". "Send" asks first in the foot's place, naming whom it goes to with the
- * subject under it ("Send" or "Not yet"); while it is sent its button says so, and a
+ * and "Delete". "Send" asks first in the foot's place, naming whom it goes to (a reply,
+ * or an email) with the subject under it ("Send" or "Not yet"); while it is sent its
+ * button says so, and a
  * refusal closes the question with its line under the actions. "Edit" turns the
  * recipient, the subject and the text into labelled fields in place (the text a field
  * that grows with it), with "Save" and "Cancel" in the foot and the line of a refusal
@@ -303,6 +307,7 @@ export function DraftOpen({ back, pos, open, failure, waiting, onBack, onChange,
                     {open.reply.subject !== null ? `A reply to “${open.reply.subject}”` : 'A reply to an email'}
                   </p>
                 )}
+                {sentAsNew(open) && <p className="wrap-break-word">{NEW_EMAIL_LINE}</p>}
               </div>
               <p className="max-w-measure text-body whitespace-pre-wrap wrap-break-word">{open.body}</p>
             </div>
@@ -314,7 +319,7 @@ export function DraftOpen({ back, pos, open, failure, waiting, onBack, onChange,
         {foot.mode === 'erasing'
           ? DELETE_DRAFT_QUESTION
           : foot.mode === 'confirming' && open
-            ? sendQuestion(open.to)
+            ? sendQuestion(open.to, open.reply !== null)
             : asking
               ? DISCARD_QUESTION
               : ''}
@@ -366,7 +371,7 @@ export function DraftOpen({ back, pos, open, failure, waiting, onBack, onChange,
               className="flex flex-col gap-2"
             >
               <h4 id="send-question" className="font-display text-title wrap-break-word">
-                {sendQuestion(open.to)}
+                {sendQuestion(open.to, open.reply !== null)}
               </h4>
               <p className="text-meta wrap-break-word text-ink-muted">{open.subject}</p>
               <div className="flex flex-wrap gap-2 pt-2">

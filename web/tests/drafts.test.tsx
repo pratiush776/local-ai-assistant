@@ -13,6 +13,7 @@ import {
   draftFields,
   DRAFTS_TAB,
   fieldsChanged,
+  NEW_EMAIL_LINE,
   NO_DRAFTS,
   refusedDraft,
   refusedSend,
@@ -204,7 +205,14 @@ describe('a draft open', () => {
 
   it('says a reply whose email the copy does not hold is a reply, and says nothing of one that is not', () => {
     expect(opened({ ...OPEN, reply: { subject: null } })).toContain('A reply to an email')
-    expect(opened({ ...OPEN, reply: null })).not.toContain('A reply')
+    expect(opened({ ...OPEN, reply: null, subject: 'Hiking' })).not.toContain('A reply')
+  })
+
+  it('says a draft that reads as a reply but answers no email goes as a new email', () => {
+    expect(opened({ ...OPEN, reply: null, subject: 'RE:  Hiking' })).toContain(NEW_EMAIL_LINE)
+    expect(NEW_EMAIL_LINE).toBe('This will be sent as a new email, not inside a conversation.')
+    expect(opened({ ...OPEN, reply: null, subject: 'Rewards' })).not.toContain(NEW_EMAIL_LINE)
+    expect(opened(OPEN)).not.toContain(NEW_EMAIL_LINE)
   })
 
   it('shows only the way back while it is being read', () => {
@@ -263,7 +271,8 @@ describe("a draft's foot", () => {
     expect(sending).toEqual({ mode: 'confirming', line: null, saving: true })
     expect(run([{ type: 'cancel' }], sending)).toBe(sending)
     expect(footAfter(sending, { type: 'answer', outcome: { done: true } })).toEqual(FOOT_AT_START)
-    expect(sendQuestion('mark.davies@example.com')).toBe('Send this email to mark.davies@example.com?')
+    expect(sendQuestion('mark.davies@example.com', false)).toBe('Send this email to mark.davies@example.com?')
+    expect(sendQuestion('mark.davies@example.com', true)).toBe('Send this reply to mark.davies@example.com?')
     expect(SENDING).toBe('Sending…')
   })
 

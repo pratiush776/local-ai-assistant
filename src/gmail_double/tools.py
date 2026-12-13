@@ -35,7 +35,8 @@ from gmail_double import query as search
 from gmail_double.mailbox import Address, Dates, Email, Mailbox, message_id
 
 # Google's own tool list (name, description, input format, output format and
-# annotations), pinned from a capture of the live server.
+# annotations), pinned from a capture of the live server; `send_message` with only
+# what the assistant's review fingerprint reads (name, description, input format).
 CONTRACT: dict[str, Any] = json.loads(
     resources.files("gmail_double").joinpath("contract.json").read_text("utf-8")
 )

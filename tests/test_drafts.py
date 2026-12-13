@@ -66,7 +66,9 @@ def test_a_saved_draft_is_exactly_the_row_the_table_holds():
             "recipient": "a@b.com",
             "subject": "s",
             "body": "b",
-            "reply_to": "20",
+            # outside a chat's turn no conversation is in view: "20" names none
+            # (`mail_view.reply_link`), so the draft is a new email
+            "reply_to": None,
             "changed": clock.now().isoformat(),
         }
 

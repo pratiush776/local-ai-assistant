@@ -101,8 +101,17 @@ export const fieldsChanged = (form: DraftFields, stored: DraftFields): boolean =
 /** The confirm that takes the foot's place before a draft is deleted. */
 export const DELETE_DRAFT_QUESTION = 'Delete this draft?'
 
-/** The question that takes the foot's place before a draft is sent, naming whom it goes to. */
-export const sendQuestion = (to: string) => `Send this email to ${to}?`
+/**
+ * The question that takes the foot's place before a draft is sent, naming whom it goes
+ * to: a reply (`reply`, sent inside its conversation) or a new email.
+ */
+export const sendQuestion = (to: string, reply: boolean) => `Send this ${reply ? 'reply' : 'email'} to ${to}?`
+
+/** The line of an open draft whose subject reads as a reply but that answers no email. */
+export const NEW_EMAIL_LINE = 'This will be sent as a new email, not inside a conversation.'
+
+/** Whether the open draft `open` reads as a reply ("Re:") but is linked to no email: it goes as a new email. */
+export const sentAsNew = (open: { subject: string; reply: unknown }) => open.reply === null && /^\s*re\s*:/i.test(open.subject)
 
 /** What the confirm's "Send" says while the draft is being sent. */
 export const SENDING = 'Sending…'

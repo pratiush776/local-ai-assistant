@@ -794,7 +794,11 @@ the person before a delete.
   it (so what is sent is what the person saw): to the addresses in `to` (a display name is
   left out), its subject and its plain text. A reply (an open draft's `reply` is not
   null) is sent inside the conversation it answers, which the draft keeps by its Gmail
-  conversation id. Sent, the draft is deleted (the same ref in `changed`): `"line": "You
+  conversation id: code links it when Splash writes the draft, to the email it answers
+  among those in front of the chat (open on the screen, opened, or on the list) whose
+  sender it is to. The page says of a draft whose subject starts "Re:" and that answers
+  none: "This will be sent as a new email, not inside a conversation."; its question
+  before a send is "Send this reply to …?" for a reply, else "Send this email to …?". Sent, the draft is deleted (the same ref in `changed`): `"line": "You
   sent the email to mara.quinn@example.com."`. The call is made once: never tried
   again by itself. Refused, nothing is sent and the draft is kept. The page asks first,
   in the draft's foot.

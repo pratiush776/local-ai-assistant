@@ -108,10 +108,18 @@ def _shown(said: str, draft_id: int) -> str | ToolResult:
     return mail_view.opened_draft(said, draft_id)
 
 
+def _reply_link(to: str, subject: str, given: str | None) -> str | None:
+    """The conversation the draft answers, decided by code (`mail_view.reply_link`)."""
+    from assistant import mail_view  # it reads this module: not at import
+
+    return mail_view.reply_link(to, subject, given)
+
+
 def _draft_email(
     to: str, subject: str, body: str, reply_to: str | None = None
 ) -> str | ToolResult:
     recipient, (subject, body) = _address(to), _filled(subject, body)
+    reply_to = _reply_link(recipient, subject, reply_to)
     with store.connect() as conn:
         did = conn.execute(
             "INSERT INTO drafts (recipient,subject,body,reply_to,changed) "
@@ -201,6 +209,10 @@ def _update_draft(
     draft_id, to: str | None = None, subject: str | None = None, body: str | None = None
 ) -> str | ToolResult:
     row, columns, changes = _change(draft_id, to, subject, body)
+    if "recipient" in columns:  # a reply to one person is not a reply to another
+        columns["reply_to"] = _reply_link(
+            columns["recipient"], columns.get("subject", row["subject"]), None
+        )
     with store.connect() as conn:
         conn.execute(
             f"UPDATE drafts SET {', '.join(f'{c}=?' for c in columns)} WHERE id=?",

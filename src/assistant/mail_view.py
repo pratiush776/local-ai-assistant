@@ -305,6 +305,83 @@ class Provider:
 PROVIDER = Provider()
 
 
+# A number the model may give as a reply's `reply_to`: an email's place on the list its
+# reply was written from, as `read_email`'s `number` is.
+_LIST_NUMBER = re.compile(r"[1-9][0-9]{0,2}")
+# The starts of a subject that make it a reply or a forward ("Re: Fwd: Plans").
+_SUBJECT_START = re.compile(r"^\s*((re|fwd?)\s*:\s*)+", re.IGNORECASE)
+
+
+def reply_link(to: str, subject: str, given: str | None) -> str | None:
+    """The Gmail conversation a draft to `to` about `subject` answers, decided by code
+    from what the chat's turn has in front of it (`snapshot.in_view`), read from the
+    copy of the mailbox alone; None for a new email, and outside a turn's request.
+
+    `given` (the model's ``reply_to``) is taken when it is a conversation the copy
+    holds, or the number of an email on the list the reply was written from. Else the
+    conversations in view are searched, group by group (the email open on the screen,
+    the ones the turn opened, the rows of the list): the first group holding a
+    conversation one of whose senders is `to`'s address decides. One there is the
+    answer; several, the one whose subject is the draft's (without "Re:" and "Fwd:",
+    in any case), when exactly one is; else None."""
+    from assistant.agent import snapshot  # it reads the apps: not at import
+
+    if snapshot.running() is None:
+        return None
+    door = mail_copy.door()
+    if door is None or not door.signed_in():
+        return None
+    if given:
+        if _LIST_NUMBER.fullmatch(given.strip()):
+            ref = snapshot.resolve(snapshot.seen(), int(given), KIND)
+            given = None if ref is None else ref.id
+        if given is not None and mail_copy.summaries(door, [given]):
+            return given
+    wanted = set(security.addresses(to))
+    if not wanted:
+        return None
+    for group in snapshot.in_view(KIND):
+        held = mail_copy.summaries(door, [ref.id for ref in group])
+        from_them = [
+            (ref.id, held[ref.id])
+            for ref in group
+            if ref.id in held and wanted & _senders(held[ref.id])
+        ]
+        if len(from_them) > 1:
+            about = _plain_subject(subject)
+            from_them = [
+                (id, summary)
+                for id, summary in from_them
+                if _plain_subject(_subject_of(summary)) == about
+            ]
+            return from_them[0][0] if len(from_them) == 1 else None
+        if from_them:
+            return from_them[0][0]
+    return None
+
+
+def _senders(summary: dict) -> set[str]:
+    """The addresses that sent a message of the conversation `summary`, as the copy
+    holds it (every message when its text is kept, else the newest)."""
+    return {
+        address
+        for message in summary.get("messages") or []
+        if isinstance(message, dict)
+        for address in security.addresses(str(message.get("sender") or ""))
+    }
+
+
+def _subject_of(summary: dict) -> str:
+    """The subject of the conversation `summary`: its first message's the copy holds."""
+    messages = [m for m in summary.get("messages") or [] if isinstance(m, dict)]
+    return str(messages[0].get("subject") or "") if messages else ""
+
+
+def _plain_subject(subject: str) -> str:
+    """`subject` without its "Re:" and "Fwd:" starts, in one case, its spaces squeezed."""
+    return " ".join(_SUBJECT_START.sub("", subject).split()).casefold()
+
+
 # The drafts being sent now: a second send of one is refused while the first runs.
 _SENDING: set[int] = set()
 _SENDING_LOCK = threading.Lock()

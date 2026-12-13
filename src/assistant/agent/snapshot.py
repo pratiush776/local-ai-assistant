@@ -31,7 +31,7 @@ across chats (`waiting`, `is_waiting`).
 import json
 import logging
 import secrets
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -465,6 +465,50 @@ def seen() -> Snapshot | None:
         return _settling.get()
     thread_id, request_id, db_path = place
     return written_from(thread_id, request_id, db_path=db_path)
+
+
+def in_view(kind: str) -> tuple[tuple[Ref, ...], ...]:
+    """Under `request`: the items of `kind` in front of the turn of the request being
+    run, before its reply, in three groups, each item once: the item open on the
+    screen as the turn began, the items the turn's tools opened, and the rows of the
+    list the reply was written from (`latest_in`). Empty outside a request."""
+    place = _running.get()
+    if place is None:
+        return ((), (), ())
+    thread_id, request_id, db_path = place
+    entries = thread_record.entries(thread_id, db_path=db_path)
+    reply = next(
+        (
+            e
+            for e in entries
+            if e.kind == "assistant"
+            and any(r["id"] == request_id for r in e.payload["requests"])
+        ),
+        None,
+    )
+    if reply is None:
+        return ((), (), ())
+    kept = [
+        Snapshot.of(e.payload["data"])
+        for e in entries
+        if e.id < reply.id and e.turn_id == reply.turn_id and _is(e, NOTE)
+    ]
+    seen: list[Ref] = []
+
+    def group(refs: Iterable[Ref | None]) -> tuple[Ref, ...]:
+        found = []
+        for ref in refs:
+            if ref is not None and ref.kind == kind and ref not in seen:
+                seen.append(ref)
+                found.append(ref)
+        return tuple(found)
+
+    rows = kept[-1].rows if kept else ()
+    return (
+        group(s.open for s in kept if s.source == "screen"),
+        group(s.open for s in kept if s.source == "tool"),
+        group(ref for ref, _ in rows),
+    )
 
 
 def listed_before(app: str, what: What) -> Snapshot | None:
