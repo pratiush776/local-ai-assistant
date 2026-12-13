@@ -96,7 +96,7 @@ test('the Drafts tab lists the drafts, newest first; one opens to whom it is to,
   // Never the email it answers: only its subject.
   await expect(island(page).getByText('How about 8:00 at the island trailhead')).toHaveCount(0)
   await expect(island(page).getByText('I will bring the map and some coffee.')).toBeVisible()
-  await expect(button(page, 'Send')).toHaveCount(0)
+  await expect(button(page, 'Send this email')).toBeVisible()
 
   await back(page).click()
   await expect(rows(page)).toHaveCount(3)

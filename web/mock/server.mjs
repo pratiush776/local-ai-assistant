@@ -946,7 +946,7 @@ const APPS = {
     kind: 'mail',
     kinds: ['mail', 'draft'],
     search: true,
-    actions: ['edit', 'delete'],
+    actions: ['edit', 'delete', 'send'],
     tabs: MAIL_TABS,
     find: (id) => MAIL.find((email) => email.id === id) ?? drafts.find((draft) => draft.id === id),
     list: (tab, q) => {
@@ -2755,9 +2755,13 @@ async function actOnEvent(req, res, id) {
 const DRAFT_FIELDS = ['to', 'subject', 'body']
 
 /**
- * A draft edited or deleted by hand (web/API.md): changed at once, moved to the top of the
- * Drafts tab, and the quiet line written as `act` writes a tick's (it names whom the draft
- * is to, never its text). An email takes neither action (`action`). Refusals of an edit,
+ * A draft edited, deleted or sent by hand (web/API.md): changed at once, moved to the top
+ * of the Drafts tab, and the quiet line written as `act` writes a tick's (it names whom the
+ * draft is to, never its text). A send carries the draft's three fields as the page showed
+ * them (`fields`; others: `changed`), needs Gmail connected (`not_connected`), an address
+ * (`to`) and a text (`body`), and deletes the draft; a subject holding "unconfirmed" or
+ * "refused" is answered as Gmail's outcome not known (`unconfirmed`) or a refusal
+ * (`not_sent`), the draft kept. An email takes no action (`action`). Refusals of an edit,
  * in the backend's order: `fields` that are not the three strings (`fields`), a recipient
  * that is not an address (`to`), an empty subject or text (`subject`, `body`), the draft as
  * it reads already (`unchanged`); a subject holding "meanwhile" (Splash rewrites the draft
@@ -2791,6 +2795,20 @@ async function actOnDraft(req, res, id) {
   if (body.action === 'delete') {
     drafts.splice(drafts.indexOf(item), 1)
     line = `You deleted the draft to ${item.to}.`
+  } else if (body.action === 'send') {
+    const given = fields ?? {}
+    const names = Object.keys(given)
+    if (names.length !== DRAFT_FIELDS.length || !DRAFT_FIELDS.every((name) => names.includes(name))) {
+      return json(res, 422, { error: 'fields' })
+    }
+    if (DRAFT_FIELDS.some((name) => given[name] !== draftOpen(item)[name])) return json(res, 409, { error: 'changed' })
+    if (!/[^\s@<>,]+@[^\s@<>,]+\.[^\s@<>,]+/.test(item.to)) return json(res, 422, { error: 'to' })
+    if (!item.body.trim()) return json(res, 422, { error: 'body' })
+    if (!mailConnected()) return json(res, 409, { error: 'not_connected' })
+    if (item.subject.toLowerCase().includes('unconfirmed')) return json(res, 409, { error: 'unconfirmed' })
+    if (item.subject.toLowerCase().includes('refused')) return json(res, 409, { error: 'not_sent' })
+    drafts.splice(drafts.indexOf(item), 1)
+    line = `You sent the email to ${item.to}.`
   } else {
     const given = fields ?? {}
     const names = Object.keys(given)

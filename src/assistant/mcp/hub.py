@@ -241,6 +241,28 @@ def list_tools(server: Server) -> list:
     return asyncio.run(read())
 
 
+# How a failed call's result says what became of it: the server is not connected (the
+# call was not sent), it may have been carried out (no answer came, or the answer was
+# lost), or an answer with no reason, a failure of ours or an answer that breaks the
+# tool's description, after which it is not known either.
+NOT_CONNECTED = "is not connected right now"
+MAY_HAVE_RUN = "It may or may not have been carried out."
+NOT_ACCEPTED = "did not accept the call just now"
+BREAKS = "returned a result that does not match its own description."
+FAILED = "failed: "
+
+
+def may_have_run(server_name: str, result: ToolResult) -> bool:
+    """Whether the failed call `result` answers, of a tool that changes something, may
+    have been carried out: no answer came or it was lost (`MAY_HAVE_RUN`), an answer
+    with no reason (`NOT_ACCEPTED`), the answer `BREAKS` the tool's description, or a
+    failure of ours (`FAILED`). False when it was not: the server was not connected,
+    the entry is switched off, or the server answered with an error of its own."""
+    text = str(result)
+    ours = (f"{server_name} {NOT_ACCEPTED}", f"{server_name} {FAILED}")
+    return MAY_HAVE_RUN in text or text.endswith(BREAKS) or text.startswith(ours)
+
+
 def _changes_something(entry: Entry) -> bool:
     return bool(
         entry.asks or entry.destroys or entry.recipients or entry.trust_changing
@@ -250,14 +272,12 @@ def _changes_something(entry: Entry) -> bool:
 def _not_connected(server: Server, entry: Entry, reason: str) -> ToolResult:
     nothing = "Nothing was done." if _changes_something(entry) else "Nothing was read."
     return ToolResult(
-        f"{server.name} is not connected right now ({reason}). {nothing}", failed=True
+        f"{server.name} {NOT_CONNECTED} ({reason}). {nothing}", failed=True
     )
 
 
 def _maybe(entry: Entry) -> str:
-    return (
-        " It may or may not have been carried out." if _changes_something(entry) else ""
-    )
+    return f" {MAY_HAVE_RUN}" if _changes_something(entry) else ""
 
 
 def _timed_out(server: Server, entry: Entry) -> ToolResult:
@@ -276,12 +296,12 @@ def _lost(server: Server, entry: Entry) -> ToolResult:
 
 
 def _failed(server: Server, exc: BaseException) -> ToolResult:
-    return ToolResult(f"{server.name} failed: {type(exc).__name__}.", failed=True)
+    return ToolResult(f"{server.name} {FAILED}{type(exc).__name__}.", failed=True)
 
 
 def _breaks_description(server: Server) -> ToolResult:
     return ToolResult(
-        f"{server.name} returned a result that does not match its own description.",
+        f"{server.name} {BREAKS}",
         failed=True,
     )
 
@@ -296,7 +316,7 @@ def _refused(server: Server, exc: MCPError) -> ToolResult:
         # the status to itself). Seen 2026-12-04 from Google after 28 calls in six
         # seconds; it answered again twenty seconds later.
         return ToolResult(
-            f"{server.name} did not accept the call just now (it may be busy, or "
+            f"{server.name} {NOT_ACCEPTED} (it may be busy, or "
             "limiting how often it is asked). Wait a moment and try once more; if it "
             "happens again, tell the user.",
             failed=True,
@@ -448,7 +468,7 @@ class Hub:
         except Exception as exc:
             log.exception("a call to %s failed", server_name)
             return ToolResult(
-                f"{server_name} failed: {type(exc).__name__}.", failed=True
+                f"{server_name} {FAILED}{type(exc).__name__}.", failed=True
             )
 
     # ---------- on the hub's thread ----------

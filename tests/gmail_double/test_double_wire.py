@@ -68,6 +68,7 @@ def test_the_tool_list_is_the_pinned_contract_and_no_child_is_left(tmp_path):
         "label_thread",
         "unlabel_thread",
         "create_label",
+        "send_message",
     ]
     listed = [
         t.model_dump(mode="json", by_alias=True, exclude_unset=True) for t in tools

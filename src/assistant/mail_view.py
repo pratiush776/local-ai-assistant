@@ -5,7 +5,8 @@ Its items are emails (whole conversations, each by its Gmail thread id), its tab
 newest, the unread and the starred emails (`TABS`), and the person can search it. Its
 last tab holds the person's drafts (`DRAFTS`), kept on this Mac (`tools.mail`), not in
 Gmail: read without the mailbox, newest change first, each the person's own text,
-opened, and edited or deleted by hand (`Provider.act`) with the draft tools' checks. Its
+opened, edited or deleted by hand (`Provider.act`) with the draft tools' checks, and
+sent by the person's own hand through Gmail (`_send`; no tool of the model sends). Its
 lists are read from the copy of the mailbox kept on this Mac (`assistant.mail_copy`):
 a tab's list from the copy while it holds that list, `BATCH` emails at a time; past the
 copy's end, and any search, from Gmail, whose emails are then added to the copy. An
@@ -19,9 +20,11 @@ Google's answers).
 import json
 import re
 import sqlite3
+import threading
 from collections.abc import Sequence
 
 from assistant import app_view, mail_copy
+from assistant.agent import security
 from assistant.context import builder
 from assistant.tools import mail, store
 from assistant.tools.tool import Failure, ToolResult
@@ -53,9 +56,13 @@ DRAFTS_TAB = "Drafts"
 DRAFTS_LABEL = "drafts"
 DRAFT_KIND = mail.DRAFT
 _DRAFT_ID = re.compile(r"draft-([1-9][0-9]*)")
-# The changes by hand of a draft, and the fields an edit gives (`Provider.act`).
+# The changes by hand of a draft, and the fields an edit or a send gives
+# (`Provider.act`).
 EDIT = "edit"
 DELETE = "delete"
+SEND = "send"
+# The Gmail call a send makes (`mcp/definitions/gmail.json`): only `_send` makes it.
+SEND_CALL = "send_message"
 DRAFT_FIELDS = ("to", "subject", "body")
 PREVIEW_CHARS = 120  # the first words of a draft's text its row shows, at most
 
@@ -142,14 +149,14 @@ APP = app_view.App(
 
 class Provider:
     """Mail's items for the page and the conversation (`app_view.Provider`): the
-    emails, and on the Drafts tab the drafts, which alone are changed by hand (edited
-    or deleted)."""
+    emails, and on the Drafts tab the drafts, which alone are changed by hand (edited,
+    deleted, or sent)."""
 
     app = APP.name
     title = APP.title
     kinds = (KIND, DRAFT_KIND)
     search = True
-    actions = (EDIT, DELETE)
+    actions = (EDIT, DELETE, SEND)
     opens = True
 
     def __init__(self) -> None:
@@ -243,19 +250,22 @@ class Provider:
         fields: dict[str, str] | None = None,
     ) -> Sequence[app_view.Ref]:
         """Edit a draft ("edit", with its `fields` ``to``, ``subject`` and ``body``,
-        all three) or delete it ("delete"); an email takes neither (`BadRequest`
-        "action"). An edit is checked by `update_draft`'s own checks (`tools.mail`): an
-        address that is none (`BadRequest` "to"), an empty subject or text ("subject",
-        "body"), the draft as it reads already ("unchanged"); `fields` that are not
-        those three strings is "fields". Made, it moves the draft to the top of its
-        list, as `update_draft` does. Refused when the draft changed between its read
-        here and the write (`Conflict` "changed"); `NotFound` when it is gone."""
+        all three), delete it ("delete"), or send it (`_send`, with its `fields` as the
+        person saw them); an email takes none (`BadRequest` "action"). An edit is
+        checked by `update_draft`'s own checks (`tools.mail`): an address that is none
+        (`BadRequest` "to"), an empty subject or text ("subject", "body"), the draft as
+        it reads already ("unchanged"); `fields` that are not those three strings is
+        "fields". Made, it moves the draft to the top of its list, as `update_draft`
+        does. Refused when the draft changed between its read here and the write
+        (`Conflict` "changed"); `NotFound` when it is gone."""
         did = _draft_id(id)
         if action not in self.actions or did is None:
             raise app_view.BadRequest("action")
         row = _stored([id]).get(id)
         if row is None:
             raise app_view.NotFound(id)
+        if action == SEND:
+            return _send(id, did, row, fields)
         if action == DELETE:
             with store.connect() as conn:
                 gone = conn.execute(
@@ -293,6 +303,85 @@ class Provider:
 
 
 PROVIDER = Provider()
+
+
+# The drafts being sent now: a second send of one is refused while the first runs.
+_SENDING: set[int] = set()
+_SENDING_LOCK = threading.Lock()
+
+
+def _send(id: str, did: int, row: sqlite3.Row, fields: dict | None) -> list:
+    """Send the draft `id` (`did`, stored as `row`) through Gmail, by the person's
+    hand: its recipients' addresses, its subject and its plain text; a reply in the
+    conversation its ``reply_to`` names (a Gmail conversation id, as the copy of the
+    mailbox keys it), sent as ``replyThreadId``. Sent, the draft is deleted (left when
+    it changed while it was sent). Never tried twice. Refused, the draft kept and
+    nothing sent: `fields` that are not the draft as stored (`Conflict` "changed": the
+    person saw another text; "fields" when not the three strings); no address in its
+    recipient (`BadRequest` "to") or no text ("body"); no Gmail to send by, or a
+    sign-in that can not be read (`NotConnected`); a sign-in that does not permit
+    sending (`Conflict` "sign_in"); a send of it already running (`Conflict`
+    "sending"), or one that ended, or a change, since it was read here ("changed";
+    `NotFound` when it is gone); a reply whose conversation Gmail does not hold
+    (`Conflict` "reply"), or could not be looked up (`Unreachable`); Gmail refused
+    (`Conflict` "not_sent"). Gmail's outcome not known (no answer, an answer with no
+    reason, or one that could not be read): `Conflict` "unconfirmed", the draft
+    kept."""
+    from assistant.mcp import hub  # the door's own hub and shaper: not at import
+    from assistant.mcp.keychain import KeychainProblem
+    from assistant.mcp.shapers import gmail
+
+    stored = (row["recipient"], row["subject"], row["body"])
+    if _draft_fields(fields) != stored:
+        raise app_view.Conflict("changed")
+    to = security.addresses(str(row["recipient"]))
+    if not to:
+        raise app_view.BadRequest("to")
+    if not str(row["body"]).strip():
+        raise app_view.BadRequest("body")
+    door = _door()
+    try:
+        granted = door.granted()
+    except KeychainProblem:
+        raise app_view.NotConnected(APP.name) from None
+    if granted is not None and not granted & gmail.SEND_SCOPES:
+        raise app_view.Conflict("sign_in")
+    with _SENDING_LOCK:
+        if did in _SENDING:
+            raise app_view.Conflict("sending")
+        _SENDING.add(did)
+    # Claimed, it is read again: a send that ended between the first read and the
+    # claim has deleted it, or Splash has changed it.
+    try:
+        now = _stored([id]).get(id)
+        if now is None:
+            raise app_view.NotFound(id)
+        if now["changed"] != row["changed"]:
+            raise app_view.Conflict("changed")
+        arguments = {"to": to, "subject": row["subject"], "body": row["body"]}
+        if row["reply_to"]:
+            thread = mail_copy.fetched(door, str(row["reply_to"]))
+            if isinstance(thread, ToolResult):
+                if mail_copy.NOT_FOUND in thread:
+                    raise app_view.Conflict("reply")
+                raise app_view.Unreachable(str(thread))
+            arguments["replyThreadId"] = str(row["reply_to"])
+        sent = door.call(SEND_CALL, arguments)
+        if isinstance(sent, ToolResult):
+            if hub.may_have_run(door.server, sent):
+                raise app_view.Conflict("unconfirmed")
+            if hub.NOT_CONNECTED in str(sent):
+                raise app_view.NotConnected(APP.name)
+            raise app_view.Conflict("not_sent")
+        with store.connect() as conn:
+            conn.execute(
+                "DELETE FROM drafts WHERE id=? AND changed IS ?",
+                (did, row["changed"]),
+            )
+    finally:
+        with _SENDING_LOCK:
+            _SENDING.discard(did)
+    return [mail.draft_ref(did)]
 
 
 def _draft_id(id: str) -> int | None:

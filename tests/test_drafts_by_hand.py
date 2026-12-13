@@ -218,7 +218,7 @@ def test_an_email_and_a_draft_not_there_are_refused():
         PROVIDER.act("18c2f4a9b7e01d55", "edit", fields=FIELDS)
     [did] = seed({})
     with pytest.raises(app_view.BadRequest, match="action"):
-        PROVIDER.act(f"draft-{did}", "send")
+        PROVIDER.act(f"draft-{did}", "forward")
     with pytest.raises(app_view.NotFound):
         PROVIDER.act("draft-99", "delete")
 
@@ -423,7 +423,7 @@ def test_the_refusals_of_a_change_by_hand_through_the_app(client):
     assert refused(action="edit", fields={"to": 1}) == (422, {"error": "fields"})
     assert refused(action="edit", fields=["to"]) == (422, {"error": "fields"})
     assert refused(action="edit") == (422, {"error": "fields"})
-    assert refused(action="send") == (422, {"error": "action"})
+    assert refused(action="forward") == (422, {"error": "action"})
     assert (
         client.post(
             "/v0/apps/mail/items/draft-99/act", json={"action": "delete"}

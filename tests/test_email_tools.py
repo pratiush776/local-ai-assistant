@@ -35,6 +35,7 @@ RAW = (
     "label_thread",
     "unlabel_thread",
     "create_label",
+    "send_message",
 )
 # Each unread conversation by its first email: 18 is the Hiking Trip conversation (18,
 # 19, 20), whose newest email, 20, is unread.

@@ -84,8 +84,8 @@ interface Props {
   onEvent: (action: 'edit' | 'delete', row: CalendarRow, fields?: EventFields) => Promise<ChangeOutcome>
   /** Corrects or erases the memory open by hand, answered with how it was taken. */
   onChange: (action: 'correct' | 'erase', text?: string) => Promise<ChangeOutcome>
-  /** Edits or deletes the draft open by hand, answered with how it was taken. */
-  onDraft: (action: 'edit' | 'delete', fields?: DraftFields) => Promise<ChangeOutcome>
+  /** Edits, deletes or sends the draft open by hand, answered with how it was taken. */
+  onDraft: (action: 'edit' | 'delete' | 'send', fields?: DraftFields) => Promise<ChangeOutcome>
   /** Set by the draft open while its form holds changes not saved: leaving asks first. */
   leavingRef: RefObject<Leaving | null>
   /** A file is being added to Knowledge (`onAddFile`): its control is busy. */
@@ -160,6 +160,7 @@ export function AppShell({
             pos={look.open.pos}
             open={item?.ref.kind === 'draft' ? (item as OpenDraft) : undefined}
             failure={failure}
+            waiting={wait(look.open.ref) !== null}
             onBack={onBack}
             onChange={onDraft}
             leavingRef={leavingRef}

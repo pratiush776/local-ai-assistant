@@ -470,7 +470,7 @@ holds three kinds). `search`: takes `q`. `open`: has `GET .../items/{id}`. `acti
 {
   "apps": [
     {"app": "mail", "title": "Mail", "kind": "mail", "kinds": ["mail", "draft"],
-     "search": true, "open": true, "actions": ["edit", "delete"],
+     "search": true, "open": true, "actions": ["edit", "delete", "send"],
      "tabs": [{"id": "all", "label": "All"}, {"id": "unread", "label": "Unread"},
               {"id": "starred", "label": "Starred"}, {"id": "drafts", "label": "Drafts"}]},
     {"app": "reminders", "title": "Reminders", "kind": "reminder", "kinds": ["reminder"],
@@ -504,8 +504,9 @@ sent with no app open (see `screen`). An item's id is its kind and its store's i
 and kept in this Mac's store (not Gmail's drafts), most recently changed first. A draft's
 id is `draft-<its store id>`: `{"kind": "draft", "id": "draft-4"}`. The tab is read from
 the store alone, so it answers while Gmail is not connected too; a search (`q`) is of
-emails only, whatever tab it is made from. A draft is opened, and edited or deleted by
-hand (`.../act`); none is sent from the page. The assistant moves to Mail's other tabs
+emails only, whatever tab it is made from. A draft is opened, and edited, deleted or
+sent by hand (`.../act`): a draft is sent only by the person's own press on the page,
+never by the assistant, which has no tool that sends. The assistant moves to Mail's other tabs
 (its `screen` tool) but not to this one; while it is on the screen, the assistant is told
 the drafts on it, as for any list.
 
@@ -706,7 +707,8 @@ A change made by hand. `thread_id` (optional) names the chat on the screen, wher
 quiet line is written. `text` (optional) is the person's new words, for an action that
 takes them (Knowledge's `correct`); `fields` (optional) an object of strings, the item's
 new field values, for an edit (Mail's `edit` of a draft, Reminders' and Calendar's
-`edit`); other actions leave them unread.
+`edit`) or for Mail's `send` (the draft as the page showed it); other actions leave
+them unread.
 
 `POST /v0/apps/reminders/items/42/act` with `{"action": "done", "thread_id": "c8a1f0e2"}`:
 
@@ -787,6 +789,15 @@ the person before a delete.
   and text are kept with their end spaces cut.
 - `{"action": "delete"}` deletes the draft: `"line": "You deleted the draft to
   mara.quinn@example.com."`.
+- `{"action": "send", "fields": {"to": ..., "subject": ..., "body": ...}}` sends the
+  draft through the person's Gmail, its `fields` the draft's own three as the page showed
+  it (so what is sent is what the person saw): to the addresses in `to` (a display name is
+  left out), its subject and its plain text. A reply (an open draft's `reply` is not
+  null) is sent inside the conversation it answers, which the draft keeps by its Gmail
+  conversation id. Sent, the draft is deleted (the same ref in `changed`): `"line": "You
+  sent the email to mara.quinn@example.com."`. The call is made once: never tried
+  again by itself. Refused, nothing is sent and the draft is kept. The page asks first,
+  in the draft's foot.
 
 No line names a draft's subject or text. A question Splash asks about a draft (to change
 or delete it) waits on its ref, so the draft is not changed by hand meanwhile (`waiting`).
@@ -800,11 +811,31 @@ Besides the refusals above:
 | `edit` with a `body` empty after trimming | `422` `{"error": "body"}` |
 | `edit` with the draft's own fields | `422` `{"error": "unchanged"}` |
 | the draft changed since the call read it (Splash rewrote it meanwhile) | `409` `{"error": "changed"}` |
+| `send` with no `fields`, or not exactly the three strings | `422` `{"error": "fields"}` |
+| `send` with `fields` that are not the draft as it is stored | `409` `{"error": "changed"}` |
+| `send` of a draft whose `to` holds no email address | `422` `{"error": "to"}` |
+| `send` of a draft with no text | `422` `{"error": "body"}` |
+| `send` of a draft that is being sent already | `409` `{"error": "sending"}` |
+| `send` of a draft sent or changed since the call read it | `409` `{"error": "changed"}` (`404` when it is gone) |
+| `send` with neither the person's Gmail nor the demo mailbox, Gmail not connected, or its sign-in not readable | `409` `{"error": "not_connected"}` |
+| `send` while Gmail's sign-in does not permit sending | `409` `{"error": "sign_in"}` |
+| `send` of a reply whose conversation Gmail no longer holds | `409` `{"error": "reply"}` |
+| `send` of a reply whose conversation could not be looked up | `502` `{"error": "unreachable"}` |
+| `send` that Gmail refused or failed | `409` `{"error": "not_sent"}` |
+| `send` whose outcome is not known (Gmail did not answer in time, its answer was lost, gave no reason, or could not be read) | `409` `{"error": "unconfirmed"}` |
 
 The page says a refusal under the draft's form, the field it is about taking the focus:
 "That isn't an email address.", "A draft needs a subject.", "A draft needs some text.";
 `changed` closes the form with "This draft just changed. Look at it again.", and a draft
-gone (`404`) with "This draft is no longer there.".
+gone (`404`) with "This draft is no longer there.". A refusal of a send closes its
+question and says, under the draft's actions: "This draft has no email address. Edit it
+first." (`to`), "This draft has no text. Edit it first." (`body`), "This email is already
+being sent." (`sending`), "Gmail isn't connected, so nothing was sent." (`not_connected`),
+"Gmail's sign-in doesn't allow sending, so nothing was sent." (`sign_in`),
+"The email this answers is no longer in Gmail, so nothing was sent." (`reply`), "Couldn't
+reach Gmail. Nothing was sent." (`unreachable`), "Gmail didn't send it. The draft is
+kept." (`not_sent`), and, for `unconfirmed` and anything else (the backend not reached
+too), "Couldn't confirm it was sent. Check Gmail before sending again."
 
 Reminders, besides a tick, edits a reminder or deletes it, with the same checks Splash's
 own `update_reminder` makes. The call does not ask: the page asks the person before a

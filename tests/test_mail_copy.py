@@ -431,7 +431,7 @@ def test_an_answer_read_under_one_sign_in_is_never_kept_under_another(box, db):
         return found
 
     changing = mail_copy.Door(
-        door.mailbox, door.server, door.lists, fetch, lambda: mark["now"]
+        door.mailbox, door.server, door.lists, fetch, lambda: mark["now"], door.granted
     )
 
     found = mail_copy.search(changing, "e04", 5, None)
@@ -587,7 +587,12 @@ def test_nothing_is_written_once_signed_out(box, db, monkeypatch):
         mail_copy,
         "door",
         lambda: mail_copy.Door(
-            door.mailbox, door.server, door.lists, door.fetch, lambda: None
+            door.mailbox,
+            door.server,
+            door.lists,
+            door.fetch,
+            lambda: None,
+            door.granted,
         ),
     )
 
@@ -618,7 +623,7 @@ def test_a_sign_out_during_a_sync_leaves_no_row_written_after_it(box, db, monkey
         mail_copy,
         "door",
         lambda: mail_copy.Door(
-            door.mailbox, door.server, door.lists, door.fetch, sign_in
+            door.mailbox, door.server, door.lists, door.fetch, sign_in, door.granted
         ),
     )
 

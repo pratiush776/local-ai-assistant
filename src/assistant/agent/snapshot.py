@@ -110,11 +110,13 @@ HAND_LINES = {
     # a file added to Knowledge (`api.app`'s add_file); its name is not written either
     "add_file": "You added a file.",
 }
-# An edit or a delete, by the kind of its item and the action: an item edited is named
-# as it is after, one deleted as it was; a draft by whom it is to, never by its text.
+# An edit, a delete or a send, by the kind of its item and the action: an item edited
+# is named as it is after, one deleted or sent as it was; a draft by whom it is to,
+# never by its text.
 HAND_EDITS = {
     ("draft", "edit"): "You edited the draft to {name}.",
     ("draft", "delete"): "You deleted the draft to {name}.",
+    ("draft", "send"): "You sent the email to {name}.",
     ("reminder", "edit"): 'You changed the reminder "{name}".',
     ("reminder", "delete"): 'You deleted the reminder "{name}".',
     ("event", "edit"): 'You changed the event "{name}".',

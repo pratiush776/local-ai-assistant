@@ -230,6 +230,7 @@ def test_the_gmail_definition_loads_by_name():
         "label_thread",
         "unlabel_thread",
         "create_label",
+        "send_message",
     )
     assert [(e.name, e.tool) for e in gmail.entries] == [(c, c) for c in calls]
     # the fingerprints of Google's tools as captured on 2026-12-04
@@ -240,12 +241,15 @@ def test_the_gmail_definition_loads_by_name():
         "4b3e07fabde69389818fcad73de9fcc5a5a0084f67497d5e4f7ee673bb9ae56f",
         "c8d62524f4b0c8191fd9a507dcb07d55402f4cc7d140f1102020b1bb772f6b04",
         "3645792d8697f050e1c4fde8f874ea550948a9336836bb579c70e092c37fd7fc",
+        "08720cf58e6b5480185218a11368fa90f1a1aa4df9cb4117444612d73f5a9659",
     ]
-    # the reads take text written by others; the label calls change, and read none
+    # the reads take text written by others; the label calls and the send change, and
+    # read none
     assert [(e.asks, e.outside_text, e.destroys) for e in gmail.entries] == [
         (False, True, False),
         (False, True, False),
         (False, False, False),
+        (True, False, False),
         (True, False, False),
         (True, False, False),
         (True, False, False),

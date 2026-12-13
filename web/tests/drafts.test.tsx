@@ -15,6 +15,10 @@ import {
   fieldsChanged,
   NO_DRAFTS,
   refusedDraft,
+  refusedSend,
+  SENDING,
+  sendQuestion,
+  UNCONFIRMED_LINE,
   type DraftFields,
 } from '../src/core/mail'
 import type { DraftRow, Items, OpenDraft, Ref } from '../src/core/types'
@@ -86,14 +90,15 @@ function mail(rows: DraftRow[], open: Look['open'] = null, item?: OpenDraft) {
   )
 }
 
-/** A draft open, as AppShell draws it. */
-const opened = (item: OpenDraft | undefined) =>
+/** A draft open, as AppShell draws it; `waiting` when a question waits on it. */
+const opened = (item: OpenDraft | undefined, waiting = false) =>
   renderToStaticMarkup(
     <DraftOpen
       back="Drafts"
       pos={1}
       open={item}
       failure={null}
+      waiting={waiting}
       onBack={noop}
       onChange={async () => ({ done: true })}
       leavingRef={{ current: null }}
@@ -130,7 +135,7 @@ describe("Mail's Drafts tab", () => {
 })
 
 describe('a draft open', () => {
-  it('shows its subject, whom it is to, the subject of the email it answers, and its text as plain text; no Send', () => {
+  it('shows its subject, whom it is to, the subject of the email it answers, and its text as plain text', () => {
     const html = opened(OPEN)
     expect(html).toContain('id="draft-heading"')
     expect(html).toContain('>Re: Hiking</h3>')
@@ -140,7 +145,61 @@ describe('a draft open', () => {
     expect(html).toContain('Draft 1')
     expect(html).toContain('>Edit</button>')
     expect(html).toContain('>Delete</button>')
-    expect(html).not.toContain('Send')
+  })
+
+  it("offers Send first, as the foot's one filled button, named as sending this email", () => {
+    const html = opened(OPEN)
+    const send = html.indexOf('id="draft-send"')
+    expect(send).toBeGreaterThan(-1)
+    expect(send).toBeLessThan(html.indexOf('id="draft-edit"'))
+    expect(html).toContain('Send<span class="sr-only"> this email</span></button>')
+    expect(html.match(/bg-ink text-paper/g)).toHaveLength(1)
+  })
+
+  it('does not offer Send while a question waits on the draft, nor while it is being read', () => {
+    expect(opened(OPEN, true)).not.toContain('id="draft-send"')
+    expect(opened(OPEN, true)).toContain('>Edit</button>')
+    expect(opened(undefined)).not.toContain('id="draft-send"')
+    const wait: RowWait = (ref) => (ref.id === 'draft-3' ? { onGoTo: null } : null)
+    const look: Look = { app: 'mail', list: { tab: DRAFTS_TAB }, open: { ref: OPEN.ref, pos: 1 } }
+    const shell = renderToStaticMarkup(
+      <AppShell
+        look={look}
+        name={listName(look)}
+        rows={ROWS}
+        rowsIn
+        tabs={TABS}
+        chosen={DRAFTS_TAB}
+        more={false}
+        back="Drafts"
+        open={{ app: 'mail', item: OPEN }}
+        arriving={false}
+        failure={null}
+        feed={feed}
+        wait={wait}
+        changing={[]}
+        onOpen={noop}
+        onFollow={noop}
+        onOpenChat={noop}
+        onTick={async () => true}
+        onChange={async () => ({ done: true })}
+        onReminder={async () => ({ done: true })}
+        onEvent={async () => ({ done: true })}
+        onDraft={async () => ({ done: true })}
+        leavingRef={{ current: null }}
+        adding={false}
+        onAddFile={noop}
+        heard=""
+        onBack={noop}
+        onTab={noop}
+        onSearch={noop}
+        onSwitch={noop}
+        onClose={noop}
+      />,
+    )
+    expect(shell).toContain('id="draft-heading"')
+    expect(shell).not.toContain('id="draft-send"')
+    expect(mail(ROWS, look.open, OPEN)).toContain('id="draft-send"')
   })
 
   it('says a reply whose email the copy does not hold is a reply, and says nothing of one that is not', () => {
@@ -193,6 +252,49 @@ describe("a draft's foot", () => {
     expect(DELETE_DRAFT_QUESTION).toBe('Delete this draft?')
   })
 
+  it('asks before a send, naming whom it goes to; not from the form or another confirm', () => {
+    const asked = run([{ type: 'confirm' }])
+    expect(asked).toEqual({ mode: 'confirming', line: null, saving: false })
+    expect(run([{ type: 'cancel' }], asked)).toEqual(FOOT_AT_START)
+    expect(run([{ type: 'correct', text: fields }, { type: 'confirm' }]).mode).toBe('correcting')
+    expect(run([{ type: 'erase' }, { type: 'confirm' }]).mode).toBe('erasing')
+    // while it is sent, "Not yet" and Escape do nothing
+    const sending = run([{ type: 'send' }], asked)
+    expect(sending).toEqual({ mode: 'confirming', line: null, saving: true })
+    expect(run([{ type: 'cancel' }], sending)).toBe(sending)
+    expect(footAfter(sending, { type: 'answer', outcome: { done: true } })).toEqual(FOOT_AT_START)
+    expect(sendQuestion('mark.davies@example.com')).toBe('Send this email to mark.davies@example.com?')
+    expect(SENDING).toBe('Sending…')
+  })
+
+  it('closes the question on a refused send, its line under the actions', () => {
+    const sending = run([{ type: 'confirm' }, { type: 'send' }])
+    expect(footAfter(sending, { type: 'answer', outcome: refusedSend('unconfirmed') })).toEqual({
+      mode: 'actions',
+      line: "Couldn't confirm it was sent. Check Gmail before sending again.",
+    })
+  })
+
+  it('says why a send was refused, by its word; an outcome not known says to look in Gmail', () => {
+    const said = (word: string | null) => {
+      const outcome = refusedSend(word)
+      expect(outcome).toMatchObject({ done: false, close: true })
+      return outcome.done ? null : outcome.line
+    }
+    expect(said('changed')).toBe('This draft just changed. Look at it again.')
+    expect(said('not_found')).toBe('This draft is no longer there.')
+    expect(said('to')).toBe('This draft has no email address. Edit it first.')
+    expect(said('body')).toBe('This draft has no text. Edit it first.')
+    expect(said('sending')).toBe('This email is already being sent.')
+    expect(said('not_connected')).toBe("Gmail isn't connected, so nothing was sent.")
+    expect(said('sign_in')).toBe("Gmail's sign-in doesn't allow sending, so nothing was sent.")
+    expect(said('reply')).toBe('The email this answers is no longer in Gmail, so nothing was sent.')
+    expect(said('unreachable')).toBe("Couldn't reach Gmail. Nothing was sent.")
+    expect(said('not_sent')).toBe("Gmail didn't send it. The draft is kept.")
+    for (const word of ['waiting', 'busy', 'away'] as const) expect(said(word)).toBe(REFUSED_LINE[word])
+    for (const word of ['unconfirmed', 'fields', null]) expect(said(word)).toBe(UNCONFIRMED_LINE)
+  })
+
   it('says why an edit or a delete was refused, by its word, with the field it is about', () => {
     expect(refusedDraft('edit', 'to')).toEqual({ done: false, line: "That isn't an email address.", close: false, field: 'to' })
     expect(refusedDraft('edit', 'subject')).toEqual({ done: false, line: 'A draft needs a subject.', close: false, field: 'subject' })
@@ -224,6 +326,8 @@ describe("a draft's change, sent", () => {
     expect(JSON.parse(sent[0]!.body as string)).toEqual({ action: 'edit', thread_id: 't1', fields })
     await api.act('mail', 'draft-3', 'delete', null)
     expect(JSON.parse(sent[1]!.body as string)).toEqual({ action: 'delete' })
+    await api.act('mail', 'draft-3', 'send', 't1', undefined, fields)
+    expect(JSON.parse(sent[2]!.body as string)).toEqual({ action: 'send', thread_id: 't1', fields })
   })
 
   it('a draft deleted leaves the lists the page keeps of Mail, and its open item is dropped', () => {

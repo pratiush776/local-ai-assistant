@@ -177,7 +177,7 @@ try {
     assert.deepEqual(body, {
       apps: [
         { app: 'mail', title: 'Mail', kind: 'mail', kinds: ['mail', 'draft'], search: true, open: true,
-          actions: ['edit', 'delete'],
+          actions: ['edit', 'delete', 'send'],
           tabs: [{ id: 'all', label: 'All' }, { id: 'unread', label: 'Unread' }, { id: 'starred', label: 'Starred' },
             { id: 'drafts', label: 'Drafts' }] },
         { app: 'reminders', title: 'Reminders', kind: 'reminder', kinds: ['reminder'], search: false, open: false,
@@ -584,7 +584,7 @@ try {
     await post(`/v0/jobs/${job.id}/cancel`)
   })
 
-  await check('Mail: the Drafts tab, a draft opened, edited and deleted by hand; every refusal of a change', async () => {
+  await check('Mail: the Drafts tab, a draft opened, edited, sent and deleted by hand; every refusal of a change', async () => {
     const id = await chat()
     const listed = await get('/v0/apps/mail/items?tab=drafts')
     assert.equal(listed.status, 200)
@@ -639,11 +639,25 @@ try {
     await post(`/v0/threads/${busy}/stop`)
     await slow.text()
 
+    const shown = async (item) => {
+      const { to, subject, body } = (await get(`/v0/apps/mail/items/${item}`)).body
+      return { to, subject, body }
+    }
+    const sendable = await shown('draft-3')
+    await refused(act('draft-3', { action: 'send' }), 422, 'fields', 'a send carries the fields')
+    await refused(act('draft-3', { action: 'send', fields: { ...sendable, body: 'Other' } }), 409, 'changed', 'not as shown')
+    const sent = await act('draft-3', { action: 'send', fields: sendable, thread_id: id })
+    assert.deepEqual(sent.body, { changed: [{ kind: 'draft', id: 'draft-3' }], line: 'You sent the email to mark.davies@example.com.' })
+    const sentTurn = (await get(`/v0/threads/${id}`)).body.turns.at(-1)
+    assert.deepEqual(sentTurn.parts.at(-1), { type: 'hand', line: sent.body.line, refs: [{ kind: 'draft', id: 'draft-3' }] })
+    await refused(get('/v0/apps/mail/items/draft-3'), 404, 'not_found', 'sent: gone from the drafts')
+
     const deleted = await act('draft-1', { action: 'delete', thread_id: id })
     assert.deepEqual(deleted.body, { changed: [{ kind: 'draft', id: 'draft-1' }], line: 'You deleted the draft to landlord@example.com.' })
     await refused(get('/v0/apps/mail/items/draft-1'), 404, 'not_found', 'deleted')
     assert.ok(!(await get('/v0/apps/mail/items?tab=drafts')).body.rows.some((row) => row.ref.id === 'draft-1'), 'off the tab')
-    assert.equal((await act('draft-3', { action: 'delete' })).body.line, null, 'no chat named: no line')
+    const quiet = await act('draft-2', { action: 'edit', fields: { ...fields, subject: 'Garden plan, at last again' } })
+    assert.equal(quiet.body.line, null, 'no chat named: no line')
   })
 
   await check('Reminders: a reminder edited and deleted by hand in its row; every refusal of a change', async () => {

@@ -63,7 +63,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 NAMES = ("find_emails", "read_email", "mark_emails")  # the tools made
-# the entries called, never on the menu
+# the entries called, never on the menu: the tools' calls, and the send the person
+# makes by hand from the app through the same door (`mail_view.SEND_CALL`), which no
+# tool here makes
 CALLS = (
     "search_threads",
     "get_thread",
@@ -71,6 +73,7 @@ CALLS = (
     "label_thread",
     "unlabel_thread",
     "create_label",
+    mail_view.SEND_CALL,
 )
 
 # One result as a whole, in characters: it fits the share of the model's context a
@@ -262,6 +265,17 @@ CREATE_SCOPES = frozenset(
         f"{_AUTH}gmail.labels.create",
     }
 )
+# The scopes Google accepts for sending a message (its tool page for `send_message`,
+# and Gmail's scope list): the person's send by hand (`mail_view._send`) is refused
+# before the call without one, as a change is.
+SEND_SCOPES = frozenset(
+    {
+        "https://mail.google.com/",
+        f"{_AUTH}gmail.modify",
+        f"{_AUTH}gmail.compose",
+        f"{_AUTH}gmail.send",
+    }
+)
 # Gmail's own label names, written without case, spaces or underscores, and with any
 # `category` start: never a label of the user's. A request with one of these is
 # refused, so "label it Trash" can not become a delete.
@@ -355,6 +369,7 @@ def tools(server: "Server", hub: "Hub") -> tuple[Tool, ...]:
         },
         fetch=lambda name, arguments: hub.fetch(server.name, entries[name], arguments),
         sign_in=lambda: _sign_in(server),
+        granted=lambda: hub.granted(server.name),
     )
     gmail = _Gmail(door)
     marks = _Marks(door, hub)

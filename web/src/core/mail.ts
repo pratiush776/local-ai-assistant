@@ -68,7 +68,8 @@ export const mailRowId = (pos: number) => `mail-row-${pos}`
 
 /*
  * Mail's Drafts tab (web/API.md): the person's own drafts, each opened, read, edited by
- * hand (its recipient, subject and text) or deleted. Drawn by components/MailDrafts.tsx;
+ * hand (its recipient, subject and text), deleted, or sent by the person's own press
+ * (Splash never sends). Drawn by components/MailDrafts.tsx;
  * the foot's steps are core/hand.ts's.
  */
 
@@ -100,12 +101,19 @@ export const fieldsChanged = (form: DraftFields, stored: DraftFields): boolean =
 /** The confirm that takes the foot's place before a draft is deleted. */
 export const DELETE_DRAFT_QUESTION = 'Delete this draft?'
 
+/** The question that takes the foot's place before a draft is sent, naming whom it goes to. */
+export const sendQuestion = (to: string) => `Send this email to ${to}?`
+
+/** What the confirm's "Send" says while the draft is being sent. */
+export const SENDING = 'Sending…'
+
 /** The question asked once when the person leaves a draft whose form holds changes not saved. */
 export const DISCARD_QUESTION = 'Discard your changes?'
 
 /** The ids the focus is handed to in an open draft: its heading, the foot's Edit, a field of the form. */
 export const DRAFT_HEADING_ID = 'draft-heading'
 export const DRAFT_EDIT_ID = 'draft-edit'
+export const DRAFT_SEND_ID = 'draft-send'
 export const draftFieldId = (name: keyof DraftFields) => `draft-${name}`
 
 /**
@@ -147,3 +155,45 @@ export function refusedDraft(action: 'edit' | 'delete', word: string | null): Ch
  * go now. An open draft whose form holds changes not saved holds it back.
  */
 export type Leaving = (go: () => void) => boolean
+
+/** The line said when a send's outcome is not known: it may have gone. */
+export const UNCONFIRMED_LINE = "Couldn't confirm it was sent. Check Gmail before sending again."
+
+/**
+ * Why a draft was not sent, as the line under the draft's actions, by the refusal's word
+ * (web/API.md; `null` when the backend was not reached). Every refusal closes the
+ * question, so a send is asked again from the start. A draft changed meanwhile or gone is
+ * read again. An outcome not known, and anything else, says to look in Gmail first: the
+ * email may have gone.
+ */
+export function refusedSend(word: string | null): ChangeOutcome {
+  const line = (said: string): ChangeOutcome => ({ done: false, line: said, close: true })
+  switch (word) {
+    case 'changed':
+      return line('This draft just changed. Look at it again.')
+    case 'not_found':
+      return line('This draft is no longer there.')
+    case 'to':
+      return line('This draft has no email address. Edit it first.')
+    case 'body':
+      return line('This draft has no text. Edit it first.')
+    case 'sending':
+      return line('This email is already being sent.')
+    case 'not_connected':
+      return line("Gmail isn't connected, so nothing was sent.")
+    case 'sign_in':
+      return line("Gmail's sign-in doesn't allow sending, so nothing was sent.")
+    case 'reply':
+      return line('The email this answers is no longer in Gmail, so nothing was sent.')
+    case 'unreachable':
+      return line("Couldn't reach Gmail. Nothing was sent.")
+    case 'not_sent':
+      return line("Gmail didn't send it. The draft is kept.")
+    case 'waiting':
+    case 'busy':
+    case 'away':
+      return line(REFUSED_LINE[word])
+    default:
+      return line(UNCONFIRMED_LINE)
+  }
+}

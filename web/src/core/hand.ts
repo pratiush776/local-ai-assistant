@@ -2,10 +2,11 @@
  * The foot of an item changed by hand in an app (web/API.md, "act"): a memory opened in
  * Knowledge, a draft opened in Mail. Its actions, the form where the item's words are
  * changed (`correcting`, holding what the form holds: a memory's words, a draft's fields),
- * and the confirm before the item is removed (`erasing`). Each app writes its own words
- * and its own lines for a refusal; the steps are the same. A reminder's or an event's row
- * edited in place (components/RowEdit.tsx), and its delete confirm (components/RowControls.tsx),
- * keep steps of their own, with the same outcome and buttons.
+ * the confirm before the item is removed (`erasing`), and the confirm before a draft is
+ * sent (`confirming`). Each app writes its own words and its own lines for a refusal; the
+ * steps are the same. A reminder's or an event's row edited in place (components/RowEdit.tsx),
+ * and its delete confirm (components/RowControls.tsx), keep steps of their own, with the
+ * same outcome and buttons.
  */
 
 /**
@@ -16,13 +17,14 @@ export type ChangeOutcome = { done: true } | { done: false; line: string | null;
 
 /**
  * The foot: its actions (with the line of the last change refused, or none), the form of
- * a change holding `D` (`draft`), or the confirm before a removal. `saving` while the
- * change is sent.
+ * a change holding `D` (`draft`), the confirm before a removal, or the confirm before a
+ * send. `saving` while the change is sent.
  */
 export type Foot<D = string> =
   | { mode: 'actions'; line: string | null }
   | { mode: 'correcting'; draft: D; line: string | null; saving: boolean }
   | { mode: 'erasing'; line: string | null; saving: boolean }
+  | { mode: 'confirming'; line: string | null; saving: boolean }
 
 export const FOOT_AT_START: Foot<never> = { mode: 'actions', line: null }
 
@@ -32,9 +34,11 @@ export type FootEvent<D = string> =
   | { type: 'edit'; draft: D }
   /** "Erase" or "Delete": the confirm takes the foot's place. */
   | { type: 'erase' }
-  /** "Cancel", "Keep it", or Escape. */
+  /** A draft's "Send": the question before it is sent takes the foot's place. */
+  | { type: 'confirm' }
+  /** "Cancel", "Keep it", "Not yet", or Escape. */
   | { type: 'cancel' }
-  /** "Save", or the confirm's "Erase" or "Delete". */
+  /** "Save", or the confirm's "Erase", "Delete" or "Send". */
   | { type: 'send' }
   | { type: 'answer'; outcome: ChangeOutcome }
 
@@ -47,6 +51,8 @@ export function footAfter<D>(foot: Foot<D>, event: FootEvent<D>): Foot<D> {
       return foot.mode === 'correcting' && !foot.saving ? { ...foot, draft: event.draft } : foot
     case 'erase':
       return foot.mode === 'actions' ? { mode: 'erasing', line: null, saving: false } : foot
+    case 'confirm':
+      return foot.mode === 'actions' ? { mode: 'confirming', line: null, saving: false } : foot
     case 'cancel':
       return foot.mode !== 'actions' && foot.saving ? foot : FOOT_AT_START
     case 'send':

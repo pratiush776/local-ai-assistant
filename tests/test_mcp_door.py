@@ -367,6 +367,7 @@ def test_start_adds_the_demo_mail_server_and_installs_without_connecting(
         "label_thread",
         "unlabel_thread",
         "create_label",
+        "send_message",
     ]
     names = [t.name for t in registry.TOOLS]
     assert names[names.index("draft_email") - 3 :][:3] == [

@@ -6,11 +6,14 @@ import {
   DRAFT_EDIT_ID,
   DRAFT_FIELDS,
   DRAFT_HEADING_ID,
+  DRAFT_SEND_ID,
   draftFieldId,
   draftFields,
   fieldsChanged,
   MAIL_BACK_ID,
   mailRowId,
+  SENDING,
+  sendQuestion,
   type DraftFields,
   type Leaving,
 } from '../core/mail'
@@ -18,13 +21,13 @@ import type { DraftRow, OpenDraft } from '../core/types'
 import { useRowsArrive } from '../theme/motion'
 import { Failure, WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
-import { BackIcon, EraseIcon, PencilIcon } from './Icons'
+import { BackIcon, EraseIcon, PencilIcon, SendIcon } from './Icons'
 import { IslandScroll } from './Island'
 
 /*
  * Mail's Drafts tab (AppShell.tsx draws the rest): the rows of the person's drafts, and a
- * draft open, read, edited by hand or deleted. A draft is the person's own text, shown as
- * plain text, never markup. No draft is sent from here: the person sends it from their mail.
+ * draft open, read, edited by hand, deleted, or sent by the person's own press. A draft is
+ * the person's own text, shown as plain text, never markup. Splash never sends one.
  */
 
 /**
@@ -97,9 +100,14 @@ interface OpenProps {
   /** The draft, once it is read. */
   open: OpenDraft | undefined
   failure: string | null
+  /** A question waits on the draft: it is not offered to be sent. */
+  waiting: boolean
   onBack: () => void
-  /** An edit or a delete of the draft by hand (`.../act`), answered with how it was taken. */
-  onChange: (action: 'edit' | 'delete', fields?: DraftFields) => Promise<ChangeOutcome>
+  /**
+   * An edit, a delete or a send of the draft by hand (`.../act`; a send carries the
+   * draft's fields as shown), answered with how it was taken.
+   */
+  onChange: (action: 'edit' | 'delete' | 'send', fields?: DraftFields) => Promise<ChangeOutcome>
   /** Set while the form holds changes not saved: leaving the draft then asks first. */
   leavingRef: RefObject<Leaving | null>
 }
@@ -108,15 +116,19 @@ interface OpenProps {
  * A draft open on the Drafts tab: the quiet way back, named after the list, and its
  * position; its subject as the title, pinned; then whom it is to, for a reply the subject
  * of the email it answers (one quiet line: never that email's text), and its text, which
- * scroll. Under them the foot: "Edit" and "Delete". "Edit" turns the recipient, the subject
- * and the text into labelled fields in place (the text a field that grows with it), with
- * "Save" and "Cancel" in the foot and the line of a refusal under them; Escape cancels.
+ * scroll. Under them the foot: "Send" (not while a question waits on the draft), "Edit"
+ * and "Delete". "Send" asks first in the foot's place, naming whom it goes to with the
+ * subject under it ("Send" or "Not yet"); while it is sent its button says so, and a
+ * refusal closes the question with its line under the actions. "Edit" turns the
+ * recipient, the subject and the text into labelled fields in place (the text a field
+ * that grows with it), with "Save" and "Cancel" in the foot and the line of a refusal
+ * under them; Escape cancels.
  * Leaving the draft by hand in the island while the form holds changes not saved (back,
  * another app from the menu under the app's name, the island closed by its button, Escape
  * or a press outside) asks once, in the foot's place, before they are discarded. "Delete" puts its
  * confirm in the foot's place. While the draft is being read only the way back shows.
  */
-export function DraftOpen({ back, pos, open, failure, onBack, onChange, leavingRef }: OpenProps) {
+export function DraftOpen({ back, pos, open, failure, waiting, onBack, onChange, leavingRef }: OpenProps) {
   const [foot, dispatch] = useReducer(footAfter<DraftFields>, FOOT_AT_START)
   // The field the last refusal is about, and the leaving waiting on the person's answer.
   const [flagged, setFlagged] = useState<keyof DraftFields | null>(null)
@@ -124,7 +136,9 @@ export function DraftOpen({ back, pos, open, failure, onBack, onChange, leavingR
   const fields = useRef<Partial<Record<keyof DraftFields, HTMLInputElement | HTMLTextAreaElement | null>>>({})
   const editButton = useRef<HTMLButtonElement>(null)
   const deleteButton = useRef<HTMLButtonElement>(null)
+  const sendButton = useRef<HTMLButtonElement>(null)
   const keepButton = useRef<HTMLButtonElement>(null)
+  const notYetButton = useRef<HTMLButtonElement>(null)
   const keepEditing = useRef<HTMLButtonElement>(null)
 
   const editing = foot.mode === 'correcting' ? foot : null
@@ -144,8 +158,9 @@ export function DraftOpen({ back, pos, open, failure, onBack, onChange, leavingR
   }, [dirty, leavingRef])
   if (asking !== null && !dirty) setAsking(null)
 
-  // The focus follows the foot: into the form's first field, onto "Keep it", and back to
-  // the button that opened either when it closes (after a save, "Edit").
+  // The focus follows the foot: into the form's first field, onto "Keep it" or "Not yet",
+  // and back to the button that opened it when it closes (after a save, "Edit"; after a
+  // send refused, "Send", or "Edit" while it is not offered).
   const lastMode = useRef<Foot<DraftFields>['mode']>(foot.mode)
   useEffect(() => {
     const was = lastMode.current
@@ -153,7 +168,9 @@ export function DraftOpen({ back, pos, open, failure, onBack, onChange, leavingR
     if (was === foot.mode) return
     if (foot.mode === 'correcting') fields.current.to?.focus()
     else if (foot.mode === 'erasing') keepButton.current?.focus()
+    else if (foot.mode === 'confirming') notYetButton.current?.focus()
     else if (was === 'correcting') editButton.current?.focus()
+    else if (was === 'confirming') (sendButton.current ?? editButton.current)?.focus()
     else deleteButton.current?.focus()
   }, [foot.mode])
 
@@ -168,7 +185,7 @@ export function DraftOpen({ back, pos, open, failure, onBack, onChange, leavingR
     if (flagged !== null) fields.current[flagged]?.focus()
   }, [flagged])
 
-  async function send(action: 'edit' | 'delete', draft?: DraftFields) {
+  async function send(action: 'edit' | 'delete' | 'send', draft?: DraftFields) {
     if (foot.mode === 'actions' || foot.saving) return
     setFlagged(null)
     dispatch({ type: 'send' })
@@ -294,7 +311,13 @@ export function DraftOpen({ back, pos, open, failure, onBack, onChange, leavingR
       )}
       {/* The confirm and the question are said as they come: always there, empty until then, so they are heard. */}
       <p aria-live="polite" className="sr-only">
-        {foot.mode === 'erasing' ? DELETE_DRAFT_QUESTION : asking ? DISCARD_QUESTION : ''}
+        {foot.mode === 'erasing'
+          ? DELETE_DRAFT_QUESTION
+          : foot.mode === 'confirming' && open
+            ? sendQuestion(open.to)
+            : asking
+              ? DISCARD_QUESTION
+              : ''}
       </p>
       {open && (
         <div className="shrink-0 border-t border-rule px-5 pt-4 pb-1 @max-[32rem]:px-3.5 @max-[32rem]:pt-3">
@@ -329,6 +352,50 @@ export function DraftOpen({ back, pos, open, failure, onBack, onChange, leavingR
                   Keep editing
                 </button>
               </div>
+            </div>
+          ) : foot.mode === 'confirming' ? (
+            <div
+              role="group"
+              aria-labelledby="send-question"
+              onKeyDown={(event) => {
+                // Escape here keeps the draft unsent, and leaves the island open.
+                if (event.key !== 'Escape') return
+                event.stopPropagation()
+                if (!foot.saving) dispatch({ type: 'cancel' })
+              }}
+              className="flex flex-col gap-2"
+            >
+              <h4 id="send-question" className="font-display text-title wrap-break-word">
+                {sendQuestion(open.to)}
+              </h4>
+              <p className="text-meta wrap-break-word text-ink-muted">{open.subject}</p>
+              <div className="flex flex-wrap gap-2 pt-2">
+                <button
+                  type="button"
+                  aria-disabled={foot.saving || undefined}
+                  onClick={() => void send('send', draftFields(open))}
+                  className={FILLED}
+                >
+                  <SendIcon />
+                  {foot.saving ? SENDING : 'Send'}
+                </button>
+                <button
+                  ref={notYetButton}
+                  type="button"
+                  aria-disabled={foot.saving || undefined}
+                  onClick={() => {
+                    if (!foot.saving) dispatch({ type: 'cancel' })
+                  }}
+                  className={QUIET}
+                >
+                  Not yet
+                </button>
+              </div>
+              {foot.line !== null && (
+                <p role="status" className="text-meta text-ink-muted">
+                  {foot.line}
+                </p>
+              )}
             </div>
           ) : foot.mode === 'erasing' ? (
             <div
@@ -406,6 +473,18 @@ export function DraftOpen({ back, pos, open, failure, onBack, onChange, leavingR
           ) : (
             <>
               <div className="flex flex-wrap gap-2">
+                {!waiting && (
+                  <button
+                    ref={sendButton}
+                    id={DRAFT_SEND_ID}
+                    type="button"
+                    onClick={() => dispatch({ type: 'confirm' })}
+                    className={FILLED}
+                  >
+                    <SendIcon />
+                    Send<span className="sr-only"> this email</span>
+                  </button>
+                )}
                 <button
                   ref={editButton}
                   id={DRAFT_EDIT_ID}

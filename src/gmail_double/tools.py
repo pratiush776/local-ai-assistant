@@ -2,7 +2,7 @@
 server was seen to answer on 2026-12-04.
 
 Each tool (`Double.search_threads`, `get_thread`, `list_labels`, `label_thread`,
-`unlabel_thread`, `create_label`) takes a call's arguments and returns its structured
+`unlabel_thread`, `create_label`, `send_message`) takes a call's arguments and returns its structured
 result, or raises `Refused` with the text of an error result. A conversation (a
 thread) has the id of its first message. A search matches messages and gives back
 their conversations, the one with the newest message first. Conversations a call is to
@@ -15,6 +15,11 @@ inbox or sent, unread, starred, its category); `label_thread` and `unlabel_threa
 change them on every message of a conversation, for the life of the double, and a
 search sees the change. A message's `historyId` moves each time its labels change, as
 Gmail's history mark does, so a copy kept in step can tell what changed.
+
+`send_message` sends nothing anywhere: the message is added to the mailbox as one the
+owner sent (labelled SENT), for the life of the double, in the conversation it replies
+to when it names one (`replyThreadId`, or `replyToMessageId`, a message of it), else in
+a conversation of its own; a search and an open see it.
 """
 
 import hashlib
@@ -27,7 +32,7 @@ from importlib import resources
 from typing import Any
 
 from gmail_double import query as search
-from gmail_double.mailbox import Dates, Email, Mailbox
+from gmail_double.mailbox import Address, Dates, Email, Mailbox, message_id
 
 # Google's own tool list (name, description, input format, output format and
 # annotations), pinned from a capture of the live server.
@@ -185,15 +190,11 @@ class _Page:
 class Double:
     def __init__(self, mailbox: Mailbox, dates: Dates | None = None):
         self.owner = mailbox.owner or NO_OWNER
+        self.address = mailbox.owner or ""  # the owner's address, as a sender
         self.emails = mailbox.emails  # newest first
         self.dates = dates or Dates()
-        conversations: dict[str, list[Email]] = {}
-        for email in self.emails:
-            conversations.setdefault(email.conversation, []).append(email)
-        # the conversation with the newest message first, each one's messages oldest
-        # first
-        self.threads = [Thread(tuple(reversed(m))) for m in conversations.values()]
-        self._by_id = {thread.id: thread for thread in self.threads}
+        self._group()
+        self._sent = 0  # the messages `send_message` added
         # each message's label ids, in the order they were put on
         self._labels = {email.id: _first_labels(email) for email in self.emails}
         self._made: list[_Label] = []  # the labels the user made, in that order
@@ -215,12 +216,13 @@ class Double:
             "label_thread": self.label_thread,
             "unlabel_thread": self.unlabel_thread,
             "create_label": self.create_label,
+            "send_message": self.send_message,
         }[name]
         return tool(arguments, withhold)
 
     def touched(self, name: str, arguments: dict[str, Any]) -> list[Thread]:
-        """The conversations the call would give back (none for a call about labels).
-        Raises `Refused` as the call would."""
+        """The conversations the call would give back (none for a call about labels,
+        or a send). Raises `Refused` as the call would."""
         if name == "search_threads":
             return self._page(arguments).threads
         if name == "get_thread":
@@ -349,6 +351,72 @@ class Double:
         )
         self._made.append(made)
         return self._made_label(made)
+
+    def send_message(
+        self, arguments: dict[str, Any], withhold: Collection[str] = frozenset()
+    ) -> dict[str, Any]:
+        _only(
+            arguments,
+            ("to", "cc", "bcc", "subject", "body", "replyThreadId", "replyToMessageId"),
+        )
+        to, cc, bcc = (_addresses(arguments, name) for name in ("to", "cc", "bcc"))
+        if not to:
+            raise Refused("to is required: a list of email addresses.")
+        thread = None
+        message = _text(arguments, "replyToMessageId")
+        if message is not None:
+            thread = next(
+                (t for t in self.threads if any(m.id == message for m in t.messages)),
+                None,
+            )
+            if thread is None:
+                raise Refused(NOT_FOUND)
+        thread_id = _text(arguments, "replyThreadId")
+        if thread_id is not None:
+            named = self._by_id.get(thread_id)
+            if named is None or (thread is not None and named is not thread):
+                raise Refused(NOT_FOUND)
+            thread = named
+        self._sent += 1
+        email = Email(
+            id=message_id(f"sent:{self._sent}"),
+            conversation=(
+                thread.messages[0].conversation
+                if thread is not None
+                else f"sent:{self._sent}"
+            ),
+            timestamp=self._mailbox_now(),
+            sender=Address(self.address, None),
+            to=to,
+            cc=cc,
+            bcc=bcc,
+            subject=_text(arguments, "subject") or "",
+            body=_text(arguments, "body") or "",
+            html=(),
+            received=False,
+            unread=False,
+            starred=False,
+            category=None,
+            attachments=(),
+        )
+        self.emails.insert(0, email)
+        self._labels[email.id] = _first_labels(email)
+        self._group()
+        sent_in = next(t for t in self.threads if email in t.messages)
+        return {
+            "id": email.id,
+            "threadId": sent_in.id,
+            "viewUrl": self._url(sent_in.id, email.id),
+        }
+
+    def _group(self) -> None:
+        """The conversations of the mailbox's messages: the one with the newest message
+        first, each one's messages oldest first."""
+        conversations: dict[str, list[Email]] = {}
+        for email in self.emails:
+            conversations.setdefault(email.conversation, []).append(email)
+        self.threads = [Thread(tuple(reversed(m))) for m in conversations.values()]
+        self._by_id = {thread.id: thread for thread in self.threads}
 
     def _labelling(self, arguments: dict[str, Any]) -> tuple[Thread, list[str]]:
         """The conversation and the label ids of a call that adds or removes labels."""
@@ -647,6 +715,15 @@ def _choice(
     if value is not None and value not in choices:
         raise Refused(f"Unknown {name}: {value}.")
     return value
+
+
+def _addresses(arguments: dict[str, Any], name: str) -> tuple[Address, ...]:
+    value = arguments.get(name, [])
+    if not isinstance(value, list) or not all(
+        isinstance(a, str) and "@" in a for a in value
+    ):
+        raise Refused(f"{name} must be a list of email addresses.")
+    return tuple(Address(a, None) for a in value)
 
 
 def _text(arguments: dict[str, Any], name: str) -> str | None:

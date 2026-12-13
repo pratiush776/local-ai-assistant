@@ -127,15 +127,18 @@ class Door:
     `mailbox` names the mailbox (the same for every door to it), `server` is the
     server's name, `lists` each synced list's Gmail search words by its tab, `fetch`
     makes one call of an entry by its name (`Hub.fetch`: Google's structured answer,
-    or a failed result saying why), and `sign_in` gives the mark of the sign-in the
+    or a failed result saying why), `sign_in` gives the mark of the sign-in the
     mailbox is read under now: None when it may not be read (a Gmail that needs a
-    sign-in has none kept), "" for a mailbox that needs none."""
+    sign-in has none kept), "" for a mailbox that needs none, and `granted` the scopes
+    the kept sign-in grants (`Hub.granted`: None for a mailbox that needs no sign-in;
+    raises `KeychainProblem` when the Keychain can not be read)."""
 
     mailbox: str
     server: str
     lists: dict[str, str]
     fetch: Callable[[str, dict], dict | ToolResult]
     sign_in: Callable[[], str | None]
+    granted: Callable[[], frozenset[str] | None]
 
     def signed_in(self) -> bool:
         """Whether the mailbox may be read now."""

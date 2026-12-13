@@ -93,6 +93,25 @@
       "outside_text": false,
       "destroys": false,
       "reviewed": "3645792d8697f050e1c4fde8f874ea550948a9336836bb579c70e092c37fd7fc"
+    },
+    {
+      "name": "send_message",
+      "tool": "send_message",
+      "description": "Send one of the user's drafts: the mail view's send, made by the user's own hand in the app. No tool of the model calls it.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "to": {"type": "array", "items": {"type": "string"}, "description": "The recipients' addresses."},
+          "subject": {"type": "string", "description": "The subject line."},
+          "body": {"type": "string", "description": "The plain text."},
+          "replyThreadId": {"type": "string", "description": "The conversation a reply is sent in."}
+        },
+        "required": ["to"]
+      },
+      "asks": true,
+      "outside_text": false,
+      "destroys": false,
+      "reviewed": "08720cf58e6b5480185218a11368fa90f1a1aa4df9cb4117444612d73f5a9659"
     }
   ],
   "allow": [

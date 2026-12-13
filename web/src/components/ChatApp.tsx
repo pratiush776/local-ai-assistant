@@ -20,7 +20,7 @@ import {
 import type { ChangeOutcome } from '../core/hand'
 import { loadedLine } from '../core/lists'
 import { listName, listQuery, refKey, sameRef, screenOf, type Look } from '../core/looks'
-import { MAIL_BACK_ID, mailRowId, refusedDraft, type DraftFields, type Leaving } from '../core/mail'
+import { MAIL_BACK_ID, mailRowId, refusedDraft, refusedSend, type DraftFields, type Leaving } from '../core/mail'
 import { doneChanging, focusAfterEdit, focusAfterTick, refusedReminder } from '../core/reminders'
 import { focusAfterEventEdit, refusedEvent } from '../core/calendar'
 import type { CalendarRow, KnowledgeRow, OpenItem, ReminderRow, Ref, Row, Screen } from '../core/types'
@@ -452,13 +452,15 @@ export function ChatApp({
   }
 
   /**
-   * Edits the draft open with the person's fields, or deletes it; how it was taken. Made,
-   * its quiet line is drawn in the chat on the screen and Mail's lists and the draft are
-   * read again; a draft deleted leaves the lists, and the island goes back to the list,
-   * the focus on the row that took its place. A draft that changed meanwhile is read again;
-   * a question waiting on it that the page did not know of locks its row.
+   * Edits the draft open with the person's fields, deletes it, or sends it (with its
+   * fields as shown); how it was taken. Made, its quiet line is drawn in the chat on the
+   * screen and Mail's lists and the draft are read again; a draft deleted or sent leaves
+   * the lists, and the island goes back to the list, the focus on the row that took its
+   * place. A draft that changed meanwhile is read again; a question waiting on it that the
+   * page did not know of locks its row.
    */
-  async function changeDraft(action: 'edit' | 'delete', fields?: DraftFields): Promise<ChangeOutcome> {
+  async function changeDraft(action: 'edit' | 'delete' | 'send', fields?: DraftFields): Promise<ChangeOutcome> {
+    const refused = (word: string | null) => (action === 'send' ? refusedSend(word) : refusedDraft(action, word))
     const on = look
     const ref = on.open?.ref
     if (!ref) return { done: false, line: null, close: true }
@@ -470,18 +472,18 @@ export function ChatApp({
       if (word === 'changed' || word === 'not_found') {
         void invalidateRefs(queryClient, apps, [ref])
       }
-      return refusedDraft(action, word)
+      return refused(word)
     }
     if (result.kind === 'refused') {
       if (result.reason === 'waiting') void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
-      return refusedDraft(action, result.reason)
+      return refused(result.reason)
     }
     if (result.line !== null && threadId !== null) addHandLine(queryClient, api, threadId, result.line, result.changed)
     if (action === 'edit') {
       await invalidateRefs(queryClient, apps, result.changed)
       return { done: true }
     }
-    // Back to the list, if the person is still on the draft deleted.
+    // Back to the list, if the person is still on the draft deleted or sent.
     const back = looks.get(place) === on
     if (back) looks.set(place, { ...on, open: null })
     itemsGone(queryClient, 'mail', result.changed)
