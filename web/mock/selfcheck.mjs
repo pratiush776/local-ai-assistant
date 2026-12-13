@@ -68,7 +68,7 @@ function ref(value, kind, where) {
 const FIELDS = {
   mail: ['sender', 'subject', 'when', 'count', 'unread', 'starred'],
   reminders: ['text', 'when', 'done', 'overdue'],
-  calendar: ['title', 'when', 'where'],
+  calendar: ['title', 'when', 'where', 'invited_by'],
   clock: ['text', 'when'],
   knowledge: ['kind', 'title', 'line', 'date', 'progress'],
 }
@@ -178,7 +178,9 @@ try {
         { app: 'clock', title: 'Clock', kind: 'reminder', kinds: ['reminder'], search: false, open: false, actions: [],
           tabs: [] },
         { app: 'knowledge', title: 'Knowledge', kind: 'memory', kinds: ['memory', 'person', 'file'], search: true,
-          open: true, actions: ['correct', 'erase'], tabs: [{ id: 'recent', label: 'Recent' }] },
+          open: true, actions: ['correct', 'erase'],
+          tabs: [{ id: 'all', label: 'All' }, { id: 'memories', label: 'Memories' }, { id: 'people', label: 'People' },
+            { id: 'files', label: 'Files' }] },
       ],
     })
   })
@@ -191,8 +193,11 @@ try {
       ['reminders', '?tab=today', 'today'],
       ['calendar', '?tab=tomorrow', 'tomorrow'],
       ['clock', '', 'still to come today'],
-      ['knowledge', '', 'recent'],
-      ['knowledge', '?tab=recent', 'recent'],
+      ['knowledge', '', 'all'],
+      ['knowledge', '?tab=all', 'all'],
+      ['knowledge', '?tab=memories', 'memories'],
+      ['knowledge', '?tab=people', 'people'],
+      ['knowledge', '?tab=files', 'files'],
       ['knowledge', '?q=Mark', 'items matching "Mark"'],
     ]) {
       const { status, body } = await get(`/v0/apps/${app}/items${query}`)
@@ -610,7 +615,31 @@ try {
     assert.deepEqual((await get('/v0/apps/knowledge/items?q=zzzz')).body, {
       rows: [], next: null, what: 'items matching "zzzz"',
     })
-    await refused(get('/v0/apps/knowledge/items?tab=all'), 422, 'tab', 'a tab Knowledge has not')
+    await refused(get('/v0/apps/knowledge/items?tab=recent'), 422, 'tab', 'a tab Knowledge has not')
+  })
+
+  await check('Knowledge: each tab of one kind holds that kind alone, in the same order, by cursor', async () => {
+    const whole = []
+    for (let page = (await get('/v0/apps/knowledge/items?tab=all')).body; ; ) {
+      whole.push(...page.rows)
+      if (!page.next) break
+      page = (await get(`/v0/apps/knowledge/items?tab=all&cursor=${page.next}`)).body
+    }
+    for (const [tab, kind, count] of [['memories', 'memory', 38], ['people', 'person', 5], ['files', 'file', 4]]) {
+      const held = []
+      for (let page = (await get(`/v0/apps/knowledge/items?tab=${tab}`)).body; ; ) {
+        rows(page.rows, 'knowledge', `knowledge ${tab}`, held.length + 1)
+        held.push(...page.rows)
+        if (!page.next) break
+        page = (await get(`/v0/apps/knowledge/items?tab=${tab}&cursor=${page.next}`)).body
+      }
+      assert.equal(held.length, count, tab)
+      assert.deepEqual(
+        held.map((row) => row.ref.id),
+        whole.filter((row) => row.kind === kind).map((row) => row.ref.id),
+        `${tab}: the same order`,
+      )
+    }
   })
 
   await check('Knowledge: an item opened, one shape for each kind, Gmail signed out', async () => {
@@ -712,7 +741,7 @@ try {
     const id = await chat(null)
     const listed = (await get('/v0/apps/knowledge/items')).body.rows
     const screen = {
-      app: 'knowledge', what: { tab: 'recent' },
+      app: 'knowledge', what: { tab: 'all' },
       rows: listed.slice(0, 3).map(({ ref: r, pos }) => ({ ref: r, pos })), open: listed[0].ref,
     }
     const sent = await events(`/v0/threads/${id}/messages`, { text: 'open the second one', client_id: 'k1', screen })

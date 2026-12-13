@@ -3,10 +3,11 @@ import type { AppId, AppInfo, Ref, Row, Screen, Show, ShownList, What } from './
 
 /**
  * Which list of an app the island shows: one of its tabs (`null` before the app's tabs
- * are known: the backend then lists its first), the person's search words, or a list the
- * assistant showed that is neither, which is kept here whole.
+ * are known: the backend then lists its first), the person's search words (with the tab
+ * they searched from, `from`, which clearing the search goes back to in Knowledge), or a
+ * list the assistant showed that is neither, which is kept here whole.
  */
-export type ListName = { tab: string | null } | { q: string } | { shown: ShownList }
+export type ListName = { tab: string | null } | { q: string; from?: string | null } | { shown: ShownList }
 
 /** An item opened before the one open now, which a link in it opened: back goes to it, named after it (`title`). */
 export interface Crumb {

@@ -1,5 +1,6 @@
-"""Knowledge, the island's app of what Splash keeps (`assistant.knowledge_view`): one list
-of memories, people and files, newest first, in batches; the search; each row's line;
+"""Knowledge, the island's app of what Splash keeps (`assistant.knowledge_view`): its
+memories, people and files, newest first, in batches, all on one tab and each kind on its
+own; the search, of every kind whatever the tab; each row's line;
 an item opened as sections and blocks; a memory erased or corrected by hand through the
 real app, with its quiet line naming no text; and the model, which is not told of the
 app: a screen naming it reads as no screen.
@@ -125,7 +126,7 @@ def test_the_list_mixes_the_kinds_newest_first_in_batches(db, knowledge):
     newest_person = next(id for id, day in made.items() if day == 28)
 
     first = listed(knowledge)
-    assert first.what == "recent"
+    assert first.what == "all"
     assert len(first.items) == knowledge_view.BATCH
     assert first.first == 1
     then = listed(knowledge, cursor=first.next)
@@ -164,9 +165,80 @@ def test_a_row_added_between_batches_shifts_nothing(db, knowledge, monkeypatch):
     assert then.first == 3
 
 
+def test_each_tab_holds_its_kind_newest_first(db, knowledge):
+    made = []
+    for n in range(3):
+        made.append(f"memory-{memory(db, f'Fact {n}', n * 3)}")
+        made.append(f"person-{person(db, f'Person {n}', n * 3 + 1)}")
+        made.append(f"file-{file(db, f'f{n}.pdf', n * 3 + 2)}")
+    newest_first = list(reversed(made))
+
+    everything = listed(knowledge, tab="all")
+    assert ids(everything) == newest_first == ids(listed(knowledge))
+    for tab, kind in (("memories", "memory"), ("people", "person"), ("files", "file")):
+        one = listed(knowledge, tab=tab)
+        assert one.what == tab
+        assert ids(one) == [id for id in newest_first if id.startswith(f"{kind}-")]
+        assert {item.ref.kind for item in one.items} == {kind}
+        assert {item.fields["kind"] for item in one.items} == {kind}
+        assert (one.first, one.next) == (1, None)
+
+
+def test_a_tab_has_its_own_batches_and_cursor(db, knowledge, monkeypatch):
+    monkeypatch.setattr(knowledge_view, "BATCH", 2)
+    for n in range(3):
+        memory(db, f"Fact {n}", n * 2)
+        person(db, f"Person {n}", n * 2 + 1)
+
+    first = listed(knowledge, tab="memories")
+    assert [i.fields["title"] for i in first.items] == ["Fact 2", "Fact 1"]
+    assert first.first == 1 and first.next is not None
+    then = listed(knowledge, tab="memories", cursor=first.next)
+    assert [i.fields["title"] for i in then.items] == ["Fact 0"]
+    assert (then.first, then.next) == (3, None)
+
+    # one batch of its kind is the whole tab, however many items the others hold
+    monkeypatch.setattr(knowledge_view, "BATCH", 3)
+    assert listed(knowledge, tab="all").next is not None
+    people_tab = listed(knowledge, tab="people")
+    assert [i.fields["title"] for i in people_tab.items] == [
+        "Person 2",
+        "Person 1",
+        "Person 0",
+    ]
+    assert people_tab.next is None
+
+
+def test_search_reads_every_kind_whatever_the_tab(db, knowledge):
+    mid = memory(db, "The user's bike is a blue Trek", 1)
+    pid = person(db, "Trek Fan", 2)
+    doc = file(db, "trek.pdf", 3)
+    found = [f"file-{doc}", f"person-{pid}", f"memory-{mid}"]
+
+    for tab in (None, *knowledge_view.TABS):
+        searched = listed(knowledge, tab=tab, q="trek")
+        assert ids(searched) == found
+        assert searched.what == 'items matching "trek"'
+
+
+def test_a_tab_through_the_app(client, db, knowledge):
+    mid = memory(db, "The user dislikes olives")
+    person(db, "Dana", 1)
+
+    on_tab = client.get("/v0/apps/knowledge/items", params={"tab": "memories"}).json()
+    assert on_tab["what"] == "memories"
+    assert [(r["ref"]["id"], r["pos"]) for r in on_tab["rows"]] == [
+        (f"memory-{mid}", 1)
+    ]
+    for old in ("recent", "Memories", "memory"):
+        refused = client.get("/v0/apps/knowledge/items", params={"tab": old})
+        assert (refused.status_code, refused.json()) == (422, {"error": "tab"})
+
+
 def test_the_list_refuses_another_tab_and_a_cursor_it_did_not_make(knowledge):
-    with pytest.raises(app_view.BadRequest, match="tab"):
-        listed(knowledge, tab="old")
+    for old in ("old", "recent"):
+        with pytest.raises(app_view.BadRequest, match="tab"):
+            listed(knowledge, tab=old)
     for bad in ("nope", json.dumps([1, "memory", "1", 2]), json.dumps(["", "", "", 0])):
         with pytest.raises(app_view.BadRequest, match="cursor"):
             listed(knowledge, cursor=bad)
@@ -490,7 +562,12 @@ def test_the_apps_list_knowledge_last_with_its_kinds(client):
         "search": True,
         "open": True,
         "actions": ["correct", "erase"],
-        "tabs": [{"id": "recent", "label": "Recent"}],
+        "tabs": [
+            {"id": "all", "label": "All"},
+            {"id": "memories", "label": "Memories"},
+            {"id": "people", "label": "People"},
+            {"id": "files", "label": "Files"},
+        ],
     }
     # the others as they were, each with its one kind
     assert [
@@ -510,7 +587,7 @@ def test_the_items_and_an_item_through_the_app(client, db, knowledge):
     pid = person(db, "Dana", 1)
 
     first = client.get("/v0/apps/knowledge/items").json()
-    assert first["what"] == "recent"
+    assert first["what"] == "all"
     assert [(r["ref"]["id"], r["pos"], r["kind"]) for r in first["rows"]] == [
         (f"person-{pid}", 1, "person"),
         (f"memory-{mid}", 2, "memory"),
@@ -809,7 +886,7 @@ def test_a_screen_naming_knowledge_reads_to_the_model_as_no_screen(
     }
     on_knowledge = {
         "app": "knowledge",
-        "what": {"tab": "recent"},
+        "what": {"tab": "memories"},
         "rows": [{"ref": {"kind": "memory", "id": f"memory-{mid}"}, "pos": 1}],
         "open": {"kind": "memory", "id": f"memory-{mid}"},
     }
@@ -850,7 +927,8 @@ def test_a_knowledge_screen_it_can_not_read_is_a_422(client, db, knowledge):
     thread_id = new_thread(client)
     for bad in (
         {"app": "knowledge", "what": {"tab": "old"}, "rows": []},
-        {"app": "knowledge", "what": {"tab": "recent"}, "rows": rows("mail", "m1")},
+        {"app": "knowledge", "what": {"tab": "recent"}, "rows": []},
+        {"app": "knowledge", "what": {"tab": "all"}, "rows": rows("mail", "m1")},
     ):
         refused = client.post(
             f"/v0/threads/{thread_id}/messages",

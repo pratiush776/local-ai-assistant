@@ -807,8 +807,13 @@ function knowledgeList(q) {
 /** The kinds an item may be of, on the wire. */
 const KINDS = ['mail', 'reminder', 'event', 'memory', 'person', 'file']
 
-/** Knowledge's one tab: everything it keeps, newest first. */
-const KNOWLEDGE_TABS = [{ id: 'recent', label: 'Recent', words: 'recent' }]
+/** Knowledge's tabs: everything it keeps, then each kind alone, newest first. */
+const KNOWLEDGE_TABS = [
+  { id: 'all', label: 'All', words: 'all', keep: () => true },
+  { id: 'memories', label: 'Memories', words: 'memories', keep: (item) => item.kind === 'memory' },
+  { id: 'people', label: 'People', words: 'people', keep: (item) => item.kind === 'person' },
+  { id: 'files', label: 'Files', words: 'files', keep: (item) => item.kind === 'file' },
+]
 
 /**
  * The apps the island holds, in the order the page lists them, each over its store:
@@ -902,7 +907,8 @@ const APPS = {
     actions: ['correct', 'erase'],
     tabs: KNOWLEDGE_TABS,
     find: (id) => knowledgeItems().find((item) => item.id === id),
-    list: (_tab, q) => knowledgeList(q),
+    // A search reads every kind, whatever the tab.
+    list: (tab, q) => (q === null ? knowledgeList(null).filter(KNOWLEDGE_TABS.find((t) => t.id === tab).keep) : knowledgeList(q)),
     fields: (item) => ({
       kind: item.kind,
       title: item.kind === 'person' ? item.names[0] : item.kind === 'file' ? item.name : item.text,

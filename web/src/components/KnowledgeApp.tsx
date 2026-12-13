@@ -43,8 +43,8 @@ const QUIET = `${PILL} bg-tint text-ink aria-disabled:text-ink-muted`
 
 /**
  * The search box over the list. It holds the person's words as typed, and searches with
- * them after a pause in typing (`SEARCH_PAUSE_MS`), or at once on Enter; emptied, the list
- * Splash keeps comes back (`onClear`). The focus stays in it as the list changes. It
+ * them after a pause in typing (`SEARCH_PAUSE_MS`), or at once on Enter; emptied, the tab
+ * it was searched from comes back (`onClear`). The focus stays in it as the list changes. It
  * takes the list's own search words (`q`) only when they differ from its own, trimmed (an
  * island drawn again shows the words it was left with).
  */

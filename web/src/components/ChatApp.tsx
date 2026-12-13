@@ -10,6 +10,7 @@ import {
   ITEM_HEADING_ID,
   knowledgeLinkId,
   knowledgeRowId,
+  listAfterAdding,
   readingEnded,
   readingEndedLine,
   refusedChange,
@@ -369,9 +370,9 @@ export function ChatApp({
 
   /**
    * Adds the file the person picked to Knowledge. Added, its quiet line is drawn in the
-   * chat on the screen, and Knowledge's list (Recent, in place of a search) is read again
-   * and shown from its top, where the file's row is; refused or failed, the island's line
-   * says why. One file at a time.
+   * chat on the screen, and Knowledge's list (All, in place of a search or a tab the file
+   * is not on: `listAfterAdding`) is read again and shown from its top, where the file's
+   * row is; refused or failed, the island's line says why. One file at a time.
    */
   async function addFile(file: File) {
     if (adding) return
@@ -387,9 +388,8 @@ export function ChatApp({
         return
       }
       if (result.line !== null && threadId !== null) addHandLine(queryClient, api, threadId, result.line, result.changed)
-      const recent = tabs[0]
-      const shown = looks.get(place) === on && 'q' in on.list && recent ? { ...on, list: { tab: recent.id } } : null
-      if (shown !== null) show(shown, null)
+      const list = looks.get(place) === on ? listAfterAdding(on.list, tabs[0]?.id) : null
+      if (list !== null) show({ ...on, list }, null)
       await invalidateRefs(queryClient, apps, result.changed)
       island.current?.querySelector<HTMLElement>('.island-scroll')?.scrollTo({ top: 0 })
     } finally {
@@ -537,7 +537,11 @@ export function ChatApp({
       onTab={(tab) => {
         if (tab !== chosen) show({ ...look, list: { tab }, open: null }, null)
       }}
-      onSearch={(q) => show({ ...look, list: { q }, open: null }, null)}
+      // A search keeps the tab it was made from, through each change of its words.
+      onSearch={(q) => {
+        const from = 'tab' in look.list ? look.list.tab : 'q' in look.list ? look.list.from : null
+        show({ ...look, list: { q, from }, open: null }, null)
+      }}
       onSwitch={(app) => {
         refocus.current = true
         openApp(app)

@@ -2,8 +2,8 @@ import { join } from 'node:path'
 import type { Page, Request } from '@playwright/test'
 import { expect, test } from './fixtures'
 
-// Knowledge in the island: everything Splash keeps about the person in one list (people,
-// memories, files), an item opened, a memory corrected or erased, a file added. Against the
+// Knowledge in the island: everything Splash keeps about the person (people, memories,
+// files), all on one tab and each kind on its own, an item opened, a memory corrected or erased, a file added. Against the
 // stand-in (mock/server.mjs), which starts each test afresh: 38 memories (one from a chat
 // that was deleted), 5 people, 4 files (two being read). Opening, searching, following a
 // link and going back send nothing; a correction, an erase and a file added are the
@@ -39,6 +39,10 @@ const back = (page: Page) => page.locator('#knowledge-back')
 const heading = (page: Page) => page.locator('#item-heading')
 const scroller = (page: Page) => page.locator('.island-scroll').first()
 const rows = (page: Page) => page.locator('.island-scroll [data-row]')
+/** The tabs over the list, one of them by its name, and the one chosen. */
+const tabs = (page: Page) => app(page).getByRole('group', { name: 'Lists' })
+const tab = (page: Page, name: string) => tabs(page).getByRole('button', { name, exact: true })
+const chosenTab = (page: Page) => tabs(page).locator('[aria-pressed="true"]')
 /** A row of the list, by the start of its title. */
 const row = (page: Page, title: string) =>
   app(page).locator('[data-row] > button').filter({ hasText: title })
@@ -96,7 +100,7 @@ async function openKnowledge(page: Page) {
 /** Searches for `words`, typed, and waits for the list that answers. */
 async function search(page: Page, words: string) {
   await box(page).fill(words)
-  await expect(app(page).getByText('Recent', { exact: true })).toHaveCount(0)
+  await expect(chosenTab(page)).toHaveCount(0)
 }
 
 /** Every call the page makes from now on that is not a read: method and path. */
@@ -127,12 +131,12 @@ async function sidewaysScrollers(page: Page): Promise<string[]> {
   })
 }
 
-test('on the new-chat screen Knowledge opens from Apps; a search answers as typing pauses, the box keeps the focus; emptied, Recent is back; nothing is sent', async ({ page }) => {
+test('on the new-chat screen Knowledge opens from Apps on All; a search answers as typing pauses, the box keeps the focus; emptied, All is back; nothing is sent', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Good /)
   const sent = writesSent(page)
   await openKnowledge(page)
-  await expect(app(page).getByText('Recent', { exact: true })).toBeVisible()
+  await expect(chosenTab(page)).toHaveText('All')
   // Newest first: the two files being read, the one of unknown size with no progress line.
   await expect(rows(page).nth(0)).toContainText('Bayline Movers quote.pdf')
   await expect(rows(page).nth(1)).toContainText('Tenancy deposit guide.pdf')
@@ -150,7 +154,7 @@ test('on the new-chat screen Knowledge opens from Apps; a search answers as typi
   await expect(app(page).getByText('Nothing matches.')).toBeVisible()
   await expect(box(page)).toBeFocused()
   await box(page).fill('')
-  await expect(app(page).getByText('Recent', { exact: true })).toBeVisible()
+  await expect(chosenTab(page)).toHaveText('All')
   await expect(rows(page)).toHaveCount(25)
   await expect(box(page)).toBeFocused()
 
@@ -191,10 +195,88 @@ test('a person opened, a link followed to a memory, and back twice: each way bac
   await expect(heading(page)).toHaveText('Mark Ostrow')
   await expect(page.locator('#knowledge-link-memory-memory-6')).toBeFocused()
   await back(page).click()
-  await expect(app(page).getByText('Recent', { exact: true })).toBeVisible()
+  await expect(chosenTab(page)).toHaveText('All')
   await expect(row(page, 'Mark Ostrow')).toBeFocused()
   expect(await scroller(page).evaluate((list) => list.scrollTop)).toBe(top)
   expect(sent).toEqual([])
+})
+
+test('each tab holds its own kind, newest first, by batches; a search is of every kind with no tab chosen, and emptied goes back to the tab it was made from; nothing is sent', async ({ page }) => {
+  await openNewChat(page)
+  const sent = writesSent(page)
+  await openKnowledge(page)
+  await expect(tabs(page).getByRole('button')).toHaveText(['All', 'Memories', 'People', 'Files'])
+  /** The kind each row says to a screen reader, in order. */
+  const kinds = () => rows(page).evaluateAll((all) => all.map((each) => each.querySelector('.sr-only')?.textContent ?? ''))
+
+  await tab(page, 'People').click()
+  await expect(chosenTab(page)).toHaveText('People')
+  await expect(tab(page, 'People')).toBeFocused()
+  await expect(rows(page)).toHaveCount(5)
+  expect(new Set(await kinds())).toEqual(new Set(['Person: ']))
+  await expect(rows(page).nth(0)).toContainText('Mark Ostrow')
+
+  await tab(page, 'Files').click()
+  await expect(chosenTab(page)).toHaveText('Files')
+  await expect(rows(page)).toHaveCount(4)
+  expect(new Set(await kinds())).toEqual(new Set(['File: ']))
+  await expect(rows(page).nth(0)).toContainText('Bayline Movers quote.pdf')
+  await expect(rows(page).nth(1)).toContainText('Tenancy deposit guide.pdf')
+
+  await tab(page, 'Memories').click()
+  await expect(chosenTab(page)).toHaveText('Memories')
+  await expect(rows(page)).toHaveCount(25)
+  expect(new Set(await kinds())).toEqual(new Set(['Memory: ']))
+  await scroller(page).evaluate((list) => list.scrollTo({ top: list.scrollHeight }))
+  await expect(rows(page)).toHaveCount(38)
+  expect(new Set(await kinds())).toEqual(new Set(['Memory: ']))
+
+  // From People, a search reads every kind, with no tab chosen; emptied, People is back.
+  await tab(page, 'People').click()
+  await expect(rows(page)).toHaveCount(5)
+  await box(page).click()
+  await page.keyboard.type('mark', { delay: 40 })
+  await expect(rows(page)).toHaveCount(2)
+  await expect(chosenTab(page)).toHaveCount(0)
+  await expect(row(page, 'Mark Ostrow')).toBeVisible()
+  await expect(row(page, DEPOSIT)).toBeVisible()
+  await page.keyboard.type('zzzz')
+  await expect(app(page).getByText('Nothing matches.')).toBeVisible()
+  await box(page).fill('')
+  await expect(chosenTab(page)).toHaveText('People')
+  await expect(rows(page)).toHaveCount(5)
+  await expect(box(page)).toBeFocused()
+
+  await tab(page, 'All').click()
+  await expect(chosenTab(page)).toHaveText('All')
+  await expect(rows(page)).toHaveCount(25)
+  expect(new Set(await kinds())).toEqual(new Set(['Memory: ', 'Person: ', 'File: ']))
+  expect(sent).toEqual([])
+})
+
+test('an item opened from a tab, a link followed, and back twice: the list is that tab again, the focus on the row', async ({ page }) => {
+  await openNewChat(page)
+  await openKnowledge(page)
+  await tab(page, 'People').click()
+  await expect(rows(page)).toHaveCount(5)
+  await row(page, 'Mark Ostrow').click()
+  await expect(heading(page)).toHaveText('Mark Ostrow')
+  await expect(back(page)).toHaveText('Back to Knowledge')
+  await app(page).getByRole('button', { name: DEPOSIT }).click()
+  await expect(heading(page)).toHaveText(DEPOSIT)
+  await back(page).click()
+  await expect(heading(page)).toHaveText('Mark Ostrow')
+  await back(page).click()
+  await expect(chosenTab(page)).toHaveText('People')
+  await expect(rows(page)).toHaveCount(5)
+  await expect(row(page, 'Mark Ostrow')).toBeFocused()
+
+  await tab(page, 'Files').click()
+  await row(page, 'Lease 2026.pdf').click()
+  await expect(heading(page)).toHaveText('Lease 2026.pdf')
+  await back(page).click()
+  await expect(chosenTab(page)).toHaveText('Files')
+  await expect(row(page, 'Lease 2026.pdf')).toBeFocused()
 })
 
 test("a memory's chat opens from it; a file shows the memories from it", async ({ page }) => {
@@ -378,17 +460,34 @@ test('a file added: busy while it is sent, its row at the top read in stages to 
   await expect(app(page).getByText(/^Added .* · Ready$/)).toBeVisible()
 })
 
-test('a file added from a search shows Recent, where it is at the top; a file that can not be read is said so', async ({ page }) => {
+test('a file added from a search shows All, where it is at the top; a file that can not be read is said so', async ({ page }) => {
   await openNewChat(page)
   await openKnowledge(page)
   await search(page, 'lease')
   await pick(page, { name: 'unreadable scan.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 scan') })
-  await expect(app(page).getByText('Recent', { exact: true })).toBeVisible()
+  await expect(chosenTab(page)).toHaveText('All')
   await expect(box(page)).toHaveValue('')
   await expect(rows(page).nth(0)).toContainText('unreadable scan.pdf')
   await expect(app(page).locator('div[aria-live="polite"].sr-only')).toHaveText('unreadable scan.pdf could not be read.', {
     timeout: 8_000,
   })
+})
+
+test('a file added from People shows All, and from Files stays on Files: the file at the top of either', async ({ page }) => {
+  await openNewChat(page)
+  await openKnowledge(page)
+  await tab(page, 'People').click()
+  await expect(rows(page)).toHaveCount(5)
+  await pick(page, { name: 'Boiler notes.md', mimeType: 'text/markdown', buffer: Buffer.from('# Boiler\n') })
+  await expect(chosenTab(page)).toHaveText('All')
+  await expect(rows(page).nth(0)).toContainText('Boiler notes.md')
+
+  await tab(page, 'Files').click()
+  await expect(rows(page)).toHaveCount(5)
+  await pick(page, { name: 'Meter readings.txt', mimeType: 'text/plain', buffer: Buffer.from('Gas 01234\n') })
+  await expect(rows(page)).toHaveCount(6)
+  await expect(chosenTab(page)).toHaveText('Files')
+  await expect(rows(page).nth(0)).toContainText('Meter readings.txt')
 })
 
 test('a file refused says why in the island, and adds no row', async ({ page }) => {
@@ -418,6 +517,32 @@ test('where the island is narrow "Add a file" is its icon alone, still named, an
   expect(await sidewaysScrollers(page)).toEqual([])
   await page.setViewportSize({ width: 1024, height: 900 })
   await expect(addButton(page)).toContainText('Add a file')
+})
+
+test('the four tabs and the search row fit the island on one line at the half-screen and narrowest widths, with no sideways scroll', async ({ page }) => {
+  for (const width of [320, 390, 720]) {
+    await page.setViewportSize({ width, height: HEIGHT })
+    await openNewChat(page)
+    await openKnowledge(page)
+    await fitted(page)
+    const strip = await tabs(page).evaluate((group) => {
+      const box = group.getBoundingClientRect()
+      const tops = [...group.querySelectorAll('button')].map((button) => {
+        const each = button.getBoundingClientRect()
+        return { top: Math.round(each.top), inside: each.left >= box.left && each.right <= box.right }
+      })
+      return { overflow: group.scrollWidth - group.clientWidth, tops }
+    })
+    expect(strip.overflow, `the tabs at ${width}`).toBeLessThanOrEqual(0)
+    expect(strip.tops.every((each) => each.inside), `each tab in sight at ${width}`).toBe(true)
+    expect(new Set(strip.tops.map((each) => each.top)).size, `one line at ${width}`).toBe(1)
+    const island = await app(page).boundingBox()
+    const search = await box(page).boundingBox()
+    const add = await addButton(page).boundingBox()
+    expect(search!.x).toBeGreaterThanOrEqual(island!.x)
+    expect(add!.x + add!.width).toBeLessThanOrEqual(island!.x + island!.width)
+    expect(await sidewaysScrollers(page), `at ${width}`).toEqual([])
+  }
 })
 
 test('Knowledge fits every width in both themes, the list, a person, a memory and the erase confirm; screenshots at 720 and 1440', async ({ page }) => {

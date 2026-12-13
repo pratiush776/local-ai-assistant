@@ -1,6 +1,6 @@
 import { REFUSED_LINE } from './apps'
-import { sameRef, type Look } from './looks'
-import type { KnowledgeKind, Ref } from './types'
+import { sameRef, type ListName, type Look } from './looks'
+import type { AppTab, KnowledgeKind, Ref } from './types'
 
 /*
  * Knowledge, what Splash keeps about the person (web/API.md, "The island's apps"): its
@@ -17,9 +17,44 @@ export const SEARCH_WORDS = 'Search people, memories and files'
 /** How long the search box waits after the last change to its words before it searches, in ms. */
 export const SEARCH_PAUSE_MS = 300
 
-/** The list holds nothing: a search, and the list Splash keeps. */
+/** The list holds nothing: a search, All (every kind Splash keeps), and each tab of one kind. */
 export const NOTHING_MATCHES = 'Nothing matches.'
 export const NOTHING_KEPT = "Splash hasn't kept anything yet."
+const NOTHING_ON_TAB: Record<string, string> = {
+  memories: 'No memories yet.',
+  people: 'No people yet.',
+  files: 'No files yet.',
+}
+
+/** The line of an empty list: a search's, else its tab's (`tab`; All, or not known yet, says nothing is kept). */
+export function emptyLine(searched: boolean, tab: string | null): string {
+  if (searched) return NOTHING_MATCHES
+  return (tab !== null && NOTHING_ON_TAB[tab]) || NOTHING_KEPT
+}
+
+/** The tab of files, where a file added is at the top as it is on All. */
+const FILES_TAB = 'files'
+
+/**
+ * The list Knowledge shows once the person added a file from `list`: All (`first`, the
+ * app's first tab), where the file's row is at the top, when the file is not on `list`
+ * (a search, Memories, People); `null` to stay, on All or Files.
+ */
+export function listAfterAdding(list: ListName, first: string | undefined): ListName | null {
+  if (first === undefined || 'shown' in list) return null
+  if ('tab' in list && (list.tab === null || list.tab === first || list.tab === FILES_TAB)) return null
+  return { tab: first }
+}
+
+/**
+ * The tab clearing the search box goes back to: the one the person searched from
+ * (`from`), else the app's first, All; `null` while no search is on the list (nothing
+ * changes).
+ */
+export function tabAfterSearch(list: ListName, tabs: readonly AppTab[]): string | null {
+  if (!('q' in list)) return null
+  return (tabs.find((tab) => tab.id === list.from) ?? tabs[0])?.id ?? null
+}
 
 /** A memory's chat that was deleted, in place of the chat. */
 export const DELETED_CHAT = 'From a chat that was deleted'

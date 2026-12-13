@@ -1,7 +1,7 @@
 """Knowledge as an app the island holds (`assistant.app_view`): what Splash keeps about
-the person, in one list: the memories (`memory.store`), the people (`people.store`) and
-the files (`ingest.documents`), newest first; one item opened; a memory corrected or
-erased by the person.
+the person: the memories (`memory.store`), the people (`people.store`) and the files
+(`ingest.documents`), newest first, all of them on one tab and each kind on a tab of its
+own; one item opened; a memory corrected or erased by the person.
 
 The model is not told of this app: it has no words in `assistant.apps.APPS`, so no tool
 lists or opens it, and a message's screen naming it reads to the model as nothing open
@@ -63,8 +63,10 @@ KINDS = (MEMORY, PERSON, FILE)
 BATCH = 25  # rows a list gives at once
 MOST_CHARS = 2000  # a memory's corrected words, at most
 
-TABS = {"recent": "Recent"}
-LABELS = {"recent": "recent"}
+TABS = {"all": "All", "memories": "Memories", "people": "People", "files": "Files"}
+LABELS = {tab: label.lower() for tab, label in TABS.items()}
+# The kind each tab holds; All holds every kind.
+TAB_KINDS = {"all": KINDS, "memories": (MEMORY,), "people": (PERSON,), "files": (FILE,)}
 SEARCHED = 'items matching "{q}"'  # the list of the person's search words
 
 CORRECT = "correct"
@@ -621,18 +623,22 @@ class Knowledge:
         self.db_path = db_path
 
     def list(self, tab: str | None, q: str | None, cursor: str | None) -> Listed:
-        """One batch of the list, newest first (a tie by kind, then by id), or of the
-        items whose words hold `q`; from the cursor's place on, numbered on from the
-        batch before it."""
+        """One batch of a tab's items (its kinds, `TAB_KINDS`), newest first (a tie by
+        kind, then by id), or of the items of every kind whose words hold `q`, whatever
+        the tab; from the cursor's place on, numbered on from the batch before it."""
+        kinds = KINDS
         if q is None:
             tab = next(iter(TABS)) if tab is None else tab
             if tab not in TABS:
                 raise BadRequest("tab")
             what = LABELS[tab]
+            kinds = TAB_KINDS[tab]
         else:
             what = SEARCHED.format(q=plain(q))
         after, first = _after(cursor)
-        found = _entries(_Read(self.db_path))
+        found = [
+            entry for entry in _entries(_Read(self.db_path)) if entry.place[1] in kinds
+        ]
         if q is not None:
             wanted = q.casefold()
             found = [

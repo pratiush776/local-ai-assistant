@@ -485,13 +485,16 @@ holds three kinds). `search`: takes `q`. `open`: has `GET .../items/{id}`. `acti
      "search": false, "open": false, "actions": [], "tabs": []},
     {"app": "knowledge", "title": "Knowledge", "kind": "memory",
      "kinds": ["memory", "person", "file"], "search": true, "open": true,
-     "actions": ["correct", "erase"], "tabs": [{"id": "recent", "label": "Recent"}]}
+     "actions": ["correct", "erase"],
+     "tabs": [{"id": "all", "label": "All"}, {"id": "memories", "label": "Memories"},
+              {"id": "people", "label": "People"}, {"id": "files", "label": "Files"}]}
   ]
 }
 ```
 
 **Knowledge** is what Splash keeps about the person: their memories, the people they
-know and their files, in one list. The page alone opens it: the assistant is not told of
+know and their files, all of them on its first tab (`all`) and each kind on a tab of its
+own (`memories`, `people`, `files`). The page alone opens it: the assistant is not told of
 it, has no tool that lists or opens it, and reads a message sent while it is open as one
 sent with no app open (see `screen`). An item's id is its kind and its store's id:
 `memory-12`, `person-3`, `file-<doc id>`, and its ref carries that id:
@@ -541,7 +544,8 @@ event); Clock (still to come today, no tabs) `{"ref", "pos", "text", "when"}`.
 
 Knowledge's rows have one shape whatever their kind:
 `{"ref", "pos", "kind", "title", "line", "date", "progress"}`, newest first by `date` (two
-of one moment: by kind, then by id). `kind` is the ref's. `title`: a memory's text, a
+of one moment: by kind, then by id). A tab of one kind is the same list holding that kind
+only, in the same order, batches and cursor. `kind` is the ref's. `title`: a memory's text, a
 person's name, a file's name. `line`, one muted line (possibly `""`):
 
 - a memory, where it came from: `From the chat <the chat's title>` (`From a chat` while
@@ -560,10 +564,11 @@ were last changed; a file: when it was added), `null` when the store has none.
 `progress` is `{"done", "of"}` while a file is being read (`of` is `0` until the number of
 its passages is known), else `null`. While any row of a Knowledge list the page shows has
 `progress`, the page reads that list again every 2 seconds, and stops once none has. A
-search (`q`) keeps the items whose words hold the
+search (`q`) keeps the items of every kind whose words hold the
 search words, in any case: a memory's text; a person's name, other names and labels,
 addresses and current notes; a file's name and title. It reads the words alone (no model
-call, nothing by meaning). `what` is `"recent"`, or for a search
+call, nothing by meaning). `what` is the tab's label in lower case (`"all"`,
+`"memories"`, `"people"`, `"files"`), or for a search
 `items matching "<the search words>"`.
 
 | Case | Answer |
@@ -745,7 +750,7 @@ one. The file is handed to the reading of files and the call answers at once:
 
 `line` is `null` as for `act` (no `thread_id`, an unknown chat, a chat being deleted, or a
 chat with no turn yet). The line names no file. The file's row is then at the top of
-Knowledge's list (it was added just now), its `line` `Waiting to be read, stage 1 of 4`
+Knowledge's `all` and `files` tabs (it was added just now), its `line` `Waiting to be read, stage 1 of 4`
 and its `progress` `{"done": 0, "of": 0}`, and it goes through the four stages as it is
 read; read, its row's line is `Added <day>`, and its item opened says `Ready` or `Could not
 be read` (or `Held for your review` when it looks like a file already there).
@@ -828,7 +833,7 @@ With a message (`POST /v0/threads/{id}/messages`), while an app is open:
   was when it was typed.
 - A ref the backend can not find is dropped, and the model is told that item is gone.
 - While Knowledge is open, the page sends its screen as for any app (`"what": {"tab":
-  "recent"}` or `{"q": ...}`, its rows' refs of any of its kinds). It is checked the same,
+  "all"}`, another of its tabs, or `{"q": ...}`, its rows' refs of any of its kinds). It is checked the same,
   then read as `"screen": null`: the assistant is told nothing of Knowledge, and nothing
   is kept.
 - `422` `{"error": "screen"}` (nothing is started) when `screen` is not that shape: an

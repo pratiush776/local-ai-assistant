@@ -1,5 +1,5 @@
 import { APP_CLOSE_ID, appName } from '../core/apps'
-import { NOTHING_KEPT, NOTHING_MATCHES, type ChangeOutcome } from '../core/knowledge'
+import { emptyLine, tabAfterSearch, type ChangeOutcome } from '../core/knowledge'
 import type { Look } from '../core/looks'
 import type {
   AppId,
@@ -149,8 +149,10 @@ export function AppShell({
       )
       break
     case 'knowledge': {
-      // One list under the search box, named by its one tab ("Recent"); a search's has no name.
+      // The search box over the tabs (All, Memories, People, Files); a search is of every
+      // kind, with no tab chosen, and emptied it goes back to the tab it was made from.
       const q = 'q' in look.list ? look.list.q : null
+      const cleared = tabAfterSearch(look.list, tabs)
       body = look.open ? (
         // Another item opened in its place starts afresh: its foot, its focus.
         <KnowledgeOpen
@@ -167,20 +169,18 @@ export function AppShell({
       ) : (
         <AppList
           {...list}
-          tabs={[]}
           lead={
             <KnowledgeLead
               q={q}
               adding={adding}
               onSearch={onSearch}
               onClear={() => {
-                if (tabs[0]) onTab(tabs[0].id)
+                if (cleared !== null) onTab(cleared)
               }}
               onAdd={onAddFile}
             />
           }
-          heading={tabs.find((tab) => tab.id === chosen)?.label}
-          empty={none ? (q !== null ? NOTHING_MATCHES : NOTHING_KEPT) : null}
+          empty={none ? emptyLine(q !== null, chosen) : null}
         >
           {rowsIn && (
             <KnowledgeRows

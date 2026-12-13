@@ -12,6 +12,7 @@ import {
   backName,
   debounce,
   DELETED_CHAT,
+  emptyLine,
   FILE_KINDS,
   FOOT_AT_START,
   footAfter,
@@ -20,6 +21,7 @@ import {
   KNOWLEDGE_BACK_ID,
   knowledgeLinkId,
   knowledgeRowId,
+  listAfterAdding,
   NOTHING_KEPT,
   NOTHING_MATCHES,
   progressShare,
@@ -32,6 +34,7 @@ import {
   shortDate,
   stepBack,
   stillReading,
+  tabAfterSearch,
   type Foot,
 } from '../src/core/knowledge'
 import { listName, type ListName, type Look } from '../src/core/looks'
@@ -90,8 +93,22 @@ const rowsOf = (html: string) => html.match(/<li[^>]*>[\s\S]*?<\/li>/g) ?? []
 /** The text of `html` with its tags taken out, its pieces joined by `|`. */
 const words = (html: string) => html.replace(/<[^>]+>/g, '|').split('|').filter(Boolean)
 
+/** Knowledge's tabs, as `/v0/apps` lists them. */
+const TABS = [
+  { id: 'all', label: 'All' },
+  { id: 'memories', label: 'Memories' },
+  { id: 'people', label: 'People' },
+  { id: 'files', label: 'Files' },
+]
+
+/** The tabs of `html`, each by its words and whether it is the chosen one. */
+const tabsOf = (html: string) =>
+  [...html.matchAll(/<button type="button" aria-pressed="(true|false)"[^>]*>([^<]*)<\/button>/g)].map(
+    ([, pressed, label]) => [label, pressed === 'true'],
+  )
+
 /** Knowledge's list in the island, as ChatApp draws it. */
-function front(rows: KnowledgeRow[], list: ListName = { tab: 'recent' }) {
+function front(rows: KnowledgeRow[], list: ListName = { tab: 'all' }) {
   const look: Look = { app: 'knowledge', list, open: null }
   return renderToStaticMarkup(
     <AppShell
@@ -99,7 +116,7 @@ function front(rows: KnowledgeRow[], list: ListName = { tab: 'recent' }) {
       name={listName(look)}
       rows={rows}
       rowsIn
-      tabs={[{ id: 'recent', label: 'Recent' }]}
+      tabs={TABS}
       chosen={'tab' in list ? list.tab : null}
       more={false}
       back="Knowledge"
@@ -181,11 +198,20 @@ const mark: OpenKnowledge = {
 }
 
 describe("Knowledge's list", () => {
-  it('has the search box above one list headed "Recent", its rows one shape for every kind', () => {
+  it('has the search box above the tabs, All chosen, its rows one shape for every kind', () => {
     const html = front(knowledgeRows)
     expect(html).toContain('role="search"')
     expect(html).toContain(`aria-label="${SEARCH_WORDS}" placeholder="${SEARCH_WORDS}"`)
-    expect(html.indexOf('role="search"')).toBeLessThan(html.indexOf('>Recent<'))
+    expect(html.indexOf('role="search"')).toBeLessThan(html.indexOf('aria-label="Lists"'))
+    expect(html.indexOf('aria-label="Lists"')).toBeLessThan(html.indexOf('<li'))
+    expect(tabsOf(html)).toEqual([
+      ['All', true],
+      ['Memories', false],
+      ['People', false],
+      ['Files', false],
+    ])
+    // No heading over the rows: the tab chosen names the list.
+    expect(html).not.toContain('<h3')
     const rows = rowsOf(html)
     expect(rows).toHaveLength(4)
     for (const [index, row] of rows.entries()) {
@@ -218,18 +244,44 @@ describe("Knowledge's list", () => {
     expect(progressShare({ done: 14, of: 12 })).toBe(1)
   })
 
-  it('says why it is empty: nothing kept yet, or a search that matches nothing', () => {
+  it('chooses the tab it is on', () => {
+    for (const { id, label } of TABS) {
+      expect(tabsOf(front(knowledgeRows, { tab: id })).filter(([, pressed]) => pressed)).toEqual([[label, true]])
+    }
+  })
+
+  it('says why it is empty: nothing kept yet, none of a tab\'s kind yet, or a search that matches nothing', () => {
     expect(front([])).toContain(NOTHING_KEPT.replace("'", '&#x27;'))
-    const searched = front([], { q: 'zzzz' })
+    expect(front([], { tab: 'memories' })).toContain('No memories yet.')
+    expect(front([], { tab: 'people' })).toContain('No people yet.')
+    expect(front([], { tab: 'files' })).toContain('No files yet.')
+    expect(emptyLine(false, null)).toBe(NOTHING_KEPT)
+    expect(emptyLine(false, 'all')).toBe(NOTHING_KEPT)
+    expect(emptyLine(true, 'memories')).toBe(NOTHING_MATCHES)
+  })
+
+  it('has no tab chosen while a search shows, whatever tab it was made from', () => {
+    const searched = front([], { q: 'zzzz', from: 'people' })
     expect(searched).toContain(NOTHING_MATCHES)
-    expect(searched).not.toContain('>Recent<')
+    expect(tabsOf(searched).map(([label]) => label)).toEqual(['All', 'Memories', 'People', 'Files'])
+    expect(tabsOf(searched).some(([, pressed]) => pressed)).toBe(false)
+  })
+
+  it('goes back, as the search is emptied, to the tab it was made from, else All; off a search it stays', () => {
+    expect(tabAfterSearch({ q: 'mark', from: 'people' }, TABS)).toBe('people')
+    expect(tabAfterSearch({ q: 'mark', from: 'files' }, TABS)).toBe('files')
+    expect(tabAfterSearch({ q: 'mark' }, TABS)).toBe('all')
+    expect(tabAfterSearch({ q: 'mark', from: null }, TABS)).toBe('all')
+    expect(tabAfterSearch({ q: 'mark', from: 'recent' }, TABS)).toBe('all')
+    expect(tabAfterSearch({ q: 'mark' }, [])).toBeNull()
+    expect(tabAfterSearch({ tab: 'memories' }, TABS)).toBeNull()
   })
 
   it("locks a row a waiting question is about, as Mail's are", () => {
     const html = renderToStaticMarkup(
       <KnowledgeRows
         rows={knowledgeRows}
-        name="recent"
+        name="all"
         wait={(ref) => (ref.id === 'person-1' ? { onGoTo: noop } : null)}
         onOpen={noop}
       />,
@@ -369,7 +421,7 @@ describe('an item opened', () => {
 })
 
 describe('the way back through links', () => {
-  const list = { tab: 'recent' }
+  const list = { tab: 'people' }
   const atList: Look = { app: 'knowledge', list, open: null }
   const atMark: Look = { app: 'knowledge', list, open: { ref: person('person-1'), pos: 3, trail: [] } }
 
@@ -492,17 +544,18 @@ describe('a memory changed by hand', () => {
   function kept() {
     const queryClient = new QueryClient()
     const keys = {
-      recent: itemsQuery(api, 'knowledge', { tab: 'recent' }).queryKey,
+      all: itemsQuery(api, 'knowledge', { tab: 'all' }).queryKey,
+      memories: itemsQuery(api, 'knowledge', { tab: 'memories' }).queryKey,
       search: itemsQuery(api, 'knowledge', { q: 'deposit' }).queryKey,
       mail: itemsQuery(api, 'mail', { tab: 'all' }).queryKey,
       erased: itemQuery(api, 'knowledge', 'memory-6').queryKey,
       mark: itemQuery(api, 'knowledge', 'person-1').queryKey,
     }
     const page: InfiniteData<Items> = {
-      pages: [{ rows: [row(person('person-1'), 1), row(memory('memory-6'), 2), row(memory('memory-7'), 3)], next: null, what: 'recent' }],
+      pages: [{ rows: [row(person('person-1'), 1), row(memory('memory-6'), 2), row(memory('memory-7'), 3)], next: null, what: 'all' }],
       pageParams: [null],
     }
-    for (const key of [keys.recent, keys.search, keys.mail]) queryClient.setQueryData(key, page)
+    for (const key of [keys.all, keys.memories, keys.search, keys.mail]) queryClient.setQueryData(key, page)
     queryClient.setQueryData(keys.erased, dentist)
     queryClient.setQueryData(keys.mark, mark)
     const stale = (key: readonly unknown[]) => queryClient.getQueryState(key)?.isInvalidated
@@ -512,7 +565,13 @@ describe('a memory changed by hand', () => {
   it("reads Knowledge's lists and every item it keeps again, since items link one another; Mail is left alone", async () => {
     const { queryClient, keys, stale } = kept()
     await knowledgeChanged(queryClient, APPS, [memory('memory-6')], false)
-    expect([stale(keys.recent), stale(keys.search), stale(keys.erased), stale(keys.mark)]).toEqual([true, true, true, true])
+    expect([stale(keys.all), stale(keys.memories), stale(keys.search), stale(keys.erased), stale(keys.mark)]).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+    ])
     expect(stale(keys.mail)).toBe(false)
   })
 
@@ -520,7 +579,7 @@ describe('a memory changed by hand', () => {
     for (const ref of [person('person-2'), { kind: 'file', id: 'file-guide' }]) {
       const { queryClient, keys, stale } = kept()
       await invalidateRefs(queryClient, APPS, [ref])
-      expect([stale(keys.recent), stale(keys.search)], ref.kind).toEqual([true, true])
+      expect([stale(keys.all), stale(keys.memories), stale(keys.search)], ref.kind).toEqual([true, true, true])
       expect(stale(keys.mail), ref.kind).toBe(false)
     }
   })
@@ -530,7 +589,8 @@ describe('a memory changed by hand', () => {
     await knowledgeChanged(queryClient, APPS, [memory('memory-6')], true)
     const ids = (key: readonly unknown[]) =>
       queryClient.getQueryData<InfiniteData<Items>>(key)?.pages.flatMap((page) => page.rows.map((each) => each.ref.id))
-    expect(ids(keys.recent)).toEqual(['person-1', 'memory-7'])
+    expect(ids(keys.all)).toEqual(['person-1', 'memory-7'])
+    expect(ids(keys.memories)).toEqual(['person-1', 'memory-7'])
     expect(ids(keys.search)).toEqual(['person-1', 'memory-7'])
     expect(ids(keys.mail)).toEqual(['person-1', 'memory-6', 'memory-7'])
     expect(queryClient.getQueryState(keys.erased)).toBeUndefined()
@@ -550,7 +610,7 @@ describe('a file added', () => {
   it("has \"Add a file\" on the search box's row: a real button, its words hidden where the island is narrow but still its name", () => {
     const html = front(knowledgeRows)
     expect(html.indexOf('role="search"')).toBeLessThan(html.indexOf(ADD_FILE))
-    expect(html.indexOf(ADD_FILE)).toBeLessThan(html.indexOf('>Recent<'))
+    expect(html.indexOf(ADD_FILE)).toBeLessThan(html.indexOf('aria-label="Lists"'))
     const button = buttonOf(lead(false))
     expect(button).toContain(`<span class="@max-[32rem]:sr-only">${ADD_FILE}</span>`)
     expect(button).toContain('rounded-full')
@@ -621,20 +681,32 @@ describe('a file being read', () => {
   })
 
   it("reads Knowledge's list again every 2 seconds while a file in it is being read, and stops when none is", () => {
-    const interval = (rows: KnowledgeRow[], ask: { tab: string } | { q: string } = { tab: 'recent' }) => {
+    const interval = (rows: KnowledgeRow[], ask: { tab: string } | { q: string } = { tab: 'all' }) => {
       const options = itemsQuery({} as Api, 'knowledge', ask)
-      const data: InfiniteData<Items> = { pages: [{ rows, next: null, what: 'recent' }], pageParams: [null] }
+      const data: InfiniteData<Items> = { pages: [{ rows, next: null, what: 'all' }], pageParams: [null] }
       const every = options.refetchInterval as (query: { state: { data: InfiniteData<Items> | undefined } }) => number | false
       return every({ state: { data } })
     }
     expect(interval([file('file-a', { done: 0, of: 0 }), ...knowledgeRows.slice(2)])).toBe(READING_POLL_MS)
     expect(READING_POLL_MS).toBe(2000)
     expect(interval([file('file-a', null), ...knowledgeRows.slice(2)])).toBe(LIST_REFRESH_MS)
+    expect(interval([file('file-a', { done: 1, of: 4 })], { tab: 'files' })).toBe(READING_POLL_MS)
+    expect(interval([file('file-a', null)], { tab: 'files' })).toBe(LIST_REFRESH_MS)
     expect(interval([file('file-a', { done: 3, of: 9 })], { q: 'notes' })).toBe(READING_POLL_MS)
     expect(interval([file('file-a', null)], { q: 'notes' })).toBe(false)
     expect(stillReading(knowledgeRows)).toBe(true)
     expect(stillReading(knowledgeRows.slice(2))).toBe(false)
     expect(stillReading([])).toBe(false)
+  })
+
+  it('shows All once a file is added from a search, Memories or People; on All or Files it stays', () => {
+    expect(listAfterAdding({ q: 'notes', from: 'files' }, 'all')).toEqual({ tab: 'all' })
+    expect(listAfterAdding({ tab: 'memories' }, 'all')).toEqual({ tab: 'all' })
+    expect(listAfterAdding({ tab: 'people' }, 'all')).toEqual({ tab: 'all' })
+    expect(listAfterAdding({ tab: 'all' }, 'all')).toBeNull()
+    expect(listAfterAdding({ tab: 'files' }, 'all')).toBeNull()
+    expect(listAfterAdding({ tab: null }, 'all')).toBeNull()
+    expect(listAfterAdding({ q: 'notes' }, undefined)).toBeNull()
   })
 
   it('finds the files whose reading ended between two reads of the list', () => {
