@@ -218,7 +218,7 @@ test('the assistant opens Reminders out of Splash, then Calendar in its place, t
   // Its tabs list again; the rows are not controls.
   await app.getByRole('button', { name: 'This week', exact: true }).click()
   await expect(app.getByRole('listitem')).toHaveCount(6)
-  await expect(app.getByRole('listitem').getByRole('button')).toHaveCount(0)
+  await expect(app.getByRole('listitem').getByRole('button')).toHaveCount(12) // each row: Edit and Delete
 })
 
 test('Calendar’s times at 640 and 390: a day’s are a column, each on one line, the titles lined up; a week’s go under their titles, which keep the width', async ({ page }) => {

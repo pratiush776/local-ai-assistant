@@ -350,7 +350,7 @@ test('a reminder edited by hand in its row: a quiet Edit, the form in place, sav
       id: '2',
       body: expect.objectContaining({
         action: 'edit',
-        fields: { text: 'Call the dentist about the crown', date: day, time: '18:00' },
+        fields: { text: 'Call the dentist about the crown', date: day, time: '18:00', note: expect.any(String) },
       }),
     },
   ])
