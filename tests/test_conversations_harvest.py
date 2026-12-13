@@ -8,6 +8,7 @@ harvested thread reopens it for re-harvest.
 What was said lives in the thread record; deleting a thread's text deletes it there.
 """
 
+import logging
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -15,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from assistant.conversations import attachments, harvest, record, store
+from assistant.models import gateway
 
 OLD = "2026-10-01T00:00:00+00:00"
 NOW = datetime(2026, 11, 27, tzinfo=UTC)
@@ -91,6 +93,61 @@ def test_a_failed_distill_releases_the_thread(db):
     assert harvest.harvest_pending(NOW, distill=boom, db_path=db) == []
     t = store.get_thread(tid, db_path=db)
     assert t.status == "retired" and t.extracted_at is None  # released, not extracted
+
+
+def test_a_harvest_that_gave_the_model_to_a_person_waits_for_the_next_sweep(db, caplog):
+    first = _retired_thread(db, last=OLD)
+    second = _retired_thread(db, last="2026-10-02T00:00:00+00:00")
+    seen: list[str] = []
+
+    def preempted(thread, messages):
+        seen.append(thread.thread_id)
+        raise gateway.Preempted("distill")
+
+    with caplog.at_level(logging.WARNING):
+        assert harvest.harvest_pending(NOW, distill=preempted, db_path=db) == []
+
+    # Released as if never started, and the sweep stopped there: the second thread was
+    # not started a moment later to fight the person's call for the model.
+    assert seen == [first]
+    for tid in (first, second):
+        thread = store.get_thread(tid, db_path=db)
+        assert (thread.status, thread.extracted_at) == ("retired", None)
+    assert caplog.records == []  # no failure, no warning
+
+    # The next sweep does both, whole.
+    assert harvest.harvest_pending(NOW, distill=lambda t, m: None, db_path=db) == [
+        first,
+        second,
+    ]
+
+
+def test_a_sweep_starts_no_thread_while_a_person_s_call_has_the_model(db, monkeypatch):
+    tid = _retired_thread(db)
+    monkeypatch.setattr(gateway, "wanted", lambda model=None: True)
+    seen: list[str] = []
+
+    harvested = harvest.harvest_pending(
+        NOW, distill=lambda t, m: seen.append(t.thread_id), db_path=db
+    )
+
+    assert harvested == [] and seen == []
+    assert store.get_thread(tid, db_path=db).status == "retired"
+
+
+def test_a_chat_saved_on_request_that_gave_the_model_away_is_left_to_the_sweep(db):
+    tid = store.create_thread(db_path=db)
+    _turn(db, tid, "the boiler needs a service", "booked for Tuesday")
+
+    def preempted(thread, messages):
+        raise gateway.Preempted("distill")
+
+    with pytest.raises(gateway.Preempted):
+        harvest.harvest_chat(tid, NOW, distill=preempted, db_path=db)
+
+    thread = store.get_thread(tid, db_path=db)
+    assert (thread.status, thread.extracted_at) == ("retired", None)
+    assert harvest.harvest_pending(NOW, distill=lambda t, m: None, db_path=db) == [tid]
 
 
 def test_recover_resets_stuck_extracting(db):

@@ -2354,6 +2354,38 @@ def test_a_failing_summary_call_records_nothing_and_the_next_turn_still_works(
     assert all("stopped" not in done(events).data for events in seen)
 
 
+def test_a_summary_that_gave_the_model_to_a_person_records_nothing_and_comes_later(
+    model_server, db, ran
+):
+    # The summary after a turn is on the background lane: a person's call takes the
+    # model from it (the gateway raises `Preempted`). Nothing is recorded, and the next
+    # turn writes it.
+    context = summary_settings()
+    digest = "Asked: trip plans. Found: ferry at 9. Done: nothing. Open: hotel."
+    stopped = gateway.Preempted("summary")
+    model_server.script(
+        *[Dispatch([reply(LONG_ANSWER)] * 20, [stopped] + [reply(digest)] * 5)] * 25
+    )
+
+    seen = []
+    for text in ("first question here", "second one", "third", "fourth"):
+        seen.append(turn(db, text, context=context))
+        if any(s.purpose == "summary" for s in model_server.chats):
+            break
+    assert [s.purpose for s in model_server.chats].count("summary") == 1
+    assert not any(e.kind == "compaction" for events in seen for e in events)
+    assert not any(
+        e.kind == "note" and e.payload["what"] == "summary" for e in entries(db)
+    )
+
+    later = turn(db, "and one more", context=context)
+    assert any(e.kind == "compaction" for e in later)
+    assert [e.payload["what"] for e in entries(db) if e.kind == "note"].count(
+        "summary"
+    ) == 1
+    assert all("stopped" not in done(events).data for events in seen)
+
+
 def test_a_request_that_needs_a_summary_gets_one_before_the_call(model_server, db, ran):
     # Eight turns recorded with no summary at all, then a window too small for them.
     roomy = summary_settings(extra_above=50_000, extra_down_to=40_000)
@@ -4021,6 +4053,31 @@ def test_e5_a_failing_read_ahead_returns_false(model_server, db, failure):
 
     assert len(read_aheads(model_server)) == 1
     assert entries(db) == before
+
+
+def test_e5_a_read_ahead_that_gave_the_model_to_a_person_returns_false(
+    model_server, db, model_calls
+):
+    seed(db, [("hello", "Hi!")])
+    before = entries(db)
+    silent = Stalled()  # the model is reading the request
+    model_server.script(silent)
+    box: dict = {}
+
+    def ahead():
+        box["value"] = engine.read_ahead(THREAD, db_path=db)
+
+    reading = threading.Thread(target=ahead, daemon=True)
+    reading.start()
+    assert silent.stalled.wait(5)
+    asked = [{"role": "user", "content": "hi"}]
+    assert gateway.chat(asked, purpose="agent_step", timeout=2).content == "ok"
+    reading.join(5)
+
+    assert box["value"] is False  # never raises
+    assert entries(db) == before
+    stops = {record["purpose"]: record["stop_reason"] for record in model_calls}
+    assert stops["read_ahead"] == "preempted"
 
 
 def too_long_for_the_window(db):

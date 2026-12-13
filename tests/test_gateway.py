@@ -858,6 +858,267 @@ def test_without_a_socket_cancel_closes_what_the_call_owns(model_server):
 
 
 # ---------------------------------------------------------------------------
+# 5b. A person's call takes the model from a background call
+# ---------------------------------------------------------------------------
+
+
+def _background_holding_the_slot(model_server, body, purpose="distill"):
+    """A background call that has taken the gate and is reading `body`, which has gone
+    quiet (a `Stalled` that stays quiet until the connection is closed). Returns the
+    stream, and the reader thread with its box."""
+    model_server.script(body)
+    stream = gateway.stream_chat(MSG, purpose=purpose, lane="background")
+    reader, box = _in_thread(lambda: [chunk.content for chunk in stream])
+    assert body.stalled.wait(5)
+    return stream, reader, box
+
+
+def _held_open(monkeypatch, purpose):
+    """Hold the call of `purpose` at the start of its tear-down (`_Call._close`) until
+    the returned event is set: it keeps the gate meanwhile, as a call does while its
+    connection is being closed."""
+    let_go = threading.Event()
+    at_close = threading.Event()
+    close = gateway._Call._close
+
+    def held(call):
+        if call.purpose == purpose:
+            at_close.set()
+            assert let_go.wait(5)
+        close(call)
+
+    monkeypatch.setattr(gateway._Call, "_close", held)
+    return at_close, let_go
+
+
+def test_a_person_s_call_takes_the_model_from_a_background_call_mid_reply(
+    model_server, model_calls
+):
+    body = Stalled(piece('{"takeaways": [{"essence": "The us'))
+    stream, reader, box = _background_holding_the_slot(model_server, body)
+
+    # The background reply would stay quiet for 20 s: only stopping it lets this
+    # call in within its 2 s.
+    answer = gateway.chat(MSG, purpose="agent_step", timeout=2)
+    reader.join(5)
+
+    assert answer.content == "ok"
+    assert isinstance(box["error"], gateway.Preempted)
+    assert box["error"].purpose == "distill"
+    assert body.closed.is_set()  # the server was told to stop generating
+    assert stream.result is None  # the half-written reply is handed to nobody
+    records = {record["purpose"]: record for record in model_calls}
+    assert (records["distill"]["stop_reason"], records["distill"]["error"]) == (
+        "preempted",
+        None,
+    )
+    assert records["agent_step"]["stop_reason"] == "stop"
+    assert [seen.purpose for seen in model_server.chats] == ["distill", "agent_step"]
+    assert gateway.waiting() == {"foreground": 0, "background": 0}
+
+
+def test_a_background_call_still_reading_the_prompt_is_stopped_too(
+    model_server, model_calls
+):
+    silent = Stalled()  # not one chunk yet
+    stream, reader, box = _background_holding_the_slot(model_server, silent)
+
+    assert gateway.chat(MSG, purpose="agent_step", timeout=2).content == "ok"
+    reader.join(5)
+
+    assert isinstance(box["error"], gateway.Preempted) and stream.result is None
+    assert silent.closed.is_set()
+    assert model_calls[0]["stop_reason"] == "preempted"
+    assert model_calls[0]["first_token_ms"] is None
+
+
+def test_a_background_call_stopped_before_it_sends_sends_nothing(
+    model_server, model_calls, monkeypatch
+):
+    # The foreground call comes right after the background call took the gate, before
+    # it opened a connection: there is no socket and nothing to close yet.
+    enter = gateway._Gate.enter
+
+    def a_person_comes_at_once(gate, call, timeout):
+        entered = enter(gate, call, timeout)
+        call.preempt()
+        return entered
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gateway._Gate, "enter", a_person_comes_at_once)
+        with pytest.raises(gateway.Preempted):
+            gateway.chat(MSG, purpose="distill", lane="background")
+
+    assert model_server.chats == []
+    assert model_calls[-1]["stop_reason"] == "preempted"
+    assert gateway.chat(MSG, purpose="eval", timeout=1).content == "ok"  # gate free
+
+
+def test_a_foreground_call_is_never_stopped_for_another(model_server, model_calls):
+    first, body = _hold_the_slot(model_server)  # a foreground call holds the gate
+    second, box = _in_thread(lambda: gateway.chat(MSG, purpose="route", timeout=5))
+    _until(lambda: gateway.waiting()["foreground"] == 1)
+
+    assert not first._call.cancelled and not body.closed.is_set()
+    body.finish()
+    assert [chunk.content for chunk in first] == []  # the rest: the final chunk
+    second.join(5)
+
+    assert first.result.stop_reason == "stop" and first.result.content == "a"
+    assert box["value"].content == "ok"
+    assert [record["stop_reason"] for record in model_calls] == ["stop", "stop"]
+
+
+def test_several_people_s_calls_stop_the_background_call_once(
+    model_server, monkeypatch
+):
+    torn: list[tuple] = []
+    tear_down = gateway._Call._tear_down
+
+    def counted(*owned):
+        torn.append(owned)
+        tear_down(*owned)
+
+    monkeypatch.setattr(gateway._Call, "_tear_down", staticmethod(counted))
+    at_close, let_go = _held_open(monkeypatch, "distill")
+    body = Stalled(piece("half"))
+    stream, reader, box = _background_holding_the_slot(model_server, body)
+
+    one, first = _in_thread(lambda: gateway.chat(MSG, purpose="agent_step"))
+    assert at_close.wait(5)  # stopped, and still holding the gate
+    two, second = _in_thread(lambda: gateway.chat(MSG, purpose="route"))
+    _until(lambda: gateway.waiting()["foreground"] == 2)
+    let_go.set()
+    for thread in (reader, one, two):
+        thread.join(5)
+
+    assert len(torn) == 1
+    assert isinstance(box["error"], gateway.Preempted) and stream.result is None
+    assert first["value"].content == "ok" and second["value"].content == "ok"
+    assert [seen.purpose for seen in model_server.chats] == [
+        "distill",
+        "agent_step",
+        "route",
+    ]
+
+
+def test_background_calls_waiting_stay_in_line_behind_every_foreground_call(
+    model_server, model_calls, monkeypatch
+):
+    at_close, let_go = _held_open(monkeypatch, "distill")
+    body = Stalled(piece("half"))
+    stream, reader, box = _background_holding_the_slot(model_server, body)
+    behind, later = _in_thread(
+        lambda: gateway.chat(MSG, purpose="summary", lane="background")
+    )
+    _until(lambda: gateway.waiting()["background"] == 1)
+
+    one, first = _in_thread(lambda: gateway.chat(MSG, purpose="agent_step"))
+    assert at_close.wait(5)
+    two, second = _in_thread(lambda: gateway.chat(MSG, purpose="route"))
+    _until(lambda: gateway.waiting() == {"foreground": 2, "background": 1})
+    let_go.set()
+    for thread in (reader, one, two, behind):
+        thread.join(5)
+
+    assert [seen.purpose for seen in model_server.chats] == [
+        "distill",
+        "agent_step",
+        "route",
+        "summary",  # waited, untouched, and went after both foreground calls
+    ]
+    assert isinstance(box["error"], gateway.Preempted) and stream.result is None
+    assert first["value"].content == second["value"].content == "ok"
+    assert later["value"].content == "ok"
+    stopped = {record["purpose"]: record["stop_reason"] for record in model_calls}
+    assert stopped == {
+        "distill": "preempted",
+        "agent_step": "stop",
+        "route": "stop",
+        "summary": "stop",
+    }
+
+
+def test_a_reply_complete_when_the_stop_comes_is_kept_whole(
+    model_server, model_calls, monkeypatch
+):
+    # The race the other way: the background call has its whole reply and is closing
+    # when the foreground call reaches it. Its reply is good, and it is kept.
+    close = gateway._Call._close
+
+    def a_person_comes_as_it_closes(call):
+        call.preempt()
+        close(call)
+
+    monkeypatch.setattr(gateway._Call, "_close", a_person_comes_as_it_closes)
+    model_server.script(reply('{"title": "Boiler"}'))
+    result = gateway.chat(MSG, purpose="chat_title", lane="background")
+
+    assert result.content == '{"title": "Boiler"}' and result.stop_reason == "stop"
+    assert model_calls[-1]["stop_reason"] == "stop"
+
+
+def test_a_person_s_call_refused_while_away_stops_nothing(model_server, monkeypatch):
+    body = Stalled(piece("a"), final())
+    stream, reader, box = _background_holding_the_slot(model_server, body)
+    monkeypatch.setattr(gateway, "_away", True)
+
+    with pytest.raises(gateway.Away):
+        gateway.chat(MSG, purpose="agent_step")
+
+    assert not stream._call.cancelled and not body.closed.is_set()
+    body.finish()  # what was under way finishes, as `put_away` says
+    reader.join(5)
+    assert box["value"] == ["a"] and stream.result.stop_reason == "stop"
+
+
+def test_a_person_s_call_cancelled_while_waiting_leaves_the_gate_to_the_next(
+    model_server, model_calls, monkeypatch
+):
+    at_close, let_go = _held_open(monkeypatch, "distill")
+    body = Stalled(piece("half"))
+    stream, reader, box = _background_holding_the_slot(model_server, body)
+    waiting_one = gateway.stream_chat(MSG, purpose="agent_step")
+    one, first = _in_thread(lambda: list(waiting_one))
+    assert at_close.wait(5)
+
+    waiting_one.cancel()  # the person stops it before it got the model
+    one.join(5)
+    let_go.set()
+    reader.join(5)
+
+    # The background call was stopped all the same: its work waits for a later run.
+    assert isinstance(box["error"], gateway.Preempted) and stream.result is None
+    assert first["value"] == [] and waiting_one.result.stop_reason == "cancelled"
+    assert [seen.purpose for seen in model_server.chats] == ["distill"]
+    assert gateway.chat(MSG, purpose="eval", timeout=1).content == "ok"
+
+
+def test_wanted_says_whether_a_person_s_call_has_the_model(model_server, monkeypatch):
+    assert gateway.wanted() is False
+    first, body = _hold_the_slot(model_server)  # a person's call holds the gate
+    assert gateway.wanted() is True
+    body.finish()
+    list(first)
+    assert gateway.wanted() is False
+
+    at_close, let_go = _held_open(monkeypatch, "distill")
+    background = Stalled(piece("half"))
+    stream, reader, box = _background_holding_the_slot(model_server, background)
+    assert gateway.wanted() is False  # only a background call has it
+    one, first_box = _in_thread(lambda: gateway.chat(MSG, purpose="agent_step"))
+    assert at_close.wait(5)
+    assert gateway.wanted() is True  # a person's call waits for it
+    let_go.set()
+    for thread in (reader, one):
+        thread.join(5)
+    assert isinstance(box["error"], gateway.Preempted) and stream.result is None
+    assert first_box["value"].content == "ok"
+    assert gateway.wanted() is False
+    assert gateway.wanted("judge:9b") is False  # another model's gate
+
+
+# ---------------------------------------------------------------------------
 # 6. Overflow is an error; a reply that hits the window's end is flagged
 # ---------------------------------------------------------------------------
 

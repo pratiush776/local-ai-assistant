@@ -17,6 +17,7 @@ import numpy as np
 
 from ..agent import security
 from ..knowledge import rag
+from ..models import gateway
 from . import conflicts, contextual, dating, documents, queue, titling
 
 log = logging.getLogger(__name__)
@@ -38,7 +39,9 @@ def process_one(task: queue.IngestionTask) -> None:
     """Ingest one claimed task, reporting progress and surfacing any failure.
 
     A failure marks the task 'failed' (with the error) rather than raising — one bad
-    file must never kill the worker thread."""
+    file must never kill the worker thread. A task whose model call gave the model to a
+    person's call (`gateway.Preempted`) is no failure: it is given back to the queue as
+    if it had not been claimed (`queue.release`), with nothing of it written."""
 
     def on_progress(stage: str, done: int, total: int) -> None:
         queue.update_progress(task.id, stage, done, total)
@@ -51,11 +54,14 @@ def process_one(task: queue.IngestionTask) -> None:
         # it rides into the embedding + keyword index (K2). Set for every task (incl.
         # detect=False commits) so a re-versioned doc re-derives its facets from the new
         # content. Title is stashed in `facets` for the conflict step below to reuse.
+        # Both model calls are made before either facet is written, so a call that
+        # gives the model to a person's call leaves the document as it was.
         doc_text = "\n\n".join(passages)
         title = titling.make_title(doc_text)
+        content_date = dating.extract_date(doc_text)
         facets["title"] = title
         documents.set_title(task.doc_id, title)
-        documents.set_content_date(task.doc_id, dating.extract_date(doc_text))
+        documents.set_content_date(task.doc_id, content_date)
         return contextual.labels_for(passages, title=title)
 
     def on_prepared(prepared) -> bool:
@@ -105,6 +111,13 @@ def process_one(task: queue.IngestionTask) -> None:
         queue.mark_done(task.id, result)
         log.info("ingested task %s (%s): %s", task.id, task.display_name, result)
         _index_in_memory(task.doc_id)  # a live document becomes an L2 pointer (3.1)
+    except gateway.Preempted:
+        queue.release(task.id)
+        log.info(
+            "ingestion task %s (%s) gave the model to a person; queued again",
+            task.id,
+            task.display_name,
+        )
     except Exception as e:
         queue.mark_failed(task.id, f"{type(e).__name__}: {e}")
         log.exception("ingestion task %s (%s) failed", task.id, task.display_name)
@@ -126,7 +139,9 @@ def _index_in_memory(doc_id: str) -> None:
 
 
 class IngestionWorker:
-    """A single background thread that claims and processes queued tasks."""
+    """A single background thread that claims and processes queued tasks. It claims
+    none while a person's call has the model (`gateway.wanted`): a task started then
+    would only give the model back at its first model call."""
 
     def __init__(self, poll_seconds: float = _POLL_SECONDS) -> None:
         self._poll = poll_seconds
@@ -135,6 +150,9 @@ class IngestionWorker:
 
     def _run(self) -> None:
         while not self._stop.is_set():
+            if gateway.wanted():
+                self._stop.wait(self._poll)  # the model is a person's: claim later
+                continue
             task = queue.claim_next()
             if task is None:
                 self._stop.wait(self._poll)  # idle: sleep, but wake early on stop

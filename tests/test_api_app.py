@@ -1787,6 +1787,31 @@ def test_a_save_now_that_fails_leaves_the_chat_pending(
     assert failure.exc_info is not None  # with its traceback
 
 
+@pytest.mark.parametrize("asked", ["save", "save_then_delete"])
+def test_a_save_that_gave_the_model_to_a_person_keeps_the_chat_for_the_sweep(
+    db, start, model_server, names, ran, caplog, asked
+):
+    def preempted(thread, said):
+        raise gateway.Preempted("distill")
+
+    with serving(db, distill=preempted) as client:
+        thread_id = chat_in(client, db, "pending")
+        entries = record.entries(thread_id, db_path=db)
+
+        if asked == "save":
+            assert save(client, thread_id).status_code == 202
+        else:
+            assert delete(client, thread_id, "save").status_code == 202
+        settled()
+
+        chat = read_thread(client, thread_id)
+        assert (chat["memory"], chat["deleting"]) == ("pending", False)
+        row = conversations.get_thread(thread_id, db_path=db)
+        assert (row.status, row.extracted_at) == ("retired", None)  # the sweep's
+        assert record.entries(thread_id, db_path=db) == entries
+    assert not [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
+
+
 def test_a_chat_is_not_saved_while_a_turn_runs_in_it(saving_client, db, model_server):
     client, distill = saving_client
     stalled = Stalled(before=piece("Working "), after=piece("on it.") + final())
@@ -1990,6 +2015,31 @@ def test_a_chat_is_named_once(client, db, model_server, names):
 
     assert listed(client, thread_id)["title"] == "Boiler service"
     assert len(names.chats) == 1
+
+
+def test_a_name_that_gave_the_model_to_a_person_is_written_after_the_next_turn(
+    client, db, model_server, names, caplog
+):
+    # The naming call is on the background lane: a person's call takes the model from
+    # it (the gateway raises `Preempted`). The chat keeps its first title for now, no
+    # failure is logged, and its next turn names it.
+    model_server.script(reply("Tuesday."), reply("At nine."), reply("Fine."))
+    names.script(gateway.Preempted(titles.PURPOSE), named("Boiler service"))
+    thread_id = new_thread(client)
+
+    whole_turn(client, thread_id, "When is the boiler service?")
+    settled()
+    shown = listed(client, thread_id)
+    assert (shown["naming"], shown["title"]) == (False, "When is the boiler service?")
+    assert "the name of the chat" not in caplog.text
+
+    whole_turn(client, thread_id, "And what time?", client_id="c2")
+    settled()
+    assert listed(client, thread_id)["title"] == "Boiler service"
+
+    whole_turn(client, thread_id, "Thanks", client_id="c3")
+    settled()
+    assert len(names.chats) == 2  # named once it was, then never again
 
 
 def test_a_turn_with_no_text_does_not_name_the_chat(client, db, model_server, names):

@@ -5,6 +5,7 @@ never reach a model, the network or the owner's data; every test has its own scr
 database.
 """
 
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ from assistant.agent import engine
 from assistant.conversations import record, store
 from assistant.jobs import Job, control, run_job, runner, scheduler
 from assistant.jobs.briefs import BRIEF_PROMPT, brief_requests, morning_brief_job
+from assistant.models import gateway
 from assistant.tools import registry
 from assistant.tools import store as tool_store
 from assistant.tools.tool import ToolResult
@@ -241,6 +243,61 @@ def test_a_job_runs_with_its_own_budget_scope_and_lane(monkeypatch, db, traces):
         "off",
     )
     assert seen["surface"] == "job:j" and seen["requests"] == ()
+
+
+def test_a_run_that_gave_the_model_to_a_person_is_undone_for_its_next_time(
+    model_server, db, ran, traces, notified, caplog
+):
+    # The brief's model call is on the background lane: a person's call takes the model
+    # from it (the gateway raises `Preempted`). The run is undone as if it had not
+    # started: no thread in the Inbox, no trace, no notification, and no failure.
+    model_server.script(gateway.Preempted("agent_step"))
+
+    with pytest.raises(gateway.Preempted):
+        run_job(morning_brief_job(), db_path=db)
+
+    assert store.list_threads(jobs=True, db_path=db) == []
+    assert traces == [] and notified == []
+
+    with caplog.at_level(logging.WARNING):
+        model_server.script(gateway.Preempted("agent_step"))
+        scheduler._run_safely(morning_brief_job())
+    assert caplog.records == []  # gave way: logged as such, not as a failed job
+
+    # Its next run is a whole one.
+    model_server.script(reply("Nothing due today."))
+    thread_id = run_job(morning_brief_job(), db_path=db)
+    assert [t.thread_id for t in store.list_threads(jobs=True, db_path=db)] == [
+        thread_id
+    ]
+    assert notified == [("Morning brief", "Nothing due today.")]
+
+
+def test_a_run_holding_its_reply_that_gave_the_model_away_is_undone_too(
+    model_server, db, ran, traces, notified
+):
+    # A first step that only changed the screen holds the model's next reply back
+    # (code writes the turn's line): a pre-emption of that reply still undoes the run,
+    # it does not end it as a turn with an answer.
+    ran.results["screen"] = ToolResult(
+        "The list is showing again.", data={"answer": "Back to the list."}
+    )
+    job = Job(
+        id="j",
+        title="J",
+        prompt="go back",
+        requests=lambda: [{"name": "screen", "arguments": {"action": "back"}}],
+        tools=("screen",),  # with no tool to offer, no held reply is asked for
+        notify=True,
+    )
+    model_server.script(gateway.Preempted("agent_step"))
+
+    with pytest.raises(gateway.Preempted):
+        run_job(job, db_path=db)
+
+    assert ran.calls == [("screen", {"action": "back"})]
+    assert store.list_threads(jobs=True, db_path=db) == []
+    assert traces == [] and notified == []
 
 
 def test_a_write_a_job_asks_for_waits_in_its_thread(model_server, db, ran, traces):

@@ -64,7 +64,9 @@ def structured_output[T](
 
     `purpose` and `lane` label the model call (see the gateway). The window is the
     gateway's, the same for every caller. A prompt that does not fit raises the gateway's
-    `ContextOverflow` at once: retrying the same oversized prompt cannot help.
+    `ContextOverflow` at once: retrying the same oversized prompt cannot help. A
+    background call stopped for a person's call raises the gateway's `Preempted` at
+    once, with no attempt spent: no part of its reply reaches `validate`.
     """
     last: Exception | None = None
     for attempt in range(attempts):

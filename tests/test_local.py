@@ -8,8 +8,11 @@ model's, and that a malformed roll is retried. The model is a scripted server be
 gateway, so each test reads back exactly what went on the wire.
 """
 
+import logging
+import threading
+
 import pytest
-from fake_model_server import final, overflow, reply, tool_call
+from fake_model_server import Stalled, final, overflow, piece, reply, tool_call
 from pydantic import BaseModel
 
 from assistant import machine
@@ -168,6 +171,49 @@ def test_structured_output_does_not_retry_a_prompt_that_cannot_fit(model_server)
             attempts=3,
         )
     assert len(model_server.chats) == 1
+
+
+def test_a_preempted_structured_call_hands_nothing_on_and_spends_no_attempt(
+    model_server, caplog
+):
+    # What the model wrote before it was stopped would even pass as an answer here:
+    # it must reach neither the validator nor the caller.
+    body = Stalled(piece('{"x": 4}'))
+    model_server.script(body)
+    validated: list[dict] = []
+    box: dict = {}
+
+    def validate(raw):
+        validated.append(raw)
+        return Demo.model_validate(raw)
+
+    def distil():
+        try:
+            box["value"] = local.structured_output(
+                SPARK,
+                MESSAGES,
+                SCHEMA,
+                validate,
+                tool_name="report",
+                description="d",
+                purpose="distill",
+                lane="background",
+                attempts=3,
+            )
+        except BaseException as exc:  # noqa: BLE001 — handed to the asserting thread
+            box["error"] = exc
+
+    worker = threading.Thread(target=distil, daemon=True)
+    with caplog.at_level(logging.WARNING):
+        worker.start()
+        assert body.stalled.wait(5)
+        assert gateway.chat(MESSAGES, purpose="agent_step", timeout=2).content == "ok"
+        worker.join(5)
+
+    assert isinstance(box["error"], gateway.Preempted) and "value" not in box
+    assert validated == []
+    assert [seen.purpose for seen in model_server.chats] == ["distill", "agent_step"]
+    assert "structured_output attempt" not in caplog.text
 
 
 def test_structured_output_has_no_window_of_its_own():

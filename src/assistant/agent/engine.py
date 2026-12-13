@@ -1537,6 +1537,8 @@ def _advance(turn: _Turn, *, held: _Held | None = None) -> Generator[Event, None
             return (yield from _end(turn, _held_stop(turn, stopped)))
         turn.mark_read(request)
         reply = yield from _call(turn, request)
+        if reply.failed == "preempted":  # a held reply too: the turn did not end
+            return (yield from _end(turn, reply.failed, error=reply.error))
         if reply.held:
             stopped = "cancelled" if reply.cut_by == "user" else None
             return (yield from _end(turn, stopped))
@@ -1769,7 +1771,8 @@ class _Reply:
     requests: list[dict] = field(default_factory=list)  # as recorded, with ids
     stop_reason: str | None = None
     cut_by: str | None = None  # "user" or "deadline" stopped it; "thinking" (D7)
-    failed: str | None = None  # "context_overflow" or "model_error": no reply at all
+    # "context_overflow", "model_error" or "preempted" (`gateway.Preempted`): no reply
+    failed: str | None = None
     error: str | None = None
     held: bool = False  # held back and dropped (`_Turn.held`): unrecorded, unseen
 
@@ -1873,6 +1876,9 @@ def _stream(
         raise
     except gateway.ContextOverflow:
         failed, error = "context_overflow", "ContextOverflow"
+    except gateway.Preempted:
+        # a turn on the background lane (a job's) gave the model to a person's call
+        failed, error = "preempted", "Preempted"
     except httpx.HTTPError as exc:
         failed, error = "model_error", type(exc).__name__
     finally:
@@ -2591,8 +2597,10 @@ def _end(
 ) -> Generator[Event, None, bool]:
     """D3 step 7. Record the ``cleared`` note that ends the turn and puts its results
     into short form from the next request on; when the turn did not end naturally the
-    note says how it stopped (`stopped`, a key of `ENDINGS`, the wrap-up's reason, or
-    `UNSUPPORTED` with the `sentence` written for it, which the note keeps), so the
+    note says how it stopped (`stopped`, a key of `ENDINGS`, the wrap-up's reason,
+    `UNSUPPORTED` with the `sentence` written for it, which the note keeps, or
+    "preempted" with no sentence: a background turn, a job's, whose model call gave the
+    model to a person's call, which its job undoes), so the
     conversation read back can say it too (H7). Then the thread is free, and the
     sentence
     saying why the turn stopped, ``citations`` and the one ``done`` follow.
@@ -2838,7 +2846,7 @@ def _read_ahead(
     try:
         for _ in stream:
             pass
-    except (gateway.ContextOverflow, httpx.HTTPError):
+    except (gateway.ContextOverflow, gateway.Preempted, httpx.HTTPError):
         return False
     finally:
         slot.detach()
@@ -2883,7 +2891,7 @@ def _summarise(
             pass
         if stream.result is not None and stream.result.stop_reason != "cancelled":
             digest = stream.result.content.strip()
-    except (gateway.ContextOverflow, httpx.HTTPError):
+    except (gateway.ContextOverflow, gateway.Preempted, httpx.HTTPError):
         digest = ""
     finally:
         running.detach()

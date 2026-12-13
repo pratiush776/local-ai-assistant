@@ -1107,9 +1107,15 @@ def create_app(
 
     def save_now(thread_id: str) -> None:
         """On a worker thread: harvest the chat (`harvested`). The chat stays; a
-        failure is logged. The chat's hold ends either way."""
+        failure is logged. A harvest that gave the model to a person's call
+        (`gateway.Preempted`) leaves the chat retired and unsaved, for the harvest
+        sweep. The chat's hold ends either way."""
         try:
             harvested(thread_id)
+        except gateway.Preempted:
+            log.info(
+                "the chat %s gave the model to a person; the sweep saves it", thread_id
+            )
         except Exception:
             log.exception("saving the chat %s failed", thread_id)
         finally:
@@ -1119,8 +1125,10 @@ def create_app(
         """On a worker thread: harvest the chat (`harvested`), and delete it if it was
         saved, once the engine's work in it has ended (`runs.Runs.settle`). If the
         harvest fails or is not won, or that work does not end in time, the chat is kept
-        and the failure is logged. Something of the deleted chat that could not be
-        erased is logged as an error by the delete. The chat's hold ends either way."""
+        and the failure is logged. A harvest that gave the model to a person's call
+        (`gateway.Preempted`) keeps the chat, retired and unsaved, for the harvest
+        sweep. Something of the deleted chat that could not be erased is logged as an
+        error by the delete. The chat's hold ends either way."""
         gone = False
         try:
             if not harvested(thread_id):
@@ -1134,6 +1142,12 @@ def create_app(
             gone = outcome in ("deleted", "leftovers")
             if not gone:
                 log.warning("the saved chat %s was not deleted: %s", thread_id, outcome)
+        except gateway.Preempted:
+            log.info(
+                "the chat %s gave the model to a person before its delete; kept for "
+                "the sweep",
+                thread_id,
+            )
         except Exception:
             log.exception(
                 "saving the chat %s before its delete failed; kept", thread_id

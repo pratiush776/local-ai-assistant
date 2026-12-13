@@ -58,7 +58,9 @@ def _normalize(out: str) -> str:
 def extract_date(text: str) -> str:
     """The one date the document is about as ISO `YYYY-MM-DD`, or '' if the text is
     empty, the model is unreachable, or no date is shown (dating must never fail an
-    ingest). Asked of the model chosen in Settings as of the call."""
+    ingest). Asked of the model chosen in Settings as of the call. A call that gave the
+    model to a person's call raises the gateway's `Preempted`: the date is not known
+    yet."""
     sample = text.strip()[:_SAMPLE_CHARS]
     if not sample:
         return ""
@@ -73,6 +75,8 @@ def extract_date(text: str) -> str:
             lane="background",  # the ingestion worker: nobody is waiting on a date
             options={"temperature": 0, "num_predict": 16},
         ).content
+    except gateway.Preempted:
+        raise  # not now: the worker gives the file back for a later run
     except Exception:  # noqa: BLE001 — dating must never fail an ingest; empty is fine
         return ""
     return _normalize(out)

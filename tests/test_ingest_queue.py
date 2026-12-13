@@ -5,11 +5,16 @@ Queue tests hit a real tmp SQLite DB (no model). Worker tests spy the queue + fa
 `rag.ingest`, so the control flow is checked without Docling/Ollama.
 """
 
+import logging
+import threading
+from types import SimpleNamespace
+
 import pytest
 
 from assistant import ingest as ingest_pkg
-from assistant.ingest import queue
+from assistant.ingest import queue, worker
 from assistant.ingest.worker import process_one
+from assistant.models import gateway
 
 
 def _enqueue(db, doc_id="doc-a", name="doc.pdf"):
@@ -115,6 +120,20 @@ def test_reclaim_abandons_a_task_that_keeps_crashing(tmp_path):
     assert "abandoned" in queue.get_task(tid, db_path=db).error
 
 
+def test_a_released_task_is_queued_as_if_it_had_never_been_claimed(tmp_path):
+    db = tmp_path / "app.db"
+    tid = _enqueue(db)
+    queue.claim_next(db_path=db)
+    queue.update_progress(tid, "embedding", 1, 4, db_path=db)
+
+    assert queue.release(tid, db_path=db) is True
+    t = queue.get_task(tid, db_path=db)
+    assert (t.status, t.attempts, t.stage, t.started_at) == ("queued", 0, None, None)
+    assert (t.progress_done, t.progress_total, t.error) == (0, 0, None)
+    assert queue.release(tid, db_path=db) is False  # only a claimed task is given back
+    assert queue.claim_next(db_path=db).attempts == 1
+
+
 def test_ingest_rejects_an_oversized_file_before_reading_it(tmp_path, monkeypatch):
     # The contract reads the whole file into memory, so an unbounded upload is an unbounded
     # allocation — cap it before read_bytes, for every caller (not just the GUI server cap).
@@ -215,3 +234,64 @@ def test_process_one_isolates_a_failure(monkeypatch):
     assert "done" not in seen
     assert seen["failed"][0] == 7
     assert "corrupt pdf" in seen["failed"][1]
+
+
+@pytest.mark.parametrize("stopped", ["ingest_title", "ingest_date"])
+def test_a_task_whose_model_call_gave_way_is_given_back_with_nothing_written(
+    monkeypatch, caplog, stopped
+):
+    # The title's call or the date's call gives the model to a person's call: no facet
+    # is written (not the empty title or date a failed call gets), the task is neither
+    # done nor failed, and it goes back to the queue whole.
+    seen: dict = {"written": []}
+
+    def chat(messages, *, purpose, **kwargs):
+        if purpose == stopped:
+            raise gateway.Preempted(purpose)
+        return SimpleNamespace(content="Boiler service, 2026-03-03")
+
+    def fake_ingest(path, source_label=None, contextualize=None, **kwargs):
+        contextualize(["the boiler service, 3 March 2026"])
+        return {"inserted": 1, "deleted": 0, "total": 1}
+
+    monkeypatch.setattr(gateway, "chat", chat)
+    monkeypatch.setattr(worker.rag, "ingest", fake_ingest)
+    monkeypatch.setattr(
+        worker.documents, "set_title", lambda *a: seen["written"].append(a)
+    )
+    monkeypatch.setattr(
+        worker.documents, "set_content_date", lambda *a: seen["written"].append(a)
+    )
+    for outcome in ("mark_done", "mark_failed", "release"):
+        monkeypatch.setattr(
+            worker.queue,
+            outcome,
+            lambda tid, *a, outcome=outcome, **k: seen.setdefault(outcome, tid),
+        )
+
+    with caplog.at_level(logging.WARNING):
+        process_one(_task())
+
+    assert seen["release"] == 7
+    assert "mark_done" not in seen and "mark_failed" not in seen
+    assert seen["written"] == []
+    assert caplog.records == []
+
+
+def test_the_worker_claims_no_task_while_a_person_s_call_has_the_model(monkeypatch):
+    claims: list[int] = []
+    waits: list[float] = []
+    monkeypatch.setattr(gateway, "wanted", lambda model=None: True)
+    monkeypatch.setattr(worker.queue, "claim_next", lambda: claims.append(1))
+
+    class OnePoll(threading.Event):
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            self.set()  # one turn of the loop, then stop
+            return True
+
+    drainer = worker.IngestionWorker(poll_seconds=0.5)
+    drainer._stop = OnePoll()
+    drainer._run()
+
+    assert claims == [] and waits == [0.5]

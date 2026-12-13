@@ -27,7 +27,8 @@ _TITLE_SYSTEM = (
 def make_title(text: str) -> str:
     """A one-line description of the document, or '' if the text is empty / the model
     is unreachable (titling must never fail an ingest). Asked of the model chosen in
-    Settings as of the call."""
+    Settings as of the call. A call that gave the model to a person's call raises the
+    gateway's `Preempted`: the title is not '' then, it is not known yet."""
     sample = text.strip()[:_SAMPLE_CHARS]
     if not sample:
         return ""
@@ -42,6 +43,8 @@ def make_title(text: str) -> str:
             lane="background",  # the ingestion worker: nobody is waiting on a title
             options={"temperature": 0, "num_predict": 40},
         ).content
+    except gateway.Preempted:
+        raise  # not now: the worker gives the file back for a later run
     except Exception:  # noqa: BLE001 — titling must never fail an ingest; empty is fine
         return ""
     if not out.strip():

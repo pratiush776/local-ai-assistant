@@ -187,7 +187,13 @@ def distill_thread(
     """Distil one retired thread into memory + the detail store. Returns a small summary
     of what was written (for logging/tests). Every model call, the report and each
     memory write decision, goes to `model`, else to the model chosen in Settings as of
-    that call."""
+    that call.
+
+    Raises `DistillationError` when no valid report came. Raises the gateway's
+    `Preempted` when a person's call took the model from one of its calls: nothing more
+    is written. Stopped in the report, nothing was; stopped in a memory decision, the
+    takeaways before it are written, and a later harvest of the thread does not write
+    them twice (memory keeps one row per essence, People one ledger row per fact)."""
     transcript = _transcript(messages)
     if not transcript.strip():
         return {"takeaways": 0, "reference": None}

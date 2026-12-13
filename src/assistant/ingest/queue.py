@@ -13,6 +13,7 @@ the doc_id the work is for.
 
 Lifecycle:  queued -> processing -> done
             processing -> failed  (retry resets it to queued)
+            processing -> queued  (`release`: the model went to a person's call)
 """
 
 import json
@@ -197,6 +198,21 @@ def retry(task_id: int, *, db_path: Path = APP_DB_PATH) -> bool:
         cur = db.execute(
             "UPDATE ingestion_tasks SET status='queued', error=NULL, stage=NULL, "
             "started_at=NULL, finished_at=NULL WHERE id=? AND status='failed'",
+            (task_id,),
+        )
+        return cur.rowcount > 0
+
+
+def release(task_id: int, *, db_path: Path = APP_DB_PATH) -> bool:
+    """Give back a claimed task as if it had not been claimed: processing -> queued,
+    its claim not counted among its attempts, its progress cleared. For a task whose
+    model call gave the model to a person's call: it is not a failure, and a later claim
+    does it whole. Returns True if it changed one."""
+    with _connect(db_path) as db:
+        cur = db.execute(
+            "UPDATE ingestion_tasks SET status='queued', attempts=MAX(attempts-1, 0), "
+            "stage=NULL, progress_done=0, progress_total=0, started_at=NULL "
+            "WHERE id=? AND status='processing'",
             (task_id,),
         )
         return cur.rowcount > 0

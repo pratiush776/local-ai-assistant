@@ -20,7 +20,9 @@ for (`Runs.settle`). An ended run can still be joined for `KEEP_SECONDS`.
 A run that gave its chat the first reply with text also gives the chat a written name
 (`titles`): the chat is `naming` from that turn's ``done`` until the name is written,
 after the generator's end; then the chat is read ahead again, since the naming call
-had the model read something else.
+had the model read something else. A naming call that gave the model to a person's call
+(`gateway.Preempted`) leaves the chat's name owed: it is written after the chat's next
+turn.
 
 A chat held for its delete or its save (`hold`) starts no turn until it is released.
 While Splash is away (a video is being made: `media.keeper`), no turn starts and no
@@ -51,6 +53,7 @@ from assistant.api.speech import Speech
 from assistant.conversations import record, titles
 from assistant.conversations import store as conversations
 from assistant.events import Event
+from assistant.models import gateway
 from assistant.trace import recorder
 from assistant.voice.tts import DEFAULT_TTS, TTSConfig
 
@@ -260,6 +263,8 @@ class Runs:
         self.on_change = on_change
         self._runs: dict[str, Run] = {}
         self._naming: set[str] = set()  # chats whose written name is on its way
+        # chats whose naming gave the model to a person: named after their next turn
+        self._owed_names: set[str] = set()
         # chats held for a delete or a save under way, with why: "deleting" or "saving"
         self._held: dict[str, str] = {}
         self._lock = threading.Lock()
@@ -499,7 +504,7 @@ class Runs:
                         # before done is published: from done on, the chat may be
                         # deleted, and its trace must not land after that
                         self._trace(run, events)
-                        if not answered:
+                        if not answered or self._owes_name(run.thread_id):
                             # so the screen's read of the list at the turn's end
                             # already says a name is on its way
                             naming = self._begin_naming(run.thread_id)
@@ -545,19 +550,34 @@ class Runs:
             self._naming.add(thread_id)
         return True
 
+    def _owes_name(self, thread_id: str) -> bool:
+        """Whether the chat's naming gave the model to a person's call (`_name`)."""
+        with self._lock:
+            return thread_id in self._owed_names
+
     def _name(self, thread_id: str) -> None:
         """Write the chat's name (`titles.name`), end `naming`, then read the chat ahead
         again, unless a turn runs in it by then. A failure is logged: the title it has
-        stays, and the turn and its record are as they were."""
+        stays, and the turn and its record are as they were. A naming call that gave the
+        model to a person's call (`gateway.Preempted`) is no failure: nothing is
+        written, and the name is owed to the chat's next turn (`_owes_name`)."""
+        owed = False
         try:
             title = titles.name(thread_id, db_path=self.db_path)
             if title is not None:
                 conversations.set_title(thread_id, title, db_path=self.db_path)
+        except gateway.Preempted:
+            owed = True
+            log.info("the chat %s gave the model to a person; named later", thread_id)
         except Exception:
             log.exception("the name of the chat %s was not written", thread_id)
         finally:
             with self._lock:
                 self._naming.discard(thread_id)
+                if owed:
+                    self._owed_names.add(thread_id)
+                else:
+                    self._owed_names.discard(thread_id)
         if self.running(thread_id):
             return  # a read-ahead would wait on the turn's own calls
         try:

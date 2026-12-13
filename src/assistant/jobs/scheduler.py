@@ -9,6 +9,7 @@ import logging
 
 from apscheduler.schedulers.background import BackgroundScheduler
 
+from ..models import gateway
 from .control import jobs_enabled
 from .runner import Job, run_job
 
@@ -48,12 +49,16 @@ def schedule_job(
 def _run_safely(job: Job) -> None:
     """Run one job, catching failures so a bad job logs instead of killing the
     scheduler thread. The kill switch is checked here, so a paused system's jobs
-    stay registered but do nothing."""
+    stay registered but do nothing. A run that gave the model to a person's call
+    (`gateway.Preempted`) is undone (`run_job`) and is no failure: the job runs at its
+    next time."""
     if not jobs_enabled():
         log.info("job %s skipped — background jobs are paused (kill switch)", job.id)
         return
     try:
         thread_id = run_job(job)
         log.info("job %s ran in thread %s", job.id, thread_id)
+    except gateway.Preempted:
+        log.info("job %s gave the model to a person; it runs at its next time", job.id)
     except Exception:
         log.exception("job %s failed", job.id)

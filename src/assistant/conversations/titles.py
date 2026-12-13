@@ -92,7 +92,8 @@ def name(thread_id: str, *, db_path: Path = APP_DB_PATH) -> str | None:
     """A written name for the chat, from its first user message and its first reply;
     None when the chat has no reply with text yet, or the model's name is not usable
     (not the JSON asked for, not kept by `clean`, or written in a script the person's
-    message does not use). A failed call to the model raises (the gateway's errors)."""
+    message does not use). A failed call to the model raises (the gateway's errors), and
+    so does one that gave the model to a person's call (`gateway.Preempted`)."""
     said = record.messages(thread_id, db_path=db_path)
     asked = next((m.content for m in said if m.role == "user"), None)
     answered = next((m.content for m in said if m.role == "assistant"), None)

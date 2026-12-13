@@ -17,6 +17,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from ..models import gateway
 from ..storage import APP_DB_PATH
 from . import record, store
 
@@ -38,18 +39,30 @@ def harvest_pending(
     """Harvest every retired, not-yet-extracted thread. Claims each (so overlapping
     sweeps can't double-harvest), runs `distill` (which writes its meaning to memory +
     the detail store), then marks it extracted. A thread whose distillation fails is
-    released for a later retry and does not stop the sweep. Returns the ids harvested."""
+    released for a later retry and does not stop the sweep. Returns the ids harvested.
+
+    The model is the person's first: before each thread, the sweep ends when a person's
+    call has the model (`gateway.wanted`), and a thread whose distillation gave the
+    model to one (`gateway.Preempted`) is released as if it had not been started and
+    ends the sweep. The next sweep takes them up."""
     store.recover_extracting(
         db_path=db_path
     )  # reclaim anything a crash left mid-flight
     harvested: list[str] = []
     for thread_id in store.harvestable_thread_ids(db_path=db_path):
+        if gateway.wanted():
+            log.info("harvest: a person's call has the model; the rest waits")
+            break
         if not store.claim_for_extraction(thread_id, db_path=db_path):
             continue  # another sweep got it
         try:
             thread = store.get_thread(thread_id, db_path=db_path)
             messages = record.messages(thread_id, db_path=db_path)
             distill(thread, messages)
+        except gateway.Preempted:
+            store.release_claim(thread_id, db_path=db_path)
+            log.info("harvest: %s gave the model to a person; released", thread_id)
+            break
         except Exception:  # one bad thread must not stop the sweep
             log.exception("harvest: distilling %s failed; releasing", thread_id)
             store.recover_extracting(db_path=db_path)  # release the claim for retry
@@ -67,7 +80,8 @@ def harvest_chat(
     extracted. False, with nothing done, when the claim is not won (it is being
     harvested, already harvested, or has nothing said in it). When `distill` raises,
     this chat's claim alone is released, so a later harvest retries it, and the error
-    is raised to the caller."""
+    is raised to the caller: `gateway.Preempted` too, when a person's call took the
+    model from it."""
     stamp = now.isoformat()
     store.retire_chat(thread_id, stamp, db_path=db_path)
     if not store.claim_for_extraction(thread_id, db_path=db_path):

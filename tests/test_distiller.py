@@ -6,12 +6,14 @@ reconciles takeaways into memory, and files a reference write-up as a conversati
 document; and that `consolidate` adds / updates / no-ops by the model's decision.
 """
 
+import logging
+import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from fake_model_server import overflow, reply
+from fake_model_server import Stalled, overflow, piece, reply
 
 from assistant.conversations import distiller
 from assistant.conversations.store import Message, Thread
@@ -349,6 +351,88 @@ def test_distill_raises_on_extraction_failure(monkeypatch):
     monkeypatch.setattr(distiller, "structured_output", boom)
     with pytest.raises(distiller.DistillationError):
         distiller.distill_thread(_thread(), _messages(), model="m")
+
+
+def test_a_report_that_gave_the_model_to_a_person_writes_nothing_and_is_no_failure(
+    model_server, monkeypatch, caplog
+):
+    # The real report call, stopped mid-reply by a person's call: not a failed
+    # distillation (that would be retried in place and logged as one), no attempt of the
+    # retry list spent, nothing written.
+    written = []
+    monkeypatch.setattr(
+        distiller.memory, "consolidate", lambda *a, **k: written.append(a) or "ADD"
+    )
+    monkeypatch.setattr(distiller, "ingest_text", lambda *a, **k: written.append(a))
+    body = Stalled(piece('{"takeaways": [{"essence": "The user'))
+    model_server.script(body)
+    box: dict = {}
+
+    def harvest():
+        try:
+            box["value"] = distiller.distill_thread(_thread(), _messages())
+        except BaseException as exc:  # noqa: BLE001 — handed to the asserting thread
+            box["error"] = exc
+
+    worker = threading.Thread(target=harvest, daemon=True)
+    with caplog.at_level(logging.WARNING):
+        worker.start()
+        assert body.stalled.wait(5)
+        asked = [{"role": "user", "content": "hi"}]
+        assert gateway.chat(asked, purpose="agent_step", timeout=2).content == "ok"
+        worker.join(5)
+
+    assert type(box["error"]) is gateway.Preempted
+    assert [seen.purpose for seen in model_server.chats] == ["distill", "agent_step"]
+    assert written == []
+    assert caplog.records == []
+
+
+def test_a_memory_decision_stopped_for_a_person_is_harvested_again_without_duplicates(
+    db, monkeypatch
+):
+    # Stopped in the second takeaway's memory decision: the first is written; the
+    # thread's next harvest writes the second, and the first not again (even when the
+    # model would ADD it again: memory keeps one row per essence).
+    report = {
+        "takeaways": [
+            {"essence": "The user prefers tea", "evidence": "I prefer tea"},
+            {"essence": "The user walks at six", "evidence": "I walk at six"},
+        ],
+        "reference": None,
+    }
+    monkeypatch.setattr(
+        distiller,
+        "structured_output",
+        lambda *a, **k: distiller.Distillation.model_validate(report),
+    )
+    filed = []
+    monkeypatch.setattr(distiller, "ingest_text", lambda *a, **k: filed.append(a))
+    decisions = iter(["ADD", "preempted"])
+
+    def decide(*a, **k):
+        if next(decisions) == "preempted":
+            raise gateway.Preempted("memory_decision")
+        return WriteDecision(action="ADD")
+
+    monkeypatch.setattr(memory, "decide_write", decide)
+    messages = [Message(1, "th1", "user", "I prefer tea. I walk at six.", "t")]
+
+    with pytest.raises(gateway.Preempted):
+        distiller.distill_thread(_thread(), messages, model="m", path=db)
+    assert [r.essence for r in memory.list_memories(path=db)] == [
+        "The user prefers tea"
+    ]
+
+    monkeypatch.setattr(
+        memory, "decide_write", lambda *a, **k: WriteDecision(action="ADD")
+    )
+    distiller.distill_thread(_thread(), messages, model="m", path=db)
+    assert sorted(r.essence for r in memory.list_memories(path=db)) == [
+        "The user prefers tea",
+        "The user walks at six",
+    ]
+    assert filed == []
 
 
 def test_distiller_writes_nothing_for_chitchat(monkeypatch):

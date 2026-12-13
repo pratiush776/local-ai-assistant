@@ -22,7 +22,9 @@ Why one door:
 * A small in-process gate lets one generation per model run at a time (the server's
   single slot) and serves waiting foreground calls before background ones. A running
   stream can be cancelled from another thread, including while the model is still
-  silently reading the prompt.
+  silently reading the prompt. A foreground call that finds a background call holding
+  the gate stops it and takes the slot once it is torn down: the background call's
+  caller gets `Preempted` and does its work later.
 
 Transport failures are raised as the `httpx` errors the rest of the app already catches;
 `ContextOverflow` is deliberately NOT one, so it can never be mistaken for a busy model.
@@ -190,6 +192,20 @@ class Away(httpx.HTTPError):
         super().__init__("the models are put away while a video is made")
 
 
+class Preempted(Exception):
+    """A background call gave the model to a person: a foreground call came while it
+    held the gate, and it was stopped (its record says `stop_reason` "preempted"). It
+    has no result: what it wrote before it was stopped is never handed on.
+
+    Not an `httpx.HTTPError`, so no "the model didn't respond" path takes it for a
+    failure; not a `ValueError`, so no retry of a malformed answer spends an attempt on
+    it. The caller leaves its work as if it had not started, for a later run."""
+
+    def __init__(self, purpose: str) -> None:
+        self.purpose = purpose
+        super().__init__(f"the {purpose} call gave the model to a person's call")
+
+
 # ============================== per-call records ==============================
 
 
@@ -209,7 +225,8 @@ class CallRecord:
     prompt_tokens: int | None = None  # the whole prompt, as the server counted it
     cached_tokens: int | None = None  # ...of which the server reused without re-reading
     output_tokens: int | None = None
-    stop_reason: str | None = None  # the server's done_reason, or "cancelled" / "error"
+    # the server's done_reason, or "cancelled" / "preempted" / "error"
+    stop_reason: str | None = None
     queue_ms: int = 0  # waiting for this process's lane gate
     load_ms: int | None = None  # server: loading the model
     read_ms: int | None = None  # server: reading the prompt (prompt-eval duration)
@@ -394,8 +411,12 @@ def _now() -> str:
 class _Gate:
     """This process's queue for one model: one generation at a time (the server has one
     slot per model), waiting foreground calls before waiting background ones, first come
-    first served within a lane. It is identified by the call that holds it, not by a
-    thread, so a stream may be finished or abandoned on any thread."""
+    first served within a lane. A foreground call that finds a background call holding
+    it stops that call (`_Call.preempt`) and holds it as soon as the call is torn down,
+    without waiting for its reply; a foreground call is never stopped for another one,
+    and the background calls waiting stay in line. It is identified by the call that
+    holds it, not by a thread, so a stream may be finished or abandoned on any
+    thread."""
 
     def __init__(self) -> None:
         self._changed = threading.Condition()
@@ -412,7 +433,9 @@ class _Gate:
         """Wait for `call`'s turn. True once it holds the gate; False if it was
         cancelled while waiting; `Away` at once while the models are put away, also
         when they are put away while it waits; `httpx.PoolTimeout` after `timeout`
-        seconds."""
+        seconds. A foreground `call` stops a background call that holds the gate
+        (`_Call.preempt`: once, however many foreground calls come), and then waits
+        for its tear-down, not for its reply."""
         give_up = time.monotonic() + timeout
         line = self._waiting[call.lane]
         with self._changed:
@@ -420,14 +443,18 @@ class _Gate:
             try:
                 if _away:
                     raise Away()
-                # Pre-emption plugs in here: a foreground arrival that finds a
-                # background call in `self._running` can cancel() it and then wait as
-                # usual. Nothing else in the gate has to change.
                 while self._running is not None or self._next() is not call:
                     if _away:
                         raise Away()
                     if call.cancelled:
                         return False
+                    holder = self._running
+                    if (
+                        call.lane == "foreground"
+                        and holder is not None
+                        and holder.lane == "background"
+                    ):
+                        holder.preempt()  # nothing after its first stop
                     left = give_up - time.monotonic()
                     if left <= 0:
                         raise httpx.PoolTimeout(
@@ -462,6 +489,14 @@ class _Gate:
         with self._changed:
             return self._running is not None
 
+    def wanted(self) -> bool:
+        """Whether a foreground call holds the gate or waits for it."""
+        with self._changed:
+            holder = self._running
+            return bool(self._waiting["foreground"]) or (
+                holder is not None and holder.lane == "foreground"
+            )
+
 
 _gates: dict[str, _Gate] = {}
 _gates_lock = threading.Lock()
@@ -475,6 +510,14 @@ def _gate_for(model: str) -> _Gate:
 def waiting(model: str | None = None) -> dict[str, int]:
     """How many generation calls are queued for `model`, per lane."""
     return _gate_for(model or primary_model()).waiting()
+
+
+def wanted(model: str | None = None) -> bool:
+    """Whether a person's call has `model` (default: the primary model as of now): a
+    foreground generation holds its gate or waits for it. A background job asks this
+    before it starts its next piece of work, so it does not start one only to be
+    stopped by that call (`Preempted`)."""
+    return _gate_for(model or primary_model()).wanted()
 
 
 # ================================== generation ==================================
@@ -523,7 +566,8 @@ class Chunk:
 class ChatResult:
     """A finished (or cancelled) generation call. `message` is the assistant turn in the
     server's own shape — content, plus tool_calls only when there are some — so it can go
-    straight back into a conversation. After a cancel it holds what was delivered."""
+    straight back into a conversation. After a cancel it holds what was delivered; a
+    call stopped for a person's call has none (`Preempted`)."""
 
     message: dict
     thinking: str
@@ -564,6 +608,7 @@ class _Call:
         self.timeout = timeout
         self.total_timeout = total_timeout
         self.cancelled = False
+        self.preempted = False  # stopped for a foreground call (`preempt`)
         self.result: ChatResult | None = None
         self.record: dict | None = None
         self._lock = threading.Lock()
@@ -582,6 +627,28 @@ class _Call:
             self.cancelled = True
             sock, response, client = self._socket, self._response, self._client
         _gate_for(self.model).nudge()  # if it is still queued, stop waiting
+        self._tear_down(sock, response, client)
+
+    def preempt(self) -> None:
+        """Stop this call, which holds the gate, for a foreground call (`_Gate.enter`
+        calls it): as `cancel`, but its caller gets `Preempted` instead of a result.
+        Nothing when the call is over, or already stopped: one stop is all a call
+        gets, so a call cancelled before stays cancelled."""
+        with self._lock:
+            if self._over or self.cancelled:
+                return
+            self.cancelled = self.preempted = True
+            sock, response, client = self._socket, self._response, self._client
+        self._tear_down(sock, response, client)
+
+    @staticmethod
+    def _tear_down(
+        sock: socket.socket | None,
+        response: httpx.Response | None,
+        client: httpx.Client | None,
+    ) -> None:
+        """Wake the call's thread wherever its request is blocked, and tell the server
+        to stop working on it."""
         if sock is not None:
             with contextlib.suppress(OSError):
                 sock.shutdown(socket.SHUT_RDWR)
@@ -641,7 +708,10 @@ class _Call:
 
 def _generate(call: _Call) -> Iterator[Chunk]:
     """The body of every generation call: wait for the lane gate, stream the reply, and
-    — however it ends — close the connection, release the gate and leave a record."""
+    — however it ends — close the connection, release the gate and leave a record. A
+    call stopped for a foreground call (`_Call.preempt`) before its reply was complete
+    then raises `Preempted`; one whose reply was complete when it was stopped returns
+    it whole."""
     gate = _gate_for(call.model)
     began = time.perf_counter()
     record = CallRecord(
@@ -661,13 +731,15 @@ def _generate(call: _Call) -> Iterator[Chunk]:
     logprobs: list[dict] = []
     final: dict = {}
     error: BaseException | None = None
-    entered = False
+    entered = preempted = False
     try:
         try:
             entered = gate.enter(call, call.timeout)
         finally:  # the wait is recorded even when it ends in a timeout
             record.queue_ms = _ms(time.perf_counter() - began)
-        if entered:
+        # Stopped between taking the gate and sending: nothing is sent. (Stopped while
+        # sending, before there is a socket: `_on_trace` shuts it as it is made.)
+        if entered and not call.cancelled:
             sent = time.perf_counter()
             _loaded.add(call.model)
             client = call._open()
@@ -752,10 +824,14 @@ def _generate(call: _Call) -> Iterator[Chunk]:
         call._close()  # an unfinished stream closed here: the server stops generating
         if entered:
             gate.leave(call)
+        # A reply that was complete when the stop came is the reply: it is kept.
+        preempted = error is None and not final and call.preempted
         if error is not None:
             record.stop_reason, record.error = "error", type(error).__name__
         elif final:
             record.stop_reason = final.get("done_reason") or "stop"
+        elif preempted:
+            record.stop_reason = "preempted"
         else:
             record.stop_reason = "cancelled"
         if final:
@@ -770,7 +846,7 @@ def _generate(call: _Call) -> Iterator[Chunk]:
         record.cut_off = record.stop_reason == "length"
         record.total_ms = _ms(time.perf_counter() - began)
         call.record = _emit(record)
-        if error is None:
+        if error is None and not preempted:
             reply: dict = {"role": "assistant", "content": "".join(content)}
             if tool_calls:
                 reply["tool_calls"] = tool_calls
@@ -782,6 +858,9 @@ def _generate(call: _Call) -> Iterator[Chunk]:
                 logprobs=logprobs,
                 record=call.record,
             )
+    # Reached only when the call ended without raising: a stop is swallowed above.
+    if preempted:
+        raise Preempted(call.purpose)
 
 
 class ChatStream:
@@ -789,7 +868,8 @@ class ChatStream:
 
     Iterate it for `Chunk`s. When iteration ends, `result` holds the outcome — after a
     `cancel()` too: the text delivered so far, with stop reason "cancelled". If the call
-    raised, `result` stays None and `record` still says what happened.
+    raised, `result` stays None and `record` still says what happened; so it is for a
+    background call stopped for a person's call, which raises `Preempted`.
 
     `cancel()` may be called from any thread. `close()` — or simply dropping the stream
     unfinished — abandons the call: the connection is closed, so the server stops
