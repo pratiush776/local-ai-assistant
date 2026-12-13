@@ -146,11 +146,15 @@ def user_contents(model_server):
 
 
 def row(pos, rid, text, when, done=False, overdue=False):
+    """A row of the page, its day and time as `REMINDERS` stores them."""
+    [(day, at)] = [(day, at) for said, day, at, _ in REMINDERS if said == text]
     return {
         "ref": {"kind": "reminder", "id": str(rid)},
         "pos": pos,
         "text": text,
         "when": when,
+        "date": day,
+        "time": at,
         "done": done,
         "overdue": overdue,
     }

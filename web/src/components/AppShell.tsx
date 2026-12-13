@@ -4,6 +4,7 @@ import type { ChangeOutcome } from '../core/hand'
 import { emptyLine, tabAfterSearch } from '../core/knowledge'
 import type { Look } from '../core/looks'
 import { DRAFTS_TAB, NO_DRAFTS, type DraftFields, type Leaving } from '../core/mail'
+import type { ReminderFields } from '../core/reminders'
 import type {
   AppId,
   AppTab,
@@ -76,6 +77,8 @@ interface Props {
   onOpenChat: (threadId: string) => void
   /** Ticks a Reminders row done or not done; true once the backend has made it. */
   onTick: (action: 'done' | 'undone', row: ReminderRow) => Promise<boolean>
+  /** Edits or deletes a Reminders row's reminder by hand, answered with how it was taken. */
+  onReminder: (action: 'edit' | 'delete', row: ReminderRow, fields?: ReminderFields) => Promise<ChangeOutcome>
   /** Corrects or erases the memory open by hand, answered with how it was taken. */
   onChange: (action: 'correct' | 'erase', text?: string) => Promise<ChangeOutcome>
   /** Edits or deletes the draft open by hand, answered with how it was taken. */
@@ -122,6 +125,7 @@ export function AppShell({
   onFollow,
   onOpenChat,
   onTick,
+  onReminder,
   onChange,
   onDraft,
   leavingRef,
@@ -239,6 +243,7 @@ export function AppShell({
               wait={wait}
               changing={changing}
               onTick={onTick}
+              onEdit={onReminder}
             />
           )}
         </AppList>

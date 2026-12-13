@@ -430,6 +430,10 @@ export interface ReminderRow {
   text: string
   /** Written for a person ("Monday, December 7 at 4:00 PM"). */
   when: string
+  /** The day as stored, `YYYY-MM-DD`: what its form starts from. */
+  date: string
+  /** The time of day as stored, `HH:MM`, or `null` for none. */
+  time: string | null
   done: boolean
   /** Not done, and of a day before today. */
   overdue: boolean

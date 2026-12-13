@@ -63,7 +63,7 @@ def test_the_three_apps_are_offered_after_mail():
         ("event",),
         ("reminder",),
     )
-    assert REMINDERS.actions == ("done", "undone")
+    assert REMINDERS.actions == ("done", "undone", "edit", "delete")
     assert CALENDAR.actions == CLOCK.actions == ()
     assert not any(p.opens or p.search for p in (REMINDERS, CALENDAR, CLOCK))
 
@@ -86,6 +86,8 @@ def test_each_reminders_tab_lists_its_rows_with_their_fields(conn):
             "ref": {"kind": "reminder", "id": late},
             "text": "Call the bank",
             "when": "Tuesday, May 14 at 5:00 PM",
+            "date": "2024-05-14",
+            "time": "17:00",
             "done": False,
             "overdue": True,
         },
@@ -93,6 +95,8 @@ def test_each_reminders_tab_lists_its_rows_with_their_fields(conn):
             "ref": {"kind": "reminder", "id": untimed},
             "text": "Water the plants",
             "when": "Wednesday, May 15",
+            "date": "2024-05-15",
+            "time": None,
             "done": False,
             "overdue": False,
         },
@@ -100,6 +104,8 @@ def test_each_reminders_tab_lists_its_rows_with_their_fields(conn):
             "ref": {"kind": "reminder", "id": today},
             "text": "Submit the receipt",
             "when": "Wednesday, May 15 at 4:00 PM",
+            "date": "2024-05-15",
+            "time": "16:00",
             "done": False,
             "overdue": False,
         },
@@ -198,7 +204,7 @@ def test_a_reminder_is_marked_done_and_not_done_by_hand(conn):
     assert REMINDERS.act(rid, "undone") == [Ref("reminder", rid)]
     assert done() == 0
     with pytest.raises(BadRequest, match="action"):
-        REMINDERS.act(rid, "delete")
+        REMINDERS.act(rid, "archive")
     with pytest.raises(NotFound):
         REMINDERS.act("999", "done")
     with pytest.raises(NotFound):

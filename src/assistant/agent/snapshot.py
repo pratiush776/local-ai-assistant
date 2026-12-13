@@ -115,6 +115,8 @@ HAND_LINES = {
 HAND_EDITS = {
     ("draft", "edit"): "You edited the draft to {name}.",
     ("draft", "delete"): "You deleted the draft to {name}.",
+    ("reminder", "edit"): 'You changed the reminder "{name}".',
+    ("reminder", "delete"): 'You deleted the reminder "{name}".',
 }
 HAND_OTHER = 'You changed "{name}" ({action}).'
 # The field of an item's row that names it in its quiet line, by its kind (`_name`):

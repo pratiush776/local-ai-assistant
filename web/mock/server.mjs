@@ -89,7 +89,8 @@
 // four stages of its reading in about five seconds, then is ready; its refusals are
 // scripted there. Mail's Drafts tab lists three drafts (one a reply to an email the copy
 // holds, one to an email it does not), read while Gmail is not connected too; a draft is
-// edited or deleted by hand, and `actOnDraft` lists its refusals. A message
+// edited or deleted by hand, and `actOnDraft` lists its refusals; so is a reminder, in its
+// row, and `actOnReminder` lists its refusals. A message
 // may carry what is on the person's screen (`screen`); it is checked (422 `screen`), its
 // unknown refs dropped, and kept as the chat's latest list (Knowledge's is read as nothing
 // open, and not kept).
@@ -548,6 +549,40 @@ function dayInWords(day, time) {
   return time ? `${words} at ${time}` : words
 }
 
+/** The day `day` days from today as stored: "2026-12-07". */
+function isoDay(day) {
+  const date = new Date()
+  date.setDate(date.getDate() + day)
+  const two = (n) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`
+}
+
+/** The days from today of the day `iso` ("2026-12-07"); null for one that is not a day. */
+function dayFrom(iso) {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso)
+  if (!parts) return null
+  const [year, month, date] = parts.slice(1).map(Number)
+  const day = new Date(year, month - 1, date)
+  if (day.getFullYear() !== year || day.getMonth() !== month - 1 || day.getDate() !== date) return null
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  return Math.round((day.getTime() - today.getTime()) / 86_400_000)
+}
+
+/** A time of day as written ("5:00 PM") as stored ("17:00"). */
+function clock24(time) {
+  const minutes = minutesOf(time)
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+}
+
+/** A time of day as stored ("17:00") as written ("5:00 PM"); null for one that is not a time. */
+function clock12(time) {
+  const parts = /^(\d{1,2}):(\d{2})$/.exec(time)
+  if (!parts || Number(parts[1]) > 23 || Number(parts[2]) > 59) return null
+  const hours = Number(parts[1])
+  return `${hours % 12 || 12}:${parts[2]} ${hours < 12 ? 'AM' : 'PM'}`
+}
+
 /** The minutes into the day of a time of day as written ("5:00 PM"); none comes first. */
 function minutesOf(time) {
   if (!time) return -1
@@ -936,13 +971,15 @@ const APPS = {
     kind: 'reminder',
     kinds: ['reminder'],
     search: false,
-    actions: ['done', 'undone'],
+    actions: ['done', 'undone', 'edit', 'delete'],
     tabs: REMINDER_TABS,
     find: (id) => reminders.find((r) => r.id === id),
     list: (tab) => byDay(reminders.filter(REMINDER_TABS.find((t) => t.id === tab).keep)),
     fields: (r) => ({
       text: r.text,
       when: dayInWords(r.day, r.time),
+      date: isoDay(r.day),
+      time: r.time ? clock24(r.time) : null,
       done: r.done,
       overdue: !r.done && r.day < 0,
     }),
@@ -2535,13 +2572,14 @@ async function listItems(res, name, params) {
 /**
  * A reminder ticked done or not done by hand: changed at once, and the quiet line written
  * as the last part of the latest turn of the chat in view, when there is one to write it in.
+ * `read`: its body, when it was read already (`actOnReminder`).
  */
-async function act(req, res, name, id) {
+async function act(req, res, name, id, read) {
   const app = APPS[name]
   const item = app.find(id)
   // Clock lists reminders, but only today's still to come are its items.
   if (!item || (name === 'clock' && !app.list().includes(item))) return json(res, 404, { error: 'not_found' })
-  const body = await readJson(req)
+  const body = read ?? (await readJson(req))
   if (!app.actions.includes(body.action)) return json(res, 422, { error: 'action' })
   if (Object.hasOwn(body, 'thread_id') && typeof body.thread_id !== 'string') {
     return json(res, 422, { error: 'thread_id' })
@@ -2553,6 +2591,71 @@ async function act(req, res, name, id) {
   if (away) return json(res, 409, { error: 'away' })
   item.done = body.action === 'done'
   const line = `You marked "${item.text}" ${item.done ? 'done' : 'not done'}.`
+  const turn = thread && !thread.deleting ? thread.turns.at(-1) : undefined
+  if (turn) turn.parts.push({ type: 'hand', line, refs: [ref] })
+  return json(res, 200, { changed: [ref], line: turn ? line : null })
+}
+
+/** The fields of a reminder's edit (web/API.md): exactly these three, each a string. */
+const REMINDER_FIELDS = ['text', 'date', 'time']
+
+/**
+ * A reminder ticked, edited or deleted by hand (web/API.md): a tick as `act` makes it; an
+ * edit or a delete changed at once, the quiet line naming the reminder by its text (as it is
+ * after an edit, as it was for a delete). Refusals of an edit, in the backend's order:
+ * `fields` that are not the three strings (`fields`), an empty text (`text`), a day that is
+ * not `YYYY-MM-DD` (`date`), a time that is not `HH:MM` nor empty (`time`), the reminder as
+ * it is already (`unchanged`); a text holding "meanwhile" (Splash changes the reminder
+ * first: `changed`).
+ */
+async function actOnReminder(req, res, id) {
+  const item = APPS.reminders.find(id)
+  if (!item) return json(res, 404, { error: 'not_found' })
+  const body = await readJson(req)
+  if (body.action !== 'edit' && body.action !== 'delete') {
+    // A tick, its body read here already.
+    return act(req, res, 'reminders', id, body)
+  }
+  if (Object.hasOwn(body, 'thread_id') && typeof body.thread_id !== 'string') {
+    return json(res, 422, { error: 'thread_id' })
+  }
+  const fields = body.fields
+  if (
+    Object.hasOwn(body, 'fields') &&
+    fields !== null &&
+    (typeof fields !== 'object' || Array.isArray(fields) || Object.values(fields).some((value) => typeof value !== 'string'))
+  ) {
+    return json(res, 422, { error: 'fields' })
+  }
+  const ref = { kind: 'reminder', id }
+  if (isWaiting(ref)) return json(res, 409, { error: 'waiting' })
+  const thread = body.thread_id === undefined ? undefined : threads.get(body.thread_id)
+  if (thread && running(thread)) return json(res, 409, { error: 'busy' })
+  if (away) return json(res, 409, { error: 'away' })
+  let line
+  if (body.action === 'delete') {
+    reminders.splice(reminders.indexOf(item), 1)
+    line = `You deleted the reminder "${item.text}".`
+  } else {
+    const given = fields ?? {}
+    const names = Object.keys(given)
+    if (names.length !== REMINDER_FIELDS.length || !REMINDER_FIELDS.every((name) => names.includes(name))) {
+      return json(res, 422, { error: 'fields' })
+    }
+    const text = given.text.trim()
+    const day = dayFrom(given.date.trim())
+    const time = given.time.trim() === '' ? null : clock12(given.time.trim())
+    if (!text) return json(res, 422, { error: 'text' })
+    if (day === null) return json(res, 422, { error: 'date' })
+    if (given.time.trim() !== '' && time === null) return json(res, 422, { error: 'time' })
+    if (text === item.text && day === item.day && time === item.time) return json(res, 422, { error: 'unchanged' })
+    if (text.toLowerCase().includes('meanwhile')) {
+      item.text = `${item.text}, as Splash wrote it again`
+      return json(res, 409, { error: 'changed' })
+    }
+    Object.assign(item, { text, day, time })
+    line = `You changed the reminder "${item.text}".`
+  }
   const turn = thread && !thread.deleting ? thread.turns.at(-1) : undefined
   if (turn) turn.parts.push({ type: 'hand', line, refs: [ref] })
   return json(res, 200, { changed: [ref], line: turn ? line : null })
@@ -2813,6 +2916,7 @@ async function handleApps(req, res, method, parts, params) {
   }
   if (id !== undefined && verb === 'act' && method === 'POST') {
     if (name === 'mail') return actOnDraft(req, res, id)
+    if (name === 'reminders') return actOnReminder(req, res, id)
     return name === 'knowledge' ? actOnKnowledge(req, res, id) : act(req, res, name, id)
   }
   return json(res, 404, { error: 'not_found' })

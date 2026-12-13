@@ -67,7 +67,7 @@ function ref(value, kind, where) {
 
 const FIELDS = {
   mail: ['sender', 'subject', 'when', 'count', 'unread', 'starred'],
-  reminders: ['text', 'when', 'done', 'overdue'],
+  reminders: ['text', 'when', 'date', 'time', 'done', 'overdue'],
   calendar: ['title', 'when', 'where', 'invited_by'],
   clock: ['text', 'when'],
   knowledge: ['kind', 'title', 'line', 'date', 'progress'],
@@ -181,7 +181,7 @@ try {
           tabs: [{ id: 'all', label: 'All' }, { id: 'unread', label: 'Unread' }, { id: 'starred', label: 'Starred' },
             { id: 'drafts', label: 'Drafts' }] },
         { app: 'reminders', title: 'Reminders', kind: 'reminder', kinds: ['reminder'], search: false, open: false,
-          actions: ['done', 'undone'],
+          actions: ['done', 'undone', 'edit', 'delete'],
           tabs: [{ id: 'today', label: 'Today' }, { id: 'week', label: 'This week' },
             { id: 'later', label: 'Later' }, { id: 'done', label: 'Done' }] },
         { app: 'calendar', title: 'Calendar', kind: 'event', kinds: ['event'], search: false, open: false, actions: [],
@@ -645,6 +645,53 @@ try {
     assert.equal((await act('draft-3', { action: 'delete' })).body.line, null, 'no chat named: no line')
   })
 
+  await check('Reminders: a reminder edited and deleted by hand in its row; every refusal of a change', async () => {
+    const id = await chat()
+    const week = (await get('/v0/apps/reminders/items?tab=week')).body.rows
+    const train = week.find((row) => row.text === 'Book the train to Lisbon')
+    assert.match(train.date, /^\d{4}-\d{2}-\d{2}$/, 'its day as stored')
+    assert.equal(train.time, null, 'no time')
+    const bill = week.find((row) => row.text === 'Pay the electricity bill')
+    assert.equal(bill.time, '09:00', 'its time as stored, on a 24-hour clock')
+
+    const act = (row, body) => post(`/v0/apps/reminders/items/${row.ref.id}/act`, body)
+    const fields = { text: 'Book the train to Porto', date: train.date, time: '18:30' }
+    const edited = await act(train, { action: 'edit', fields, thread_id: id })
+    assert.deepEqual(edited.body, { changed: [train.ref], line: 'You changed the reminder "Book the train to Porto".' })
+    const turn = (await get(`/v0/threads/${id}`)).body.turns.at(-1)
+    assert.deepEqual(turn.parts.at(-1), { type: 'hand', line: edited.body.line, refs: [train.ref] })
+    const moved = (await get('/v0/apps/reminders/items?tab=week')).body.rows.find((row) => row.ref.id === train.ref.id)
+    assert.deepEqual([moved.text, moved.date, moved.time], ['Book the train to Porto', train.date, '18:30'])
+    assert.match(moved.when, / at 6:30 PM$/, 'when, as the person reads it')
+
+    const insurance = (await get('/v0/apps/reminders/items?tab=later')).body.rows.find((row) => row.text === 'Renew the car insurance')
+    const later = await act(train, { action: 'edit', fields: { ...fields, date: insurance.date, time: '' } })
+    assert.equal(later.body.line, null, 'no chat named: no line')
+    assert.ok(!(await get('/v0/apps/reminders/items?tab=week')).body.rows.some((row) => row.ref.id === train.ref.id), 'off This week')
+    const there = (await get('/v0/apps/reminders/items?tab=later')).body.rows.find((row) => row.ref.id === train.ref.id)
+    assert.deepEqual([there.date, there.time], [insurance.date, null], 'on Later, its time gone')
+
+    const now = { ...fields, date: insurance.date, time: '' }
+    await refused(act(train, { action: 'edit', fields: now }), 422, 'unchanged', 'as it is already')
+    await refused(act(train, { action: 'edit', fields: { ...now, text: '  ' } }), 422, 'text', 'no text')
+    await refused(act(train, { action: 'edit', fields: { ...now, date: 'tomorrow' } }), 422, 'date', 'not a day')
+    await refused(act(train, { action: 'edit', fields: { ...now, date: '2099-02-30' } }), 422, 'date', 'no such day')
+    await refused(act(train, { action: 'edit', fields: { ...now, time: '25:00' } }), 422, 'time', 'not a time')
+    await refused(act(train, { action: 'edit' }), 422, 'fields', 'no fields')
+    await refused(act(train, { action: 'edit', fields: { text: 'x' } }), 422, 'fields', 'not all three')
+    await refused(act(train, { action: 'edit', fields: { ...now, done: 'yes' } }), 422, 'fields', 'a field it has not')
+    await refused(act(train, { action: 'edit', fields: { ...now, time: null } }), 422, 'fields', 'a field not a string')
+    await refused(act(train, { action: 'edit', fields: { ...now, text: 'Changed meanwhile' } }), 409, 'changed', 'Splash changed it meanwhile')
+    await refused(act(train, { action: 'edit', fields: now, thread_id: 7 }), 422, 'thread_id', 'thread_id not a string')
+    await refused(post('/v0/apps/reminders/items/9999/act', { action: 'delete' }), 404, 'not_found', 'no such reminder')
+
+    const deleted = await act(insurance, { action: 'delete', thread_id: id })
+    assert.deepEqual(deleted.body, { changed: [insurance.ref], line: 'You deleted the reminder "Renew the car insurance".' })
+    await refused(act(insurance, { action: 'delete' }), 404, 'not_found', 'deleted')
+    const left = (await get('/v0/apps/reminders/items?tab=later')).body.rows
+    assert.ok(!left.some((row) => row.ref.id === insurance.ref.id), 'off the tab')
+  })
+
   await check('Mail with Gmail signed out: 409 not_connected', async () => {
     const [email] = (await get('/v0/apps/mail/items')).body.rows
     await post('/v0/connections/gmail/signout')
@@ -900,6 +947,10 @@ try {
     assert.deepEqual(files, [], 'the files added before are gone')
     const drafts = (await get('/v0/apps/mail/items?tab=drafts')).body.rows
     assert.deepEqual(drafts.map((row) => row.ref.id), ['draft-3', 'draft-2', 'draft-1'], 'the drafts as they were')
+    const week = (await get('/v0/apps/reminders/items?tab=week')).body.rows
+    assert.ok(week.some((r) => r.text === 'Book the train to Lisbon' && r.time === null), 'the reminder edited before, as it was')
+    const later = (await get('/v0/apps/reminders/items?tab=later')).body.rows
+    assert.ok(later.some((r) => r.text === 'Renew the car insurance'), 'and the one deleted, back')
   })
 
   console.log(`\nAll ${checks} checks passed.`)

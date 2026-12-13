@@ -7,7 +7,7 @@ user's own text, trusted as `list_reminders`' result is: not fenced, and never c
 as a stranger's. The page reads them through `PROVIDER` (a tab's list in batches of
 `BATCH`, by a cursor that holds the last row's place in the list's order, so a reminder
 added or removed between batches is neither skipped nor shown twice; reminders by id; a
-reminder marked done or not done by hand). A list `list_reminders` finds in a chat turn
+reminder marked done or not done, edited or deleted by hand). A list `list_reminders` finds in a chat turn
 is shown to the person (`receipt`: the result's ``shown``), also when it is empty, and
 the model is told only how many (none: what it asked for found nothing); a list asked with a tab's arguments is that tab's list, so the model's list of
 today holds the overdue ones too. A change made in a chat turn names its reminder by its
@@ -24,9 +24,9 @@ from datetime import date as Day
 from datetime import timedelta
 
 from assistant import app_view, clock
-from assistant.app_view import BadRequest, Item, Listed, NotFound, Ref, What
+from assistant.app_view import BadRequest, Conflict, Item, Listed, NotFound, Ref, What
 from assistant.tools import store, when
-from assistant.tools.tool import ToolResult
+from assistant.tools.tool import Failure, ToolResult
 
 LIST_TOOL = "list_reminders"
 KIND = "reminder"
@@ -80,6 +80,12 @@ DELETED = ('Deleted "{text}".', 'Deleted: "{text}".')
 ADDED = ('Added "{text}" for {stored}.', 'Added: "{text}", {when}.')
 
 _COLUMNS = "id,text,date,time,done"
+
+# The changes by hand besides a tick (`Reminders.act`), and the fields of an edit.
+EDIT, DELETE = "edit", "delete"
+FIELDS = ("text", "date", "time")
+# A reminder as it was read: the write that changes it by hand holds only while it is so.
+_AS_READ = "text IS ? AND date IS ? AND time IS ? AND done IS ?"
 
 
 @dataclass(frozen=True)
@@ -146,7 +152,8 @@ def _found(asked: _Asked, tab: str | None) -> list[sqlite3.Row]:
 
 def _item(row: sqlite3.Row) -> Item:
     """A stored reminder as a list shows it: its text, when it is (as the person reads
-    it), whether it is done and whether it is overdue; its line for the model is
+    it, and as stored, its day and time, for the form that edits it), whether it is
+    done and whether it is overdue; its line for the model is
     `Call the bank | Friday, December 4 at 5:00 PM | overdue`."""
     text = row["text"]
     at = when.in_words(Day.fromisoformat(row["date"]), row["time"])
@@ -159,7 +166,14 @@ def _item(row: sqlite3.Row) -> Item:
         parts.append("done")
     return Item(
         Ref(KIND, str(row["id"])),
-        {"text": text, "when": at, "done": done, "overdue": overdue},
+        {
+            "text": text,
+            "when": at,
+            "date": row["date"],
+            "time": row["time"],
+            "done": done,
+            "overdue": overdue,
+        },
         " | ".join(parts),
     )
 
@@ -232,7 +246,7 @@ class Reminders:
     tabs = TABS
     labels = LABELS
     search = False
-    actions = ("done", "undone")
+    actions = ("done", "undone", EDIT, DELETE)
     opens = False
 
     def list(self, tab: str | None, q: str | None, cursor: str | None) -> Listed:
@@ -273,12 +287,22 @@ class Reminders:
         text: str | None = None,
         fields: dict[str, str] | None = None,
     ) -> Sequence[Ref]:
-        """Mark the reminder done ("done") or not done ("undone")."""
+        """Mark the reminder done ("done") or not done ("undone"); or edit it ("edit",
+        with its `fields` ``text``, ``date`` and ``time``, all three) or delete it
+        ("delete"). An edit is checked by the reminder tools' own checks
+        (`tools.reminders`): an empty text (`BadRequest` "text"), a day that is not
+        YYYY-MM-DD ("date"), a time that can not be read ("time"; an empty one leaves
+        the reminder with no time), the reminder as it is already ("unchanged");
+        `fields` that are not those three strings is "fields". An edit or a delete is
+        refused when the reminder changed between its read here and the write
+        (`Conflict` "changed"); `NotFound` when it is gone."""
         if action not in self.actions:
             raise BadRequest("action")
         rid = reminder_id(id)
         if rid is None:
             raise NotFound(id)
+        if action in (EDIT, DELETE):
+            return _by_hand(id, rid, action, fields)
         store.ensure_ready()
         with store.connect() as conn:
             changed = conn.execute(
@@ -291,6 +315,70 @@ class Reminders:
 
 
 PROVIDER = Reminders()
+
+
+def _by_hand(
+    id: str, rid: int, action: str, fields: dict[str, str] | None
+) -> Sequence[Ref]:
+    """The reminder `rid` edited or deleted by hand (`Reminders.act`)."""
+    from assistant.tools import reminders as tool  # the tools import this module
+
+    row = stored([id]).get(id)
+    if row is None:
+        raise NotFound(id)
+    as_read = [row["text"], row["date"], row["time"], row["done"]]
+    if action == DELETE:
+        store.ensure_ready()
+        with store.connect() as conn:
+            gone = conn.execute(
+                f"DELETE FROM reminders WHERE id=? AND {_AS_READ}", [rid, *as_read]
+            ).rowcount
+        if not gone:
+            _not_written(id)
+        return [Ref(KIND, str(rid))]
+    text, day, at = _edit_fields(fields)
+    for word, check, value in (
+        ("text", tool._text, text),
+        ("date", when.day, day),
+        ("time", tool._time, at),
+    ):
+        try:
+            check(value)
+        except Failure:
+            raise BadRequest(word) from None
+    try:
+        _, columns, _ = tool._change(rid, None, text, day, at, None)
+    except Failure:  # the checks above passed: it reads that way, or it is gone
+        if not stored([id]):
+            raise NotFound(id) from None
+        raise BadRequest("unchanged") from None
+    with store.connect() as conn:
+        written = conn.execute(
+            f"UPDATE reminders SET {', '.join(f'{c}=?' for c in columns)} "
+            f"WHERE id=? AND {_AS_READ}",
+            [*columns.values(), rid, *as_read],
+        ).rowcount
+    if not written:
+        _not_written(id)
+    return [Ref(KIND, str(rid))]
+
+
+def _edit_fields(fields: dict[str, str] | None) -> tuple[str, str, str]:
+    """An edit's ``text``, ``date`` and ``time``: exactly those three, each a string;
+    any other `fields` is a `BadRequest` ("fields")."""
+    if not isinstance(fields, dict) or set(fields) != set(FIELDS):
+        raise BadRequest("fields")
+    if not all(isinstance(fields[name], str) for name in FIELDS):
+        raise BadRequest("fields")
+    return fields["text"], fields["date"], fields["time"]
+
+
+def _not_written(id: str) -> None:
+    """A change by hand wrote nothing: the reminder is gone (`NotFound`), or it changed
+    since it was read here (`Conflict` "changed")."""
+    if not stored([id]):
+        raise NotFound(id)
+    raise Conflict("changed")
 
 
 def receipt(

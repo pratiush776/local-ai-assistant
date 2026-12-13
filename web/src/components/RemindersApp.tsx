@@ -1,11 +1,14 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { reminderTickId } from '../core/reminders'
+import { flushSync } from 'react-dom'
+import type { ChangeOutcome } from '../core/hand'
+import { reminderEditId, reminderTickId, type ReminderFields } from '../core/reminders'
 import type { ReminderRow, Ref } from '../core/types'
 import { IslandCheer } from '../theme/island'
 import { curve, motionMs, reducedMotion, useRowsArrive } from '../theme/motion'
 import { WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
-import { CheckIcon } from './Icons'
+import { CheckIcon, PencilIcon } from './Icons'
+import { ReminderEdit } from './ReminderEdit'
 
 /** How long a ticked row stays on its list, ticked, before it leaves (ms). */
 export const TICK_HOLD_MS = 600
@@ -75,6 +78,13 @@ function drawnRows(list: ReminderRow[], ticks: Record<string, Tick>, leaving: Le
  * waiting question is about takes no tick, and says so. When ticks empty Today, the list
  * says it is all done; when the person's own tick did, Splash cheers on the island too. A
  * list opened empty only says it is empty.
+ *
+ * Each row has a quiet Edit at its right (a pencil, named for the reminder): where a fine
+ * pointer has room it shows under the pointer or the focus, elsewhere it is always there;
+ * the keyboard reaches it on every row. It opens the row's form in place (ReminderEdit),
+ * one row at a time: the other rows' Edit is put away meanwhile, and the row's tick waits.
+ * Cancel or Escape closes it, the focus back on its Edit. A row a waiting question is
+ * about has no Edit.
  */
 export function ReminderRows({
   rows: list,
@@ -83,6 +93,7 @@ export function ReminderRows({
   wait,
   changing,
   onTick,
+  onEdit,
 }: {
   rows: ReminderRow[]
   /** The list's name (`listName`). */
@@ -94,8 +105,15 @@ export function ReminderRows({
   changing: Ref[]
   /** Sends the tick of `row`; true once the backend has made it. */
   onTick: (action: 'done' | 'undone', row: ReminderRow) => Promise<boolean>
+  /**
+   * Sends an edit or a delete of `row`, answered with how it was taken; made, or closed by
+   * the answer, the island hands the focus on once the form is gone.
+   */
+  onEdit: (action: 'edit' | 'delete', row: ReminderRow, fields?: ReminderFields) => Promise<ChangeOutcome>
 }) {
   const cheer = useContext(IslandCheer)
+  // The row whose form is open, by its key; one at a time.
+  const [editing, setEditing] = useState<string | null>(null)
   const [ticks, setTicks] = useState<Record<string, Tick>>({})
   const [leaving, setLeaving] = useState<Leaving[]>([])
   const [finished, setFinished] = useState(false)
@@ -222,7 +240,21 @@ export function ReminderRows({
     )
   }
 
+  async function edit(key: string, row: ReminderRow, action: 'edit' | 'delete', fields?: ReminderFields) {
+    const outcome = await onEdit(action, row, fields)
+    // The form goes at once, so the focus the island hands on finds the row drawn again.
+    if (outcome.done || outcome.close) flushSync(() => setEditing((now) => (now === key ? null : now)))
+    return outcome
+  }
+
+  function cancel(key: string, pos: number) {
+    setEditing((now) => (now === key ? null : now))
+    requestAnimationFrame(() => document.getElementById(reminderEditId(pos))?.focus())
+  }
+
   const rows = drawnRows(list, ticks, leaving)
+  // A form whose row has left the list closes.
+  if (editing !== null && !rows.some((each) => each.key === editing && !each.leaving)) setEditing(null)
   if (rows.length === 0) {
     return (
       <p
@@ -245,6 +277,11 @@ export function ReminderRows({
           asking={going ? null : wait(row.ref)}
           waiting={key in ticks}
           leaving={going}
+          editing={editing === key}
+          editable={editing === null}
+          onStartEdit={() => setEditing(key)}
+          onCancelEdit={() => cancel(key, row.pos)}
+          onEdit={(action, fields) => edit(key, row, action, fields)}
           place={(item) => {
             if (item) items.current.set(key, item)
             else items.current.delete(key)
@@ -261,8 +298,13 @@ function Row({
   asking,
   waiting,
   leaving,
+  editing,
+  editable,
   place,
   onTick,
+  onStartEdit,
+  onCancelEdit,
+  onEdit,
 }: {
   row: ReminderRow
   /** A question waits on it (`RowWait`): it takes no tick; `null` while none does. */
@@ -271,17 +313,25 @@ function Row({
   waiting: boolean
   /** It has left the list and is on its way out: not a control any more. */
   leaving: boolean
+  /** Its form is open in its place. */
+  editing: boolean
+  /** No row's form is open: its Edit is there. */
+  editable: boolean
   place: (item: HTMLLIElement | null) => void
   onTick: () => void
+  onStartEdit: () => void
+  onCancelEdit: () => void
+  onEdit: (action: 'edit' | 'delete', fields?: ReminderFields) => Promise<ChangeOutcome>
 }) {
   const locked = asking !== null
-  const off = locked || waiting || leaving
+  const off = locked || waiting || leaving || editing
+  const canEdit = editable && !locked && !waiting && !leaving
   return (
     <li
       ref={place}
       inert={leaving}
       aria-hidden={leaving || undefined}
-      className={`grid grid-cols-[1.25rem_2.75rem_minmax(0,1fr)] items-start gap-x-1 border-t border-rule px-5 py-0.5 text-row leading-[1.4] @max-[32rem]:px-3.5 ${
+      className={`group/row grid grid-cols-[1.25rem_2.75rem_minmax(0,1fr)_2.75rem] items-start gap-x-1 border-t border-rule ps-5 pe-3 py-0.5 text-row leading-[1.4] @max-[32rem]:ps-3.5 @max-[32rem]:pe-1.5 ${
         locked ? 'bg-tint' : ''
       }`}
       data-row={leaving ? undefined : row.pos}
@@ -299,27 +349,45 @@ function Row({
         type="button"
         id={leaving ? undefined : reminderTickId(row.pos)}
         aria-label={`Mark "${row.text}" as ${row.done ? 'not done' : 'done'}`}
-        aria-disabled={locked || undefined}
+        aria-disabled={locked || editing || undefined}
         // Excluded from the press motion of index.css while the row waits.
         data-disabled={off ? '' : undefined}
         onClick={off ? undefined : onTick}
         className={`group flex size-11 items-center justify-center rounded-full ${
-          locked ? 'cursor-default' : 'cursor-pointer'
+          locked || editing ? 'cursor-default' : 'cursor-pointer'
         } ${off ? '' : 'active:scale-94'}`}
       >
         <TickMark done={row.done} hover={!off} />
       </button>
-      <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 pt-3 pb-2.5">
-        <StruckText text={row.text} done={row.done} />
-        <span
-          className={`min-w-0 text-meta text-ink-muted tabular-nums ${row.overdue ? 'font-semibold' : ''}`}
-        >
-          {row.overdue && 'Overdue · '}
-          {row.when}
-        </span>
-        {row.done && <span className="sr-only">Done.</span>}
-        {asking && <WaitingLine onGoTo={asking.onGoTo} className="basis-full" />}
-      </div>
+      {editing ? (
+        <ReminderEdit row={row} onChange={onEdit} onCancel={onCancelEdit} />
+      ) : (
+        <>
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 pt-3 pb-2.5">
+            <StruckText text={row.text} done={row.done} />
+            <span
+              className={`min-w-0 text-meta text-ink-muted tabular-nums ${row.overdue ? 'font-semibold' : ''}`}
+            >
+              {row.overdue && 'Overdue · '}
+              {row.when}
+            </span>
+            {row.done && <span className="sr-only">Done.</span>}
+            {asking && <WaitingLine onGoTo={asking.onGoTo} className="basis-full" />}
+          </div>
+          {canEdit && (
+            <button
+              type="button"
+              id={reminderEditId(row.pos)}
+              aria-label={`Edit "${row.text}"`}
+              onClick={onStartEdit}
+              // Where a fine pointer has room, it shows under the pointer or the focus.
+              className="flex size-11 cursor-pointer items-center justify-center rounded-full text-ink-muted transition-opacity duration-(--motion-fast) ease-out pointer-fine:hover:text-ink pointer-fine:@min-[32rem]:opacity-0 pointer-fine:@min-[32rem]:group-hover/row:opacity-100 pointer-fine:@min-[32rem]:group-focus-within/row:opacity-100"
+            >
+              <PencilIcon />
+            </button>
+          )}
+        </>
+      )}
     </li>
   )
 }

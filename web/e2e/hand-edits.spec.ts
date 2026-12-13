@@ -3,10 +3,12 @@ import type { Page, Request } from '@playwright/test'
 import { expect, test } from './fixtures'
 
 // Changes made by hand inside an app: a draft of Mail's Drafts tab opened, read, edited
-// and deleted. Against the stand-in (mock/server.mjs), which starts each test afresh with
-// three drafts, newest first: a reply to Mark Davies (draft-3), the garden plan to Priya
-// (draft-2), and a reply about the boiler (draft-1). Opening and going back send nothing;
-// an edit and a delete are the changes, sent by hand (`…/act`).
+// and deleted; a reminder edited or deleted in its row. Against the stand-in
+// (mock/server.mjs), which starts each test afresh with three drafts, newest first: a reply
+// to Mark Davies (draft-3), the garden plan to Priya (draft-2), and a reply about the boiler
+// (draft-1); and with Today's reminders: the library book (overdue), the dentist, and the
+// receipt at 5:00 PM. Opening and going back send nothing; an edit and a delete are the
+// changes, sent by hand (`…/act`).
 
 const WIDTHS = [320, 390, 720, 864, 1024, 1440, 1920]
 const HEIGHT = 900
@@ -65,11 +67,11 @@ async function openDrafts(page: Page) {
   await expect(rows(page)).toHaveCount(3)
 }
 
-/** The changes the page sends from now on: the item, and the body. */
-function actsSent(page: Page): { id: string; body: unknown }[] {
+/** The changes the page sends from now on to the app `app`: the item, and the body. */
+function actsSent(page: Page, app = 'mail'): { id: string; body: unknown }[] {
   const sent: { id: string; body: unknown }[] = []
   page.on('request', (request: Request) => {
-    const match = /\/v0\/apps\/mail\/items\/([^/]+)\/act$/.exec(new URL(request.url()).pathname)
+    const match = new RegExp(`/v0/apps/${app}/items/([^/]+)/act$`).exec(new URL(request.url()).pathname)
     if (match && request.method() === 'POST') sent.push({ id: match[1], body: request.postDataJSON() })
   })
   return sent
@@ -286,4 +288,183 @@ test('screenshots: the Drafts list, a draft open, a draft being edited, at 720 a
   await button(page, 'Edit').click()
   await field(page, 'Subject').fill('Re: Hiking trip Saturday (and lunch after?)')
   await shoot('draft-editing')
+})
+
+const reminders = (page: Page) => page.getByRole('region', { name: 'Reminders' })
+const reminderRows = (page: Page) => reminders(page).locator('li[data-row]')
+const editOf = (page: Page, text: string) => reminders(page).getByRole('button', { name: `Edit "${text}"`, exact: true })
+const inReminders = (page: Page, name: string) => reminders(page).getByRole('button', { name, exact: true })
+const reminderField = (page: Page, label: string) => reminders(page).getByLabel(label, { exact: true })
+
+/** Reminders on its Today tab, from the Apps menu of the docked panel. */
+async function openReminders(page: Page) {
+  await page.getByRole('button', { name: 'Apps' }).click()
+  await page.getByRole('menuitem', { name: 'Reminders' }).click()
+  await grown(page)
+  await expect(reminderRows(page)).toHaveCount(3)
+}
+
+test('a reminder edited by hand in its row: a quiet Edit, the form in place, saved; the row at its new place, the focus on it; its line in the chat', async ({ page }) => {
+  await openChat(page)
+  const sent = actsSent(page, 'reminders')
+  await openReminders(page)
+
+  // Where a fine pointer has room, the Edit shows under the pointer, and under the focus.
+  const edit = editOf(page, 'Call the dentist')
+  await page.mouse.move(0, 0)
+  await expect(edit).toHaveCSS('opacity', '0')
+  await reminderRows(page).nth(1).hover()
+  await expect(edit).toHaveCSS('opacity', '1')
+  await page.mouse.move(0, 0)
+  await edit.focus()
+  await expect(edit).toHaveCSS('opacity', '1')
+
+  await edit.click()
+  await expect(reminderField(page, 'Reminder')).toBeFocused()
+  await expect(reminderField(page, 'Reminder')).toHaveValue('Call the dentist')
+  await expect(reminderField(page, 'Date')).toHaveAttribute('type', 'date')
+  await expect(reminderField(page, 'Date')).toHaveValue(/^\d{4}-\d{2}-\d{2}$/)
+  await expect(reminderField(page, 'Time')).toHaveAttribute('type', 'time')
+  await expect(reminderField(page, 'Time')).toHaveValue('')
+  // One row at a time: the other rows' Edit is put away while the form is open.
+  await expect(reminders(page).getByRole('button', { name: /^Edit "/ })).toHaveCount(0)
+  const day = await reminderField(page, 'Date').inputValue()
+
+  await reminderField(page, 'Reminder').fill('Call the dentist about the crown')
+  await reminderField(page, 'Time').fill('18:00')
+  await inReminders(page, 'Save').click()
+
+  // After the receipt at 5:00 PM now: third on the list, the focus on its Edit.
+  await expect(reminderRows(page).nth(2)).toContainText('Call the dentist about the crown')
+  await expect(reminderRows(page).nth(2)).toContainText('at 6:00 PM')
+  await expect(editOf(page, 'Call the dentist about the crown')).toBeFocused()
+  await expect(page.locator('main').getByText('You changed the reminder "Call the dentist about the crown".')).toBeVisible()
+  expect(sent).toEqual([
+    {
+      id: '2',
+      body: expect.objectContaining({
+        action: 'edit',
+        fields: { text: 'Call the dentist about the crown', date: day, time: '18:00' },
+      }),
+    },
+  ])
+
+  // A day after this week: it leaves Today, and the focus goes to the row in its place.
+  await editOf(page, 'Call the dentist about the crown').click()
+  await reminderField(page, 'Date').fill('2099-01-01')
+  await page.keyboard.press('Enter')
+  await expect(reminderRows(page)).toHaveCount(2)
+  await expect(reminders(page).getByText('Call the dentist about the crown')).toHaveCount(0)
+  await expect(reminders(page).getByRole('button', { name: 'Mark "Submit the receipt" as done' })).toBeFocused()
+})
+
+test('a refused reminder edit says why under the form, the focus in its field; Escape and Cancel close it, the focus on Edit; the tick of the row edited waits', async ({ page }) => {
+  await openChat(page)
+  const sent = actsSent(page, 'reminders')
+  await openReminders(page)
+  await editOf(page, 'Submit the receipt').click()
+
+  await reminderField(page, 'Reminder').fill('   ')
+  await inReminders(page, 'Save').click()
+  await expect(reminders(page).getByText('A reminder needs some text.')).toBeVisible()
+  await expect(reminderField(page, 'Reminder')).toBeFocused()
+  await expect(reminderField(page, 'Reminder')).toHaveAttribute('aria-invalid', 'true')
+
+  await reminderField(page, 'Reminder').fill('Submit the receipt')
+  await reminderField(page, 'Date').fill('')
+  await inReminders(page, 'Save').click()
+  await expect(reminders(page).getByText("That isn't a date.")).toBeVisible()
+  await expect(reminderField(page, 'Date')).toBeFocused()
+
+  // The tick of the row being edited takes no press meanwhile.
+  const tick = reminders(page).getByRole('button', { name: 'Mark "Submit the receipt" as done' })
+  await expect(tick).toHaveAttribute('aria-disabled', 'true')
+  await tick.click({ force: true })
+  await expect(reminderRows(page)).toHaveCount(3)
+
+  await reminderField(page, 'Date').focus()
+  await page.keyboard.press('Escape')
+  await expect(reminderField(page, 'Reminder')).toHaveCount(0)
+  await expect(editOf(page, 'Submit the receipt')).toBeFocused()
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+
+  await editOf(page, 'Submit the receipt').click()
+  await reminderField(page, 'Reminder').fill('Something else')
+  await inReminders(page, 'Cancel').click()
+  await expect(editOf(page, 'Submit the receipt')).toBeFocused()
+  await expect(reminderRows(page).nth(2)).toContainText('Submit the receipt')
+
+  // Saved as it is: the form closes, saying nothing.
+  await editOf(page, 'Submit the receipt').click()
+  await inReminders(page, 'Save').click()
+  await expect(reminderField(page, 'Reminder')).toHaveCount(0)
+  await expect(editOf(page, 'Submit the receipt')).toBeFocused()
+  expect(sent.map((each) => (each.body as { action: string }).action)).toEqual(['edit', 'edit', 'edit'])
+})
+
+test('a reminder deleted by hand: the confirm, Escape keeps it, then Delete; the focus on the row in its place, its line in the chat', async ({ page }) => {
+  await openChat(page)
+  const sent = actsSent(page, 'reminders')
+  await openReminders(page)
+  await editOf(page, 'Call the dentist').click()
+
+  await inReminders(page, 'Delete').click()
+  await expect(reminders(page).getByRole('group', { name: 'Delete this reminder?' })).toBeVisible()
+  await expect(inReminders(page, 'Keep it')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(inReminders(page, 'Delete')).toBeFocused()
+  await expect(reminderField(page, 'Reminder')).toBeVisible()
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+
+  await inReminders(page, 'Delete').click()
+  await reminders(page).getByRole('group', { name: 'Delete this reminder?' }).getByRole('button', { name: 'Delete' }).click()
+  await expect(reminderRows(page)).toHaveCount(2)
+  await expect(reminders(page).getByText('Call the dentist')).toHaveCount(0)
+  await expect(reminders(page).getByRole('button', { name: 'Mark "Submit the receipt" as done' })).toBeFocused()
+  await expect(page.locator('main').getByText('You deleted the reminder "Call the dentist".')).toBeVisible()
+  expect(sent).toEqual([{ id: '2', body: expect.objectContaining({ action: 'delete' }) }])
+})
+
+test('where the island is narrow the Edit of every reminder row is always there', async ({ page }) => {
+  await openChat(page)
+  await openReminders(page)
+  await page.setViewportSize({ width: 390, height: HEIGHT })
+  await page.mouse.move(0, 0)
+  for (const text of ['Return the library book', 'Call the dentist', 'Submit the receipt']) {
+    await expect(editOf(page, text)).toHaveCSS('opacity', '1')
+  }
+})
+
+test('screenshots: a reminder being edited and its delete confirm, at 720 and 1440 in both themes; nothing scrolls sideways at any check width', async ({ page }) => {
+  test.setTimeout(180_000)
+  const screens = join(test.info().project.testDir, '..', 'test-results', 'hand-edits')
+  await openChat(page)
+  await openReminders(page)
+  await editOf(page, 'Submit the receipt').click()
+  await reminderField(page, 'Reminder').fill('Submit the receipt for the train tickets to Lisbon and back')
+
+  const shoot = async (name: string) => {
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: scheme })
+      for (const width of WIDTHS) {
+        await page.setViewportSize({ width, height: HEIGHT })
+        await expect(page.locator('html')).toHaveAttribute('data-theme', scheme)
+        await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+        await still(page)
+        const sideways = await page.evaluate(() =>
+          [document.documentElement, ...document.querySelectorAll('.island-scroll, .island-content')]
+            .filter((element) => element.scrollWidth > element.clientWidth + 1)
+            .map((element) => element.className),
+        )
+        expect(sideways, `${name} at ${width}, ${scheme}`).toEqual([])
+        if (width === 720 || width === 1440) await page.screenshot({ path: join(screens, `${name}-${width}-${scheme}.png`) })
+      }
+    }
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.setViewportSize({ width: 1440, height: HEIGHT })
+  }
+
+  await shoot('reminder-editing')
+  await inReminders(page, 'Delete').click()
+  await shoot('reminder-delete-confirm')
 })

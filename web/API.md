@@ -36,7 +36,7 @@ to the backend (the page still calls its own origin).
 | `GET /v0/apps` | The apps the island holds, their tabs (see "The island's apps"). | `{"apps": [AppInfo]}` |
 | `GET /v0/apps/{app}/items?tab=&q=&cursor=` | One batch of an app's list. | `{"rows": [Row], "next", "what"}`; refusals below |
 | `GET /v0/apps/{app}/items/{id}` | One item, open (Mail's email or draft, a Knowledge item). | an open item; refusals below |
-| `POST /v0/apps/{app}/items/{id}/act` | A change made by hand (a reminder ticked, a memory corrected or erased, a draft edited or deleted). Body `{"action", "thread_id"}`, with `"text"` or `"fields"` for an action that takes them. | `{"changed": [Ref], "line"}`; refusals below |
+| `POST /v0/apps/{app}/items/{id}/act` | A change made by hand (a reminder ticked, edited or deleted, a memory corrected or erased, a draft edited or deleted). Body `{"action", "thread_id"}`, with `"text"` or `"fields"` for an action that takes them. | `{"changed": [Ref], "line"}`; refusals below |
 | `POST /v0/apps/knowledge/files` | Adds a file to Knowledge by hand. Body: a multipart form, its `file` part and an optional `thread_id`. | `201` `{"changed": [Ref], "line"}`; refusals below |
 | `GET /v0/waiting` | The questions waiting across the chats, oldest first. | `{"waiting": [{"thread_id", "request_id", "title", "thread_title", "refs"}]}` |
 
@@ -474,7 +474,7 @@ holds three kinds). `search`: takes `q`. `open`: has `GET .../items/{id}`. `acti
      "tabs": [{"id": "all", "label": "All"}, {"id": "unread", "label": "Unread"},
               {"id": "starred", "label": "Starred"}, {"id": "drafts", "label": "Drafts"}]},
     {"app": "reminders", "title": "Reminders", "kind": "reminder", "kinds": ["reminder"],
-     "search": false, "open": false, "actions": ["done", "undone"],
+     "search": false, "open": false, "actions": ["done", "undone", "edit", "delete"],
      "tabs": [{"id": "today", "label": "Today"}, {"id": "week", "label": "This week"},
               {"id": "later", "label": "Later"}, {"id": "done", "label": "Done"}]},
     {"app": "calendar", "title": "Calendar", "kind": "event", "kinds": ["event"],
@@ -550,7 +550,9 @@ address it is to, `preview` the first words of its text (at most 120 characters,
 lines joined by spaces), `when` when it was last changed, written as a Mail row's.
 
 The rows of the other apps: Reminders
-`{"ref", "pos", "text", "when", "done", "overdue"}`; Calendar
+`{"ref", "pos", "text", "when", "date", "time", "done", "overdue"}` (`date` the day as
+stored, `YYYY-MM-DD`, and `time` the time of day, `HH:MM` on a 24-hour clock or `null`:
+what the row's form starts from; `when` is the two as the person reads them); Calendar
 `{"ref", "pos", "title", "when", "where", "invited_by"}` (`where` may be `null`;
 `invited_by` is the address of who sent an invitation, `null` for the person's own
 event); Clock (still to come today, no tabs) `{"ref", "pos", "text", "when"}`.
@@ -701,7 +703,8 @@ What each kind shows:
 A change made by hand. `thread_id` (optional) names the chat on the screen, where the
 quiet line is written. `text` (optional) is the person's new words, for an action that
 takes them (Knowledge's `correct`); `fields` (optional) an object of strings, the item's
-new field values, for an edit (Mail's `edit` of a draft); other actions leave them unread.
+new field values, for an edit (Mail's `edit` of a draft, Reminders' `edit`); other actions
+leave them unread.
 
 `POST /v0/apps/reminders/items/42/act` with `{"action": "done", "thread_id": "c8a1f0e2"}`:
 
@@ -800,6 +803,39 @@ The page says a refusal under the draft's form, the field it is about taking the
 "That isn't an email address.", "A draft needs a subject.", "A draft needs some text.";
 `changed` closes the form with "This draft just changed. Look at it again.", and a draft
 gone (`404`) with "This draft is no longer there.".
+
+Reminders, besides a tick, edits a reminder or deletes it, with the same checks Splash's
+own `update_reminder` makes. The call does not ask: the page asks the person before a
+delete.
+
+- `{"action": "edit", "fields": {"text": "Call the bank about the card", "date":
+  "2024-05-16", "time": "17:00"}}` puts the three fields, all of them, in the reminder's
+  place (the same ref; it moves to its place by day and time, on its tab or onto
+  another): `"line": "You changed the reminder \"Call the bank about the card\"."`. The
+  text is kept with its end spaces cut; `date` is a day, `YYYY-MM-DD`; `time` a time of
+  day as Splash reads one (`17:00`, `5 PM`), or `""` for none. Whether it is done is left
+  as it is.
+- `{"action": "delete"}` deletes the reminder: `"line": "You deleted the reminder \"Call
+  the bank\"."`.
+
+A line names the reminder by its text, as a tick's does: as it is after an edit, as it was
+for a delete. A question Splash asks about a reminder waits on its ref, so it is not changed
+by hand meanwhile (`waiting`). Besides the refusals above:
+
+| Case | Answer |
+|---|---|
+| `edit` with `fields` that are not exactly `text`, `date` and `time` | `422` `{"error": "fields"}` |
+| `edit` with a `text` empty after trimming | `422` `{"error": "text"}` |
+| `edit` with a `date` that is not a day `YYYY-MM-DD` | `422` `{"error": "date"}` |
+| `edit` with a `time` that is not a time of day (and not `""`) | `422` `{"error": "time"}` |
+| `edit` with the reminder's own text, day and time | `422` `{"error": "unchanged"}` |
+| the reminder changed since the call read it (Splash changed it meanwhile) | `409` `{"error": "changed"}` |
+
+The page says a refusal under the row's form, the field it is about taking the focus:
+"A reminder needs some text.", "That isn't a date.", "That isn't a time."; `unchanged`
+closes the form, saying nothing; `changed` closes it with "This reminder just changed.
+Look at it again." where the island says what failed, and a reminder gone (`404`) with
+"This reminder is no longer there.".
 
 ### `POST /v0/apps/knowledge/files`
 

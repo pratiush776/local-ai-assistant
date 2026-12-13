@@ -70,6 +70,7 @@ function mail(rows: DraftRow[], open: Look['open'] = null, item?: OpenDraft) {
       onOpenChat={noop}
       onTick={async () => true}
       onChange={async () => ({ done: true })}
+      onReminder={async () => ({ done: true })}
       onDraft={async () => ({ done: true })}
       leavingRef={{ current: null }}
       adding={false}

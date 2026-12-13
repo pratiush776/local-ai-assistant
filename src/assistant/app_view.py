@@ -156,7 +156,7 @@ class Provider(Protocol):
     ) -> Sequence[Ref]:
         """Do a change by hand; the refs it changed. `text` is the person's new words
         for an action that takes them (Knowledge's "correct"), `fields` the new values
-        of an item's fields for an edit (a draft's); an action that takes
+        of an item's fields for an edit (a draft's, a reminder's); an action that takes
         neither leaves them unread."""
         ...
 

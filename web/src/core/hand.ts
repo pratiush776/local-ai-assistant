@@ -3,7 +3,9 @@
  * Knowledge, a draft opened in Mail. Its actions, the form where the item's words are
  * changed (`correcting`, holding what the form holds: a memory's words, a draft's fields),
  * and the confirm before the item is removed (`erasing`). Each app writes its own words
- * and its own lines for a refusal; the steps are the same.
+ * and its own lines for a refusal; the steps are the same. A reminder's row edited in
+ * place (components/ReminderEdit.tsx) keeps steps of its own, with the same outcome and
+ * buttons.
  */
 
 /**
