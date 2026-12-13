@@ -2157,6 +2157,8 @@ def _run_tool(
     if isinstance(data.get("shown"), dict) and not result.failed:
         shown = snapshot.from_tool(request["id"], data["shown"])
     words = apps.APPS.get(shown.app) if shown is not None else None
+    if words is not None:
+        words = words.of(shown.what)  # a tab's own words: Mail's drafts
     listed = (
         words is not None
         and request["name"] == words.list_tool

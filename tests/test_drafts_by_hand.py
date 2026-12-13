@@ -300,7 +300,7 @@ def test_the_drafts_tab_on_the_screen_reads_as_the_users_own_list():
         f"1. person0@example.org | Subject 0 | changed {one}\n"
         f"2. person1@example.org | Subject 1 | changed {two}\n"
         "The user can see this list: do not read it out. These numbers are not draft "
-        "ids: list_drafts gives each draft's id."
+        "ids: an open draft shows its id."
     )
     assert rendered.outside_text is False  # the person's own text: no fence
     assert snapshot.line(screen_of(first, second)) == (
@@ -308,7 +308,7 @@ def test_the_drafts_tab_on_the_screen_reads_as_the_users_own_list():
     )
     PROVIDER.act(f"draft-{second}", "delete")
     assert snapshot.render(screen_of(first, second)).text.endswith(
-        "list_drafts gives each draft's id.\n\n[Draft 2 is no longer there.]"
+        "an open draft shows its id.\n\n[Draft 2 is no longer there.]"
     )
 
 
@@ -334,17 +334,25 @@ def test_an_empty_drafts_tab_and_a_draft_open_on_it():
     assert snapshot.render(opened).text == "[The open draft is no longer there.]"
 
 
-def test_the_screen_tool_names_the_tabs_it_always_named_and_goes_back_to_the_drafts():
+def test_the_screen_tool_goes_to_the_drafts_tab_and_back_to_it():
     first, second = seed({}, {})
     seen = screen_of(open_id=first)
     with pytest.raises(Exception) as asked:
         screen._switch(seen, "")
-    assert str(asked.value) == "Say which tab in tab: All, Unread, Starred."
-    refused = screen._switch(seen, "drafts")
-    assert (
-        str(refused)
-        == 'Mail has no tab called "drafts". Its tabs: All, Unread, Starred.'
+    assert str(asked.value) == "Say which tab in tab: All, Unread, Starred, Drafts."
+    switched = screen._switch(seen, "my drafts")
+    assert not switched.failed
+    assert str(switched) == (
+        "Mail is now open on the screen, showing 2 drafts (drafts). The user can see "
+        "them. Do not read them out."
     )
+    assert switched.data["answer"] == "Switched to Drafts."
+    assert switched.data["shown"]["what"] == DRAFTS
+    assert switched.data["shown"]["open"] is None
+    assert switched.data["shown"]["rows"] == [
+        (Ref("draft", f"draft-{second}"), 1),
+        (Ref("draft", f"draft-{first}"), 2),
+    ]
 
     back = screen._back(seen)
     assert back.data["shown"]["what"] == DRAFTS

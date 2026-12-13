@@ -548,7 +548,8 @@ def _kinds_of(app: str) -> tuple[str, ...]:
 
 def _fence(tool: str | None) -> tuple[str, str]:
     """The untrusted-data fence around text written by others, made by
-    `record.fence_for` for `tool` (the app's list or open tool, as for its results)."""
+    `record.fence_for` for `tool` (the app's list or open tool, as for its results;
+    the app's name for an app with none, Knowledge)."""
     fence = thread_record.fence_for(tool) if tool else None
     return (fence[0], fence[1]) if fence else ("", "")
 
@@ -599,7 +600,8 @@ def render(snapshot: Snapshot) -> Rendered:
             parts.append(words.empty.format(what=snapshot.what.label))
         else:
             head = words.rows_head.format(count=words.count(len(shown)))
-            opening, closing = _fence(words.list_tool) if outside else ("", "")
+            fence = words.list_tool or words.name
+            opening, closing = _fence(fence) if outside else ("", "")
             lines = "\n".join(f"{pos}. {item.line}" for pos, item in shown)
             parts.append(f"{head}\n{opening}{lines}{closing}\n{words.rows_tail}")
     parts += gone_lines
@@ -617,7 +619,8 @@ def render(snapshot: Snapshot) -> Rendered:
                 else OPEN_ALONE.format(noun=words.noun)
             )
             out = snapshot.open.kind in OUTSIDE_KINDS
-            opening, closing = _fence(words.open_tool) if out else ("", "")
+            fence = words.open_tool or words.name
+            opening, closing = _fence(fence) if out else ("", "")
             parts.append(f"{head}\n{opening}{opened_text}{closing}\n{words.open_tail}")
     read_outside = (outside and bool(shown)) or (
         opened_text is not None and snapshot.open.kind in OUTSIDE_KINDS
@@ -678,16 +681,19 @@ def line(snapshot: Snapshot) -> str:
 
 def _reads(snapshot: Snapshot, rendered: Rendered) -> list[str]:
     """The tools whose text written by others `rendered` carries: the app's list tool
-    for its rows, its open tool for its open item (as their results are named)."""
+    for its rows, its open tool for its open item (as their results are named); the
+    app's name for an app with no such tool (Knowledge), as its fence is."""
     words = _words_of(snapshot)
     if not rendered.outside_text or words is None:
         return []
     read = []
     if any(ref not in rendered.gone for ref, _ in snapshot.rows):
-        read.append(words.list_tool)
+        read.append(words.list_tool or words.name)
     opened = snapshot.open is not None and snapshot.open not in rendered.gone
-    if opened and words.open_tool and snapshot.open.kind in OUTSIDE_KINDS:
-        read.append(words.open_tool)
+    if opened and snapshot.open.kind in OUTSIDE_KINDS:
+        name = words.open_tool or words.name
+        if name not in read:
+            read.append(name)
     return read
 
 
@@ -702,8 +708,9 @@ def texts(
     note, as one line (`line`) from then on. Two adds nothing in its turn, as its
     result already holds it: a tool's list the person asked something about, read in
     full as that result's details (`builder.LIST_QUESTION`); and the item an app's open
-    tool opened (Mail's `read_email`), whose result is its text, beside the list it was
-    opened from, which its turn already read with the snapshot it came from. Neither do
+    tool opened (Mail's `read_email`), or a tool whose result holds its text
+    (`App.opened_by`: Mail's `draft_email`), beside the list it was opened from, which
+    its turn already read with the snapshot it came from. Neither do
     a close and the empty list of an app's list tool: their results say it. Also: the
     tools whose text written by others the full ones carry (`_reads`)."""
     ended = {e.turn_id for e in entries if _is(e, "cleared")}
@@ -718,15 +725,18 @@ def texts(
         if e.kind == "assistant"
         for request in e.payload["requests"]
     }
+    every = [
+        words for app in apps.APPS.values() for words in (app, *app.lists.values())
+    ]
     opened = {
         request_id
         for request_id, name in tools.items()
-        if any(name == words.open_tool for words in apps.APPS.values())
+        if any(name == words.open_tool or name in words.opened_by for words in every)
     }
     listing = {
         request_id
         for request_id, name in tools.items()
-        if any(name == words.list_tool for words in apps.APPS.values())
+        if any(name == words.list_tool for words in every)
     }
     messages: dict[str, int] = {}
     results: dict[str, int] = {}

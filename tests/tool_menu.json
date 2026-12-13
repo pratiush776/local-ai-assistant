@@ -484,7 +484,7 @@
   "type": "function",
   "function": {
    "name": "screen",
-   "description": "Move around the app that is open on the screen, when the user asks: back = leave the open item and go back to its list; close = close the app; tab = show one of its tabs, such as Unread; open = open the app named in app. It only changes what is shown. To show emails use find_emails; to open one use read_email.",
+   "description": "Move around the app that is open on the screen, when the user asks: back = leave the open item and go back to its list; close = close the app; tab = show one of its tabs, such as Unread; open = open the app named in app, or the item numbered number. It only changes what is shown. To show emails use find_emails; to open one use read_email.",
    "parameters": {
     "type": "object",
     "properties": {
@@ -496,7 +496,7 @@
        "tab",
        "open"
       ],
-      "description": "back = from the open item to the list; close = close the app; tab = to the tab named in tab; open = open the app named in app."
+      "description": "back = from the open item to the list; close = close the app; tab = to the tab named in tab; open = open the app named in app, or the item numbered number."
      },
      "tab": {
       "type": "string",
@@ -504,7 +504,11 @@
      },
      "app": {
       "type": "string",
-      "description": "For open: the app's name (Mail, Reminders, Calendar or Clock)."
+      "description": "For open: the app's name (Mail, Reminders, Calendar, Clock or Knowledge)."
+     },
+     "number": {
+      "type": "integer",
+      "description": "For open: the item's number on the list on the screen."
      }
     },
     "required": [

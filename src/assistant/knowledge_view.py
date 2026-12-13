@@ -3,9 +3,11 @@ the person: the memories (`memory.store`), the people (`people.store`) and the f
 (`ingest.documents`), newest first, all of them on one tab and each kind on a tab of its
 own; one item opened; a memory corrected or erased by the person.
 
-The model is not told of this app: it has no words in `assistant.apps.APPS`, so no tool
-lists or opens it, and a message's screen naming it reads to the model as nothing open
-(`api.app`). People and files are only read here. A change by hand acts on a memory
+Its words for the model are `APP`: `screen` opens it, its tabs and an item by its
+number, and the model reads its rows (`Item.line`) and an item opened (its ``"text"``)
+as the page shows them. A memory and a person are the person's own text; a file's is
+someone else's (`app_view.OUTSIDE_KINDS`), fenced where the model reads it. People and
+files are only read here. A change by hand acts on a memory
 (an erase also on the write-up of the chat it came from, `Knowledge._erase`), on the
 worker that serialises the memory panel's edits
 (`memory.background.after_pending_writes`); its quiet line in the chat names no text
@@ -35,6 +37,7 @@ import httpx
 
 from assistant import ingest
 from assistant.app_view import (
+    App,
     BadRequest,
     Conflict,
     Item,
@@ -110,6 +113,30 @@ NOTES = "Notes"
 MENTIONED = "Memories that mention them"
 RELATIONS = "Related"
 FROM_IT = "Memories from it"
+
+# What the model reads of the app on the screen (`agent.snapshot.render`), as the
+# other apps' words say it. Provisional: to be sampled on the model.
+ROWS_HEAD = (
+    "Knowledge is open on the screen. The user is looking at this list ({count}):"
+)
+ROWS_TAIL = "The user can see this list: do not read it out."
+EMPTY = "Knowledge is open on the screen. Its list ({what}) is empty."
+OPEN_TAIL = "The user can see this item. Answer questions about it from this text."
+
+APP = App(
+    name="knowledge",
+    title="Knowledge",
+    noun="item",
+    nouns="items",
+    list_tool="",  # no tool makes its list: `screen` opens it
+    tabs=TABS,
+    rows_head=ROWS_HEAD,
+    rows_tail=ROWS_TAIL,
+    # the memories and people are the person's own; a file is fenced by its kind
+    outside_text=False,
+    empty=EMPTY,
+    open_tail=OPEN_TAIL,
+)
 
 _ID = re.compile(r"(memory|person)-([1-9][0-9]*)|file-(.+)", re.DOTALL)
 
@@ -287,9 +314,15 @@ def _row(kind: str, title: str, line: str, date: str | None, progress=None) -> d
     }
 
 
+def _plain(text: object) -> str:
+    return " ".join(str(text).split())
+
+
 def _item(ref: Ref, fields: dict) -> Item:
-    # the model reads no row of this app: its line for the model is empty
-    return Item(ref, fields, "")
+    """The item with its row as the model reads it: its kind, its title and its line,
+    as the page shows them ("memory | Likes hiking | From the chat Trip plans")."""
+    parts = (fields["kind"], fields["title"], fields["line"])
+    return Item(ref, fields, " | ".join(_plain(part) for part in parts if part))
 
 
 def _source(record: memory_store.MemoryRecord) -> tuple[str, str] | None:
@@ -603,6 +636,41 @@ def _opened_file(read: _Read, key: str) -> dict:
     )
 
 
+def _block_lines(block: dict) -> list[str]:
+    """A block of an item opened as lines the model reads."""
+    if block["type"] == "text":
+        return [_plain(block["text"])]
+    if block["type"] == "lines":
+        return [
+            f"{_plain(row['label'])}: {_plain(row['value'])} ({row['state']})"
+            for row in block["rows"]
+        ]
+    if block["type"] == "links":
+        return [
+            f"{_plain(item['title'])} | {_plain(item['line'])}"
+            for item in block["items"]
+        ]
+    # a chat a memory came from
+    if not block["exists"]:
+        return [FROM_DELETED_CHAT]
+    if not block["title"]:
+        return [FROM_UNTITLED_CHAT]
+    return [FROM_CHAT.format(title=_plain(block["title"]))]
+
+
+def _said(page: dict) -> str:
+    """An item opened as the model reads it: its kind and title, its subtitle, then
+    each section's heading and its blocks' lines, all as the page shows them."""
+    lines = [f"{page['kind']} | {_plain(page['title'])}"]
+    if page["subtitle"]:
+        lines.append(_plain(page["subtitle"]))
+    for section in page["sections"]:
+        lines.append(f"{section['heading']}:")
+        for block in section["blocks"]:
+            lines += [f"- {line}" for line in _block_lines(block)]
+    return "\n".join(lines)
+
+
 # ---------- the provider ----------
 
 
@@ -683,14 +751,17 @@ class Knowledge:
         return found
 
     def open(self, id: str) -> dict:
-        """The item opened, as the page shows it, whatever its kind."""
+        """The item opened, as the page shows it, whatever its kind, with its text as
+        the model reads it (``"text"``, `_said`)."""
         kind, key = _parse(id)
         read = _Read(self.db_path)
         if kind == MEMORY:
-            return _opened_memory(read, key)
-        if kind == PERSON:
-            return _opened_person(read, key)
-        return _opened_file(read, key)
+            page = _opened_memory(read, key)
+        elif kind == PERSON:
+            page = _opened_person(read, key)
+        else:
+            page = _opened_file(read, key)
+        return {**page, "text": _said(page)}
 
     def act(
         self,

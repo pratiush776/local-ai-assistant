@@ -199,6 +199,9 @@ SOMEONE_ELSES_TEXT = (
 _READS = {
     ("search_knowledge", False): "file",
     ("deep_search", False): "file",
+    # Knowledge on the screen: its rows or open item, read when a file was among them
+    # (`agent.snapshot._reads` names the app)
+    ("knowledge", False): "file",
     ("web_search", False): "web page",
     ("web_fetch", False): "web page",
     ("find_emails", True): "email",

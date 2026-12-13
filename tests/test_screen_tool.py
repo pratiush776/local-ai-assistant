@@ -366,7 +366,8 @@ def test_an_unknown_app_is_refused_naming_the_apps(model_server, db, shelves):
     last = results(db)[-1]
     assert last["is_error"]
     assert last["result"] == (
-        'There is no app called "Photos". The apps: Mail, Reminders, Calendar, Clock.'
+        'There is no app called "Photos". The apps: Mail, Reminders, Calendar, Clock, '
+        "Knowledge."
     )
     assert shows(events) == []
 
@@ -375,7 +376,7 @@ def test_open_with_no_app_says_which_to_name():
     with pytest.raises(Failure) as refused:
         screen_tool.move("open")
     assert str(refused.value) == (
-        "Say which app in app: Mail, Reminders, Calendar, Clock."
+        "Say which app in app: Mail, Reminders, Calendar, Clock, Knowledge."
     )
 
 

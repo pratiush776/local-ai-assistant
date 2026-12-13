@@ -20,7 +20,9 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 KINDS = frozenset({"mail", "draft", "reminder", "event", "memory", "person", "file"})
-OUTSIDE_KINDS = frozenset({"mail"})  # their text is someone else's
+# their text is someone else's: an email, and a file (as its text is everywhere else,
+# `tools.knowledge`)
+OUTSIDE_KINDS = frozenset({"mail", "file"})
 
 # What a list tool tells the model when it showed a list: how many rows, never the rows.
 SHOWN = (
@@ -184,7 +186,8 @@ class App:
     and `empty` (with ``{what}``) what the model reads for an empty list (None: the
     rows' lines say it). `outside_text`: its rows, and what it opens, are text written
     by others. `lists`: the words of a tab whose items are of another kind (Mail's
-    drafts), by the tab's id (`of`)."""
+    drafts), by the tab's id (`of`). `opened_by`: the tools besides `open_tool` whose
+    result holds the text of the item they open (Mail's `draft_email`)."""
 
     name: str  # its id, as the page receives it
     title: str
@@ -200,6 +203,7 @@ class App:
     open_head: str = ""
     open_tail: str = ""
     lists: dict[str, "App"] = field(default_factory=dict)
+    opened_by: tuple[str, ...] = ()
 
     def of(self, what: "What | None") -> "App":
         """The words of the list `what` (and of an item open on it): its tab's own

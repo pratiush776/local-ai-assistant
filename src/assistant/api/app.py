@@ -1585,7 +1585,7 @@ def create_app(
         carries a file. What it says is on the person's screen (`screen`) is checked
         (`snapshot.from_screen`): one it can not read is a 422 ``screen``; ``null`` is a
         page with nothing open, and so is the screen of an app the model is not told of
-        (one with no words in `apps.APPS`: Knowledge); a message with no `screen` at
+        (one with no words in `apps.APPS`); a message with no `screen` at
         all is from a surface with no screen (`snapshot.NO_SCREEN`). 409 ``away`` while
         Splash is away, ``busy`` while a turn runs in the chat or it is held."""
         text = message.text.strip()

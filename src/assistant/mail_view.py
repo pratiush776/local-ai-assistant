@@ -61,20 +61,29 @@ PREVIEW_CHARS = 120  # the first words of a draft's text its row shows, at most
 
 # What the model reads of the Drafts tab on the screen (`agent.snapshot.render`):
 # provisional, to be sampled on the model. The rows' numbers are their places on the
-# list, and the draft tools take a draft's id: the tail says what gives that.
+# list, and the draft tools take a draft's id: the tail says what gives that (an open
+# draft's text, `tools.mail.block`).
 DRAFTS_HEAD = (
     "Mail is open on the screen. The user is looking at their drafts ({count}, most "
     "recently changed first):"
 )
 DRAFTS_TAIL = (
     "The user can see this list: do not read it out. These numbers are not draft ids: "
-    "list_drafts gives each draft's id."
+    "an open draft shows its id."
 )
 DRAFTS_EMPTY = "Mail is open on the screen. Its list ({what}) is empty."
 # After a draft open on the screen, its text as `list_drafts` gives it (`tools.mail.block`).
 OPEN_DRAFT_TAIL = (
     "The user can see this draft. Answer questions about it from this text."
 )
+# The line after the result of `draft_email` or `update_draft` in a chat turn, as the
+# open item's line (`agent.snapshot.OPEN_ALONE`) says it.
+OPENED_DRAFT = "This draft is open on the screen."
+# The turn's answer when `list_drafts` showed the Drafts tab (the result's ``answer``,
+# as `find_emails`' latest emails): a list cut at `BATCH` says how many there are.
+LISTED_DRAFTS = "Here are your {count}."
+LISTED_DRAFT = "Here is your draft."
+LISTED_DRAFTS_CUT = "You have {count}. Showing the first {shown}."
 
 # The lines around the rows and around the open email's text as the model reads them,
 # kept in the request builder where it has always been (`context.builder`): sampled
@@ -95,9 +104,10 @@ PAST = "e"
 GMAIL = "g"
 
 
-# The words of the Drafts tab for the model: the person's own text, not fenced. No tool
-# lists drafts on the screen or opens one (`list_drafts` gives them as text): only the
-# person does.
+# The words of the Drafts tab for the model: the person's own text, not fenced. In a
+# chat turn `list_drafts` shows the tab (`receipt`), and `draft_email` and
+# `update_draft` open the draft they wrote (`opened_draft`), their results holding its
+# text (`App.opened_by`).
 DRAFTS_WORDS = app_view.App(
     name="mail",
     title="Mail",
@@ -110,6 +120,7 @@ DRAFTS_WORDS = app_view.App(
     outside_text=False,
     empty=DRAFTS_EMPTY,
     open_tail=OPEN_DRAFT_TAIL,
+    opened_by=(mail.draft_email.name, mail.update_draft.name),
 )
 
 APP = app_view.App(
@@ -347,6 +358,56 @@ def _drafts(cursor: str | None) -> app_view.Listed:
     return app_view.Listed(
         tuple(_draft_item(row) for row in batch), following, DRAFTS_LABEL, first=first
     )
+
+
+def _drafts_what() -> app_view.What:
+    return app_view.What(DRAFTS, None, DRAFTS_LABEL)
+
+
+def receipt() -> ToolResult:
+    """What `list_drafts` tells the model in a chat turn: how many drafts the Drafts
+    tab shows (`app_view.SHOWN`: how many there are too, when its first batch is cut
+    at `BATCH`), with the turn's one-line answer (``data["answer"]``), the drafts as
+    `list_drafts` gives them for a question about the list (``data["details"]``,
+    `tools.mail.block`), and the tab shown to the person (``data["shown"]``). With
+    none, `tools.mail.NO_DRAFTS` and the tab shown empty."""
+    store.ensure_ready()
+    found = mail.drafts()
+    rows = found[:BATCH]
+    shown = {
+        "app": APP.name,
+        "what": _drafts_what(),
+        "rows": [(mail.draft_ref(row["id"]), n) for n, row in enumerate(rows, 1)],
+        "open": None,
+    }
+    if not found:
+        return ToolResult(mail.NO_DRAFTS, data={"shown": shown})
+    count, total = len(rows), len(found)
+    if total > count:
+        answer = LISTED_DRAFTS_CUT.format(count=DRAFTS_WORDS.count(total), shown=count)
+    elif count == 1:
+        answer = LISTED_DRAFT
+    else:
+        answer = LISTED_DRAFTS.format(count=DRAFTS_WORDS.count(count))
+    details = "\n".join(f"{n}. {mail.block(row)}" for n, row in enumerate(rows, 1))
+    return ToolResult(
+        DRAFTS_WORDS.shown(count, DRAFTS_LABEL, total),
+        data={"answer": answer, "details": details, "shown": shown},
+    )
+
+
+def opened_draft(said: str, draft_id: int) -> ToolResult:
+    """The result of `draft_email` or `update_draft` in a chat turn: what it says
+    (`said`, holding the draft's text) and `OPENED_DRAFT`, with the draft `draft_id`
+    open on the Drafts tab (``data["shown"]``; no rows: going back reads the tab's
+    first batch)."""
+    shown = {
+        "app": APP.name,
+        "what": _drafts_what(),
+        "rows": [],
+        "open": mail.draft_ref(draft_id),
+    }
+    return ToolResult(f"{said}\n\n{OPENED_DRAFT}", data={"shown": shown})
 
 
 def _after(cursor: str | None) -> tuple[tuple[str, int] | None, int]:

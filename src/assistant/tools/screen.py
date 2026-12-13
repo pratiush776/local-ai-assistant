@@ -1,6 +1,7 @@
 """`screen`: what the person's own clicks do in the island, done when they ask, on
 whichever app is open: back from the open item to its list, close the app, or the list
-of one of its tabs; and, open or not, any app by its name, on its first tab. It reads
+of one of its tabs, or the item a number names on its list; and, open or not, any app
+by its name, on its first tab. It reads
 what is on the screen from the snapshot the reply asking for it was written from
 (`snapshot.seen`), keeps nothing, and says what it shows in its result
 (``data["shown"]``; a close is `snapshot.CLOSED`), as a list tool does; the turn
@@ -18,7 +19,14 @@ import logging
 
 from assistant import apps
 from assistant.agent import snapshot
-from assistant.app_view import BadRequest, NotConnected, Ref, Unreachable, What
+from assistant.app_view import (
+    BadRequest,
+    NotConnected,
+    NotFound,
+    Ref,
+    Unreachable,
+    What,
+)
 from assistant.tools.tool import Failure, Tool, ToolResult
 
 log = logging.getLogger(__name__)
@@ -28,8 +36,9 @@ ACTIONS = ("back", "close", "tab", "open")
 DESCRIPTION = (
     "Move around the app that is open on the screen, when the user asks: back = leave "
     "the open item and go back to its list; close = close the app; tab = show one of "
-    "its tabs, such as Unread; open = open the app named in app. It only changes what "
-    "is shown. To show emails use find_emails; to open one use read_email."
+    "its tabs, such as Unread; open = open the app named in app, or the item numbered "
+    "number. It only changes what is shown. To show emails use find_emails; to open one "
+    "use read_email."
 )
 PARAMETERS = {
     "type": "object",
@@ -38,7 +47,8 @@ PARAMETERS = {
             "type": "string",
             "enum": list(ACTIONS),
             "description": "back = from the open item to the list; close = close the "
-            "app; tab = to the tab named in tab; open = open the app named in app.",
+            "app; tab = to the tab named in tab; open = open the app named in app, or "
+            "the item numbered number.",
         },
         "tab": {
             "type": "string",
@@ -47,8 +57,12 @@ PARAMETERS = {
         },
         "app": {
             "type": "string",
-            "description": "For open: the app's name (Mail, Reminders, Calendar or "
-            "Clock).",
+            "description": "For open: the app's name (Mail, Reminders, Calendar, "
+            "Clock or Knowledge).",
+        },
+        "number": {
+            "type": "integer",
+            "description": "For open: the item's number on the list on the screen.",
         },
     },
     "required": ["action"],
@@ -64,6 +78,12 @@ MOVED = {
 }
 SWITCHED = "Switched to {tab}."
 OPENED = "Opened {title}."
+# After an item opened by its number: what the model is told (the item's text follows
+# it, as the screen shows it, `snapshot.render`) and code's answer.
+OPENED_ITEM = ("{Noun} {n} is open on the screen.", "Opened {noun} {n}.")
+GONE = "{Noun} {n} is no longer there: it could not be opened."
+DOES_NOT_OPEN = "{title} does not open its {nouns}: they are shown on its list."
+NOT_A_NUMBER = "number is a whole number from 1, such as 2."
 NOTHING_OPEN = "No {noun} is open. The list is already showing."
 NOTHING_ON_SCREEN = "Nothing is open on the screen."
 NO_TAB = "Say which tab in tab: {tabs}."
@@ -107,13 +127,8 @@ def _named(said: str, names: dict[str, tuple[str, ...]]) -> set[str]:
 
 
 def _moves(app: str) -> dict[str, str]:
-    """The tabs of `app` it moves to, by id, with their names: the app's tabs but one
-    with words of its own (`App.lists`), a list the person keeps by hand, such as Mail's
-    Drafts, which the model reads when the person shows it and does not move to."""
-    own = apps.APPS[app].lists
-    return {
-        key: name for key, name in apps.PROVIDERS[app].tabs.items() if key not in own
-    }
+    """The tabs of `app` it moves to, by id, with their names."""
+    return dict(apps.PROVIDERS[app].tabs)
 
 
 def _tabs(app: str) -> str:
@@ -121,8 +136,8 @@ def _tabs(app: str) -> str:
 
 
 def _told() -> list[str]:
-    """The apps the model may open: those offered with words for the model (an app
-    with none, Knowledge, is not told to it), in the page's order."""
+    """The apps the model may open: those offered with words for the model, in the
+    page's order."""
     return [app for app in apps.PROVIDERS if app in apps.APPS]
 
 
@@ -140,7 +155,7 @@ def _back(seen: snapshot.Snapshot) -> ToolResult:
     """The list the open item was opened from, with nothing open. The page sends no rows
     while an item is open: a tab's are its first batch read now; any other list's are
     those the chat was last shown of it (`snapshot.listed_before`)."""
-    words = apps.APPS[seen.app]
+    words = apps.APPS[seen.app].of(seen.what)
     if seen.open is None:
         return ToolResult(NOTHING_OPEN.format(noun=words.noun), failed=True)
     rows = seen.rows
@@ -162,9 +177,10 @@ def _back(seen: snapshot.Snapshot) -> ToolResult:
 def _shown(app: str, tab: str | None, answer: str) -> ToolResult:
     """The first batch of the list of the tab `tab` of `app` (None: the one list of an
     app with no tabs), nothing open, `answer` the turn's answer; the model is told how
-    many rows it shows, as by a list tool (`App.shown`)."""
-    words = apps.APPS[app]
+    many rows it shows, as by a list tool (`App.shown`), in the tab's own words
+    (`App.of`: Mail's drafts)."""
     provider = apps.PROVIDERS[app]
+    words = apps.APPS[app].of(What(tab, None, ""))
     try:
         listed = provider.list(tab, None, None)
     except NotConnected:
@@ -217,13 +233,71 @@ def _open(app: object) -> ToolResult:
     return _shown(named, first, OPENED.format(title=apps.APPS[named].title))
 
 
-def move(action: object, tab: object = None, app: object = None) -> ToolResult:
+def _number(number: object) -> int | None:
+    """`number` as a whole number from 1 (also when given as "2"); None for none. Any
+    other is a `Failure`."""
+    if number is None:
+        return None
+    if isinstance(number, bool) or not isinstance(number, (int, str)):
+        raise Failure(NOT_A_NUMBER)
+    try:
+        n = int(str(number).strip())
+    except ValueError:
+        raise Failure(NOT_A_NUMBER) from None
+    if n < 1:
+        raise Failure(NOT_A_NUMBER)
+    return n
+
+
+def _numbered(seen: snapshot.Snapshot | None, n: int) -> ToolResult:
+    """The item at position `n` of the list on the screen (`seen`) opened, beside that
+    list, as the person's click on its row opens it. A number that names no row is a
+    `Failure` in `snapshot`'s words: no such row, or no list on the screen."""
+    if seen is None or seen.app is None:
+        raise Failure(snapshot.NOTHING_AT_ALL.format(nouns="items", n=n))
+    words = apps.APPS[seen.app].of(seen.what)
+    ref = next((ref for ref, pos in seen.rows if pos == n), None)
+    if ref is None and seen.rows:
+        count = words.count(len(seen.rows))
+        raise Failure(snapshot.NO_SUCH_ROW.format(noun=words.noun, n=n, count=count))
+    if ref is None:
+        raise Failure(snapshot.NOTHING_AT_ALL.format(nouns=words.nouns, n=n))
+    provider = apps.PROVIDERS[seen.app]
+    if not provider.opens:
+        said = DOES_NOT_OPEN.format(title=words.title, nouns=words.nouns)
+        return ToolResult(said, failed=True)
+    try:
+        opened = provider.open(ref.id)
+    except NotFound:
+        opened = None
+    except NotConnected:
+        return ToolResult(NOT_CONNECTED.format(title=words.title), failed=True)
+    except Unreachable as exc:
+        log.warning("item %s of %s could not be opened: %r", n, seen.app, exc)
+        return ToolResult(NOT_READ.format(title=words.title), failed=True)
+    if opened is None:
+        gone = GONE.format(Noun=words.noun.capitalize(), n=n)
+        return ToolResult(gone, failed=True)
+    said, answer = OPENED_ITEM
+    shown = {"app": seen.app, "what": seen.what, "rows": list(seen.rows), "open": ref}
+    return ToolResult(
+        said.format(Noun=words.noun.capitalize(), n=n),
+        data={"shown": shown, "answer": answer.format(noun=words.noun, n=n)},
+    )
+
+
+def move(
+    action: object, tab: object = None, app: object = None, number: object = None
+) -> ToolResult:
     """`screen`: back, close or tab on the app open on the screen the reply was
     written from (`snapshot.seen`), whichever it is; open, the app `app` names, open
-    or not. Nothing is changed but what is shown."""
+    or not, or, with `number`, the item that number names on the list on the screen.
+    Nothing is changed but what is shown."""
     chosen = action.strip().lower() if isinstance(action, str) else None
     if chosen not in ACTIONS:
         raise Failure(f"action is one of {', '.join(ACTIONS)}.")
+    if chosen == "open" and number is not None:
+        return _numbered(snapshot.seen(), _number(number))
     if chosen == "open":
         return _open(app)
     seen = snapshot.seen()

@@ -11,16 +11,19 @@ a draft is not sending, so it asks for no approval; deleting one destroys the us
 so it does. A draft is stored in the `drafts` table (see `store.init_db`). Mail shows the drafts on a
 tab of their own, where the person edits or deletes one by hand (`assistant.mail_view`);
 a draft's ref there, and on the question asked before it is changed, is `draft_ref`.
+In a chat turn `list_drafts` shows that tab and tells the model how many, and
+`draft_email` and `update_draft` open the draft they wrote there.
 """
 
 from assistant import clock
 from assistant.agent import security
 from assistant.app_view import Ref
 from assistant.tools import store
-from assistant.tools.tool import Card, Failure, Row, Tool, not_shown
+from assistant.tools.tool import Card, Failure, Row, Tool, ToolResult, not_shown, turn
 
 SHOWN = 20  # the longest drafts list given back whole
 DRAFT = "draft"  # the kind of a draft's ref
+NO_DRAFTS = "No drafts."
 
 
 def draft_ref(draft_id: int) -> Ref:
@@ -95,7 +98,19 @@ def _check_draft(to: str, subject: str, body: str, reply_to: str | None = None) 
     _filled(subject, body)
 
 
-def _draft_email(to: str, subject: str, body: str, reply_to: str | None = None) -> str:
+def _shown(said: str, draft_id: int) -> str | ToolResult:
+    """What `draft_email` and `update_draft` give back: in a chat turn, `said` with the
+    draft opened on the screen (`mail_view.opened_draft`); else `said`."""
+    if turn() is None:
+        return said
+    from assistant import mail_view  # it reads this module: not at import
+
+    return mail_view.opened_draft(said, draft_id)
+
+
+def _draft_email(
+    to: str, subject: str, body: str, reply_to: str | None = None
+) -> str | ToolResult:
     recipient, (subject, body) = _address(to), _filled(subject, body)
     with store.connect() as conn:
         did = conn.execute(
@@ -103,7 +118,8 @@ def _draft_email(to: str, subject: str, body: str, reply_to: str | None = None) 
             "VALUES (?,?,?,?,?)",
             (recipient, subject, body, reply_to, clock.now().isoformat()),
         ).lastrowid
-    return f"Draft #{did} saved, not sent. {_head(recipient, subject)}\n\n{body}"
+    said = f"Draft #{did} saved, not sent. {_head(recipient, subject)}\n\n{body}"
+    return _shown(said, did)
 
 
 # ---------- list ----------
@@ -118,10 +134,16 @@ def block(row) -> str:
     )
 
 
-def _list_drafts() -> str:
+def _list_drafts() -> str | ToolResult:
+    """The drafts: in a chat turn, the Drafts tab shown to the person, the model told
+    how many (`mail_view.receipt`); else as text, each `block`."""
+    if turn() is not None:
+        from assistant import mail_view  # it reads this module: not at import
+
+        return mail_view.receipt()
     rows = drafts()
     if not rows:
-        return "No drafts."
+        return NO_DRAFTS
     blocks = [block(r) for r in rows]
     if len(blocks) <= SHOWN:
         return "\n\n".join(blocks)
@@ -177,7 +199,7 @@ def _check_update(
 
 def _update_draft(
     draft_id, to: str | None = None, subject: str | None = None, body: str | None = None
-) -> str:
+) -> str | ToolResult:
     row, columns, changes = _change(draft_id, to, subject, body)
     with store.connect() as conn:
         conn.execute(
@@ -185,10 +207,11 @@ def _update_draft(
             [*columns.values(), row["id"]],
         )
     now = {**dict(row), **columns}
-    return (
+    said = (
         f"Draft #{row['id']} changed ({', '.join(changes)}), not sent. "
         f"{_head(now['recipient'], now['subject'])}\n\n{now['body']}"
     )
+    return _shown(said, row["id"])
 
 
 def _card_update(args: dict) -> Card:

@@ -2,8 +2,8 @@
 memories, people and files, newest first, in batches, all on one tab and each kind on its
 own; the search, of every kind whatever the tab; each row's line;
 an item opened as sections and blocks; a memory erased or corrected by hand through the
-real app, with its quiet line naming no text; and the model, which is not told of the
-app: a screen naming it reads as no screen.
+real app, with its quiet line naming no text; and what the model reads of it: its
+words, a screen naming it read in full, a file's text fenced.
 
 Every store is on the test's own database (`db`), the people's tables too
 (`tools.store.DB_PATH`); the embedder is a fake that counts its calls; the model is
@@ -146,7 +146,8 @@ def test_the_list_mixes_the_kinds_newest_first_in_batches(db, knowledge):
 
     row = first.items[0].fields
     assert set(row) == {"kind", "title", "line", "date", "progress"}
-    assert first.items[0].line == ""  # the model reads no row of this app
+    # the row as the model reads it: its kind, title and line, as the page shows them
+    assert first.items[0].line == " | ".join((row["kind"], row["title"], row["line"]))
 
 
 def test_a_row_added_between_batches_shifts_nothing(db, knowledge, monkeypatch):
@@ -388,7 +389,16 @@ def test_a_memory_opened_shows_its_source_and_what_it_names(db, knowledge):
         ({"kind": "file", "id": f"file-{doc}"}, "statement.pdf"),
     ]
     assert links["items"][0]["line"] == "My sister"
-    assert "text" not in opened
+    # as the model reads it: the page's words, a section's blocks as lines
+    assert opened["text"] == (
+        "memory | Dee and the user share the bank statement\n"
+        "Saved Tuesday, December 1, 2026\n"
+        "Where it came from:\n"
+        "- From the chat Bank errands\n"
+        "Linked:\n"
+        "- Dana Whitfield | My sister\n"
+        f"- statement.pdf | {links['items'][1]['line']}"
+    )
 
 
 def test_a_memory_from_a_deleted_chat_or_a_file_opened(db, knowledge):
@@ -871,10 +881,10 @@ def test_correct_says_when_the_embedder_is_not_reached(
     assert left.essence == "The user lives in Leeds"
 
 
-# ---------- the model is not told of it ----------
+# ---------- what the model reads ----------
 
 
-def test_a_screen_naming_knowledge_reads_to_the_model_as_no_screen(
+def test_a_screen_naming_knowledge_reads_to_the_model_in_full(
     client, db, knowledge, model_server, monkeypatch
 ):
     monkeypatch.setitem(apps.PROVIDERS, "reminders", reminders())
@@ -914,13 +924,54 @@ def test_a_screen_naming_knowledge_reads_to_the_model_as_no_screen(
         return model_server.chats[-1].json["messages"], kept
 
     with_knowledge, kept = two_messages(on_knowledge)
-    with_none, _ = two_messages(None)
 
     assert with_knowledge[-1]["role"] == "user"
-    assert with_knowledge[-1]["content"].endswith("and now?")  # the second message's
-    assert with_knowledge == with_none
-    assert [k["app"] for k in kept] == ["reminders"]  # nothing kept for Knowledge
-    assert "olives" not in json.dumps(with_knowledge)
+    assert with_knowledge[-1]["content"] == (
+        "Knowledge is open on the screen. The user is looking at this list (1 item):\n"
+        "1. memory | The user dislikes olives | From a chat that was deleted\n"
+        "The user can see this list: do not read it out.\n\n"
+        "This item is open on the screen. The user is reading it. Its full text:\n"
+        "memory | The user dislikes olives\n"
+        "Saved Tuesday, December 1, 2026\n"
+        "Where it came from:\n"
+        "- From a chat that was deleted\n"
+        "The user can see this item. Answer questions about it from this text.\n\n"
+        "and now?"
+    )
+    assert [k["app"] for k in kept] == ["reminders", "knowledge"]
+
+
+def test_a_file_reads_to_the_model_fenced_a_memory_and_a_person_not(db, knowledge):
+    doc = file(db, "insurance.pdf")
+    mid = memory(db, "The user dislikes olives")
+    pid = person(db, "Dana", 1)
+
+    def seen(ref, rows=()):
+        return snapshot.Snapshot(
+            "s_1",
+            "screen",
+            None,
+            "knowledge",
+            app_view.What("all", None, "all"),
+            tuple(rows),
+            ref,
+        )
+
+    file_ref = Ref("file", f"file-{doc}")
+    opened = snapshot.render(seen(file_ref))
+    assert opened.outside_text is True
+    assert "<untrusted_content source='knowledge'" in opened.text
+    assert "insurance.pdf" in opened.text
+    assert snapshot._reads(seen(file_ref), opened) == ["knowledge"]
+    listed = snapshot.render(seen(None, [(file_ref, 1)]))
+    assert listed.outside_text is True
+    assert "<untrusted_content source='knowledge'" in listed.text
+
+    for own in (Ref("memory", f"memory-{mid}"), Ref("person", f"person-{pid}")):
+        rendered = snapshot.render(seen(own, [(own, 1)]))
+        assert rendered.outside_text is False
+        assert "untrusted_content" not in rendered.text
+        assert snapshot._reads(seen(own, [(own, 1)]), rendered) == []
 
 
 def test_a_knowledge_screen_it_can_not_read_is_a_422(client, db, knowledge):
