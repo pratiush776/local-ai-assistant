@@ -1,14 +1,21 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { ChangeOutcome } from '../core/hand'
-import { reminderEditId, reminderTickId, type ReminderFields } from '../core/reminders'
+import {
+  DELETE_REMINDER_QUESTION,
+  reminderDeleteId,
+  reminderEditId,
+  reminderTickId,
+  type ReminderFields,
+} from '../core/reminders'
 import type { ReminderRow, Ref } from '../core/types'
 import { IslandCheer } from '../theme/island'
 import { curve, motionMs, reducedMotion, useRowsArrive } from '../theme/motion'
 import { WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
-import { CheckIcon, PencilIcon } from './Icons'
+import { CheckIcon } from './Icons'
 import { ReminderEdit } from './ReminderEdit'
+import { RowConfirm, RowControls } from './RowControls'
 
 /** How long a ticked row stays on its list, ticked, before it leaves (ms). */
 export const TICK_HOLD_MS = 600
@@ -28,6 +35,9 @@ interface Tick {
   /** The backend said yes: the list read again draws the row from now on. */
   answered: boolean
 }
+
+/** What a row has open in its place: its form, or the confirm before a delete. */
+type RowMode = 'edit' | 'delete'
 
 /** A row by the id it keeps while its position changes. */
 interface KeyedRow {
@@ -79,12 +89,14 @@ function drawnRows(list: ReminderRow[], ticks: Record<string, Tick>, leaving: Le
  * says it is all done; when the person's own tick did, Splash cheers on the island too. A
  * list opened empty only says it is empty.
  *
- * Each row has a quiet Edit at its right (a pencil, named for the reminder): where a fine
- * pointer has room it shows under the pointer or the focus, elsewhere it is always there;
- * the keyboard reaches it on every row. It opens the row's form in place (ReminderEdit),
- * one row at a time: the other rows' Edit is put away meanwhile, and the row's tick waits.
- * Cancel or Escape closes it, the focus back on its Edit. A row a waiting question is
- * about has no Edit.
+ * Each row has two quiet controls at its right, named for the reminder (RowControls): Edit
+ * (a pencil) and Delete (a bin). Where a fine pointer has room they show under the pointer
+ * or the focus, elsewhere they are always there; the keyboard reaches them on every row.
+ * Edit opens the row's form in place (ReminderEdit); Delete puts its confirm in the row's
+ * place (RowConfirm: "Delete this reminder?"). One row at a time: the other rows' controls
+ * are put away meanwhile, and the row's tick waits. Cancel, "Keep it" or Escape closes it,
+ * the focus back on the control that opened it. A row a waiting question is about has no
+ * controls.
  */
 export function ReminderRows({
   rows: list,
@@ -112,8 +124,8 @@ export function ReminderRows({
   onEdit: (action: 'edit' | 'delete', row: ReminderRow, fields?: ReminderFields) => Promise<ChangeOutcome>
 }) {
   const cheer = useContext(IslandCheer)
-  // The row whose form is open, by its key; one at a time.
-  const [editing, setEditing] = useState<string | null>(null)
+  // The row whose form or delete confirm is open, by its key; one at a time.
+  const [open, setOpen] = useState<{ key: string; mode: RowMode } | null>(null)
   const [ticks, setTicks] = useState<Record<string, Tick>>({})
   const [leaving, setLeaving] = useState<Leaving[]>([])
   const [finished, setFinished] = useState(false)
@@ -243,18 +255,19 @@ export function ReminderRows({
   async function edit(key: string, row: ReminderRow, action: 'edit' | 'delete', fields?: ReminderFields) {
     const outcome = await onEdit(action, row, fields)
     // The form goes at once, so the focus the island hands on finds the row drawn again.
-    if (outcome.done || outcome.close) flushSync(() => setEditing((now) => (now === key ? null : now)))
+    if (outcome.done || outcome.close) flushSync(() => setOpen((now) => (now?.key === key ? null : now)))
     return outcome
   }
 
-  function cancel(key: string, pos: number) {
-    setEditing((now) => (now === key ? null : now))
-    requestAnimationFrame(() => document.getElementById(reminderEditId(pos))?.focus())
+  function cancel(key: string, pos: number, mode: RowMode) {
+    setOpen((now) => (now?.key === key ? null : now))
+    const back = mode === 'edit' ? reminderEditId(pos) : reminderDeleteId(pos)
+    requestAnimationFrame(() => document.getElementById(back)?.focus())
   }
 
   const rows = drawnRows(list, ticks, leaving)
-  // A form whose row has left the list closes.
-  if (editing !== null && !rows.some((each) => each.key === editing && !each.leaving)) setEditing(null)
+  // A form or a confirm whose row has left the list closes.
+  if (open !== null && !rows.some((each) => each.key === open.key && !each.leaving)) setOpen(null)
   if (rows.length === 0) {
     return (
       <p
@@ -277,10 +290,10 @@ export function ReminderRows({
           asking={going ? null : wait(row.ref)}
           waiting={key in ticks}
           leaving={going}
-          editing={editing === key}
-          editable={editing === null}
-          onStartEdit={() => setEditing(key)}
-          onCancelEdit={() => cancel(key, row.pos)}
+          mode={open?.key === key ? open.mode : null}
+          editable={open === null}
+          onOpen={(mode) => setOpen({ key, mode })}
+          onCancel={(mode) => cancel(key, row.pos, mode)}
           onEdit={(action, fields) => edit(key, row, action, fields)}
           place={(item) => {
             if (item) items.current.set(key, item)
@@ -298,12 +311,12 @@ function Row({
   asking,
   waiting,
   leaving,
-  editing,
+  mode,
   editable,
   place,
   onTick,
-  onStartEdit,
-  onCancelEdit,
+  onOpen,
+  onCancel,
   onEdit,
 }: {
   row: ReminderRow
@@ -313,17 +326,18 @@ function Row({
   waiting: boolean
   /** It has left the list and is on its way out: not a control any more. */
   leaving: boolean
-  /** Its form is open in its place. */
-  editing: boolean
-  /** No row's form is open: its Edit is there. */
+  /** Its form (`edit`) or its delete confirm (`delete`) is open in its place, or neither. */
+  mode: RowMode | null
+  /** No row's form or confirm is open: its controls are there. */
   editable: boolean
   place: (item: HTMLLIElement | null) => void
   onTick: () => void
-  onStartEdit: () => void
-  onCancelEdit: () => void
+  onOpen: (mode: RowMode) => void
+  onCancel: (mode: RowMode) => void
   onEdit: (action: 'edit' | 'delete', fields?: ReminderFields) => Promise<ChangeOutcome>
 }) {
   const locked = asking !== null
+  const editing = mode !== null
   const off = locked || waiting || leaving || editing
   const canEdit = editable && !locked && !waiting && !leaving
   return (
@@ -331,7 +345,7 @@ function Row({
       ref={place}
       inert={leaving}
       aria-hidden={leaving || undefined}
-      className={`group/row grid grid-cols-[1.25rem_2.75rem_minmax(0,1fr)_2.75rem] items-start gap-x-1 border-t border-rule ps-5 pe-3 py-0.5 text-row leading-[1.4] @max-[32rem]:ps-3.5 @max-[32rem]:pe-1.5 ${
+      className={`group/row grid grid-cols-[1.25rem_2.75rem_minmax(0,1fr)_auto] items-start gap-x-1 border-t border-rule ps-5 pe-3 py-0.5 text-row leading-[1.4] @max-[32rem]:ps-3.5 @max-[32rem]:pe-1.5 ${
         locked ? 'bg-tint' : ''
       }`}
       data-row={leaving ? undefined : row.pos}
@@ -359,8 +373,20 @@ function Row({
       >
         <TickMark done={row.done} hover={!off} />
       </button>
-      {editing ? (
-        <ReminderEdit row={row} onChange={onEdit} onCancel={onCancelEdit} />
+      {mode === 'edit' ? (
+        <ReminderEdit row={row} onChange={onEdit} onCancel={() => onCancel('edit')} />
+      ) : mode === 'delete' ? (
+        <RowConfirm
+          question={DELETE_REMINDER_QUESTION}
+          id={`${reminderDeleteId(row.pos)}-question`}
+          onDelete={() => onEdit('delete')}
+          onKeep={() => onCancel('delete')}
+        >
+          <span className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
+            <span className="min-w-0 wrap-break-word text-ink">{row.text}</span>
+            <span className="min-w-0 text-meta text-ink-muted tabular-nums">{row.when}</span>
+          </span>
+        </RowConfirm>
       ) : (
         <>
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 pt-3 pb-2.5">
@@ -379,16 +405,13 @@ function Row({
             {asking && <WaitingLine onGoTo={asking.onGoTo} className="basis-full" />}
           </div>
           {canEdit && (
-            <button
-              type="button"
-              id={reminderEditId(row.pos)}
-              aria-label={`Edit "${row.text}"`}
-              onClick={onStartEdit}
-              // Where a fine pointer has room, it shows under the pointer or the focus.
-              className="flex size-11 cursor-pointer items-center justify-center rounded-full text-ink-muted transition-opacity duration-(--motion-fast) ease-out pointer-fine:hover:text-ink pointer-fine:@min-[32rem]:opacity-0 pointer-fine:@min-[32rem]:group-hover/row:opacity-100 pointer-fine:@min-[32rem]:group-focus-within/row:opacity-100"
-            >
-              <PencilIcon />
-            </button>
+            <RowControls
+              name={row.text}
+              editId={reminderEditId(row.pos)}
+              deleteId={reminderDeleteId(row.pos)}
+              onEdit={() => onOpen('edit')}
+              onDelete={() => onOpen('delete')}
+            />
           )}
         </>
       )}

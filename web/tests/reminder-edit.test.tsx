@@ -3,10 +3,12 @@ import { describe, expect, it } from 'vitest'
 import type { RowWait } from '../src/components/AppShell'
 import { ReminderEdit } from '../src/components/ReminderEdit'
 import { ReminderRows } from '../src/components/RemindersApp'
+import { RowConfirm } from '../src/components/RowControls'
 import { APP_CLOSE_ID, REFUSED_LINE } from '../src/core/apps'
 import {
   DELETE_REMINDER_QUESTION,
   focusAfterEdit,
+  reminderDeleteId,
   reminderEditId,
   reminderFields,
   reminderTickId,
@@ -71,6 +73,38 @@ describe('a reminder row edited by hand', () => {
     const html = rows((ref) => (ref.id === '12' ? { onGoTo: noop } : null))
     expect(html).toContain(`id="${reminderEditId(1)}"`)
     expect(html).not.toContain(`id="${reminderEditId(2)}"`)
+  })
+
+  it('has a quiet Delete beside its Edit, named for the reminder, shown as its Edit is', () => {
+    const html = rows()
+    for (const each of ROWS) {
+      expect(html).toMatch(new RegExp(`<button type="button" id="${reminderDeleteId(each.pos)}" aria-label="Delete &quot;${each.text}&quot;"`))
+      expect(html.indexOf(`id="${reminderEditId(each.pos)}"`)).toBeLessThan(html.indexOf(`id="${reminderDeleteId(each.pos)}"`))
+    }
+    const [button] = /<button[^>]*id="reminder-delete-1"[^>]*>/.exec(html) ?? ['']
+    expect(button).toContain('pointer-fine:@min-[32rem]:opacity-0')
+    expect(button).toContain('pointer-fine:@min-[32rem]:group-hover/row:opacity-100')
+    expect(button).toContain('pointer-fine:@min-[32rem]:group-focus-within/row:opacity-100')
+    expect(button).not.toMatch(/tabindex="-1"|hidden|inert/)
+  })
+
+  it('has no Delete on a row a waiting question is about; the others keep theirs', () => {
+    const html = rows((ref) => (ref.id === '12' ? { onGoTo: noop } : null))
+    expect(html).toContain(`id="${reminderDeleteId(1)}"`)
+    expect(html).not.toContain(`id="${reminderDeleteId(2)}"`)
+  })
+
+  it("asks in the row before a delete: the question, then Delete and Keep it, and nothing else", () => {
+    const html = renderToStaticMarkup(
+      <RowConfirm question={DELETE_REMINDER_QUESTION} id="q" onDelete={async () => ({ done: true })} onKeep={noop}>
+        <span>Call the dentist</span>
+      </RowConfirm>,
+    )
+    // what is being deleted stays in sight, above the question
+    expect(html).toMatch(/<div role="group" aria-labelledby="q"[^>]*><span>Call the dentist<\/span><p id="q"[^>]*>Delete this reminder\?<\/p>/)
+    const buttons = [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => m[1])
+    expect(buttons).toEqual(['Delete', 'Keep it'])
+    expect(html).toContain('role="status"')
   })
 
   it('opens a form of its text, a native date and a native time, labelled, from the reminder as stored', () => {

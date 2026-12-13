@@ -2,9 +2,10 @@ import { APP_CLOSE_ID, REFUSED_LINE } from './apps'
 import type { ChangeOutcome } from './hand'
 import type { Part, ReminderRow, Ref } from './types'
 
-/** The id of a Reminders row's tick, and of its Edit, by its position. */
+/** The id of a Reminders row's tick, of its Edit and of its Delete, by its position. */
 export const reminderTickId = (pos: number) => `reminder-tick-${pos}`
 export const reminderEditId = (pos: number) => `reminder-edit-${pos}`
+export const reminderDeleteId = (pos: number) => `reminder-delete-${pos}`
 
 /**
  * Where the focus goes after the tick of the row at `pos`, once the list is read again
@@ -72,7 +73,7 @@ export const reminderFields = (row: ReminderRow): ReminderFields => ({
 /** The id of a field of the one row's form open. */
 export const reminderFieldId = (name: keyof ReminderFields) => `reminder-${name}`
 
-/** The confirm that takes the buttons' place before a reminder is deleted. */
+/** The confirm that takes the buttons' place (or the row's) before a reminder is deleted. */
 export const DELETE_REMINDER_QUESTION = 'Delete this reminder?'
 
 /**
