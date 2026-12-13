@@ -160,7 +160,8 @@ def _when(start: dt.datetime, end: dt.datetime, one_day: bool) -> str:
 
 def _item(row: sqlite3.Row, one_day: bool) -> Item:
     """A stored event as a list shows it: its title, when it is (`_when`: `one_day`, a
-    list of one day) and where (None when it does not say); its line for the model is
+    list of one day), where (None when it does not say) and who invited it (the
+    organizer's address; None for the person's own event); its line for the model is
     `Dentist | 2:00–3:00 PM | Main St`, and an invitation's names who invited
     (`INVITED_BY`). An event that is others' text says so (`written_by_others`)."""
     at = _when(
@@ -169,14 +170,15 @@ def _item(row: sqlite3.Row, one_day: bool) -> Item:
         one_day,
     )
     where = row["location"] or None
+    invited_by = row["organizer"] or None
     parts = [row["title"], at]
     if where:
         parts.append(where)
-    if row["organizer"]:
-        parts.append(INVITED_BY.format(organizer=row["organizer"]))
+    if invited_by:
+        parts.append(INVITED_BY.format(organizer=invited_by))
     return Item(
         Ref(KIND, str(row["id"])),
-        {"title": row["title"], "when": at, "where": where},
+        {"title": row["title"], "when": at, "where": where, "invited_by": invited_by},
         " | ".join(parts),
         outside_text=written_by_others(row),
     )

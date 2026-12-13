@@ -225,6 +225,7 @@ def test_each_calendar_tab_lists_its_events_with_their_fields(conn):
             "title": "Dentist",
             "when": "10:00–11:00 AM",
             "where": "12 Main St",
+            "invited_by": None,
         }
     ]
     assert (today.what, today.next) == ("today", None)
@@ -236,6 +237,7 @@ def test_each_calendar_tab_lists_its_events_with_their_fields(conn):
             "title": "Call with Theo",
             "when": "2:00–2:30 PM",
             "where": None,
+            "invited_by": None,
         }
     ]
     week = CALENDAR.list("week", None, None)
@@ -271,6 +273,29 @@ def test_a_calendar_cursor_neither_skips_nor_repeats_when_the_list_changes(conn)
         CALENDAR.list("later", None, None)
 
 
+def test_an_invitations_row_says_who_invited_and_an_own_events_says_none(conn):
+    invited = event(conn, "1", "Team sync", "2024-05-15T09:00", "2024-05-15T09:30")
+    own = event(conn, "2", "Dentist", "2024-05-15T10:00", "2024-05-15T11:00")
+    quoted = event(conn, "3", "Retro", "2024-05-15T12:00", "2024-05-15T12:30")
+    conn.execute(
+        "UPDATE events SET organizer='dana@northwind.example' WHERE id=?", (invited,)
+    )
+    # Splash wrote it after reading someone else's text: no one invited the person
+    conn.execute("UPDATE events SET quotes=1 WHERE id=?", (quoted,))
+
+    rows = {item.ref.id: item for item in CALENDAR.list(None, None, None).items}
+
+    assert rows[invited].fields["invited_by"] == "dana@northwind.example"
+    assert (
+        rows[invited].line
+        == "Team sync | 9:00–9:30 AM | invited by dana@northwind.example"
+    )
+    assert rows[own].fields["invited_by"] is None
+    assert rows[own].line == "Dentist | 10:00–11:00 AM"
+    assert rows[quoted].fields["invited_by"] is None
+    assert rows[quoted].outside_text
+
+
 def test_events_are_read_by_id_and_take_no_change_by_hand(conn):
     kept = event(conn, "10", "Dentist", "2024-05-15T10:00", "2024-05-15T11:00")
 
@@ -281,6 +306,7 @@ def test_events_are_read_by_id_and_take_no_change_by_hand(conn):
         "title": "Dentist",
         "when": "Wednesday, May 15, 10:00–11:00 AM",
         "where": None,
+        "invited_by": None,
     }
     assert CALENDAR.open(kept) is None
     with pytest.raises(BadRequest, match="action"):

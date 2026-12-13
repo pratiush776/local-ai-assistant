@@ -270,6 +270,37 @@ test('Calendar’s times at 640 and 390: a day’s are a column, each on one lin
   }
 })
 
+test('Calendar at 720 and 320: an invitation says who invited under it, a long address wrapping inside the row; an own event says nothing', async ({ page }) => {
+  const inviter = 'northwindengineeringstandups@calendarinvitations.example.com'
+  for (const width of [720, 320]) {
+    await page.setViewportSize({ width, height: 820 })
+    await openNewChat(page)
+    await openAppFromChats(page, 'Calendar')
+    await grown(page)
+    const app = island(page, 'Calendar')
+    const rows = app.getByRole('listitem')
+
+    await app.getByRole('button', { name: 'Tomorrow', exact: true }).click()
+    await expect(rows).toHaveCount(3)
+    const invited = rows.nth(0).getByText(`Invited by ${inviter}`, { exact: true })
+    await expect(invited).toBeVisible()
+    await expect(rows.nth(1).getByText(/^Invited by/)).toHaveCount(0)
+    await expect(rows.nth(2).getByText(/^Invited by/)).toHaveCount(0)
+
+    const line = (await invited.boundingBox())!
+    const row = (await rows.nth(0).boundingBox())!
+    const height = await invited.evaluate((element) => parseFloat(getComputedStyle(element).lineHeight))
+    expect(line.x + line.width, `${width}: inside the row`).toBeLessThanOrEqual(row.x + row.width + 0.5)
+    if (width === 320) expect(Math.round(line.height / height), `${width}: the address wraps`).toBeGreaterThan(1)
+    const wide = await page.evaluate(() =>
+      [document.documentElement, ...document.querySelectorAll('[data-row]')].filter(
+        (element) => element.scrollWidth > element.clientWidth + 1,
+      ).length,
+    )
+    expect(wide, `${width}: nothing scrolls sideways`).toBe(0)
+  }
+})
+
 test('an app whose list can not be read says it could not be reached, by name, in the island', async ({ page }) => {
   await openNewChat(page)
   await page.route('**/v0/apps/calendar/items*', (route) => route.fulfill({ status: 502, json: { error: 'unreachable' } }))

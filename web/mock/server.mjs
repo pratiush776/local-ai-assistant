@@ -490,7 +490,15 @@ function byDay(list) {
 /** The events of the Calendar, each with its id, its day (in days from today), start and end. */
 const EVENTS = [
   { title: 'Dentist', day: 0, start: '3:30 PM', end: '4:15 PM', where: "Dr. Lee's office" },
-  { title: 'Team stand-up', day: 1, start: '9:00 AM', end: '9:30 AM', where: 'Video call' },
+  {
+    title: 'Team stand-up',
+    day: 1,
+    start: '9:00 AM',
+    end: '9:30 AM',
+    where: 'Video call',
+    // A long address, so the narrowest widths show it wrapping inside its row.
+    invitedBy: 'northwindengineeringstandups@calendarinvitations.example.com',
+  },
   {
     title: 'Lunch with Sarah',
     day: 1,
@@ -499,7 +507,14 @@ const EVENTS = [
     where: 'The Thai place near the office',
   },
   { title: 'Happy hour', day: 1, start: '5:30 PM', end: '7:00 PM', where: null },
-  { title: 'Pottery class with Maya', day: 3, start: '10:00 AM', end: '12:00 PM', where: 'Clay Corner Studio' },
+  {
+    title: 'Pottery class with Maya',
+    day: 3,
+    start: '10:00 AM',
+    end: '12:00 PM',
+    where: 'Clay Corner Studio',
+    invitedBy: 'maya.chen@claycorner.example',
+  },
   { title: 'Board game night', day: 5, start: '7:00 PM', end: '10:30 PM', where: "Alex's place" },
   // The weeks after: two a day from day 8 to day 29, so the next 30 days are a long list.
   ...Array.from({ length: 44 }, (_, k) => {
@@ -862,6 +877,7 @@ const APPS = {
       title: e.title,
       when: tab === 'today' || tab === 'tomorrow' ? span(e.start, e.end) : `${dayInWords(e.day)}, ${span(e.start, e.end)}`,
       where: e.where,
+      invited_by: e.invitedBy ?? null,
     }),
     open: null,
   },

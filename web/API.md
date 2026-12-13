@@ -535,8 +535,9 @@ past the copy's end, comes straight from Gmail and knows only its newest message
 
 The rows of the other apps: Reminders
 `{"ref", "pos", "text", "when", "done", "overdue"}`; Calendar
-`{"ref", "pos", "title", "when", "where"}` (`where` may be `null`); Clock (still to come
-today, no tabs) `{"ref", "pos", "text", "when"}`.
+`{"ref", "pos", "title", "when", "where", "invited_by"}` (`where` may be `null`;
+`invited_by` is the address of who sent an invitation, `null` for the person's own
+event); Clock (still to come today, no tabs) `{"ref", "pos", "text", "when"}`.
 
 Knowledge's rows have one shape whatever their kind:
 `{"ref", "pos", "kind", "title", "line", "date", "progress"}`, newest first by `date` (two

@@ -32,19 +32,34 @@ const reminderRows: ReminderRow[] = [
 ]
 
 const calendarRows: CalendarRow[] = [
-  { ref: { kind: 'event', id: 'e1' }, pos: 1, title: 'Team stand-up', when: '9:00–9:30 AM', where: 'Video call' },
-  { ref: { kind: 'event', id: 'e2' }, pos: 2, title: 'Happy hour', when: '5:30–7:00 PM', where: null },
+  {
+    ref: { kind: 'event', id: 'e1' },
+    pos: 1,
+    title: 'Team stand-up',
+    when: '9:00–9:30 AM',
+    where: 'Video call',
+    invited_by: null,
+  },
+  { ref: { kind: 'event', id: 'e2' }, pos: 2, title: 'Happy hour', when: '5:30–7:00 PM', where: null, invited_by: null },
 ]
 
 /** The week's events, each time with its day, as the backend writes a list of several days. */
 const weekRows: CalendarRow[] = [
-  { ref: { kind: 'event', id: 'e1' }, pos: 1, title: 'Team stand-up', when: 'Monday, December 7, 9:00–9:30 AM', where: 'Video call' },
+  {
+    ref: { kind: 'event', id: 'e1' },
+    pos: 1,
+    title: 'Team stand-up',
+    when: 'Monday, December 7, 9:00–9:30 AM',
+    where: 'Video call',
+    invited_by: null,
+  },
   {
     ref: { kind: 'event', id: 'e3' },
     pos: 2,
     title: 'Late show',
     when: 'Monday, December 7 at 11:00 PM – Tuesday, December 8 at 1:00 AM',
     where: null,
+    invited_by: null,
   },
 ]
 
@@ -280,6 +295,7 @@ describe('the end of a list', () => {
       title: `Event ${pos}`,
       when: '9:00 AM',
       where: null,
+      invited_by: null,
     }))
     expect(said(reminders({ rows: many(200) }))).toEqual(["That's the first 200."])
     expect(said(calendar({ rows: events }))).toEqual(["That's the first 200."])
@@ -461,6 +477,18 @@ describe('Calendar in the island', () => {
     expect(stand).toContain('<span class="text-meta whitespace-nowrap text-ink-muted tabular-nums">9:00–9:30 AM</span>')
     expect(stand).toMatch(/^<li class="[^"]*\bcol-span-3 grid-cols-subgrid\b/)
     expect(calendar()).toMatch(/<ul class="grid grid-cols-\[1\.25rem_max-content_minmax\(0,1fr\)\] /)
+  })
+
+  it("says who invited under an invitation, as quiet as where, and nothing for the person's own event", () => {
+    const invitation = { ...calendarRows[0], invited_by: 'dana@northwind.example' }
+    const [stand, drinks] = rowsOf(calendar({ rows: [invitation, calendarRows[1]] }))
+    expect(words(stand ?? '')).toEqual(['1', '9:00–9:30 AM', 'Team stand-up', 'Video call', 'Invited by dana@northwind.example'])
+    expect(stand).toContain('<span class="text-meta wrap-break-word text-ink-muted">Invited by dana@northwind.example</span>')
+    expect(drinks).not.toContain('Invited by')
+    expect(rowsOf(calendar()).some((row) => row.includes('Invited by'))).toBe(false)
+    // In a list of several days too.
+    const [week] = rowsOf(calendar({ chosen: 'week', rows: [{ ...weekRows[0], invited_by: 'dana@northwind.example' }] }))
+    expect(words(week ?? '').at(-1)).toBe('Invited by dana@northwind.example')
   })
 
   it('puts a time that carries its day under the title, in a list of several days', () => {

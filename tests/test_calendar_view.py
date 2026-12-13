@@ -138,13 +138,14 @@ def user_contents(model_server):
     return [m["content"] for m in last_request(model_server) if m["role"] == "user"]
 
 
-def row(pos, event_id, title, when, where=None):
+def row(pos, event_id, title, when, where=None, invited_by=None):
     return {
         "ref": {"kind": "event", "id": event_id},
         "pos": pos,
         "title": title,
         "when": when,
         "where": where,
+        "invited_by": invited_by,
     }
 
 

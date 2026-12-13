@@ -420,6 +420,8 @@ export interface CalendarRow {
   when: string
   /** Where it is, when it says. */
   where: string | null
+  /** The address of who invited the person, for an invitation; null for their own event. */
+  invited_by: string | null
 }
 
 /** One thing still to come today on the Clock, at its position on the list. */
