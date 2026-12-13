@@ -589,7 +589,7 @@ def test_the_apps_list_knowledge_last_with_its_kinds(client):
         ("Calendar", "event", ["event"], False, False),
         ("Clock", "reminder", ["reminder"], False, False),
     ]
-    assert listed_apps[1]["actions"] == ["done", "undone"]
+    assert listed_apps[1]["actions"] == ["done", "undone", "edit", "delete"]
 
 
 def test_the_items_and_an_item_through_the_app(client, db, knowledge):
