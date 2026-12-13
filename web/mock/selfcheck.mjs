@@ -68,7 +68,7 @@ function ref(value, kind, where) {
 const FIELDS = {
   mail: ['sender', 'subject', 'when', 'count', 'unread', 'starred'],
   reminders: ['text', 'when', 'date', 'time', 'done', 'overdue', 'note'],
-  calendar: ['title', 'when', 'where', 'invited_by'],
+  calendar: ['title', 'when', 'date', 'start', 'end', 'where', 'invited_by'],
   clock: ['text', 'when'],
   knowledge: ['kind', 'title', 'line', 'date', 'progress'],
 }
@@ -184,7 +184,8 @@ try {
           actions: ['done', 'undone', 'edit', 'delete'],
           tabs: [{ id: 'today', label: 'Today' }, { id: 'week', label: 'This week' },
             { id: 'later', label: 'Later' }, { id: 'done', label: 'Done' }] },
-        { app: 'calendar', title: 'Calendar', kind: 'event', kinds: ['event'], search: false, open: false, actions: [],
+        { app: 'calendar', title: 'Calendar', kind: 'event', kinds: ['event'], search: false, open: false,
+          actions: ['edit', 'delete'],
           tabs: [{ id: 'today', label: 'Today' }, { id: 'tomorrow', label: 'Tomorrow' }, { id: 'week', label: 'This week' }] },
         { app: 'clock', title: 'Clock', kind: 'reminder', kinds: ['reminder'], search: false, open: false, actions: [],
           tabs: [] },
@@ -690,6 +691,56 @@ try {
     await refused(act(insurance, { action: 'delete' }), 404, 'not_found', 'deleted')
     const left = (await get('/v0/apps/reminders/items?tab=later')).body.rows
     assert.ok(!left.some((row) => row.ref.id === insurance.ref.id), 'off the tab')
+  })
+
+  await check('Calendar: an event edited and deleted by hand in its row; an invitation never named; every refusal', async () => {
+    const id = await chat()
+    const week = (await get('/v0/apps/calendar/items?tab=week')).body.rows
+    const games = week.find((row) => row.title === 'Board game night')
+    assert.match(games.date, /^\d{4}-\d{2}-\d{2}$/, 'its day as stored')
+    assert.deepEqual([games.start, games.end], ['19:00', '22:30'], 'its times as stored, on a 24-hour clock')
+
+    const act = (row, body) => post(`/v0/apps/calendar/items/${row.ref.id}/act`, body)
+    const fields = { title: 'Board games at home', date: games.date, start: '18:00', end: '21:00' }
+    const edited = await act(games, { action: 'edit', fields, thread_id: id })
+    assert.deepEqual(edited.body, { changed: [games.ref], line: 'You changed the event "Board games at home".' })
+    const turn = (await get(`/v0/threads/${id}`)).body.turns.at(-1)
+    assert.deepEqual(turn.parts.at(-1), { type: 'hand', line: edited.body.line, refs: [games.ref] })
+    const moved = (await get('/v0/apps/calendar/items?tab=week')).body.rows.find((row) => row.ref.id === games.ref.id)
+    assert.deepEqual([moved.title, moved.date, moved.start, moved.end], ['Board games at home', games.date, '18:00', '21:00'])
+    assert.match(moved.when, /, 6:00–9:00 PM$/, 'when, as the person reads it')
+
+    await refused(act(games, { action: 'edit', fields }), 422, 'unchanged', 'as it is already')
+    await refused(act(games, { action: 'edit', fields: { ...fields, title: '  ' } }), 422, 'title', 'no title')
+    await refused(act(games, { action: 'edit', fields: { ...fields, date: 'tomorrow' } }), 422, 'date', 'not a day')
+    await refused(act(games, { action: 'edit', fields: { ...fields, start: '25:00' } }), 422, 'start', 'not a time')
+    await refused(act(games, { action: 'edit', fields: { ...fields, end: '' } }), 422, 'end', 'no end')
+    await refused(act(games, { action: 'edit', fields: { ...fields, end: '17:00' } }), 422, 'end', 'an end before the start')
+    await refused(act(games, { action: 'edit' }), 422, 'fields', 'no fields')
+    await refused(act(games, { action: 'edit', fields: { title: 'x' } }), 422, 'fields', 'not all four')
+    await refused(act(games, { action: 'edit', fields: { ...fields, where: 'Home' } }), 422, 'fields', 'a field it has not')
+    await refused(act(games, { action: 'edit', fields: { ...fields, end: null } }), 422, 'fields', 'a field not a string')
+    await refused(act(games, { action: 'edit', fields: { ...fields, title: 'Changed meanwhile' } }), 409, 'changed', 'Splash changed it meanwhile')
+    await refused(act(games, { action: 'done' }), 422, 'action', 'no tick')
+    await refused(post('/v0/apps/calendar/items/9999/act', { action: 'delete' }), 404, 'not_found', 'no such event')
+
+    const pottery = week.find((row) => row.invited_by !== null)
+    const invited = await act(pottery, {
+      action: 'edit',
+      fields: { title: 'Pottery', date: pottery.date, start: pottery.start, end: pottery.end },
+      thread_id: id,
+    })
+    assert.deepEqual(invited.body, { changed: [pottery.ref], line: 'You changed an invitation.' })
+    const kept = (await get('/v0/apps/calendar/items?tab=week')).body.rows.find((row) => row.ref.id === pottery.ref.id)
+    assert.equal(kept.invited_by, pottery.invited_by, 'who invited stays')
+    const declined = await act(pottery, { action: 'delete', thread_id: id })
+    assert.deepEqual(declined.body, { changed: [pottery.ref], line: 'You deleted an invitation.' })
+
+    const deleted = await act(games, { action: 'delete', thread_id: id })
+    assert.deepEqual(deleted.body, { changed: [games.ref], line: 'You deleted the event "Board games at home".' })
+    await refused(act(games, { action: 'delete' }), 404, 'not_found', 'deleted')
+    const left = (await get('/v0/apps/calendar/items?tab=week')).body.rows
+    assert.ok(!left.some((row) => [games.ref.id, pottery.ref.id].includes(row.ref.id)), 'off the tab')
   })
 
   await check('Mail with Gmail signed out: 409 not_connected', async () => {

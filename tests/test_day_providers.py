@@ -64,7 +64,8 @@ def test_the_three_apps_are_offered_after_mail():
         ("reminder",),
     )
     assert REMINDERS.actions == ("done", "undone", "edit", "delete")
-    assert CALENDAR.actions == CLOCK.actions == ()
+    assert CALENDAR.actions == ("edit", "delete")
+    assert CLOCK.actions == ()
     assert not any(p.opens or p.search for p in (REMINDERS, CALENDAR, CLOCK))
 
 
@@ -233,6 +234,9 @@ def test_each_calendar_tab_lists_its_events_with_their_fields(conn):
             "ref": {"kind": "event", "id": dentist},
             "title": "Dentist",
             "when": "10:00–11:00 AM",
+            "date": "2024-05-15",
+            "start": "10:00",
+            "end": "11:00",
             "where": "12 Main St",
             "invited_by": None,
         }
@@ -245,6 +249,9 @@ def test_each_calendar_tab_lists_its_events_with_their_fields(conn):
             "ref": {"kind": "event", "id": call},
             "title": "Call with Theo",
             "when": "2:00–2:30 PM",
+            "date": "2024-05-16",
+            "start": "14:00",
+            "end": "14:30",
             "where": None,
             "invited_by": None,
         }
@@ -305,7 +312,7 @@ def test_an_invitations_row_says_who_invited_and_an_own_events_says_none(conn):
     assert rows[quoted].outside_text
 
 
-def test_events_are_read_by_id_and_take_no_change_by_hand(conn):
+def test_events_are_read_by_id_and_take_only_an_edit_or_a_delete_by_hand(conn):
     kept = event(conn, "10", "Dentist", "2024-05-15T10:00", "2024-05-15T11:00")
 
     found = CALENDAR.get([kept, "11"])
@@ -314,6 +321,9 @@ def test_events_are_read_by_id_and_take_no_change_by_hand(conn):
     assert found[kept].fields == {
         "title": "Dentist",
         "when": "Wednesday, May 15, 10:00–11:00 AM",
+        "date": "2024-05-15",
+        "start": "10:00",
+        "end": "11:00",
         "where": None,
         "invited_by": None,
     }

@@ -1,5 +1,6 @@
 import type { RefObject } from 'react'
 import { APP_CLOSE_ID, appName } from '../core/apps'
+import type { EventFields } from '../core/calendar'
 import type { ChangeOutcome } from '../core/hand'
 import { emptyLine, tabAfterSearch } from '../core/knowledge'
 import type { Look } from '../core/looks'
@@ -79,6 +80,8 @@ interface Props {
   onTick: (action: 'done' | 'undone', row: ReminderRow) => Promise<boolean>
   /** Edits or deletes a Reminders row's reminder by hand, answered with how it was taken. */
   onReminder: (action: 'edit' | 'delete', row: ReminderRow, fields?: ReminderFields) => Promise<ChangeOutcome>
+  /** Edits or deletes a Calendar row's event by hand, answered with how it was taken. */
+  onEvent: (action: 'edit' | 'delete', row: CalendarRow, fields?: EventFields) => Promise<ChangeOutcome>
   /** Corrects or erases the memory open by hand, answered with how it was taken. */
   onChange: (action: 'correct' | 'erase', text?: string) => Promise<ChangeOutcome>
   /** Edits or deletes the draft open by hand, answered with how it was taken. */
@@ -126,6 +129,7 @@ export function AppShell({
   onOpenChat,
   onTick,
   onReminder,
+  onEvent,
   onChange,
   onDraft,
   leavingRef,
@@ -252,7 +256,7 @@ export function AppShell({
     case 'calendar':
       body = (
         <AppList {...list} empty={none ? 'Nothing on.' : null}>
-          {rowsIn && <CalendarRows rows={rows as CalendarRow[]} name={name} wait={wait} />}
+          {rowsIn && <CalendarRows rows={rows as CalendarRow[]} name={name} wait={wait} onEdit={onEvent} />}
         </AppList>
       )
       break

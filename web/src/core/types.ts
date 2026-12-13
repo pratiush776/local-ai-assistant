@@ -452,6 +452,10 @@ export interface CalendarRow {
    * 7, 2:00–3:30 PM").
    */
   when: string
+  /** The day it starts as stored, `YYYY-MM-DD`, and its start and end times, `HH:MM`: what its form starts from. */
+  date: string
+  start: string
+  end: string
   /** Where it is, when it says. */
   where: string | null
   /** The address of who invited the person, for an invitation; null for their own event. */

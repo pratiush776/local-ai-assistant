@@ -8,8 +8,8 @@ event Splash wrote after reading someone else's text, is others' text
 stranger's, as an email's is, and its line naming who invited; the user's own events
 are neither. The page reads them through `PROVIDER` (a tab's list in batches of
 `BATCH`, by a cursor that holds the last row's place in calendar order, so an event
-added or removed between batches is neither skipped nor shown twice; events by id). It
-takes no change by hand. A list `list_events` finds in a chat turn is shown to the
+added or removed between batches is neither skipped nor shown twice; events by id; an
+event edited or deleted by hand). A list `list_events` finds in a chat turn is shown to the
 person (`receipt`: the result's ``shown``), also when it is empty, and the model is told
 only how many (none: what it asked for found nothing); a list
 asked with a tab's arguments is that tab's list. A change made in a chat turn names its
@@ -27,9 +27,9 @@ from datetime import date as Day
 from datetime import timedelta
 
 from assistant import app_view, clock
-from assistant.app_view import BadRequest, Item, Listed, Ref, What
+from assistant.app_view import BadRequest, Conflict, Item, Listed, NotFound, Ref, What
 from assistant.tools import store, when
-from assistant.tools.tool import ToolResult
+from assistant.tools.tool import Failure, ToolResult
 
 LIST_TOOL = "list_events"
 KIND = "event"
@@ -89,6 +89,15 @@ INVITED = (
 INVITED_BY = "invited by {organizer}"
 
 _COLUMNS = "id,title,start,end,location,participants,description,organizer,quotes"
+
+# The changes by hand (`Calendar.act`), and the fields of an edit.
+EDIT, DELETE = "edit", "delete"
+FIELDS = ("title", "date", "start", "end")
+# An event as it was read: the write that changes it by hand holds only while it is so.
+_AS_READ = (
+    "title IS ? AND start IS ? AND end IS ? AND location IS ? AND participants IS ? "
+    "AND description IS ? AND organizer IS ? AND quotes IS ?"
+)
 
 
 def written_by_others(row: sqlite3.Row) -> bool:
@@ -160,15 +169,14 @@ def _when(start: dt.datetime, end: dt.datetime, one_day: bool) -> str:
 
 def _item(row: sqlite3.Row, one_day: bool) -> Item:
     """A stored event as a list shows it: its title, when it is (`_when`: `one_day`, a
-    list of one day), where (None when it does not say) and who invited it (the
+    list of one day; and as stored, its day and its start and end times, for the form
+    that edits it), where (None when it does not say) and who invited it (the
     organizer's address; None for the person's own event); its line for the model is
     `Dentist | 2:00–3:00 PM | Main St`, and an invitation's names who invited
     (`INVITED_BY`). An event that is others' text says so (`written_by_others`)."""
-    at = _when(
-        dt.datetime.fromisoformat(row["start"]),
-        dt.datetime.fromisoformat(row["end"]),
-        one_day,
-    )
+    start = dt.datetime.fromisoformat(row["start"])
+    end = dt.datetime.fromisoformat(row["end"])
+    at = _when(start, end, one_day)
     where = row["location"] or None
     invited_by = row["organizer"] or None
     parts = [row["title"], at]
@@ -178,7 +186,15 @@ def _item(row: sqlite3.Row, one_day: bool) -> Item:
         parts.append(INVITED_BY.format(organizer=invited_by))
     return Item(
         Ref(KIND, str(row["id"])),
-        {"title": row["title"], "when": at, "where": where, "invited_by": invited_by},
+        {
+            "title": row["title"],
+            "when": at,
+            "date": start.date().isoformat(),
+            "start": f"{start:%H:%M}",
+            "end": f"{end:%H:%M}",
+            "where": where,
+            "invited_by": invited_by,
+        },
         " | ".join(parts),
         outside_text=written_by_others(row),
     )
@@ -237,7 +253,7 @@ class Calendar:
     tabs = TABS
     labels = LABELS
     search = False
-    actions: tuple[str, ...] = ()
+    actions = (EDIT, DELETE)
     opens = False
 
     def list(self, tab: str | None, q: str | None, cursor: str | None) -> Listed:
@@ -270,17 +286,7 @@ class Calendar:
         of one day (`_one_day`) by their times alone, else each with its day (`fetch`
         changes nothing: they are read from this Mac)."""
         one_day = _one_day(what)
-        wanted = list(dict.fromkeys(ids))
-        if not wanted:
-            return {}
-        store.ensure_ready()
-        with store.connect() as conn:
-            found = conn.execute(
-                f"SELECT {_COLUMNS} FROM events "
-                f"WHERE id IN ({','.join('?' * len(wanted))})",
-                wanted,
-            ).fetchall()
-        return {str(row["id"]): _item(row, one_day) for row in found}
+        return {id: _item(row, one_day) for id, row in _stored(ids).items()}
 
     def open(self, id: str) -> None:
         """Calendar has no open item."""
@@ -292,11 +298,110 @@ class Calendar:
         text: str | None = None,
         fields: dict[str, str] | None = None,
     ) -> Sequence[Ref]:
-        """Calendar takes no change by hand."""
-        raise BadRequest("action")
+        """Edit the event ("edit", with its `fields` ``title``, ``date``, ``start`` and
+        ``end``, all four) or delete it ("delete"). An edit is checked by the calendar
+        tools' own checks (`tools.calendar`): an empty title (`BadRequest` "title"), a
+        day that is not YYYY-MM-DD ("date"), a start or an end that can not be read as a
+        time of day ("start", "end"), an end not after the start ("end"), the event as it
+        is already ("unchanged"); `fields` that are not those strings is "fields". An
+        event that ends on a later day than it starts keeps that many days between them.
+        Only its title and times change: who invited it, and whether it is others' text
+        (``quotes``), stay as they are. An edit or a delete is refused when the event
+        changed between its read here and the write (`Conflict` "changed"); `NotFound`
+        when it is gone."""
+        if action not in self.actions:
+            raise BadRequest("action")
+        row = _stored([id]).get(id)
+        if row is None:
+            raise NotFound(id)
+        as_read = [row[column] for column in _COLUMNS.split(",")[1:]]
+        if action == DELETE:
+            store.ensure_ready()
+            with store.connect() as conn:
+                gone = conn.execute(
+                    f"DELETE FROM events WHERE id=? AND {_AS_READ}", [id, *as_read]
+                ).rowcount
+            if not gone:
+                _not_written(id)
+            return [Ref(KIND, id)]
+        title, start, end = _edit(row, fields)
+        with store.connect() as conn:
+            written = conn.execute(
+                f"UPDATE events SET title=?, start=?, end=? WHERE id=? AND {_AS_READ}",
+                [
+                    title,
+                    start.isoformat(timespec="minutes"),
+                    end.isoformat(timespec="minutes"),
+                    id,
+                    *as_read,
+                ],
+            ).rowcount
+        if not written:
+            _not_written(id)
+        return [Ref(KIND, id)]
 
 
 PROVIDER = Calendar()
+
+
+def _stored(ids: Sequence[str]) -> dict[str, sqlite3.Row]:
+    """The stored events of `ids` still there, by id."""
+    wanted = list(dict.fromkeys(ids))
+    if not wanted:
+        return {}
+    store.ensure_ready()
+    with store.connect() as conn:
+        found = conn.execute(
+            f"SELECT {_COLUMNS} FROM events "
+            f"WHERE id IN ({','.join('?' * len(wanted))})",
+            wanted,
+        ).fetchall()
+    return {str(row["id"]): row for row in found}
+
+
+def _edit(
+    row: sqlite3.Row, fields: dict[str, str] | None
+) -> tuple[str, dt.datetime, dt.datetime]:
+    """The title, start and end an edit by hand gives the event `row` (`Calendar.act`).
+    Any other `fields` than the four strings is a `BadRequest` ("fields"); a field the
+    calendar tools would refuse is one naming it; the event as it is already is
+    "unchanged"."""
+    from assistant.tools import calendar as tool  # the tools import this module
+
+    if not isinstance(fields, dict) or set(fields) != set(FIELDS):
+        raise BadRequest("fields")
+    if not all(isinstance(value, str) for value in fields.values()):
+        raise BadRequest("fields")
+    for word, check, value in (
+        ("title", tool._title, fields["title"]),
+        ("date", when.day, fields["date"]),
+        ("start", when.time_of_day, fields["start"]),
+        ("end", when.time_of_day, fields["end"]),
+    ):
+        try:
+            check(value)
+        except Failure:
+            raise BadRequest(word) from None
+    title = tool._title(fields["title"])
+    old_start = dt.datetime.fromisoformat(row["start"])
+    old_end = dt.datetime.fromisoformat(row["end"])
+    start = tool._at(fields["date"], fields["start"])
+    end = tool._at(fields["date"], fields["end"]) + timedelta(
+        days=(old_end.date() - old_start.date()).days
+    )
+    if end <= start:
+        raise BadRequest("end")
+    if (title, start, end) == (row["title"], old_start, old_end):
+        raise BadRequest("unchanged")
+    return title, start, end
+
+
+def _not_written(id: str) -> None:
+    """A change by hand wrote nothing: the event is gone (`NotFound`), or it changed
+    since it was read here (`Conflict` "changed")."""
+    if not _stored([id]):
+        raise NotFound(id)
+    raise Conflict("changed")
 
 
 def receipt(date: str, until: str | None = None, *, none: str) -> ToolResult:

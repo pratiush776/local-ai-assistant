@@ -451,7 +451,8 @@ export function createApi(base: string) {
 
     /**
      * A change made by hand to the item `id` (a reminder done or not done, edited or
-     * deleted; a memory corrected or erased; a draft edited or deleted), with the chat in
+     * deleted; an event edited or deleted; a memory corrected or erased; a draft edited or
+     * deleted), with the chat in
      * view (`threadId`) for its quiet line, and the person's new words for an action that
      * takes them: a memory's (`text`), or each field of an edit (`fields`). A refusal named
      * in `ActResult` is an answer; any other throws, carrying its word (`unchanged`, `exists`, …).

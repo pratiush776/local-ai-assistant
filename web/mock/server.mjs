@@ -90,7 +90,8 @@
 // scripted there. Mail's Drafts tab lists three drafts (one a reply to an email the copy
 // holds, one to an email it does not), read while Gmail is not connected too; a draft is
 // edited or deleted by hand, and `actOnDraft` lists its refusals; so is a reminder, in its
-// row, and `actOnReminder` lists its refusals. A message
+// row, and `actOnReminder` lists its refusals, and an event, and `actOnEvent` lists its
+// refusals. A message
 // may carry what is on the person's screen (`screen`); it is checked (422 `screen`), its
 // unknown refs dropped, and kept as the chat's latest list (Knowledge's is read as nothing
 // open, and not kept).
@@ -595,8 +596,8 @@ function byDay(list) {
   return list.sort((a, b) => a.day - b.day || minutesOf(a.time) - minutesOf(b.time))
 }
 
-/** The events of the Calendar, each with its id, its day (in days from today), start and end. */
-const EVENTS = [
+/** The events of the Calendar as they start, each with its id, its day (in days from today), start and end. */
+const EVENTS_AT_START = [
   { title: 'Dentist', day: 0, start: '3:30 PM', end: '4:15 PM', where: "Dr. Lee's office" },
   {
     title: 'Team stand-up',
@@ -642,6 +643,14 @@ const EVENTS = [
     return { title, day: 8 + Math.floor(k / 2), start, end, where }
   }).sort((a, b) => a.day - b.day || minutesOf(a.start) - minutesOf(b.start)),
 ].map((event, index) => ({ id: String(index + 1), ...event }))
+
+/** The events, changed by hand (`actOnEvent`), in the order of their times. */
+const EVENTS = EVENTS_AT_START.map((event) => ({ ...event }))
+
+/** Events in calendar order: by day, then start time. */
+function byTime(list) {
+  return list.sort((a, b) => a.day - b.day || minutesOf(a.start) - minutesOf(b.start))
+}
 
 /** The Calendar tabs, in order: Today, Tomorrow and This week (the next 7 days). */
 const CALENDAR_TABS = [
@@ -991,7 +1000,7 @@ const APPS = {
     kind: 'event',
     kinds: ['event'],
     search: false,
-    actions: [],
+    actions: ['edit', 'delete'],
     tabs: CALENDAR_TABS,
     find: (id) => EVENTS.find((e) => e.id === id),
     list: (tab) => EVENTS.filter((tab === null ? NEXT_30_DAYS : CALENDAR_TABS.find((t) => t.id === tab)).keep),
@@ -999,6 +1008,9 @@ const APPS = {
     fields: (e, tab) => ({
       title: e.title,
       when: tab === 'today' || tab === 'tomorrow' ? span(e.start, e.end) : `${dayInWords(e.day)}, ${span(e.start, e.end)}`,
+      date: isoDay(e.day),
+      start: clock24(e.start),
+      end: clock24(e.end),
       where: e.where,
       invited_by: e.invitedBy ?? null,
     }),
@@ -2669,6 +2681,76 @@ async function actOnReminder(req, res, id) {
   return json(res, 200, { changed: [ref], line: turn ? line : null })
 }
 
+/** The fields of an event's edit (web/API.md): exactly these four, each a string. */
+const EVENT_FIELDS = ['title', 'date', 'start', 'end']
+
+/**
+ * An event edited or deleted by hand (web/API.md): changed at once, moved to its place by
+ * its new time, and the quiet line written as `act` writes a tick's: the person's own event
+ * named by its title (as it is after an edit, as it was for a delete), an invitation never
+ * by its title. Refusals of an edit, in the backend's order: `fields` that are not the four
+ * strings (`fields`), an empty title (`title`), a day that is not `YYYY-MM-DD` (`date`), a
+ * start or an end that is not `HH:MM` (`start`, `end`), an end not after the start (`end`),
+ * the event as it is already (`unchanged`); a title holding "meanwhile" (Splash changes the
+ * event first: `changed`).
+ */
+async function actOnEvent(req, res, id) {
+  const item = APPS.calendar.find(id)
+  if (!item) return json(res, 404, { error: 'not_found' })
+  const body = await readJson(req)
+  if (!APPS.calendar.actions.includes(body.action)) return json(res, 422, { error: 'action' })
+  if (Object.hasOwn(body, 'thread_id') && typeof body.thread_id !== 'string') {
+    return json(res, 422, { error: 'thread_id' })
+  }
+  const fields = body.fields
+  if (
+    Object.hasOwn(body, 'fields') &&
+    fields !== null &&
+    (typeof fields !== 'object' || Array.isArray(fields) || Object.values(fields).some((value) => typeof value !== 'string'))
+  ) {
+    return json(res, 422, { error: 'fields' })
+  }
+  const ref = { kind: 'event', id }
+  if (isWaiting(ref)) return json(res, 409, { error: 'waiting' })
+  const thread = body.thread_id === undefined ? undefined : threads.get(body.thread_id)
+  if (thread && running(thread)) return json(res, 409, { error: 'busy' })
+  if (away) return json(res, 409, { error: 'away' })
+  const invitation = Boolean(item.invitedBy)
+  let line
+  if (body.action === 'delete') {
+    EVENTS.splice(EVENTS.indexOf(item), 1)
+    line = invitation ? 'You deleted an invitation.' : `You deleted the event "${item.title}".`
+  } else {
+    const given = fields ?? {}
+    const names = Object.keys(given)
+    if (names.length !== EVENT_FIELDS.length || !EVENT_FIELDS.every((name) => names.includes(name))) {
+      return json(res, 422, { error: 'fields' })
+    }
+    const title = given.title.trim()
+    const day = dayFrom(given.date.trim())
+    const start = clock12(given.start.trim())
+    const end = clock12(given.end.trim())
+    if (!title) return json(res, 422, { error: 'title' })
+    if (day === null) return json(res, 422, { error: 'date' })
+    if (start === null) return json(res, 422, { error: 'start' })
+    if (end === null || minutesOf(end) <= minutesOf(start)) return json(res, 422, { error: 'end' })
+    if (title === item.title && day === item.day && start === item.start && end === item.end) {
+      return json(res, 422, { error: 'unchanged' })
+    }
+    if (title.toLowerCase().includes('meanwhile')) {
+      item.where = `${item.where ?? 'Somewhere'}, as Splash wrote it again`
+      return json(res, 409, { error: 'changed' })
+    }
+    // who invited stays as it is
+    Object.assign(item, { title, day, start, end })
+    byTime(EVENTS)
+    line = invitation ? 'You changed an invitation.' : `You changed the event "${item.title}".`
+  }
+  const turn = thread && !thread.deleting ? thread.turns.at(-1) : undefined
+  if (turn) turn.parts.push({ type: 'hand', line, refs: [ref] })
+  return json(res, 200, { changed: [ref], line: turn ? line : null })
+}
+
 /** The fields of a draft's edit (web/API.md): exactly these three, each a string. */
 const DRAFT_FIELDS = ['to', 'subject', 'body']
 
@@ -2925,6 +3007,7 @@ async function handleApps(req, res, method, parts, params) {
   if (id !== undefined && verb === 'act' && method === 'POST') {
     if (name === 'mail') return actOnDraft(req, res, id)
     if (name === 'reminders') return actOnReminder(req, res, id)
+    if (name === 'calendar') return actOnEvent(req, res, id)
     return name === 'knowledge' ? actOnKnowledge(req, res, id) : act(req, res, name, id)
   }
   return json(res, 404, { error: 'not_found' })
@@ -3232,10 +3315,10 @@ const CONNECTIONS_AT_START = structuredClone(CONNECTIONS)
  * `POST /__reset`, for the browser tests only (not part of web/API.md): the stand-in as it
  * starts. Every turn, job and file being read stops where it is (its readers' streams end,
  * its timers are cleared, so nothing set going before lands after), the chats are the
- * example chats again (so no question waits anywhere), the reminders and Knowledge are
- * back as they started
+ * example chats again (so no question waits anywhere), the reminders, the calendar and
+ * Knowledge are back as they started
  * (`seed`), and the model, settings, switches and connections (Gmail signed in) are as they
- * were. The mailbox and the calendar are never changed by the stand-in.
+ * were. The mailbox is never changed by the stand-in.
  */
 function reset() {
   for (const thread of threads.values()) {
@@ -3256,6 +3339,7 @@ function reset() {
   answers.clear()
   clearTimeout(signingIn)
   reminders.splice(0, reminders.length, ...REMINDERS_AT_START.map((reminder) => ({ ...reminder })))
+  EVENTS.splice(0, EVENTS.length, ...EVENTS_AT_START.map((event) => ({ ...event })))
   drafts.splice(0, drafts.length, ...DRAFTS_AT_START.map(draftAtStart))
   currentModel = MODELS[0].name
   Object.assign(settings, structuredClone(SETTINGS_AT_START))

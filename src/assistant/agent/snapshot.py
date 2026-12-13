@@ -117,9 +117,20 @@ HAND_EDITS = {
     ("draft", "delete"): "You deleted the draft to {name}.",
     ("reminder", "edit"): 'You changed the reminder "{name}".',
     ("reminder", "delete"): 'You deleted the reminder "{name}".',
+    ("event", "edit"): 'You changed the event "{name}".',
+    ("event", "delete"): 'You deleted the event "{name}".',
+}
+# An edit or a delete of an item whose text others wrote (`Item.outside_text`), which
+# the line can not quote unfenced: an invitation (its row names who invited), or another
+# event whose title may be someone else's words. Named by what it is, never by its text.
+HAND_UNNAMED = {
+    ("invitation", "edit"): "You changed an invitation.",
+    ("invitation", "delete"): "You deleted an invitation.",
+    ("event", "edit"): "You changed an event.",
+    ("event", "delete"): "You deleted an event.",
 }
 HAND_OTHER = 'You changed "{name}" ({action}).'
-# The field of an item's row that names it in its quiet line, by its kind (`_name`):
+# The field of an item's row that names it in its quiet line, by its kind (`named`):
 # a draft's recipient; any other item's text, title or subject, the first it has.
 NAMED_BY = {"draft": ("to",)}
 NAMED = ("text", "title", "subject")
@@ -867,17 +878,25 @@ def named(item: Item) -> str | None:
     return None
 
 
-def _name(app: str, ref: Ref) -> str | None:
-    """What the item `ref` is called now (`named`), or None when it is not there."""
+def _now(app: str, ref: Ref) -> Item | None:
+    """The item `ref` as it is now, or None when it is not there."""
     provider = apps.PROVIDERS.get(app)
     if provider is None:
         return None
     try:
-        item = provider.get([ref.id]).get(ref.id)
+        return provider.get([ref.id]).get(ref.id)
     except (Unreachable, NotConnected) as exc:
         log.warning("a %s changed by hand could not be read: %r", ref.kind, exc)
         return None
-    return None if item is None else named(item)
+
+
+def _unnamed(item: Item, action: str) -> str | None:
+    """The line of a change by hand to `item` when its text is others'
+    (`HAND_UNNAMED`), else None."""
+    if not item.outside_text:
+        return None
+    kind = "invitation" if item.fields.get("invited_by") else item.ref.kind
+    return HAND_UNNAMED.get((kind, action))
 
 
 def hand_line(
@@ -892,7 +911,8 @@ def hand_line(
     """Write the quiet line of a change by hand into the chat `thread_id`, under its
     latest turn, as a ``hand_change`` note (``{"app", "action", "refs", "line"}``),
     written by code from the item's own text as it is after the change, or, when it is
-    gone (deleted), as it was (`before`, the item read before the change). Only while
+    gone (deleted), as it was (`before`, the item read before the change); an item
+    whose text others wrote is named by what it is (`HAND_UNNAMED`). Only while
     the chat is still there (`record.append_note`'s `existing`). The line written; None
     with no chat, a chat that is gone or has no turn yet, or no item to name."""
     if thread_id is None or not refs:
@@ -910,11 +930,14 @@ def hand_line(
     )
     if turn_id is None:
         return None
-    name = _name(app, refs[0])
-    if name is None and before is not None:
-        name = named(before)
-    said = HAND_EDITS.get((refs[0].kind, action)) or HAND_LINES.get(action, HAND_OTHER)
-    written = said.format(name=plain(name or refs[0].kind), action=action)
+    item = _now(app, refs[0]) or before
+    written = None if item is None else _unnamed(item, action)
+    if written is None:
+        name = None if item is None else named(item)
+        said = HAND_EDITS.get((refs[0].kind, action)) or HAND_LINES.get(
+            action, HAND_OTHER
+        )
+        written = said.format(name=plain(name or refs[0].kind), action=action)
     data = {
         "app": app,
         "action": action,

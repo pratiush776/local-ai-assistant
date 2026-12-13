@@ -37,10 +37,23 @@ const calendarRows: CalendarRow[] = [
     pos: 1,
     title: 'Team stand-up',
     when: '9:00–9:30 AM',
+    date: '2026-12-07',
+    start: '09:00',
+    end: '09:30',
     where: 'Video call',
     invited_by: null,
   },
-  { ref: { kind: 'event', id: 'e2' }, pos: 2, title: 'Happy hour', when: '5:30–7:00 PM', where: null, invited_by: null },
+  {
+    ref: { kind: 'event', id: 'e2' },
+    pos: 2,
+    title: 'Happy hour',
+    when: '5:30–7:00 PM',
+    date: '2026-12-07',
+    start: '17:30',
+    end: '19:00',
+    where: null,
+    invited_by: null,
+  },
 ]
 
 /** The week's events, each time with its day, as the backend writes a list of several days. */
@@ -50,6 +63,9 @@ const weekRows: CalendarRow[] = [
     pos: 1,
     title: 'Team stand-up',
     when: 'Monday, December 7, 9:00–9:30 AM',
+    date: '2026-12-07',
+    start: '09:00',
+    end: '09:30',
     where: 'Video call',
     invited_by: null,
   },
@@ -58,6 +74,9 @@ const weekRows: CalendarRow[] = [
     pos: 2,
     title: 'Late show',
     when: 'Monday, December 7 at 11:00 PM – Tuesday, December 8 at 1:00 AM',
+    date: '2026-12-07',
+    start: '23:00',
+    end: '01:00',
     where: null,
     invited_by: null,
   },
@@ -121,6 +140,7 @@ function shell(app: string, options: Drawn = {}) {
       onTick={async () => true}
       onChange={async () => ({ done: true })}
       onReminder={async () => ({ done: true })}
+      onEvent={async () => ({ done: true })}
       onDraft={async () => ({ done: true })}
       leavingRef={{ current: null }}
       adding={false}
@@ -305,6 +325,9 @@ describe('the end of a list', () => {
       pos,
       title: `Event ${pos}`,
       when: '9:00 AM',
+      date: '2026-12-07',
+      start: '09:00',
+      end: '09:30',
       where: null,
       invited_by: null,
     }))
@@ -487,8 +510,8 @@ describe('Calendar in the island', () => {
     // The times are one column, as wide as the longest, each on one line.
     expect(stand).toContain('<span class="text-meta whitespace-nowrap text-ink-muted tabular-nums">9:00–9:30 AM</span>')
     // The time leads: there is no column before it.
-    expect(stand).toMatch(/^<li class="[^"]*\bcol-span-2 grid-cols-subgrid\b/)
-    expect(calendar()).toMatch(/<ul class="grid grid-cols-\[max-content_minmax\(0,1fr\)\] /)
+    expect(stand).toMatch(/^<li class="[^"]*\bcol-span-3 grid-cols-subgrid\b/)
+    expect(calendar()).toMatch(/<ul class="grid grid-cols-\[max-content_minmax\(0,1fr\)_auto\] /)
   })
 
   it("says who invited under an invitation, as quiet as where, and nothing for the person's own event", () => {
@@ -510,7 +533,7 @@ describe('Calendar in the island', () => {
     expect(words(stand ?? '')).toEqual(['Team stand-up', 'Monday, December 7, 9:00–9:30 AM', 'Video call'])
     expect(words(late ?? '')[0]).toBe('Late show')
     // The title leads: there is no column before it.
-    expect(stand).toMatch(/^<li class="[^"]*\bgrid grid-cols-\[minmax\(0,1fr\)\]/)
+    expect(stand).toMatch(/^<li class="[^"]*\bgrid grid-cols-\[minmax\(0,1fr\)_auto\]/)
     expect(stand).not.toContain('whitespace-nowrap')
   })
 
@@ -523,8 +546,16 @@ describe('Calendar in the island', () => {
     }
   })
 
-  it('has rows that are not controls', () => {
-    expect(rowsOf(calendar()).some((row) => row.includes('<button'))).toBe(false)
+  it('has an Edit and a Delete at the right of each row, named for the event, and none on a row a question waits on', () => {
+    const rows = rowsOf(calendar())
+    calendarRows.forEach((event, index) => {
+      const buttons = [...rows[index].matchAll(/<button [^>]*aria-label="([^"]*)"/g)].map((m) => m[1])
+      expect(buttons).toEqual([`Edit &quot;${event.title}&quot;`, `Delete &quot;${event.title}&quot;`])
+    })
+    const held = rowsOf(calendar({ wait: (ref) => (sameRef(ref, calendarRows[1].ref) ? { onGoTo: noop } : null) }))
+    expect(held[0]).toContain('aria-label="Delete &quot;Team stand-up&quot;"')
+    expect(held[1]).not.toContain('aria-label="Edit')
+    expect(held[1]).not.toContain('aria-label="Delete')
   })
 
   it('keeps each row’s position as its mark for the assistant, and draws no number, in a day or a week', () => {

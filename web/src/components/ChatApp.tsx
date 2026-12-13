@@ -21,8 +21,9 @@ import type { ChangeOutcome } from '../core/hand'
 import { loadedLine } from '../core/lists'
 import { listName, listQuery, refKey, sameRef, screenOf, type Look } from '../core/looks'
 import { MAIL_BACK_ID, mailRowId, refusedDraft, type DraftFields, type Leaving } from '../core/mail'
-import { doneChanging, focusAfterEdit, focusAfterTick, refusedReminder, type ReminderFields } from '../core/reminders'
-import type { KnowledgeRow, OpenItem, ReminderRow, Ref, Row, Screen } from '../core/types'
+import { doneChanging, focusAfterEdit, focusAfterTick, refusedReminder } from '../core/reminders'
+import { focusAfterEventEdit, refusedEvent } from '../core/calendar'
+import type { CalendarRow, KnowledgeRow, OpenItem, ReminderRow, Ref, Row, Screen } from '../core/types'
 import {
   addHandLine,
   appsQuery,
@@ -53,6 +54,14 @@ const NO_ROWS: readonly Row[] = []
  * was said, keeps the app in view. The room between and around the turns is the page.
  */
 export const TRANSCRIPT = 'data-transcript'
+
+/** A Reminders or Calendar row's app's words for a refused change, and where the focus goes after a change. */
+interface RowChange<R> {
+  refused: (action: 'edit' | 'delete', word: string | null) => ChangeOutcome
+  focusAfter: (after: R[] | null, row: R) => string
+}
+const REMINDER_CHANGE: RowChange<ReminderRow> = { refused: refusedReminder, focusAfter: focusAfterEdit }
+const EVENT_CHANGE: RowChange<CalendarRow> = { refused: refusedEvent, focusAfter: focusAfterEventEdit }
 
 /** The first letter of `words` made capital, for a label that begins a line. */
 const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
@@ -332,56 +341,67 @@ export function ChatApp({
   }
 
   /**
-   * Edits the reminder of `row` with the person's fields, or deletes it; how it was taken.
-   * Made, its quiet line is drawn in the chat on the screen and the lists of reminders are
-   * read again (a list the assistant showed, which is not read again, lets the row go). A
-   * question waiting on it that the page did not know of locks its row.
+   * Edits the item of a Reminders or a Calendar row (`row`) with the person's fields, or
+   * deletes it; how it was taken (`how`: the app's words for a refusal, and where the focus
+   * goes after). Made, its quiet line is drawn in the chat on the screen and the app's lists
+   * are read again (a list the assistant showed, which is not read again, lets the row go).
+   * A question waiting on it that the page did not know of locks its row.
    */
-  async function changeReminder(action: 'edit' | 'delete', row: ReminderRow, fields?: ReminderFields): Promise<ChangeOutcome> {
+  async function changeRow<R extends ReminderRow | CalendarRow>(
+    how: RowChange<R>,
+    action: 'edit' | 'delete',
+    row: R,
+    fields?: Readonly<Record<string, string>>,
+  ): Promise<ChangeOutcome> {
     const on = look
     setSaid(null)
     let result: ActResult
     try {
       result = await api.act(on.app, row.ref.id, action, threadId, undefined, fields ? { ...fields } : undefined)
     } catch (error) {
-      return reminderRefused(on, row, action, error instanceof ApiError ? error.error : null)
+      return rowRefused(how, on, row, action, error instanceof ApiError ? error.error : null)
     }
     if (result.kind === 'refused') {
       if (result.reason === 'waiting') void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
-      return refusedReminder(action, result.reason)
+      return how.refused(action, result.reason)
     }
     if (result.line !== null && threadId !== null) addHandLine(queryClient, api, threadId, result.line, result.changed)
     if (action === 'delete') itemsGone(queryClient, on.app, result.changed)
     looks.dropRows(result.changed)
-    await reminderSettled(on, row, result.changed)
+    await rowSettled(how, on, row, result.changed)
     return { done: true }
   }
 
   /**
-   * A change of a reminder refused (`word`): said under its form; or, when the answer closes
-   * the form (the reminder as it was, changed meanwhile, or gone), said by the island, the
-   * reminder read again.
+   * A change of a row's item refused (`word`): said under its form or confirm; or, when the
+   * answer closes it (the item as it was, changed meanwhile, or gone), said by the island,
+   * the item read again.
    */
-  async function reminderRefused(on: Look, row: ReminderRow, action: 'edit' | 'delete', word: string | null) {
-    const outcome = refusedReminder(action, word)
+  async function rowRefused<R extends ReminderRow | CalendarRow>(
+    how: RowChange<R>,
+    on: Look,
+    row: R,
+    action: 'edit' | 'delete',
+    word: string | null,
+  ) {
+    const outcome = how.refused(action, word)
     if (outcome.done || !outcome.close) return outcome
     if (outcome.line !== null) setSaid({ look: on, line: outcome.line })
     if (word === 'not_found') looks.dropRows([row.ref])
-    await reminderSettled(on, row, [row.ref])
+    await rowSettled(how, on, row, [row.ref])
     return outcome
   }
 
   /**
-   * The lists holding `refs` are read again after a change of the reminder of `row`; the
-   * focus follows it to where it is now, else goes to the row that took its place.
+   * The lists holding `refs` are read again after a change of the item of `row`; the focus
+   * follows it to where it is now, else goes to the row that took its place.
    */
-  async function reminderSettled(on: Look, row: ReminderRow, refs: Ref[]) {
+  async function rowSettled<R extends ReminderRow | CalendarRow>(how: RowChange<R>, on: Look, row: R, refs: Ref[]) {
     await invalidateRefs(queryClient, apps, refs)
     const after = ask && queryClient.getQueryData(itemsQuery(api, on.app, ask).queryKey)
     const now = looks.get(place)
-    const rowsAfter =
-      now && 'shown' in now.list ? (now.list.shown.rows as ReminderRow[]) : after ? rowsOf<ReminderRow>(after) : null
-    handFocusTo(focusAfterEdit(rowsAfter, row))
+    const rowsAfter = now && 'shown' in now.list ? (now.list.shown.rows as R[]) : after ? rowsOf<R>(after) : null
+    handFocusTo(how.focusAfter(rowsAfter, row))
   }
 
   /**
@@ -638,7 +658,8 @@ export function ChatApp({
       }}
       onOpenChat={(id) => void navigate(`/c/${encodeURIComponent(id)}`)}
       onTick={tick}
-      onReminder={changeReminder}
+      onReminder={(action, row, fields) => changeRow(REMINDER_CHANGE, action, row, fields ? { ...fields } : undefined)}
+      onEvent={(action, row, fields) => changeRow(EVENT_CHANGE, action, row, fields ? { ...fields } : undefined)}
       onChange={change}
       onDraft={changeDraft}
       leavingRef={leavingRef}

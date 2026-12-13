@@ -138,12 +138,17 @@ def user_contents(model_server):
     return [m["content"] for m in last_request(model_server) if m["role"] == "user"]
 
 
-def row(pos, event_id, title, when, where=None, invited_by=None):
+def row(pos, event_id, title, when, span, where=None, invited_by=None):
+    """A row as the page is sent it; `span` is its (date, start, end) as stored."""
+    date, start, end = span
     return {
         "ref": {"kind": "event", "id": event_id},
         "pos": pos,
         "title": title,
         "when": when,
+        "date": date,
+        "start": start,
+        "end": end,
         "where": where,
         "invited_by": invited_by,
     }
@@ -193,8 +198,15 @@ def test_a_lone_list_shows_its_rows_tells_only_how_many_and_code_ends_the_turn(
     assert engine._read_by(record.turn_entries(thread, turn_id, db_path=db)) == []
     # in a list of one day, a row's when is its times alone
     assert show["rows"] == [
-        row(1, "3", "Dentist", "10:00–11:00 AM", "Main St Clinic"),
-        row(2, "4", "Team sync", "2:00–2:30 PM"),
+        row(
+            1,
+            "3",
+            "Dentist",
+            "10:00–11:00 AM",
+            (TOMORROW, "10:00", "11:00"),
+            "Main St Clinic",
+        ),
+        row(2, "4", "Team sync", "2:00–2:30 PM", (TOMORROW, "14:00", "14:30")),
     ]
 
 
@@ -288,6 +300,7 @@ def test_an_event_past_midnight_names_its_days_in_a_list_of_one_day(
             "9",
             "Night shift",
             "Saturday, December 5 at 10:00 PM – Sunday, December 6 at 2:00 AM",
+            ("2026-12-05", "22:00", "02:00"),
         )
     ]
 

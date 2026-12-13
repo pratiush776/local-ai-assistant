@@ -478,7 +478,7 @@ holds three kinds). `search`: takes `q`. `open`: has `GET .../items/{id}`. `acti
      "tabs": [{"id": "today", "label": "Today"}, {"id": "week", "label": "This week"},
               {"id": "later", "label": "Later"}, {"id": "done", "label": "Done"}]},
     {"app": "calendar", "title": "Calendar", "kind": "event", "kinds": ["event"],
-     "search": false, "open": false, "actions": [],
+     "search": false, "open": false, "actions": ["edit", "delete"],
      "tabs": [{"id": "today", "label": "Today"}, {"id": "tomorrow", "label": "Tomorrow"},
               {"id": "week", "label": "This week"}]},
     {"app": "clock", "title": "Clock", "kind": "reminder", "kinds": ["reminder"],
@@ -554,9 +554,10 @@ The rows of the other apps: Reminders
 day as stored, `YYYY-MM-DD`, and `time` the time of day, `HH:MM` on a 24-hour clock or
 `null`: what the row's form starts from; `when` is the two as the person reads them;
 `note` the reminder's notes, its extra details, or `null` for none); Calendar
-`{"ref", "pos", "title", "when", "where", "invited_by"}` (`where` may be `null`;
-`invited_by` is the address of who sent an invitation, `null` for the person's own
-event); Clock (still to come today, no tabs) `{"ref", "pos", "text", "when"}`.
+`{"ref", "pos", "title", "when", "date", "start", "end", "where", "invited_by"}` (`date`
+the day it starts as stored, `YYYY-MM-DD`, and `start` and `end` its times of day, `HH:MM`
+on a 24-hour clock: what the row's form starts from; `where` may be `null`; `invited_by`
+is the address of who sent an invitation, `null` for the person's own event); Clock (still to come today, no tabs) `{"ref", "pos", "text", "when"}`.
 
 Knowledge's rows have one shape whatever their kind:
 `{"ref", "pos", "kind", "title", "line", "date", "progress"}`, newest first by `date` (two
@@ -704,8 +705,8 @@ What each kind shows:
 A change made by hand. `thread_id` (optional) names the chat on the screen, where the
 quiet line is written. `text` (optional) is the person's new words, for an action that
 takes them (Knowledge's `correct`); `fields` (optional) an object of strings, the item's
-new field values, for an edit (Mail's `edit` of a draft, Reminders' `edit`); other actions
-leave them unread.
+new field values, for an edit (Mail's `edit` of a draft, Reminders' and Calendar's
+`edit`); other actions leave them unread.
 
 `POST /v0/apps/reminders/items/42/act` with `{"action": "done", "thread_id": "c8a1f0e2"}`:
 
@@ -838,6 +839,45 @@ The page says a refusal under the row's form, the field it is about taking the f
 closes the form, saying nothing; `changed` closes it with "This reminder just changed.
 Look at it again." where the island says what failed, and a reminder gone (`404`) with
 "This reminder is no longer there.".
+
+Calendar edits an event or deletes it, an invitation too, with the same checks Splash's
+own `update_event` makes. The call does not ask: the page asks the person before a delete
+("Delete this event?"; for an invitation "Delete this invitation from
+dana@northwind.example?").
+
+- `{"action": "edit", "fields": {"title": "Dentist, cleaning", "date": "2024-05-16",
+  "start": "14:00", "end": "15:00"}}` puts the four fields, all of them, in the event's
+  place (the same ref; it moves to its place by its time, on its tab or onto another):
+  `"line": "You changed the event \"Dentist, cleaning\"."`. The title is kept with its end
+  spaces cut; `date` is the day it starts, `YYYY-MM-DD`; `start` and `end` are times of
+  day as Splash reads one (`14:00`, `2 PM`), the end after the start. An event that ends
+  on a later day than it starts keeps that many days between them. Who invited, and
+  whether the event is text others wrote, are left as they are: a title typed by hand is
+  the person's own.
+- `{"action": "delete"}` deletes the event: `"line": "You deleted the event \"Dentist\"."`.
+
+A line names the person's own event by its title, as it is after an edit, as it was for a
+delete. An event whose text others wrote is never named by its title: an invitation is
+`"You changed an invitation."` / `"You deleted an invitation."`, and an event Splash
+wrote after reading someone else's text `"You changed an event."` / `"You deleted an
+event."`. A question Splash asks about an event waits on its ref, so it is not changed by
+hand meanwhile (`waiting`). Besides the refusals above:
+
+| Case | Answer |
+|---|---|
+| `edit` with `fields` that are not exactly `title`, `date`, `start` and `end` | `422` `{"error": "fields"}` |
+| `edit` with a `title` empty after trimming | `422` `{"error": "title"}` |
+| `edit` with a `date` that is not a day `YYYY-MM-DD` | `422` `{"error": "date"}` |
+| `edit` with a `start` that is not a time of day | `422` `{"error": "start"}` |
+| `edit` with an `end` that is not a time of day, or not after the start | `422` `{"error": "end"}` |
+| `edit` with the event's own title, day and times | `422` `{"error": "unchanged"}` |
+| the event changed since the call read it (Splash changed it meanwhile) | `409` `{"error": "changed"}` |
+
+The page says a refusal under the row's form, the field it is about taking the focus:
+"An event needs a title.", "That isn't a date.", "That isn't a time.", "The end needs to
+be a time after the start."; `unchanged` closes the form, saying nothing; `changed`
+closes it with "This event just changed. Look at it again." where the island says what
+failed, and an event gone (`404`) with "This event is no longer there.".
 
 ### `POST /v0/apps/knowledge/files`
 
