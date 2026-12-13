@@ -6,7 +6,8 @@ import { expect, test } from './fixtures'
 // and deleted; a reminder edited or deleted in its row. Against the stand-in
 // (mock/server.mjs), which starts each test afresh with three drafts, newest first: a reply
 // to Mark Davies (draft-3), the garden plan to Priya (draft-2), and a reply about the boiler
-// (draft-1); and with Today's reminders: the library book (overdue), the dentist, and the
+// (draft-1), whose email the stand-in does not hold, so it opens alone, as the garden plan
+// does, while draft-3 opens inside its conversation; and with Today's reminders: the library book (overdue), the dentist, and the
 // receipt at 5:00 PM. Opening and going back send nothing; an edit and a delete are the
 // changes, sent by hand (`…/act`).
 
@@ -33,6 +34,9 @@ const tab = (page: Page, name: string) =>
   island(page).getByRole('group', { name: 'Lists' }).getByRole('button', { name, exact: true })
 const back = (page: Page) => page.locator('#mail-back')
 const heading = (page: Page) => page.locator('#draft-heading')
+// A reply opens inside its conversation: the conversation's subject, and the draft at its end.
+const conversationHeading = (page: Page) => page.locator('#mail-heading')
+const draftIn = (page: Page, id: string) => page.locator(`#draft-block-${id}`)
 const field = (page: Page, label: string) => island(page).getByLabel(label, { exact: true })
 const button = (page: Page, name: string) => island(page).getByRole('button', { name, exact: true })
 
@@ -87,15 +91,17 @@ test('the Drafts tab lists the drafts, newest first; one opens to whom it is to,
   await expect(rows(page).nth(1)).toContainText('Yesterday')
   await expect(rows(page).nth(2)).toContainText('landlord@example.com')
 
+  // A reply opens inside the conversation it answers, as in Gmail: the draft at its end,
+  // the focus on it; the way back still goes to Drafts.
   await rows(page).nth(0).click()
-  await expect(heading(page)).toHaveText('Re: Hiking trip Saturday')
+  await expect(conversationHeading(page)).toHaveText('Re: Hiking trip Saturday')
   await expect(back(page)).toHaveText('Back to Drafts')
   await expect(island(page).getByText('Draft 1')).toBeVisible()
-  await expect(island(page).getByText('To mark.davies@example.com')).toBeVisible()
-  await expect(island(page).getByText('A reply to “Re: Hiking trip Saturday”')).toBeVisible()
-  // Never the email it answers: only its subject.
-  await expect(island(page).getByText('How about 8:00 at the island trailhead')).toHaveCount(0)
-  await expect(island(page).getByText('I will bring the map and some coffee.')).toBeVisible()
+  await expect(draftIn(page, 'draft-3')).toBeFocused()
+  await expect(island(page).getByText('How about 8:00 at the island trailhead')).toBeVisible()
+  await expect(draftIn(page, 'draft-3').getByText('To mark.davies@example.com')).toBeVisible()
+  await expect(draftIn(page, 'draft-3').getByText('I will bring the map and some coffee.')).toBeVisible()
+  await expect(island(page).getByText('A reply to')).toHaveCount(0)
   await expect(button(page, 'Send this email')).toBeVisible()
 
   await back(page).click()
@@ -158,7 +164,7 @@ test('a refused edit says why under the form and puts the focus in the field it 
   await expect(field(page, 'Subject')).toBeFocused()
 
   await page.keyboard.press('Escape')
-  await expect(heading(page)).toHaveText('Re: Hiking trip Saturday')
+  await expect(conversationHeading(page)).toHaveText('Re: Hiking trip Saturday')
   await expect(button(page, 'Edit')).toBeFocused()
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
 
@@ -181,7 +187,7 @@ test('a message sent with a draft open says the draft on the screen, and is answ
   await openChat(page)
   await openDrafts(page)
   await rows(page).nth(0).click()
-  await expect(heading(page)).toBeVisible()
+  await expect(draftIn(page, 'draft-3')).toBeVisible()
   const sent = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/messages'))
   await page.getByLabel('Message Splash').focus()
   await page.keyboard.type('who is this to?')
@@ -283,7 +289,7 @@ test('screenshots: the Drafts list, a draft open, a draft being edited, at 720 a
 
   await shoot('drafts-list')
   await rows(page).nth(0).click()
-  await expect(heading(page)).toBeVisible()
+  await expect(draftIn(page, 'draft-3')).toBeVisible()
   await shoot('draft-open')
   await button(page, 'Edit').click()
   await field(page, 'Subject').fill('Re: Hiking trip Saturday (and lunch after?)')
