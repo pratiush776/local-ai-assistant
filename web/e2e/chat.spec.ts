@@ -326,6 +326,133 @@ test.describe('asking before a change', () => {
   })
 })
 
+/**
+ * Where what is drawn starts and ends (in rem, from the top of the page): text by its
+ * glyphs' boxes, your message by its bubble, so a gap is the room the eye sees.
+ */
+function drawn(page: Page, selector: string, index = 0) {
+  return page.locator(selector).nth(index).evaluate((element) => {
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+    if (element.classList.contains('rounded-bubble')) {
+      const { top, bottom } = element.getBoundingClientRect()
+      return { top: top / rem, bottom: bottom / rem }
+    }
+    const rects: DOMRect[] = []
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim() || node.parentElement?.closest('.sr-only, [hidden]')) continue
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      rects.push(...[...range.getClientRects()].filter((rect) => rect.height > 0))
+    }
+    return { top: Math.min(...rects.map((r) => r.top)) / rem, bottom: Math.max(...rects.map((r) => r.bottom)) / rem }
+  })
+}
+
+test('a turn reads as one group: a code line sits closer to its words than a paragraph, your message closer to its reply than to the turn before', async ({ page }) => {
+  test.setTimeout(90_000)
+  for (const width of [720, 1440]) {
+    await page.setViewportSize({ width, height: 2000 })
+    await page.request.post('/__reset')
+    await startChat(page, `Remind me to submit the receipt ${unique()}`)
+    await page.getByRole('button', { name: 'Add reminder' }).click()
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+    for (const message of ['What are the tides today?', "What's on tomorrow?", 'What changed in the travel policy?']) {
+      const field = page.getByLabel('Message Splash')
+      await field.fill(message)
+      await field.press('Enter')
+      await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+    }
+    await page.getByRole('button', { name: 'Close Calendar' }).click()
+    await expect(main(page).locator('.answer')).toHaveCount(4)
+    await page.evaluate(() => document.fonts.ready)
+
+    const turn = (index: number) => `.turn >> nth=${index}`
+    const bubble = (index: number) => drawn(page, `${turn(index)} >> .rounded-bubble`)
+    const words = (index: number) => drawn(page, `${turn(index)} >> .answer`)
+    // Two paragraphs of an answer: the policy's first line and the list under it.
+    const policy = main(page).locator('.answer').nth(3)
+    const paragraph =
+      (await drawn(page, '.answer >> nth=3 >> ul')).top - (await drawn(page, '.answer >> nth=3 >> p >> nth=0')).bottom
+    expect(await policy.locator('ul').count()).toBe(1)
+
+    const turns = [
+      { name: 'a receipt', code: await drawn(page, `${turn(0)} >> [data-receipt]`) },
+      { name: 'a trail', code: await drawn(page, `${turn(1)} >> button[aria-expanded]`) },
+      { name: 'a shown list', code: await drawn(page, `${turn(2)} >> button:has-text("Show")`) },
+    ]
+    for (const [index, { name, code }] of turns.entries()) {
+      const message = await bubble(index)
+      const said = await words(index)
+      const reply = (await drawn(page, `${turn(index)} >> .reply`)).top - message.bottom // (a)
+      const toWords = said.top - code.bottom // (c)
+      const between = (await bubble(index + 1)).top - said.bottom // (e)
+      const at = `${width}, ${name}`
+      expect(toWords, `${at}: the code line → its words, closer than your message → the reply`).toBeLessThan(reply)
+      expect(reply, `${at}: your message → the reply, closer than one turn → the next`).toBeLessThan(between)
+      expect(toWords, `${at}: the code line → its words, closer than two paragraphs`).toBeLessThan(paragraph)
+    }
+  }
+})
+
+/**
+ * From now on, at every frame, where the last turn's working line and its words begin, in
+ * rem under your message; `moves` reads what was recorded.
+ */
+async function watchTurn(page: Page) {
+  await page.evaluate(() => {
+    const w = window as unknown as { seen: { status: number | null; words: number | null }[] }
+    w.seen = []
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+    const frame = () => {
+      const turn = [...document.querySelectorAll('.turn')].at(-1)
+      const message = turn?.querySelector('.rounded-bubble')?.getBoundingClientRect()
+      if (turn && message) {
+        const status = turn.querySelector('[role="status"]:not(.sr-only)')?.getBoundingClientRect()
+        const words = turn.querySelector('.answer')
+        const range = document.createRange()
+        if (words?.firstChild) range.selectNodeContents(words.firstChild)
+        const ink = words?.firstChild ? range.getClientRects()[0] : undefined
+        const under = (y: number | undefined) => (y === undefined ? null : (y - message.bottom) / rem)
+        w.seen.push({ status: under(status?.top), words: under(ink?.top) })
+      }
+      requestAnimationFrame(frame)
+    }
+    requestAnimationFrame(frame)
+  })
+}
+
+function moves(page: Page) {
+  return page.evaluate(() => {
+    const { seen } = window as unknown as { seen: { status: number | null; words: number | null }[] }
+    const words = seen.map((each) => each.words).filter((y) => y !== null)
+    const before = seen.findLastIndex((each) => each.status !== null && each.words === null)
+    return {
+      // The words' first place against the working line's last.
+      replaced: words.length > 0 && before >= 0 ? words[0] - (seen[before].status as number) : null,
+      // How far the words moved from their first place to the end of the turn.
+      drift: words.length > 0 ? Math.max(...words) - Math.min(...words) : null,
+    }
+  })
+}
+
+test('nothing jumps while a turn is written: the words take the working line’s place and stay there as one step closes into the trail', async ({ page }) => {
+  for (const width of [720, 1440]) {
+    await page.setViewportSize({ width, height: 1200 })
+    await page.goto('/')
+    const field = page.getByLabel('Message Splash')
+    await field.fill(`What is on my calendar on Saturday? ${unique()}`)
+    await field.press('Enter')
+    await expect(page).toHaveURL(/\/c\/[^/]+$/)
+    await watchTurn(page)
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+    await expect(main(page).getByRole('button', { name: /^1 step · / })).toBeVisible()
+    const { replaced, drift } = await moves(page)
+    expect(Math.abs(replaced ?? Infinity), `${width}: the words begin where the working line stood`).toBeLessThan(0.25)
+    expect(drift, `${width}: the words stay where they began`).toBeLessThan(0.05)
+  }
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 

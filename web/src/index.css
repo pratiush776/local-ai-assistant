@@ -44,6 +44,14 @@
   /* The side padding of the conversation column (and of everything that lines up with it). */
   --spacing-side: clamp(1rem, 4vw, 2rem);
 
+  /* The rhythm of the conversation, from the closest to the widest: one part of a reply to
+     the next (a code line, Splash's words, a card, a picture), under half the room between
+     two paragraphs of an answer, so a reply reads as one group (`.reply`, below); your
+     message to its reply; one turn to the next, the widest room in the chat. */
+  --spacing-beat: 0.375rem;
+  --spacing-reply: 1.25rem;
+  --spacing-turn: 2rem;
+
   /* The one switch between the two layouts: under it the chats panel is a sheet, from it
      the panel is docked. A media query reads rem at the browser's own text size, so that
      setting moves the switch too. src/theme/panel.ts asks the same question in TypeScript. */
@@ -345,6 +353,34 @@
      column's own top padding keeps the first message clear of it. */
   .fade-top {
     mask-image: linear-gradient(to bottom, transparent, black 1rem);
+  }
+
+  /*
+   * A reply's parts sit one beat apart (Answer.tsx). A part that is a control (the trail's
+   * line, a "Show" offer, an ending with Try again, Copy) keeps its whole 2.75rem target,
+   * and the room that target leaves around its one line stands in for the beat: its box
+   * touches the part before and after it and never covers it, and two controls in a row
+   * touch. First in the reply, its target reaches into the room under your message
+   * instead, by all it holds beyond its one `meta` line (1.5 times that size), so a reply
+   * starts at the same distance whatever leads it.
+   */
+  .reply > .reply-control {
+    margin-block: calc(var(--spacing-beat) * -1);
+  }
+  .reply > .reply-control:first-child {
+    margin-top: calc((var(--text-meta) * 1.5 - 2.75rem) / 2);
+  }
+  .reply > .reply-control + .reply-control {
+    margin-top: 0;
+  }
+  /* The trail opened: its steps end it, a line with no room of its own under it. */
+  .reply > .reply-control:has([aria-expanded='true']) {
+    margin-bottom: 0;
+  }
+  /* While the turn runs its steps are a list; under it the list keeps the room its closed
+     line will have, so what follows stays where it is when one step closes into that line. */
+  .reply > .reply-steps {
+    padding-bottom: calc((2.75rem - var(--text-meta) * 1.5) / 2 - var(--spacing-beat));
   }
 
   /* Hover is an extra: only where the device can hover is the copy button hidden until its

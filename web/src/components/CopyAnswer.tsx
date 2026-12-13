@@ -29,7 +29,7 @@ export function CopyAnswer({ text }: { text: string }) {
   }
 
   return (
-    <div className="copy-answer self-start">
+    <div className="copy-answer reply-control self-start">
       <button
         type="button"
         aria-label={copied ? 'Copied' : 'Copy answer'}

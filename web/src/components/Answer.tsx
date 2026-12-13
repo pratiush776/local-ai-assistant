@@ -67,7 +67,7 @@ export function ShowOffer({
     <button
       type="button"
       onClick={onShow && ((event) => onShow(show, event.currentTarget))}
-      className="-ms-3 flex min-h-11 max-w-full cursor-pointer items-center gap-1 self-start rounded-full px-3 text-meta text-ink-muted pointer-fine:hover:bg-tint"
+      className="-ms-3 flex min-h-11 max-w-full cursor-pointer items-center gap-1 self-start rounded-full px-3 text-meta text-ink-muted pointer-fine:hover:bg-tint reply-control"
     >
       <span className="min-w-0 truncate">{words}</span>
       <span aria-hidden="true">·</span>
@@ -107,8 +107,6 @@ export function Answer({
 }: Props) {
   const doing = parts.some((part) => part.type === 'decision' && part.outcome === 'doing')
   const copy = copyText(parts)
-  // A picture or a video started on a yes leaves nothing in its card's place: its tile is the receipt.
-  const shown = parts.some((part) => !mediaStarted(part))
   const caret = live && working === undefined && !ending && !finished
   // While the turn runs, the text still to come has its polite live region in place before
   // its first words arrive, so they are read out; the text part then takes it over.
@@ -120,79 +118,59 @@ export function Answer({
   const arrivingPictures = new Set(pictures.slice(attachments.length).map((picture) => picture.id))
   // A tile comes with the reply: not while the working line still stands where it will be.
   const tiles = working === undefined ? tiledJobs(madeJobs) : []
+  // One column, every part one beat from the next (`.reply` in index.css): the reply is one group.
   return (
-    <div className="flex max-w-measure flex-col">
-      {steps.length > 0 && (
-        <div className="mb-2">
-          <Trail steps={steps} live={live && !finished} />
-        </div>
-      )}
+    <div className="reply flex max-w-measure flex-col gap-beat">
+      {steps.length > 0 && <Trail steps={steps} live={live && !finished} />}
       {pictures.length > 0 && (
-        <div className={shown || nextText || working !== undefined || ending || tiles.length > 0 ? 'mb-3' : undefined}>
-          <AttachmentList
-            threadId={threadId}
-            attachments={pictures}
-            side="answer"
-            recorded
-            square={madePictures(madeJobs)}
-            arriving={arrivingPictures}
+        <AttachmentList
+          threadId={threadId}
+          attachments={pictures}
+          side="answer"
+          recorded
+          square={madePictures(madeJobs)}
+          arriving={arrivingPictures}
+        />
+      )}
+      {parts.map((part, index) => {
+        if (part.type === 'text') {
+          return (
+            <div key={`text-${index}`} aria-live={live ? 'polite' : undefined}>
+              <Markdown text={part.text} live={caret && index === parts.length - 1} />
+            </div>
+          )
+        }
+        if (part.type === 'shown') {
+          return <ShowOffer key={`shown-${part.show.id}`} show={part.show} onShow={onShow} />
+        }
+        if (part.type === 'hand') return <HandLine key={`hand-${index}`} line={part.line} />
+        // A picture or a video started on a yes leaves nothing in its card's place: its tile is the receipt.
+        if (mediaStarted(part)) return null
+        const { decision } = part
+        return (
+          <DecisionCard
+            key={decision.request_id}
+            decision={decision}
+            outcome={part.outcome}
+            arriving={index >= arrivedFrom}
+            working={working}
+            answering={answering === decision.request_id}
+            onAnswer={onAnswer && ((answer) => onAnswer(decision.request_id, answer))}
+            holdsFocus={pressed === decision.request_id}
           />
-        </div>
-      )}
-      {(shown || nextText) && (
-        <div className="flex flex-col gap-3">
-          {parts.map((part, index) => {
-            if (part.type === 'text') {
-              return (
-                <div key={`text-${index}`} aria-live={live ? 'polite' : undefined}>
-                  <Markdown text={part.text} live={caret && index === parts.length - 1} />
-                </div>
-              )
-            }
-            if (part.type === 'shown') {
-              return <ShowOffer key={`shown-${part.show.id}`} show={part.show} onShow={onShow} />
-            }
-            if (part.type === 'hand') return <HandLine key={`hand-${index}`} line={part.line} />
-            if (mediaStarted(part)) return null
-            const { decision } = part
-            return (
-              <DecisionCard
-                key={decision.request_id}
-                decision={decision}
-                outcome={part.outcome}
-                arriving={index >= arrivedFrom}
-                working={working}
-                answering={answering === decision.request_id}
-                onAnswer={onAnswer && ((answer) => onAnswer(decision.request_id, answer))}
-                holdsFocus={pressed === decision.request_id}
-              />
-            )
-          })}
-          {nextText && <div key={`text-${parts.length}`} aria-live="polite" className="empty:hidden" />}
-        </div>
-      )}
-      {tiles.length > 0 && (
-        <div className={`flex flex-col gap-3 ${shown || nextText ? 'mt-3' : ''}`}>
-          {made.map((each, index) =>
-            tiles.includes(each.job) ? (
-              <JobTile key={each.job.id} threadId={threadId} shown={each} arriving={index >= jobsArrivedFrom} />
-            ) : null,
-          )}
-        </div>
+        )
+      })}
+      {nextText && <div key={`text-${parts.length}`} aria-live="polite" className="empty:hidden" />}
+      {made.map((each, index) =>
+        tiles.includes(each.job) ? (
+          <JobTile key={each.job.id} threadId={threadId} shown={each} arriving={index >= jobsArrivedFrom} />
+        ) : null,
       )}
       {made.map((each) => (
         <JobStatus key={each.job.id} shown={each} />
       ))}
-      {working !== undefined && !doing && (
-        <div className={shown ? 'mt-3' : undefined}>
-          <WorkingLine sentence={working} />
-        </div>
-      )}
-      {ending && (
-        <div className={shown ? 'mt-1' : undefined}>
-          <EndingLine ending={ending} onRetry={onRetry} />
-        </div>
-      )}
+      {working !== undefined && !doing && <WorkingLine sentence={working} />}
+      {ending && <EndingLine ending={ending} onRetry={onRetry} />}
       {finished && copy !== '' && <CopyAnswer text={copy} />}
     </div>
   )

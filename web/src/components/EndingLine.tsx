@@ -7,10 +7,12 @@ interface Props {
 }
 
 export function EndingLine({ ending, onRetry }: Props) {
+  const retry = ending.retry && onRetry
+  // With Try again it is a control of the reply (`reply-control`, index.css).
   return (
-    <div className="flex flex-wrap items-center gap-x-3.5 text-meta text-ink-muted">
-      <span className="py-1">{ending.line}</span>
-      {ending.retry && onRetry && (
+    <div className={`flex flex-wrap items-center gap-x-3.5 text-meta text-ink-muted ${retry ? 'reply-control' : ''}`}>
+      <span>{ending.line}</span>
+      {retry && (
         <button
           type="button"
           onClick={onRetry}

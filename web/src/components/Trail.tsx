@@ -6,9 +6,19 @@ import { CheckIcon, ChevronIcon, CrossIcon } from './Icons'
 const counted = (count: number) => `${count} ${count === 1 ? 'step' : 'steps'}`
 
 /** The steps a turn took, one muted line each: a tick for one done, a cross for one that was not. */
-function StepList({ steps, id, hidden = false }: { steps: Step[]; id?: string; hidden?: boolean }) {
+function StepList({
+  steps,
+  id,
+  hidden = false,
+  className = '',
+}: {
+  steps: Step[]
+  id?: string
+  hidden?: boolean
+  className?: string
+}) {
   return (
-    <ul id={id} hidden={hidden} className="flex flex-col gap-1 py-1">
+    <ul id={id} hidden={hidden} className={`flex flex-col gap-1 ${className}`.trim()}>
       {steps.map((step, index) => (
         <li key={index} className="flex items-baseline gap-2 text-meta wrap-anywhere text-ink-muted">
           <span className={step.ok ? 'flex shrink-0 self-center' : 'flex shrink-0 self-center text-ink'}>
@@ -37,7 +47,7 @@ export function TrailToggle({
   onToggle: () => void
 }) {
   return (
-    <div className="flex flex-col">
+    <div className="reply-control flex flex-col">
       <button
         type="button"
         aria-expanded={open}
@@ -69,6 +79,7 @@ export function Trail({ steps, live }: { steps: Step[]; live: boolean }) {
   const [open, setOpen] = useState(false)
   const listId = useId()
   if (steps.length === 0) return null
-  if (live) return <StepList steps={steps} />
+  // Live, in the reply's column (`reply-steps`, index.css).
+  if (live) return <StepList steps={steps} className="reply-steps" />
   return <TrailToggle steps={steps} open={open} listId={listId} onToggle={() => setOpen(!open)} />
 }

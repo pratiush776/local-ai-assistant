@@ -198,17 +198,25 @@ test('the hidden copy button adds no space between two turns', async ({ page }) 
   await expect(main(page).locator('.turn')).toHaveCount(2)
   await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
 
-  // From your message down to its answer, and from that answer down to your next message:
-  // the same step, as it is with no copy button at all.
+  // From your message down to its answer, the room under your message; from that answer
+  // down to your next message, the room between two turns, as it is with no copy button at all.
   const gaps = await main(page).evaluate((el) => {
     const turns = el.querySelectorAll('.turn')
     const box = (node: Element | null | undefined) => node!.getBoundingClientRect()
     const message = box(turns[0].querySelector('p'))
     const answer = box(turns[0].querySelector('.answer'))
     const next = box(turns[1].querySelector('p'))
-    return { within: answer.top - message.bottom, between: next.top - answer.bottom }
+    const root = getComputedStyle(document.documentElement)
+    const token = (name: string) => parseFloat(root.getPropertyValue(name)) * parseFloat(root.fontSize)
+    return {
+      within: answer.top - message.bottom,
+      between: next.top - answer.bottom,
+      reply: token('--spacing-reply'),
+      turn: token('--spacing-turn'),
+    }
   })
-  expect(Math.abs(gaps.between - gaps.within)).toBeLessThan(2)
+  expect(Math.abs(gaps.within - gaps.reply)).toBeLessThan(2)
+  expect(Math.abs(gaps.between - gaps.turn)).toBeLessThan(2)
 })
 
 test('a long conversation scrolls inside its own box; the page itself never grows', async ({ page }) => {

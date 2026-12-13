@@ -235,7 +235,7 @@ function ConversationView({ threadId }: { threadId: string }) {
             button clear of Splash, on the message box's top edge. */}
         <div
           ref={column}
-          className="mx-auto mt-auto flex w-full max-w-column flex-col gap-5 pt-4 pb-13 wide:gap-5.5 wide:pt-6"
+          className="mx-auto mt-auto flex w-full max-w-column flex-col gap-turn pt-4 pb-13 wide:pt-6"
         >
           {recorded.map((turn, index) => {
             const last = !entry && index === recorded.length - 1
@@ -325,7 +325,7 @@ function ConversationView({ threadId }: { threadId: string }) {
  */
 function TurnView({ children }: { children: ReactNode }) {
   return (
-    <div className="turn flex flex-col gap-5 wide:gap-5.5" {...{ [TRANSCRIPT]: '' }}>
+    <div className="turn flex flex-col gap-reply" {...{ [TRANSCRIPT]: '' }}>
       {children}
     </div>
   )
