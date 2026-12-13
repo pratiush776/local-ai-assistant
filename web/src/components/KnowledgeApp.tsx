@@ -7,8 +7,6 @@ import {
   ERASE_LINE,
   ERASE_QUESTION,
   FILE_KINDS,
-  FOOT_AT_START,
-  footAfter,
   ITEM_HEADING_ID,
   KIND_LABEL,
   KNOWLEDGE_BACK_ID,
@@ -18,9 +16,8 @@ import {
   SEARCH_PAUSE_MS,
   SEARCH_WORDS,
   shortDate,
-  type ChangeOutcome,
-  type Foot,
 } from '../core/knowledge'
+import { FILLED, FOOT_AT_START, footAfter, QUIET, type ChangeOutcome, type Foot } from '../core/hand'
 import { chatTitle } from '../core/time'
 import type { ChatBlock, KnowledgeBlock, KnowledgeRow, LinesBlock, LinksBlock, OpenKnowledge, Ref } from '../core/types'
 import { useRowsArrive } from '../theme/motion'
@@ -36,10 +33,6 @@ import { IslandScroll } from './Island'
  * share one left edge. The words of a memory, a person's notes and a file's name are shown
  * as plain text, never markup.
  */
-
-const PILL = 'flex min-h-11 cursor-pointer items-center gap-2 rounded-full px-4.5 text-row font-semibold aria-disabled:cursor-default'
-const FILLED = `${PILL} bg-ink text-paper aria-disabled:bg-tint aria-disabled:text-ink-muted`
-const QUIET = `${PILL} bg-tint text-ink aria-disabled:text-ink-muted`
 
 /**
  * The search box over the list. It holds the person's words as typed, and searches with
@@ -268,7 +261,7 @@ interface OpenProps {
  * being read only the way back shows.
  */
 export function KnowledgeOpen({ back, open, failure, arriving, onBack, onFollow, onOpenChat, onChange }: OpenProps) {
-  const [foot, dispatch] = useReducer(footAfter, FOOT_AT_START)
+  const [foot, dispatch] = useReducer(footAfter<string>, FOOT_AT_START)
   const heading = useRef<HTMLHeadingElement>(null)
   const field = useRef<HTMLTextAreaElement>(null)
   const correctButton = useRef<HTMLButtonElement>(null)

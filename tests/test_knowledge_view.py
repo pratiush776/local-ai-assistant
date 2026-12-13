@@ -569,12 +569,12 @@ def test_the_apps_list_knowledge_last_with_its_kinds(client):
             {"id": "files", "label": "Files"},
         ],
     }
-    # the others as they were, each with its one kind
+    # the others as they were, each with its one kind; Mail's drafts are of their own
     assert [
         (app["title"], app["kind"], app["kinds"], app["search"], app["open"])
         for app in listed_apps[:4]
     ] == [
-        ("Mail", "mail", ["mail"], True, True),
+        ("Mail", "mail", ["mail", "draft"], True, True),
         ("Reminders", "reminder", ["reminder"], False, False),
         ("Calendar", "event", ["event"], False, False),
         ("Clock", "reminder", ["reminder"], False, False),

@@ -16,10 +16,10 @@ Imports nothing of the package, so the app modules, the conversation
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
-KINDS = frozenset({"mail", "reminder", "event", "memory", "person", "file"})
+KINDS = frozenset({"mail", "draft", "reminder", "event", "memory", "person", "file"})
 OUTSIDE_KINDS = frozenset({"mail"})  # their text is someone else's
 
 # What a list tool tells the model when it showed a list: how many rows, never the rows.
@@ -94,7 +94,7 @@ class NotFound(Exception):
 
 class BadRequest(Exception):
     """A request the app can not take: 422, its ``args[0]`` the error word ("tab",
-    "query", "cursor", "action", "text", "unchanged")."""
+    "query", "cursor", "action", "text", "fields", a field's name, "unchanged")."""
 
 
 class Conflict(Exception):
@@ -147,10 +147,17 @@ class Provider(Protocol):
         model reads it under ``"text"``; None for an app with none."""
         ...
 
-    def act(self, id: str, action: str, text: str | None = None) -> Sequence[Ref]:
+    def act(
+        self,
+        id: str,
+        action: str,
+        text: str | None = None,
+        fields: dict[str, str] | None = None,
+    ) -> Sequence[Ref]:
         """Do a change by hand; the refs it changed. `text` is the person's new words
-        for an action that takes them (Knowledge's "correct"); an action that takes
-        none leaves it unread."""
+        for an action that takes them (Knowledge's "correct"), `fields` the new values
+        of an item's fields for an edit (a draft's); an action that takes
+        neither leaves them unread."""
         ...
 
 
@@ -176,7 +183,8 @@ class App:
     `open_head` (with ``{n}``) and `open_tail` the lines around its open item's text,
     and `empty` (with ``{what}``) what the model reads for an empty list (None: the
     rows' lines say it). `outside_text`: its rows, and what it opens, are text written
-    by others."""
+    by others. `lists`: the words of a tab whose items are of another kind (Mail's
+    drafts), by the tab's id (`of`)."""
 
     name: str  # its id, as the page receives it
     title: str
@@ -191,6 +199,14 @@ class App:
     open_tool: str | None = None
     open_head: str = ""
     open_tail: str = ""
+    lists: dict[str, "App"] = field(default_factory=dict)
+
+    def of(self, what: "What | None") -> "App":
+        """The words of the list `what` (and of an item open on it): its tab's own
+        (`lists`), else the app's."""
+        if what is not None and what.tab is not None and what.tab in self.lists:
+            return self.lists[what.tab]
+        return self
 
     def count(self, n: int) -> str:
         """`n` rows in words: "1 email", "3 emails"."""

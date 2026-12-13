@@ -14,8 +14,6 @@ import {
   DELETED_CHAT,
   emptyLine,
   FILE_KINDS,
-  FOOT_AT_START,
-  footAfter,
   followed,
   ITEM_HEADING_ID,
   KNOWLEDGE_BACK_ID,
@@ -35,8 +33,8 @@ import {
   stepBack,
   stillReading,
   tabAfterSearch,
-  type Foot,
 } from '../src/core/knowledge'
+import { FOOT_AT_START, footAfter, type Foot } from '../src/core/hand'
 import { listName, type ListName, type Look } from '../src/core/looks'
 import type { AppInfo, Items, KnowledgeBlock, KnowledgeRow, OpenKnowledge, Ref } from '../src/core/types'
 import { invalidateRefs, itemQuery, itemsQuery, knowledgeChanged, LIST_REFRESH_MS } from '../src/services'
@@ -131,6 +129,8 @@ function front(rows: KnowledgeRow[], list: ListName = { tab: 'all' }) {
       onOpenChat={noop}
       onTick={async () => true}
       onChange={async () => ({ done: true })}
+      onDraft={async () => ({ done: true })}
+      leavingRef={{ current: null }}
       adding={false}
       onAddFile={noop}
       heard=""
@@ -458,7 +458,8 @@ describe('the way back through links', () => {
 })
 
 describe("a memory's foot", () => {
-  const run = (events: Parameters<typeof footAfter>[1][], from: Foot = FOOT_AT_START) => events.reduce(footAfter, from)
+  const run = (events: Parameters<typeof footAfter<string>>[1][], from: Foot = FOOT_AT_START) =>
+    events.reduce(footAfter<string>, from)
 
   it('opens the field with the words, takes edits, and closes on Cancel; a correction made closes it', () => {
     const open = run([{ type: 'correct', text: 'Old words' }, { type: 'edit', draft: 'New words' }])

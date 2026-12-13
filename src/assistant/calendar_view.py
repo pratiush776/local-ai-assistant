@@ -285,7 +285,13 @@ class Calendar:
     def open(self, id: str) -> None:
         """Calendar has no open item."""
 
-    def act(self, id: str, action: str, text: str | None = None) -> Sequence[Ref]:
+    def act(
+        self,
+        id: str,
+        action: str,
+        text: str | None = None,
+        fields: dict[str, str] | None = None,
+    ) -> Sequence[Ref]:
         """Calendar takes no change by hand."""
         raise BadRequest("action")
 

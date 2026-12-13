@@ -60,9 +60,13 @@ def ids(listed: app_view.Listed) -> list[str]:
 
 def test_mail_is_offered_to_the_page():
     assert apps.PROVIDERS["mail"] is PROVIDER
-    assert (PROVIDER.kinds, PROVIDER.search, PROVIDER.opens) == (("mail",), True, True)
-    assert list(PROVIDER.tabs) == ["all", "unread", "starred"]
-    assert PROVIDER.actions == ()
+    assert (PROVIDER.kinds, PROVIDER.search, PROVIDER.opens) == (
+        ("mail", "draft"),
+        True,
+        True,
+    )
+    assert list(PROVIDER.tabs) == ["all", "unread", "starred", "drafts"]
+    assert PROVIDER.actions == ("edit", "delete")
 
 
 def test_a_tab_is_read_from_the_copy_in_batches(synced):
@@ -129,6 +133,7 @@ def test_mails_tabs_and_a_description_are_labelled_as_lists_of_emails(synced):
         "all": "newest emails",
         "unread": "unread emails",
         "starred": "starred emails",
+        "drafts": "drafts",
     }
     assert PROVIDER.list("unread", None, None).what == "unread emails"
     ask = gmail._Ask.of(sender="Northwind Books")

@@ -1,0 +1,63 @@
+/*
+ * The foot of an item changed by hand in an app (web/API.md, "act"): a memory opened in
+ * Knowledge, a draft opened in Mail. Its actions, the form where the item's words are
+ * changed (`correcting`, holding what the form holds: a memory's words, a draft's fields),
+ * and the confirm before the item is removed (`erasing`). Each app writes its own words
+ * and its own lines for a refusal; the steps are the same.
+ */
+
+/**
+ * How a change or a removal was taken: made, or not, with the line that says why (`null`:
+ * none), whether the foot closes, and the field of the form the line is about, if one is.
+ */
+export type ChangeOutcome = { done: true } | { done: false; line: string | null; close: boolean; field?: string }
+
+/**
+ * The foot: its actions (with the line of the last change refused, or none), the form of
+ * a change holding `D` (`draft`), or the confirm before a removal. `saving` while the
+ * change is sent.
+ */
+export type Foot<D = string> =
+  | { mode: 'actions'; line: string | null }
+  | { mode: 'correcting'; draft: D; line: string | null; saving: boolean }
+  | { mode: 'erasing'; line: string | null; saving: boolean }
+
+export const FOOT_AT_START: Foot<never> = { mode: 'actions', line: null }
+
+export type FootEvent<D = string> =
+  /** "Correct" or "Edit": the form opens holding the item's words as they are. */
+  | { type: 'correct'; text: D }
+  | { type: 'edit'; draft: D }
+  /** "Erase" or "Delete": the confirm takes the foot's place. */
+  | { type: 'erase' }
+  /** "Cancel", "Keep it", or Escape. */
+  | { type: 'cancel' }
+  /** "Save", or the confirm's "Erase" or "Delete". */
+  | { type: 'send' }
+  | { type: 'answer'; outcome: ChangeOutcome }
+
+/** The foot after `event`. */
+export function footAfter<D>(foot: Foot<D>, event: FootEvent<D>): Foot<D> {
+  switch (event.type) {
+    case 'correct':
+      return foot.mode === 'actions' ? { mode: 'correcting', draft: event.text, line: null, saving: false } : foot
+    case 'edit':
+      return foot.mode === 'correcting' && !foot.saving ? { ...foot, draft: event.draft } : foot
+    case 'erase':
+      return foot.mode === 'actions' ? { mode: 'erasing', line: null, saving: false } : foot
+    case 'cancel':
+      return foot.mode !== 'actions' && foot.saving ? foot : FOOT_AT_START
+    case 'send':
+      return foot.mode !== 'actions' && !foot.saving ? { ...foot, line: null, saving: true } : foot
+    case 'answer': {
+      const { outcome } = event
+      if (outcome.done || outcome.close) return { mode: 'actions', line: outcome.done ? null : outcome.line }
+      return foot.mode === 'actions' ? foot : { ...foot, line: outcome.line, saving: false }
+    }
+  }
+}
+
+/** The look of the foot's buttons (web/DESIGN.md: pills; the one that does the thing is ink). */
+const PILL = 'flex min-h-11 cursor-pointer items-center gap-2 rounded-full px-4.5 text-row font-semibold aria-disabled:cursor-default'
+export const FILLED = `${PILL} bg-ink text-paper aria-disabled:bg-tint aria-disabled:text-ink-muted`
+export const QUIET = `${PILL} bg-tint text-ink aria-disabled:text-ink-muted`

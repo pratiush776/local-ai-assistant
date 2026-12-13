@@ -266,7 +266,13 @@ class Reminders:
     def open(self, id: str) -> None:
         """Reminders has no open item."""
 
-    def act(self, id: str, action: str, text: str | None = None) -> Sequence[Ref]:
+    def act(
+        self,
+        id: str,
+        action: str,
+        text: str | None = None,
+        fields: dict[str, str] | None = None,
+    ) -> Sequence[Ref]:
         """Mark the reminder done ("done") or not done ("undone")."""
         if action not in self.actions:
             raise BadRequest("action")

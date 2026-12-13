@@ -81,6 +81,8 @@ function mail(options: Drawn = {}) {
       onOpenChat={noop}
       onTick={async () => true}
       onChange={async () => ({ done: true })}
+      onDraft={async () => ({ done: true })}
+      leavingRef={{ current: null }}
       adding={false}
       onAddFile={noop}
       heard=""

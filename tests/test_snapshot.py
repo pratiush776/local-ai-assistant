@@ -80,7 +80,7 @@ class Shelf:
             "text": self.bodies[id],
         }
 
-    def act(self, id, action, text=None):
+    def act(self, id, action, text=None, fields=None):
         self.acted.append((id, action))
         return [Ref(self.kind, id)]
 

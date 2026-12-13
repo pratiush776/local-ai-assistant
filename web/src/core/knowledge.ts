@@ -1,11 +1,13 @@
 import { REFUSED_LINE } from './apps'
+import type { ChangeOutcome } from './hand'
 import { sameRef, type ListName, type Look } from './looks'
 import type { AppTab, KnowledgeKind, Ref } from './types'
 
 /*
  * Knowledge, what Splash keeps about the person (web/API.md, "The island's apps"): its
- * words, the way back through items opened by links, and the foot of a memory opened,
- * where it is corrected or erased. Drawn by components/KnowledgeApp.tsx.
+ * words, the way back through items opened by links, and the lines of the foot of a
+ * memory opened, where it is corrected or erased (the foot's steps: core/hand.ts). Drawn
+ * by components/KnowledgeApp.tsx.
  */
 
 /** The label over a Knowledge item opened, by its kind. */
@@ -225,54 +227,6 @@ export function afterErase(look: Look): Look {
   if (!erased || back.open === null) return back
   const trail = (back.open.trail ?? []).filter((crumb) => !sameRef(crumb.ref, erased))
   return { ...back, open: { ...back.open, trail } }
-}
-
-/** How a correction or an erase was taken: made, or not, with the line that says why (`null`: none) and whether the foot closes. */
-export type ChangeOutcome = { done: true } | { done: false; line: string | null; close: boolean }
-
-/**
- * The foot of a memory opened: its actions (with the line of the last change refused, or
- * none), the text field of a correction, or the confirm before an erase. `saving` while
- * the change is sent.
- */
-export type Foot =
-  | { mode: 'actions'; line: string | null }
-  | { mode: 'correcting'; draft: string; line: string | null; saving: boolean }
-  | { mode: 'erasing'; line: string | null; saving: boolean }
-
-export const FOOT_AT_START: Foot = { mode: 'actions', line: null }
-
-export type FootEvent =
-  /** "Correct": the field opens holding the memory's words. */
-  | { type: 'correct'; text: string }
-  | { type: 'edit'; draft: string }
-  /** "Erase": the confirm takes the foot's place. */
-  | { type: 'erase' }
-  /** "Cancel", "Keep it", or Escape. */
-  | { type: 'cancel' }
-  /** "Save", or the confirm's "Erase". */
-  | { type: 'send' }
-  | { type: 'answer'; outcome: ChangeOutcome }
-
-/** The foot after `event`. */
-export function footAfter(foot: Foot, event: FootEvent): Foot {
-  switch (event.type) {
-    case 'correct':
-      return foot.mode === 'actions' ? { mode: 'correcting', draft: event.text, line: null, saving: false } : foot
-    case 'edit':
-      return foot.mode === 'correcting' && !foot.saving ? { ...foot, draft: event.draft } : foot
-    case 'erase':
-      return foot.mode === 'actions' ? { mode: 'erasing', line: null, saving: false } : foot
-    case 'cancel':
-      return foot.mode !== 'actions' && foot.saving ? foot : FOOT_AT_START
-    case 'send':
-      return foot.mode !== 'actions' && !foot.saving ? { ...foot, line: null, saving: true } : foot
-    case 'answer': {
-      const { outcome } = event
-      if (outcome.done || outcome.close) return { mode: 'actions', line: outcome.done ? null : outcome.line }
-      return foot.mode === 'actions' ? foot : { ...foot, line: outcome.line, saving: false }
-    }
-  }
 }
 
 /**

@@ -817,6 +817,7 @@ class Act(BaseModel):
     action: object = None  # one of the app's actions (`Provider.actions`)
     thread_id: object = None  # the chat the quiet line goes to, or none
     text: object = None  # the person's new words, for an action that takes them
+    fields: object = None  # an item's new field values, for an edit: names to strings
 
 
 def _cursor(inner: str, tab: str | None, q: str | None) -> str:
@@ -1817,7 +1818,8 @@ def create_app(
         no model call, and the chat the page names (`thread_id`) gets its quiet line
         (`snapshot.hand_line`); none in a chat that is not there or is being deleted
         (the answer's ``line`` is null). `text` carries the person's new words to an
-        action that takes them; the app checks them. Refused while Splash is away (409
+        action that takes them, `fields` an item's new field values to an edit (an
+        object of strings); the app checks them. Refused while Splash is away (409
         ``away``), while a turn runs in that chat or it is held for its save (409
         ``busy``), while a question waits on the item (409 ``waiting``), and when the
         item's state refuses the change (409 with the app's word)."""
@@ -1831,6 +1833,12 @@ def create_app(
             return JSONResponse({"error": "thread_id"}, status_code=422)
         if body.text is not None and not isinstance(body.text, str):
             return JSONResponse({"error": "text"}, status_code=422)
+        fields = body.fields
+        if fields is not None and not (
+            isinstance(fields, dict)
+            and all(isinstance(value, str) for value in fields.values())
+        ):
+            return JSONResponse({"error": "fields"}, status_code=422)
         if away():
             return JSONResponse({"error": "away"}, status_code=409)
         if thread_id is not None and (
@@ -1851,11 +1859,16 @@ def create_app(
         if snapshot.is_waiting(ref, db_path=db_path):
             return JSONResponse({"error": "waiting"}, status_code=409)
         try:
-            changed = provider.act(item_id, body.action, body.text)
+            changed = provider.act(item_id, body.action, body.text, fields)
         except _PROVIDER_ERRORS as exc:
             return _refused(exc)
         line = snapshot.hand_line(
-            thread_id, name, body.action, changed or [ref], db_path=db_path
+            thread_id,
+            name,
+            body.action,
+            changed or [ref],
+            db_path=db_path,
+            before=item,
         )
         _behind(lambda: _sync_mail(keeper))
         return {"changed": [each.page() for each in changed], "line": line}

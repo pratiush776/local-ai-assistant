@@ -1,3 +1,6 @@
+import { REFUSED_LINE } from './apps'
+import type { ChangeOutcome } from './hand'
+
 /**
  * The sender as a row shows it: the name of `Name <address>`, or the address when the
  * sender has no name.
@@ -62,3 +65,85 @@ export function toggleFold(folded: ReadonlySet<number>, place: number): Readonly
 /** The ids the focus is handed to when Mail changes what it shows; a row by its position. */
 export const MAIL_BACK_ID = 'mail-back'
 export const mailRowId = (pos: number) => `mail-row-${pos}`
+
+/*
+ * Mail's Drafts tab (web/API.md): the person's own drafts, each opened, read, edited by
+ * hand (its recipient, subject and text) or deleted. Drawn by components/MailDrafts.tsx;
+ * the foot's steps are core/hand.ts's.
+ */
+
+/** The tab of drafts, and its line when it holds none. */
+export const DRAFTS_TAB = 'drafts'
+export const NO_DRAFTS = 'No drafts.'
+
+/** What a draft edited holds: the three fields of its form. */
+export interface DraftFields {
+  to: string
+  subject: string
+  body: string
+}
+
+/** The fields of a draft, in the form's order, with their labels. */
+export const DRAFT_FIELDS: readonly { name: keyof DraftFields; label: string }[] = [
+  { name: 'to', label: 'To' },
+  { name: 'subject', label: 'Subject' },
+  { name: 'body', label: 'Body' },
+]
+
+/** The fields of the draft `open` as they are stored. */
+export const draftFields = (open: DraftFields): DraftFields => ({ to: open.to, subject: open.subject, body: open.body })
+
+/** Whether the form holds changes not saved: any field differs from the draft's own. */
+export const fieldsChanged = (form: DraftFields, stored: DraftFields): boolean =>
+  DRAFT_FIELDS.some(({ name }) => form[name] !== stored[name])
+
+/** The confirm that takes the foot's place before a draft is deleted. */
+export const DELETE_DRAFT_QUESTION = 'Delete this draft?'
+
+/** The question asked once when the person leaves a draft whose form holds changes not saved. */
+export const DISCARD_QUESTION = 'Discard your changes?'
+
+/** The ids the focus is handed to in an open draft: its heading, the foot's Edit, a field of the form. */
+export const DRAFT_HEADING_ID = 'draft-heading'
+export const DRAFT_EDIT_ID = 'draft-edit'
+export const draftFieldId = (name: keyof DraftFields) => `draft-${name}`
+
+/**
+ * Why an edit or a delete of a draft was not made, as the line under the form or the
+ * confirm, by the refusal's word (web/API.md; `null` when the backend was not reached),
+ * with the field it is about: a recipient that is not an address, an empty subject or
+ * text, the draft's own fields again (the form closes, saying nothing), the draft changed
+ * meanwhile or gone (the foot closes: the draft is read again), the three refusals of any
+ * hand change, and anything else.
+ */
+export function refusedDraft(action: 'edit' | 'delete', word: string | null): ChangeOutcome {
+  const line = (said: string, field?: keyof DraftFields): ChangeOutcome => ({ done: false, line: said, close: false, field })
+  switch (word) {
+    case 'to':
+      return line("That isn't an email address.", 'to')
+    case 'subject':
+      return line('A draft needs a subject.', 'subject')
+    case 'body':
+      return line('A draft needs some text.', 'body')
+    case 'unchanged':
+      return { done: false, line: null, close: true }
+    case 'changed':
+      return { done: false, line: 'This draft just changed. Look at it again.', close: true }
+    case 'not_found':
+      return { done: false, line: 'This draft is no longer there.', close: true }
+    case 'waiting':
+    case 'busy':
+    case 'away':
+      return line(REFUSED_LINE[word])
+    default:
+      return line(action === 'edit' ? "Couldn't save that just now." : "Couldn't delete that just now.")
+  }
+}
+
+/**
+ * Asked before the island leaves what it shows by the person's hand in it (back, another
+ * app from the menu under its name, closed; ChatApp's `show`): true when it
+ * holds the leaving back to ask the person first, who leaves with `go`; false to let it
+ * go now. An open draft whose form holds changes not saved holds it back.
+ */
+export type Leaving = (go: () => void) => boolean

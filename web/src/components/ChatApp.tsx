@@ -16,11 +16,11 @@ import {
   refusedChange,
   refusedFile,
   stepBack,
-  type ChangeOutcome,
 } from '../core/knowledge'
+import type { ChangeOutcome } from '../core/hand'
 import { loadedLine } from '../core/lists'
 import { listName, listQuery, refKey, sameRef, screenOf, type Look } from '../core/looks'
-import { MAIL_BACK_ID, mailRowId } from '../core/mail'
+import { MAIL_BACK_ID, mailRowId, refusedDraft, type DraftFields, type Leaving } from '../core/mail'
 import { doneChanging, focusAfterTick } from '../core/reminders'
 import type { KnowledgeRow, OpenItem, ReminderRow, Ref, Row, Screen } from '../core/types'
 import {
@@ -28,6 +28,7 @@ import {
   appsQuery,
   invalidateRefs,
   itemQuery,
+  itemsGone,
   itemsQuery,
   knowledgeChanged,
   rowsOf,
@@ -179,7 +180,7 @@ export function ChatApp({
   const failure =
     (said?.look === look ? said.line : null) ??
     (look.open !== null && openFailed
-      ? failureLine('open', look.app)
+      ? failureLine('open', look.app, look.open.ref.kind)
       : ask !== null && items.isError && !items.isPlaceholderData
         ? failureLine('list', look.app)
         : null)
@@ -273,11 +274,20 @@ export function ChatApp({
     return { onGoTo: there === threadId ? null : () => void navigate(`/c/${encodeURIComponent(there)}`) }
   }
 
+  // Set by a draft open while its form holds changes not saved: leaving it asks first.
+  const leavingRef = useRef<Leaving | null>(null)
+
   /**
    * Shows `next` in this place's island; the focus goes to `focus` once it is drawn, or,
-   * closing an island a "Show" offer opened, back to that offer.
+   * closing an island a "Show" offer opened, back to that offer. A draft whose changes are
+   * not saved asks first (`leavingRef`), and is left only on the person's word.
    */
   function show(next: Look | null, focus: string | null) {
+    if (leavingRef.current?.(() => shown(next, focus))) return
+    shown(next, focus)
+  }
+
+  function shown(next: Look | null, focus: string | null) {
     setSaid(null)
     looks.set(place, next)
     const back = next === null && focus !== null ? opener?.current : null
@@ -360,6 +370,53 @@ export function ChatApp({
       // The row that took its place, or the one before; the item it was opened from.
       const pos = on.open?.pos ?? null
       const ids = back.open !== null ? [ITEM_HEADING_ID] : pos === null ? [] : [knowledgeRowId(pos), knowledgeRowId(pos - 1)]
+      requestAnimationFrame(() => {
+        const target = [...ids, APP_CLOSE_ID].map((id) => document.getElementById(id)).find((element) => element !== null)
+        target?.focus()
+      })
+    }
+    return { done: true }
+  }
+
+  /**
+   * Edits the draft open with the person's fields, or deletes it; how it was taken. Made,
+   * its quiet line is drawn in the chat on the screen and Mail's lists and the draft are
+   * read again; a draft deleted leaves the lists, and the island goes back to the list,
+   * the focus on the row that took its place. A draft that changed meanwhile is read again;
+   * a question waiting on it that the page did not know of locks its row.
+   */
+  async function changeDraft(action: 'edit' | 'delete', fields?: DraftFields): Promise<ChangeOutcome> {
+    const on = look
+    const ref = on.open?.ref
+    if (!ref) return { done: false, line: null, close: true }
+    let result: ActResult
+    try {
+      result = await api.act(on.app, ref.id, action, threadId, undefined, fields ? { ...fields } : undefined)
+    } catch (error) {
+      const word = error instanceof ApiError ? error.error : null
+      if (word === 'changed' || word === 'not_found') {
+        void invalidateRefs(queryClient, apps, [ref])
+      }
+      return refusedDraft(action, word)
+    }
+    if (result.kind === 'refused') {
+      if (result.reason === 'waiting') void queryClient.invalidateQueries({ queryKey: waitingQuery(api).queryKey })
+      return refusedDraft(action, result.reason)
+    }
+    if (result.line !== null && threadId !== null) addHandLine(queryClient, api, threadId, result.line, result.changed)
+    if (action === 'edit') {
+      await invalidateRefs(queryClient, apps, result.changed)
+      return { done: true }
+    }
+    // Back to the list, if the person is still on the draft deleted.
+    const back = looks.get(place) === on
+    if (back) looks.set(place, { ...on, open: null })
+    itemsGone(queryClient, 'mail', result.changed)
+    await invalidateRefs(queryClient, apps, result.changed)
+    const pos = on.open?.pos ?? null
+    if (back) {
+      // The row that took its place, or the one before; else the close button.
+      const ids = pos === null ? [] : [mailRowId(pos), mailRowId(pos - 1)]
       requestAnimationFrame(() => {
         const target = [...ids, APP_CLOSE_ID].map((id) => document.getElementById(id)).find((element) => element !== null)
         target?.focus()
@@ -529,6 +586,8 @@ export function ChatApp({
       onOpenChat={(id) => void navigate(`/c/${encodeURIComponent(id)}`)}
       onTick={tick}
       onChange={change}
+      onDraft={changeDraft}
+      leavingRef={leavingRef}
       adding={adding}
       onAddFile={(file) => void addFile(file)}
       heard={heard}
@@ -543,8 +602,11 @@ export function ChatApp({
         show({ ...look, list: { q, from }, open: null }, null)
       }}
       onSwitch={(app) => {
-        refocus.current = true
-        openApp(app)
+        const go = () => {
+          refocus.current = true
+          openApp(app)
+        }
+        if (!leavingRef.current?.(go)) go()
       }}
       onClose={() => show(null, MESSAGE_FIELD_ID)}
     />

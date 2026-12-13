@@ -16,13 +16,14 @@ export function appName(app: string): string {
 }
 
 /**
- * The one line that says something failed in the app `app`: an item that did not open (an
- * email, in Mail), or the app itself (a list, or a batch of it, that did not load; a tick
- * not made).
+ * The one line that says something failed in the app `app`: an item that did not open (in
+ * Mail, an email or a draft, by its ref's `kind`), or the app itself (a list, or a batch of
+ * it, that did not load; a tick not made).
  */
-export function failureLine(read: 'open' | 'list', app: string): string {
+export function failureLine(read: 'open' | 'list', app: string, kind?: string): string {
   if (read === 'list') return `Could not reach ${appName(app)}.`
-  return app === 'mail' ? "Couldn't open that email." : "Couldn't open that."
+  if (app !== 'mail') return "Couldn't open that."
+  return kind === 'draft' ? "Couldn't open that draft." : "Couldn't open that email."
 }
 
 /** The one line that says a tick was refused, by why. */

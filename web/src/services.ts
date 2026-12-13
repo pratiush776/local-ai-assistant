@@ -524,6 +524,26 @@ export function invalidateRefs(queryClient: QueryClient, apps: AppInfo[] | undef
 }
 
 /**
+ * Items of the app `app` were removed by hand (`refs`: a memory erased, a draft deleted):
+ * they leave the lists the page keeps of it, so going back never shows them, and their
+ * items kept open are dropped, not read again.
+ */
+export function itemsGone(queryClient: QueryClient, app: AppId, refs: Ref[]): void {
+  queryClient.setQueriesData<InfiniteData<Items>>({ queryKey: ['items', app] }, (data) =>
+    data === undefined
+      ? data
+      : {
+          ...data,
+          pages: data.pages.map((page) => ({
+            ...page,
+            rows: page.rows.filter((row) => !refs.some((ref) => sameRef(ref, row.ref))),
+          })),
+        },
+  )
+  for (const ref of refs) queryClient.removeQueries({ queryKey: ['item', app, ref.id], exact: true })
+}
+
+/**
  * Knowledge's items were changed by hand (`refs`, a memory corrected or erased): its lists
  * and every Knowledge item the page keeps are read again, since its items link one another
  * (a person's page names the memories that mention them). An item erased (`erased`) first
@@ -535,20 +555,7 @@ export function knowledgeChanged(
   refs: Ref[],
   erased: boolean,
 ): Promise<unknown> {
-  if (erased) {
-    queryClient.setQueriesData<InfiniteData<Items>>({ queryKey: ['items', 'knowledge'] }, (data) =>
-      data === undefined
-        ? data
-        : {
-            ...data,
-            pages: data.pages.map((page) => ({
-              ...page,
-              rows: page.rows.filter((row) => !refs.some((ref) => sameRef(ref, row.ref))),
-            })),
-          },
-    )
-    for (const ref of refs) queryClient.removeQueries({ queryKey: ['item', 'knowledge', ref.id], exact: true })
-  }
+  if (erased) itemsGone(queryClient, 'knowledge', refs)
   return Promise.all([
     invalidateRefs(queryClient, apps, refs),
     queryClient.invalidateQueries({ queryKey: ['item', 'knowledge'] }),

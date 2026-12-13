@@ -692,7 +692,13 @@ class Knowledge:
             return _opened_person(read, key)
         return _opened_file(read, key)
 
-    def act(self, id: str, action: str, text: str | None = None) -> Sequence[Ref]:
+    def act(
+        self,
+        id: str,
+        action: str,
+        text: str | None = None,
+        fields: dict[str, str] | None = None,
+    ) -> Sequence[Ref]:
         """Erase a memory ("erase", `_erase`), or put the person's words `text` in its
         place ("correct"), on the memory panel's worker. A person or a file takes
         neither (`BadRequest` "action"). The words are checked first: none, none but

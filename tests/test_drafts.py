@@ -15,6 +15,7 @@ from fake_model_server import final, reply, tool_call
 
 from assistant import clock
 from assistant.agent import engine, security, snapshot
+from assistant.app_view import Ref
 from assistant.jobs import drafts as drafts_job
 from assistant.tools import mail, registry, store
 from assistant.tools.tool import Card, Row
@@ -241,6 +242,7 @@ def test_the_card_of_a_change_shows_the_draft_as_it_will_be_and_as_it_is():
             done="Draft changed",
             not_done="Not changed",
             failed="Couldn't change the draft",
+            refs=(Ref("draft", "draft-1"),),
         )
         # named by its number, it shows as what it is; what stays has no was
         assert registry.card("update_draft", {"draft_id": 1, "subject": "Hi"}).rows == (
@@ -265,6 +267,7 @@ def test_the_card_of_a_delete_names_the_draft():
             done="Draft deleted",
             not_done="Not deleted",
             failed="Couldn't delete the draft",
+            refs=(Ref("draft", "draft-1"),),
         )
         assert registry.card("delete_draft", {"draft_id": 99}).kind == "other"
 

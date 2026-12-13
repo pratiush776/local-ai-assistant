@@ -92,6 +92,15 @@ function rows(list, app, where, from = 1) {
   })
 }
 
+/** The rows of Mail's Drafts tab (web/API.md): whom each is to, its subject, its first words, when it was changed. */
+function draftRows(list, where) {
+  list.forEach((row, index) => {
+    keys(row, ['ref', 'pos', 'to', 'subject', 'preview', 'when'], `${where}[${index}]`)
+    ref(row.ref, 'draft', `${where}[${index}]`)
+    assert.equal(row.pos, index + 1, `${where}[${index}].pos`)
+  })
+}
+
 /** The keys of each block of a Knowledge item opened (web/API.md). */
 const BLOCK_KEYS = {
   text: ['type', 'text'],
@@ -167,8 +176,10 @@ try {
     assert.equal(status, 200)
     assert.deepEqual(body, {
       apps: [
-        { app: 'mail', title: 'Mail', kind: 'mail', kinds: ['mail'], search: true, open: true, actions: [],
-          tabs: [{ id: 'all', label: 'All' }, { id: 'unread', label: 'Unread' }, { id: 'starred', label: 'Starred' }] },
+        { app: 'mail', title: 'Mail', kind: 'mail', kinds: ['mail', 'draft'], search: true, open: true,
+          actions: ['edit', 'delete'],
+          tabs: [{ id: 'all', label: 'All' }, { id: 'unread', label: 'Unread' }, { id: 'starred', label: 'Starred' },
+            { id: 'drafts', label: 'Drafts' }] },
         { app: 'reminders', title: 'Reminders', kind: 'reminder', kinds: ['reminder'], search: false, open: false,
           actions: ['done', 'undone'],
           tabs: [{ id: 'today', label: 'Today' }, { id: 'week', label: 'This week' },
@@ -288,7 +299,8 @@ try {
     await refused(post('/v0/apps/notes/items/1/act', { action: 'done' }), 404, 'not_found', 'no such app')
     await refused(post(path, { action: 'archive' }), 422, 'action', 'unknown action')
     const [email] = (await get('/v0/apps/mail/items')).body.rows
-    await refused(post(`/v0/apps/mail/items/${email.ref.id}/act`, { action: 'done' }), 422, 'action', 'Mail acts on nothing')
+    await refused(post(`/v0/apps/mail/items/${email.ref.id}/act`, { action: 'done' }), 422, 'action', "an action not Mail's")
+    await refused(post(`/v0/apps/mail/items/${email.ref.id}/act`, { action: 'delete' }), 422, 'action', 'an email takes none')
     await refused(post(path, { action: 'done', thread_id: 7 }), 422, 'thread_id', 'thread_id not a string')
     const { thread_id: id } = (await post('/v0/threads')).body
     const slow = await fetch(`${base}/v0/threads/${id}/messages`, {
@@ -571,12 +583,77 @@ try {
     await post(`/v0/jobs/${job.id}/cancel`)
   })
 
+  await check('Mail: the Drafts tab, a draft opened, edited and deleted by hand; every refusal of a change', async () => {
+    const id = await chat()
+    const listed = await get('/v0/apps/mail/items?tab=drafts')
+    assert.equal(listed.status, 200)
+    keys(listed.body, ['rows', 'next', 'what'], 'drafts')
+    assert.equal(listed.body.what, 'drafts')
+    draftRows(listed.body.rows, 'drafts')
+    assert.deepEqual(listed.body.rows.map((row) => row.ref.id), ['draft-3', 'draft-2', 'draft-1'], 'most recently changed first')
+    const [reply, plain, unknown] = await Promise.all(['draft-3', 'draft-2', 'draft-1'].map((d) => get(`/v0/apps/mail/items/${d}`)))
+    keys(reply.body, ['ref', 'to', 'subject', 'body', 'when', 'reply'], 'open draft')
+    ref(reply.body.ref, 'draft', 'open draft')
+    assert.deepEqual(reply.body.reply, { subject: 'Re: Hiking trip Saturday' }, 'a reply names the email it answers')
+    assert.equal(plain.body.reply, null, 'not a reply')
+    assert.deepEqual(unknown.body.reply, { subject: null }, 'a reply to an email the copy does not hold')
+    const searched = (await get('/v0/apps/mail/items?q=Garden%20plan')).body.rows
+    assert.ok(searched.every((row) => row.ref.kind === 'mail'), 'a search is of emails only')
+
+    const act = (item, body) => post(`/v0/apps/mail/items/${item}/act`, body)
+    const fields = { to: 'priya.shah@example.com', subject: 'Garden plan, at last', body: 'Hi Priya,\n\nThe plan is in.' }
+    const edited = await act('draft-2', { action: 'edit', fields, thread_id: id })
+    assert.deepEqual(edited.body, {
+      changed: [{ kind: 'draft', id: 'draft-2' }],
+      line: 'You edited the draft to priya.shah@example.com.',
+    })
+    const turn = (await get(`/v0/threads/${id}`)).body.turns.at(-1)
+    assert.deepEqual(turn.parts.at(-1), { type: 'hand', line: edited.body.line, refs: [{ kind: 'draft', id: 'draft-2' }] })
+    const [top] = (await get('/v0/apps/mail/items?tab=drafts')).body.rows
+    assert.deepEqual([top.ref.id, top.subject, top.preview], ['draft-2', 'Garden plan, at last', 'Hi Priya, The plan is in.'], 'at the top')
+    assert.equal((await get('/v0/apps/mail/items/draft-2')).body.body, fields.body, 'its text as written')
+
+    await refused(act('draft-2', { action: 'edit', fields }), 422, 'unchanged', 'as it reads already')
+    await refused(act('draft-2', { action: 'edit', fields: { ...fields, to: 'Priya' } }), 422, 'to', 'not an address')
+    await refused(act('draft-2', { action: 'edit', fields: { ...fields, subject: '  ' } }), 422, 'subject', 'no subject')
+    await refused(act('draft-2', { action: 'edit', fields: { ...fields, body: '\n' } }), 422, 'body', 'no text')
+    await refused(act('draft-2', { action: 'edit' }), 422, 'fields', 'no fields')
+    await refused(act('draft-2', { action: 'edit', fields: { to: fields.to } }), 422, 'fields', 'not all three')
+    await refused(act('draft-2', { action: 'edit', fields: { ...fields, cc: 'x' } }), 422, 'fields', 'a field it has not')
+    await refused(act('draft-2', { action: 'edit', fields: { ...fields, body: 7 } }), 422, 'fields', 'a field not a string')
+    await refused(act('draft-2', { action: 'edit', fields: 'words' }), 422, 'fields', 'fields not an object')
+    await refused(act('draft-2', { action: 'edit', fields: { ...fields, subject: 'Changed meanwhile' } }), 409, 'changed', 'Splash rewrote it meanwhile')
+    assert.match((await get('/v0/apps/mail/items/draft-2')).body.body, /Splash wrote this again\.$/)
+    await refused(act('draft-2', { action: 'done' }), 422, 'action', "an action not Mail's")
+    await refused(act('draft-2', { action: 'edit', fields, thread_id: 7 }), 422, 'thread_id', 'thread_id not a string')
+    await refused(act('draft-99', { action: 'delete' }), 404, 'not_found', 'no such draft')
+
+    const { thread_id: busy } = (await post('/v0/threads')).body
+    const slow = await fetch(`${base}/v0/threads/${busy}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'something slow', client_id: 'slow-d' }),
+    })
+    await refused(act('draft-2', { action: 'delete', thread_id: busy }), 409, 'busy', 'a turn runs in that chat')
+    await post(`/v0/threads/${busy}/stop`)
+    await slow.text()
+
+    const deleted = await act('draft-1', { action: 'delete', thread_id: id })
+    assert.deepEqual(deleted.body, { changed: [{ kind: 'draft', id: 'draft-1' }], line: 'You deleted the draft to landlord@example.com.' })
+    await refused(get('/v0/apps/mail/items/draft-1'), 404, 'not_found', 'deleted')
+    assert.ok(!(await get('/v0/apps/mail/items?tab=drafts')).body.rows.some((row) => row.ref.id === 'draft-1'), 'off the tab')
+    assert.equal((await act('draft-3', { action: 'delete' })).body.line, null, 'no chat named: no line')
+  })
+
   await check('Mail with Gmail signed out: 409 not_connected', async () => {
     const [email] = (await get('/v0/apps/mail/items')).body.rows
     await post('/v0/connections/gmail/signout')
     await refused(get('/v0/apps/mail/items?tab=unread'), 409, 'not_connected', 'list')
     await refused(get(`/v0/apps/mail/items/${email.ref.id}`), 409, 'not_connected', 'open')
     assert.equal((await get('/v0/apps/reminders/items')).status, 200, 'other apps still read')
+    const drafts = await get('/v0/apps/mail/items?tab=drafts')
+    assert.equal(drafts.status, 200, 'the drafts are the app’s own: still read')
+    assert.equal((await get(`/v0/apps/mail/items/${drafts.body.rows[0].ref.id}`)).status, 200, 'a draft still opens')
   })
 
   await check('Knowledge: newest first, files being read with their progress, by cursor to its end', async () => {
@@ -821,6 +898,8 @@ try {
     assert.equal(memory.title, "You'd like to be moved out before the end of February.", 'and the one corrected, as it was')
     const files = (await get('/v0/apps/knowledge/items?q=Boiler')).body.rows
     assert.deepEqual(files, [], 'the files added before are gone')
+    const drafts = (await get('/v0/apps/mail/items?tab=drafts')).body.rows
+    assert.deepEqual(drafts.map((row) => row.ref.id), ['draft-3', 'draft-2', 'draft-1'], 'the drafts as they were')
   })
 
   console.log(`\nAll ${checks} checks passed.`)

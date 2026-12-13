@@ -106,8 +106,18 @@ def _named(said: str, names: dict[str, tuple[str, ...]]) -> set[str]:
     }
 
 
+def _moves(app: str) -> dict[str, str]:
+    """The tabs of `app` it moves to, by id, with their names: the app's tabs but one
+    with words of its own (`App.lists`), a list the person keeps by hand, such as Mail's
+    Drafts, which the model reads when the person shows it and does not move to."""
+    own = apps.APPS[app].lists
+    return {
+        key: name for key, name in apps.PROVIDERS[app].tabs.items() if key not in own
+    }
+
+
 def _tabs(app: str) -> str:
-    return ", ".join(apps.PROVIDERS[app].tabs.values())
+    return ", ".join(_moves(app).values())
 
 
 def _told() -> list[str]:
@@ -174,14 +184,13 @@ def _switch(seen: snapshot.Snapshot, tab: object) -> ToolResult:
     """The first batch of the list of the one tab `tab` names, nothing open."""
     words = apps.APPS[seen.app]
     provider = apps.PROVIDERS[seen.app]
-    if not provider.tabs:
+    moves = _moves(seen.app)
+    if not moves:
         return ToolResult(NO_TABS.format(title=words.title), failed=True)
     said = " ".join(tab.split()) if isinstance(tab, str) else ""
     if not said:
         raise Failure(NO_TAB.format(tabs=_tabs(seen.app)))
-    names = {
-        key: (key, name, provider.labels[key]) for key, name in provider.tabs.items()
-    }
+    names = {key: (key, name, provider.labels[key]) for key, name in moves.items()}
     chosen = _named(said, names)
     if len(chosen) != 1:
         refused = TWO_TABS if chosen else UNKNOWN_TAB
@@ -190,7 +199,7 @@ def _switch(seen: snapshot.Snapshot, tab: object) -> ToolResult:
             failed=True,
         )
     [named] = chosen
-    return _shown(seen.app, named, SWITCHED.format(tab=provider.tabs[named]))
+    return _shown(seen.app, named, SWITCHED.format(tab=moves[named]))
 
 
 def _open(app: object) -> ToolResult:
@@ -204,7 +213,7 @@ def _open(app: object) -> ToolResult:
     if len(chosen) != 1:
         return ToolResult(UNKNOWN_APP.format(app=said, apps=_apps()), failed=True)
     [named] = chosen
-    first = next(iter(apps.PROVIDERS[named].tabs), None)
+    first = next(iter(_moves(named)), None)
     return _shown(named, first, OPENED.format(title=apps.APPS[named].title))
 
 

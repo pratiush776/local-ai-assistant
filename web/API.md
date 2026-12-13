@@ -35,8 +35,8 @@ to the backend (the page still calls its own origin).
 | `POST /v0/prepare` | The new-chat screen is open. The backend has the model read, while nobody waits, what every new chat begins with, so the first word comes sooner. Nothing is done while a turn runs. | `204` |
 | `GET /v0/apps` | The apps the island holds, their tabs (see "The island's apps"). | `{"apps": [AppInfo]}` |
 | `GET /v0/apps/{app}/items?tab=&q=&cursor=` | One batch of an app's list. | `{"rows": [Row], "next", "what"}`; refusals below |
-| `GET /v0/apps/{app}/items/{id}` | One item, open (Mail's email). | an open item; refusals below |
-| `POST /v0/apps/{app}/items/{id}/act` | A change made by hand (a reminder ticked). Body `{"action", "thread_id"}`. | `{"changed": [Ref], "line"}`; refusals below |
+| `GET /v0/apps/{app}/items/{id}` | One item, open (Mail's email or draft, a Knowledge item). | an open item; refusals below |
+| `POST /v0/apps/{app}/items/{id}/act` | A change made by hand (a reminder ticked, a memory corrected or erased, a draft edited or deleted). Body `{"action", "thread_id"}`, with `"text"` or `"fields"` for an action that takes them. | `{"changed": [Ref], "line"}`; refusals below |
 | `POST /v0/apps/knowledge/files` | Adds a file to Knowledge by hand. Body: a multipart form, its `file` part and an optional `thread_id`. | `201` `{"changed": [Ref], "line"}`; refusals below |
 | `GET /v0/waiting` | The questions waiting across the chats, oldest first. | `{"waiting": [{"thread_id", "request_id", "title", "thread_title", "refs"}]}` |
 
@@ -454,8 +454,8 @@ and a reload loses them. The page reads the lists and keeps them; the backend sa
 is in them, says what the assistant showed and changed, and is told what is on the
 screen with each message.
 
-A **Ref** names one item: `{"kind": "mail" | "reminder" | "event" | "memory" | "person" |
-"file", "id": "<string>"}`. A **Row** is an item as a list shows it, with its `ref` and its
+A **Ref** names one item: `{"kind": "mail" | "draft" | "reminder" | "event" | "memory" |
+"person" | "file", "id": "<string>"}`. A **Row** is an item as a list shows it, with its `ref` and its
 `pos`, its position on that list counting from 1 (the number the row shows, the number the
 person says).
 
@@ -469,10 +469,10 @@ holds three kinds). `search`: takes `q`. `open`: has `GET .../items/{id}`. `acti
 ```json
 {
   "apps": [
-    {"app": "mail", "title": "Mail", "kind": "mail", "kinds": ["mail"], "search": true,
-     "open": true, "actions": [],
+    {"app": "mail", "title": "Mail", "kind": "mail", "kinds": ["mail", "draft"],
+     "search": true, "open": true, "actions": ["edit", "delete"],
      "tabs": [{"id": "all", "label": "All"}, {"id": "unread", "label": "Unread"},
-              {"id": "starred", "label": "Starred"}]},
+              {"id": "starred", "label": "Starred"}, {"id": "drafts", "label": "Drafts"}]},
     {"app": "reminders", "title": "Reminders", "kind": "reminder", "kinds": ["reminder"],
      "search": false, "open": false, "actions": ["done", "undone"],
      "tabs": [{"id": "today", "label": "Today"}, {"id": "week", "label": "This week"},
@@ -499,6 +499,15 @@ it, has no tool that lists or opens it, and reads a message sent while it is ope
 sent with no app open (see `screen`). An item's id is its kind and its store's id:
 `memory-12`, `person-3`, `file-<doc id>`, and its ref carries that id:
 `{"kind": "memory", "id": "memory-12"}`.
+
+**Mail's Drafts tab** (`drafts`) lists the person's drafts, the ones Splash wrote for them
+and kept in this Mac's store (not Gmail's drafts), most recently changed first. A draft's
+id is `draft-<its store id>`: `{"kind": "draft", "id": "draft-4"}`. The tab is read from
+the store alone, so it answers while Gmail is not connected too; a search (`q`) is of
+emails only, whatever tab it is made from. A draft is opened, and edited or deleted by
+hand (`.../act`); none is sent from the page. The assistant moves to Mail's other tabs
+(its `screen` tool) but not to this one; while it is on the screen, the assistant is told
+the drafts on it, as for any list.
 
 ### `GET /v0/apps/{app}/items?tab=&q=&cursor=`
 
@@ -535,6 +544,10 @@ in it is unread. Until the copy kept on this Mac holds a conversation's text, it
 knows only the newest message: `sender` comes from it alone, and `unread` and `starred`
 from it and the tabs that hold the conversation. A row of a search (`q`), or of a list
 past the copy's end, comes straight from Gmail and knows only its newest message.
+
+A row of the Drafts tab: `{"ref", "pos", "to", "subject", "preview", "when"}`, `to` the
+address it is to, `preview` the first words of its text (at most 120 characters, its
+lines joined by spaces), `when` when it was last changed, written as a Mail row's.
 
 The rows of the other apps: Reminders
 `{"ref", "pos", "text", "when", "done", "overdue"}`; Calendar
@@ -608,6 +621,24 @@ unread. `subject` is the conversation's first message's.
 item; `502` `{"error": "unreachable"}` when Gmail is not reached for a text not yet in the
 copy; `409` `{"error": "not_connected"}` as for the list.
 
+A draft opened (`GET /v0/apps/mail/items/draft-4`) is the person's own text, as stored:
+
+```json
+{
+  "ref": {"kind": "draft", "id": "draft-4"},
+  "to": "mara.quinn@example.com",
+  "subject": "Re: Saturday hike",
+  "body": "8 at the trailhead works. I'll bring the map.",
+  "when": "9:27 AM",
+  "reply": {"subject": "Saturday hike"}
+}
+```
+
+`reply` is `null` for a draft that answers no email; for a reply, the subject of the email
+it answers, read from the copy kept on this Mac (`"subject": null` when the copy does not
+hold it). That email's text is never sent with the draft. A draft opens while Gmail is not
+connected too.
+
 A Knowledge item opened has one shape whatever its kind, so the page draws it without
 knowing the kind:
 
@@ -669,7 +700,8 @@ What each kind shows:
 
 A change made by hand. `thread_id` (optional) names the chat on the screen, where the
 quiet line is written. `text` (optional) is the person's new words, for an action that
-takes them (Knowledge's `correct`); other actions leave it unread.
+takes them (Knowledge's `correct`); `fields` (optional) an object of strings, the item's
+new field values, for an edit (Mail's `edit` of a draft); other actions leave them unread.
 
 `POST /v0/apps/reminders/items/42/act` with `{"action": "done", "thread_id": "c8a1f0e2"}`:
 
@@ -691,6 +723,7 @@ once. Marking an item as it already is answers the same `200` and still writes t
 | `action` not one of this app's `actions` | `422` `{"error": "action"}` |
 | `thread_id` present and not a string | `422` `{"error": "thread_id"}` |
 | `text` present and not a string | `422` `{"error": "text"}` |
+| `fields` present and not an object of strings | `422` `{"error": "fields"}` |
 | a question waits on this item (its ref is in a waiting decision's `refs`) | `409` `{"error": "waiting"}` |
 | a turn runs in the chat `thread_id` names | `409` `{"error": "busy"}` |
 | Splash is away making a video | `409` `{"error": "away"}` |
@@ -736,6 +769,37 @@ No line names the memory's text. Besides the refusals above:
 | the memory changed since the call read it (Splash rewrote it meanwhile) | `409` `{"error": "changed"}` |
 | `correct` with words another memory already says | `409` `{"error": "exists"}` |
 | `correct` while the model server is not reached | `502` `{"error": "unreachable"}` |
+
+Mail changes a draft only (an action on an email is a `422` `{"error": "action"}`), with
+the same checks Splash's own `update_draft` makes. The call does not ask: the page asks
+the person before a delete.
+
+- `{"action": "edit", "fields": {"to": "mara.quinn@example.com", "subject": "Re:
+  Saturday hike", "body": "8 works. I'll bring the map."}}` puts the three fields, all of
+  them, in the draft's place (the same ref; it moves to the top of the Drafts tab):
+  `"line": "You edited the draft to mara.quinn@example.com."`. `to` holds an email
+  address (`Mara Quinn <mara.quinn@example.com>` too) and is kept as given; the subject
+  and text are kept with their end spaces cut.
+- `{"action": "delete"}` deletes the draft: `"line": "You deleted the draft to
+  mara.quinn@example.com."`.
+
+No line names a draft's subject or text. A question Splash asks about a draft (to change
+or delete it) waits on its ref, so the draft is not changed by hand meanwhile (`waiting`).
+Besides the refusals above:
+
+| Case | Answer |
+|---|---|
+| `edit` with `fields` that are not exactly `to`, `subject` and `body` | `422` `{"error": "fields"}` |
+| `edit` with a `to` that holds no email address | `422` `{"error": "to"}` |
+| `edit` with a `subject` empty after trimming | `422` `{"error": "subject"}` |
+| `edit` with a `body` empty after trimming | `422` `{"error": "body"}` |
+| `edit` with the draft's own fields | `422` `{"error": "unchanged"}` |
+| the draft changed since the call read it (Splash rewrote it meanwhile) | `409` `{"error": "changed"}` |
+
+The page says a refusal under the draft's form, the field it is about taking the focus:
+"That isn't an email address.", "A draft needs a subject.", "A draft needs some text.";
+`changed` closes the form with "This draft just changed. Look at it again.", and a draft
+gone (`404`) with "This draft is no longer there.".
 
 ### `POST /v0/apps/knowledge/files`
 

@@ -110,7 +110,17 @@ HAND_LINES = {
     # a file added to Knowledge (`api.app`'s add_file); its name is not written either
     "add_file": "You added a file.",
 }
+# An edit or a delete, by the kind of its item and the action: an item edited is named
+# as it is after, one deleted as it was; a draft by whom it is to, never by its text.
+HAND_EDITS = {
+    ("draft", "edit"): "You edited the draft to {name}.",
+    ("draft", "delete"): "You deleted the draft to {name}.",
+}
 HAND_OTHER = 'You changed "{name}" ({action}).'
+# The field of an item's row that names it in its quiet line, by its kind (`_name`):
+# a draft's recipient; any other item's text, title or subject, the first it has.
+NAMED_BY = {"draft": ("to",)}
+NAMED = ("text", "title", "subject")
 
 # A tool's ``data["shown"]`` that closes the app on the screen, and the data of the
 # ``show`` event that tells the page so.
@@ -190,6 +200,13 @@ def new_id() -> str:
 
 def _words(app: str) -> App | None:
     return apps.APPS.get(app)
+
+
+def _words_of(snapshot: "Snapshot") -> App | None:
+    """The words of the list `snapshot` is of: its tab's own (Mail's drafts,
+    `App.of`), else its app's; None for an app with none."""
+    words = _words(snapshot.app)
+    return None if words is None else words.of(snapshot.what)
 
 
 def _nouns(app: str) -> str:
@@ -541,7 +558,7 @@ def render(snapshot: Snapshot) -> Rendered:
     a line for each ref that is gone, then the open item's text as its provider gives
     it (others' words line-quoted there) between its app's lines. Read from the app's
     provider; when that can not be read, one line says so."""
-    words = _words(snapshot.app)
+    words = _words_of(snapshot)
     provider = apps.PROVIDERS.get(snapshot.app)
     if words is None:
         raise ValueError(f"no app is called {snapshot.app!r}")
@@ -645,7 +662,7 @@ def line(snapshot: Snapshot) -> str:
     shown here (unread). Its numbers no longer apply.]"; a list with no rows and
     nothing open is said to be empty (`LINE_EMPTY`). Read from the snapshot alone, so
     it is the same on every later request."""
-    words = _words(snapshot.app)
+    words = _words_of(snapshot)
     label = snapshot.what.label if snapshot.what is not None else ""
     if not snapshot.rows and snapshot.open is None:
         nouns = words.nouns if words else "items"
@@ -660,7 +677,7 @@ def line(snapshot: Snapshot) -> str:
 def _reads(snapshot: Snapshot, rendered: Rendered) -> list[str]:
     """The tools whose text written by others `rendered` carries: the app's list tool
     for its rows, its open tool for its open item (as their results are named)."""
-    words = _words(snapshot.app)
+    words = _words_of(snapshot)
     if not rendered.outside_text or words is None:
         return []
     read = []
@@ -830,8 +847,16 @@ def changed(refs: Sequence[Ref | dict]) -> Event | None:
 # ---------- a change by hand ----------
 
 
+def named(item: Item) -> str | None:
+    """What `item` is called in a quiet line (`NAMED_BY`, `NAMED`), or None."""
+    for field in NAMED_BY.get(item.ref.kind, NAMED):
+        if isinstance(item.fields.get(field), str):
+            return item.fields[field]
+    return None
+
+
 def _name(app: str, ref: Ref) -> str | None:
-    """What the item `ref` is called (its text, title or subject), or None."""
+    """What the item `ref` is called now (`named`), or None when it is not there."""
     provider = apps.PROVIDERS.get(app)
     if provider is None:
         return None
@@ -840,12 +865,7 @@ def _name(app: str, ref: Ref) -> str | None:
     except (Unreachable, NotConnected) as exc:
         log.warning("a %s changed by hand could not be read: %r", ref.kind, exc)
         return None
-    if item is None:
-        return None
-    for field in ("text", "title", "subject"):
-        if isinstance(item.fields.get(field), str):
-            return item.fields[field]
-    return None
+    return None if item is None else named(item)
 
 
 def hand_line(
@@ -855,12 +875,14 @@ def hand_line(
     refs: Sequence[Ref],
     *,
     db_path: Path,
+    before: Item | None = None,
 ) -> str | None:
     """Write the quiet line of a change by hand into the chat `thread_id`, under its
     latest turn, as a ``hand_change`` note (``{"app", "action", "refs", "line"}``),
-    written by code from the item's own text. Only while the chat is still there
-    (`record.append_note`'s `existing`). The line written; None with no chat, a chat
-    that is gone or has no turn yet, or no item to name."""
+    written by code from the item's own text as it is after the change, or, when it is
+    gone (deleted), as it was (`before`, the item read before the change). Only while
+    the chat is still there (`record.append_note`'s `existing`). The line written; None
+    with no chat, a chat that is gone or has no turn yet, or no item to name."""
     if thread_id is None or not refs:
         return None
     thread = conversations.get_thread(thread_id, db_path=db_path)
@@ -877,7 +899,9 @@ def hand_line(
     if turn_id is None:
         return None
     name = _name(app, refs[0])
-    said = HAND_LINES.get(action, HAND_OTHER)
+    if name is None and before is not None:
+        name = named(before)
+    said = HAND_EDITS.get((refs[0].kind, action)) or HAND_LINES.get(action, HAND_OTHER)
     written = said.format(name=plain(name or refs[0].kind), action=action)
     data = {
         "app": app,

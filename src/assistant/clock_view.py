@@ -95,7 +95,13 @@ class Clock:
     def open(self, id: str) -> None:
         """Clock has no open item."""
 
-    def act(self, id: str, action: str, text: str | None = None) -> Sequence[Ref]:
+    def act(
+        self,
+        id: str,
+        action: str,
+        text: str | None = None,
+        fields: dict[str, str] | None = None,
+    ) -> Sequence[Ref]:
         """Clock takes no change by hand."""
         raise BadRequest("action")
 

@@ -354,8 +354,8 @@ export interface Turn {
 
 /**
  * An item, by its store's own stable id (always a string on the wire). `kind` is one of
- * `mail`, `reminder`, `event`, `memory`, `person`, `file`; the Clock's rows are reminders,
- * and Knowledge's are memories, people and files.
+ * `mail`, `draft`, `reminder`, `event`, `memory`, `person`, `file`; Mail's Drafts tab lists
+ * drafts, the Clock's rows are reminders, and Knowledge's are memories, people and files.
  */
 export interface Ref {
   kind: string
@@ -393,6 +393,34 @@ export interface OpenEmail {
   ref: Ref
   subject: string
   messages: MailMessage[]
+}
+
+/**
+ * One draft of Mail's Drafts tab, at its position on the list: whom it is to, its subject,
+ * the first words of its text, and when it was last changed. The person's own text.
+ */
+export interface DraftRow {
+  ref: Ref
+  pos: number
+  to: string
+  subject: string
+  preview: string
+  /** Written for a person ("9:27 AM", "Yesterday"). */
+  when: string
+}
+
+/**
+ * A draft open in Mail (`GET /v0/apps/mail/items/draft-{id}`): its recipient, subject and
+ * whole text as stored, when it was changed, and, for a reply, the subject of the email it
+ * answers (`null` when the copy of the mailbox does not hold that email).
+ */
+export interface OpenDraft {
+  ref: Ref
+  to: string
+  subject: string
+  body: string
+  when: string
+  reply: { subject: string | null } | null
 }
 
 /** One reminder of a Reminders list, at its position on the list. */
@@ -453,7 +481,7 @@ export interface KnowledgeRow {
 }
 
 /** A row of any app's list. */
-export type Row = MailRow | ReminderRow | CalendarRow | ClockRow | KnowledgeRow
+export type Row = MailRow | DraftRow | ReminderRow | CalendarRow | ClockRow | KnowledgeRow
 
 /** Plain words of a Knowledge item opened. */
 export interface TextBlock {
@@ -504,12 +532,13 @@ export interface OpenKnowledge {
 
 /** The open item of each app that has one, as `GET /v0/apps/{app}/items/{id}` gives it. */
 export interface OpenItems {
-  mail: OpenEmail
+  /** An email, or a draft (its ref's kind says which). */
+  mail: OpenEmail | OpenDraft
   knowledge: OpenKnowledge
 }
 
-/** An item open in the island, by its app: an email in Mail, or a Knowledge item. */
-export type OpenItem = { app: 'mail'; item: OpenEmail } | { app: 'knowledge'; item: OpenKnowledge }
+/** An item open in the island, by its app: an email or a draft in Mail, or a Knowledge item. */
+export type OpenItem = { app: 'mail'; item: OpenEmail | OpenDraft } | { app: 'knowledge'; item: OpenKnowledge }
 
 /** One tab along the top of an app's list ("All", "Today"). */
 export interface AppTab {

@@ -8,15 +8,25 @@ over the demo mailbox until one is connected (`mcp/demo.py`).
 
 The assistant never sends. It writes drafts the user reads and sends themselves. Writing
 a draft is not sending, so it asks for no approval; deleting one destroys the user's data,
-so it does. A draft is stored in the `drafts` table (see `store.init_db`).
+so it does. A draft is stored in the `drafts` table (see `store.init_db`). Mail shows the drafts on a
+tab of their own, where the person edits or deletes one by hand (`assistant.mail_view`);
+a draft's ref there, and on the question asked before it is changed, is `draft_ref`.
 """
 
 from assistant import clock
 from assistant.agent import security
+from assistant.app_view import Ref
 from assistant.tools import store
 from assistant.tools.tool import Card, Failure, Row, Tool, not_shown
 
 SHOWN = 20  # the longest drafts list given back whole
+DRAFT = "draft"  # the kind of a draft's ref
+
+
+def draft_ref(draft_id: int) -> Ref:
+    """A draft as the page and a question name it: its kind, and ``draft-<id>``, an id
+    that is never a Gmail conversation's."""
+    return Ref(DRAFT, f"{DRAFT}-{draft_id}")
 
 
 # ---------- drafts ----------
@@ -99,15 +109,20 @@ def _draft_email(to: str, subject: str, body: str, reply_to: str | None = None) 
 # ---------- list ----------
 
 
+def block(row) -> str:
+    """A stored draft as `list_drafts` gives it: its id, whom it is to, its subject and
+    the day it was changed, then its text."""
+    return (
+        f"#{row['id']} · {_head(row['recipient'], row['subject'])} · "
+        f"changed {str(row['changed'])[:10]}\n{row['body']}"
+    )
+
+
 def _list_drafts() -> str:
     rows = drafts()
     if not rows:
         return "No drafts."
-    blocks = [
-        f"#{r['id']} · {_head(r['recipient'], r['subject'])} · "
-        f"changed {str(r['changed'])[:10]}\n{r['body']}"
-        for r in rows
-    ]
+    blocks = [block(r) for r in rows]
     if len(blocks) <= SHOWN:
         return "\n\n".join(blocks)
     left = len(blocks) - SHOWN
@@ -178,7 +193,7 @@ def _update_draft(
 
 def _card_update(args: dict) -> Card:
     """The question before a draft is changed: the draft as it will be, each value that
-    changes with what it is now."""
+    changes with what it is now; a yes acts on that draft (`refs`)."""
     row, columns, _ = _change(
         args.get("draft_id"), args.get("to"), args.get("subject"), args.get("body")
     )
@@ -200,6 +215,7 @@ def _card_update(args: dict) -> Card:
         done="Draft changed",
         not_done="Not changed",
         failed="Couldn't change the draft",
+        refs=(draft_ref(row["id"]),),
     )
 
 
@@ -211,7 +227,8 @@ def _check_delete(draft_id) -> None:
 
 
 def _card_delete(args: dict) -> Card:
-    """The question before a draft is deleted: whom it is to, and its subject."""
+    """The question before a draft is deleted: whom it is to, and its subject; a yes acts
+    on that draft (`refs`)."""
     row = _existing(args.get("draft_id"))
     return Card(
         kind="draft",
@@ -222,6 +239,7 @@ def _card_delete(args: dict) -> Card:
         done="Draft deleted",
         not_done="Not deleted",
         failed="Couldn't delete the draft",
+        refs=(draft_ref(row["id"]),),
     )
 
 

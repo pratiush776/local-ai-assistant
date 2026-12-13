@@ -87,7 +87,9 @@
 // same way, and `actOnKnowledge` lists the words that make a correction refused. A file is
 // added by hand (`POST /v0/apps/knowledge/files`, `addKnowledgeFile`): it goes through the
 // four stages of its reading in about five seconds, then is ready; its refusals are
-// scripted there. A message
+// scripted there. Mail's Drafts tab lists three drafts (one a reply to an email the copy
+// holds, one to an email it does not), read while Gmail is not connected too; a draft is
+// edited or deleted by hand, and `actOnDraft` lists its refusals. A message
 // may carry what is on the person's screen (`screen`); it is checked (422 `screen`), its
 // unknown refs dropped, and kept as the chat's latest list (Knowledge's is read as nothing
 // open, and not kept).
@@ -415,7 +417,78 @@ const MAIL_TABS = [
   { id: 'all', label: 'All', words: 'latest emails', keep: (_email, index) => index < LATEST },
   { id: 'unread', label: 'Unread', words: 'unread emails', keep: (email) => email.unread },
   { id: 'starred', label: 'Starred', words: 'starred emails', keep: (email) => email.starred },
+  // The person's own drafts, read from the app's store, not from Gmail (`drafts`); the
+  // assistant does not move to this tab (`own`), as the backend's screen tool does not.
+  { id: 'drafts', label: 'Drafts', words: 'drafts', keep: null, own: true },
 ]
+
+/** The tab of drafts. */
+const DRAFTS_TAB = 'drafts'
+
+/**
+ * The drafts as the stand-in starts with them: their id (`draft-<n>`, as the backend's),
+ * whom each is to, its subject and text, when it was last changed (minutes ago), and, for
+ * a reply, the email it answers (`reply`, an index into `MAIL`; one names an email the copy
+ * of the mailbox does not hold, `-1`, so its subject is not known).
+ */
+const DRAFTS_AT_START = [
+  {
+    id: 'draft-3',
+    to: 'mark.davies@example.com',
+    subject: 'Re: Hiking trip Saturday',
+    body: '8:00 at the trailhead works. I will bring the map and some coffee.\n\nSee you there,\nSam',
+    ago: 12,
+    reply: 0,
+  },
+  {
+    id: 'draft-2',
+    to: 'priya.shah@example.com',
+    subject: 'Garden plan for spring',
+    body: 'Hi Priya,\n\nHere is the plan for the beds by the fence: tomatoes on the left, herbs on the right, and the beans along the back.\n\nSam',
+    ago: 26 * 60,
+    reply: null,
+  },
+  {
+    id: 'draft-1',
+    to: 'landlord@example.com',
+    subject: 'Re: Boiler service',
+    body: 'Thursday morning is fine for the engineer.',
+    ago: 4 * 24 * 60,
+    reply: -1,
+  },
+]
+
+/** A draft as the store holds it, made from one of `DRAFTS_AT_START`. */
+const draftAtStart = ({ ago, ...draft }) => ({ ...draft, kind: 'draft', changed: Date.now() - ago * 60_000 })
+
+/** The drafts, changed by hand (`actOnDraft`); most recently changed first when listed. */
+const drafts = DRAFTS_AT_START.map(draftAtStart)
+
+/** When a draft was changed, as a row gives it: the time today, "Yesterday", or the day. */
+function draftWhen(changed) {
+  const at = new Date(changed)
+  const day = (date) => date.toDateString()
+  const now = new Date()
+  if (day(at) === day(now)) return at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+  if (day(at) === day(new Date(now.getTime() - 86_400_000))) return 'Yesterday'
+  return at.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+}
+
+/** The first words of a draft's text, as its row shows them. */
+const draftPreview = (body) => body.split(/\s+/).filter(Boolean).join(' ').slice(0, 120)
+
+/** A draft opened (web/API.md): its fields as stored, and for a reply the subject of the email it answers. */
+function draftOpen(draft) {
+  const replied = draft.reply === null ? undefined : MAIL[draft.reply]
+  return {
+    ref: { kind: 'draft', id: draft.id },
+    to: draft.to,
+    subject: draft.subject,
+    body: draft.body,
+    when: draftWhen(draft.changed),
+    reply: draft.reply === null ? null : { subject: replied?.subject ?? null },
+  }
+}
 
 /**
  * The reminders as the stand-in starts with them: their id, their text, their day (in days
@@ -805,7 +878,7 @@ function knowledgeList(q) {
 }
 
 /** The kinds an item may be of, on the wire. */
-const KINDS = ['mail', 'reminder', 'event', 'memory', 'person', 'file']
+const KINDS = ['mail', 'draft', 'reminder', 'event', 'memory', 'person', 'file']
 
 /** Knowledge's tabs: everything it keeps, then each kind alone, newest first. */
 const KNOWLEDGE_TABS = [
@@ -827,12 +900,13 @@ const APPS = {
   mail: {
     title: 'Mail',
     kind: 'mail',
-    kinds: ['mail'],
+    kinds: ['mail', 'draft'],
     search: true,
-    actions: [],
+    actions: ['edit', 'delete'],
     tabs: MAIL_TABS,
-    find: (id) => MAIL.find((email) => email.id === id),
+    find: (id) => MAIL.find((email) => email.id === id) ?? drafts.find((draft) => draft.id === id),
     list: (tab, q) => {
+      if (q === null && tab === DRAFTS_TAB) return drafts.toSorted((a, b) => b.changed - a.changed)
       if (q === null) return MAIL.filter(MAIL_TABS.find((t) => t.id === tab).keep)
       const words = q.toLowerCase()
       return MAIL.filter((email) =>
@@ -841,15 +915,21 @@ const APPS = {
         ),
       )
     },
-    fields: (email) => ({
-      sender: senderName(email.sender),
-      subject: email.subject,
-      when: email.when,
-      count: email.messages.length,
-      unread: email.unread,
-      starred: email.starred,
-    }),
-    open: (email) => ({ ref: { kind: 'mail', id: email.id }, subject: email.subject, messages: email.messages }),
+    fields: (item) =>
+      item.kind === 'draft'
+        ? { to: item.to, subject: item.subject, preview: draftPreview(item.body), when: draftWhen(item.changed) }
+        : {
+            sender: senderName(item.sender),
+            subject: item.subject,
+            when: item.when,
+            count: item.messages.length,
+            unread: item.unread,
+            starred: item.starred,
+          },
+    open: (item) =>
+      item.kind === 'draft'
+        ? draftOpen(item)
+        : { ref: { kind: 'mail', id: item.id }, subject: item.subject, messages: item.messages },
   },
   reminders: {
     title: 'Reminders',
@@ -1691,10 +1771,12 @@ function move(text, screen, thread) {
     return { show: close, said: `Closed ${app.title}.` }
   }
   const named = /\bgo to (.+?)[.!?]*$/.exec(text)[1]
-  if (app.tabs.length === 0) return { show: null, said: `${app.title} has no tabs.` }
-  const found = app.tabs.filter((t) => plainName(named) !== '' && [t.id, t.label, t.words].some((n) => plainName(n) === plainName(named)))
+  // The tabs the assistant moves to: not one the person keeps by hand (Mail's Drafts).
+  const moves = app.tabs.filter((t) => !t.own)
+  if (moves.length === 0) return { show: null, said: `${app.title} has no tabs.` }
+  const found = moves.filter((t) => plainName(named) !== '' && [t.id, t.label, t.words].some((n) => plainName(n) === plainName(named)))
   if (found.length !== 1) {
-    const tabs = app.tabs.map((t) => t.label).join(', ')
+    const tabs = moves.map((t) => t.label).join(', ')
     const said = found.length === 0 ? `${app.title} has no tab called "${named}".` : `"${named}" names more than one tab of ${app.title}.`
     return { show: null, said: `${said} Its tabs: ${tabs}.` }
   }
@@ -2437,7 +2519,7 @@ async function listItems(res, name, params) {
     offset = offsetOf(params.get('cursor'), name, tab, q)
     if (offset === null) return json(res, 422, { error: 'cursor' })
   }
-  if (name === 'mail' && !mailConnected()) return json(res, 409, { error: 'not_connected' })
+  if (name === 'mail' && tab !== DRAFTS_TAB && !mailConnected()) return json(res, 409, { error: 'not_connected' })
   if (name === 'mail' && q?.toLowerCase().includes('unreachable')) return json(res, 502, { error: 'unreachable' })
   // A batch after the first is read from further back.
   if (offset > 0) await new Promise((resolve) => setTimeout(resolve, MORE_MS))
@@ -2471,6 +2553,73 @@ async function act(req, res, name, id) {
   if (away) return json(res, 409, { error: 'away' })
   item.done = body.action === 'done'
   const line = `You marked "${item.text}" ${item.done ? 'done' : 'not done'}.`
+  const turn = thread && !thread.deleting ? thread.turns.at(-1) : undefined
+  if (turn) turn.parts.push({ type: 'hand', line, refs: [ref] })
+  return json(res, 200, { changed: [ref], line: turn ? line : null })
+}
+
+/** The fields of a draft's edit (web/API.md): exactly these three, each a string. */
+const DRAFT_FIELDS = ['to', 'subject', 'body']
+
+/**
+ * A draft edited or deleted by hand (web/API.md): changed at once, moved to the top of the
+ * Drafts tab, and the quiet line written as `act` writes a tick's (it names whom the draft
+ * is to, never its text). An email takes neither action (`action`). Refusals of an edit,
+ * in the backend's order: `fields` that are not the three strings (`fields`), a recipient
+ * that is not an address (`to`), an empty subject or text (`subject`, `body`), the draft as
+ * it reads already (`unchanged`); a subject holding "meanwhile" (Splash rewrites the draft
+ * first: `changed`).
+ */
+async function actOnDraft(req, res, id) {
+  const body = await readJson(req)
+  if (!APPS.mail.actions.includes(body.action)) return json(res, 422, { error: 'action' })
+  if (Object.hasOwn(body, 'thread_id') && typeof body.thread_id !== 'string') {
+    return json(res, 422, { error: 'thread_id' })
+  }
+  if (Object.hasOwn(body, 'text') && typeof body.text !== 'string') return json(res, 422, { error: 'text' })
+  const fields = body.fields
+  if (
+    Object.hasOwn(body, 'fields') &&
+    fields !== null &&
+    (typeof fields !== 'object' || Array.isArray(fields) || Object.values(fields).some((value) => typeof value !== 'string'))
+  ) {
+    return json(res, 422, { error: 'fields' })
+  }
+  if (away) return json(res, 409, { error: 'away' })
+  const thread = body.thread_id === undefined ? undefined : threads.get(body.thread_id)
+  if (thread && running(thread)) return json(res, 409, { error: 'busy' })
+  const item = APPS.mail.find(id)
+  if (!item) return json(res, 404, { error: 'not_found' })
+  if (item.kind !== 'draft' && !mailConnected()) return json(res, 409, { error: 'not_connected' })
+  const ref = { kind: item.kind ?? 'mail', id }
+  if (isWaiting(ref)) return json(res, 409, { error: 'waiting' })
+  if (item.kind !== 'draft') return json(res, 422, { error: 'action' })
+  let line
+  if (body.action === 'delete') {
+    drafts.splice(drafts.indexOf(item), 1)
+    line = `You deleted the draft to ${item.to}.`
+  } else {
+    const given = fields ?? {}
+    const names = Object.keys(given)
+    if (names.length !== DRAFT_FIELDS.length || !DRAFT_FIELDS.every((name) => names.includes(name))) {
+      return json(res, 422, { error: 'fields' })
+    }
+    // As the backend: `to` holds an email address ("Name <address>" too), kept as given;
+    // the subject and the text are kept with their end spaces cut.
+    const { to } = given
+    const [subject, text] = [given.subject.trim(), given.body.trim()]
+    if (!/[^\s@<>,]+@[^\s@<>,]+\.[^\s@<>,]+/.test(to)) return json(res, 422, { error: 'to' })
+    if (!subject) return json(res, 422, { error: 'subject' })
+    if (!text) return json(res, 422, { error: 'body' })
+    if (to === item.to && subject === item.subject && text === item.body) return json(res, 422, { error: 'unchanged' })
+    if (subject.toLowerCase().includes('meanwhile')) {
+      item.body = `${item.body}\n\nSplash wrote this again.`
+      item.changed = Date.now()
+      return json(res, 409, { error: 'changed' })
+    }
+    Object.assign(item, { to, subject, body: text, changed: Date.now() })
+    line = `You edited the draft to ${item.to}.`
+  }
   const turn = thread && !thread.deleting ? thread.turns.at(-1) : undefined
   if (turn) turn.parts.push({ type: 'hand', line, refs: [ref] })
   return json(res, 200, { changed: [ref], line: turn ? line : null })
@@ -2659,10 +2808,11 @@ async function handleApps(req, res, method, parts, params) {
     const app = APPS[name]
     const item = app.open && app.find(id)
     if (!item) return json(res, 404, { error: 'not_found' })
-    if (name === 'mail' && !mailConnected()) return json(res, 409, { error: 'not_connected' })
+    if (name === 'mail' && item.kind !== 'draft' && !mailConnected()) return json(res, 409, { error: 'not_connected' })
     return json(res, 200, app.open(item))
   }
   if (id !== undefined && verb === 'act' && method === 'POST') {
+    if (name === 'mail') return actOnDraft(req, res, id)
     return name === 'knowledge' ? actOnKnowledge(req, res, id) : act(req, res, name, id)
   }
   return json(res, 404, { error: 'not_found' })
@@ -2994,6 +3144,7 @@ function reset() {
   answers.clear()
   clearTimeout(signingIn)
   reminders.splice(0, reminders.length, ...REMINDERS_AT_START.map((reminder) => ({ ...reminder })))
+  drafts.splice(0, drafts.length, ...DRAFTS_AT_START.map(draftAtStart))
   currentModel = MODELS[0].name
   Object.assign(settings, structuredClone(SETTINGS_AT_START))
   for (const [name, feature] of Object.entries(structuredClone(FEATURES_AT_START))) Object.assign(features[name], feature)

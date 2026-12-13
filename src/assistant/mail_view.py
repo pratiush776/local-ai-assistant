@@ -3,6 +3,9 @@
 
 Its items are emails (whole conversations, each by its Gmail thread id), its tabs the
 newest, the unread and the starred emails (`TABS`), and the person can search it. Its
+last tab holds the person's drafts (`DRAFTS`), kept on this Mac (`tools.mail`), not in
+Gmail: read without the mailbox, newest change first, each the person's own text,
+opened, and edited or deleted by hand (`Provider.act`) with the draft tools' checks. Its
 lists are read from the copy of the mailbox kept on this Mac (`assistant.mail_copy`):
 a tab's list from the copy while it holds that list, `BATCH` emails at a time; past the
 copy's end, and any search, from Gmail, whose emails are then added to the copy. An
@@ -14,11 +17,14 @@ Google's answers).
 """
 
 import json
+import re
+import sqlite3
 from collections.abc import Sequence
 
 from assistant import app_view, mail_copy
 from assistant.context import builder
-from assistant.tools.tool import ToolResult
+from assistant.tools import mail, store
+from assistant.tools.tool import Failure, ToolResult
 
 LIST_TOOL = "find_emails"
 OPEN_TOOL = "read_email"
@@ -40,6 +46,36 @@ LABELS = {
 }
 SEARCHED = 'emails matching "{q}"'
 
+# The tab of the person's drafts, after the tabs of emails: its id, its label, and what
+# its list is called. A draft's ref is `tools.mail.draft_ref`'s, ``draft-<id>``.
+DRAFTS = "drafts"
+DRAFTS_TAB = "Drafts"
+DRAFTS_LABEL = "drafts"
+DRAFT_KIND = mail.DRAFT
+_DRAFT_ID = re.compile(r"draft-([1-9][0-9]*)")
+# The changes by hand of a draft, and the fields an edit gives (`Provider.act`).
+EDIT = "edit"
+DELETE = "delete"
+DRAFT_FIELDS = ("to", "subject", "body")
+PREVIEW_CHARS = 120  # the first words of a draft's text its row shows, at most
+
+# What the model reads of the Drafts tab on the screen (`agent.snapshot.render`):
+# provisional, to be sampled on the model. The rows' numbers are their places on the
+# list, and the draft tools take a draft's id: the tail says what gives that.
+DRAFTS_HEAD = (
+    "Mail is open on the screen. The user is looking at their drafts ({count}, most "
+    "recently changed first):"
+)
+DRAFTS_TAIL = (
+    "The user can see this list: do not read it out. These numbers are not draft ids: "
+    "list_drafts gives each draft's id."
+)
+DRAFTS_EMPTY = "Mail is open on the screen. Its list ({what}) is empty."
+# After a draft open on the screen, its text as `list_drafts` gives it (`tools.mail.block`).
+OPEN_DRAFT_TAIL = (
+    "The user can see this draft. Answer questions about it from this text."
+)
+
 # The lines around the rows and around the open email's text as the model reads them,
 # kept in the request builder where it has always been (`context.builder`): sampled
 # wording, except `ROWS_TAIL`, which is not sampled.
@@ -59,6 +95,23 @@ PAST = "e"
 GMAIL = "g"
 
 
+# The words of the Drafts tab for the model: the person's own text, not fenced. No tool
+# lists drafts on the screen or opens one (`list_drafts` gives them as text): only the
+# person does.
+DRAFTS_WORDS = app_view.App(
+    name="mail",
+    title="Mail",
+    noun="draft",
+    nouns="drafts",
+    list_tool=mail.list_drafts.name,
+    tabs={},
+    rows_head=DRAFTS_HEAD,
+    rows_tail=DRAFTS_TAIL,
+    outside_text=False,
+    empty=DRAFTS_EMPTY,
+    open_tail=OPEN_DRAFT_TAIL,
+)
+
 APP = app_view.App(
     name="mail",
     title="Mail",
@@ -72,23 +125,25 @@ APP = app_view.App(
     open_tool=OPEN_TOOL,
     open_head=OPEN_EMAIL_HEAD,
     open_tail=OPEN_EMAIL_TAIL,
+    lists={DRAFTS: DRAFTS_WORDS},
 )
 
 
 class Provider:
-    """Mail's items for the page and the conversation (`app_view.Provider`). No
-    change by hand in this build (`actions` is empty)."""
+    """Mail's items for the page and the conversation (`app_view.Provider`): the
+    emails, and on the Drafts tab the drafts, which alone are changed by hand (edited
+    or deleted)."""
 
     app = APP.name
     title = APP.title
-    kinds = (KIND,)
+    kinds = (KIND, DRAFT_KIND)
     search = True
-    actions: tuple[str, ...] = ()
+    actions = (EDIT, DELETE)
     opens = True
 
     def __init__(self) -> None:
-        self.tabs = dict(APP.tabs)
-        self.labels = dict(LABELS)
+        self.tabs = {**APP.tabs, DRAFTS: DRAFTS_TAB}
+        self.labels = {**LABELS, DRAFTS: DRAFTS_LABEL}
 
     def list(
         self, tab: str | None, q: str | None, cursor: str | None
@@ -96,7 +151,9 @@ class Provider:
         """One batch of a tab's list or of the person's search `q`: from the copy
         while it holds that list (by the place of the last email given, so an email
         added or removed before it shifts nothing), past its end and for a search from
-        Gmail."""
+        Gmail. The Drafts tab's from the drafts kept on this Mac (`_drafts`)."""
+        if q is None and tab == DRAFTS:
+            return _drafts(cursor)
         door = _door()
         if q is not None:
             return _from_gmail(door, _search_words(q), cursor, SEARCHED.format(q=q))
@@ -132,10 +189,15 @@ class Provider:
     ) -> dict[str, app_view.Item]:
         """The emails still there, by id: from the copy; with `fetch`, one it lacks
         fetched from Gmail once (and kept), left out when Gmail no longer has it;
-        without, left out. `what` (the list they are of) changes nothing here."""
+        without, left out. `what` (the list they are of) changes nothing here. The
+        drafts among `ids` are read from this Mac, without the mailbox."""
+        drafts = {id: _draft_item(row) for id, row in _stored(ids).items()}
+        emails = [id for id in ids if _draft_id(id) is None]
+        if not emails:
+            return drafts
         door = _door()
-        found = mail_copy.summaries(door, ids)
-        for id in ids if fetch else ():
+        found = mail_copy.summaries(door, emails)
+        for id in emails if fetch else ():
             if id in found:
                 continue
             fetched = mail_copy.fetched(door, id)
@@ -145,11 +207,13 @@ class Provider:
                 raise app_view.Unreachable(str(fetched))
             if fetched.get("messages"):
                 found[id] = fetched
-        return {id: _item(summary) for id, summary in found.items()}
+        return {**{id: _item(summary) for id, summary in found.items()}, **drafts}
 
     def open(self, id: str) -> dict | None:
         """The email `id` opened: its subject and messages as the page shows them, and
-        its text as the model reads it (``"text"``)."""
+        its text as the model reads it (``"text"``); a draft, `_opened_draft`."""
+        if _draft_id(id) is not None:
+            return _opened_draft(id)
         door = _door()
         found = mail_copy.fetched(door, id)
         if isinstance(found, ToolResult):
@@ -161,12 +225,195 @@ class Provider:
         return gmail.opened(found, door.server)
 
     def act(
-        self, id: str, action: str, text: str | None = None
+        self,
+        id: str,
+        action: str,
+        text: str | None = None,
+        fields: dict[str, str] | None = None,
     ) -> Sequence[app_view.Ref]:
-        raise app_view.BadRequest("action")
+        """Edit a draft ("edit", with its `fields` ``to``, ``subject`` and ``body``,
+        all three) or delete it ("delete"); an email takes neither (`BadRequest`
+        "action"). An edit is checked by `update_draft`'s own checks (`tools.mail`): an
+        address that is none (`BadRequest` "to"), an empty subject or text ("subject",
+        "body"), the draft as it reads already ("unchanged"); `fields` that are not
+        those three strings is "fields". Made, it moves the draft to the top of its
+        list, as `update_draft` does. Refused when the draft changed between its read
+        here and the write (`Conflict` "changed"); `NotFound` when it is gone."""
+        did = _draft_id(id)
+        if action not in self.actions or did is None:
+            raise app_view.BadRequest("action")
+        row = _stored([id]).get(id)
+        if row is None:
+            raise app_view.NotFound(id)
+        if action == DELETE:
+            with store.connect() as conn:
+                gone = conn.execute(
+                    "DELETE FROM drafts WHERE id=? AND changed IS ?",
+                    (did, row["changed"]),
+                ).rowcount
+            if not gone:
+                _not_written(id)
+            return [mail.draft_ref(did)]
+        to, subject, body = _draft_fields(fields)
+        try:
+            mail._address(to)
+        except Failure:
+            raise app_view.BadRequest("to") from None
+        try:
+            mail._filled(subject, body)
+        except Failure:
+            empty = "subject" if not subject.strip() else "body"
+            raise app_view.BadRequest(empty) from None
+        try:
+            _, columns, _ = mail._change(did, to, subject, body)
+        except Failure:  # the checks above passed: it reads that way, or it is gone
+            if not _stored([id]):
+                raise app_view.NotFound(id) from None
+            raise app_view.BadRequest("unchanged") from None
+        with store.connect() as conn:
+            written = conn.execute(
+                f"UPDATE drafts SET {', '.join(f'{c}=?' for c in columns)} "
+                "WHERE id=? AND changed IS ?",
+                [*columns.values(), did, row["changed"]],
+            ).rowcount
+        if not written:
+            _not_written(id)
+        return [mail.draft_ref(did)]
 
 
 PROVIDER = Provider()
+
+
+def _draft_id(id: str) -> int | None:
+    """The stored id of the draft `id` names (``draft-42``); None when it names none."""
+    found = _DRAFT_ID.fullmatch(id)
+    return int(found[1]) if found else None
+
+
+def _stored(ids: Sequence[str]) -> dict[str, sqlite3.Row]:
+    """The drafts of `ids` (refs' ids) still there, by the id given."""
+    wanted = {id: did for id in ids if (did := _draft_id(id)) is not None}
+    if not wanted:
+        return {}
+    store.ensure_ready()
+    with store.connect() as conn:
+        found = conn.execute(
+            "SELECT id,recipient,subject,body,reply_to,changed FROM drafts "
+            f"WHERE id IN ({','.join('?' * len(wanted))})",
+            list(wanted.values()),
+        ).fetchall()
+    by_id = {row["id"]: row for row in found}
+    return {id: by_id[did] for id, did in wanted.items() if did in by_id}
+
+
+def _when(changed: object, *, page: bool) -> str:
+    """When a draft was changed (its stored moment), as Mail's rows write a message's
+    date: for the page ("9:27 AM", "Yesterday") or for the model ("today 09:27")."""
+    from assistant.mcp.shapers import gmail  # Google's answers: not at import
+
+    said = {"date": str(changed)}
+    return gmail._page_when(said) if page else gmail._when(said)
+
+
+def _draft_item(row) -> app_view.Item:
+    """A stored draft as the Drafts tab shows it: whom it is to, its subject, the first
+    words of its text and when it was changed; its line for the model is
+    `sam@example.org | Saturday | changed today 09:27`. Its text is the person's own."""
+    to = " ".join(str(row["recipient"]).split())
+    subject = " ".join(str(row["subject"]).split())
+    fields = {
+        "to": to,
+        "subject": subject,
+        "preview": " ".join(str(row["body"]).split())[:PREVIEW_CHARS],
+        "when": _when(row["changed"], page=True),
+    }
+    line = f"{to} | {subject} | changed {_when(row['changed'], page=False)}"
+    return app_view.Item(mail.draft_ref(row["id"]), fields, line)
+
+
+def _drafts(cursor: str | None) -> app_view.Listed:
+    """One batch of the Drafts tab: the drafts, newest change first (a tie: the newest
+    id first), from the cursor's place on (`_after`), `BATCH` at a time."""
+    after, first = _after(cursor)
+    store.ensure_ready()
+    found = mail.drafts()
+    if after is not None:
+        found = [row for row in found if (str(row["changed"]), row["id"]) < after]
+    batch = found[:BATCH]
+    following = None
+    if len(found) > BATCH:
+        last = batch[-1]
+        following = json.dumps([str(last["changed"]), last["id"], first + len(batch)])
+    return app_view.Listed(
+        tuple(_draft_item(row) for row in batch), following, DRAFTS_LABEL, first=first
+    )
+
+
+def _after(cursor: str | None) -> tuple[tuple[str, int] | None, int]:
+    """The place a Drafts cursor holds (None for no cursor) and the position its batch
+    starts at. Any other is a `BadRequest` ("cursor")."""
+    if cursor is None:
+        return None, 1
+    try:
+        changed, did, first = json.loads(cursor)
+    except (ValueError, TypeError):
+        raise app_view.BadRequest("cursor") from None
+    if not (isinstance(changed, str) and type(did) is int and type(first) is int):
+        raise app_view.BadRequest("cursor")
+    if first < 1:
+        raise app_view.BadRequest("cursor")
+    return (changed, did), first
+
+
+def _opened_draft(id: str) -> dict:
+    """The draft `id` opened, as the page shows it: whom it is to, its subject, its
+    text, when it was changed, and for a reply the subject of the email it answers
+    (`_replied_subject`); its text as the model reads it (``"text"``) is
+    `list_drafts`' block of it. `NotFound` when it is gone."""
+    row = _stored([id]).get(id)
+    if row is None:
+        raise app_view.NotFound(id)
+    reply = None
+    if row["reply_to"]:
+        reply = {"subject": _replied_subject(str(row["reply_to"]))}
+    return {
+        "ref": mail.draft_ref(row["id"]).page(),
+        "to": row["recipient"],
+        "subject": row["subject"],
+        "body": row["body"],
+        "when": _when(row["changed"], page=True),
+        "reply": reply,
+        "text": mail.block(row),
+    }
+
+
+def _replied_subject(email_id: str) -> str | None:
+    """The subject of the email `email_id` as the copy of the mailbox holds it, read
+    with no call to Gmail; None when the mailbox may not be read now, or the copy does
+    not hold it."""
+    door = mail_copy.door()
+    if door is None or not door.signed_in():
+        return None
+    held = mail_copy.summaries(door, [email_id]).get(email_id)
+    return None if held is None else _item(held).fields["subject"]
+
+
+def _draft_fields(fields: dict[str, str] | None) -> tuple[str, str, str]:
+    """An edit's ``to``, ``subject`` and ``body``: exactly those three, each a string;
+    any other `fields` is a `BadRequest` ("fields")."""
+    if not isinstance(fields, dict) or set(fields) != set(DRAFT_FIELDS):
+        raise app_view.BadRequest("fields")
+    if not all(isinstance(fields[name], str) for name in DRAFT_FIELDS):
+        raise app_view.BadRequest("fields")
+    return fields["to"], fields["subject"], fields["body"]
+
+
+def _not_written(id: str) -> None:
+    """A change by hand wrote nothing: the draft is gone (`NotFound`), or it changed
+    since it was read here (`Conflict` "changed")."""
+    if not _stored([id]):
+        raise app_view.NotFound(id)
+    raise app_view.Conflict("changed")
 
 
 def _door() -> mail_copy.Door:

@@ -1,13 +1,19 @@
+import type { RefObject } from 'react'
 import { APP_CLOSE_ID, appName } from '../core/apps'
-import { emptyLine, tabAfterSearch, type ChangeOutcome } from '../core/knowledge'
+import type { ChangeOutcome } from '../core/hand'
+import { emptyLine, tabAfterSearch } from '../core/knowledge'
 import type { Look } from '../core/looks'
+import { DRAFTS_TAB, NO_DRAFTS, type DraftFields, type Leaving } from '../core/mail'
 import type {
   AppId,
   AppTab,
   CalendarRow,
   ClockRow,
+  DraftRow,
   KnowledgeRow,
   MailRow,
+  OpenDraft,
+  OpenEmail,
   OpenItem,
   ReminderRow,
   Ref,
@@ -20,6 +26,7 @@ import { ClockFace, ClockRows } from './ClockApp'
 import { CollapseIcon } from './Icons'
 import { KnowledgeLead, KnowledgeOpen, KnowledgeRows } from './KnowledgeApp'
 import { MailOpen, MailRows, MailSearch } from './MailApp'
+import { DraftOpen, DraftRows } from './MailDrafts'
 import { ReminderRows } from './RemindersApp'
 
 /**
@@ -50,7 +57,7 @@ interface Props {
    * was opened from, else the app's name (a Knowledge item).
    */
   back: string
-  /** The item open, once it is read: an email, or a Knowledge item. */
+  /** The item open, once it is read: an email or a draft, or a Knowledge item. */
   open: OpenItem | undefined
   /** The person has just opened the item open (Knowledge): its heading takes the focus once it is drawn. */
   arriving: boolean
@@ -71,6 +78,10 @@ interface Props {
   onTick: (action: 'done' | 'undone', row: ReminderRow) => Promise<boolean>
   /** Corrects or erases the memory open by hand, answered with how it was taken. */
   onChange: (action: 'correct' | 'erase', text?: string) => Promise<ChangeOutcome>
+  /** Edits or deletes the draft open by hand, answered with how it was taken. */
+  onDraft: (action: 'edit' | 'delete', fields?: DraftFields) => Promise<ChangeOutcome>
+  /** Set by the draft open while its form holds changes not saved: leaving asks first. */
+  leavingRef: RefObject<Leaving | null>
   /** A file is being added to Knowledge (`onAddFile`): its control is busy. */
   adding: boolean
   /** Adds a file picked by the person to Knowledge. */
@@ -112,6 +123,8 @@ export function AppShell({
   onOpenChat,
   onTick,
   onChange,
+  onDraft,
+  leavingRef,
   adding,
   onAddFile,
   heard,
@@ -127,27 +140,47 @@ export function AppShell({
   const none = rowsIn && rows.length === 0 && feed.asking === null && failure === null
   let body
   switch (look.app) {
-    case 'mail':
+    case 'mail': {
+      // An email or a draft, by its ref's kind; a list's rows are all of one kind.
+      const item = open?.app === 'mail' ? open.item : undefined
       body = look.open ? (
-        <MailOpen
-          back={back}
-          pos={look.open.pos}
-          open={open?.app === 'mail' ? open.item : undefined}
-          failure={failure}
-          onBack={onBack}
-        />
+        look.open.ref.kind === 'draft' ? (
+          // Another draft opened in its place starts afresh: its foot, its form.
+          <DraftOpen
+            key={look.open.ref.id}
+            back={back}
+            pos={look.open.pos}
+            open={item?.ref.kind === 'draft' ? (item as OpenDraft) : undefined}
+            failure={failure}
+            onBack={onBack}
+            onChange={onDraft}
+            leavingRef={leavingRef}
+          />
+        ) : (
+          <MailOpen
+            back={back}
+            pos={look.open.pos}
+            open={item?.ref.kind === 'mail' ? (item as OpenEmail) : undefined}
+            failure={failure}
+            onBack={onBack}
+          />
+        )
       ) : (
         <AppList
           {...list}
           lead={<MailSearch q={'q' in look.list ? look.list.q : null} onSearch={onSearch} />}
-          empty={none ? 'No emails here.' : null}
+          empty={none ? (chosen === DRAFTS_TAB ? NO_DRAFTS : 'No emails here.') : null}
         >
-          {rowsIn && (
-            <MailRows rows={rows as MailRow[]} name={name} wait={wait} onOpen={(row) => onOpen(row.ref, row.pos)} />
-          )}
+          {rowsIn &&
+            (rows[0]?.ref.kind === 'draft' ? (
+              <DraftRows rows={rows as DraftRow[]} name={name} wait={wait} onOpen={(row) => onOpen(row.ref, row.pos)} />
+            ) : (
+              <MailRows rows={rows as MailRow[]} name={name} wait={wait} onOpen={(row) => onOpen(row.ref, row.pos)} />
+            ))}
         </AppList>
       )
       break
+    }
     case 'knowledge': {
       // The search box over the tabs (All, Memories, People, Files); a search is of every
       // kind, with no tab chosen, and emptied it goes back to the tab it was made from.

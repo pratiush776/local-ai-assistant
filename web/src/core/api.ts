@@ -445,17 +445,25 @@ export function createApi(base: string) {
       return read<Items>(`${app(name)}/items${search ? `?${search}` : ''}`)
     },
 
-    /** The item `id` of an app, open (Mail's email, a Knowledge item). Throws as `items` does. */
+    /** The item `id` of an app, open (Mail's email or draft, a Knowledge item). Throws as `items` does. */
     item: <A extends keyof OpenItems>(name: A, id: string) =>
       read<OpenItems[A]>(`${app(name)}/items/${encodeURIComponent(id)}`),
 
     /**
-     * A change made by hand to the item `id` (a reminder done or not done, a memory
-     * corrected or erased), with the chat in view (`threadId`) for its quiet line, and the
-     * person's new words for an action that takes them (`text`). A refusal named in
-     * `ActResult` is an answer; any other throws, carrying its word (`unchanged`, `exists`, …).
+     * A change made by hand to the item `id` (a reminder done or not done, edited or
+     * deleted; a memory corrected or erased; a draft edited or deleted), with the chat in
+     * view (`threadId`) for its quiet line, and the person's new words for an action that
+     * takes them: a memory's (`text`), or each field of an edit (`fields`). A refusal named
+     * in `ActResult` is an answer; any other throws, carrying its word (`unchanged`, `exists`, …).
      */
-    act: async (name: AppId, id: string, action: string, threadId: string | null, text?: string): Promise<ActResult> => {
+    act: async (
+      name: AppId,
+      id: string,
+      action: string,
+      threadId: string | null,
+      text?: string,
+      fields?: Readonly<Record<string, string>>,
+    ): Promise<ActResult> => {
       const path = `${app(name)}/items/${encodeURIComponent(id)}/act`
       const res = await fetch(url(path), {
         method: 'POST',
@@ -464,6 +472,7 @@ export function createApi(base: string) {
           action,
           ...(threadId === null ? {} : { thread_id: threadId }),
           ...(text === undefined ? {} : { text }),
+          ...(fields === undefined ? {} : { fields }),
         }),
       })
       if (res.ok) {
