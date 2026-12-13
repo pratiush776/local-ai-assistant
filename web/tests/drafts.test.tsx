@@ -3,32 +3,37 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ListFeed } from '../src/components/AppList'
 import { AppShell, type RowWait } from '../src/components/AppShell'
-import { DraftOpen, DraftRows } from '../src/components/MailDrafts'
+import { MailOpen, MailRows } from '../src/components/MailApp'
+import { DraftOpen, DraftRows, NewSubjectLine } from '../src/components/MailDrafts'
 import { createApi } from '../src/core/api'
 import { REFUSED_LINE } from '../src/core/apps'
 import { FOOT_AT_START, footAfter, type Foot } from '../src/core/hand'
 import { listName, type Look } from '../src/core/looks'
 import {
   DELETE_DRAFT_QUESTION,
+  DRAFT_MARK,
   draftFields,
   DRAFTS_TAB,
   fieldsChanged,
-  NEW_EMAIL_LINE,
+  NEW_SUBJECT_LINE,
   NO_DRAFTS,
+  plainSubject,
   refusedDraft,
   refusedSend,
   SENDING,
   sendQuestion,
+  startsNewEmail,
   UNCONFIRMED_LINE,
   type DraftFields,
 } from '../src/core/mail'
-import type { DraftRow, Items, OpenDraft, Ref } from '../src/core/types'
+import type { DraftRow, Items, MailRow, OpenDraft, OpenEmail, Ref } from '../src/core/types'
 import { itemsGone } from '../src/services'
 
 const noop = () => {}
 const free: RowWait = () => null
 const feed: ListFeed = { batch: null, ready: true, loaded: null, onMore: noop, onSeen: noop, asking: null }
 const draft = (id: string): Ref => ({ kind: 'draft', id })
+const mailRef = (id: string): Ref => ({ kind: 'mail', id })
 
 const ROWS: DraftRow[] = [
   { ref: draft('draft-3'), pos: 1, to: 'mark.davies@example.com', subject: 'Re: Hiking', preview: '8:00 works.', when: '9:27 AM' },
@@ -41,7 +46,7 @@ const OPEN: OpenDraft = {
   subject: 'Re: Hiking',
   body: '8:00 works.\n\n<b>Sam</b>',
   when: '9:27 AM',
-  reply: { subject: 'Hiking trip Saturday' },
+  reply: { ref: mailRef('m1'), subject: 'Hiking trip Saturday' },
 }
 
 const TABS = [
@@ -51,8 +56,12 @@ const TABS = [
   { id: 'drafts', label: 'Drafts' },
 ]
 
-/** Mail in the island, as ChatApp draws it: a list, or a draft open on it. */
-function mail(rows: DraftRow[], open: Look['open'] = null, item?: OpenDraft) {
+/**
+ * Mail in the island, as ChatApp draws it: a list, or a draft open on it, with the
+ * conversation it answers (`undefined` while that is read).
+ */
+function mail(rows: DraftRow[], open: Look['open'] = null, item?: OpenDraft, read: OpenEmail | null | 'reading' = null) {
+  const conversation = read === 'reading' ? undefined : read
   const look: Look = { app: 'mail', list: { tab: DRAFTS_TAB }, open }
   return renderToStaticMarkup(
     <AppShell
@@ -65,6 +74,7 @@ function mail(rows: DraftRow[], open: Look['open'] = null, item?: OpenDraft) {
       more={false}
       back="Drafts"
       open={item ? { app: 'mail', item } : undefined}
+      conversation={conversation}
       arriving={false}
       failure={null}
       feed={feed}
@@ -174,6 +184,7 @@ describe('a draft open', () => {
         more={false}
         back="Drafts"
         open={{ app: 'mail', item: OPEN }}
+        conversation={null}
         arriving={false}
         failure={null}
         feed={feed}
@@ -204,15 +215,14 @@ describe('a draft open', () => {
   })
 
   it('says a reply whose email the copy does not hold is a reply, and says nothing of one that is not', () => {
-    expect(opened({ ...OPEN, reply: { subject: null } })).toContain('A reply to an email')
+    expect(opened({ ...OPEN, reply: { ref: mailRef('m1'), subject: null } })).toContain('A reply to an email')
     expect(opened({ ...OPEN, reply: null, subject: 'Hiking' })).not.toContain('A reply')
   })
 
-  it('says a draft that reads as a reply but answers no email goes as a new email', () => {
-    expect(opened({ ...OPEN, reply: null, subject: 'RE:  Hiking' })).toContain(NEW_EMAIL_LINE)
-    expect(NEW_EMAIL_LINE).toBe('This will be sent as a new email, not inside a conversation.')
-    expect(opened({ ...OPEN, reply: null, subject: 'Rewards' })).not.toContain(NEW_EMAIL_LINE)
-    expect(opened(OPEN)).not.toContain(NEW_EMAIL_LINE)
+  it('says nothing of a draft that reads as a reply but answers no email: it is an email, as in Gmail', () => {
+    const html = opened({ ...OPEN, reply: null, subject: 'RE:  Hiking' })
+    expect(html).not.toContain('A reply')
+    expect(html).not.toContain('new email')
   })
 
   it('shows only the way back while it is being read', () => {
@@ -225,6 +235,150 @@ describe('a draft open', () => {
     const html = mail(ROWS, { ref: OPEN.ref, pos: 1 }, OPEN)
     expect(html).toContain('id="draft-heading"')
     expect(html).not.toContain('Search mail')
+  })
+})
+
+describe('a reply draft in its conversation, as in Gmail', () => {
+  const OTHER: OpenDraft = { ...OPEN, ref: draft('draft-5'), body: 'Or 9:00?', when: '10:02 AM' }
+  const HIKE: OpenEmail = {
+    ref: mailRef('m1'),
+    subject: 'Hiking trip Saturday',
+    messages: [
+      { who: 'Mark Davies', when: 'Today, 9:02 AM', text: 'Still on for 8:00?', unread: false },
+      { who: 'Mark Davies', when: 'Mon, 7:48 PM', text: 'Want to do the ridge loop?', unread: false },
+    ],
+    drafts: [OPEN, OTHER],
+  }
+  const at = (html: string, text: string) => {
+    const found = html.indexOf(text)
+    expect(found, text).toBeGreaterThan(-1)
+    return found
+  }
+
+  it('shows each draft that answers it at its end, after its last message, oldest first, with its own foot', () => {
+    const html = renderToStaticMarkup(
+      <MailOpen
+        back="Latest"
+        pos={{ noun: 'Email', at: 2 }}
+        open={HIKE}
+        failure={null}
+        arriving={null}
+        wait={free}
+        onBack={noop}
+        onDraft={async () => ({ done: true })}
+        leavingRef={{ current: null }}
+      />,
+    )
+    expect(html).toContain('Email 2')
+    const last = at(html, 'Want to do the ridge loop?')
+    const first = at(html, 'id="draft-block-draft-3"')
+    const second = at(html, 'id="draft-block-draft-5"')
+    expect(last).toBeLessThan(first)
+    expect(first).toBeLessThan(second)
+    expect(html.match(new RegExp(`>${DRAFT_MARK}</span>`, 'g'))).toHaveLength(2)
+    // each its own foot, by ids of its own
+    for (const id of ['draft-3', 'draft-5']) {
+      expect(html).toContain(`id="draft-send-${id}"`)
+      expect(html).toContain(`id="draft-edit-${id}"`)
+    }
+    expect(html.match(/>Delete<\/button>/g)).toHaveLength(2)
+    // the conversation is its own context: no "A reply to" line, no heading of the draft's own
+    expect(html).not.toContain('A reply to')
+    expect(html).not.toContain('id="draft-heading"')
+    expect(html).toContain('8:00 works.')
+  })
+
+  it('locks the Send of a draft in it that a question waits on', () => {
+    const wait: RowWait = (ref) => (ref.id === 'draft-5' ? { onGoTo: null } : null)
+    const html = renderToStaticMarkup(
+      <MailOpen
+        back="Latest"
+        pos={null}
+        open={HIKE}
+        failure={null}
+        arriving={null}
+        wait={wait}
+        onBack={noop}
+        onDraft={async () => ({ done: true })}
+        leavingRef={{ current: null }}
+      />,
+    )
+    expect(html).toContain('id="draft-send-draft-3"')
+    expect(html).not.toContain('id="draft-send-draft-5"')
+  })
+
+  it('opened from the Drafts tab, opens its conversation at the draft; the way back goes to Drafts', () => {
+    const html = mail(ROWS, { ref: OPEN.ref, pos: 1 }, OPEN, HIKE)
+    expect(html).toContain('>Hiking trip Saturday</h3>')
+    expect(html).toContain('Still on for 8:00?')
+    expect(html).toContain('id="draft-block-draft-3"')
+    expect(html).toContain('Draft 1')
+    expect(html).toContain('Back to </span><span class="truncate">Drafts</span>')
+    expect(html).not.toContain('id="draft-heading"')
+  })
+
+  it('opens alone while its conversation is read, and alone when it can not be read or no longer holds it', () => {
+    const reading = mail(ROWS, { ref: OPEN.ref, pos: 1 }, OPEN, 'reading')
+    expect(reading).toContain('Back to </span>')
+    expect(reading).not.toContain('>Edit</button>')
+    expect(reading).not.toContain('Still on for 8:00?')
+    for (const conversation of [null, { ...HIKE, drafts: [OTHER] }]) {
+      const alone = mail(ROWS, { ref: OPEN.ref, pos: 1 }, OPEN, conversation)
+      expect(alone).toContain('id="draft-heading"')
+      expect(alone).toContain('A reply to “Hiking trip Saturday”')
+      expect(alone).not.toContain('Still on for 8:00?')
+    }
+  })
+
+  it('a draft that answers nothing opens alone, as a new email', () => {
+    const html = mail(ROWS, { ref: OPEN.ref, pos: 1 }, { ...OPEN, reply: null }, null)
+    expect(html).toContain('id="draft-heading"')
+    expect(html).not.toContain(`>${DRAFT_MARK}</span>`)
+  })
+
+  it("marks a list's row of a conversation a draft answers, quietly", () => {
+    const row: MailRow = {
+      ref: mailRef('m1'),
+      pos: 1,
+      sender: 'Mark Davies',
+      subject: 'Hiking trip Saturday',
+      when: '9:27 AM',
+      count: 2,
+      unread: false,
+      starred: false,
+      draft: true,
+    }
+    const marked = renderToStaticMarkup(<MailRows rows={[row]} name="latest" wait={free} onOpen={noop} />)
+    expect(marked).toContain(`<span class="shrink-0 text-meta font-normal text-ink-muted">${DRAFT_MARK}</span>`)
+    const plain = renderToStaticMarkup(<MailRows rows={[{ ...row, draft: false }]} name="latest" wait={free} onOpen={noop} />)
+    expect(plain).not.toContain(DRAFT_MARK)
+  })
+})
+
+describe("a reply's new subject", () => {
+  const line = (typed: string, open: OpenDraft = OPEN) =>
+    renderToStaticMarkup(<NewSubjectLine open={open} typed={typed} id="draft-subject-line" />)
+
+  it('says under the Subject field that a subject not its conversation’s sends it as a new email', () => {
+    expect(NEW_SUBJECT_LINE).toBe('A new subject sends this as a new email.')
+    expect(line('Dinner on Sunday')).toBe(`<p id="draft-subject-line" class="text-meta wrap-break-word text-ink-muted">${NEW_SUBJECT_LINE}</p>`)
+    // the conversation's subject, however it starts or is spaced, keeps it a reply
+    expect(line('RE: fwd:  hiking TRIP saturday ')).toBe('')
+    expect(line('Fw: Hiking trip Saturday')).toBe('')
+    // the subject as stored is not a change, whatever it says
+    expect(line('Re: Hiking', { ...OPEN, subject: 'Re: Hiking' })).toBe('')
+    expect(line('  Re: Hiking  ', { ...OPEN, subject: 'Re: Hiking' })).toBe('')
+  })
+
+  it('says nothing for a draft that answers no email, or whose conversation the copy does not hold', () => {
+    expect(line('Dinner', { ...OPEN, reply: null })).toBe('')
+    expect(line('Dinner', { ...OPEN, reply: { ref: mailRef('m1'), subject: null } })).toBe('')
+  })
+
+  it('compares subjects as the backend does', () => {
+    expect(plainSubject('  Re: FWD: Fw:   Hiking   trip ')).toBe('hiking trip')
+    expect(startsNewEmail(OPEN, 'Hiking trip saturday')).toBe(false)
+    expect(startsNewEmail(OPEN, 'Hiking')).toBe(true)
   })
 })
 

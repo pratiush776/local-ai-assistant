@@ -129,6 +129,7 @@ function shell(app: string, options: Drawn = {}) {
       more={options.more ?? false}
       back="Today"
       open={undefined}
+      conversation={null}
       arriving={false}
       failure={options.failure ?? null}
       feed={options.feed ?? feed()}
@@ -479,7 +480,7 @@ describe('a row a waiting question is about', () => {
     const mail = rowsOf(
       shell('mail', {
         rows: [
-          { ref: { kind: 'mail', id: 'm1' }, pos: 1, sender: 'Ana <ana@example.com>', subject: 'Lunch', when: '9:00 AM', count: 1, unread: false, starred: false },
+          { ref: { kind: 'mail', id: 'm1' }, pos: 1, sender: 'Ana <ana@example.com>', subject: 'Lunch', when: '9:00 AM', count: 1, unread: false, starred: false, draft: false },
         ],
         wait: waitOn({ kind: 'mail', id: 'm1' }, true),
       }),

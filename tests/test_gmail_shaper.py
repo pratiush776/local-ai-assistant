@@ -34,7 +34,7 @@ from assistant.mcp import demo, settings
 from assistant.mcp.keychain import KeychainProblem
 from assistant.mcp.settings import Server
 from assistant.mcp.shapers import gmail as shaper
-from assistant.tools import registry
+from assistant.tools import registry, store
 from assistant.tools.tool import Card, Row, ToolResult
 from gmail_double.mailbox import message_id
 
@@ -67,6 +67,12 @@ def connect(stack: ExitStack, server: Server):
     ):
         time.sleep(0.02)
     return hub
+
+
+@pytest.fixture(autouse=True)
+def _tools_tables(monkeypatch):
+    """The tools' tables made where the test's store is (a list reads its drafts)."""
+    monkeypatch.setattr(store, "_db_ready", False)
 
 
 @pytest.fixture(autouse=True)

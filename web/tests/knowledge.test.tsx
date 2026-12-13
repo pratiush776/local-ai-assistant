@@ -119,6 +119,7 @@ function front(rows: KnowledgeRow[], list: ListName = { tab: 'all' }) {
       more={false}
       back="Knowledge"
       open={undefined}
+      conversation={null}
       arriving={false}
       failure={null}
       feed={feed}

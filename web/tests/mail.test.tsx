@@ -31,11 +31,11 @@ const mailRef = (id: string) => ({ kind: 'mail', id })
 
 /** The five latest emails of the prototype's mockups. */
 const latest: MailRow[] = [
-  { ref: mailRef('m1'), pos: 1, sender: 'Mark Davies', subject: 'Re: Hiking trip Saturday', when: '9:27 AM', count: 1, unread: true, starred: false },
-  { ref: mailRef('m2'), pos: 2, sender: 'Sarah Chen', subject: 'Dinner next week?', when: 'Yesterday', count: 1, unread: true, starred: true },
-  { ref: mailRef('m3'), pos: 3, sender: 'Amazon', subject: 'Your order has shipped', when: 'Mon', count: 1, unread: false, starred: false },
-  { ref: mailRef('m4'), pos: 4, sender: 'Amazon', subject: 'Delivered: your package', when: 'Mon', count: 1, unread: false, starred: false },
-  { ref: mailRef('m5'), pos: 5, sender: 'Acme Accounting', subject: 'Invoice #4471 for November', when: 'Nov 28', count: 1, unread: true, starred: false },
+  { ref: mailRef('m1'), pos: 1, sender: 'Mark Davies', subject: 'Re: Hiking trip Saturday', when: '9:27 AM', count: 1, unread: true, starred: false, draft: false },
+  { ref: mailRef('m2'), pos: 2, sender: 'Sarah Chen', subject: 'Dinner next week?', when: 'Yesterday', count: 1, unread: true, starred: true, draft: false },
+  { ref: mailRef('m3'), pos: 3, sender: 'Amazon', subject: 'Your order has shipped', when: 'Mon', count: 1, unread: false, starred: false, draft: false },
+  { ref: mailRef('m4'), pos: 4, sender: 'Amazon', subject: 'Delivered: your package', when: 'Mon', count: 1, unread: false, starred: false, draft: false },
+  { ref: mailRef('m5'), pos: 5, sender: 'Acme Accounting', subject: 'Invoice #4471 for November', when: 'Nov 28', count: 1, unread: true, starred: false, draft: false },
 ]
 
 const noop = () => {}
@@ -71,6 +71,7 @@ function mail(options: Drawn = {}) {
       more={options.more ?? false}
       back="Latest"
       open={open?.email && { app: 'mail', item: open.email }}
+      conversation={null}
       arriving={false}
       failure={options.failure ?? null}
       feed={{ batch: null, ready: true, loaded: null, onMore: noop, onSeen: noop, asking: null }}
@@ -115,8 +116,8 @@ function northwind(changes: Partial<Show> = {}): Show {
     app: 'mail',
     what: { tab: null, q: null, label: 'emails from Northwind Books' },
     rows: [
-      { ref: mailRef('n1'), pos: 1, sender: 'Northwind Books', subject: 'Your order has shipped', when: 'Yesterday', count: 1, unread: true, starred: true },
-      { ref: mailRef('n2'), pos: 2, sender: 'Northwind Books', subject: 'Order confirmation', when: 'Dec 2', count: 1, unread: false, starred: false },
+      { ref: mailRef('n1'), pos: 1, sender: 'Northwind Books', subject: 'Your order has shipped', when: 'Yesterday', count: 1, unread: true, starred: true, draft: false },
+      { ref: mailRef('n2'), pos: 2, sender: 'Northwind Books', subject: 'Order confirmation', when: 'Dec 2', count: 1, unread: false, starred: false, draft: false },
     ],
     next: null,
     open: null,
@@ -147,7 +148,7 @@ describe('the show and changed events', () => {
   })
 
   it('leave a "Show" offer on the live turn, the open item as its ref only; a replay adds none', () => {
-    const open: OpenEmail = { ref: mailRef('n2'), subject: 'Order confirmation', messages: [] }
+    const open: OpenEmail = { ref: mailRef('n2'), subject: 'Order confirmation', messages: [], drafts: [] }
     let turn = applyEvent(startTurn('Any mail from Northwind?'), { id: 2, event: 'show', data: northwind({ open }) })
     expect(turn.parts).toEqual([{ type: 'shown', show: { ...northwind(), open: mailRef('n2') }, count: 2 }])
     turn = applyEvent(turn, { id: 2, event: 'show', data: northwind({ open }) })
@@ -269,7 +270,7 @@ describe('the app routes', () => {
       '/v0/apps/mail/items?q=from+mark&cursor=bTp1',
       '/v0/apps/clock/items',
     ])
-    fetch = answering(200, { ref: mailRef('a b'), subject: 'Hike', messages: [] })
+    fetch = answering(200, { ref: mailRef('a b'), subject: 'Hike', messages: [], drafts: [] })
     await api.item('mail', 'a b')
     expect(fetch.mock.calls[0]?.[0]).toBe('/v0/apps/mail/items/a%20b')
   })
@@ -606,6 +607,7 @@ describe('Mail in the island', () => {
     ref: mailRef('m2'),
     subject: 'Dinner next week?',
     messages: [{ who: 'Sarah Chen', when: 'Yesterday, 6:02 PM', text: 'Are you free Thursday?\n\nSarah', unread: true }],
+    drafts: [],
   }
 
   it('has its head: the name Mail in the centre, which switches app, and a close button at the right, nothing else', () => {
@@ -671,8 +673,8 @@ describe('Mail in the island', () => {
     const rows = rowsOf(
       mail({
         rows: [
-          { ref: mailRef('a'), pos: 1, sender: 'Mark Davies <mark@example.com>', subject: 'Hike', when: '9:27 AM', count: 1, unread: false, starred: false },
-          { ref: mailRef('b'), pos: 2, sender: 'billing@acme.example', subject: 'Invoice', when: 'Nov 28', count: 1, unread: false, starred: false },
+          { ref: mailRef('a'), pos: 1, sender: 'Mark Davies <mark@example.com>', subject: 'Hike', when: '9:27 AM', count: 1, unread: false, starred: false, draft: false },
+          { ref: mailRef('b'), pos: 2, sender: 'billing@acme.example', subject: 'Invoice', when: 'Nov 28', count: 1, unread: false, starred: false, draft: false },
         ],
       }),
     )
@@ -706,7 +708,7 @@ describe('Mail in the island', () => {
   })
 
   it('shows unread by weight alone: a read row is the unread one with every 600 at 400', () => {
-    const shipped = { sender: 'Amazon', subject: 'Shipped', when: 'Mon', count: 1, starred: false }
+    const shipped = { sender: 'Amazon', subject: 'Shipped', when: 'Mon', count: 1, starred: false, draft: false }
     const [unread, read] = rowsOf(
       mail({
         rows: [
@@ -809,6 +811,7 @@ describe('Mail in the island', () => {
       { who: 'Mark <b>Davies</b>', when: 'Mon, 7:48 PM', text: 'Want to do the ridge loop?\n\nMark', unread: true },
       { who: 'Mark Davies', when: 'Mon, 9:02 AM', text: '<i>Hike</i> this weekend?\nI can drive.', unread: false },
     ],
+    drafts: [],
   }
   /** Each message of an open email, in order, as drawn: its markup up to the next one. */
   const messagesOf = (html: string) => parts(html).scrolled.split('<div class="').slice(2)
@@ -901,6 +904,7 @@ describe('Mail in the island', () => {
               unread: false,
             },
           ],
+          drafts: [],
         },
       },
     })
@@ -943,7 +947,7 @@ describe('Mail in the island', () => {
     expect(list).toMatch(/<form role="search" class="mx-5 [^"]*@max-\[32rem\]:mx-3\.5/)
     expect(list).toMatch(/class="island-tabs [^"]* px-5 [^"]*@max-\[32rem\]:px-3\.5/)
     expect(rowsOf(list).every((row) => / px-5 .*@max-\[32rem\]:px-3\.5/.test(row))).toBe(true)
-    const open = mail({ open: { pos: 1, email: { ...dinner, messages: [] } } })
+    const open = mail({ open: { pos: 1, email: { ...dinner, messages: [], drafts: [] } } })
     expect(open).toMatch(/<h3 class="[^"]*\bpx-5 [^"]*@max-\[32rem\]:px-3\.5/)
     expect(open).toMatch(/class="island-scroll relative px-5 @max-\[32rem\]:px-3\.5"/)
   })
@@ -964,6 +968,7 @@ describe('Mail in the island', () => {
       count: 1,
       unread: false,
       starred: false,
+      draft: false,
     }))
     const html = mail({ rows })
     const end = html.slice(html.lastIndexOf('</li>')).replace(/<[^>]+>/g, '')

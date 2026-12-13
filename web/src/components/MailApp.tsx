@@ -1,20 +1,26 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
+import type { ChangeOutcome } from '../core/hand'
 import {
+  DRAFT_MARK,
   firstLine,
   foldingAtOpen,
   foldOf,
   MAIL_BACK_ID,
+  MAIL_HEADING_ID,
   mailRowId,
   placeOf,
   senderName,
   toggleFold,
+  type DraftFields,
+  type Leaving,
 } from '../core/mail'
-import type { MailMessage, MailRow, OpenEmail } from '../core/types'
+import type { MailMessage, MailRow, OpenDraft, OpenEmail } from '../core/types'
 import { useRowsArrive } from '../theme/motion'
 import { Failure, WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
 import { BackIcon, SearchIcon, StarIcon } from './Icons'
 import { IslandScroll } from './Island'
+import { DraftCard } from './MailDrafts'
 
 /*
  * Mail's own parts of the island (AppShell.tsx draws the rest): the search box above the
@@ -103,7 +109,8 @@ export function MailRows({
  * sender a fixed column, the subject the rest of the line, the date at the right; where
  * the island is narrow, the sender with the date at its right, then the star and the
  * subject under them. A conversation of more than one message has its count, quiet, after
- * the sender's name. An unread row differs by weight alone: 600 for its sender and
+ * the sender's name, and one a draft answers says "Draft", quiet, after them (Gmail's mark).
+ * An unread row differs by weight alone: 600 for its sender and
  * subject, 400 when read.
  */
 function Row({ row, locked, onOpen }: { row: MailRow; locked: boolean; onOpen: (row: MailRow) => void }) {
@@ -126,15 +133,18 @@ function Row({ row, locked, onOpen }: { row: MailRow; locked: boolean; onOpen: (
       <span className="col-start-2 row-start-1 self-center @max-[32rem]:col-start-1 @max-[32rem]:row-start-2 @max-[32rem]:justify-self-end">
         <StarIcon starred={row.starred} />
       </span>
-      {row.count > 1 ? (
-        // The name alone is cut where the column is short; the count always shows.
+      {row.count > 1 || row.draft ? (
+        // The name alone is cut where the column is short; the count and "Draft" always show.
         <span
           className={`col-start-3 row-start-1 flex min-w-0 items-baseline gap-1.5 text-ink @max-[32rem]:col-start-2 ${weight}`}
         >
           <span className="truncate">{sender}</span>
-          <span aria-hidden="true" className="shrink-0 text-meta font-normal text-ink-muted tabular-nums">
-            {row.count}
-          </span>
+          {row.count > 1 && (
+            <span aria-hidden="true" className="shrink-0 text-meta font-normal text-ink-muted tabular-nums">
+              {row.count}
+            </span>
+          )}
+          {row.draft && <span className="shrink-0 text-meta font-normal text-ink-muted">{DRAFT_MARK}</span>}
         </span>
       ) : (
         <span className={`col-start-3 row-start-1 truncate text-ink @max-[32rem]:col-start-2 ${weight}`}>{sender}</span>
@@ -155,24 +165,37 @@ function Row({ row, locked, onOpen }: { row: MailRow; locked: boolean; onOpen: (
 
 /**
  * An email open on the list, as a ladder: the quiet way back, named after the list
- * (`back`), and the email's position on it (`pos`, when it was opened from one), then the
- * subject as the title, both pinned; then its messages, newest first, each open one its
- * sender and time over its text at a reading measure, with room between the two (Messages).
- * A long subject wraps in full: it is never cut. While the email is being read (`open` not
- * there yet) only the way back shows.
+ * (`back`), and the position on it of what was opened (`pos`, when it was opened from one:
+ * the email's, or the draft's on the Drafts tab), then the subject as the title, both
+ * pinned; then its messages, newest first, each open one its sender and time over its text
+ * at a reading measure, with room between the two (Messages); then, at its end, the drafts
+ * that answer it, oldest first, each with its own foot (DraftCard), as in Gmail. A draft
+ * opened from the Drafts tab (`arriving`) takes the focus there. A long subject wraps in
+ * full: it is never cut. While the email is being read (`open` not there yet) only the way
+ * back shows.
  */
 export function MailOpen({
   back,
   pos,
   open,
   failure,
+  arriving,
+  wait,
   onBack,
+  onDraft,
+  leavingRef,
 }: {
   back: string
-  pos: number | null
+  pos: { noun: 'Email' | 'Draft'; at: number } | null
   open: OpenEmail | undefined
   failure: string | null
+  /** The id of the draft the person opened from the Drafts tab, drawn here; else `null`. */
+  arriving: string | null
+  wait: RowWait
   onBack: () => void
+  /** An edit, a delete or a send of one of its drafts by hand. */
+  onDraft: (draft: OpenDraft, action: 'edit' | 'delete' | 'send', fields?: DraftFields) => Promise<ChangeOutcome>
+  leavingRef: RefObject<Leaving | null>
 }) {
   return (
     <>
@@ -188,10 +211,18 @@ export function MailOpen({
           <span className="truncate">{back}</span>
         </button>
         {/* Its place alone: the list may go on past the rows loaded, and Mail has no total. */}
-        {pos !== null && <span className="shrink-0 text-meta text-ink-muted tabular-nums">Email {pos}</span>}
+        {pos !== null && (
+          <span className="shrink-0 text-meta text-ink-muted tabular-nums">
+            {pos.noun} {pos.at}
+          </span>
+        )}
       </div>
       {open && (
-        <h3 className="shrink-0 px-5 pt-1 pb-4 font-display text-panel-title leading-[1.3] wrap-break-word @max-[32rem]:px-3.5 @max-[32rem]:pb-3">
+        <h3
+          className="shrink-0 px-5 pt-1 pb-4 font-display text-panel-title leading-[1.3] wrap-break-word @max-[32rem]:px-3.5 @max-[32rem]:pb-3"
+          id={MAIL_HEADING_ID}
+          tabIndex={-1}
+        >
           {open.subject}
         </h3>
       )}
@@ -200,6 +231,19 @@ export function MailOpen({
         // Another email opened in its place starts at its top too.
         <IslandScroll key={open.ref.id} className="px-5 @max-[32rem]:px-3.5">
           <Messages messages={open.messages} />
+          {open.drafts.map((draft) => (
+            // Each draft keeps its own foot and form while the email is read again.
+            <DraftCard
+              key={draft.ref.id}
+              open={draft}
+              within={open.ref.id}
+              failure={null}
+              waiting={wait(draft.ref) !== null}
+              arriving={draft.ref.id === arriving}
+              onChange={(action, fields) => onDraft(draft, action, fields)}
+              leavingRef={leavingRef}
+            />
+          ))}
         </IslandScroll>
       )}
     </>

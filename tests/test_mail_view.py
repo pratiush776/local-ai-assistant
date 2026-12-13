@@ -28,7 +28,7 @@ from assistant.conversations import store as conversations
 from assistant.mcp import demo, settings
 from assistant.mcp.settings import Server
 from assistant.mcp.shapers import gmail
-from assistant.tools import registry
+from assistant.tools import registry, store
 from gmail_double.mailbox import message_id
 
 TODAY = "2026-11-28"
@@ -89,6 +89,12 @@ DETAILS = (
     "3. billing@power.example | Your bill | Thu 10:00\n"
     "   > Your bill is ready."
 )
+
+
+@pytest.fixture(autouse=True)
+def _tools_tables(monkeypatch):
+    """The tools' tables made where the test's store is (a list reads its drafts)."""
+    monkeypatch.setattr(store, "_db_ready", False)
 
 
 @pytest.fixture(autouse=True)

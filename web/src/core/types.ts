@@ -378,6 +378,8 @@ export interface MailRow {
   /** Any message in it is unread. */
   unread: boolean
   starred: boolean
+  /** A draft answers it: the row says "Draft". */
+  draft: boolean
 }
 
 /** One message of an open email. Its text is someone else's: shown as plain text only. */
@@ -388,11 +390,15 @@ export interface MailMessage {
   unread: boolean
 }
 
-/** An email open in Mail (`GET /v0/apps/mail/items/{id}`): its messages newest first. */
+/**
+ * An email open in Mail (`GET /v0/apps/mail/items/{id}`): its messages newest first, and the
+ * drafts that answer it, oldest first, which it shows after its messages.
+ */
 export interface OpenEmail {
   ref: Ref
   subject: string
   messages: MailMessage[]
+  drafts: OpenDraft[]
 }
 
 /**
@@ -411,8 +417,8 @@ export interface DraftRow {
 
 /**
  * A draft open in Mail (`GET /v0/apps/mail/items/draft-{id}`): its recipient, subject and
- * whole text as stored, when it was changed, and, for a reply, the subject of the email it
- * answers (`null` when the copy of the mailbox does not hold that email).
+ * whole text as stored, when it was changed, and, for a reply, the conversation it answers:
+ * its ref, and its subject (`null` when the copy of the mailbox does not hold that email).
  */
 export interface OpenDraft {
   ref: Ref
@@ -420,7 +426,7 @@ export interface OpenDraft {
   subject: string
   body: string
   when: string
-  reply: { subject: string | null } | null
+  reply: { ref: Ref; subject: string | null } | null
 }
 
 /** One reminder of a Reminders list, at its position on the list. */

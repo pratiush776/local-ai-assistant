@@ -64,6 +64,7 @@ export function toggleFold(folded: ReadonlySet<number>, place: number): Readonly
 
 /** The ids the focus is handed to when Mail changes what it shows; a row by its position. */
 export const MAIL_BACK_ID = 'mail-back'
+export const MAIL_HEADING_ID = 'mail-heading'
 export const mailRowId = (pos: number) => `mail-row-${pos}`
 
 /*
@@ -107,11 +108,34 @@ export const DELETE_DRAFT_QUESTION = 'Delete this draft?'
  */
 export const sendQuestion = (to: string, reply: boolean) => `Send this ${reply ? 'reply' : 'email'} to ${to}?`
 
-/** The line of an open draft whose subject reads as a reply but that answers no email. */
-export const NEW_EMAIL_LINE = 'This will be sent as a new email, not inside a conversation.'
+/** The mark of a draft in its conversation, and of the row of a conversation a draft answers. */
+export const DRAFT_MARK = 'Draft'
 
-/** Whether the open draft `open` reads as a reply ("Re:") but is linked to no email: it goes as a new email. */
-export const sentAsNew = (open: { subject: string; reply: unknown }) => open.reply === null && /^\s*re\s*:/i.test(open.subject)
+/** The line under the Subject field of a reply's form when the subject typed starts a new email. */
+export const NEW_SUBJECT_LINE = 'A new subject sends this as a new email.'
+
+/**
+ * A subject as the backend compares it with its conversation's: without its "Re:", "Fwd:"
+ * and "Fw:" starts, its spaces squeezed, in one case.
+ */
+export const plainSubject = (subject: string) =>
+  subject
+    .replace(/^\s*((re|fwd?)\s*:\s*)+/i, '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+
+/**
+ * Whether saving the subject `typed` in the reply `open` makes it a new email (as in Gmail):
+ * a subject changed from the stored one that is not its conversation's. Not known when the
+ * copy of the mailbox does not hold that conversation's subject: the backend keeps the link.
+ */
+export function startsNewEmail(open: { subject: string; reply: { subject: string | null } | null }, typed: string) {
+  const replied = open.reply?.subject ?? null
+  if (replied === null || typed.trim() === open.subject) return false
+  return plainSubject(typed) !== plainSubject(replied)
+}
 
 /** What the confirm's "Send" says while the draft is being sent. */
 export const SENDING = 'Sending…'
@@ -124,6 +148,27 @@ export const DRAFT_HEADING_ID = 'draft-heading'
 export const DRAFT_EDIT_ID = 'draft-edit'
 export const DRAFT_SEND_ID = 'draft-send'
 export const draftFieldId = (name: keyof DraftFields) => `draft-${name}`
+
+/**
+ * The ids of a draft's parts: a draft open alone has the plain ones; a draft in its
+ * conversation, of which there may be several, has them followed by its own id (`within`).
+ */
+export function draftIds(within: string | null) {
+  const of = (id: string) => (within === null ? id : `${id}-${within}`)
+  return {
+    block: of('draft-block'),
+    heading: of(DRAFT_HEADING_ID),
+    edit: of(DRAFT_EDIT_ID),
+    send: of(DRAFT_SEND_ID),
+    form: of('draft-form'),
+    line: of('draft-line'),
+    subjectLine: of('draft-subject-line'),
+    sendQuestion: of('send-question'),
+    deleteQuestion: of('delete-question'),
+    discardQuestion: of('discard-question'),
+    field: (name: keyof DraftFields) => of(draftFieldId(name)),
+  }
+}
 
 /**
  * Why an edit or a delete of a draft was not made, as the line under the form or the

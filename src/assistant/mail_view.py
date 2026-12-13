@@ -22,6 +22,7 @@ import re
 import sqlite3
 import threading
 from collections.abc import Sequence
+from dataclasses import replace
 
 from assistant import app_view, mail_copy
 from assistant.agent import security
@@ -225,11 +226,17 @@ class Provider:
                 raise app_view.Unreachable(str(fetched))
             if fetched.get("messages"):
                 found[id] = fetched
-        return {**{id: _item(summary) for id, summary in found.items()}, **drafts}
+        answered = _answered()
+        return {
+            **{id: _item(summary, answered) for id, summary in found.items()},
+            **drafts,
+        }
 
     def open(self, id: str) -> dict | None:
-        """The email `id` opened: its subject and messages as the page shows them, and
-        its text as the model reads it (``"text"``); a draft, `_opened_draft`."""
+        """The email `id` opened: its subject and messages as the page shows them, the
+        drafts that answer it (``"drafts"``, oldest first, each as a draft opened shows
+        it, `_draft_page`), and its text as the model reads it (``"text"``, without the
+        drafts); a draft, `_opened_draft`."""
         if _draft_id(id) is not None:
             return _opened_draft(id)
         door = _door()
@@ -240,7 +247,7 @@ class Provider:
             raise app_view.Unreachable(str(found))
         from assistant.mcp.shapers import gmail  # Google's answers: not at import
 
-        return gmail.opened(found, door.server)
+        return {**gmail.opened(found, door.server), "drafts": _answering(id)}
 
     def act(
         self,
@@ -251,7 +258,9 @@ class Provider:
     ) -> Sequence[app_view.Ref]:
         """Edit a draft ("edit", with its `fields` ``to``, ``subject`` and ``body``,
         all three), delete it ("delete"), or send it (`_send`, with its `fields` as the
-        person saw them); an email takes none (`BadRequest` "action"). An edit is
+        person saw them); an email takes none (`BadRequest` "action"). An edit keeps
+        the conversation the draft answers, unless its subject changes to one that is
+        not the conversation's (`kept_link`): the draft is then a new email. An edit is
         checked by `update_draft`'s own checks (`tools.mail`): an address that is none
         (`BadRequest` "to"), an empty subject or text ("subject", "body"), the draft as
         it reads already ("unchanged"); `fields` that are not those three strings is
@@ -291,6 +300,8 @@ class Provider:
             if not _stored([id]):
                 raise app_view.NotFound(id) from None
             raise app_view.BadRequest("unchanged") from None
+        if "subject" in columns:
+            columns["reply_to"] = kept_link(row["reply_to"], columns["subject"])
         with store.connect() as conn:
             written = conn.execute(
                 f"UPDATE drafts SET {', '.join(f'{c}=?' for c in columns)} "
@@ -357,6 +368,20 @@ def reply_link(to: str, subject: str, given: str | None) -> str | None:
             return from_them[0][0] if len(from_them) == 1 else None
         if from_them:
             return from_them[0][0]
+    return None
+
+
+def kept_link(reply_to: str | None, subject: str) -> str | None:
+    """The conversation a draft linked to `reply_to` answers once its subject is
+    `subject`: `reply_to` while `subject` is the conversation's (`_held_subject`),
+    compared without "Re:", "Fwd:" and "Fw:", in one case, as `reply_link` does;
+    None (a new email, as in Gmail) when it is another. A conversation whose subject
+    the copy can not give now keeps its link."""
+    if not reply_to:
+        return None
+    held = _held_subject(str(reply_to))
+    if held is None or _plain_subject(held) == _plain_subject(subject):
+        return reply_to
     return None
 
 
@@ -593,16 +618,26 @@ def _after(cursor: str | None) -> tuple[tuple[str, int] | None, int]:
 
 
 def _opened_draft(id: str) -> dict:
-    """The draft `id` opened, as the page shows it: whom it is to, its subject, its
-    text, when it was changed, and for a reply the subject of the email it answers
-    (`_replied_subject`); its text as the model reads it (``"text"``) is
-    `list_drafts`' block of it. `NotFound` when it is gone."""
+    """The draft `id` opened, as the page shows it (`_draft_page`); its text as the
+    model reads it (``"text"``) is `list_drafts`' block of it. `NotFound` when it is
+    gone."""
     row = _stored([id]).get(id)
     if row is None:
         raise app_view.NotFound(id)
+    return {**_draft_page(row), "text": mail.block(row)}
+
+
+def _draft_page(row) -> dict:
+    """A stored draft as the page shows it opened: whom it is to, its subject, its
+    text, when it was changed, and for a reply the conversation it answers (its ref,
+    and its subject as the copy holds it, `_held_subject`)."""
     reply = None
     if row["reply_to"]:
-        reply = {"subject": _replied_subject(str(row["reply_to"]))}
+        email_id = str(row["reply_to"])
+        reply = {
+            "ref": app_view.Ref(KIND, email_id).page(),
+            "subject": _held_subject(email_id),
+        }
     return {
         "ref": mail.draft_ref(row["id"]).page(),
         "to": row["recipient"],
@@ -610,19 +645,46 @@ def _opened_draft(id: str) -> dict:
         "body": row["body"],
         "when": _when(row["changed"], page=True),
         "reply": reply,
-        "text": mail.block(row),
     }
 
 
-def _replied_subject(email_id: str) -> str | None:
-    """The subject of the email `email_id` as the copy of the mailbox holds it, read
-    with no call to Gmail; None when the mailbox may not be read now, or the copy does
-    not hold it."""
+def _answering(email_id: str) -> list[dict]:
+    """The drafts that answer the conversation `email_id`, oldest first (in the order
+    they were written), each as the page shows it opened (`_draft_page`)."""
+    store.ensure_ready()
+    with store.connect() as conn:
+        rows = conn.execute(
+            "SELECT id,recipient,subject,body,reply_to,changed FROM drafts "
+            "WHERE reply_to=? ORDER BY id",
+            (email_id,),
+        ).fetchall()
+    return [_draft_page(row) for row in rows]
+
+
+def _answered() -> set[str]:
+    """The conversations a draft answers, by id."""
+    store.ensure_ready()
+    with store.connect() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT reply_to FROM drafts WHERE reply_to IS NOT NULL"
+        ).fetchall()
+    return {str(row[0]) for row in rows}
+
+
+def _held_subject(email_id: str) -> str | None:
+    """The subject of the conversation `email_id` (its first message's, as an email
+    opened shows it) as the copy of the mailbox holds it, read with no call to Gmail;
+    None when the mailbox may not be read now, or the copy does not hold it."""
+    from assistant.mcp.shapers import gmail  # Google's answers: not at import
+
     door = mail_copy.door()
     if door is None or not door.signed_in():
         return None
     held = mail_copy.summaries(door, [email_id]).get(email_id)
-    return None if held is None else _item(held).fields["subject"]
+    if held is None:
+        return None
+    messages = [m for m in held.get("messages") or [] if isinstance(m, dict)]
+    return gmail._subject(messages[0]) if messages else None
 
 
 def _draft_fields(fields: dict[str, str] | None) -> tuple[str, str, str]:
@@ -659,14 +721,19 @@ def _search_words(q: str) -> str:
     return gmail.search_words(q)
 
 
-def _item(summary: dict) -> app_view.Item:
+def _item(summary: dict, answered: set[str]) -> app_view.Item:
+    """A conversation as Mail's list shows it (`gmail.item`), its row marked
+    ``draft`` when a draft answers it (its id one of `answered`); its line for the
+    model is `gmail.item`'s."""
     from assistant.mcp.shapers import gmail  # Google's answers: not at import
 
-    return gmail.item(summary)
+    item = gmail.item(summary)
+    return replace(item, fields={**item.fields, "draft": item.ref.id in answered})
 
 
 def _items(found: list[dict]) -> tuple[app_view.Item, ...]:
-    return tuple(_item(summary) for summary in found)
+    answered = _answered()
+    return tuple(_item(summary, answered) for summary in found)
 
 
 def _copied(cursor: str | None) -> tuple[tuple[int, str] | None, int]:

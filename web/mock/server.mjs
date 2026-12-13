@@ -88,7 +88,8 @@
 // added by hand (`POST /v0/apps/knowledge/files`, `addKnowledgeFile`): it goes through the
 // four stages of its reading in about five seconds, then is ready; its refusals are
 // scripted there. Mail's Drafts tab lists three drafts (one a reply to an email the copy
-// holds, one to an email it does not), read while Gmail is not connected too; a draft is
+// holds, one to an email it does not), read while Gmail is not connected too; the email a
+// reply answers shows it at its end, and its row says so (`draft`); a draft is
 // edited or deleted by hand, and `actOnDraft` lists its refusals; so is a reminder, in its
 // row, and `actOnReminder` lists its refusals, and an event, and `actOnEvent` lists its
 // refusals. A message
@@ -479,7 +480,14 @@ function draftWhen(changed) {
 /** The first words of a draft's text, as its row shows them. */
 const draftPreview = (body) => body.split(/\s+/).filter(Boolean).join(' ').slice(0, 120)
 
-/** A draft opened (web/API.md): its fields as stored, and for a reply the subject of the email it answers. */
+/** The id of the conversation an email the copy does not hold would have: no email has it. */
+const GONE_EMAIL = '18c2000000000000'
+
+/**
+ * A draft opened (web/API.md): its fields as stored, and for a reply the conversation it
+ * answers, its ref and its subject (`null`, and a ref that opens nothing, for an email the
+ * copy does not hold).
+ */
 function draftOpen(draft) {
   const replied = draft.reply === null ? undefined : MAIL[draft.reply]
   return {
@@ -488,9 +496,25 @@ function draftOpen(draft) {
     subject: draft.subject,
     body: draft.body,
     when: draftWhen(draft.changed),
-    reply: draft.reply === null ? null : { subject: replied?.subject ?? null },
+    reply:
+      draft.reply === null ? null : { ref: { kind: 'mail', id: replied?.id ?? GONE_EMAIL }, subject: replied?.subject ?? null },
   }
 }
+
+/** The drafts that answer the email `email`, oldest first (in the order they were written). */
+const answering = (email) =>
+  drafts
+    .filter((draft) => draft.reply !== null && MAIL[draft.reply]?.id === email.id)
+    .toSorted((a, b) => Number(a.id.slice('draft-'.length)) - Number(b.id.slice('draft-'.length)))
+
+/** A subject as the backend compares it with its conversation's: no "Re:", "Fwd:" or "Fw:" starts, spaces squeezed, one case. */
+const plainSubject = (subject) =>
+  subject
+    .replace(/^\s*((re|fwd?)\s*:\s*)+/i, '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
 
 /**
  * The reminders as the stand-in starts with them: their id, their text, their day (in days
@@ -969,11 +993,17 @@ const APPS = {
             count: item.messages.length,
             unread: item.unread,
             starred: item.starred,
+            draft: answering(item).length > 0,
           },
     open: (item) =>
       item.kind === 'draft'
         ? draftOpen(item)
-        : { ref: { kind: 'mail', id: item.id }, subject: item.subject, messages: item.messages },
+        : {
+            ref: { kind: 'mail', id: item.id },
+            subject: item.subject,
+            messages: item.messages,
+            drafts: answering(item).map(draftOpen),
+          },
   },
   reminders: {
     title: 'Reminders',
@@ -2765,7 +2795,8 @@ const DRAFT_FIELDS = ['to', 'subject', 'body']
  * in the backend's order: `fields` that are not the three strings (`fields`), a recipient
  * that is not an address (`to`), an empty subject or text (`subject`, `body`), the draft as
  * it reads already (`unchanged`); a subject holding "meanwhile" (Splash rewrites the draft
- * first: `changed`).
+ * first: `changed`). An edit keeps the conversation a reply answers, unless it gives another
+ * subject than the conversation's: the draft is then a new email.
  */
 async function actOnDraft(req, res, id) {
   const body = await readJson(req)
@@ -2828,6 +2859,9 @@ async function actOnDraft(req, res, id) {
       item.changed = Date.now()
       return json(res, 409, { error: 'changed' })
     }
+    // As the backend, and Gmail: another subject than its conversation's makes a reply a new email.
+    const replied = item.reply === null ? undefined : MAIL[item.reply]
+    if (subject !== item.subject && replied && plainSubject(subject) !== plainSubject(replied.subject)) item.reply = null
     Object.assign(item, { to, subject, body: text, changed: Date.now() })
     line = `You edited the draft to ${item.to}.`
   }

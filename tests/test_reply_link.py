@@ -4,7 +4,9 @@
 on the list, else found among what the turn has in front of it (the email open on the
 screen, the emails the turn opened, the rows of its list) by the recipient being a
 sender, the subject deciding between several; and the send of a linked draft inside
-its conversation.
+its conversation. As in Gmail, a reply lives in its conversation (the email opened
+carries it, its row is marked) and keeps it while its recipients change; a new subject
+makes it a new email (`mail_view.kept_link`).
 
 Over the Gmail double on a small mailbox of its own; no model, no network.
 """
@@ -228,3 +230,114 @@ def test_a_linked_draft_is_sent_inside_its_conversation(tmp_path, mailbox, monke
     assert [a.get("replyThreadId") for a in sent] == [REUNION]
     thread = mail_copy.door().thread(REUNION)
     assert thread["messageCount"] == 2
+
+
+# ---------- a reply draft in its conversation, as in Gmail ----------
+
+
+def stored(reply_to: str | None, subject: str = "Re: Family Reunion") -> int:
+    """A draft to Mark stored as linked by code to the conversation `reply_to`."""
+    with store.connect() as conn:
+        return conn.execute(
+            "INSERT INTO drafts (recipient,subject,body,reply_to,changed) "
+            "VALUES (?,?,?,?,?)",
+            (MARK, subject, "Count me in.", reply_to, "2026-12-01T09:00:00+00:00"),
+        ).lastrowid
+
+
+def link_of(did: int) -> str | None:
+    with store.connect() as conn:
+        row = conn.execute("SELECT reply_to FROM drafts WHERE id=?", (did,))
+        return row.fetchone()[0]
+
+
+def edit(did: int, **change: str) -> None:
+    """A hand edit of the draft `did` (`act` "edit"): its fields as stored but
+    `change`."""
+    with store.connect() as conn:
+        row = conn.execute("SELECT * FROM drafts WHERE id=?", (did,)).fetchone()
+    fields = {"to": row["recipient"], "subject": row["subject"], "body": row["body"]}
+    mail_view.PROVIDER.act(f"draft-{did}", "edit", fields={**fields, **change})
+
+
+def test_an_opened_conversation_carries_the_drafts_that_answer_it_oldest_first():
+    first = stored(REUNION)
+    stored(HIKE, "Re: Hiking on Saturday")
+    second = stored(REUNION, "Re: family reunion")
+    stored(None, "Party")
+
+    opened = mail_view.PROVIDER.open(REUNION)
+
+    drafts = opened["drafts"]
+    assert [d["ref"] for d in drafts] == [
+        {"kind": "draft", "id": f"draft-{first}"},
+        {"kind": "draft", "id": f"draft-{second}"},
+    ]
+    assert drafts[0] == {
+        "ref": {"kind": "draft", "id": f"draft-{first}"},
+        "to": MARK,
+        "subject": "Re: Family Reunion",
+        "body": "Count me in.",
+        "when": drafts[0]["when"],
+        "reply": {"ref": {"kind": "mail", "id": REUNION}, "subject": "Family Reunion"},
+    }
+    # the model's text of the conversation holds no draft
+    assert "Count me in." not in opened["text"]
+    assert mail_view.PROVIDER.open(PARTY)["drafts"] == []
+
+
+def test_a_reply_draft_opened_names_its_conversation_for_the_page():
+    did = stored(REUNION)
+    assert mail_view.PROVIDER.open(f"draft-{did}")["reply"] == {
+        "ref": {"kind": "mail", "id": REUNION},
+        "subject": "Family Reunion",
+    }
+
+
+def test_a_row_of_a_conversation_a_draft_answers_is_marked():
+    stored(HIKE, "Re: Hiking on Saturday")
+    rows = mail_view.PROVIDER.list("all", None, None).items
+    marked = {item.ref.id: item.fields["draft"] for item in rows}
+    assert marked == {PARTY: False, BILL: False, HIKE: True, REUNION: False}
+    # the line the model reads is unchanged
+    hike = next(item for item in rows if item.ref.id == HIKE)
+    assert "draft" not in hike.line.lower()
+    found = mail_view.PROVIDER.get([HIKE, BILL])
+    assert (found[HIKE].fields["draft"], found[BILL].fields["draft"]) == (True, False)
+
+
+def test_a_hand_edit_to_another_subject_starts_a_new_email():
+    did = stored(REUNION)
+    edit(did, body="Count me in twice.")
+    assert link_of(did) == REUNION
+    edit(did, subject="RE: fwd:  family   REUNION")  # the same, as reply_link reads it
+    assert link_of(did) == REUNION
+    edit(did, subject="Dinner on Sunday")
+    assert link_of(did) is None
+    # a draft that answers nothing is not linked again by a subject
+    edit(did, subject="Re: Family Reunion")
+    assert link_of(did) is None
+
+
+def test_a_hand_edit_of_the_recipients_keeps_the_conversation():
+    did = stored(REUNION)
+    edit(did, to="Mark Davies <mark@example.org>, tom@example.org")
+    assert link_of(did) == REUNION
+
+
+def test_update_draft_to_another_subject_starts_a_new_email():
+    did = stored(REUNION)
+    assert not registry.run("update_draft", {"draft_id": did, "body": "Yes."}).failed
+    assert link_of(did) == REUNION
+    same = {"draft_id": did, "subject": "Fwd: Family reunion"}
+    assert not registry.run("update_draft", same).failed
+    assert link_of(did) == REUNION
+    other = {"draft_id": did, "subject": "Something else"}
+    assert not registry.run("update_draft", other).failed
+    assert link_of(did) is None
+
+
+def test_a_conversation_the_copy_does_not_hold_keeps_its_link():
+    did = stored("0123456789abcdef")
+    edit(did, subject="Another subject")
+    assert link_of(did) == "0123456789abcdef"

@@ -66,7 +66,7 @@ function ref(value, kind, where) {
 }
 
 const FIELDS = {
-  mail: ['sender', 'subject', 'when', 'count', 'unread', 'starred'],
+  mail: ['sender', 'subject', 'when', 'count', 'unread', 'starred', 'draft'],
   reminders: ['text', 'when', 'date', 'time', 'done', 'overdue', 'note'],
   calendar: ['title', 'when', 'date', 'start', 'end', 'where', 'invited_by'],
   clock: ['text', 'when'],
@@ -136,9 +136,20 @@ function knowledgeItem(item, kind, where) {
 const sectionOf = (item, heading) => item.sections.find((section) => section.heading === heading)
 
 function openItem(item, where) {
-  keys(item, ['ref', 'subject', 'messages'], where)
+  keys(item, ['ref', 'subject', 'messages', 'drafts'], where)
   ref(item.ref, 'mail', where)
   for (const message of item.messages) keys(message, ['who', 'when', 'text', 'unread'], `${where}.messages`)
+  for (const draft of item.drafts) openDraft(draft, `${where}.drafts`)
+}
+
+/** A draft opened (web/API.md), alone or in the conversation it answers. */
+function openDraft(draft, where) {
+  keys(draft, ['ref', 'to', 'subject', 'body', 'when', 'reply'], where)
+  ref(draft.ref, 'draft', where)
+  if (draft.reply !== null) {
+    keys(draft.reply, ['ref', 'subject'], `${where}.reply`)
+    ref(draft.reply.ref, 'mail', `${where}.reply`)
+  }
 }
 
 function show(data, app, where) {
@@ -593,11 +604,27 @@ try {
     draftRows(listed.body.rows, 'drafts')
     assert.deepEqual(listed.body.rows.map((row) => row.ref.id), ['draft-3', 'draft-2', 'draft-1'], 'most recently changed first')
     const [reply, plain, unknown] = await Promise.all(['draft-3', 'draft-2', 'draft-1'].map((d) => get(`/v0/apps/mail/items/${d}`)))
-    keys(reply.body, ['ref', 'to', 'subject', 'body', 'when', 'reply'], 'open draft')
-    ref(reply.body.ref, 'draft', 'open draft')
-    assert.deepEqual(reply.body.reply, { subject: 'Re: Hiking trip Saturday' }, 'a reply names the email it answers')
+    openDraft(reply.body, 'open draft')
+    const thread = reply.body.reply.ref
+    assert.deepEqual(reply.body.reply, { ref: thread, subject: 'Re: Hiking trip Saturday' }, 'a reply names the email it answers')
     assert.equal(plain.body.reply, null, 'not a reply')
-    assert.deepEqual(unknown.body.reply, { subject: null }, 'a reply to an email the copy does not hold')
+    assert.equal(unknown.body.reply.subject, null, 'a reply to an email the copy does not hold')
+
+    // A reply lives in its conversation, as in Gmail: shown at its end, its row marked.
+    const conversation = (await get(`/v0/apps/mail/items/${thread.id}`)).body
+    openItem(conversation, 'the conversation a reply answers')
+    assert.deepEqual(conversation.drafts, [reply.body], 'the reply, as opened alone')
+    const marked = (await get('/v0/apps/mail/items?tab=all')).body.rows.filter((row) => row.draft)
+    assert.deepEqual(marked.map((row) => row.ref), [thread], 'its row, and only its, says a draft answers it')
+    await refused(get(`/v0/apps/mail/items/${unknown.body.reply.ref.id}`), 404, 'not_found', 'no conversation to open it in')
+    // New recipients keep the conversation; a new subject starts a new email.
+    const mine = { to: reply.body.to, subject: reply.body.subject, body: reply.body.body }
+    const others = { ...mine, to: 'Mark <mark.davies@example.com>', subject: 'RE:  hiking trip SATURDAY' }
+    await post('/v0/apps/mail/items/draft-3/act', { action: 'edit', fields: others })
+    assert.deepEqual((await get('/v0/apps/mail/items/draft-3')).body.reply?.ref, thread, 'still a reply')
+    await post('/v0/apps/mail/items/draft-3/act', { action: 'edit', fields: { ...mine, subject: 'Sunday instead?' } })
+    assert.equal((await get('/v0/apps/mail/items/draft-3')).body.reply, null, 'a new email')
+    assert.deepEqual((await get(`/v0/apps/mail/items/${thread.id}`)).body.drafts, [], 'gone from the conversation')
     const searched = (await get('/v0/apps/mail/items?q=Garden%20plan')).body.rows
     assert.ok(searched.every((row) => row.ref.kind === 'mail'), 'a search is of emails only')
 

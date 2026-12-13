@@ -135,6 +135,7 @@ describe("Mail's rows and emails", () => {
     count: 1,
     unread: true,
     starred: false,
+    draft: false,
   }
   const reminderRow = {
     ref: { kind: 'reminder' as const, id: '42' },
@@ -225,14 +226,14 @@ describe("Mail's rows and emails", () => {
 })
 
 describe('a show', () => {
-  const open: OpenEmail = { ref: { kind: 'mail', id: 'm2' }, subject: 'Your order has shipped', messages: [] }
+  const open: OpenEmail = { ref: { kind: 'mail', id: 'm2' }, subject: 'Your order has shipped', messages: [], drafts: [] }
   const show: Show = {
     id: 's_9d42',
     app: 'mail',
     what: { tab: 'unread', q: null, label: 'unread emails' },
     rows: [
-      { ref: { kind: 'mail', id: 'm1' }, pos: 1, sender: 'Mara', subject: 'Hike', when: '9:27 AM', count: 1, unread: true, starred: false },
-      { ref: { kind: 'mail', id: 'm2' }, pos: 2, sender: 'Northwind', subject: 'Shipped', when: 'Yesterday', count: 1, unread: true, starred: true },
+      { ref: { kind: 'mail', id: 'm1' }, pos: 1, sender: 'Mara', subject: 'Hike', when: '9:27 AM', count: 1, unread: true, starred: false, draft: false },
+      { ref: { kind: 'mail', id: 'm2' }, pos: 2, sender: 'Northwind', subject: 'Shipped', when: 'Yesterday', count: 1, unread: true, starred: true, draft: false },
     ],
     next: null,
     open,

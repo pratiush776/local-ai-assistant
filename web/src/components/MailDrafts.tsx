@@ -1,26 +1,25 @@
-import { useEffect, useReducer, useRef, useState, type RefObject } from 'react'
+import { useEffect, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { FILLED, FOOT_AT_START, footAfter, QUIET, type ChangeOutcome, type Foot } from '../core/hand'
 import {
   DELETE_DRAFT_QUESTION,
   DISCARD_QUESTION,
-  DRAFT_EDIT_ID,
   DRAFT_FIELDS,
-  DRAFT_HEADING_ID,
-  DRAFT_SEND_ID,
-  draftFieldId,
+  DRAFT_MARK,
   draftFields,
+  draftIds,
   fieldsChanged,
   MAIL_BACK_ID,
   mailRowId,
-  NEW_EMAIL_LINE,
+  NEW_SUBJECT_LINE,
   SENDING,
   sendQuestion,
-  sentAsNew,
+  startsNewEmail,
   type DraftFields,
   type Leaving,
 } from '../core/mail'
 import type { DraftRow, OpenDraft } from '../core/types'
 import { useRowsArrive } from '../theme/motion'
+import { handFocusTo } from '../theme/panel'
 import { Failure, WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
 import { BackIcon, EraseIcon, PencilIcon, SendIcon } from './Icons'
@@ -29,7 +28,9 @@ import { IslandScroll } from './Island'
 /*
  * Mail's Drafts tab (AppShell.tsx draws the rest): the rows of the person's drafts, and a
  * draft open, read, edited by hand, deleted, or sent by the person's own press. A draft is
- * the person's own text, shown as plain text, never markup. Splash never sends one.
+ * the person's own text, shown as plain text, never markup. Splash never sends one. A reply
+ * lives in its conversation, as in Gmail: drawn at the conversation's end (MailApp.tsx),
+ * with the same foot it has open alone.
  */
 
 /**
@@ -94,6 +95,12 @@ export function DraftRows({
   )
 }
 
+/**
+ * An edit, a delete or a send of a draft by hand (`.../act`; a send carries the draft's
+ * fields as shown), answered with how it was taken.
+ */
+type DraftChange =(action: 'edit' | 'delete' | 'send', fields?: DraftFields) => Promise<ChangeOutcome>
+
 interface OpenProps {
   /** The words of the way back: the list's. */
   back: string
@@ -105,34 +112,84 @@ interface OpenProps {
   /** A question waits on the draft: it is not offered to be sent. */
   waiting: boolean
   onBack: () => void
-  /**
-   * An edit, a delete or a send of the draft by hand (`.../act`; a send carries the
-   * draft's fields as shown), answered with how it was taken.
-   */
-  onChange: (action: 'edit' | 'delete' | 'send', fields?: DraftFields) => Promise<ChangeOutcome>
+  /** An edit, a delete or a send of the draft by hand. */
+  onChange: (draft: OpenDraft, action: 'edit' | 'delete' | 'send', fields?: DraftFields) => Promise<ChangeOutcome>
   /** Set while the form holds changes not saved: leaving the draft then asks first. */
   leavingRef: RefObject<Leaving | null>
 }
 
 /**
- * A draft open on the Drafts tab: the quiet way back, named after the list, and its
- * position; its subject as the title, pinned; then whom it is to, for a reply the subject
- * of the email it answers (one quiet line: never that email's text; for a draft that
- * reads as a reply but answers none, that it goes as a new email), and its text, which
- * scroll. Under them the foot: "Send" (not while a question waits on the draft), "Edit"
- * and "Delete". "Send" asks first in the foot's place, naming whom it goes to (a reply,
- * or an email) with the subject under it ("Send" or "Not yet"); while it is sent its
- * button says so, and a
- * refusal closes the question with its line under the actions. "Edit" turns the
- * recipient, the subject and the text into labelled fields in place (the text a field
- * that grows with it), with "Save" and "Cancel" in the foot and the line of a refusal
- * under them; Escape cancels.
- * Leaving the draft by hand in the island while the form holds changes not saved (back,
- * another app from the menu under the app's name, the island closed by its button, Escape
- * or a press outside) asks once, in the foot's place, before they are discarded. "Delete" puts its
- * confirm in the foot's place. While the draft is being read only the way back shows.
+ * A draft open alone on the Drafts tab (a new email, or a reply whose conversation can not
+ * be read): the quiet way back, named after the list, and its position; then the draft
+ * (DraftCard), its subject as the title. While the draft is being read only the way back
+ * shows.
  */
 export function DraftOpen({ back, pos, open, failure, waiting, onBack, onChange, leavingRef }: OpenProps) {
+  return (
+    <>
+      <div className="flex shrink-0 items-center justify-between gap-3 ps-2 pe-5 pt-1 @max-[32rem]:ps-0.5 @max-[32rem]:pe-3.5">
+        <button
+          type="button"
+          id={MAIL_BACK_ID}
+          onClick={onBack}
+          className="flex min-h-11 min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-meta font-medium text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink"
+        >
+          <BackIcon />
+          <span className="sr-only">Back to </span>
+          <span className="truncate">{back}</span>
+        </button>
+        {pos !== null && <span className="shrink-0 text-meta text-ink-muted tabular-nums">Draft {pos}</span>}
+      </div>
+      {open ? (
+        <DraftCard
+          open={open}
+          within={null}
+          failure={failure}
+          waiting={waiting}
+          arriving={false}
+          onChange={(action, fields) => onChange(open, action, fields)}
+          leavingRef={leavingRef}
+        />
+      ) : (
+        <Failure line={failure} />
+      )}
+    </>
+  )
+}
+
+interface CardProps {
+  open: OpenDraft
+  /**
+   * `null` for a draft open alone: its subject the pinned title, its text scrolling, its foot
+   * pinned under it. Else the id of the conversation it is drawn in, at its end: marked
+   * "Draft", its foot under its text.
+   */
+  within: string | null
+  /** The line that says the last thing tried failed (a draft open alone). */
+  failure: string | null
+  waiting: boolean
+  /** The person opened this draft from the Drafts tab: it takes the focus once drawn, in sight. */
+  arriving: boolean
+  onChange: DraftChange
+  leavingRef: RefObject<Leaving | null>
+}
+
+/**
+ * A draft: whom it is to, for a reply open alone the subject of the email it answers (one
+ * quiet line: never that email's text), and its text. Under them the foot: "Send" (not while
+ * a question waits on the draft), "Edit" and "Delete". "Send" asks first in the foot's place,
+ * naming whom it goes to (a reply, or an email) with the subject under it ("Send" or "Not
+ * yet"); while it is sent its button says so, and a refusal closes the question with its line
+ * under the actions. "Edit" turns the recipient, the subject and the text into labelled
+ * fields in place (the text a field that grows with it), with "Save" and "Cancel" in the foot
+ * and the line of a refusal under them; Escape cancels. In a reply's form, a subject typed
+ * that is not its conversation's says under the field that it sends the draft as a new email
+ * (startsNewEmail). Leaving the draft by hand in the island while the form holds changes not
+ * saved (back, another app from the menu under the app's name, the island closed by its
+ * button, Escape or a press outside) asks once, in the foot's place, before they are
+ * discarded. "Delete" puts its confirm in the foot's place.
+ */
+export function DraftCard({ open, within, failure, waiting, arriving, onChange, leavingRef }: CardProps) {
   const [foot, dispatch] = useReducer(footAfter<DraftFields>, FOOT_AT_START)
   // The field the last refusal is about, and the leaving waiting on the person's answer.
   const [flagged, setFlagged] = useState<keyof DraftFields | null>(null)
@@ -144,9 +201,18 @@ export function DraftOpen({ back, pos, open, failure, waiting, onBack, onChange,
   const keepButton = useRef<HTMLButtonElement>(null)
   const notYetButton = useRef<HTMLButtonElement>(null)
   const keepEditing = useRef<HTMLButtonElement>(null)
+  const ids = draftIds(within === null ? null : open.ref.id)
+  const alone = within === null
 
   const editing = foot.mode === 'correcting' ? foot : null
-  const dirty = open !== undefined && editing !== null && fieldsChanged(editing.draft, draftFields(open))
+  const dirty = editing !== null && fieldsChanged(editing.draft, draftFields(open))
+
+  // Opened by the person from the Drafts tab, the draft at its conversation's end takes the
+  // focus once it is drawn (after the way back, which takes it as the island opens it).
+  const blockId = ids.block
+  useEffect(() => {
+    if (arriving) handFocusTo(blockId)
+  }, [arriving, blockId])
 
   // While the form holds changes not saved, leaving the draft is held back to ask first.
   useEffect(() => {
@@ -205,318 +271,352 @@ export function DraftOpen({ back, pos, open, failure, waiting, onBack, onChange,
     else fields.current.to?.focus()
   }
 
-  const lineId = 'draft-line'
   const line = foot.mode !== 'actions' ? foot.line : null
+  const newEmail = editing !== null && startsNewEmail(open, editing.draft.subject)
 
-  return (
-    <>
-      <div className="flex shrink-0 items-center justify-between gap-3 ps-2 pe-5 pt-1 @max-[32rem]:ps-0.5 @max-[32rem]:pe-3.5">
+  const content = editing ? (
+    <form
+      id={ids.form}
+      aria-label="Edit the draft"
+      // The backend checks the fields and says what is wrong, in the island's words.
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault()
+        void send('edit', editing.draft)
+      }}
+      onKeyDown={(event) => {
+        // Escape here drops the changes, and leaves the island open.
+        if (event.key !== 'Escape') return
+        event.stopPropagation()
+        if (!editing.saving) dispatch({ type: 'cancel' })
+      }}
+      className={`flex flex-col gap-4 ${alone ? 'pt-2 pb-4' : ''}`}
+    >
+      {DRAFT_FIELDS.map(({ name, label }) => {
+        const describedBy = [
+          flagged === name && line !== null ? ids.line : null,
+          name === 'subject' && newEmail ? ids.subjectLine : null,
+        ].filter((id) => id !== null)
+        const shared = {
+          id: ids.field(name),
+          value: editing.draft[name],
+          readOnly: editing.saving,
+          'aria-invalid': flagged === name || undefined,
+          'aria-describedby': describedBy.length > 0 ? describedBy.join(' ') : undefined,
+          className:
+            'w-full rounded-row border border-rule bg-transparent px-3.5 py-2.5 text-message text-ink aria-invalid:border-ink',
+        }
+        const edit = (value: string) => dispatch({ type: 'edit', draft: { ...editing.draft, [name]: value } })
+        return (
+          <div key={name} className="flex flex-col gap-1.5">
+            <label htmlFor={ids.field(name)} className="text-meta font-medium text-ink-muted">
+              {label}
+            </label>
+            {name === 'body' ? (
+              <textarea
+                {...shared}
+                ref={(element) => {
+                  fields.current[name] = element
+                }}
+                rows={4}
+                onChange={(event) => edit(event.target.value)}
+                className={`${shared.className} field-sizing-content min-h-[calc(4lh+1.25rem)] resize-none`}
+              />
+            ) : (
+              <input
+                {...shared}
+                ref={(element) => {
+                  fields.current[name] = element
+                }}
+                type={name === 'to' ? 'email' : 'text'}
+                autoComplete={name === 'to' ? 'email' : 'off'}
+                onChange={(event) => edit(event.target.value)}
+                className={`${shared.className} min-h-11`}
+              />
+            )}
+            {name === 'subject' && <NewSubjectLine open={open} typed={editing.draft.subject} id={ids.subjectLine} />}
+          </div>
+        )
+      })}
+    </form>
+  ) : (
+    <div className={`flex flex-col gap-4 ${alone ? 'pb-4' : ''}`}>
+      <div className="flex flex-col gap-1 text-meta text-ink-muted">
+        <p className="wrap-break-word">
+          To <span className="text-ink">{open.to}</span>
+        </p>
+        {alone && open.reply && (
+          <p className="wrap-break-word">
+            {open.reply.subject !== null ? `A reply to “${open.reply.subject}”` : 'A reply to an email'}
+          </p>
+        )}
+      </div>
+      <p className="max-w-measure text-body whitespace-pre-wrap wrap-break-word">{open.body}</p>
+    </div>
+  )
+
+  // The confirm and the question are said as they come: always there, empty until then, so they are heard.
+  const said = (
+    <p aria-live="polite" className="sr-only">
+      {foot.mode === 'erasing'
+        ? DELETE_DRAFT_QUESTION
+        : foot.mode === 'confirming'
+          ? sendQuestion(open.to, open.reply !== null)
+          : asking
+            ? DISCARD_QUESTION
+            : ''}
+    </p>
+  )
+
+  const footer = asking ? (
+    <div
+      role="group"
+      aria-labelledby={ids.discardQuestion}
+      onKeyDown={(event) => {
+        // Escape here keeps the changes, and leaves the island open.
+        if (event.key !== 'Escape') return
+        event.stopPropagation()
+        keep()
+      }}
+      className="flex flex-col gap-2"
+    >
+      <h4 id={ids.discardQuestion} className="font-display text-title">
+        {DISCARD_QUESTION}
+      </h4>
+      <div className="flex flex-wrap gap-2 pt-2">
         <button
           type="button"
-          id={MAIL_BACK_ID}
-          onClick={onBack}
-          className="flex min-h-11 min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-meta font-medium text-ink-muted pointer-fine:hover:bg-tint pointer-fine:hover:text-ink"
+          onClick={() => {
+            const { go } = asking
+            setAsking(null)
+            go()
+          }}
+          className={FILLED}
         >
-          <BackIcon />
-          <span className="sr-only">Back to </span>
-          <span className="truncate">{back}</span>
+          Discard
         </button>
-        {pos !== null && <span className="shrink-0 text-meta text-ink-muted tabular-nums">Draft {pos}</span>}
+        <button ref={keepEditing} type="button" onClick={keep} className={QUIET}>
+          Keep editing
+        </button>
       </div>
-      {open && !editing && (
-        <h3
-          id={DRAFT_HEADING_ID}
-          tabIndex={-1}
-          className="shrink-0 px-5 pt-1 pb-4 font-display text-panel-title leading-[1.3] wrap-break-word @max-[32rem]:px-3.5 @max-[32rem]:pb-3"
+    </div>
+  ) : foot.mode === 'confirming' ? (
+    <div
+      role="group"
+      aria-labelledby={ids.sendQuestion}
+      onKeyDown={(event) => {
+        // Escape here keeps the draft unsent, and leaves the island open.
+        if (event.key !== 'Escape') return
+        event.stopPropagation()
+        if (!foot.saving) dispatch({ type: 'cancel' })
+      }}
+      className="flex flex-col gap-2"
+    >
+      <h4 id={ids.sendQuestion} className="font-display text-title wrap-break-word">
+        {sendQuestion(open.to, open.reply !== null)}
+      </h4>
+      <p className="text-meta wrap-break-word text-ink-muted">{open.subject}</p>
+      <div className="flex flex-wrap gap-2 pt-2">
+        <button
+          type="button"
+          aria-disabled={foot.saving || undefined}
+          onClick={() => void send('send', draftFields(open))}
+          className={FILLED}
         >
-          {open.subject}
-        </h3>
+          <SendIcon />
+          {foot.saving ? SENDING : 'Send'}
+        </button>
+        <button
+          ref={notYetButton}
+          type="button"
+          aria-disabled={foot.saving || undefined}
+          onClick={() => {
+            if (!foot.saving) dispatch({ type: 'cancel' })
+          }}
+          className={QUIET}
+        >
+          Not yet
+        </button>
+      </div>
+      {foot.line !== null && (
+        <p role="status" className="text-meta text-ink-muted">
+          {foot.line}
+        </p>
       )}
-      <Failure line={failure} />
-      {open && (
-        // Another draft opened in its place starts at its top too.
-        <IslandScroll key={open.ref.id} className="px-5 @max-[32rem]:px-3.5">
-          {editing ? (
-            <form
-              id="draft-form"
-              aria-label="Edit the draft"
-              // The backend checks the fields and says what is wrong, in the island's words.
-              noValidate
-              onSubmit={(event) => {
-                event.preventDefault()
-                void send('edit', editing.draft)
-              }}
-              onKeyDown={(event) => {
-                // Escape here drops the changes, and leaves the island open.
-                if (event.key !== 'Escape') return
-                event.stopPropagation()
-                if (!editing.saving) dispatch({ type: 'cancel' })
-              }}
-              className="flex flex-col gap-4 pt-2 pb-4"
-            >
-              {DRAFT_FIELDS.map(({ name, label }) => {
-                const shared = {
-                  id: draftFieldId(name),
-                  value: editing.draft[name],
-                  readOnly: editing.saving,
-                  'aria-invalid': flagged === name || undefined,
-                  'aria-describedby': flagged === name && line !== null ? lineId : undefined,
-                  className:
-                    'w-full rounded-row border border-rule bg-transparent px-3.5 py-2.5 text-message text-ink aria-invalid:border-ink',
-                }
-                const edit = (value: string) => dispatch({ type: 'edit', draft: { ...editing.draft, [name]: value } })
-                return (
-                  <div key={name} className="flex flex-col gap-1.5">
-                    <label htmlFor={draftFieldId(name)} className="text-meta font-medium text-ink-muted">
-                      {label}
-                    </label>
-                    {name === 'body' ? (
-                      <textarea
-                        {...shared}
-                        ref={(element) => {
-                          fields.current[name] = element
-                        }}
-                        rows={4}
-                        onChange={(event) => edit(event.target.value)}
-                        className={`${shared.className} field-sizing-content min-h-[calc(4lh+1.25rem)] resize-none`}
-                      />
-                    ) : (
-                      <input
-                        {...shared}
-                        ref={(element) => {
-                          fields.current[name] = element
-                        }}
-                        type={name === 'to' ? 'email' : 'text'}
-                        autoComplete={name === 'to' ? 'email' : 'off'}
-                        onChange={(event) => edit(event.target.value)}
-                        className={`${shared.className} min-h-11`}
-                      />
-                    )}
-                  </div>
-                )
-              })}
-            </form>
-          ) : (
-            <div className="flex flex-col gap-4 pb-4">
-              <div className="flex flex-col gap-1 text-meta text-ink-muted">
-                <p className="wrap-break-word">
-                  To <span className="text-ink">{open.to}</span>
-                </p>
-                {open.reply && (
-                  <p className="wrap-break-word">
-                    {open.reply.subject !== null ? `A reply to “${open.reply.subject}”` : 'A reply to an email'}
-                  </p>
-                )}
-                {sentAsNew(open) && <p className="wrap-break-word">{NEW_EMAIL_LINE}</p>}
-              </div>
-              <p className="max-w-measure text-body whitespace-pre-wrap wrap-break-word">{open.body}</p>
-            </div>
-          )}
-        </IslandScroll>
+    </div>
+  ) : foot.mode === 'erasing' ? (
+    <div
+      role="group"
+      aria-labelledby={ids.deleteQuestion}
+      onKeyDown={(event) => {
+        // Escape here keeps the draft, and leaves the island open.
+        if (event.key !== 'Escape') return
+        event.stopPropagation()
+        if (!foot.saving) dispatch({ type: 'cancel' })
+      }}
+      className="flex flex-col gap-2"
+    >
+      <h4 id={ids.deleteQuestion} className="font-display text-title">
+        {DELETE_DRAFT_QUESTION}
+      </h4>
+      <div className="flex flex-wrap gap-2 pt-2">
+        <button
+          type="button"
+          aria-disabled={foot.saving || undefined}
+          onClick={() => void send('delete')}
+          className={FILLED}
+        >
+          Delete
+        </button>
+        <button
+          ref={keepButton}
+          type="button"
+          aria-disabled={foot.saving || undefined}
+          onClick={() => {
+            if (!foot.saving) dispatch({ type: 'cancel' })
+          }}
+          className={QUIET}
+        >
+          Keep it
+        </button>
+      </div>
+      {foot.line !== null && (
+        <p role="status" className="text-meta text-ink-muted">
+          {foot.line}
+        </p>
       )}
-      {/* The confirm and the question are said as they come: always there, empty until then, so they are heard. */}
-      <p aria-live="polite" className="sr-only">
-        {foot.mode === 'erasing'
-          ? DELETE_DRAFT_QUESTION
-          : foot.mode === 'confirming' && open
-            ? sendQuestion(open.to, open.reply !== null)
-            : asking
-              ? DISCARD_QUESTION
-              : ''}
-      </p>
-      {open && (
-        <div className="shrink-0 border-t border-rule px-5 pt-4 pb-1 @max-[32rem]:px-3.5 @max-[32rem]:pt-3">
-          {asking ? (
-            <div
-              role="group"
-              aria-labelledby="discard-question"
-              onKeyDown={(event) => {
-                // Escape here keeps the changes, and leaves the island open.
-                if (event.key !== 'Escape') return
-                event.stopPropagation()
-                keep()
-              }}
-              className="flex flex-col gap-2"
-            >
-              <h4 id="discard-question" className="font-display text-title">
-                {DISCARD_QUESTION}
-              </h4>
-              <div className="flex flex-wrap gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const { go } = asking
-                    setAsking(null)
-                    go()
-                  }}
-                  className={FILLED}
-                >
-                  Discard
-                </button>
-                <button ref={keepEditing} type="button" onClick={keep} className={QUIET}>
-                  Keep editing
-                </button>
-              </div>
-            </div>
-          ) : foot.mode === 'confirming' ? (
-            <div
-              role="group"
-              aria-labelledby="send-question"
-              onKeyDown={(event) => {
-                // Escape here keeps the draft unsent, and leaves the island open.
-                if (event.key !== 'Escape') return
-                event.stopPropagation()
-                if (!foot.saving) dispatch({ type: 'cancel' })
-              }}
-              className="flex flex-col gap-2"
-            >
-              <h4 id="send-question" className="font-display text-title wrap-break-word">
-                {sendQuestion(open.to, open.reply !== null)}
-              </h4>
-              <p className="text-meta wrap-break-word text-ink-muted">{open.subject}</p>
-              <div className="flex flex-wrap gap-2 pt-2">
-                <button
-                  type="button"
-                  aria-disabled={foot.saving || undefined}
-                  onClick={() => void send('send', draftFields(open))}
-                  className={FILLED}
-                >
-                  <SendIcon />
-                  {foot.saving ? SENDING : 'Send'}
-                </button>
-                <button
-                  ref={notYetButton}
-                  type="button"
-                  aria-disabled={foot.saving || undefined}
-                  onClick={() => {
-                    if (!foot.saving) dispatch({ type: 'cancel' })
-                  }}
-                  className={QUIET}
-                >
-                  Not yet
-                </button>
-              </div>
-              {foot.line !== null && (
-                <p role="status" className="text-meta text-ink-muted">
-                  {foot.line}
-                </p>
-              )}
-            </div>
-          ) : foot.mode === 'erasing' ? (
-            <div
-              role="group"
-              aria-labelledby="delete-question"
-              onKeyDown={(event) => {
-                // Escape here keeps the draft, and leaves the island open.
-                if (event.key !== 'Escape') return
-                event.stopPropagation()
-                if (!foot.saving) dispatch({ type: 'cancel' })
-              }}
-              className="flex flex-col gap-2"
-            >
-              <h4 id="delete-question" className="font-display text-title">
-                {DELETE_DRAFT_QUESTION}
-              </h4>
-              <div className="flex flex-wrap gap-2 pt-2">
-                <button
-                  type="button"
-                  aria-disabled={foot.saving || undefined}
-                  onClick={() => void send('delete')}
-                  className={FILLED}
-                >
-                  Delete
-                </button>
-                <button
-                  ref={keepButton}
-                  type="button"
-                  aria-disabled={foot.saving || undefined}
-                  onClick={() => {
-                    if (!foot.saving) dispatch({ type: 'cancel' })
-                  }}
-                  className={QUIET}
-                >
-                  Keep it
-                </button>
-              </div>
-              {foot.line !== null && (
-                <p role="status" className="text-meta text-ink-muted">
-                  {foot.line}
-                </p>
-              )}
-            </div>
-          ) : editing ? (
-            <div
-              onKeyDown={(event) => {
-                // Escape on Save or Cancel drops the changes too, as in the form.
-                if (event.key !== 'Escape') return
-                event.stopPropagation()
-                if (!editing.saving) dispatch({ type: 'cancel' })
-              }}
-              className="flex flex-col gap-2"
-            >
-              <div className="flex flex-wrap gap-2">
-                <button type="submit" form="draft-form" aria-disabled={editing.saving || undefined} className={FILLED}>
-                  Save
-                </button>
-                <button
-                  type="button"
-                  aria-disabled={editing.saving || undefined}
-                  onClick={() => {
-                    if (!editing.saving) dispatch({ type: 'cancel' })
-                  }}
-                  className={QUIET}
-                >
-                  Cancel
-                </button>
-              </div>
-              {editing.line !== null && (
-                <p id={lineId} role="status" className="text-meta text-ink-muted">
-                  {editing.line}
-                </p>
-              )}
-            </div>
-          ) : (
-            <>
-              <div className="flex flex-wrap gap-2">
-                {!waiting && (
-                  <button
-                    ref={sendButton}
-                    id={DRAFT_SEND_ID}
-                    type="button"
-                    onClick={() => dispatch({ type: 'confirm' })}
-                    className={FILLED}
-                  >
-                    <SendIcon />
-                    Send<span className="sr-only"> this email</span>
-                  </button>
-                )}
-                <button
-                  ref={editButton}
-                  id={DRAFT_EDIT_ID}
-                  type="button"
-                  onClick={() => {
-                    setFlagged(null)
-                    dispatch({ type: 'correct', text: draftFields(open) })
-                  }}
-                  className={QUIET}
-                >
-                  <PencilIcon />
-                  Edit
-                </button>
-                <button ref={deleteButton} type="button" onClick={() => dispatch({ type: 'erase' })} className={QUIET}>
-                  <EraseIcon />
-                  Delete
-                </button>
-              </div>
-              {foot.mode === 'actions' && foot.line !== null && (
-                <p role="status" className="pt-2 text-meta text-ink-muted">
-                  {foot.line}
-                </p>
-              )}
-            </>
-          )}
-        </div>
+    </div>
+  ) : editing ? (
+    <div
+      onKeyDown={(event) => {
+        // Escape on Save or Cancel drops the changes too, as in the form.
+        if (event.key !== 'Escape') return
+        event.stopPropagation()
+        if (!editing.saving) dispatch({ type: 'cancel' })
+      }}
+      className="flex flex-col gap-2"
+    >
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" form={ids.form} aria-disabled={editing.saving || undefined} className={FILLED}>
+          Save
+        </button>
+        <button
+          type="button"
+          aria-disabled={editing.saving || undefined}
+          onClick={() => {
+            if (!editing.saving) dispatch({ type: 'cancel' })
+          }}
+          className={QUIET}
+        >
+          Cancel
+        </button>
+      </div>
+      {editing.line !== null && (
+        <p id={ids.line} role="status" className="text-meta text-ink-muted">
+          {editing.line}
+        </p>
+      )}
+    </div>
+  ) : (
+    <>
+      <div className="flex flex-wrap gap-2">
+        {!waiting && (
+          <button ref={sendButton} id={ids.send} type="button" onClick={() => dispatch({ type: 'confirm' })} className={FILLED}>
+            <SendIcon />
+            Send<span className="sr-only"> this email</span>
+          </button>
+        )}
+        <button
+          ref={editButton}
+          id={ids.edit}
+          type="button"
+          onClick={() => {
+            setFlagged(null)
+            dispatch({ type: 'correct', text: draftFields(open) })
+          }}
+          className={QUIET}
+        >
+          <PencilIcon />
+          Edit
+        </button>
+        <button ref={deleteButton} type="button" onClick={() => dispatch({ type: 'erase' })} className={QUIET}>
+          <EraseIcon />
+          Delete
+        </button>
+      </div>
+      {foot.mode === 'actions' && foot.line !== null && (
+        <p role="status" className="pt-2 text-meta text-ink-muted">
+          {foot.line}
+        </p>
       )}
     </>
+  )
+
+  if (alone) {
+    return (
+      <>
+        {!editing && (
+          <h3
+            id={ids.heading}
+            tabIndex={-1}
+            className="shrink-0 px-5 pt-1 pb-4 font-display text-panel-title leading-[1.3] wrap-break-word @max-[32rem]:px-3.5 @max-[32rem]:pb-3"
+          >
+            {open.subject}
+          </h3>
+        )}
+        <Failure line={failure} />
+        {/* Another draft opened in its place starts at its top too. */}
+        <IslandScroll key={open.ref.id} className="px-5 @max-[32rem]:px-3.5">
+          {content}
+        </IslandScroll>
+        {said}
+        <div className="shrink-0 border-t border-rule px-5 pt-4 pb-1 @max-[32rem]:px-3.5 @max-[32rem]:pt-3">{footer}</div>
+      </>
+    )
+  }
+  return (
+    <InConversation id={ids.block} when={open.when}>
+      {content}
+      {said}
+      <div className="pt-1">{footer}</div>
+    </InConversation>
+  )
+}
+
+/**
+ * The quiet line under a reply's Subject field, there while the subject typed (`typed`)
+ * would make the draft a new email when saved (startsNewEmail), as in Gmail.
+ */
+export function NewSubjectLine({ open, typed, id }: { open: OpenDraft; typed: string; id: string }) {
+  if (!startsNewEmail(open, typed)) return null
+  return (
+    <p id={id} className="text-meta wrap-break-word text-ink-muted">
+      {NEW_SUBJECT_LINE}
+    </p>
+  )
+}
+
+/**
+ * A draft at the end of its conversation, after its last message: a section that says
+ * "Draft" and when it was changed where a message says its sender and time, then the draft.
+ * It takes the focus (and so comes into sight) when the person opened it from the Drafts tab.
+ */
+function InConversation({ id, when, children }: { id: string; when: string; children: ReactNode }) {
+  const label = `${id}-mark`
+  return (
+    <section
+      id={id}
+      tabIndex={-1}
+      aria-labelledby={label}
+      className="flex scroll-mb-4 flex-col gap-3.5 border-t border-rule py-5 focus-visible:-outline-offset-2 @max-[32rem]:gap-3 @max-[32rem]:py-4"
+    >
+      <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <span id={label} className="text-row font-semibold">
+          {DRAFT_MARK}
+        </span>
+        <span className="text-meta text-ink-muted">{when}</span>
+      </p>
+      {children}
+    </section>
   )
 }

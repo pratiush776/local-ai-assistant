@@ -38,6 +38,7 @@ const emails = (count: number, from = 1): MailRow[] =>
     count: 1,
     unread: false,
     starred: false,
+    draft: false,
   }))
 
 const northwind: ShownList = {

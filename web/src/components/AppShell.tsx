@@ -61,7 +61,16 @@ interface Props {
   back: string
   /** The item open, once it is read: an email or a draft, or a Knowledge item. */
   open: OpenItem | undefined
-  /** The person has just opened the item open (Knowledge): its heading takes the focus once it is drawn. */
+  /**
+   * The conversation the reply draft open answers, which it is drawn in: `undefined` while
+   * it is read, `null` for a draft that answers none or whose conversation can not be read
+   * (the draft is then drawn alone).
+   */
+  conversation: OpenEmail | null | undefined
+  /**
+   * The person has just opened the item open: a Knowledge item's heading takes the focus
+   * once it is drawn, and so does a reply draft drawn in its conversation.
+   */
   arriving: boolean
   /** The line that says the last thing tried failed, or `null`. */
   failure: string | null
@@ -84,8 +93,8 @@ interface Props {
   onEvent: (action: 'edit' | 'delete', row: CalendarRow, fields?: EventFields) => Promise<ChangeOutcome>
   /** Corrects or erases the memory open by hand, answered with how it was taken. */
   onChange: (action: 'correct' | 'erase', text?: string) => Promise<ChangeOutcome>
-  /** Edits, deletes or sends the draft open by hand, answered with how it was taken. */
-  onDraft: (action: 'edit' | 'delete' | 'send', fields?: DraftFields) => Promise<ChangeOutcome>
+  /** Edits, deletes or sends a draft by hand (the one open, or one in the conversation open), answered with how it was taken. */
+  onDraft: (draft: OpenDraft, action: 'edit' | 'delete' | 'send', fields?: DraftFields) => Promise<ChangeOutcome>
   /** Set by the draft open while its form holds changes not saved: leaving asks first. */
   leavingRef: RefObject<Leaving | null>
   /** A file is being added to Knowledge (`onAddFile`): its control is busy. */
@@ -119,6 +128,7 @@ export function AppShell({
   more,
   back,
   open,
+  conversation,
   arriving,
   failure,
   feed,
@@ -149,16 +159,21 @@ export function AppShell({
   let body
   switch (look.app) {
     case 'mail': {
-      // An email or a draft, by its ref's kind; a list's rows are all of one kind.
+      // An email or a draft, by its ref's kind; a list's rows are all of one kind. A reply
+      // draft is drawn in its conversation, when that is read and holds it, as in Gmail.
       const item = open?.app === 'mail' ? open.item : undefined
+      const draft = item?.ref.kind === 'draft' ? (item as OpenDraft) : undefined
+      const reading = draft?.reply != null && conversation === undefined
+      const thread = draft && conversation?.drafts.some((each) => each.ref.id === draft.ref.id) ? conversation : null
+      const pos = look.open?.pos ?? null
       body = look.open ? (
-        look.open.ref.kind === 'draft' ? (
+        look.open.ref.kind === 'draft' && !thread ? (
           // Another draft opened in its place starts afresh: its foot, its form.
           <DraftOpen
             key={look.open.ref.id}
             back={back}
-            pos={look.open.pos}
-            open={item?.ref.kind === 'draft' ? (item as OpenDraft) : undefined}
+            pos={pos}
+            open={reading ? undefined : draft}
             failure={failure}
             waiting={wait(look.open.ref) !== null}
             onBack={onBack}
@@ -168,10 +183,14 @@ export function AppShell({
         ) : (
           <MailOpen
             back={back}
-            pos={look.open.pos}
-            open={item?.ref.kind === 'mail' ? (item as OpenEmail) : undefined}
+            pos={pos === null ? null : { noun: thread ? 'Draft' : 'Email', at: pos }}
+            open={thread ?? (item?.ref.kind === 'mail' ? (item as OpenEmail) : undefined)}
             failure={failure}
+            arriving={thread && draft && arriving ? draft.ref.id : null}
+            wait={wait}
             onBack={onBack}
+            onDraft={onDraft}
+            leavingRef={leavingRef}
           />
         )
       ) : (

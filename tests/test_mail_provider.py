@@ -36,6 +36,12 @@ def _quick_pace(monkeypatch):
     monkeypatch.setattr(mail_copy, "PACE", mail_copy._Pace(made.now, made.sleep))
 
 
+@pytest.fixture(autouse=True)
+def _tools_tables(monkeypatch):
+    """The tools' tables made where the test's store is (a list reads its drafts)."""
+    monkeypatch.setattr(store, "_db_ready", False)
+
+
 @pytest.fixture
 def box(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "DB_PATH", tmp_path / "app.db")
@@ -86,6 +92,7 @@ def test_a_tab_is_read_from_the_copy_in_batches(synced):
         "subject",
         "when",
         "count",
+        "draft",
         "unread",
         "starred",
     }

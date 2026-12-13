@@ -524,10 +524,10 @@ answer's `next`, sent with the same `tab` / `q`. A batch is 25 rows (Clock: all,
   "rows": [
     {"ref": {"kind": "mail", "id": "18c2f4a9b7e01d55"}, "pos": 1, "sender": "Mara Quinn, me",
      "subject": "Re: Saturday hike", "when": "9:27 AM", "count": 3, "unread": true,
-     "starred": false},
+     "starred": false, "draft": true},
     {"ref": {"kind": "mail", "id": "18c2e0b13c4f9a20"}, "pos": 2, "sender": "Northwind Books",
      "subject": "Your order has shipped", "when": "Yesterday", "count": 1, "unread": true,
-     "starred": true}
+     "starred": true, "draft": false}
   ],
   "next": "bTp1bnJlYWQ6MjU",
   "what": "unread emails"
@@ -544,7 +544,9 @@ the Unread or Starred tab holds it; the Unread tab holds a conversation while an
 in it is unread. Until the copy kept on this Mac holds a conversation's text, its row
 knows only the newest message: `sender` comes from it alone, and `unread` and `starred`
 from it and the tabs that hold the conversation. A row of a search (`q`), or of a list
-past the copy's end, comes straight from Gmail and knows only its newest message.
+past the copy's end, comes straight from Gmail and knows only its newest message. `draft`
+is true while a draft of the Drafts tab answers the conversation: the page says "Draft",
+quietly, after its people, as Gmail's list does.
 
 A row of the Drafts tab: `{"ref", "pos", "to", "subject", "preview", "when"}`, `to` the
 address it is to, `preview` the first words of its text (at most 120 characters, its
@@ -615,12 +617,22 @@ as plain text only.
     {"who": "Mara Quinn", "when": "Wednesday, December 9 at 6:12 PM",
      "text": "Are we still on for Saturday? I can drive if you bring the map.",
      "unread": false}
+  ],
+  "drafts": [
+    {"ref": {"kind": "draft", "id": "draft-4"}, "to": "mara.quinn@example.com",
+     "subject": "Re: Saturday hike", "body": "8 at the trailhead works. I'll bring the map.",
+     "when": "9:41 AM",
+     "reply": {"ref": {"kind": "mail", "id": "18c2f4a9b7e01d55"}, "subject": "Saturday hike"}}
   ]
 }
 ```
 
 `messages` are the conversation's, newest first; `unread` says whether that message is
-unread. `subject` is the conversation's first message's.
+unread. `subject` is the conversation's first message's. `drafts` are the drafts that
+answer it, oldest first, each as a draft opened (below): a reply lives in its
+conversation, as in Gmail. The page shows them at the conversation's end, after its last
+message, each marked "Draft" with its own foot (Edit in place, Delete, Send). What the
+model reads of an email open is its messages alone.
 
 `404` `{"error": "not_found"}` for no such app, an app with no open item, or no such
 item; `502` `{"error": "unreachable"}` when Gmail is not reached for a text not yet in the
@@ -635,14 +647,19 @@ A draft opened (`GET /v0/apps/mail/items/draft-4`) is the person's own text, as 
   "subject": "Re: Saturday hike",
   "body": "8 at the trailhead works. I'll bring the map.",
   "when": "9:27 AM",
-  "reply": {"subject": "Saturday hike"}
+  "reply": {"ref": {"kind": "mail", "id": "18c2f4a9b7e01d55"}, "subject": "Saturday hike"}
 }
 ```
 
-`reply` is `null` for a draft that answers no email; for a reply, the subject of the email
-it answers, read from the copy kept on this Mac (`"subject": null` when the copy does not
-hold it). That email's text is never sent with the draft. A draft opens while Gmail is not
-connected too.
+`reply` is `null` for a draft that answers no email; for a reply, the conversation it
+answers: its ref, and its subject (its first message's), read from the copy kept on this
+Mac (`"subject": null` when the copy does not hold it). That email's text is never sent
+with the draft. A draft opens while Gmail is not connected too. A reply opened from the
+Drafts tab opens its conversation (`reply.ref`), the draft at its end taking the focus;
+the way back returns to the Drafts tab, the focus on the draft's row. When that
+conversation can not be read (not connected, gone) or does not hold the draft, the draft
+opens alone, with the line "A reply to “…”" ("A reply to an email" without its subject).
+A draft that answers no email opens alone.
 
 A Knowledge item opened has one shape whatever its kind, so the page draws it without
 knowing the kind:
@@ -786,7 +803,12 @@ the person before a delete.
   them, in the draft's place (the same ref; it moves to the top of the Drafts tab):
   `"line": "You edited the draft to mara.quinn@example.com."`. `to` holds an email
   address (`Mara Quinn <mara.quinn@example.com>` too) and is kept as given; the subject
-  and text are kept with their end spaces cut.
+  and text are kept with their end spaces cut. As in Gmail, a reply keeps its
+  conversation when its recipients change, and becomes a new email when its subject
+  changes to one that is not the conversation's (compared without "Re:", "Fwd:" and
+  "Fw:", spaces and case): its `reply` is then `null`. The form says so under the Subject
+  field before Save: "A new subject sends this as a new email." Splash's own
+  `update_draft` follows the same rule for a changed subject.
 - `{"action": "delete"}` deletes the draft: `"line": "You deleted the draft to
   mara.quinn@example.com."`.
 - `{"action": "send", "fields": {"to": ..., "subject": ..., "body": ...}}` sends the
@@ -796,9 +818,8 @@ the person before a delete.
   null) is sent inside the conversation it answers, which the draft keeps by its Gmail
   conversation id: code links it when Splash writes the draft, to the email it answers
   among those in front of the chat (open on the screen, opened, or on the list) whose
-  sender it is to. The page says of a draft whose subject starts "Re:" and that answers
-  none: "This will be sent as a new email, not inside a conversation."; its question
-  before a send is "Send this reply to …?" for a reply, else "Send this email to …?". Sent, the draft is deleted (the same ref in `changed`): `"line": "You
+  sender it is to. The page's question before a send is "Send this reply to …?" for a
+  reply, else "Send this email to …?". Sent, the draft is deleted (the same ref in `changed`): `"line": "You
   sent the email to mara.quinn@example.com."`. The call is made once: never tried
   again by itself. Refused, nothing is sent and the draft is kept. The page asks first,
   in the draft's foot.
@@ -1030,10 +1051,10 @@ A **Show**, in a `show` event: a mail list the assistant made ("any mail from No
   "rows": [
     {"ref": {"kind": "mail", "id": "18c2e0b13c4f9a20"}, "pos": 1, "sender": "Northwind Books",
      "subject": "Your order has shipped", "when": "Yesterday", "count": 1, "unread": true,
-     "starred": true},
+     "starred": true, "draft": false},
     {"ref": {"kind": "mail", "id": "18b977c02d1e4f63"}, "pos": 2, "sender": "Northwind Books",
      "subject": "Order confirmation", "when": "Dec 2", "count": 1, "unread": false,
-     "starred": false}
+     "starred": false, "draft": false}
   ],
   "next": null,
   "open": null
@@ -1085,7 +1106,7 @@ the person's own presses do, and says so with a `show` too:
            "what": {"tab": null, "q": null, "label": "emails from Northwind Books"},
            "rows": [{"ref": {"kind": "mail", "id": "18c2e0b13c4f9a20"}, "pos": 1, "sender": "Northwind Books",
                      "subject": "Your order has shipped", "when": "Yesterday", "count": 1, "unread": false,
-                     "starred": true}],
+                     "starred": true, "draft": false}],
            "next": null, "open": null},
   "count": 2
 }

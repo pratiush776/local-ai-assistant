@@ -158,7 +158,10 @@ def test_a_draft_opens_with_its_fields_and_reads_to_the_model_as_list_drafts_giv
         "\nBody 0"
     )
     # a reply whose email the copy does not hold (no mailbox here): no subject, no fetch
-    assert PROVIDER.open(f"draft-{reply}")["reply"] == {"subject": None}
+    assert PROVIDER.open(f"draft-{reply}")["reply"] == {
+        "ref": {"kind": "mail", "id": "18c2f4a9b7e01d55"},
+        "subject": None,
+    }
     with pytest.raises(app_view.NotFound):
         PROVIDER.open("draft-99")
 

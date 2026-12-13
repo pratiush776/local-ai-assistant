@@ -20,10 +20,30 @@ import {
 import type { ChangeOutcome } from '../core/hand'
 import { loadedLine } from '../core/lists'
 import { listName, listQuery, refKey, sameRef, screenOf, type Look } from '../core/looks'
-import { MAIL_BACK_ID, mailRowId, refusedDraft, refusedSend, type DraftFields, type Leaving } from '../core/mail'
+import {
+  DRAFT_EDIT_ID,
+  MAIL_BACK_ID,
+  MAIL_HEADING_ID,
+  mailRowId,
+  refusedDraft,
+  refusedSend,
+  startsNewEmail,
+  type DraftFields,
+  type Leaving,
+} from '../core/mail'
 import { doneChanging, focusAfterEdit, focusAfterTick, refusedReminder } from '../core/reminders'
 import { focusAfterEventEdit, refusedEvent } from '../core/calendar'
-import type { CalendarRow, KnowledgeRow, OpenItem, ReminderRow, Ref, Row, Screen } from '../core/types'
+import type {
+  CalendarRow,
+  KnowledgeRow,
+  OpenDraft,
+  OpenEmail,
+  OpenItem,
+  ReminderRow,
+  Ref,
+  Row,
+  Screen,
+} from '../core/types'
 import {
   addHandLine,
   appsQuery,
@@ -165,6 +185,15 @@ export function ChatApp({
       : look.app === 'knowledge' && known.data
         ? { app: 'knowledge', item: known.data }
         : undefined
+  // The conversation a reply draft open answers, which it is drawn in (as in Gmail); kept as
+  // an email opened is, so a change to either reads it again. A copy kept from before the
+  // draft was written, being read again, is not drawn: the draft would show alone, then move.
+  const replied = email.data && email.data.ref.kind === 'draft' ? ((email.data as OpenDraft).reply?.ref ?? null) : null
+  const thread = useQuery({ ...itemQuery(api, 'mail', replied?.id ?? ''), enabled: look.app === 'mail' && replied !== null })
+  const held = thread.data as OpenEmail | undefined
+  const holds = held?.drafts.some((each) => each.ref.id === email.data?.ref.id) ?? false
+  const conversation =
+    replied === null ? null : thread.isFetching && !holds ? undefined : (held ?? (thread.isError ? null : undefined))
   const openFailed = look.app === 'mail' ? email.isError : look.app === 'knowledge' && known.isError
   // The item the person has just opened (Knowledge): its heading takes the focus once drawn.
   const [arriving, setArriving] = useState<string | null>(null)
@@ -452,25 +481,32 @@ export function ChatApp({
   }
 
   /**
-   * Edits the draft open with the person's fields, deletes it, or sends it (with its
-   * fields as shown); how it was taken. Made, its quiet line is drawn in the chat on the
-   * screen and Mail's lists and the draft are read again; a draft deleted or sent leaves
-   * the lists, and the island goes back to the list, the focus on the row that took its
-   * place. A draft that changed meanwhile is read again; a question waiting on it that the
-   * page did not know of locks its row.
+   * Edits the draft `draft` (the one open, or one at the end of the conversation open) with
+   * the person's fields, deletes it, or sends it (with its fields as shown); how it was
+   * taken. Made, its quiet line is drawn in the chat on the screen and Mail's lists, the
+   * draft and the conversation it answers are read again; a draft deleted or sent leaves the
+   * lists. The draft open deleted or sent takes the island back to the list, the focus on
+   * the row that took its place; one in the conversation open leaves the conversation open,
+   * the focus on its subject. A draft that changed meanwhile is read again; a question
+   * waiting on it that the page did not know of locks its row.
    */
-  async function changeDraft(action: 'edit' | 'delete' | 'send', fields?: DraftFields): Promise<ChangeOutcome> {
+  async function changeDraft(
+    draft: OpenDraft,
+    action: 'edit' | 'delete' | 'send',
+    fields?: DraftFields,
+  ): Promise<ChangeOutcome> {
     const refused = (word: string | null) => (action === 'send' ? refusedSend(word) : refusedDraft(action, word))
     const on = look
-    const ref = on.open?.ref
-    if (!ref) return { done: false, line: null, close: true }
+    const ref = draft.ref
+    // The conversation it answers, read again with it: a send adds the reply to it.
+    const around = draft.reply ? [draft.reply.ref] : []
     let result: ActResult
     try {
       result = await api.act(on.app, ref.id, action, threadId, undefined, fields ? { ...fields } : undefined)
     } catch (error) {
       const word = error instanceof ApiError ? error.error : null
       if (word === 'changed' || word === 'not_found') {
-        void invalidateRefs(queryClient, apps, [ref])
+        void invalidateRefs(queryClient, apps, [ref, ...around])
       }
       return refused(word)
     }
@@ -480,14 +516,26 @@ export function ChatApp({
     }
     if (result.line !== null && threadId !== null) addHandLine(queryClient, api, threadId, result.line, result.changed)
     if (action === 'edit') {
-      await invalidateRefs(queryClient, apps, result.changed)
+      await invalidateRefs(queryClient, apps, [...result.changed, ...around])
+      // A new subject made it a new email: it leaves its conversation, as in Gmail. The focus
+      // goes to its Edit, the draft open alone; else to the subject of the conversation open.
+      if (fields && startsNewEmail(draft, fields.subject) && looks.get(place) === on) {
+        const opened = on.open !== null && sameRef(on.open.ref, ref)
+        handFocusTo(opened ? DRAFT_EDIT_ID : MAIL_HEADING_ID)
+      }
       return { done: true }
     }
-    // Back to the list, if the person is still on the draft deleted or sent.
-    const back = looks.get(place) === on
+    // Back to the list, if the person is still on the draft deleted or sent; a draft in the
+    // conversation open leaves the conversation open.
+    const opened = on.open !== null && sameRef(on.open.ref, ref)
+    const back = opened && looks.get(place) === on
     if (back) looks.set(place, { ...on, open: null })
     itemsGone(queryClient, 'mail', result.changed)
-    await invalidateRefs(queryClient, apps, result.changed)
+    await invalidateRefs(queryClient, apps, [...result.changed, ...around])
+    if (!opened) {
+      if (looks.get(place) === on) handFocusTo(MAIL_HEADING_ID)
+      return { done: true }
+    }
     const pos = on.open?.pos ?? null
     if (back) {
       // The row that took its place, or the one before; else the close button.
@@ -529,9 +577,13 @@ export function ChatApp({
     }
   }
 
-  /** Opens the item `ref` of a row at `pos`: the focus goes to the way back (Mail), or to its heading once drawn (Knowledge). */
+  /**
+   * Opens the item `ref` of a row at `pos`: the focus goes to the way back (Mail; a reply
+   * draft drawn in its conversation then takes it), or to its heading once drawn (Knowledge).
+   */
   function openRow(ref: Ref, pos: number) {
     if (look.app !== 'knowledge') {
+      setArriving(refKey(ref))
       show({ ...look, open: { ref, pos } }, MAIL_BACK_ID)
       return
     }
@@ -551,6 +603,7 @@ export function ChatApp({
     if (here === null) return
     const row = here.pos !== null ? (look.app === 'knowledge' ? knowledgeRowId : mailRowId)(here.pos) : APP_CLOSE_ID
     if (look.app !== 'knowledge') {
+      setArriving(null)
       show({ ...look, open: null }, row)
       return
     }
@@ -648,6 +701,7 @@ export function ChatApp({
       more={ask !== null && items.hasNextPage}
       back={back}
       open={open}
+      conversation={conversation}
       arriving={look.open !== null && arriving === refKey(look.open.ref)}
       failure={failure}
       feed={feed}
