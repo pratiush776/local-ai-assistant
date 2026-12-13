@@ -147,6 +147,9 @@ HEAL_SECONDS = 10.0
 # The names a browser on this Mac reaches the server by.
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 MAIL_SYNC_MINUTES = 3  # how often the copy of the mail is brought up to date
+# How long a save the person asked for waits out chat turns that take the model from it
+# (`gateway.Preempted`), from the request on.
+SAVE_WAIT_SECONDS = 30 * 60
 MAX_CLIP_BYTES = 10 * 1024 * 1024  # the largest clip `/v0/voice/transcribe` takes
 MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024  # the largest file a message can carry
 MAX_ATTACHMENTS = 4  # the most files one message can carry
@@ -988,6 +991,7 @@ def create_app(
     # One harvest at a time in this app: the sweep, or a chat saved on request (its
     # save call, or its delete with unsaved=save).
     harvesting = threading.Lock()
+    closing = threading.Event()  # set as the app shuts down
     timing = threading.Lock()  # one stopwatch line written at a time
     previewing = Preview()
     choosing = threading.Lock()  # one change of Settings (and its file) at a time
@@ -1061,6 +1065,7 @@ def create_app(
             app.state.sweeps = _sweeps(db_path, distill, live, harvesting, keeper)
             app.state.sweeps.start()
             yield
+            closing.set()  # a save waiting for the model stops waiting
             app.state.sweeps.shutdown(wait=False)
             await asyncio.to_thread(live.stop_all)
         finally:
@@ -1093,29 +1098,41 @@ def create_app(
             target=work, args=(thread_id,), name=f"save-{thread_id}", daemon=True
         ).start()
 
-    def harvested(thread_id: str) -> bool:
+    def harvested(thread_id: str) -> bool | None:
         """Harvest the chat now (`harvest.harvest_chat`), one harvest at a time
-        (`harvesting`). False when the harvest is not won, which is logged; a failure
-        is raised."""
+        (`harvesting`, held throughout, so the sweep does not harvest the chat
+        meanwhile). A harvest that gave the model to a person's call
+        (`gateway.Preempted`) is tried again once no person's call has the model
+        (`gateway.wait_unwanted`), until `SAVE_WAIT_SECONDS` from now. False when the
+        harvest is not won, which is logged; None when it did not complete in that
+        time, or the app shut down meanwhile (the chat is left retired and unsaved,
+        for the harvest sweep); a failure is raised."""
+        until = time.monotonic() + SAVE_WAIT_SECONDS
         with harvesting:
-            saved = harvest.harvest_chat(
-                thread_id, datetime.now(UTC), distill=distill, db_path=db_path
-            )
+            while True:
+                try:
+                    saved = harvest.harvest_chat(
+                        thread_id, datetime.now(UTC), distill=distill, db_path=db_path
+                    )
+                    break
+                except gateway.Preempted:
+                    log.info(
+                        "saving the chat %s gave the model to a person; it waits",
+                        thread_id,
+                    )
+                if not gateway.wait_unwanted(until, closing):
+                    return None
         if not saved:
             log.warning("the chat %s was not saved (not claimed); kept", thread_id)
         return saved
 
     def save_now(thread_id: str) -> None:
         """On a worker thread: harvest the chat (`harvested`). The chat stays; a
-        failure is logged. A harvest that gave the model to a person's call
-        (`gateway.Preempted`) leaves the chat retired and unsaved, for the harvest
-        sweep. The chat's hold ends either way."""
+        failure is logged. A save not done in its time, or before the app shut down, is
+        left to the harvest sweep. The chat's hold ends either way."""
         try:
-            harvested(thread_id)
-        except gateway.Preempted:
-            log.info(
-                "the chat %s gave the model to a person; the sweep saves it", thread_id
-            )
+            if harvested(thread_id) is None:
+                log.info("the chat %s was not saved yet; the sweep saves it", thread_id)
         except Exception:
             log.exception("saving the chat %s failed", thread_id)
         finally:
@@ -1124,14 +1141,21 @@ def create_app(
     def save_then_delete(thread_id: str) -> None:
         """On a worker thread: harvest the chat (`harvested`), and delete it if it was
         saved, once the engine's work in it has ended (`runs.Runs.settle`). If the
-        harvest fails or is not won, or that work does not end in time, the chat is kept
-        and the failure is logged. A harvest that gave the model to a person's call
-        (`gateway.Preempted`) keeps the chat, retired and unsaved, for the harvest
-        sweep. Something of the deleted chat that could not be erased is logged as an
-        error by the delete. The chat's hold ends either way."""
+        harvest fails, is not won or does not complete in its time, or that work does
+        not end in time, the chat is kept and the failure is logged. Something of the
+        deleted chat that could not be erased is logged as an error by the delete. The
+        chat's hold ends either way."""
         gone = False
         try:
-            if not harvested(thread_id):
+            saved = harvested(thread_id)
+            if saved is None:
+                log.warning(
+                    "the chat %s was not saved for its delete (%s); kept",
+                    thread_id,
+                    "the app shut down" if closing.is_set() else "out of time",
+                )
+                return
+            if not saved:
                 return
             if not live.settle(thread_id):
                 log.warning("the saved chat %s was not deleted: busy", thread_id)
@@ -1142,12 +1166,6 @@ def create_app(
             gone = outcome in ("deleted", "leftovers")
             if not gone:
                 log.warning("the saved chat %s was not deleted: %s", thread_id, outcome)
-        except gateway.Preempted:
-            log.info(
-                "the chat %s gave the model to a person before its delete; kept for "
-                "the sweep",
-                thread_id,
-            )
         except Exception:
             log.exception(
                 "saving the chat %s before its delete failed; kept", thread_id

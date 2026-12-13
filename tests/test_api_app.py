@@ -11,6 +11,7 @@ import base64
 import contextlib
 import importlib.metadata
 import json
+import logging
 import re
 import sys
 import threading
@@ -1787,29 +1788,172 @@ def test_a_save_now_that_fails_leaves_the_chat_pending(
     assert failure.exc_info is not None  # with its traceback
 
 
+class PreemptedOnce:
+    """A distiller whose first call gives the model to a person's call
+    (`gateway.Preempted`); its later calls save. Each call notes whether a person's
+    call had the model then (`gateway.wanted`)."""
+
+    def __init__(self):
+        self.calls = []
+        self.wanted = []
+
+    def __call__(self, thread, said):
+        self.calls.append((thread.thread_id, thread.status, len(said)))
+        self.wanted.append(gateway.wanted())
+        if len(self.calls) == 1:
+            raise gateway.Preempted("distill")
+
+
+def ask_to_save(client, thread_id, asked):
+    answer = (
+        save(client, thread_id)
+        if asked == "save"
+        else delete(client, thread_id, "save")
+    )
+    assert answer.status_code == 202 and answer.json() == {"memory": "saving"}
+
+
+def saved_as_asked(client, db, thread_id, asked):
+    """The save the person asked for done: the chat saved and kept, or saved and
+    deleted with nothing of it left."""
+    if asked == "save":
+        until(lambda: listed(client, thread_id)["memory"] == "saved", "the save")
+        assert listed(client, thread_id)["deleting"] is False
+    else:
+        until(lambda: listed(client, thread_id) is None, "the delete")
+        assert gone(client, db, thread_id)
+        assert conversations.get_thread(thread_id, db_path=db) is None
+        assert user_messages(db, thread_id) == []
+
+
+def a_person_s_call(model_server):
+    """A person's call that has the model (it holds the gate) until the test finishes
+    it (`body.finish()`, then drain the stream)."""
+    body = Stalled(piece("a"), final())
+    model_server.script(body)
+    stream = gateway.stream_chat(
+        [{"role": "user", "content": "hi"}], purpose="agent_step"
+    )
+    assert next(stream).content == "a"
+    assert gateway.wanted()
+    return stream, body
+
+
+def warnings_in(caplog):
+    return [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
+
+
 @pytest.mark.parametrize("asked", ["save", "save_then_delete"])
-def test_a_save_that_gave_the_model_to_a_person_keeps_the_chat_for_the_sweep(
+def test_a_save_that_gave_the_model_to_a_person_is_tried_again_and_done(
     db, start, model_server, names, ran, caplog, asked
 ):
-    def preempted(thread, said):
-        raise gateway.Preempted("distill")
+    distill = PreemptedOnce()
+    with serving(db, distill=distill) as client:
+        thread_id = chat_in(client, db, "pending")
 
-    with serving(db, distill=preempted) as client:
+        ask_to_save(client, thread_id, asked)
+
+        saved_as_asked(client, db, thread_id, asked)
+        settled()
+    assert distill.calls == [(thread_id, "extracting", 2)] * 2
+    assert not warnings_in(caplog)
+
+
+@pytest.mark.parametrize("asked", ["save", "save_then_delete"])
+def test_a_save_that_gave_the_model_to_a_person_waits_until_the_model_is_free(
+    db, start, model_server, names, ran, monkeypatch, caplog, asked
+):
+    distill = PreemptedOnce()
+    waiting = threading.Event()
+    wait_unwanted = gateway.wait_unwanted
+
+    def noted(until, stop, model=None):
+        waiting.set()
+        return wait_unwanted(until, stop, model)
+
+    monkeypatch.setattr(gateway, "wait_unwanted", noted)
+    with serving(db, distill=distill) as client:
+        thread_id = chat_in(client, db, "pending")
+        stream, body = a_person_s_call(model_server)
+
+        ask_to_save(client, thread_id, asked)
+
+        assert waiting.wait(5)
+        shown = listed(client, thread_id)
+        assert (shown["memory"], shown["deleting"]) == ("saving", asked != "save")
+        refused = client.post(  # the chat's hold is kept while it waits
+            f"/v0/threads/{thread_id}/messages", json={"text": "hi", "client_id": "c9"}
+        )
+        assert refused.status_code == 409 and refused.json() == {"error": "busy"}
+        body.finish()
+        list(stream)  # the person's call ends: the model is free
+
+        saved_as_asked(client, db, thread_id, asked)
+        settled()
+    assert len(distill.calls) == 2
+    assert distill.wanted == [True, False]  # tried again only once the model was free
+    assert not warnings_in(caplog)
+
+
+@pytest.mark.parametrize("asked", ["save", "save_then_delete"])
+def test_a_save_waiting_for_the_model_ends_when_the_app_shuts_down(
+    db, start, model_server, names, ran, caplog, asked
+):
+    caplog.set_level(logging.INFO, logger=api.__name__)
+    distill = PreemptedOnce()
+    stream, body = a_person_s_call(model_server)
+    with serving(db, distill=distill) as client:
         thread_id = chat_in(client, db, "pending")
         entries = record.entries(thread_id, db_path=db)
 
-        if asked == "save":
-            assert save(client, thread_id).status_code == 202
-        else:
-            assert delete(client, thread_id, "save").status_code == 202
-        settled()
+        ask_to_save(client, thread_id, asked)
 
+        until(lambda: distill.calls, "the first try")
+    # `serving` waited for the save's worker while the person's call still had the model
+    assert not workers()
+    body.finish()
+    list(stream)
+    assert len(distill.calls) == 1
+    row = conversations.get_thread(thread_id, db_path=db)
+    assert (row.status, row.extracted_at) == ("retired", None)  # the sweep's, later
+    assert record.entries(thread_id, db_path=db) == entries
+    if asked == "save":
+        assert not warnings_in(caplog)
+        assert "the sweep saves it" in caplog.text  # at info
+    else:  # the person's delete was not done
+        [warning] = warnings_in(caplog)
+        assert "not saved for its delete (the app shut down)" in warning.getMessage()
+
+
+@pytest.mark.parametrize("asked", ["save", "save_then_delete"])
+def test_a_save_not_done_in_its_time_keeps_the_chat(
+    db, start, model_server, names, ran, monkeypatch, caplog, asked
+):
+    monkeypatch.setattr(api, "SAVE_WAIT_SECONDS", 0)
+    caplog.set_level(logging.INFO, logger=api.__name__)
+    distill = PreemptedOnce()
+    with serving(db, distill=distill) as client:
+        thread_id = chat_in(client, db, "pending")
+        entries = record.entries(thread_id, db_path=db)
+        stream, body = a_person_s_call(model_server)
+
+        ask_to_save(client, thread_id, asked)
+
+        settled()  # while the person's call still has the model
         chat = read_thread(client, thread_id)
         assert (chat["memory"], chat["deleting"]) == ("pending", False)
         row = conversations.get_thread(thread_id, db_path=db)
         assert (row.status, row.extracted_at) == ("retired", None)  # the sweep's
         assert record.entries(thread_id, db_path=db) == entries
-    assert not [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
+        body.finish()
+        list(stream)
+    assert len(distill.calls) == 1
+    if asked == "save":
+        assert not warnings_in(caplog)
+        assert "the sweep saves it" in caplog.text  # at info
+    else:  # the person's delete was not done
+        [warning] = warnings_in(caplog)
+        assert "not saved for its delete (out of time)" in warning.getMessage()
 
 
 def test_a_chat_is_not_saved_while_a_turn_runs_in_it(saving_client, db, model_server):

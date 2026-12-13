@@ -1118,6 +1118,42 @@ def test_wanted_says_whether_a_person_s_call_has_the_model(model_server, monkeyp
     assert gateway.wanted("judge:9b") is False  # another model's gate
 
 
+def test_wait_unwanted_returns_once_no_person_s_call_has_the_model(model_server):
+    stop = threading.Event()
+    later = time.monotonic() + 60
+    assert gateway.wait_unwanted(later, stop) is True  # free already
+    first, body = _hold_the_slot(model_server)
+    assert gateway.wait_unwanted(time.monotonic(), stop) is False  # out of time
+    freeing = threading.Event()
+    waiter, box = _in_thread(
+        lambda: (gateway.wait_unwanted(later, stop), freeing.is_set())
+    )
+
+    freeing.set()
+    body.finish()
+    list(first)  # leaving the gate wakes the waiter
+
+    waiter.join(5)
+    assert box["value"] == (True, True)
+
+
+def test_wait_unwanted_ends_when_it_is_stopped(model_server, monkeypatch):
+    monkeypatch.setattr(gateway, "_STOP_CHECK_SECONDS", 0.01)
+    stop = threading.Event()
+    later = time.monotonic() + 60
+    first, body = _hold_the_slot(model_server)
+    waiter, box = _in_thread(lambda: gateway.wait_unwanted(later, stop))
+
+    stop.set()  # nothing on the gate changes: the waiter looks at `stop` by itself
+
+    waiter.join(5)
+    assert box["value"] is False
+    assert gateway.wait_unwanted(later, stop) is False  # stopped before it starts
+    body.finish()
+    list(first)
+    assert gateway.wait_unwanted(later, stop) is False  # free, but stopped
+
+
 # ---------------------------------------------------------------------------
 # 6. Overflow is an error; a reply that hits the window's end is flagged
 # ---------------------------------------------------------------------------

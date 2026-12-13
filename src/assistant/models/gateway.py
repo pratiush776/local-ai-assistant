@@ -492,10 +492,26 @@ class _Gate:
     def wanted(self) -> bool:
         """Whether a foreground call holds the gate or waits for it."""
         with self._changed:
-            holder = self._running
-            return bool(self._waiting["foreground"]) or (
-                holder is not None and holder.lane == "foreground"
-            )
+            return self._wanted()
+
+    def _wanted(self) -> bool:
+        holder = self._running
+        return bool(self._waiting["foreground"]) or (
+            holder is not None and holder.lane == "foreground"
+        )
+
+    def wait_unwanted(self, until: float, stop: threading.Event) -> bool:
+        """Wait until no foreground call holds the gate or waits for it: True then;
+        False once `stop` is set or the monotonic clock reaches `until`. Woken by every
+        change of the gate, and at least every `_STOP_CHECK_SECONDS` to look at
+        `stop`."""
+        with self._changed:
+            while self._wanted():
+                left = until - time.monotonic()
+                if stop.is_set() or left <= 0:
+                    return False
+                self._changed.wait(min(left, _STOP_CHECK_SECONDS))
+            return not stop.is_set()
 
 
 _gates: dict[str, _Gate] = {}
@@ -518,6 +534,21 @@ def wanted(model: str | None = None) -> bool:
     before it starts its next piece of work, so it does not start one only to be
     stopped by that call (`Preempted`)."""
     return _gate_for(model or primary_model()).wanted()
+
+
+# How long a wait for the model (`wait_unwanted`) goes without looking at its stop
+# event: nothing on the gate changes when the waiter's own process is shutting down.
+_STOP_CHECK_SECONDS = 0.5
+
+
+def wait_unwanted(
+    until: float, stop: threading.Event, model: str | None = None
+) -> bool:
+    """Wait until no person's call has `model` (default: the primary model as of now;
+    see `wanted`). True then; False once `stop` is set or the monotonic clock reaches
+    `until`. For work a person asked for that gave the model to a person's call
+    (`Preempted`) and is to be done as soon as the model is free."""
+    return _gate_for(model or primary_model()).wait_unwanted(until, stop)
 
 
 # ================================== generation ==================================
