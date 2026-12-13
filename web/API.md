@@ -550,9 +550,10 @@ address it is to, `preview` the first words of its text (at most 120 characters,
 lines joined by spaces), `when` when it was last changed, written as a Mail row's.
 
 The rows of the other apps: Reminders
-`{"ref", "pos", "text", "when", "date", "time", "done", "overdue"}` (`date` the day as
-stored, `YYYY-MM-DD`, and `time` the time of day, `HH:MM` on a 24-hour clock or `null`:
-what the row's form starts from; `when` is the two as the person reads them); Calendar
+`{"ref", "pos", "text", "when", "date", "time", "done", "overdue", "note"}` (`date` the
+day as stored, `YYYY-MM-DD`, and `time` the time of day, `HH:MM` on a 24-hour clock or
+`null`: what the row's form starts from; `when` is the two as the person reads them;
+`note` the reminder's notes, its extra details, or `null` for none); Calendar
 `{"ref", "pos", "title", "when", "where", "invited_by"}` (`where` may be `null`;
 `invited_by` is the address of who sent an invitation, `null` for the person's own
 event); Clock (still to come today, no tabs) `{"ref", "pos", "text", "when"}`.
@@ -809,12 +810,13 @@ own `update_reminder` makes. The call does not ask: the page asks the person bef
 delete.
 
 - `{"action": "edit", "fields": {"text": "Call the bank about the card", "date":
-  "2024-05-16", "time": "17:00"}}` puts the three fields, all of them, in the reminder's
-  place (the same ref; it moves to its place by day and time, on its tab or onto
-  another): `"line": "You changed the reminder \"Call the bank about the card\"."`. The
-  text is kept with its end spaces cut; `date` is a day, `YYYY-MM-DD`; `time` a time of
-  day as Splash reads one (`17:00`, `5 PM`), or `""` for none. Whether it is done is left
-  as it is.
+  "2024-05-16", "time": "17:00", "note": "Ask for the new card's PIN."}}` puts the three
+  fields, all of them, and `note` when it is given, in the reminder's place (the same
+  ref; it moves to its place by day and time, on its tab or onto another): `"line": "You
+  changed the reminder \"Call the bank about the card\"."`. The text is kept with its end
+  spaces cut; `date` is a day, `YYYY-MM-DD`; `time` a time of day as Splash reads one
+  (`17:00`, `5 PM`), or `""` for none; `note` is kept with its end spaces cut, `""`
+  removes it, and left out it stays as it is. Whether it is done is left as it is.
 - `{"action": "delete"}` deletes the reminder: `"line": "You deleted the reminder \"Call
   the bank\"."`.
 
@@ -824,7 +826,7 @@ by hand meanwhile (`waiting`). Besides the refusals above:
 
 | Case | Answer |
 |---|---|
-| `edit` with `fields` that are not exactly `text`, `date` and `time` | `422` `{"error": "fields"}` |
+| `edit` with `fields` that are not exactly `text`, `date` and `time` (and `note`, optional) | `422` `{"error": "fields"}` |
 | `edit` with a `text` empty after trimming | `422` `{"error": "text"}` |
 | `edit` with a `date` that is not a day `YYYY-MM-DD` | `422` `{"error": "date"}` |
 | `edit` with a `time` that is not a time of day (and not `""`) | `422` `{"error": "time"}` |

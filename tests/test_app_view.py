@@ -157,6 +157,7 @@ def row(pos, rid, text, when, done=False, overdue=False):
         "time": at,
         "done": done,
         "overdue": overdue,
+        "note": None,
     }
 
 

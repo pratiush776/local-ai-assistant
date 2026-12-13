@@ -638,7 +638,8 @@ def test_a_request_with_an_unknown_argument_is_refused_before_any_approval(
     assert "approval_request" not in kinds(events)
     [result] = [e.data for e in events if e.kind == "tool_result"]
     assert result["result"] == (
-        "Error: add_reminder has no argument 'at'. Its arguments: text, date, time."
+        "Error: add_reminder has no argument 'at'. Its arguments: text, date, time, "
+        "note."
     )
     assert (result["ok"], result["ms"]) == (False, None)
     [recorded] = [

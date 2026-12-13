@@ -208,7 +208,7 @@ def test_every_body_agrees_with_its_schema(tool):
             {"text": "x", "date": "2024-05-16", "at": "16:00"},
             (
                 "Error: add_reminder has no argument 'at'. "
-                "Its arguments: text, date, time."
+                "Its arguments: text, date, time, note."
             ),
         ),
         (

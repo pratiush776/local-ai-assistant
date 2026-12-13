@@ -26,9 +26,9 @@ const CALENDAR_TABS: AppTab[] = [
 
 /** Today's reminders of the prototype's mockups. */
 const reminderRows: ReminderRow[] = [
-  { ref: { kind: 'reminder', id: '11' }, pos: 1, text: 'Return the library book', when: 'Saturday, December 5', date: '2026-12-06', time: null, done: false, overdue: true },
-  { ref: { kind: 'reminder', id: '12' }, pos: 2, text: 'Call the dentist', when: 'Sunday, December 6', date: '2026-12-06', time: null, done: false, overdue: false },
-  { ref: { kind: 'reminder', id: '13' }, pos: 3, text: 'Submit the receipt', when: 'Sunday, December 6 at 5:00 PM', date: '2026-12-06', time: '17:00', done: false, overdue: false },
+  { ref: { kind: 'reminder', id: '11' }, pos: 1, text: 'Return the library book', when: 'Saturday, December 5', date: '2026-12-06', time: null, done: false, overdue: true, note: null },
+  { ref: { kind: 'reminder', id: '12' }, pos: 2, text: 'Call the dentist', when: 'Sunday, December 6', date: '2026-12-06', time: null, done: false, overdue: false, note: null },
+  { ref: { kind: 'reminder', id: '13' }, pos: 3, text: 'Submit the receipt', when: 'Sunday, December 6 at 5:00 PM', date: '2026-12-06', time: '17:00', done: false, overdue: false, note: null },
 ]
 
 const calendarRows: CalendarRow[] = [
@@ -253,6 +253,7 @@ describe('the end of a list', () => {
       time: null,
       done: false,
       overdue: false,
+      note: null,
     }))
   /** The markup after the last row: where the list ends. */
   const endOf = (html: string) => html.slice(html.lastIndexOf('</li>'))
@@ -377,7 +378,7 @@ describe('Reminders in the island', () => {
     const [row] = rowsOf(
       reminders({
         chosen: 'done',
-        rows: [{ ref: { kind: 'reminder', id: '9' }, pos: 1, text: 'Water the plants', when: 'Friday, December 4', date: '2026-12-06', time: null, done: true, overdue: false }],
+        rows: [{ ref: { kind: 'reminder', id: '9' }, pos: 1, text: 'Water the plants', when: 'Friday, December 4', date: '2026-12-06', time: null, done: true, overdue: false, note: null }],
       }),
     )
     // Each part of the tick and the text is always drawn; what shows is a fill's scale and
@@ -599,6 +600,7 @@ describe('the focus after a tick', () => {
       time: null,
       done: false,
       overdue: false,
+      note: null,
     }))
 
   it('goes to the tick of the row that took its position, else of the last row', () => {

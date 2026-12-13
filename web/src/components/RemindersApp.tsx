@@ -371,6 +371,10 @@ function Row({
               {row.overdue && 'Overdue · '}
               {row.when}
             </span>
+            {row.note && (
+              // Quiet, under the text: it wraps, and stops at two lines with an ellipsis.
+              <span className="line-clamp-2 basis-full text-meta break-words text-ink-muted">{row.note}</span>
+            )}
             {row.done && <span className="sr-only">Done.</span>}
             {asking && <WaitingLine onGoTo={asking.onGoTo} className="basis-full" />}
           </div>

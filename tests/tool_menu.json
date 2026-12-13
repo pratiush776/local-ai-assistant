@@ -389,6 +389,10 @@
      "time": {
       "type": "string",
       "description": "'HH:MM' (24h). Only if the user gave a time."
+     },
+     "note": {
+      "type": "string",
+      "description": "Extra details, optional."
      }
     },
     "required": [
@@ -453,6 +457,10 @@
      "number": {
       "type": "integer",
       "description": "The reminder's number in the list on the screen."
+     },
+     "note": {
+      "type": "string",
+      "description": "Extra details, optional."
      }
     },
     "required": []

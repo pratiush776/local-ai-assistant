@@ -67,7 +67,7 @@ function ref(value, kind, where) {
 
 const FIELDS = {
   mail: ['sender', 'subject', 'when', 'count', 'unread', 'starred'],
-  reminders: ['text', 'when', 'date', 'time', 'done', 'overdue'],
+  reminders: ['text', 'when', 'date', 'time', 'done', 'overdue', 'note'],
   calendar: ['title', 'when', 'where', 'invited_by'],
   clock: ['text', 'when'],
   knowledge: ['kind', 'title', 'line', 'date', 'progress'],

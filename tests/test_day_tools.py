@@ -193,6 +193,7 @@ def test_a_listed_turn_shows_its_rows_and_a_later_bare_number_is_asked_about(
             "time": "09:00",
             "done": False,
             "overdue": False,
+            "note": None,
         },
         {
             "ref": {"kind": "reminder", "id": receipt},
@@ -203,6 +204,7 @@ def test_a_listed_turn_shows_its_rows_and_a_later_bare_number_is_asked_about(
             "time": "16:00",
             "done": False,
             "overdue": False,
+            "note": None,
         },
     ]
     assert listed[-1].text == "You have 2 reminders today."

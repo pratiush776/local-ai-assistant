@@ -91,7 +91,7 @@ def init_db() -> None:
                 quotes INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS reminders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, date TEXT, time TEXT,
-                done INTEGER DEFAULT 0);
+                done INTEGER DEFAULT 0, note TEXT);
             CREATE TABLE IF NOT EXISTS event_ids (last INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS drafts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT, subject TEXT,
@@ -106,6 +106,11 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE events ADD COLUMN {col} TEXT")
         if "quotes" not in have:
             conn.execute("ALTER TABLE events ADD COLUMN quotes INTEGER DEFAULT 0")
+        # migrate a reminders table created before a reminder carried a note (none:
+        # empty)
+        reminder_cols = {r[1] for r in conn.execute("PRAGMA table_info(reminders)")}
+        if "note" not in reminder_cols:
+            conn.execute("ALTER TABLE reminders ADD COLUMN note TEXT")
         # migrate a drafts table created before the old-drafts sweep marked rows asked
         draft_cols = {r[1] for r in conn.execute("PRAGMA table_info(drafts)")}
         if "asked" not in draft_cols:

@@ -143,6 +143,7 @@ describe("Mail's rows and emails", () => {
     when: 'Today',
     done: false,
     overdue: false,
+    note: null,
   }
   /** A list the assistant showed, as a chat records it. */
   const shown = (app: 'mail' | 'reminders', rows: Row[], open: Ref | null = null): ShownPart => ({

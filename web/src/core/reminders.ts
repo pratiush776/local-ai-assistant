@@ -34,13 +34,15 @@ export function doneChanging(parts: Part[]): Ref[] {
 }
 
 /*
- * A reminder edited or deleted by hand in its row (web/API.md): its text, its day and its
- * time of day. Drawn by components/ReminderEdit.tsx.
+ * A reminder edited or deleted by hand in its row (web/API.md): its text, its notes, its day
+ * and its time of day. Drawn by components/ReminderEdit.tsx.
  */
 
-/** What a reminder edited holds: the three fields of its form, as the inputs hold them. */
+/** What a reminder edited holds: the four fields of its form, as the inputs hold them. */
 export interface ReminderFields {
   text: string
+  /** Its notes, or `''` for none. */
+  note: string
   /** The day, `YYYY-MM-DD`. */
   date: string
   /** The time of day, `HH:MM`, or `''` for none. */
@@ -48,14 +50,24 @@ export interface ReminderFields {
 }
 
 /** The fields of a reminder, in the form's order, with their labels and their inputs' types. */
-export const REMINDER_FIELDS: readonly { name: keyof ReminderFields; label: string; type: 'text' | 'date' | 'time' }[] = [
+export const REMINDER_FIELDS: readonly {
+  name: keyof ReminderFields
+  label: string
+  type: 'text' | 'textarea' | 'date' | 'time'
+}[] = [
   { name: 'text', label: 'Reminder', type: 'text' },
+  { name: 'note', label: 'Notes', type: 'textarea' },
   { name: 'date', label: 'Date', type: 'date' },
   { name: 'time', label: 'Time', type: 'time' },
 ]
 
 /** The fields of the reminder of `row` as it is stored. */
-export const reminderFields = (row: ReminderRow): ReminderFields => ({ text: row.text, date: row.date, time: row.time ?? '' })
+export const reminderFields = (row: ReminderRow): ReminderFields => ({
+  text: row.text,
+  note: row.note ?? '',
+  date: row.date,
+  time: row.time ?? '',
+})
 
 /** The id of a field of the one row's form open. */
 export const reminderFieldId = (name: keyof ReminderFields) => `reminder-${name}`

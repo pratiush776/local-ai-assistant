@@ -1,9 +1,11 @@
 """The user's reminders: `list_reminders`, `add_reminder`, `update_reminder`,
 `delete_reminder`.
 
-A reminder is a text, a day ('YYYY-MM-DD'), an optional time of day ('HH:MM') and
-whether it is done. Every value a request gives is read the way `when` reads days and
-times, and the same reading is the tools' `check`, so a request that can not be carried
+A reminder is a text, a day ('YYYY-MM-DD'), an optional time of day ('HH:MM'), an
+optional note (its extra details; none is stored empty) and whether it is done. A note
+is stored as the request gives it, not marked as written after text by others was read.
+Every value a request gives is read the way `when` reads days and times, and the same
+reading is the tools' `check`, so a request that can not be carried
 out is refused before the user is asked to approve it. A reminder some minutes from now
 (`add_reminder_from_now`) is turned into the `add_reminder` at that day and time once,
 when the request is received (its `settle`), so the card shows and the yes saves the
@@ -55,6 +57,7 @@ NOT_SETTLED = (
     "when the request was received."
 )
 GONE = "Reminder {n} is no longer there."
+NOTES = "Notes"  # a reminder's note, as the page and a question call it
 
 
 def _when(day: str, time: str | None) -> str:
@@ -82,6 +85,12 @@ def _time(value: object) -> str | None:
     return when.time_of_day(value)
 
 
+def _note(value: object) -> str | None:
+    """A note as stored: its spaces at its ends cut; None for an empty one (none)."""
+    note = str(value).strip()
+    return note or None
+
+
 def _ref(reminder_id: int) -> Ref:
     return Ref(reminders_view.KIND, str(reminder_id))
 
@@ -95,7 +104,7 @@ def _row(reminder_id) -> sqlite3.Row | None:
         return None
     with store.connect() as conn:
         return conn.execute(
-            "SELECT id,text,date,time,done FROM reminders WHERE id=?", (rid,)
+            "SELECT id,text,date,time,done,note FROM reminders WHERE id=?", (rid,)
         ).fetchone()
 
 
@@ -149,7 +158,8 @@ def _list_reminders(
     with store.connect() as conn:
         # NULL sorts first: a reminder without a time leads its day
         rows = conn.execute(
-            f"SELECT id,text,date,time FROM reminders WHERE {' AND '.join(where)} "
+            f"SELECT id,text,date,time,note FROM reminders "
+            f"WHERE {' AND '.join(where)} "
             "ORDER BY date,time,id",
             params,
         ).fetchall()
@@ -157,8 +167,11 @@ def _list_reminders(
     if turn() is not None:
         return reminders_view.receipt(date, until, done, none=none)
     if rows:
+        # a note under its reminder, as `list_events` gives an event's
         lines = [
-            f"#{r['id']} · {_when(r['date'], r['time'])} · {r['text']}" for r in rows
+            f"#{r['id']} · {_when(r['date'], r['time'])} · {r['text']}"
+            + (f"\n    note: {r['note']}" if r["note"] else "")
+            for r in rows
         ]
         return listing(lines, SHOWN, "give a date or a range")
     return none
@@ -179,26 +192,34 @@ def _none_found(date: str | None, until: str | None, done: bool | None) -> str:
 # ---------- add ----------
 
 
-def _new(text: str, date: str, time: str | None) -> tuple[str, str, str | None]:
-    """The reminder a request asks for, as stored: (text, day, time)."""
+def _new(
+    text: str, date: str, time: str | None, note: str | None = None
+) -> tuple[str, str, str | None, str | None]:
+    """The reminder a request asks for, as stored: (text, day, time, note)."""
     return (
         _text(text),
         when.day(date).isoformat(),
         _time(time) if time is not None else None,
+        _note(note) if note is not None else None,
     )
 
 
-def _check_add(text: str, date: str, time: str | None = None) -> None:
-    _new(text, date, time)
+def _check_add(
+    text: str, date: str, time: str | None = None, note: str | None = None
+) -> None:
+    _new(text, date, time, note)
 
 
-def _add_reminder(text: str, date: str, time: str | None = None) -> str | ToolResult:
+def _add_reminder(
+    text: str, date: str, time: str | None = None, note: str | None = None
+) -> str | ToolResult:
     """Add it; the result names the new reminder (`changed`), said in a chat turn as
     `reminders_view.said` says it."""
-    text, day, at = _new(text, date, time)
+    text, day, at, note = _new(text, date, time, note)
     with store.connect() as conn:
         rid = conn.execute(
-            "INSERT INTO reminders (text,date,time) VALUES (?,?,?)", (text, day, at)
+            "INSERT INTO reminders (text,date,time,note) VALUES (?,?,?,?)",
+            (text, day, at, note),
         ).lastrowid
     changed = [_ref(rid)]
     if turn() is not None:
@@ -215,13 +236,19 @@ def _add_reminder(text: str, date: str, time: str | None = None) -> str | ToolRe
 
 
 def _card_add(args: dict) -> Card:
-    """The question before a reminder is added: the reminder as it will be saved."""
-    text, day, at = _new(args.get("text"), args.get("date"), args.get("time"))
+    """The question before a reminder is added: the reminder as it will be saved, its
+    note too when it has one."""
+    text, day, at, note = _new(
+        args.get("text"), args.get("date"), args.get("time"), args.get("note")
+    )
+    rows = [Row("Reminder", text), Row("When", _in_words(day, at))]
+    if note is not None:
+        rows.append(Row(NOTES, note))
     return Card(
         kind="reminder",
         title="Add this reminder?",
         action="Add reminder",
-        rows=(Row("Reminder", text), Row("When", _in_words(day, at))),
+        rows=tuple(rows),
         note=None,
         done="Reminder added",
         not_done="Not added",
@@ -290,12 +317,19 @@ def _change(
     date: str | None,
     time: str | None,
     done: bool | None,
+    note: str | None = None,
 ) -> tuple[sqlite3.Row, dict, list[str]]:
     """What a request changes in a stored reminder (`_named`): (the reminder as it
     is, the columns to write, the changes in words). Each way it can not be done is a
-    `Failure`, before anything is written."""
+    `Failure`, before anything is written. An empty note removes it."""
     row = _named(reminder_id, number)
-    if text is None and date is None and time is None and done is not True:
+    if (
+        text is None
+        and date is None
+        and time is None
+        and note is None
+        and done is not True
+    ):
         raise Failure("Nothing to change: give a new date, time or text, or done.")
     new_text = _text(text) if text is not None else row["text"]
     new_day = when.day(date).isoformat() if date is not None else row["date"]
@@ -315,6 +349,10 @@ def _change(
     if new_text != row["text"]:
         columns["text"] = new_text
         changes.append("text changed")
+    new_note = _note(note) if note is not None else row["note"]
+    if new_note != row["note"]:
+        columns["note"] = new_note
+        changes.append("note changed")
     if done is True and not row["done"]:
         columns["done"] = 1
         changes.append("marked done")
@@ -354,7 +392,7 @@ def _settle_update(args: dict, waiting: dict | None) -> tuple[str, dict]:
         if _row(args["reminder_id"]) is not None:
             return "update_reminder", args
     corrected = dict(waiting["arguments"])
-    for key in ("text", "date", "time"):
+    for key in ("text", "date", "time", "note"):
         if args.get(key) is not None:
             corrected[key] = args[key]
     if isinstance(corrected.get("time"), str) and not corrected["time"].strip():
@@ -369,8 +407,9 @@ def _check_update(
     time: str | None = None,
     done: bool | None = None,
     number=None,
+    note: str | None = None,
 ) -> None:
-    _change(reminder_id, number, text, date, time, done)
+    _change(reminder_id, number, text, date, time, done, note)
 
 
 def _update_reminder(
@@ -380,10 +419,11 @@ def _update_reminder(
     time: str | None = None,
     done: bool | None = None,
     number=None,
+    note: str | None = None,
 ) -> str | ToolResult:
     """Change it; the result names the reminder (`changed`), said in a chat turn as
     `reminders_view.said` says it (marked done when that is all that changed)."""
-    row, columns, changes = _change(reminder_id, number, text, date, time, done)
+    row, columns, changes = _change(reminder_id, number, text, date, time, done, note)
     with store.connect() as conn:
         conn.execute(
             f"UPDATE reminders SET {', '.join(f'{c}=?' for c in columns)} WHERE id=?",
@@ -418,6 +458,7 @@ def _card_update(args: dict) -> Card:
         args.get("date"),
         args.get("time"),
         args.get("done"),
+        args.get("note"),
     )
     now = {**dict(row), **columns}
     when_now = _in_words(now["date"], now["time"])
@@ -426,6 +467,10 @@ def _card_update(args: dict) -> Card:
         Row("Reminder", now["text"], row["text"] if "text" in columns else None),
         Row("When", when_now, when_was if when_now != when_was else None),
     ]
+    if now["note"] is not None:
+        rows.append(Row(NOTES, now["note"], row["note"] if "note" in columns else None))
+    elif row["note"] is not None:  # removed
+        rows.append(Row(NOTES, "", row["note"]))
     if "done" in columns:
         rows.append(Row("Status", "Done", "Not done"))
     return Card(
@@ -495,6 +540,7 @@ _NUMBER = {
     "type": "integer",
     "description": "The reminder's number in the list on the screen.",
 }
+_NOTE = {"type": "string", "description": "Extra details, optional."}
 
 list_reminders = Tool(
     name="list_reminders",
@@ -528,6 +574,7 @@ add_reminder = Tool(
                 "type": "string",
                 "description": "'HH:MM' (24h). Only if the user gave a time.",
             },
+            "note": _NOTE,
         },
         "required": ["text", "date"],
     },
@@ -573,6 +620,7 @@ update_reminder = Tool(
                 "description": "true when the user has done it.",
             },
             "number": _NUMBER,
+            "note": _NOTE,
         },
         "required": [],
     },

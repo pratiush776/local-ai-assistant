@@ -15,8 +15,8 @@ const FIELD =
   'min-h-11 w-full rounded-row border border-rule bg-transparent px-3.5 py-2 text-message text-ink aria-invalid:border-ink'
 
 /**
- * A reminder's row edited in place: its text, its day and its time of day (native pickers;
- * the time may be left empty), each labelled; under them "Save", "Cancel" and, apart,
+ * A reminder's row edited in place: its text, its notes (may be left empty), its day and its
+ * time of day (native pickers; the time may be left empty), each labelled; under them "Save", "Cancel" and, apart,
  * "Delete", and the line of a refusal. The focus starts in the text. Escape cancels (in the
  * confirm, it keeps the reminder). "Delete" puts its confirm in the buttons' place. A
  * refusal about one field puts the focus in it; one that closes the form, or a change made,
@@ -38,7 +38,7 @@ export function ReminderEdit({
   const [saving, setSaving] = useState(false)
   const [line, setLine] = useState<string | null>(null)
   const [flagged, setFlagged] = useState<keyof ReminderFields | null>(null)
-  const fields = useRef<Partial<Record<keyof ReminderFields, HTMLInputElement | null>>>({})
+  const fields = useRef<Partial<Record<keyof ReminderFields, HTMLInputElement | HTMLTextAreaElement | null>>>({})
   const deleteButton = useRef<HTMLButtonElement>(null)
   const keepButton = useRef<HTMLButtonElement>(null)
 
@@ -92,31 +92,38 @@ export function ReminderEdit({
       className="col-span-2 flex min-w-0 flex-col gap-3 pt-2 pb-3"
     >
       <div className="flex flex-wrap gap-x-3 gap-y-3">
-        {REMINDER_FIELDS.map(({ name, label, type }) => (
-          <div
-            key={name}
-            // The day and the time share a line while each has its 9rem, else stack.
-            className={`flex flex-col gap-1.5 ${name === 'text' ? 'min-w-0 basis-full' : 'min-w-[9rem] flex-1'}`}
-          >
-            <label htmlFor={reminderFieldId(name)} className="text-meta font-medium text-ink-muted">
-              {label}
-            </label>
-            <input
-              ref={(element) => {
-                fields.current[name] = element
-              }}
-              id={reminderFieldId(name)}
-              type={type}
-              value={form[name]}
-              readOnly={saving || deleting}
-              autoComplete="off"
-              aria-invalid={flagged === name || undefined}
-              aria-describedby={flagged === name && line !== null ? lineId : undefined}
-              onChange={(event) => setForm({ ...form, [name]: event.target.value })}
-              className={`${FIELD} ${type === 'text' ? '' : 'tabular-nums'}`}
-            />
-          </div>
-        ))}
+        {REMINDER_FIELDS.map(({ name, label, type }) => {
+          const shared = {
+            ref: (element: HTMLInputElement | HTMLTextAreaElement | null) => {
+              fields.current[name] = element
+            },
+            value: form[name],
+            readOnly: saving || deleting,
+            autoComplete: 'off',
+            'aria-invalid': flagged === name || undefined,
+            'aria-describedby': flagged === name && line !== null ? lineId : undefined,
+            onChange: (event: { target: { value: string } }) => setForm({ ...form, [name]: event.target.value }),
+          }
+          return (
+            <div
+              key={name}
+              // The text and the notes take the whole line; the day and the time share one
+              // while each has its 9rem, else stack.
+              className={`flex flex-col gap-1.5 ${
+                type === 'text' || type === 'textarea' ? 'min-w-0 basis-full' : 'min-w-[9rem] flex-1'
+              }`}
+            >
+              <label htmlFor={reminderFieldId(name)} className="text-meta font-medium text-ink-muted">
+                {label}
+              </label>
+              {type === 'textarea' ? (
+                <textarea id={reminderFieldId(name)} {...shared} rows={2} className={`${FIELD} resize-y`} />
+              ) : (
+                <input id={reminderFieldId(name)} type={type} {...shared} className={`${FIELD} ${type === 'text' ? '' : 'tabular-nums'}`} />
+              )}
+            </div>
+          )
+        })}
       </div>
       {deleting ? (
         <div role="group" aria-labelledby={confirmId} className="flex flex-col gap-2">

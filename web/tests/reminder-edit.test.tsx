@@ -17,7 +17,7 @@ import type { ReminderRow } from '../src/core/types'
 const noop = () => {}
 const free: RowWait = () => null
 
-const row = (id: string, pos: number, text: string, time: string | null = null): ReminderRow => ({
+const row = (id: string, pos: number, text: string, time: string | null = null, note: string | null = null): ReminderRow => ({
   ref: { kind: 'reminder', id },
   pos,
   text,
@@ -26,9 +26,11 @@ const row = (id: string, pos: number, text: string, time: string | null = null):
   time,
   done: false,
   overdue: false,
+  note,
 })
 
-const ROWS = [row('11', 1, 'Call the dentist'), row('12', 2, 'Submit the receipt', '17:00')]
+const NOTE = 'Ask about moving the cleaning to the morning & bring the card'
+const ROWS = [row('11', 1, 'Call the dentist', null, NOTE), row('12', 2, 'Submit the receipt', '17:00')]
 
 const rows = (wait: RowWait = free) =>
   renderToStaticMarkup(
@@ -80,6 +82,27 @@ describe('a reminder row edited by hand', () => {
     expect(form(ROWS[0])).toMatch(/id="reminder-time" type="time"[^>]*value=""/)
   })
 
+  it('shows a note quietly under the text, wrapping, cut at two lines; a row with none shows none', () => {
+    const html = rows()
+    const [note] = /<span class="[^"]*">Ask about moving[^<]*<\/span>/.exec(html) ?? ['']
+    expect(note).toContain('Ask about moving the cleaning to the morning &amp; bring the card')
+    for (const look of ['text-meta', 'text-ink-muted', 'line-clamp-2', 'basis-full', 'break-words']) {
+      expect(note).toContain(look)
+    }
+    expect(html.indexOf('Call the dentist')).toBeLessThan(html.indexOf('Ask about moving'))
+    expect(html.match(/line-clamp-2/g)).toHaveLength(1)
+  })
+
+  it('has a Notes box between the text and the date, from the note as stored', () => {
+    const html = form(ROWS[0])
+    expect(html).toMatch(/<label for="reminder-note"[^>]*>Notes<\/label><textarea[^>]*id="reminder-note"/)
+    expect(html).toContain(`${NOTE.replace('&', '&amp;')}</textarea>`)
+    const at = (id: string) => html.indexOf(`id="${id}"`)
+    expect(at('reminder-text')).toBeLessThan(at('reminder-note'))
+    expect(at('reminder-note')).toBeLessThan(at('reminder-date'))
+    expect(form(ROWS[1])).toMatch(/<textarea[^>]*id="reminder-note"[^>]*><\/textarea>/)
+  })
+
   it('has Save, Cancel and Delete, and nothing else to press', () => {
     const buttons = [...form(ROWS[0]).matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => m[1].replace(/<[^>]+>/g, ''))
     expect(buttons).toEqual(['Save', 'Cancel', 'Delete'])
@@ -87,8 +110,8 @@ describe('a reminder row edited by hand', () => {
   })
 
   it('holds the stored fields, a time of none as an empty one', () => {
-    expect(reminderFields(ROWS[0])).toEqual({ text: 'Call the dentist', date: '2026-12-06', time: '' })
-    expect(reminderFields(ROWS[1])).toEqual({ text: 'Submit the receipt', date: '2026-12-06', time: '17:00' })
+    expect(reminderFields(ROWS[0])).toEqual({ text: 'Call the dentist', note: NOTE, date: '2026-12-06', time: '' })
+    expect(reminderFields(ROWS[1])).toEqual({ text: 'Submit the receipt', note: '', date: '2026-12-06', time: '17:00' })
   })
 
   it('asks before a delete in its own words', () => {

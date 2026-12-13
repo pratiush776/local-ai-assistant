@@ -493,11 +493,11 @@ function draftOpen(draft) {
 
 /**
  * The reminders as the stand-in starts with them: their id, their text, their day (in days
- * from today), the time of day if any, and whether they are done.
+ * from today), the time of day if any, whether they are done, and a note when one has it.
  */
 const REMINDERS_AT_START = [
   { text: 'Return the library book', day: -1, time: null, done: false },
-  { text: 'Call the dentist', day: 0, time: null, done: false },
+  { text: 'Call the dentist', day: 0, time: null, done: false, note: 'Ask about moving the cleaning to the morning.' },
   { text: 'Submit the receipt', day: 0, time: '5:00 PM', done: false },
   { text: 'Pay the electricity bill', day: 2, time: '9:00 AM', done: false },
   { text: 'Book the train to Lisbon', day: 5, time: null, done: false },
@@ -982,6 +982,7 @@ const APPS = {
       time: r.time ? clock24(r.time) : null,
       done: r.done,
       overdue: !r.done && r.day < 0,
+      note: r.note ?? null,
     }),
     open: null,
   },
@@ -2596,14 +2597,16 @@ async function act(req, res, name, id, read) {
   return json(res, 200, { changed: [ref], line: turn ? line : null })
 }
 
-/** The fields of a reminder's edit (web/API.md): exactly these three, each a string. */
+/** The fields of a reminder's edit (web/API.md): these three, each a string, and `note`. */
 const REMINDER_FIELDS = ['text', 'date', 'time']
+const REMINDER_NOTE = 'note'
+
 
 /**
  * A reminder ticked, edited or deleted by hand (web/API.md): a tick as `act` makes it; an
  * edit or a delete changed at once, the quiet line naming the reminder by its text (as it is
  * after an edit, as it was for a delete). Refusals of an edit, in the backend's order:
- * `fields` that are not the three strings (`fields`), an empty text (`text`), a day that is
+ * `fields` that are not the three strings (and `note`, optional) (`fields`), an empty text (`text`), a day that is
  * not `YYYY-MM-DD` (`date`), a time that is not `HH:MM` nor empty (`time`), the reminder as
  * it is already (`unchanged`); a text holding "meanwhile" (Splash changes the reminder
  * first: `changed`).
@@ -2639,21 +2642,26 @@ async function actOnReminder(req, res, id) {
   } else {
     const given = fields ?? {}
     const names = Object.keys(given)
-    if (names.length !== REMINDER_FIELDS.length || !REMINDER_FIELDS.every((name) => names.includes(name))) {
+    const known = names.filter((name) => name !== REMINDER_NOTE)
+    if (known.length !== REMINDER_FIELDS.length || !REMINDER_FIELDS.every((name) => known.includes(name))) {
       return json(res, 422, { error: 'fields' })
     }
+    // a note left out stays as it is; an empty one removes it
+    const note = Object.hasOwn(given, REMINDER_NOTE) ? given.note.trim() || null : (item.note ?? null)
     const text = given.text.trim()
     const day = dayFrom(given.date.trim())
     const time = given.time.trim() === '' ? null : clock12(given.time.trim())
     if (!text) return json(res, 422, { error: 'text' })
     if (day === null) return json(res, 422, { error: 'date' })
     if (given.time.trim() !== '' && time === null) return json(res, 422, { error: 'time' })
-    if (text === item.text && day === item.day && time === item.time) return json(res, 422, { error: 'unchanged' })
+    if (text === item.text && day === item.day && time === item.time && note === (item.note ?? null)) {
+      return json(res, 422, { error: 'unchanged' })
+    }
     if (text.toLowerCase().includes('meanwhile')) {
       item.text = `${item.text}, as Splash wrote it again`
       return json(res, 409, { error: 'changed' })
     }
-    Object.assign(item, { text, day, time })
+    Object.assign(item, { text, day, time, note })
     line = `You changed the reminder "${item.text}".`
   }
   const turn = thread && !thread.deleting ? thread.turns.at(-1) : undefined

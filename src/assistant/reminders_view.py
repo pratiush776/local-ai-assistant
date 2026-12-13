@@ -79,13 +79,15 @@ CHANGED = ('Changed "{text}" ({changes}).', 'Changed: "{text}", now {when}.')
 DELETED = ('Deleted "{text}".', 'Deleted: "{text}".')
 ADDED = ('Added "{text}" for {stored}.', 'Added: "{text}", {when}.')
 
-_COLUMNS = "id,text,date,time,done"
+_COLUMNS = "id,text,date,time,done,note"
 
-# The changes by hand besides a tick (`Reminders.act`), and the fields of an edit.
+# The changes by hand besides a tick (`Reminders.act`), and the fields of an edit (its
+# note may be left out: then it is not changed).
 EDIT, DELETE = "edit", "delete"
 FIELDS = ("text", "date", "time")
+NOTE = "note"
 # A reminder as it was read: the write that changes it by hand holds only while it is so.
-_AS_READ = "text IS ? AND date IS ? AND time IS ? AND done IS ?"
+_AS_READ = "text IS ? AND date IS ? AND time IS ? AND done IS ? AND note IS ?"
 
 
 @dataclass(frozen=True)
@@ -153,8 +155,9 @@ def _found(asked: _Asked, tab: str | None) -> list[sqlite3.Row]:
 def _item(row: sqlite3.Row) -> Item:
     """A stored reminder as a list shows it: its text, when it is (as the person reads
     it, and as stored, its day and time, for the form that edits it), whether it is
-    done and whether it is overdue; its line for the model is
-    `Call the bank | Friday, December 4 at 5:00 PM | overdue`."""
+    done and whether it is overdue, and its note (None for none); its line for the
+    model is `Call the bank | Friday, December 4 at 5:00 PM | overdue`, without the
+    note."""
     text = row["text"]
     at = when.in_words(Day.fromisoformat(row["date"]), row["time"])
     done = bool(row["done"])
@@ -173,6 +176,7 @@ def _item(row: sqlite3.Row) -> Item:
             "time": row["time"],
             "done": done,
             "overdue": overdue,
+            "note": row["note"],
         },
         " | ".join(parts),
     )
@@ -288,12 +292,12 @@ class Reminders:
         fields: dict[str, str] | None = None,
     ) -> Sequence[Ref]:
         """Mark the reminder done ("done") or not done ("undone"); or edit it ("edit",
-        with its `fields` ``text``, ``date`` and ``time``, all three) or delete it
-        ("delete"). An edit is checked by the reminder tools' own checks
-        (`tools.reminders`): an empty text (`BadRequest` "text"), a day that is not
-        YYYY-MM-DD ("date"), a time that can not be read ("time"; an empty one leaves
-        the reminder with no time), the reminder as it is already ("unchanged");
-        `fields` that are not those three strings is "fields". An edit or a delete is
+        with its `fields` ``text``, ``date`` and ``time``, all three, and ``note`` when
+        it changes) or delete it ("delete"). An edit is checked by the reminder tools'
+        own checks (`tools.reminders`): an empty text (`BadRequest` "text"), a day that
+        is not YYYY-MM-DD ("date"), a time that can not be read ("time"; an empty one
+        leaves the reminder with no time), the reminder as it is already ("unchanged");
+        an empty note removes it; `fields` that are not those strings is "fields". An edit or a delete is
         refused when the reminder changed between its read here and the write
         (`Conflict` "changed"); `NotFound` when it is gone."""
         if action not in self.actions:
@@ -326,7 +330,7 @@ def _by_hand(
     row = stored([id]).get(id)
     if row is None:
         raise NotFound(id)
-    as_read = [row["text"], row["date"], row["time"], row["done"]]
+    as_read = [row["text"], row["date"], row["time"], row["done"], row["note"]]
     if action == DELETE:
         store.ensure_ready()
         with store.connect() as conn:
@@ -336,7 +340,7 @@ def _by_hand(
         if not gone:
             _not_written(id)
         return [Ref(KIND, str(rid))]
-    text, day, at = _edit_fields(fields)
+    text, day, at, note = _edit_fields(fields)
     for word, check, value in (
         ("text", tool._text, text),
         ("date", when.day, day),
@@ -347,7 +351,7 @@ def _by_hand(
         except Failure:
             raise BadRequest(word) from None
     try:
-        _, columns, _ = tool._change(rid, None, text, day, at, None)
+        _, columns, _ = tool._change(rid, None, text, day, at, None, note)
     except Failure:  # the checks above passed: it reads that way, or it is gone
         if not stored([id]):
             raise NotFound(id) from None
@@ -363,14 +367,19 @@ def _by_hand(
     return [Ref(KIND, str(rid))]
 
 
-def _edit_fields(fields: dict[str, str] | None) -> tuple[str, str, str]:
-    """An edit's ``text``, ``date`` and ``time``: exactly those three, each a string;
-    any other `fields` is a `BadRequest` ("fields")."""
-    if not isinstance(fields, dict) or set(fields) != set(FIELDS):
+def _edit_fields(
+    fields: dict[str, str] | None,
+) -> tuple[str, str, str, str | None]:
+    """An edit's ``text``, ``date`` and ``time``, and its ``note`` (None when it is left
+    out): exactly those, each a string; any other `fields` is a `BadRequest`
+    ("fields")."""
+    if not isinstance(fields, dict):
         raise BadRequest("fields")
-    if not all(isinstance(fields[name], str) for name in FIELDS):
+    if set(fields) not in (set(FIELDS), {*FIELDS, NOTE}):
         raise BadRequest("fields")
-    return fields["text"], fields["date"], fields["time"]
+    if not all(isinstance(value, str) for value in fields.values()):
+        raise BadRequest("fields")
+    return fields["text"], fields["date"], fields["time"], fields.get(NOTE)
 
 
 def _not_written(id: str) -> None:
@@ -414,7 +423,12 @@ def receipt(
         answer = LISTED_ONE.format(what=what)
     else:
         answer = LISTED.format(count=APP.count(count), what=what)
-    details = "\n".join(f"{n}. {item.line}" for n, item in enumerate(items, 1))
+    # each followed by its note, as `list_events`' details give an event's
+    details = "\n".join(
+        f"{n}. {item.line}"
+        + (f"\n   note: {item.fields['note']}" if item.fields["note"] else "")
+        for n, item in enumerate(items, 1)
+    )
     return ToolResult(
         APP.shown(count, what, total),
         data={"answer": answer, "details": details, "shown": shown},

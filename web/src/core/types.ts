@@ -437,6 +437,8 @@ export interface ReminderRow {
   done: boolean
   /** Not done, and of a day before today. */
   overdue: boolean
+  /** Its notes, the person's extra details, or `null` for none. */
+  note: string | null
 }
 
 /** One event of a Calendar list, at its position on the list. */

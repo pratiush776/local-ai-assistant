@@ -90,6 +90,7 @@ def test_each_reminders_tab_lists_its_rows_with_their_fields(conn):
             "time": "17:00",
             "done": False,
             "overdue": True,
+            "note": None,
         },
         {
             "ref": {"kind": "reminder", "id": untimed},
@@ -99,6 +100,7 @@ def test_each_reminders_tab_lists_its_rows_with_their_fields(conn):
             "time": None,
             "done": False,
             "overdue": False,
+            "note": None,
         },
         {
             "ref": {"kind": "reminder", "id": today},
@@ -108,6 +110,7 @@ def test_each_reminders_tab_lists_its_rows_with_their_fields(conn):
             "time": "16:00",
             "done": False,
             "overdue": False,
+            "note": None,
         },
     ]
     assert (first.what, first.next) == ("today", None)
