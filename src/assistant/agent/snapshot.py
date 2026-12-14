@@ -646,7 +646,10 @@ def render(snapshot: Snapshot) -> Rendered:
         item.outside_text for _, item in shown
     )
     parts: list[str] = []
-    if not snapshot.rows and snapshot.open is None and not _empty(provider, snapshot):
+    if words.face is not None and not snapshot.rows and snapshot.open is None:
+        # an app whose screen draws no list (Clock): its one line
+        parts.append(words.face)
+    elif not snapshot.rows and snapshot.open is None and not _empty(provider, snapshot):
         # no rows given, and the list is not known to be empty: still loading, say
         label = snapshot.what.label if snapshot.what is not None else words.nouns
         parts.append(

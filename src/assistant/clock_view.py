@@ -37,6 +37,9 @@ EMPTY = (
     "Clock is open on the screen. It shows the time; no reminders are still to come "
     "today."
 )
+# What the model reads while Clock is open: its screen draws the time alone, no list
+# (the page's Clock has no "today" section since 2026-12-13). Not sampled.
+FACE = "Clock is open on the screen. It shows the time."
 
 
 def _item(row: sqlite3.Row) -> Item:
@@ -120,4 +123,5 @@ APP = app_view.App(
     rows_tail=ROWS_TAIL,
     outside_text=False,  # the user's own reminders
     empty=EMPTY,
+    face=FACE,
 )

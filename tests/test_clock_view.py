@@ -133,7 +133,10 @@ def test_with_clock_open_the_model_reads_the_reminders_still_to_come(
     assert engine._read_by(record.turn_entries(thread, turn_id, db_path=db)) == []
 
 
-def test_clock_with_nothing_still_to_come_says_so(model_server, thread, db):
+def test_clock_open_with_no_rows_on_the_page_says_it_shows_the_time(
+    model_server, thread, db
+):
+    # the page's Clock draws the time alone, so it reports no rows
     with store.connect() as conn:
         conn.execute(
             "INSERT INTO reminders (text,date,time) VALUES ('Pay rent', ?, '09:00')",
@@ -143,7 +146,7 @@ def test_clock_with_nothing_still_to_come_says_so(model_server, thread, db):
 
     turn(thread, db, "anything left?", screen=opened(thread, db))
 
-    assert newest_message(model_server) == f"{CLOCK_EMPTY}\n\nanything left?"
+    assert newest_message(model_server) == f"{clock_view.FACE}\n\nanything left?"
 
 
 def test_clock_shows_at_most_twenty_and_the_model_reads_them(model_server, thread, db):

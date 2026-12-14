@@ -199,6 +199,9 @@ class App:
     rows_tail: str
     outside_text: bool
     empty: str | None = None
+    # What the model reads while the app is open, when its screen draws no list at all
+    # (Clock: the time alone). None: the app draws its rows.
+    face: str | None = None
     open_tool: str | None = None
     open_head: str = ""
     open_tail: str = ""
