@@ -14,7 +14,7 @@ import { Splash } from '../components/Splash'
 import { UserMessage } from '../components/UserMessage'
 import { WaitingStack } from '../components/WaitingStack'
 import { ApiError } from '../core/api'
-import { APP_SWITCHER_ID, appName } from '../core/apps'
+import { APP_SWITCHER_ID, appName, fitsContent } from '../core/apps'
 import { replacedIds, shownParts, waitingDecision } from '../core/decisions'
 import { endingFor } from '../core/endings'
 import type { LiveEntry } from '../core/live'
@@ -303,7 +303,14 @@ function ConversationView({ threadId }: { threadId: string }) {
       </div>
 
       {phase !== 'closed' && shown !== null && (
-        <Island ref={island} phase={phase} unfolding={unfolding} folded={folded} label={appName(shown.app)}>
+        <Island
+          ref={island}
+          phase={phase}
+          unfolding={unfolding}
+          folded={folded}
+          label={appName(shown.app)}
+          fits={fitsContent(shown.app)}
+        >
           <ChatApp
             place={threadId}
             threadId={threadId}

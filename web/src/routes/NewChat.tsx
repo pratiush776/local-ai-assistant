@@ -5,7 +5,7 @@ import { ChatApp } from '../components/ChatApp'
 import { Composer, MESSAGE_FIELD_ID, type MessageOptions } from '../components/Composer'
 import { Island } from '../components/Island'
 import { Splash } from '../components/Splash'
-import { appName } from '../core/apps'
+import { appName, fitsContent } from '../core/apps'
 import { NEW_CHAT } from '../core/looks'
 import { greeting } from '../core/time'
 import type { Screen } from '../core/types'
@@ -315,6 +315,7 @@ export function NewChat() {
           unfolding={unfolding}
           folded={folded}
           label={appName(shown.app)}
+          fits={fitsContent(shown.app)}
           welcome
         >
           <ChatApp place={NEW_CHAT} threadId={null} look={shown} island={island} phase={phase} screenRef={screen} />

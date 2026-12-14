@@ -11,6 +11,11 @@
   --text-display--line-height: 1.05;
   --text-display--letter-spacing: -0.03em;
   --text-display--font-weight: 700;
+  /* The Clock's time: it follows the island's width (`cqi`, inside the island's face). */
+  --text-clock: clamp(2.75rem, 1.75rem + 6cqi, 4rem);
+  --text-clock--line-height: 1;
+  --text-clock--letter-spacing: -0.03em;
+  --text-clock--font-weight: 700;
   --text-title: 1.125rem;
   --text-title--letter-spacing: -0.01em;
   --text-title--font-weight: 700;
@@ -582,9 +587,9 @@
    * fading in over the last third.
    *
    * Its size is one rule for every app: as wide as the screen allows up to 50rem; as high
-   * as its content, never under the floor (a head, its controls and about three rows) and
-   * never over the cap (62% of the window, and never so high that the newest reply and the
-   * message box go under it). Where the two meet on a short window, the cap wins. The
+   * as its content, never under the floor (a head, its controls and about three rows; an
+   * app that is no list, the Clock, has none: `data-fits`) and never over the cap (62% of
+   * the window, and never so high that the newest reply and the message box go under it). Where the two meet on a short window, the cap wins. The
    * section is always laid out at the cap and the clip shows its top `--island-h`, so a
    * change of height is a transition of the clip (`island-fit`, once the island has grown,
    * `data-grown`): it eases and turns back from where it is, and nothing under the shown
@@ -609,6 +614,9 @@
     display: flex;
     justify-content: center;
     pointer-events: none;
+  }
+  .island-wrap[data-fits] {
+    --island-floor: 0rem;
   }
   @media (width < 32.5rem) {
     .island-wrap {

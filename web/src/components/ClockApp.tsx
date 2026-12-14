@@ -20,21 +20,24 @@ function subscribeMinute(onMinute: () => void): () => void {
 const currentMinute = () => Math.floor(Date.now() / MINUTE_MS)
 
 /**
- * The time, large (the display face, figures of one width, its half of the day smaller),
- * and the date under it: the page's own, turning with each minute of its clock. The Clock
- * is an app of this device, and this is all it draws. Not read out as it turns.
+ * The time as the hero, centred under the island's title: the clock face (the display
+ * face at its own size, `text-clock`, figures of one width, on one line, its half of the
+ * day smaller and quieter), and under it one quiet line, the weekday and the date. The
+ * page's own, turning with each minute of its clock (no seconds, so nothing ticks or
+ * shifts within a minute). The Clock is an app of this device, and this is all it draws;
+ * the island is as high as it (`fitsContent`). Not read out as it turns.
  */
 export function ClockFace() {
   const minute = useSyncExternalStore(subscribeMinute, currentMinute, currentMinute)
   const face = clockFace(minute * MINUTE_MS)
   return (
-    <div className="flex shrink-0 flex-col gap-1 px-5 pt-3 pb-5 @max-[32rem]:px-3.5 @max-[32rem]:pt-2 @max-[32rem]:pb-3.5">
-      <p className="font-display text-display tabular-nums">
+    <div className="flex shrink-0 flex-col items-center gap-1.5 px-5 pt-1 pb-3 text-center @max-[32rem]:px-3.5 @max-[32rem]:pb-2">
+      <p className="font-display text-clock whitespace-nowrap tabular-nums">
         {face.time}
         {face.period !== null && (
           <>
             {' '}
-            <span className="text-[0.45em] tracking-normal">{face.period}</span>
+            <span className="text-[0.4em] tracking-normal text-ink-muted">{face.period}</span>
           </>
         )}
       </p>

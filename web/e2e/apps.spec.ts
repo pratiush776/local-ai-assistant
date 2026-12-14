@@ -401,6 +401,45 @@ test.describe('the Clock', () => {
     await page.clock.fastForward('02:00')
     await expect(time).toHaveText('3:09 AM')
   })
+
+  test('the island fits the Clock: no floor, no empty area under the date; the time on one line, inside the island, at every check width', async ({ page }) => {
+    // 12:58 PM: the widest time of a 12-hour clock, on a Wednesday in September.
+    await page.clock.install({ time: new Date('2031-09-17T16:58:05Z') })
+    await openNewChat(page)
+    await openApp(page, 'Clock')
+    await grown(page)
+    const app = island(page, 'Clock')
+    const time = app.locator('p.font-display')
+    await expect(time).toHaveText('12:58 PM')
+    for (const width of [320, 390, 720, 1440]) {
+      await page.setViewportSize({ width, height: HEIGHT })
+      await still(page)
+      const fit = await page.evaluate(() => {
+        const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+        const section = document.querySelector<HTMLElement>('.island')!
+        const content = document.querySelector<HTMLElement>('.island-content')!
+        const clock = document.querySelector<HTMLElement>('.island-content p.font-display')!
+        const date = clock.nextElementSibling as HTMLElement
+        const shown = parseFloat(section.style.getPropertyValue('--island-h'))
+        return {
+          shown,
+          floor: 20 * rem,
+          // What is under the date, to the island's shown edge.
+          under: content.getBoundingClientRect().top + shown - date.getBoundingClientRect().bottom,
+          rem,
+          lines: Math.round(clock.getBoundingClientRect().height / parseFloat(getComputedStyle(clock).lineHeight)),
+          inside: clock.getBoundingClientRect().right <= content.getBoundingClientRect().right,
+          clipped: clock.scrollWidth > clock.clientWidth,
+        }
+      })
+      expect(fit.shown, `at ${width}`).toBeLessThan(fit.floor)
+      expect(fit.under, `at ${width}`).toBeLessThanOrEqual(2 * fit.rem)
+      expect(fit, `at ${width}`).toMatchObject({ lines: 1, inside: true, clipped: false })
+      if (width === 720 || width === 390) {
+        await page.screenshot({ path: join(test.info().project.outputDir, 'clock', `clock-${width}-light.png`) })
+      }
+    }
+  })
 })
 
 /** The button at the head of the island that switches app, `name` being the open one. */

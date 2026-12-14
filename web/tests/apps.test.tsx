@@ -6,7 +6,7 @@ import { ASKING, GO_TO_CHAT, type ListFeed } from '../src/components/AppList'
 import { AppShell, type RowWait } from '../src/components/AppShell'
 import { TICK_HOLD_MS } from '../src/components/RemindersApp'
 import { ROW_CONTROLS_WIDTH } from '../src/components/RowControls'
-import { APP_CLOSE_ID, APPS, appName, failureLine, REFUSED_LINE } from '../src/core/apps'
+import { APP_CLOSE_ID, APPS, appName, failureLine, fitsContent, REFUSED_LINE } from '../src/core/apps'
 import { listName, sameRef, type ListName, type Look } from '../src/core/looks'
 import { doneChanging, focusAfterTick, reminderTickId } from '../src/core/reminders'
 import { carriesDay, clockFace } from '../src/core/time'
@@ -578,7 +578,9 @@ describe('the Clock in the island', () => {
     const face = clockFace(Date.now())
     const html = clock()
     expect(html).toMatch(
-      new RegExp(`<p class="font-display text-display tabular-nums">${face.time}${face.period === null ? '' : ` <span[^>]*>${face.period}</span>`}</p>`),
+      new RegExp(
+        `<p class="font-display text-clock whitespace-nowrap tabular-nums">${face.time}${face.period === null ? '' : ` <span[^>]*>${face.period}</span>`}</p>`,
+      ),
     )
     expect(html).toContain(`<p class="text-message text-ink-muted">${face.date}</p>`)
     // Its list is there (the shell is given rows), but nothing of it is drawn.
@@ -587,6 +589,10 @@ describe('the Clock in the island', () => {
     expect(html).not.toContain('data-row')
     expect(html).not.toContain('island-scroll')
     expect(clock({ rows: [] })).not.toContain('Nothing else today.')
+  })
+
+  it('is the one app the island fits with no floor', () => {
+    expect(APPS.filter((app) => fitsContent(app.id)).map((app) => app.id)).toEqual(['clock'])
   })
 })
 

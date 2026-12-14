@@ -11,6 +11,8 @@ interface Props {
   folded: boolean
   /** The app's name, for the region ("Splash island: Mail"). */
   label: string
+  /** The app is as high as its own content, with no floor (`fitsContent`: the Clock). */
+  fits?: boolean
   /**
    * On the new-chat screen, where the Splash in sight is the one beside the greeting: the
    * island changes colour while that one is out of sight (index.css).
@@ -25,7 +27,8 @@ interface Props {
  * size of the morph). It leaves home in Splash's colours, the page's, and takes its own as
  * it grows (a soft charcoal; in the dark theme a lighter warm grey; tokens.css), giving
  * them back as it comes home (index.css). Its size is one rule for every app: at
- * most 50rem wide, and as high as the app's content between a floor and a cap (index.css),
+ * most 50rem wide, and as high as the app's content between a floor and a cap (index.css;
+ * an app that `fits` has no floor),
  * the height easing as the content changes. Splash's eyes ride on it while it is small and
  * give way to the app as it grows, and come back into its middle while it is folded into
  * its own title, the pill between two apps (theme/island.ts), and for a beat when the
@@ -33,7 +36,7 @@ interface Props {
  * droplets). It is placed against the screen beside the chats panel (Shell), so it covers
  * the top bar too. Off (inert) unless it is open.
  */
-export function Island({ ref, phase, unfolding, folded, label, welcome = false, children }: Props) {
+export function Island({ ref, phase, unfolding, folded, label, fits = false, welcome = false, children }: Props) {
   const content = useRef<HTMLDivElement>(null)
   useIslandHeight(ref, content)
   const grown = useGrown(ref, phase)
@@ -52,6 +55,7 @@ export function Island({ ref, phase, unfolding, folded, label, welcome = false, 
       data-grown={grown ? '' : undefined}
       data-cheer={cheering ? '' : undefined}
       data-welcome={welcome ? '' : undefined}
+      data-fits={fits ? '' : undefined}
       inert={phase !== 'open'}
     >
       <section ref={ref} aria-label={`Splash island: ${label}`} className="island">

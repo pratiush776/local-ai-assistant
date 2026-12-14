@@ -10,6 +10,12 @@ export const APPS: readonly { id: AppId; name: string }[] = [
   { id: 'knowledge', name: 'Knowledge' },
 ]
 
+/**
+ * Whether the island is as high as the app `app`'s own content, with no floor: the Clock,
+ * which is no list, so a floor would only leave an empty area under its time.
+ */
+export const fitsContent = (app: string): boolean => app === 'clock'
+
 /** The name of the app `app`: its own, or, for an app the page does not know, its id capitalised. */
 export function appName(app: string): string {
   return APPS.find((known) => known.id === app)?.name ?? app.charAt(0).toUpperCase() + app.slice(1)
