@@ -13,8 +13,6 @@ export interface LiveTurn {
   jobs: Job[]
   /** The steps that ended, in order: those recorded for it, then one per `tool_result`. */
   steps: Step[]
-  /** What the answer used: none until its `sources` event, which comes once before `done`. */
-  sources: Source[]
   /** The sentence of the look-up (or change) in progress, until it is over or another replaces it. */
   label: string | null
   /** The id of the last event applied. Events at or below it are replays and are ignored. */
@@ -73,7 +71,6 @@ export function startTurn(
     parts,
     jobs,
     steps,
-    sources: [],
     label: null,
     lastId: 0,
     ended: false,
@@ -150,8 +147,6 @@ export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
       return { ...next, parts: [...turn.parts, shownPart(event.data)] }
     case 'changed':
       return next
-    case 'sources':
-      return { ...next, sources: event.data.sources }
     case 'job': {
       // A job of a kind or state the page does not know is not drawn.
       const job = readJob(event.data)

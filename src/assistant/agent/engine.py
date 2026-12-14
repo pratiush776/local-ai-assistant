@@ -90,8 +90,8 @@ from assistant.context import builder
 from assistant.conversations import attachments as files
 from assistant.conversations import record
 from assistant.events import CONTEXT_OVERFLOW_MESSAGE, MODEL_BUSY_MESSAGE, Event
-from assistant.media import jobs
 from assistant.knowledge import sources
+from assistant.media import jobs
 from assistant.models import gateway
 from assistant.models.local import sampling_for
 from assistant.storage import APP_DB_PATH

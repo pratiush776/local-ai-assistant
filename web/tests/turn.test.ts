@@ -18,7 +18,6 @@ describe('the live turn', () => {
       parts: [],
       jobs: [],
       steps: [],
-      sources: [],
       label: null,
       lastId: 0,
       ended: false,
