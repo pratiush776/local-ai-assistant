@@ -11,13 +11,7 @@ interface Props {
   side: 'person' | 'answer'
   /** The message as the chat recorded it: its pictures come from the backend from now on. */
   recorded?: boolean
-  /** The pictures made here (by a job): square, so their box has its size before they load. */
-  square?: ReadonlySet<string>
-  /** The pictures just made, while this screen shows them: each fades in once it has loaded. */
-  arriving?: ReadonlySet<string>
 }
-
-const NONE: ReadonlySet<string> = new Set()
 
 /**
  * The files attached to a message, above its text, in their order: a picture as a
@@ -28,8 +22,6 @@ export function AttachmentList({
   attachments,
   side,
   recorded = false,
-  square = NONE,
-  arriving = NONE,
 }: Props) {
   const pictures = attachments.filter((attachment) => attachment.kind === 'image')
   const sounds = attachments.filter((attachment) => attachment.kind === 'audio')
@@ -47,8 +39,8 @@ export function AttachmentList({
               attachment={attachment}
               label={label(pictures, 'Picture', attachment)}
               recorded={recorded}
-              square={square.has(attachment.id)}
-              arriving={arriving.has(attachment.id)}
+              square={false}
+              arriving={false}
             />
           )
         }
@@ -97,7 +89,7 @@ function usePictureSource(threadId: string, id: string, recorded: boolean): stri
  * shows (one that can not be loaded shows its box, as any other does). Pressed, it opens larger in a dialog over the dimmed page; Escape, the close button
  * or a press outside closes it, and the focus goes back to the thumbnail.
  */
-function Picture({
+export function Picture({
   threadId,
   attachment,
   label,

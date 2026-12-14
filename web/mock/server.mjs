@@ -49,10 +49,11 @@
 // tab) sends its line as `early` at once; the turn ends on it `HELD_MS` later, the line
 // then sent again as the turn's text, as the backend does when the model asked once more
 // has nothing more to say.
-//   "draw …"       (a message that starts with "draw") asks first, as the backend does: a
+//   "draw …"       (a message that starts with "draw") says what the model says first
+//                  ("Sure, I'll draw that for you."), then asks, as the backend does: a
 //                  card of kind "picture" with the prompt (the rest of the message), size
-//                  Medium and quality Normal. A yes sets the picture to be made: a `job`
-//                  event, then "I'm on it." The job waits 2.5 s, then
+//                  Medium and quality Normal. A yes sets the picture to be made and says
+//                  nothing: the `job` event, then `done`. The job waits 2.5 s, then
 //                  works through 9 steps, 0.7 s each, and is done with a small square
 //                  picture, which the turn's `reply_attachments` then hold. "hold" in
 //                  the message stops it once 4 of its 9 steps are finished (drawing step
@@ -202,7 +203,8 @@ const JOB_STEP_MS = 700
 const JOB_HOLD_STEP = 4
 const JOB_FAIL_STEP = 3
 const JOB_ERROR = 'The picture engine stopped before the picture was finished.'
-const JOB_REPLY = "I'm on it."
+/** What the model says as it asks for a picture, before its card. */
+const PICTURE_SAID = "Sure, I'll draw that for you."
 /** What a turn that asks for a picture says while pictures are switched off. */
 const PICTURES_OFF = 'Pictures are off. You can turn them on in Settings, under Pictures.'
 /** The side of the pictures the stand-in makes, in pixels: they are square. */
@@ -1801,7 +1803,7 @@ function doneRowQuestion(ref) {
 /**
  * The question before a picture ("draw …", a message that starts with "draw"), as the
  * backend asks it: its prompt is the rest of the message, at the stand-in's one size and
- * quality. A yes sets the picture to be made, then says the backend's sentence.
+ * quality. A yes sets the picture to be made and says nothing.
  */
 function pictureQuestion(message) {
   const words = message
@@ -1830,7 +1832,7 @@ function pictureQuestion(message) {
     [],
     {
       label: 'Starting your picture…',
-      yes: JOB_REPLY,
+      yes: '',
       no: 'Okay, no picture.',
       job: (run) => publicJob(newJob(run.thread, run.turn, message, description)),
     },
@@ -2042,7 +2044,9 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     say(PICTURES_OFF)
     done(null)
   } else if (/^draw\b/.test(text)) {
-    // A picture always asks first: its step is the yes's (`answerScript`).
+    // The model's own words, then the question: a picture always asks first, and its
+    // step is the yes's (`answerScript`).
+    say(PICTURE_SAID)
     decide(pictureQuestion(message))
   } else if (/^video\b/.test(text)) {
     // A video always asks first: its step is the yes's (`answerScript`).

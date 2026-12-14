@@ -237,8 +237,8 @@ class Answers:
 
 def planted(client, db, model_server, names, tools, *, after_done=None):
     """A chat holding every kind of thing a chat holds, each with a token of its own:
-    a turn that asks for a picture (its description) and is answered yes, named by the
-    model after it (its name); a picture uploaded and sent, and one uploaded and never sent; a turn with a
+    a turn that says a sentence of the model's own and asks for a picture (its
+    description) and is answered yes, named by the model after it (its name); a picture uploaded and sent, and one uploaded and never sent; a turn with a
     tool result and a reply; then a short last turn. `after_done` is called from inside
     the last turn's stream as soon as its ``done`` arrives. The chat's id and its
     tokens."""
@@ -249,12 +249,15 @@ def planted(client, db, model_server, names, tools, *, after_done=None):
     thread_id = new_thread(client)
     tools["calculate"] = f"{tokens['result']} " + "x" * LONG
     answers = Answers(
-        final(
+        # the chat is named from its first reply with text: the model's words here, as
+        # the picture tool writes none
+        reply(
+            "A fox, coming up.",
             tool_calls=[
                 tool_call(
                     "make_picture", {"description": f"a fox, {tokens['picture']}"}
                 )
-            ]
+            ],
         ),
         final(tool_calls=[tool_call("calculate", {"expression": "2+2"})]),
         reply(f"It is four, {tokens['reply']}. " + "y" * 4_000),

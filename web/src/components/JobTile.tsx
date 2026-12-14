@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { announcement, jobHead, lineState, progressWords, stepShare } from '../core/jobs'
 import type { Job } from '../core/types'
 import { jobKey, tookJob, useServices, type ShownJob } from '../services'
+import { Picture } from './Attachments'
 import { AlertIcon, ChevronIcon, DoneIcon } from './Icons'
 import { Markdown } from './Markdown'
 
@@ -20,24 +21,32 @@ const GROUPS: Record<Job['kind'], [string, string]> = {
  * A picture or a video the turn set to be made: one compact line under the answer, the
  * receipt of its start, that says what became of it ("Drawing a picture", "Picture ready",
  * "Picture not drawn"; "Making a video", "Video ready", "Video not made") with its quiet
- * words (`meta`: what its card named besides the prompt, or why it was not made). While it
- * waits or is made, Cancel sits beside the line, and under it where it is (its place in
- * line, its stage or step) and a thin line that fills by the steps finished (no time is
- * foretold). A video that is done plays above its line; a picture that is done is among
- * the answer's attachments. The line opens to the prompt, which is never shown unasked.
+ * words (`meta`: what its card named besides the prompt, or why it was not made; none for
+ * a failed job, whose reason Splash's sentence under it gives). While it waits or is made,
+ * Cancel sits beside the line, and under it where it is (its place in line, its stage or
+ * step) and a thin line that fills by the steps finished (no time is foretold). The line
+ * opens to the prompt, which is never shown unasked. What a done job made is under its
+ * line: the picture (`picture`, a thumbnail as the answer's pictures are) or the video player.
  */
 export function JobTile({
   threadId,
   shown,
   meta,
   arriving,
+  picture,
 }: {
   threadId: string
   shown: ShownJob
   /** What its card named besides the prompt ("Small · Normal", "15 seconds"), or why it was not made. */
-  meta: string
+  meta: string | null
   /** Its turn's event brought it while this screen shows it: it rises in. */
   arriving: boolean
+  /**
+   * How the picture it made is drawn once done: its name among the answer's pictures
+   * ("Picture 1 of 2"), and whether it was made while this screen shows it (it then fades
+   * in once loaded).
+   */
+  picture?: { label: string; arriving: boolean }
 }) {
   const { api } = useServices()
   const [open, setOpen] = useState(false)
@@ -51,17 +60,6 @@ export function JobTile({
       aria-label={GROUPS[job.kind][state === 'active' ? 0 : 1]}
       className={`flex w-full max-w-96 flex-col ${arriving ? RISING : ''}`}
     >
-      {/* Its box is there before the video loads, in the clip's shape, so the chat does not move. */}
-      {job.kind === 'video' && state === 'made' && job.attachment !== null && (
-        <video
-          controls
-          playsInline
-          preload="metadata"
-          aria-label="Video"
-          src={api.attachmentUrl(threadId, job.attachment.id)}
-          className="mb-1 block aspect-[16/10] w-full rounded-bubble border border-rule bg-tint"
-        />
-      )}
       <div className="flex items-center gap-3">
         <button
           type="button"
@@ -74,7 +72,7 @@ export function JobTile({
           {state === 'lost' && <AlertIcon />}
           <span className="min-w-0">
             <span className="font-semibold">{jobHead(shown)}</span>
-            <span className="text-ink-muted"> · {meta}</span>
+            {meta !== null && <span className="text-ink-muted"> · {meta}</span>}
           </span>
           <span
             className={`flex shrink-0 text-ink-muted transition-transform duration-(--motion-fast) ease-out ${open ? '' : '-rotate-90'}`}
@@ -104,6 +102,29 @@ export function JobTile({
       >
         {job.description}
       </p>
+      {/* Its box is there before the video loads, in the clip's shape, so the chat does not move. */}
+      {job.kind === 'video' && state === 'made' && job.attachment !== null && (
+        <video
+          controls
+          playsInline
+          preload="metadata"
+          aria-label="Video"
+          src={api.attachmentUrl(threadId, job.attachment.id)}
+          className="mt-1 block aspect-[16/10] w-full rounded-bubble border border-rule bg-tint"
+        />
+      )}
+      {job.kind === 'picture' && state === 'made' && job.attachment !== null && picture !== undefined && (
+        <div className="mt-1 flex">
+          <Picture
+            threadId={threadId}
+            attachment={job.attachment}
+            label={picture.label}
+            recorded
+            square
+            arriving={picture.arriving}
+          />
+        </div>
+      )}
     </div>
   )
 }

@@ -632,7 +632,8 @@ class _Turn:
     wrote: bool = False  # a write tool ran and succeeded this turn (honesty floor)
     last_call: dict | None = None  # the gateway's record of the latest call
     # the answer code writes when this step ran a tool whose result carries the turn's
-    # last sentence (a picture started): the turn ends on it (`_coded_answer`)
+    # last sentence (pictures switched off; empty for a picture or a video started):
+    # the turn ends on it (`_coded_answer`)
     coded: str | None = None
     # the line code writes when this step only changed the screen: an app's new list
     # the person only wanted to see, or `screen` alone (back, close, a tab, an app
@@ -1685,10 +1686,10 @@ def _failed(turn: _Turn, requests: list[dict]) -> bool:
 
 def _coded_answer(turn: _Turn, text: str) -> Generator[Event, None, bool]:
     """End the turn with `text`, the sentence a tool's result carries for the turn's
-    end (a picture started) (`_Turn.coded`), in place of another model call: there is
-    nothing more to say. Written as a line of code's (`_record_line`, `_show_line`).
-    An empty `text` (a video started: its job is the answer) ends the turn with no
-    reply and no words."""
+    end (pictures switched off) (`_Turn.coded`), in place of another model call: there
+    is nothing more to say. Written as a line of code's (`_record_line`, `_show_line`).
+    An empty `text` (a picture or a video started: its job is the answer) ends the turn
+    with no reply and no words."""
     if text:
         _record_line(turn, text)
         yield from _show_line(turn, text)
@@ -2174,8 +2175,9 @@ def _run_tool(
     and record its result in full, with how long it took; a tool that failed is
     recorded as an error. Returns its result; None when a guard refused it. Its
     retrieval evidence is kept for the turn's citations. A result that carries the
-    sentence the turn ends with (its ``reply``: a picture started) has code write the
-    turn's answer (`_Turn.coded`), and the job it started (its ``job``) is handed out
+    sentence the turn ends with (its ``reply``: pictures switched off; empty for a
+    picture or a video started) has code write the turn's answer (`_Turn.coded`), and
+    the job it started (its ``job``) is handed out
     as a ``job`` event after its ``tool_result``. A request the user said yes to
     (`approved`) that ran keeps its fact line (`CONFIRMED`): the line its result
     carries (an app's change), else one made from its question (`_fact_line`).
@@ -2634,8 +2636,8 @@ def _resume(
     its next reply is held back, and the turn ends on the changes unless that reply
     is shown (`_advance`, `_shown_after_step`; a turn that offers the model no tool
     ends on them at once). A request said yes to whose result carries the sentence the
-    turn ends with (its ``reply``: a picture started) ends it with that sentence instead
-    (`_coded_answer`), when none of the reply's requests failed."""
+    turn ends with (its ``reply``: empty for a picture or a video started) ends it with
+    that sentence instead (`_coded_answer`), when none of the reply's requests failed."""
     request = {"id": waiting.id, "name": waiting.name, "arguments": waiting.arguments}
     reply = None  # the sentence the change said yes to ends the turn with, if any
     if approved:

@@ -236,9 +236,9 @@ page say where a job is (in line, or the step it is on), never when it will be d
 the chat, the assistant can say which step a picture is on, how long its finished steps
 took and how long the current one has been running. The turn does not wait for it. Its
 stream is `tool_call` and `tool_result` as for any tool, then one `job` event with the
-Job, then the reply as ordinary `delta` text, written by the backend
-(`"I'm on it."`, or, when other pictures are being drawn first,
-`"Your picture is in line behind another one."`), then `done`. While pictures are
+Job, then `done`: the backend writes no words for it, so the turn's words are whatever
+the assistant wrote itself, and the Job says whether it is under way or waits behind
+others. While pictures are
 switched off (see "Switching voice and pictures"), the same request starts no job: the
 reply is `"Pictures are off. You can turn them on in Settings, under Pictures."` One
 picture is drawn at a time; the others wait in the order they were asked for. When the assistant read text
@@ -273,8 +273,10 @@ backend also keeps the sentence in the chat as a reply of the turn that asked fo
 job, after whatever the chat holds by then (it waits for a turn running there to end,
 and for a question waiting there to be answered), so the assistant reads it
 in later turns; it is not one of that turn's `parts`. The page shows it under the job's
-line, so the turn's holding sentence (`"I'm on it."`, ...) is still left out once its
-jobs have ended. In a chat whose answers are read aloud, the page has it read aloud when
+line and what the job made. Chats recorded before the backend stopped writing words for a
+job hold a holding sentence as the turn's text (`"I'm on it."`, `"Your picture is in line
+behind another one."`, `"Your picture is in line behind 2 others."`); the page leaves it
+out once the turn's jobs have ended. In a chat whose answers are read aloud, the page has it read aloud when
 it sees the job end (`POST /v0/jobs/{job_id}/speech`), unless something is being said;
 the backend refuses it while a turn runs in the chat.
 

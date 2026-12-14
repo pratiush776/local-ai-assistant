@@ -2,8 +2,8 @@ import type { Attachment, Job, JobHold, Part, VideoJob, VideoStage } from './typ
 
 /**
  * A picture or a video being made in the background (web/API.md, the job contract): what
- * its line says, which copy of it is the newest, and where what it made goes once it is
- * made: a picture among the answer's attachments, a video above its line.
+ * its line says, which copy of it is the newest, and where its line goes in the answer:
+ * at the place of the card it was started from, with what it made under it.
  */
 
 /** How often a job that is waiting or working is read again. */
@@ -32,28 +32,38 @@ export function newestJob(read: Job, kept: Job): Job {
   return kept
 }
 
-/** A picture job that is done: its picture is drawn among the answer's attachments; its line says it is ready. */
-const madePicture = (job: Job): boolean => job.kind === 'picture' && job.state === 'done'
-
-/** The ids of the pictures the jobs made. */
-export const madePictures = (jobs: Job[]): ReadonlySet<string> =>
-  new Set(jobs.flatMap((job) => (madePicture(job) && job.attachment ? [job.attachment.id] : [])))
+/**
+ * The answer's attachments as drawn above its text: those no job made. What a done job
+ * made is in the turn's `reply_attachments` too once the chat is read again; it is drawn
+ * under the job's line, from the job, before that read and after it.
+ */
+export function ownAttachments(attachments: Attachment[], jobs: Job[]): Attachment[] {
+  const made = new Set(jobs.flatMap((job) => (job.attachment ? [job.attachment.id] : [])))
+  return made.size > 0 ? attachments.filter((attachment) => !made.has(attachment.id)) : attachments
+}
 
 /**
- * The answer's attachments as drawn above its text: a done picture job's picture is in the
- * turn's `reply_attachments` once the chat is read again, and is added after them until
- * then; a done video job's video is in its tile, so it is left out here.
+ * Whether `part` is the card `job` was started from: the turn's question of the job's
+ * kind, said yes to (`done`), whose first row, the prompt, is the job's description.
  */
-export function withMadePictures(attachments: Attachment[], jobs: Job[]): Attachment[] {
-  const videos = new Set(
-    jobs.flatMap((job) => (job.kind === 'video' && job.state === 'done' && job.attachment ? [job.attachment.id] : [])),
-  )
-  const shown = videos.size > 0 ? attachments.filter((attachment) => !videos.has(attachment.id)) : attachments
-  const listed = new Set(shown.map((attachment) => attachment.id))
-  const made = jobs.flatMap((job) =>
-    madePicture(job) && job.attachment && !listed.has(job.attachment.id) ? [job.attachment] : [],
-  )
-  return made.length > 0 ? [...shown, ...made] : shown
+const startedFrom = (part: Part, job: Job): boolean =>
+  part.type === 'decision' &&
+  part.outcome === 'done' &&
+  part.decision.kind === job.kind &&
+  part.decision.rows[0]?.value === job.description
+
+/**
+ * Where each job's line goes among the turn's parts, so the turn reads in the order things
+ * happened: the index of the card it was started from (each card taken by one job, in the
+ * jobs' order), whose place it takes; -1 for a job with no such card, drawn after the parts.
+ */
+export function jobPlaces(parts: Part[], jobs: Job[]): number[] {
+  const taken = new Set<number>()
+  return jobs.map((job) => {
+    const at = parts.findIndex((part, index) => !taken.has(index) && startedFrom(part, job))
+    if (at >= 0) taken.add(at)
+    return at
+  })
 }
 
 /** A waiting picture's line: "Your picture is next", or how many are ahead of it. */
@@ -168,11 +178,15 @@ export const jobHead = (seen: Seen): string => HEADS[seen.job.kind][lineState(se
  * A job's line, its quiet words: why it was not made, or else what its card named besides
  * the prompt ("Small · Normal" for a picture, "15 seconds" for a video). Its card is the
  * turn's question of the job's kind whose first row, the prompt, is the job's description;
- * with none, the job's own size or length.
+ * with none, the job's own size or length. `null` for a failed job with Splash's sentence:
+ * that sentence, under the line, says why, so the line does not say it again.
  */
-export function jobMeta(seen: Seen, parts: Part[]): string {
+export function jobMeta(seen: Seen, parts: Part[]): string | null {
   const { job, missing } = seen
-  if (lineState(seen) === 'lost') return (missing ? null : endedWords(job)) ?? missingWords(job)
+  if (lineState(seen) === 'lost') {
+    if (!missing && job.state === 'failed' && job.said !== null) return null
+    return (missing ? null : endedWords(job)) ?? missingWords(job)
+  }
   for (const part of parts) {
     if (part.type !== 'decision' || part.decision.kind !== job.kind) continue
     const [prompt, ...rest] = part.decision.rows
@@ -202,9 +216,10 @@ export function progressWords(job: Job): string | null {
 }
 
 /**
- * The sentences the picture tool ends its turn with as it starts a picture (`STARTED`,
- * `BEHIND_ONE`, `BEHIND` in src/assistant/tools/pictures.py): words that hold only until
- * the picture has ended. A video's turn ends with no words.
+ * The sentences that held a picture's turn in chats recorded while the picture tool ended
+ * its turn with words of its own (web/API.md, "What Splash says once it ended"): words that
+ * hold only until the picture has ended. The tool writes none: the job's line says where
+ * the picture is.
  */
 const HOLDING = /^(?:I'm on it\.|Your picture is in line behind (?:another one|\d+ others)\.)$/
 

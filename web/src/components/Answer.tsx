@@ -1,7 +1,7 @@
 import { Fragment } from 'react'
 import { copyText, mediaStarted } from '../core/decisions'
 import type { Ending } from '../core/endings'
-import { jobMeta, madePictures, settledParts, withMadePictures } from '../core/jobs'
+import { jobMeta, jobPlaces, lineState, ownAttachments, settledParts } from '../core/jobs'
 import type { Attachment, Job, Part, ShownList, ShownPart, Step } from '../core/types'
 import { useJobs } from '../services'
 import { AttachmentList } from './Attachments'
@@ -15,11 +15,11 @@ import { WorkingLine } from './WorkingLine'
 
 interface Props {
   threadId: string
-  /** The files attached to the answer, drawn above its text. */
+  /** The files attached to the answer: drawn above its text, but what a job made, under the job's line. */
   attachments: Attachment[]
   /** What the assistant showed, in order; each question with the outcome it is drawn with. */
   parts: Part[]
-  /** The pictures and videos the turn set to be made: each has its line under the text. */
+  /** The pictures and videos the turn set to be made: each has its line where its card was. */
   jobs: Job[]
   /** The jobs from this index on arrived live: their tiles rise in. */
   jobsArrivedFrom?: number
@@ -65,8 +65,9 @@ export function HandLine({ line }: { line: string }) {
 /**
  * The assistant's answer: the line of what it did (its steps, and Open for what it showed
  * last), what is attached to it, then its text plain on the page (no bubble, no avatar, no
- * name), its questions as cards or receipts and the quiet line of a change made by hand,
- * in the order they came.
+ * name), its questions as cards or receipts, the quiet line of a change made by hand, and
+ * each picture or video set to be made (its line, what it made under it, then what Splash
+ * said once it ended) in the place of the card it was started from, in the order they came.
  */
 export function Answer({
   threadId,
@@ -92,30 +93,49 @@ export function Answer({
   // While the turn runs, the text still to come has its polite live region in place before
   // its first words arrive, so they are read out; the text part then takes it over.
   const nextText = live && !finished && parts.at(-1)?.type !== 'text'
-  // Each job as it stands now; a done picture is among the attachments, a done video above its line.
+  // Each job as it stands now; what a done one made is drawn under its line.
   const made = useJobs(threadId, jobs)
   const madeJobs = made.map(({ job }) => job)
-  const pictures = withMadePictures(attachments, madeJobs)
-  const arrivingPictures = new Set(pictures.slice(attachments.length).map((picture) => picture.id))
+  const own = ownAttachments(attachments, madeJobs)
   // Once its jobs have ended, the words that held the turn until then are gone.
   const said = settledParts(parts, made)
   const copy = copyText(said)
   // A job's line comes with the reply: not while the working line still stands where it will be.
   const tiled = working === undefined
+  // Each job at the place of its card among the parts, or after them (-1).
+  const places = jobPlaces(said, madeJobs)
+  // The pictures the jobs made, named in the jobs' order among themselves ("Picture 1 of 2").
+  const pictured = made.filter((each) => each.job.kind === 'picture' && lineState(each) === 'made')
+  const listed = new Set(attachments.map((attachment) => attachment.id))
+  const job = (index: number) => {
+    const each = made[index]
+    const { attachment } = each.job
+    const n = pictured.indexOf(each)
+    return (
+      <Fragment key={each.job.id}>
+        <JobTile
+          threadId={threadId}
+          shown={each}
+          meta={jobMeta(each, parts)}
+          arriving={index >= jobsArrivedFrom}
+          picture={
+            n < 0 || attachment === null
+              ? undefined
+              : // Made while this screen shows it: not yet among the turn's attachments.
+                { label: `Picture ${n + 1} of ${pictured.length}`, arriving: !listed.has(attachment.id) }
+          }
+        />
+        {/* What Splash said once it ended: under its line, never dropped with the holding words. */}
+        <JobSaid threadId={threadId} shown={each} />
+      </Fragment>
+    )
+  }
+  const jobsAt = (at: number) => (tiled ? places.flatMap((place, index) => (place === at ? [job(index)] : [])) : null)
   // One column, every part one beat from the next (`.reply` in index.css): the reply is one group.
   return (
     <div className="reply flex max-w-measure flex-col gap-beat">
       <Trail steps={steps} shown={lastShown(parts)} live={live && !finished} onShow={onShow} />
-      {pictures.length > 0 && (
-        <AttachmentList
-          threadId={threadId}
-          attachments={pictures}
-          side="answer"
-          recorded
-          square={madePictures(madeJobs)}
-          arriving={arrivingPictures}
-        />
-      )}
+      {own.length > 0 && <AttachmentList threadId={threadId} attachments={own} side="answer" recorded />}
       {said.map((part, index) => {
         if (part.type === 'text') {
           return (
@@ -127,8 +147,8 @@ export function Answer({
         // What was shown is opened again from the turn's line.
         if (part.type === 'shown') return null
         if (part.type === 'hand') return <HandLine key={`hand-${index}`} line={part.line} />
-        // A picture or a video started on a yes leaves nothing in its card's place: its job's line is the receipt.
-        if (mediaStarted(part)) return null
+        // A picture or a video started on a yes: its job's line takes its card's place, as the receipt.
+        if (mediaStarted(part)) return jobsAt(index)
         const { decision } = part
         return (
           <DecisionCard
@@ -144,19 +164,7 @@ export function Answer({
         )
       })}
       {nextText && <div key={`text-${parts.length}`} aria-live="polite" className="empty:hidden" />}
-      {tiled &&
-        made.map((each, index) => (
-          <Fragment key={each.job.id}>
-            <JobTile
-              threadId={threadId}
-              shown={each}
-              meta={jobMeta(each, parts)}
-              arriving={index >= jobsArrivedFrom}
-            />
-            {/* What Splash said once it ended: under its line, never dropped with the holding words. */}
-            <JobSaid threadId={threadId} shown={each} />
-          </Fragment>
-        ))}
+      {jobsAt(-1)}
       {made.map((each) => (
         <JobStatus key={each.job.id} shown={each} />
       ))}

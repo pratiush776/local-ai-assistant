@@ -6,15 +6,15 @@ import {
   endedWords,
   jobHead,
   jobMeta,
+  jobPlaces,
   lineState,
-  madePictures,
   newestJob,
+  ownAttachments,
   progressWords,
   settledParts,
   stepShare,
   stepWords,
   waitingWords,
-  withMadePictures,
 } from '../src/core/jobs'
 import { LiveTurns } from '../src/core/live'
 import { readEvents } from '../src/core/sse'
@@ -280,7 +280,7 @@ describe("a job's line", () => {
 
   it('names what its card named besides the prompt, never the prompt; else its own size or length', () => {
     const prompt = job().description
-    expect(jobMeta(seen(job()), [asked('picture', prompt, size), { type: 'text', text: "I'm on it." }])).toBe('Small · Normal')
+    expect(jobMeta(seen(job()), [{ type: 'text', text: 'A fox, coming up.' }, asked('picture', prompt, size)])).toBe('Small · Normal')
     expect(jobMeta(seen(done('a', 'p')), [asked('picture', prompt, [['Size', 'Large'], ['Quality', 'Quick']])])).toBe(
       'Large · Quick',
     )
@@ -292,12 +292,16 @@ describe("a job's line", () => {
     expect(jobMeta(seen(madeVideo), [])).toBe('15 seconds')
   })
 
-  it('says why, when it was not made', () => {
+  it('says why, when it was not made, unless what Splash said under it says so', () => {
     const prompt = job().description
     const parts = [asked('picture', prompt, size)]
-    expect(jobMeta(seen(job({ state: 'failed', error: 'The picture could not be made.' })), parts)).toBe(
-      'The picture could not be made.',
-    )
+    const failed = job({ state: 'failed', error: 'The picture could not be made.' })
+    expect(jobMeta(seen({ ...failed, said: "I couldn't draw that picture: the picture could not be made." }), parts)).toBeNull()
+    expect(
+      jobMeta(seen({ ...madeVideo, state: 'failed', attachment: null, error: 'No.', said: "I couldn't make that video: no." }), []),
+    ).toBeNull()
+    // With no sentence of Splash's, the line says why itself.
+    expect(jobMeta(seen(failed), parts)).toBe('The picture could not be made.')
     expect(jobMeta(seen(job({ state: 'cancelled' })), parts)).toBe('Cancelled.')
     expect(jobMeta(seen(job(), true), parts)).toBe('The picture could not be found.')
     expect(jobMeta(seen(video({ state: 'failed', error: 'The video could not be made.' })), [])).toBe(
@@ -336,7 +340,7 @@ describe("a job's line", () => {
 })
 
 describe('what Splash said once a job ended', () => {
-  it('is not one of the turn parts, so the holding sentence still goes and the line stays', () => {
+  it('is not one of the turn parts, so a recorded holding sentence still goes and the line stays', () => {
     const parts: Part[] = [{ type: 'text', text: "I'm on it." }]
     const ended = { ...done('a', 'p'), said: 'Your picture is ready.' }
     expect(settledParts(parts, [{ job: ended, missing: false }])).toEqual([])
@@ -371,17 +375,56 @@ describe('the words that held a picture turn', () => {
   })
 })
 
-describe('where the pictures go', () => {
-  it("adds a done job's picture after the answer's attachments until the chat lists it", () => {
+describe('where what a job made goes', () => {
+  it("leaves what a job made out of the answer's attachments, which the chat lists once read again", () => {
     const own = picture('own')
-    expect(withMadePictures([own], [done('a', 'p'), job({ id: 'b' })])).toEqual([own, picture('p')])
-    // Once the turn's attachments hold it, it is there once, in the same place.
-    expect(withMadePictures([own, picture('p')], [done('a', 'p')])).toEqual([own, picture('p')])
-    expect(withMadePictures([own], [job()])).toEqual([own])
+    const film: Attachment = { id: 'v', kind: 'video', media_type: 'video/mp4' }
+    const made = { ...job({ id: 'c', kind: 'picture' }), state: 'done' as const }
+    expect(ownAttachments([own], [done('a', 'p'), job({ id: 'b' })])).toEqual([own])
+    expect(ownAttachments([own, picture('p'), film], [done('a', 'p'), { ...made, attachment: film }])).toEqual([own])
+    expect(ownAttachments([own, picture('p')], [job()])).toEqual([own, picture('p')])
+  })
+})
+
+describe("where a job's line goes in its turn", () => {
+  const text = (words: string): Part => ({ type: 'text', text: words })
+  const card = (prompt: string, outcome: 'done' | 'declined' = 'done', kind: 'picture' | 'video' = 'picture'): Part => ({
+    type: 'decision',
+    decision: {
+      request_id: `call_${prompt}`,
+      kind,
+      title: 'Make this?',
+      action: 'Make',
+      rows: [{ label: 'Picture', value: prompt, was: null }],
+      note: null,
+      warning: null,
+      done: 'Started',
+      not_done: 'Not made',
+      failed: "Couldn't start it",
+      replaces: null,
+      refs: [],
+    },
+    outcome,
   })
 
-  it('knows the pictures the jobs made, which are square', () => {
-    expect([...madePictures([done('a', 'p'), done('b', 'q'), job()])]).toEqual(['p', 'q'])
+  it('takes the place of the card it was started from, after the words written before it', () => {
+    const fox = job({ id: 'a', description: 'A fox' })
+    expect(jobPlaces([text('A fox, coming up.'), card('A fox')], [fox])).toEqual([1])
+  })
+
+  it('keeps each job of a turn at its own card, in order, each card taken once', () => {
+    const fox = job({ id: 'a', description: 'A fox' })
+    const owl = job({ id: 'b', description: 'An owl' })
+    const again = job({ id: 'c', description: 'A fox' })
+    const parts = [text('First a fox.'), card('A fox'), text('Then an owl.'), card('An owl'), card('A fox')]
+    expect(jobPlaces(parts, [fox, owl, again])).toEqual([1, 3, 4])
+  })
+
+  it('goes after the parts when no card said yes to of its kind is its own', () => {
+    const fox = job({ id: 'a', description: 'A fox' })
+    expect(jobPlaces([card('A fox', 'declined')], [fox])).toEqual([-1])
+    expect(jobPlaces([card('A fox', 'done', 'video')], [fox])).toEqual([-1])
+    expect(jobPlaces([text('Here.')], [fox])).toEqual([-1])
   })
 })
 

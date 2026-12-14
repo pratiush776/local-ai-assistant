@@ -6,9 +6,9 @@ switched off, a stand-in of the same name takes its place (`switched_off`): it s
 nothing, and the turn ends with the sentence that says where to switch them on.
 
 A request starts a job and returns at once: the picture is drawn in the background and
-appears in the chat when it is done. The turn ends with the tool's own sentence (the
-result's ``reply``: that it is under way, or that it waits behind others), with no
-other model call, and the page is handed the job (the result's ``job``). The model reads
+appears in the chat when it is done. The turn ends with no words of its own (the
+result's ``reply`` is empty) and no other model call: the job's line the page is handed
+(the result's ``job``) says it is under way, or where it waits in line. The model reads
 that a picture of the description was started (`STARTED_RESULT`), so a later request
 can build on it. No time is foretold: how long a picture takes is not known in advance.
 
@@ -119,9 +119,6 @@ def parameters(engine: machine.Pictures) -> dict:
     }
 
 
-STARTED = "I'm on it."
-BEHIND_ONE = "Your picture is in line behind another one."
-BEHIND = "Your picture is in line behind {ahead} others."
 NO_CHAT = "Error: a picture can only be made in a chat."
 # The result the model reads when a picture was started, as it is recorded.
 STARTED_RESULT = (
@@ -359,18 +356,12 @@ def tools(worker: jobs.Worker) -> tuple[Tool, ...]:
             raise Failure(NO_CHAT)
         thread_id, turn_id = place
         described = description.strip()
-        job, ahead = worker.add(
+        job, _ = worker.add(
             thread_id, turn_id, described, _size(size), _quality(quality)
         )
-        if ahead == 0:
-            reply = STARTED
-        elif ahead == 1:
-            reply = BEHIND_ONE
-        else:
-            reply = BEHIND.format(ahead=ahead)
         return ToolResult(
             _started(job),
-            {"reply": reply, "job": jobs.page(job, db_path=worker.db_path)},
+            {"reply": "", "job": jobs.page(job, db_path=worker.db_path)},
         )
 
     return (

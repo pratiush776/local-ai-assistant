@@ -624,6 +624,13 @@ try {
     const asked = await events(`/v0/threads/${id}/messages`, { text: 'draw a fox fail', client_id: 'p1' })
     const { request_id: requestId } = asked.find((e) => e.event === 'decision').data
     const yes = await events(`/v0/threads/${id}/decisions/${requestId}`, { answer: 'yes' })
+    // The model's words come before the card; after the yes, the job and no words.
+    assert.deepEqual(
+      asked.map((e) => e.event).filter((name) => name !== 'turn' && name !== 'delta'),
+      ['decision', 'done'],
+    )
+    assert.ok(asked.some((e) => e.event === 'delta'), 'words before the card')
+    assert.deepEqual(yes.map((e) => e.event), ['tool_call', 'outcome', 'job', 'done'], 'a yes says nothing')
     const job = yes.find((e) => e.event === 'job').data
     const KEYS = ['id', 'kind', 'state', 'step', 'steps', 'elapsed_s', 'ahead', 'size', 'description', 'attachment', 'error', 'held', 'said']
     keys(job, KEYS, 'job')

@@ -533,13 +533,17 @@ Outcome table):
 
 The text Splash writes after it follows as an answer does. A chat read back draws each
 answered question as its receipt and a waiting one as its card. A picture or a video
-started on a yes (`done`) leaves nothing in its card's place: the job's line that follows
-is its receipt. Its other outcomes keep their lines.
+started on a yes (`done`) has the job's line in its card's place, as its receipt. Its
+other outcomes keep their lines.
 
 ### A picture or a video being made
-One compact line under the answer per job, at most 24rem wide, in `status`: what became
-of it at weight 600, then " · " and, in `ink-muted`, what its card named besides the
-prompt ("Medium · Normal" for a picture, "15 seconds" for a video) or why it was not made:
+The turn reads in the order things happened: what Splash wrote as it asked, then for each
+job, at the place of its card, one compact line, what it made directly under that line,
+and what Splash said once it ended under that. Each line is at most 24rem wide, in
+`status`: what became of it at weight 600, then " · " and, in `ink-muted`, what its card
+named besides the prompt ("Medium · Normal" for a picture, "15 seconds" for a video), or,
+for a job cancelled or no longer known, why it was not made. A failed job's line says
+only "Picture not drawn" or "Video not made": Splash's sentence under it says why.
 
 | Kind | Waiting or being made | Done (after a tick) | Not made (after a circled "!") |
 |---|---|---|---|
@@ -553,11 +557,13 @@ it, in `meta`, `ink-muted`, where it is ("Your picture is next" or how many are 
 "Step 5 of 9"; a video's stage, "Waiting", "Reading the prompt", "Drawing", "Sharpening",
 "Adding sound", "Joining the pieces", and while it works "· piece 2 of 4 · step 3 of 11"),
 then a 0.25rem `rule` line that fills in `ink-muted` by the steps finished, by its scale
-alone. No time is foretold. Done, a picture is drawn with the answer's attachments, and a
-video plays above its line: a player in a 16:10 frame at the line's width, on `tint` with
-a hairline and `bubble` corners (its box is there before it loads). Once the turn's jobs
-have ended, the sentence that held the turn ("I'm on it.", "Your picture is in line behind
-another one.") is no longer drawn: what was made and its line are the answer.
+alone. No time is foretold. Done, the picture is drawn under its line as the answer's
+pictures are (a square thumbnail that opens larger), and the video plays under its line:
+a player in a 16:10 frame at the line's width, on `tint` with a hairline and `bubble`
+corners (its box is there before it loads). A picture arriving pushes down only what is
+under it. Chats recorded while a turn ended on a holding sentence ("I'm on it.", "Your
+picture is in line behind another one.") no longer draw it once the turn's jobs have
+ended.
 
 ### The Clock
 The time is the hero, centred under the island's title with 0.5rem of room above it: first one
