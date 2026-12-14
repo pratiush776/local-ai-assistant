@@ -16,6 +16,7 @@ import { useQuery } from '@tanstack/react-query'
 import { preparePicture } from '../core/pictures'
 import { timingsLine } from '../core/stopwatch'
 import { freeLine, handsFree, type FreeLine } from '../core/handsfree'
+import { turnEnded } from '../core/held'
 import { Tray } from '../core/tray'
 import type { Attachment } from '../core/types'
 import { useServices, useVoice, voiceQuery } from '../services'
@@ -23,13 +24,6 @@ import { Glyph, MicIcon, SendIcon, StopIcon } from './Icons'
 import { PictureTray } from './PictureTray'
 
 const NOTICE_MS = 4000
-
-/**
- * How long a message waits for the turn before it to end before it is given up: a spoken one
- * for the turn its press stopped, a typed one for the turn whose answer already stands.
- */
-const TURN_ENDING_MS = 5000
-const TURN_ENDING_POLL_MS = 50
 
 const BUSY = 'Still working on your last message. Stop it to send another.'
 const MIC_ON = 'Microphone is on. Hold to talk.'
@@ -293,7 +287,7 @@ export function Composer({
     const message = text
     setText('')
     const { attachments, putBack } = tray.take()
-    if (running && !(await turnEnded())) {
+    if (running && !(await turnEnded(() => runningNow.current))) {
       setText(message)
       putBack()
       setNotice(BUSY)
@@ -368,7 +362,7 @@ export function Composer({
         setNotice(MISSED)
         return
       }
-      if (!(await turnEnded())) {
+      if (!(await turnEnded(() => runningNow.current))) {
         setText(words)
         setNotice(BUSY)
         return
@@ -377,16 +371,6 @@ export function Composer({
     } finally {
       setHold('idle')
     }
-  }
-
-  /** True once no turn runs in the chat (the one before the message has ended), within a while. */
-  async function turnEnded(): Promise<boolean> {
-    const until = performance.now() + TURN_ENDING_MS
-    while (runningNow.current) {
-      if (performance.now() > until) return false
-      await new Promise((resolve) => setTimeout(resolve, TURN_ENDING_POLL_MS))
-    }
-    return true
   }
 
   /** A press may come: the microphone is opened ahead of it (`Voice.warm`). */
