@@ -374,6 +374,46 @@ describe('the spoken answer', () => {
     voice.stopSpeaking()
     expect(records).toHaveLength(1) // once
   })
+
+  it("is the screens' last record only while its chat is on screen: it goes as the chat leaves, and one made by leaving is not shown", async () => {
+    const { voice, records, send } = await speaking()
+    voice.enter('t')
+    await send(piece(1, 'One here.', 480))
+    voice.leave('t') // the speech stops as the chat goes: recorded, not shown
+    expect(records).toHaveLength(1)
+    expect(voice.current().last).toBeNull()
+  })
+
+  it('goes when another chat enters the screen, and when a new message starts', async () => {
+    const { voice, records, send } = await speaking()
+    await send(piece(1, 'One here.', 480))
+    voice.stopSpeaking()
+    expect(voice.current().last).toEqual(records[0])
+    voice.enter('t') // the same chat: it stays
+    expect(voice.current().last).toEqual(records[0])
+    voice.enter('u')
+    expect(voice.current().last).toBeNull()
+
+    const next = await speaking()
+    await next.send(piece(1, 'One here.', 480))
+    next.voice.stopSpeaking()
+    expect(next.voice.current().last).not.toBeNull()
+    next.voice.speakTyped(24000) // a typed message read aloud starts
+    expect(next.voice.current().last).toBeNull()
+
+    const typed = await speaking()
+    await typed.send(piece(1, 'One here.', 480))
+    typed.voice.stopSpeaking()
+    expect(typed.voice.current().last).not.toBeNull()
+    typed.voice.sent() // a typed message, not read aloud, is sent
+    expect(typed.voice.current().last).toBeNull()
+
+    const pressed = await speaking()
+    await pressed.send(piece(1, 'One here.', 480))
+    pressed.voice.stopSpeaking()
+    void pressed.voice.press(() => {}, 24000) // a new spoken message starts
+    expect(pressed.voice.current().last).toBeNull()
+  })
 })
 
 describe('the sample line', () => {

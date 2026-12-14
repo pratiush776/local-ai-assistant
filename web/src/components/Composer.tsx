@@ -15,7 +15,7 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { PICTURE_TYPES, preparePicture } from '../core/pictures'
 import { timingsLine } from '../core/stopwatch'
-import { handsFree } from '../core/handsfree'
+import { freeLine, handsFree, type FreeLine } from '../core/handsfree'
 import { Tray } from '../core/tray'
 import type { Attachment } from '../core/types'
 import { useServices, useVoice, voiceQuery } from '../services'
@@ -32,6 +32,12 @@ const BUSY = 'Still working on your last message. Stop it to send another.'
 const MIC_ON = 'Microphone is on. Hold to talk.'
 const MIC_REFUSED = "Splash can't use the microphone. Allow it for this page in the browser's settings."
 const MISSED = "Didn't catch that."
+
+/**
+ * The stopwatch line of a spoken turn is a developer's measure: drawn only on the
+ * development server, never in the app the backend serves.
+ */
+const TIMINGS_SHOWN = import.meta.env.DEV
 
 /** The message field's id: its label names it, and Splash watches it as you type. */
 export const MESSAGE_FIELD_ID = 'message'
@@ -74,9 +80,9 @@ interface Props {
  */
 type Hold = 'idle' | 'opening' | 'listening' | 'working'
 
-/** What hands-free says under the box; it waits while Splash is busy with what was said. */
-const FREE_LINE: Record<'listening' | 'hearing' | 'waiting', string> = {
-  listening: 'Hands-free is on: just talk. Click the microphone to turn it off.',
+/** What hands-free says under the box (`freeLine`). */
+const FREE_LINE: Record<FreeLine, string> = {
+  instruction: 'Hands-free is on: just talk. Click the microphone to turn it off.',
   hearing: 'Hearing you…',
   waiting: 'Hands-free is on. Splash is answering.',
 }
@@ -85,8 +91,8 @@ const FREE_LINE: Record<'listening' | 'hearing' | 'waiting', string> = {
  * A paper pill: the message field and one filled circle, Send or Stop. Where the backend
  * can listen, a microphone sits beside it: hold it to talk, let go to send the words as a
  * spoken message, whose answer is read aloud too. While a spoken answer plays and no turn
- * runs, the circle is Stop, for the speech. Under the field, the stopwatch of the last
- * spoken turn.
+ * runs, the circle is Stop, for the speech. Under the field, on the development server, the
+ * stopwatch of the last spoken turn of the chat on screen (`Voice`).
  *
  * Pictures are attached with the button beside the field, pasted into it, or dropped on
  * the box; they wait in a tray above the field, uploading, and go with the next typed
@@ -108,6 +114,7 @@ export function Composer({
   const [notice, setNotice] = useState<string | null>(null)
   const [hold, setHold] = useState<Hold>('idle')
   const free = useSyncExternalStore(handsFree.subscribe, handsFree.current)
+  const fresh = useSyncExternalStore(handsFree.subscribe, handsFree.fresh)
   const [sending, setSending] = useState(false)
   const field = useRef<HTMLTextAreaElement>(null)
   const chooser = useRef<HTMLInputElement>(null)
@@ -135,8 +142,9 @@ export function Composer({
   // A picture still uploading, or one that did not: the message waits for it.
   const waiting = tray.waiting
   const stopping = running || speaking
-  // What hands-free shows: it waits while Splash is busy with what was said.
-  const freeShown = free === 'off' ? null : running || speaking || sending ? 'waiting' : free
+  // What hands-free shows: its instruction once as it turns on, then only while it hears
+  // the person or Splash is busy with what was said.
+  const freeShown = freeLine(free, fresh, running || speaking || sending)
 
   useImperativeHandle(ref, () => ({ showBusy: () => setNotice(BUSY) }), [])
 
@@ -197,7 +205,8 @@ export function Composer({
   const speak = ability?.speak
   useEffect(() => {
     if (listen !== false) return
-    if (handsFree.current() !== 'off') handsFree.stop()
+    // Also when it is still starting: it does not turn on afterwards.
+    handsFree.stop()
     discard()
     voice.cool()
   }, [listen, discard, voice])
@@ -235,7 +244,8 @@ export function Composer({
   async function startHandsFree() {
     voice.cool()
     voice.speakTyped(ability?.sample_rate ?? null) // the click wakes the sound for the answers
-    if ((await handsFree.start()) !== 'on') setNotice(MIC_REFUSED)
+    const started = await handsFree.start()
+    if (started === 'denied' || started === 'failed') setNotice(MIC_REFUSED)
   }
 
   /**
@@ -493,7 +503,7 @@ export function Composer({
               }}
               onContextMenu={(event) => event.preventDefault()}
               className={`grid size-11.5 shrink-0 cursor-pointer touch-none place-items-center rounded-full text-ink select-none disabled:cursor-default disabled:text-ink-muted ${
-                freeShown === 'hearing' ? 'bg-ink text-paper' : hold === 'listening' || freeShown ? 'bg-tint' : ''
+                free === 'hearing' ? 'bg-ink text-paper' : hold === 'listening' || free !== 'off' ? 'bg-tint' : ''
               }`}
             >
               <MicIcon />
@@ -525,7 +535,7 @@ export function Composer({
           freeShown && <p className="pt-2">{FREE_LINE[freeShown]}</p>
         )}
       </div>
-      {last && <p className="px-5.5 pt-1 text-[0.875rem] text-ink-muted">{timingsLine(last)}</p>}
+      {TIMINGS_SHOWN && last && <p className="px-5.5 pt-1 text-[0.875rem] text-ink-muted">{timingsLine(last)}</p>}
     </div>
   )
 }

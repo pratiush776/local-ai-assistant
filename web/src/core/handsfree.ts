@@ -100,27 +100,56 @@ export class Endpointer {
   }
 }
 
-/** How turning hands-free on went. */
-export type HandsFreeStart = 'on' | 'denied' | 'failed'
+/** How turning hands-free on went: `stopped` when it was turned off before it was on. */
+export type HandsFreeStart = 'on' | 'denied' | 'failed' | 'stopped'
+
+/** The microphone that hands-free leaves open (`HandsFree`), as the session uses it. */
+export interface Listener {
+  start(heard: (wav: Blob) => void, hearing: (now: boolean) => void, ended: () => void): Promise<HandsFreeStart>
+  pause(): void
+  resume(): void
+  stop(): void
+}
 
 /**
  * The microphone left open: each thing the person says, ended by their own pause, is handed
  * to `heard` as a WAV clip. It listens only while not `pause`d (Splash is thinking or
- * talking), and `hearing` is told as a message starts and ends. Its audio is its own: it
- * shares nothing with the held microphone.
+ * talking), and `hearing` is told as a message starts and ends; `ended` is told when the
+ * microphone stops by itself (unplugged, or taken away by the system). Its audio is its own:
+ * it shares nothing with the held microphone. A `stop` while it is still starting wins: what
+ * it was opening is closed.
  */
-export class HandsFree {
+export class HandsFree implements Listener {
   private context: AudioContext | null = null
   private stream: MediaStream | null = null
   private paused = false
   private wasHearing = false
+  /** Which start is the current one; a stop moves it on. */
+  private starts = 0
+  private starting: Promise<HandsFreeStart> | null = null
 
   get on(): boolean {
     return this.stream !== null
   }
 
-  async start(heard: (wav: Blob) => void, hearing: (now: boolean) => void): Promise<HandsFreeStart> {
-    if (this.stream) return 'on'
+  start(heard: (wav: Blob) => void, hearing: (now: boolean) => void, ended: () => void): Promise<HandsFreeStart> {
+    if (this.stream) return Promise.resolve('on')
+    if (this.starting) return this.starting
+    const start = ++this.starts
+    const starting = this.open(start, heard, hearing, ended)
+    this.starting = starting
+    void starting.then(() => {
+      if (this.starting === starting) this.starting = null
+    })
+    return starting
+  }
+
+  private async open(
+    start: number,
+    heard: (wav: Blob) => void,
+    hearing: (now: boolean) => void,
+    ended: () => void,
+  ): Promise<HandsFreeStart> {
     let stream: MediaStream
     try {
       // The browser's own echo and noise handling: a headset's microphone hears the room.
@@ -129,13 +158,27 @@ export class HandsFree {
       const refused = error instanceof DOMException && ['NotAllowedError', 'SecurityError'].includes(error.name)
       return refused ? 'denied' : 'failed'
     }
+    let context: AudioContext | null = null
+    const shut = () => {
+      stream.getTracks().forEach((track) => track.stop())
+      void context?.close().catch(() => {})
+    }
+    if (start !== this.starts) {
+      shut()
+      return 'stopped'
+    }
     try {
-      const context = new AudioContext()
+      context = new AudioContext()
       await context.resume()
       await context.audioWorklet.addModule(TAP_URL)
+      if (start !== this.starts) {
+        shut()
+        return 'stopped'
+      }
       const source = context.createMediaStreamSource(stream)
       const tap = new AudioWorkletNode(context, 'splash-tap')
       const endpointer = new Endpointer(context.sampleRate)
+      const rate = context.sampleRate
       tap.port.onmessage = (message: MessageEvent<Float32Array>) => {
         if (this.paused) return
         const samples = endpointer.feed(message.data)
@@ -143,7 +186,12 @@ export class HandsFree {
           this.wasHearing = endpointer.hearing
           hearing(this.wasHearing)
         }
-        if (samples) heard(new Blob([encodeWav(samples, context.sampleRate)], { type: 'audio/wav' }))
+        if (samples) heard(new Blob([encodeWav(samples, rate)], { type: 'audio/wav' }))
+      }
+      for (const track of stream.getTracks()) {
+        track.addEventListener('ended', () => {
+          if (this.stream === stream) ended()
+        })
       }
       this.reset = () => endpointer.reset()
       source.connect(tap)
@@ -153,7 +201,7 @@ export class HandsFree {
       this.paused = false
       return 'on'
     } catch {
-      stream.getTracks().forEach((track) => track.stop())
+      shut()
       return 'failed'
     }
   }
@@ -170,8 +218,10 @@ export class HandsFree {
     this.paused = false
   }
 
-  /** Closes the microphone. */
+  /** Closes the microphone, or the one still being opened. */
   stop(): void {
+    this.starts += 1
+    this.starting = null
     this.stream?.getTracks().forEach((track) => track.stop())
     this.stream = null
     void this.context?.close().catch(() => {})
@@ -189,13 +239,21 @@ export type Free = 'off' | 'listening' | 'hearing'
 /**
  * Hands-free for the whole page: it stays on as screens come and go (a new chat opening its
  * conversation), and what is heard goes to whichever message box is on screen (`handler`).
+ * It is on only while its microphone really is open: a stop while it is starting keeps it
+ * off, and a microphone that stops by itself turns it off. `fresh` from the moment it turns
+ * on until it first hears the person, or turns off: the time its instruction is shown.
  */
 export class HandsFreeSession {
-  private readonly listener = new HandsFree()
+  private readonly listener: Listener
   private readonly watchers = new Set<() => void>()
   private state: Free = 'off'
+  private isFresh = false
   /** The message box on screen: it sends what was heard. */
   private handler: ((wav: Blob) => void) | null = null
+
+  constructor(listener: Listener = new HandsFree()) {
+    this.listener = listener
+  }
 
   /** `handler` gets what is heard from now on; the function returned takes it away again. */
   attach(handler: (wav: Blob) => void): () => void {
@@ -214,17 +272,21 @@ export class HandsFreeSession {
 
   current = (): Free => this.state
 
+  fresh = (): boolean => this.isFresh
+
   async start(): Promise<HandsFreeStart> {
     const started = await this.listener.start(
       (wav) => this.handler?.(wav),
       (now) => {
         if (this.state !== 'off') this.set(now ? 'hearing' : 'listening')
       },
+      () => this.stop(),
     )
     if (started === 'on') this.set('listening')
     return started
   }
 
+  /** Turns it off, or keeps one still starting from turning on. */
   stop(): void {
     this.listener.stop()
     this.set('off')
@@ -242,9 +304,27 @@ export class HandsFreeSession {
 
   private set(state: Free): void {
     if (state === this.state) return
+    const fresh = state === 'listening' ? this.state === 'off' || this.isFresh : false
     this.state = state
+    this.isFresh = fresh
     for (const watcher of this.watchers) watcher()
   }
+}
+
+/** What hands-free says under the message box. */
+export type FreeLine = 'instruction' | 'hearing' | 'waiting'
+
+/**
+ * The line hands-free shows under the message box, or none: nothing while it is off; while
+ * Splash is busy with what was said (`busy`), that it is answering; while it hears the
+ * person, that it does; listening, its instruction only while it is `fresh` (once, as it
+ * turns on), and nothing after.
+ */
+export function freeLine(free: Free, fresh: boolean, busy: boolean): FreeLine | null {
+  if (free === 'off') return null
+  if (busy) return 'waiting'
+  if (free === 'hearing') return 'hearing'
+  return fresh ? 'instruction' : null
 }
 
 /** The page's one hands-free session. */

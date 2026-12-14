@@ -186,7 +186,8 @@ export const settingsQuery = (api: Api) =>
   queryOptions({ queryKey: ['settings'], queryFn: api.settings, staleTime: Infinity })
 
 /**
- * How a message from this screen is sent, by Settings' spoken replies: the function gives,
+ * How a message from this screen is sent, by Settings' spoken replies (the voice's record of
+ * the turn before it goes, `Voice.sent`): the function gives,
  * for the chat `threadId` and a message that was `spoken` or typed, the options to send it
  * with. An answer read aloud is followed as a spoken message's is (`Voice.follow`); a typed
  * message's needs the voice woken first (`Voice.speakTyped`). Where the backend can not
@@ -198,6 +199,7 @@ export function useReplyVoice(): (threadId: string, spoken: boolean) => SendOpti
   const { data: ability } = useQuery(voiceQuery(api))
   const { data: settings } = useQuery(settingsQuery(api))
   return (threadId, spoken) => {
+    voice.sent()
     const choice = ability?.speak ? (settings?.spoken_replies ?? 'spoken') : 'spoken'
     if (!speaksReply(choice, spoken)) return {}
     if (!spoken) voice.speakTyped(ability?.sample_rate ?? null)

@@ -58,12 +58,17 @@ interface Microphone {
   heard: (() => void) | null
 }
 
-/** A spoken message's stopwatch, until its record is made. */
+/** A spoken message's stopwatch, until its record is made; `chat` once its turn is followed. */
 interface Watch extends Marks {
   recorded: boolean
+  chat?: string
 }
 
-/** The state the screens draw from: a spoken answer is playing (or on its way), and the last record. */
+/**
+ * The state the screens draw from: a spoken answer is playing (or on its way), and the last
+ * record of the chat on screen (none on the new-chat screen, and none once a new message
+ * starts).
+ */
 export interface VoiceState {
   speaking: boolean
   last: VoiceTimings | null
@@ -87,8 +92,10 @@ export interface VoiceState {
  * piece of a sentence that starts late is a break (the sound ran dry), a sentence's first
  * piece that starts late a pause (the next sentence was not ready). Each spoken turn's
  * stopwatch shows at its first sound, and is sent to the backend when its speech has
- * finished playing or is stopped, so its breaks are counted; it is the screens' last record
- * for this session. The sample line of Settings (`preview`) plays the same way, untimed.
+ * finished playing or is stopped, so its breaks are counted. It is the screens' last record
+ * only while the chat it measured is on screen: it goes when that chat leaves the screen,
+ * another enters, or a new message starts (a press, or any message sent: `sent`). The
+ * sample line of Settings (`preview`) plays the same way, untimed.
  *
  * A clip's words or the sample line refused because voice is not switched on and ready
  * (`voice_off`) is no error: `off` is told, so the page reads again what voice can do.
@@ -141,16 +148,23 @@ export class Voice {
 
   current = (): VoiceState => this.state
 
-  /** The chat `threadId` is on screen. */
+  /** The chat `threadId` is on screen: another chat's record goes. */
   enter(threadId: string): void {
+    if (this.chat !== threadId) this.update({ last: null })
     this.chat = threadId
   }
 
-  /** The chat `threadId` left the screen: its speech stops. */
+  /** A message is sent from the screen, spoken or typed: the record of the turn before it goes. */
+  sent(): void {
+    this.update({ last: null })
+  }
+
+  /** The chat `threadId` left the screen: its speech stops, and its record goes. */
   leave(threadId: string): void {
     if (this.chat !== threadId) return
     this.chat = null
     this.stopSpeaking()
+    this.update({ last: null })
   }
 
   /**
@@ -190,6 +204,7 @@ export class Voice {
    */
   press(listening: () => void, sampleRate: number | null): Promise<PressResult> {
     this.stopSpeaking()
+    this.update({ last: null })
     clearTimeout(this.idle)
     this.presses += 1
     const press = this.presses
@@ -220,6 +235,7 @@ export class Voice {
    */
   speakTyped(sampleRate: number | null): void {
     this.stopSpeaking()
+    this.update({ last: null })
     this.watch = { press: performance.now(), recorded: true }
     this.wake(sampleRate)
   }
@@ -293,6 +309,7 @@ export class Voice {
   follow(threadId: string): (event: TurnEvent, clientId: string) => void {
     this.chat = threadId
     const watch = this.watch
+    if (watch) watch.chat = threadId
     return (event, clientId) => {
       if (!watch || watch !== this.watch) return // another press took over
       if (event.event === 'turn' && this.chat === threadId) {
@@ -564,18 +581,19 @@ export class Voice {
       longestGapMs: 0,
       outputLatencyMs: context.outputLatency ? context.outputLatency * 1000 : undefined,
     })
-    // The line shows at the first sound; the record is made when the speech is over.
+    // The line shows at the first sound, while its chat is still on screen; the record is
+    // made when the speech is over.
     setTimeout(() => {
-      if (!watch.recorded) this.update({ last: timingsOf(watch) })
+      if (!watch.recorded && watch.chat === this.chat) this.update({ last: timingsOf(watch) })
     }, wait)
   }
 
-  /** The turn's stopwatch is done: sent once, and kept as the last record. */
+  /** The turn's stopwatch is done: sent once, and kept as the last record while its chat is on screen. */
   private record(watch: Watch): void {
     if (watch.recorded) return
     watch.recorded = true
     const timings = timingsOf(watch)
-    this.update({ last: timings })
+    if (watch.chat === this.chat) this.update({ last: timings })
     void this.api.timings(timings).catch(() => {})
   }
 
