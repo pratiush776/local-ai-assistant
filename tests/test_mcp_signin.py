@@ -169,7 +169,7 @@ def test_login_keeps_the_client_and_tokens_and_shows_no_secret(
     [(status, page)] = browser.pages
     assert status == 200
     assert (
-        "Done here. Close this tab: the terminal says whether you are signed in."
+        "Done here. Close this tab and go back to Splash."
         in page
     )
     assert list(memory_keychain.items) == [("assistant-connections", "remote")]

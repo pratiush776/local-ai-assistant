@@ -304,7 +304,7 @@ class _Callback:
         await _reply(
             writer,
             200,
-            "Done here. Close this tab: the terminal says whether you are signed in.",
+            "Done here. Close this tab and go back to Splash.",
         )
 
     def _result(self, query: dict[str, list[str]]) -> AuthorizationCodeResult:
