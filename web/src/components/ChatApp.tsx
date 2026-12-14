@@ -16,6 +16,7 @@ import { loadedLine } from '../core/lists'
 import { listName, listQuery, refKey, sameRef, screenOf, type Look } from '../core/looks'
 import { MAIL_BACK_ID, DraftAnswers, mailRowId, type Leaving } from '../core/mail'
 import { doneChanging } from '../core/reminders'
+import { onSpacesTab, SPACES_LABEL } from '../core/spaces'
 import type { KnowledgeRow, OpenDraft, OpenEmail, OpenItem, Ref, Row, Screen } from '../core/types'
 import { appsQuery, itemQuery, itemsQuery, rowsOf, useLiveTurn, useServices, useShell, waitingQuery } from '../services'
 import type { IslandPhase } from '../theme/island'
@@ -337,7 +338,7 @@ export function ChatApp({
   }
 
   const tabs = info?.tabs ?? []
-  const { adding, tick, changeReminder, changeEvent, change, changeDraft, addFile } = useHandChanges({
+  const { adding, tick, changeReminder, changeEvent, change, changeDraft, addFile, spaces } = useHandChanges({
     place,
     threadId,
     look,
@@ -353,7 +354,7 @@ export function ChatApp({
   const chosen = ask !== null && 'tab' in ask ? ask.tab : null
   const back =
     look.app === 'knowledge'
-      ? (backName(look) ?? appName(look.app))
+      ? (backName(look) ?? (onSpacesTab(look) ? SPACES_LABEL : appName(look.app)))
       : capital(
           shownList?.what?.label ??
             items.data?.pages[0]?.what ??
@@ -397,11 +398,13 @@ export function ChatApp({
         leavingRef={leavingRef}
         adding={adding}
         onAddFile={(file) => void addFile(file)}
+        spaces={spaces}
         heard={heard}
         onBack={goBack}
-        // The focus stays on the tab, or in the search box.
+        // The focus stays on the tab, or in the search box. A search made on a tab that
+        // keeps it chosen (Spaces) ends on that tab too.
         onTab={(tab) => {
-          if (tab !== chosen) show({ ...look, list: { tab }, open: null }, null)
+          if (tab !== chosen || 'q' in look.list) show({ ...look, list: { tab }, open: null }, null)
         }}
         // A search keeps the tab it was made from, through each change of its words.
         onSearch={(q) => {

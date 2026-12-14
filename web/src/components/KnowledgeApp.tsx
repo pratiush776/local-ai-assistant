@@ -28,6 +28,7 @@ import {
   type ChangeOutcome,
   type Foot,
 } from '../core/hand'
+import { ADD_TO_SPACE, ADD_TO_SPACE_ID, NEW_SPACE, NEW_SPACE_ID, SEARCH_SPACES, type SpaceFields } from '../core/spaces'
 import { chatTitle } from '../core/time'
 import type { ChatBlock, KnowledgeBlock, KnowledgeRow, LinesBlock, LinksBlock, OpenKnowledge, Ref } from '../core/types'
 import { useRowsArrive } from '../theme/motion'
@@ -37,6 +38,7 @@ import { BackBar } from './BackBar'
 import { ChevronRightIcon, EraseIcon, ItemIcon, PencilIcon, PlusIcon, SearchIcon } from './Icons'
 import { IslandScroll } from './Island'
 import { SwapLabel } from './RowControls'
+import { SpaceForm, SpacePicker, type SpaceChanges } from './SpacesApp'
 
 /*
  * Knowledge's own parts of the island (AppShell.tsx draws the rest): the search box, the
@@ -55,10 +57,13 @@ import { SwapLabel } from './RowControls'
  */
 function KnowledgeSearch({
   q,
+  words: named = SEARCH_WORDS,
   onSearch,
   onClear,
 }: {
   q: string | null
+  /** The box's name and placeholder. */
+  words?: string
   onSearch: (query: string) => void
   onClear: () => void
 }) {
@@ -94,8 +99,8 @@ function KnowledgeSearch({
       <SearchIcon />
       <input
         type="search"
-        aria-label={SEARCH_WORDS}
-        placeholder={SEARCH_WORDS}
+        aria-label={named}
+        placeholder={named}
         enterKeyHint="search"
         value={words}
         onChange={(event) => {
@@ -114,7 +119,9 @@ function KnowledgeSearch({
  * that opens the system's file picker for one file of a kind Splash reads (`FILE_KINDS`).
  * Where the island is narrow the pill is its icon alone, still named. While the file is
  * sent the pill is busy and takes no press. The file picked is handed to `onAdd`, and the
- * picker forgets it, so the same file can be picked again.
+ * picker forgets it, so the same file can be picked again. On the Spaces tab (`spaces`)
+ * the box searches the spaces, and "New space" takes the pill's place: it opens the form
+ * that makes one, in place under the row; made or cancelled, the form closes.
  */
 export function KnowledgeLead({
   q,
@@ -122,14 +129,61 @@ export function KnowledgeLead({
   onSearch,
   onClear,
   onAdd,
+  spaces,
 }: {
   q: string | null
   adding: boolean
   onSearch: (query: string) => void
   onClear: () => void
   onAdd: (file: File) => void
+  /** On the Spaces tab: how a space is made. */
+  spaces?: { make: (fields: SpaceFields) => Promise<ChangeOutcome> }
 }) {
   const picker = useRef<HTMLInputElement>(null)
+  const [making, setMaking] = useState(false)
+  const newSpace = useRef<HTMLButtonElement>(null)
+  // Cancelled, the focus is back on "New space"; made, the island hands it to the new row.
+  const [cancelled, setCancelled] = useState(0)
+  useEffect(() => {
+    if (cancelled > 0) newSpace.current?.focus()
+  }, [cancelled])
+  if (spaces) {
+    return (
+      <>
+        <div className="mx-5 mt-2 flex shrink-0 items-center gap-2 @max-[32rem]:mx-3.5 @max-[32rem]:mt-1.5">
+          <KnowledgeSearch q={q} words={SEARCH_SPACES} onSearch={onSearch} onClear={onClear} />
+          <button
+            ref={newSpace}
+            id={NEW_SPACE_ID}
+            type="button"
+            aria-expanded={making}
+            onClick={() => setMaking(!making)}
+            className={`${QUIET} shrink-0 whitespace-nowrap @max-[32rem]:w-11 @max-[32rem]:justify-center @max-[32rem]:px-0`}
+          >
+            <PlusIcon />
+            <span className="@max-[32rem]:sr-only">{NEW_SPACE}</span>
+          </button>
+        </div>
+        {making && (
+          <div className="mx-5 mt-2 shrink-0 @max-[32rem]:mx-3.5">
+            <SpaceForm
+              form="new-space"
+              label={NEW_SPACE}
+              onSave={async (fields) => {
+                const outcome = await spaces.make(fields)
+                if (outcome.done) setMaking(false)
+                return outcome
+              }}
+              onCancel={() => {
+                setMaking(false)
+                setCancelled((n) => n + 1)
+              }}
+            />
+          </div>
+        )}
+      </>
+    )
+  }
   return (
     <div className="mx-5 mt-2 flex shrink-0 items-center gap-2 @max-[32rem]:mx-3.5 @max-[32rem]:mt-1.5">
       <KnowledgeSearch q={q} onSearch={onSearch} onClear={onClear} />
@@ -261,6 +315,8 @@ interface OpenProps {
   onOpenChat: (threadId: string) => void
   /** A change of a memory by hand (`.../act`), answered with how it was taken. */
   onChange: (action: 'correct' | 'erase', text?: string) => Promise<ChangeOutcome>
+  /** How the item is filed into a space by hand; none: it is not offered. */
+  spaces?: SpaceChanges
 }
 
 /**
@@ -270,11 +326,15 @@ interface OpenProps {
  * with actions (a memory), the foot: "Correct" and "Erase". "Correct" turns the title into
  * a text field holding the words, with "Save" and "Cancel" in the foot and the line of a
  * refusal under the field; "Erase" asks to confirm in place (filled in the danger colour,
- * "Correct" turned "Cancel"), and a second, separate press of it erases. While the item is
- * being read only the way back shows.
+ * "Correct" turned "Cancel"), and a second, separate press of it erases. An item that is
+ * filed into spaces (a memory, a person, a file) has "Add to a space" in its foot, which
+ * opens its list of spaces in place (SpacePicker); the spaces it is in are its "Spaces"
+ * section. While the item is being read only the way back shows.
  */
-export function KnowledgeOpen({ back, open, failure, arriving, onBack, onFollow, onOpenChat, onChange }: OpenProps) {
+export function KnowledgeOpen({ back, open, failure, arriving, onBack, onFollow, onOpenChat, onChange, spaces }: OpenProps) {
   const [foot, dispatch] = useReducer(footAfter<string>, FOOT_AT_START)
+  const [picking, setPicking] = useState(false)
+  const addButton = useRef<HTMLButtonElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const field = useRef<HTMLTextAreaElement>(null)
   const correctButton = useRef<HTMLButtonElement>(null)
@@ -315,6 +375,13 @@ export function KnowledgeOpen({ back, open, failure, arriving, onBack, onFollow,
   const can = (action: string) => open?.actions.includes(action) ?? false
   const correcting = foot.mode === 'correcting' ? foot : null
   const erasing = foot.mode === 'erasing' ? foot : null
+  const files = spaces !== undefined && can('file')
+  // The list of spaces closes as the foot changes (a correction, the confirm of an erase).
+  if (picking && foot.mode !== 'actions') setPicking(false)
+  const closePicker = () => {
+    setPicking(false)
+    addButton.current?.focus()
+  }
 
   return (
     <>
@@ -368,8 +435,9 @@ export function KnowledgeOpen({ back, open, failure, arriving, onBack, onFollow,
       <p aria-live="polite" className="sr-only">
         {foot.mode === 'erasing' ? ERASE_QUESTION : ''}
       </p>
-      {open && (can('correct') || can('erase')) && (
+      {open && (can('correct') || can('erase') || files) && (
         <div className="shrink-0 border-t border-rule px-5 pt-4 pb-1 @max-[32rem]:px-3.5 @max-[32rem]:pt-3">
+          {picking && spaces && <SpacePicker item={open} spaces={spaces} onClose={closePicker} />}
           {correcting ? (
             <div className="flex flex-wrap gap-2">
               <button
@@ -452,6 +520,22 @@ export function KnowledgeOpen({ back, open, failure, arriving, onBack, onFollow,
                     className={QUIET}
                   >
                     Cancel
+                  </button>
+                )}
+                {files && (
+                  <button
+                    ref={addButton}
+                    id={ADD_TO_SPACE_ID}
+                    type="button"
+                    aria-expanded={picking}
+                    aria-disabled={erasing !== null || undefined}
+                    onClick={() => {
+                      if (erasing === null) setPicking(!picking)
+                    }}
+                    className={QUIET}
+                  >
+                    <PlusIcon />
+                    {ADD_TO_SPACE}
                   </button>
                 )}
               </div>

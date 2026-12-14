@@ -354,6 +354,9 @@ export function ItemIcon({ kind }: { kind: string }) {
         <path d="M5 2.5h8v13l-4-3-4 3z" />
       ) : kind === 'chat' ? (
         <path d="M3 4.5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8l-3.5 3v-3H5a2 2 0 0 1-2-2z" />
+      ) : kind === 'space' ? (
+        // A space: layers, what is filed in it held together.
+        <path d="M9 2.5l6.5 3.25L9 9 2.5 5.75zM2.5 9 9 12.25 15.5 9M2.5 12.25 9 15.5l6.5-3.25" />
       ) : (
         <>
           <circle cx="9" cy="9" r="6.5" />

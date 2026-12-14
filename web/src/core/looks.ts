@@ -39,6 +39,9 @@ export function openLook(app: AppId, info: AppInfo | undefined): Look {
   return { app, list: { tab: info?.tabs[0]?.id ?? null }, open: null }
 }
 
+/** The tabs, by app, whose search reads the tab's own items alone (web/API.md, as the backend's `apps.SEARCHED_TABS`). */
+export const SEARCHED_TABS: Partial<Record<AppId, readonly string[]>> = { knowledge: ['spaces'] }
+
 /** Whether two refs name the same item. */
 export const sameRef = (a: Ref, b: Ref): boolean => a.kind === b.kind && a.id === b.id
 
@@ -94,18 +97,24 @@ export function allHeld(rows: readonly Row[], held: readonly Row[]): boolean {
  */
 export function listName(look: Look): string {
   const { list } = look
-  const which = 'shown' in list ? `shown:${list.shown.id}` : 'q' in list ? `q:${list.q}` : `tab:${list.tab}`
+  const tab = 'tab' in list ? `tab:${list.tab}` : null
+  const which = 'shown' in list ? `shown:${list.shown.id}` : 'q' in list ? [tab, `q:${list.q}`].filter(Boolean).join('|') : tab
   return `${look.app}|${which}`
 }
 
 /**
  * The list a look asks the backend for: its tab, the app's first when it has none yet
- * (`info`), or its search words. `null` for a list the assistant showed: it has its rows.
+ * (`info`), or its search words, with the tab they were searched from when that tab's
+ * search reads its own items alone (`SEARCHED_TABS`: Knowledge's Spaces). `null` for a list
+ * the assistant showed: it has its rows.
  */
 export function listQuery(look: Look, info: AppInfo | undefined): ListQuery | null {
   const { list } = look
   if ('shown' in list) return null
-  if ('q' in list) return { q: list.q }
+  if ('q' in list) {
+    const from = list.from ?? null
+    return from !== null && SEARCHED_TABS[look.app]?.includes(from) ? { tab: from, q: list.q } : { q: list.q }
+  }
   return { tab: list.tab ?? info?.tabs[0]?.id ?? null }
 }
 

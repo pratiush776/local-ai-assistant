@@ -23,6 +23,7 @@ export const SEARCH_PAUSE_MS = 300
 export const NOTHING_MATCHES = 'Nothing matches.'
 export const NOTHING_KEPT = "Splash hasn't kept anything yet."
 const NOTHING_ON_TAB: Record<string, string> = {
+  spaces: 'No spaces yet.',
   memories: 'No memories yet.',
   people: 'No people yet.',
   files: 'No files yet.',

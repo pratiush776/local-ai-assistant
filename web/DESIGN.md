@@ -684,6 +684,46 @@ asking about this one", then, when the question waits in another chat, **Go to t
 tabs, the search and the app switcher stay as they are: only that row waits. No second
 amber dot: the working dot stays the only amber.
 
+### Knowledge: Spaces
+A space is an area of the person's life ("Health", "Moving house"): a name, what it is
+for, and what they filed into it by hand (memories, people, files). It holds links only:
+what is filed stays where it is kept, and is drawn as Knowledge draws it everywhere else.
+
+- **The Spaces tab** sits after All. Its rows are Knowledge's rows (a layers icon, the
+  name on one line, one muted line, the day it last changed): the line says `Archived`
+  first for an archived space, then how many things are filed, then what it is for, on
+  one line. The active spaces come first, the archived ones after them. The search box
+  reads "Search spaces" and searches them alone, the tab staying chosen. **New space**
+  takes "Add a file"'s place on the row (its icon alone where the island is narrow).
+- **Making a space** opens a form in place under that row, the list staying under it: Name,
+  then What it's for, each labelled, then **Save** (ink) and **Cancel**. Enter saves;
+  Escape or Cancel closes it, the island staying open, the focus back on New space. A
+  refusal is said under the buttons, the field it is about taking the focus ("There's
+  already a space with that name.", "A space needs a name."). Made, the form closes, the
+  new space is the first row and takes the focus, and the chat gets its quiet line.
+- **A space opened** is drawn as an item opened: the way back ("Spaces" from the tab),
+  "Space" with its icon at the right, the name as the title, `Archived` under it while it
+  is. Then "What it's for" (the person's words, lines kept) and "In this space": People,
+  then Memories, then Files, each group under a small `meta` label, each thing a link
+  that opens it, with a bin at its end ("Take Dr. Okoye out of Health"; a memory is "this
+  memory") that takes it out at once. Nothing filed: "Nothing is filed here yet.". The
+  foot: **Edit** (the title turns into the form, with Save and Cancel), **Archive** (or
+  **Bring back**), **Delete**, which asks in place as a foot's Delete does (Edit turns
+  Cancel), the group named "Delete this space? What's filed in it stays in Knowledge.".
+- **A thing opened** (a memory, a person, a file) lists the spaces it is in as its last
+  section, "Spaces", each a link. Its foot gains **Add to a space**, which opens, in place
+  above the foot's buttons, every active space as a toggle (its name, and a round mark,
+  filled ink with a tick while the thing is in it): a press files it or takes it out at
+  once. Last, **New space…** opens the form there, and Save makes the space and files the
+  thing into it. Escape closes the list, the focus back on Add to a space. The list
+  scrolls inside its own box past 18rem, so the island keeps to its cap.
+- Every change writes its quiet line into the chat ("You added a memory to Health.",
+  "You took Dr. Amara Okoye out of Health."); a memory is never named by its words.
+- Where the island is narrowest (a 320px phone) the tabs sit closer (no gap, 0.625rem
+  inside each), so the five fit on one line with no sideways scroll. That is measured at
+  the desktop root size; with a touch screen's larger root the tabs may still scroll
+  sideways, as any app's tabs may.
+
 ### Composer
 A paper pill: the message field ("Message Splash") and **one** filled circle whose icon
 changes with the moment: send (disabled on `tint` while empty), or stop while a turn runs.

@@ -5,6 +5,7 @@ import type { ChangeOutcome } from '../core/hand'
 import { emptyLine, tabAfterSearch } from '../core/knowledge'
 import type { Look } from '../core/looks'
 import { DRAFTS_TAB, NO_DRAFTS, type DraftFields, type Leaving } from '../core/mail'
+import { SPACES_TAB } from '../core/spaces'
 import type { ReminderFields } from '../core/reminders'
 import type {
   AppId,
@@ -30,6 +31,7 @@ import { MailOpen, MailRows, MailSearch } from './MailApp'
 import { MailConnect } from './MailConnect'
 import { DraftOpen, DraftRows } from './MailDrafts'
 import { ReminderRows } from './RemindersApp'
+import { SpaceOpen, type SpaceChanges } from './SpacesApp'
 
 /**
  * Whether a waiting question is about the item `ref`: `null` when none is; else the way to
@@ -103,6 +105,8 @@ interface Props {
   adding: boolean
   /** Adds a file picked by the person to Knowledge. */
   onAddFile: (file: File) => void
+  /** Knowledge's spaces made, changed and filed into by hand; none: they are not offered. */
+  spaces?: SpaceChanges
   /** What is said politely of Knowledge's files whose reading has ended, or `''`. */
   heard: string
   onBack: () => void
@@ -148,6 +152,7 @@ export function AppShell({
   leavingRef,
   adding,
   onAddFile,
+  spaces,
   heard,
   onBack,
   onTab,
@@ -214,22 +219,36 @@ export function AppShell({
       break
     }
     case 'knowledge': {
-      // The search box over the tabs (All, Memories, People, Files); a search is of every
-      // kind, with no tab chosen, and emptied it goes back to the tab it was made from.
+      // The search box over the tabs (All, Spaces, Memories, People, Files); a search is of
+      // every kind Splash keeps, with no tab chosen, but on Spaces of its spaces, and emptied
+      // it goes back to the tab it was made from. A space opened has its own foot.
       const q = 'q' in look.list ? look.list.q : null
       const cleared = tabAfterSearch(look.list, tabs)
-      body = look.open ? (
+      const item = open?.app === 'knowledge' ? open.item : undefined
+      body = look.open && look.open.ref.kind === 'space' && spaces ? (
+        <SpaceOpen
+          key={look.open.ref.id}
+          back={back}
+          open={item}
+          failure={failure}
+          arriving={arriving}
+          onBack={onBack}
+          onFollow={onFollow}
+          spaces={spaces}
+        />
+      ) : look.open ? (
         // Another item opened in its place starts afresh: its foot, its focus.
         <KnowledgeOpen
           key={`${look.open.ref.kind}:${look.open.ref.id}`}
           back={back}
-          open={open?.app === 'knowledge' ? open.item : undefined}
+          open={item}
           failure={failure}
           arriving={arriving}
           onBack={onBack}
           onFollow={onFollow}
           onOpenChat={onOpenChat}
           onChange={onChange}
+          spaces={spaces}
         />
       ) : (
         <AppList
@@ -243,6 +262,7 @@ export function AppShell({
                 if (cleared !== null) onTab(cleared)
               }}
               onAdd={onAddFile}
+              spaces={chosen === SPACES_TAB ? spaces : undefined}
             />
           }
           empty={none ? emptyLine(q !== null, chosen) : null}

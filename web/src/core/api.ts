@@ -221,7 +221,11 @@ export class ApiError extends Error {
 }
 
 /** A list of an app, as asked for: one of its tabs (`null` for an app with none), or search words. */
-export type ListQuery = { tab: string | null } | { q: string }
+/**
+ * What a list asks the backend for: a tab, the person's search words, or both on a tab
+ * whose search reads its own items alone (Knowledge's Spaces, web/API.md).
+ */
+export type ListQuery = { tab: string | null } | { q: string } | { tab: string; q: string }
 
 /**
  * How a hand change was taken: made (the items it changed, and the quiet line written into
@@ -533,8 +537,8 @@ export function createApi(base: string) {
      */
     items: (name: AppId, ask: ListQuery, cursor: string | null = null): Promise<Items> => {
       const query = new URLSearchParams()
+      if ('tab' in ask && ask.tab !== null) query.set('tab', ask.tab)
       if ('q' in ask) query.set('q', ask.q)
-      else if (ask.tab !== null) query.set('tab', ask.tab)
       if (cursor !== null) query.set('cursor', cursor)
       const search = query.toString()
       return read<Items>(`${app(name)}/items${search ? `?${search}` : ''}`)
@@ -616,6 +620,28 @@ export function createApi(base: string) {
         return { changed: body.changed ?? [], line: body.line ?? null }
       }
       throw new ApiError(res.status, `POST ${path} answered ${res.status}`, await refusalWord(res))
+    },
+
+    /**
+     * Makes a space in Knowledge (`POST /v0/apps/knowledge/spaces`) with the person's
+     * name and what it is for, with the chat in view (`threadId`) for its quiet line.
+     * Refused as `act` is: busy or away is an answer; any other refusal (`text`, `exists`)
+     * throws, carrying its word.
+     */
+    makeSpace: async (fields: { name: string; description: string }, threadId: string | null): Promise<ActResult> => {
+      const path = `${app('knowledge')}/spaces`
+      const res = await fetch(url(path), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...fields, ...(threadId === null ? {} : { thread_id: threadId }) }),
+      })
+      if (res.ok) {
+        const body = (await res.json()) as { changed?: Ref[]; line?: string | null }
+        return { kind: 'done', changed: body.changed ?? [], line: body.line ?? null }
+      }
+      const word = await refusalWord(res)
+      if (res.status === 409 && (word === 'busy' || word === 'away')) return { kind: 'refused', reason: word }
+      throw new ApiError(res.status, `POST ${path} answered ${res.status}`, word)
     },
 
     /** The questions waiting across the chats, oldest first. */

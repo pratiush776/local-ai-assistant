@@ -1266,8 +1266,8 @@ With a message (`POST /v0/threads/{id}/messages`), while an app is open:
   was when it was typed.
 - A ref the backend can not find is dropped, and the model is told that item is gone.
 - While Knowledge is open, the page sends its screen as for any app (`"what": {"tab":
-  "all"}`, another of its tabs, or `{"q": ...}`, its rows' refs of any of its kinds, a
-  space's too). It is checked the same,
+  "all"}`, another of its tabs, or `{"q": ...}`, a search of the Spaces tab too, its rows'
+  refs of any of its kinds, a space's too). It is checked the same,
   then read as `"screen": null`: the assistant is told nothing of Knowledge, and nothing
   is kept.
 - `422` `{"error": "screen"}` (nothing is started) when `screen` is not that shape: an

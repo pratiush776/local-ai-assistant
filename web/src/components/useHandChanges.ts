@@ -17,6 +17,7 @@ import {
   type DraftFields,
 } from '../core/mail'
 import { focusAfterEdit, focusAfterTick, refusedReminder, type ReminderFields } from '../core/reminders'
+import { NEW_SPACE_ID, onSpacesTab, refusedFiling, refusedSpace, type SpaceFields } from '../core/spaces'
 import type { AppInfo, AppTab, CalendarRow, OpenDraft, ReminderRow, Ref, ShownList } from '../core/types'
 import {
   addHandLine,
@@ -45,7 +46,8 @@ const BUSY = { kind: 'refused', reason: 'busy' } as const
 /**
  * The changes made by hand in a place's island (ChatApp): a reminder ticked, a reminder or an
  * event edited or deleted, a memory corrected or erased, a draft edited, deleted or sent, a
- * file added to Knowledge. Each is sent with the chat on the screen (`threadId`) and answered
+ * file added to Knowledge, a space made, edited, archived, brought back or deleted, and a
+ * memory, a person or a file filed into a space or taken out. Each is sent with the chat on the screen (`threadId`) and answered
  * with how it was taken; its quiet line is drawn in that chat at once, the lists it touched
  * are read again and the focus is handed on. A refusal or a failure the island says is set
  * with `setSaid`, for the look it was made on.
@@ -229,18 +231,112 @@ export function useHandChanges({
       await knowledgeChanged(queryClient, apps, result.changed, false)
       return { done: true }
     }
-    // Back where the person came from, if they are still on the memory erased.
+    await leaveGone(on, result.changed)
+    return { done: true }
+  }
+
+  /**
+   * The Knowledge item open on `on` is gone (a memory erased, a space deleted): back where
+   * the person came from, if they are still on it, the item out of its lists and of the way
+   * back; the focus on the row that took its place, or the one before, or the item it was
+   * opened from.
+   */
+  async function leaveGone(on: Look, changed: Ref[]) {
     const back = looks.get(place) === on ? afterErase(on) : null
     if (back !== null) {
       setArriving(null)
       looks.set(place, back)
     }
-    await knowledgeChanged(queryClient, apps, result.changed, true)
+    await knowledgeChanged(queryClient, apps, changed, true)
     if (back !== null) {
-      // The row that took its place, or the one before; the item it was opened from.
       const pos = on.open?.pos ?? null
       const ids = back.open !== null ? [ITEM_HEADING_ID] : pos === null ? [] : [knowledgeRowId(pos), knowledgeRowId(pos - 1)]
       handFocusToFirst([...ids, APP_CLOSE_ID])
+    }
+  }
+
+  /**
+   * Edits the space open with the person's fields, archives it, brings it back or deletes
+   * it; how it was taken. Made, its quiet line is drawn in the chat on the screen and
+   * Knowledge's lists and items are read again; a space deleted takes the island back where
+   * the person came from, as a memory erased does. A space that changed meanwhile, or is
+   * gone, is read again.
+   */
+  async function changeSpace(action: 'edit' | 'archive' | 'restore' | 'delete', fields?: SpaceFields) {
+    const on = look
+    const ref = on.open?.ref
+    if (!ref) return { done: false, line: null, close: true } satisfies ChangeOutcome
+    let result: ActResult
+    try {
+      result = await held(
+        () => api.act(on.app, ref.id, action, threadId, undefined, fields ? { ...fields } : undefined),
+        BUSY,
+      )
+    } catch (error) {
+      const word = error instanceof ApiError ? error.error : null
+      if (word === 'changed' || word === 'not_found') void knowledgeChanged(queryClient, apps, [ref], false)
+      return refusedSpace(action, word, fields)
+    }
+    if (result.kind === 'refused') {
+      lockIfWaiting(result.reason)
+      return refusedSpace(action, result.reason, fields)
+    }
+    drawHandLine(result)
+    if (action === 'delete') await leaveGone(on, result.changed)
+    else await knowledgeChanged(queryClient, apps, result.changed, false)
+    return { done: true } satisfies ChangeOutcome
+  }
+
+  /**
+   * Files the thing `thing` (a memory, a person, a file) into the space `space`, or takes it
+   * out; how it was taken. Made, its quiet line is drawn in the chat on the screen, and
+   * Knowledge's lists and items are read again (the thing's Spaces, the space's things).
+   */
+  async function fileInSpace(thing: Ref, space: Ref, action: 'file' | 'unfile'): Promise<ChangeOutcome> {
+    let result: ActResult
+    try {
+      result = await held(() => api.act('knowledge', thing.id, action, threadId, space.id), BUSY)
+    } catch (error) {
+      const word = error instanceof ApiError ? error.error : null
+      if (word === 'changed' || word === 'not_found') void knowledgeChanged(queryClient, apps, [thing, space], false)
+      return refusedFiling(word)
+    }
+    if (result.kind === 'refused') {
+      lockIfWaiting(result.reason)
+      return refusedFiling(result.reason)
+    }
+    drawHandLine(result)
+    await knowledgeChanged(queryClient, apps, result.changed, false)
+    return { done: true }
+  }
+
+  /**
+   * Makes a space of the person's fields, and files `thing` into it at once when given
+   * (a thing's "New space…"); how it was taken. Made, its quiet line is drawn in the chat on
+   * the screen and Knowledge's lists are read again; made from the Spaces tab, the focus goes
+   * to its row, at the top (from a search of it, where the row may not be, to New space). A
+   * filing refused after the space was made is said by the island.
+   */
+  async function makeSpace(fields: SpaceFields, thing?: Ref): Promise<ChangeOutcome> {
+    const on = look
+    let result: ActResult
+    try {
+      result = await held(() => api.makeSpace(fields, threadId), BUSY)
+    } catch (error) {
+      return refusedSpace('make', error instanceof ApiError ? error.error : null, fields)
+    }
+    if (result.kind === 'refused') return refusedSpace('make', result.reason, fields)
+    drawHandLine(result)
+    const [made] = result.changed
+    if (thing !== undefined && made !== undefined) {
+      const filed = await fileInSpace(thing, made, 'file')
+      if (!filed.done && filed.line !== null) setSaid({ look: on, line: filed.line })
+      return { done: true }
+    }
+    await knowledgeChanged(queryClient, apps, result.changed, false)
+    const now = looks.get(place)
+    if (now === on && on.open === null && onSpacesTab(on)) {
+      handFocusTo('q' in on.list ? NEW_SPACE_ID : knowledgeRowId(1))
     }
     return { done: true }
   }
@@ -377,5 +473,6 @@ export function useHandChanges({
     change,
     changeDraft,
     addFile,
+    spaces: { change: changeSpace, file: fileInSpace, make: makeSpace },
   }
 }

@@ -218,9 +218,9 @@ test('each tab holds its own kind, newest first, by batches; a search is of ever
 
   await tab(page, 'Files').click()
   await expect(chosenTab(page)).toHaveText('Files')
-  await expect(rows(page)).toHaveCount(4)
-  expect(new Set(await kinds())).toEqual(new Set(['File: ']))
   await expect(rows(page).nth(0)).toContainText('Bayline Movers quote.pdf')
+  await expect(rows(page)).toHaveCount(5)
+  expect(new Set(await kinds())).toEqual(new Set(['File: ']))
   await expect(rows(page).nth(1)).toContainText('Tenancy deposit guide.pdf')
 
   await tab(page, 'Memories').click()
@@ -499,9 +499,9 @@ test('a file added from People shows All, and from Files stays on Files: the fil
   await expect(rows(page).nth(0)).toContainText('Boiler notes.md')
 
   await tab(page, 'Files').click()
-  await expect(rows(page)).toHaveCount(5)
-  await pick(page, { name: 'Meter readings.txt', mimeType: 'text/plain', buffer: Buffer.from('Gas 01234\n') })
   await expect(rows(page)).toHaveCount(6)
+  await pick(page, { name: 'Meter readings.txt', mimeType: 'text/plain', buffer: Buffer.from('Gas 01234\n') })
+  await expect(rows(page)).toHaveCount(7)
   await expect(chosenTab(page)).toHaveText('Files')
   await expect(rows(page).nth(0)).toContainText('Meter readings.txt')
 })
@@ -535,7 +535,7 @@ test('where the island is narrow "Add a file" is its icon alone, still named, an
   await expect(addButton(page)).toContainText('Add a file')
 })
 
-test('the four tabs and the search row fit the island on one line at the half-screen and narrowest widths, with no sideways scroll', async ({ page }) => {
+test('the five tabs and the search row fit the island on one line at the half-screen and narrowest widths, with no sideways scroll', async ({ page }) => {
   for (const width of [320, 390, 720]) {
     await page.setViewportSize({ width, height: HEIGHT })
     await openNewChat(page)
