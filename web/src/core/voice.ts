@@ -7,16 +7,16 @@ import type { TurnEvent } from './types'
 import { encodeWav, joinSamples } from './wav'
 
 /** The shortest hold that is a message. */
-export const SHORTEST_HOLD_MS = 300
+const SHORTEST_HOLD_MS = 300
 
 /** How much sound from before a press a warm microphone keeps, to start the clip with. */
-export const PREROLL_MS = 200
+const PREROLL_MS = 200
 
 /** A warm microphone closes after this long without a press: from its last warm call or release. */
-export const WARM_IDLE_MS = 5000
+const WARM_IDLE_MS = 5000
 
 /** A piece that starts later than this after the one before it ended is late. */
-export const LATE_MS = 10
+const LATE_MS = 10
 
 /** The microphone's samples come through this module (public/tap-worklet.js). */
 const TAP_URL = '/tap-worklet.js'

@@ -161,10 +161,10 @@ export const SENDING = 'Sending…'
 export const DISCARD_QUESTION = 'Discard your changes?'
 
 /** The ids the focus is handed to in an open draft: its heading, the foot's Edit, a field of the form. */
-export const DRAFT_HEADING_ID = 'draft-heading'
+const DRAFT_HEADING_ID = 'draft-heading'
 export const DRAFT_EDIT_ID = 'draft-edit'
-export const DRAFT_SEND_ID = 'draft-send'
-export const draftFieldId = (name: keyof DraftFields) => `draft-${name}`
+const DRAFT_SEND_ID = 'draft-send'
+const draftFieldId = (name: keyof DraftFields) => `draft-${name}`
 
 /**
  * The ids of a draft's parts: a draft open alone has the plain ones; a draft in its

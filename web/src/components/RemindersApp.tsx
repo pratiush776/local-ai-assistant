@@ -21,7 +21,7 @@ import { useRowModes, type RowMode } from './rowModes'
 export const TICK_HOLD_MS = 600
 
 /** The line of the Today list once the person has ticked it empty. */
-export const FINISHED = 'All done for today.'
+const FINISHED = 'All done for today.'
 
 /** The ids of a leaving row's fade, and of the rows' move as they close up under it. */
 const LEAVE = 'leave'

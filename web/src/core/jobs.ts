@@ -88,7 +88,7 @@ export function stepShare(job: Job): number {
 }
 
 /** What a video job is doing, in words. */
-export const STAGE_WORDS: Record<VideoStage, string> = {
+const STAGE_WORDS: Record<VideoStage, string> = {
   waiting: 'Waiting',
   reading: 'Reading the prompt',
   drawing: 'Drawing',
@@ -98,7 +98,7 @@ export const STAGE_WORDS: Record<VideoStage, string> = {
 }
 
 /** A video job's stage in words: "Waiting" while it is in line, whatever its stage says. */
-export const stageWords = (job: VideoJob): string => STAGE_WORDS[job.state === 'waiting' ? 'waiting' : job.stage]
+const stageWords = (job: VideoJob): string => STAGE_WORDS[job.state === 'waiting' ? 'waiting' : job.stage]
 
 /**
  * Where a working video is: the piece being made and the step of that piece being drawn
@@ -108,7 +108,7 @@ export const stageWords = (job: VideoJob): string => STAGE_WORDS[job.state === '
  * joined, it is the piece whose steps are all finished. `null` for one not working, or
  * whose pieces are not known.
  */
-export function videoDetail(job: VideoJob): string | null {
+function videoDetail(job: VideoJob): string | null {
   const { pieces, steps } = job
   if (job.state !== 'working' || pieces < 1 || steps < pieces) return null
   const per = Math.floor(steps / pieces)
@@ -120,7 +120,7 @@ export function videoDetail(job: VideoJob): string | null {
 }
 
 /** A video's length in words: "15 seconds". */
-export const lengthWords = (seconds: number): string => (seconds === 1 ? '1 second' : `${seconds} seconds`)
+const lengthWords = (seconds: number): string => (seconds === 1 ? '1 second' : `${seconds} seconds`)
 
 /** The line a job that ended without what it made is drawn as, or `null` for any other. */
 export function endedWords(job: Job): string | null {
@@ -130,7 +130,7 @@ export function endedWords(job: Job): string | null {
 }
 
 /** The sentence of a job the backend no longer knows (404), by its kind. */
-export const missingWords = (job: Job): string =>
+const missingWords = (job: Job): string =>
   job.kind === 'video' ? 'The video could not be found.' : 'The picture could not be found.'
 
 /**
@@ -196,7 +196,7 @@ export function jobMeta(seen: Seen, parts: Part[]): string | null {
 }
 
 /** What a job first in line waits for before it starts, in words. */
-export const HELD_WORDS: Record<JobHold, string> = {
+const HELD_WORDS: Record<JobHold, string> = {
   turn: 'Starting after Splash finishes answering',
   speech: 'Starting after Splash finishes speaking',
 }

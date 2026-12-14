@@ -33,7 +33,7 @@ export interface LiveTurn {
 }
 
 /** A show as the chat records it, a part of its turn: the item open on it by its ref. */
-export function shownPart(show: Show): ShownPart {
+function shownPart(show: Show): ShownPart {
   return { type: 'shown', show: { ...show, open: show.open?.ref ?? null }, count: show.rows.length }
 }
 

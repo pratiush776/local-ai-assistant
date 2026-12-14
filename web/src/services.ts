@@ -123,10 +123,10 @@ export const featuresPoll = (features: Features | undefined): number | false =>
   features?.voice.state === 'loading' ? FEATURES_POLL_MS : false
 
 /** How often the connections are read again while one signs in, in ms. */
-export const CONNECTIONS_POLL_MS = 1000
+const CONNECTIONS_POLL_MS = 1000
 
 /** While a connection signs in, the connections are read again about once a second. */
-export const connectionsPoll = (connections: Connection[] | undefined): number | false =>
+const connectionsPoll = (connections: Connection[] | undefined): number | false =>
   connections?.some((connection) => connection.state === 'signing_in') ? CONNECTIONS_POLL_MS : false
 
 /** The connections, as Settings lists them and Mail tells Gmail's from (`connectionsPoll`). */
@@ -243,7 +243,7 @@ export const statusQuery = (api: Api) => queryOptions({ queryKey: ['status'], qu
  * The status as read for whether Splash is away making a video: a key of its own, so a
  * turn's "Waking up" never reads it.
  */
-export const awayQuery = (api: Api) => queryOptions({ queryKey: ['away'], queryFn: api.status })
+const awayQuery = (api: Api) => queryOptions({ queryKey: ['away'], queryFn: api.status })
 
 /** The composer's placeholder while Splash is away making a video. */
 export const AWAY_PLACEHOLDER = 'Message Splash: it waits for the video'
@@ -364,7 +364,7 @@ export function useAwayFollower(): void {
 export const jobKey = (id: string) => ['job', id] as const
 
 /** The backend does not know the job (404): reading it again will not bring it back. */
-export const isMissing = (error: unknown): boolean => error instanceof ApiError && error.status === 404
+const isMissing = (error: unknown): boolean => error instanceof ApiError && error.status === 404
 
 /**
  * Takes in a job just read (a poll, or the answer to a cancel) for the chat `threadId`:
@@ -459,7 +459,7 @@ export function retryUnlessMissing(failureCount: number, error: Error): boolean 
 }
 
 /** A refusal (any 4xx: `not_connected`, a bad tab) is an answer too; a failure is tried again. */
-export function retryUnlessRefused(failureCount: number, error: Error): boolean {
+function retryUnlessRefused(failureCount: number, error: Error): boolean {
   return !(error instanceof ApiError && error.status < 500) && failureCount < 3
 }
 

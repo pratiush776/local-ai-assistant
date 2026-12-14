@@ -12,7 +12,7 @@ import type { CalendarRow, ReminderRow, WaitingQuestion } from './types'
 export const TODAY: ListQuery = { tab: 'today' }
 
 /** The most rows a part of the day shows: the rest are "and N more". */
-export const MOST_DAY_ROWS = 5
+const MOST_DAY_ROWS = 5
 
 /** One part of the day: the rows it shows, and how many more it holds (`more`; `atLeast`, when the list goes on past what was read). */
 export interface DayPart<R> {

@@ -8,16 +8,16 @@ export const SILENCE_MS = 900
 /** Sound kept from before the speech was noticed, so its first sound is in the clip. */
 export const LEAD_MS = 300
 /** Speech shorter than this is a noise, not a message. */
-export const SHORTEST_SPEECH_MS = 250
+const SHORTEST_SPEECH_MS = 250
 /** This much loud sound in a row starts a message (a click or a tap is shorter). */
-export const ONSET_MS = 60
+const ONSET_MS = 60
 /** Quiet kept after the last sound of the message. */
 export const TAIL_MS = 200
 /** A message is cut off here, however long the person goes on. */
-export const LONGEST_MS = 30_000
+const LONGEST_MS = 30_000
 /** Sound is loud when it is over this, and over `LOUDER` times the room's own level. */
-export const QUIETEST = 0.012
-export const LOUDER = 3.5
+const QUIETEST = 0.012
+const LOUDER = 3.5
 
 /**
  * Finds where a person starts and stops speaking in the microphone's blocks, by loudness
