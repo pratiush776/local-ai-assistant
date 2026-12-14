@@ -1038,10 +1038,8 @@ def test_a_form_that_asks_for_more_than_the_choice_is_no_choice():
 def test_a_call_refused_with_http_429_says_it_was_not_carried_out(monkeypatch):
     """The toolkit reports any HTTP error with one message and no status; the status
     the transport saw tells a call refused for its rate, which did not run."""
-    from mcp import MCPError
-
     gmail = SimpleNamespace(name="gmail", url="https://gmailmcp.googleapis.com/mcp/v1")
-    bare = MCPError(hub.INTERNAL_ERROR, hub.NO_REASON)
+    bare = hub.MCPError(hub.INTERNAL_ERROR, hub.NO_REASON)
     monkeypatch.setattr(hub.signin, "refused_with", lambda url: 429)
     limited = hub._refused(gmail, bare)
     assert hub.LIMITED in str(limited) and limited.failed
