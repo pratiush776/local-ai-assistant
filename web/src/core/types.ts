@@ -245,7 +245,7 @@ export interface DecisionPart {
   outcome: Outcome
 }
 
-/** A list or an item the assistant showed: drawn as the "Show" offer under the answer. */
+/** A list or an item the assistant showed: opened again from its turn's line (Open). */
 export interface ShownPart {
   type: 'shown'
   show: ShownList
@@ -612,7 +612,7 @@ export interface Show {
 
 /**
  * The `show` that closes the island: the assistant closed the app on the screen. It is no
- * part of its turn, so it makes no "Show" offer.
+ * part of its turn, so its turn's line has no Open for it.
  */
 export interface ShowClosed {
   app: null

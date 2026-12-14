@@ -303,8 +303,8 @@ test('Mail the assistant opens grows out of Splash, and closes', async ({ page }
   )
   await expect(page.getByText('Here are your 5 latest emails.')).toBeVisible()
   await grown(page)
-  // Its "Show" offer is under the answer all the same, so it reads the same read back.
-  await expect(page.locator('main').getByRole('button', { name: 'Latest emails Show' })).toBeVisible()
+  // Open is on the turn's line all the same, so it reads the same read back.
+  await expect(page.locator('main').getByRole('button', { name: 'Open latest emails' })).toBeVisible()
   await island(page).getByRole('button', { name: 'Close Mail' }).click()
   await closed(page)
 })
@@ -351,7 +351,7 @@ test('coming back to a chat draws its island as it was left, at once and with no
   await expect(tab(page, 'Starred')).toHaveAttribute('aria-pressed', 'true')
 })
 
-test('a list the assistant shows for a chat not on the screen is only offered: "Show" opens it in that chat', async ({ page }) => {
+test('a list the assistant shows for a chat not on the screen is only offered: Open opens it in that chat', async ({ page }) => {
   const id = await openNewChat(page)
   const field = page.getByLabel('Message Splash')
   await field.focus()
@@ -370,12 +370,12 @@ test('a list the assistant shows for a chat not on the screen is only offered: "
   await expect(page.locator('main').getByText('Here are your 5 latest emails.')).toBeVisible()
   await page.waitForTimeout(400)
   await expect(page.locator('.island-wrap')).toHaveCount(0)
-  await page.locator('main').getByRole('button', { name: 'Latest emails Show' }).click()
+  await page.locator('main').getByRole('button', { name: 'Open latest emails' }).click()
   await grown(page)
   await expect(island(page).getByRole('button', { name: /Mark Davies/ })).toBeVisible()
 })
 
-test('"Show" pressed puts the focus on the app’s name in the island once it is open; closing gives it back to the offer', async ({ page }) => {
+test('Open pressed puts the focus on the app’s name in the island once it is open; closing gives it back to Open', async ({ page }) => {
   await openNewChat(page)
   await page.getByLabel('Message Splash').focus()
   await page.keyboard.type('Show me my latest email')
@@ -385,7 +385,7 @@ test('"Show" pressed puts the focus on the app’s name in the island once it is
   await island(page).getByRole('button', { name: 'Close Mail' }).click()
   await closed(page)
 
-  const offer = page.locator('main').getByRole('button', { name: 'Latest emails Show' })
+  const offer = page.locator('main').getByRole('button', { name: 'Open latest emails' })
   await offer.focus()
   await page.keyboard.press('Enter')
   await grown(page)
@@ -472,10 +472,10 @@ test('after a reload a list the assistant showed is only offered, also on a turn
 
   // Read back after it ended: the same.
   await page.reload()
-  await expect(page.locator('main').getByRole('button', { name: 'Latest emails Show' })).toBeVisible()
+  await expect(page.locator('main').getByRole('button', { name: 'Open latest emails' })).toBeVisible()
   await page.waitForTimeout(400)
   await expect(page.locator('.island-wrap')).toHaveCount(0)
-  await page.locator('main').getByRole('button', { name: 'Latest emails Show' }).click()
+  await page.locator('main').getByRole('button', { name: 'Open latest emails' }).click()
   await grown(page)
   await expect(island(page).getByRole('button', { name: /Mark Davies/ })).toBeVisible()
 })

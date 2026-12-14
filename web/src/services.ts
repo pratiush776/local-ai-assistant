@@ -581,7 +581,7 @@ export function assistantChanged(
  * (one on the screen is read again, and its refusal says so), every island showing an
  * email closes, and the lists of emails the assistant showed, in each
  * chat as read and in each live turn, keep their words but no email (`withoutMail`), so
- * their "Show" offers draw none. On a Gmail sign-out (`gmailSignedOut`), and whenever a
+ * Open on their turns' lines opens none. On a Gmail sign-out (`gmailSignedOut`), and whenever a
  * read of Mail is refused as not connected.
  */
 export function forgetMail(queryClient: QueryClient, looks: Looks, live: LiveTurns): Promise<void> {
@@ -623,8 +623,8 @@ export function readFailed(
  * A `show` for the chat `threadId`: drawn in its island only when it arrived live and that
  * chat is the one in view (the island then opens on it, its rows and its email shown at
  * once; a tab or search it shows takes its rows as its first batch, in place of any the
- * page kept, so the island holds the rows the answer numbers); otherwise it is the "Show"
- * offer under its answer. True when it was drawn.
+ * page kept, so the island holds the rows the answer numbers); otherwise it is opened again
+ * from its turn's line (Open). True when it was drawn.
  *
  * The island closed (`ShowClosed`) closes it, and the focus stays where it is. Back from
  * the item open to the list it is on (`backFrom`) is the person's own back: the list as

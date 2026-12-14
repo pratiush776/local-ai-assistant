@@ -149,13 +149,13 @@ test('signing out of Gmail forgets the Mail rows the page kept', async ({ page }
   await expect(island(page, 'Mail').getByRole('button', { name: /Mark Davies/ })).toHaveCount(0)
 })
 
-test('the "Show" offer, the quiet line and the waiting line fit at 320 with no sideways scroll, their buttons 2.75rem tall, light and dark', async ({ page }) => {
+test('Open, the quiet line and the waiting line fit at 320 with no sideways scroll, their buttons 2.75rem tall, light and dark', async ({ page }) => {
   await askingChat(page)
   await openNewChat(page)
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
   await tick(page, 'Return the library book').click()
   const main = page.locator('main')
-  const offer = main.getByRole('button', { name: /Show$/ })
+  const offer = main.getByRole('button', { name: /^Open / })
   const line = main.getByText('You marked "Return the library book" done.', { exact: true })
   const reminders = island(page, 'Reminders')
   const waiting = reminders.getByText('Splash is asking about this one', { exact: true })
@@ -173,7 +173,7 @@ test('the "Show" offer, the quiet line and the waiting line fit at 320 with no s
       `${scheme}: no sideways scroll`,
     ).toBe(true)
     for (const [name, target] of [
-      ['the "Show" offer', offer],
+      ['Open', offer],
       ['Go to the chat', goTo],
     ] as const) {
       await target.scrollIntoViewIfNeeded()

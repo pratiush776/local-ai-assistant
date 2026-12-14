@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { createRef } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { HandLine, ShowOffer } from '../src/components/Answer'
+import { HandLine } from '../src/components/Answer'
 import { ASKING } from '../src/components/AppList'
 import { AppShell } from '../src/components/AppShell'
 import { KindIcon } from '../src/components/Icons'
@@ -147,7 +147,7 @@ describe('the show and changed events', () => {
     ])
   })
 
-  it('leave a "Show" offer on the live turn, the open item as its ref only; a replay adds none', () => {
+  it('leave a shown part on the live turn, the open item as its ref only; a replay adds none', () => {
     const open: OpenEmail = { ref: mailRef('n2'), subject: 'Order confirmation', messages: [], drafts: [] }
     let turn = applyEvent(startTurn('Any mail from Northwind?'), { id: 2, event: 'show', data: northwind({ open }) })
     expect(turn.parts).toEqual([{ type: 'shown', show: { ...northwind(), open: mailRef('n2') }, count: 2 }])
@@ -221,22 +221,7 @@ describe('the show and changed events', () => {
   })
 })
 
-describe('the "Show" offer and the quiet line in a chat', () => {
-  it('is one quiet line: the words of what was shown, capitalised, and Show; a 2.75rem target', () => {
-    const shown = { ...northwind(), open: null }
-    const html = renderToStaticMarkup(<ShowOffer show={shown} onShow={noop} />)
-    expect(html).toMatch(/^<button type="button" class="-ms-3 flex min-h-11 [^"]*text-meta text-ink-muted/)
-    expect(html.replace(/<[^>]+>/g, '|').split('|').filter(Boolean)).toEqual([
-      'Emails from Northwind Books',
-      '·',
-      'Show',
-    ])
-    expect(html).toContain('<span class="shrink-0 font-medium text-ink">Show</span>')
-    // An item opened with no list is named by its app.
-    const alone = renderToStaticMarkup(<ShowOffer show={{ ...shown, what: null, rows: [] }} />)
-    expect(alone).toContain('>Mail<')
-  })
-
+describe('the quiet line in a chat', () => {
   it('draws the quiet line of a change made by hand as one muted line, no bubble', () => {
     expect(renderToStaticMarkup(<HandLine line={'You marked "Call the bank" done.'} />)).toBe(
       '<p class="text-meta text-ink-muted">You marked &quot;Call the bank&quot; done.</p>',

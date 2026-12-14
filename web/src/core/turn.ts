@@ -36,7 +36,7 @@ const holdsMail = (part: Part): boolean =>
 /**
  * `parts` with Mail's rows taken out (Gmail was signed out, or is not connected): a list of
  * emails shown keeps its words and how many it showed, and holds no row and no email open,
- * so its "Show" offer draws none. The same array when no part holds an email.
+ * so Open on its turn's line opens none. The same array when no part holds an email.
  */
 export function withoutMail(parts: Part[]): Part[] {
   if (!parts.some(holdsMail)) return parts

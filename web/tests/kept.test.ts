@@ -193,7 +193,7 @@ describe("Mail's rows and emails", () => {
     // Every island showing Mail is closed; the others stay as they were.
     expect([looks.get('a'), looks.get('b'), looks.get('d')]).toEqual([null, null, null])
     expect(looks.get('c')).toBe(reminders)
-    // A "Show" offer of emails keeps its words and holds no email; one of reminders is kept.
+    // A list of emails shown keeps its words and holds no email; one of reminders is kept.
     const parts = queryClient.getQueryData<Thread>(chatKey)?.turns[0]?.parts
     expect(parts).toEqual([text('Here.'), { ...shown('mail', [], null), count: 1 }, recorded[2]])
     expect(live.get('t2')?.turn.parts).toEqual([{ ...shown('mail', []), count: 1 }, question])

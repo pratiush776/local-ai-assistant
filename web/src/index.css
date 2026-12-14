@@ -356,8 +356,8 @@
   }
 
   /*
-   * A reply's parts sit one beat apart (Answer.tsx). A part that is a control (the trail's
-   * line, a "Show" offer, an ending with Try again, Copy) keeps its whole 2.75rem target,
+   * A reply's parts sit one beat apart (Answer.tsx). A part that is a control (the turn's
+   * line, an ending with Try again, Copy) keeps its whole 2.75rem target,
    * and the room that target leaves around its one line stands in for the beat: its box
    * touches the part before and after it and never covers it, and two controls in a row
    * touch. First in the reply, its target reaches into the room under your message
@@ -373,7 +373,7 @@
   .reply > .reply-control + .reply-control {
     margin-top: 0;
   }
-  /* The trail opened: its steps end it, a line with no room of its own under it. */
+  /* The turn's line opened: its steps end it, a line with no room of its own under it. */
   .reply > .reply-control:has([aria-expanded='true']) {
     margin-bottom: 0;
   }

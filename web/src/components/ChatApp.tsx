@@ -103,7 +103,7 @@ const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1
  * The app closes from its close button, from Escape while the focus is inside the island,
  * and from a press anywhere outside the island (`island`), the message box, the chat's
  * turns and the Apps menus while the island is open or the pill: on the page around them.
- * The button and Escape hand the focus to the message field, or back to the "Show" offer
+ * The button and Escape hand the focus to the message field, or back to the Open button
  * the island was opened from (`opener`); a press outside leaves it where the press put it.
  * A press on the message box is not outside: an app is open to be looked at while you type
  * about it. Nor is a press on a turn (`TRANSCRIPT`): a card answered, or a message
@@ -135,7 +135,7 @@ export function ChatApp({
   /** Set to what says what is on the screen (`screenOf`), while this app is drawn. */
   screenRef: RefObject<(() => Screen | null) | null>
   /**
-   * The control the island was opened from, when it was a "Show" offer: closing the island
+   * The control the island was opened from, when it was Open on a turn's line: closing the island
    * from its button or Escape gives the focus back to it, not to the message field.
    */
   opener?: RefObject<HTMLElement | null>
@@ -317,7 +317,7 @@ export function ChatApp({
 
   /**
    * Shows `next` in this place's island; the focus goes to `focus` once it is drawn, or,
-   * closing an island a "Show" offer opened, back to that offer. A draft whose changes are
+   * closing an island Open opened, back to that button. A draft whose changes are
    * not saved asks first (`leavingRef`), and is left only on the person's word.
    */
   function show(next: Look | null, focus: string | null) {

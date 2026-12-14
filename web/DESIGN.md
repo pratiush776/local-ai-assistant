@@ -552,14 +552,17 @@ own; its first message takes the open app with it into the new chat. A reload lo
 it (every island is closed), as it loses messages waiting for a video. Opening an app
 shows the rows the page kept at once, then reads them again in place.
 
-### The "Show" offer
-Where the assistant showed a list or an item, under its answer in the order it came: one
-quiet `meta` line in `ink-muted`, the words of what was shown with a capital ("Emails from
-Northwind Books"; for an item shown alone, the app's name), " · ", then **Show** at weight
-500 in `ink`. The whole line is the button: 2.75rem high, a `tint` pill on hover, no edge.
-It opens that list (or item) in the chat's island. A list drawn in the island as it came
-is offered all the same, so an answer reads the same live and read back. Never a card,
-never a preview of the rows.
+### The turn's line (what Splash did)
+One quiet `meta` line in `ink-muted` at the top of a reply, once its turn has ended: a
+summary code writes from the steps, what was shown first ("Showed 6 emails", "Opened an
+email", "Opened Calendar"), else the line of the last step done, then " · 3 steps" when
+there is more than one. With more than one step the summary is a button (2.75rem, a `tint`
+pill on hover, a chevron) that opens the list of steps, each with a tick or a cross. When
+the turn showed a list or an item, **Open** (weight 500, `ink`, its own 2.75rem control at
+the row's end) opens the last one shown in the chat's island; a list drawn in the island
+as it came has it all the same. While the turn runs, its steps are listed as they end,
+and close into this line. Receipts of changes are not part of it. Never a card, never a
+preview of the rows.
 
 ### The quiet line (a change made by hand)
 A change made by hand in the island (a reminder ticked) writes one line into the chat on

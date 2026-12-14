@@ -82,9 +82,9 @@ function ConversationView({ threadId }: { threadId: string }) {
   const screen = useRef<(() => Screen | null) | null>(null)
   const { phase, shown, folded, unfolding, island } = useIsland(look, splash)
 
-  // A "Show" offer pressed: once the island is open on what it showed, the focus is on the
+  // Open pressed on a turn's line: once the island is open on what it showed, the focus is on the
   // app's name there, so a screen reader says the island and its app once; closing the
-  // island from its button or Escape gives the focus back to the offer (`shownFrom`).
+  // island from its button or Escape gives the focus back to Open (`shownFrom`).
   const shownFrom = useRef<HTMLElement | null>(null)
   const focusShown = useRef(false)
   useEffect(() => {
@@ -190,9 +190,9 @@ function ConversationView({ threadId }: { threadId: string }) {
     return result !== 'busy'
   }
 
-  /** A "Show" offer pressed: the list or the item the assistant showed opens in this chat's island. */
-  const showList = (show: ShownList, offer: HTMLElement) => {
-    shownFrom.current = offer
+  /** Open pressed on a turn's line: the list or the item the assistant showed opens in this chat's island. */
+  const showList = (show: ShownList, opener: HTMLElement) => {
+    shownFrom.current = opener
     focusShown.current = true
     looks.set(threadId, lookOfShow(show))
   }
@@ -347,7 +347,7 @@ function LiveTurnView({
   onRetry: () => void
   onAnswer: (requestId: string, answer: 'yes' | 'no') => void
   pressed: string | null
-  onShow: (show: ShownList, offer: HTMLElement) => void
+  onShow: (show: ShownList, opener: HTMLElement) => void
 }) {
   const { api } = useServices()
   const moment = momentOf(entry.turn)

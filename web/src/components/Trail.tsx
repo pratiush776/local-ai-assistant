@@ -1,9 +1,7 @@
 import { useId, useState } from 'react'
-import type { Step } from '../core/types'
+import { openWords, summaryOf } from '../core/trail'
+import type { ShownList, ShownPart, Step } from '../core/types'
 import { CheckIcon, ChevronIcon, CrossIcon } from './Icons'
-
-/** "1 step", "3 steps". */
-const counted = (count: number) => `${count} ${count === 1 ? 'step' : 'steps'}`
 
 /** The steps a turn took, one muted line each: a tick for one done, a cross for one that was not. */
 function StepList({
@@ -32,54 +30,99 @@ function StepList({
 }
 
 /**
- * The trail of an ended turn, closed: one quiet line, how many steps and what they were,
- * that opens to the list of them. `onToggle` opens or closes it.
+ * The line of an ended turn: one quiet row, the summary of what Splash did
+ * (`summaryOf`). With more than one step it is a button that opens the list of them
+ * (`onToggle`). When the turn showed a list or an item, **Open**, a control of its own at
+ * the row's end, opens it again in the island (`onShow`, its last shown).
  */
-export function TrailToggle({
+export function TrailLine({
   steps,
+  shown,
   open,
   listId,
   onToggle,
+  onShow,
 }: {
   steps: Step[]
+  shown: ShownPart | undefined
   open: boolean
   listId: string
   onToggle: () => void
+  /** Opens what was shown; `opener` is the button pressed, which takes the focus back when the island closes. */
+  onShow?: (show: ShownList, opener: HTMLElement) => void
 }) {
+  const summary = summaryOf(steps, shown)
+  const expands = steps.length > 1
   return (
     <div className="reply-control flex flex-col">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={listId}
-        onClick={onToggle}
-        className="-ms-3 flex min-h-11 max-w-full cursor-pointer items-center gap-1.5 self-start rounded-full px-3 text-meta text-ink-muted pointer-fine:hover:bg-tint"
-      >
-        <span className="min-w-0 truncate">
-          {counted(steps.length)} · {steps.map((step) => step.line).join(', ')}
-        </span>
-        <span
-          className={`flex shrink-0 transition-transform duration-(--motion-fast) ease-out ${open ? '' : '-rotate-90'}`}
-        >
-          <ChevronIcon />
-        </span>
-      </button>
-      <StepList steps={steps} id={listId} hidden={!open} />
+      <div className="flex min-w-0 items-center">
+        {expands ? (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={listId}
+            onClick={onToggle}
+            className="-ms-3 flex min-h-11 min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-meta text-ink-muted pointer-fine:hover:bg-tint"
+          >
+            <span className="min-w-0 truncate">{summary}</span>
+            <span
+              className={`flex shrink-0 transition-transform duration-(--motion-fast) ease-out ${open ? '' : '-rotate-90'}`}
+            >
+              <ChevronIcon />
+            </span>
+          </button>
+        ) : (
+          <p className="flex min-h-11 min-w-0 items-center text-meta text-ink-muted">
+            <span className="min-w-0 truncate">{summary}</span>
+          </p>
+        )}
+        {shown && (
+          <button
+            type="button"
+            aria-label={`Open ${openWords(shown.show)}`}
+            onClick={onShow && ((event) => onShow(shown.show, event.currentTarget))}
+            className="flex min-h-11 shrink-0 cursor-pointer items-center rounded-full px-3 text-meta font-medium text-ink pointer-fine:hover:bg-tint"
+          >
+            Open
+          </button>
+        )}
+      </div>
+      {expands && <StepList steps={steps} id={listId} hidden={!open} />}
     </div>
   )
 }
 
 /**
- * What Splash did in a turn, above its answer, in the lines code wrote for each step.
- * While the turn runs (`live`), each step that ended is listed as it ends, above the
- * working line; once it has ended, the trail is one closed line that opens to the list. A
- * turn with no step shows nothing.
+ * What Splash did in a turn, above its answer. While the turn runs (`live`), each step that
+ * ended is listed as it ends, in the lines code wrote for it, above the working line; once
+ * it has ended, the turn's one line (`TrailLine`) takes its place. A turn with no step and
+ * nothing shown has none.
  */
-export function Trail({ steps, live }: { steps: Step[]; live: boolean }) {
+export function Trail({
+  steps,
+  shown,
+  live,
+  onShow,
+}: {
+  steps: Step[]
+  /** The last list or item the turn showed, if any. */
+  shown?: ShownPart
+  live: boolean
+  onShow?: (show: ShownList, opener: HTMLElement) => void
+}) {
   const [open, setOpen] = useState(false)
   const listId = useId()
-  if (steps.length === 0) return null
   // Live, in the reply's column (`reply-steps`, index.css).
-  if (live) return <StepList steps={steps} className="reply-steps" />
-  return <TrailToggle steps={steps} open={open} listId={listId} onToggle={() => setOpen(!open)} />
+  if (live) return steps.length > 0 ? <StepList steps={steps} className="reply-steps" /> : null
+  if (steps.length === 0 && !shown) return null
+  return (
+    <TrailLine
+      steps={steps}
+      shown={shown}
+      open={open}
+      listId={listId}
+      onToggle={() => setOpen(!open)}
+      onShow={onShow}
+    />
+  )
 }

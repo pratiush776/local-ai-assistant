@@ -1084,7 +1084,7 @@ the person's own presses do, and says so with a `show` too:
   its first tab's first batch; Clock's is its one list, `"what": {"tab": null, "q": null,
   "label": "still to come today"}`.
 - Closed: the island closes. No `id`, `what`, `rows` or `next`, and no part of its turn
-  (no "Show" offer); the next message from the page carries `"screen": null`:
+  (nothing to open again); the next message from the page carries `"screen": null`:
 
 ```json
 {"app": null, "open": null}
@@ -1094,11 +1094,11 @@ the person's own presses do, and says so with a `show` too:
   screen**: on a stream the page opened itself (a message, an answer), or joined again
   after that stream broke, while that chat is the one shown. A `show` on a turn joined
   from its start (`events?after=0`, after a reload), or for a chat not on the screen, is
-  not drawn: it is the "Show" offer under the answer.
+  not drawn: it is opened again from Open on its turn's line.
 - Every `show` but the island closed is also a part of its turn, `{"type": "shown", "show", "count"}`, where its
   result is; read back, its rows are resolved at read time (an item gone since is left out;
   `count` keeps how many were shown) and its `open` is the ref only (the page reads the
-  item when "Show" is pressed):
+  item when Open is pressed):
 
 ```json
 {

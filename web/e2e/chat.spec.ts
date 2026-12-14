@@ -63,7 +63,7 @@ test("a turn's steps: listed as they end, then one closed line that opens to the
 
   await expect(main(page).locator('.answer')).toContainText('High tide is at 4:12 PM.')
   await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
-  const summary = '2 steps · Searched the web: tide times, tides.example.com: could not be read'
+  const summary = 'Searched the web: tide times · 2 steps'
   for (const reloaded of [false, true]) {
     if (reloaded) await page.reload()
     const trail = main(page).getByRole('button', { name: summary })
@@ -379,7 +379,7 @@ test('a turn reads as one group: a code line sits closer to its words than a par
     const turns = [
       { name: 'a receipt', code: await drawn(page, `${turn(0)} >> [data-receipt]`) },
       { name: 'a trail', code: await drawn(page, `${turn(1)} >> button[aria-expanded]`) },
-      { name: 'a shown list', code: await drawn(page, `${turn(2)} >> button:has-text("Show")`) },
+      { name: 'a shown list', code: await drawn(page, `${turn(2)} >> button:has-text("Open")`) },
     ]
     for (const [index, { name, code }] of turns.entries()) {
       const message = await bubble(index)
@@ -446,7 +446,7 @@ test('nothing jumps while a turn is written: the words take the working line’s
     await expect(page).toHaveURL(/\/c\/[^/]+$/)
     await watchTurn(page)
     await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
-    await expect(main(page).getByRole('button', { name: /^1 step · / })).toBeVisible()
+    await expect(main(page).locator('.reply-control').getByText('Checked your calendar', { exact: true })).toBeVisible()
     const { replaced, drift } = await moves(page)
     expect(Math.abs(replaced ?? Infinity), `${width}: the words begin where the working line stood`).toBeLessThan(0.25)
     expect(drift, `${width}: the words stay where they began`).toBeLessThan(0.05)

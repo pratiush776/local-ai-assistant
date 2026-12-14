@@ -372,7 +372,7 @@ test('an app the page does not know shows its name and one line, never a crash',
     await route.fulfill({ response, json: thread })
   })
   await page.goto(`/c/${id}`)
-  await page.locator('main').getByRole('button', { name: 'Recent notes Show' }).click()
+  await page.locator('main').getByRole('button', { name: 'Open recent notes' }).click()
   const app = island(page, 'Notes')
   await expect(app.getByRole('heading', { level: 2 })).toHaveText('Notes')
   await expect(app.getByText('Nothing to show.')).toBeVisible()
