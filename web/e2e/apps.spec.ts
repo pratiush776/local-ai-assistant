@@ -97,7 +97,7 @@ async function tickAnswered(page: Page, text: string, done = false) {
   await answered
 }
 
-test('Apps lists the five apps; each opens in the island with its name, its close button and its rows', async ({ page }) => {
+test('Apps lists the five apps; each opens in the island with its name, its close button and its rows (the Clock its time)', async ({ page }) => {
   await openNewChat(page)
   await page.getByRole('button', { name: 'Apps' }).click()
   await expect(page.getByRole('menuitem')).toHaveText(['Mail', 'Reminders', 'Calendar', 'Clock', 'Knowledge'])
@@ -106,7 +106,7 @@ test('Apps lists the five apps; each opens in the island with its name, its clos
   for (const [name, row] of [
     ['Reminders', 'Call the dentist'],
     ['Calendar', 'Dentist'],
-    ['Clock', 'Submit the receipt'],
+    ['Clock', null],
   ] as const) {
     await openNewChat(page)
     await openApp(page, name)
@@ -114,7 +114,8 @@ test('Apps lists the five apps; each opens in the island with its name, its clos
     const app = island(page, name)
     await expect(app.getByRole('heading', { level: 2 })).toHaveText(name)
     await expect(app.getByRole('button', { name: `Close ${name}` })).toBeVisible()
-    await expect(app.getByText(row, { exact: true })).toBeVisible()
+    if (row === null) await expect(app.locator('p.font-display')).toBeVisible()
+    else await expect(app.getByText(row, { exact: true })).toBeVisible()
   }
 })
 
@@ -390,8 +391,11 @@ test.describe('the Clock', () => {
     // The view carries the backend's own time and date ("Sunday, December 6 at 2:30 PM").
     await say(page, 'What time is it?', /^It's \d{1,2}:\d{2} [AP]M\.$/)
     const app = island(page, 'Clock')
-    await expect(app.getByText('Still to come today')).toBeVisible()
     const time = app.locator('p.font-display')
+    await expect(time).toBeVisible()
+    // The time only: none of today's reminders is drawn.
+    await expect(app.getByText('Still to come today')).toHaveCount(0)
+    await expect(app.locator('[data-row]')).toHaveCount(0)
     await expect(time).toHaveText('3:07 AM')
     await expect(app.getByText('Monday, January 6', { exact: true })).toBeVisible()
     await page.clock.fastForward('02:00')

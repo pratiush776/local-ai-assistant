@@ -592,7 +592,7 @@ test('on the new-chat screen its app switches through the pill too', async ({ pa
     ).observe(wrapper, { attributes: true, attributeFilter: ['data-phase'] })
   })
   await switchTo(page, 'Mail', 'Clock')
-  await expect(island(page, 'Clock').getByText('Still to come today')).toBeVisible()
+  await expect(island(page, 'Clock').locator('p.font-display')).toBeVisible()
   await grown(page)
   expect(phases).toEqual(['pill', 'open'])
   await expect(page).toHaveURL(/\/$/)

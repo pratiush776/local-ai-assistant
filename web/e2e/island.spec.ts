@@ -438,19 +438,27 @@ test('asked, Splash goes back from the open email to its list, and closes the is
 
 test('asked, Splash opens the Clock with nothing open, and a day with nothing on opens Calendar on its empty line', async ({ page }) => {
   await openNewChat(page)
+  const screens: unknown[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && /\/v0\/threads\/[^/]+\/messages$/.test(new URL(request.url()).pathname)) {
+      screens.push((request.postDataJSON() as { screen: unknown }).screen)
+    }
+  })
   const field = page.getByLabel('Message Splash')
   await field.click()
   await page.keyboard.type('open the clock')
   await page.keyboard.press('Enter')
   await expect(page.locator('main').getByText('Opened Clock.')).toBeVisible()
   const clock = page.getByRole('region', { name: 'Clock' })
-  await expect(clock.getByText('Still to come today')).toBeVisible()
   await expect(clock.locator('p.font-display')).toBeVisible()
+  await expect(clock.locator('[data-row]')).toHaveCount(0)
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
 
   await page.keyboard.type('open my calendar on the day after tomorrow')
   await page.keyboard.press('Enter')
   await expect(page.locator('main').getByText(/^Nothing is on for /)).toBeVisible()
+  // The Clock draws none of its list, so the message says no row of it is in sight.
+  expect(screens[1]).toMatchObject({ app: 'clock', rows: [], open: null })
   const calendar = page.getByRole('region', { name: 'Calendar' })
   await expect(calendar.getByText('Nothing on.')).toBeVisible()
   await expect(calendar.locator('[data-row]')).toHaveCount(0)

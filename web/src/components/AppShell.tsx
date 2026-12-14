@@ -10,7 +10,6 @@ import type {
   AppId,
   AppTab,
   CalendarRow,
-  ClockRow,
   DraftRow,
   KnowledgeRow,
   MailRow,
@@ -24,7 +23,7 @@ import type {
 import { AppList, type ListFeed } from './AppList'
 import { AppSwitcher } from './AppsMenu'
 import { CalendarRows } from './CalendarApp'
-import { ClockFace, ClockRows } from './ClockApp'
+import { ClockFace } from './ClockApp'
 import { CollapseIcon } from './Icons'
 import { KnowledgeLead, KnowledgeOpen, KnowledgeRows } from './KnowledgeApp'
 import { MailOpen, MailRows, MailSearch } from './MailApp'
@@ -281,16 +280,8 @@ export function AppShell({
       )
       break
     case 'clock':
-      body = (
-        <AppList
-          {...list}
-          lead={<ClockFace />}
-          heading="Still to come today"
-          empty={none ? 'Nothing else today.' : null}
-        >
-          {rowsIn && <ClockRows rows={rows as ClockRow[]} wait={wait} />}
-        </AppList>
-      )
+      // The time only: none of its list is drawn, so no row of it is in sight.
+      body = <ClockFace />
       break
     default:
       body = (

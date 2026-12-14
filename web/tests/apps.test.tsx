@@ -248,7 +248,6 @@ describe('the shell', () => {
   it('says each list is empty in its own words', () => {
     expect(reminders({ rows: [] })).toContain('Nothing here.')
     expect(calendar({ rows: [] })).toContain('Nothing on.')
-    expect(clock({ rows: [] })).toContain('Nothing else today.')
     expect(shell('mail', { rows: [], tabs: [{ id: 'all', label: 'Latest' }], chosen: 'all' })).toContain('No emails here.')
     for (const html of [reminders({ rows: [] }), calendar({ rows: [] })]) {
       expect(rowsOf(html)).toEqual([])
@@ -284,7 +283,6 @@ describe('the end of a list', () => {
     const later = (rows: readonly { pos: number }[]) => rows.map((row) => ({ ...row, pos: row.pos + 25 }))
     const numbered = [
       reminders({ rows: later(reminderRows) as ReminderRow[] }),
-      clock({ rows: later(clockRows) as ClockRow[] }),
     ]
     const events = calendar({ rows: later(calendarRows) as CalendarRow[] })
     for (const html of [...numbered, events]) {
@@ -468,15 +466,11 @@ describe('a row a waiting question is about', () => {
     expect(here).not.toContain(GO_TO_CHAT)
   })
 
-  it('is marked the same way wherever it shows: in Calendar, the Clock and Mail', () => {
+  it('is marked the same way wherever it shows: in Calendar and Mail', () => {
     const event = rowsOf(calendar({ wait: waitOn(calendarRows[1].ref, true) }))
     expect(event[1]).toContain('bg-tint')
     expect(event[1]).toContain(ASKING)
     expect(event[0]).not.toContain('bg-tint')
-    // The same reminder, on the Clock.
-    const today = rowsOf(clock({ wait: waitOn({ kind: 'reminder', id: '21' }, true) }))
-    expect(today[0]).toContain(ASKING)
-    expect(today[1]).not.toContain(ASKING)
     const mail = rowsOf(
       shell('mail', {
         rows: [
@@ -573,7 +567,7 @@ describe('the Clock in the island', () => {
     vi.useRealTimers()
   })
 
-  it("shows the page's own time large, then its date, then what is still to come today", () => {
+  it("shows the page's own time large, then its date, and nothing else: none of its list", () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date(2026, 11, 5, 9, 30, 20))
     const face = clockFace(Date.now())
@@ -582,11 +576,12 @@ describe('the Clock in the island', () => {
       new RegExp(`<p class="font-display text-display tabular-nums">${face.time}${face.period === null ? '' : ` <span[^>]*>${face.period}</span>`}</p>`),
     )
     expect(html).toContain(`<p class="text-message text-ink-muted">${face.date}</p>`)
-    expect(html).toContain('>Still to come today</h3>')
-    const start = html.indexOf('class="island-scroll')
-    expect(html.slice(0, start)).toContain(face.time)
-    expect(words(rowsOf(html)[0] ?? '')).toEqual(['1', 'Lunch with Sarah', '12:30 PM'])
-    expect(rowsOf(html).some((row) => row.includes('<button'))).toBe(false)
+    // Its list is there (the shell is given rows), but nothing of it is drawn.
+    expect(html).not.toContain('Still to come today')
+    expect(html).not.toContain('Lunch with Sarah')
+    expect(html).not.toContain('data-row')
+    expect(html).not.toContain('island-scroll')
+    expect(clock({ rows: [] })).not.toContain('Nothing else today.')
   })
 })
 

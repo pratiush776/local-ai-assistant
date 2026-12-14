@@ -1020,8 +1020,9 @@ With a message (`POST /v0/threads/{id}/messages`), while an app is open:
 
 - `what` is exactly one of `{"tab": "<id>"}`, `{"q": "<the person's words>"}`, or, for a
   list that came from a `show` and is neither, `{"shown": "<that show's id>"}`. An app with
-  no tabs and no search (Clock) sends `{"tab": null}`:
-  `{"app": "clock", "what": {"tab": null}, "rows": [{"ref": {"kind": "reminder", "id": "57"}, "pos": 1}], "open": null}`.
+  no tabs and no search (Clock) sends `{"tab": null}`. The page draws the Clock's time
+  only, none of its list, so no row of it is in sight:
+  `{"app": "clock", "what": {"tab": null}, "rows": [], "open": null}`.
 - `rows`: the rows in sight, 0 to 20, in order, each `{ref, pos}`. None while an email is
   open (the list is not on the screen) or while a new list is on its way. `open`: the
   item open, by its ref, or `null`.

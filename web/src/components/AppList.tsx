@@ -75,10 +75,8 @@ interface Props {
   failure: string | null
   feed: ListFeed
   onTab: (tab: string) => void
-  /** What the app pins above its tabs (Mail's search box, the Clock's time). */
+  /** What the app pins above its tabs (Mail's search box, Knowledge's). */
   lead?: ReactNode
-  /** A name for the list, pinned over its rows (the Clock's "Still to come today"). */
-  heading?: string
   /** The line that says the list is empty, in place of the rows; `null` while it has rows. */
   empty: string | null
   /** The rows, each marked with its position (`data-row`) when it can be in sight. */
@@ -109,7 +107,6 @@ export function AppList({
   feed,
   onTab,
   lead,
-  heading,
   empty,
   children,
 }: Props) {
@@ -155,11 +152,6 @@ export function AppList({
         <p className={`${QUIET_ROW} shrink-0`}>
           <span className="animate-ebb motion-reduce:animate-none">{askingLine(asking)}</span>
         </p>
-      )}
-      {heading !== undefined && (
-        <h3 className="shrink-0 px-5 pt-4 pb-2.5 text-label text-ink-muted @max-[32rem]:px-3.5 @max-[32rem]:pt-3">
-          {heading}
-        </h3>
       )}
       <Failure line={failure} />
       {/* Says that a new list is on its way, and each batch that loads. Always there and
