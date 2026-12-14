@@ -117,5 +117,6 @@ def test_a_turn_in_a_chat_with_a_list_on_its_screen(model_server, thread, db, re
 
 def test_a_turn_whose_first_reply_asks_for_a_list(model_server, thread, db, reads):
     list_shown(model_server, thread, db)
-    # two answering calls: the one that asks for the list, and the one after it
-    assert sum(reads.values()) == 27, reads
+    # two answering calls: the one that asks for the list, and the one after it; and two
+    # reads for the turn's sources (the numbers the chat has given, and what it kept)
+    assert sum(reads.values()) == 29, reads
