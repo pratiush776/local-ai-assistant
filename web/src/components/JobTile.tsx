@@ -1,9 +1,10 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { announcement, jobHead, lineState, progressWords, stepShare } from '../core/jobs'
 import type { Job } from '../core/types'
 import { jobKey, tookJob, useServices, type ShownJob } from '../services'
 import { AlertIcon, ChevronIcon, DoneIcon } from './Icons'
+import { Markdown } from './Markdown'
 
 /** A tile rising in, as its turn's event brings it. */
 const RISING =
@@ -134,6 +135,24 @@ function Cancel({ threadId, job }: { threadId: string; job: Job }) {
       Cancel
     </button>
   )
+}
+
+/**
+ * What Splash said once the job ended (its `said`), as its words are drawn, under the job's
+ * line. It is not a live region: the job's status (`JobStatus`) already tells a screen reader
+ * the job ended. A job seen ending on this screen has its words read aloud in a chat whose
+ * answers are (`Voice.speakJob`).
+ */
+export function JobSaid({ threadId, shown }: { threadId: string; shown: ShownJob }) {
+  const { voice } = useServices()
+  const { job } = shown
+  const [first] = useState(job.state)
+  const ended = first !== job.state && job.said !== null
+  useEffect(() => {
+    if (ended) voice.speakJob(threadId, job.id)
+  }, [ended, voice, threadId, job.id])
+  if (job.said === null || shown.missing) return null
+  return <Markdown text={job.said} />
 }
 
 /**

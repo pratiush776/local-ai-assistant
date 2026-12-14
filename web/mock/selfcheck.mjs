@@ -619,6 +619,31 @@ try {
     await post(`/v0/jobs/${job.id}/cancel`)
   })
 
+  await check('a picture job: its keys, and what Splash says once it failed', async () => {
+    const id = await chat(null)
+    const asked = await events(`/v0/threads/${id}/messages`, { text: 'draw a fox fail', client_id: 'p1' })
+    const { request_id: requestId } = asked.find((e) => e.event === 'decision').data
+    const yes = await events(`/v0/threads/${id}/decisions/${requestId}`, { answer: 'yes' })
+    const job = yes.find((e) => e.event === 'job').data
+    const KEYS = ['id', 'kind', 'state', 'step', 'steps', 'elapsed_s', 'ahead', 'size', 'description', 'attachment', 'error', 'held', 'said']
+    keys(job, KEYS, 'job')
+    assert.equal(job.said, null, 'nothing said while it waits')
+    const deadline = Date.now() + 15_000
+    let read = (await get(`/v0/jobs/${job.id}`)).body
+    while (read.state !== 'failed') {
+      assert.ok(Date.now() < deadline, 'the picture failed')
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      read = (await get(`/v0/jobs/${job.id}`)).body
+    }
+    keys(read, KEYS, 'job, failed')
+    assert.equal(read.held, null)
+    assert.ok(read.said.startsWith("I couldn't draw that picture: "), read.said)
+    // The stand-in has no speech-out engine: what Splash says is not read aloud, and no
+    // run of the chat was spoken.
+    assert.equal((await post(`/v0/jobs/${job.id}/speech`)).status, 404)
+    assert.equal((await post(`/v0/threads/${id}/speech/played?client_id=p1`)).status, 404)
+  })
+
   await check('Mail: the Drafts tab, a draft opened, edited, sent and deleted by hand; every refusal of a change', async () => {
     const id = await chat()
     const listed = await get('/v0/apps/mail/items?tab=drafts')

@@ -42,7 +42,11 @@ model can make a picture: the turn that asks starts a job and ends at once, the 
 worker draws the jobs one after another, and a done job's picture is a file of its chat
 (`media_jobs`). The worker runs while the app runs, whatever the switch: switched off,
 a stand-in takes the tool's place on the menu (`picture_tools.switched_off`), and the
-pictures already asked for are still drawn. A turn
+pictures already asked for are still drawn. A job starts only once the turn that asked
+for it has ended and the chat's answer is no longer being spoken (`runs.Runs.job_held`; the
+page says when it finished playing an answer, `/v0/threads/{id}/speech/played`). Once a
+job ended done or failed, what Splash says of it is recorded in its chat
+(`engine.add_said`), and read aloud when the page asks (`/v0/jobs/{id}/speech`). A turn
 read back carries the jobs made in it (`/v0/jobs/{id}` reads one, and cancels it). At
 start-up the jobs an earlier run left unfinished are failed.
 
@@ -179,6 +183,13 @@ VOICE_SETTINGS = ("voice", "voice_style", "voice_pace")
 NO_MACHINE_FILE = Machine()
 # What the voice preview (`/v0/voice/preview`) says.
 PREVIEW_LINE = "Hi, I'm Splash. This is how I sound, and this is how fast I talk."
+# How long what Splash says of an ended job (`/v0/jobs/{id}/speech`) waits for the voice
+# put away while the job was made to be loaded again, and how often it looks.
+VOICE_BACK_SECONDS = 60.0
+VOICE_BACK_POLL_SECONDS = 0.25
+# How often what Splash says of an ended job is tried again while a turn holds its chat
+# or a question waits there (`engine.add_said`).
+SAID_RETRY_SECONDS = 2.0
 
 
 def _default_dist() -> Path:
@@ -1133,6 +1144,8 @@ def create_app(
     closing = threading.Event()  # set as the app shuts down
     timing = threading.Lock()  # one stopwatch line written at a time
     previewing = Preview()
+    said_aloud: set[str] = set()  # the jobs whose line was read aloud (`job_speech`)
+    said_aloud_lock = threading.Lock()
     choosing = threading.Lock()  # one change of Settings (and its file) at a time
     switching = threading.Lock()  # one switch's unload and warm-up at a time
     adding = threading.Lock()  # one file added to Knowledge at a time
@@ -1154,10 +1167,53 @@ def create_app(
             video.model,
         )
         video = None
+
+    def said(job: media_jobs.Job) -> None:
+        """What Splash says of the ended `job`, recorded in its chat on a thread of its
+        own (the worker goes on to the next job): tried again every
+        `SAID_RETRY_SECONDS` while a turn holds the chat or a question waits in it,
+        until it is recorded, the chat is gone or the app shuts down."""
+        line = media_jobs.said(job)
+        if line is None:
+            return
+
+        def record_it() -> None:
+            while True:
+                try:
+                    outcome = engine.add_said(
+                        job.thread_id,
+                        job.turn_id,
+                        line,
+                        job_id=job.id,
+                        settings=runs.settings(),
+                        db_path=db_path,
+                    )
+                except Exception:
+                    log.exception("what Splash says of the job %s failed", job.id)
+                    return
+                if outcome in ("recorded", "gone"):
+                    return
+                if closing.wait(SAID_RETRY_SECONDS):
+                    log.warning(
+                        "what Splash says of the job %s was not recorded: the app "
+                        "shut down",
+                        job.id,
+                    )
+                    return
+
+        threading.Thread(target=record_it, name=f"said-{job.id}", daemon=True).start()
+
     drawing = (
         None
         if pictures is None and video is None
-        else media_jobs.Worker(pictures, video, db_path=db_path, keeper=keeper)
+        else media_jobs.Worker(
+            pictures,
+            video,
+            db_path=db_path,
+            keeper=keeper,
+            hold=lambda job: live.job_held(job.thread_id, job.id),
+            on_end=said,
+        )
     )
     # the group of `picture_tools.SOURCE` for each place of the pictures' switch: the
     # tool, or its stand-in that says where to switch pictures on
@@ -2121,6 +2177,53 @@ def create_app(
         if not run.speech.claim():
             return JSONResponse({"error": "taken"}, status_code=409)
         return _speech_stream(run.speech)
+
+    @app.post(f"{API}/threads/{{thread_id}}/speech/played", status_code=204)
+    def speech_played(thread_id: str, client_id: str) -> Response:
+        """The page finished playing the answer of the run the message `client_id`
+        started in the chat, or stopped it (`Speech.played`): a picture or a video
+        held for it may start. 404 when that run is not known here or is not
+        spoken."""
+        run = live.get(thread_id)
+        if run is None or run.client_id != client_id or run.speech is None:
+            return _not_found()
+        run.speech.played()
+        return Response(status_code=204)
+
+    @app.post(f"{API}/jobs/{{job_id}}/speech")
+    async def job_speech(job_id: str):
+        """What Splash says of an ended job (`media_jobs.said`), read aloud as a run's
+        answer is (`_speech_stream`), once. It waits, at most `VOICE_BACK_SECONDS`,
+        for the voice put away while the job was made to be back. 404 when there is no
+        such job, it has nothing said, or the speech-out engine is not installed; 409
+        ``voice_off`` while voice is not switched on or its engines are not loaded;
+        ``busy`` while a turn runs in its chat or its chat's answer is still being
+        spoken; ``spoken`` once it was read aloud."""
+        job = media_jobs.get(job_id, db_path=db_path)
+        line = None if job is None else media_jobs.said(job)
+        if line is None or not speaking:
+            return _not_found()
+        deadline = time.monotonic() + VOICE_BACK_SECONDS
+        while not voice_ready() and time.monotonic() < deadline:
+            if not chosen["voice_on"] or speech_engines.state() not in (
+                speech_engines.lifecycle.LOADING,
+                speech_engines.lifecycle.UNLOADED,
+            ):
+                break  # switched off, failed, or ready
+            await asyncio.sleep(VOICE_BACK_POLL_SECONDS)
+        if not voice_ready():
+            return JSONResponse({"error": "voice_off"}, status_code=409)
+        if live.running(job.thread_id) or not live.speech_over(job.thread_id):
+            return JSONResponse({"error": "busy"}, status_code=409)
+        with said_aloud_lock:
+            if job_id in said_aloud:
+                return JSONResponse({"error": "spoken"}, status_code=409)
+            said_aloud.add(job_id)
+        spoken = Speech(time.monotonic(), voice_saved())
+        spoken.speaker.feed(line)
+        spoken.speaker.end()
+        spoken.claim()
+        return _speech_stream(spoken)
 
     @app.get(f"{API}/voice")
     def get_voice() -> dict:

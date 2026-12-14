@@ -18,7 +18,7 @@ to the backend (the page still calls its own origin).
 
 | Call | Does | Returns |
 |---|---|---|
-| `GET /v0/status` | Is the model ready, and is Splash away (see "Making a video")? | `{"model": "waking" \| "ready" \| "unreachable", "version": "<backend version>", "away": null \| {"job_id", "thread_id", "kind": "video"}}` |
+| `GET /v0/status` | Is the model ready, and is Splash away (see "Making a video")? | `{"model": "waking" \| "ready" \| "unreachable", "version": "<backend version>", "away": null \| {"job_id", "thread_id", "kind": "video" \| "picture"}}` |
 | `GET /v0/threads` | The chats, newest first (at most 100). Threads started by background jobs are not listed. | `{"threads": [{"thread_id", "title", "last_message_at", "running", "naming", "memory", "deleting"}]}` |
 | `POST /v0/threads` | A fresh, empty chat. | `201` `{"thread_id"}` |
 | `GET /v0/threads/{id}` | One chat, as it was shown. | `{"thread_id", "title", "turns": [Turn], "running", "naming", "memory", "deleting", "created_at", "stats": Stats}`; `404` when there is no such chat |
@@ -32,6 +32,7 @@ to the backend (the page still calls its own origin).
 | `POST /v0/threads/{id}/stop` | Stops the running turn. | `{"stopped": true \| false}`; the open stream then ends with `done` |
 | `GET /v0/jobs/{job_id}` | One picture job (see "Making a picture"). | a Job; `404` when there is no such job |
 | `POST /v0/jobs/{job_id}/cancel` | Cancels a picture job that is waiting or being drawn; one that has ended is left as it is. No body. | the Job as it is afterwards; `404` when there is no such job |
+| `POST /v0/jobs/{job_id}/speech` | What Splash says of a job that ended (its `said`), read aloud, once (see "Making a picture"). It first waits, at most 60 s, for the voice put away while the job was made to be loaded again. No body. | A speech stream (below). `404` when there is no such job, it has nothing said, or this Mac has no speech-out engine; `409` `{"error": "voice_off"}` while voice is not switched on or its engines are not loaded; `409` `{"error": "busy"}` while a turn runs in its chat or that chat's answer is still being spoken; `409` `{"error": "spoken"}` once it was read aloud |
 | `POST /v0/prepare` | The new-chat screen is open. The backend has the model read, while nobody waits, what every new chat begins with, so the first word comes sooner. Nothing is done while a turn runs. | `204` |
 | `GET /v0/apps` | The apps the island holds, their tabs (see "The island's apps"). | `{"apps": [AppInfo]}` |
 | `GET /v0/apps/{app}/items?tab=&q=&cursor=` | One batch of an app's list. | `{"rows": [Row], "next", "what"}`; refusals below |
@@ -252,6 +253,31 @@ is in `attachment`, read like any picture of the chat
 file installs a picture engine (`[pictures]`, see `docs/machine.example.toml`) that can
 be run.
 
+**The order.** A job does not start while the turn that asked for it still runs (the
+answer, and the work the backend does after it: the chat's summary and its name), nor
+while the answer of the chat's latest turn is still being spoken. Until then it waits,
+first in line, with `held` saying what it waits for; jobs behind it wait behind it. The
+page says when a spoken answer finished playing or was stopped
+(`POST /v0/threads/{id}/speech/played`); without that word, the backend takes the answer
+as played once its whole sound could have played after its stream ended, and 3 s more
+(at most 60 s after that end), and at once when nobody read it. When the machine file
+says so (`put_away = true` in `[pictures]`), Splash is then away while the picture is
+drawn, as for a video (see "Making a video", `away` with `kind` `"picture"`); otherwise
+nothing is put away for a picture.
+
+**What Splash says once it ended.** A job that ended `done` or `failed` has `said`, a
+sentence written by the backend: `"Your picture is ready."`, `"Your video is ready."`,
+`"I couldn't draw that picture: <its error, from a small letter unless it starts with
+Splash>"` or `"I couldn't make that video: <its error>"`; a cancelled job has none. The
+backend also keeps the sentence in the chat as a reply of the turn that asked for the
+job, after whatever the chat holds by then (it waits for a turn running there to end,
+and for a question waiting there to be answered), so the assistant reads it
+in later turns; it is not one of that turn's `parts`. The page shows it under the job's
+line, so the turn's holding sentence (`"I'm on it."`, ...) is still left out once its
+jobs have ended. In a chat whose answers are read aloud, the page has it read aloud when
+it sees the job end (`POST /v0/jobs/{job_id}/speech`), unless something is being said;
+the backend refuses it while a turn runs in the chat.
+
 ### Job
 
 ```json
@@ -266,7 +292,9 @@ be run.
   "size": "medium",
   "description": "a red fox asleep in the snow, watercolour",
   "attachment": null,
-  "error": null
+  "error": null,
+  "held": null,
+  "said": null
 }
 ```
 
@@ -287,6 +315,11 @@ be run.
   `"The picture could not be made."`, `"There was not enough memory to make the
   picture."`, `"The picture took too long and was stopped."` (after 10 minutes), or
   `"Splash was restarted before the picture was finished."`.
+- `held`: while it waits first in line, what it waits for before it starts (see "The
+  order"): `"turn"` (the page says "Starting after Splash finishes answering") or
+  `"speech"` ("Starting after Splash finishes speaking"); else `null`.
+- `said`: what Splash says of it once it ended `done` or `failed` (see "What Splash says
+  once it ended"); else `null`.
 - Deleting a chat cancels its jobs and removes them: they then read as `404`.
 
 ## Making a video
@@ -326,7 +359,8 @@ engine (`[video]`) that can be run; there is no switch for it.
 memory the video takes, so from the moment the worker takes the video job until it ends
 (done, failed or cancelled, its chat deleted, or the backend stopping):
 
-- `GET /v0/status` has `away` `{"job_id", "thread_id", "kind": "video"}` (else `null`).
+- `GET /v0/status` has `away` `{"job_id", "thread_id", "kind": "video"}` (else `null`);
+  `kind` is `"picture"` for a picture drawn with `put_away` (see "Making a picture").
 - A new message (`POST /v0/threads/{id}/messages`), the answer to a question
   (`POST /v0/threads/{id}/decisions/{request_id}`) and a model switch
   (`PUT /v0/models/current`) are refused with `409` `{"error": "away"}`. Rejoining a
@@ -1155,6 +1189,7 @@ sign-out succeeds and whenever a Mail read answers `409` `not_connected`.
 | `PUT /v0/settings` | Changes some of them: a body with any subset of those keys. Kept across restarts. | The full settings, as `GET` gives them. `422` `{"error": "settings"}` for a key or a value it does not know, and nothing changes |
 | `POST /v0/voice/preview` | Speaks one fixed line ("Hi, I'm Splash. This is how I sound, and this is how fast I talk.") in the saved voice. No body. | A speech stream (below). `404` when this Mac has no speech-out engine; `409` `{"error": "voice_off"}` while voice is not switched on or its engines are not loaded (`state` is not `"ready"`) |
 | `GET /v0/threads/{id}/speech?client_id={c}` | The answer of the turn that the spoken message `client_id` started, read aloud. | A speech stream. `404` when that turn is not known or was not spoken; `409` `{"error": "taken"}` when it has a reader already |
+| `POST /v0/threads/{id}/speech/played?client_id={c}` | The page finished playing that answer, or stopped it: a picture or a video waiting for it may start (see "Making a picture"). No body. | `204`; `404` when that turn is not known or was not spoken |
 | `POST /v0/voice/timings` | The page's stopwatch of a spoken turn, kept beside the database. | `204`; `422` for a field it does not know or a value of the wrong kind |
 | `GET /v0/connections` | The outside services this copy's connections settings define, and where each stands (see "Connections"). | `{"connections": [{"name", "service", "state", "detail"?, "wait_seconds"?, "lacks"?, "allow"?, "note"?}]}` |
 | `POST /v0/connections/{name}/signin` | Starts a sign-in in the browser with the client kept for it: for one signed out, or to widen one connected (it stays connected, and in use, until the new sign-in is granted). | `202` and the connection (`"signing_in"`). `404` `{"error": "not_found"}` for a name this copy does not define; `422` `{"error": "no_sign_in"}` for one that needs none; `409` `{"error": "signing_in"}` while one runs, `{"error": "needs_setup"}` with no client kept (the first sign-in is in Terminal), `{"error": "keychain"}` when the Keychain can not be read, `{"error": "busy"}` while a turn runs or a chat is being saved or deleted |

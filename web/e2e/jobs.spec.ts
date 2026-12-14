@@ -18,8 +18,11 @@ const tiles = (page: Page) => main(page).getByRole('group', { name: 'A picture b
 /** What a screen reader is told of the chat's jobs. */
 const said = (page: Page) => main(page).locator('p[role="status"]')
 /** A line drawn in the chat (not its copy in a screen reader's status). */
+// Case-sensitive: what Splash says under the line repeats its sentence in lower case.
 const line = (page: Page, words: string) =>
-  main(page).getByText(words).and(main(page).locator(':not([role="status"])'))
+  main(page)
+    .getByText(new RegExp(words.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    .and(main(page).locator(':not([role="status"])'))
 
 const isJobRead = (request: Request) =>
   request.method() === 'GET' && /\/v0\/jobs\/[^/]+$/.test(new URL(request.url()).pathname)
@@ -172,6 +175,10 @@ test('a picture asked for shows its tile with the reply, steps on, and is replac
   await expect(ready.getByRole('button', { name: 'Cancel' })).toHaveCount(0)
   await expect(reply).toHaveCount(0)
   await expect(said(page)).toHaveText('Your picture is ready.')
+  // What Splash says of it is shown too, under the line, once (the status above is the
+  // screen reader's alone).
+  await expect(line(page, 'Your picture is ready.')).toHaveCount(1)
+  await expect(line(page, 'Your picture is ready.')).toBeVisible()
   const answer = main(page).locator('.turn').last().locator(':scope > div').last()
   const picture = thumbnail.locator('img')
   expect(threadReadsAfterDone).toBeLessThanOrEqual(1)
@@ -275,6 +282,12 @@ test("a picture that fails says so on its line, with the backend's sentence, and
   await expect(tiles(page)).toHaveCount(0)
   await expect(main(page).getByRole('button', { name: 'Cancel' })).toHaveCount(0)
   await expect(main(page).getByText(REPLY)).toHaveCount(0)
+  // What Splash says of it stays, under the line: the holding reply went, this did not.
+  await expect(
+    main(page).getByText("I couldn't draw that picture: the picture engine stopped before the picture was finished.", {
+      exact: true,
+    }),
+  ).toBeVisible()
   // The sentence is quiet: in muted ink.
   const muted = await page.evaluate(() => {
     const probe = document.createElement('p')

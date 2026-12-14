@@ -226,6 +226,10 @@ CONFIRMED = "confirmed"
 # (``text``): none for a turn whose receipt is the confirmation; "Done.", "All set." or
 # "Got it." in the chats recorded with those words.
 ACKNOWLEDGED = "acknowledged"
+# The note that names the reply holding what Splash said once a picture or a video it
+# started ended (``{"entry", "job_id"}``, `add_said`): the page shows those words under
+# the job's line, from the job itself, so the reply is not one of its turn's parts.
+JOB_SAID = "job_said"
 # A reply held back after a step (`_Turn.held`) in words alone is shown when it has more
 # than this many words or asks a question (`_says_more`): in a sample of 240 replies
 # after a yes on four cases, those with nothing left to say had at most 14 words and no
@@ -1105,6 +1109,56 @@ def add_exchange(
     return True
 
 
+def add_said(
+    thread_id: str,
+    turn_id: str,
+    text: str,
+    *,
+    job_id: str,
+    settings: Settings = DEFAULTS,
+    db_path: Path = APP_DB_PATH,
+) -> str:
+    """Record `text`, what Splash says once the picture or video job `job_id` it
+    started in the turn `turn_id` ended, as a finished reply of that turn written by
+    code, with a ``job_said`` note that names it (`JOB_SAID`). It goes after whatever
+    the chat recorded since, so the next request reads it in the order it was said.
+
+    It takes the thread's lock (`between_turns.thread_lock`, waiting at most
+    `settings.turn_seconds`), so it never lands inside a running turn, and it records
+    nothing while a question waits in the chat (`pending_approval`): a reply between a
+    request and its answer would part them. Only while the chat is still there.
+    ``"recorded"``; else, with nothing recorded, ``"busy"`` (the thread stayed held for
+    the whole wait), ``"waiting"`` (a question waits) or ``"gone"`` (the chat was
+    deleted)."""
+    lock = between_turns.thread_lock(thread_id)
+    if not lock.acquire(timeout=settings.turn_seconds):
+        return "busy"
+    try:
+        if pending_approval(thread_id, db_path=db_path) is not None:
+            return "waiting"
+        entry = record.append_assistant(
+            thread_id,
+            turn_id,
+            text,
+            stop_reason="stop",
+            existing=True,
+            db_path=db_path,
+        )
+        record.append_note(
+            thread_id,
+            turn_id,
+            JOB_SAID,
+            {"entry": entry.id, "job_id": job_id},
+            existing=True,
+            db_path=db_path,
+        )
+    except record.RecordError:
+        return "gone"
+    finally:
+        lock.release()
+    return "recorded"
+
+
 def history(thread_id: str, *, db_path: Path = APP_DB_PATH) -> list[dict]:
     """The conversation as the user was shown it, oldest first, from the record alone:
     each user message, and after it one assistant message holding what that turn
@@ -1193,7 +1247,8 @@ def _turn_parts(
     was asked (`decisions`, by request id) and what became of it (`_outcome`); at each
     list or item a tool showed, a ``{"type": "shown", ...}`` part (`snapshot.shown_part`);
     and at each change by hand, a ``{"type": "hand", "line", "refs"}`` part
-    (`snapshot.hand_part`)."""
+    (`snapshot.hand_part`). What Splash said once a job ended (`JOB_SAID`) is no part:
+    the page shows it with the job."""
     parts: list[dict] = []
     said: list[str] = []
 
@@ -1203,7 +1258,14 @@ def _turn_parts(
             said.clear()
 
     acknowledged = _acknowledgements(own)
+    of_jobs = {
+        e.payload["data"]["entry"]
+        for e in own
+        if e.kind == "note" and e.payload["what"] == JOB_SAID
+    }
     for e in own:
+        if e.id in of_jobs:
+            continue
         if e.kind == "assistant" and _shown(e, acknowledged):
             said.append(_shown(e, acknowledged))
         elif e.kind == "note" and e.payload["what"] == "approval_requested":

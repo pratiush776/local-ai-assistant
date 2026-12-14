@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import { copyText, mediaStarted } from '../core/decisions'
 import type { Ending } from '../core/endings'
 import { jobMeta, madePictures, settledParts, withMadePictures } from '../core/jobs'
@@ -7,7 +8,7 @@ import { AttachmentList } from './Attachments'
 import { CopyAnswer } from './CopyAnswer'
 import { DecisionCard } from './DecisionCard'
 import { EndingLine } from './EndingLine'
-import { JobStatus, JobTile } from './JobTile'
+import { JobSaid, JobStatus, JobTile } from './JobTile'
 import { Markdown } from './Markdown'
 import { Trail } from './Trail'
 import { WorkingLine } from './WorkingLine'
@@ -145,13 +146,16 @@ export function Answer({
       {nextText && <div key={`text-${parts.length}`} aria-live="polite" className="empty:hidden" />}
       {tiled &&
         made.map((each, index) => (
-          <JobTile
-            key={each.job.id}
-            threadId={threadId}
-            shown={each}
-            meta={jobMeta(each, parts)}
-            arriving={index >= jobsArrivedFrom}
-          />
+          <Fragment key={each.job.id}>
+            <JobTile
+              threadId={threadId}
+              shown={each}
+              meta={jobMeta(each, parts)}
+              arriving={index >= jobsArrivedFrom}
+            />
+            {/* What Splash said once it ended: under its line, never dropped with the holding words. */}
+            <JobSaid threadId={threadId} shown={each} />
+          </Fragment>
         ))}
       {made.map((each) => (
         <JobStatus key={each.job.id} shown={each} />

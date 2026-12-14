@@ -1,4 +1,4 @@
-import type { Attachment, Job, Part, VideoJob, VideoStage } from './types'
+import type { Attachment, Job, JobHold, Part, VideoJob, VideoStage } from './types'
 
 /**
  * A picture or a video being made in the background (web/API.md, the job contract): what
@@ -181,13 +181,21 @@ export function jobMeta(seen: Seen, parts: Part[]): string {
   return job.kind === 'video' ? lengthWords(job.length_s) : job.size.charAt(0).toUpperCase() + job.size.slice(1)
 }
 
+/** What a job first in line waits for before it starts, in words. */
+export const HELD_WORDS: Record<JobHold, string> = {
+  turn: 'Starting after Splash finishes answering',
+  speech: 'Starting after Splash finishes speaking',
+}
+
 /**
- * Where a job that waits or is made is, in words: a picture's place in line or its step
- * ("Step 5 of 9"), a video's stage and, while it works, its piece and step ("Drawing ·
- * piece 2 of 4 · step 3 of 11"). `null` for a job that has ended.
+ * Where a job that waits or is made is, in words: what it waits for when it is first in
+ * line and held, else a picture's place in line or its step ("Step 5 of 9"), a video's
+ * stage and, while it works, its piece and step ("Drawing · piece 2 of 4 · step 3 of 11").
+ * `null` for a job that has ended.
  */
 export function progressWords(job: Job): string | null {
   if (!isActive(job)) return null
+  if (job.state === 'waiting' && job.ahead === 0 && job.held !== null) return HELD_WORDS[job.held]
   if (job.kind === 'picture') return job.state === 'waiting' ? waitingWords(job.ahead) : stepWords(job)
   const detail = job.state === 'working' ? videoDetail(job) : null
   return detail === null ? stageWords(job) : `${stageWords(job)} · ${detail}`

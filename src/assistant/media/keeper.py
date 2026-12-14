@@ -1,6 +1,7 @@
 """What is put away while a video is made (`Keeper`): the chat models and the voice, which
 need the memory the video engine takes. The media worker makes a video inside
-`Keeper.making`.
+`Keeper.making`, and a picture too when the machine file says so
+(`machine.Pictures.put_away`).
 
 The order matters. A hold on the models before the turns have ended would fail them, so:
 
@@ -12,8 +13,9 @@ The order matters. A hold on the models before the turns have ended would fail t
 3. **The models are put away** (`gateway.put_away`): from now any model call fails at once
    with `gateway.Away`; what was under way already finishes, and then every model this
    process loaded is unloaded (`gateway.release`).
-4. **The voice is put away** (`voice.hold`, for `REASON`), whatever the person's switch.
-5. The video is made.
+4. **The voice is put away** (`voice.hold`, for the job's kind), whatever the person's
+   switch.
+5. The video (or the picture) is made.
 
 A cancel or a delete of the job, or the worker stopping, during 2 or 3 ends it there. On
 every ending, whatever happened, everything put away comes back, in the reverse order:
@@ -31,7 +33,6 @@ from assistant.models import gateway
 
 log = logging.getLogger(__name__)
 
-REASON = "video"  # why the voice is held (`voice.hold`)
 WAIT_SECONDS = 0.2  # how often it looks again while it waits for the turns and calls
 
 
@@ -46,8 +47,8 @@ class Keeper:
         self._away: dict | None = None
 
     def away(self) -> dict | None:
-        """While the door is closed, the video it is closed for: ``{"job_id",
-        "thread_id", "kind": "video"}``; else None."""
+        """While the door is closed, the job it is closed for: ``{"job_id",
+        "thread_id", "kind"}``, its kind ``"video"`` or ``"picture"``; else None."""
         with self._lock:
             return None if self._away is None else dict(self._away)
 
@@ -57,15 +58,17 @@ class Keeper:
         job_id: str,
         thread_id: str,
         *,
+        kind: str,
         ended: Callable[[], bool],
         stopping: threading.Event,
     ) -> Iterator[bool]:
-        """Put everything away for the video job `job_id` of the chat `thread_id`, in
-        the module's order, and yield True; yield False when the job `ended` (cancelled
-        or deleted) or the worker is `stopping` before everything was put away, and the
-        video is not to be made. Everything comes back however the block ends."""
+        """Put everything away for the job `job_id` of the chat `thread_id`, of `kind`
+        (``"video"`` or ``"picture"``), in the module's order, and yield True; yield
+        False when the job `ended` (cancelled or deleted) or the worker is `stopping`
+        before everything was put away, and nothing is to be made. Everything comes
+        back however the block ends."""
         with self._lock:
-            self._away = {"job_id": job_id, "thread_id": thread_id, "kind": "video"}
+            self._away = {"job_id": job_id, "thread_id": thread_id, "kind": kind}
         held = voiced = False
         try:
             if not self._wait(self._running, ended, stopping):
@@ -77,11 +80,11 @@ class Keeper:
                 yield False
                 return
             gateway.release()
-            voice.hold(REASON)
+            voice.hold(kind)
             voiced = True
             yield True
         finally:
-            self._back(held=held, voiced=voiced, stopping=stopping.is_set())
+            self._back(kind, held=held, voiced=voiced, stopping=stopping.is_set())
 
     @staticmethod
     def _wait(
@@ -95,13 +98,13 @@ class Keeper:
             stopping.wait(WAIT_SECONDS)
         return not (stopping.is_set() or ended())
 
-    def _back(self, *, held: bool, voiced: bool, stopping: bool) -> None:
+    def _back(self, kind: str, *, held: bool, voiced: bool, stopping: bool) -> None:
         """Bring back what was put away, each step on its own: one that fails is logged
         and the next is taken all the same, and the door always opens."""
         try:
             if voiced:
                 try:
-                    voice.release(REASON)
+                    voice.release(kind)
                 except Exception:
                     log.exception("the voice could not be brought back")
             if held:

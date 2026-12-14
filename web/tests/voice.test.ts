@@ -287,8 +287,17 @@ describe('the spoken answer', () => {
     })
     const stream = pushable()
     const records: unknown[] = []
+    const played: string[][] = []
+    const jobSpeech: string[] = []
     const api = {
       speech: async () => new Response(stream.body),
+      speechPlayed: async (threadId: string, clientId: string) => {
+        played.push([threadId, clientId])
+      },
+      jobSpeech: async (jobId: string) => {
+        jobSpeech.push(jobId)
+        return new Response(streamOf([speechEvent('end', {})]))
+      },
       timings: async (record: unknown) => {
         records.push(record)
       },
@@ -301,8 +310,45 @@ describe('the spoken answer', () => {
       stream.push(speechEvent('audio', data))
       await vi.waitFor(() => expect(sources).toHaveLength(count + 1))
     }
-    return { voice, context, sources, made, stream, records, send }
+    return { voice, context, sources, made, stream, records, send, played, jobSpeech }
   }
+
+  it('tells the backend once when it was stopped, so a picture waiting for it may start', async () => {
+    const { voice, send, played } = await speaking()
+    await send(piece(1, 'One here.', 480))
+    expect(played).toEqual([])
+    voice.stopSpeaking()
+    await vi.waitFor(() => expect(played).toEqual([['t', 'c1']]))
+    voice.stopSpeaking()
+    expect(played).toHaveLength(1)
+  })
+
+  it('tells the backend when it finished playing', async () => {
+    const { send, stream, played, sources } = await speaking()
+    await send(piece(1, 'One here.', 100))
+    stream.push(speechEvent('end', {}))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(played).toEqual([]) // the speech still plays
+    for (const source of sources) source.onended?.()
+    await vi.waitFor(() => expect(played).toEqual([['t', 'c1']]))
+  })
+
+  it("reads what Splash says of an ended job aloud only in the chat on screen whose answers are, and not over speech", async () => {
+    const { voice, jobSpeech } = await speaking()
+    voice.speakJob('t', 'job_1') // the answer is still being said
+    expect(jobSpeech).toEqual([])
+    voice.stopSpeaking()
+    voice.speakJob('u', 'job_1') // another chat
+    expect(jobSpeech).toEqual([])
+    voice.speakJob('t', 'job_1')
+    await vi.waitFor(() => expect(jobSpeech).toEqual(['job_1']))
+
+    const typed = await speaking()
+    typed.voice.stopSpeaking()
+    typed.voice.sent() // a message whose answer is not read aloud
+    typed.voice.speakJob('t', 'job_2')
+    expect(typed.jobSpeech).toEqual([])
+  })
 
   it('opens the audio at the rate of the backend speech', async () => {
     const { made } = await speaking()
@@ -570,6 +616,7 @@ function microphoneRig(options: { state?: PermissionState; noiseSuppression?: bo
   const api = {
     transcribe: async () => ({ text: 'Hello', ms: 5 }),
     speech: async () => new Response(streamOf([speechEvent('end', {})])),
+    speechPlayed: async () => {},
     timings: async (record: Record<string, unknown>) => {
       records.push(record)
     },

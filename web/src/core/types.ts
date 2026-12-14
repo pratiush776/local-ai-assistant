@@ -309,7 +309,17 @@ interface JobBase {
   attachment: Attachment | null
   /** The sentence that says why, once `failed`. */
   error: string | null
+  /**
+   * While it waits first in line: what it waits for before it starts, the turn that asked
+   * for it to end (`turn`) or that turn's answer to finish being spoken (`speech`); else `null`.
+   */
+  held: JobHold | null
+  /** What Splash says of it once it ended `done` or `failed`; else `null`. */
+  said: string | null
 }
+
+/** What a job first in line waits for before it starts. */
+export type JobHold = 'turn' | 'speech'
 
 /** A picture being made in the background for a turn. */
 export interface PictureJob extends JobBase {

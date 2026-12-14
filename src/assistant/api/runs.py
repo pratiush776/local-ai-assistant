@@ -35,6 +35,11 @@ answer read aloud too, in the voice it was started with: its run has a
 `speech.Speech`, handed each message as it is published. The turn, its stream and its
 record are the same as a typed message's. A stop, and the next run in the chat, cancel
 the speech, which may still be going after the turn has ended.
+
+A picture or a video a run started (its ``job`` message) does not start while that run's
+worker is still at work (the turn, the work after its answer and the chat's naming:
+`Run.over`), nor while the answer of the chat's run is still being spoken
+(`Speech.over`): `job_held`, which the media worker asks.
 """
 
 import asyncio
@@ -175,7 +180,8 @@ class Run:
     the message's (None for an answer's run); `answer` is the answer (None for a
     message's run); `speech` its answer read aloud (None when it is not). `drained` is
     set once its worker has read the engine's generator to the end (the work after the
-    answer included)."""
+    answer included); `over` once its worker has ended (the chat's naming after it
+    included)."""
 
     def __init__(
         self,
@@ -194,6 +200,7 @@ class Run:
         self.ended_at: float | None = None
         self.finished = threading.Event()
         self.drained = threading.Event()
+        self.over = threading.Event()
         self._messages: list[Message] = []
         self._waiting: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
         self._lock = threading.Lock()
@@ -271,6 +278,10 @@ class Runs:
         self._owed_names: set[str] = set()
         # chats held for a delete or a save under way, with why: "deleting" or "saving"
         self._held: dict[str, str] = {}
+        # the end (`Run.over`) of the run that started each picture or video job not yet
+        # let start (`job_held`): only the event, so a job cancelled before it was let
+        # start leaves no run behind
+        self._jobs: dict[str, threading.Event] = {}
         self._lock = threading.Lock()
 
     def _get(self, thread_id: str) -> Run | None:
@@ -310,6 +321,32 @@ class Runs:
                 return False
             work()
             return True
+
+    def job_held(self, thread_id: str, job_id: str) -> str | None:
+        """Why the job `job_id` of the chat `thread_id` may not start yet: ``"turn"``
+        while the worker of the run that started it is at work (`Run.over`),
+        ``"speech"`` while the answer of the chat's run is still being spoken
+        (`Speech.over`); None once neither holds it (from then on it is not asked about
+        again). A job no ``job`` message has named yet is the chat's run's: the run that
+        made it has not published it yet."""
+        with self._lock:
+            current = self._runs.get(thread_id)
+            over = self._jobs.get(job_id, None if current is None else current.over)
+        if over is None:
+            return None
+        if not over.is_set():
+            return "turn"
+        speech = None if current is None else current.speech
+        if speech is not None and not speech.over():
+            return "speech"
+        with self._lock:
+            self._jobs.pop(job_id, None)
+        return None
+
+    def speech_over(self, thread_id: str) -> bool:
+        """Whether nothing of the chat's run is being spoken (`Speech.over`)."""
+        run = self.get(thread_id)
+        return run is None or run.speech is None or run.speech.over()
 
     def naming(self, thread_id: str) -> bool:
         """True while the chat's written name is on its way."""
@@ -487,9 +524,16 @@ class Runs:
 
     def _work(self, run: Run, stream: Iterator[Event]) -> None:
         """The worker: read the run's events to the end of its generator, then name
-        the chat when this run gave it its first reply with text. A spoken run's speech
-        hears each message as it is published, the ``done`` that always ends the run
-        included."""
+        the chat when this run gave it its first reply with text; then the run is
+        `over`. A spoken run's speech hears each message as it is published, the
+        ``done`` that always ends the run included. A job a ``job`` message names is
+        the run's from then on (`job_held`)."""
+        try:
+            self._read(run, stream)
+        finally:
+            run.over.set()
+
+    def _read(self, run: Run, stream: Iterator[Event]) -> None:
         events: list[Event] = []
         asked: dict[str, object] = {}  # each request's arguments, by its id
         answered = self._replied(run.thread_id, otherwise=True)  # by an earlier run
@@ -512,6 +556,9 @@ class Runs:
                             # so the screen's read of the list at the turn's end
                             # already says a name is on its way
                             naming = self._begin_naming(run.thread_id)
+                    if message[0] == "job":
+                        with self._lock:
+                            self._jobs[message[1]["id"]] = run.over
                     self._publish(run, *message)
                     if message[0] == "changed":
                         self.on_change()

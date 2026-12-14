@@ -8,13 +8,18 @@ A job is a row of its own table in the app's database (`media_jobs`), never part
 conversation record: the chat it was asked for reads it beside the record. The table is
 the only truth about a job. A turn makes it ``waiting`` (`make`); the one worker of the
 app (`Worker`) takes the jobs in the order they were made, one at a time (a picture and
-a video are never made at once), makes each ``working``, and ends it ``done`` with its
+a video are never made at once). The job first in line is held (`held`) while the app
+says it may not start yet (`Worker.hold`: the turn that asked for it still runs, or
+its chat's answer is still being spoken); jobs behind it wait behind it. Taken, a job
+is made ``working``, and ended ``done`` with its
 picture or video saved as a file of its chat (`attachments.save`), or ``failed`` with a
 sentence for the person. A job is ``cancelled`` by writing so (`cancel`), and a chat's
 jobs go with the chat (`forget`): the worker reads its job's row a few times a second
 while the engine works and stops the engine when the job is cancelled or gone. Every
 write that ends a job is made only while the job is still ``working``, so the first
-ending stands.
+ending stands. A job that ended ``done`` or ``failed`` has a sentence Splash says of it
+(`said`, the page shows it under the job's line), handed to the app once the job has
+ended and what was put away for it is back (`Worker.on_end`).
 
 The engine runs as a process group of its own, so stopping it stops whatever it started,
 with its output in a file of the job's scratch folder (its last lines are logged when it
@@ -25,7 +30,9 @@ times the drawing itself.
 
 A video is made inside the app's keeper (`keeper.Keeper.making`), which first puts the
 chat models and the voice away for the memory; a video job cancelled or deleted before
-they are put away ends there. It is made in pieces of `machine.Video.piece_seconds`
+they are put away ends there. A picture is drawn inside the keeper the same way when
+the machine file says so (`machine.Pictures.put_away`); otherwise nothing is put away
+for it. A video is made in pieces of `machine.Video.piece_seconds`
 (`_film`): the first from the
 description, each next one continuing from the last `carry_frames` frames of the one
 before, all with the job's description and seed; the pieces are then joined (`join`).
@@ -55,7 +62,7 @@ import sqlite3
 import subprocess
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
@@ -98,6 +105,10 @@ VIDEO_TYPE = "video/mp4"  # what the video engine writes, and a joined video is
 TIME_LIMIT_SECONDS = 600  # a job working longer is stopped and failed
 PIECE_LIMIT_SECONDS = 900  # a video piece taking longer is stopped and its job failed
 POLL_SECONDS = 0.2  # how often the worker looks at its job while the engine works
+HOLD_SECONDS = 0.5  # how often the worker asks again whether a held job may start
+# Why the job first in line may not start yet (`Worker.hold`): the turn that asked for it
+# still runs, or its chat's answer is still being spoken.
+HOLDS = ("turn", "speech")
 STOP_SECONDS = 10.0  # how long the app's shutdown waits for the worker
 OUTPUT_LINES = 20  # the last lines of a failed engine's output that are logged
 PROGRESS_BYTES = 4096  # how much of the end of the engine's output is read for its step
@@ -118,7 +129,8 @@ CROSSFADE_SECONDS = 0.1  # the sound of two pieces is blended over this at each 
 # The columns added to a table made before them, by name.
 _STEP_ENDS = "step_ends TEXT NOT NULL DEFAULT '[]'"  # a JSON list of seconds
 _STAGE = "stage TEXT NOT NULL DEFAULT 'waiting'"
-_ADDED = {"step_ends": _STEP_ENDS, "stage": _STAGE}
+_HELD = "held TEXT"  # one of `HOLDS` while the job is held; NULL when it is not
+_ADDED = {"step_ends": _STEP_ENDS, "stage": _STAGE, "held": _HELD}
 
 # The sentence the person reads for each way a job fails.
 FAILED = "The picture could not be made."
@@ -129,6 +141,13 @@ VIDEO_FAILED = "The video could not be made."
 VIDEO_NO_MEMORY = "There was not enough memory to make the video."
 VIDEO_RESTARTED = "Splash was restarted before the video was finished."
 VIDEO_NO_DISK = "There was not enough free disk space to make the video."
+# What Splash says once a job has ended (`said`), by its kind: done, and failed with the
+# job's own sentence after the colon.
+SAID_DONE = {KIND: "Your picture is ready.", VIDEO: "Your video is ready."}
+SAID_FAILED = {
+    KIND: "I couldn't draw that picture: {error}",
+    VIDEO: "I couldn't make that video: {error}",
+}
 # A video stops before its next piece when the disk has less free space than this: the Mac moves
 # memory to the disk while a video is made, and a full disk freezes it (the PM, 9 December).
 DISK_FLOOR_BYTES = 10 * 1000**3
@@ -156,7 +175,8 @@ class Job:
     `step_ends` the seconds since it started at which each of its finished steps ended,
     in order; `seconds` how long it really worked, once it is ``done``; `attachment_id`
     its picture or video, once it is ``done``; `error` the sentence for the person,
-    once it is ``failed``; `stage` what a video job is doing (one of `STAGES`)."""
+    once it is ``failed``; `stage` what a video job is doing (one of `STAGES`); `held`
+    why it may not start yet (one of `HOLDS`) while it is held, else None."""
 
     n: int
     id: str
@@ -177,6 +197,7 @@ class Job:
     attachment_id: str | None
     error: str | None
     stage: str = "waiting"
+    held: str | None = None
 
 
 def usable(engine: machine.Pictures) -> bool:
@@ -225,6 +246,7 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
                 steps         INTEGER NOT NULL,
                 {_STEP_ENDS},
                 {_STAGE},
+                {_HELD},
                 made_at       TEXT NOT NULL,
                 started_at    TEXT,
                 ended_at      TEXT,
@@ -275,8 +297,9 @@ def make(
 ) -> tuple[Job, int]:
     """A new ``waiting`` job for a picture of `description` at `size`, drawn in
     `steps` steps (its quality's), asked for in the turn `turn_id` of the chat
-    `thread_id`, with a random seed; and how many unfinished jobs are before it. A job
-    of the `kind` `VIDEO` is a video of `description`, `size` its length in seconds."""
+    `thread_id`, with a random seed, held by that turn (``"turn"``) until the worker
+    asks; and how many unfinished jobs are before it. A job of the `kind` `VIDEO` is a
+    video of `description`, `size` its length in seconds."""
     with _connect(db_path) as db:
         db.execute("BEGIN IMMEDIATE")  # the count and the new row as one step
         ahead = db.execute(
@@ -285,7 +308,8 @@ def make(
         job_id = secrets.token_hex(16)
         db.execute(
             "INSERT INTO media_jobs (id, thread_id, turn_id, kind, description, size, "
-            "seed, state, steps, made_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)",
+            "seed, state, steps, made_at, held) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, 'turn')",
             (
                 job_id,
                 thread_id,
@@ -380,9 +404,12 @@ def attachment(job: Job) -> dict | None:
 def page(job: Job, *, db_path: Path) -> dict:
     """The job as the page reads it (web/API.md, Job): how long it has worked
     (`elapsed_s`, from its start to its end or to now; null before it started), how
-    many unfinished jobs are before it while it waits (`ahead`), its picture once done
-    and its sentence once failed. A video job also carries its `stage`, its length in
-    seconds (`length_s`), and the piece being made (`piece`, from 1) of its `pieces`."""
+    many unfinished jobs are before it while it waits (`ahead`), why it may not start
+    yet while it waits held (`held`), its picture once done and its sentence once
+    failed, and what Splash says of it once it ended (`said`). A video job also carries
+    its `stage`, its length in seconds (`length_s`), and the piece being made (`piece`,
+    from 1) of its `pieces`."""
+    ahead = _ahead(job, db_path) if job.state == "waiting" else 0
     shown = {
         "id": job.id,
         "kind": job.kind,
@@ -390,11 +417,14 @@ def page(job: Job, *, db_path: Path) -> dict:
         "step": job.step,
         "steps": job.steps,
         "elapsed_s": _elapsed(job),
-        "ahead": _ahead(job, db_path) if job.state == "waiting" else 0,
+        "ahead": ahead,
         "size": job.size,
         "description": job.description,
         "attachment": attachment(job),
         "error": job.error if job.state == "failed" else None,
+        # only the job first in line is held: one behind it waits behind it
+        "held": job.held if job.state == "waiting" and ahead == 0 else None,
+        "said": said(job),
     }
     if job.kind == VIDEO:
         pieces = job.steps // PIECE_STEPS
@@ -405,6 +435,21 @@ def page(job: Job, *, db_path: Path) -> dict:
             "pieces": pieces,
         }
     return shown
+
+
+def said(job: Job) -> str | None:
+    """What Splash says of the job once it ended: `SAID_DONE` when it is ``done``,
+    `SAID_FAILED` with its sentence when it ``failed``; None for any other (a cancelled
+    job was the person's own doing). The sentence goes on after the colon in lower case,
+    except a name (Splash) it starts with."""
+    if job.state == "done":
+        return SAID_DONE[job.kind]
+    if job.state == "failed":
+        error = job.error or (VIDEO_FAILED if job.kind == VIDEO else FAILED)
+        if not error.startswith("Splash"):
+            error = error[:1].lower() + error[1:]
+        return SAID_FAILED[job.kind].format(error=error)
+    return None
 
 
 def quality(job: Job, qualities: Mapping[str, machine.Quality]) -> str:
@@ -438,17 +483,38 @@ def _ahead(job: Job, db_path: Path) -> int:
         ).fetchone()[0]
 
 
-def _take(db_path: Path) -> Job | None:
-    """The oldest waiting job, made ``working``; None when none waits."""
+def _first(db_path: Path) -> Job | None:
+    """The oldest waiting job, the first in line; None when none waits."""
+    with _connect(db_path) as db:
+        row = db.execute(
+            "SELECT * FROM media_jobs WHERE state = 'waiting' ORDER BY n LIMIT 1"
+        ).fetchone()
+    return None if row is None else _job(row)
+
+
+def _hold(job_id: str, why: str | None, db_path: Path) -> None:
+    """Write why the waiting job may not start yet (one of `HOLDS`), or None."""
+    with _connect(db_path) as db:
+        db.execute(
+            "UPDATE media_jobs SET held = ? WHERE id = ? AND state = 'waiting' "
+            "AND held IS NOT ?",
+            (why, job_id, why),
+        )
+
+
+def _take(job_id: str, db_path: Path) -> Job | None:
+    """The job `job_id` made ``working`` and no longer held, when it still waits; else
+    None (it was cancelled, or went with its chat)."""
     with _connect(db_path) as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute(
-            "SELECT * FROM media_jobs WHERE state = 'waiting' ORDER BY n LIMIT 1"
+            "SELECT * FROM media_jobs WHERE id = ? AND state = 'waiting'", (job_id,)
         ).fetchone()
         if row is None:
             return None
         db.execute(
-            "UPDATE media_jobs SET state = 'working', started_at = ? WHERE n = ?",
+            "UPDATE media_jobs SET state = 'working', started_at = ?, held = NULL "
+            "WHERE n = ?",
             (_now(), row["n"]),
         )
         row = db.execute("SELECT * FROM media_jobs WHERE n = ?", (row["n"],)).fetchone()
@@ -673,8 +739,15 @@ class Worker:
     engine `video` make each video, from `start` to `stop`; either engine may be None
     (not installed). `add` makes a picture job and `add_video` a video job, and each
     wakes it. ffmpeg is run as `ffmpeg`. A video is made inside `keeper`
-    (`Keeper.making`), which puts the chat models and the voice away meanwhile; None:
-    nothing is put away."""
+    (`Keeper.making`), which puts the chat models and the voice away meanwhile, and a
+    picture too when its engine says so (`machine.Pictures.put_away`); None: nothing is
+    put away.
+
+    The job first in line starts only once `hold` says nothing holds it (None); until
+    then it stays ``waiting``, held for what `hold` names (one of `HOLDS`), and the
+    worker asks again every `HOLD_SECONDS`. None: nothing holds a job. Once a job
+    ended ``done`` or ``failed``, and what was put away for it is back, `on_end` is
+    called with it, on the worker's thread."""
 
     def __init__(
         self,
@@ -683,10 +756,14 @@ class Worker:
         *,
         db_path: Path,
         keeper: "Keeper | None" = None,
+        hold: Callable[[Job], str | None] | None = None,
+        on_end: Callable[[Job], None] | None = None,
     ) -> None:
         self.engine = engine
         self.video = video
         self.keeper = keeper
+        self.hold = hold
+        self.on_end = on_end
         self.ffmpeg = FFMPEG
         self.db_path = db_path
         self._wake = threading.Event()
@@ -747,18 +824,29 @@ class Worker:
 
     def _loop(self) -> None:
         while not self._stopping.is_set():
-            job = _take(self.db_path)
-            if job is None:
+            first = _first(self.db_path)
+            if first is None:
                 self._wake.wait()
                 self._wake.clear()
                 continue
+            why = None if self.hold is None else self.hold(first)
+            _hold(first.id, why, self.db_path)
+            if why is not None:
+                self._wake.wait(HOLD_SECONDS)
+                self._wake.clear()
+                continue
+            job = _take(first.id, self.db_path)
+            if job is None:
+                continue  # cancelled or gone meanwhile: the next in line is asked about
             began = time.monotonic()
             folder = self.db_path.parent / SCRATCH / job.id
             failed = VIDEO_FAILED if job.kind == VIDEO else FAILED
             try:
                 folder.mkdir(parents=True)
                 if job.kind == VIDEO:
-                    self._kept(job, folder, began)
+                    self._kept(job, folder, began, self._film)
+                elif self.engine.put_away:
+                    self._kept(job, folder, began, self._draw)
                 else:
                     self._draw(job, folder, began)
             except Exception:
@@ -766,23 +854,41 @@ class Worker:
                 _fail(job.id, failed, _since(began), self.db_path)
             finally:
                 shutil.rmtree(folder, ignore_errors=True)
+            self._ended(job.id)
 
-    def _kept(self, job: Job, folder: Path, began: float) -> None:
-        """Make the video job inside the keeper (`Keeper.making`): once everything is
-        put away, `_film`; a job cancelled or deleted, or a worker stopping, before
-        that makes nothing."""
+    def _ended(self, job_id: str) -> None:
+        """Hand the job, as it ended, to `on_end` when it ended ``done`` or ``failed``.
+        A failure there is logged: the job stays as it ended."""
+        job = get(job_id, db_path=self.db_path)
+        if self.on_end is None or job is None or said(job) is None:
+            return
+        try:
+            self.on_end(job)
+        except Exception:
+            log.exception("what Splash says of the job %s was not handed on", job_id)
+
+    def _kept(
+        self,
+        job: Job,
+        folder: Path,
+        began: float,
+        make: Callable[[Job, Path, float], None],
+    ) -> None:
+        """Make the job inside the keeper (`Keeper.making`): once everything is put
+        away, `make` it; a job cancelled or deleted, or a worker stopping, before that
+        makes nothing."""
         if self.keeper is None:
-            self._film(job, folder, began)
+            make(job, folder, began)
             return
 
         def ended() -> bool:
             return _state(job.id, self.db_path) != "working"
 
         with self.keeper.making(
-            job.id, job.thread_id, ended=ended, stopping=self._stopping
+            job.id, job.thread_id, kind=job.kind, ended=ended, stopping=self._stopping
         ) as ready:
             if ready:
-                self._film(job, folder, began)
+                make(job, folder, began)
 
     def _draw(self, job: Job, folder: Path, began: float) -> None:
         """Have the engine draw the job's picture in `folder`, and end the job by how

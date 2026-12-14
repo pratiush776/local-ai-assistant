@@ -468,7 +468,7 @@ def test_a_piece_past_its_time_limit_is_stopped_and_failed(
 def test_a_restart_fails_the_unfinished_with_their_own_sentence_and_empties_scratch(db):
     picture, _ = jobs.make("chat-1", "t1", "a fox", "small", 8, db_path=db)
     video, _ = jobs.make("chat-1", "t1", OTTER, "8", 22, db_path=db, kind=jobs.VIDEO)
-    jobs._take(db)  # the picture was working
+    jobs._take(picture.id, db)  # the picture was working
     left = db.parent / jobs.SCRATCH / picture.id
     left.mkdir(parents=True)
     (left / "piece-1.mp4").write_bytes(b"a piece")

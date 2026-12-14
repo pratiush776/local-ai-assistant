@@ -42,6 +42,8 @@ function job(changes: Partial<PictureJob> = {}): PictureJob {
     description: 'A red fox asleep in the snow at dusk',
     attachment: null,
     error: null,
+    held: null,
+    said: null,
     ...changes,
   }
 }
@@ -250,6 +252,8 @@ describe("a job's line", () => {
     description: 'An otter floating on its back in a calm river',
     attachment: null,
     error: null,
+    held: null,
+    said: null,
     length_s: 15,
     piece: 2,
     pieces: 4,
@@ -309,6 +313,34 @@ describe("a job's line", () => {
     expect(progressWords(video())).toBe('Drawing · piece 2 of 4 · step 3 of 11')
     expect(progressWords(done('a', 'p'))).toBeNull()
     expect(progressWords(madeVideo)).toBeNull()
+  })
+
+  it('says what a job first in line waits for before it starts, and its place in line behind others', () => {
+    expect(progressWords(job({ state: 'waiting', held: 'turn' }))).toBe('Starting after Splash finishes answering')
+    expect(progressWords(job({ state: 'waiting', held: 'speech' }))).toBe('Starting after Splash finishes speaking')
+    expect(progressWords(video({ state: 'waiting', stage: 'waiting', held: 'speech' }))).toBe(
+      'Starting after Splash finishes speaking',
+    )
+    expect(progressWords(job({ state: 'waiting', ahead: 2, held: 'turn' }))).toBe('2 pictures ahead of yours')
+  })
+
+  it('reads why a job waits only while it waits, and what Splash says only once it ended', () => {
+    expect(readJob(job({ state: 'waiting', held: 'speech' }))?.held).toBe('speech')
+    expect(readJob({ ...job({ state: 'waiting' }), held: 'later' })?.held).toBeNull()
+    expect(readJob(job({ state: 'working', held: 'turn' }))?.held).toBeNull()
+    const ready = 'Your picture is ready.'
+    expect(readJob({ ...done('a', 'p'), said: ready })?.said).toBe(ready)
+    expect(readJob(job({ state: 'working', said: ready }))?.said).toBeNull()
+    expect(readJob({ ...job({ state: 'done' }), said: undefined })?.said).toBeNull()
+  })
+})
+
+describe('what Splash said once a job ended', () => {
+  it('is not one of the turn parts, so the holding sentence still goes and the line stays', () => {
+    const parts: Part[] = [{ type: 'text', text: "I'm on it." }]
+    const ended = { ...done('a', 'p'), said: 'Your picture is ready.' }
+    expect(settledParts(parts, [{ job: ended, missing: false }])).toEqual([])
+    expect(ended.said).toBe('Your picture is ready.')
   })
 })
 

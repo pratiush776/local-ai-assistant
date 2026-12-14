@@ -3569,6 +3569,85 @@ def test_a_spoken_run_speaks_in_the_voice_saved_when_it_started(
     assert engines.configs == [spoken_in, spoken_in]
 
 
+# ---------- a spoken answer played, and what Splash says of an ended job ----------
+
+
+def test_the_page_says_a_spoken_answer_played_and_its_speech_is_over(
+    voiced, model_server, engines, monkeypatch
+):
+    told = []
+    played_ = speech.Speech.played
+
+    def noted(self):
+        told.append(self)
+        played_(self)
+
+    monkeypatch.setattr(speech.Speech, "played", noted)
+    model_server.script(reply("One here."))
+    thread_id = new_thread(voiced)
+    whole_spoken_turn(voiced, thread_id, "count")
+    with speech_of(voiced, thread_id) as heard:
+        list(parse(heard))
+    played = f"/v0/threads/{thread_id}/speech/played"
+    assert voiced.post(played, params={"client_id": "other"}).status_code == 404
+    assert told == []
+    assert voiced.post(played, params={"client_id": "c1"}).status_code == 204
+    [spoken] = told
+    assert spoken.over()
+
+
+def job_speech(client, job_id):
+    return client.stream("POST", f"/v0/jobs/{job_id}/speech")
+
+
+def test_what_splash_says_of_an_ended_job_is_read_aloud_once(voiced, db, engines):
+    from assistant.media import jobs as media_jobs
+
+    job, _ = media_jobs.make("chat-1", "t1", "a fox", "small", 8, db_path=db)
+    with job_speech(voiced, job.id) as heard:
+        assert heard.status_code == 404  # it has not ended: nothing is said yet
+    media_jobs._take(job.id, db)
+    media_jobs._fail(job.id, media_jobs.NO_MEMORY, 1.0, db)
+    line = (
+        "I couldn't draw that picture: there was not enough memory to make the picture."
+    )
+
+    with job_speech(voiced, job.id) as heard:
+        assert heard.status_code == 200
+        messages = list(parse(heard))
+    assert {m["event"] for m in messages[:-1]} == {"audio"}
+    assert messages[-1]["event"] == "end"
+    # released as the speaker releases any answer: its opening clause, then the rest
+    assert " ".join(engines.synthesized) == line
+
+    with job_speech(voiced, job.id) as again:
+        again.read()
+        assert again.status_code == 409 and again.json() == {"error": "spoken"}
+    assert voiced.post("/v0/jobs/nothing/speech").status_code == 404
+
+
+def test_what_splash_says_of_a_job_is_not_read_over_a_running_turn(
+    voiced, db, model_server, engines
+):
+    from assistant.media import jobs as media_jobs
+
+    thread_id = new_thread(voiced)
+    job, _ = media_jobs.make(thread_id, "t1", "a fox", "small", 8, db_path=db)
+    media_jobs._take(job.id, db)
+    media_jobs._fail(job.id, media_jobs.FAILED, 1.0, db)
+    stalled = Stalled(before=piece("Working "), after=piece("on it.") + final())
+    model_server.script(stalled)
+    with send(voiced, thread_id, "count") as response:
+        stream = parse(response)
+        next(stream), next(stream)  # turn, then the first delta
+        with job_speech(voiced, job.id) as heard:
+            heard.read()
+            assert heard.status_code == 409 and heard.json() == {"error": "busy"}
+        stalled.finish()
+        list(stream)
+    assert engines.synthesized == []
+
+
 # ---------- the voice's preview ----------
 
 

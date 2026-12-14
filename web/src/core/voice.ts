@@ -133,6 +133,10 @@ export class Voice {
   private generation = 0
   private abort: AbortController | null = null
   private streaming = false
+  /** Told once the speech playing or on its way is over: it finished playing, or was stopped. */
+  private over: (() => void) | null = null
+  /** The chat whose last message had its answer read aloud: what Splash says there of a job is read aloud too. */
+  private aloud: string | null = null
 
   constructor(api: Api, off: () => void) {
     this.api = api
@@ -154,8 +158,12 @@ export class Voice {
     this.chat = threadId
   }
 
-  /** A message is sent from the screen, spoken or typed: the record of the turn before it goes. */
+  /**
+   * A message is sent from the screen, spoken or typed: the record of the turn before it
+   * goes, and its chat's jobs are read aloud again only if its answer is (`follow`).
+   */
   sent(): void {
+    this.aloud = null
     this.update({ last: null })
   }
 
@@ -304,16 +312,21 @@ export class Voice {
    * Follows the turn of the spoken message just released in the chat `threadId`: its
    * speech is opened when the backend has the message, and its first text is timed. The
    * message is sent from that chat, or from the new-chat screen as it opens the chat, so
-   * the chat is on screen from here (its screen may not have entered it yet).
+   * the chat is on screen from here (its screen may not have entered it yet). The backend
+   * is told when the answer finished playing or was stopped: a picture or a video asked
+   * for in the chat starts after it. What Splash says in this chat of a job that ended is
+   * read aloud too (`speakJob`), until a message there is sent and not answered aloud.
    */
   follow(threadId: string): (event: TurnEvent, clientId: string) => void {
     this.chat = threadId
+    this.aloud = threadId
     const watch = this.watch
     if (watch) watch.chat = threadId
     return (event, clientId) => {
       if (!watch || watch !== this.watch) return // another press took over
       if (event.event === 'turn' && this.chat === threadId) {
-        void this.play((signal) => this.api.speech(threadId, clientId, signal), watch)
+        const over = () => void this.api.speechPlayed(threadId, clientId).catch(() => {})
+        void this.play((signal) => this.api.speech(threadId, clientId, signal), watch, over)
       }
       if (event.event === 'delta' && watch.firstText === undefined) watch.firstText = performance.now()
     }
@@ -334,6 +347,17 @@ export class Voice {
     }, null)
   }
 
+  /**
+   * What Splash says of the job `jobId` that ended in the chat `threadId`, read aloud: only
+   * while that chat is on screen, its last message's answer was read aloud (`follow`), and
+   * nothing is being said. The backend refuses it while a turn runs there or it was read
+   * aloud already; nothing is then played.
+   */
+  speakJob(threadId: string, jobId: string): void {
+    if (this.chat !== threadId || this.aloud !== threadId || this.state.speaking) return
+    void this.play((signal) => this.api.jobSpeech(jobId, signal), null)
+  }
+
   /** Silences the spoken answer at once, and closes its stream; its stopwatch is recorded. */
   stopSpeaking(): void {
     this.generation += 1
@@ -342,6 +366,14 @@ export class Voice {
     this.streaming = false
     this.player?.stop()
     this.update({ speaking: false })
+    this.ended()
+  }
+
+  /** The speech is over: the backend is told, if it asked, and its stopwatch is recorded. */
+  private ended(): void {
+    const over = this.over
+    this.over = null
+    over?.()
     const speech = this.speech
     this.speech = null
     if (speech) this.record(speech)
@@ -519,12 +551,17 @@ export class Voice {
     if (microphone) stop(microphone)
   }
 
-  private async play(request: (signal: AbortSignal) => Promise<Response>, watch: Watch | null): Promise<void> {
+  private async play(
+    request: (signal: AbortSignal) => Promise<Response>,
+    watch: Watch | null,
+    over: (() => void) | null = null,
+  ): Promise<void> {
     this.stopSpeaking()
     const generation = this.generation
     const abort = new AbortController()
     this.abort = abort
     this.speech = watch
+    this.over = over
     this.streaming = true
     this.update({ speaking: true })
     try {
@@ -601,9 +638,7 @@ export class Voice {
   private settle(): void {
     if (this.streaming || this.player?.playing) return
     this.update({ speaking: false })
-    const speech = this.speech
-    this.speech = null
-    if (speech) this.record(speech)
+    this.ended()
   }
 
   private update(change: Partial<VoiceState>): void {

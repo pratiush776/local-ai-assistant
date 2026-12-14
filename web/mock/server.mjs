@@ -1253,6 +1253,18 @@ const jobActive = (job) => job.state === 'waiting' || job.state === 'working'
 /** A chat's jobs still in line or being made, in order. */
 const lineOf = (thread) => [...jobs.values()].filter((job) => job.thread === thread && jobActive(job))
 
+/** What Splash says of a job once it ended done or failed (web/API.md, Job `said`); else null. */
+function jobSaid(job) {
+  const video = job.kind === 'video'
+  if (job.state === 'done') return video ? 'Your video is ready.' : 'Your picture is ready.'
+  if (job.state !== 'failed') return null
+  // in lower case after the colon, except a name (Splash) it starts with
+  const why = job.error.startsWith('Splash')
+    ? job.error
+    : job.error.charAt(0).toLowerCase() + job.error.slice(1)
+  return video ? `I couldn't make that video: ${why}` : `I couldn't draw that picture: ${why}`
+}
+
 /**
  * A job as web/API.md gives it. Its time so far follows its step, at the stand-in's pace. A
  * video's `size` is its seconds, its steps are counted across its pieces, and it carries
@@ -1273,6 +1285,9 @@ function publicJob(job) {
     description: job.description,
     attachment: job.attachment,
     error: job.error,
+    // The stand-in starts a job as soon as it is first in line: it never waits for a turn.
+    held: null,
+    said: jobSaid(job),
   }
   if (!video) return shown
   return {

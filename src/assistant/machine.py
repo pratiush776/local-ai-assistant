@@ -150,7 +150,8 @@ class Pictures:
     the fixed flags of its command line, those that follow the add-on (`addon_flags`)
     and those that follow the schedule (`flags`); each quality's steps and add-on
     (`qualities`, in `QUALITIES` order) and each size's side in pixels (`sizes`, in
-    `SIZES` order)."""
+    `SIZES` order); and whether the chat models and the voice are put away while a
+    picture is drawn, as for a video (`put_away`: off unless the file says so)."""
 
     command: Path
     model: Path
@@ -160,6 +161,7 @@ class Pictures:
     flags: tuple[str, ...]
     qualities: Mapping[str, Quality]
     sizes: Mapping[str, int]
+    put_away: bool = False
 
 
 @dataclass(frozen=True)
@@ -325,7 +327,7 @@ class _Reader:
 
     def pictures(self, data: dict) -> Pictures:
         keys = ("command", "model", "base_model", "schedule", "addon_flags", "flags")
-        self.only(data, "pictures", (*keys, "qualities", "sizes"))
+        self.only(data, "pictures", (*keys, "qualities", "sizes", "put_away"))
         command = self.text(data, "pictures", "command")
         model = self.text(data, "pictures", "model")
         base_model = self.text(data, "pictures", "base_model")
@@ -365,6 +367,7 @@ class _Reader:
             sizes=MappingProxyType(
                 {name: self.count(sizes, "pictures.sizes", name) for name in SIZES}
             ),
+            put_away=self.flag(data, "pictures", "put_away") or False,
         )
 
     def video(self, data: dict) -> Video:

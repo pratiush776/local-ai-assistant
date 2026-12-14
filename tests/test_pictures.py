@@ -66,6 +66,8 @@ JOB_KEYS = {
     "description",
     "attachment",
     "error",
+    "held",
+    "said",
 }
 
 
@@ -690,9 +692,10 @@ def test_a_clean_turn_asks_and_a_yes_starts_the_job_and_ends_with_its_sentence(
     entries = record.entries(thread_id, db_path=db)
     [result] = [e for e in entries if e.kind == "tool"]
     assert f'a picture of "{FOX}"' in result.payload["result"]
-    assert [e.payload["text"] for e in entries if e.kind == "assistant"][-1] == STARTED
+    assert [e.payload["text"] for e in entries if e.kind == "assistant"][1] == STARTED
 
     done = ended(client, job["id"])
+    assert done["said"] == "Your picture is ready." and done["held"] is None
     assert done["state"] == "done" and done["step"] == done["steps"] == 8
     assert done["elapsed_s"] is not None and done["error"] is None
     picture = done["attachment"]
@@ -832,8 +835,8 @@ def test_the_moment_each_step_ends_is_kept_and_a_jump_gives_the_steps_between_it
     db, picture_engine, tmp_path
 ):
     worker = jobs.Worker(picture_engine.engine, db_path=db)
-    jobs.make("chat-1", "t1", FOX, "small", 8, db_path=db)
-    job = jobs._take(db)
+    made, _ = jobs.make("chat-1", "t1", FOX, "small", 8, db_path=db)
+    job = jobs._take(made.id, db)
     output = tmp_path / "output.txt"
     output.write_bytes(b"")
     process = Running()
@@ -1035,7 +1038,7 @@ def test_cancel_a_waiting_job_and_a_working_one(
 def test_a_job_cancelled_before_its_picture_is_saved_keeps_nothing(db, picture_engine):
     worker = jobs.Worker(picture_engine.engine, db_path=db)
     job, _ = jobs.make("chat-1", "t1", FOX, "small", 8, db_path=db)
-    job = jobs._take(db)
+    job = jobs._take(job.id, db)
     jobs.cancel(job.id, db_path=db)
 
     worker._keep(job, PNG, 1.0)
@@ -1049,7 +1052,7 @@ def test_a_job_cancelled_while_its_picture_is_saved_keeps_nothing(
 ):
     worker = jobs.Worker(picture_engine.engine, db_path=db)
     job, _ = jobs.make("chat-1", "t1", FOX, "small", 8, db_path=db)
-    job = jobs._take(db)
+    job = jobs._take(job.id, db)
     save = jobs.attachments.save
 
     def cancelled_meanwhile(thread_id, data, *, db_path):
@@ -1072,7 +1075,7 @@ def test_a_picture_saved_while_its_chat_is_deleted_leaves_no_file_and_no_folder(
     # the job and its save: the save makes the folder again, and nothing may stay in it.
     worker = jobs.Worker(picture_engine.engine, db_path=db)
     job, _ = jobs.make("chat-1", "t1", FOX, "small", 8, db_path=db)
-    job = jobs._take(db)
+    job = jobs._take(job.id, db)
     save = jobs.attachments.save
 
     def deleted_meanwhile(thread_id, data, *, db_path):
@@ -1134,6 +1137,159 @@ def test_a_job_past_the_time_limit_is_stopped_and_failed(
     assert job["state"] == "failed" and job["error"] == jobs.TOO_LONG
     [run] = runs_of(picture_engine)
     assert not alive(run["pid"])
+
+
+# ---------- the order: the turn first, then the picture; what Splash says after ----------
+
+
+def said_entries(db, thread_id) -> list[record.Entry]:
+    """The replies of the chat that hold what Splash said once a job ended."""
+    entries = record.entries(thread_id, db_path=db)
+    named = {
+        e.payload["data"]["entry"]
+        for e in entries
+        if e.kind == "note" and e.payload["what"] == engine.JOB_SAID
+    }
+    return [e for e in entries if e.id in named]
+
+
+def test_a_job_starts_only_once_the_run_that_asked_for_it_is_over(
+    client, model_server, monkeypatch, picture_engine
+):
+    # The run's worker is held after the turn's end, as it is while it writes a summary
+    # or the chat's name: the job waits, held for the turn, and the engine never runs.
+    over = threading.Event()
+    read = runs.Runs._read
+
+    def held(self, run, stream):
+        read(self, run, stream)
+        assert over.wait(10)
+
+    monkeypatch.setattr(runs.Runs, "_read", held)
+    _, messages = picture_started(client, model_server)
+    job = job_in(messages)
+    assert (job["state"], job["held"]) == ("waiting", "turn")
+    time.sleep(1.0)  # two of the worker's looks
+    assert job_of(client, job["id"])["state"] == "waiting"
+    assert job_of(client, job["id"])["held"] == "turn"
+    assert runs_of(picture_engine) == []
+
+    over.set()
+    done = ended(client, job["id"])
+    assert done["state"] == "done" and done["held"] is None
+    assert len(runs_of(picture_engine)) == 1  # drawn once it was let start
+
+
+def test_the_done_line_is_a_reply_of_its_turn_shown_with_the_job_and_not_a_part(
+    client, model_server, db
+):
+    thread_id, messages = picture_started(client, model_server)
+    done = ended(client, job_in(messages)["id"])
+    until(lambda: said_entries(db, thread_id), "the line to be recorded")
+
+    [line] = said_entries(db, thread_id)
+    assert line.kind == "assistant" and line.payload["text"] == "Your picture is ready."
+    assert line.turn_id == jobs.get(done["id"], db_path=db).turn_id
+    assert done["said"] == "Your picture is ready."
+    # the turn's parts keep the holding sentence alone, so the page still drops it,
+    # and the line is the job's to show, under its line
+    [turn] = read_thread(client, thread_id)["turns"]
+    assert turn["parts"][1:] == [{"type": "text", "text": STARTED}]
+    assert turn["jobs"][0]["said"] == "Your picture is ready."
+    # the model reads it as Splash's words in the next request
+    model_server.script(reply("Glad you like it."))
+    whole_turn(client, thread_id, "thanks", "c2")
+    sent = model_server.chats[-1].json["messages"]
+    said = [m["content"] for m in sent if m["role"] == "assistant"]
+    assert said[-1] == "Your picture is ready."
+
+
+def test_a_failed_picture_has_its_line_with_the_jobs_own_sentence(
+    client, model_server, db, monkeypatch
+):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "fail")
+    thread_id, messages = picture_started(client, model_server)
+    job = ended(client, job_in(messages)["id"])
+    line = "I couldn't draw that picture: the picture could not be made."
+    assert job["said"] == line
+    until(lambda: said_entries(db, thread_id), "the line to be recorded")
+    assert [e.payload["text"] for e in said_entries(db, thread_id)] == [line]
+
+
+def test_a_cancelled_picture_has_no_line(client, model_server, db, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "hang")
+    thread_id, messages = picture_started(client, model_server)
+    job = job_in(messages)
+    until(lambda: job_of(client, job["id"])["state"] == "working", "the drawing")
+    cancelled = client.post(f"/v0/jobs/{job['id']}/cancel").json()
+    assert cancelled["state"] == "cancelled" and cancelled["said"] is None
+    time.sleep(0.5)
+    assert said_entries(db, thread_id) == []
+
+
+def test_the_line_waits_while_a_later_question_waits_and_lands_after_its_answer(
+    client, model_server, db, monkeypatch
+):
+    monkeypatch.setenv("FAKE_ENGINE_PAUSE", "0.15")
+    thread_id, messages = picture_started(client, model_server)
+    first = job_in(messages)
+    model_server.script(asks_for("a grey cat on a windowsill"))
+    asked = whole_turn(client, thread_id, "and a cat", "c2")
+    assert events(asked)[-2:] == ["decision", "done"]
+    assert ended(client, first["id"])["state"] == "done"
+    time.sleep(1.0)
+    assert said_entries(db, thread_id) == []  # not between the question and its answer
+
+    request_id = asked[-2]["data"]["request_id"]
+    yes = answered(client, thread_id, request_id, "yes")
+    assert events(yes) == ["tool_call", "outcome", "job", "delta", "done"]
+    until(lambda: said_entries(db, thread_id), "the line to be recorded")
+    entries = record.entries(thread_id, db_path=db)
+    [result] = [
+        e for e in entries if e.kind == "tool" and e.payload["request_id"] == request_id
+    ]
+    assert said_entries(db, thread_id)[0].id > result.id
+    # the model still reads the second request with its result, then the line
+    ended(client, job_in(yes)["id"])
+    model_server.script(reply("Both are there."))
+    whole_turn(client, thread_id, "thanks", "c3")
+    sent = model_server.chats[-1].json["messages"]
+    roles = [m["role"] for m in sent]
+    asked_at = max(
+        i
+        for i, m in enumerate(sent)
+        if m["role"] == "assistant" and m.get("tool_calls")
+    )
+    assert roles[asked_at + 1] == "tool"
+    said = [m["content"] for m in sent if m["role"] == "assistant" and m["content"]]
+    assert "Your picture is ready." in said
+
+
+def test_a_message_sent_while_it_draws_comes_before_the_line(
+    client, model_server, db, monkeypatch
+):
+    monkeypatch.setenv("FAKE_ENGINE_PAUSE", "0.2")
+    thread_id, messages = picture_started(client, model_server)
+    job = job_in(messages)
+    until(lambda: job_of(client, job["id"])["state"] == "working", "the drawing")
+    model_server.script(reply("A fox sleeps curled up to keep warm."))
+    whole_turn(client, thread_id, "why do foxes curl up?", "c2")
+    ended(client, job["id"])
+    until(lambda: said_entries(db, thread_id), "the line to be recorded")
+
+    # recorded after the later turn, in the turn that started the picture
+    entries = record.entries(thread_id, db_path=db)
+    texts = [e.payload["text"] for e in entries if e.kind == "assistant"]
+    assert texts[-2:] == [
+        "A fox sleeps curled up to keep warm.",
+        "Your picture is ready.",
+    ]
+    turns = read_thread(client, thread_id)["turns"]
+    assert [t["user"] for t in turns] == ["draw me a fox", "why do foxes curl up?"]
+    assert turns[0]["parts"][1:] == [{"type": "text", "text": STARTED}]
+    assert turns[1]["parts"] == [
+        {"type": "text", "text": "A fox sleeps curled up to keep warm."}
+    ]
 
 
 # ---------- the app's start and stop ----------

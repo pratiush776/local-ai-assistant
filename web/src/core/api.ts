@@ -12,6 +12,7 @@ import type {
   FeatureSwitch,
   Items,
   Job,
+  JobHold,
   JobState,
   Models,
   ModelSwitch,
@@ -112,6 +113,8 @@ const attachments = (list: unknown): Attachment[] => (Array.isArray(list) ? list
 
 const JOB_STATES: readonly string[] = ['waiting', 'working', 'done', 'failed', 'cancelled'] satisfies JobState[]
 
+const JOB_HOLDS: readonly string[] = ['turn', 'speech'] satisfies JobHold[]
+
 const VIDEO_STAGES: readonly string[] = [
   'waiting',
   'reading',
@@ -156,6 +159,8 @@ export function readJob(item: unknown): Job | null {
     description: typeof job.description === 'string' ? job.description : '',
     attachment: state === 'done' ? attachment : null,
     error: state === 'failed' ? (typeof job.error === 'string' && job.error ? job.error : NOT_MADE[kind]) : null,
+    held: state === 'waiting' && JOB_HOLDS.includes(job.held as string) ? (job.held as JobHold) : null,
+    said: (state === 'done' || state === 'failed') && typeof job.said === 'string' && job.said ? job.said : null,
   }
   if (kind === 'picture') return { ...shared, kind, size: job.size as PictureJob['size'] }
   const stage = VIDEO_STAGES.includes(job.stage as string)
@@ -592,6 +597,24 @@ export function createApi(base: string) {
     /** The spoken answer of the message `clientId` sent in the chat: its own event stream. */
     speech: (id: string, clientId: string, signal: AbortSignal) =>
       fetch(url(`${thread(id)}/speech?client_id=${encodeURIComponent(clientId)}`), {
+        headers: { accept: 'text/event-stream' },
+        signal,
+      }),
+
+    /**
+     * The spoken answer of the message `clientId` sent in the chat finished playing, or was
+     * stopped: a picture or a video waiting for it may start.
+     */
+    speechPlayed: async (id: string, clientId: string) => {
+      const path = `${thread(id)}/speech/played?client_id=${encodeURIComponent(clientId)}`
+      const res = await fetch(url(path), { method: 'POST' })
+      if (!res.ok) throw new ApiError(res.status, `POST ${path} answered ${res.status}`)
+    },
+
+    /** What Splash says of an ended job, read aloud: an event stream as a spoken answer's. */
+    jobSpeech: (jobId: string, signal: AbortSignal) =>
+      fetch(url(`/v0/jobs/${encodeURIComponent(jobId)}/speech`), {
+        method: 'POST',
         headers: { accept: 'text/event-stream' },
         signal,
       }),

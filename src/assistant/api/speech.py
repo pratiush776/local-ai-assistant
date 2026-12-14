@@ -7,6 +7,13 @@ a `voice.Speaker` as it streams, a look-up releases what was said before it, and
 turn's ``done`` ends it (a stop cancels it). One reader takes its pieces as audio
 (`read`); a piece is synthesized only when that reader pulls for it, so a reader that
 goes away stops the synthesis after at most the piece in flight.
+
+Whether the speech is over on the page (`over`): the page says when it finished playing
+it or stopped it (`played`); without that word, it is over `PLAY_MARGIN_SECONDS` after
+all its audio could have played from the end of its reading (at most
+`PLAY_CAP_SECONDS` after that end), at once when no reader took it, and
+`PLAY_CAP_SECONDS` after a reader took it when that reader never began reading it. A
+reading under way is never over, however long its next piece takes.
 """
 
 import asyncio
@@ -16,6 +23,9 @@ import time
 from collections.abc import AsyncIterator
 
 from assistant import voice
+
+PLAY_MARGIN_SECONDS = 3.0  # added to a speech's audio for the page's own delays
+PLAY_CAP_SECONDS = 60.0  # the longest a speech is taken to play after its reading ended
 
 
 class _TimedSpeaker(voice.Speaker):
@@ -40,6 +50,29 @@ class Speech:
         self.speaker = _TimedSpeaker(lead_silence_s=0, tail_silence_s=0, config=config)
         self._lock = threading.Lock()
         self._claimed = False
+        self._played = False
+        self._audio_s = 0.0  # the audio read so far
+        self._read_end: float | None = None  # when its reading ended (`time.monotonic`)
+        self._claimed_at = 0.0  # when a reader took it (`time.monotonic`)
+        self._reading = False  # True once its reader began reading it
+
+    def played(self) -> None:
+        """The page finished playing the speech, or stopped it."""
+        with self._lock:
+            self._played = True
+
+    def over(self) -> bool:
+        """Whether the speech is over on the page (the module's rule)."""
+        with self._lock:
+            if self._played or not self._claimed:
+                return True
+            if self._read_end is None:
+                if self._reading:
+                    return False  # it may still be spoken, however long a piece takes
+                # taken by a reader that never began reading it
+                return time.monotonic() >= self._claimed_at + PLAY_CAP_SECONDS
+            playing = min(self._audio_s + PLAY_MARGIN_SECONDS, PLAY_CAP_SECONDS)
+            return time.monotonic() >= self._read_end + playing
 
     def hear(self, event: str, data: dict) -> None:
         """A message of the run, as it is published: a ``delta``'s text is spoken, a
@@ -65,6 +98,7 @@ class Speech:
             if self._claimed:
                 return False
             self._claimed = True
+            self._claimed_at = time.monotonic()
             return True
 
     async def read(self) -> AsyncIterator[dict]:
@@ -76,6 +110,8 @@ class Speech:
         piece before it being ready.
         Each piece is pulled on a worker thread, off the event loop. However the reading
         stops, the speech is cancelled, which wakes a pull still waiting for text."""
+        with self._lock:
+            self._reading = True
         chunks = self.speaker.chunks()
         seq = 0
         ready = 0.0
@@ -86,6 +122,8 @@ class Speech:
                     return
                 began = self.speaker.taken_at if chunk.text else ready
                 ready = time.monotonic()
+                with self._lock:
+                    self._audio_s += chunk.duration_s
                 seq += 1
                 yield {
                     "seq": seq,
@@ -97,4 +135,6 @@ class Speech:
                     "since_start_ms": round((ready - self.started) * 1000),
                 }
         finally:
+            with self._lock:
+                self._read_end = time.monotonic()
             self.cancel()

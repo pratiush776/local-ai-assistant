@@ -177,6 +177,20 @@ def test_a_full_file_is_read(named):
     assert list(found.pictures.qualities) == ["quick", "normal"]
 
 
+def test_pictures_put_the_models_away_only_when_the_file_says_so(named):
+    named(this_mac())
+    assert machine.load().pictures.put_away is False
+    with_it = this_mac().replace(
+        'flags = ["--guidance", "1", "--low-ram"]',
+        'flags = ["--guidance", "1", "--low-ram"]\nput_away = true',
+    )
+    named(with_it)
+    assert machine.load().pictures.put_away is True
+    named(with_it.replace("put_away = true", 'put_away = "yes"'))
+    with pytest.raises(machine.MachineError, match="pictures.put_away"):
+        machine.load()
+
+
 def test_the_committed_example_is_this_macs_file_with_placeholder_paths(
     monkeypatch,
 ):
