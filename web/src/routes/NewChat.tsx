@@ -299,7 +299,7 @@ export function NewChat() {
                 key={suggestion}
                 type="button"
                 onClick={() => void start(suggestion).catch(() => {})}
-                className="min-h-11 cursor-pointer rounded-full border border-rule px-4.5 text-[0.9375rem] font-medium text-ink"
+                className="min-h-11 cursor-pointer rounded-full border border-rule px-4.5 text-row font-medium text-ink"
               >
                 {suggestion}
               </button>

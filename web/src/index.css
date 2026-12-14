@@ -32,6 +32,8 @@
   --text-status: 0.96875rem;
   --text-status--font-weight: 500;
   --text-row: 0.9375rem;
+  /* web/DESIGN.md's `chip` size: the lines under the message box. */
+  --text-chip: 0.875rem;
   --text-label: 0.84375rem;
   --text-label--font-weight: 600;
   --text-meta: 0.84375rem;

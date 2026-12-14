@@ -524,7 +524,7 @@ export function Composer({
           </button>
         </div>
       </form>
-      <div aria-live="polite" className="px-5.5 text-[0.875rem] text-ink-muted">
+      <div aria-live="polite" className="px-5.5 text-chip text-ink-muted">
         {saving ? (
           <p className="pt-2">Saving this chat to memory…</p>
         ) : notice ? (
@@ -533,7 +533,7 @@ export function Composer({
           freeShown && <p className="pt-2">{FREE_LINE[freeShown]}</p>
         )}
       </div>
-      {TIMINGS_SHOWN && last && <p className="px-5.5 pt-1 text-[0.875rem] text-ink-muted">{timingsLine(last)}</p>}
+      {TIMINGS_SHOWN && last && <p className="px-5.5 pt-1 text-chip text-ink-muted">{timingsLine(last)}</p>}
     </div>
   )
 }
