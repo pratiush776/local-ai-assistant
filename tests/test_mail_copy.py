@@ -382,7 +382,7 @@ def test_a_sign_out_of_the_mail_server_erases_the_copy(box, db, memory_keychain)
         sign_in_scopes=("https://mail.google.com/",),
     )
 
-    outcome = signin.logout(server)
+    outcome = signin.logout(server, keep_client=True)
 
     assert outcome.ok, outcome.said
     assert rows(db) == []
@@ -402,14 +402,14 @@ def test_the_copy_goes_whenever_the_mail_sign_in_changes(
     )
 
     if how == "no sign-in kept":  # another copy of the app signed out first
-        assert signin.logout(server).ok
+        assert signin.logout(server, keep_client=True).ok
     elif how == "the Keychain fails":
 
         def locked(name):
             raise keychain.KeychainProblem("the Keychain is locked")
 
         monkeypatch.setattr(keychain, "read", locked)
-        assert not signin.logout(server).ok
+        assert not signin.logout(server, keep_client=True).ok
     else:  # a sign-in, maybe of another account; no browser, no network
 
         async def no_browser(server):

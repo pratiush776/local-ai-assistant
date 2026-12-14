@@ -1,11 +1,13 @@
-"""Signing in to a remote server that needs OAuth: `login` and `logout` for the
-`connections` command, a sign-in started from the app with the client already kept
-(`Round`), and the transport a connection signs its requests with (`transport`, over
-`provider`).
+"""Signing in to a remote server that needs OAuth: `login` for the `connections`
+command, a sign-in started from the app with the client already kept (`Round`),
+`logout` for both, and the transport a connection signs its requests with
+(`transport`, over `provider`).
 
 The OAuth client is registered by hand with the service (Google offers no dynamic
 registration): `login` keeps its id and secret in the Keychain (`keychain`), with the
-tokens the sign-in gives, and the provider never registers a client of its own. A
+tokens the sign-in gives, and the provider never registers a client of its own. The
+app's sign-out keeps the client, so a client given once in Terminal serves every
+later sign-in from the app. A
 connection never opens a browser: when the kept sign-in is missing, or can not be
 renewed without the person, it fails with `NeedsSignIn`. Only `login` and a `Round`
 the person started in Settings send the browser to the sign-in page.
@@ -521,36 +523,40 @@ class Round:
         self._callback.cancel()
 
 
-def logout(server: Server) -> Outcome:
+def logout(server: Server, *, keep_client: bool) -> Outcome:
     """Revoke the sign-in of `server` at the service, as far as it can be, and remove
-    it from the Keychain; for the mail server, erase the copy of the mailbox
-    (`mail_copy.erase`) whatever became of the sign-in: also when there was none to
-    remove (another copy of the app, which shares the Keychain, signed out) and when
-    the Keychain could not be used. A failed revocation does not stop the removal; the
-    outcome says which happened."""
+    it from the Keychain: its tokens, and with `keep_client` False its client too.
+    The app's sign-out keeps the client, so the next sign-in is a `Round` from the app;
+    the command's forgets it, so the next `login` asks for a client again. For the
+    mail server, erase the copy of the mailbox (`mail_copy.erase`) whatever became of
+    the sign-in: also when there was none to remove (another copy of the app, which
+    shares the Keychain, signed out) and when the Keychain could not be used. A failed
+    revocation does not stop the removal; the outcome says which happened."""
     try:
-        return _logout(server)
+        return _logout(server, keep_client)
     finally:
         _erase_copy(server)
 
 
-def _logout(server: Server) -> Outcome:
+def _logout(server: Server, keep_client: bool) -> Outcome:
     try:
         kept = keychain.read(server.name)
     except KeychainProblem as problem:
         return Outcome(False, f"{server.name} was not signed out: {problem}.")
-    if kept is None:
+    if kept is None or (keep_client and kept.tokens is None):
         return Outcome(True, f"{server.name} has no sign-in to remove.")
     revoked = _revoke(server, kept)
     try:
-        keychain.delete(server.name)
+        if keep_client:
+            keychain.write(server.name, keychain.SignIn(kept.client))
+        else:
+            keychain.delete(server.name)
     except KeychainProblem as problem:
         return Outcome(False, f"{server.name} was not signed out: {problem}.")
-    return Outcome(
-        True,
-        f"{server.name} is signed out: its sign-in was removed from the Keychain; "
-        f"{revoked}.",
-    )
+    removed = "its sign-in was removed from the Keychain"
+    if keep_client:
+        removed += ", its client kept for the next sign-in"
+    return Outcome(True, f"{server.name} is signed out: {removed}; {revoked}.")
 
 
 def _erase_copy(server: Server) -> None:

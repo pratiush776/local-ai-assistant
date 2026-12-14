@@ -144,11 +144,12 @@ def login(name: str) -> int:
 
 
 def logout(name: str) -> int:
-    """Revoke the sign-in of the server `name` and remove it from the Keychain."""
+    """Revoke the sign-in of the server `name` and remove it from the Keychain, with
+    its client: the next `login` asks for a client again."""
     server = _signing_in(name)
     if server is None:
         return 1
-    outcome = signin.logout(server)
+    outcome = signin.logout(server, keep_client=False)
     print(outcome.said)
     return 0 if outcome.ok else 1
 

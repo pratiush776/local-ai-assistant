@@ -4165,7 +4165,8 @@ def signing(monkeypatch):
     """The sign-in from the app and the sign-out, faked: no browser, no service, no
     real Keychain. A sign-in (`signin.Round`) waits for `go_on` or its cancel, then
     keeps `granted` (when `outcome` is ok) and returns `outcome`; a sign-out forgets
-    the server's item, as the real one does. Each server the door was asked to take
+    the server's tokens and keeps its client, as the real one does when the app asks
+    it to (`keep_client`, in `logouts`). Each server the door was asked to take
     up is in `taken_up`, with what was to run between its two connections in
     `between`."""
     seen = SimpleNamespace(
@@ -4207,9 +4208,12 @@ def signing(monkeypatch):
             self.cancelled = True
             self._stop.set()
 
-    def logout(server):
+    def logout(server, *, keep_client):
         seen.logouts.append(server.name)
-        keychain.delete(server.name)
+        assert keep_client is True
+        kept = keychain.read(server.name)
+        if kept is not None:
+            keychain.write(server.name, keychain.SignIn(kept.client))
         return signin.Outcome(True, f"{server.name} is signed out.")
 
     monkeypatch.setattr(signin, "Round", Round)
@@ -4561,14 +4565,30 @@ def test_a_new_sign_in_is_taken_up_once_no_turn_runs(connector, signing, monkeyp
     until(lambda: signing.taken_up == ["calendar"], "the door to take it up")
 
 
-def test_a_sign_out_forgets_the_sign_in(connector, signing):
+def test_after_a_sign_out_the_sign_in_is_from_the_page_again(
+    connector, signing, memory_keychain
+):
     out = post(connector, "/v0/connections/gmail/signout")
     assert out.status_code == 200
-    # the real sign-out forgets the kept client too: the next sign-in is in Terminal
-    assert out.json() == {"name": "gmail", "service": "Gmail", "state": "needs_setup"}
+    # the client is kept: the next sign-in is from the page, not in Terminal
+    assert out.json() == {"name": "gmail", "service": "Gmail", "state": "signed_out"}
     assert signing.logouts == ["gmail"]
     assert signing.taken_up == ["gmail"]
-    assert connections_of(connector)["gmail"]["state"] == "needs_setup"
+    assert keychain.read("gmail") == keychain.SignIn(KEPT_CLIENT)
+    assert connections_of(connector)["gmail"]["state"] == "signed_out"
+
+    started = post(connector, "/v0/connections/gmail/signin")
+    assert started.status_code == 202 and started.json()["state"] == "signing_in"
+    signing.go_on.set()
+    until(
+        lambda: connections_of(connector)["gmail"]["state"] == "connected",
+        "the sign-in",
+    )
+    assert signing.logins == [
+        ("gmail", KEPT_CLIENT.client_id, KEPT_CLIENT.client_secret)
+    ]
+    assert keychain.read("gmail") == keychain.SignIn(KEPT_CLIENT, TOKENS)
+    until(lambda: signing.taken_up == ["gmail", "gmail"], "the door to take it up")
 
 
 def test_mail_says_it_is_not_connected_and_its_drafts_are_still_read(

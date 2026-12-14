@@ -599,7 +599,7 @@ def test_a_reconnect_after_a_sign_out_is_down_at_once(
     server = signed_in(service, browser)
     h = started(server)
     assert h.call("remote", ECHO, {"text": "x"}) == '{"result":"x"}'
-    signin.logout(server)
+    signin.logout(server, keep_client=True)  # the client kept, no tokens
     h.reconnect("remote")
     until(lambda: h.status()[0].reason == NEEDS)
     result = h.call("remote", ECHO, {"text": "x"})
@@ -612,7 +612,7 @@ def test_a_reconnect_after_a_sign_out_is_down_at_once(
 def test_logout_revokes_and_removes(service, browser, memory_keychain):
     server = signed_in(service, browser)
     refresh = keychain.read("remote").tokens.refresh_token
-    outcome = signin.logout(server)
+    outcome = signin.logout(server, keep_client=False)
     assert outcome == signin.Outcome(
         True,
         "remote is signed out: its sign-in was removed from the Keychain; it was "
@@ -629,7 +629,7 @@ def test_logout_revokes_and_removes(service, browser, memory_keychain):
 def test_logout_removes_even_when_revoking_fails(service, browser, memory_keychain):
     server = signed_in(service, browser)
     service.revoke_fails = True
-    outcome = signin.logout(server)
+    outcome = signin.logout(server, keep_client=False)
     assert outcome == signin.Outcome(
         True,
         "remote is signed out: its sign-in was removed from the Keychain; revoking "
@@ -643,7 +643,7 @@ def test_logout_removes_when_the_service_can_not_be_reached(
 ):
     server = signed_in(service, browser)
     service.stop()
-    outcome = signin.logout(server)
+    outcome = signin.logout(server, keep_client=False)
     assert outcome == signin.Outcome(
         True,
         "remote is signed out: its sign-in was removed from the Keychain; revoking "
@@ -653,9 +653,40 @@ def test_logout_removes_when_the_service_can_not_be_reached(
 
 
 def test_logout_with_nothing_kept(service, memory_keychain):
-    assert signin.logout(remote(service)) == signin.Outcome(
-        True, "remote has no sign-in to remove."
+    for keep_client in (False, True):
+        assert signin.logout(remote(service), keep_client=keep_client) == (
+            signin.Outcome(True, "remote has no sign-in to remove.")
+        )
+
+
+def test_the_apps_logout_keeps_the_client_and_a_round_signs_in_again(
+    service, browser, memory_keychain
+):
+    server = signed_in(service, browser)
+    earlier = keychain.read("remote")
+    outcome = signin.logout(server, keep_client=True)
+    assert outcome == signin.Outcome(
+        True,
+        "remote is signed out: its sign-in was removed from the Keychain, its client "
+        "kept for the next sign-in; it was revoked at the service too.",
     )
+    [form] = service.revoke_forms
+    assert form["token"] == earlier.tokens.refresh_token
+    assert keychain.read("remote") == keychain.SignIn(earlier.client)
+    assert keychain.signed_in("remote") is False
+    # signed out once more: nothing to remove, the client still kept
+    again = signin.logout(server, keep_client=True)
+    assert again == signin.Outcome(True, "remote has no sign-in to remove.")
+    assert keychain.read("remote") == keychain.SignIn(earlier.client)
+
+    # a sign-in from the app, with the kept client
+    signing = round_of(server)
+    assert signing.run() == signin.Outcome(True, "remote is signed in.")
+    browser.join()
+    kept = keychain.read("remote")
+    assert kept.client == earlier.client
+    assert kept.tokens is not None and kept.tokens != earlier.tokens
+    assert keychain.granted(kept) == frozenset(SCOPES)
 
 
 # ---------- the Keychain ----------

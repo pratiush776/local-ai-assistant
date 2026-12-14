@@ -348,11 +348,11 @@ class Connections:
 
     Each entry is `{"name", "service", "state"}`, with `"detail"` (a plain sentence)
     when the state is "problem". The states: "connected", "signed_out" (a client is
-    kept, no sign-in), "needs_setup" (no client kept: the first sign-in is done in
-    Terminal, where the client is given), "signing_in", "problem". A server that
-    needs no sign-in is "connected", or "problem" while the door finds it down. While
-    it signs in, `"wait_seconds"` says how long the sign-in waits for the browser at
-    most. Connected with a sign-in that lacks some of what the settings ask for, the
+    kept, no sign-in: it signs in from the page), "needs_setup" (no client kept on this
+    Mac: the first sign-in is done in Terminal, where the client is given),
+    "signing_in", "problem". A server that needs no sign-in is "connected", or
+    "problem" while the door finds it down. While it signs in, `"wait_seconds"` says
+    how long the sign-in waits for the browser at most. Connected with a sign-in that lacks some of what the settings ask for, the
     entry says what it can not do yet (`"lacks"`, "send email") and what a new sign-in
     asks for (`"allow"`, "sending"), in the person's words (`_lacking`). `"note"` is
     one line about the last sign-in, when it ended unfinished or did not go through
@@ -362,8 +362,9 @@ class Connections:
     opens the browser and waits for the service's answer): any sign-in kept before
     stays kept, and in use, until the new one is granted. While it waits, the page can
     be opened again in the browser (`reopen`) and the sign-in cancelled (`cancel`),
-    which gives back the state from before at once. A sign-out runs `signin.logout`.
-    What a failed sign-in said is the server's problem until the next sign-in or
+    which gives back the state from before at once. A sign-out runs `signin.logout`,
+    which keeps the client: the server is then signed out, and signs in from the page
+    again. What a failed sign-in said is the server's problem until the next sign-in or
     sign-out, or until it is signed in. A sign-in or a sign-out that changed what the
     Keychain holds is taken up by the door at once (`mcp.reconnect`), at a moment when
     no turn runs and no chat is held (`runs.Runs.when_idle`), so a turn never sees the
@@ -519,8 +520,8 @@ class Connections:
         return 200, self._entry(server)
 
     def sign_out(self, name: str) -> tuple[int, dict]:
-        """Sign the server `name` out (`signin.logout`): 200 and its entry. Refused as
-        a sign-in is, and while it signs in (409)."""
+        """Sign the server `name` out (`signin.logout`), its client kept: 200 and its
+        entry. Refused as a sign-in is, and while it signs in (409)."""
         server, refused = self._signing_in(name)
         if server is None:
             return refused
@@ -529,7 +530,7 @@ class Connections:
         with self._lock:
             if name in self._rounds:
                 return 409, {"error": "signing_in"}
-        outcome = signin.logout(server)
+        outcome = signin.logout(server, keep_client=True)
         with self._lock:
             self._problems.pop(name, None)
             self._notes.pop(name, None)
