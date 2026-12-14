@@ -2872,6 +2872,14 @@ def _record_sources(turn: _Turn) -> None:
         turn.note(SOURCES, {"sources": pieces})
 
 
+# Whether an answer's bracketed numbers are read as its sources. Off until the model is
+# given the chat's numbers to cite by: today a web search still prints its own [1]..[5]
+# for each call, so a number in an answer need not be the chat's piece of that number,
+# and code must add no source the answer did not point at. What a turn read is kept
+# either way (the ``sources`` note).
+CITES = False
+
+
 def _citations(own: list[record.Entry]) -> Event | None:
     """The ``citations`` event of the turn whose entries are `own`, or None when it
     read no evidence: the ids and passages of every piece it read (``ids``,
@@ -2894,6 +2902,8 @@ def _cited(own: list[record.Entry]) -> list[dict]:
     """The sources the turn whose entries are `own` cites: the pieces it read that what
     it showed marks by number, in the order it first marks them (`sources.cited`). The
     same live, at its ``citations`` event, and read back (`turns`)."""
+    if not CITES:
+        return []
     shown = SHOWN_SEPARATOR.join(_shown_parts(own))
     return sources.cited(_kept_pieces(own), shown)
 

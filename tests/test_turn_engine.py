@@ -50,6 +50,16 @@ DONE_KEYS = {
 }
 
 
+AS_SHIPPED = engine.CITES  # read before any test switches it
+
+
+@pytest.fixture(autouse=True)
+def citing(monkeypatch):
+    """The tests of sources run with an answer's numbers read as its sources, as they
+    will be once the model is given the chat's numbers (`engine.CITES`, off today)."""
+    monkeypatch.setattr("assistant.agent.engine.CITES", True)
+
+
 @pytest.fixture
 def db(tmp_path):
     return tmp_path / "app.db"
@@ -5550,3 +5560,15 @@ def test_the_sources_kept_change_nothing_the_model_reads(model_server, db, ran):
         return engine._fit(plan)[1]
 
     assert summarised(kept) == summarised(plain)
+
+
+def test_as_shipped_a_number_in_an_answer_names_no_source(monkeypatch):
+    """Today the model is not given the chat's numbers, so a bracketed number in an
+    answer is its own text: no source is made of it, whatever the turn read."""
+    assert AS_SHIPPED is False
+    monkeypatch.setattr(engine, "CITES", AS_SHIPPED)
+    read = [{"n": 2, "kind": "web", "name": "example.com", "text": "t", "id": "u"}]
+    note = SimpleNamespace(
+        kind="note", payload={"what": engine.SOURCES, "data": {"sources": read}}
+    )
+    assert engine._cited([note]) == []

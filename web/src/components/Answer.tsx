@@ -110,7 +110,10 @@ export function Answer({
   // Once its jobs have ended, the words that held the turn until then are gone.
   const said = settledParts(parts, made)
   // Copy takes the text without its markers.
-  const copy = withoutMarkers(copyText(said))
+  // Markers are read only in an answer that has sources: bracketed numbers in any other
+  // answer are its own text (a list it numbered, a page's reference), drawn as written.
+  const cited = sources.length > 0 ? sources : undefined
+  const copy = cited ? withoutMarkers(copyText(said)) : copyText(said)
   // A job's line comes with the reply: not while the working line still stands where it will be.
   const tiled = working === undefined
   // Each job at the place of its card among the parts, or after them (-1).
@@ -154,7 +157,7 @@ export function Answer({
               <Markdown
                 text={part.text}
                 live={caret && index === said.length - 1}
-                sources={sources}
+                sources={cited}
                 onOpen={onOpen}
               />
             </div>

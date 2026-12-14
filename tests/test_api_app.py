@@ -50,6 +50,13 @@ from assistant.trace import recorder
 HERE = "http://127.0.0.1:8000"  # the address the page and its calls are served at
 
 
+@pytest.fixture(autouse=True)
+def citing(monkeypatch):
+    """The tests of sources run with an answer's numbers read as its sources, as they
+    will be once the model is given the chat's numbers (`engine.CITES`, off today)."""
+    monkeypatch.setattr("assistant.agent.engine.CITES", True)
+
+
 @pytest.fixture
 def db(tmp_path):
     return tmp_path / "app.db"
