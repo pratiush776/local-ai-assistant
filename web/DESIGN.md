@@ -560,11 +560,11 @@ have ended, the sentence that held the turn ("I'm on it.", "Your picture is in l
 another one.") is no longer drawn: what was made and its line are the answer.
 
 ### The Clock
-The time is the hero, centred under the island's title: `clock` (Bricolage Grotesque 700,
-following the island's width from 2.75rem to 4rem), figures of one width, on one line at
-every width, its AM or PM at 0.4em in `ink-muted`; no seconds, so nothing moves within a
-minute. Under it one `message` line in `ink-muted`, the weekday and the date. Nothing else.
-The island is as high as this, with no floor (the Clock is no list), and it is not read out
+The time is the hero, centred under the island's title with 0.5rem of room above it: first one
+`message` line in `ink-muted`, the weekday and the date, then the time in `clock`
+(Bricolage Grotesque 700, following the island's width from 2.75rem to 4rem), figures of
+one width, on one line at every width, its AM or PM at 0.4em in `ink-muted`; no seconds,
+so nothing moves within a minute. Nothing else. The island is as high as this, with no floor (the Clock is no list), and it is not read out
 as it turns.
 
 ### The island's state is the page's

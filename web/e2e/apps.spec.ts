@@ -402,7 +402,7 @@ test.describe('the Clock', () => {
     await expect(time).toHaveText('3:09 AM')
   })
 
-  test('the island fits the Clock: no floor, no empty area under the date; the time on one line, inside the island, at every check width', async ({ page }) => {
+  test('the island fits the Clock: the date above the time, no floor, no empty area under the time; the time on one line, inside the island, at every check width', async ({ page }) => {
     // 12:58 PM: the widest time of a 12-hour clock, on a Wednesday in September.
     await page.clock.install({ time: new Date('2031-09-17T16:58:05Z') })
     await openNewChat(page)
@@ -419,13 +419,14 @@ test.describe('the Clock', () => {
         const section = document.querySelector<HTMLElement>('.island')!
         const content = document.querySelector<HTMLElement>('.island-content')!
         const clock = document.querySelector<HTMLElement>('.island-content p.font-display')!
-        const date = clock.nextElementSibling as HTMLElement
+        const date = clock.previousElementSibling as HTMLElement
         const shown = parseFloat(section.style.getPropertyValue('--island-h'))
         return {
           shown,
           floor: 20 * rem,
-          // What is under the date, to the island's shown edge.
-          under: content.getBoundingClientRect().top + shown - date.getBoundingClientRect().bottom,
+          // What is under the time, to the island's shown edge.
+          under: content.getBoundingClientRect().top + shown - clock.getBoundingClientRect().bottom,
+          dateAbove: date.textContent === 'Wednesday, September 17' && date.getBoundingClientRect().bottom <= clock.getBoundingClientRect().top,
           rem,
           lines: Math.round(clock.getBoundingClientRect().height / parseFloat(getComputedStyle(clock).lineHeight)),
           inside: clock.getBoundingClientRect().right <= content.getBoundingClientRect().right,
@@ -434,7 +435,7 @@ test.describe('the Clock', () => {
       })
       expect(fit.shown, `at ${width}`).toBeLessThan(fit.floor)
       expect(fit.under, `at ${width}`).toBeLessThanOrEqual(2 * fit.rem)
-      expect(fit, `at ${width}`).toMatchObject({ lines: 1, inside: true, clipped: false })
+      expect(fit, `at ${width}`).toMatchObject({ lines: 1, inside: true, clipped: false, dateAbove: true })
       if (width === 720 || width === 390) {
         await page.screenshot({ path: join(test.info().project.outputDir, 'clock', `clock-${width}-light.png`) })
       }
