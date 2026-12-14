@@ -24,7 +24,10 @@ import { PictureTray } from './PictureTray'
 
 const NOTICE_MS = 4000
 
-/** How long a spoken message waits for the turn it stopped to end before it is given up. */
+/**
+ * How long a message waits for the turn before it to end before it is given up: a spoken one
+ * for the turn its press stopped, a typed one for the turn whose answer already stands.
+ */
 const TURN_ENDING_MS = 5000
 const TURN_ENDING_POLL_MS = 50
 
@@ -57,8 +60,13 @@ export interface MessageOptions {
 }
 
 interface Props {
-  /** A turn runs in this chat: the one button is Stop, and Enter does not send. */
+  /** A turn runs in this chat: the one button is Stop, and Enter does not send (but see `answered`). */
   running: boolean
+  /**
+   * The running turn stands on a step's line, drawn as its answer, while the model decides
+   * whether there is more: Enter sends the message once that turn ends.
+   */
+  answered?: boolean
   /** The chat is being saved to memory: the field and Send are off, and the line says so. */
   saving?: boolean
   /** The field's placeholder: "Or say what to change" while a question card waits. */
@@ -101,6 +109,7 @@ const FREE_LINE: Record<FreeLine, string> = {
  */
 export function Composer({
   running,
+  answered = false,
   saving = false,
   placeholder = 'Message Splash',
   chat,
@@ -269,10 +278,14 @@ export function Composer({
     }
   }
 
-  /** Sends what is typed, with the pictures in the tray once they are all uploaded. */
+  /**
+   * Sends what is typed, with the pictures in the tray once they are all uploaded. While the
+   * turn's answer already stands (`answered`), it goes once that turn ends; when the turn
+   * goes on past `TURN_ENDING_MS`, it returns to the field.
+   */
   async function send() {
     if (empty || saving) return
-    if (running) {
+    if (running && !answered) {
       setNotice(BUSY)
       return
     }
@@ -280,6 +293,12 @@ export function Composer({
     const message = text
     setText('')
     const { attachments, putBack } = tray.take()
+    if (running && !(await turnEnded())) {
+      setText(message)
+      putBack()
+      setNotice(BUSY)
+      return
+    }
     await submit(message, attachments.length > 0 ? { attachments } : undefined, putBack)
   }
 
@@ -360,7 +379,7 @@ export function Composer({
     }
   }
 
-  /** True once no turn runs in the chat (the one a press stopped has ended), within a while. */
+  /** True once no turn runs in the chat (the one before the message has ended), within a while. */
   async function turnEnded(): Promise<boolean> {
     const until = performance.now() + TURN_ENDING_MS
     while (runningNow.current) {

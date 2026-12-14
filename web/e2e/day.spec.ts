@@ -14,9 +14,12 @@ async function grown(page: Page) {
   )
 }
 
-/** A part of the day, by its heading. */
+/** A part of the day, by its heading (the list of chats beside it has a "Today" of its own). */
 const part = (page: Page, name: string) =>
-  page.locator('section').filter({ has: page.getByRole('heading', { level: 2, name, exact: true }) })
+  page
+    .getByRole('main')
+    .locator('section')
+    .filter({ has: page.getByRole('heading', { level: 2, name, exact: true }) })
 
 // The stand-in starts with one event today (the dentist) and three reminders due: one of
 // yesterday and two of today; no question waits.

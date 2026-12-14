@@ -300,6 +300,7 @@ function ConversationView({ threadId }: { threadId: string }) {
           <Composer
             ref={composer}
             running={running}
+            answered={entry !== undefined && entry.turn.early !== null}
             saving={saving}
             placeholder={messagesWait.away ? AWAY_PLACEHOLDER : asking ? 'Or say what to change' : undefined}
             chat={() => Promise.resolve(threadId)}
