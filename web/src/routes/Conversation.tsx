@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
 import { Answer } from '../components/Answer'
-import { ChatApp, TRANSCRIPT } from '../components/ChatApp'
+import { ChatApp } from '../components/ChatApp'
 import {
   Composer,
   MESSAGE_FIELD_ID,
@@ -10,6 +10,7 @@ import {
   type MessageOptions,
 } from '../components/Composer'
 import { Island } from '../components/Island'
+import { TRANSCRIPT } from '../components/islandDismiss'
 import { Splash } from '../components/Splash'
 import { UserMessage } from '../components/UserMessage'
 import { WaitingStack } from '../components/WaitingStack'

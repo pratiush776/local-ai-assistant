@@ -64,18 +64,11 @@ import type { IslandPhase } from '../theme/island'
 import { handFocusTo, handFocusToFirst } from '../theme/panel'
 import type { ListFeed } from './AppList'
 import { AppShell, type RowWait } from './AppShell'
-import { APPS_MENU } from './AppsMenu'
+import { useIslandDismiss } from './islandDismiss'
 import { MESSAGE_FIELD_ID } from './Composer'
 
 /** The rows of a list not drawn: one array, so it compares as unchanged. */
 const NO_ROWS: readonly Row[] = []
-
-/**
- * The attribute on each turn of a chat (your message and its answer, with its cards): a
- * press on one is not a press outside the island, so answering a card, or selecting what
- * was said, keeps the app in view. The room between and around the turns is the page.
- */
-export const TRANSCRIPT = 'data-transcript'
 
 /** A Reminders or Calendar row's app's words for a refused change, and where the focus goes after a change. */
 interface RowChange<R> {
@@ -671,53 +664,7 @@ export function ChatApp({
             appName(look.app),
         )
 
-  // The listeners below close the look drawn last.
-  const latestClose = useRef((focus: string | null) => show(null, focus))
-  useEffect(() => {
-    latestClose.current = (focus) => show(null, focus)
-  })
-
-  // A mouse closes on its press; a finger on its tap (a click), so that scrolling the
-  // conversation under the island does not close it.
-  const dismissable = phase === 'open' || phase === 'pill'
-  useEffect(() => {
-    if (!dismissable) return
-    const outside = (target: EventTarget | null) => {
-      // The message box: its field, its button, anything in its form.
-      const box = document.getElementById(MESSAGE_FIELD_ID)?.closest('form')
-      return (
-        target instanceof Node &&
-        !island.current?.contains(target) &&
-        !box?.contains(target) &&
-        !(target instanceof Element && target.closest(`[${APPS_MENU}], [${TRANSCRIPT}]`))
-      )
-    }
-    let tapping = false
-    const onPress = (event: PointerEvent) => {
-      tapping = false
-      if (!outside(event.target)) return
-      if (event.pointerType === 'mouse') latestClose.current(null)
-      else tapping = true
-    }
-    const onClick = (event: MouseEvent) => {
-      if (tapping && outside(event.target)) latestClose.current(null)
-      tapping = false
-    }
-    const onKey = (event: KeyboardEvent) => {
-      // Inside the island only: Escape in the Apps menu closes the menu alone.
-      if (event.key === 'Escape' && event.target instanceof Node && island.current?.contains(event.target)) {
-        latestClose.current(MESSAGE_FIELD_ID)
-      }
-    }
-    document.addEventListener('pointerdown', onPress, true)
-    document.addEventListener('click', onClick, true)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('pointerdown', onPress, true)
-      document.removeEventListener('click', onClick, true)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [dismissable, island])
+  useIslandDismiss(island, phase, (focus) => show(null, focus))
 
   return (
     // Gmail's own question about a draft's send is answered from the draft's foot (MailDrafts).
