@@ -1,4 +1,5 @@
 import { isVoiceOff, type Api } from './api'
+import type { VoiceLane } from './beat'
 import { Player } from './player'
 import { readSpeech, samplesOf, type SpeechAudio } from './speech'
 import { timingsOf, type Marks, type VoiceTimings } from './stopwatch'
@@ -137,6 +138,8 @@ export class Voice {
   private over: (() => void) | null = null
   /** The chat whose last message had its answer read aloud: what Splash says there of a job is read aloud too. */
   private aloud: string | null = null
+  /** The lane of the spoken turn playing or on its way: told when each message's words start to sound. */
+  private lane: VoiceLane | null = null
 
   constructor(api: Api, off: () => void) {
     this.api = api
@@ -316,17 +319,26 @@ export class Voice {
    * is told when the answer finished playing or was stopped: a picture or a video asked
    * for in the chat starts after it. What Splash says in this chat of a job that ended is
    * read aloud too (`speakJob`), until a message there is sent and not answered aloud.
+   * `lane` is told when the first piece of each message's words starts to sound, and when
+   * no more sound is coming: the speech ended, was stopped, or is not played at all.
    */
-  follow(threadId: string): (event: TurnEvent, clientId: string) => void {
+  follow(threadId: string, lane: VoiceLane): (event: TurnEvent, clientId: string) => void {
     this.chat = threadId
     this.aloud = threadId
     const watch = this.watch
     if (watch) watch.chat = threadId
     return (event, clientId) => {
-      if (!watch || watch !== this.watch) return // another press took over
-      if (event.event === 'turn' && this.chat === threadId) {
-        const over = () => void this.api.speechPlayed(threadId, clientId).catch(() => {})
-        void this.play((signal) => this.api.speech(threadId, clientId, signal), watch, over)
+      if (!watch || watch !== this.watch) {
+        lane.off() // another press took over
+        return
+      }
+      if (event.event === 'turn') {
+        if (this.chat === threadId) {
+          const over = () => void this.api.speechPlayed(threadId, clientId).catch(() => {})
+          void this.play((signal) => this.api.speech(threadId, clientId, signal), watch, over, lane)
+        } else {
+          lane.off()
+        }
       }
       if (event.event === 'delta' && watch.firstText === undefined) watch.firstText = performance.now()
     }
@@ -365,6 +377,8 @@ export class Voice {
     this.abort = null
     this.streaming = false
     this.player?.stop()
+    this.lane?.off()
+    this.lane = null
     this.update({ speaking: false })
     this.ended()
   }
@@ -555,6 +569,7 @@ export class Voice {
     request: (signal: AbortSignal) => Promise<Response>,
     watch: Watch | null,
     over: (() => void) | null = null,
+    lane: VoiceLane | null = null,
   ): Promise<void> {
     this.stopSpeaking()
     const generation = this.generation
@@ -562,6 +577,7 @@ export class Voice {
     this.abort = abort
     this.speech = watch
     this.over = over
+    this.lane = lane
     this.streaming = true
     this.update({ speaking: true })
     try {
@@ -579,15 +595,22 @@ export class Voice {
     if (generation !== this.generation) return
     this.streaming = false
     this.abort = null
+    // Nothing more will sound: what waits for it waits no longer.
+    this.lane?.off()
+    this.lane = null
     this.settle()
   }
 
-  /** Schedules a piece; for a spoken turn, times it. */
+  /**
+   * Schedules a piece; for a spoken turn, times it, and tells its lane when the first piece
+   * of a message's words starts to sound.
+   */
   private hear(audio: SpeechAudio, watch: Watch | null): void {
     const context = this.context
     if (!context || !this.player) return
     const ended = this.player.endsAt
     const at = this.player.play(samplesOf(audio.pcm), audio.sample_rate)
+    if (audio.event_id !== undefined) this.lane?.sound(audio.event_id, Math.max(0, (at - context.currentTime) * 1000))
     if (watch) this.time(audio, watch, context, ended, at)
   }
 

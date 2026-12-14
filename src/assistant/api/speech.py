@@ -4,9 +4,16 @@ synthesized, beside its stream. The turn itself does not know it is spoken.
 A run started by a spoken message (`Runs.start` with ``speak``) gets a `Speech`. The run's
 worker hands it each message as it is published (`hear`): the text written is fed to
 a `voice.Speaker` as it streams, a look-up releases what was said before it, and the
-turn's ``done`` ends it (a stop cancels it). One reader takes its pieces as audio
-(`read`); a piece is synthesized only when that reader pulls for it, so a reader that
-goes away stops the synthesis after at most the piece in flight.
+turn's ``done`` ends it (a stop cancels it). Code's line for a step that only changed
+the screen (``early``) is released for speech the moment it comes, while the model is
+still asked whether there is more: the text the turn then ends on repeats it and is not
+spoken again; the model's own words that take its place are spoken after it, and the
+next step's line after those, one after another on the speaker's one queue. One reader
+takes its pieces as audio (`read`); a piece is synthesized only when that reader pulls
+for it, so a reader that goes away stops the synthesis after at most the piece in
+flight. The first piece of the words a message started (an ``early`` line, or the
+first text of a turn or after a step began) carries that message's id, so the page can
+start the words on the screen and their sound together.
 
 Whether the speech is over on the page (`over`): the page says when it finished playing
 it or stopped it (`played`); without that word, it is over `PLAY_MARGIN_SECONDS` after
@@ -29,15 +36,26 @@ PLAY_CAP_SECONDS = 60.0  # the longest a speech is taken to play after its readi
 
 
 class _TimedSpeaker(voice.Speaker):
-    """A speaker that notes when it took its latest item off its queue: the synthesis
-    of that item's first piece starts there (`Speaker.chunks`)."""
+    """A speaker that notes when it took its latest item off its queue (the synthesis
+    of that item's first piece starts there: `Speaker.chunks`) and how many items it has
+    taken (`taken`): the item whose pieces are being made is the `taken`-th."""
 
     taken_at = 0.0
+    taken = 0
 
     def _take(self):
-        taken = super()._take()
+        with self._cv:  # counted under the lock `released` reads it under
+            taken = super()._take()
+            if taken is not None:
+                self.taken += 1
         self.taken_at = time.monotonic()
         return taken
+
+    def released(self) -> int:
+        """How many items it has released for speech so far: the number, from 0, of
+        the next item it releases."""
+        with self._cv:
+            return self.taken + len(self._queue)
 
 
 class Speech:
@@ -55,6 +73,13 @@ class Speech:
         self._read_end: float | None = None  # when its reading ended (`time.monotonic`)
         self._claimed_at = 0.0  # when a reader took it (`time.monotonic`)
         self._reading = False  # True once its reader began reading it
+        # the id of the message whose words each item starts, by the item's number
+        self._starts: dict[int, int] = {}
+        # the next text written begins new words: at the turn's start, and after a step
+        # began or an early line
+        self._fresh = True
+        # the early line released for speech, while the text after it may repeat it
+        self._early: str | None = None
 
     def played(self) -> None:
         """The page finished playing the speech, or stopped it."""
@@ -74,19 +99,46 @@ class Speech:
             playing = min(self._audio_s + PLAY_MARGIN_SECONDS, PLAY_CAP_SECONDS)
             return time.monotonic() >= self._read_end + playing
 
-    def hear(self, event: str, data: dict) -> None:
-        """A message of the run, as it is published: a ``delta``'s text is spoken, a
+    def hear(self, event: str, data: dict, message_id: int) -> None:
+        """A message of the run (its id `message_id`), as it is published: a
+        ``delta``'s text is spoken, an ``early`` line is released for speech at once, a
         ``tool_call`` releases what was written before it, and ``done`` ends the speech
-        (a stopped turn's is cancelled)."""
-        if event == "delta":
+        (a stopped turn's is cancelled). After an early line, the blank text that sets
+        off what follows it is not spoken, nor is text that repeats it (the turn ended
+        on it); other text is spoken after it."""
+        if event == "early":
+            self._starting(message_id)
             self.speaker.feed(data["text"])
+            self.speaker.flush()  # released now: nothing more of it is coming
+            self._early = data["text"]
+            self._fresh = True
+        elif event == "delta":
+            text = data["text"]
+            if self._early is not None:
+                if not text.strip():
+                    return
+                said, self._early = self._early, None
+                if text.strip() == said.strip():
+                    return
+            if self._fresh and text.strip():
+                self._starting(message_id)
+                self._fresh = False
+            self.speaker.feed(text)
         elif event == "tool_call":
             self.speaker.flush()
+            self._early = None
+            self._fresh = True
         elif event == "done":
             if data.get("stopped") == "cancelled":
                 self.speaker.cancel()
             else:
                 self.speaker.end()
+
+    def _starting(self, message_id: int) -> None:
+        """The words of the message `message_id` are fed next: the next item released
+        starts them."""
+        with self._lock:
+            self._starts[self.speaker.released()] = message_id
 
     def cancel(self) -> None:
         """Stop the speech now: nothing more is synthesized, and its reader ends."""
@@ -107,7 +159,8 @@ class Speech:
         the opening clause; on its first piece, "" on later ones), the piece's length, the
         time it took to make, and the time from the run's start to its being ready. An
         item's first piece took from the item leaving the queue; a later one from the
-        piece before it being ready.
+        piece before it being ready. The first piece of the words a message started
+        carries that message's id (``event_id``); no other piece does.
         Each piece is pulled on a worker thread, off the event loop. However the reading
         stops, the speech is cancelled, which wakes a pull still waiting for text."""
         with self._lock:
@@ -124,8 +177,11 @@ class Speech:
                 ready = time.monotonic()
                 with self._lock:
                     self._audio_s += chunk.duration_s
+                    # the item being made is the last one taken: the next is taken only
+                    # once this one's pieces have all been read
+                    starts = self._starts.get(self.speaker.taken - 1)
                 seq += 1
-                yield {
+                audio = {
                     "seq": seq,
                     "sample_rate": chunk.sample_rate,
                     "pcm": base64.b64encode(chunk.pcm.astype("<i2").tobytes()).decode(),
@@ -134,6 +190,9 @@ class Speech:
                     "synth_ms": round((ready - began) * 1000),
                     "since_start_ms": round((ready - self.started) * 1000),
                 }
+                if chunk.text and starts is not None:
+                    audio["event_id"] = starts
+                yield audio
         finally:
             with self._lock:
                 self._read_end = time.monotonic()

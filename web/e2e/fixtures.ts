@@ -87,3 +87,47 @@ export async function voiceOn(page: Page, ability: object = VOICE_ON) {
   await page.route('**/v0/voice', (route) => route.fulfill({ json: ability }))
   await page.route('**/v0/features', (route) => route.fulfill({ json: VOICE_READY }))
 }
+
+/** When something landed: the animation frame it landed in, counted from the page's start, and the time (ms). */
+export interface Landed {
+  frame: number
+  at: number
+}
+
+/** When a response's island opened, its line was drawn, and each piece of its sound was started. */
+export interface BeatSeen {
+  island: Landed | null
+  line: Landed | null
+  sounds: Landed[]
+}
+
+/**
+ * Watches, from the page's start, for a response's beat: the frame the island first opens
+ * in (`.island-wrap` is added), the frame the answer first reads `line`, and the frame each
+ * piece of sound is started in (`AudioBufferSourceNode.start`). Read with `beatSeen`.
+ */
+export async function watchBeat(page: Page, line: string) {
+  await page.addInitScript((line) => {
+    const seen = { frame: 0, island: null as Landed | null, line: null as Landed | null, sounds: [] as Landed[] }
+    Object.assign(window, { beatSeen: seen })
+    const landed = () => ({ frame: seen.frame, at: performance.now() })
+    const tick = () => {
+      seen.frame += 1
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+    new MutationObserver(() => {
+      if (seen.island === null && document.querySelector('.island-wrap')) seen.island = landed()
+      const answers = [...document.querySelectorAll('main .answer')]
+      if (seen.line === null && answers.some((answer) => answer.textContent?.includes(line))) seen.line = landed()
+    }).observe(document, { subtree: true, childList: true, characterData: true })
+    const start = AudioBufferSourceNode.prototype.start
+    AudioBufferSourceNode.prototype.start = function (...args: Parameters<AudioBufferSourceNode['start']>) {
+      seen.sounds.push(landed())
+      return start.apply(this, args)
+    }
+  }, line)
+}
+
+export const beatSeen = (page: Page): Promise<BeatSeen> =>
+  page.evaluate(() => (window as unknown as { beatSeen: BeatSeen }).beatSeen)

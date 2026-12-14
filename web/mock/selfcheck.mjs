@@ -433,6 +433,23 @@ try {
     assert.equal(said(chain), 'Opened Clock.')
   })
 
+  await check("a spoken answer: a piece per message's words, the first marked with its id; the line said once", async () => {
+    const id = await chat(null)
+    const sent = await events(`/v0/threads/${id}/messages`, { text: 'Show me my latest email', client_id: 's1', speak: true })
+    const response = await fetch(`${base}/v0/threads/${id}/speech?client_id=s1`)
+    assert.equal(response.status, 200)
+    const spoken = parse(await response.text())
+    assert.deepEqual(spoken.map((e) => e.event), ['audio', 'end'], 'the line said once, not again as the text it ends on')
+    const [audio] = spoken
+    keys(audio.data, ['seq', 'sample_rate', 'pcm', 'text', 'audio_ms', 'synth_ms', 'since_start_ms', 'event_id'], 'audio')
+    // ids count from 1 in the stream: the early line's is its place plus one
+    assert.equal(audio.data.event_id, sent.findIndex((e) => e.event === 'early') + 1)
+    assert.equal((await fetch(`${base}/v0/threads/${id}/speech?client_id=s1`)).status, 409, 'one reader')
+    assert.equal((await fetch(`${base}/v0/threads/${id}/speech/played?client_id=s1`, { method: 'POST' })).status, 204)
+    const typed = await chat('hello there')
+    assert.equal((await fetch(`${base}/v0/threads/${typed}/speech?client_id=c1`)).status, 404, 'a typed message is not spoken')
+  })
+
   await check('"open the second one": against the screen; with nothing open it asks', async () => {
     const id = await chat(null)
     const unread = (await get('/v0/apps/mail/items?tab=unread')).body.rows

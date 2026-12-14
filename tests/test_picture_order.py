@@ -52,7 +52,10 @@ def read_out(spoken: speech.Speech, seconds: float) -> None:
         duration_s=seconds,
     )
     spoken.speaker = SimpleNamespace(
-        chunks=lambda: iter([chunk]), taken_at=time.monotonic(), cancel=lambda: None
+        chunks=lambda: iter([chunk]),
+        taken_at=time.monotonic(),
+        taken=1,
+        cancel=lambda: None,
     )
     assert spoken.claim()
 

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApi, type Api } from '../src/core/api'
+import { VoiceLane, type Cue } from '../src/core/beat'
 import { LiveTurns } from '../src/core/live'
 import { Player, type PlayerContext } from '../src/core/player'
 import { readSpeech, samplesOf, type SpeechEvent } from '../src/core/speech'
@@ -304,14 +305,53 @@ describe('the spoken answer', () => {
     } as unknown as Api
     const voice = new Voice(api, () => {})
     await voice.press(() => {}, 24000)
-    voice.follow('t')({ id: 1, event: 'turn', data: { thread_id: 't', client_id: 'c1' } }, 'c1')
+    const lane = new VoiceLane()
+    const cues: Cue[] = []
+    lane.subscribe((cue) => cues.push(cue))
+    voice.follow('t', lane)({ id: 1, event: 'turn', data: { thread_id: 't', client_id: 'c1' } }, 'c1')
     const send = async (data: unknown) => {
       const count = sources.length
       stream.push(speechEvent('audio', data))
       await vi.waitFor(() => expect(sources).toHaveLength(count + 1))
     }
-    return { voice, context, sources, made, stream, records, send, played, jobSpeech }
+    return { voice, context, sources, made, stream, records, send, played, jobSpeech, cues }
   }
+
+  it("tells the turn's lane when a message's words start to sound, and when no more sound is coming", async () => {
+    const now = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const { send, stream, cues, context } = await speaking()
+      await send({ ...piece(1, 'Closed Mail.', 500), event_id: 4 })
+      await send(piece(2, '', 200)) // a later piece: no message starts here
+      context.currentTime = 0.1
+      await send({ ...piece(3, 'Mail is closed.', 300), event_id: 6 }) // after the two before it
+      expect(cues).toEqual([
+        { kind: 'sound', id: 4, at: now },
+        { kind: 'sound', id: 6, at: now + 600 },
+      ])
+      stream.push(speechEvent('end', {}))
+      await vi.waitFor(() => expect(cues.at(-1)).toEqual({ kind: 'off' }))
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  it("tells the turn's lane that no sound is coming once the person stops it", async () => {
+    const { voice, send, cues } = await speaking()
+    await send({ ...piece(1, 'Closed Mail.', 500), event_id: 2 })
+    voice.stopSpeaking()
+    expect(cues.at(-1)).toEqual({ kind: 'off' })
+  })
+
+  it("tells the lane that no sound is coming when the turn's speech can not be opened", async () => {
+    const voice = new Voice({ speech: async () => new Response(null, { status: 404 }) } as unknown as Api, () => {})
+    const lane = new VoiceLane()
+    const cues: Cue[] = []
+    lane.subscribe((cue) => cues.push(cue))
+    voice.follow('t', lane)({ id: 1, event: 'turn', data: { thread_id: 't', client_id: 'c1' } }, 'c1')
+    await vi.waitFor(() => expect(cues).toEqual([{ kind: 'off' }]))
+  })
 
   it('tells the backend once when it was stopped, so a picture waiting for it may start', async () => {
     const { voice, send, played } = await speaking()
@@ -638,7 +678,7 @@ function microphoneRig(options: { state?: PermissionState; noiseSuppression?: bo
     open: () => gate.waiting.splice(0).forEach((resolve) => resolve()),
     /** The spoken turn of the clip just released is over: its record is sent. */
     async recordOf(): Promise<Record<string, unknown>> {
-      voice.follow('t')({ id: 1, event: 'turn', data: { thread_id: 't', client_id: 'c' } }, 'c')
+      voice.follow('t', new VoiceLane())({ id: 1, event: 'turn', data: { thread_id: 't', client_id: 'c' } }, 'c')
       await vi.waitFor(() => expect(records).toHaveLength(1))
       return records[0]
     },

@@ -126,7 +126,10 @@
 // as busy while any turn runs or any chat is being saved or deleted; otherwise the model
 // is waking for 3 s, as status says. Its spoken replies and voice are kept (`/v0/settings`).
 // Voice is off (`/v0/voice` is not served: a test that wants it on stands it in), but the
-// sample line of Settings is spoken (`/v0/voice/preview`: about 2.4 s of silence). Of the
+// sample line of Settings is spoken (`/v0/voice/preview`: about 2.4 s of silence), and so
+// is the answer of a message sent with `speak` (`/v0/threads/{id}/speech`: a piece of
+// silence for each message's words, `VOICE_READY_MS` after them, or `VOICE_LATE_MS` for a
+// message that says "late voice"). Of the
 // features (`/v0/features`), voice is not installed and pictures are installed and switched
 // on; switched off, a "draw …" message ends with the stand-in's sentence (`PICTURES_OFF`)
 // and makes no picture. A switch is refused as busy as a model switch is. Of its
@@ -1585,6 +1588,16 @@ const PREVIEW_PIECES = [
 const PREVIEW_STEP_MS = 150
 const PREVIEW_RATE = 24000
 
+/**
+ * A spoken message's answer (`GET /v0/threads/{id}/speech`): the first piece of each
+ * message's words is ready this long after that message, or `VOICE_LATE_MS` when the
+ * message says "late voice" (past the page's bound); each piece is `VOICE_PIECE_MS` of
+ * silence.
+ */
+const VOICE_READY_MS = 300
+const VOICE_LATE_MS = 2500
+const VOICE_PIECE_MS = 600
+
 /** The connections of this stand-in: one of each state the page draws a button for. */
 const CONNECTIONS = [
   { name: 'gmail', service: 'Gmail', state: 'connected' },
@@ -2294,6 +2307,40 @@ class Run {
     this.endedAt = 0
     /** A step's line sent early, while no text or next step has come after it. */
     this.early = null
+    /** The message was spoken: its answer is read aloud (`speech`), each piece ready `voiceMs` after its words. */
+    this.speak = false
+    this.voiceMs = VOICE_READY_MS
+    /** The words read aloud so far that a message started, as `{ id, text }`, and the readers of the speech. */
+    this.said = []
+    this.speechReaders = new Set()
+    this.speechTaken = false
+    /** As the backend's `Speech.hear`: the next text starts new words; the early line said, while text may repeat it. */
+    this.fresh = true
+    this.saidEarly = null
+  }
+
+  /** The words `message` starts, as the backend's speech marks them (`event_id`); null when it starts none. */
+  startsWords(message) {
+    const { event, data } = message
+    if (event === 'early') {
+      this.fresh = true
+      this.saidEarly = data.text
+      return { id: message.id, text: data.text }
+    }
+    if (event === 'tool_call') {
+      this.fresh = true
+      this.saidEarly = null
+      return null
+    }
+    if (event !== 'delta' || data.text.trim() === '') return null
+    if (this.saidEarly !== null) {
+      const said = this.saidEarly
+      this.saidEarly = null
+      if (data.text.trim() === said.trim()) return null
+    }
+    if (!this.fresh) return null
+    this.fresh = false
+    return { id: message.id, text: data.text }
   }
 
   start() {
@@ -2348,6 +2395,14 @@ class Run {
     for (const reader of [...this.readers]) {
       reader.send(message)
       if (this.ended) reader.end()
+    }
+    if (this.speak) {
+      const words = this.startsWords(message)
+      if (words) this.said.push(words)
+      for (const reader of [...this.speechReaders]) {
+        if (words) reader.words(words)
+        if (this.ended) reader.done()
+      }
     }
   }
 
@@ -2577,6 +2632,69 @@ function preview(res) {
     res.write(`event: audio\ndata: ${JSON.stringify(data)}\n\n`)
   }, PREVIEW_STEP_MS)
   res.on('close', () => clearInterval(timer))
+}
+
+/**
+ * A spoken run's answer read aloud: a piece of silence for each message's words, ready
+ * `run.voiceMs` after them, its first piece marked with that message's id (`event_id`);
+ * `end` once the run has ended and every piece is sent. Stops when the page lets go of it.
+ */
+function speech(res, run) {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream',
+    'cache-control': 'no-cache',
+    connection: 'keep-alive',
+  })
+  const started = Date.now()
+  const timers = []
+  let seq = 0
+  let pending = 0
+  let closed = false
+  const end = () => {
+    if (closed) return
+    closed = true
+    run.speechReaders.delete(reader)
+    res.end('event: end\ndata: {}\n\n')
+  }
+  const reader = {
+    words(words) {
+      pending += 1
+      timers.push(
+        setTimeout(() => {
+          pending -= 1
+          if (closed) return
+          seq += 1
+          const data = {
+            seq,
+            sample_rate: PREVIEW_RATE,
+            pcm: Buffer.alloc((PREVIEW_RATE * VOICE_PIECE_MS) / 1000 * 2).toString('base64'),
+            text: words.text.trim(),
+            audio_ms: VOICE_PIECE_MS,
+            synth_ms: run.voiceMs,
+            since_start_ms: Date.now() - started,
+            event_id: words.id,
+          }
+          res.write(`event: audio\ndata: ${JSON.stringify(data)}\n\n`)
+          if (run.ended && pending === 0) end()
+        }, run.voiceMs),
+      )
+    },
+    done() {
+      if (pending === 0) end()
+    },
+    stop() {
+      for (const timer of timers) clearTimeout(timer)
+      end()
+    },
+  }
+  for (const words of run.said) reader.words(words)
+  if (run.ended && pending === 0) return end()
+  run.speechReaders.add(reader)
+  res.on('close', () => {
+    closed = true
+    for (const timer of timers) clearTimeout(timer)
+    run.speechReaders.delete(reader)
+  })
 }
 
 /** Streams a run's events after `after`, then follows it live until `done`. */
@@ -3187,10 +3305,11 @@ async function handle(req, res) {
   }
   if (v0 !== 'v0' || rest.length > 0) return json(res, 404, { error: 'not_found' })
   // Only an answer and an attachment name something under a chat's action:
-  // decisions/{request_id}, attachments/{attachment_id}; and a sign-in under way, its
-  // again and cancel.
+  // decisions/{request_id}, attachments/{attachment_id}; a spoken answer, its played; and a
+  // sign-in under way, its again and cancel.
   const signInStep = collection === 'connections' && action === 'signin' && ['again', 'cancel'].includes(requestId)
-  if (requestId !== undefined && action !== 'decisions' && action !== 'attachments' && !signInStep) {
+  const speechPlayed = collection === 'threads' && action === 'speech' && requestId === 'played'
+  if (requestId !== undefined && action !== 'decisions' && action !== 'attachments' && !signInStep && !speechPlayed) {
     return json(res, 404, { error: 'not_found' })
   }
 
@@ -3447,6 +3566,8 @@ async function handle(req, res) {
         ? null
         : lastList(thread)
     thread.run = new Run(thread, turn, clientId, script(text, waiting, thread, attachments.length, seen))
+    thread.run.speak = body.speak === true
+    thread.run.voiceMs = text.toLowerCase().includes('late voice') ? VOICE_LATE_MS : VOICE_READY_MS
     thread.run.start()
     return stream(res, thread.run, 0)
   }
@@ -3483,6 +3604,25 @@ async function handle(req, res) {
     return json(res, 200, { stopped: thread.run ? thread.run.stop() : false })
   }
 
+  if (action === 'speech' && !requestId && method === 'GET') {
+    const run = thread.run
+    if (!run || !run.speak || run.clientId !== url.searchParams.get('client_id')) {
+      return json(res, 404, { error: 'not_found' })
+    }
+    if (run.speechTaken) return json(res, 409, { error: 'taken' })
+    run.speechTaken = true
+    return speech(res, run)
+  }
+
+  if (action === 'speech' && requestId === 'played' && method === 'POST') {
+    const run = thread.run
+    if (!run || !run.speak || run.clientId !== url.searchParams.get('client_id')) {
+      return json(res, 404, { error: 'not_found' })
+    }
+    res.writeHead(204)
+    return res.end()
+  }
+
   return json(res, 404, { error: 'not_found' })
 }
 
@@ -3507,6 +3647,7 @@ function reset() {
     for (const timer of run.timers) clearTimeout(timer)
     run.ended = true
     for (const reader of [...run.readers]) reader.end()
+    for (const reader of [...run.speechReaders]) reader.stop()
   }
   threads.clear()
   for (const job of jobs.values()) clearTimeout(job.timer)

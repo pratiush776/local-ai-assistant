@@ -1,5 +1,5 @@
 import type { Page, Request } from '@playwright/test'
-import { expect, test, VOICE_ON, VOICE_READY, voiceOn } from './fixtures'
+import { beatSeen, expect, test, VOICE_ON, VOICE_READY, voiceOn, watchBeat } from './fixtures'
 
 // Settings' spoken replies, applied to a message held to talk, and the microphone opened
 // before the press by a pointer over it, against the stand-in backend with voice on and its
@@ -248,4 +248,64 @@ test('a clip refused because voice is off is no error: the microphone goes', asy
   await expect(page.getByRole('button', { name: /^Hold to talk|^Listening/ })).toHaveCount(0)
   // Read once, not waited on: a notice would go by itself after a few seconds.
   expect(await page.locator('[aria-live="polite"]').allTextContents()).toEqual([''])
+})
+
+test.describe("a spoken response's beat", () => {
+  const LINE = 'Here are your 5 latest emails.'
+  /** The stand-in's: the step's show comes this long after the message (`FIRST_SIGN_MS` + `LOOKUP_MS`). */
+  const SHOW_MS = 800 + 1200
+  /** The page's longest wait for the sound (`SYNC_BOUND_MS`). */
+  const BOUND_MS = 1200
+
+  /**
+   * Types `message` in a chat already open, with spoken replies "Always", so its answer is
+   * read aloud; the page's time as it is sent. (Sent from the new-chat screen against the
+   * dev server, its speech stream was seen to be let go of at once, its cause not looked into.)
+   */
+  async function sendSpoken(page: Page, message: string): Promise<number> {
+    await voiceOn(page)
+    await watchBeat(page, LINE)
+    await page.request.put('/v0/settings', { data: { spoken_replies: 'always' } })
+    const { thread_id: id } = await (await page.request.post('/v0/threads')).json()
+    await page.goto(`/c/${id}`)
+    // the page knows the backend speaks, and that answers are read aloud
+    await expect(page.getByRole('button', { name: 'Hold to talk' })).toBeVisible()
+    await page.getByRole('navigation', { name: 'Conversations' }).getByRole('button', { name: 'Settings' }).click()
+    const voice = page.getByRole('dialog', { name: 'Settings' }).getByRole('region', { name: 'Voice' })
+    await page.getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Voice', exact: true }).click()
+    await expect(voice.getByRole('button', { name: /^Spoken replies / })).toHaveAccessibleName('Spoken replies Always')
+    await page.keyboard.press('Escape')
+    const field = page.getByLabel('Message Splash')
+    await field.fill(message)
+    const asked = page.waitForRequest(isMessage)
+    const sent = await page.evaluate(() => performance.now())
+    await field.press('Enter')
+    expect((await asked).postDataJSON().speak, 'the answer is read aloud').toBe(true)
+    return sent
+  }
+
+  test('the island opens, the line is drawn and its sound starts in the same frame when the sound is ready in time', async ({
+    page,
+  }) => {
+    await sendSpoken(page, `Show me my latest email ${Date.now()}`)
+    await expect(page.getByRole('main').locator('.answer')).toHaveText(LINE)
+    await expect.poll(async () => (await beatSeen(page)).sounds.length).toBeGreaterThan(0)
+    const { island, line, sounds } = await beatSeen(page)
+    expect(island, 'the island opened').not.toBeNull()
+    expect(line!.frame - island!.frame, 'frames between the island and the line').toBe(0)
+    expect(Math.abs(sounds[0].frame - island!.frame), 'frames between the island and the sound').toBeLessThanOrEqual(1)
+  })
+
+  test('the island and the line wait for the sound at most the bound, then go without it', async ({ page }) => {
+    // The turn goes on to open the Clock, so its end comes long after the bound and the
+    // line's late sound (`VOICE_LATE_MS` after it), and lets go of nothing before them.
+    const sent = await sendSpoken(page, `My inbox, then the clock, late voice ${Date.now()}`)
+    await expect.poll(async () => (await beatSeen(page)).sounds.length, { timeout: 10_000 }).toBeGreaterThan(0)
+    const { island, line, sounds } = await beatSeen(page)
+    expect(island, 'the island opened').not.toBeNull()
+    expect(line!.frame - island!.frame, 'frames between the island and the line').toBe(0)
+    expect(island!.at - sent, 'held for the sound').toBeGreaterThan(SHOW_MS + BOUND_MS - 300)
+    expect(island!.at - sent, 'let go at the bound').toBeLessThan(SHOW_MS + BOUND_MS + 600)
+    expect(sounds[0].at - island!.at, 'not waiting for the late sound').toBeGreaterThan(800)
+  })
 })

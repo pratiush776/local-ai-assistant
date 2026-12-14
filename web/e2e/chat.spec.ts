@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { expect, test } from './fixtures'
+import { beatSeen, expect, test, watchBeat } from './fixtures'
 
 // These run against the stand-in backend (mock/server.mjs); its scripts are picked by the
 // words in the message. Each test starts its own chat, named uniquely.
@@ -472,6 +472,15 @@ test.describe("a step's early line", () => {
     await expect(answer).toHaveText(LINE)
     const { drift } = await moves(page)
     expect(drift, 'the line stays where it was drawn').toBeLessThan(0.05)
+  })
+
+  test('the island opens and the line is drawn in the same frame', async ({ page }) => {
+    await watchBeat(page, LINE)
+    await startChat(page, `Show me my latest email ${unique()}`)
+    await expect(main(page).locator('.answer')).toHaveText(LINE)
+    const { island, line } = await beatSeen(page)
+    expect(island, 'the island opened').not.toBeNull()
+    expect(line!.frame - island!.frame, 'frames between the island and the line').toBe(0)
   })
 
   test('with more to say, the words take its place', async ({ page }) => {

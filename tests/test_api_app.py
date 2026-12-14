@@ -2639,9 +2639,96 @@ def test_a_spoken_turn_says_its_early_line_once_when_the_turn_ends_on_it(
 
     whole_spoken_turn(voiced, thread_id, "close mail")
 
-    # the early line may yet be replaced: only the text the turn ends on is spoken
+    # said as it came, and not again in the text the turn ends on
     [speaker] = engines.speakers
-    assert speaker.heard == [("feed", "Closed Mail."), ("end",)]
+    assert speaker.heard == [("feed", "Closed Mail."), ("flush",), ("end",)]
+
+
+def test_a_spoken_turns_early_line_is_spoken_before_its_held_reply_is_decided(
+    voiced, engines, monkeypatch
+):
+    decided = threading.Event()
+
+    def held(*args, **kwargs):
+        yield Event("early", "Closed Mail.")
+        assert decided.wait(5)  # the model asked once more has not answered yet
+        yield Event("delta", "Closed Mail.")
+        yield Event("done", "Closed Mail.")
+
+    monkeypatch.setattr(engine, "run_turn", held)
+    thread_id = new_thread(voiced)
+
+    with say(voiced, thread_id, "close mail") as response:
+        stream = parse(response)
+        assert [next(stream)["event"] for _ in range(2)] == ["turn", "early"]
+        with speech_of(voiced, thread_id) as heard:
+            spoken = parse(heard)
+            first = next(spoken)
+            assert first["event"] == "audio"
+            assert first["data"]["text"] == "Closed Mail."
+            assert first["data"]["event_id"] == 2  # the early line's message
+            decided.set()
+            assert list(stream)[-1]["data"] == {"stopped": None}
+            assert [m["event"] for m in spoken] == ["end"]
+
+    assert engines.synthesized == ["Closed Mail."]  # said once
+
+
+def spoken_speech(*heard):
+    """A spoken run's speech told the messages `heard` ((event, data, id)), then its
+    ``done``: the audio of each item's first piece, as (text, event id or None)."""
+    spoken = speech.Speech(time.monotonic(), voice.tts.DEFAULT_TTS)
+    for event, data, message_id in heard:
+        spoken.hear(event, data, message_id)
+    spoken.hear("done", {"stopped": None}, len(heard) + 1)
+
+    async def read():
+        return [audio async for audio in spoken.read()]
+
+    return [(a["text"], a.get("event_id")) for a in asyncio.run(read()) if a["text"]]
+
+
+def test_the_first_piece_of_a_turns_words_carries_their_message_id(engines):
+    assert spoken_speech(("delta", {"text": "One here. Two here."}, 2)) == [
+        ("One here.", 2),
+        ("Two here.", None),
+    ]
+
+
+def test_words_shown_in_place_of_the_early_line_are_spoken_after_it(engines):
+    assert spoken_speech(
+        ("early", {"text": "Closed Mail."}, 4),
+        ("delta", {"text": engine.SHOWN_SEPARATOR}, 5),
+        ("delta", {"text": "Mail is closed. Want the Clock?"}, 6),
+    ) == [("Closed Mail.", 4), ("Mail is closed.", 6), ("Want the Clock?", None)]
+
+
+def test_a_chains_lines_are_spoken_in_order_one_after_another(engines, monkeypatch):
+    made = []
+
+    def stream(sentence, config, tail_s):
+        made.append(("begins", sentence))
+        try:
+            yield RATE, np.full(SAMPLES, 7, dtype="<i2")
+        finally:
+            made.append(("ends", sentence))
+
+    monkeypatch.setattr(voice.tts, "_stream_one", stream)
+
+    spoken = spoken_speech(
+        ("early", {"text": "Opened Mail."}, 4),
+        ("tool_call", {"name": "screen", "label": "Opening the Clock…"}, 5),
+        ("early", {"text": "Opened the Clock."}, 8),
+        ("delta", {"text": "Opened the Clock."}, 9),
+    )
+
+    assert spoken == [("Opened Mail.", 4), ("Opened the Clock.", 8)]
+    assert made == [
+        ("begins", "Opened Mail."),
+        ("ends", "Opened Mail."),
+        ("begins", "Opened the Clock."),
+        ("ends", "Opened the Clock."),
+    ]
 
 
 def test_a_spoken_question_speaks_what_was_written_and_its_answer_is_silent(
@@ -2820,8 +2907,8 @@ def test_each_piece_says_the_time_it_took_to_make(engines, monkeypatch):
     monkeypatch.setattr(voice.tts, "_stream_one", stream)
     monkeypatch.setattr(voice.Speaker, "_take", waited)
     spoken = speech.Speech(clock.now, voice.tts.DEFAULT_TTS)
-    spoken.hear("delta", {"text": "One here. Two here."})
-    spoken.hear("done", {"stopped": None})
+    spoken.hear("delta", {"text": "One here. Two here."}, 2)
+    spoken.hear("done", {"stopped": None}, 3)
 
     async def read():
         return [audio async for audio in spoken.read()]
@@ -2851,8 +2938,8 @@ def test_speech_cut_between_pieces_stops_the_sentences_synthesis(
 
     monkeypatch.setattr(voice.tts, "_stream_one", stream)
     spoken = speech.Speech(time.monotonic(), voice.tts.DEFAULT_TTS)
-    spoken.hear("delta", {"text": "One here. Two here."})
-    spoken.hear("done", {"stopped": None})
+    spoken.hear("delta", {"text": "One here. Two here."}, 2)
+    spoken.hear("done", {"stopped": None}, 3)
 
     async def read():
         got = []

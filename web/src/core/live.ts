@@ -1,4 +1,5 @@
 import type { Api } from './api'
+import { BeatGate, type VoiceLane } from './beat'
 import { readEvents } from './sse'
 import type { Attachment, Job, Part, Ref, Screen, Show, ShowClosed, Step, TurnEvent } from './types'
 import { answerStart, applyEvent, joinStart, startTurn, withoutMail, type LiveTurn } from './turn'
@@ -42,6 +43,11 @@ export interface SendOptions {
    * was sent with: the id its spoken answer is asked for by.
    */
   onEvent?: (event: TurnEvent, clientId: string) => void
+  /**
+   * The voice of the message's spoken answer, as the page plays it: the response's screen
+   * change and words wait for its sound (`BeatGate`). Without it, the turn is not spoken.
+   */
+  lane?: VoiceLane
 }
 
 /** What a turn is drawn from: the message, its attachments and the parts, jobs and steps recorded for it. */
@@ -120,10 +126,10 @@ export class LiveTurns {
     const screen = options.screen ?? null
     // Sending the same client_id again joins the turn it already started (web/API.md).
     const open = () => this.api.send(threadId, text, clientId, options.speak, ids, screen)
-    const { onEvent } = options
+    const { onEvent, lane } = options
     const told = onEvent && ((event: TurnEvent) => onEvent(event, clientId))
     return new Promise((resolve) => {
-      void this.drive(threadId, key, open, resolve, told)
+      void this.drive(threadId, key, open, resolve, told, lane)
     })
   }
 
@@ -218,6 +224,7 @@ export class LiveTurns {
     open: (() => Promise<Response>) | null,
     report: (result: SendResult) => void,
     told?: (event: TurnEvent) => void,
+    lane?: VoiceLane,
   ): Promise<void> {
     let failures = 0
     for (;;) {
@@ -255,7 +262,7 @@ export class LiveTurns {
         report('started')
         // A turn joined from its start is history; one this page opened is live, also when
         // joined again after its stream broke.
-        const outcome = await this.consume(threadId, key, res.body, open !== null, told)
+        const outcome = await this.consume(threadId, key, res.body, open !== null, told, lane)
         if (outcome === 'done') {
           // A message refused as busy was never recorded: reading the chat again would take
           // it off the screen. It stays, with its line and Try again. An answer refused as
@@ -285,28 +292,53 @@ export class LiveTurns {
     }
   }
 
+  /**
+   * Draws the events of a turn's stream as they come. On a stream this page opened, they
+   * pass a `BeatGate` first, so a response's screen change and its words land together,
+   * and with their sound when the turn is spoken (`lane`). Whatever it still holds when
+   * the stream ends or breaks is drawn then, before the stream is joined again.
+   */
   private async consume(
     threadId: string,
     key: number,
     body: ReadableStream<Uint8Array>,
     live: boolean,
     told?: (event: TurnEvent) => void,
+    lane?: VoiceLane,
   ): Promise<'done' | 'broken' | 'replaced'> {
-    try {
-      for await (const event of readEvents(body)) {
-        const entry = this.current(threadId, key)
-        if (!entry) return 'replaced'
-        const turn = applyEvent(entry.turn, event)
-        if (turn === entry.turn) continue // a replayed event
-        this.put(threadId, { ...entry, turn })
+    const draw = (events: TurnEvent[]) => {
+      const entry = this.current(threadId, key)
+      if (!entry) return
+      let turn = entry.turn
+      const drawn: TurnEvent[] = []
+      for (const event of events) {
+        const next = applyEvent(turn, event)
+        if (next === turn) continue // a replayed event
+        turn = next
+        drawn.push(event)
+      }
+      if (drawn.length === 0) return
+      // One update for all of them: what was held lands in the same frame.
+      this.put(threadId, { ...entry, turn })
+      for (const event of drawn) {
         told?.(event)
         if (event.event === 'turn') this.hooks.turnStarted(threadId)
         if (event.event === 'show') this.hooks.shown(threadId, event.data, live)
         if (event.event === 'changed') this.hooks.changed(event.data.refs)
-        if (turn.ended) return 'done'
+      }
+    }
+    const gate = live ? new BeatGate(lane ?? null, draw) : null
+    try {
+      for await (const event of readEvents(body)) {
+        if (!this.current(threadId, key)) return 'replaced'
+        if (gate) gate.admit(event)
+        else draw([event])
+        if (this.current(threadId, key)?.turn.ended) return 'done'
       }
     } catch {
       // A stream that breaks mid-way is joined again from its last id by the caller.
+    } finally {
+      gate?.close()
     }
     return 'broken'
   }

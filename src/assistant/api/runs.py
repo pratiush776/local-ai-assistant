@@ -115,8 +115,8 @@ def _messages(
     the turn, which names what only the backend knows (``"written"``: a model that can
     not see the message's pictures, and those that can): it is a ``delta`` with
     ``"ending": true``. Code's line for a step that only changed the screen, sent
-    while the model is asked once more, is its ``early``; a spoken run's speech does
-    not say it (`Speech.hear`), the ``delta`` of a turn that ends on it does. A
+    while the model is asked once more, is its ``early``; a spoken run's speech says it
+    at once, and not again in the ``delta`` of a turn that ends on it (`Speech.hear`). A
     question ends the turn's stream: its ``decision``, then ``done`` with
     ``needs_decision``. In the run of an `answer`, the answered request's events say
     what became of it: its ``tool_call`` is shown for a yes only (the change being
@@ -209,12 +209,13 @@ class Run:
     def ended(self) -> bool:
         return self.finished.is_set()
 
-    def publish(self, event: str, data: dict) -> None:
-        """Add the next message, and wake every reader waiting for one. ``done`` ends
-        the run. Called from the worker thread: a reader is woken on its own event
+    def publish(self, event: str, data: dict) -> int:
+        """Add the next message, and wake every reader waiting for one; its id. ``done``
+        ends the run. Called from the worker thread: a reader is woken on its own event
         loop."""
         with self._lock:
-            self._messages.append(Message(len(self._messages) + 1, event, data))
+            message_id = len(self._messages) + 1
+            self._messages.append(Message(message_id, event, data))
             if event == "done":
                 self.ended_at = time.monotonic()
                 self.finished.set()
@@ -222,6 +223,7 @@ class Run:
         for loop, woken in waiting:
             with contextlib.suppress(RuntimeError):  # that reader's loop has closed
                 loop.call_soon_threadsafe(woken.set)
+        return message_id
 
     async def read(self, after: int) -> AsyncIterator[Message | None]:
         """The messages after the first `after`, as they come, up to ``done``; None
@@ -577,9 +579,9 @@ class Runs:
     @staticmethod
     def _publish(run: Run, event: str, data: dict) -> None:
         """Publish a message of the run, and hand it to the run's speech."""
-        run.publish(event, data)
+        message_id = run.publish(event, data)
         if run.speech is not None:
-            run.speech.hear(event, data)
+            run.speech.hear(event, data, message_id)
 
     def _replied(self, thread_id: str, *, otherwise: bool) -> bool:
         """True when the chat holds a reply with text (`record.messages`); `otherwise`

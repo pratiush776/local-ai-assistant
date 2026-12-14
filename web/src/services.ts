@@ -11,6 +11,7 @@ import {
 } from '@tanstack/react-query'
 import { useOutletContext } from 'react-router'
 import { ApiError, type Api, type ListQuery } from './core/api'
+import { VoiceLane } from './core/beat'
 import type { SaveWatch } from './core/chats'
 import type { LiveEntry, LiveTurns, SendOptions, SendResult } from './core/live'
 import { READING_POLL_MS, stillReading } from './core/knowledge'
@@ -211,7 +212,8 @@ export const settingsQuery = (api: Api) =>
  * the turn before it goes, `Voice.sent`): the function gives,
  * for the chat `threadId` and a message that was `spoken` or typed, the options to send it
  * with. An answer read aloud is followed as a spoken message's is (`Voice.follow`); a typed
- * message's needs the voice woken first (`Voice.speakTyped`). Where the backend can not
+ * message's needs the voice woken first (`Voice.speakTyped`). Its lane lets the response's
+ * screen change and words wait for their sound (`BeatGate`). Where the backend can not
  * speak, or before the settings are read, a spoken message's answer is read aloud and a
  * typed one's is not.
  */
@@ -224,7 +226,8 @@ export function useReplyVoice(): (threadId: string, spoken: boolean) => SendOpti
     const choice = ability?.speak ? (settings?.spoken_replies ?? 'spoken') : 'spoken'
     if (!speaksReply(choice, spoken)) return {}
     if (!spoken) voice.speakTyped(ability?.sample_rate ?? null)
-    return { speak: true, onEvent: voice.follow(threadId) }
+    const lane = new VoiceLane()
+    return { speak: true, onEvent: voice.follow(threadId, lane), lane }
   }
 }
 

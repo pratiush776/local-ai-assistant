@@ -16,6 +16,8 @@ export interface SpeechAudio {
   synth_ms: number
   /** From the turn's start on the backend to this piece being ready. */
   since_start_ms: number
+  /** On the first piece of the words a message of the turn's stream started: that message's id. */
+  event_id?: number
 }
 
 export type SpeechEvent = { event: 'audio'; data: SpeechAudio } | { event: 'end' }
