@@ -93,6 +93,10 @@ addon_flags = ["--no-bake-lora"]
 # no second one), and the part that reads the description unloaded before drawing,
 # which halves the memory the engine needs. Change them with another engine or Mac.
 flags = ["--guidance", "1", "--low-ram"]
+# Whether the chat models and the voice are put away while a picture is drawn, as they
+# are for a video: Splash is then away while the picture is drawn. Set it to true on a
+# Mac with too little memory for both at once. Left out, it is false.
+put_away = false
 
 # Each quality a person can ask for (quick, normal; both are needed, no other): how
 # many steps a picture is drawn in, and the file of the few-step add-on made for that

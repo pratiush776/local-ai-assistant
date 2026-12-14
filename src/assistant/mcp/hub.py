@@ -338,12 +338,15 @@ async def _answers(live: _Live, context: Any, params: Any) -> ElicitResult:
     server may give what the user already allowed (with `connections allow`) to no
     other client: Google holds mail back from one that can not be asked, whatever was
     allowed. Of a question the log says only its shape (`_shape`); its words go to the
-    person alone."""
+    person alone. A question declined while no hand call runs on the connection (the
+    model's calls ask too) is logged at debug level only."""
     hand = _ANSWERING.get()
     if hand is None and live.running == 1:
         hand = live.answering
     if hand is None or hand.session is None or context.session is not hand.session:
-        log.info(
+        near_a_hand_call = hand is not None or live.answering is not None
+        log.log(
+            logging.INFO if near_a_hand_call else logging.DEBUG,
             "%s: a question was declined: no call made on the person's press was "
             "found for it on its connection (calls running there: %d; %s)",
             live.server.name,
@@ -394,7 +397,12 @@ def _reason(exc: BaseException, server: Server) -> str:
     """Why a connection failed, in plain words."""
     exc = _leaf(exc)
     if isinstance(exc, NeedsSignIn):
-        return f'needs sign-in: run "connections login {server.name}"'
+        # True of both: a sign-in signed out from the page signs in there again; the
+        # first, with no client kept yet, is made in Terminal.
+        return (
+            "needs sign-in: sign in under Connections in Settings (the first time, "
+            f'run "connections login {server.name}")'
+        )
     if isinstance(exc, _Down | KeychainProblem):
         return str(exc)
     if isinstance(exc, TimeoutError):

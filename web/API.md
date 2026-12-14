@@ -165,7 +165,7 @@ kind) and `data` (JSON):
 | `tool_call` | The assistant started a step (a look-up, or a change it makes without asking), or (after a yes) making the change. | `{"name", "label"}`. `label` is the plain sentence to show while it runs, written by the backend from the tool and its arguments, never by the model: "Searching the web: tide times…", "Opening email 4…", "Adding the reminder \"buy milk\"…"; a tool whose arguments name nothing keeps its plain sentence ("Checking your calendar…"). |
 | `tool_result` | That step ended. | `{"name", "ok", "line"}`: a Step. `line` is what the step leaves in the turn's trail, written the same way: "Searched the web: tide times", "Opened email 4"; when `ok` is false, in the tool's own words, never the error's: "tides.example.com: could not be read". |
 | `decision` | The assistant asks before changing something. `done` with `needs_decision` follows at once. | a Decision (see "Asking before a change") |
-| `job` | The turn started a picture or a video job: right after its `tool_result` (or, after a yes, its `outcome`), before the reply. | a Job (see "Making a picture", "Making a video") |
+| `job` | The turn started a picture or a video job: right after the `outcome` of the yes that made it, before the reply. | a Job (see "Making a picture", "Making a video") |
 | `show` | A tool made a list, opened an item, or closed the island, for the person. Right after its `tool_result`, before the reply. | a Show, or `{"app": null, "open": null}` for the island closed (see "The island's apps") |
 | `changed` | After any change the assistant made: after the `outcome` of a yes, or after a tool that changes without asking (a draft). | `{"refs": [Ref]}` |
 | `outcome` | What became of the question just answered. Only in the stream of an answer, after the change (for a yes) and before the assistant writes again. | `{"request_id", "outcome": "done" \| "failed" \| "declined"}` |
@@ -252,18 +252,17 @@ asks for it with its tool, and **a job draws it in the background**. There is no
 predicted time: how long a picture takes is not known in advance, so the backend and the
 page say where a job is (in line, or the step it is on), never when it will be done. In
 the chat, the assistant can say which step a picture is on, how long its finished steps
-took and how long the current one has been running. The turn does not wait for it. Its
-stream is `tool_call` and `tool_result` as for any tool, then one `job` event with the
-Job, then `done`: the backend writes no words for it, so the turn's words are whatever
-the assistant wrote itself (or the sentence before its card, below), and the Job says whether it is under way or waits behind
-others. While pictures are
-switched off (see "Switching voice and pictures"), the same request starts no job: the
-reply is `"Pictures are off. You can turn them on in Settings, under Pictures."` One
-picture is drawn at a time; the others wait in the order they were asked for. When the assistant read text
-written by someone else earlier in the turn (an email, a web page, a file), it asks
-first, with the usual `decision` (`kind` `"picture"`, "Make this picture?", the
-description, the size and the quality, and no `note`); the `job` event then follows the yes, and a no starts
-nothing. When the assistant asks for a picture or a video with no words of its own, in a
+took and how long the current one has been running. The turn does not wait for it. A
+picture **always asks first**, with the usual `decision` (`kind` `"picture"`, "Make this
+picture?", the description, the size and the quality, and no `note`). A yes: the
+answer's stream is `tool_call`, `outcome` (`"done"`), one `job` event with the Job, then
+`done`; the backend writes no words for it, so the turn's words are whatever the
+assistant wrote itself (or the sentence before its card, below), and the Job says
+whether it is under way or waits behind others. A no: `outcome` (`"declined"`), and no
+job is started. While pictures are switched off (see "Switching voice and pictures"),
+the same request starts no job and asks nothing: the reply is `"Pictures are off. You
+can turn them on in Settings, under Pictures."` One picture is drawn at a time; the
+others wait in the order they were asked for. When the assistant asks for a picture or a video with no words of its own, in a
 turn that has shown none, the backend says one sentence before the card, as `delta`
 text and as that reply's text (read back as a `text` part before the `decision`, and
 read by the model on later turns): `"I wrote a prompt for your picture. Have a look

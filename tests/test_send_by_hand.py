@@ -13,11 +13,11 @@ import json
 import time
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import test_api_app
 from fake_model_server import final, reply, tool_call
-from mcp.types import CallToolResult, TextContent
 from test_api_app import new_thread, read_thread, whole_turn
 
 from assistant import app_view, clock, mail_copy, mail_view
@@ -251,14 +251,18 @@ def test_a_refusal_in_gmails_own_words_carries_them_as_one_clean_line(
             "Invalid To header",
         ),
         # An error result of Gmail's own, as the hub gives it (`render`): its lines.
+        # Built as a plain object of the toolkit's shape: only the door imports it.
         (
             entries.render(
-                CallToolResult(
+                SimpleNamespace(
                     content=[
-                        TextContent(type="text", text="Daily sending limit exceeded."),
-                        TextContent(type="text", text="\x07Try later.\x85\x7f"),
+                        SimpleNamespace(
+                            type="text", text="Daily sending limit exceeded."
+                        ),
+                        SimpleNamespace(type="text", text="\x07Try later.\x85\x7f"),
                     ],
-                    isError=True,
+                    structured_content=None,
+                    is_error=True,
                 )
             ),
             "Daily sending limit exceeded. Try later.",

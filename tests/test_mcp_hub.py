@@ -893,7 +893,7 @@ def test_a_question_from_the_connections_task_with_another_call_running_is_decli
 def test_a_declined_question_is_logged_by_its_shape_alone(
     started, session_asking, caplog
 ):
-    caplog.set_level(logging.INFO, logger="assistant.mcp.hub")
+    caplog.set_level(logging.DEBUG, logger="assistant.mcp.hub")
     h = started(session_asking)
     assert h.call("gmail", ECHO, {"text": "x"}) == "decline"
     note = {"type": "object", "properties": {"note": {"type": "string"}}}
@@ -902,7 +902,11 @@ def test_a_declined_question_is_logged_by_its_shape_alone(
     with hub.by_hand(hand):
         assert h.call("gmail", SEND, {"schema": note}) == "decline"
     assert hand.unanswerable and not hand.asked
-    said = [r.getMessage() for r in caplog.records if "declined" in r.getMessage()]
+    said = [
+        (r.levelno, r.getMessage())
+        for r in caplog.records
+        if "declined" in r.getMessage()
+    ]
     unfound = (
         "gmail: a question was declined: no call made on the person's press was "
         "found for it on its connection (calls running there: 1; form, 0 properties)"
@@ -911,8 +915,36 @@ def test_a_declined_question_is_logged_by_its_shape_alone(
         "gmail: a question during the hand call for draft 1 was declined: it is not "
         "one plain confirmation (form, 1 property: string)"
     )
-    assert said == [unfound, unanswerable]
+    # the model's call, with no hand call on its connection: at debug level only
+    assert said == [(logging.DEBUG, unfound), (logging.INFO, unanswerable)]
     assert "Send it?" not in caplog.text and "note" not in caplog.text
+
+
+def test_a_question_declined_beside_a_hand_call_is_logged_at_info(
+    started, session_asking, caplog
+):
+    caplog.set_level(logging.INFO, logger="assistant.mcp.hub")
+    h = started(session_asking)
+    hand = hub.HandCall("gmail", SEND.name, "draft 1")
+    said = {}
+
+    def by_hand():
+        with hub.by_hand(hand):
+            said["hand"] = h.call("gmail", SEND, {})
+
+    first = threading.Thread(target=by_hand)
+    first.start()
+    assert until(lambda: hand.question.done())
+    assert h.call("gmail", ECHO, {"text": "x"}) == "decline"
+    hand.answer.set_result(True)
+    first.join(5)
+    assert said == {"hand": "accept"}
+    unfound = (
+        "gmail: a question was declined: no call made on the person's press was "
+        "found for it on its connection (calls running there: 2; form, 0 properties)"
+    )
+    declined = [r for r in caplog.records if "declined" in r.getMessage()]
+    assert [(r.levelno, r.getMessage()) for r in declined] == [(logging.INFO, unfound)]
 
 
 @pytest.mark.parametrize(

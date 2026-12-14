@@ -147,7 +147,10 @@ def signed_in(service, browser) -> Server:
     return server
 
 
-NEEDS = 'needs sign-in: run "connections login remote"'
+NEEDS = (
+    "needs sign-in: sign in under Connections in Settings (the first time, "
+    'run "connections login remote")'
+)
 
 
 # ---------- login ----------
