@@ -40,6 +40,13 @@ def _first_tool_args(message: dict, tool_name: str) -> dict:
     raise ValueError(f"no well-formed {tool_name} tool call")
 
 
+# The temperature of an attempt after the first. A request whose greedy roll fails
+# fails the same way every time it is repeated: one chat's distillation spent its
+# whole budget thinking, with thinking off, at every attempt of every sweep for three
+# days; replayed sampled, three rolls in four wrote the report at once (14 Dec 2026).
+RETRY_TEMPERATURE = 0.8
+
+
 def structured_output[T](
     model: str | None,
     messages: list[dict],
@@ -58,9 +65,11 @@ def structured_output[T](
     say it does it reliably (`structured`: a tool call or constrained JSON, thinking as
     `structured_think` says), retrying on a malformed roll. Each attempt asks `model`,
     else the model chosen in Settings as of that attempt. `validate` turns the raw
-    arguments dict into the caller's type (e.g. a pydantic `model_validate`). Runs
-    greedy (temp 0) for fidelity and determinism under the forced shape. Raises the
-    last error if no attempt produced a well-formed result.
+    arguments dict into the caller's type (e.g. a pydantic `model_validate`). The first
+    attempt runs greedy (temp 0) for fidelity and determinism under the forced shape; a
+    greedy roll repeated is the same roll, so each attempt after it samples
+    (`RETRY_TEMPERATURE`). Raises the last error if no attempt produced a well-formed
+    result.
 
     `purpose` and `lane` label the model call (see the gateway). The window is the
     gateway's, the same for every caller. A prompt that does not fit raises the gateway's
@@ -73,7 +82,7 @@ def structured_output[T](
         asked = model or gateway.primary_model()
         facts = gateway.model_facts(asked)
         options: dict = {
-            "temperature": 0,
+            "temperature": 0 if attempt == 0 else RETRY_TEMPERATURE,
             **{k: v for k, v in facts.sampling.items() if k in ("top_p", "top_k")},
         }
         if num_predict is not None:

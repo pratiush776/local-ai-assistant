@@ -156,6 +156,26 @@ def test_structured_output_retries_then_raises(model_server):
     assert len(model_server.chats) == 3  # all attempts spent before giving up
 
 
+def test_a_retry_samples_since_a_greedy_roll_repeated_is_the_same_roll(model_server):
+    model_server.script(reply(""), reply("not valid json"), reply('{"x": 1}'))
+
+    got = local.structured_output(
+        SPARK,
+        MESSAGES,
+        SCHEMA,
+        Demo.model_validate,
+        tool_name="report",
+        description="d",
+        purpose="eval",
+        attempts=3,
+    )
+
+    assert got == Demo(x=1)
+    asked = [chat.json["options"]["temperature"] for chat in model_server.chats]
+    assert asked == [0, local.RETRY_TEMPERATURE, local.RETRY_TEMPERATURE]
+    assert local.RETRY_TEMPERATURE > 0
+
+
 def test_structured_output_does_not_retry_a_prompt_that_cannot_fit(model_server):
     # Overflow is not a malformed roll: asking again with the same prompt cannot help.
     model_server.script(overflow(20000, 16384))
