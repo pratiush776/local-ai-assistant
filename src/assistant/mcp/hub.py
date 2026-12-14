@@ -523,6 +523,7 @@ def list_tools(server: Server) -> list:
 NOT_CONNECTED = "is not connected right now"
 MAY_HAVE_RUN = "It may or may not have been carried out."
 NOT_ACCEPTED = "did not accept the call just now"
+LIMITED = "is being asked too often right now"  # HTTP 429: the call was not carried out
 BREAKS = "returned a result that does not match its own description."
 FAILED = "failed: "
 ANSWERED_WITH_AN_ERROR = "answered with an error: "
@@ -611,6 +612,12 @@ def _refused(server: Server, exc: MCPError) -> ToolResult:
     server's text, so it is read like any result of the tool."""
     message = " ".join(str(exc.message).split())[:ERROR_MOST]
     if exc.code == INTERNAL_ERROR and message == NO_REASON:
+        if signin.refused_with(getattr(server, "url", None)) == signin.TOO_MANY:
+            return ToolResult(
+                f"{server.name} {LIMITED}, so the call was not carried out. Wait a "
+                "few minutes before trying again, and tell the user.",
+                failed=True,
+            )
         # The toolkit's own words for an HTTP answer that carried no reason (it keeps
         # the status to itself). Seen 2026-12-04 from Google after 28 calls in six
         # seconds; it answered again twenty seconds later.

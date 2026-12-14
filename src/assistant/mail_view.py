@@ -583,6 +583,8 @@ def _sent(
             raise app_view.Conflict("unanswered")
         if hand is not None and hand.asked and hand.answer.result() is False:
             raise app_view.Conflict("declined")
+        if hub.LIMITED in str(sent):
+            raise app_view.Conflict("limited")  # refused for its rate: not sent
         # The words of a send whose outcome is not known are the hub's, never Gmail's.
         if hub.may_have_run(door.server, sent):
             raise app_view.Conflict("unconfirmed")

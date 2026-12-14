@@ -663,7 +663,9 @@ def test_mail_read_under_a_temporary_database_is_kept_in_it(box, db):
 
 
 def test_a_run_of_failing_syncs_is_logged_once(box, caplog):
-    box.hub.failing = "gmail did not accept the call just now."
+    box.hub.failing = (
+        "gmail answered with an error: unavailable"  # not a limit: no rest
+    )
     with caplog.at_level(logging.WARNING, logger="assistant.mail_copy"):
         mail_copy.sync()
         mail_copy.sync()
@@ -694,3 +696,36 @@ def test_a_text_gmail_no_longer_has_is_skipped(box, db, monkeypatch):
     kept = {row["id"]: row["thread"] for row in rows(db)}
     assert kept[gone] is None
     assert sum(1 for text in kept.values() if text) == len(kept) - 1
+
+
+def test_a_sync_google_limits_asks_nothing_more_and_rests(box, monkeypatch, caplog):
+    """Asked too often, the sync stops at the first refusal and rests, the rest
+    doubling: one that goes on asking keeps Google's limit on for the person's own
+    calls too (seen 2026-12-14)."""
+    from assistant.mcp import hub
+
+    asked = []
+    limited = ToolResult(
+        f"gmail {hub.LIMITED}, so the call was not carried out.", failed=True
+    )
+
+    def refused(gmail, query):
+        asked.append(query)
+        return limited
+
+    monkeypatch.setattr(mail_copy, "_window", refused)
+    now = [1000.0]
+    monkeypatch.setattr(mail_copy.time, "monotonic", lambda: now[0])
+
+    with caplog.at_level("WARNING", logger="assistant.mail_copy"):
+        mail_copy.sync()
+        assert len(asked) == 1  # the other lists are not asked
+        mail_copy.sync()
+        assert len(asked) == 1  # resting
+        now[0] += mail_copy.REST_SECONDS + 1
+        mail_copy.sync()
+        assert len(asked) == 2
+        now[0] += mail_copy.REST_SECONDS + 1
+        mail_copy.sync()
+        assert len(asked) == 2  # the second rest is twice as long
+    assert "rests 10 minutes" in caplog.text and "rests 20 minutes" in caplog.text

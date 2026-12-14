@@ -857,3 +857,21 @@ def test_no_tool_of_the_model_sends_or_reaches_gmails_send(gmail_calls):
     called = {name for name, _ in gmail_calls.calls}
     assert "search_threads" in called and "label_thread" in called
     assert sends(gmail_calls) == []
+
+
+def test_a_send_gmail_refuses_for_its_rate_is_known_not_to_be_sent(
+    client, model_server, gmail_calls
+):
+    """Google's HTTP 429 refuses a call before it is carried out: the person is told
+    nothing was sent, not that it could not be confirmed (seen 2026-12-14)."""
+    did = seed()
+    gmail_calls.answer = ToolResult(
+        f"gmail {hub.LIMITED}, so the call was not carried out. Wait a few minutes "
+        "before trying again, and tell the user.",
+        failed=True,
+    )
+
+    answer = act(client, did, action="send", fields=shown(did), thread_id=None)
+
+    assert (answer.status_code, answer.json()) == (409, {"error": "limited"})
+    assert stored(did) is not None

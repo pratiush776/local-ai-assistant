@@ -19,6 +19,7 @@ import logging
 import re
 import socket
 import threading
+import time
 import webbrowser
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
@@ -194,6 +195,22 @@ log = logging.getLogger(__name__)
 _REASON = re.compile(r'"status"\s*:\s*"([A-Z_]{3,40})"')
 
 
+# The status of the last HTTP answer that refused a request, by host, and when.
+_REFUSED: dict[str, tuple[float, int]] = {}
+TOO_MANY = 429  # the server is asked too often: the request was not carried out
+
+
+def refused_with(url: str | None, within: float = 5.0) -> int | None:
+    """The status of the HTTP answer that refused a request to `url`'s host in the last
+    `within` seconds; None when none did. It tells a call refused for its rate
+    (`TOO_MANY`) from one the toolkit reports with no reason."""
+    host = urlsplit(url).hostname if url else None
+    last = _REFUSED.get(host or "")
+    if last is None or time.monotonic() - last[0] > within:
+        return None
+    return last[1]
+
+
 async def _refusals(response: httpx2.Response) -> None:
     """Logs an HTTP answer that refuses a request: its status and, when the body names
     one, the server's one-word reason; nothing else of the body, which may carry the
@@ -210,6 +227,7 @@ async def _refusals(response: httpx2.Response) -> None:
         reason = f" ({found[1]})" if found else ""
     except httpx2.HTTPError:
         pass
+    _REFUSED[response.request.url.host] = (time.monotonic(), response.status_code)
     log.log(
         logging.INFO if response.status_code == 401 else logging.WARNING,
         "%s answered HTTP %d%s",

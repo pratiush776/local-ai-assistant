@@ -613,6 +613,21 @@ def erase() -> None:
 
 _running = threading.Lock()  # one sync at a time
 _failing = False  # the last sync failed: the next failure is not logged again
+# Asked too often (Google's HTTP 429, or its refusal with no reason), the sync rests:
+# no sync before `_rest_until`, the rest doubling with each one in a row up to
+# `REST_MOST_SECONDS`. A sync that goes on asking keeps the limit on, for the person's
+# own calls too (seen 2026-12-14: a send refused while the sync was being refused).
+REST_SECONDS = 600.0
+REST_MOST_SECONDS = 3600.0
+_rests = 0
+_rest_until = 0.0
+
+
+def _limited(failure: object) -> bool:
+    """Whether a failed call's answer says Google is limiting how often it is asked."""
+    from assistant.mcp import hub  # the door's own hub: not at import
+
+    return hub.LIMITED in str(failure) or hub.NOT_ACCEPTED in str(failure)
 
 
 def sync() -> None:
@@ -622,7 +637,9 @@ def sync() -> None:
     no list not read for `OFF_LIST_SECONDS` deleted. Nothing while another sync runs.
     Never raises: Google's failure is logged once for a run of failing syncs, a fault
     of the code each time."""
-    global _failing
+    global _failing, _rests, _rest_until
+    if time.monotonic() < _rest_until:
+        return  # resting: Google is limiting how often it is asked
     if not _running.acquire(blocking=False):
         return
     try:
@@ -632,6 +649,15 @@ def sync() -> None:
         return
     finally:
         _running.release()
+    if any(_limited(failure) for failure in failures):
+        _rests += 1
+        rest = min(REST_MOST_SECONDS, REST_SECONDS * 2 ** (_rests - 1))
+        _rest_until = time.monotonic() + rest
+        log.warning(
+            "the copy of the mail rests %d minutes: Gmail limits it", rest // 60
+        )
+    else:
+        _rests = 0
     first, _failing = not _failing, bool(failures)
     if failures and first:
         log.warning(
@@ -653,6 +679,8 @@ def _sync() -> list[str]:
         found = _window(gmail, gmail.lists[name])
         if isinstance(found, ToolResult):
             failures.append(f"the {name} list: {found}")
+            if _limited(found):
+                return failures  # asked too often: nothing more is asked this run
             continue
         if not _kept_while_signed_in(gmail, box, _keep_list, name, found):
             return failures  # signed out meanwhile: nothing is written back

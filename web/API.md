@@ -972,6 +972,7 @@ Besides the refusals above:
 | `send_answer` with no question waiting on the draft, or another question's id | `409` `{"error": "unanswered"}` |
 | `send_answer` of Cancel | `409` `{"error": "declined"}` |
 | `send` (or its `send_answer`) whose question was not answered in time | `409` `{"error": "unanswered"}` |
+| `send` (or its `send_answer`) refused by Gmail for being asked too often (HTTP 429): nothing was sent | `409` `{"error": "limited"}` |
 | `send` (or its `send_answer`) where Gmail asked something Splash can't answer here, or asked again | `409` `{"error": "unanswerable"}` |
 
 The page says a refusal under the draft's form, the field it is about taking the focus:
