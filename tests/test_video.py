@@ -171,6 +171,8 @@ def test_a_video_is_made_in_pieces_each_continuing_from_the_end_of_the_last(
     done = ended(job.id, db)
 
     assert done.state == "done" and done.step == done.steps == 33
+    assert done.done_line in jobs.SAID_DONE[jobs.VIDEO]
+    assert jobs.said(done) == done.done_line
     assert len(done.step_ends) == 33 and list(done.step_ends) == sorted(done.step_ends)
     first, second, third = runs(engine.log)
     folder = str(db.parent / jobs.SCRATCH / job.id)

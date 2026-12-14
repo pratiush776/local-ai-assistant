@@ -54,6 +54,7 @@ folder is removed.
 import json
 import logging
 import os
+import random
 import re
 import secrets
 import shutil
@@ -130,7 +131,13 @@ CROSSFADE_SECONDS = 0.1  # the sound of two pieces is blended over this at each 
 _STEP_ENDS = "step_ends TEXT NOT NULL DEFAULT '[]'"  # a JSON list of seconds
 _STAGE = "stage TEXT NOT NULL DEFAULT 'waiting'"
 _HELD = "held TEXT"  # one of `HOLDS` while the job is held; NULL when it is not
-_ADDED = {"step_ends": _STEP_ENDS, "stage": _STAGE, "held": _HELD}
+_DONE_LINE = "done_line TEXT"  # one of `SAID_DONE`, once the job is done
+_ADDED = {
+    "step_ends": _STEP_ENDS,
+    "stage": _STAGE,
+    "held": _HELD,
+    "done_line": _DONE_LINE,
+}
 
 # The sentence the person reads for each way a job fails.
 FAILED = "The picture could not be made."
@@ -141,14 +148,39 @@ VIDEO_FAILED = "The video could not be made."
 VIDEO_NO_MEMORY = "There was not enough memory to make the video."
 VIDEO_RESTARTED = "Splash was restarted before the video was finished."
 VIDEO_NO_DISK = "There was not enough free disk space to make the video."
-# What Splash says once a job has ended (`said`), by its kind: done, and failed with the
-# job's own sentence after the colon.
-SAID_DONE = {KIND: "Your picture is ready.", VIDEO: "Your video is ready."}
+# What Splash says once a job has ended (`said`), by its kind: done, one of a few
+# (`pick`, kept with the job as it is done), and failed with the job's own sentence after
+# the colon.
+SAID_DONE = {
+    KIND: (
+        "Your picture is ready.",
+        "Here's your picture.",
+        "Done. Here it is.",
+        "Finished drawing. Take a look.",
+    ),
+    VIDEO: (
+        "Your video is ready.",
+        "Here's your video.",
+        "Done. Here it is.",
+        "Finished. Take a look.",
+    ),
+}
 # What Splash says as it asks about a job's prompt, by its kind, when the model wrote no
-# words of its own before its request (`engine`): the card follows it.
+# words of its own before its request (`engine`): one of a few (`pick`), and the card
+# follows it.
 SAID_PROMPT = {
-    KIND: "I wrote a prompt for your picture. Have a look before I draw it.",
-    VIDEO: "I wrote a prompt for your video. Have a look before I make it.",
+    KIND: (
+        "I wrote a prompt for your picture. Have a look before I draw it.",
+        "Here's the prompt I'd draw from. Take a look first.",
+        "I turned that into a prompt. Check it, and I'll start drawing.",
+        "The prompt is ready. Have a look, then I'll draw it.",
+    ),
+    VIDEO: (
+        "I wrote a prompt for your video. Have a look before I make it.",
+        "Here's the prompt I'd make it from. Take a look first.",
+        "I turned that into a prompt. Check it, and I'll start on the video.",
+        "The prompt is ready. Have a look, then I'll make it.",
+    ),
 }
 SAID_FAILED = {
     KIND: "I couldn't draw that picture: {error}",
@@ -182,7 +214,8 @@ class Job:
     in order; `seconds` how long it really worked, once it is ``done``; `attachment_id`
     its picture or video, once it is ``done``; `error` the sentence for the person,
     once it is ``failed``; `stage` what a video job is doing (one of `STAGES`); `held`
-    why it may not start yet (one of `HOLDS`) while it is held, else None."""
+    why it may not start yet (one of `HOLDS`) while it is held, else None; `done_line`
+    what Splash says of it once it is ``done`` (one of `SAID_DONE`, `said`)."""
 
     n: int
     id: str
@@ -204,6 +237,7 @@ class Job:
     error: str | None
     stage: str = "waiting"
     held: str | None = None
+    done_line: str | None = None
 
 
 def usable(engine: machine.Pictures) -> bool:
@@ -253,6 +287,7 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
                 {_STEP_ENDS},
                 {_STAGE},
                 {_HELD},
+                {_DONE_LINE},
                 made_at       TEXT NOT NULL,
                 started_at    TEXT,
                 ended_at      TEXT,
@@ -444,18 +479,41 @@ def page(job: Job, *, db_path: Path) -> dict:
 
 
 def said(job: Job) -> str | None:
-    """What Splash says of the job once it ended: `SAID_DONE` when it is ``done``,
-    `SAID_FAILED` with its sentence when it ``failed``; None for any other (a cancelled
-    job was the person's own doing). The sentence goes on after the colon in lower case,
-    except a name (Splash) it starts with."""
+    """What Splash says of the job once it ended: its `done_line` when it is ``done``
+    (the first of `SAID_DONE` for a job done before jobs kept one), `SAID_FAILED` with
+    its sentence when it ``failed``; None for any other (a cancelled job was the
+    person's own doing). The sentence goes on after the colon in lower case, except a
+    name (Splash) it starts with."""
     if job.state == "done":
-        return SAID_DONE[job.kind]
+        return job.done_line or SAID_DONE[job.kind][0]
     if job.state == "failed":
         error = job.error or (VIDEO_FAILED if job.kind == VIDEO else FAILED)
         if not error.startswith("Splash"):
             error = error[:1].lower() + error[1:]
         return SAID_FAILED[job.kind].format(error=error)
     return None
+
+
+def pick(lines: Sequence[str], last: str | None) -> str:
+    """One of `lines` (one kind of what Splash says, `SAID_DONE` or `SAID_PROMPT`) at
+    random, other than `last`, the one of them the chat was told last, so the same
+    sentence does not come twice in a row."""
+    return _choose([line for line in lines if line != last])
+
+
+def _choose(lines: Sequence[str]) -> str:
+    return random.choice(lines)
+
+
+def _last_done_line(job: Job, db_path: Path) -> str | None:
+    """What Splash said of the chat's job of the same kind done last before `job`."""
+    with _connect(db_path) as db:
+        row = db.execute(
+            "SELECT * FROM media_jobs WHERE thread_id = ? AND kind = ? "
+            "AND state = 'done' AND n < ? ORDER BY n DESC LIMIT 1",
+            (job.thread_id, job.kind, job.n),
+        ).fetchone()
+    return None if row is None else said(_job(row))
 
 
 def quality(job: Job, qualities: Mapping[str, machine.Quality]) -> str:
@@ -1128,12 +1186,13 @@ class Worker:
             )
             _fail(job.id, failed, seconds, self.db_path)
             return
+        line = pick(SAID_DONE[job.kind], _last_done_line(job, self.db_path))
         done = _working(
             job.id,
             self.db_path,
             "state = 'done', step = steps, attachment_id = ?, ended_at = ?, "
-            "seconds = ?",
-            (saved["id"], _now(), seconds),
+            "seconds = ?, done_line = ?",
+            (saved["id"], _now(), seconds, line),
         )
         if not done:  # cancelled or gone while it was saved
             self._unsave(job, saved["id"])

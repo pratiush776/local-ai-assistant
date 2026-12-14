@@ -367,6 +367,13 @@ def alive(pid: int) -> bool:
     return True
 
 
+@pytest.fixture
+def first_lines(monkeypatch):
+    """What Splash says of a prompt or a done job is the first of its kind it may say
+    (`jobs.pick`): the first of the set, or the second after the first."""
+    monkeypatch.setattr(jobs, "_choose", lambda lines: lines[0])
+
+
 def picture_started(client, model_server, *, thread_id=None, client_id="c1", **more):
     """A chat whose turn asked for a picture of `FOX`, and the user said yes to its
     card: the chat, and the stream of the yes."""
@@ -657,6 +664,7 @@ def test_the_card_says_what_is_drawn_and_no_time(installed):
 # ---------- a turn that asks for a picture ----------
 
 
+@pytest.mark.usefixtures("first_lines")
 def test_a_clean_turn_asks_and_a_yes_starts_the_job_and_ends_with_no_words(
     client, model_server, db, picture_engine
 ):
@@ -756,6 +764,7 @@ def test_a_clean_turn_asks_and_a_yes_starts_the_job_and_ends_with_no_words(
     assert not os.path.exists(scratch)  # the scratch folder is removed
 
 
+@pytest.mark.usefixtures("first_lines")
 def test_the_models_own_words_before_the_card_are_the_turns_words_after_the_yes(
     client, model_server, db
 ):
@@ -789,23 +798,24 @@ def test_with_no_words_of_the_models_splash_says_it_wrote_a_prompt_and_keeps_it(
     model_server.script(asks_for(FOX))
     thread_id = new_thread(client)
     asked = whole_turn(client, thread_id, "draw me a fox")
-    # said once, before the card
+    # said once, before the card: one of the sentences, picked once
     assert events(asked) == ["turn", "delta", "decision", "done"]
-    assert glued(asked) == WROTE_PROMPT
+    wrote = glued(asked)
+    assert wrote in jobs.SAID_PROMPT[jobs.KIND]
 
     # read back while the card waits, and after a reload: once, before the card
     [turn] = read_thread(client, thread_id)["turns"]
-    assert turn["parts"][0] == {"type": "text", "text": WROTE_PROMPT}
+    assert turn["parts"][0] == {"type": "text", "text": wrote}
     assert [p["type"] for p in turn["parts"]] == ["text", "decision"]
     assert engine.history(thread_id, db_path=db) == [
         {"role": "user", "content": "draw me a fox"},
-        {"role": "assistant", "content": WROTE_PROMPT},
+        {"role": "assistant", "content": wrote},
     ]
     # the chat's first words, which it is named from
     said = record.messages(thread_id, db_path=db)
     assert [(m.role, m.content) for m in said] == [
         ("user", "draw me a fox"),
-        ("assistant", WROTE_PROMPT),
+        ("assistant", wrote),
     ]
 
     messages = answered(client, thread_id, asked[-2]["data"]["request_id"], "yes")
@@ -821,12 +831,14 @@ def test_with_no_words_of_the_models_splash_says_it_wrote_a_prompt_and_keeps_it(
     whole_turn(client, thread_id, "thanks", "c2")
     sent = model_server.chats[-1].json["messages"]
     [asking] = [m for m in sent if m["role"] == "assistant" and m.get("tool_calls")]
-    assert asking["content"] == WROTE_PROMPT
+    assert asking["content"] == wrote
     assert asking["tool_calls"][0]["function"]["name"] == "make_picture"
     said = [m["content"] for m in sent if m["role"] == "assistant" and m["content"]]
-    assert said == [WROTE_PROMPT, "Your picture is ready."]
+    assert said[0] == wrote and said[1] in jobs.SAID_DONE[jobs.KIND]
+    assert len(said) == 2
 
 
+@pytest.mark.usefixtures("first_lines")
 def test_a_request_that_is_refused_has_no_sentence_and_the_one_that_asks_has_it(
     client, model_server, db
 ):
@@ -883,6 +895,7 @@ def video_tool():
     registry.remove(videos.SOURCE)
 
 
+@pytest.mark.usefixtures("first_lines")
 def test_a_video_asked_for_with_no_words_has_its_own_sentence(
     client, model_server, db, video_tool
 ):
@@ -1047,9 +1060,11 @@ def test_a_table_made_before_jobs_kept_their_step_ends_gains_the_column(db):
     job = jobs.get("old", db_path=db)
 
     assert (job.state, job.step, job.step_ends, job.seconds) == ("done", 8, (), 41.0)
+    # done before jobs kept what was said of them: the first sentence, said back then
+    assert job.done_line is None and jobs.said(job) == "Your picture is ready."
     with closing(sqlite3.connect(db)) as opened:
         columns = [row[1] for row in opened.execute("PRAGMA table_info(media_jobs)")]
-    assert columns.count("step_ends") == 1
+    assert columns.count("step_ends") == columns.count("done_line") == 1
     jobs.get("old", db_path=db)  # opened again: the column is not added twice
 
 
@@ -1336,20 +1351,57 @@ def test_the_done_line_is_a_reply_of_its_turn_shown_with_the_job_and_not_a_part(
     done = ended(client, job_in(messages)["id"])
     until(lambda: said_entries(db, thread_id), "the line to be recorded")
 
+    # one of the sentences, picked once: the job read again says the same one
+    said_done = done["said"]
+    assert said_done in jobs.SAID_DONE[jobs.KIND]
+    assert job_of(client, done["id"])["said"] == said_done
     [line] = said_entries(db, thread_id)
-    assert line.kind == "assistant" and line.payload["text"] == "Your picture is ready."
+    assert line.kind == "assistant" and line.payload["text"] == said_done
     assert line.turn_id == jobs.get(done["id"], db_path=db).turn_id
-    assert done["said"] == "Your picture is ready."
     # the line is the job's to show, under its line, not a part of its turn
     [turn] = read_thread(client, thread_id)["turns"]
     assert [p["type"] for p in turn["parts"]] == ["text", "decision"]
-    assert turn["jobs"][0]["said"] == "Your picture is ready."
+    assert turn["jobs"][0]["said"] == said_done
     # the model reads it as Splash's words in the next request
     model_server.script(reply("Glad you like it."))
     whole_turn(client, thread_id, "thanks", "c2")
     sent = model_server.chats[-1].json["messages"]
     said = [m["content"] for m in sent if m["role"] == "assistant"]
-    assert said[-1] == "Your picture is ready."
+    assert said[-1] == said_done
+
+
+# pinned to the first it may say, so a sentence said again would show every time
+@pytest.mark.usefixtures("first_lines")
+def test_two_pictures_in_a_row_in_a_chat_are_not_said_alike(client, model_server, db):
+    thread_id, first = picture_started(client, model_server)
+    ended(client, job_in(first)["id"])
+    until(lambda: said_entries(db, thread_id), "the first line to be recorded")
+    _, second = picture_started(client, model_server, thread_id=thread_id)
+    ended(client, job_in(second)["id"])
+    until(lambda: len(said_entries(db, thread_id)) == 2, "the second line")
+
+    prompts = [
+        m.content
+        for m in record.messages(thread_id, db_path=db)
+        if m.content in jobs.SAID_PROMPT[jobs.KIND]
+    ]
+    assert len(prompts) == 2 and prompts[0] != prompts[1]
+    done = [e.payload["text"] for e in said_entries(db, thread_id)]
+    assert all(line in jobs.SAID_DONE[jobs.KIND] for line in done)
+    assert done[0] != done[1]
+    assert [jobs.said(job) for job in jobs.of_thread(thread_id, db_path=db)] == done
+
+
+@pytest.mark.parametrize(
+    "lines", [*jobs.SAID_PROMPT.values(), *jobs.SAID_DONE.values()]
+)
+def test_a_line_is_one_of_its_kind_and_never_the_one_said_last(lines):
+    assert all(jobs.pick(lines, None) in lines for _ in range(50))
+    for last in lines:
+        picked = {jobs.pick(lines, last) for _ in range(100)}
+        assert picked <= set(lines) - {last}
+    # a sentence of another set takes nothing away
+    assert jobs.pick(lines, "Something else.") in lines
 
 
 def test_a_failed_picture_has_its_line_with_the_jobs_own_sentence(
@@ -1375,6 +1427,7 @@ def test_a_cancelled_picture_has_no_line(client, model_server, db, monkeypatch):
     assert said_entries(db, thread_id) == []
 
 
+@pytest.mark.usefixtures("first_lines")
 def test_the_line_waits_while_a_later_question_waits_and_lands_after_its_answer(
     client, model_server, db, monkeypatch
 ):
@@ -1413,6 +1466,7 @@ def test_the_line_waits_while_a_later_question_waits_and_lands_after_its_answer(
     assert "Your picture is ready." in said
 
 
+@pytest.mark.usefixtures("first_lines")
 def test_a_message_sent_while_it_draws_comes_before_the_line(
     client, model_server, db, monkeypatch
 ):

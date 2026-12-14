@@ -63,7 +63,8 @@
 //                  5) until it is cancelled; "fail" makes it fail as its third step
 //                  ends. "paint …" is the same with no words of the model's: Splash
 //                  says it wrote a prompt ("I wrote a prompt for your picture. Have a
-//                  look before I draw it.") before the card, as the backend does. Each chat
+//                  look before I draw it.", always the first of the backend's few) before
+//                  the card, as the backend does. Each chat
 //                  has its own line of jobs (so a job held in one test never holds up
 //                  another's): a second picture asked for in a chat waits behind the first,
 //                  its `ahead` saying how many. `GET /v0/jobs/{id}` reads a job and

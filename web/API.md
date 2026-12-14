@@ -265,9 +265,10 @@ can turn them on in Settings, under Pictures."` One picture is drawn at a time; 
 others wait in the order they were asked for. When the assistant asks for a picture or a video with no words of its own, in a
 turn that has shown none, the backend says one sentence before the card, as `delta`
 text and as that reply's text (read back as a `text` part before the `decision`, and
-read by the model on later turns): `"I wrote a prompt for your picture. Have a look
-before I draw it."`, or for a video `"I wrote a prompt for your video. Have a look before
-I make it."` Words the assistant wrote itself take its place. The page follows the job with
+read by the model on later turns): one of a few, such as `"I wrote a prompt for your
+picture. Have a look before I draw it."`, or for a video `"I wrote a prompt for your
+video. Have a look before I make it."`, not the one the chat was told last. Words the
+assistant wrote itself take its place. The page follows the job with
 `GET /v0/jobs/{job_id}` (or by reading the chat again); once it is `done`, its picture
 is in `attachment`, read like any picture of the chat
 (`GET /v0/threads/{id}/attachments/{attachment_id}`), and also in its turn's
@@ -288,7 +289,9 @@ drawn, as for a video (see "Making a video", `away` with `kind` `"picture"`); ot
 nothing is put away for a picture.
 
 **What Splash says once it ended.** A job that ended `done` or `failed` has `said`, a
-sentence written by the backend: `"Your picture is ready."`, `"Your video is ready."`,
+sentence written by the backend: once `done`, one of a few for its kind, such as
+`"Your picture is ready."` or `"Your video is ready."` (not the one said last of the
+chat's job of that kind, and the same one on every read); once `failed`,
 `"I couldn't draw that picture: <its error, from a small letter unless it starts with
 Splash>"` or `"I couldn't make that video: <its error>"`; a cancelled job has none. The
 backend also keeps the sentence in the chat as a reply of the turn that asked for the

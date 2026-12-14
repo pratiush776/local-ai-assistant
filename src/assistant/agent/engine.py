@@ -2114,7 +2114,8 @@ def _prompt_line(
     turn: _Turn, text: str, cut_by: str | None, asked_for: list[dict]
 ) -> str:
     """The sentence code writes as the text of a reply that asks for a picture or a
-    video and has no words (`jobs.SAID_PROMPT`), so the card does not come in silence:
+    video and has no words (one of `jobs.SAID_PROMPT`, not the one the chat was told
+    last: `jobs.pick`), so the card does not come in silence:
     the prompt the card shows took the model a while to write. Only for a reply that
     was not cut, in a turn that has shown no words and is not wrapping up, whose one
     request is for such a tool and goes on to its card as `_resolve` takes it: on the
@@ -2140,7 +2141,17 @@ def _prompt_line(
     eligible = turn.trust_eligible()
     if security.check_call(tool, args, tainted=tainted, eligible=eligible) is not None:
         return ""
-    return jobs.SAID_PROMPT[kind]
+    lines = jobs.SAID_PROMPT[kind]
+    told = record.messages(turn.thread_id, db_path=turn.db_path)
+    last = next(
+        (
+            m.content
+            for m in reversed(told)
+            if m.role == "assistant" and m.content in lines
+        ),
+        None,
+    )
+    return jobs.pick(lines, last)
 
 
 def _shown_after_step(
