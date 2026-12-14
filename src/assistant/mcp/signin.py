@@ -15,9 +15,11 @@ sign-in page.
 
 import asyncio
 import html
+import logging
 import re
 import socket
 import threading
+import time
 import webbrowser
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
@@ -187,10 +189,60 @@ def provider(server: Server, *, interactive: bool) -> _Provider:
     return _Provider(server, _Callback(printed=True) if interactive else None)
 
 
+log = logging.getLogger(__name__)
+
+# Google's one-word reason in the body of an HTTP error ("RESOURCE_EXHAUSTED").
+_REASON = re.compile(r'"status"\s*:\s*"([A-Z_]{3,40})"')
+
+
+# The status of the last HTTP answer that refused a request, by host, and when.
+_REFUSED: dict[str, tuple[float, int]] = {}
+TOO_MANY = 429  # the server is asked too often: the request was not carried out
+
+
+def refused_with(url: str | None, within: float = 5.0) -> int | None:
+    """The status of the HTTP answer that refused a request to `url`'s host in the last
+    `within` seconds; None when none did. It tells a call refused for its rate
+    (`TOO_MANY`) from one the toolkit reports with no reason."""
+    host = urlsplit(url).hostname if url else None
+    last = _REFUSED.get(host or "")
+    if last is None or time.monotonic() - last[0] > within:
+        return None
+    return last[1]
+
+
+async def _refusals(response: httpx2.Response) -> None:
+    """Logs an HTTP answer that refuses a request: its status and, when the body names
+    one, the server's one-word reason; nothing else of the body, which may carry the
+    server's own words. The toolkit keeps the status to itself (`hub.NO_REASON`), and
+    without it a call refused for its rate can not be told from one refused for its
+    sign-in. A 401 is the sign-in's own business (it is renewed and the request made
+    again), so it is not a warning."""
+    if response.status_code < 400:
+        return
+    reason = ""
+    try:
+        body = (await response.aread())[:2000].decode("utf-8", "replace")
+        found = _REASON.search(body)
+        reason = f" ({found[1]})" if found else ""
+    except httpx2.HTTPError:
+        pass
+    _REFUSED[response.request.url.host] = (time.monotonic(), response.status_code)
+    log.log(
+        logging.INFO if response.status_code == 401 else logging.WARNING,
+        "%s answered HTTP %d%s",
+        response.request.url.host,
+        response.status_code,
+        reason,
+    )
+
+
 def transport(server: Server, auth: OAuthClientProvider, stack: AsyncExitStack) -> Any:
     """The streamable-HTTP transport to `server` with every request signed by `auth`;
-    its HTTP client is closed with `stack`."""
+    its HTTP client is closed with `stack`. An answer that refuses a request is logged
+    by its status (`_refusals`)."""
     http = create_mcp_http_client(auth=auth)
+    http.event_hooks["response"].append(_refusals)
     stack.push_async_callback(http.aclose)
     return streamable_http_client(server.url, http_client=http)
 

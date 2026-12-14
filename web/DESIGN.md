@@ -500,15 +500,21 @@ larger one would cover the next marker and the lines above and below; the tag is
 2.75rem target. A marker that names nothing cited is not drawn.
 Under the finished answer, 0.875rem below it, one row: a muted label in `meta` in front,
 "Sources" when the answer cites anything, "Read" when it cites nothing, then one tag per
-source, all of one shape: a paper pill with a hairline edge, 2.75rem tall, holding the
-number (`mark`, muted, cited ones only), the kind's line icon (1rem, muted) and the
-source's name in `chip`, semibold. A tag read and not cited has no number and its name in
-muted ink: the same pill, quieter. At most four tags show; the rest fold behind a last tag
-of the same quiet shape, "+N more", a button (`aria-expanded`) that opens them in place
-and becomes "Fewer". The cited come first, so they are never folded away before the rest.
-The tags wrap, and stack at a narrow width; a long name is cut with an ellipsis. While the
-answer is written no marker shows and there are no tags; a turn that read nothing has
-none, and no label or empty row.
+source, all of one shape: a small paper chip with a hairline edge, 1.75rem tall, holding
+the number (`mark`, muted, cited ones only), the kind's line icon (0.875rem, muted) and the
+source's name in `meta`, semibold. A tag read and not cited has no number and its name in
+muted ink: the same chip, quieter. The chip is small, its target is not: an unseen area
+reaches 0.5rem above and below it, a whole 2.75rem on every pointer, inside the row's own
+room so it covers no other target. Folded, the row keeps to one line at every width and
+never wraps: at most three tags show from the `wide` switch up and two under it, then a
+last tag of the same quiet shape, "+N" (read out "N more sources"), a button
+(`aria-expanded`) that opens the rest in place, where they may wrap onto more lines (with
+1rem between them, so their targets touch and never overlap), and becomes "Fewer". The
+cited come first, so they are never folded away before the rest. When room is short a name
+is cut with an ellipsis, and no tag is wider than 12rem, so one long name cannot take the
+row; its whole name is still read out and shows in its panel. While the answer is written
+no marker shows and there are no tags; a turn that read nothing has none, and no label or
+empty row.
 
 **The source's panel.** Every marker and every tag, cited or not, is a button that opens
 its source's panel; while it is open, that source's marker and tag are drawn pressed

@@ -324,8 +324,11 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
     dispatch({ type: 'answer', outcome })
   }
 
-  /** The question's Send, or its Cancel: the app's own sends, or closes; Gmail's is answered. */
-  async function answerQuestion(accept: boolean) {
+  /**
+   * The question's Send, or its Cancel: the app's own sends, or closes; Gmail's is answered,
+   * with the option picked (`choice`, its position) where Gmail asks a choice.
+   */
+  async function answerQuestion(accept: boolean, choice?: number) {
     if (confirming === null || confirming.saving) return
     const answering = confirming.asks
     if (answering === undefined) {
@@ -335,7 +338,7 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
     }
     waitingAsk.current = null
     dispatch({ type: 'send' })
-    dispatch({ type: 'answer', outcome: await answerDraft(open, { id: answering.id, accept }) })
+    dispatch({ type: 'answer', outcome: await answerDraft(open, { id: answering.id, accept, choice }) })
   }
 
   // Asked whether to discard, the focus is on "Keep editing".
@@ -531,7 +534,7 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
       deleteRef={deleteButton}
       cancelRef={notYetButton}
       onSend={() => void pressSend()}
-      onAnswer={(accept) => void answerQuestion(accept)}
+      onAnswer={(accept, choice) => void answerQuestion(accept, choice)}
       onEdit={() => {
         if (erasing) {
           dispatch({ type: 'cancel' })
@@ -623,7 +626,8 @@ export function DraftFoot({
   deleteRef: RefObject<HTMLButtonElement | null>
   cancelRef: RefObject<HTMLButtonElement | null>
   onSend: () => void
-  onAnswer: (accept: boolean) => void
+  /** Cancel (`false`), Send, or the option picked of Gmail's choice (`choice`, its position). */
+  onAnswer: (accept: boolean, choice?: number) => void
   onEdit: () => void
   onDelete: () => void
   onKeep: () => void
@@ -635,6 +639,8 @@ export function DraftFoot({
   const asking = confirming !== null && !pressed
   const answering = asking && confirming.saving
   const asks = confirming?.asks
+  // Gmail's own options, when it asks a choice: one button each, in its words and order.
+  const choices = asking ? (asks?.choices ?? null) : null
   const line = foot.mode === 'actions' || foot.mode === 'erasing' ? foot.line : null
   const detail = foot.mode === 'actions' ? foot.detail : undefined
   const busy = pressed || (erasing?.saving ?? false)
@@ -642,7 +648,9 @@ export function DraftFoot({
   const title = `${sendTo(open.to)} · ${open.subject}`
 
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-2.5 @max-[32rem]:grid-cols-1">
+    <div
+      className={`grid items-start gap-x-4 gap-y-2.5 @max-[32rem]:grid-cols-1 ${choices ? 'grid-cols-1' : 'grid-cols-[minmax(0,1fr)_auto]'}`}
+    >
       {/* The words: the question's, or a refusal's; both in one cell. */}
       <div className="grid min-w-0 *:col-start-1 *:row-start-1">
         <div className={`min-w-0 ${shown(asking)}`}>
@@ -719,7 +727,7 @@ export function DraftFoot({
           role="group"
           aria-labelledby={ids.sendQuestion}
           onKeyDown={escapeKey(() => onAnswer(false), asking)}
-          className={`flex items-center gap-2 ${shown(asking)}`}
+          className={`flex items-center gap-2 ${choices ? 'flex-wrap justify-end @max-[32rem]:justify-start ' : ''}${shown(asking)}`}
         >
           <button
             ref={cancelRef}
@@ -729,19 +737,37 @@ export function DraftFoot({
           >
             Cancel
           </button>
-          <button
-            type="button"
-            aria-disabled={answering || undefined}
-            onClick={() => {
-              if (!answering) onAnswer(true)
-            }}
-            className={FILLED}
-          >
-            <SwapLabel swapped={answering} to={SENDING}>
-              <SendIcon />
-              Send
-            </SwapLabel>
-          </button>
+          {choices ? (
+            // One weight for all: Splash does not know which of Gmail's options sends.
+            choices.map((label, index) => (
+              <button
+                key={index}
+                type="button"
+                title={label}
+                aria-disabled={answering || undefined}
+                onClick={() => {
+                  if (!answering) onAnswer(true, index)
+                }}
+                className={`${QUIET} max-w-64`}
+              >
+                <span className="truncate">{label}</span>
+              </button>
+            ))
+          ) : (
+            <button
+              type="button"
+              aria-disabled={answering || undefined}
+              onClick={() => {
+                if (!answering) onAnswer(true)
+              }}
+              className={FILLED}
+            >
+              <SwapLabel swapped={answering} to={SENDING}>
+                <SendIcon />
+                Send
+              </SwapLabel>
+            </button>
+          )}
         </div>
       </div>
     </div>

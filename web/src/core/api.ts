@@ -243,7 +243,7 @@ export type ActResult =
  */
 export type SendResult =
   | { kind: 'done'; changed: Ref[]; line: string | null; note: string | null }
-  | { kind: 'asks'; asks: { id: string; text: string } }
+  | { kind: 'asks'; asks: { id: string; text: string; choices: string[] | null } }
   | { kind: 'refused'; reason: 'waiting' | 'busy' | 'away' }
 
 /**
@@ -289,7 +289,7 @@ export function createApi(base: string) {
           changed?: Ref[]
           line?: string | null
           note?: string | null
-          asks?: { id?: unknown; text?: unknown }
+          asks?: { id?: unknown; text?: unknown; choices?: unknown }
         }
       }
     | { kind: 'refused'; reason: 'waiting' | 'busy' | 'away' }
@@ -573,13 +573,15 @@ export function createApi(base: string) {
     /**
      * The person's send of the draft `id` (with its fields as shown, `fields`), or their
      * answer to Gmail's own question about it (`answer`: the question's id, and Send or
-     * Cancel), through `.../act`, with the chat in view (`threadId`). An answer may be sent
+     * Cancel, or the option picked where Gmail asks a choice), through `.../act`, with the chat in view (`threadId`). An answer may be sent
      * as the page goes away (`keepalive`). Refused as `act` is.
      */
     sendDraft: async (
       id: string,
       threadId: string | null,
-      send: { fields: Readonly<Record<string, string>> } | { answer: { id: string; accept: boolean } },
+      send:
+        | { fields: Readonly<Record<string, string>> }
+        | { answer: { id: string; accept: boolean; choice?: number } },
       keepalive = false,
     ): Promise<SendResult> => {
       const taken =
@@ -591,14 +593,28 @@ export function createApi(base: string) {
               'send_answer',
               threadId,
               send.answer.id,
-              { answer: send.answer.accept ? 'send' : 'cancel' },
+              // An option of Gmail's choice is named by its position, in figures.
+              {
+                answer: !send.answer.accept
+                  ? 'cancel'
+                  : send.answer.choice === undefined
+                    ? 'send'
+                    : String(send.answer.choice),
+              },
               keepalive,
             )
       if (taken.kind === 'refused') return taken
       const { body } = taken
       const asks = body.asks
       if (asks && typeof asks.id === 'string' && typeof asks.text === 'string') {
-        return { kind: 'asks', asks: { id: asks.id, text: asks.text } }
+        const listed: unknown = asks.choices
+        const choices = Array.isArray(listed)
+          ? listed.flatMap((option: unknown) => {
+              const label = (option as { label?: unknown } | null)?.label
+              return typeof label === 'string' ? [label] : []
+            })
+          : null
+        return { kind: 'asks', asks: { id: asks.id, text: asks.text, choices } }
       }
       return { kind: 'done', changed: body.changed ?? [], line: body.line ?? null, note: body.note ?? null }
     },

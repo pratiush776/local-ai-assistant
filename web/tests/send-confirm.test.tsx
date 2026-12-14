@@ -25,7 +25,7 @@ const DRAFT: OpenDraft = {
   reply: null,
   confirms: true,
 }
-const ASKS = { id: 'ask-1', text: 'Send this email to priya.shah@example.com?' }
+const ASKS = { id: 'ask-1', text: 'Send this email to priya.shah@example.com?', choices: null }
 const run = (events: Parameters<typeof footAfter<DraftFields>>[1][], from: Foot<DraftFields> = FOOT_AT_START) =>
   events.reduce(footAfter<DraftFields>, from)
 
@@ -113,8 +113,53 @@ describe("Gmail's own confirmation, in the draft's foot", () => {
     expect(seen.match(/bg-ink text-paper/g)).toHaveLength(1)
   })
 
+  it('a choice Gmail asks shows its own options as buttons of one weight, with Cancel, and no Send of ours', () => {
+    const choices = ['Allow once', 'Always allow this tool', "Don't allow", '<i>Never</i>']
+    const asks = { id: 'a', text: 'Allow mcp to use send_message?', choices }
+    const html = foot({ mode: 'confirming', line: null, saving: false, asks })
+    const group = /<div role="group" aria-labelledby="send-question" class="([^"]*)">(.*?)<\/div>/.exec(html)
+    expect(group, 'the question is laid out').not.toBeNull()
+    const [, classes, buttons] = group!
+    expect(classes).not.toContain('invisible')
+    expect(classes).toContain('flex-wrap')
+    const labels = [...buttons.matchAll(/<button[^>]*>(?:<span[^>]*>)?(.*?)(?:<\/span>)?<\/button>/g)].map((m) => m[1])
+    expect(labels).toEqual(['Cancel', 'Allow once', 'Always allow this tool', 'Don&#x27;t allow', '&lt;i&gt;Never&lt;/i&gt;'])
+    expect(buttons).not.toContain('bg-ink text-paper') // none is drawn as the one that sends
+    expect(buttons).not.toContain('<i>')
+  })
+
+  it('a choice is answered with the position of the option picked, in figures', async () => {
+    const sent: unknown[] = []
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)))
+      return Response.json({ changed: [DRAFT.ref], line: null, note: null })
+    })
+    const api = createApi('http://backend')
+    await api.sendDraft('draft-2', null, { answer: { id: 'a', accept: true, choice: 1 } })
+    await api.sendDraft('draft-2', null, { answer: { id: 'a', accept: false, choice: 1 } })
+    expect(sent).toMatchObject([
+      { action: 'send_answer', text: 'a', fields: { answer: '1' } },
+      { action: 'send_answer', text: 'a', fields: { answer: 'cancel' } },
+    ])
+  })
+
+  it('the question the backend sends carries its options, or none', async () => {
+    const asks = { id: 'a', text: 'Allow?', choices: [{ label: 'Allow once' }, { label: "Don't allow" }, { nope: 1 }] }
+    vi.stubGlobal('fetch', async () => Response.json({ asks }))
+    const fields = { to: DRAFT.to, subject: DRAFT.subject, body: DRAFT.body }
+    expect(await createApi('http://backend').sendDraft('draft-2', null, { fields })).toEqual({
+      kind: 'asks',
+      asks: { id: 'a', text: 'Allow?', choices: ['Allow once', "Don't allow"] },
+    })
+    vi.stubGlobal('fetch', async () => Response.json({ asks: { id: 'b', text: 'Send?' } }))
+    expect(await createApi('http://backend').sendDraft('draft-2', null, { fields })).toEqual({
+      kind: 'asks',
+      asks: { id: 'b', text: 'Send?', choices: null },
+    })
+  })
+
   it('Gmail’s words are text: no markup is drawn from them, and they are cut to two lines', () => {
-    const html = foot({ mode: 'confirming', line: null, saving: false, asks: { id: 'a', text: 'Send <b>now</b>?' } })
+    const html = foot({ mode: 'confirming', line: null, saving: false, asks: { id: 'a', text: 'Send <b>now</b>?', choices: null } })
     expect(html).toContain(`${GMAIL_ASKS} Send &lt;b&gt;now&lt;/b&gt;?`)
     expect(html).not.toContain('<b>')
   })

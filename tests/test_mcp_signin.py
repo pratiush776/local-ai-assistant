@@ -778,3 +778,37 @@ def test_the_command_refuses_a_server_without_sign_in(
     assert cli.main(["login", name]) == 1
     assert said in capsys.readouterr().err
     assert cli.main(["logout", name]) == 1
+
+
+def test_an_http_answer_that_refuses_is_logged_by_its_status_and_one_word_reason(
+    caplog,
+):
+    """The toolkit hides the status of an HTTP error; the log keeps it, with Google's
+    one-word reason and none of its sentence (which may name the account)."""
+    import asyncio
+    import logging
+
+    import httpx2
+
+    asked = httpx2.Request("POST", "https://gmailmcp.googleapis.com/mcp/v1")
+    said = {
+        "error": {
+            "code": 429,
+            "message": "Quota exceeded for mara@example.org",
+            "status": "RESOURCE_EXHAUSTED",
+        }
+    }
+    with caplog.at_level(logging.INFO, logger="assistant.mcp.signin"):
+        asyncio.run(signin._refusals(httpx2.Response(429, request=asked, json=said)))
+        asyncio.run(signin._refusals(httpx2.Response(503, request=asked, text="down")))
+        asyncio.run(signin._refusals(httpx2.Response(401, request=asked)))
+        asyncio.run(signin._refusals(httpx2.Response(200, request=asked, json={})))
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (
+            logging.WARNING,
+            "gmailmcp.googleapis.com answered HTTP 429 (RESOURCE_EXHAUSTED)",
+        ),
+        (logging.WARNING, "gmailmcp.googleapis.com answered HTTP 503"),
+        (logging.INFO, "gmailmcp.googleapis.com answered HTTP 401"),
+    ]
+    assert "mara@example.org" not in caplog.text and "Quota exceeded" not in caplog.text

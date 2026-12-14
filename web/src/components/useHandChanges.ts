@@ -358,7 +358,7 @@ export function useHandChanges({
     draft: OpenDraft,
     action: 'edit' | 'delete' | 'send' | 'send_answer',
     fields?: DraftFields,
-    answer?: { id: string; accept: boolean; keepalive?: boolean },
+    answer?: { id: string; accept: boolean; choice?: number; keepalive?: boolean },
   ): Promise<ChangeOutcome> {
     const refused = (word: string | null, detail: string | null = null) =>
       action === 'edit' || action === 'delete' ? refusedDraft(action, word) : refusedSend(word, detail)

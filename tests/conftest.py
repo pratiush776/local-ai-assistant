@@ -285,6 +285,9 @@ def _empty_mail_copy(monkeypatch):
 
     clock = PaceClock()
     monkeypatch.setattr(mail_copy, "PACE", mail_copy._Pace(clock.now, clock.sleep))
+    # and with the sync not resting from a limit an earlier test met
+    monkeypatch.setattr(mail_copy, "_rests", 0)
+    monkeypatch.setattr(mail_copy, "_rest_until", 0.0)
     mail_copy.erase()
 
 

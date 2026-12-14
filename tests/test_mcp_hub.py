@@ -732,11 +732,30 @@ def test_a_hand_call_is_taken_by_one_call_of_its_server_and_entry():
     assert hub._claim(gmail, send) is None
 
 
-def test_a_server_that_asks_for_a_choice_on_a_hand_call_is_declined_as_today(
-    started, tmp_path
+@pytest.mark.parametrize(("said", "held_back"), [(False, True), (2, True), (0, False)])
+def test_a_choice_a_server_asks_on_a_hand_call_is_put_to_the_person(
+    started, tmp_path, said, held_back
 ):
-    """Google's approval question (a choice from a list) is not a plain confirmation:
-    on the person's own call too, it is declined, and the mail is held back."""
+    """Google's approval question (a choice from a list) on the person's own call is
+    theirs to answer: its options are put to them, and what they pick is what Google
+    is answered with. A no, or "Don't allow", holds the mail back; "Allow once" lets
+    it through."""
+    gmail = _asking_gmail(tmp_path)
+    search = dataclasses.replace(
+        gmail.definition.entries[0], omit=("viewUrl", "nextPageToken")
+    )
+    h = started(gmail)
+    hand = hub.HandCall("gmail", search.name, "test")
+    hand.answer.set_result(said)
+    with hub.by_hand(hand):
+        found = h.call("gmail", search, {"query": "in:inbox", "pageSize": 7})
+    assert hand.asked and not hand.unanswerable
+    assert hand.choices == ["Allow once", "Always allow this tool", "Don't allow"]
+    assert (gmail.definition.withheld.say in str(found)) is held_back
+
+
+def test_a_yes_is_no_answer_to_a_choice(started, tmp_path):
+    """A plain yes names none of a choice's options: it is declined."""
     gmail = _asking_gmail(tmp_path)
     search = dataclasses.replace(
         gmail.definition.entries[0], omit=("viewUrl", "nextPageToken")
@@ -747,7 +766,6 @@ def test_a_server_that_asks_for_a_choice_on_a_hand_call_is_declined_as_today(
     with hub.by_hand(hand):
         found = h.call("gmail", search, {"query": "in:inbox", "pageSize": 7})
     assert found == f'{{"resultCountEstimate":"7"}}\n{gmail.definition.withheld.say}'
-    assert hand.unanswerable and not hand.asked
 
 
 SEND = entry("send_message")
@@ -913,7 +931,7 @@ def test_a_declined_question_is_logged_by_its_shape_alone(
     )
     unanswerable = (
         "gmail: a question during the hand call for draft 1 was declined: it is not "
-        "one plain confirmation (form, 1 property: string)"
+        "one plain confirmation or choice (form, 1 property: string)"
     )
     # the model's call, with no hand call on its connection: at debug level only
     assert said == [(logging.DEBUG, unfound), (logging.WARNING, unanswerable)]
@@ -981,3 +999,53 @@ def test_an_entry_marked_to_confirm_is_taken_not_to_once_it_did_not_ask():
     h.stopped_confirming("gmail", marked)
     assert h.confirms("gmail", marked) is False
     assert h.confirms("outlook", marked) is True
+
+
+@pytest.mark.parametrize(
+    ("spec", "options"),
+    [
+        ({"type": "string", "enum": ["A", "B"]}, [("A", "A"), ("B", "B")]),
+        (
+            {"type": "string", "enum": ["A", "B"], "enumNames": ["Allow once", "No"]},
+            [("A", "Allow once"), ("B", "No")],
+        ),
+        (
+            {"oneOf": [{"const": "A", "title": "Allow  once"}, {"const": "B"}]},
+            [("A", "Allow once"), ("B", "B")],
+        ),
+        (
+            {"anyOf": [{"const": 1, "title": "One"}, {"const": 2}]},
+            [(1, "One"), (2, "2")],
+        ),
+        ({"type": "string"}, None),  # no list to pick from
+        ({"type": "string", "enum": ["A"]}, None),  # one option is no choice
+        ({"type": "string", "enum": list("ABCDEFG")}, None),  # more than a few
+        ({"type": "string", "enum": ["A", True]}, None),
+        ({"oneOf": [{"const": "A"}, {"title": "no value"}]}, None),
+    ],
+)
+def test_a_choice_is_one_answer_picked_from_a_few_options(spec, options):
+    form = _form({"type": "object", "properties": {"pick": spec}})
+    assert hub._choice(form) == (None if options is None else ("pick", options))
+
+
+def test_a_form_that_asks_for_more_than_the_choice_is_no_choice():
+    two = {"pick": {"type": "string", "enum": ["A", "B"]}, "note": {"type": "string"}}
+    assert hub._choice(_form({"type": "object", "properties": two})) is None
+    assert hub._choice(_form({"type": "object", "properties": {}})) is None
+
+
+def test_a_call_refused_with_http_429_says_it_was_not_carried_out(monkeypatch):
+    """The toolkit reports any HTTP error with one message and no status; the status
+    the transport saw tells a call refused for its rate, which did not run."""
+    from mcp import MCPError
+
+    gmail = SimpleNamespace(name="gmail", url="https://gmailmcp.googleapis.com/mcp/v1")
+    bare = MCPError(hub.INTERNAL_ERROR, hub.NO_REASON)
+    monkeypatch.setattr(hub.signin, "refused_with", lambda url: 429)
+    limited = hub._refused(gmail, bare)
+    assert hub.LIMITED in str(limited) and limited.failed
+    assert not hub.may_have_run("gmail", limited)
+    monkeypatch.setattr(hub.signin, "refused_with", lambda url: 503)
+    unknown = hub._refused(gmail, bare)
+    assert hub.NOT_ACCEPTED in str(unknown) and hub.may_have_run("gmail", unknown)

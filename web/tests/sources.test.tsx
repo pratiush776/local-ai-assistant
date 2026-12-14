@@ -7,9 +7,12 @@ import { SourceTagRow, SourceTags } from '../src/components/Sources'
 import { createApi } from '../src/core/api'
 import {
   displayNumbers,
+  moreLabel,
   sourceLabel,
   sourceOpen,
   splitMarkers,
+  TAGS_NARROW,
+  TAGS_WIDE,
   tagsFolded,
   tagsShown,
   withoutMarkers,
@@ -364,17 +367,16 @@ describe('the source tags under an answer', () => {
   })
 
   it('numbers the tags 1, 2, … and names each: every one a button, in the order number, icon, name', () => {
-    const html = renderToStaticMarkup(<SourceTags sources={[email, file, page, chat]} />)
-    expect(html).toContain('<span aria-hidden="true" class="flex min-h-11 shrink-0 items-center text-meta text-ink-muted">Sources</span><ul aria-label="Sources"')
-    expect(html.match(/<li /g)).toHaveLength(4)
+    const html = renderToStaticMarkup(<SourceTagRow sources={[email, file, page, chat]} open />)
+    expect(html).toContain('<span aria-hidden="true" class="flex h-7 shrink-0 items-center text-meta text-ink-muted">Sources</span><ul aria-label="Sources"')
     expect(html).toContain(
-      '<button type="button" aria-label="Source 1: Mark&#x27;s email" aria-pressed="false" class="source-tag cursor-pointer"><span class="text-mark text-ink-muted tabular-nums">1</span><span class="flex shrink-0 text-ink-muted [&amp;&gt;svg]:size-4"><svg',
+      '<button type="button" aria-label="Source 1: Mark&#x27;s email" aria-pressed="false" class="source-tag cursor-pointer"><span class="text-mark text-ink-muted tabular-nums">1</span><span class="flex shrink-0 text-ink-muted [&amp;&gt;svg]:size-3.5"><svg',
     )
     expect(html).toContain('</svg></span><span class="min-w-0 truncate">Mark&#x27;s email</span></button>')
     // A web page and a past chat open their panel too: no link, no plain text, no title.
     expect(html).toContain('aria-label="Source 3: tides.example.com" aria-pressed="false" class="source-tag cursor-pointer"')
     expect(html).toContain('aria-label="Source 4: A chat from November 28" aria-pressed="false" class="source-tag cursor-pointer"')
-    expect(html.match(/<button/g)).toHaveLength(4)
+    expect(html.match(/aria-pressed/g)).toHaveLength(4)
     expect(html).not.toContain('<a ')
     expect(html).not.toContain('title=')
   })
@@ -403,28 +405,52 @@ describe('the source tags under an answer', () => {
     expect(uncited).toContain('aria-label="Read: trails.example.org" aria-pressed="true"')
   })
 
-  it('shows at most four tags, the rest behind "+N more", which opens them in place and folds them again', () => {
+  it('shows at most three tags from the wide switch up and two under it, the rest behind "+N", which opens them in place and folds them again', () => {
     const many = [email, file, { ...read, n: 20 }, { ...read, n: 21 }, { ...read, n: 22 }, { ...read, n: 23 }]
-    expect(tagsFolded(many)).toBe(2)
-    expect(tagsShown(many, false).map((s) => s.n)).toEqual([7, 12, 20, 21])
+    expect([TAGS_WIDE, TAGS_NARROW]).toEqual([3, 2])
+    expect(tagsFolded(many, TAGS_WIDE)).toBe(3)
+    expect(tagsFolded(many, TAGS_NARROW)).toBe(4)
+    expect(tagsShown(many, false).map((s) => s.n)).toEqual([7, 12, 20])
     expect(tagsShown(many, true)).toEqual(many)
-    expect(tagsFolded([email, file, read, chat])).toBe(0)
+    expect(tagsFolded([email, file], TAGS_NARROW)).toBe(0)
+    expect(moreLabel(3)).toBe('3 more sources')
+    expect(moreLabel(1)).toBe('1 more source')
 
+    // Folded, on one line: three tags, the third hidden under the switch, then a "+N" for each width.
     const closed = renderToStaticMarkup(<SourceTagRow sources={many} open={false} />)
+    expect(closed).toContain('<ul aria-label="Sources" class="flex min-w-0 gap-x-1.5 flex-nowrap">')
     expect(closed.match(/<li /g)).toHaveLength(5)
-    expect(closed).toContain('<button type="button" aria-expanded="false" class="source-tag source-tag-read cursor-pointer">+2 more</button>')
+    expect(closed.match(/<li class="flex min-w-0">/g)).toHaveLength(2)
+    expect(closed).toContain('<li class="flex min-w-0 max-wide:hidden"><button type="button" aria-label="Read: trails.example.org"')
+    expect(closed).toContain(
+      '<li class="flex shrink-0 wide:hidden"><button type="button" aria-expanded="false" aria-label="4 more sources" class="source-tag source-tag-read cursor-pointer">+4</button></li>',
+    )
+    expect(closed).toContain(
+      '<li class="flex shrink-0 max-wide:hidden"><button type="button" aria-expanded="false" aria-label="3 more sources" class="source-tag source-tag-read cursor-pointer">+3</button></li>',
+    )
+    // Opened: every tag at every width, and the row may wrap; each "+N" reads "Fewer".
     const opened = renderToStaticMarkup(<SourceTagRow sources={many} open />)
-    expect(opened.match(/<li /g)).toHaveLength(7)
-    expect(opened).toContain('<button type="button" aria-expanded="true" class="source-tag source-tag-read cursor-pointer">Fewer</button>')
-    // four or fewer: no fold
-    expect(renderToStaticMarkup(<SourceTags sources={[email, file, read, chat]} />)).not.toContain('aria-expanded')
+    expect(opened).toContain('<ul aria-label="Sources" class="flex min-w-0 gap-x-1.5 flex-wrap gap-y-4">')
+    expect(opened.match(/<li class="flex min-w-0">/g)).toHaveLength(6)
+    expect(opened).not.toContain('flex min-w-0 max-wide:hidden')
+    expect(
+      opened.match(/<button type="button" aria-expanded="true" class="source-tag source-tag-read cursor-pointer">Fewer<\/button>/g),
+    ).toHaveLength(2)
+    // two or fewer: no fold
+    expect(renderToStaticMarkup(<SourceTags sources={[email, read]} />)).not.toContain('aria-expanded')
+    // three: all three from the switch up, two and "+1" under it
+    const three = renderToStaticMarkup(<SourceTags sources={[email, file, read]} />)
+    expect(three.match(/<li /g)).toHaveLength(4)
+    expect(three).toContain('<li class="flex shrink-0 wide:hidden"><button type="button" aria-expanded="false" aria-label="1 more source"')
+    expect(three).not.toContain('flex shrink-0 max-wide:hidden')
     // the tags start folded
-    expect(renderToStaticMarkup(<SourceTags sources={many} />)).toContain('+2 more')
+    expect(renderToStaticMarkup(<SourceTags sources={many} />)).toContain('>+3</button>')
 
     const onMore = vi.fn()
-    const [more] = all(expand(<SourceTagRow sources={many} open={false} onMore={onMore} />), 'button').slice(-1)
-    ;(more.props.onClick as () => void)()
-    expect(onMore).toHaveBeenCalledOnce()
+    for (const more of all(expand(<SourceTagRow sources={many} open={false} onMore={onMore} />), 'button').slice(-2)) {
+      ;(more.props.onClick as () => void)()
+    }
+    expect(onMore).toHaveBeenCalledTimes(2)
   })
 
   it('never folds a cited tag away before one read and not cited', () => {
@@ -434,7 +460,6 @@ describe('the source tags under an answer', () => {
       [7, true],
       [8, true],
       [9, true],
-      [30, false],
     ])
   })
 
@@ -442,7 +467,9 @@ describe('the source tags under an answer', () => {
     const onSource = vi.fn()
     const tree = expand(<SourceTagRow sources={[email, page, read]} open={false} onSource={onSource} />)
     const tag = {} as HTMLElement
-    for (const [button, source] of all(tree, 'button').map((each, i) => [each, [email, page, read][i]] as const)) {
+    const sourceTags = all(tree, 'button').filter((each) => 'aria-pressed' in each.props)
+    expect(sourceTags).toHaveLength(3)
+    for (const [button, source] of sourceTags.map((each, i) => [each, [email, page, read][i]] as const)) {
       ;(button.props.onClick as (event: { currentTarget: HTMLElement }) => void)({ currentTarget: tag })
       expect(onSource).toHaveBeenLastCalledWith(source, tag)
     }

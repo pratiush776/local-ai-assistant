@@ -234,7 +234,7 @@ export type Leaving = (go: () => void) => boolean
  */
 export type DraftAnswer = (
   draft: OpenDraft,
-  answer: { id: string; accept: boolean; keepalive?: boolean },
+  answer: { id: string; accept: boolean; choice?: number; keepalive?: boolean },
 ) => Promise<ChangeOutcome>
 
 /**
@@ -286,6 +286,8 @@ export function refusedSend(word: string | null, detail: string | null = null): 
       return line('The email this answers is no longer in Gmail, so nothing was sent.')
     case 'unreachable':
       return line("Couldn't reach Gmail. Nothing was sent.")
+    case 'limited':
+      return line('Gmail is limiting requests right now, so nothing was sent. Try again in a few minutes.')
     case 'not_sent':
       return line("Gmail didn't send it. The draft is kept.")
     case 'waiting':

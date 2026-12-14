@@ -102,9 +102,15 @@ class Asks:
 
     id: str
     text: str
+    # The labels of the options, when the question is a choice among a few; None when
+    # it is a plain yes or no. The answer names an option by its position.
+    choices: tuple[str, ...] | None = None
 
     def page(self) -> dict:
-        return {"id": self.id, "text": self.text}
+        choices = None
+        if self.choices is not None:
+            choices = [{"label": label} for label in self.choices]
+        return {"id": self.id, "text": self.text, "choices": choices}
 
 
 class Noted(list):
