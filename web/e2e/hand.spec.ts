@@ -25,12 +25,17 @@ async function openApp(page: Page, name: string) {
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
 }
 
-/** Sends `text` from the keyboard, so no press lands outside the island, and waits for the answer. */
+/**
+ * Sends `text` from the keyboard, so no press lands outside the island, and waits for the
+ * answer and for the turn to end: a step's line is drawn while the turn still runs, and a
+ * tick made then is refused as busy.
+ */
 async function say(page: Page, text: string, answer: string | RegExp) {
   await page.getByLabel('Message Splash').focus()
   await page.keyboard.type(text)
   await page.keyboard.press('Enter')
   await expect(page.locator('main').getByText(answer)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
 }
 
 const tick = (page: Page, text: string) =>

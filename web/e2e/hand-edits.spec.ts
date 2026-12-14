@@ -100,7 +100,7 @@ test('the Drafts tab lists the drafts, newest first; one opens to whom it is to,
   await expect(island(page).getByText('Draft 1')).toBeVisible()
   await expect(draftIn(page, 'draft-3')).toBeFocused()
   await expect(island(page).getByText('How about 8:00 at the island trailhead')).toBeVisible()
-  await expect(draftIn(page, 'draft-3').getByText('To mark.davies@example.com')).toBeVisible()
+  await expect(draftIn(page, 'draft-3').getByText('To mark.davies@example.com', { exact: true })).toBeVisible()
   await expect(draftIn(page, 'draft-3').getByText('I will bring the map and some coffee.')).toBeVisible()
   await expect(island(page).getByText('A reply to')).toHaveCount(0)
   await expect(button(page, 'Send this email')).toBeVisible()

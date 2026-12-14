@@ -491,9 +491,11 @@ const DRAFTS_TAB = 'drafts'
 
 /**
  * The drafts as the stand-in starts with them: their id (`draft-<n>`, as the backend's),
- * whom each is to, its subject and text, when it was last changed (minutes ago), and, for
- * a reply, the email it answers (`reply`, an index into `MAIL`; one names an email the copy
- * of the mailbox does not hold, `-1`, so its subject is not known).
+ * whom each is to, its subject and text, when it was last changed (`changed`, made as the
+ * stand-in starts: the garden plan at noon yesterday on the Mac's clock, so its row says
+ * "Yesterday" at any hour of the day), and, for a reply, the email it answers (`reply`, an
+ * index into `MAIL`; one names an email the copy of the mailbox does not hold, `-1`, so its
+ * subject is not known).
  */
 const DRAFTS_AT_START = [
   {
@@ -501,7 +503,7 @@ const DRAFTS_AT_START = [
     to: 'mark.davies@example.com',
     subject: 'Re: Hiking trip Saturday',
     body: '8:00 at the trailhead works. I will bring the map and some coffee.\n\nSee you there,\nSam',
-    ago: 12,
+    changed: () => Date.now() - 12 * 60_000,
     reply: 0,
   },
   {
@@ -509,7 +511,7 @@ const DRAFTS_AT_START = [
     to: 'priya.shah@example.com',
     subject: 'Garden plan for spring',
     body: 'Hi Priya,\n\nHere is the plan for the beds by the fence: tomatoes on the left, herbs on the right, and the beans along the back.\n\nSam',
-    ago: 26 * 60,
+    changed: () => yesterdayAtNoon(),
     reply: null,
   },
   {
@@ -517,13 +519,21 @@ const DRAFTS_AT_START = [
     to: 'landlord@example.com',
     subject: 'Re: Boiler service',
     body: 'Thursday morning is fine for the engineer.',
-    ago: 4 * 24 * 60,
+    changed: () => Date.now() - 4 * 86_400_000,
     reply: -1,
   },
 ]
 
+/** Noon of the day before today, on the Mac's clock. */
+function yesterdayAtNoon() {
+  const at = new Date()
+  at.setDate(at.getDate() - 1)
+  at.setHours(12, 0, 0, 0)
+  return at.getTime()
+}
+
 /** A draft as the store holds it, made from one of `DRAFTS_AT_START`. */
-const draftAtStart = ({ ago, ...draft }) => ({ ...draft, kind: 'draft', changed: Date.now() - ago * 60_000 })
+const draftAtStart = ({ changed, ...draft }) => ({ ...draft, kind: 'draft', changed: changed() })
 
 /** The drafts, changed by hand (`actOnDraft`); most recently changed first when listed. */
 const drafts = DRAFTS_AT_START.map(draftAtStart)

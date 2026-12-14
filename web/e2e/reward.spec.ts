@@ -55,13 +55,18 @@ async function openReminders(page: Page) {
   await grown(page)
 }
 
-/** Sends `text` from the keyboard and waits for `answer` in the conversation. */
+/**
+ * Sends `text` from the keyboard and waits for `answer` in the conversation and for the turn
+ * to end: a step's line is drawn while the turn still runs, and a tick made then is refused
+ * as busy.
+ */
 async function say(page: Page, text: string, answer: string | RegExp) {
   const field = page.getByLabel('Message Splash')
   await field.focus()
   await page.keyboard.type(text)
   await page.keyboard.press('Enter')
   await expect(page.locator('main').getByText(answer)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
 }
 
 const tick = (page: Page, text: string, done = false) =>
