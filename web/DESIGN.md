@@ -89,7 +89,7 @@ rounded:
 spacing:
   gutter: "0.75rem"
   panel-padding: "1rem"
-  turn-gap: "1.375rem"
+  turn-gap: "2rem"
   column: "45rem"
   measure: "40rem"
 components:
@@ -236,7 +236,7 @@ there is no uppercase and no letter-spaced label.
   full-screen sheet opened from the top-left button.
 - **Conversation:** one centred column, 45rem at most. Your bubbles align right and take
   at most 78% of it (84% in a narrow window); answers align left at a 40rem measure.
-- **Rhythm:** 1.375rem between turns; 0.75rem between an answer and its source chip.
+- **Rhythm:** 2rem between turns; 0.75rem between an answer and its source chip.
 - **Composer:** the same 45rem column, pinned to the bottom.
 - **New chat:** the greeting, the composer and three suggestions sit together, centred
   vertically, so the first thing on the screen is where to type. The greeting, its line,
