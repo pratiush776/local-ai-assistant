@@ -168,10 +168,7 @@ def test_login_keeps_the_client_and_tokens_and_shows_no_secret(
     assert kept.expires_at == pytest.approx(time.time() + 60, abs=5)
     [(status, page)] = browser.pages
     assert status == 200
-    assert (
-        "Done here. Close this tab and go back to Splash."
-        in page
-    )
+    assert "Done here. Close this tab and go back to Splash." in page
     assert list(memory_keychain.items) == [("assistant-connections", "remote")]
 
     # what the sign-in page and the token address were sent
