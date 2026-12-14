@@ -12,12 +12,12 @@ const CONTROL =
 
 /**
  * The width a list's rows keep for their controls, the same in every row and in every
- * state: the two icons at its right end, or in their place the confirm's "Delete" and its
- * cross (where the island is narrow the Delete is a filled bin, and the two take the icons'
- * own width). Set on the list; a row's last column is `var(--row-controls)`. So nothing
- * moves when one row confirms and the others put their controls away.
+ * state: the two icons at its right end, or in their place the confirm's filled bin and its
+ * cross, two targets of the same size. Set on the list; a row's last column is
+ * `var(--row-controls)`. So nothing moves when one row confirms and the others put their
+ * controls away.
  */
-export const ROW_CONTROLS_WIDTH = '[--row-controls:7rem] @max-[32rem]:[--row-controls:5.5rem]'
+export const ROW_CONTROLS_WIDTH = '[--row-controls:5.5rem]'
 
 /**
  * A row's two quiet controls at its right, each named for the item: Edit (a pencil) and
@@ -136,10 +136,9 @@ export function QuietConfirm({
 
 /**
  * The confirm a row's Delete puts in place of the row's two controls, in their width
- * (`ROW_CONTROLS_WIDTH`), so the row and the rows around it do not move: a small filled
- * "Delete" in the danger colour (where the island is narrow, a filled bin named "Delete")
- * and, where the bin was, a quiet round cross, "Keep it". No words besides: the group is
- * named by the whole `question` for a screen reader. The focus starts on Delete, so a
+ * (`ROW_CONTROLS_WIDTH`), so the row and the rows around it do not move: a filled bin in
+ * the danger colour, named "Delete", and, where the bin was, a quiet round cross, "Keep
+ * it". No words: the group is named by the whole `question` for a screen reader. The focus starts on Delete, so a
  * second, separate press deletes. The cross, Escape or a press anywhere outside it keeps
  * the item (Escape leaves the island open); a refusal that closes, or a delete made, ends
  * it (`onDelete`'s answer: the island then hands the focus on). The line of a refusal that
@@ -221,13 +220,10 @@ export function RowConfirm({
           aria-label="Delete"
           aria-disabled={saving || undefined}
           {...ownPress(() => void send())}
-          className="group/delete flex h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center aria-disabled:cursor-default"
+          className="group/delete flex size-11 shrink-0 cursor-pointer items-center justify-center aria-disabled:cursor-default"
         >
-          <span className="flex h-8 items-center justify-center rounded-full bg-danger px-2.5 text-chip font-semibold text-on-danger group-aria-disabled/delete:bg-tint group-aria-disabled/delete:text-ink-muted @max-[32rem]:w-8 @max-[32rem]:px-0">
-            <span className="@max-[32rem]:hidden">Delete</span>
-            <span className="hidden @max-[32rem]:contents">
-              <EraseIcon />
-            </span>
+          <span className="flex size-8 items-center justify-center rounded-full bg-danger text-on-danger group-aria-disabled/delete:bg-tint group-aria-disabled/delete:text-ink-muted">
+            <EraseIcon />
           </span>
         </button>
         <button

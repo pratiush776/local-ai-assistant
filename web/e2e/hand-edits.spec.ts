@@ -509,10 +509,10 @@ function layout(list: Locator, cells: number, confirming: number) {
   )
 }
 
-/** Each check width the confirm is drawn at: "Delete" in words, and where the island is narrow, a filled bin. */
+/** Each check width the confirm is drawn at: a filled bin and a cross at both. */
 const CONFIRM_WIDTHS = [720, 390]
 
-test("a reminder deleted from its row: a filled Delete and a cross in the controls' place, no words, nothing moves; Escape, the cross and a press elsewhere keep it; then Delete", async ({ page }) => {
+test("a reminder deleted from its row: a filled bin and a cross in the controls' place, no words, nothing moves; Escape, the cross and a press elsewhere keep it; then Delete", async ({ page }) => {
   await openChat(page)
   const sent = actsSent(page, 'reminders')
   await openReminders(page)
@@ -532,7 +532,7 @@ test("a reminder deleted from its row: a filled Delete and a cross in the contro
     await expect(confirm).toBeVisible()
     await expect(remove).toBeFocused()
     expect(await layout(reminderRows(page), 3, 1), `at ${width}`).toEqual(before)
-    // No words in sight but the Delete's own (none at all where it is a bin).
+    // No words in sight: the Delete is a bin at every width, in the two icons' width.
     const drawn = await confirm.evaluate((group) => {
       const walker = document.createTreeWalker(group, NodeFilter.SHOW_TEXT)
       const seen: string[] = []
@@ -542,7 +542,9 @@ test("a reminder deleted from its row: a filled Delete and a cross in the contro
       }
       return seen.join('').trim()
     })
-    expect(drawn, `at ${width}`).toBe(width === 720 ? 'Delete' : '')
+    expect(drawn, `at ${width}`).toBe('')
+    await expect(remove.locator('svg')).toBeVisible()
+    expect((await remove.boundingBox())!.width, `at ${width}`).toBe((await keep.boundingBox())!.width)
     await expect(row).toContainText('Call the dentist')
     await page.screenshot({ path: join(screens(), `reminder-row-confirm-${width}-light.png`) })
 

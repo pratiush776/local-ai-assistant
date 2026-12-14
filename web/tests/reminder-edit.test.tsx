@@ -95,7 +95,7 @@ describe('a reminder row edited by hand', () => {
     expect(html).not.toContain(`id="${reminderDeleteId(2)}"`)
   })
 
-  it('asks before a delete with a filled Delete and a cross, no words in sight (named by the whole question), and nothing else', () => {
+  it('asks before a delete with a filled bin and a cross, no words in sight (named by the whole question), and nothing else', () => {
     const html = renderToStaticMarkup(
       <RowConfirm
         question={DELETE_REMINDER_QUESTION}
@@ -108,12 +108,14 @@ describe('a reminder row edited by hand', () => {
     expect(html).toMatch(/<div role="group" aria-labelledby="q"[^>]*><span id="q" class="sr-only">Delete this reminder\?<\/span>/)
     const buttons = [...html.matchAll(/<button([^>]*)>([\s\S]*?)<\/button>/g)]
     expect(buttons.map((m) => /aria-label="([^"]*)"/.exec(m[1])?.[1])).toEqual(['Delete', 'Keep it'])
-    // The only words drawn are the Delete's own; the cross is an icon.
-    expect(html.replace(/<span[^>]*class="sr-only"[^>]*>[^<]*<\/span>/g, '').replace(/<[^>]+>/g, '')).toBe('Delete')
-    // Delete is filled in the danger colour; both are 2.75rem targets.
+    // No words are drawn: Delete is a bin, the cross an icon.
+    expect(html.replace(/<span[^>]*class="sr-only"[^>]*>[^<]*<\/span>/g, '').replace(/<[^>]+>/g, '')).toBe('')
+    expect(buttons[0][2]).toContain('<svg')
+    // Delete is filled in the danger colour; both are 2.75rem targets, the two idle icons' width.
     expect(buttons[0][2]).toMatch(/rounded-full bg-danger [^"]*text-on-danger/)
-    expect(buttons[0][1]).toContain('h-11')
+    expect(buttons[0][1]).toContain('size-11')
     expect(buttons[1][1]).toContain('size-11')
+    expect(ROW_CONTROLS_WIDTH).toBe('[--row-controls:5.5rem]')
     expect(html).toContain('role="status"')
   })
 

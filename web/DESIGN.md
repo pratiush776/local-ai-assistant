@@ -606,11 +606,11 @@ A delete done by hand in the island asks once more, in the place of what was pre
 nothing else on the screen moves: no question is drawn, and the group is named by the whole
 question ("Delete this reminder?") for a screen reader.
 
-- **A row** (Reminders, Calendar): the bin swaps the row's two controls for a small filled
-  **Delete** (a `danger` pill 2rem high in a 2.75rem target, `chip` at weight 600, `on-danger`)
-  and, where the bin was, a quiet round cross on `tint` ("Keep it"). The controls' column
-  keeps one width in every row and every state (7rem; 5.5rem where the island is under 32rem,
-  where the Delete is a filled bin in a 2rem circle), so no row, column or text moves.
+- **A row** (Reminders, Calendar): the bin swaps the row's two controls for the filled bin
+  at every width (a `danger` 2rem circle holding the bin in `on-danger`, in a 2.75rem
+  target, named "Delete") and, where the bin was, a quiet round cross on `tint` ("Keep
+  it"). The controls' column keeps one width in every row and every state (5.5rem, the two
+  icons' own), so no row, column or text moves.
 - **A foot** (a draft's Delete, a memory's Erase, a row's form's Delete): the button itself
   turns into the `danger` pill with the same word; its neighbour becomes a quiet **Cancel**
   in its own width (the two words share one cell); the foot's other buttons are off. A
