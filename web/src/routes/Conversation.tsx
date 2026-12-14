@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router'
 import { Answer } from '../components/Answer'
@@ -11,6 +11,8 @@ import {
 } from '../components/Composer'
 import { Island } from '../components/Island'
 import { TRANSCRIPT } from '../components/islandDismiss'
+import { type OpenedSource, SourcePanel } from '../components/SourcePanel'
+import type { OpenSource } from '../components/sourcesContext'
 import { Splash } from '../components/Splash'
 import { UserMessage } from '../components/UserMessage'
 import { WaitingStack } from '../components/WaitingStack'
@@ -20,8 +22,9 @@ import { replacedIds, shownParts, waitingDecision } from '../core/decisions'
 import { endingFor } from '../core/endings'
 import type { LiveEntry } from '../core/live'
 import { type Look, lookOfShow } from '../core/looks'
+import { displayNumbers, sourceLabel } from '../core/sources'
 import { momentOf } from '../core/turn'
-import type { Attachment, Job, Part, Screen, ShownList, Step } from '../core/types'
+import type { Attachment, Job, Part, Screen, ShownList, Source, Step } from '../core/types'
 import {
   AWAY_PLACEHOLDER,
   refusedAsAway,
@@ -33,9 +36,10 @@ import {
   useMessagesWait,
   useReplyVoice,
   useServices,
+  useShell,
 } from '../services'
 import { useIsland } from '../theme/island'
-import { handFocusTo } from '../theme/panel'
+import { handFocusTo, isWide, subscribeWide } from '../theme/panel'
 
 const WAKING = 'Waking up. The first message takes a few seconds.'
 
@@ -72,6 +76,10 @@ function ConversationView({ threadId }: { threadId: string }) {
   // The question last answered by a press here: the focus stays at its place, through the
   // redraws of its turn, until a message is sent.
   const [pressed, setPressed] = useState<string | null>(null)
+  // The source whose panel is open, with the turn whose answer it is a source of (its index).
+  const [opened, setOpened] = useState<(OpenedSource & { turn: number }) | null>(null)
+  const wide = useSyncExternalStore(subscribeWide, isWide)
+  const { sourceSlot } = useShell()
 
   // The chat's island, as this page keeps it: open exactly while an app is open in it, so
   // another app takes the place of one open in it, through the pill. Coming back to the
@@ -83,10 +91,10 @@ function ConversationView({ threadId }: { threadId: string }) {
   const screen = useRef<(() => Screen | null) | null>(null)
   const { phase, shown, folded, unfolding, island } = useIsland(look, splash)
 
-  // Open pressed on a turn's line, or a source of an answer: once the island is open on what
+  // Open pressed on a turn's line, or in a source's panel: once the island is open on what
   // it opened, the focus is on the app's name there, so a screen reader says the island and
   // its app once; closing the island from its button or Escape gives the focus back to the
-  // control pressed (`shownFrom`).
+  // control pressed (`shownFrom`; for a source's panel, the tag or marker that opened it).
   const shownFrom = useRef<HTMLElement | null>(null)
   const focusShown = useRef(false)
   useEffect(() => {
@@ -202,6 +210,22 @@ function ConversationView({ threadId }: { threadId: string }) {
   /** Open pressed on a turn's line: the list or the item the assistant showed opens in this chat's island. */
   const showList = (show: ShownList, opener: HTMLElement) => openLook(lookOfShow(show), opener)
 
+  /**
+   * A tag or a marker of the answer of the turn at `turn` pressed: its source's panel opens,
+   * in place of any other; pressed again while it is open, the panel closes.
+   */
+  const sourceOf =
+    (turn: number, sources: readonly Source[]) =>
+    (source: Source, opener: HTMLElement) => {
+      if (opened?.turn === turn && opened.source.n === source.n) {
+        setOpened(null)
+        return
+      }
+      setOpened({ turn, source, label: sourceLabel(source, displayNumbers(sources).get(source.n)), opener })
+    }
+  /** The model's number of the source whose panel is open, for the answer of the turn at `turn`. */
+  const pressedAt = (turn: number) => (opened?.turn === turn ? opened.source.n : null)
+
   const answer: AnswerCard = (turn, base, requestId, choice) => {
     following.current = true
     setPressed(requestId)
@@ -264,7 +288,8 @@ function ConversationView({ threadId }: { threadId: string }) {
                   }
                   pressed={pressed}
                   onShow={showList}
-                  onOpen={openLook}
+                  pressedSource={pressedAt(index)}
+                  onSource={sourceOf(index, turn.sources)}
                 />
               </TurnView>
             )
@@ -279,7 +304,8 @@ function ConversationView({ threadId }: { threadId: string }) {
               onAnswer={(requestId, choice) => answer(entry.turn, entry.base, requestId, choice)}
               pressed={pressed}
               onShow={showList}
-              onOpen={openLook}
+              pressedSource={pressedAt(entry.base)}
+              onSource={sourceOf(entry.base, entry.turn.sources)}
             />
           )}
         </div>
@@ -310,6 +336,14 @@ function ConversationView({ threadId }: { threadId: string }) {
           />
         </div>
       </div>
+
+      <SourcePanel
+        opened={opened}
+        wide={wide}
+        slot={sourceSlot}
+        onClose={() => setOpened(null)}
+        onOpenLook={openLook}
+      />
 
       {phase !== 'closed' && shown !== null && (
         <Island
@@ -355,7 +389,8 @@ function LiveTurnView({
   onAnswer,
   pressed,
   onShow,
-  onOpen,
+  pressedSource,
+  onSource,
 }: {
   threadId: string
   entry: LiveEntry
@@ -365,7 +400,8 @@ function LiveTurnView({
   onAnswer: (requestId: string, answer: 'yes' | 'no') => void
   pressed: string | null
   onShow: (show: ShownList, opener: HTMLElement) => void
-  onOpen: (look: Look, opener: HTMLElement) => void
+  pressedSource: number | null
+  onSource: OpenSource
 }) {
   const { api } = useServices()
   const moment = momentOf(entry.turn)
@@ -417,7 +453,8 @@ function LiveTurnView({
         onAnswer={onAnswer}
         pressed={pressed}
         onShow={onShow}
-        onOpen={onOpen}
+        pressedSource={pressedSource}
+        onSource={onSource}
       />
     </TurnView>
   )

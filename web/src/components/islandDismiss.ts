@@ -4,9 +4,10 @@ import { APPS_MENU } from './AppsMenu'
 import { MESSAGE_FIELD_ID } from './Composer'
 
 /**
- * The attribute on each turn of a chat (your message and its answer, with its cards): a
- * press on one is not a press outside the island, so answering a card, or selecting what
- * was said, keeps the app in view. The room between and around the turns is the page.
+ * The attribute on each turn of a chat (your message and its answer, with its cards) and
+ * on a source's panel: a press on one is not a press outside the island, so answering a
+ * card, selecting what was said, or reading a source keeps the app in view. The room
+ * between and around the turns is the page.
  */
 export const TRANSCRIPT = 'data-transcript'
 
@@ -14,10 +15,10 @@ export const TRANSCRIPT = 'data-transcript'
  * Closes a chat's island (`close`, with where the focus goes, `null` to leave it where it
  * is) while it is open or the pill: on Escape while the focus is inside the island (the
  * focus then goes to the message field), and on a press anywhere outside the island, the
- * message box, the chat's turns (`TRANSCRIPT`) and the Apps menus (the focus left where the
- * press put it). A mouse closes on its press; a finger on its tap (a click), so that
- * scrolling the conversation under the island does not close it. `close` is read as it is
- * when the island closes.
+ * message box, the chat's turns, a source's panel (`TRANSCRIPT`) and the Apps menus (the
+ * focus left where the press put it). A mouse closes on its press; a finger on its tap (a
+ * click), so that scrolling the conversation under the island does not close it. `close`
+ * is read as it is when the island closes.
  */
 export function useIslandDismiss(
   island: RefObject<HTMLElement | null>,

@@ -1,18 +1,19 @@
 import { createContext } from 'react'
-import type { Look } from '../core/looks'
 import type { Source } from '../core/types'
 
-/** Opens an item in the chat's island; `opener` is the control pressed, which takes the focus back when it closes. */
-export type OpenLook = (look: Look, opener: HTMLElement) => void
+/** Opens `source`'s panel; `opener` is the tag or number pressed, which takes the focus back when it closes. */
+export type OpenSource = (source: Source, opener: HTMLElement) => void
 
 /**
  * The sources the answer being drawn cites, for its markers: the page's number of each of
- * the model's (`display`), the cited sources in that order, and what opens one in the island.
+ * the model's (`display`), the cited sources in that order, the model's number of the one
+ * whose panel is open (`pressed`), and what opens a source's panel.
  */
 export interface MarkedSources {
   display: ReadonlyMap<number, number>
   cited: readonly Source[]
-  onOpen?: OpenLook
+  pressed: number | null
+  onSource?: OpenSource
 }
 
 export const SourcesContext = createContext<MarkedSources | null>(null)

@@ -25,11 +25,12 @@ import { TopBar } from './TopBar'
 const SAVE_FAILED_MS = 6000
 
 /**
- * The page: in a wide window the chats panel docked at the left (unless it is closed) and
- * the screen beside it; in a narrow one the screen alone. The top bar sits above the
- * screen in both. Closing and docking the panel slide it and the screen together (the
- * `chats-dock` rules of index.css). The island of the chat on the screen, where its apps
- * open, is placed against the screen, over the top bar too.
+ * The page: in a wide window the chats panel docked at the left (unless it is closed), the
+ * screen beside it, and a source's panel at the right while one is open; in a narrow one
+ * the screen alone. The top bar sits above the screen in both. Closing and docking the
+ * chats panel slide it and the screen together (the `chats-dock` rules of index.css). The
+ * island of the chat on the screen, where its apps open, is placed against the screen,
+ * over the top bar too.
  */
 export function Shell() {
   const { api, saves, looks } = useServices()
@@ -54,6 +55,9 @@ export function Shell() {
     if (looks.get(place)?.app === app) return
     looks.set(place, openLook(app, apps?.find((info) => info.app === app)))
   }
+
+  // Where a source's panel stands beside the screen.
+  const [sourceSlot, setSourceSlot] = useState<HTMLDivElement | null>(null)
 
   // A closed panel stays in the page, out of the flow, while it slides out.
   const [leaving, setLeaving] = useState(false)
@@ -167,9 +171,11 @@ export function Shell() {
                 : "Couldn't save that chat to memory."}
             </p>
           )}
-          <Outlet context={{ openApp } satisfies ShellContext} />
+          <Outlet context={{ openApp, sourceSlot } satisfies ShellContext} />
         </main>
       </div>
+      {/* A source's panel, beside the screen in the wide layout (SourcePanel). */}
+      <div ref={setSourceSlot} className="contents" />
       {apps?.map((info) => (
         <KeptList key={info.app} info={info} />
       ))}

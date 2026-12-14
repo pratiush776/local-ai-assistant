@@ -79,6 +79,15 @@ typography:
     fontFamily: "'Figtree', system-ui, sans-serif"
     fontSize: "0.84375rem"
     fontWeight: 400
+  mark:
+    fontFamily: "'Figtree', system-ui, sans-serif"
+    fontSize: "max(0.75rem, 0.9231rem - 0.1922vw)"
+    fontWeight: 600
+  passage:
+    fontFamily: "'Figtree', system-ui, sans-serif"
+    fontSize: "0.96875rem"
+    fontWeight: 400
+    lineHeight: 1.55
 rounded:
   panel: "1.5rem"
   bubble: "1.25rem"
@@ -92,6 +101,7 @@ spacing:
   turn-gap: "2rem"
   column: "45rem"
   measure: "40rem"
+  source-panel: "22.5rem"
 components:
   page:
     backgroundColor: "{colors.bone}"
@@ -106,10 +116,13 @@ components:
     backgroundColor: "{colors.bubble}"
     textColor: "{colors.on-bubble}"
     rounded: "{rounded.bubble}"
-  source-chip:
+  source-tag:
     backgroundColor: "{colors.paper}"
     borderColor: "{colors.rule}"
     rounded: "{rounded.pill}"
+  source-panel:
+    backgroundColor: "{colors.paper}"
+    rounded: "{rounded.panel}"
   question-card:
     backgroundColor: "{colors.paper}"
     borderColor: "{colors.rule}"
@@ -160,7 +173,7 @@ composer.
 | Token | Hex | Role |
 |---|---|---|
 | `bone` | `#F0EEEA` | The page. |
-| `paper` | `#FBFAF8` | Raised surfaces: the chats panel, the composer, a source chip. |
+| `paper` | `#FBFAF8` | Raised surfaces: the chats panel, the composer, a source's tag and its panel. |
 | `tint` | `#EFECE6` | On paper only: the selected chat, a quiet button, a disabled send, a question card's warning. |
 | `rule` | `#DFDCD6` | Hairlines: the composer's edge, a chip's edge, dividers. |
 | `ink` | `#1A1A1A` | Text, your bubble, the one filled button. |
@@ -224,7 +237,10 @@ there is no uppercase and no letter-spaced label.
   left-aligned in the bar, one side-padding away from whatever is at its left: the docked
   panel's edge, or the corner's buttons when the panel is closed. Chat details sit at the
   bar's right edge and balance it.
-- Every size is in `rem` and follows the fluid root (see Responsive).
+- Every size is in `rem` and follows the fluid root (see Responsive). One holds still: a
+  source's number, `mark`, is 12px wherever the root is fluid (written in `rem` less a
+  little `vw`, never under 0.75rem), so it is never under the 12px floor.
+- The passage Splash read, in a source's panel, is `passage` (0.97rem / 1.55).
 - Emphasis inside an answer is weight 600, never colour.
 - Weights in use: 400, 500, 600 for Figtree; 700 for Bricolage Grotesque.
 
@@ -236,7 +252,7 @@ there is no uppercase and no letter-spaced label.
   full-screen sheet opened from the top-left button.
 - **Conversation:** one centred column, 45rem at most. Your bubbles align right and take
   at most 78% of it (84% in a narrow window); answers align left at a 40rem measure.
-- **Rhythm:** 2rem between turns; 0.75rem between an answer and its source chip.
+- **Rhythm:** 2rem between turns; 0.875rem between an answer and its source tags.
 - **Composer:** the same 45rem column, pinned to the bottom.
 - **New chat:** the greeting, the composer and three suggestions sit together, centred
   vertically, so the first thing on the screen is where to type. The greeting, its line,
@@ -476,22 +492,46 @@ still being written.
 ### Sources
 Everything the turn read for an answer: what the answer cites is numbered 1, 2, … in the order its text first cites it; what it read and
 did not cite follows, unnumbered. In the text, a cited source's marker is its number in a
-small paper pill with a hairline, `meta` size, muted ink, raised a little after the words
-it follows, adding no height to the line; a marker that names nothing cited is not drawn.
-Under the finished answer, one row: a muted label in `meta` in front, "Sources" when the
-answer cites anything, "Read" when it cites nothing, then one tag per source, all of one
-shape: a paper pill with a hairline edge, 2.75rem tall, holding the number (muted, cited
-ones only), the kind's line icon (muted) and the source's name in `label`, its detail as
-its title. A tag read and not cited has no number and its name in muted ink: the same
-pill, quieter. At most four tags show; the rest fold behind a last tag of the same quiet
-shape, "+N more", a button (`aria-expanded`) that opens them in place and becomes
-"Fewer". The cited come first, so they are never folded away before the rest. The tags
-wrap, and stack at a narrow width; a long name is cut with an ellipsis. A marker and its
-tag do the same: an item opens in the chat's island, the focus coming back to it when the
-island closes; a web page opens in a new tab, its address as the title; a source with
-neither (a past chat, an item gone) is plain text. While the answer is written no marker
-shows and there are no tags; a turn that read nothing has none, and no label or empty
-row. The passage read is not drawn.
+small paper pill (1.25rem) with a hairline, `mark` size (12px), muted ink, raised 0.125rem
+(not a superscript's half line) after the sentence's punctuation ("trailhead.¹": the model
+writes its tag before the period, the page draws the number after it), 0.25rem from it,
+adding no height to the line. It is a target inside a sentence, at the pill's own size: a
+larger one would cover the next marker and the lines above and below; the tag is the full
+2.75rem target. A marker that names nothing cited is not drawn.
+Under the finished answer, 0.875rem below it, one row: a muted label in `meta` in front,
+"Sources" when the answer cites anything, "Read" when it cites nothing, then one tag per
+source, all of one shape: a paper pill with a hairline edge, 2.75rem tall, holding the
+number (`mark`, muted, cited ones only), the kind's line icon (1rem, muted) and the
+source's name in `chip`, semibold. A tag read and not cited has no number and its name in
+muted ink: the same pill, quieter. At most four tags show; the rest fold behind a last tag
+of the same quiet shape, "+N more", a button (`aria-expanded`) that opens them in place
+and becomes "Fewer". The cited come first, so they are never folded away before the rest.
+The tags wrap, and stack at a narrow width; a long name is cut with an ellipsis. While the
+answer is written no marker shows and there are no tags; a turn that read nothing has
+none, and no label or empty row.
+
+**The source's panel.** Every marker and every tag, cited or not, is a button that opens
+its source's panel; while it is open, that source's marker and tag are drawn pressed
+(`aria-pressed`, a muted-ink edge, the marker's number in ink). One panel at a time:
+another source takes its place, and a press on the pressed tag closes it. In the wide
+layout the panel is the page's third column, beside the chat: paper, the panel radius,
+22.5rem wide, the full height, a labelled region ("Source 1: Mark's email", "Read:
+trails.example.org"). Under the `wide` switch it is a sheet: a dialog at the bottom of the
+window, 0.75rem from its edges, with a hairline edge, over a veil of `bone` at 72%; it
+rises in on `motion-base`. Where motion is reduced neither moves. In it, in order: the
+kind's icon (muted) and the source's name in `title` (display), with Close; its detail,
+in strong ink (`message`, semibold) for an email (its subject and day) or a web page (its
+title), in muted `meta` for any other; "What Splash read" (`label`, muted) and the passage
+read in a hairline box (`row` radius) in `passage` size, as plain text: never HTML, no
+address made a link, its line breaks kept; then Open for its kind on a soft `tint` pill: an
+email "Open in Mail", a memory, a person or a file "Open in Knowledge" (an arrow after it;
+it closes the panel and opens the item in the chat's island, the focus coming back to the
+tag or marker when the island closes), a web page "Open page" (an arrow out; a new tab)
+with its host beside it in muted `meta`; a source with neither (a past chat, an item gone)
+has no Open. A turn recorded without its passages shows the name, the detail and Open, and
+no "What Splash read". Opening the panel, or another source in it, puts the focus on its
+Close; Close, Escape and (the sheet) a press on the veil close it and give the focus back
+to the tag or marker that opened it. A press in the panel keeps the chat's island open.
 
 ### The working line
 The amber dot and one plain sentence in `status`, muted ink, where the answer will appear.

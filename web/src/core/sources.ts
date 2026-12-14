@@ -16,9 +16,14 @@ const MARKER_BEGUN = /\s*\[S(?:\d[\dS,\s]*)?$/
 const numbersOf = (inside: string): number[] =>
   inside.split(',').map((each) => Number(each.trim().replace(/^S/, '')))
 
+/** The punctuation that ends a sentence or a clause. */
+const CLOSING = /^[.,;:!?…]+/
+
 /**
  * `text` cut at its markers: the words between them, and each marker as the model's numbers
- * it holds, in order. Words are never empty.
+ * it holds, in order. The model writes a marker before the sentence's punctuation
+ * ("trailhead [S7]."), and the number is drawn after it ("trailhead.¹"): punctuation right
+ * after a marker, or after a run of them, moves in front of the run. Words are never empty.
  */
 export function splitMarkers(text: string): (string | number[])[] {
   const pieces: (string | number[])[] = []
@@ -29,7 +34,27 @@ export function splitMarkers(text: string): (string | number[])[] {
     from = match.index + match[0].length
   }
   if (from < text.length) pieces.push(text.slice(from))
-  return pieces
+  return punctuationFirst(pieces)
+}
+
+/** `pieces` with the punctuation that opens the words after a run of markers moved in front of the run. */
+function punctuationFirst(pieces: (string | number[])[]): (string | number[])[] {
+  const out: (string | number[])[] = []
+  for (const piece of pieces) {
+    const closing = typeof piece === 'string' && out.length > 0 && typeof out.at(-1) !== 'string' ? CLOSING.exec(piece) : null
+    if (closing === null) {
+      out.push(piece)
+      continue
+    }
+    let start = out.length
+    while (start > 0 && typeof out[start - 1] !== 'string') start -= 1
+    const before = out[start - 1]
+    if (typeof before === 'string') out[start - 1] = before + closing[0]
+    else out.splice(start, 0, closing[0])
+    const rest = (piece as string).slice(closing[0].length)
+    if (rest !== '') out.push(rest)
+  }
+  return out
 }
 
 /** `text` without a marker begun at its end: the answer is still being written. */
@@ -96,21 +121,46 @@ export const tagsShown = (sources: readonly Source[], open: boolean): readonly S
 /** The label in front of the tags: "Sources" when the answer cites any of them, else "Read". */
 export const tagsLabel = (sources: readonly Source[]): string => (sources.some((source) => source.cited) ? 'Sources' : 'Read')
 
-/** Where a press on a source goes: an item in the chat's island, a web page in a new tab, or nowhere. */
-export type SourceTarget = { look: Look } | { url: string } | null
+/**
+ * How a source is read out, on its marker, its tag and its panel: a cited one by its page
+ * number (`number`) and its name, "Source 1: Mark's email"; one read and not cited by its
+ * name, "Read: trails.example.org".
+ */
+export const sourceLabel = (source: Source, number: number | undefined): string =>
+  number === undefined ? `Read: ${source.name}` : `Source ${number}: ${source.name}`
+
+/** Whether a source has a passage to show: not on a turn recorded without one (`text` empty or missing). */
+export const hasPassage = (source: Source): boolean => typeof source.text === 'string' && source.text.trim() !== ''
+
+/**
+ * The Open control of a source's panel: its words and where it goes, an item in the chat's
+ * island or a web page in a new tab (its host shown beside it); `null` for none.
+ */
+export type SourceOpen =
+  | { label: 'Open in Mail' | 'Open in Knowledge'; look: Look }
+  | { label: 'Open page'; url: string; host: string }
+  | null
 
 /** The kinds of item Knowledge holds. */
 const KNOWLEDGE: ReadonlySet<string> = new Set(['memory', 'person', 'file'])
 
 /**
- * Where `source` opens: an email in Mail, at that conversation; a memory, a person or a
- * file in Knowledge, at that item; a web page at its address, when it is one of the web
- * (`http`, `https`). Anything else (a past chat, an item gone) is only named.
+ * Where `source` opens from its panel: an email in Mail, at that conversation; a memory, a
+ * person or a file in Knowledge, at that item; a web page at its address, when it is one of
+ * the web (`http`, `https`). Anything else (a past chat, an item gone) has no Open.
  */
-export function sourceTarget(source: Source): SourceTarget {
+export function sourceOpen(source: Source): SourceOpen {
   const { ref, url } = source
-  if (ref?.kind === 'mail') return { look: { app: 'mail', list: { tab: null }, open: { ref, pos: null } } }
-  if (ref && KNOWLEDGE.has(ref.kind)) return { look: { app: 'knowledge', list: { tab: null }, open: { ref, pos: null } } }
-  if (url !== null && /^https?:\/\//i.test(url)) return { url }
-  return null
+  if (ref?.kind === 'mail') {
+    return { label: 'Open in Mail', look: { app: 'mail', list: { tab: null }, open: { ref, pos: null } } }
+  }
+  if (ref && KNOWLEDGE.has(ref.kind)) {
+    return { label: 'Open in Knowledge', look: { app: 'knowledge', list: { tab: null }, open: { ref, pos: null } } }
+  }
+  if (url === null || !/^https?:\/\//i.test(url)) return null
+  try {
+    return { label: 'Open page', url, host: new URL(url).hostname }
+  } catch {
+    return null // an address no browser opens
+  }
 }

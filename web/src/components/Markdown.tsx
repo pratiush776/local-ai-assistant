@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm'
 import { citedOf, displayNumbers, splitMarkers, withoutBegunMarker } from '../core/sources'
 import type { Source } from '../core/types'
 import { SourceMark } from './Sources'
-import { type OpenLook, SourcesContext } from './sourcesContext'
+import { type OpenSource, SourcesContext } from './sourcesContext'
 
 /** A node of the Markdown tree, as far as the markers need it. */
 interface TreeNode {
@@ -81,14 +81,17 @@ interface Props {
    * while there are none yet). Without it, the text is drawn as it is written.
    */
   sources?: readonly Source[]
-  /** Opens a source's item in the chat's island. */
-  onOpen?: OpenLook
+  /** The model's number of the source whose panel is open: its marker is drawn pressed. */
+  pressed?: number | null
+  /** Opens a source's panel. */
+  onSource?: OpenSource
 }
 
-export function Markdown({ text, live = false, sources, onOpen }: Props) {
+export function Markdown({ text, live = false, sources, pressed = null, onSource }: Props) {
   const marks = useMemo(
-    () => (sources === undefined ? null : { display: displayNumbers(sources), cited: citedOf(sources), onOpen }),
-    [sources, onOpen],
+    () =>
+      sources === undefined ? null : { display: displayNumbers(sources), cited: citedOf(sources), pressed, onSource },
+    [sources, pressed, onSource],
   )
   // A marker still being written at the end is not shown as text for a moment.
   const shown = marks !== null && live ? withoutBegunMarker(text) : text

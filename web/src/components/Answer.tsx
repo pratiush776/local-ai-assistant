@@ -12,7 +12,7 @@ import { EndingLine } from './EndingLine'
 import { JobSaid, JobStatus, JobTile } from './JobTile'
 import { Markdown } from './Markdown'
 import { SourceTags } from './Sources'
-import type { OpenLook } from './sourcesContext'
+import type { OpenSource } from './sourcesContext'
 import { Trail } from './Trail'
 import { WorkingLine } from './WorkingLine'
 
@@ -59,8 +59,10 @@ interface Props {
   pressed?: string | null
   /** Opens a list or an item the assistant showed in the chat's island (Open, on the turn's line). */
   onShow?: (show: ShownList, opener: HTMLElement) => void
-  /** Opens a source's item in the chat's island (a marker or a tag). */
-  onOpen?: OpenLook
+  /** The model's number of the source of this answer whose panel is open: its marker and tag are drawn pressed. */
+  pressedSource?: number | null
+  /** Opens a source's panel (a marker or a tag). */
+  onSource?: OpenSource
 }
 
 /** The last list or item a turn showed: the one its line opens again. */
@@ -99,7 +101,8 @@ export function Answer({
   onAnswer,
   pressed = null,
   onShow,
-  onOpen,
+  pressedSource = null,
+  onSource,
 }: Props) {
   const doing = parts.some((part) => part.type === 'decision' && part.outcome === 'doing')
   const caret = live && working === undefined && !ending && !finished && !early
@@ -159,7 +162,8 @@ export function Answer({
                 text={part.text}
                 live={caret && index === said.length - 1}
                 sources={sources}
-                onOpen={onOpen}
+                pressed={pressedSource}
+                onSource={onSource}
               />
             </div>
           )
@@ -189,7 +193,7 @@ export function Answer({
         <JobStatus key={each.job.id} shown={each} />
       ))}
       {working !== undefined && !doing && <WorkingLine sentence={working} />}
-      {finished && <SourceTags sources={sources} onOpen={onOpen} />}
+      {finished && <SourceTags sources={sources} pressed={pressedSource} onSource={onSource} />}
       {ending && <EndingLine ending={ending} onRetry={onRetry} />}
       {finished && copy !== '' && <CopyAnswer text={copy} />}
     </div>

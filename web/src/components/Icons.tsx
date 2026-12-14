@@ -397,7 +397,16 @@ export function EraseIcon() {
   )
 }
 
-/** After a memory's chat's "Open chat". */
+/** After a source's "Open page": it leaves Splash, in a new tab. */
+export function ExternalIcon() {
+  return (
+    <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M7 4.5h6.5V11M13.5 4.5 5 13" />
+    </svg>
+  )
+}
+
+/** After a memory's chat's "Open chat", and a source's Open into the island. */
 export function ChevronRightIcon() {
   return (
     <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

@@ -2,9 +2,18 @@ import { isValidElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Markdown } from '../src/components/Markdown'
+import { SourcePanelBody } from '../src/components/SourcePanel'
 import { SourceTagRow, SourceTags } from '../src/components/Sources'
 import { createApi } from '../src/core/api'
-import { displayNumbers, sourceTarget, splitMarkers, tagsFolded, tagsShown, withoutMarkers } from '../src/core/sources'
+import {
+  displayNumbers,
+  sourceLabel,
+  sourceOpen,
+  splitMarkers,
+  tagsFolded,
+  tagsShown,
+  withoutMarkers,
+} from '../src/core/sources'
 import { applyEvent, startTurn } from '../src/core/turn'
 import type { Source, TurnEvent } from '../src/core/types'
 
@@ -74,22 +83,41 @@ const marks = (html: string) => [...html.matchAll(/<sup class="source-mark">[\s\
 
 describe('the markers in an answer', () => {
   it('cuts the text at each marker, its spaces going with it', () => {
-    expect(splitMarkers('Ends Jan 31 [S7]. Notice [S12, S3][S4].')).toEqual(['Ends Jan 31', [7], '. Notice', [12, 3], [4], '.'])
-    expect(splitMarkers('Read loosely [S12, 3].')).toEqual(['Read loosely', [12, 3], '.'])
+    expect(splitMarkers('Ends Jan 31 [S7] and more [S12, S3][S4]')).toEqual(['Ends Jan 31', [7], ' and more', [12, 3], [4]])
+    expect(splitMarkers('Read loosely [S12, 3]')).toEqual(['Read loosely', [12, 3]])
     expect(splitMarkers('No marker here')).toEqual(['No marker here'])
+  })
+
+  it("moves the sentence's punctuation right after a marker, or a run of them, in front of it", () => {
+    expect(splitMarkers('Ends Jan 31 [S7]. Notice [S12, S3][S4].')).toEqual(['Ends Jan 31.', [7], ' Notice.', [12, 3], [4]])
+    expect(splitMarkers('First [S1], then [S2]; at last [S3]?! Done [S4]…')).toEqual([
+      'First,',
+      [1],
+      ' then;',
+      [2],
+      ' at last?!',
+      [3],
+      ' Done…',
+      [4],
+    ])
+    // Words that only begin with the punctuation: it still goes in front, with no words before it.
+    expect(splitMarkers('[S1]. Next')).toEqual(['.', [1], ' Next'])
+    // Anything else after a marker stays where it is.
+    expect(splitMarkers('Open (see [S1]) now [S2] "quoted"')).toEqual(['Open (see', [1], ') now', [2], ' "quoted"'])
   })
 
   it('leaves a bare number in brackets as the text it is', () => {
     expect(splitMarkers('Step [2] of [1, 3], and [s4] or [ S5 ].')).toEqual(['Step [2] of [1, 3], and [s4] or [ S5 ].'])
     const html = draw('Item [2] and the roses [S12].', [email, file])
-    expect(html).toContain('<p>Item [2] and the roses<sup class="source-mark">')
+    expect(html).toContain('<p>Item [2] and the roses.<sup class="source-mark">')
     expect(withoutMarkers('Item [2] and the roses [S12].')).toBe('Item [2] and the roses.')
   })
 
-  it("draws a source's marker as its number on the page, 1 and 2 for the model's 7 and 12", () => {
+  it("draws a source's marker as its number on the page, 1 and 2 for the model's 7 and 12, after the sentence's period", () => {
     const html = draw('You meet at 8:00 [S7]. The roses go by the fence [S12].', [email, file])
     expect(marks(html)).toEqual(['1', '2'])
-    expect(html).toContain('You meet at 8:00<sup class="source-mark">')
+    expect(html).toContain('<p>You meet at 8:00.<sup class="source-mark">')
+    expect(html).toMatch(/>1<\/button><\/sup> The roses go by the fence\.<sup class="source-mark">/)
     expect(html).not.toContain('[S7]')
     expect(html).not.toContain('[S12]')
   })
@@ -97,15 +125,15 @@ describe('the markers in an answer', () => {
   it('leaves out a number that names no source, and keeps the ones that do in the same marker', () => {
     const html = draw('Meet at 8:00 [S9]. Then the roses [S12, S9][S7].', [email, file])
     expect(marks(html)).toEqual(['2', '1'])
-    expect(html).toContain('<p>Meet at 8:00. Then the roses<sup')
+    expect(html).toContain('<p>Meet at 8:00. Then the roses.<sup')
     expect(html).not.toContain('9')
   })
 
   it('leaves out the marker of a source read and not cited: only cited ones are numbered', () => {
     const html = draw('Meet at 8:00 [S7]. The trail is open [S5]. The roses [S12].', [email, file, read])
     expect(marks(html)).toEqual(['1', '2'])
-    expect(html).toContain('<p>Meet at 8:00<sup class="source-mark">')
-    expect(html).toContain('The trail is open. The roses<sup')
+    expect(html).toContain('<p>Meet at 8:00.<sup class="source-mark">')
+    expect(html).toContain('The trail is open. The roses.<sup')
     expect(html).not.toContain('S5')
     expect(draw('The trail is open [S5].', [read])).toBe('<div class="answer"><p>The trail is open.</p></div>')
     expect(displayNumbers([email, read, file])).toEqual(
@@ -152,16 +180,23 @@ describe('the markers in an answer', () => {
     expect(draw('x<sup>2</sup> [S7]', [email])).toContain('x&lt;sup&gt;2&lt;/sup&gt;')
   })
 
-  it('makes a marker act as its tag: a button, a link to the page, or plain text', () => {
+  it("makes every marker a button that opens its source's panel, pressed while that panel is open", () => {
     const html = draw('A [S7]. B [S3]. C [S4].', [email, page, chat])
-    expect(html).toContain('<button type="button" title="Re: Hiking trip Saturday" aria-label="Source 1: Mark&#x27;s email"')
     expect(html).toContain(
-      '<a href="https://tides.example.com/bay" title="https://tides.example.com/bay" target="_blank" rel="noopener noreferrer" aria-label="Source 2: tides.example.com"',
+      '<button type="button" aria-label="Source 1: Mark&#x27;s email" aria-pressed="false" class="source-mark-number cursor-pointer">1</button>',
     )
-    expect(html).toContain('<span title="A chat from November 28" class="source-mark-number">3</span>')
+    expect(html).toContain('aria-label="Source 2: tides.example.com" aria-pressed="false"')
+    expect(html).toContain('aria-label="Source 3: A chat from November 28" aria-pressed="false"')
+    expect(html).not.toContain('<a ')
+    expect(html).not.toContain('title=')
+
+    const pressed = renderToStaticMarkup(<Markdown text="A [S7]. B [S3]." sources={[email, page]} pressed={3} />)
+    expect(pressed).toContain('aria-label="Source 1: Mark&#x27;s email" aria-pressed="false"')
+    expect(pressed).toContain('aria-label="Source 2: tides.example.com" aria-pressed="true"')
+    // What a press on a marker opens is checked in the browser (e2e/sources.spec.ts).
   })
 
-  it('never draws the passage read', () => {
+  it('never draws the passage read in the answer', () => {
     const html = draw('A [S7].', [{ ...email, text: '<b>bold</b> secret passage' }])
     expect(html).not.toContain('secret passage')
   })
@@ -180,24 +215,130 @@ describe('copying an answer with markers', () => {
   })
 })
 
-describe('where a source opens', () => {
+describe("where a source's panel opens it", () => {
   it('opens an email in Mail and a memory, a person or a file in Knowledge, at that item', () => {
-    expect(sourceTarget(email)).toEqual({ look: { app: 'mail', list: { tab: null }, open: { ref: email.ref, pos: null } } })
+    expect(sourceOpen(email)).toEqual({
+      label: 'Open in Mail',
+      look: { app: 'mail', list: { tab: null }, open: { ref: email.ref, pos: null } },
+    })
     for (const kind of ['memory', 'person', 'file'] as const) {
       const ref = { kind, id: `${kind}-1` }
-      expect(sourceTarget({ ...file, kind, ref })).toEqual({ look: { app: 'knowledge', list: { tab: null }, open: { ref, pos: null } } })
+      expect(sourceOpen({ ...file, kind, ref })).toEqual({
+        label: 'Open in Knowledge',
+        look: { app: 'knowledge', list: { tab: null }, open: { ref, pos: null } },
+      })
     }
   })
 
-  it('opens a web page at its address, only an http or https one', () => {
-    expect(sourceTarget(page)).toEqual({ url: 'https://tides.example.com/bay' })
-    expect(sourceTarget({ ...page, url: 'javascript:alert(1)' })).toBeNull()
-    expect(sourceTarget({ ...page, url: 'data:text/html,hi' })).toBeNull()
+  it('opens a web page at its address, only an http or https one, its host beside it', () => {
+    expect(sourceOpen(page)).toEqual({ label: 'Open page', url: 'https://tides.example.com/bay', host: 'tides.example.com' })
+    expect(sourceOpen({ ...page, url: 'HTTP://Docs.Example.org:8080/a?b' })).toEqual({
+      label: 'Open page',
+      url: 'HTTP://Docs.Example.org:8080/a?b',
+      host: 'docs.example.org',
+    })
+    expect(sourceOpen({ ...page, url: 'javascript:alert(1)' })).toBeNull()
+    expect(sourceOpen({ ...page, url: 'data:text/html,hi' })).toBeNull()
+    expect(sourceOpen({ ...page, url: 'https://' })).toBeNull()
   })
 
-  it('opens nothing for a past chat or an item gone', () => {
-    expect(sourceTarget(chat)).toBeNull()
-    expect(sourceTarget({ ...email, ref: null })).toBeNull()
+  it('has no Open for a past chat or an item gone', () => {
+    expect(sourceOpen(chat)).toBeNull()
+    expect(sourceOpen({ ...email, ref: null })).toBeNull()
+  })
+
+  it('reads a cited source out by its number and name, one read and not cited by its name', () => {
+    expect(sourceLabel(email, 1)).toBe("Source 1: Mark's email")
+    expect(sourceLabel(read, undefined)).toBe('Read: trails.example.org')
+  })
+})
+
+const noop = () => {}
+
+/** `source`'s panel, drawn. */
+const panel = (source: Source, inset = false) =>
+  renderToStaticMarkup(<SourcePanelBody source={source} inset={inset} onClose={noop} onOpenLook={noop} />)
+
+describe("a source's panel", () => {
+  it("draws an email's: its icon and name as the title, its detail in strong ink, what Splash read, Open in Mail", () => {
+    const html = panel({ ...email, text: 'Yes! 8:00?\n\nMap: https://maps.example.com/trailhead\n\nMark' })
+    const title = html.indexOf('<h2')
+    const detail = html.indexOf('Re: Hiking trip Saturday')
+    const label = html.indexOf('What Splash read')
+    const passage = html.indexOf('<blockquote')
+    const open = html.indexOf('Open in Mail')
+    expect([title, detail, label, passage, open].every((at, i, all) => at > 0 && (i === 0 || at > all[i - 1]))).toBe(true)
+    expect(html).toContain('<h2 class="min-w-0 flex-1 font-display text-title wrap-anywhere">Mark&#x27;s email</h2>')
+    expect(html).toContain('<button type="button" aria-label="Close"')
+    expect(html).toContain('<p class="wrap-anywhere text-message font-semibold">Re: Hiking trip Saturday</p>')
+    // The passage is text, its line breaks kept, its address no link.
+    expect(html).toContain('whitespace-pre-line wrap-anywhere">Yes! 8:00?\n\nMap: https://maps.example.com/trailhead\n\nMark</blockquote>')
+    expect(html).not.toContain('<a ')
+    expect(html).toMatch(/<button type="button" class="[^"]*bg-tint[^"]*self-start">Open in Mail<svg/)
+  })
+
+  it("draws a file's, a memory's and a person's detail muted, and Open in Knowledge", () => {
+    for (const source of [
+      { ...file, detail: 'Added November 18' },
+      { ...file, kind: 'memory' as const, name: 'Saved memory', detail: null, ref: { kind: 'memory' as const, id: 'memory-4' } },
+      { ...file, kind: 'person' as const, name: 'Mark Chen', detail: 'Your friend', ref: { kind: 'person' as const, id: 'person-2' } },
+    ]) {
+      const html = panel(source)
+      expect(html).toContain(`>${source.name}</h2>`)
+      if (source.detail) expect(html).toContain(`<p class="wrap-anywhere text-meta text-ink-muted">${source.detail}</p>`)
+      else expect(html).not.toContain('<p ')
+      expect(html).toContain('What Splash read')
+      expect(html).toContain('>Open in Knowledge<svg')
+    }
+  })
+
+  it("draws a web page's: its title in strong ink, Open page to its address in a new tab, its host beside it", () => {
+    const html = panel(page)
+    expect(html).toContain('<p class="wrap-anywhere text-message font-semibold">Tide times for the bay</p>')
+    expect(html).toMatch(
+      /<a href="https:\/\/tides\.example\.com\/bay" target="_blank" rel="noopener noreferrer" class="[^"]*">Open page<svg[\s\S]*?<\/a><span class="min-w-0 text-meta text-ink-muted wrap-anywhere">tides\.example\.com<\/span>/,
+    )
+    expect(panel({ ...page, url: 'javascript:alert(1)' })).not.toContain('Open page')
+  })
+
+  it("draws a past chat's with no Open", () => {
+    const html = panel(chat)
+    expect(html).toContain('>A chat from November 28</h2>')
+    expect(html).toContain('You: the hike is on Saturday')
+    expect(html).not.toContain('Open')
+  })
+
+  it('draws no "What Splash read" when the turn kept no passage', () => {
+    for (const text of ['', '  \n', undefined as unknown as string]) {
+      const html = panel({ ...email, text })
+      expect(html).not.toContain('What Splash read')
+      expect(html).not.toContain('<blockquote')
+      expect(html).toContain('Re: Hiking trip Saturday')
+      expect(html).toContain('Open in Mail')
+    }
+  })
+
+  it('draws the passage as text, never as HTML', () => {
+    const html = panel({ ...email, text: '<b>bold</b> <a href="https://evil.example.com">link</a> <script>x()</script>' })
+    expect(html).toContain('&lt;b&gt;bold&lt;/b&gt; &lt;a href=&quot;https://evil.example.com&quot;&gt;link&lt;/a&gt; &lt;script&gt;')
+    expect(html).not.toContain('<b>')
+    expect(html).not.toContain('<script>')
+  })
+
+  it('keeps the blocks under the title clear of the close button in the sheet', () => {
+    expect(panel(page, true)).toContain('<p class="wrap-anywhere text-message font-semibold pr-3">')
+    expect(panel(page, false)).not.toContain('pr-3')
+  })
+
+  it('opens the item in the island from Open, and closes from Close', () => {
+    const onOpenLook = vi.fn()
+    const onClose = vi.fn()
+    const tree = expand(<SourcePanelBody source={file} onClose={onClose} onOpenLook={onOpenLook} />)
+    const [close, open] = all(tree, 'button')
+    ;(open.props.onClick as () => void)()
+    expect(onOpenLook).toHaveBeenCalledWith({ app: 'knowledge', list: { tab: null }, open: { ref: file.ref, pos: null } })
+    ;(close.props.onClick as () => void)()
+    expect(onClose).toHaveBeenCalledOnce()
   })
 })
 
@@ -222,26 +363,27 @@ describe('the source tags under an answer', () => {
     expect(renderToStaticMarkup(<SourceTags sources={[]} />)).toBe('')
   })
 
-  it('numbers the tags 1, 2, … and names each, its detail as its title', () => {
+  it('numbers the tags 1, 2, … and names each: every one a button, in the order number, icon, name', () => {
     const html = renderToStaticMarkup(<SourceTags sources={[email, file, page, chat]} />)
     expect(html).toContain('<span aria-hidden="true" class="flex min-h-11 shrink-0 items-center text-meta text-ink-muted">Sources</span><ul aria-label="Sources"')
     expect(html.match(/<li /g)).toHaveLength(4)
-    expect(html).toContain('<button type="button" title="Re: Hiking trip Saturday" aria-label="Source 1: Mark&#x27;s email" class="source-tag cursor-pointer">')
-    // No detail: no title.
-    expect(html).toContain('<button type="button" aria-label="Source 2: Garden plan.md" class="source-tag cursor-pointer">')
     expect(html).toContain(
-      '<a href="https://tides.example.com/bay" title="https://tides.example.com/bay" target="_blank" rel="noopener noreferrer" aria-label="Source 3: tides.example.com" class="source-tag">',
+      '<button type="button" aria-label="Source 1: Mark&#x27;s email" aria-pressed="false" class="source-tag cursor-pointer"><span class="text-mark text-ink-muted tabular-nums">1</span><span class="flex shrink-0 text-ink-muted [&amp;&gt;svg]:size-4"><svg',
     )
-    // A past chat is named, not pressed.
-    expect(html).toContain('<span class="source-tag"><span class="text-meta text-ink-muted tabular-nums">4</span>')
-    expect(html.match(/<button/g)).toHaveLength(2)
+    expect(html).toContain('</svg></span><span class="min-w-0 truncate">Mark&#x27;s email</span></button>')
+    // A web page and a past chat open their panel too: no link, no plain text, no title.
+    expect(html).toContain('aria-label="Source 3: tides.example.com" aria-pressed="false" class="source-tag cursor-pointer"')
+    expect(html).toContain('aria-label="Source 4: A chat from November 28" aria-pressed="false" class="source-tag cursor-pointer"')
+    expect(html.match(/<button/g)).toHaveLength(4)
+    expect(html).not.toContain('<a ')
+    expect(html).not.toContain('title=')
   })
 
   it('draws a source read and not cited after the cited ones, quieter and with no number', () => {
     const html = renderToStaticMarkup(<SourceTags sources={[email, read]} />)
     expect(html).toContain('>Sources</span><ul aria-label="Sources"')
     expect(html).toContain(
-      '<a href="https://trails.example.org/island" title="https://trails.example.org/island" target="_blank" rel="noopener noreferrer" aria-label="Read: trails.example.org" class="source-tag source-tag-read"><span class="flex shrink-0 text-ink-muted">',
+      '<button type="button" aria-label="Read: trails.example.org" aria-pressed="false" class="source-tag source-tag-read cursor-pointer"><span class="flex shrink-0',
     )
     expect(html.match(/tabular-nums">(\d+)</g)).toEqual(['tabular-nums">1<'])
   })
@@ -250,7 +392,15 @@ describe('the source tags under an answer', () => {
     const html = renderToStaticMarkup(<SourceTags sources={[read, { ...file, cited: false }]} />)
     expect(html).toContain('>Read</span><ul aria-label="Read"')
     expect(html).not.toContain('tabular-nums')
-    expect(html).toContain('aria-label="Read: Garden plan.md" class="source-tag source-tag-read cursor-pointer"')
+    expect(html).toContain('aria-label="Read: Garden plan.md" aria-pressed="false" class="source-tag source-tag-read cursor-pointer"')
+  })
+
+  it('draws the tag of the source whose panel is open pressed, and only it', () => {
+    const html = renderToStaticMarkup(<SourceTags sources={[email, file, read]} pressed={12} />)
+    expect(html.match(/aria-pressed="true"/g)).toHaveLength(1)
+    expect(html).toContain('aria-label="Source 2: Garden plan.md" aria-pressed="true"')
+    const uncited = renderToStaticMarkup(<SourceTags sources={[email, read]} pressed={5} />)
+    expect(uncited).toContain('aria-label="Read: trails.example.org" aria-pressed="true"')
   })
 
   it('shows at most four tags, the rest behind "+N more", which opens them in place and folds them again', () => {
@@ -288,15 +438,15 @@ describe('the source tags under an answer', () => {
     ])
   })
 
-  it("opens a tag's item in the island, handing over the tag pressed", () => {
-    const onOpen = vi.fn()
-    const tree = expand(<SourceTagRow sources={[email, file]} open={false} onOpen={onOpen} />)
-    const [first, second] = all(tree, 'button')
+  it("opens a tag's source in its panel, cited or not, handing over the tag pressed", () => {
+    const onSource = vi.fn()
+    const tree = expand(<SourceTagRow sources={[email, page, read]} open={false} onSource={onSource} />)
     const tag = {} as HTMLElement
-    ;(first.props.onClick as (event: { currentTarget: HTMLElement }) => void)({ currentTarget: tag })
-    expect(onOpen).toHaveBeenLastCalledWith({ app: 'mail', list: { tab: null }, open: { ref: email.ref, pos: null } }, tag)
-    ;(second.props.onClick as (event: { currentTarget: HTMLElement }) => void)({ currentTarget: tag })
-    expect(onOpen).toHaveBeenLastCalledWith({ app: 'knowledge', list: { tab: null }, open: { ref: file.ref, pos: null } }, tag)
+    for (const [button, source] of all(tree, 'button').map((each, i) => [each, [email, page, read][i]] as const)) {
+      ;(button.props.onClick as (event: { currentTarget: HTMLElement }) => void)({ currentTarget: tag })
+      expect(onSource).toHaveBeenLastCalledWith(source, tag)
+    }
+    expect(onSource).toHaveBeenCalledTimes(3)
   })
 })
 

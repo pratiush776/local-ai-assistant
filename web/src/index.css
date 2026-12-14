@@ -37,6 +37,15 @@
   --text-label: 0.84375rem;
   --text-label--font-weight: 600;
   --text-meta: 0.84375rem;
+  /* A source's number (in the answer's text and on its tag): 12 pixels at the browser's
+     own text size wherever the root is fluid. The root there is 13 pixels plus 0.2083vw
+     (the html rule below), so 12/13 of a rem less 12/13 of 0.2083vw holds it at 12 (each
+     rounded up a hair, so it never dips under); never under 0.75rem, so never under the
+     reading floor. */
+  --text-mark: max(0.75rem, 0.9231rem - 0.1922vw);
+  /* What Splash read, in a source's panel. */
+  --text-passage: 0.96875rem;
+  --text-passage--line-height: 1.55;
 
   --radius-panel: 1.5rem;
   --radius-bubble: 1.25rem;
@@ -47,6 +56,8 @@
   --container-column: 45rem;
   --container-measure: 40rem;
   --container-panel: clamp(15rem, 24vw, 17.5rem);
+  /* A source's panel beside the chat (SourcePanel). */
+  --container-source: 22.5rem;
 
   /* The side padding of the conversation column (and of everything that lines up with it). */
   --spacing-side: clamp(1rem, 4vw, 2rem);
@@ -319,9 +330,13 @@
   }
 
   /* A source's marker in the answer's text: its number in a small paper pill with a
-     hairline, raised a little after the words it follows. The pill adds no height to the
-     line it sits in. */
+     hairline, raised a little (0.125rem, not a superscript's half line) after the
+     sentence's punctuation. The pill adds no height to the line it sits in. It is a target
+     inside a sentence, at the size the boards draw it: a wider one would cover the next
+     marker and the lines above and below; the tag under the answer is the full target.
+     Pressed (its panel open), its edge and number take the muted and the full ink. */
   .answer .source-mark {
+    top: 0;
     font-size: inherit;
     line-height: 0;
     vertical-align: baseline;
@@ -339,15 +354,19 @@
     border-radius: 0.625rem;
     background: var(--color-paper);
     color: var(--color-ink-muted);
-    font-size: var(--text-meta);
+    font-size: var(--text-mark);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     line-height: 1;
-    text-decoration: none;
+  }
+  .answer .source-mark-number[aria-pressed='true'] {
+    border-color: var(--color-ink-muted);
+    color: var(--color-ink);
   }
 
   /* A source's tag under the answer: one paper pill for every kind, its number when the
-     answer cites it, its kind's icon and its name, a whole 2.75rem target. */
+     answer cites it, its kind's icon and its name, a whole 2.75rem target. Pressed (its
+     panel open), its edge takes the muted ink. */
   .source-tag {
     display: inline-flex;
     align-items: center;
@@ -360,19 +379,22 @@
     border-radius: 1.375rem;
     background: var(--color-paper);
     color: var(--color-ink);
-    font-size: var(--text-label);
-    font-weight: var(--text-label--font-weight);
+    font-size: var(--text-chip);
+    font-weight: 600;
     text-align: left;
+  }
+  .source-tag[aria-pressed='true'] {
+    border-color: var(--color-ink-muted);
   }
   /* A source read and not cited, and the tag that folds the rest: the same pill, quieter. */
   .source-tag-read {
     color: var(--color-ink-muted);
   }
   @media (hover: hover) {
-    .source-tag:is(a, button):hover {
+    .source-tag:hover {
       background: var(--color-tint);
     }
-    .answer .source-mark-number:is(a, button):hover {
+    .answer .source-mark-number:hover {
       color: var(--color-ink);
     }
   }

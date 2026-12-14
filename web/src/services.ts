@@ -66,9 +66,11 @@ export function useServices(): Services {
 export interface ShellContext {
   /** An app chosen from an Apps menu (the chats panel's, or the island's own): it opens on the screen. */
   openApp: (app: AppId) => void
+  /** The page's place beside the screen, in the wide layout, for a source's panel; `null` until it is drawn. */
+  sourceSlot: HTMLElement | null
 }
 
-/** What the page (Shell) gives the screen it holds: the way to open an app. */
+/** What the page (Shell) gives the screen it holds: the way to open an app, and the place of a source's panel. */
 export function useShell(): ShellContext {
   return useOutletContext<ShellContext>()
 }

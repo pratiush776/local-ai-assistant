@@ -191,10 +191,14 @@ sends no `sources` (its `Turn` has `[]`); a turn waiting on a question has none 
 stream of its answer ends, with what all its parts read, and one the chat moved on from
 has none. The page numbers the cited sources 1, 2, … in their
 order: a marker of one of them is drawn as that number, any other marker is not drawn,
-and while the answer is still being written none is. The text is recorded as the model
-wrote it, markers included; Copy copies it without them. A source with `ref` opens that
-item in the chat's island (an email in Mail, a memory, a person or a file in Knowledge);
-one with an `http` or `https` `url` opens that page in a new tab; any other is only named.
+and while the answer is still being written none is; the number is drawn after the
+punctuation that follows the marker. The text is recorded as the model wrote it, markers
+included; Copy copies it without them. A press on a marker or on any source's tag, cited
+or not, opens the source's panel: its `name`, its `detail`, and its `text` as plain text
+under "What Splash read" (none when `text` is empty), then Open: a source with `ref` opens
+that item in the chat's island ("Open in Mail" for an email; "Open in Knowledge" for a
+memory, a person or a file), one with an `http` or `https` `url` opens that page in a new
+tab ("Open page"), any other has no Open.
 
 A failure inside a turn is never an HTTP error: the stream ends with `done` and a code.
 

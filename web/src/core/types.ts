@@ -373,9 +373,9 @@ export type SourceKind = 'mail' | 'file' | 'memory' | 'person' | 'chat' | 'web'
  * Something the turn read for its answer: `n` is the model's own number for it, which the
  * answer cites it by (`[Sn]`), and `cited` whether it does. The cited ones come first, in
  * the order the answer first cites them, and the page numbers them 1, 2, …; the rest follow
- * in the order they were read, with no number. `ref` opens it in the island, `url` (a web
- * page) in a new tab; neither, and it is only named. `text` is the passage read: someone
- * else's words, never drawn as HTML.
+ * in the order they were read, with no number. Its panel's Open goes by `ref` to the
+ * island, or by `url` (a web page) to a new tab; with neither there is no Open. `text` is
+ * the passage read, which the panel shows: someone else's words, never drawn as HTML.
  */
 export interface Source {
   n: number
