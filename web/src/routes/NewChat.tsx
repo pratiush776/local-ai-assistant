@@ -1,22 +1,27 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
 import { ChatApp } from '../components/ChatApp'
 import { Composer, MESSAGE_FIELD_ID, type MessageOptions } from '../components/Composer'
+import { DayView } from '../components/DayView'
 import { Island } from '../components/Island'
 import { Splash } from '../components/Splash'
 import { appName, fitsContent } from '../core/apps'
+import { dayLook, dayPart, hasDay, TODAY, waitingPath, type Day } from '../core/day'
 import { NEW_CHAT } from '../core/looks'
 import { greeting } from '../core/time'
-import type { Screen } from '../core/types'
+import type { CalendarRow, ReminderRow, Screen } from '../core/types'
 import {
   AWAY_PLACEHOLDER,
   createChat,
+  itemsQuery,
   refusedAsAway,
+  rowsOf,
   useLook,
   useMessagesWait,
   threadsQuery,
   useReplyVoice,
+  waitingQuery,
   useServices,
 } from '../services'
 import { useIsland } from '../theme/island'
@@ -39,6 +44,8 @@ type Layout = 'welcome' | 'chat'
 const DRIFT_REM = 1.25
 /** Between the greeting, Splash beside it and the suggestions, each in turn. */
 const STAGGER_MS = 40
+/** The turn of the last of those three: the day, after them, leaves and comes back with the suggestions. */
+const LAST_TURN = 2
 /** The part of Splash island's opening over which they leave. */
 const LEAVE_SHARE = 0.4
 /** The part of its closing over which they come back. */
@@ -56,7 +63,7 @@ interface Parts {
   box: HTMLElement
   /**
    * What steps out of the way in a chat's layout, in the order it leaves and comes back:
-   * the greeting, Splash beside it, the suggestions.
+   * the greeting, Splash beside it, the suggestions, and the day while it is drawn.
    */
   steps: HTMLElement[]
 }
@@ -69,8 +76,8 @@ interface Before {
 }
 
 /**
- * `/`: the greeting with Splash beside it, the composer and three suggestions, centred
- * together. The greeting, the composer's outer edge and the first suggestion share one left
+ * `/`: the greeting with Splash beside it, the person's day under it while there is one
+ * (DayView), the composer and three suggestions, centred together. The greeting, the composer's outer edge and the first suggestion share one left
  * edge. An app opened here opens in the screen's own island, with no chat made (Shell), and
  * the screen takes a chat's layout while it is open: the composer sits at the bottom where a chat has it, with
  * Splash at home on it, and Splash island grows from that home and comes back to it. The
@@ -100,7 +107,23 @@ export function NewChat() {
   const words = useRef<HTMLHeadingElement>(null)
   const greeterPlace = useRef<HTMLSpanElement>(null)
   const suggestions = useRef<HTMLDivElement>(null)
-  const [hello] = useState(() => greeting(new Date())) // by the hour the screen opened
+  const dayPlace = useRef<HTMLDivElement>(null)
+  const [opened] = useState(() => new Date())
+  const hello = greeting(opened) // by the hour the screen opened
+
+  // The day under the greeting, from the lists the island shows (the same kept lists) and
+  // the questions waiting. A part not read, or whose read failed, is left out, unsaid.
+  const events = useInfiniteQuery(itemsQuery(api, 'calendar', TODAY))
+  const due = useInfiniteQuery(itemsQuery(api, 'reminders', TODAY))
+  const asked = useQuery(waitingQuery(api))
+  const day: Day = {
+    events: dayPart(events.isError ? null : rowsOf<CalendarRow>(events.data), events.hasNextPage),
+    reminders: dayPart(due.isError ? null : rowsOf<ReminderRow>(due.data), due.hasNextPage),
+    waiting: dayPart(asked.isError ? null : (asked.data ?? null)),
+  }
+  const hasDayRows = hasDay(day)
+  // The day is the one of the lists' last read, so a screen left open overnight names the new one.
+  const readAt = new Date(Math.max(opened.getTime(), events.dataUpdatedAt, due.dataUpdatedAt, asked.dataUpdatedAt))
 
   // The screen's app, in the island, drawn as a chat's is (Conversation): open exactly
   // while the screen has a look; as it was when you arrived it is drawn without the morph.
@@ -116,7 +139,7 @@ export function NewChat() {
   const parts = (): Parts | null => {
     const steps = [words.current, greeterPlace.current, suggestions.current]
     if (!box.current || !steps.every((step) => step !== null)) return null
-    return { box: box.current, steps }
+    return { box: box.current, steps: dayPlace.current ? [...steps, dayPlace.current] : steps }
   }
 
   // Into a chat's layout the parts move before the island measures Splash at home, so it
@@ -239,11 +262,12 @@ export function NewChat() {
   return (
     <>
       {/* In a chat's layout the composer sits on the bottom edge as a chat's does (its
-          margins), and nothing here scrolls. */}
+          margins), and nothing here scrolls. Centred, a day taller than the window starts
+          at the top and scrolls (`safe`), never cut off above. */}
       <div
         ref={scroller}
         className={`flex flex-1 flex-col px-side ${
-          chat ? 'justify-end overflow-hidden pb-4 wide:pb-3' : 'justify-center overflow-y-auto pt-6 pb-24'
+          chat ? 'justify-end overflow-hidden pb-4 wide:pb-3' : 'justify-center-safe overflow-y-auto pt-6 pb-24'
         }`}
       >
         <div className="relative mx-auto flex w-full max-w-column flex-col gap-7">
@@ -264,6 +288,23 @@ export function NewChat() {
               />
             </span>
           </div>
+
+          {/* The day, between the greeting and the message box while there is one. In a
+              chat's layout it steps out of the way with the greeting, out of the flow. */}
+          {hasDayRows && (
+            <div
+              ref={dayPlace}
+              inert={chat}
+              className={chat ? 'absolute inset-x-0 bottom-full opacity-0' : undefined}
+            >
+              <DayView
+                day={day}
+                now={readAt}
+                onOpen={(app) => looks.set(NEW_CHAT, dayLook(app))}
+                onChat={(question) => void navigate(waitingPath(question))}
+              />
+            </div>
+          )}
 
           {/* The message box, one element in both layouts. `relative`: Splash's home is
               placed against it, drawn while the island is out or on its way home. */}
@@ -348,7 +389,8 @@ function relayout(into: Layout, { box, steps }: Parts, start: Before, scroller: 
     const fade = { duration: motionMs('--motion-fast'), easing: 'linear' }
     moves.push(box.animate([{ opacity: 0 }, { opacity: 1 }], fade))
     steps.forEach((step, index) => {
-      moves.push(step.animate([{ opacity: start.steps[index].opacity }, { opacity: into === 'chat' ? 0 : 1 }], fade))
+      const from = start.steps[index] ?? seen(step)
+      moves.push(step.animate([{ opacity: from.opacity }, { opacity: into === 'chat' ? 0 : 1 }], fade))
     })
   } else {
     const duration = motionMs(into === 'chat' ? '--motion-island-open' : '--motion-island-close')
@@ -362,15 +404,17 @@ function relayout(into: Layout, { box, steps }: Parts, start: Before, scroller: 
     const drift = DRIFT_REM * parseFloat(root.fontSize) * (into === 'chat' ? 1 : -1)
     const easing = root.getPropertyValue('--ease-out')
     steps.forEach((step, index) => {
-      const from = start.steps[index]
+      // The day, drawn between the measure and this move, moves on from where it is.
+      const from = start.steps[index] ?? seen(step)
       const there = shift(step, from)
+      const turn = Math.min(index, LAST_TURN)
       if (into === 'chat') {
         const keyframes = [
           { transform: `translateY(${there}px)`, opacity: from.opacity },
           { transform: `translateY(${there + drift}px)`, opacity: 0 },
         ]
         moves.push(
-          step.animate(keyframes, { duration: duration * LEAVE_SHARE, delay: index * STAGGER_MS, easing, fill: 'backwards' }),
+          step.animate(keyframes, { duration: duration * LEAVE_SHARE, delay: turn * STAGGER_MS, easing, fill: 'backwards' }),
         )
         return
       }
@@ -380,7 +424,7 @@ function relayout(into: Layout, { box, steps }: Parts, start: Before, scroller: 
         { transform: `translateY(${inSight ? there : -drift}px)`, opacity: from.opacity },
         { transform: 'none', opacity: 1 },
       ]
-      const delay = inSight ? 0 : duration - length - (steps.length - 1 - index) * STAGGER_MS
+      const delay = inSight ? 0 : duration - length - (LAST_TURN - turn) * STAGGER_MS
       moves.push(step.animate(keyframes, { duration: length, delay, easing, fill: 'backwards' }))
     })
   }
