@@ -632,7 +632,7 @@ def test_outside_a_turn_the_tool_fails_plainly(installed, db):
 def test_the_card_says_what_is_drawn_and_no_time(installed):
     card = registry.card("make_picture", {"description": f" {FOX} ", "size": "large"})
     assert (card.kind, card.title, card.action) == (
-        "other",
+        "picture",
         "Make this picture?",
         "Make picture",
     )
@@ -923,7 +923,7 @@ def test_after_text_written_by_others_it_asks_and_a_yes_starts_the_job(
     assert events(messages)[-2:] == ["decision", "done"]
     asked = messages[-2]["data"]
     assert (asked["kind"], asked["title"], asked["action"]) == (
-        "other",
+        "picture",
         "Make this picture?",
         "Make picture",
     )

@@ -518,25 +518,31 @@ Outcome table):
 
 The text Splash writes after it follows as an answer does. A chat read back draws each
 answered question as its receipt and a waiting one as its card. A picture or a video
-started on a yes (`done`) leaves nothing in its card's place: the job's tile that follows
+started on a yes (`done`) leaves nothing in its card's place: the job's line that follows
 is its receipt. Its other outcomes keep their lines.
 
 ### A picture or a video being made
-A quiet tile under the answer, at most 24rem wide: a line in `status` (what it is doing),
-the detail beside it in `meta`, `ink-muted`; what is made, one `meta` line cut with an
-ellipsis; **Cancel** (underlined ink, weight 600); and a 0.25rem `rule` line that fills in
-`ink-muted` by the steps finished, by its scale alone. No time is foretold.
+One compact line under the answer per job, at most 24rem wide, in `status`: what became
+of it at weight 600, then " · " and, in `ink-muted`, what its card named besides the
+prompt ("Medium · Normal" for a picture, "15 seconds" for a video) or why it was not made:
 
-- **A picture:** "Your picture is next" (or how many are ahead) while it waits; "Making
-  your picture" and "Step 5 of 9" while it works. Done, it is drawn with the answer's
-  attachments.
-- **A video:** its stage in words ("Waiting", "Reading the prompt", "Drawing",
-  "Sharpening", "Adding sound", "Joining the pieces") and, while it works, "piece 2 of 4 ·
-  step 3 of 11"; the line fills over all its pieces. Done, the tile is the video: a player
-  in a 16:10 frame at the tile's width, on `tint` with a hairline and `bubble` corners
-  (its box is there before it loads), and "Show prompt" under it opens its length and its
-  prompt ("Hide prompt" closes them).
-- Failed or cancelled: one `meta` line in `ink-muted`, like an ending line.
+| Kind | Waiting or being made | Done (after a tick) | Not made (after a circled "!") |
+|---|---|---|---|
+| Picture | Drawing a picture | Picture ready | Picture not drawn |
+| Video | Making a video | Video ready | Video not made |
+
+The line is a 2.75rem button with a chevron that opens the prompt (`meta`, `ink-muted`,
+never cut, scrolling past eight lines); the prompt is never shown unasked. While the job
+waits or is made, **Cancel** (underlined ink, weight 600) sits beside the line, and under
+it, in `meta`, `ink-muted`, where it is ("Your picture is next" or how many are ahead,
+"Step 5 of 9"; a video's stage, "Waiting", "Reading the prompt", "Drawing", "Sharpening",
+"Adding sound", "Joining the pieces", and while it works "· piece 2 of 4 · step 3 of 11"),
+then a 0.25rem `rule` line that fills in `ink-muted` by the steps finished, by its scale
+alone. No time is foretold. Done, a picture is drawn with the answer's attachments, and a
+video plays above its line: a player in a 16:10 frame at the line's width, on `tint` with
+a hairline and `bubble` corners (its box is there before it loads). Once the turn's jobs
+have ended, the sentence that held the turn ("I'm on it.", "Your picture is in line behind
+another one.") is no longer drawn: what was made and its line are the answer.
 
 ### The island's state is the page's
 Which app is open in a chat's island, its tab or search words, the email open, and each

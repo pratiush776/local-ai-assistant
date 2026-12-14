@@ -1,9 +1,9 @@
-import type { Attachment, Job, VideoJob, VideoStage } from './types'
+import type { Attachment, Job, Part, VideoJob, VideoStage } from './types'
 
 /**
  * A picture or a video being made in the background (web/API.md, the job contract): what
- * its tile says, which copy of it is the newest, and where what it made goes once it is
- * made: a picture among the answer's attachments, a video in its own tile.
+ * its line says, which copy of it is the newest, and where what it made goes once it is
+ * made: a picture among the answer's attachments, a video above its line.
  */
 
 /** How often a job that is waiting or working is read again. */
@@ -32,11 +32,8 @@ export function newestJob(read: Job, kept: Job): Job {
   return kept
 }
 
-/** A picture job that is done: its picture is drawn among the answer's attachments, not in a tile. */
+/** A picture job that is done: its picture is drawn among the answer's attachments; its line says it is ready. */
 const madePicture = (job: Job): boolean => job.kind === 'picture' && job.state === 'done'
-
-/** The jobs that have a tile: every one but the pictures done. A done video plays in its tile. */
-export const tiledJobs = (jobs: Job[]): Job[] => jobs.filter((job) => !madePicture(job))
 
 /** The ids of the pictures the jobs made. */
 export const madePictures = (jobs: Job[]): ReadonlySet<string> =>
@@ -137,4 +134,80 @@ export function announcement(job: Job, missing: boolean): string {
   if (job.state === 'working') return video ? 'Making your video.' : 'Making your picture.'
   if (job.state === 'done') return video ? 'Your video is ready.' : 'Your picture is ready.'
   return endedWords(job) ?? ''
+}
+
+/** A job as the page shows it: `missing` once the backend no longer knows it (404). */
+export interface Seen {
+  job: Job
+  missing: boolean
+}
+
+/**
+ * Where a job's line stands: `active` while it waits or is made, `made` once done with what
+ * it made, `lost` once it ended without it (failed, cancelled, no longer known, or done
+ * with nothing to show).
+ */
+export type LineState = 'active' | 'made' | 'lost'
+
+export function lineState({ job, missing }: Seen): LineState {
+  if (missing) return 'lost'
+  if (isActive(job)) return 'active'
+  return job.state === 'done' && job.attachment !== null ? 'made' : 'lost'
+}
+
+/** The first words of a job's line, by its kind and where it stands. */
+const HEADS: Record<Job['kind'], Record<LineState, string>> = {
+  picture: { active: 'Drawing a picture', made: 'Picture ready', lost: 'Picture not drawn' },
+  video: { active: 'Making a video', made: 'Video ready', lost: 'Video not made' },
+}
+
+/** A job's line, its first words: what became of what it makes. */
+export const jobHead = (seen: Seen): string => HEADS[seen.job.kind][lineState(seen)]
+
+/**
+ * A job's line, its quiet words: why it was not made, or else what its card named besides
+ * the prompt ("Small · Normal" for a picture, "15 seconds" for a video). Its card is the
+ * turn's question of the job's kind whose first row, the prompt, is the job's description;
+ * with none, the job's own size or length.
+ */
+export function jobMeta(seen: Seen, parts: Part[]): string {
+  const { job, missing } = seen
+  if (lineState(seen) === 'lost') return (missing ? null : endedWords(job)) ?? missingWords(job)
+  for (const part of parts) {
+    if (part.type !== 'decision' || part.decision.kind !== job.kind) continue
+    const [prompt, ...rest] = part.decision.rows
+    if (prompt?.value === job.description) return rest.map((row) => row.value).join(' · ')
+  }
+  return job.kind === 'video' ? lengthWords(job.length_s) : job.size.charAt(0).toUpperCase() + job.size.slice(1)
+}
+
+/**
+ * Where a job that waits or is made is, in words: a picture's place in line or its step
+ * ("Step 5 of 9"), a video's stage and, while it works, its piece and step ("Drawing ·
+ * piece 2 of 4 · step 3 of 11"). `null` for a job that has ended.
+ */
+export function progressWords(job: Job): string | null {
+  if (!isActive(job)) return null
+  if (job.kind === 'picture') return job.state === 'waiting' ? waitingWords(job.ahead) : stepWords(job)
+  const detail = job.state === 'working' ? videoDetail(job) : null
+  return detail === null ? stageWords(job) : `${stageWords(job)} · ${detail}`
+}
+
+/**
+ * The sentences the picture tool ends its turn with as it starts a picture (`STARTED`,
+ * `BEHIND_ONE`, `BEHIND` in src/assistant/tools/pictures.py): words that hold only until
+ * the picture has ended. A video's turn ends with no words.
+ */
+const HOLDING = /^(?:I'm on it\.|Your picture is in line behind (?:another one|\d+ others)\.)$/
+
+/**
+ * A turn's parts as drawn under its jobs: once the turn's jobs have all ended (done,
+ * failed, cancelled, or no longer known), a text part that is only a holding sentence is
+ * left out, so what was made and its line are the answer. Any other words stay, and a
+ * turn with no job, or one still waiting or being made, keeps them all.
+ */
+export function settledParts(parts: Part[], jobs: readonly Seen[]): Part[] {
+  const ended = jobs.length > 0 && jobs.every((seen) => lineState(seen) !== 'active')
+  if (!ended) return parts
+  return parts.filter((part) => part.type !== 'text' || !HOLDING.test(part.text.trim()))
 }

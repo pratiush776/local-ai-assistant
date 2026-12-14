@@ -4,18 +4,22 @@ import { ApiError, createApi, readJob } from '../src/core/api'
 import {
   announcement,
   endedWords,
+  jobHead,
+  jobMeta,
+  lineState,
   madePictures,
   newestJob,
+  progressWords,
+  settledParts,
   stepShare,
   stepWords,
-  tiledJobs,
   waitingWords,
   withMadePictures,
 } from '../src/core/jobs'
 import { LiveTurns } from '../src/core/live'
 import { readEvents } from '../src/core/sse'
 import { applyEvent, startTurn } from '../src/core/turn'
-import type { Attachment, PictureJob, TurnEvent } from '../src/core/types'
+import type { Attachment, Job, Part, PictureJob, TurnEvent, VideoJob } from '../src/core/types'
 import { jobKey, threadQuery, tookJob } from '../src/services'
 import { sse, streamOf } from './helpers'
 
@@ -210,18 +214,132 @@ describe('which copy of a job is drawn', () => {
   })
 })
 
-describe('which jobs get a tile, and where their pictures go', () => {
-  it('gives every job a tile but a done one', () => {
-    const jobs = [
-      job({ id: 'a', state: 'waiting' }),
-      job({ id: 'b' }),
-      done('c', 'p'),
-      job({ id: 'd', state: 'failed', error: 'No.' }),
-      job({ id: 'e', state: 'cancelled' }),
-    ]
-    expect(tiledJobs(jobs).map((j) => j.id)).toEqual(['a', 'b', 'd', 'e'])
+describe("a job's line", () => {
+  const asked = (kind: 'picture' | 'video', prompt: string, rows: [string, string][]): Part => ({
+    type: 'decision',
+    decision: {
+      request_id: 'call_1',
+      kind,
+      title: 'Make this?',
+      action: 'Make',
+      rows: [[kind === 'video' ? 'Video' : 'Picture', prompt], ...rows].map(([label, value]) => ({ label, value, was: null })),
+      note: null,
+      warning: null,
+      done: 'Started',
+      not_done: 'Not made',
+      failed: "Couldn't start it",
+      replaces: null,
+      refs: [],
+    },
+    outcome: 'done',
+  })
+  const size: [string, string][] = [
+    ['Size', 'Small'],
+    ['Quality', 'Normal'],
+  ]
+  /** A video of the contract, drawing its second piece, with any field changed. */
+  const video = (changes: Partial<VideoJob> = {}): VideoJob => ({
+    id: 'job_v',
+    kind: 'video',
+    state: 'working',
+    stage: 'drawing',
+    step: 13,
+    steps: 44,
+    elapsed_s: 300,
+    ahead: 0,
+    description: 'An otter floating on its back in a calm river',
+    attachment: null,
+    error: null,
+    length_s: 15,
+    piece: 2,
+    pieces: 4,
+    ...changes,
+  })
+  const madeVideo = video({ state: 'done', step: 44, attachment: { id: 'v', kind: 'video', media_type: 'video/mp4' } })
+  const seen = (each: Job, missing = false) => ({ job: each, missing })
+
+  it('says what became of what is made, in its kind’s words', () => {
+    expect(jobHead(seen(job({ state: 'waiting' })))).toBe('Drawing a picture')
+    expect(jobHead(seen(job()))).toBe('Drawing a picture')
+    expect(jobHead(seen(done('a', 'p')))).toBe('Picture ready')
+    expect(jobHead(seen(job({ state: 'failed', error: 'No.' })))).toBe('Picture not drawn')
+    expect(jobHead(seen(job({ state: 'cancelled' })))).toBe('Picture not drawn')
+    expect(jobHead(seen(job(), true))).toBe('Picture not drawn')
+    expect(jobHead(seen(video({ state: 'waiting', stage: 'waiting' })))).toBe('Making a video')
+    expect(jobHead(seen(video()))).toBe('Making a video')
+    expect(jobHead(seen(madeVideo))).toBe('Video ready')
+    expect(jobHead(seen(video({ state: 'failed', error: 'No.' })))).toBe('Video not made')
+    expect(jobHead(seen(video({ state: 'cancelled' })))).toBe('Video not made')
+    // Done with nothing to show is not made.
+    expect(lineState(seen(video({ state: 'done' })))).toBe('lost')
   })
 
+  it('names what its card named besides the prompt, never the prompt; else its own size or length', () => {
+    const prompt = job().description
+    expect(jobMeta(seen(job()), [asked('picture', prompt, size), { type: 'text', text: "I'm on it." }])).toBe('Small · Normal')
+    expect(jobMeta(seen(done('a', 'p')), [asked('picture', prompt, [['Size', 'Large'], ['Quality', 'Quick']])])).toBe(
+      'Large · Quick',
+    )
+    // The card of another job of the turn is not this one's.
+    expect(jobMeta(seen(job()), [asked('picture', 'A lighthouse at dusk', size)])).toBe('Medium')
+    expect(jobMeta(seen(job()), [asked('video', prompt, [['Length', '8 seconds']])])).toBe('Medium')
+    expect(jobMeta(seen(job()), [])).toBe('Medium')
+    expect(jobMeta(seen(video()), [asked('video', video().description, [['Length', '8 seconds']])])).toBe('8 seconds')
+    expect(jobMeta(seen(madeVideo), [])).toBe('15 seconds')
+  })
+
+  it('says why, when it was not made', () => {
+    const prompt = job().description
+    const parts = [asked('picture', prompt, size)]
+    expect(jobMeta(seen(job({ state: 'failed', error: 'The picture could not be made.' })), parts)).toBe(
+      'The picture could not be made.',
+    )
+    expect(jobMeta(seen(job({ state: 'cancelled' })), parts)).toBe('Cancelled.')
+    expect(jobMeta(seen(job(), true), parts)).toBe('The picture could not be found.')
+    expect(jobMeta(seen(video({ state: 'failed', error: 'The video could not be made.' })), [])).toBe(
+      'The video could not be made.',
+    )
+    expect(jobMeta(seen(video({ state: 'done' })), [])).toBe('The video could not be found.')
+  })
+
+  it('says where it is while it waits or is made, and nothing once it has ended', () => {
+    expect(progressWords(job({ state: 'waiting', ahead: 1 }))).toBe('1 picture ahead of yours')
+    expect(progressWords(job())).toBe('Step 5 of 9')
+    expect(progressWords(video({ state: 'waiting', stage: 'waiting' }))).toBe('Waiting')
+    expect(progressWords(video())).toBe('Drawing · piece 2 of 4 · step 3 of 11')
+    expect(progressWords(done('a', 'p'))).toBeNull()
+    expect(progressWords(madeVideo)).toBeNull()
+  })
+})
+
+describe('the words that held a picture turn', () => {
+  const text = (words: string): Part => ({ type: 'text', text: words })
+  const seen = (each: PictureJob, missing = false) => ({ job: each, missing })
+
+  it('are left out once its pictures have ended, whichever way', () => {
+    for (const each of [seen(done('a', 'p')), seen(job({ state: 'failed', error: 'No.' })), seen(job({ state: 'cancelled' })), seen(job(), true)]) {
+      expect(settledParts([text("I'm on it.")], [each])).toEqual([])
+    }
+    expect(settledParts([text('Your picture is in line behind another one.')], [seen(done('a', 'p'))])).toEqual([])
+    expect(settledParts([text('Your picture is in line behind 3 others.')], [seen(done('a', 'p'))])).toEqual([])
+  })
+
+  it('stay while a picture of the turn is in line or drawn', () => {
+    const parts = [text("I'm on it.")]
+    expect(settledParts(parts, [seen(job())])).toBe(parts)
+    expect(settledParts(parts, [seen(job({ state: 'waiting' }))])).toBe(parts)
+    expect(settledParts(parts, [seen(done('a', 'p')), seen(job({ id: 'b' }))])).toBe(parts)
+  })
+
+  it("keep the model's own words, and a turn with no picture keeps them all", () => {
+    const own = text("I'm on it. It will be a watercolour.")
+    expect(settledParts([own, text('Here is your fox.')], [seen(done('a', 'p'))])).toEqual([own, text('Here is your fox.')])
+    const parts = [text("I'm on it.")]
+    expect(settledParts(parts, [])).toBe(parts)
+  })
+})
+
+describe('where the pictures go', () => {
   it("adds a done job's picture after the answer's attachments until the chat lists it", () => {
     const own = picture('own')
     expect(withMadePictures([own], [done('a', 'p'), job({ id: 'b' })])).toEqual([own, picture('p')])

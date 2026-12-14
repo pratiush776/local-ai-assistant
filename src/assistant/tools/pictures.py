@@ -208,7 +208,7 @@ def _card(args: dict) -> Card:
     size = _size(args.get("size"))
     quality = _quality(args.get("quality"))
     return Card(
-        kind="other",
+        kind="picture",
         title="Make this picture?",
         action="Make picture",
         rows=(

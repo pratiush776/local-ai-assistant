@@ -42,8 +42,10 @@
 //                  one line
 //   "time is it"   shows the Clock, then one line
 //   "email"        shows the five latest emails, then one line
-//   "draw …"       (a message that starts with "draw") sets a picture to be made: a
-//                  look-up, a `job` event, then "I'm on it." The job waits 2.5 s, then
+//   "draw …"       (a message that starts with "draw") asks first, as the backend does: a
+//                  card of kind "picture" with the prompt (the rest of the message), size
+//                  Medium and quality Normal. A yes sets the picture to be made: a `job`
+//                  event, then "I'm on it." The job waits 2.5 s, then
 //                  works through 9 steps, 0.7 s each, and is done with a small square
 //                  picture, which the turn's `reply_attachments` then hold. "hold" in
 //                  the message stops it once 4 of its 9 steps are finished (drawing step
@@ -1325,16 +1327,11 @@ function nextVideoMove(job) {
 }
 
 /**
- * Sets a picture to be made for the chat's turn: "hold" and "fail" in the message say how
- * it goes; the rest of what follows "draw" says what is made. It waits in its chat's line.
+ * Sets a picture of `description` to be made for the chat's turn: "hold" and "fail" in the
+ * message say how it goes. It waits in its chat's line.
  */
-function newJob(thread, turn, message) {
+function newJob(thread, turn, message, description) {
   lastJob += 1
-  const words = message
-    .replace(/^draw\b/i, '')
-    .replace(/\b(hold|fail)\b/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim()
   const job = {
     id: `job_${lastJob}`,
     kind: 'picture',
@@ -1342,7 +1339,7 @@ function newJob(thread, turn, message) {
     turn,
     state: 'waiting',
     step: 0,
-    description: words ? words.charAt(0).toUpperCase() + words.slice(1) : 'A picture',
+    description,
     hold: /\bhold\b/i.test(message),
     fail: /\bfail\b/i.test(message),
     attachment: null,
@@ -1767,6 +1764,45 @@ function doneRowQuestion(ref) {
 }
 
 /**
+ * The question before a picture ("draw …", a message that starts with "draw"), as the
+ * backend asks it: its prompt is the rest of the message, at the stand-in's one size and
+ * quality. A yes sets the picture to be made, then says the backend's sentence.
+ */
+function pictureQuestion(message) {
+  const words = message
+    .replace(/^draw\b/i, '')
+    .replace(/\b(hold|fail)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const description = words ? words.charAt(0).toUpperCase() + words.slice(1) : 'A picture'
+  return ask(
+    {
+      kind: 'picture',
+      title: 'Make this picture?',
+      action: 'Make picture',
+      rows: [
+        { label: 'Picture', value: description, was: null },
+        { label: 'Size', value: 'Medium', was: null },
+        { label: 'Quality', value: 'Normal', was: null },
+      ],
+      note: null,
+      warning: null,
+      done: 'Picture started',
+      not_done: 'Not made',
+      failed: "Couldn't start the picture",
+      replaces: null,
+    },
+    [],
+    {
+      label: 'Starting your picture…',
+      yes: JOB_REPLY,
+      no: 'Okay, no picture.',
+      job: (run) => publicJob(newJob(run.thread, run.turn, message, description)),
+    },
+  )
+}
+
+/**
  * The question before a video ("video …", a message that starts with "video"): its prompt
  * is the rest of the message, built out as long as a real one, and its length the seconds
  * the message names ("8 seconds"), at the nearest offered length (a tie goes to the
@@ -1962,14 +1998,8 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     say(PICTURES_OFF)
     done(null)
   } else if (/^draw\b/.test(text)) {
-    call('make_picture', 'Starting your picture…')
-    at += 300
-    result('make_picture', 'Started your picture')
-    // Made when it is sent, for the turn it belongs to.
-    steps.push({ at, event: 'job', data: (run) => publicJob(newJob(run.thread, run.turn, message)) })
-    at += 300
-    say(JOB_REPLY)
-    done(null)
+    // A picture always asks first: its step is the yes's (`answerScript`).
+    decide(pictureQuestion(message))
   } else if (/^video\b/.test(text)) {
     // A video always asks first: its step is the yes's (`answerScript`).
     decide(videoQuestion(message))

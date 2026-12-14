@@ -3,10 +3,10 @@ import type { Locator, Page, Request } from '@playwright/test'
 import { expect, test } from './fixtures'
 
 // A picture made in the background, against the stand-in backend (mock/server.mjs): a
-// message that starts with "draw" sets one to be made. The job waits 2.5 s, works through 9
-// steps of 0.7 s, and is done with a square picture; "hold" stops it once 4 steps are
-// finished (its tile says "Step 5 of 9"), "fail" fails it as its third step ends. Each chat
-// has its own line of jobs.
+// message that starts with "draw" asks to make one, and a yes sets it to be made. The job
+// waits 2.5 s, works through 9 steps of 0.7 s, and is done with a square picture; "hold"
+// stops it once 4 steps are finished (its line says "Step 5 of 9"), "fail" fails it as its
+// third step ends. Each chat has its own line of jobs.
 
 const WIDTHS = [720, 320, 390, 864, 1024, 1440, 1920]
 const HEIGHT = 900
@@ -33,13 +33,20 @@ function countJobReads(page: Page): { count: () => number } {
   return { count: () => count }
 }
 
-/** Asks for a picture on the new-chat screen and waits for the reply; the chat's address. */
+/** Asks for a picture on the new-chat screen, says yes, and waits for the reply; the chat's address. */
 async function askForPicture(page: Page, words: string): Promise<string> {
   await page.goto('/')
   await send(page, words)
   await expect(page).toHaveURL(/\/c\/[^/]+$/)
+  await makePicture(page)
   await expect(main(page).getByText(REPLY).last()).toBeVisible({ timeout: 15_000 })
   return page.url()
+}
+
+/** Says yes to the picture asked about, and waits for its turn to end. */
+async function makePicture(page: Page) {
+  await main(page).getByRole('button', { name: 'Make picture' }).click()
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
 }
 
 /** Sends a message in the chat on screen and waits for its turn to end. */
@@ -111,13 +118,23 @@ test('a picture asked for shows its tile with the reply, steps on, and is replac
   await field.fill('Draw a red fox asleep in the snow')
   await field.press('Enter')
   await expect(page).toHaveURL(/\/c\/[^/]+$/)
-  // The tile comes with the reply, says what is made, and waits its turn.
+  await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+  await main(page).getByRole('button', { name: 'Make picture' }).click()
+  // The picture's line comes with the reply, in place of its card's receipt: what it is,
+  // its size and quality, never its prompt, which it opens to. It waits its turn.
   const reply = main(page).getByText(REPLY)
   const tile = tiles(page)
   await expect(reply).toBeVisible({ timeout: 15_000 })
   await expect(tile).toBeVisible()
-  await expect(tile).toContainText('A red fox asleep in the snow')
+  await expect(tile).toContainText('Drawing a picture · Medium · Normal')
   await expect(tile).toContainText('Your picture is next')
+  await expect(main(page).getByText('Picture started')).toHaveCount(0)
+  const opens = tile.getByRole('button', { name: /^Drawing a picture/ })
+  await expect(tile.getByText('A red fox asleep in the snow')).toBeHidden()
+  await opens.click()
+  await expect(opens).toHaveAttribute('aria-expanded', 'true')
+  await expect(tile.getByText('A red fox asleep in the snow')).toBeVisible()
+  await opens.click()
   await expect(tile.getByRole('button', { name: 'Cancel' })).toBeEnabled()
   // The reply says the start: nothing more is said yet.
   await expect(said(page)).toHaveText('')
@@ -137,8 +154,7 @@ test('a picture asked for shows its tile with the reply, steps on, and is replac
   expect(await page.evaluate(() => (window as unknown as { risen: number }).risen)).toBe(0)
 
   // It works, step by step, and foretells no time.
-  await expect(tile).toContainText('Making your picture', { timeout: 10_000 })
-  await expect(tile).toContainText(/Step \d of 9/)
+  await expect(tile).toContainText(/Step \d of 9/, { timeout: 10_000 })
   await expect(tile).not.toContainText(/left|second|minute|about/)
   await expect(said(page)).toHaveText('Making your picture.')
   const first = await stepOf(tile)
@@ -146,10 +162,15 @@ test('a picture asked for shows its tile with the reply, steps on, and is replac
   // A step is not said.
   await expect(said(page)).toHaveText('Making your picture.')
 
-  // Done: the picture is in the answer, from the job, square, and the tile is gone.
+  // Done: the picture is in the answer, from the job, square; its line says so, with no
+  // progress and no Cancel, and the words that held the turn are gone.
   const thumbnail = main(page).getByRole('button', { name: 'Picture 1 of 1' })
   await expect(thumbnail).toBeVisible({ timeout: 15_000 })
   await expect(tile).toHaveCount(0)
+  const ready = main(page).getByRole('group', { name: 'A picture' })
+  await expect(ready).toContainText('Picture ready · Medium · Normal')
+  await expect(ready.getByRole('button', { name: 'Cancel' })).toHaveCount(0)
+  await expect(reply).toHaveCount(0)
   await expect(said(page)).toHaveText('Your picture is ready.')
   const answer = main(page).locator('.turn').last().locator(':scope > div').last()
   const picture = thumbnail.locator('img')
@@ -208,8 +229,8 @@ test('a chat reloaded while its picture is made shows the tile, and it keeps goi
   await expect(tiles(page)).toContainText('Step', { timeout: 10_000 })
   await page.reload()
   const tile = tiles(page)
-  await expect(tile).toContainText('Making your picture')
-  await expect(tile).toContainText('A sailing boat on a calm lake')
+  await expect(tile).toContainText('Drawing a picture')
+  await expect(tile).toContainText('Step')
   const step = await stepOf(tile)
   await expect.poll(() => stepOf(tile), { timeout: 10_000 }).toBeGreaterThan(step)
   await expect(main(page).getByRole('button', { name: 'Picture 1 of 1' })).toBeVisible({ timeout: 15_000 })
@@ -232,6 +253,8 @@ test('Cancel while it works: off while asked, then the tile says so and the read
   await cancel.click()
   await expect(cancel).toBeDisabled()
   await expect(line(page, 'Cancelled.')).toBeVisible()
+  await expect(main(page).getByRole('group', { name: 'A picture' })).toContainText('Picture not drawn · Cancelled.')
+  await expect(main(page).getByText(REPLY)).toHaveCount(0)
   await expect(tiles(page)).toHaveCount(0)
   const reads = countJobReads(page)
   await quiet(2500)
@@ -239,47 +262,46 @@ test('Cancel while it works: off while asked, then the tile says so and the read
   // Read back, it says the same.
   await page.reload()
   await expect(line(page, 'Cancelled.')).toBeVisible()
-  await expect(main(page).getByRole('button', { name: 'Cancel' })).toHaveCount(0)
+  await expect(main(page).getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
 })
 
-test("a picture that fails says the backend's sentence, as an ending line", async ({ page }) => {
+test("a picture that fails says so on its line, with the backend's sentence, and nothing holds the turn", async ({
+  page,
+}) => {
   await askForPicture(page, 'Draw a castle on a hill fail')
   const sentence = line(page, FAILED)
   await expect(sentence).toBeVisible({ timeout: 15_000 })
+  await expect(main(page).getByRole('group', { name: 'A picture' })).toContainText(`Picture not drawn · ${FAILED}`)
   await expect(tiles(page)).toHaveCount(0)
   await expect(main(page).getByRole('button', { name: 'Cancel' })).toHaveCount(0)
-  // Drawn as a turn's ending line is: meta-sized, in muted ink.
-  const look = (el: Element) => {
-    const style = getComputedStyle(el)
-    return [style.fontSize, style.color]
-  }
-  const ending = await page.evaluate(() => {
+  await expect(main(page).getByText(REPLY)).toHaveCount(0)
+  // The sentence is quiet: in muted ink.
+  const muted = await page.evaluate(() => {
     const probe = document.createElement('p')
-    probe.className = 'text-meta text-ink-muted'
+    probe.className = 'text-ink-muted'
     document.querySelector('main')!.append(probe)
-    const style = getComputedStyle(probe)
-    const seen = [style.fontSize, style.color]
+    const color = getComputedStyle(probe).color
     probe.remove()
-    return seen
+    return color
   })
-  expect(await sentence.evaluate(look)).toEqual(ending)
+  expect(await sentence.evaluate((el) => getComputedStyle(el).color)).toBe(muted)
 })
 
 test('two pictures in one chat both show, the second waiting behind the first', async ({ page }) => {
   await askForPicture(page, 'Draw a fox in the snow hold')
   await expect(tiles(page)).toContainText('Step 5 of 9', { timeout: 10_000 })
   await send(page, 'Draw an owl on a branch')
+  await makePicture(page)
   const [first, second] = [tiles(page).first(), tiles(page).nth(1)]
   await expect(tiles(page)).toHaveCount(2)
   await expect(second).toContainText('1 picture ahead of yours')
-  await expect(second).toContainText('An owl on a branch')
   await expect(first).toContainText('Step 5 of 9')
   // The first cancelled, the second goes on.
   await first.getByRole('button', { name: 'Cancel' }).click()
   await expect(line(page, 'Cancelled.')).toBeVisible()
   await expect(tiles(page)).toHaveCount(1)
   await expect(tiles(page)).toContainText('Your picture is next')
-  await expect(tiles(page)).toContainText('Making your picture', { timeout: 10_000 })
+  await expect(tiles(page)).toContainText(/Step \d of 9/, { timeout: 10_000 })
 })
 
 test('reads stop while the chat is left or the page is hidden, and start again on return', async ({ page }) => {
@@ -353,6 +375,7 @@ async function jobStates(page: Page): Promise<Record<string, string>> {
   const waiting = await askForPicture(page, 'Draw a lighthouse on a cliff in the fog hold')
   await expect(tiles(page)).toContainText('Step 5 of 9', { timeout: 10_000 })
   await send(page, 'Draw an owl on a branch under the moon')
+  await makePicture(page)
   await expect(tiles(page).nth(1)).toContainText('1 picture ahead of yours')
   return { working, waiting, failed, made }
 }

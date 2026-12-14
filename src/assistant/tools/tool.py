@@ -63,13 +63,12 @@ class Row:
 class Card:
     """The question asked before a tool changes something, in plain words, written by
     the tool from the values it will run with: what the change is (`kind`: "reminder",
-    "event", "person", "draft", "file", "email", "video" or "other"), the question
-    (`title`), the
-    words of the yes button (`action`), the change (`rows`), one sentence about its
-    consequence (`note`), the receipt's words for each way it can end (`done`,
-    `not_done`, `failed`), and the items it acts on (`refs`, by their stores' ids:
-    fixed when the question is asked, so a yes acts on those; none for a change to
-    nothing that exists yet)."""
+    "event", "person", "draft", "file", "email", "picture", "video" or "other"), the
+    question (`title`), the words of the yes button (`action`), the change (`rows`),
+    one sentence about its consequence (`note`), the receipt's words for each way it
+    can end (`done`, `not_done`, `failed`), and the items it acts on (`refs`, by their
+    stores' ids: fixed when the question is asked, so a yes acts on those; none for a
+    change to nothing that exists yet)."""
 
     kind: str
     title: str

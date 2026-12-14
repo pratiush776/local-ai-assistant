@@ -1,7 +1,7 @@
 import { appName } from '../core/apps'
 import { copyText, mediaStarted } from '../core/decisions'
 import type { Ending } from '../core/endings'
-import { madePictures, tiledJobs, withMadePictures } from '../core/jobs'
+import { jobMeta, madePictures, settledParts, withMadePictures } from '../core/jobs'
 import type { Attachment, Job, Part, ShownList, Step } from '../core/types'
 import { useJobs } from '../services'
 import { AttachmentList } from './Attachments'
@@ -19,7 +19,7 @@ interface Props {
   attachments: Attachment[]
   /** What the assistant showed, in order; each question with the outcome it is drawn with. */
   parts: Part[]
-  /** The pictures and videos the turn set to be made: each but a done picture has a tile under the text. */
+  /** The pictures and videos the turn set to be made: each has its line under the text. */
   jobs: Job[]
   /** The jobs from this index on arrived live: their tiles rise in. */
   jobsArrivedFrom?: number
@@ -106,18 +106,20 @@ export function Answer({
   onShow,
 }: Props) {
   const doing = parts.some((part) => part.type === 'decision' && part.outcome === 'doing')
-  const copy = copyText(parts)
   const caret = live && working === undefined && !ending && !finished
   // While the turn runs, the text still to come has its polite live region in place before
   // its first words arrive, so they are read out; the text part then takes it over.
   const nextText = live && !finished && parts.at(-1)?.type !== 'text'
-  // Each job as it stands now; a done picture is among the attachments, a done video in its tile.
+  // Each job as it stands now; a done picture is among the attachments, a done video above its line.
   const made = useJobs(threadId, jobs)
   const madeJobs = made.map(({ job }) => job)
   const pictures = withMadePictures(attachments, madeJobs)
   const arrivingPictures = new Set(pictures.slice(attachments.length).map((picture) => picture.id))
-  // A tile comes with the reply: not while the working line still stands where it will be.
-  const tiles = working === undefined ? tiledJobs(madeJobs) : []
+  // Once its jobs have ended, the words that held the turn until then are gone.
+  const said = settledParts(parts, made)
+  const copy = copyText(said)
+  // A job's line comes with the reply: not while the working line still stands where it will be.
+  const tiled = working === undefined
   // One column, every part one beat from the next (`.reply` in index.css): the reply is one group.
   return (
     <div className="reply flex max-w-measure flex-col gap-beat">
@@ -132,11 +134,11 @@ export function Answer({
           arriving={arrivingPictures}
         />
       )}
-      {parts.map((part, index) => {
+      {said.map((part, index) => {
         if (part.type === 'text') {
           return (
             <div key={`text-${index}`} aria-live={live ? 'polite' : undefined}>
-              <Markdown text={part.text} live={caret && index === parts.length - 1} />
+              <Markdown text={part.text} live={caret && index === said.length - 1} />
             </div>
           )
         }
@@ -144,7 +146,7 @@ export function Answer({
           return <ShowOffer key={`shown-${part.show.id}`} show={part.show} onShow={onShow} />
         }
         if (part.type === 'hand') return <HandLine key={`hand-${index}`} line={part.line} />
-        // A picture or a video started on a yes leaves nothing in its card's place: its tile is the receipt.
+        // A picture or a video started on a yes leaves nothing in its card's place: its job's line is the receipt.
         if (mediaStarted(part)) return null
         const { decision } = part
         return (
@@ -161,11 +163,16 @@ export function Answer({
         )
       })}
       {nextText && <div key={`text-${parts.length}`} aria-live="polite" className="empty:hidden" />}
-      {made.map((each, index) =>
-        tiles.includes(each.job) ? (
-          <JobTile key={each.job.id} threadId={threadId} shown={each} arriving={index >= jobsArrivedFrom} />
-        ) : null,
-      )}
+      {tiled &&
+        made.map((each, index) => (
+          <JobTile
+            key={each.job.id}
+            threadId={threadId}
+            shown={each}
+            meta={jobMeta(each, parts)}
+            arriving={index >= jobsArrivedFrom}
+          />
+        ))}
       {made.map((each) => (
         <JobStatus key={each.job.id} shown={each} />
       ))}

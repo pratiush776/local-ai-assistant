@@ -241,8 +241,8 @@ switched off (see "Switching voice and pictures"), the same request starts no jo
 reply is `"Pictures are off. You can turn them on in Settings, under Pictures."` One
 picture is drawn at a time; the others wait in the order they were asked for. When the assistant read text
 written by someone else earlier in the turn (an email, a web page, a file), it asks
-first, with the usual `decision` ("Make this picture?", the description, the size and
-the quality, and no `note`); the `job` event then follows the yes, and a no starts
+first, with the usual `decision` (`kind` `"picture"`, "Make this picture?", the
+description, the size and the quality, and no `note`); the `job` event then follows the yes, and a no starts
 nothing. The page follows the job with
 `GET /v0/jobs/{job_id}` (or by reading the chat again); once it is `done`, its picture
 is in `attachment`, read like any picture of the chat
@@ -376,8 +376,9 @@ One thing is written without asking: an email draft. A draft is never sent.
   never by the model. They are kept with the question when it is asked, so a chat read
   back later shows what was asked, even when the thing it named has changed since.
 - `kind`: `"reminder"`, `"event"`, `"person"`, `"draft"`, `"file"`, `"email"` (a change to
-  the user's mail in Gmail: archive, add or remove a label), `"video"` (see "Making a
-  video") or `"other"` (another tool of an outside service, or a picture). It picks the card's icon; a kind the page does not know yet shows
+  the user's mail in Gmail: archive, add or remove a label), `"picture"` (see "Making a
+  picture"), `"video"` (see "Making a video") or `"other"` (another tool of an outside
+  service). It picks the card's icon; a kind the page does not know yet shows
   the generic icon.
 - `title`: the question. `action`: the words of the yes button.
 - `rows`: the change in plain words. **Every value that changes something is there**, as
