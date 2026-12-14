@@ -22,6 +22,12 @@ export interface LiveTurn {
   stopped: string | null
   /** The sentence the backend ended it with, if it sent one (an `unsupported` turn's). */
   ending: string | null
+  /**
+   * Code's line for a step that only changed the screen (`early`), while the turn decides
+   * whether there is more: the text part at `at`, and the blank lines sent since that set
+   * off the text that will take its place (`gap`).
+   */
+  early: { at: number; gap: string } | null
 }
 
 /** A show as the chat records it, a part of its turn: the item open on it by its ref. */
@@ -67,8 +73,13 @@ export function startTurn(
     ended: false,
     stopped: null,
     ending: null,
+    early: null,
   }
 }
+
+/** The turn's parts without its early line, if it has one. */
+const withoutEarly = (turn: LiveTurn): Part[] =>
+  turn.early === null ? turn.parts : turn.parts.filter((_, index) => index !== turn.early?.at)
 
 export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
   if (turn.ended || event.id <= turn.lastId) return turn
@@ -85,12 +96,28 @@ export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
     case 'delta': {
       // The sentence the turn ends with is drawn as its ending line, not as its text.
       if (event.data.ending) return { ...next, ending: (turn.ending ?? '') + event.data.text, label: null }
-      const last = turn.parts.at(-1)
+      // Blank lines alone leave an early line standing: the text after them takes its place.
+      if (turn.early !== null && event.data.text.trim() === '') {
+        return { ...next, early: { ...turn.early, gap: turn.early.gap + event.data.text } }
+      }
+      const before = withoutEarly(turn)
+      const text = (turn.early?.gap ?? '') + event.data.text
+      const last = before.at(-1)
       const parts: Part[] =
         last?.type === 'text'
-          ? [...turn.parts.slice(0, -1), { type: 'text', text: last.text + event.data.text }]
-          : [...turn.parts, { type: 'text', text: event.data.text }]
-      return { ...next, parts, label: null }
+          ? [...before.slice(0, -1), { type: 'text', text: last.text + text }]
+          : [...before, { type: 'text', text }]
+      return { ...next, parts, label: null, early: null }
+    }
+    case 'early': {
+      // The step's line is the answer for now: the step's working line ends with it.
+      const before = withoutEarly(turn)
+      return {
+        ...next,
+        parts: [...before, { type: 'text', text: event.data.text }],
+        label: null,
+        early: { at: before.length, gap: '' },
+      }
     }
     case 'tool_call':
       return { ...next, label: event.data.label }
@@ -125,7 +152,15 @@ export function applyEvent(turn: LiveTurn, event: TurnEvent): LiveTurn {
       return { ...next, jobs }
     }
     case 'done':
-      return { ...next, label: null, ended: true, stopped: event.data.stopped }
+      // An early line no text took the place of is not the answer: the turn went on.
+      return {
+        ...next,
+        parts: withoutEarly(turn),
+        label: null,
+        ended: true,
+        stopped: event.data.stopped,
+        early: null,
+      }
   }
 }
 

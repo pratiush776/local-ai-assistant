@@ -453,6 +453,48 @@ test('nothing jumps while a turn is written: the words take the working line’s
   }
 })
 
+test.describe("a step's early line", () => {
+  const LINE = 'Here are your 5 latest emails.'
+
+  test('a list shown alone: its line is the answer at once, with no working line or caret, and stays put as the turn ends on it', async ({ page }) => {
+    await startChat(page, `Show me my latest email ${unique()}`)
+    await watchTurn(page)
+    await expect(page.getByRole('status')).toHaveText('Searching your email…')
+    const answer = main(page).locator('.answer')
+    await expect(answer).toHaveText(LINE)
+    // the model is still asked whether there is more: the turn runs, and only the message
+    // box says so
+    await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
+    await expect(page.getByRole('status')).toHaveCount(0)
+    await expect(main(page).locator('.answer-live')).toHaveCount(0)
+
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+    await expect(answer).toHaveText(LINE)
+    const { drift } = await moves(page)
+    expect(drift, 'the line stays where it was drawn').toBeLessThan(0.05)
+  })
+
+  test('with more to say, the words take its place', async ({ page }) => {
+    await startChat(page, `Summarise my inbox ${unique()}`)
+    const answer = main(page).locator('.answer')
+    await expect(answer).toHaveText(LINE)
+    await expect(answer).toHaveText(/^Two of the five are from Maya/)
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+    await expect(main(page).getByText(LINE)).toHaveCount(0)
+  })
+
+  test("going on, the next step's working line is under it, then that step's line takes its place", async ({ page }) => {
+    await startChat(page, `My inbox, then the clock ${unique()}`)
+    const answer = main(page).locator('.answer')
+    await expect(answer).toHaveText(LINE)
+    await expect(page.getByRole('status')).toHaveText('Opening Clock…')
+    await expect(answer).toHaveText(LINE)
+    await expect(answer).toHaveText('Opened Clock.')
+    await expect(page.getByRole('button', { name: 'Send' })).toBeVisible({ timeout: 15_000 })
+    await expect(answer).toHaveText('Opened Clock.')
+  })
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 

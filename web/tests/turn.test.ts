@@ -23,6 +23,7 @@ describe('the live turn', () => {
       ended: false,
       stopped: null,
       ending: null,
+      early: null,
     })
     expect(momentOf(turn)).toEqual({ kind: 'waiting' })
   })
@@ -137,6 +138,118 @@ describe('the live turn', () => {
     const turn = run([turnEvent, { id: 2, event: 'delta', data: { text: 'a' } }, { id: 3, event: 'done', data: { stopped } }])
     expect(turn).toMatchObject({ ended: true, stopped, label: null })
     expect(momentOf(turn)).toEqual({ kind: 'ended' })
+  })
+})
+
+describe("a step's early line", () => {
+  const LINE = 'Here are your 6 unread emails.'
+  const texts = (turn: LiveTurn) => turn.parts.filter((part) => part.type === 'text')
+  // A list shown alone, after `before` (ids from 2): its step, the list, then code's line
+  // while the model is asked once more. The next event's id is 10.
+  const stepped = (before: TurnEvent[] = []): LiveTurn =>
+    run([
+      turnEvent,
+      ...before,
+      { id: 6, event: 'tool_call', data: { name: 'find_emails', label: 'Searching your email…' } },
+      { id: 7, event: 'tool_result', data: { name: 'find_emails', ok: true, line: 'Searched your email' } },
+      {
+        id: 8,
+        event: 'show',
+        data: {
+          id: 's1',
+          app: 'mail',
+          what: { tab: 'unread', q: null, label: 'unread' },
+          rows: [],
+          open: null,
+          next: null,
+        },
+      },
+      { id: 9, event: 'early', data: { text: LINE } },
+    ])
+
+  it('is drawn as the answer at once and ends the working line of its step', () => {
+    const turn = stepped()
+    expect(texts(turn)).toEqual([text(LINE)])
+    expect(turn.label).toBeNull()
+    expect(turn.early).not.toBeNull()
+    expect(momentOf(turn)).toEqual({ kind: 'answering' })
+    expect(turn.ended).toBe(false)
+  })
+
+  it('stays when the turn ends on it: the same line takes its place, as the chat reads back', () => {
+    const turn = run(
+      [
+        { id: 10, event: 'delta', data: { text: LINE } },
+        { id: 11, event: 'done', data: { stopped: null } },
+      ],
+      stepped(),
+    )
+    expect(texts(turn)).toEqual([text(LINE)])
+    expect(turn.early).toBeNull()
+  })
+
+  it('after earlier text, stays through the blank lines that set off the text taking its place', () => {
+    const gap = applyEvent(stepped([{ id: 2, event: 'delta', data: { text: 'Sure.' } }]), {
+      id: 10,
+      event: 'delta',
+      data: { text: '\n\n' },
+    })
+    expect(texts(gap)).toEqual([text('Sure.'), text(LINE)])
+    const ended = run(
+      [
+        { id: 11, event: 'delta', data: { text: LINE } },
+        { id: 12, event: 'done', data: { stopped: null } },
+      ],
+      gap,
+    )
+    // as the turn is drawn with no early line: the text after the list is a part of its own
+    expect(texts(ended)).toEqual([text('Sure.'), text(`\n\n${LINE}`)])
+    expect(ended.parts.at(-1)).toEqual(text(`\n\n${LINE}`))
+  })
+
+  it("gives its place to the assistant's own words when it has more to say", () => {
+    const words = 'Six unread: two are from Dana, and one asks you to reply by Friday.'
+    const turn = run(
+      [
+        { id: 10, event: 'delta', data: { text: words } },
+        { id: 11, event: 'done', data: { stopped: null } },
+      ],
+      stepped(),
+    )
+    expect(texts(turn)).toEqual([text(words)])
+  })
+
+  it("stands above the next step's working line when the turn goes on, and that step's line takes its place", () => {
+    const going = applyEvent(stepped(), {
+      id: 10,
+      event: 'tool_call',
+      data: { name: 'screen', label: 'Opening Calendar…' },
+    })
+    expect(texts(going)).toEqual([text(LINE)])
+    expect(momentOf(going)).toEqual({ kind: 'working', label: 'Opening Calendar…' })
+
+    const next = run(
+      [
+        { id: 11, event: 'tool_result', data: { name: 'screen', ok: true, line: 'Opened Calendar' } },
+        { id: 12, event: 'early', data: { text: 'Opened Calendar.' } },
+      ],
+      going,
+    )
+    expect(texts(next)).toEqual([text('Opened Calendar.')])
+    expect(next.label).toBeNull()
+  })
+
+  it('is gone at the end of a turn that went on and ended with no text in its place', () => {
+    const question = reminder('call_1')
+    const turn = run(
+      [
+        { id: 10, event: 'decision', data: question },
+        { id: 11, event: 'done', data: { stopped: 'needs_decision' } },
+      ],
+      stepped(),
+    )
+    expect(turn.parts.filter((part) => part.type !== 'shown')).toEqual([asked(question)])
+    expect(turn.early).toBeNull()
   })
 })
 

@@ -409,6 +409,30 @@ try {
     ])
   })
 
+  await check("a step's early line: right after its show; then the same line as text, words in its place, or the next step", async () => {
+    const said = (sent) => sent.filter((e) => e.event === 'delta').map((e) => e.data.text).join('')
+    const kinds = (sent) => sent.map((e) => e.event)
+    const send = async (text) => events(`/v0/threads/${await chat(null)}/messages`, { text, client_id: 'early' })
+
+    const dropped = await send('Show me my latest email')
+    const [early] = dropped.filter((e) => e.event === 'early')
+    keys(early.data, ['text'], 'early')
+    assert.deepEqual(kinds(dropped).slice(-5), ['tool_result', 'show', 'early', 'delta', 'done'])
+    assert.equal(said(dropped), early.data.text, 'the turn ends on the line')
+
+    const more = await send('summarise my inbox')
+    assert.equal(kinds(more).indexOf('early'), kinds(more).indexOf('show') + 1)
+    assert.notEqual(said(more), early.data.text, 'its own words in the line\'s place')
+
+    const chain = await send('my inbox, then the clock')
+    assert.deepEqual(
+      chain.filter((e) => e.event === 'early').map((e) => e.data.text),
+      [early.data.text, 'Opened Clock.'],
+    )
+    assert.ok(kinds(chain).indexOf('tool_call', kinds(chain).indexOf('early')) > 0, 'the next step after the line')
+    assert.equal(said(chain), 'Opened Clock.')
+  })
+
   await check('"open the second one": against the screen; with nothing open it asks', async () => {
     const id = await chat(null)
     const unread = (await get('/v0/apps/mail/items?tab=unread')).body.rows

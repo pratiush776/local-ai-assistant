@@ -1512,9 +1512,14 @@ def _advance(turn: _Turn, *, held: _Held | None = None) -> Generator[Event, None
     request can not be built. A turn that offers the model no tool ends on what was
     held at once, with no model call: that reply could only be dropped.
 
+    Code's line is handed out as an ``early`` event the moment the turn holds it
+    (`_early`), before that reply is asked for: it is recorded, and handed out as
+    ``delta`` text, only when the turn ends on it.
+
     What each request carries of text written by others is kept before it is sent
     (`_Turn.mark_read`)."""
     turn.held = held
+    yield from _early(turn)
     retried = False  # the one extra call for an empty reply is spent
     while True:
         if turn.held is not None and not turn.schemas():
@@ -1563,6 +1568,7 @@ def _advance(turn: _Turn, *, held: _Held | None = None) -> Generator[Event, None
                         return (yield from _coded_answer(turn, turn.coded))
                     if turn.screen_line is not None:
                         turn.held = _Held(line=turn.screen_line)
+                        yield from _early(turn)
                 turn.answer.clear()  # the answer is what comes after the last step
                 retried = False
                 continue
@@ -1583,6 +1589,18 @@ def _advance(turn: _Turn, *, held: _Held | None = None) -> Generator[Event, None
         if verdict == "cut_off" or retried or turn.wrap_reason is not None:
             return (yield from _end(turn, verdict))
         retried = True  # D4: an empty reply is asked again, once
+
+
+def _early(turn: _Turn) -> Iterator[Event]:
+    """Hand out code's line after a step that only changed the screen (`_Held.line`)
+    as an ``early`` event, as soon as the turn holds it: the line the turn ends on
+    unless the reply held back after the step is shown (`_shown_after_step`). It is
+    neither recorded nor part of the turn's text here: a turn that ends on it records
+    it and hands it out as ``delta`` text then (`_fall_back`, `_end`), and a reply that
+    is shown takes its place. After a yes (`_Held.confirmed`) nothing is handed out:
+    the receipt is the confirmation."""
+    if turn.held is not None and turn.held.line is not None:
+        yield Event("early", text=turn.held.line)
 
 
 def _held_stop(turn: _Turn, stopped: str) -> str | None:

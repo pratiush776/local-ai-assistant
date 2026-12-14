@@ -38,6 +38,11 @@ EventKind = Literal[
     "status",
     "compaction",
     "delta",
+    # The line code wrote for a step that only changed the screen, sent the moment the
+    # step ends, while the model is asked once more: the turn ends on it unless that
+    # reply goes on or says more. Not part of the turn's text: if the turn ends on it,
+    # its `delta` follows.
+    "early",
     "citations",
     "done",
     "tool_call",

@@ -388,6 +388,7 @@ function LiveTurnView({
         jobsArrivedFrom={entry.seededJobs}
         steps={entry.turn.steps}
         live
+        early={entry.turn.early !== null}
         working={working}
         ending={entry.turn.ended ? endingFor(entry.turn.stopped, entry.turn.ending) : null}
         onRetry={onRetry}

@@ -4,6 +4,7 @@ import type { TurnEvent, TurnEventKind } from './types'
 const KINDS: ReadonlySet<string> = new Set<TurnEventKind>([
   'turn',
   'delta',
+  'early',
   'tool_call',
   'tool_result',
   'decision',

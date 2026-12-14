@@ -1186,12 +1186,14 @@ def test_a_lone_screen_step_asks_once_more_and_a_reply_with_no_tool_is_dropped(
     assert len(model_server.chats) == 2
     assert tool_messages(model_server.chats[1])[-1]["content"] == "Mail is closed."
     # none of its text is shown or recorded: the turn ends on code's line, its events
-    # those of a turn with no extra call but the extra call's own record
+    # those of a turn with no extra call but code's line handed out early, before the
+    # extra call, and the extra call's own record
     assert kinds(events) == [
         "model_call",
         "tool_call",
         "tool_result",
         "show",
+        "early",
         "model_call",
         "delta",
         "done",
@@ -1242,13 +1244,15 @@ def test_a_reply_in_words_after_a_lone_screen_step_that_says_more_or_asks_is_its
     events = turn(db, "close mail and tell me some healthy snacks")
 
     # shown and recorded as the turn's answer, which ends the turn: no further call;
-    # code's line is neither shown nor recorded, and the step keeps its own events
+    # code's line, handed out early, is neither shown as text nor recorded, and the
+    # step keeps its own events
     assert len(model_server.chats) == 2
     assert kinds(events) == [
         "model_call",
         "tool_call",
         "tool_result",
         "show",
+        "early",
         "delta",
         "model_call",
         "done",
@@ -1427,6 +1431,138 @@ def test_the_surface_closing_on_a_reply_after_a_screen_step_that_goes_on_records
     assert results(db)[-1]["result"] == engine.NOT_RUN_CANCELLED  # the search
 
 
+# ---------- code's line after a screen step is handed out early ----------
+
+
+def earlies(events):
+    return [e.text for e in events if e.kind == "early"]
+
+
+def test_codes_line_after_a_screen_step_is_handed_out_before_the_held_reply_comes(
+    model_server, db, moves
+):
+    stalled = Stalled(after=reply("I closed Mail for you."))
+    model_server.script(CLOSE_MAIL, stalled)
+    running = Background(started("close the mail app", db))
+    wait_for(stalled.stalled, "the call after the step")
+
+    # the model is still reading: the line is out, and nothing else of the answer
+    so_far = list(running.events)
+    assert kinds(so_far)[-2:] == ["show", "early"]
+    assert earlies(so_far) == ["Closed Mail."]
+    # not recorded yet: the held call reads the step's result, not the line
+    assert recorded_replies(db) == [""]
+    assert "Closed Mail." not in json.dumps(model_server.chats[1].json)
+
+    stalled.finish()
+    events = running.join()
+    # dropped: the turn ends on the line as it would with no early one
+    assert kinds(events)[len(so_far) :] == ["model_call", "delta", "done"]
+    assert said(events) == done(events).text == "Closed Mail."
+    assert recorded_replies(db) == ["", "Closed Mail."]
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        reply("I closed Mail for you."),  # dropped
+        reply(SIXTEEN_WORDS),  # shown in its place
+        final(tool_calls=[SNACKS]),  # the turn goes on
+    ],
+    ids=["dropped", "shown", "goes on"],
+)
+def test_codes_line_is_handed_out_once_before_the_held_call_whatever_it_says(
+    model_server, db, moves, held
+):
+    model_server.script(CLOSE_MAIL, held, reply("Nuts and fruit are good."))
+
+    events = turn(db, "close the mail app")
+
+    assert earlies(events) == ["Closed Mail."]
+    early = kinds(events).index("early")
+    held_call = [i for i, kind in enumerate(kinds(events)) if kind == "model_call"][1]
+    assert kinds(events)[early - 1] == "show" and early < held_call
+    # the line never stands in the record before the held call
+    assert "Closed Mail." not in json.dumps(model_server.chats[1].json)
+
+
+def test_each_screen_step_of_a_chain_hands_out_its_own_line(model_server, db, moves):
+    model_server.script(
+        CLOSE_MAIL, OPEN_MAIL, final(tool_calls=[SNACKS]), reply("Nuts are good.")
+    )
+
+    events = turn(db, "close mail, open it again, then look for healthy snacks")
+
+    assert earlies(events) == ["Closed Mail.", "Opened Mail."]
+    assert said(events) == done(events).text == "Nuts are good."
+    assert recorded_replies(db) == ["", "", "", "Nuts are good."]
+
+
+@pytest.mark.parametrize(
+    ("failure", "stopped"),
+    [
+        (httpx.ConnectError("down"), None),
+        (gateway.Preempted("agent_step"), "preempted"),
+    ],
+    ids=["failed", "preempted"],
+)
+def test_a_held_call_that_fails_or_is_preempted_ends_on_the_line_handed_out_early(
+    model_server, db, moves, failure, stopped
+):
+    model_server.script(CLOSE_MAIL, failure)
+
+    events = turn(db, "close the mail app")
+
+    assert done(events).data.get("stopped") == stopped
+    assert earlies(events) == ["Closed Mail."]
+    assert kinds(events).index("early") < kinds(events).index("delta")
+    assert said(events) == "Closed Mail."
+    assert recorded_replies(db) == ["", "Closed Mail."]
+
+
+def test_a_stop_during_the_held_call_ends_on_the_line_handed_out_early(
+    model_server, db, moves
+):
+    stalled = Stalled(before=piece("Hidden words "))
+    model_server.script(CLOSE_MAIL, stalled)
+    running = Background(started("close the mail app", db))
+    wait_for(stalled.stalled, "the call after the step")
+
+    assert engine.cancel(THREAD)
+
+    events = running.join()
+    assert earlies(events) == ["Closed Mail."]
+    assert done(events).data["stopped"] == "cancelled"
+    assert said(events) == "Closed Mail."
+    assert recorded_replies(db) == ["", "Closed Mail."]
+
+
+def test_the_surface_closing_on_the_early_line_keeps_it_as_the_reply(
+    model_server, db, moves
+):
+    model_server.script(CLOSE_MAIL, reply("never asked for"))
+    events = started("close the mail app", db)()
+
+    taken = until(events, "early")
+    events.close()
+
+    # closed before the held call was made: the line is the turn's reply
+    assert earlies(taken) == ["Closed Mail."]
+    assert len(model_server.chats) == 1
+    assert recorded_replies(db) == ["", "Closed Mail."]
+    assert [what for what, _ in notes(db)][-2:] == ["cancelled", "cleared"]
+
+
+def test_no_line_is_handed_out_early_after_a_yes(model_server, db, ran):
+    model_server.script(ADD_DANA, reply("Done, Dana is on your list."))
+
+    paused = turn(db, "remind me to call Dana tomorrow")
+    resumed = approve(db, paused)
+
+    # the held reply after a yes ends on the receipt, which is never text
+    assert "early" not in kinds(resumed)
+
+
 def test_a_picture_started_still_ends_the_turn_with_no_model_call(
     model_server, db, ran
 ):
@@ -1456,6 +1592,9 @@ def test_a_callers_screen_step_looks_once_more_only_when_the_turn_offers_tools(
     assert len(model_server.chats) == calls
     assert said(events) == done(events).text == "Closed Mail."
     assert recorded_replies(db) == ["", "Closed Mail."]
+    # the line is handed out early, as after a step of the model's
+    assert earlies(events) == ["Closed Mail."]
+    assert kinds(events).index("early") < kinds(events).index("delta")
 
 
 def test_the_step_limit_ends_a_runaway_chain_of_screen_steps(model_server, db, moves):

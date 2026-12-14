@@ -46,6 +46,11 @@ describe('readEvents', () => {
     expect(await collect(body)).toEqual([{ id: 7, event: 'delta', data: { text: 'café …' } }])
   })
 
+  it("reads a step's early line", async () => {
+    const events = await collect(streamOf([sse(1, 'early', { text: 'Opened Mail.' })]))
+    expect(events).toEqual([{ id: 1, event: 'early', data: { text: 'Opened Mail.' } }])
+  })
+
   it('skips comment lines', async () => {
     const events = await collect(
       streamOf([': waiting\n\n', sse(1, 'delta', { text: 'a' }), ': waiting\n\n', sse(2, 'delta', { text: 'b' })]),

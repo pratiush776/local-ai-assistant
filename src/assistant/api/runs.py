@@ -109,11 +109,13 @@ def _messages(
     left out (the screen says how a turn ended in its own words), except one written at
     the turn, which names what only the backend knows (``"written"``: a model that can
     not see the message's pictures, and those that can): it is a ``delta`` with
-    ``"ending": true``. A question ends the turn's stream:
-    its ``decision``, then ``done`` with ``needs_decision``. In the run of an
-    `answer`, the answered request's events say what became of it: its ``tool_call``
-    is shown for a yes only (the change being made), and its ``tool_result`` becomes
-    its ``outcome``. A ``done`` of a turn that ended on the changes made on a yes, with
+    ``"ending": true``. Code's line for a step that only changed the screen, sent
+    while the model is asked once more, is its ``early``; a spoken run's speech does
+    not say it (`Speech.hear`), the ``delta`` of a turn that ends on it does. A
+    question ends the turn's stream: its ``decision``, then ``done`` with
+    ``needs_decision``. In the run of an `answer`, the answered request's events say
+    what became of it: its ``tool_call`` is shown for a yes only (the change being
+    made), and its ``tool_result`` becomes its ``outcome``. A ``done`` of a turn that ended on the changes made on a yes, with
     nothing more after them, carries their fact lines as a sentence to be spoken
     (``spoken``), which the page does not draw."""
     answered = answer is not None and event.data.get("request_id") == answer.request_id
@@ -123,6 +125,8 @@ def _messages(
                 return [("delta", {"text": event.text, "ending": True})]
             return []  # the screen says how a turn ended in its own words
         return [("delta", {"text": event.text})]
+    if event.kind == "early":
+        return [("early", {"text": event.text})]
     if event.kind == "tool_call":
         args = event.data.get("args")
         asked[event.data["request_id"]] = args

@@ -42,6 +42,13 @@
 //                  one line
 //   "time is it"   shows the Clock, then one line
 //   "email"        shows the five latest emails, then one line
+//   "inbox"        shows the five latest emails and sends that line early, then says more
+//                  in its place; with "then the clock", goes on to open the Clock instead
+//                  (its working line under the line, then the Clock's line in its place)
+// A step that only changed the screen (a list shown alone, an app opened, back, close, a
+// tab) sends its line as `early` at once; the turn ends on it `HELD_MS` later, the line
+// then sent again as the turn's text, as the backend does when the model asked once more
+// has nothing more to say.
 //   "draw …"       (a message that starts with "draw") asks first, as the backend does: a
 //                  card of kind "picture" with the prompt (the rest of the message), size
 //                  Medium and quality Normal. A yes sets the picture to be made: a `job`
@@ -139,6 +146,8 @@ const FIRST_SIGN_MS = 800
 const WAKE_MS = 3000
 const WORD_MS = 1000 / 35
 const LOOKUP_MS = 1200
+/** How long the model is asked once more after a step that only changed the screen. */
+const HELD_MS = 1500
 const JOINABLE_AFTER_END_MS = 60_000
 const QUIET_MS = 10_000
 const LIST_LIMIT = 100
@@ -180,6 +189,9 @@ const CUT_ANSWER =
 
 const SHORT_ANSWER = 'Here is a short answer from the stand-in backend. Nothing was looked up.'
 const TIDES_ANSWER = 'High tide is at 4:12 PM. The tide table page could not be read, so that time is from the search.'
+/** Said after the latest emails were shown, in the line's place: it says more than the line. */
+const INBOX_SUMMARY =
+  'Two of the five are from Maya about Saturday, and the one from the bank asks you to confirm a payment by Friday.'
 
 /** A picture job: its steps, and the stand-in's pace through them. */
 const JOB_STEPS = 9
@@ -1965,6 +1977,15 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
       at += WORD_MS
     }
   }
+  /**
+   * Code's line for a step that only changed the screen: sent at once, then, once the model
+   * asked once more says nothing more (`HELD_MS`), as the text the turn ends on.
+   */
+  const ends = (line) => {
+    steps.push({ at, event: 'early', data: { text: line } })
+    at += HELD_MS
+    steps.push({ at, event: 'delta', data: { text: line } })
+  }
   const done = (stopped) => steps.push({ at, event: 'done', data: { stopped } })
   /** A step begins: the sentence of its work, written as the backend writes it from its arguments. */
   const call = (name, label) => steps.push({ at, event: 'tool_call', data: { name, label } })
@@ -2023,9 +2044,13 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     at += 300
     const moved = move(text, screen, thread)
     result('screen', moved.show !== null ? did : failed, moved.show !== null)
-    if (moved.show) steps.push({ at, event: 'show', data: moved.show })
-    at += 300
-    say(moved.said)
+    if (moved.show) {
+      steps.push({ at, event: 'show', data: moved.show })
+      ends(moved.said)
+    } else {
+      at += 300
+      say(moved.said)
+    }
     done(null)
   } else if (OPEN_APP.test(text.trim())) {
     // The `screen` tool's open: the app by its name, whatever is on the screen.
@@ -2037,8 +2062,7 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     const opened = openApp(opens ?? shown, thread)
     result('screen', `Opened ${title}`)
     steps.push({ at, event: 'show', data: opened.show })
-    at += 300
-    say(opened.said)
+    ends(opened.said)
     done(null)
   } else if (text.includes('open my calendar on the day after tomorrow')) {
     // A day with nothing on: the list is shown empty, a list that is no tab, and the
@@ -2104,8 +2128,7 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     at += LOOKUP_MS
     result('list_reminders', 'Checked your reminders')
     show('reminders', whatOf('reminders', null, null), () => rowsOf('reminders', open(), null))
-    at += 300
-    say(`${open().length} reminders are still open.`)
+    ends(`${open().length} reminders are still open.`)
     done(null)
   } else if (text.includes('reminders')) {
     call('list_reminders', `Checking your reminders for ${dayInWords(0)}…`)
@@ -2113,9 +2136,8 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     result('list_reminders', `Checked your reminders for ${dayInWords(0)}`)
     const first = () => APPS.reminders.list('today').slice(0, BATCH)
     show('reminders', whatOf('reminders', 'today', null), () => rowsOf('reminders', first(), 'today'))
-    at += 300
     const count = first().length
-    say(`You have ${count} ${count === 1 ? 'reminder' : 'reminders'} today.`)
+    ends(`You have ${count} ${count === 1 ? 'reminder' : 'reminders'} today.`)
     done(null)
   } else if (text.includes('remind')) {
     decide(reminderQuestion('4:00 PM', null))
@@ -2135,10 +2157,9 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
     at += LOOKUP_MS
     result('list_events', 'Checked your calendar')
     show('calendar', whatOf('calendar', tab, null), () => rowsOf('calendar', listed(), tab))
-    at += 300
     const count = APPS.calendar.list(tab).length
     const when = tab === null ? 'in the next 30 days' : tab
-    say(`You have ${count} ${count === 1 ? 'event' : 'events'} ${when}.`)
+    ends(`You have ${count} ${count === 1 ? 'event' : 'events'} ${when}.`)
     done(null)
   } else if (text.includes('time is it')) {
     show('clock', whatOf('clock', null, null), () => rowsOf('clock', APPS.clock.list(), null))
@@ -2157,13 +2178,32 @@ function script(message, waiting, thread, pictures = 0, screen = null) {
   } else if (text.includes('fail')) {
     at += LOOKUP_MS
     done('model_error')
+  } else if (text.includes('inbox')) {
+    // The latest emails shown, then the model asked once more says more in the line's
+    // place ("summary"), or goes on to open the Clock ("then the clock").
+    call('find_emails', 'Searching your email…')
+    at += LOOKUP_MS
+    result('find_emails', 'Searched your email')
+    show('mail', whatOf('mail', 'all', null), () => rowsOf('mail', APPS.mail.list('all', null), 'all'))
+    steps.push({ at, event: 'early', data: { text: 'Here are your 5 latest emails.' } })
+    at += HELD_MS
+    if (text.includes('then the clock')) {
+      call('screen', 'Opening Clock…')
+      at += LOOKUP_MS
+      const opened = openApp('clock', thread)
+      result('screen', 'Opened Clock')
+      steps.push({ at, event: 'show', data: opened.show })
+      ends(opened.said)
+    } else {
+      say(INBOX_SUMMARY)
+    }
+    done(null)
   } else if (text.includes('email')) {
     call('find_emails', 'Searching your email…')
     at += LOOKUP_MS
     result('find_emails', 'Searched your email')
     show('mail', whatOf('mail', 'all', null), () => rowsOf('mail', APPS.mail.list('all', null), 'all'))
-    at += 300
-    say('Here are your 5 latest emails.')
+    ends('Here are your 5 latest emails.')
     done(null)
   } else {
     say(SHORT_ANSWER)
@@ -2233,6 +2273,8 @@ class Run {
     this.timers = []
     this.ended = false
     this.endedAt = 0
+    /** A step's line sent early, while no text or next step has come after it. */
+    this.early = null
   }
 
   start() {
@@ -2253,6 +2295,8 @@ class Run {
   push(event, data) {
     if (this.ended) return
     const message = { id: this.events.length + 1, event, data }
+    if (event === 'early') this.early = data.text
+    else if (event === 'delta' || event === 'tool_call') this.early = null
     this.events.push(message)
     if (event === 'delta' && data.ending) {
       this.turn.ending = (this.turn.ending ?? '') + data.text
@@ -2294,6 +2338,8 @@ class Run {
     for (const part of this.turn.parts) {
       if (part.type === 'decision' && part.outcome === 'doing') part.outcome = 'uncertain'
     }
+    // Stopped while the model is asked once more after a step's line: the turn ends on it.
+    if (this.early !== null) this.push('delta', { text: this.early })
     this.push('done', { stopped: 'cancelled' })
     return true
   }

@@ -2610,6 +2610,40 @@ def test_a_spoken_turn_whose_loop_raises_still_ends_its_speech(
         ]
 
 
+def ends_on_its_early_line(*args, **kwargs):
+    """A turn after a step that only changed the screen, whose held reply was dropped:
+    code's line handed out early, then as the text the turn ends on."""
+    yield Event("early", "Closed Mail.")
+    yield Event("delta", "Closed Mail.")
+    yield Event("done", "Closed Mail.")
+
+
+def test_the_early_line_is_its_own_message_of_the_stream(client, monkeypatch):
+    monkeypatch.setattr(engine, "run_turn", ends_on_its_early_line)
+    thread_id = new_thread(client)
+
+    messages = whole_turn(client, thread_id, "close mail")
+
+    assert [(m["event"], m["data"]) for m in messages[1:]] == [
+        ("early", {"text": "Closed Mail."}),
+        ("delta", {"text": "Closed Mail."}),
+        ("done", {"stopped": None}),
+    ]
+
+
+def test_a_spoken_turn_says_its_early_line_once_when_the_turn_ends_on_it(
+    voiced, engines, monkeypatch
+):
+    monkeypatch.setattr(engine, "run_turn", ends_on_its_early_line)
+    thread_id = new_thread(voiced)
+
+    whole_spoken_turn(voiced, thread_id, "close mail")
+
+    # the early line may yet be replaced: only the text the turn ends on is spoken
+    [speaker] = engines.speakers
+    assert speaker.heard == [("feed", "Closed Mail."), ("end",)]
+
+
 def test_a_spoken_question_speaks_what_was_written_and_its_answer_is_silent(
     voiced, model_server, engines, ran
 ):
