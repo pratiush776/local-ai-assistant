@@ -1424,9 +1424,8 @@ class _Marks:
             ) from None
         if granted is not None and not granted & scopes:
             raise Failure(
-                "Changing emails needs a wider Gmail sign-in. Tell the user to run "
-                f'"connections login {self.door.server}" in the terminal. Nothing '
-                "was changed."
+                "Changing emails needs a wider Gmail sign-in. Tell the user to sign "
+                "in under Connections in Settings. Nothing was changed."
             )
 
     def _email(self, thread_id: str, n: int) -> _Email:

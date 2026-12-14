@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { AlertDialog } from '@base-ui/react/alert-dialog'
 import { Dialog } from '@base-ui/react/dialog'
 import { Menu } from '@base-ui/react/menu'
@@ -7,7 +7,16 @@ import { RadioGroup } from '@base-ui/react/radio-group'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, type VoiceAbility } from '../core/api'
 import { REFUSED_LINE } from '../core/apps'
-import { allowLabel, connectionLine, SAME_ACCOUNT } from '../core/connections'
+import {
+  allowLabel,
+  CLIENT_FROM,
+  CLIENT_MISSING,
+  clientGiven,
+  clientRefusedLine,
+  connectionLine,
+  SAME_ACCOUNT,
+  takesAnotherClient,
+} from '../core/connections'
 import { SPOKEN_REPLIES } from '../core/replies'
 import type {
   Connection,
@@ -16,6 +25,7 @@ import type {
   ModelInfo,
   Models,
   ModelState,
+  OAuthClient,
   Settings,
   SpokenReplies,
   VoicePace,
@@ -38,6 +48,7 @@ import { rem } from '../theme/rem'
 import { chooseTheme, chosenTheme, subscribeTheme, type ThemeChoice } from '../theme/theme'
 import { MENU_ITEM } from './ChatMenu'
 import { ChevronIcon, CloseIcon, SettingsIcon, TickIcon } from './Icons'
+import { FIELD } from './RowEdit'
 import { openSettings, SETTINGS_DOOR } from './settingsDoor'
 import { SwitchRow } from './SwitchRow'
 
@@ -779,6 +790,18 @@ function ConnectionsSection() {
     )
   }
 
+  /** Keep the client typed for `name` and start its sign-in; the line to show when that failed. */
+  async function setUp(name: string, client: OAuthClient): Promise<string | null> {
+    setFailed(null)
+    try {
+      put(await api.signIn(name, client))
+      return null
+    } catch (error) {
+      void queryClient.invalidateQueries({ queryKey: connectionsRead.queryKey })
+      return clientRefusedLine(error)
+    }
+  }
+
   async function act(name: string, call: (name: string) => Promise<Connection>) {
     setFailed(null)
     try {
@@ -808,6 +831,7 @@ function ConnectionsSection() {
           key={connection.name}
           connection={connection}
           onSignIn={() => void act(connection.name, api.signIn)}
+          onSetUp={(client) => setUp(connection.name, client)}
           onAgain={() => void act(connection.name, api.signInAgain)}
           onCancel={() => void act(connection.name, api.cancelSignIn)}
           onSignOut={() => act(connection.name, api.signOut)}
@@ -819,27 +843,41 @@ function ConnectionsSection() {
 }
 
 /**
- * One connection: its service, where it stands (`connectionLine`), and its actions. Signed
- * out: "Sign in". Connected with less than this copy asks for: "Allow sending" (or what it
+ * One connection: its service, where it stands (`connectionLine`), and its actions.
+ * Connected with less than this copy asks for: "Allow sending" (or what it
  * lacks), which signs in again in the browser while the earlier sign-in stays in use, and a
  * line to choose the same account. While it signs in: open the sign-in page again, or
- * cancel. Connected: "Sign out". Not set up: the Terminal command, done once.
+ * cancel. Connected: "Sign out". Not set up: the client's form, whose "Save and sign in"
+ * starts the first sign-in. Signed out, or a failed sign-in with its client kept: "Sign in"
+ * with that client, or "Use a different client", which opens the form in its place.
  */
 export function ConnectionRow({
   connection,
   onSignIn,
+  onSetUp,
   onAgain,
   onCancel,
   onSignOut,
 }: {
   connection: Connection
   onSignIn: () => void
+  onSetUp: (client: OAuthClient) => Promise<string | null>
   onAgain: () => void
   onCancel: () => void
   onSignOut: () => Promise<void>
 }) {
-  const { name, service, state } = connection
+  const { service, state } = connection
   const allow = allowLabel(connection)
+  const [replacing, setReplacing] = useState(false)
+  const another = takesAnotherClient(connection)
+  const asking = state === 'needs_setup' || (another && replacing)
+  // The form closed with its Cancel: the focus goes back to the button that opened it.
+  const different = useRef<HTMLButtonElement>(null)
+  const wasReplacing = useRef(false)
+  useEffect(() => {
+    if (wasReplacing.current && !replacing) different.current?.focus()
+    wasReplacing.current = replacing
+  }, [replacing])
   return (
     <div role="group" aria-label={service} className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5">
@@ -851,12 +889,27 @@ export function ConnectionRow({
             {connection.note}
           </span>
         )}
-        {state === 'needs_setup' && <Terminal name={name} />}
       </div>
-      {state === 'signed_out' && (
-        <button type="button" onClick={onSignIn} className={`${button} bg-tint text-ink`}>
-          Sign in
-        </button>
+      {another && !asking && (
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={onSignIn} className={`${button} bg-tint text-ink`}>
+            Sign in
+          </button>
+          <button type="button" ref={different} onClick={() => setReplacing(true)} className={`${button} text-ink`}>
+            Use a different client
+          </button>
+        </div>
+      )}
+      {asking && (
+        <ClientForm
+          service={service}
+          onSetUp={async (client) => {
+            const line = await onSetUp(client)
+            if (line === null) setReplacing(false)
+            return line
+          }}
+          onClose={state === 'needs_setup' ? undefined : () => setReplacing(false)}
+        />
       )}
       {allow && (
         <button type="button" onClick={onSignIn} className={`${button} bg-tint text-ink`}>
@@ -875,6 +928,103 @@ export function ConnectionRow({
       )}
       {state === 'connected' && <SignOut service={service} onSignOut={onSignOut} />}
     </div>
+  )
+}
+
+/**
+ * The OAuth client a connection signs in with: its Client ID and Client secret (hidden, and
+ * offered to no password manager), where they come from, and "Save and sign in", which keeps
+ * the client and starts the sign-in in the browser. Both values leave the page's state as they
+ * are sent; what went wrong is said under the form. With `onClose` (a different client, over
+ * the kept one) it opens with the focus in its first field, and has a Cancel.
+ */
+function ClientForm({
+  service,
+  onSetUp,
+  onClose,
+}: {
+  service: string
+  onSetUp: (client: OAuthClient) => Promise<string | null>
+  onClose?: () => void
+}) {
+  const ids = useId()
+  const [clientId, setClientId] = useState('')
+  const [clientSecret, setClientSecret] = useState('')
+  const [line, setLine] = useState<string | null>(null)
+  const [sending, setSending] = useState(false)
+
+  async function send(event: FormEvent) {
+    event.preventDefault()
+    if (sending) return
+    const client = clientGiven(clientId, clientSecret)
+    if (client === null) {
+      setLine(CLIENT_MISSING)
+      return
+    }
+    setClientId('')
+    setClientSecret('')
+    setLine(null)
+    setSending(true)
+    const failed = await onSetUp(client)
+    setSending(false)
+    setLine(failed)
+  }
+
+  const labelled = 'text-meta font-medium text-ink-muted'
+  return (
+    <form
+      onSubmit={(event) => void send(event)}
+      aria-label={`${service} client`}
+      aria-describedby={`${ids}-from`}
+      className="flex min-w-0 basis-full flex-col gap-3"
+    >
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor={`${ids}-id`} className={labelled}>
+          Client ID
+        </label>
+        <input
+          id={`${ids}-id`}
+          type="text"
+          value={clientId}
+          onChange={(event) => setClientId(event.target.value)}
+          readOnly={sending}
+          autoFocus={onClose !== undefined}
+          autoComplete="off"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          className={FIELD}
+        />
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor={`${ids}-secret`} className={labelled}>
+          Client secret
+        </label>
+        <input
+          id={`${ids}-secret`}
+          type="password"
+          value={clientSecret}
+          onChange={(event) => setClientSecret(event.target.value)}
+          readOnly={sending}
+          autoComplete="off"
+          className={FIELD}
+        />
+      </div>
+      <p id={`${ids}-from`} className="text-meta text-ink-muted">
+        {CLIENT_FROM}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" disabled={sending} className={`${button} bg-tint text-ink`}>
+          Save and sign in
+        </button>
+        {onClose && (
+          <button type="button" disabled={sending} onClick={onClose} className={`${button} text-ink`}>
+            Cancel
+          </button>
+        )}
+      </div>
+      {line && <Problem>{line}</Problem>}
+    </form>
   )
 }
 

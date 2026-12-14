@@ -756,8 +756,8 @@ READONLY = "https://www.googleapis.com/auth/gmail.readonly"
 MESSAGES_MODIFY = "https://www.googleapis.com/auth/gmail.messages.modify"
 LABELS_CREATE = "https://www.googleapis.com/auth/gmail.labels.create"
 WIDER = (
-    'Changing emails needs a wider Gmail sign-in. Tell the user to run "connections '
-    'login gmail" in the terminal. Nothing was changed.'
+    "Changing emails needs a wider Gmail sign-in. Tell the user to sign in under "
+    "Connections in Settings. Nothing was changed."
 )
 
 

@@ -5,7 +5,19 @@ import { MailNoticeBlock } from '../src/components/MailConnect'
 import { ActionsLine } from '../src/components/MailDrafts'
 import { ConnectionRow } from '../src/components/Settings'
 import { ApiError } from '../src/core/api'
-import { allowLabel, connectionLine, mailNotice, refusedNotConnected, SAME_ACCOUNT } from '../src/core/connections'
+import { REFUSED_LINE } from '../src/core/apps'
+import {
+  allowLabel,
+  CLIENT_FROM,
+  CLIENT_MISSING,
+  clientGiven,
+  clientRefusedLine,
+  connectionLine,
+  mailNotice,
+  refusedNotConnected,
+  SAME_ACCOUNT,
+  takesAnotherClient,
+} from '../src/core/connections'
 import { refusedSend, SEND_SIGN_IN_LINE } from '../src/core/mail'
 import type { Connection } from '../src/core/types'
 
@@ -23,6 +35,7 @@ const row = (connection: Connection) =>
     <ConnectionRow
       connection={connection}
       onSignIn={noop}
+      onSetUp={async () => null}
       onAgain={noop}
       onCancel={noop}
       onSignOut={async () => {}}
@@ -67,14 +80,55 @@ describe("a connection's row", () => {
     expect(html).toContain('Signed out')
     expect(html).toContain('role="status"')
     expect(html).toContain('The sign-in wasn&#x27;t finished.')
-    expect(buttons(html)).toEqual(['Sign in'])
+    expect(buttons(html)).toEqual(['Sign in', 'Use a different client'])
   })
 
-  it('gives the first sign-in as a one-time Terminal step', () => {
+  it('asks for the client of the first sign-in in the row, not in Terminal', () => {
     const html = row(gmail({ state: 'needs_setup' }))
-    expect(html).toContain('One-time setup in Terminal:')
-    expect(html).toContain('uv run connections login gmail')
-    expect(buttons(html)).toEqual([])
+    expect(connectionLine(gmail({ state: 'needs_setup' }))).toBe('Not set up')
+    expect(html).not.toContain('Terminal')
+    expect(html).not.toContain('connections login')
+    expect(html).toMatch(/<label for="([^"]+)-id"[^>]*>Client ID<\/label><input id="\1-id" type="text"/)
+    expect(html).toMatch(/<label for="([^"]+)-secret"[^>]*>Client secret<\/label><input id="\1-secret" type="password"/)
+    // offered to no password manager or spell checker
+    expect(html.match(/autoComplete="off"|autocomplete="off"/g)).toHaveLength(2)
+    expect(html).toContain('spellCheck="false"')
+    expect(html).toContain(CLIENT_FROM.replaceAll('&', '&amp;'))
+    expect(html).toContain('type="submit"')
+    expect(buttons(html)).toEqual(['Save and sign in'])
+  })
+
+  it('offers a different client while no sign-in is kept, and only then', () => {
+    expect(buttons(row(gmail({ state: 'signed_out' })))).toEqual(['Sign in', 'Use a different client'])
+    const failed = gmail({ state: 'problem', detail: 'gmail is not signed in: the service did not give a token.' })
+    expect(buttons(row({ ...failed, client_kept: true }))).toEqual(['Sign in', 'Use a different client'])
+    expect(buttons(row(failed))).toEqual([])
+    expect(takesAnotherClient({ ...failed, client_kept: true })).toBe(true)
+    expect(takesAnotherClient(failed)).toBe(false)
+    expect(takesAnotherClient(gmail())).toBe(false)
+    expect(takesAnotherClient(gmail({ state: 'needs_setup' }))).toBe(false)
+    expect(takesAnotherClient(gmail({ state: 'signing_in' }))).toBe(false)
+  })
+})
+
+describe("a connection's client, typed in Settings", () => {
+  it('is sent trimmed, and only with both values', () => {
+    expect(clientGiven('  id-1.apps.googleusercontent.com\n', ' secret-1 ')).toEqual({
+      client_id: 'id-1.apps.googleusercontent.com',
+      client_secret: 'secret-1',
+    })
+    expect(clientGiven('id-1', '   ')).toBeNull()
+    expect(clientGiven('', 'secret-1')).toBeNull()
+  })
+
+  it('says plainly why it was not taken', () => {
+    expect(clientRefusedLine(new ApiError(400, 'refused', 'client'))).toBe(CLIENT_MISSING)
+    expect(clientRefusedLine(new ApiError(409, 'refused', 'busy'))).toBe(REFUSED_LINE.busy)
+    expect(clientRefusedLine(new ApiError(409, 'refused', 'keychain'))).toBe(
+      "The Keychain couldn't be used. Unlock it and try again.",
+    )
+    expect(clientRefusedLine(new ApiError(409, 'refused', 'signed_in'))).toBe("That didn't work. Try again.")
+    expect(clientRefusedLine(new TypeError('Failed to fetch'))).toBe("That didn't work. Try again.")
   })
 })
 

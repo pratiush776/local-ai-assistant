@@ -1,5 +1,6 @@
 import { ApiError } from './api'
-import type { Connection } from './types'
+import { REFUSED_LINE } from './apps'
+import type { Connection, OAuthClient } from './types'
 
 /** How long a wait is, in words: "5 minutes", "1 minute", "30 seconds". */
 function waitWords(seconds: number): string {
@@ -29,6 +30,34 @@ export function connectionLine(connection: Connection): string {
         : 'Waiting for the browser…'
   }
 }
+
+/** Where the person finds a connection's OAuth client, said under the form that asks for it. */
+export const CLIENT_FROM = 'From Google Cloud Console → APIs & Services → Credentials → your OAuth client.'
+
+/** The client the person typed, each value trimmed; `null` while either is blank. */
+export function clientGiven(clientId: string, clientSecret: string): OAuthClient | null {
+  const client = { client_id: clientId.trim(), client_secret: clientSecret.trim() }
+  return client.client_id && client.client_secret ? client : null
+}
+
+/** Said under the client's form when a value is missing (`400 client` too). */
+export const CLIENT_MISSING = 'Enter both the Client ID and the Client secret.'
+
+/** What the client's form says when "Save and sign in" was refused or failed. */
+export function clientRefusedLine(error: unknown): string {
+  const word = error instanceof ApiError ? error.error : null
+  if (word === 'client') return CLIENT_MISSING
+  if (word === 'busy') return REFUSED_LINE.busy
+  if (word === 'keychain') return "The Keychain couldn't be used. Unlock it and try again."
+  return "That didn't work. Try again."
+}
+
+/**
+ * Whether a connection can be given another client: signed out, or a failed sign-in with
+ * a client kept (`client_kept`). Not while a sign-in is kept: that is signed out first.
+ */
+export const takesAnotherClient = (connection: Connection): boolean =>
+  connection.state === 'signed_out' || (connection.state === 'problem' && connection.client_kept === true)
 
 /** The button that widens a connected sign-in ("Allow sending"); `null` when it lacks nothing. */
 export const allowLabel = (connection: Connection): string | null =>

@@ -144,7 +144,9 @@
 // not set up, and Google Contacts connected with less than it asks for (its "Allow"). A
 // sign-in runs for about 3 s, then is connected with all it asks for; it can be opened
 // again or cancelled meanwhile (a cancel gives back the state from before); a sign-out is
-// at once.
+// at once. Google Drive's first sign-in takes a client (`{"client_id", "client_secret"}`),
+// as one signed out may, and keeps it: cancelled, it is signed out. The client is kept
+// nowhere here.
 // `POST /__reset` (the browser tests', before each test; not in web/API.md) puts all of it
 // back as it starts.
 
@@ -2829,6 +2831,20 @@ async function readBytes(req, most) {
   return Buffer.concat(chunks)
 }
 
+/** Whether `text` is a sign-in's client: `{"client_id", "client_secret"}`, both not blank. */
+function clientGiven(text) {
+  let body
+  try {
+    body = JSON.parse(text)
+  } catch {
+    return false
+  }
+  return (
+    hasKeys(body, ['client_id', 'client_secret']) &&
+    [body.client_id, body.client_secret].every((value) => typeof value === 'string' && value.trim() !== '')
+  )
+}
+
 async function readJson(req) {
   const chunks = []
   for await (const chunk of req) chunks.push(chunk)
@@ -3511,9 +3527,14 @@ async function handle(req, res) {
     }
     if (connection.state === 'signing_in') return json(res, 409, { error: 'signing_in' })
     if (action === 'signin') {
-      if (connection.state === 'needs_setup') return json(res, 409, { error: 'needs_setup' })
-      // A connected one widens: it signs in again, and is connected with all it asks for.
-      signInBefore = structuredClone(connection)
+      const sent = (await readBytes(req, 64 * 1024))?.toString('utf8').trim() ?? '{}'
+      const given = sent !== ''
+      if (given && !clientGiven(sent)) return json(res, 400, { error: 'client' })
+      if (!given && connection.state === 'needs_setup') return json(res, 400, { error: 'client' })
+      if (given && connection.state === 'connected') return json(res, 409, { error: 'signed_in' })
+      // A connected one widens: it signs in again, and is connected with all it asks for. A
+      // client given is kept: cancelled, the sign-in leaves it signed out.
+      signInBefore = given ? { name: connection.name, service: connection.service, state: 'signed_out' } : structuredClone(connection)
       delete connection.note
       delete connection.lacks
       delete connection.allow

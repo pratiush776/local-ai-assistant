@@ -411,12 +411,8 @@ def _reason(exc: BaseException, server: Server) -> str:
     """Why a connection failed, in plain words."""
     exc = _leaf(exc)
     if isinstance(exc, NeedsSignIn):
-        # True of both: a sign-in signed out from the page signs in there again; the
-        # first, with no client kept yet, is made in Terminal.
-        return (
-            "needs sign-in: sign in under Connections in Settings (the first time, "
-            f'run "connections login {server.name}")'
-        )
+        # The first sign-in too, with no client kept yet: Settings asks for the client.
+        return "needs sign-in: sign in under Connections in Settings"
     if isinstance(exc, _Down | KeychainProblem):
         return str(exc)
     if isinstance(exc, TimeoutError):

@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { DANGER, escapeKey, FILLED, ownPress, QUIET, type ChangeOutcome } from '../core/hand'
 import { EraseIcon } from './Icons'
 
-/** The look of the form's fields (as a draft's, in MailDrafts.tsx). */
-const FIELD =
+/** The look of the form's fields (as a draft's, in MailDrafts.tsx; a connection's client's too). */
+export const FIELD =
   'min-h-11 w-full rounded-row border border-rule bg-transparent px-3.5 py-2 text-message text-ink aria-invalid:border-ink'
 
 /** A field of a row's form: its name in the item's fields, its label and its input's type. */

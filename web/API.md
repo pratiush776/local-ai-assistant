@@ -1255,10 +1255,10 @@ sign-out succeeds and whenever a Mail read answers `409` `not_connected`.
 | `GET /v0/threads/{id}/speech?client_id={c}` | The answer of the turn that the spoken message `client_id` started, read aloud. | A speech stream. `404` when that turn is not known or was not spoken; `409` `{"error": "taken"}` when it has a reader already |
 | `POST /v0/threads/{id}/speech/played?client_id={c}` | The page finished playing that answer, or stopped it: a picture or a video waiting for it may start (see "Making a picture"). No body. | `204`; `404` when that turn is not known or was not spoken |
 | `POST /v0/voice/timings` | The page's stopwatch of a spoken turn, kept beside the database. | `204`; `422` for a field it does not know or a value of the wrong kind |
-| `GET /v0/connections` | The outside services this copy's connections settings define, and where each stands (see "Connections"). | `{"connections": [{"name", "service", "state", "detail"?, "wait_seconds"?, "lacks"?, "allow"?, "note"?}]}` |
-| `POST /v0/connections/{name}/signin` | Starts a sign-in in the browser with the client kept for it: for one signed out, or to widen one connected (it stays connected, and in use, until the new sign-in is granted). | `202` and the connection (`"signing_in"`). `404` `{"error": "not_found"}` for a name this copy does not define; `422` `{"error": "no_sign_in"}` for one that needs none; `409` `{"error": "signing_in"}` while one runs, `{"error": "needs_setup"}` with no client kept (the first sign-in is in Terminal), `{"error": "keychain"}` when the Keychain can not be read, `{"error": "busy"}` while a turn runs or a chat is being saved or deleted |
+| `GET /v0/connections` | The outside services this copy's connections settings define, and where each stands (see "Connections"). | `{"connections": [{"name", "service", "state", "detail"?, "client_kept"?, "wait_seconds"?, "lacks"?, "allow"?, "note"?}]}` |
+| `POST /v0/connections/{name}/signin` | Starts a sign-in in the browser: with no body, with the client kept for it, for one signed out or to widen one connected (it stays connected, and in use, until the new sign-in is granted); with the body `{"client_id", "client_secret"}` (both text, trimmed, not blank), while no sign-in is kept, with that client, kept first in place of any kept before (see "Connections"). | `202` and the connection (`"signing_in"`). `400` `{"error": "client"}` with no client kept and none given, or for any other body; `404` `{"error": "not_found"}` for a name this copy does not define; `422` `{"error": "no_sign_in"}` for one that needs none; `409` `{"error": "signing_in"}` while one runs, `{"error": "signed_in"}` for a client given while a sign-in is kept (nothing is written), `{"error": "keychain"}` when the Keychain can not be read or written, `{"error": "busy"}` while a turn runs or a chat is being saved or deleted |
 | `POST /v0/connections/{name}/signin/again` | Sends the browser to the sign-in page of the sign-in under way again (the same page, the same wait). | `200` and the connection. `409` `{"error": "not_signing_in"}` when none waits on the browser; `404`, `422` as for a sign-in |
-| `POST /v0/connections/{name}/signin/cancel` | Ends the sign-in under way at once; nothing it was given is kept. | `200` and the connection as it was before the sign-in. `409` `{"error": "not_signing_in"}` when none is under way; `404`, `422` as for a sign-in |
+| `POST /v0/connections/{name}/signin/cancel` | Ends the sign-in under way at once; nothing the service gave is kept. | `200` and the connection as it was before the sign-in (`"signed_out"` when a client was given with it). `409` `{"error": "not_signing_in"}` when none is under way; `404`, `422` as for a sign-in |
 | `POST /v0/connections/{name}/signout` | Signs out: revokes the sign-in at the service as far as it can, and forgets it; the client stays kept, so the connection is `"signed_out"` and signs in again from the page; for Gmail, the copy of the mailbox is erased. | `200` and the connection. `404`, `422` and `409` `{"error": "busy"}` as for a sign-in, and `409` `{"error": "signing_in"}` while one runs |
 
 - **A model** is known by its `name`, the model server's own: the key of
@@ -1291,10 +1291,18 @@ sign-out succeeds and whenever a Mail read answers `409` `not_connected`.
 ### Connections
 
 - **`state`**: `"connected"`, `"signed_out"` (a client kept, no sign-in), `"needs_setup"`
-  (nothing kept: the first sign-in is one-time setup in Terminal,
-  `uv run connections login {name}`), `"signing_in"`, or `"problem"` with its sentence in
-  `detail`. A service that needs no sign-in is `"connected"`, or `"problem"` while it can
-  not be reached.
+  (nothing kept: the first sign-in gives the client), `"signing_in"`, or `"problem"` with
+  its sentence in `detail`. A service that needs no sign-in is `"connected"`, or
+  `"problem"` while it can not be reached.
+- **The client** (the OAuth client registered with the service, from Google Cloud
+  Console → APIs & Services → Credentials) is given with the first sign-in, in
+  `signin`'s body, and kept in the Keychain before the browser opens, as
+  `connections login` keeps it. It stays kept however the sign-in ends: cancelled or
+  unfinished, the connection is `"signed_out"` and signs in again with no body; failed,
+  it is `"problem"` with **`client_kept`** `true`, and signs in again with that client
+  or another. While no sign-in is kept (`"signed_out"`, or `client_kept`) another client
+  can be given the same way, in place of the kept one. Neither value is ever said back:
+  not in an answer, a refusal, the connections' state or the log.
 - **`wait_seconds`**, while it signs in: how long the sign-in waits for the browser at
   most (300). When the wait ends the connection goes back to where it was, with `note`
   "The sign-in wasn't finished."

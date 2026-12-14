@@ -740,7 +740,7 @@ test.describe('at 1440 wide', () => {
     await expect(voice.getByRole('button')).toHaveCount(0)
   })
 
-  test('Connections: each state in words, Terminal for one not set up', async ({ page }) => {
+  test('Connections: each state in words, the client asked for in one not set up', async ({ page }) => {
     await page.goto('/')
     await open(page, 'Connections')
     const gmail = section(page, 'Connections').getByRole('group', {
@@ -755,10 +755,15 @@ test.describe('at 1440 wide', () => {
     await expect(gmail).toContainText('Connected')
     await expect(gmail.getByRole('button')).toHaveText(['Sign out'])
     await expect(calendar).toContainText('Signed out')
-    await expect(calendar.getByRole('button')).toHaveText(['Sign in'])
+    await expect(calendar.getByRole('button')).toHaveText(['Sign in', 'Use a different client'])
     await expect(drive).toContainText('Not set up')
-    await expect(drive.getByRole('button')).toHaveCount(0)
-    await expect(drive).toContainText('One-time setup in Terminal: uv run connections login drive')
+    await expect(drive.getByLabel('Client ID')).toHaveAttribute('type', 'text')
+    await expect(drive.getByLabel('Client secret')).toHaveAttribute('type', 'password')
+    await expect(drive).toContainText(
+      'From Google Cloud Console → APIs & Services → Credentials → your OAuth client.',
+    )
+    await expect(drive.getByRole('button')).toHaveText(['Save and sign in'])
+    await expect(drive).not.toContainText('Terminal')
     const contacts = section(page, 'Connections').getByRole('group', {
       name: 'Google Contacts',
     })
@@ -789,6 +794,44 @@ test.describe('at 1440 wide', () => {
         })
         .toBe(200)
     }
+  })
+
+  test('A first sign-in: the client typed, sent once, then the browser sign-in', async ({ page }) => {
+    await page.goto('/')
+    await open(page, 'Connections')
+    const drive = section(page, 'Connections').getByRole('group', { name: 'Google Drive' })
+    const sent: unknown[] = []
+    page.on('request', (request) => {
+      if (request.url().endsWith('/connections/drive/signin')) sent.push(request.postDataJSON())
+    })
+    const id = drive.getByLabel('Client ID')
+    const secret = drive.getByLabel('Client secret')
+    const save = drive.getByRole('button', { name: 'Save and sign in' })
+
+    await id.fill('id-1.apps.googleusercontent.com')
+    await save.click()
+    await expect(drive.getByRole('alert')).toHaveText('Enter both the Client ID and the Client secret.')
+    expect(sent).toEqual([])
+
+    await secret.fill(' secret-1 ')
+    await secret.press('Enter')
+    await expect(drive).toContainText('Waiting for the browser… up to 5 minutes.')
+    expect(sent).toEqual([{ client_id: 'id-1.apps.googleusercontent.com', client_secret: 'secret-1' }])
+    await expect(drive.getByLabel('Client ID')).toHaveCount(0)
+    await drive.getByRole('button', { name: 'Cancel' }).click()
+
+    // Cancelled, the client stays kept: Sign in uses it; another one can be given instead.
+    await expect(drive).toContainText('Signed out')
+    await expect(drive.getByRole('button')).toHaveText(['Sign in', 'Use a different client'])
+    await drive.getByRole('button', { name: 'Use a different client' }).click()
+    await expect(drive.getByLabel('Client ID')).toBeFocused()
+    await expect(drive.getByLabel('Client ID')).toHaveValue('')
+    await drive.getByRole('button', { name: 'Cancel' }).click()
+    await expect(drive.getByRole('button', { name: 'Use a different client' })).toBeFocused()
+    await drive.getByRole('button', { name: 'Sign in' }).click()
+    await expect(drive).toContainText('Connected', { timeout: 10_000 })
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toBeNull()
   })
 
   test('Sign out asks first: Cancel changes nothing; Sign out signs out', async ({ page }) => {

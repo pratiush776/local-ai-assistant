@@ -16,6 +16,7 @@ import type {
   JobState,
   Models,
   ModelSwitch,
+  OAuthClient,
   OpenItems,
   PictureJob,
   Ref,
@@ -387,10 +388,17 @@ export function createApi(base: string) {
 
     /**
      * Starts a connection's sign-in in the browser (also to widen a connected one, which
-     * stays connected until the new sign-in is granted); the connection as it is now.
+     * stays connected until the new sign-in is granted); the connection as it is now. With
+     * `client`, while no sign-in is kept, the connection keeps that client first and signs
+     * in with it (its first sign-in, or another client in place of the kept one).
      */
-    signIn: (name: string) =>
-      read<Connection>(`/v0/connections/${encodeURIComponent(name)}/signin`, { method: 'POST' }),
+    signIn: (name: string, client?: OAuthClient) =>
+      read<Connection>(
+        `/v0/connections/${encodeURIComponent(name)}/signin`,
+        client
+          ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(client) }
+          : { method: 'POST' },
+      ),
 
     /** Sends the browser to the sign-in page of the sign-in under way again. */
     signInAgain: (name: string) =>

@@ -347,12 +347,14 @@ class Connections:
     this class.
 
     Each entry is `{"name", "service", "state"}`, with `"detail"` (a plain sentence)
-    when the state is "problem". The states: "connected", "signed_out" (a client is
-    kept, no sign-in: it signs in from the page), "needs_setup" (no client kept on this
-    Mac: the first sign-in is done in Terminal, where the client is given),
-    "signing_in", "problem". A server that needs no sign-in is "connected", or
-    "problem" while the door finds it down. While it signs in, `"wait_seconds"` says
-    how long the sign-in waits for the browser at most. Connected with a sign-in that lacks some of what the settings ask for, the
+    when the state is "problem", and `"client_kept"` when that problem is a failed
+    sign-in with a client kept (it signs in again, with that client or another). The
+    states: "connected", "signed_out" (a client is kept, no sign-in: it signs in from
+    the page), "needs_setup" (no client kept on this Mac: the page gives the client
+    with the first sign-in), "signing_in", "problem". A server that needs no sign-in
+    is "connected", or "problem" while the door finds it down. While it signs in,
+    `"wait_seconds"` says how long the sign-in waits for the browser at most.
+    Connected with a sign-in that lacks some of what the settings ask for, the
     entry says what it can not do yet (`"lacks"`, "send email") and what a new sign-in
     asks for (`"allow"`, "sending"), in the person's words (`_lacking`). `"note"` is
     one line about the last sign-in, when it ended unfinished or did not go through
@@ -360,9 +362,12 @@ class Connections:
 
     A sign-in runs a `signin.Round` with the kept client on a thread of its own (it
     opens the browser and waits for the service's answer): any sign-in kept before
-    stays kept, and in use, until the new one is granted. While it waits, the page can
-    be opened again in the browser (`reopen`) and the sign-in cancelled (`cancel`),
-    which gives back the state from before at once. A sign-out runs `signin.logout`,
+    stays kept, and in use, until the new one is granted. While no sign-in is kept, the
+    page may give a client with it, which is kept first, in place of any kept before,
+    as `connections login` keeps it: it stays kept however the sign-in ends. While it
+    waits, the page can be opened again in the browser (`reopen`) and the sign-in
+    cancelled (`cancel`), which gives back the state from before at once (signed out,
+    for a client given with it). A sign-out runs `signin.logout`,
     which keeps the client: the server is then signed out, and signs in from the page
     again. What a failed sign-in said is the server's problem until the next sign-in or
     sign-out, or until it is signed in. A sign-in or a sign-out that changed what the
@@ -394,6 +399,8 @@ class Connections:
         }
         if detail is not None:
             entry["detail"] = detail
+        if state == "problem" and kept is not None:
+            entry["client_kept"] = True  # a failed sign-in: kept holds no tokens
         if state == "signing_in":
             entry["wait_seconds"] = round(signin.CALLBACK_SECONDS)
         if state == "connected" and kept is not None:
@@ -442,11 +449,16 @@ class Connections:
         """No turn runs and no chat is held, now."""
         return self._turns.when_idle(lambda: None)
 
-    def sign_in(self, name: str) -> tuple[int, dict]:
-        """Start the sign-in of the server `name` with its kept client: 202 and its
-        entry. Refused: no such server here (404), one that has no sign-in (422), one
-        signing in already, with no client kept, or with a Keychain that can not be
-        read (409), and while a turn runs or a chat is held (409 ``busy``)."""
+    def sign_in(
+        self, name: str, given: tuple[str, str] | None = None
+    ) -> tuple[int, dict]:
+        """Start the sign-in of the server `name`: 202 and its entry. It signs in with
+        the client `given` (its id and secret), kept first, when there is one, else
+        with the kept client. Refused: no such server here (404), one that has no
+        sign-in (422), one with no client kept and none given (400 ``client``), a
+        client given while a sign-in is kept (409 ``signed_in``: nothing is written),
+        one signing in already, or with a Keychain that can not be read or written
+        (409), and while a turn runs or a chat is held (409 ``busy``)."""
         server, refused = self._signing_in(name)
         if server is None:
             return refused
@@ -459,9 +471,19 @@ class Connections:
                 kept = keychain.read(name)
             except KeychainProblem:
                 return 409, {"error": "keychain"}
-            if kept is None:
-                return 409, {"error": "needs_setup"}
-            started = signin.Round(server, kept.client)
+            if given is not None:
+                if kept is not None and kept.tokens is not None:
+                    return 409, {"error": "signed_in"}
+                client = signin.registered(*given)
+                try:
+                    keychain.write(name, keychain.SignIn(client))
+                except KeychainProblem:
+                    return 409, {"error": "keychain"}
+            elif kept is None:
+                return 400, {"error": "client"}
+            else:
+                client = kept.client
+            started = signin.Round(server, client)
             self._rounds[name] = started
             self._problems.pop(name, None)
             self._notes.pop(name, None)
@@ -507,8 +529,9 @@ class Connections:
 
     def cancel(self, name: str) -> tuple[int, dict]:
         """Cancel the sign-in under way: 200 and the entry, in the state from before
-        it (nothing in the Keychain changed). Refused as a sign-in is, and when none
-        is under way (409 ``not_signing_in``)."""
+        it (nothing the sign-in got is kept; a client given with it stays kept, so it
+        is signed out). Refused as a sign-in is, and when none is under way (409
+        ``not_signing_in``)."""
         server, refused = self._signing_in(name)
         if server is None:
             return refused
@@ -562,6 +585,22 @@ class Connections:
                 time.sleep(TAKE_UP_SECONDS)
 
         threading.Thread(target=later, name=f"take-up-{name}", daemon=True).start()
+
+
+def _client_given(sent: bytes) -> tuple[str, str] | None:
+    """The client's id and secret of a sign-in's body, `{"client_id", "client_secret"}`,
+    each trimmed; None for any other body, or one blank once trimmed."""
+    try:
+        body = json.loads(sent)
+    except ValueError:
+        return None
+    if not (isinstance(body, dict) and body.keys() == {"client_id", "client_secret"}):
+        return None
+    client_id, client_secret = body["client_id"], body["client_secret"]
+    if not (isinstance(client_id, str) and isinstance(client_secret, str)):
+        return None
+    client_id, client_secret = client_id.strip(), client_secret.strip()
+    return (client_id, client_secret) if client_id and client_secret else None
 
 
 def _signed_in(name: str) -> bool:
@@ -1631,8 +1670,18 @@ def create_app(
         return {"connections": connections.listed()}
 
     @app.post(f"{API}/connections/{{name}}/signin")
-    def sign_in(name: str):
-        code, body = connections.sign_in(name)
+    async def sign_in(name: str, request: Request):
+        """Start a sign-in (`Connections.sign_in`): with no body, with the kept client;
+        with the body ``{"client_id", "client_secret"}``, both text that is not blank
+        once trimmed, with that client. Any other body is refused (400 ``client``).
+        The body is read by hand: a refusal never says what was sent."""
+        given = None
+        sent = await request.body()
+        if sent.strip():
+            given = _client_given(sent)
+            if given is None:
+                return JSONResponse({"error": "client"}, status_code=400)
+        code, body = await asyncio.to_thread(connections.sign_in, name, given)
         return JSONResponse(body, status_code=code)
 
     @app.post(f"{API}/connections/{{name}}/signin/again")

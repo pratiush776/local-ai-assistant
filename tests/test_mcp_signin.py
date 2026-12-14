@@ -147,10 +147,7 @@ def signed_in(service, browser) -> Server:
     return server
 
 
-NEEDS = (
-    "needs sign-in: sign in under Connections in Settings (the first time, "
-    'run "connections login remote")'
-)
+NEEDS = "needs sign-in: sign in under Connections in Settings"
 
 
 # ---------- login ----------
@@ -440,7 +437,7 @@ def round_of(server: Server) -> signin.Round:
 
 
 def test_a_round_keeps_the_earlier_sign_in_until_the_new_one_is_granted(
-    service, browser, memory_keychain
+    service, browser, memory_keychain, capsys
 ):
     signed_in(service, browser)
     earlier = keychain.read("remote")
@@ -463,6 +460,11 @@ def test_a_round_keeps_the_earlier_sign_in_until_the_new_one_is_granted(
     assert widening.changed
     assert service.authorize_queries[-1]["scope"] == "mail.read profile mail.send"
     assert len(browser.opened) == 2  # a browser round, not the kept tokens reused
+    # the app's round prints nothing: the sign-in page's address names the client
+    out, err = capsys.readouterr()
+    assert browser.opened[0] in out  # the first sign-in was `login`'s
+    assert browser.opened[1] not in out + err
+    assert out.count(service.client_id) == 1
 
 
 def test_a_declined_round_leaves_the_earlier_sign_in(service, browser, memory_keychain):

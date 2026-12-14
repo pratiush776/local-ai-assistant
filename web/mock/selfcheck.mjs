@@ -978,6 +978,28 @@ try {
     assert.deepEqual(await listed('contacts'), cancelled.body)
   })
 
+  await check('Connections: a first sign-in takes a client, kept when it is cancelled', async () => {
+    const client = { client_id: 'id-1.apps.googleusercontent.com', client_secret: 'secret-1' }
+    await refused(post('/v0/connections/drive/signin'), 400, 'client', 'no client given')
+    await refused(post('/v0/connections/drive/signin', { client_id: client.client_id }), 400, 'client', 'one value')
+    await refused(post('/v0/connections/drive/signin', { ...client, client_secret: '  ' }), 400, 'client', 'blank')
+    await refused(post('/v0/connections/contacts/signin', client), 409, 'signed_in', 'a sign-in is kept')
+
+    const started = await post('/v0/connections/drive/signin', client)
+    assert.equal(started.status, 202)
+    assert.deepEqual(started.body, {
+      name: 'drive',
+      service: 'Google Drive',
+      state: 'signing_in',
+      wait_seconds: 300,
+    })
+    const cancelled = await post('/v0/connections/drive/signin/cancel')
+    assert.equal(cancelled.status, 200)
+    assert.deepEqual(cancelled.body, { name: 'drive', service: 'Google Drive', state: 'signed_out' }, 'its client kept')
+    assert.equal((await post('/v0/connections/drive/signin')).status, 202, 'signs in with the kept client')
+    await post('/v0/connections/drive/signin/cancel')
+  })
+
   await check('Knowledge: newest first, files being read with their progress, by cursor to its end', async () => {
     const first = (await get('/v0/apps/knowledge/items')).body
     assert.equal(first.rows.length, 25)

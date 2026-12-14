@@ -4,13 +4,13 @@ command, a sign-in started from the app with the client already kept (`Round`),
 (`transport`, over `provider`).
 
 The OAuth client is registered by hand with the service (Google offers no dynamic
-registration): `login` keeps its id and secret in the Keychain (`keychain`), with the
-tokens the sign-in gives, and the provider never registers a client of its own. The
-app's sign-out keeps the client, so a client given once in Terminal serves every
-later sign-in from the app. A
-connection never opens a browser: when the kept sign-in is missing, or can not be
-renewed without the person, it fails with `NeedsSignIn`. Only `login` and a `Round`
-the person started in Settings send the browser to the sign-in page.
+registration): its id and secret are given once, in Settings or to `login`, and kept in
+the Keychain (`keychain`), with the tokens the sign-in gives; the provider never
+registers a client of its own. The app's sign-out keeps the client, so it serves every
+later sign-in from the app. A connection never opens a browser: when the kept sign-in
+is missing, or can not be renewed without the person, it fails with `NeedsSignIn`.
+Only `login` and a `Round` the person started in Settings send the browser to the
+sign-in page.
 """
 
 import asyncio
@@ -59,7 +59,8 @@ _NOWHERE = "http://127.0.0.1/callback"
 
 
 class NeedsSignIn(Exception):
-    """The server needs the person to sign in in a browser (`connections login`)."""
+    """The server needs the person to sign in in a browser (from Settings, or
+    `connections login`)."""
 
 
 class SignInFailed(Exception):
@@ -183,7 +184,7 @@ def provider(server: Server, *, interactive: bool) -> _Provider:
     closed with `provider.callback.close()`) and sends the browser to the sign-in page;
     the app's one never does, and fails with `NeedsSignIn` where a sign-in would be
     needed."""
-    return _Provider(server, _Callback() if interactive else None)
+    return _Provider(server, _Callback(printed=True) if interactive else None)
 
 
 def transport(server: Server, auth: OAuthClientProvider, stack: AsyncExitStack) -> Any:
@@ -202,9 +203,13 @@ _STATUS = {200: "OK", 400: "Bad Request", 404: "Not Found"}
 class _Callback:
     """The one-shot listener on 127.0.0.1 the browser is sent back to after the
     sign-in page. Its port is taken when it is made, so the redirect address is known
-    before the provider is built; it serves only while `wait` waits."""
+    before the provider is built; it serves only while `wait` waits. `printed`: the
+    sign-in page's address, which names the client, is printed for a person at a
+    terminal (`login`); the app's does not print it, where it would reach the app's
+    output: Settings opens the page again."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, printed: bool) -> None:
+        self._printed = printed
         self._socket = socket.socket()
         self._socket.bind(("127.0.0.1", 0))
         self._socket.listen()
@@ -229,12 +234,13 @@ class _Callback:
             loop.call_soon_threadsafe(_fail, back, Unfinished(CANCELLED))
 
     async def open(self, url: str) -> None:
-        """Send the person's browser to the sign-in page `url` (and print it, for when
-        no browser opens)."""
+        """Send the person's browser to the sign-in page `url` (and print it when
+        `printed`, for when no browser opens)."""
         self._state = _first(parse_qs(urlsplit(url).query), "state")
         self.address = url
-        print("Sign in in the browser. If it did not open, visit this address:")
-        print(url)
+        if self._printed:
+            print("Sign in in the browser. If it did not open, visit this address:")
+            print(url)
         webbrowser.open(url)
 
     async def wait(self) -> AuthorizationCodeResult:
@@ -362,12 +368,18 @@ def login(server: Server, client_id: str, client_secret: str) -> Outcome:
         _erase_copy(server)
 
 
-def _login(server: Server, client_id: str, client_secret: str) -> Outcome:
-    client = OAuthClientInformationFull(
+def registered(client_id: str, client_secret: str) -> OAuthClientInformationFull:
+    """The OAuth client registered by hand with the service, as it is kept: its id and
+    secret, the secret sent in the token request's body."""
+    return OAuthClientInformationFull(
         client_id=client_id,
         client_secret=client_secret,
         token_endpoint_auth_method=AUTH_METHOD,
     )
+
+
+def _login(server: Server, client_id: str, client_secret: str) -> Outcome:
+    client = registered(client_id, client_secret)
     try:
         keychain.write(server.name, keychain.SignIn(client))
         auth = provider(server, interactive=True)
@@ -466,7 +478,7 @@ class Round:
         self.changed = False  # the Keychain's item of the server was written
         self._lock = threading.Lock()  # the cancel, and the round's keeping its tokens
         self._stopped = threading.Event()
-        self._callback = _Callback()
+        self._callback = _Callback(printed=False)
         self._storage = _RoundStorage(client, self._stopped)
 
     @property

@@ -139,10 +139,16 @@ export type FeatureSwitch = Features | 'busy'
 
 /**
  * Where a connection stands: signed in (`connected`), a client kept and no sign-in
- * (`signed_out`), nothing kept (`needs_setup`: the first sign-in is done in Terminal),
+ * (`signed_out`), nothing kept (`needs_setup`: the first sign-in gives the client),
  * a sign-in in the browser under way (`signing_in`), or a `problem` (said in `detail`).
  */
 export type ConnectionState = 'connected' | 'signed_out' | 'needs_setup' | 'signing_in' | 'problem'
+
+/** The OAuth client a connection signs in with, as the person types it in Settings. */
+export interface OAuthClient {
+  client_id: string
+  client_secret: string
+}
 
 /** An outside service this copy of Splash reads, as Settings lists it. */
 export interface Connection {
@@ -153,6 +159,11 @@ export interface Connection {
   state: ConnectionState
   /** The problem, in a plain sentence; only with `problem`. */
   detail?: string
+  /**
+   * Only with `problem`: it is a failed sign-in, with a client kept and no sign-in, so it
+   * signs in again with that client or another.
+   */
+  client_kept?: boolean
   /** While it signs in: how long the sign-in waits for the browser at most, in seconds. */
   wait_seconds?: number
   /**

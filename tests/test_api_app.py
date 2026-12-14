@@ -4221,6 +4221,9 @@ def test_about_says_where_the_data_is_kept(client, db):
 # ---------- Settings: connections ----------
 
 SECRETS = ("CLIENT-ID-1234", "CLIENT-SECRET-5678", "ACCESS-9012", "REFRESH-3456")
+# A client the person types in Settings, each value with the spaces a paste brings.
+TYPED = ("TYPED-ID-7777", "TYPED-SECRET-8888")
+TYPED_CLIENT = signin.registered(*TYPED)
 KEPT_CLIENT = keychain.OAuthClientInformationFull(
     client_id=SECRETS[0],
     client_secret=SECRETS[1],
@@ -4348,7 +4351,7 @@ def connector(
                 thread.join(5)
     assert bodies
     for body in bodies:
-        for secret in [*SECRETS, "photos.write", _GMAIL]:
+        for secret in [*SECRETS, *TYPED, "photos.write", _GMAIL]:
             assert secret not in body, "a secret or a scope reached the page"
 
 
@@ -4358,10 +4361,15 @@ def connections_of(client):
     return {c["name"]: c for c in got.json()["connections"]}
 
 
-def post(client, path):
-    done = client.post(path)
+def post(client, path, body=None):
+    done = client.post(path, json=body)
     client.bodies.append(done.text)
     return done
+
+
+def typed(client_id=TYPED[0], client_secret=TYPED[1]):
+    """The body of a sign-in that gives a client, as the page sends it."""
+    return {"client_id": f"  {client_id}\n", "client_secret": f" {client_secret} "}
 
 
 def ask_gmail_for(client, scopes):
@@ -4601,7 +4609,7 @@ def test_the_sign_in_page_can_be_opened_again_while_it_waits(connector, signing)
 @pytest.mark.parametrize(
     ("name", "code", "error"),
     [
-        ("drive", 409, "needs_setup"),  # no client kept: set up in Terminal
+        ("drive", 400, "client"),  # no client kept, and none given
         ("notes", 422, "no_sign_in"),
         ("stranger", 404, "not_found"),  # in the Keychain, defined nowhere here
         ("nobody", 404, "not_found"),
@@ -4674,6 +4682,182 @@ def test_after_a_sign_out_the_sign_in_is_from_the_page_again(
     ]
     assert keychain.read("gmail") == keychain.SignIn(KEPT_CLIENT, TOKENS)
     until(lambda: signing.taken_up == ["gmail", "gmail"], "the door to take it up")
+
+
+def test_a_first_sign_in_keeps_the_client_given_and_signs_in_with_it(
+    connector, signing, memory_keychain, caplog
+):
+    caplog.set_level(logging.DEBUG)
+    started = post(connector, "/v0/connections/drive/signin", typed())
+    assert started.status_code == 202
+    assert started.json() == {
+        "name": "drive",
+        "service": "Google Drive",
+        "state": "signing_in",
+        "wait_seconds": round(signin.CALLBACK_SECONDS),
+    }
+    # kept before the browser opens, trimmed, as `connections login` keeps it
+    assert keychain.read("drive") == keychain.SignIn(TYPED_CLIENT)
+    assert signing.logins == [("drive", *TYPED)]
+
+    signing.go_on.set()
+    until(
+        lambda: connections_of(connector)["drive"]["state"] == "connected",
+        "the sign-in",
+    )
+    assert keychain.read("drive") == keychain.SignIn(TYPED_CLIENT, TOKENS)
+    until(lambda: signing.taken_up == ["drive"], "the door to take it up")
+    for secret in TYPED:
+        assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"client_id": TYPED[0]},
+        {"client_secret": TYPED[1]},
+        {"client_id": "  ", "client_secret": TYPED[1]},
+        {"client_id": TYPED[0], "client_secret": "\n"},
+        {"client_id": TYPED[0], "client_secret": 8888},
+        {"client_id": TYPED[0], "client_secret": None},
+        {"client_id": TYPED[0], "client_secret": TYPED[1], "scope": "all"},
+        {},
+        [TYPED[0], TYPED[1]],
+        "not json",
+    ],
+)
+def test_a_client_given_is_both_values_not_blank_else_nothing_is_kept(
+    connector, signing, memory_keychain, body
+):
+    items = dict(memory_keychain.items)
+    if body == "not json":
+        refused = connector.post(
+            "/v0/connections/drive/signin", content=f"{TYPED[0]} {TYPED[1]}"
+        )
+        connector.bodies.append(refused.text)
+    else:
+        refused = post(connector, "/v0/connections/drive/signin", body)
+    assert refused.status_code == 400 and refused.json() == {"error": "client"}
+    assert memory_keychain.items == items
+    assert signing.logins == []
+    assert connections_of(connector)["drive"]["state"] == "needs_setup"
+
+
+def test_a_client_is_given_only_while_no_sign_in_is_kept(
+    connector, signing, memory_keychain
+):
+    items = dict(memory_keychain.items)
+    refused = post(connector, "/v0/connections/gmail/signin", typed())
+    assert refused.status_code == 409 and refused.json() == {"error": "signed_in"}
+    assert memory_keychain.items == items
+    assert signing.logins == []
+    for name, code, error in [
+        ("notes", 422, "no_sign_in"),
+        ("nobody", 404, "not_found"),
+    ]:
+        refused = post(connector, f"/v0/connections/{name}/signin", typed())
+        assert refused.status_code == code and refused.json() == {"error": error}
+    assert memory_keychain.items == items
+
+
+def test_a_client_that_can_not_be_kept_starts_no_sign_in(
+    connector, signing, monkeypatch
+):
+    def locked(name, sign_in):
+        raise keychain.KeychainProblem("the Keychain is locked")
+
+    monkeypatch.setattr(keychain, "write", locked)
+    refused = post(connector, "/v0/connections/drive/signin", typed())
+    assert refused.status_code == 409 and refused.json() == {"error": "keychain"}
+    assert signing.logins == []
+    assert connections_of(connector)["drive"]["state"] == "needs_setup"
+
+
+def test_a_cancelled_first_sign_in_keeps_the_client_and_is_signed_out(
+    connector, signing
+):
+    assert post(connector, "/v0/connections/drive/signin", typed()).status_code == 202
+    cancelled = post(connector, "/v0/connections/drive/signin/cancel")
+    assert cancelled.status_code == 200
+    assert cancelled.json() == {
+        "name": "drive",
+        "service": "Google Drive",
+        "state": "signed_out",
+    }
+    assert keychain.read("drive") == keychain.SignIn(TYPED_CLIENT)
+    assert signing.taken_up == []
+    # the next sign-in uses it: nothing is typed again
+    signing.go_on.clear()
+    assert post(connector, "/v0/connections/drive/signin").status_code == 202
+    assert signing.logins == [("drive", *TYPED), ("drive", *TYPED)]
+
+
+def test_an_unfinished_first_sign_in_keeps_the_client_and_says_so(connector, signing):
+    signing.outcome = signin.Outcome(
+        False, "drive is not signed in: the browser did not come back", finished=False
+    )
+    signing.go_on.set()
+    assert post(connector, "/v0/connections/drive/signin", typed()).status_code == 202
+    until(
+        lambda: connections_of(connector)["drive"]["state"] == "signed_out",
+        "the sign-in to end",
+    )
+    assert connections_of(connector)["drive"] == {
+        "name": "drive",
+        "service": "Google Drive",
+        "state": "signed_out",
+        "note": "The sign-in wasn't finished.",
+    }
+    assert keychain.read("drive") == keychain.SignIn(TYPED_CLIENT)
+
+
+def test_a_wrong_client_is_replaced_from_the_page(connector, signing):
+    signing.outcome = signin.Outcome(
+        False, "drive is not signed in: the service did not give a token."
+    )
+    signing.go_on.set()
+    assert post(connector, "/v0/connections/drive/signin", typed()).status_code == 202
+    until(
+        lambda: connections_of(connector)["drive"]["state"] == "problem",
+        "the failed sign-in",
+    )
+    # the client is kept, so the page can sign in with it or give another
+    assert connections_of(connector)["drive"] == {
+        "name": "drive",
+        "service": "Google Drive",
+        "state": "problem",
+        "detail": "drive is not signed in: the service did not give a token.",
+        "client_kept": True,
+    }
+
+    signing.outcome = signin.Outcome(True, "signed in")
+    other = typed("OTHER-ID-1111", "OTHER-SECRET-2222")
+    started = post(connector, "/v0/connections/drive/signin", other)
+    assert started.status_code == 202
+    until(
+        lambda: connections_of(connector)["drive"]["state"] == "connected",
+        "the sign-in",
+    )
+    kept = signin.registered("OTHER-ID-1111", "OTHER-SECRET-2222")
+    assert keychain.read("drive") == keychain.SignIn(kept, TOKENS)
+    assert signing.logins[-1] == ("drive", "OTHER-ID-1111", "OTHER-SECRET-2222")
+
+
+def test_a_client_is_given_again_on_a_signed_out_connection(connector, signing):
+    started = post(connector, "/v0/connections/calendar/signin", typed())
+    assert started.status_code == 202
+    assert keychain.read("calendar") == keychain.SignIn(TYPED_CLIENT)
+    assert signing.logins == [("calendar", *TYPED)]
+
+
+def test_a_problem_that_is_not_a_failed_sign_in_keeps_no_client_to_replace(
+    connector, monkeypatch
+):
+    def locked(name):
+        raise keychain.KeychainProblem("the Keychain is locked")
+
+    monkeypatch.setattr(keychain, "read", locked)
+    assert "client_kept" not in connections_of(connector)["gmail"]
 
 
 def test_mail_says_it_is_not_connected_and_its_drafts_are_still_read(
