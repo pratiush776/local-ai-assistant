@@ -19,6 +19,7 @@ own press, which is put to the person (`HandCall`).
 import asyncio
 import concurrent.futures
 import contextvars
+import functools
 import hashlib
 import json
 import logging
@@ -114,6 +115,12 @@ class _Live:
         # One `Hub.reconnect` takes all the slots at a time: two that each held some
         # would wait for each other.
         self.draining = asyncio.Lock()
+        self.running = 0  # the calls running on the held connection (`Hub._call`)
+        # The call made on the person's press running on the held connection, one at a
+        # time (`Hub._call`): a question asked on that connection from a task that is
+        # not the call's own is its question only while no other call runs there
+        # (`_answers`).
+        self.answering: HandCall | None = None
 
 
 def fingerprint(tool: Any) -> str:
@@ -233,10 +240,11 @@ class HandCall:
 _HAND: contextvars.ContextVar[HandCall | None] = contextvars.ContextVar(
     "hand_call", default=None
 )
-# The hand call running in this task of the hub's thread (`Hub._call`): a question a
-# server asks within the call (the protocol of 2026-07-28 carries it in the call's own
-# answer) is asked in this task or one it started. A question sent as a request of its
-# own (the handshake generation) is not, and is declined.
+# The hand call running in this task of the hub's thread (`Hub._call`). The toolkit
+# asks a question in the call's own task, or one that carries its context: one the
+# protocol of 2026-07-28 carries in the call's own answer, and one a server sends on
+# the call's own stream. One sent on the connection's shared stream is asked from the
+# connection's own task, which never sees it (`_Live.answering` finds that call).
 _ANSWERING: contextvars.ContextVar[HandCall | None] = contextvars.ContextVar(
     "answering", default=None
 )
@@ -295,26 +303,64 @@ def _confirmation(params: Any) -> dict | None:
     return {name: True}
 
 
-async def _answers(context: Any, params: Any) -> ElicitResult:
-    """The app's answer to a question a server asks: declined, but for one plain
-    confirmation (`_confirmation`) asked on the connection of a call made on the
-    person's press (`HandCall`), while it runs, the first of that call: that one is
-    put to the person (`HandCall.question`) and answered as they answer it, or declined
-    when they do not within `ANSWER_SECONDS`. The app says it can be asked only because
-    a server may give what the user already allowed (with `connections allow`) to no
+_TYPES = {"string", "number", "integer", "boolean", "object", "array", "null"}
+
+
+def _shape(params: Any) -> str:
+    """What a question asks for, in the log's words alone: its mode, how many answers
+    its form asks for and the type of each ("form, 1 property: boolean"). Nothing the
+    server wrote is copied: a mode or a type outside the protocol's names is "other"."""
+    mode = getattr(params, "mode", None)
+    mode = mode if mode in ("form", "url") else "other"
+    schema = getattr(params, "requested_schema", None)
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(properties, dict):
+        return f"{mode}, no form"
+    types = [
+        spec.get("type") if isinstance(spec, dict) else None
+        for spec in properties.values()
+    ]
+    said = ", ".join(t if t in _TYPES else "other" for t in types)
+    count = f"{len(types)} propert{'y' if len(types) == 1 else 'ies'}"
+    return f"{mode}, {count}" + (f": {said}" if said else "")
+
+
+async def _answers(live: _Live, context: Any, params: Any) -> ElicitResult:
+    """The app's answer to a question a server asks on a connection of `live`:
+    declined, but for one plain confirmation (`_confirmation`) asked on the connection
+    of a call made on the person's press (`HandCall`), while it runs, the first of that
+    call: that one is put to the person (`HandCall.question`) and answered as they
+    answer it, or declined when they do not within `ANSWER_SECONDS`. The call is the
+    one whose task asks the question (`_ANSWERING`); a question asked from a task of
+    the connection's own is that of the hand call running on the connection
+    (`_Live.answering`) while it is the only call running there, else it can not be
+    told whose it is, and is declined. The app says it can be asked only because a
+    server may give what the user already allowed (with `connections allow`) to no
     other client: Google holds mail back from one that can not be asked, whatever was
-    allowed. Nothing of a question is logged, and its words go to the person alone."""
+    allowed. Of a question the log says only its shape (`_shape`); its words go to the
+    person alone."""
     hand = _ANSWERING.get()
+    if hand is None and live.running == 1:
+        hand = live.answering
     if hand is None or hand.session is None or context.session is not hand.session:
+        log.info(
+            "%s: a question was declined: no call made on the person's press was "
+            "found for it on its connection (calls running there: %d; %s)",
+            live.server.name,
+            live.running,
+            _shape(params),
+        )
         return ElicitResult(action="decline")
     content = _confirmation(params)
     if hand.asked or content is None:
         hand.unanswerable = True
         log.info(
             "%s: a question during the hand call for %s was declined: it is not one "
-            "plain confirmation",
+            "plain confirmation (%s%s)",
             hand.server,
             hand.about,
+            _shape(params),
+            ", a second question" if hand.asked else "",
         )
         return ElicitResult(action="decline")
     hand.asked = True
@@ -798,7 +844,7 @@ class Hub:
                 client = await stack.enter_async_context(
                     Client(
                         _target(server, stack, self._log_dir),
-                        elicitation_callback=_answers,
+                        elicitation_callback=functools.partial(_answers, live),
                     )
                 )
                 listed = await _read_tools(client)
@@ -885,9 +931,12 @@ class Hub:
                     failed=True,
                 )
             answering = _ANSWERING.set(hand)
+            live.running += 1
+            if hand is not None:
+                hand.session = client.session
+                if live.answering is None:
+                    live.answering = hand
             try:
-                if hand is not None:
-                    hand.session = client.session
                 result = await client.call_tool(
                     entry.tool, arguments, read_timeout_seconds=server.call_seconds
                 )
@@ -897,7 +946,10 @@ class Hub:
                 # A question that comes after the call, or in a task the call started
                 # that outlives it, is declined.
                 _ANSWERING.reset(answering)
+                live.running -= 1
                 if hand is not None:
+                    if live.answering is hand:
+                        live.answering = None
                     hand.session = None
         return finish(server, result)
 

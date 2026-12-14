@@ -1,11 +1,13 @@
 """The hub (`assistant.mcp.hub`): connections to outside servers on a thread of their
 own, and calls that never raise and never hang. Every test of a call runs over a real
-child process (tests/mcp_servers/tools_server.py), so the protocol goes over the wire;
-the answer to a server's question is also tested alone."""
+child process (tests/mcp_servers/tools_server.py), so the protocol goes over the wire,
+but for the calls over a connection that asks its questions from a task of its own
+(`_SessionAsking`); the answer to a server's question is also tested alone."""
 
 import asyncio
 import dataclasses
 import json
+import logging
 import socket
 import subprocess
 import sys
@@ -635,14 +637,21 @@ def test_a_question_by_address_has_no_answer():
     assert hub._confirmation(asked) is None
 
 
-def _asked(hand, session, schema=None):
-    """What `_answers` says to a question on `session`, inside a call holding `hand`."""
+def _asked(hand, session, schema=None, *, running=1, in_its_task=False):
+    """What `_answers` says to a question on `session`, while `hand` is the call made
+    on the person's press running on the server's connection with `running` calls in
+    all; asked from the task of that call when `in_its_task`, else from the
+    connection's own."""
+    live = SimpleNamespace(
+        server=SimpleNamespace(name="gmail"), answering=hand, running=running
+    )
     plain = {"type": "object", "properties": {}}
 
     async def run():
-        hub._ANSWERING.set(hand)
+        if in_its_task:
+            hub._ANSWERING.set(hand)
         return await hub._answers(
-            SimpleNamespace(session=session), _form(schema or plain)
+            live, SimpleNamespace(session=session), _form(schema or plain)
         )
 
     return asyncio.run(run()).action
@@ -667,6 +676,18 @@ def test_a_question_on_another_connection_or_after_the_call_is_declined():
     ended = _hand(None)  # the call ended: its connection is let go of
     ended.answer.set_result(True)
     assert _asked(ended, ours) == "decline"
+
+
+def test_a_question_from_the_connections_task_is_the_hand_calls_only_while_alone():
+    session = object()
+    hand = _hand(session)
+    hand.answer.set_result(True)
+    # another call runs there: whose question it is can not be told
+    assert _asked(hand, session, running=2) == "decline"
+    assert not hand.asked and not hand.unanswerable
+    # asked in the hand call's own task, it is its own whatever else runs
+    assert _asked(hand, session, running=2, in_its_task=True) == "accept"
+    assert hand.asked
 
 
 def test_the_persons_answer_is_given_once_and_a_second_question_is_declined():
@@ -727,6 +748,197 @@ def test_a_server_that_asks_for_a_choice_on_a_hand_call_is_declined_as_today(
         found = h.call("gmail", search, {"query": "in:inbox", "pageSize": 7})
     assert found == f'{{"resultCountEstimate":"7"}}\n{gmail.definition.withheld.say}'
     assert hand.unanswerable and not hand.asked
+
+
+SEND = entry("send_message")
+PLAIN = {"type": "object", "properties": {}}
+
+
+class _SessionAsking:
+    """A connection whose server asks a question during each call as a request of its
+    own, as the toolkit carries one on the handshake generation over streamable HTTP
+    (on the connection's shared stream): the callback runs in a task the session's
+    receive task starts, made when the connection was opened, so it never carries the
+    context of the task that made the call. Each call's answer is the action the
+    question was answered with; `started` lists the calls as they reach the server,
+    and each waits for `go_on` before it asks. The questions are answered once
+    `together` of them have come, all at once."""
+
+    started: list[str]
+    go_on: threading.Event
+    together: int
+
+    def __init__(self, target, elicitation_callback):
+        self._answer = elicitation_callback
+        self.session = object()
+        self.protocol_version = "2026-07-28"  # no pings
+        self._receiver: asyncio.Task | None = None
+
+    async def __aenter__(self):
+        self._questions: asyncio.Queue = asyncio.Queue()
+        self._receiver = asyncio.create_task(self._receive())
+        return self
+
+    async def __aexit__(self, *exc):
+        self._receiver.cancel()
+
+    async def _receive(self):
+        """Each question answered in a task of its own, started from this one."""
+        answering = set()
+        while True:
+            come = [await self._questions.get()]
+            while len(come) < self.together:
+                come.append(await self._questions.get())
+            for back, schema in come:
+                asked = SimpleNamespace(session=self.session)
+                task = asyncio.create_task(self._answer(asked, _form(schema)))
+                answering.add(task)
+                task.add_done_callback(answering.discard)
+                task.add_done_callback(
+                    lambda done, back=back: back.set_result(done.result())
+                )
+
+    async def list_tools(self, cursor=None):
+        schema = {"type": "object", "properties": TEXT}
+        tools = [
+            SimpleNamespace(name=n, description="", input_schema=schema)
+            for n in ("send_message", "echo")
+        ]
+        return SimpleNamespace(tools=tools, next_cursor=None)
+
+    async def call_tool(self, name, arguments, read_timeout_seconds=None):
+        self.started.append(name)
+        while not self.go_on.is_set():
+            await asyncio.sleep(0.01)
+        back = asyncio.get_running_loop().create_future()
+        await self._questions.put((back, arguments.get("schema", PLAIN)))
+        answered = await back
+        text = SimpleNamespace(type="text", text=answered.action)
+        return SimpleNamespace(structured_content=None, content=[text], is_error=False)
+
+
+@pytest.fixture
+def session_asking(monkeypatch):
+    """The hub's connections are `_SessionAsking` ones, to a remote server `gmail`."""
+    _SessionAsking.started = []
+    _SessionAsking.go_on = threading.Event()
+    _SessionAsking.go_on.set()
+    _SessionAsking.together = 1
+    monkeypatch.setattr(hub, "Client", _SessionAsking)
+    return Server(
+        name="gmail",
+        definition=Definition(service="Gmail", entries=(SEND, ECHO)),
+        url="http://127.0.0.1:9/mcp",
+    )
+
+
+def test_a_question_asked_from_the_sessions_own_task_reaches_the_person(
+    started, session_asking
+):
+    h = started(session_asking)
+    hand = hub.HandCall("gmail", SEND.name, "draft 1")
+    hand.answer.set_result(True)
+    with hub.by_hand(hand):
+        assert h.call("gmail", SEND, {}) == "accept"
+    assert hand.asked and hand.question.result() == "Send it?"
+    assert not hand.unanswerable
+    # the same question during a call the model causes is declined
+    assert h.call("gmail", SEND, {}) == "decline"
+
+
+def test_a_question_from_the_connections_task_with_another_call_running_is_declined(
+    started, session_asking
+):
+    """Such a question is the person's call's only while it runs alone on the
+    connection: with another call running, whose it is can not be told."""
+    h = started(session_asking)
+    hand = hub.HandCall("gmail", SEND.name, "draft 1")
+    said = {}
+
+    def by_hand():
+        with hub.by_hand(hand):
+            said["hand"] = h.call("gmail", SEND, {})
+
+    def by_model():
+        said["model"] = h.call("gmail", ECHO, {"text": "x"})
+
+    # while the person is asked, another call runs, and its question is declined
+    first = threading.Thread(target=by_hand)
+    first.start()
+    assert until(lambda: hand.question.done())
+    by_model()
+    assert said == {"model": "decline"}
+    assert not hand.unanswerable
+    hand.answer.set_result(True)
+    first.join(5)
+    assert said == {"hand": "accept", "model": "decline"}
+
+    # both ask while both run: neither is put to the person
+    _SessionAsking.started.clear()
+    _SessionAsking.go_on.clear()
+    _SessionAsking.together = 2
+    hand = hub.HandCall("gmail", SEND.name, "draft 2")
+    hand.answer.set_result(True)
+    both = [threading.Thread(target=by_hand), threading.Thread(target=by_model)]
+    for each in both:
+        each.start()
+    until(lambda: sorted(_SessionAsking.started) == ["echo", "send_message"])
+    _SessionAsking.go_on.set()
+    for each in both:
+        each.join(5)
+    assert said == {"hand": "decline", "model": "decline"}
+    assert not hand.asked and not hand.unanswerable
+
+
+def test_a_declined_question_is_logged_by_its_shape_alone(
+    started, session_asking, caplog
+):
+    caplog.set_level(logging.INFO, logger="assistant.mcp.hub")
+    h = started(session_asking)
+    assert h.call("gmail", ECHO, {"text": "x"}) == "decline"
+    note = {"type": "object", "properties": {"note": {"type": "string"}}}
+    hand = hub.HandCall("gmail", SEND.name, "draft 1")
+    hand.answer.set_result(True)
+    with hub.by_hand(hand):
+        assert h.call("gmail", SEND, {"schema": note}) == "decline"
+    assert hand.unanswerable and not hand.asked
+    said = [r.getMessage() for r in caplog.records if "declined" in r.getMessage()]
+    unfound = (
+        "gmail: a question was declined: no call made on the person's press was "
+        "found for it on its connection (calls running there: 1; form, 0 properties)"
+    )
+    unanswerable = (
+        "gmail: a question during the hand call for draft 1 was declined: it is not "
+        "one plain confirmation (form, 1 property: string)"
+    )
+    assert said == [unfound, unanswerable]
+    assert "Send it?" not in caplog.text and "note" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("asked", "shape"),
+    [
+        (_form({"type": "object", "properties": {}}), "form, 0 properties"),
+        (
+            _form(
+                {
+                    "type": "object",
+                    "properties": {
+                        "a": {"type": "boolean"},
+                        "b": {"type": "Send to ann@example.com"},
+                        "c": "x",
+                    },
+                }
+            ),
+            "form, 3 properties: boolean, other, other",
+        ),
+        (_form({"type": "string"}), "form, no form"),
+        (SimpleNamespace(mode="url", url="https://example.org"), "url, no form"),
+        (_form(PLAIN, mode="Click here"), "other, 0 properties"),
+    ],
+)
+def test_the_shape_of_a_question_copies_nothing_the_server_wrote(asked, shape):
+    assert hub._shape(asked) == shape
 
 
 def test_an_entry_marked_to_confirm_is_taken_not_to_once_it_did_not_ask():
