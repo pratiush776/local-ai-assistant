@@ -11,6 +11,7 @@ import {
 import type { ReminderRow, Ref } from '../core/types'
 import { IslandCheer } from '../theme/island'
 import { curve, motionMs, reducedMotion, useRowsArrive } from '../theme/motion'
+import { handFocusBack } from '../theme/panel'
 import { WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
 import { CheckIcon } from './Icons'
@@ -92,11 +93,12 @@ function drawnRows(list: ReminderRow[], ticks: Record<string, Tick>, leaving: Le
  * Each row has two quiet controls at its right, named for the reminder (RowControls): Edit
  * (a pencil) and Delete (a bin). Where a fine pointer has room they show under the pointer
  * or the focus, elsewhere they are always there; the keyboard reaches them on every row.
- * Edit opens the row's form in place (ReminderEdit); Delete puts its confirm in the row's
- * place (RowConfirm: "Delete this reminder?"). One row at a time: the other rows' controls
- * are put away meanwhile, and the row's tick waits. Cancel, "Keep it" or Escape closes it,
- * the focus back on the control that opened it. A row a waiting question is about has no
- * controls.
+ * Edit opens the row's form in place (ReminderEdit); Delete puts its quiet confirm in place
+ * of the controls, the reminder still in sight (RowConfirm: "Delete?", named "Delete this
+ * reminder?"). One row at a time: the other rows' controls are put away meanwhile, and the
+ * row's tick waits. Cancel, "Keep it" or Escape closes it, the focus back on the control
+ * that opened it; a press elsewhere keeps the reminder too, the focus where the press put
+ * it. A row a waiting question is about has no controls.
  */
 export function ReminderRows({
   rows: list,
@@ -262,7 +264,7 @@ export function ReminderRows({
   function cancel(key: string, pos: number, mode: RowMode) {
     setOpen((now) => (now?.key === key ? null : now))
     const back = mode === 'edit' ? reminderEditId(pos) : reminderDeleteId(pos)
-    requestAnimationFrame(() => document.getElementById(back)?.focus())
+    handFocusBack(back)
   }
 
   const rows = drawnRows(list, ticks, leaving)
@@ -375,18 +377,6 @@ function Row({
       </button>
       {mode === 'edit' ? (
         <ReminderEdit row={row} onChange={onEdit} onCancel={() => onCancel('edit')} />
-      ) : mode === 'delete' ? (
-        <RowConfirm
-          question={DELETE_REMINDER_QUESTION}
-          id={`${reminderDeleteId(row.pos)}-question`}
-          onDelete={() => onEdit('delete')}
-          onKeep={() => onCancel('delete')}
-        >
-          <span className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
-            <span className="min-w-0 wrap-break-word text-ink">{row.text}</span>
-            <span className="min-w-0 text-meta text-ink-muted tabular-nums">{row.when}</span>
-          </span>
-        </RowConfirm>
       ) : (
         <>
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 pt-3 pb-2.5">
@@ -404,7 +394,16 @@ function Row({
             {row.done && <span className="sr-only">Done.</span>}
             {asking && <WaitingLine onGoTo={asking.onGoTo} className="basis-full" />}
           </div>
-          {canEdit && (
+          {mode === 'delete' ? (
+            // Beside the text where there is room; under it, across both columns, where not.
+            <RowConfirm
+              question={DELETE_REMINDER_QUESTION}
+              id={`${reminderDeleteId(row.pos)}-question`}
+              onDelete={() => onEdit('delete')}
+              onKeep={() => onCancel('delete')}
+              className="ms-3 @max-[32rem]:col-span-2 @max-[32rem]:col-start-3 @max-[32rem]:-mt-2 @max-[32rem]:ms-0"
+            />
+          ) : canEdit && (
             <RowControls
               name={row.text}
               editId={reminderEditId(row.pos)}

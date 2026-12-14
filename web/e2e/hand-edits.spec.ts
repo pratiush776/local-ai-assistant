@@ -431,6 +431,48 @@ test('a reminder deleted by hand: the confirm, Escape keeps it, then Delete; the
   expect(sent).toEqual([{ id: '2', body: expect.objectContaining({ action: 'delete' }) }])
 })
 
+test("a reminder deleted from its row: the quiet confirm in the row; Escape and a press elsewhere keep it; then Delete", async ({ page }) => {
+  await openChat(page)
+  const sent = actsSent(page, 'reminders')
+  await openReminders(page)
+  const deleteOf = reminders(page).getByRole('button', { name: 'Delete "Call the dentist"', exact: true })
+  const row = reminderRows(page).filter({ hasText: 'Call the dentist' })
+  const height = (await row.boundingBox())?.height ?? 0
+  await deleteOf.click()
+
+  // In the row, in place of its controls: the reminder stays in sight, the row one row.
+  const confirm = row.getByRole('group', { name: 'Delete this reminder?' })
+  await expect(confirm).toBeVisible()
+  await expect(confirm).toContainText('Delete?')
+  await expect(row).toContainText('Call the dentist')
+  expect((await row.boundingBox())?.height).toBe(height)
+  await expect(confirm.getByRole('button', { name: 'Keep it' })).toBeFocused()
+
+  await page.keyboard.press('Escape')
+  await expect(confirm).toHaveCount(0)
+  await expect(deleteOf).toBeFocused()
+  await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+
+  await deleteOf.click()
+  await expect(confirm).toBeVisible()
+  // The row's own tick is off meanwhile: pressed, it neither keeps the confirm nor ticks.
+  const tick = row.getByRole('button', { name: 'Mark "Call the dentist" as done' })
+  await tick.click({ force: true })
+  await expect(confirm).toBeVisible()
+  await page.waitForTimeout(300)
+  await expect(tick).toBeVisible() // still not done
+  await reminders(page).getByText('Submit the receipt').click()
+  await expect(confirm).toHaveCount(0)
+  await expect(reminderRows(page)).toHaveCount(3)
+
+  await deleteOf.click()
+  await confirm.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(reminderRows(page)).toHaveCount(2)
+  await expect(reminders(page).getByText('Call the dentist')).toHaveCount(0)
+  await expect(page.locator('main').getByText('You deleted the reminder "Call the dentist".')).toBeVisible()
+  expect(sent).toEqual([{ id: '2', body: expect.objectContaining({ action: 'delete' }) }])
+})
+
 test('where the island is narrow the Edit of every reminder row is always there', async ({ page }) => {
   await openChat(page)
   await openReminders(page)
@@ -441,7 +483,7 @@ test('where the island is narrow the Edit of every reminder row is always there'
   }
 })
 
-test('screenshots: a reminder being edited and its delete confirm, at 720 and 1440 in both themes; nothing scrolls sideways at any check width', async ({ page }) => {
+test('screenshots: a reminder being edited, its delete confirm and the row confirm, at 720 and 1440 in both themes; nothing scrolls sideways at any check width', async ({ page }) => {
   test.setTimeout(180_000)
   const screens = join(test.info().project.testDir, '..', 'test-results', 'hand-edits')
   await openChat(page)
@@ -473,4 +515,8 @@ test('screenshots: a reminder being edited and its delete confirm, at 720 and 14
   await shoot('reminder-editing')
   await inReminders(page, 'Delete').click()
   await shoot('reminder-delete-confirm')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  await reminders(page).getByRole('button', { name: 'Delete "Call the dentist"', exact: true }).click()
+  await shoot('reminder-row-delete-confirm')
 })

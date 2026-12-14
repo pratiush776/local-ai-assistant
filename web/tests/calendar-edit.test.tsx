@@ -72,11 +72,9 @@ describe('an event row edited by hand', () => {
     expect(deleteEventQuestion(OWN)).toBe('Delete this event?')
     expect(deleteEventQuestion(INVITATION)).toBe('Delete this invitation from dana@northwind.example?')
     const html = renderToStaticMarkup(
-      <RowConfirm question={deleteEventQuestion(INVITATION)} id="q" onDelete={async () => ({ done: true })} onKeep={noop}>
-        <span>{INVITATION.title}</span>
-      </RowConfirm>,
+      <RowConfirm question={deleteEventQuestion(INVITATION)} id="q" onDelete={async () => ({ done: true })} onKeep={noop} />,
     )
-    expect(html).toContain('>Delete this invitation from dana@northwind.example?</p>')
+    expect(html).toContain('<span class="sr-only">Delete this invitation from dana@northwind.example?</span></p>')
     expect([...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => m[1])).toEqual(['Delete', 'Keep it'])
   })
 })

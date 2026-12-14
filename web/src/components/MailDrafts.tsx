@@ -24,6 +24,7 @@ import { Failure, WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
 import { BackIcon, EraseIcon, PencilIcon, SendIcon } from './Icons'
 import { IslandScroll } from './Island'
+import { QuietConfirm } from './RowControls'
 
 /*
  * Mail's Drafts tab (AppShell.tsx draws the rest): the rows of the person's drafts, and a
@@ -401,91 +402,46 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
       </div>
     </div>
   ) : foot.mode === 'confirming' ? (
-    <div
-      role="group"
-      aria-labelledby={ids.sendQuestion}
-      onKeyDown={(event) => {
-        // Escape here keeps the draft unsent, and leaves the island open.
-        if (event.key !== 'Escape') return
-        event.stopPropagation()
-        if (!foot.saving) dispatch({ type: 'cancel' })
-      }}
-      className="flex flex-col gap-2"
-    >
-      <h4 id={ids.sendQuestion} className="font-display text-title wrap-break-word">
-        {sendQuestion(open.to, open.reply !== null)}
-      </h4>
-      <p className="text-meta wrap-break-word text-ink-muted">{open.subject}</p>
-      <div className="flex flex-wrap gap-2 pt-2">
-        <button
-          type="button"
-          aria-disabled={foot.saving || undefined}
-          onClick={() => void send('send', draftFields(open))}
-          className={FILLED}
-        >
+    // Escape here keeps the draft unsent, and leaves the island open. Send stays filled:
+    // it goes out of the Mac.
+    <QuietConfirm
+      id={ids.sendQuestion}
+      question={
+        <h4 id={ids.sendQuestion} className="me-1 text-row font-normal wrap-break-word text-ink-muted">
+          {sendQuestion(open.to, open.reply !== null)}
+        </h4>
+      }
+      action={
+        <>
           <SendIcon />
           {foot.saving ? SENDING : 'Send'}
-        </button>
-        <button
-          ref={notYetButton}
-          type="button"
-          aria-disabled={foot.saving || undefined}
-          onClick={() => {
-            if (!foot.saving) dispatch({ type: 'cancel' })
-          }}
-          className={QUIET}
-        >
-          Not yet
-        </button>
-      </div>
-      {foot.line !== null && (
-        <p role="status" className="text-meta text-ink-muted">
-          {foot.line}
-        </p>
-      )}
-    </div>
+        </>
+      }
+      actionClass={FILLED}
+      keepLabel="Not yet"
+      keepRef={notYetButton}
+      saving={foot.saving}
+      line={foot.line}
+      detail={<p className="text-meta wrap-break-word text-ink-muted">{open.subject}</p>}
+      onAction={() => void send('send', draftFields(open))}
+      onKeep={() => dispatch({ type: 'cancel' })}
+    />
   ) : foot.mode === 'erasing' ? (
-    <div
-      role="group"
-      aria-labelledby={ids.deleteQuestion}
-      onKeyDown={(event) => {
-        // Escape here keeps the draft, and leaves the island open.
-        if (event.key !== 'Escape') return
-        event.stopPropagation()
-        if (!foot.saving) dispatch({ type: 'cancel' })
-      }}
-      className="flex flex-col gap-2"
-    >
-      <h4 id={ids.deleteQuestion} className="font-display text-title">
-        {DELETE_DRAFT_QUESTION}
-      </h4>
-      <div className="flex flex-wrap gap-2 pt-2">
-        <button
-          type="button"
-          aria-disabled={foot.saving || undefined}
-          onClick={() => void send('delete')}
-          className={FILLED}
-        >
-          Delete
-        </button>
-        <button
-          ref={keepButton}
-          type="button"
-          aria-disabled={foot.saving || undefined}
-          onClick={() => {
-            if (!foot.saving) dispatch({ type: 'cancel' })
-          }}
-          className={QUIET}
-        >
-          Keep it
-        </button>
-      </div>
-      {foot.line !== null && (
-        <p role="status" className="text-meta text-ink-muted">
-          {foot.line}
-        </p>
-      )}
-    </div>
+    // Escape here keeps the draft, and leaves the island open.
+    <QuietConfirm
+      id={ids.deleteQuestion}
+      question={
+        <h4 id={ids.deleteQuestion} className="me-1 text-row font-normal text-ink-muted">
+          {DELETE_DRAFT_QUESTION}
+        </h4>
+      }
+      action="Delete"
+      keepRef={keepButton}
+      saving={foot.saving}
+      line={foot.line}
+      onAction={() => void send('delete')}
+      onKeep={() => dispatch({ type: 'cancel' })}
+    />
   ) : editing ? (
     <div
       onKeyDown={(event) => {

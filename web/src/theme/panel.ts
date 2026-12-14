@@ -44,6 +44,17 @@ export function handFocusTo(id: string): void {
   requestAnimationFrame(() => document.getElementById(id)?.focus())
 }
 
+/**
+ * Moves focus back to the element with `id` once the page has drawn it, unless something
+ * took the focus meanwhile (a press elsewhere that closed what held it keeps its own).
+ */
+export function handFocusBack(id: string): void {
+  requestAnimationFrame(() => {
+    const at = document.activeElement
+    if (at === null || at === document.body) document.getElementById(id)?.focus()
+  })
+}
+
 const STORAGE_KEY = 'splash-panel'
 const listeners = new Set<() => void>()
 

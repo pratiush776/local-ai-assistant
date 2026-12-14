@@ -94,16 +94,21 @@ describe('a reminder row edited by hand', () => {
     expect(html).not.toContain(`id="${reminderDeleteId(2)}"`)
   })
 
-  it("asks in the row before a delete: the question, then Delete and Keep it, and nothing else", () => {
+  it('asks quietly before a delete: "Delete?" (named by the whole question), then Delete and Keep it, and nothing else', () => {
     const html = renderToStaticMarkup(
-      <RowConfirm question={DELETE_REMINDER_QUESTION} id="q" onDelete={async () => ({ done: true })} onKeep={noop}>
-        <span>Call the dentist</span>
-      </RowConfirm>,
+      <RowConfirm question={DELETE_REMINDER_QUESTION} id="q" onDelete={async () => ({ done: true })} onKeep={noop} />,
     )
-    // what is being deleted stays in sight, above the question
-    expect(html).toMatch(/<div role="group" aria-labelledby="q"[^>]*><span>Call the dentist<\/span><p id="q"[^>]*>Delete this reminder\?<\/p>/)
-    const buttons = [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => m[1])
-    expect(buttons).toEqual(['Delete', 'Keep it'])
+    expect(html).toMatch(
+      /<div role="group" aria-labelledby="q"[^>]*>.*<p id="q"[^>]*><span aria-hidden="true">Delete\?<\/span><span class="sr-only">Delete this reminder\?<\/span><\/p>/,
+    )
+    const buttons = [...html.matchAll(/<button([^>]*)>([\s\S]*?)<\/button>/g)]
+    expect(buttons.map((m) => m[2])).toEqual(['Delete', 'Keep it'])
+    // small text buttons, not pills, each with a 2.75rem target
+    for (const [, attrs] of buttons) {
+      expect(attrs).toContain('min-h-11')
+      expect(attrs).toContain('min-w-11')
+      expect(attrs).not.toMatch(/rounded-full|bg-ink|bg-tint/)
+    }
     expect(html).toContain('role="status"')
   })
 

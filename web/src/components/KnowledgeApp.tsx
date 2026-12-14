@@ -25,6 +25,7 @@ import { Failure, WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
 import { BackIcon, ChevronRightIcon, EraseIcon, ItemIcon, PencilIcon, PlusIcon, SearchIcon } from './Icons'
 import { IslandScroll } from './Island'
+import { QuietConfirm } from './RowControls'
 
 /*
  * Knowledge's own parts of the island (AppShell.tsx draws the rest): the search box, the
@@ -368,49 +369,27 @@ export function KnowledgeOpen({ back, open, failure, arriving, onBack, onFollow,
       {open && (can('correct') || can('erase')) && (
         <div className="shrink-0 border-t border-rule px-5 pt-4 pb-1 @max-[32rem]:px-3.5 @max-[32rem]:pt-3">
           {foot.mode === 'erasing' ? (
-            <div
-              role="group"
-              aria-labelledby="erase-question"
-              onKeyDown={(event) => {
-                // Escape here keeps the memory, and leaves the island open.
-                if (event.key !== 'Escape') return
-                event.stopPropagation()
-                if (!foot.saving) dispatch({ type: 'cancel' })
-              }}
-              className="flex flex-col gap-2"
-            >
-              <p className="text-body leading-normal wrap-break-word">{open.title}</p>
-              <h4 id="erase-question" className="font-display text-title">
-                {ERASE_QUESTION}
-              </h4>
-              <p className="max-w-[30rem] text-row leading-normal text-ink-muted">{ERASE_LINE}</p>
-              <div className="flex flex-wrap gap-2 pt-2">
-                <button
-                  type="button"
-                  aria-disabled={foot.saving || undefined}
-                  onClick={() => void send('erase')}
-                  className={FILLED}
-                >
-                  Erase
-                </button>
-                <button
-                  ref={keepButton}
-                  type="button"
-                  aria-disabled={foot.saving || undefined}
-                  onClick={() => {
-                    if (!foot.saving) dispatch({ type: 'cancel' })
-                  }}
-                  className={QUIET}
-                >
-                  Keep it
-                </button>
-              </div>
-              {foot.line !== null && (
-                <p role="status" className="text-meta text-ink-muted">
-                  {foot.line}
-                </p>
-              )}
-            </div>
+            // Escape here keeps the memory, and leaves the island open. The memory's words
+            // stay in sight above, as its heading; the group holds them too, for a screen
+            // reader in it.
+            <QuietConfirm
+              id="erase-question"
+              question={
+                <>
+                  <p className="sr-only">{open.title}</p>
+                  <h4 id="erase-question" className="me-1 text-row font-normal text-ink-muted">
+                    {ERASE_QUESTION}
+                  </h4>
+                </>
+              }
+              action="Erase"
+              keepRef={keepButton}
+              saving={foot.saving}
+              line={foot.line}
+              detail={<p className="max-w-[30rem] text-meta leading-normal text-ink-muted">{ERASE_LINE}</p>}
+              onAction={() => void send('erase')}
+              onKeep={() => dispatch({ type: 'cancel' })}
+            />
           ) : correcting ? (
             <div className="flex flex-wrap gap-2">
               <button

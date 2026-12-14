@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { FILLED, QUIET, type ChangeOutcome } from '../core/hand'
 import { EraseIcon } from './Icons'
+import { QuietConfirm } from './RowControls'
 
 /** The look of the form's fields (as a draft's, in MailDrafts.tsx). */
 const FIELD =
@@ -18,7 +19,8 @@ export interface RowField<F> {
  * text and a textarea take the whole line; native day and time pickers share one while
  * each has its 9rem, else stack); under them "Save", "Cancel" and, apart, "Delete", and the
  * line of a refusal. The focus starts in the first field. Escape cancels (in the confirm, it
- * keeps the item). "Delete" puts its confirm (`question`) in the buttons' place. A refusal
+ * keeps the item). "Delete" puts its quiet confirm (`question`, QuietConfirm) in the
+ * buttons' place. A refusal
  * about one field puts the focus in it; one that closes the form, or a change made, ends it
  * (`onChange`'s answer: the island then hands the focus on).
  */
@@ -137,32 +139,19 @@ export function RowEdit<F extends { [K in keyof F]: string }>({
         })}
       </div>
       {deleting ? (
-        <div role="group" aria-labelledby={confirmId} className="flex flex-col gap-2">
-          <p id={confirmId} className="font-display text-title wrap-break-word">
-            {question}
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              aria-disabled={saving || undefined}
-              onClick={() => void send('delete')}
-              className={FILLED}
-            >
-              Delete
-            </button>
-            <button
-              ref={keepButton}
-              type="button"
-              aria-disabled={saving || undefined}
-              onClick={() => {
-                if (!saving) setDeleting(false)
-              }}
-              className={QUIET}
-            >
-              Keep it
-            </button>
-          </div>
-        </div>
+        <QuietConfirm
+          id={confirmId}
+          question={
+            <p id={confirmId} className="me-1 text-row wrap-break-word text-ink-muted">
+              {question}
+            </p>
+          }
+          action="Delete"
+          keepRef={keepButton}
+          saving={saving}
+          onAction={() => void send('delete')}
+          onKeep={() => setDeleting(false)}
+        />
       ) : (
         <div className="flex flex-wrap gap-2">
           <button type="submit" aria-disabled={saving || undefined} className={FILLED}>
