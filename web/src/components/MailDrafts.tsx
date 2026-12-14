@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { FILLED, FOOT_AT_START, footAfter, QUIET, type ChangeOutcome, type Foot } from '../core/hand'
+import { DANGER, FILLED, FOOT_AT_START, footAfter, ownPress, QUIET, type ChangeOutcome, type Foot } from '../core/hand'
 import {
   DELETE_DRAFT_QUESTION,
   DISCARD_QUESTION,
@@ -25,7 +25,7 @@ import { Failure, WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
 import { BackIcon, EraseIcon, PencilIcon, SendIcon } from './Icons'
 import { IslandScroll } from './Island'
-import { QuietConfirm } from './RowControls'
+import { QuietConfirm, SwapLabel } from './RowControls'
 import { ConnectionsLink } from './Settings'
 
 /*
@@ -201,13 +201,13 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
   const editButton = useRef<HTMLButtonElement>(null)
   const deleteButton = useRef<HTMLButtonElement>(null)
   const sendButton = useRef<HTMLButtonElement>(null)
-  const keepButton = useRef<HTMLButtonElement>(null)
   const notYetButton = useRef<HTMLButtonElement>(null)
   const keepEditing = useRef<HTMLButtonElement>(null)
   const ids = draftIds(within === null ? null : open.ref.id)
   const alone = within === null
 
   const editing = foot.mode === 'correcting' ? foot : null
+  const erasing = foot.mode === 'erasing' ? foot : null
   const dirty = editing !== null && fieldsChanged(editing.draft, draftFields(open))
 
   // Opened by the person from the Drafts tab, the draft at its conversation's end takes the
@@ -231,16 +231,16 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
   }, [dirty, leavingRef])
   if (asking !== null && !dirty) setAsking(null)
 
-  // The focus follows the foot: into the form's first field, onto "Keep it" or "Not yet",
-  // and back to the button that opened it when it closes (after a save, "Edit"; after a
-  // send refused, "Send", or "Edit" while it is not offered).
+  // The focus follows the foot: into the form's first field, onto Delete (filled to
+  // confirm) or "Not yet", and back to the button that opened it when it closes (after a
+  // save, "Edit"; after a send refused, "Send", or "Edit" while it is not offered).
   const lastMode = useRef<Foot<DraftFields>['mode']>(foot.mode)
   useEffect(() => {
     const was = lastMode.current
     lastMode.current = foot.mode
     if (was === foot.mode) return
     if (foot.mode === 'correcting') fields.current.to?.focus()
-    else if (foot.mode === 'erasing') keepButton.current?.focus()
+    else if (foot.mode === 'erasing') deleteButton.current?.focus()
     else if (foot.mode === 'confirming') notYetButton.current?.focus()
     else if (was === 'correcting') editButton.current?.focus()
     else if (was === 'confirming') (sendButton.current ?? editButton.current)?.focus()
@@ -428,22 +428,6 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
       onAction={() => void send('send', draftFields(open))}
       onKeep={() => dispatch({ type: 'cancel' })}
     />
-  ) : foot.mode === 'erasing' ? (
-    // Escape here keeps the draft, and leaves the island open.
-    <QuietConfirm
-      id={ids.deleteQuestion}
-      question={
-        <h4 id={ids.deleteQuestion} className="me-1 text-row font-normal text-ink-muted">
-          {DELETE_DRAFT_QUESTION}
-        </h4>
-      }
-      action="Delete"
-      keepRef={keepButton}
-      saving={foot.saving}
-      line={foot.line}
-      onAction={() => void send('delete')}
-      onKeep={() => dispatch({ type: 'cancel' })}
-    />
   ) : editing ? (
     <div
       onKeyDown={(event) => {
@@ -476,10 +460,36 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
       )}
     </div>
   ) : (
-    <>
+    // The actions, and the confirm before a delete in their place: Delete filled in the
+    // danger colour, the focus on it, "Cancel" where "Edit" was, "Send" off; nothing moves
+    // and no words are added (the group is named by the question for a screen reader).
+    // Escape, or Cancel, keeps the draft and leaves the island open.
+    <div
+      role={erasing ? 'group' : undefined}
+      aria-labelledby={erasing ? ids.deleteQuestion : undefined}
+      onKeyDown={(event) => {
+        if (!erasing || event.key !== 'Escape') return
+        event.stopPropagation()
+        dispatch({ type: 'cancel' })
+      }}
+    >
+      {erasing && (
+        <span id={ids.deleteQuestion} className="sr-only">
+          {DELETE_DRAFT_QUESTION}
+        </span>
+      )}
       <div className="flex flex-wrap gap-2">
         {!waiting && (
-          <button ref={sendButton} id={ids.send} type="button" onClick={() => dispatch({ type: 'confirm' })} className={FILLED}>
+          <button
+            ref={sendButton}
+            id={ids.send}
+            type="button"
+            aria-disabled={erasing !== null || undefined}
+            onClick={() => {
+              if (!erasing) dispatch({ type: 'confirm' })
+            }}
+            className={FILLED}
+          >
             <SendIcon />
             Send<span className="sr-only"> this email</span>
           </button>
@@ -488,22 +498,45 @@ export function DraftCard({ open, within, failure, waiting, arriving, onChange, 
           ref={editButton}
           id={ids.edit}
           type="button"
+          aria-disabled={erasing?.saving || undefined}
           onClick={() => {
+            if (erasing) {
+              dispatch({ type: 'cancel' })
+              return
+            }
             setFlagged(null)
             dispatch({ type: 'correct', text: draftFields(open) })
           }}
           className={QUIET}
         >
-          <PencilIcon />
-          Edit
+          <SwapLabel swapped={erasing !== null} to="Cancel">
+            <PencilIcon />
+            Edit
+          </SwapLabel>
         </button>
-        <button ref={deleteButton} type="button" onClick={() => dispatch({ type: 'erase' })} className={QUIET}>
+        <button
+          ref={deleteButton}
+          type="button"
+          aria-disabled={erasing?.saving || undefined}
+          {...ownPress(() => {
+            if (erasing) void send('delete')
+            else dispatch({ type: 'erase' })
+          })}
+          className={erasing ? DANGER : QUIET}
+        >
           <EraseIcon />
           Delete
         </button>
       </div>
-      {foot.mode === 'actions' && foot.line !== null && <ActionsLine line={foot.line} />}
-    </>
+      {erasing ? (
+        // Said as it comes: always there, empty until then, so it is heard.
+        <p role="status" className="pt-2 text-meta text-ink-muted empty:hidden">
+          {erasing.line ?? ''}
+        </p>
+      ) : (
+        foot.mode === 'actions' && foot.line !== null && <ActionsLine line={foot.line} />
+      )}
+    </div>
   )
 
   if (alone) {

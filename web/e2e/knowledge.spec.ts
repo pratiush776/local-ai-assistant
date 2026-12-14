@@ -352,7 +352,7 @@ test('a memory corrected: each refusal says why under the field; made, its words
   await expect(row(page, 'Your dentist is Dr. Okoye, at Harbor Dental on Pier Road.')).toBeVisible()
 })
 
-test('a memory erased: the confirm, Escape and Keep it keep it; Erase takes it out of the list, the chat says so, and after a reload it is still gone', async ({ page }) => {
+test('a memory erased: the confirm in place, Escape and Cancel keep it; Erase takes it out of the list, the chat says so, and after a reload it is still gone', async ({ page }) => {
   await openNewChat(page)
   await say(page, 'What are my reminders today?', 'You have 3 reminders today.')
   await openKnowledge(page)
@@ -360,14 +360,30 @@ test('a memory erased: the confirm, Escape and Keep it keep it; Erase takes it o
   await row(page, DENTIST).click()
 
   const erase = app(page).getByRole('button', { name: 'Erase', exact: true })
+  const correct = app(page).getByRole('button', { name: 'Correct', exact: true })
+  await expect(correct).toBeVisible()
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((each) => each.effect?.getComputedTiming().iterations !== Infinity)
+        .map((each) => each.finished.catch(() => {})),
+    ),
+  )
+  const before = await Promise.all([erase.boundingBox(), correct.boundingBox(), heading(page).boundingBox()])
   await erase.click()
+  // In place: Erase itself, filled, takes the focus; Cancel where Correct was; nothing moves
+  // and no words are added in sight. The group holds the question, the memory and what
+  // erasing does, for a screen reader.
   const confirm = app(page).getByRole('group', { name: 'Erase this memory?' })
   await expect(confirm).toBeVisible()
   await expect(confirm).toContainText(DENTIST)
   await expect(confirm).toContainText(
     'Splash will stop using it and will not learn it again from that chat. The chat itself stays.',
   )
-  await expect(confirm.getByRole('button', { name: 'Keep it' })).toBeFocused()
+  await expect(erase).toBeFocused()
+  const cancel = confirm.getByRole('button', { name: 'Cancel', exact: true })
+  expect(await Promise.all([erase.boundingBox(), cancel.boundingBox(), heading(page).boundingBox()])).toEqual(before)
   await expect(app(page).locator('p[aria-live="polite"].sr-only')).toHaveText('Erase this memory?')
 
   // Escape keeps it, and the island stays open.
@@ -376,7 +392,7 @@ test('a memory erased: the confirm, Escape and Keep it keep it; Erase takes it o
   await expect(app(page)).toBeVisible()
   await expect(erase).toBeFocused()
   await erase.click()
-  await confirm.getByRole('button', { name: 'Keep it' }).click()
+  await cancel.click()
   await expect(confirm).toHaveCount(0)
   await expect(erase).toBeFocused()
 

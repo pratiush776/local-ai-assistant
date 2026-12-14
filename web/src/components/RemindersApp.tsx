@@ -16,7 +16,7 @@ import { WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
 import { CheckIcon } from './Icons'
 import { ReminderEdit } from './ReminderEdit'
-import { RowConfirm, RowControls } from './RowControls'
+import { ROW_CONTROLS_WIDTH, RowConfirm, RowControls } from './RowControls'
 
 /** How long a ticked row stays on its list, ticked, before it leaves (ms). */
 export const TICK_HOLD_MS = 600
@@ -93,10 +93,11 @@ function drawnRows(list: ReminderRow[], ticks: Record<string, Tick>, leaving: Le
  * Each row has two quiet controls at its right, named for the reminder (RowControls): Edit
  * (a pencil) and Delete (a bin). Where a fine pointer has room they show under the pointer
  * or the focus, elsewhere they are always there; the keyboard reaches them on every row.
- * Edit opens the row's form in place (ReminderEdit); Delete puts its quiet confirm in place
- * of the controls, the reminder still in sight (RowConfirm: "Delete?", named "Delete this
- * reminder?"). One row at a time: the other rows' controls are put away meanwhile, and the
- * row's tick waits. Cancel, "Keep it" or Escape closes it, the focus back on the control
+ * Edit opens the row's form in place (ReminderEdit); Delete puts its confirm in place of
+ * the controls, in their width, the reminder still in sight (RowConfirm: a filled Delete
+ * and a cross, named "Delete this reminder?"). One row at a time: the other rows' controls
+ * are put away meanwhile, their width kept (`ROW_CONTROLS_WIDTH`), so no row moves; the
+ * row's tick waits. Cancel, the cross or Escape closes it, the focus back on the control
  * that opened it; a press elsewhere keeps the reminder too, the focus where the press put
  * it. A row a waiting question is about has no controls.
  */
@@ -284,7 +285,7 @@ export function ReminderRows({
     )
   }
   return (
-    <ul ref={ul}>
+    <ul ref={ul} className={ROW_CONTROLS_WIDTH}>
       {rows.map(({ key, row, leaving: going }) => (
         <Row
           key={key}
@@ -347,7 +348,7 @@ function Row({
       ref={place}
       inert={leaving}
       aria-hidden={leaving || undefined}
-      className={`group/row grid grid-cols-[1.25rem_2.75rem_minmax(0,1fr)_auto] items-start gap-x-1 border-t border-rule ps-5 pe-3 py-0.5 text-row leading-[1.4] @max-[32rem]:ps-3.5 @max-[32rem]:pe-1.5 ${
+      className={`group/row grid grid-cols-[1.25rem_2.75rem_minmax(0,1fr)_var(--row-controls)] items-start gap-x-1 border-t border-rule ps-5 pe-3 py-0.5 text-row leading-[1.4] @max-[32rem]:ps-3.5 @max-[32rem]:pe-1.5 ${
         locked ? 'bg-tint' : ''
       }`}
       data-row={leaving ? undefined : row.pos}
@@ -395,13 +396,12 @@ function Row({
             {asking && <WaitingLine onGoTo={asking.onGoTo} className="basis-full" />}
           </div>
           {mode === 'delete' ? (
-            // Beside the text where there is room; under it, across both columns, where not.
             <RowConfirm
               question={DELETE_REMINDER_QUESTION}
               id={`${reminderDeleteId(row.pos)}-question`}
               onDelete={() => onEdit('delete')}
               onKeep={() => onCancel('delete')}
-              className="ms-3 @max-[32rem]:col-span-2 @max-[32rem]:col-start-3 @max-[32rem]:-mt-2 @max-[32rem]:ms-0"
+              lineClassName="col-span-2 col-start-3 -mt-1.5 pb-2.5"
             />
           ) : canEdit && (
             <RowControls

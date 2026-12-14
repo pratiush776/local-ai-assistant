@@ -2,8 +2,8 @@
  * The foot of an item changed by hand in an app (web/API.md, "act"): a memory opened in
  * Knowledge, a draft opened in Mail. Its actions, the form where the item's words are
  * changed (`correcting`, holding what the form holds: a memory's words, a draft's fields),
- * the confirm before the item is removed (`erasing`), and the confirm before a draft is
- * sent (`confirming`). Each app writes its own words and its own lines for a refusal; the
+ * the confirm before the item is removed (`erasing`: its Delete or Erase filled in the
+ * danger colour, in place), and the confirm before a draft is sent (`confirming`). Each app writes its own words and its own lines for a refusal; the
  * steps are the same. A reminder's or an event's row edited in place (components/RowEdit.tsx),
  * and its delete confirm (components/RowControls.tsx), keep steps of their own, with the
  * same outcome and buttons.
@@ -36,7 +36,7 @@ export type FootEvent<D = string> =
   | { type: 'erase' }
   /** A draft's "Send": the question before it is sent takes the foot's place. */
   | { type: 'confirm' }
-  /** "Cancel", "Keep it", "Not yet", or Escape. */
+  /** "Cancel", "Not yet", or Escape. */
   | { type: 'cancel' }
   /** "Save", or the confirm's "Erase", "Delete" or "Send". */
   | { type: 'send' }
@@ -69,3 +69,22 @@ export function footAfter<D>(foot: Foot<D>, event: FootEvent<D>): Foot<D> {
 const PILL = 'flex min-h-11 cursor-pointer items-center gap-2 rounded-full px-4.5 text-row font-semibold aria-disabled:cursor-default'
 export const FILLED = `${PILL} bg-ink text-paper aria-disabled:bg-tint aria-disabled:text-ink-muted`
 export const QUIET = `${PILL} bg-tint text-ink aria-disabled:text-ink-muted`
+/** A Delete or an Erase asked to confirm: the same button, filled in the danger colour. */
+export const DANGER = `${PILL} bg-danger text-on-danger aria-disabled:bg-tint aria-disabled:text-ink-muted`
+
+/**
+ * A button's handlers for a press that confirms, which must be a press of its own: the
+ * second press of a double click and a held key's repeat are not taken (the press before
+ * them put the confirm there, on the same spot or with the focus on it).
+ */
+export function ownPress(onPress: () => void) {
+  return {
+    onClick: (event: { detail: number }) => {
+      if (event.detail > 1) return
+      onPress()
+    },
+    onKeyDown: (event: { repeat: boolean; key: string; preventDefault: () => void }) => {
+      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
+    },
+  }
+}

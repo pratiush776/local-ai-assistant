@@ -13,6 +13,7 @@ colors:
   bubble: "#1A1A1A"
   on-bubble: "#FBFAF8"
   danger: "#B3261E"
+  on-danger: "#FBFAF8"
 colors-dark:
   bone: "#1C1B19"
   paper: "#262522"
@@ -24,6 +25,7 @@ colors-dark:
   bubble: "#33312D"
   on-bubble: "#EDE8DF"
   danger: "#F2857B"
+  on-danger: "#1C1B19"
 typography:
   display:
     fontFamily: "'Bricolage Grotesque', system-ui, sans-serif"
@@ -160,7 +162,8 @@ composer.
 | `amber` | `#D4861A` | The working dot. Nothing else. |
 | `bubble` | `#1A1A1A` | Your message's bubble. |
 | `on-bubble` | `#FBFAF8` | The text in it. |
-| `danger` | `#B3261E` | The word "Delete" in a chat's menu. Nothing else. |
+| `danger` | `#B3261E` | Deleting: the word "Delete" in a chat's menu, and the fill of a Delete (or Erase) asked to confirm in the island (see A delete asked in place). |
+| `on-danger` | `#FBFAF8` | The word on a `danger` fill. 6.3:1. |
 
 ### The dark theme
 
@@ -179,6 +182,12 @@ pure white.
 | `bubble` | `#1A1A1A` | `#33312D` | A quiet raised tone: the bubble is not the brightest thing on a dark page. |
 | `on-bubble` | `#FBFAF8` | `#EDE8DF` | 11:1 on the bubble. |
 | `danger` | `#B3261E` | `#F2857B` | Lighter, to read on dark paper. |
+| `on-danger` | `#FBFAF8` | `#1C1B19` | Dark on the lighter red: 6.9:1. |
+
+**In the island** (its own soft charcoal in both themes) `danger` and `on-danger` take the
+island's values: a light red fill, `#F2857B` (`#F7A196` in the dark theme), with `#1A1A1A`
+on it. The fill stands off the island at 5.1:1 (3.3:1 in the dark theme) and its word reads
+at 7:1 (8.7:1); a test reads them in `tokens.css`.
 
 **The Token Rule.** A component names a token and never a hex value. The one filled button
 is "`ink` with `bone` text", so in the dark theme it turns light by itself. Your bubble
@@ -377,7 +386,7 @@ is no room beside, it opens under the button).
 | "Nothing to save" (off) | nothing said in it | |
 | "Delete" in `danger` | always (off, with the reason as its title, while the chat is answering or being saved) | Opens the delete dialog below. |
 
-Delete sits last, in the one place `danger` is used, so it is never pressed by accident. If a save fails, one line says so at the top of the screen for a few
+Delete sits last, in `danger`, so it is never pressed by accident. If a save fails, one line says so at the top of the screen for a few
 seconds: "Couldn't save that chat to memory."
 
 ### Deleting a chat
@@ -492,8 +501,8 @@ goes: what will change, in plain words, and two buttons. The words come from the
 - **Buttons:** 1.25rem under the rest, side by side, wrapping when they must: the action
   ("Add reminder") as the card's one filled button (`ink`, `paper` text) and **No**
   (quiet, `tint`). Pills, at least 2.75rem high (44px on touch), padding 0 1.25rem,
-  `row` size at weight 600. "Delete" is drawn like any action: `danger` stays the chat
-  menu's.
+  `row` size at weight 600. "Delete" is drawn like any action: `danger` is for a delete
+  done by hand.
 - **After a yes:** the buttons go, and the working line takes their place ("Adding the
   reminder…", from the event) until the receipt comes. After a no, both buttons are off
   until the receipt comes.
@@ -571,6 +580,24 @@ the screen, as the last part of its latest turn: `meta`, `ink-muted`, no bubble,
 island's one failure line, in a plain sentence: "Splash is asking about this one. Answer
 its question first.", "Splash is busy. Try again in a moment.", "Splash is away making a
 video. Try again once it's done."
+
+### A delete asked in place
+A delete done by hand in the island asks once more, in the place of what was pressed, and
+nothing else on the screen moves: no question is drawn, and the group is named by the whole
+question ("Delete this reminder?") for a screen reader.
+
+- **A row** (Reminders, Calendar): the bin swaps the row's two controls for a small filled
+  **Delete** (a `danger` pill 2rem high in a 2.75rem target, `chip` at weight 600, `on-danger`)
+  and, where the bin was, a quiet round cross on `tint` ("Keep it"). The controls' column
+  keeps one width in every row and every state (7rem; 5.5rem where the island is under 32rem,
+  where the Delete is a filled bin in a 2rem circle), so no row, column or text moves.
+- **A foot** (a draft's Delete, a memory's Erase, a row's form's Delete): the button itself
+  turns into the `danger` pill with the same word; its neighbour becomes a quiet **Cancel**
+  in its own width (the two words share one cell); the foot's other buttons are off. A
+  draft's Send still asks its question, naming the recipient.
+- The focus goes to the Delete, so a second, separate press deletes; a double click's second
+  press and a held key's repeat are not taken. Cancel, the cross, Escape or a press elsewhere
+  keeps it, the focus back on what opened it. The swap is instant.
 
 ### A row a question waits on
 Wherever an item a waiting question is about shows (in any app, in any chat's island),

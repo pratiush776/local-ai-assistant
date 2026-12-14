@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import type { Page, Request } from '@playwright/test'
+import type { Locator, Page, Request } from '@playwright/test'
 import { expect, test } from './fixtures'
 
 // Changes made by hand inside an app: a draft of Mail's Drafts tab opened, read, edited
@@ -13,6 +13,7 @@ import { expect, test } from './fixtures'
 
 const WIDTHS = [320, 390, 720, 864, 1024, 1440, 1920]
 const HEIGHT = 900
+const screens = () => join(test.info().project.testDir, '..', 'test-results', 'hand-edits')
 
 /** A new chat with one answered turn, opened, so a hand change has a turn to write its line in. Returns its id. */
 async function openChat(page: Page): Promise<string> {
@@ -238,21 +239,37 @@ test('leaving a draft with changes not saved asks once: Keep editing stays, Disc
   expect(sent).toEqual([])
 })
 
-test('a draft deleted by hand: the confirm, Keep it, then Delete; back on the list without it, the focus on the row in its place, its line in the chat', async ({ page }) => {
+test('a draft deleted by hand: the confirm in place, Escape keeps it, then Delete; back on the list without it, the focus on the row in its place, its line in the chat', async ({ page }) => {
   await openChat(page)
   const sent = actsSent(page)
   await openDrafts(page)
   await rows(page).nth(1).click()
 
+  // In place: Delete itself, filled, takes the focus; Cancel where Edit was; Send off;
+  // nothing in the foot or above it moves, and no question is drawn.
+  const foot = [button(page, 'Send this email'), button(page, 'Edit'), button(page, 'Delete'), heading(page)]
+  await still(page)
+  const before = await Promise.all(foot.map((each) => each.boundingBox()))
   await button(page, 'Delete').click()
-  await expect(island(page).getByRole('heading', { name: 'Delete this draft?' })).toBeVisible()
-  await expect(button(page, 'Keep it')).toBeFocused()
+  const confirm = island(page).getByRole('group', { name: 'Delete this draft?' })
+  await expect(confirm).toBeVisible()
+  await expect(island(page).getByRole('heading', { name: 'Delete this draft?' })).toHaveCount(0)
+  await expect(button(page, 'Delete')).toBeFocused()
+  await expect(button(page, 'Send this email')).toHaveAttribute('aria-disabled', 'true')
+  await expect(button(page, 'Edit')).toHaveCount(0)
+  const during = [button(page, 'Send this email'), button(page, 'Cancel'), button(page, 'Delete'), heading(page)]
+  expect(await Promise.all(during.map((each) => each.boundingBox()))).toEqual(before)
   await page.keyboard.press('Escape')
+  await expect(confirm).toHaveCount(0)
   await expect(button(page, 'Delete')).toBeFocused()
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+  await button(page, 'Delete').click()
+  await button(page, 'Cancel').click()
+  await expect(confirm).toHaveCount(0)
+  await expect(button(page, 'Edit')).toBeVisible()
 
   await button(page, 'Delete').click()
-  await island(page).getByRole('group', { name: 'Delete this draft?' }).getByRole('button', { name: 'Delete' }).click()
+  await confirm.getByRole('button', { name: 'Delete' }).click()
   await expect(rows(page)).toHaveCount(2)
   await expect(rows(page).nth(1)).toBeFocused()
   await expect(rows(page).nth(1)).toContainText('landlord@example.com')
@@ -408,21 +425,29 @@ test('a refused reminder edit says why under the form, the focus in its field; E
   expect(sent.map((each) => (each.body as { action: string }).action)).toEqual(['edit', 'edit', 'edit'])
 })
 
-test('a reminder deleted by hand: the confirm, Escape keeps it, then Delete; the focus on the row in its place, its line in the chat', async ({ page }) => {
+test('a reminder deleted by hand: the confirm in place, Escape keeps it, then Delete; the focus on the row in its place, its line in the chat', async ({ page }) => {
   await openChat(page)
   const sent = actsSent(page, 'reminders')
   await openReminders(page)
   await editOf(page, 'Call the dentist').click()
 
-  await inReminders(page, 'Delete').click()
+  const remove = inReminders(page, 'Delete')
+  await remove.scrollIntoViewIfNeeded()
+  await still(page)
+  const before = await Promise.all([remove.boundingBox(), inReminders(page, 'Cancel').boundingBox()])
+  await remove.click()
+  // Delete itself, filled, takes the focus; Save is off; nothing moves.
   await expect(reminders(page).getByRole('group', { name: 'Delete this reminder?' })).toBeVisible()
-  await expect(inReminders(page, 'Keep it')).toBeFocused()
+  await expect(remove).toBeFocused()
+  await expect(inReminders(page, 'Save')).toHaveAttribute('aria-disabled', 'true')
+  expect(await Promise.all([remove.boundingBox(), inReminders(page, 'Cancel').boundingBox()])).toEqual(before)
   await page.keyboard.press('Escape')
-  await expect(inReminders(page, 'Delete')).toBeFocused()
+  await expect(remove).toBeFocused()
+  await expect(reminders(page).getByRole('group', { name: 'Delete this reminder?' })).toHaveCount(0)
   await expect(reminderField(page, 'Reminder')).toBeVisible()
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
 
-  await inReminders(page, 'Delete').click()
+  await remove.click()
   await reminders(page).getByRole('group', { name: 'Delete this reminder?' }).getByRole('button', { name: 'Delete' }).click()
   await expect(reminderRows(page)).toHaveCount(2)
   await expect(reminders(page).getByText('Call the dentist')).toHaveCount(0)
@@ -431,27 +456,85 @@ test('a reminder deleted by hand: the confirm, Escape keeps it, then Delete; the
   expect(sent).toEqual([{ id: '2', body: expect.objectContaining({ action: 'delete' }) }])
 })
 
-test("a reminder deleted from its row: the quiet confirm in the row; Escape and a press elsewhere keep it; then Delete", async ({ page }) => {
+/**
+ * The box of every row of `list`, and of its first `cells` cells (the text, before the
+ * controls), and of the controls' cell of the row at `confirming`, rounded to the pixel.
+ */
+function layout(list: Locator, cells: number, confirming: number) {
+  return list.evaluateAll(
+    (items, [cells, confirming]) =>
+      items.map((item, at) =>
+        [item, ...[...item.children].slice(0, at === confirming ? cells + 1 : cells)].map((each) => {
+          const box = each.getBoundingClientRect()
+          return [box.x, box.y, box.width, box.height].map(Math.round)
+        }),
+      ),
+    [cells, confirming],
+  )
+}
+
+/** Each check width the confirm is drawn at: "Delete" in words, and where the island is narrow, a filled bin. */
+const CONFIRM_WIDTHS = [720, 390]
+
+test("a reminder deleted from its row: a filled Delete and a cross in the controls' place, no words, nothing moves; Escape, the cross and a press elsewhere keep it; then Delete", async ({ page }) => {
   await openChat(page)
   const sent = actsSent(page, 'reminders')
   await openReminders(page)
   const deleteOf = reminders(page).getByRole('button', { name: 'Delete "Call the dentist"', exact: true })
   const row = reminderRows(page).filter({ hasText: 'Call the dentist' })
-  const height = (await row.boundingBox())?.height ?? 0
-  await deleteOf.click()
-
-  // In the row, in place of its controls: the reminder stays in sight, the row one row.
   const confirm = row.getByRole('group', { name: 'Delete this reminder?' })
-  await expect(confirm).toBeVisible()
-  await expect(confirm).toContainText('Delete?')
-  await expect(row).toContainText('Call the dentist')
-  expect((await row.boundingBox())?.height).toBe(height)
-  await expect(confirm.getByRole('button', { name: 'Keep it' })).toBeFocused()
+  const remove = confirm.getByRole('button', { name: 'Delete', exact: true })
+  const keep = confirm.getByRole('button', { name: 'Keep it', exact: true })
 
+  for (const width of CONFIRM_WIDTHS) {
+    await page.setViewportSize({ width, height: HEIGHT })
+    await still(page)
+    // The rows, their text and the confirming row's controls: the same boxes before and
+    // during (the number, the tick and the text are a row's first three cells).
+    const before = await layout(reminderRows(page), 3, 1)
+    await deleteOf.click()
+    await expect(confirm).toBeVisible()
+    await expect(remove).toBeFocused()
+    expect(await layout(reminderRows(page), 3, 1), `at ${width}`).toEqual(before)
+    // No words in sight but the Delete's own (none at all where it is a bin).
+    const drawn = await confirm.evaluate((group) => {
+      const walker = document.createTreeWalker(group, NodeFilter.SHOW_TEXT)
+      const seen: string[] = []
+      for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+        const holder = text.parentElement
+        if (holder && !holder.closest('.sr-only') && holder.checkVisibility()) seen.push(text.textContent ?? '')
+      }
+      return seen.join('').trim()
+    })
+    expect(drawn, `at ${width}`).toBe(width === 720 ? 'Delete' : '')
+    await expect(row).toContainText('Call the dentist')
+    await page.screenshot({ path: join(screens(), `reminder-row-confirm-${width}-light.png`) })
+
+    await keep.click()
+    await expect(confirm).toHaveCount(0)
+    await expect(deleteOf).toBeFocused()
+    expect(await layout(reminderRows(page), 3, 1), `after, at ${width}`).toEqual(before)
+  }
+  await page.setViewportSize({ width: 1440, height: HEIGHT })
+
+  await deleteOf.click()
   await page.keyboard.press('Escape')
   await expect(confirm).toHaveCount(0)
   await expect(deleteOf).toBeFocused()
   await expect(page.locator('.island-wrap')).toHaveAttribute('data-phase', 'open')
+
+  // A held Enter opens it and goes no further: deleting takes a second, separate press.
+  await deleteOf.focus()
+  await page.keyboard.down('Enter')
+  await expect(remove).toBeFocused()
+  await page.keyboard.down('Enter')
+  await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await page.waitForTimeout(300)
+  await expect(confirm).toBeVisible()
+  await expect(reminderRows(page)).toHaveCount(3)
+  expect(sent).toEqual([])
+  await page.keyboard.press('Escape')
 
   await deleteOf.click()
   await expect(confirm).toBeVisible()
@@ -471,6 +554,38 @@ test("a reminder deleted from its row: the quiet confirm in the row; Escape and 
   await expect(reminders(page).getByText('Call the dentist')).toHaveCount(0)
   await expect(page.locator('main').getByText('You deleted the reminder "Call the dentist".')).toBeVisible()
   expect(sent).toEqual([{ id: '2', body: expect.objectContaining({ action: 'delete' }) }])
+})
+
+test("an event's row confirm in a list of one day: its column of controls does not widen, and no row moves", async ({ page }) => {
+  await openChat(page)
+  const sent = actsSent(page, 'calendar')
+  await page.getByRole('button', { name: 'Apps' }).click()
+  await page.getByRole('menuitem', { name: 'Calendar' }).click()
+  await grown(page)
+  const calendar = page.getByRole('region', { name: 'Calendar' })
+  await calendar.getByRole('group', { name: 'Lists' }).getByRole('button', { name: 'Tomorrow', exact: true }).click()
+  const eventRows = calendar.locator('li[data-row]')
+  await expect(eventRows).toHaveCount(3)
+  const deleteOf = calendar.getByRole('button', { name: 'Delete "Lunch with Sarah"', exact: true })
+  const confirm = calendar.getByRole('group', { name: 'Delete this event?' })
+
+  for (const width of CONFIRM_WIDTHS) {
+    await page.setViewportSize({ width, height: HEIGHT })
+    await still(page)
+    // The rows, their time and title cells, and the confirming row's controls: the same
+    // boxes before, during and after.
+    const before = await layout(eventRows, 2, 1)
+    await deleteOf.click()
+    await expect(confirm).toBeVisible()
+    await expect(confirm.getByRole('button', { name: 'Delete', exact: true })).toBeFocused()
+    expect(await layout(eventRows, 2, 1), `at ${width}`).toEqual(before)
+    await page.screenshot({ path: join(screens(), `event-row-confirm-${width}-light.png`) })
+    await page.keyboard.press('Escape')
+    await expect(confirm).toHaveCount(0)
+    await expect(deleteOf).toBeFocused()
+    expect(await layout(eventRows, 2, 1), `after, at ${width}`).toEqual(before)
+  }
+  expect(sent).toEqual([])
 })
 
 test('where the island is narrow the Edit of every reminder row is always there', async ({ page }) => {

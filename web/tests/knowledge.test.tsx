@@ -411,7 +411,7 @@ describe('an item opened', () => {
   it("has a memory's foot: Correct and Erase, each a button", () => {
     const html = opened(dentist)
     expect(words(html).slice(0, 3)).toEqual(['Back to ', 'Knowledge', 'Memory'])
-    expect(html).toMatch(/<button type="button" class="[^"]*">.*Correct<\/button>/)
+    expect(html).toMatch(/<button type="button" class="[^"]*">.*Correct<\/span>/)
     expect(html).toMatch(/<button type="button" class="[^"]*">.*Erase<\/button>/)
     // The confirm is said politely when it comes; until then the line is empty.
     expect(html).toContain('<p aria-live="polite" class="sr-only"></p>')

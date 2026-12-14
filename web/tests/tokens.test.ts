@@ -5,7 +5,7 @@ import { cssTimeMs } from '../src/theme/motion'
 
 const SRC = join(import.meta.dirname, '..', 'src')
 const TOKENS = join(SRC, 'theme', 'tokens.css')
-const NAMES = ['bone', 'paper', 'tint', 'rule', 'ink', 'ink-muted', 'amber', 'bubble', 'on-bubble', 'danger']
+const NAMES = ['bone', 'paper', 'tint', 'rule', 'ink', 'ink-muted', 'amber', 'bubble', 'on-bubble', 'danger', 'on-danger']
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -38,7 +38,7 @@ describe('the Token Rule', () => {
     expect(offences).toEqual([])
   })
 
-  it('tokens.css gives the ten tokens a value in both themes', () => {
+  it('tokens.css gives the eleven tokens a value in both themes', () => {
     const css = readFileSync(TOKENS, 'utf8')
     const block = (selector: string) => {
       const start = css.indexOf(selector)
@@ -55,7 +55,7 @@ describe('the Token Rule', () => {
     /** The declarations of every block opened by `selector`, in order. */
     const blocks = (selector: string) =>
       css.split(`${selector} {`).slice(1).map((rest) => rest.slice(0, rest.indexOf('}')))
-    const island = ['island', 'island-ink', 'island-ink-muted', 'island-rule', 'island-tint']
+    const island = ['island', 'island-ink', 'island-ink-muted', 'island-rule', 'island-tint', 'island-danger', 'island-on-danger']
     for (const selector of [':root', "[data-theme='dark']"]) {
       const [, own] = blocks(selector)
       const defined = [...own.matchAll(/--([a-z-]+):\s*#[0-9a-f]{6};/gi)].map((m) => m[1])
@@ -70,6 +70,8 @@ describe('the Token Rule', () => {
       ['rule', 'island-rule'],
       ['ink', 'island-ink'],
       ['ink-muted', 'island-ink-muted'],
+      ['danger', 'island-danger'],
+      ['on-danger', 'island-on-danger'],
     ]) {
       expect(scope).toContain(`--${name}: var(--${value});`)
       // Tailwind's own names are resolved once on the root, so they are given again here.
@@ -93,6 +95,20 @@ describe('the Token Rule', () => {
         expect(contrast(text, island['island-tint']), `${selector} ${text} on tint`).toBeGreaterThanOrEqual(4.5)
       }
       expect(contrast(island.island, page.bone), selector).toBeGreaterThanOrEqual(apart)
+    }
+  })
+
+  it('a danger fill carries its label at 4.5:1, and on the island stands off it at 3:1, in both themes', () => {
+    const css = readFileSync(TOKENS, 'utf8')
+    const blocks = (selector: string) =>
+      css.split(`${selector} {`).slice(1).map((rest) => rest.slice(0, rest.indexOf('}')))
+    const values = (block: string) =>
+      Object.fromEntries([...block.matchAll(/--([a-z-]+):\s*(#[0-9a-f]{6});/gi)].map((m) => [m[1], m[2]]))
+    for (const selector of [':root', "[data-theme='dark']"]) {
+      const [page, island] = blocks(selector).map(values)
+      expect(contrast(page['on-danger'], page.danger), `${selector} page`).toBeGreaterThanOrEqual(4.5)
+      expect(contrast(island['island-on-danger'], island['island-danger']), `${selector} island`).toBeGreaterThanOrEqual(4.5)
+      expect(contrast(island['island-danger'], island.island), `${selector} island fill`).toBeGreaterThanOrEqual(3)
     }
   })
 })

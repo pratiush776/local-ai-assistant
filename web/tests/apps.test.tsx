@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ASKING, GO_TO_CHAT, type ListFeed } from '../src/components/AppList'
 import { AppShell, type RowWait } from '../src/components/AppShell'
 import { TICK_HOLD_MS } from '../src/components/RemindersApp'
+import { ROW_CONTROLS_WIDTH } from '../src/components/RowControls'
 import { APP_CLOSE_ID, APPS, appName, failureLine, REFUSED_LINE } from '../src/core/apps'
 import { listName, sameRef, type ListName, type Look } from '../src/core/looks'
 import { doneChanging, focusAfterTick, reminderTickId } from '../src/core/reminders'
@@ -506,7 +507,11 @@ describe('Calendar in the island', () => {
     expect(stand).toContain('<span class="text-meta whitespace-nowrap text-ink-muted tabular-nums">9:00–9:30 AM</span>')
     // The time leads: there is no column before it.
     expect(stand).toMatch(/^<li class="[^"]*\bcol-span-3 grid-cols-subgrid\b/)
-    expect(calendar()).toMatch(/<ul class="grid grid-cols-\[max-content_minmax\(0,1fr\)_auto\] /)
+    // The controls keep a column of their own width in every row (ROW_CONTROLS_WIDTH), with
+    // the row's end padding.
+    expect(calendar()).toContain(
+      `<ul class="${ROW_CONTROLS_WIDTH} grid grid-cols-[max-content_minmax(0,1fr)_calc(var(--row-controls)+0.75rem)] `,
+    )
   })
 
   it("says who invited under an invitation, as quiet as where, and nothing for the person's own event", () => {
@@ -523,12 +528,12 @@ describe('Calendar in the island', () => {
 
   it('puts a time that carries its day under the title, in a list of several days', () => {
     const html = calendar({ chosen: 'week', rows: weekRows })
-    expect(html).toContain('<ul class="">')
+    expect(html).toContain(`<ul class="${ROW_CONTROLS_WIDTH} ">`)
     const [stand, late] = rowsOf(html)
     expect(words(stand ?? '')).toEqual(['Team stand-up', 'Monday, December 7, 9:00–9:30 AM', 'Video call'])
     expect(words(late ?? '')[0]).toBe('Late show')
     // The title leads: there is no column before it.
-    expect(stand).toMatch(/^<li class="[^"]*\bgrid grid-cols-\[minmax\(0,1fr\)_auto\]/)
+    expect(stand).toMatch(/^<li class="[^"]*\bgrid grid-cols-\[minmax\(0,1fr\)_var\(--row-controls\)\]/)
     expect(stand).not.toContain('whitespace-nowrap')
   })
 

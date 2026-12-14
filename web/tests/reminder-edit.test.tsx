@@ -3,8 +3,9 @@ import { describe, expect, it } from 'vitest'
 import type { RowWait } from '../src/components/AppShell'
 import { ReminderEdit } from '../src/components/ReminderEdit'
 import { ReminderRows } from '../src/components/RemindersApp'
-import { RowConfirm } from '../src/components/RowControls'
+import { ROW_CONTROLS_WIDTH, RowConfirm } from '../src/components/RowControls'
 import { APP_CLOSE_ID, REFUSED_LINE } from '../src/core/apps'
+import { ownPress } from '../src/core/hand'
 import {
   DELETE_REMINDER_QUESTION,
   focusAfterEdit,
@@ -94,22 +95,46 @@ describe('a reminder row edited by hand', () => {
     expect(html).not.toContain(`id="${reminderDeleteId(2)}"`)
   })
 
-  it('asks quietly before a delete: "Delete?" (named by the whole question), then Delete and Keep it, and nothing else', () => {
+  it('asks before a delete with a filled Delete and a cross, no words in sight (named by the whole question), and nothing else', () => {
     const html = renderToStaticMarkup(
-      <RowConfirm question={DELETE_REMINDER_QUESTION} id="q" onDelete={async () => ({ done: true })} onKeep={noop} />,
+      <RowConfirm
+        question={DELETE_REMINDER_QUESTION}
+        id="q"
+        onDelete={async () => ({ done: true })}
+        onKeep={noop}
+        lineClassName=""
+      />,
     )
-    expect(html).toMatch(
-      /<div role="group" aria-labelledby="q"[^>]*>.*<p id="q"[^>]*><span aria-hidden="true">Delete\?<\/span><span class="sr-only">Delete this reminder\?<\/span><\/p>/,
-    )
+    expect(html).toMatch(/<div role="group" aria-labelledby="q"[^>]*><span id="q" class="sr-only">Delete this reminder\?<\/span>/)
     const buttons = [...html.matchAll(/<button([^>]*)>([\s\S]*?)<\/button>/g)]
-    expect(buttons.map((m) => m[2])).toEqual(['Delete', 'Keep it'])
-    // small text buttons, not pills, each with a 2.75rem target
-    for (const [, attrs] of buttons) {
-      expect(attrs).toContain('min-h-11')
-      expect(attrs).toContain('min-w-11')
-      expect(attrs).not.toMatch(/rounded-full|bg-ink|bg-tint/)
-    }
+    expect(buttons.map((m) => /aria-label="([^"]*)"/.exec(m[1])?.[1])).toEqual(['Delete', 'Keep it'])
+    // The only words drawn are the Delete's own; the cross is an icon.
+    expect(html.replace(/<span[^>]*class="sr-only"[^>]*>[^<]*<\/span>/g, '').replace(/<[^>]+>/g, '')).toBe('Delete')
+    // Delete is filled in the danger colour; both are 2.75rem targets.
+    expect(buttons[0][2]).toMatch(/rounded-full bg-danger [^"]*text-on-danger/)
+    expect(buttons[0][1]).toContain('h-11')
+    expect(buttons[1][1]).toContain('size-11')
     expect(html).toContain('role="status"')
+  })
+
+  it('keeps the controls a width of their own in every row, the one the confirm takes', () => {
+    const html = rows()
+    expect(html).toContain(`<ul class="${ROW_CONTROLS_WIDTH}">`)
+    expect(html.match(/grid-cols-\[1\.25rem_2\.75rem_minmax\(0,1fr\)_var\(--row-controls\)\]/g)).toHaveLength(ROWS.length)
+  })
+
+  it('takes a confirming press only as a press of its own: not a double click’s second, not a held key’s repeat', () => {
+    let pressed = 0
+    const press = ownPress(() => (pressed += 1))
+    for (const detail of [1, 2, 3, 0]) press.onClick({ detail })
+    expect(pressed).toBe(2)
+    let held = 0
+    const key = (name: string, repeat: boolean) => press.onKeyDown({ key: name, repeat, preventDefault: () => (held += 1) })
+    key('Enter', true)
+    key(' ', true)
+    key('Enter', false)
+    key('Tab', true)
+    expect(held).toBe(2)
   })
 
   it('opens a form of its text, a native date and a native time, labelled, from the reminder as stored', () => {

@@ -34,6 +34,8 @@ const free: RowWait = () => null
 const feed: ListFeed = { batch: null, ready: true, loaded: null, onMore: noop, onSeen: noop, asking: null }
 const draft = (id: string): Ref => ({ kind: 'draft', id })
 const mailRef = (id: string): Ref => ({ kind: 'mail', id })
+/** The end of the foot's Edit: its word, with "Cancel" laid unseen in its cell (said while a delete confirms). */
+const EDIT = 'Edit</span><span class="col-start-1 row-start-1 flex items-center justify-center invisible">Cancel</span></span></button>'
 
 const ROWS: DraftRow[] = [
   { ref: draft('draft-3'), pos: 1, to: 'mark.davies@example.com', subject: 'Re: Hiking', preview: '8:00 works.', when: '9:27 AM' },
@@ -154,7 +156,7 @@ describe('a draft open', () => {
     expect(html).toContain('A reply to “Hiking trip Saturday”')
     expect(html).toContain('&lt;b&gt;Sam&lt;/b&gt;')
     expect(html).toContain('Draft 1')
-    expect(html).toContain('>Edit</button>')
+    expect(html).toContain(EDIT)
     expect(html).toContain('>Delete</button>')
   })
 
@@ -169,7 +171,7 @@ describe('a draft open', () => {
 
   it('does not offer Send while a question waits on the draft, nor while it is being read', () => {
     expect(opened(OPEN, true)).not.toContain('id="draft-send"')
-    expect(opened(OPEN, true)).toContain('>Edit</button>')
+    expect(opened(OPEN, true)).toContain(EDIT)
     expect(opened(undefined)).not.toContain('id="draft-send"')
     const wait: RowWait = (ref) => (ref.id === 'draft-3' ? { onGoTo: null } : null)
     const look: Look = { app: 'mail', list: { tab: DRAFTS_TAB }, open: { ref: OPEN.ref, pos: 1 } }
@@ -228,7 +230,7 @@ describe('a draft open', () => {
   it('shows only the way back while it is being read', () => {
     const html = opened(undefined)
     expect(html).toContain('Back to </span>')
-    expect(html).not.toContain('>Edit</button>')
+    expect(html).not.toContain(EDIT)
   })
 
   it('is drawn by AppShell for a ref of kind draft, in place of an email', () => {
@@ -320,7 +322,7 @@ describe('a reply draft in its conversation, as in Gmail', () => {
   it('opens alone while its conversation is read, and alone when it can not be read or no longer holds it', () => {
     const reading = mail(ROWS, { ref: OPEN.ref, pos: 1 }, OPEN, 'reading')
     expect(reading).toContain('Back to </span>')
-    expect(reading).not.toContain('>Edit</button>')
+    expect(reading).not.toContain(EDIT)
     expect(reading).not.toContain('Still on for 8:00?')
     for (const conversation of [null, { ...HIKE, drafts: [OTHER] }]) {
       const alone = mail(ROWS, { ref: OPEN.ref, pos: 1 }, OPEN, conversation)

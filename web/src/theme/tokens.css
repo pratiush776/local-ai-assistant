@@ -14,6 +14,7 @@
   --bubble: #1a1a1a;
   --on-bubble: #fbfaf8;
   --danger: #b3261e;
+  --on-danger: #fbfaf8;
   color-scheme: light;
 }
 
@@ -28,6 +29,7 @@
   --bubble: #33312d;
   --on-bubble: #ede8df;
   --danger: #f2857b;
+  --on-danger: #1c1b19;
   color-scheme: dark;
 }
 
@@ -36,7 +38,8 @@
  * dark theme a lighter grey, so it stands off the page (at least 2.5:1). Text on the
  * island and its muted text are at least 4.5:1 on the island and on its tint (a test reads
  * them here). The strong fill (the app's title) is the island's ink, with the island's own
- * colour as its text. Splash at rest is of the page's own set; the island grows out of it
+ * colour as its text. Its danger fill (a confirmed Delete) stands off the island at 3:1 and
+ * carries its label at 4.5:1 (a test reads them here). Splash at rest is of the page's own set; the island grows out of it
  * and takes this one as it grows (index.css).
  */
 :root {
@@ -45,6 +48,8 @@
   --island-ink-muted: #b9b4ab;
   --island-rule: #4b4844;
   --island-tint: #423f3b;
+  --island-danger: #f2857b;
+  --island-on-danger: #1a1a1a;
 }
 
 [data-theme='dark'] {
@@ -53,6 +58,8 @@
   --island-ink-muted: #d9d6d0;
   --island-rule: #75726c;
   --island-tint: #55524d;
+  --island-danger: #f7a196;
+  --island-on-danger: #1a1a1a;
 }
 
 /*
@@ -67,15 +74,19 @@
   --rule: var(--island-rule);
   --ink: var(--island-ink);
   --ink-muted: var(--island-ink-muted);
+  --danger: var(--island-danger);
+  --on-danger: var(--island-on-danger);
   --color-paper: var(--paper);
   --color-tint: var(--tint);
   --color-rule: var(--rule);
   --color-ink: var(--ink);
   --color-ink-muted: var(--ink-muted);
+  --color-danger: var(--danger);
+  --color-on-danger: var(--on-danger);
   color-scheme: dark;
 }
 
-/* Tailwind's own palette is cleared, so only these ten names exist as colour utilities. */
+/* Tailwind's own palette is cleared, so only these eleven names exist as colour utilities. */
 @theme inline {
   --color-*: initial;
   --color-bone: var(--bone);
@@ -88,4 +99,5 @@
   --color-bubble: var(--bubble);
   --color-on-bubble: var(--on-bubble);
   --color-danger: var(--danger);
+  --color-on-danger: var(--on-danger);
 }

@@ -17,7 +17,7 @@ import {
   SEARCH_WORDS,
   shortDate,
 } from '../core/knowledge'
-import { FILLED, FOOT_AT_START, footAfter, QUIET, type ChangeOutcome, type Foot } from '../core/hand'
+import { DANGER, FILLED, FOOT_AT_START, footAfter, ownPress, QUIET, type ChangeOutcome, type Foot } from '../core/hand'
 import { chatTitle } from '../core/time'
 import type { ChatBlock, KnowledgeBlock, KnowledgeRow, LinesBlock, LinksBlock, OpenKnowledge, Ref } from '../core/types'
 import { useRowsArrive } from '../theme/motion'
@@ -25,7 +25,7 @@ import { Failure, WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
 import { BackIcon, ChevronRightIcon, EraseIcon, ItemIcon, PencilIcon, PlusIcon, SearchIcon } from './Icons'
 import { IslandScroll } from './Island'
-import { QuietConfirm } from './RowControls'
+import { SwapLabel } from './RowControls'
 
 /*
  * Knowledge's own parts of the island (AppShell.tsx draws the rest): the search box, the
@@ -258,7 +258,8 @@ interface OpenProps {
  * title and subtitle, pinned; then its sections, which scroll. Under them, for an item
  * with actions (a memory), the foot: "Correct" and "Erase". "Correct" turns the title into
  * a text field holding the words, with "Save" and "Cancel" in the foot and the line of a
- * refusal under the field; "Erase" puts the confirm in the foot's place. While the item is
+ * refusal under the field; "Erase" asks to confirm in place (filled in the danger colour,
+ * "Correct" turned "Cancel"), and a second, separate press of it erases. While the item is
  * being read only the way back shows.
  */
 export function KnowledgeOpen({ back, open, failure, arriving, onBack, onFollow, onOpenChat, onChange }: OpenProps) {
@@ -267,7 +268,6 @@ export function KnowledgeOpen({ back, open, failure, arriving, onBack, onFollow,
   const field = useRef<HTMLTextAreaElement>(null)
   const correctButton = useRef<HTMLButtonElement>(null)
   const eraseButton = useRef<HTMLButtonElement>(null)
-  const keepButton = useRef<HTMLButtonElement>(null)
 
   // Opened by the person, the item's heading takes the focus as soon as it is drawn.
   const drawn = open !== undefined
@@ -275,8 +275,8 @@ export function KnowledgeOpen({ back, open, failure, arriving, onBack, onFollow,
     if (arriving && drawn) heading.current?.focus()
   }, [arriving, drawn])
 
-  // The focus follows the foot: into the field, onto "Keep it", and back to the button
-  // that opened either when it closes.
+  // The focus follows the foot: into the field, onto Erase (filled to confirm), and back to
+  // the button that opened either when it closes.
   const lastMode = useRef<Foot['mode']>(foot.mode)
   useEffect(() => {
     const was = lastMode.current
@@ -287,7 +287,7 @@ export function KnowledgeOpen({ back, open, failure, arriving, onBack, onFollow,
       box?.focus()
       box?.setSelectionRange(box.value.length, box.value.length)
     } else if (foot.mode === 'erasing') {
-      keepButton.current?.focus()
+      eraseButton.current?.focus()
     } else if (was === 'correcting') {
       correctButton.current?.focus()
     } else {
@@ -303,6 +303,7 @@ export function KnowledgeOpen({ back, open, failure, arriving, onBack, onFollow,
 
   const can = (action: string) => open?.actions.includes(action) ?? false
   const correcting = foot.mode === 'correcting' ? foot : null
+  const erasing = foot.mode === 'erasing' ? foot : null
 
   return (
     <>
@@ -368,29 +369,7 @@ export function KnowledgeOpen({ back, open, failure, arriving, onBack, onFollow,
       </p>
       {open && (can('correct') || can('erase')) && (
         <div className="shrink-0 border-t border-rule px-5 pt-4 pb-1 @max-[32rem]:px-3.5 @max-[32rem]:pt-3">
-          {foot.mode === 'erasing' ? (
-            // Escape here keeps the memory, and leaves the island open. The memory's words
-            // stay in sight above, as its heading; the group holds them too, for a screen
-            // reader in it.
-            <QuietConfirm
-              id="erase-question"
-              question={
-                <>
-                  <p className="sr-only">{open.title}</p>
-                  <h4 id="erase-question" className="me-1 text-row font-normal text-ink-muted">
-                    {ERASE_QUESTION}
-                  </h4>
-                </>
-              }
-              action="Erase"
-              keepRef={keepButton}
-              saving={foot.saving}
-              line={foot.line}
-              detail={<p className="max-w-[30rem] text-meta leading-normal text-ink-muted">{ERASE_LINE}</p>}
-              onAction={() => void send('erase')}
-              onKeep={() => dispatch({ type: 'cancel' })}
-            />
-          ) : correcting ? (
+          {correcting ? (
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
@@ -412,32 +391,86 @@ export function KnowledgeOpen({ back, open, failure, arriving, onBack, onFollow,
               </button>
             </div>
           ) : (
-            <>
+            // The actions, and the confirm before an erase in their place: Erase filled in
+            // the danger colour, the focus on it, "Cancel" where "Correct" was (after Erase
+            // when there is no Correct); nothing moves and no words are added. The group
+            // holds the question, the memory's words (in sight above, as its heading) and
+            // what erasing does, for a screen reader. Escape, or Cancel, keeps the memory
+            // and leaves the island open.
+            <div
+              role={erasing ? 'group' : undefined}
+              aria-labelledby={erasing ? 'erase-question' : undefined}
+              aria-describedby={erasing ? 'erase-line' : undefined}
+              onKeyDown={(event) => {
+                if (!erasing || event.key !== 'Escape') return
+                event.stopPropagation()
+                dispatch({ type: 'cancel' })
+              }}
+            >
+              {erasing && (
+                <>
+                  <span id="erase-question" className="sr-only">
+                    {ERASE_QUESTION}
+                  </span>
+                  <span id="erase-line" className="sr-only">
+                    {`${open.title} ${ERASE_LINE}`}
+                  </span>
+                </>
+              )}
               <div className="flex flex-wrap gap-2">
                 {can('correct') && (
                   <button
                     ref={correctButton}
                     type="button"
-                    onClick={() => dispatch({ type: 'correct', text: open.title })}
+                    aria-disabled={erasing?.saving || undefined}
+                    onClick={() => dispatch(erasing ? { type: 'cancel' } : { type: 'correct', text: open.title })}
                     className={QUIET}
                   >
-                    <PencilIcon />
-                    Correct
+                    <SwapLabel swapped={erasing !== null} to="Cancel">
+                      <PencilIcon />
+                      Correct
+                    </SwapLabel>
                   </button>
                 )}
                 {can('erase') && (
-                  <button ref={eraseButton} type="button" onClick={() => dispatch({ type: 'erase' })} className={QUIET}>
+                  <button
+                    ref={eraseButton}
+                    type="button"
+                    aria-disabled={erasing?.saving || undefined}
+                    {...ownPress(() => {
+                      if (erasing) void send('erase')
+                      else dispatch({ type: 'erase' })
+                    })}
+                    className={erasing ? DANGER : QUIET}
+                  >
                     <EraseIcon />
                     Erase
                   </button>
                 )}
+                {erasing && !can('correct') && (
+                  <button
+                    type="button"
+                    aria-disabled={erasing.saving || undefined}
+                    onClick={() => dispatch({ type: 'cancel' })}
+                    className={QUIET}
+                  >
+                    Cancel
+                  </button>
+                )}
               </div>
-              {foot.mode === 'actions' && foot.line !== null && (
-                <p role="status" className="pt-2 text-meta text-ink-muted">
-                  {foot.line}
+              {erasing ? (
+                // Said as it comes: always there, empty until then, so it is heard.
+                <p role="status" className="pt-2 text-meta text-ink-muted empty:hidden">
+                  {erasing.line ?? ''}
                 </p>
+              ) : (
+                foot.line !== null && (
+                  <p role="status" className="pt-2 text-meta text-ink-muted">
+                    {foot.line}
+                  </p>
+                )
               )}
-            </>
+            </div>
           )}
         </div>
       )}

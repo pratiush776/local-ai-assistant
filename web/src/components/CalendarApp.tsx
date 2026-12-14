@@ -16,7 +16,7 @@ import { useRowsArrive } from '../theme/motion'
 import { handFocusBack } from '../theme/panel'
 import { WaitingLine } from './AppList'
 import type { RowWait } from './AppShell'
-import { RowConfirm, RowControls } from './RowControls'
+import { ROW_CONTROLS_WIDTH, RowConfirm, RowControls } from './RowControls'
 import { RowEdit } from './RowEdit'
 
 const ROW =
@@ -37,10 +37,11 @@ type RowMode = 'edit' | 'delete'
  *
  * Each row has two quiet controls at its right, named for the event (RowControls), as a
  * reminder's row has: Edit opens the row's form in place (RowEdit: Title, Date, Start time
- * and End time; Save, Cancel and Delete), Delete puts its quiet confirm in place of the
- * controls, the event still in sight (RowConfirm: "Delete?", named "Delete this event?",
- * an invitation's naming who sent it). One row at a time: the other rows' controls are put
- * away meanwhile. Cancel, "Keep it" or Escape closes it, the focus back on the control that
+ * and End time; Save, Cancel and Delete), Delete puts its confirm in place of the controls,
+ * in their width, the event still in sight (RowConfirm: a filled Delete and a cross, named
+ * "Delete this event?", an invitation's naming who sent it). One row at a time: the other
+ * rows' controls are put away meanwhile, the column's width kept (`ROW_CONTROLS_WIDTH`), so
+ * no row moves. Cancel, the cross or Escape closes it, the focus back on the control that
  * opened it; a press elsewhere keeps the event too, the focus where the press put it. A row
  * a waiting question is about has no controls.
  */
@@ -81,11 +82,15 @@ export function CalendarRows({
   }
 
   return (
+    // In a list of one day the rows share the list's columns: its last one holds a row's
+    // end padding (ROW's pe-3, narrow pe-1.5) besides the controls.
     <ul
       ref={list}
-      className={
-        dated ? '' : 'grid grid-cols-[max-content_minmax(0,1fr)_auto] gap-x-3 @max-[32rem]:gap-x-2.5'
-      }
+      className={`${ROW_CONTROLS_WIDTH} ${
+        dated
+          ? ''
+          : 'grid grid-cols-[max-content_minmax(0,1fr)_calc(var(--row-controls)+0.75rem)] gap-x-3 @max-[32rem]:grid-cols-[max-content_minmax(0,1fr)_calc(var(--row-controls)+0.375rem)] @max-[32rem]:gap-x-2.5'
+      }`}
     >
       {rows.map((row) => {
         const key = row.ref.id
@@ -95,7 +100,7 @@ export function CalendarRows({
           <li
             key={key}
             className={`${ROW} grid ${
-              dated ? 'grid-cols-[minmax(0,1fr)_auto] gap-x-3' : 'col-span-3 grid-cols-subgrid'
+              dated ? 'grid-cols-[minmax(0,1fr)_var(--row-controls)] gap-x-3' : 'col-span-3 grid-cols-subgrid'
             } ${waiting ? 'bg-tint' : ''}`}
             data-row={row.pos}
           >
@@ -122,27 +127,29 @@ export function CalendarRows({
                   {waiting && <WaitingLine onGoTo={waiting.onGoTo} />}
                 </span>
                 {mode === 'delete' ? (
-                  // Beside the text where there is room; under it, across to the row's
-                  // right edge, where not.
+                  // In the controls' place, as they are placed.
                   <RowConfirm
                     question={deleteEventQuestion(row)}
                     id={`${eventDeleteId(row.pos)}-question`}
                     onDelete={() => edit(key, row, 'delete')}
                     onKeep={() => cancel(key, row.pos, 'delete')}
-                    className={`-my-2.5 self-start @max-[32rem]:-mb-3 @max-[32rem]:mt-0 ${
-                      dated ? '@max-[32rem]:col-span-2' : '@max-[32rem]:col-span-2 @max-[32rem]:col-start-2'
-                    }`}
+                    className="-my-2.5 self-start @max-[32rem]:-my-3"
+                    lineClassName={dated ? 'col-span-2 pt-1' : 'col-span-2 col-start-2 pt-1'}
                   />
-                ) : open === null && !waiting && (
-                  // The 2.75rem targets reach into the row's padding, so the row keeps its height.
-                  <div className="-my-2.5 self-start @max-[32rem]:-my-3">
-                    <RowControls
-                      name={row.title}
-                      editId={eventEditId(row.pos)}
-                      deleteId={eventDeleteId(row.pos)}
-                      onEdit={() => setOpen({ key, mode: 'edit' })}
-                      onDelete={() => setOpen({ key, mode: 'delete' })}
-                    />
+                ) : (
+                  // The 2.75rem targets reach into the row's padding, so the row keeps its
+                  // height. The cell stays, empty, while the controls are put away: the
+                  // row's text is centred with it, and so does not move.
+                  <div className="-my-2.5 min-h-11 self-start @max-[32rem]:-my-3">
+                    {open === null && !waiting && (
+                      <RowControls
+                        name={row.title}
+                        editId={eventEditId(row.pos)}
+                        deleteId={eventDeleteId(row.pos)}
+                        onEdit={() => setOpen({ key, mode: 'edit' })}
+                        onDelete={() => setOpen({ key, mode: 'delete' })}
+                      />
+                    )}
                   </div>
                 )}
               </>

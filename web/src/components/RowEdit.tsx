@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { FILLED, QUIET, type ChangeOutcome } from '../core/hand'
+import { DANGER, FILLED, ownPress, QUIET, type ChangeOutcome } from '../core/hand'
 import { EraseIcon } from './Icons'
-import { QuietConfirm } from './RowControls'
 
 /** The look of the form's fields (as a draft's, in MailDrafts.tsx). */
 const FIELD =
@@ -19,10 +18,12 @@ export interface RowField<F> {
  * text and a textarea take the whole line; native day and time pickers share one while
  * each has its 9rem, else stack); under them "Save", "Cancel" and, apart, "Delete", and the
  * line of a refusal. The focus starts in the first field. Escape cancels (in the confirm, it
- * keeps the item). "Delete" puts its quiet confirm (`question`, QuietConfirm) in the
- * buttons' place. A refusal
- * about one field puts the focus in it; one that closes the form, or a change made, ends it
- * (`onChange`'s answer: the island then hands the focus on).
+ * keeps the item). "Delete" asks to confirm in place: it turns into the filled Delete in
+ * the danger colour, the focus on it, "Save" is off and "Cancel" keeps the item, nothing
+ * moving and no words added (the group is named by `question` for a screen reader); a
+ * second, separate press of Delete deletes. A refusal about one field puts the focus in it;
+ * one that closes the form, or a change made, ends it (`onChange`'s answer: the island then
+ * hands the focus on).
  */
 export function RowEdit<F extends { [K in keyof F]: string }>({
   label,
@@ -54,18 +55,15 @@ export function RowEdit<F extends { [K in keyof F]: string }>({
   const [flagged, setFlagged] = useState<keyof F | null>(null)
   const inputs = useRef<Partial<Record<keyof F, HTMLInputElement | HTMLTextAreaElement | null>>>({})
   const deleteButton = useRef<HTMLButtonElement>(null)
-  const keepButton = useRef<HTMLButtonElement>(null)
   const first = shape[0].name
 
-  // Opened, the focus is in the first field; the confirm puts it on "Keep it", and "Keep
-  // it" back on "Delete".
+  // Opened, the focus is in the first field; the confirm, and its end, keep it on "Delete".
   useEffect(() => {
     inputs.current[first]?.focus()
   }, [first])
   const wasDeleting = useRef(false)
   useEffect(() => {
-    if (deleting) keepButton.current?.focus()
-    else if (wasDeleting.current) deleteButton.current?.focus()
+    if (deleting || wasDeleting.current) deleteButton.current?.focus()
     wasDeleting.current = deleting
   }, [deleting])
   useEffect(() => {
@@ -138,52 +136,51 @@ export function RowEdit<F extends { [K in keyof F]: string }>({
           )
         })}
       </div>
-      {deleting ? (
-        <QuietConfirm
-          id={confirmId}
-          question={
-            <p id={confirmId} className="me-1 text-row wrap-break-word text-ink-muted">
-              {question}
-            </p>
-          }
-          action="Delete"
-          keepRef={keepButton}
-          saving={saving}
-          onAction={() => void send('delete')}
-          onKeep={() => setDeleting(false)}
-        />
-      ) : (
-        <div className="flex flex-wrap gap-2">
-          <button type="submit" aria-disabled={saving || undefined} className={FILLED}>
-            Save
-          </button>
-          <button
-            type="button"
-            aria-disabled={saving || undefined}
-            onClick={() => {
-              if (!saving) onCancel()
-            }}
-            className={QUIET}
-          >
-            Cancel
-          </button>
-          <button
-            ref={deleteButton}
-            type="button"
-            aria-disabled={saving || undefined}
-            onClick={() => {
-              if (saving) return
-              setLine(null)
-              setFlagged(null)
-              setDeleting(true)
-            }}
-            className={`${QUIET} ms-auto`}
-          >
-            <EraseIcon />
-            Delete
-          </button>
-        </div>
-      )}
+      <div
+        role={deleting ? 'group' : undefined}
+        aria-labelledby={deleting ? confirmId : undefined}
+        className="flex flex-wrap gap-2"
+      >
+        {deleting && (
+          <span id={confirmId} className="sr-only">
+            {question}
+          </span>
+        )}
+        <button type="submit" aria-disabled={saving || deleting || undefined} className={FILLED}>
+          Save
+        </button>
+        <button
+          type="button"
+          aria-disabled={saving || undefined}
+          onClick={() => {
+            if (saving) return
+            if (deleting) setDeleting(false)
+            else onCancel()
+          }}
+          className={QUIET}
+        >
+          Cancel
+        </button>
+        <button
+          ref={deleteButton}
+          type="button"
+          aria-disabled={saving || undefined}
+          {...ownPress(() => {
+            if (saving) return
+            if (deleting) {
+              void send('delete')
+              return
+            }
+            setLine(null)
+            setFlagged(null)
+            setDeleting(true)
+          })}
+          className={`${deleting ? DANGER : QUIET} ms-auto`}
+        >
+          <EraseIcon />
+          Delete
+        </button>
+      </div>
       {/* Said as it comes: always there, empty until then, so it is heard. */}
       <p id={lineId} role="status" className="text-meta text-ink-muted empty:hidden">
         {line ?? ''}
